@@ -3894,16 +3894,17 @@ fn suspend_rig_with(
     snapshot_error: Option<&str>,
     load_error: Option<&str>,
 ) -> SuspendRig {
-    suspend_rig_full(wait, state, snapshot_error, load_error, false)
+    suspend_rig_full(wait, state, snapshot_error, load_error, 0)
 }
 
-/// [`suspend_rig_with`], and a VMM still there after its shutdown when `alive_after_shutdown`.
+/// [`suspend_rig_with`], and VMMs still there after their shutdown: the first
+/// `unconfirmed_stops` shutdowns leave the process looking alive (`usize::MAX`: every one).
 fn suspend_rig_full(
     wait: PausedHitl,
     state: tempfile::TempDir,
     snapshot_error: Option<&str>,
     load_error: Option<&str>,
-    alive_after_shutdown: bool,
+    unconfirmed_stops: usize,
 ) -> SuspendRig {
     let drive9 = state.path().join("drive9");
     // The golden key hashes the kernel and rootfs the node would boot.
@@ -3942,7 +3943,15 @@ fn suspend_rig_full(
         vmm.snapshot_files = Some((ram.clone(), SUSPEND_STATE.to_vec()));
         vmm.snapshot_error = failure.clone();
         vmm.load_snapshot_error = load_failure.clone();
-        vmm.alive_after_shutdown = alive_after_shutdown;
+        // A handle is made just before the shutdown it does: the shutdowns already recorded
+        // tell which one this is.
+        let stops_before = shared
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|a| *a == "shutdown")
+            .count();
+        vmm.alive_after_shutdown = stops_before < unconfirmed_stops;
         Box::new(vmm)
     });
     let (manager, handle) = spawn_manager(wait.store.clone(), vmm_factory);
@@ -4493,13 +4502,80 @@ async fn failed_write_parks_the_old_way() {
 
 /// A suspend park whose VMM is still there after its shutdown (Firecracker returns `Ok` when its
 /// SIGKILL wait runs out) keeps no snapshot: the exit is not confirmed, so the row is never marked
-/// `SUSPENDED`, and the run parks the old way.
+/// `SUSPENDED`. The old park's teardown that follows must confirm the exit too: here it cannot,
+/// so the session is not terminated, keeps its CID, and the run is not parked; the run's `WRITING`
+/// row stays as the park-in-progress marker, so no decision resumes into, or boots beside, that VM.
 #[tokio::test]
 async fn a_park_whose_vmm_exit_is_not_confirmed_keeps_no_snapshot() {
     let _env = HERMETIC_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let state = isolate_state();
-    let rig = suspend_rig_full(seed_paused_hitl("suspend-stuck"), state, None, None, true);
+    let rig = suspend_rig_full(
+        seed_paused_hitl("suspend-stuck"),
+        state,
+        None,
+        None,
+        usize::MAX,
+    );
     // The mock's own start time, so the pid still names the VMM after its shutdown.
+    rig.wait
+        .store
+        .record_vmm(&rig.wait.session_id, 12345, 123456789, 4)
+        .unwrap();
+    let parked = rig
+        .sweep(Some(&suspend_config(true, 86_400, u64::MAX)))
+        .await;
+    assert_eq!(parked, 0, "a VM not confirmed down is not parked");
+    let history = rig.history();
+    assert!(
+        history.iter().any(|a| a.starts_with("create_snapshot:")),
+        "{history:?}"
+    );
+    assert!(
+        history.iter().filter(|a| *a == "shutdown").count() >= 2,
+        "the suspend teardown, then the old park's: {history:?}"
+    );
+    let session = rig.wait.store.load_session(&rig.wait.session_id).unwrap();
+    assert!(
+        !matches!(
+            session.observed_state,
+            ObservedState::Terminated | ObservedState::Failed
+        ),
+        "the session is not terminal: {:?}",
+        session.observed_state
+    );
+    assert_eq!(session.guest_cid, Some(4), "the session keeps its CID");
+    let row = vam_orchestrator::suspend::get(&rig.wait.store, &rig.wait.run_id)
+        .unwrap()
+        .expect("the park-in-progress marker stays");
+    assert_eq!(row.state, vam_orchestrator::suspend::State::Writing);
+    assert_eq!(
+        vam_orchestrator::suspend::total_bytes(&rig.wait.store).unwrap(),
+        0
+    );
+    assert!(
+        rig.suspend_folders()
+            .iter()
+            .all(|dir| std::fs::read_dir(dir)
+                .map(|mut d| d.next().is_none())
+                .unwrap_or(true)),
+        "no partial snapshot file is left"
+    );
+    assert!(rig
+        .wait
+        .store
+        .keep_warm_deadline(&rig.wait.run_id)
+        .unwrap()
+        .is_some());
+    rig.finish().await;
+}
+
+/// The suspend teardown cannot confirm the VMM's exit, and the old park's teardown that follows
+/// can: the run parks the old way, with no snapshot and no row left.
+#[tokio::test]
+async fn a_park_whose_fallback_stop_is_confirmed_parks_the_old_way() {
+    let _env = HERMETIC_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let state = isolate_state();
+    let rig = suspend_rig_full(seed_paused_hitl("suspend-stuck-once"), state, None, None, 1);
     rig.wait
         .store
         .record_vmm(&rig.wait.session_id, 12345, 123456789, 4)
@@ -4510,16 +4586,8 @@ async fn a_park_whose_vmm_exit_is_not_confirmed_keeps_no_snapshot() {
     rig.assert_parked_the_old_way(parked);
     let history = rig.history();
     assert!(
-        history.iter().any(|a| a.starts_with("create_snapshot:")),
-        "{history:?}"
-    );
-    assert!(
         history.iter().filter(|a| *a == "shutdown").count() >= 2,
         "the suspend teardown, then the old park's: {history:?}"
-    );
-    assert_eq!(
-        vam_orchestrator::suspend::get(&rig.wait.store, &rig.wait.run_id).unwrap(),
-        None
     );
     assert_eq!(
         vam_orchestrator::suspend::total_bytes(&rig.wait.store).unwrap(),
@@ -4569,6 +4637,72 @@ async fn a_decision_before_the_park_row_is_never_paused_under() {
         &rig.wait.session_id,
     )
     .expect_err("a decided park writes no row");
+    assert!(
+        matches!(
+            refused,
+            vam_orchestrator::OrchestratorError::InvalidState { expected, .. }
+                if expected == suspend::PARK_NOT_DUE
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(suspend::get(&store, &run).unwrap(), None);
+    rig.finish().await;
+}
+
+/// A park that goes the old way with the suspend switch on (a skipped write, such as a golden key
+/// that could not be read, or a failed one) holds the same claim as a snapshot write before its
+/// teardown: a `WRITING` marker row written only while the approval is undecided, which a decision
+/// waits for. A decision that came first gets no marker (the VM is left alone to it).
+#[tokio::test]
+async fn an_old_way_park_holds_a_marker_a_decision_waits_for() {
+    use vam_orchestrator::suspend;
+    let _env = HERMETIC_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let state = isolate_state();
+    let rig = suspend_rig(seed_paused_hitl("suspend-marker"), state, None);
+    let store = rig.wait.store.clone();
+    let run = rig.wait.run_id.clone();
+
+    // A skipped write's marker.
+    suspend::begin_park_claim(&store, &rig.drive9, &run, &rig.wait.session_id, unix_now())
+        .expect("an undecided park holds its marker");
+    let row = suspend::get(&store, &run).unwrap().expect("marker");
+    assert!(suspend::is_park_marker(&row), "{row:?}");
+    assert_eq!(
+        suspend::wait_for_park_write(&store, &run, std::time::Duration::from_millis(100)).await,
+        Err(()),
+        "a decision waits while the marker is held"
+    );
+    suspend::delete(&store, &rig.drive9, &run).unwrap();
+
+    // A failed write's row becomes the marker, with no partial file left.
+    let key = node_golden_key();
+    let dir = suspend::begin_park_write(
+        &store,
+        &rig.drive9,
+        &suspend::NewSnapshot {
+            run_id: &run,
+            between_runs: None,
+            golden_key: &key,
+            workspace_head: "",
+            vm_size: "2x512",
+            expires_at: unix_now() + 3_600,
+        },
+        unix_now(),
+        &rig.wait.session_id,
+    )
+    .unwrap();
+    std::fs::write(dir.join(suspend::MEMORY_FILE), b"partial").unwrap();
+    assert!(suspend::into_park_marker(&store, &rig.drive9, &run).unwrap());
+    assert!(!dir.exists(), "the partial snapshot files go");
+    let row = suspend::get(&store, &run).unwrap().expect("marker");
+    assert!(suspend::is_park_marker(&row), "{row:?}");
+    suspend::delete(&store, &rig.drive9, &run).unwrap();
+
+    // Decided first: no marker, and nothing is left.
+    let _ = decide_paused(&rig.wait);
+    let refused =
+        suspend::begin_park_claim(&store, &rig.drive9, &run, &rig.wait.session_id, unix_now())
+            .expect_err("a decided park holds no marker");
     assert!(
         matches!(
             refused,

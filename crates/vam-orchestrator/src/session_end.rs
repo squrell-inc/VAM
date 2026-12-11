@@ -114,9 +114,37 @@ pub struct SessionEnds {
     run_stops: Mutex<HashSet<String>>,
     /// One stop at a time per run: a second stop waits, then reads the end.
     run_stop_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Sessions whose suspend teardown (SU-R2, SU-R18) found the VMM still there after its
+    /// shutdown. Every later teardown of such a session must confirm the exit too before it
+    /// releases the CID or settles the workspace; the mark goes once an exit is confirmed. Kept
+    /// apart from the per-dispatch entries above, so the end of a run never clears it.
+    unconfirmed_exits: Mutex<HashSet<String>>,
 }
 
 impl SessionEnds {
+    /// Marks `session_id` as having a VMM whose exit was not confirmed after a suspend teardown.
+    pub fn mark_exit_unconfirmed(&self, session_id: &str) {
+        if let Ok(mut set) = self.unconfirmed_exits.lock() {
+            set.insert(session_id.to_string());
+        }
+    }
+
+    /// Whether a suspend teardown of `session_id` left its VMM's exit unconfirmed. A poisoned
+    /// lock answers `true`: the teardown then confirms the exit, which is the safe side.
+    pub fn exit_unconfirmed(&self, session_id: &str) -> bool {
+        self.unconfirmed_exits
+            .lock()
+            .map(|set| set.contains(session_id))
+            .unwrap_or(true)
+    }
+
+    /// The VMM of `session_id` is confirmed gone.
+    pub fn clear_exit_unconfirmed(&self, session_id: &str) {
+        if let Ok(mut set) = self.unconfirmed_exits.lock() {
+            set.remove(session_id);
+        }
+    }
+
     /// Records the user's stop of `run_id`. `true` for the first record.
     pub fn record_run_stop(&self, run_id: &str) -> bool {
         self.run_stops

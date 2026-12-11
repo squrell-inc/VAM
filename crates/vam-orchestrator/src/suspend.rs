@@ -431,6 +431,59 @@ pub fn begin_park_write(
     begin_write_checked(store, drive9_root, snapshot, now, Some(session_id))
 }
 
+/// The park-in-progress marker of a park that goes the old way while the suspend switch is on
+/// (SU-R2, SU-R8): a `WRITING` row with no snapshot in it (no golden key, an empty folder),
+/// written under the same approval check as [`begin_park_write`]. A decision that comes while the
+/// old park takes the VM down finds the row and waits for it, as for a snapshot write, so it never
+/// resumes into the VM being torn down; the sweeper deletes the row ([`delete`]) once the
+/// teardown is over. A decision that came first gets `InvalidState` with `expected`
+/// [`PARK_NOT_DUE`] (the VM is left alone); a run that already has a row gets `Conflict`.
+pub fn begin_park_claim(
+    store: &SqliteWorkflowStore,
+    drive9_root: &Path,
+    run_id: &str,
+    session_id: &str,
+    now: i64,
+) -> Result<PathBuf, OrchestratorError> {
+    let marker = NewSnapshot {
+        run_id,
+        between_runs: None,
+        golden_key: "",
+        workspace_head: "",
+        vm_size: "",
+        expires_at: i64::MAX,
+    };
+    begin_write_checked(store, drive9_root, &marker, now, Some(session_id))
+}
+
+/// Whether `row` is a park-in-progress marker ([`begin_park_claim`], [`into_park_marker`]): a
+/// parked run's `WRITING` row that names no golden key and no VM size, so no snapshot.
+pub fn is_park_marker(row: &SuspendRow) -> bool {
+    row.state == State::Writing
+        && row.kind == Kind::Parked
+        && row.golden_key.is_empty()
+        && row.vm_size.is_empty()
+}
+
+/// A park write that failed: deletes the files of the run's snapshot folder and turns its
+/// `WRITING` row into a park-in-progress marker ([`begin_park_claim`]), kept until the old
+/// teardown is over. No partial memory file is left meanwhile. False when the run has no
+/// `WRITING` row.
+pub fn into_park_marker(
+    store: &SqliteWorkflowStore,
+    drive9_root: &Path,
+    run_id: &str,
+) -> Result<bool, OrchestratorError> {
+    let connection = lock(store)?;
+    remove_dir_quietly(&snapshot_dir(drive9_root, run_id));
+    let changed = connection.execute(
+        "UPDATE run_suspend SET golden_key = '', vm_size = '', diff_base = NULL
+         WHERE run_id = ?1 AND state = 'WRITING' AND kind = 'parked'",
+        params![run_id],
+    )?;
+    Ok(changed == 1)
+}
+
 fn begin_write_checked(
     store: &SqliteWorkflowStore,
     drive9_root: &Path,
@@ -669,6 +722,14 @@ pub fn startup_cleanup(
     Ok(plain + rows + ended + sweep_orphan_folders(&connection, drive9_root)?)
 }
 
+/// [`startup_cleanup`] for a vamd whose database did not open and that runs on an empty in-memory
+/// store instead: only the decrypted leftovers go. Every snapshot folder would look like an orphan
+/// to an empty store, so no folder or row is deleted by what the store lacks. Returns how many
+/// leftovers went.
+pub fn startup_cleanup_degraded(drive9_root: &Path) -> usize {
+    remove_decrypted_leftovers(drive9_root)
+}
+
 /// The folder a resume decrypts the memory, state and disk files into, inside the new session's
 /// folder (SU-R16).
 pub const RESUME_MEMORY_DIR: &str = "suspend-resume";
@@ -705,13 +766,38 @@ pub fn sweep(
     drive9_root: &Path,
     now: i64,
 ) -> Result<usize, OrchestratorError> {
+    sweep_rows(store, drive9_root, now, true)
+}
+
+/// [`sweep`] for a vamd running on an empty in-memory store because its database did not open:
+/// the snapshots this store's own rows name still expire, but no folder is deleted for having no
+/// row (the real rows are in the database that did not open).
+pub fn sweep_degraded(
+    store: &SqliteWorkflowStore,
+    drive9_root: &Path,
+    now: i64,
+) -> Result<usize, OrchestratorError> {
+    sweep_rows(store, drive9_root, now, false)
+}
+
+fn sweep_rows(
+    store: &SqliteWorkflowStore,
+    drive9_root: &Path,
+    now: i64,
+    orphans: bool,
+) -> Result<usize, OrchestratorError> {
     let connection = lock(store)?;
     // Only kept snapshots expire here: a `WRITING` or `RESUMING` row belongs to a park or resume
     // in progress, which deletes its own files; a crash leaves it to the startup cleanup.
     let expired = run_ids_where(&connection, "state = 'SUSPENDED' AND expires_at <= ?1", now)?;
     let rows = drop_rows(&connection, drive9_root, &expired)?;
     let ended = drop_finished_runs(&connection)?;
-    Ok(rows + ended + sweep_orphan_folders(&connection, drive9_root)?)
+    let orphaned = if orphans {
+        sweep_orphan_folders(&connection, drive9_root)?
+    } else {
+        0
+    };
+    Ok(rows + ended + orphaned)
 }
 
 // ---- park: eligibility and bookkeeping (SU-R2, R5) ------------------------------------------
@@ -969,6 +1055,9 @@ pub enum Refusal {
     },
     /// The session's boot ended before it could load the snapshot (no free slot, say).
     BootFailed,
+    /// The image the run's machine was pinned to is no longer held by the node: the run resumes
+    /// on the image today's resume picks.
+    ImageGone,
 }
 
 impl std::fmt::Display for Refusal {
@@ -1003,6 +1092,7 @@ impl std::fmt::Display for Refusal {
                 write!(f, "the restored guest refused the reseed")
             }
             Refusal::BootFailed => write!(f, "the session did not boot"),
+            Refusal::ImageGone => write!(f, "the run's image is no longer on the node"),
         }
     }
 }
@@ -2890,6 +2980,35 @@ mod tests {
         );
         // Nothing to do on a second start.
         assert_eq!(startup_cleanup(&store, root.path()).unwrap(), 0);
+    }
+
+    /// A vamd on the in-memory fallback store (its database did not open) deletes no snapshot
+    /// folder for having no row in that empty store, at start or in its sweeps; decrypted
+    /// leftovers still go, and the snapshots its own rows name still expire.
+    #[test]
+    fn a_degraded_store_deletes_no_snapshot_folder_as_an_orphan() {
+        let root = tempfile::tempdir().unwrap();
+        // A real snapshot, whose row is in the database that did not open.
+        let real = suspend_root(root.path()).join("real");
+        fs::create_dir_all(&real).unwrap();
+        fs::write(real.join(MEMORY_ENC_FILE), b"x").unwrap();
+        let leftover = root.path().join("sessions/s1").join(RESUME_MEMORY_DIR);
+        fs::create_dir_all(&leftover).unwrap();
+        fs::write(leftover.join(MEMORY_FILE), MARKER).unwrap();
+
+        let empty = store();
+        assert_eq!(startup_cleanup_degraded(root.path()), 1);
+        assert!(!leftover.exists(), "decrypted leftovers go");
+        assert!(real.join(MEMORY_ENC_FILE).exists(), "the snapshot stays");
+
+        let own = begin_write(&empty, root.path(), &snapshot("own", 100), 1).unwrap();
+        mark_suspended(&empty, "own", 1).unwrap();
+        assert_eq!(sweep_degraded(&empty, root.path(), 101).unwrap(), 1);
+        assert!(!own.exists(), "its own expired snapshot goes");
+        assert!(real.join(MEMORY_ENC_FILE).exists(), "the snapshot stays");
+        // The healthy sweep would have taken it.
+        assert_eq!(sweep(&empty, root.path(), 101).unwrap(), 1);
+        assert!(!real.exists());
     }
 
     #[test]

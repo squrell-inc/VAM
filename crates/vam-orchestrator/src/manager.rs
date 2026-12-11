@@ -122,6 +122,8 @@ struct SuspendedBoot {
     rootfs: std::path::PathBuf,
     /// The store the snapshot's row is in, for the drop guard below.
     store: Arc<SqliteWorkflowStore>,
+    /// The drive9 root the snapshot's folder is under, for the drop guard below.
+    drive9_root: std::path::PathBuf,
     /// Set once the boot used the snapshot ([`finish_suspended_resume`]) or gave it up
     /// ([`abandon_suspended_boot`]).
     settled: std::sync::atomic::AtomicBool,
@@ -144,7 +146,12 @@ impl Drop for SuspendedBoot {
             return;
         }
         let _ = std::fs::remove_dir_all(&self.mem_dir);
-        drop_snapshot(&self.store, &self.run_id);
+        if let Err(e) = crate::suspend::delete(&self.store, &self.drive9_root, &self.run_id) {
+            tracing::warn!(
+                "[suspend] could not delete the snapshot of run '{}': {e}",
+                self.run_id
+            );
+        }
         let why = crate::suspend::Refusal::BootFailed;
         tracing::info!(
             "[suspend] run '{}' boots the old way: suspend fell back: {why}",
@@ -335,6 +342,7 @@ async fn prepare_suspended_boot(
             mem_dir,
             rootfs: rootfs.to_path_buf(),
             store: store.clone(),
+            drive9_root: root.clone(),
             settled: std::sync::atomic::AtomicBool::new(false),
         }),
         Ok(Ok(None)) => None,
@@ -776,9 +784,34 @@ pub(crate) fn vmm_exit_confirmed(vmm: &dyn vam_core::Vmm, pid: u32, start_time: 
     if vmm.process_exited(pid) {
         return true;
     }
+    match probe_vmm_start_time(pid) {
+        VmmStartTime::Is(now) => now != start_time,
+        VmmStartTime::Gone => true,
+        // Alive by `process_exited`, and its start time unreadable: unknown, so not confirmed.
+        VmmStartTime::Unreadable => false,
+    }
+}
+
+/// What reading a VMM pid's start time found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum VmmStartTime {
+    /// The pid names a process started at this time.
+    Is(u64),
+    /// No process has the pid (`/proc/<pid>` does not exist).
+    Gone,
+    /// The process may be there, but its start time could not be read: whether it is the VMM is
+    /// unknown, so it is neither signalled nor taken for gone.
+    Unreadable,
+}
+
+/// [`vmm_start_time`], telling a pid that is gone from one whose start time could not be read.
+pub(crate) fn probe_vmm_start_time(pid: u32) -> VmmStartTime {
     match vmm_start_time(pid) {
-        Ok(now) => now != start_time,
-        Err(_) => true,
+        Ok(start_time) => VmmStartTime::Is(start_time),
+        Err(_) => match std::fs::symlink_metadata(format!("/proc/{pid}")) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => VmmStartTime::Gone,
+            _ => VmmStartTime::Unreadable,
+        },
     }
 }
 
@@ -1034,10 +1067,15 @@ pub async fn sweep_keep_warm_with(
             store.remove_thread_recorder(&candidate.session_id);
         }
         let mut written = None;
+        // The run's `WRITING` row is held through the old teardown below (a park that went the
+        // old way with the suspend switch on): a decision waits for it instead of resuming into
+        // the VM being taken down. Deleted once the teardown is over.
+        let mut claimed = false;
         if !terminal {
             if let Some(park) = suspend {
                 match suspend_write(store, manager, park, &candidate, &session, now).await {
-                    Ok(snapshot) => written = snapshot,
+                    Ok(ParkWrite::Written(snapshot)) => written = Some(snapshot),
+                    Ok(ParkWrite::OldWay { claimed: held }) => claimed = held,
                     Err(Decided) => continue,
                 }
             }
@@ -1049,7 +1087,9 @@ pub async fn sweep_keep_warm_with(
                 {
                     // The VM may still be running. Leave the write lock in place
                     // and retry on the next pass. Do not reserve yet: a live
-                    // session is already rejected as AgentRunning.
+                    // session is already rejected as AgentRunning. A held park row
+                    // stays too: no decision resumes into, or boots beside, a VM
+                    // whose teardown did not finish.
                     tracing::error!(
                         "[orchestrator] keep-warm: failed to terminate session '{}' for run '{}', keeping workspace lock: {}",
                         candidate.session_id,
@@ -1071,6 +1111,10 @@ pub async fn sweep_keep_warm_with(
                     candidate.session_id,
                     e
                 );
+            }
+            // The old teardown is over: a decision may go on (from a fresh VM).
+            if claimed {
+                drop_snapshot(store, &candidate.run_id);
             }
         }
 
@@ -1308,10 +1352,62 @@ pub(crate) async fn open_snapshot_write(
     }
 }
 
+/// What the suspend half of a park leaves for the sweeper.
+enum ParkWrite {
+    /// The snapshot is written and the VM is down.
+    Written(WrittenSnapshot),
+    /// The run parks the old way: the VM is still there, or already gone, for the old park to
+    /// finish. `claimed` when the run's `WRITING` row is held as the park-in-progress marker
+    /// ([`crate::suspend::begin_park_claim`]): the sweeper deletes it once the old teardown is
+    /// over. Without it (the marker could not be written) the park is exactly today's.
+    OldWay { claimed: bool },
+}
+
+/// Holds the park-in-progress marker for a park that goes the old way (see [`ParkWrite`]). A
+/// decision that came first leaves the VM alone (`Err`). A row the run already has (a previous
+/// pass whose teardown did not finish) is the marker when it is still `WRITING`. Any other
+/// failure parks exactly the old way, with no marker.
+fn claim_old_park(
+    store: &SqliteWorkflowStore,
+    candidate: &crate::workflow::ParkCandidate,
+    now: i64,
+) -> Result<bool, Decided> {
+    let run_id = &candidate.run_id;
+    match crate::suspend::begin_park_claim(
+        store,
+        &drive9_root(),
+        run_id,
+        &candidate.session_id,
+        now,
+    ) {
+        Ok(_) => Ok(true),
+        Err(OrchestratorError::InvalidState { expected, .. })
+            if expected == crate::suspend::PARK_NOT_DUE =>
+        {
+            tracing::info!("[suspend] run '{run_id}' was decided before its old park; not parked");
+            Err(Decided)
+        }
+        // The marker a previous pass left when its teardown did not finish. Any other row the
+        // run has is left as it is, and the park is today's.
+        Err(OrchestratorError::Conflict(_))
+            if matches!(
+                crate::suspend::get(store, run_id),
+                Ok(Some(row)) if crate::suspend::is_park_marker(&row)
+            ) =>
+        {
+            Ok(true)
+        }
+        Err(e) => {
+            tracing::warn!("[suspend] run '{run_id}' parks the old way with no park marker: {e}");
+            Ok(false)
+        }
+    }
+}
+
 /// The suspend half of a park (SU-R2): decide eligibility, then write the snapshot and take the
-/// VM down. `None` means the run parks the old way: it was not eligible (the reason is logged at
-/// info level, SU-R5) or the write failed (partial files and row deleted, SU-R14), and the VM is
-/// still there, or already gone, for the old park to finish.
+/// VM down. [`ParkWrite::OldWay`] means the run parks the old way: it was not eligible (the
+/// reason is logged at info level, SU-R5) or the write failed (partial files deleted, SU-R14). In
+/// both cases the run's `WRITING` row is the park-in-progress marker through the old teardown.
 async fn suspend_write(
     store: &SqliteWorkflowStore,
     manager: &SessionManager,
@@ -1319,7 +1415,7 @@ async fn suspend_write(
     candidate: &crate::workflow::ParkCandidate,
     session: &crate::session::SessionRecord,
     now: i64,
-) -> Result<Option<WrittenSnapshot>, Decided> {
+) -> Result<ParkWrite, Decided> {
     let run_id = &candidate.run_id;
     let reservation_expires_at =
         (candidate.reservation_expires_at != i64::MAX).then_some(candidate.reservation_expires_at);
@@ -1340,17 +1436,20 @@ async fn suspend_write(
             return Err(Decided);
         }
         Err(reason) => {
+            // The same approval check as a snapshot's row, before the old teardown: a decision
+            // that came during the checks above resumes into the VM, which is left alone.
+            let claimed = claim_old_park(store, candidate, now)?;
             tracing::info!("[suspend] run '{run_id}' parks the old way: suspend skipped: {reason}");
             // The receipt of the run says so once it is issued (SU-R5).
             crate::suspend::add_note_logged(store, run_id, &crate::suspend::note_skipped(&reason));
-            return Ok(None);
+            return Ok(ParkWrite::OldWay { claimed });
         }
     };
     match manager
         .suspend_session(session.session_id.clone(), dir, diff)
         .await
     {
-        Ok(workspace_head) => Ok(Some(WrittenSnapshot {
+        Ok(workspace_head) => Ok(ParkWrite::Written(WrittenSnapshot {
             workspace_head,
             diff,
         })),
@@ -1358,7 +1457,20 @@ async fn suspend_write(
             tracing::warn!(
                 "[suspend] run '{run_id}' parks the old way: the snapshot write failed: {e}"
             );
-            drop_snapshot(store, run_id);
+            // The partial files go now; the row stays `WRITING`, as the park-in-progress marker,
+            // until the old teardown of the VM is over, so a decision never finds the run without
+            // it while the VM goes down. A row that cannot be kept goes: today's park.
+            let claimed = match crate::suspend::into_park_marker(store, &drive9_root(), run_id) {
+                Ok(true) => true,
+                Ok(false) => false,
+                Err(e) => {
+                    tracing::warn!(
+                        "[suspend] run '{run_id}' parks the old way with no park marker: {e}"
+                    );
+                    drop_snapshot(store, run_id);
+                    false
+                }
+            };
             crate::suspend::add_note_logged(
                 store,
                 run_id,
@@ -1366,7 +1478,7 @@ async fn suspend_write(
                     "the snapshot write failed".to_string(),
                 )),
             );
-            Ok(None)
+            Ok(ParkWrite::OldWay { claimed })
         }
     }
 }
@@ -3640,12 +3752,34 @@ async fn terminate_session_inner(
     let workspace_manager_shutdown = workspace_manager.clone();
     let net_pool_shutdown = net_pool.clone();
 
+    // A suspend teardown confirms the VMM's exit before anything is released (SU-R2, SU-R18). So
+    // does every later teardown of a session whose suspend teardown could not confirm it: the
+    // fallback's `Full` or `VmOnly` stop keeps the CID and the workspace until the exit is
+    // confirmed, and fails otherwise. Sessions that never had such a suspend attempt are torn
+    // down as before.
+    let confirm_exit = matches!(mode, TerminateMode::Suspend | TerminateMode::SuspendEnd)
+        || store.session_ends.exit_unconfirmed(&session_id);
+
     let settled = tokio::task::spawn_blocking(move || -> Result<Option<crate::session_end::SettleOutcome>, OrchestratorError> {
         if let (Some(p), Some(st)) = (pid, start_time) {
             let is_mock = is_mock_pid(p);
 
             let safe_to_kill = if is_mock {
                 true
+            } else if confirm_exit {
+                // A teardown that must confirm the exit: a pid that is gone or names another
+                // process now is the VMM's confirmed exit (never signalled); one whose start
+                // time cannot be read is not, and nothing is released.
+                match probe_vmm_start_time(p) {
+                    VmmStartTime::Is(current_st) => current_st == st,
+                    VmmStartTime::Gone => false,
+                    VmmStartTime::Unreadable => {
+                        store_clone.session_ends.mark_exit_unconfirmed(&session_id_clone);
+                        return Err(OrchestratorError::Core(format!(
+                            "the start time of VMM pid {p} is unreadable; its exit is not confirmed"
+                        )));
+                    }
+                }
             } else {
                 match crate::reconcile::get_process_start_time(p) {
                     Ok(current_st) => {
@@ -3670,15 +3804,20 @@ async fn terminate_session_inner(
                     .map_err(|e| OrchestratorError::Core(format!("VMM shutdown failed: {}", e)))?;
                 // A snapshot is kept only once the VMM it was taken from is confirmed gone: a
                 // shutdown can return `Ok` with the process still there. Nothing is released
-                // and the session is not marked terminated, so the caller falls back.
-                if matches!(mode, TerminateMode::Suspend | TerminateMode::SuspendEnd)
-                    && !vmm_exit_confirmed(vmm.as_ref(), p, st)
-                {
-                    return Err(OrchestratorError::Core(format!(
-                        "VMM pid {p} is still there after its shutdown; its exit is not confirmed"
-                    )));
+                // and the session is not marked terminated, so the caller falls back; the mark
+                // makes the fallback's own teardown confirm the exit as well.
+                if confirm_exit {
+                    if !vmm_exit_confirmed(vmm.as_ref(), p, st) {
+                        store_clone.session_ends.mark_exit_unconfirmed(&session_id_clone);
+                        return Err(OrchestratorError::Core(format!(
+                            "VMM pid {p} is still there after its shutdown; its exit is not confirmed"
+                        )));
+                    }
+                    store_clone.session_ends.clear_exit_unconfirmed(&session_id_clone);
                 }
             } else {
+                // Gone (or its pid names another process now): its exit is confirmed.
+                store_clone.session_ends.clear_exit_unconfirmed(&session_id_clone);
                 // The VMM already exited: no signal (its pid may be reused), but
                 // a process guest still leaves files behind (state dir, base socket).
                 adopted_vmm(&vmm_factory, &vm_id_for_shutdown, cid.unwrap_or(3), p)
@@ -4297,11 +4436,18 @@ mod tests {
             mem_dir: mem_dir.clone(),
             rootfs: dir.path().join("rootfs.ext4"),
             store: store.clone(),
+            drive9_root: dir.path().to_path_buf(),
             settled: std::sync::atomic::AtomicBool::new(false),
         };
+        // A sealed file in the snapshot's own folder, under the fixture's root.
+        let snapshot = crate::suspend::snapshot_dir(dir.path(), "run-y");
+        let sealed = snapshot.join(crate::suspend::FileRole::Memory.sealed_name());
+        std::fs::write(&sealed, b"sealed").unwrap();
         drop(boot);
         assert_eq!(crate::suspend::get(&store, "run-y").unwrap(), None);
         assert!(!mem_dir.exists(), "no decrypted file is left");
+        assert!(!sealed.exists(), "the sealed snapshot file is removed");
+        assert!(!snapshot.exists(), "the snapshot folder is removed");
     }
 
     #[test]
@@ -4354,6 +4500,7 @@ mod tests {
             mem_dir: dir.path().join("mem"),
             rootfs: dir.path().join("rootfs.ext4"),
             store: store.clone(),
+            drive9_root: dir.path().to_path_buf(),
             settled: std::sync::atomic::AtomicBool::new(false),
         };
         std::fs::create_dir_all(&boot.mem_dir).unwrap();
