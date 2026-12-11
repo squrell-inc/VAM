@@ -152,6 +152,11 @@ pub struct Tools {
     pub deferred: bool,
     pub mask: bool,
     pub examples: bool,
+    /// The agent's own gap note (GN4): with it on, the agent is offered `note_gap`. Off by
+    /// default; left out of the record while off, so digests do not move and an older guest
+    /// (which denies unknown fields) still reads the record.
+    #[serde(skip_serializing_if = "is_false")]
+    pub note_gap: bool,
 }
 
 /// L3, call hygiene.
@@ -415,6 +420,8 @@ fn rule_for(path: &str) -> Rule {
         // Built in AR-4.8: one fallback to another allowlisted model after the provider's retries fail.
         | "reliability.fallback" => Rule::Free,
         "tools.examples" => Rule::Free,
+        // Built in GN4: with it on, the agent is offered `note_gap`.
+        "tools.noteGap" => Rule::Free,
         "adapter.thinking" => Rule::OneOf(
             &["drop", "strip", "keep", "off", "catalog"],
             "drop, strip, keep, off or catalog",
@@ -555,6 +562,11 @@ impl Harness {
             context
                 .entry("capabilityMap")
                 .or_insert(Value::Bool(chosen_harness.context.capability_map));
+        }
+        if let Some(Value::Object(tools)) = base.get_mut("tools") {
+            tools
+                .entry("noteGap")
+                .or_insert(Value::Bool(chosen_harness.tools.note_gap));
         }
         let mut merged = base.clone();
         let mut changed = Map::new();
@@ -1178,6 +1190,23 @@ mod tests {
         let rec = Harness::record(&off).unwrap();
         assert_eq!(rec["switches"]["context"]["recallFromLog"], false);
         assert_ne!(rec["digest"], on["digest"]);
+    }
+
+    #[test]
+    fn note_gap_is_a_free_switch_left_out_while_off() {
+        let off = resolve(json!({})).unwrap();
+        let rec = Harness::record(&off).unwrap();
+        assert!(rec["switches"]["tools"].get("noteGap").is_none());
+        assert!(!off.harness.tools.note_gap);
+        let on = resolve(json!({"tools": {"noteGap": true}})).unwrap();
+        assert!(on.harness.tools.note_gap);
+        let rec = Harness::record(&on).unwrap();
+        assert_eq!(rec["switches"]["tools"]["noteGap"], true);
+        assert_eq!(rec["overrides"]["tools"]["noteGap"], true);
+        assert_ne!(rec["digest"], Harness::record(&off).unwrap()["digest"]);
+        // Saying the default is no change.
+        let same = resolve(json!({"tools": {"noteGap": false}})).unwrap();
+        assert!(same.overrides.is_empty());
     }
 
     #[test]

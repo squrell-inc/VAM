@@ -846,7 +846,7 @@ pub struct Planned {
 
 /// Plain text: no control characters, and none that reorder, hide or break up what a person
 /// reads (bidi overrides and isolates, zero-width characters, line and paragraph separators).
-fn plain(text: &str) -> bool {
+pub(crate) fn plain(text: &str) -> bool {
     !text.chars().any(|c| {
         c.is_control()
             || matches!(c,
@@ -863,7 +863,7 @@ fn plain(text: &str) -> bool {
 }
 
 /// A word that reads as a link: a scheme, `www.`, or a dotted name followed by a path.
-fn looks_like_link(text: &str) -> bool {
+pub(crate) fn looks_like_link(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     lower.contains("://")
         || lower.contains("//")
