@@ -501,6 +501,32 @@ pub fn resolve_restore_candidate_for(
         ));
     }
     image_fits_golden_disk(image_path)?;
+    candidate_for_default_kernel(drive9_root, rootfs, vcpu, mem_mib)
+}
+
+/// The warm pool's snapshot (SU-R31): the node's default image at the default size, when restore
+/// is on and its snapshot is complete. No session image is involved.
+pub fn resolve_pool_candidate(
+    drive9_root: &Path,
+) -> Result<GoldenRestoreCandidate, ColdBootReason> {
+    if !snapshot_restore_enabled() {
+        return Err(ColdBootReason::RestoreDisabled);
+    }
+    candidate_for_default_kernel(
+        drive9_root,
+        &resolve_rootfs_path(),
+        GOLDEN_VCPU,
+        GOLDEN_MEM_MIB,
+    )
+}
+
+/// The key, the files and the meta of the golden snapshot of `rootfs` at a size.
+fn candidate_for_default_kernel(
+    drive9_root: &Path,
+    rootfs: &Path,
+    vcpu: u8,
+    mem_mib: usize,
+) -> Result<GoldenRestoreCandidate, ColdBootReason> {
     let kernel = resolve_guest_kernel_path();
     let t_key = std::time::Instant::now();
     let (key, cached) = compute_golden_key_traced(&kernel, rootfs, vcpu, mem_mib)
@@ -1318,18 +1344,17 @@ pub struct SnapshotFiles<'a> {
     pub recorded_disk_len: u64,
 }
 
-/// Restores a golden snapshot: spawn, stage, load onto the session's own vsock socket, patch the
-/// data drive to `drive9_image_path`, resume.
-pub fn restore_snapshot_files(
+/// The part of a restore that does not depend on the run (SU-R31): spawn, stage the files, load
+/// the snapshot paused onto `vsock_uds_path`. Nothing is patched or resumed. The warm pool stops
+/// here; [`restore_snapshot_files`] goes on. A failure leaves the VMM for the caller to shut down.
+pub fn load_paused_from_golden(
     vmm: &mut dyn Vmm,
     files: &SnapshotFiles<'_>,
-    drive9_image_path: &Path,
     vsock_uds_path: &Path,
-    timer: Option<SharedPhaseTimer>,
     track_dirty_pages: bool,
+    steps: &mut Vec<(&'static str, u128)>,
 ) -> Result<(), OrchestratorError> {
-    let mut steps = Vec::new();
-    let mut sink = Some(&mut steps as &mut Vec<(&'static str, u128)>);
+    let mut sink = Some(&mut *steps);
 
     let t = std::time::Instant::now();
     vmm.spawn()
@@ -1359,6 +1384,22 @@ pub fn restore_snapshot_files(
     )
     .map_err(|e| OrchestratorError::Core(format!("restore load_snapshot: {}", e)))?;
     vam_core::record_timing_step(&mut sink, "snapshot_load", t);
+    Ok(())
+}
+
+/// Restores a golden snapshot: spawn, stage, load onto the session's own vsock socket, patch the
+/// data drive to `drive9_image_path`, resume.
+pub fn restore_snapshot_files(
+    vmm: &mut dyn Vmm,
+    files: &SnapshotFiles<'_>,
+    drive9_image_path: &Path,
+    vsock_uds_path: &Path,
+    timer: Option<SharedPhaseTimer>,
+    track_dirty_pages: bool,
+) -> Result<(), OrchestratorError> {
+    let mut steps = Vec::new();
+    load_paused_from_golden(vmm, files, vsock_uds_path, track_dirty_pages, &mut steps)?;
+    let mut sink = Some(&mut steps as &mut Vec<(&'static str, u128)>);
 
     let t = std::time::Instant::now();
     vmm.patch_data_drive_path("data0", drive9_image_path)

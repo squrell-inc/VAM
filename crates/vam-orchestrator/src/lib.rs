@@ -159,6 +159,7 @@ pub mod suspend;
 mod suspend_end;
 pub mod ttl;
 pub mod vm_size;
+pub mod warm_pool;
 pub use vam_security::ssrf_guard;
 pub mod run_status;
 pub mod task_board;
