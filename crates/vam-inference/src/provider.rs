@@ -1582,11 +1582,16 @@ fn build_anthropic_body_with(
                         })
                     })
                     .collect();
-                let block = serde_json::json!({
+                let mut block = serde_json::json!({
                     "type": "tool_result",
                     "tool_use_id": msg.tool_call_id,
                     "content": content,
                 });
+                // A held-back tool called directly and then refused still loads (TS-R9): its
+                // result stays marked as an error, as the plain branch marks it.
+                if tool_result_is_error(&msg.content) {
+                    block["is_error"] = serde_json::json!(true);
+                }
                 let mut after = Vec::new();
                 if !msg.content.trim().is_empty() {
                     after.push(serde_json::json!({ "type": "text", "text": msg.content }));
@@ -4901,6 +4906,30 @@ data: [DONE]\n\n"
             .as_str()
             .unwrap()
             .ends_with("Call them directly."));
+    }
+
+    #[test]
+    fn a_refused_result_with_references_stays_an_error() {
+        let mut request = before_load();
+        let mut calls = msg("assistant", "");
+        calls.tool_calls.push(ToolCall {
+            id: "t1".to_string(),
+            name: "box.get_invoice".to_string(),
+            arguments: "{}".to_string(),
+        });
+        request.messages.push(calls);
+        request.messages.push(loaded_result(
+            "t1",
+            "Error: Tool 'box.get_invoice' was denied",
+            &["box.get_invoice"],
+        ));
+        let body = build_anthropic_body(&request, "m", &CachePlan::implicit());
+        let blocks = body["messages"][2]["content"].as_array().unwrap();
+        assert_eq!(blocks[0]["type"], "tool_result");
+        assert_eq!(blocks[0]["is_error"], true);
+        // A successful load is not marked.
+        let ok = build_anthropic_body(&after_load(), "m", &CachePlan::implicit());
+        assert!(ok["messages"][2]["content"][0].get("is_error").is_none());
     }
 
     #[test]
