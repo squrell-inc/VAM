@@ -4,7 +4,7 @@ code: GN
 lane: feat/gap-notes (VAM; one small Squrell-App PR on its own feat/gap-notes)
 phase: GN4
 title: The agent's own note (note_gap)
-status: approved
+status: verified
 approved_by: coordinator for Roshan (Roshan 2026-12-10 03:53Z allows the coordinator to approve), 2026-12-11 00:49Z; questions 1-3 yes
 approved_at: 2026-12-11
 design: design/gap-notes.md (section 3 GN4 columns, 4 "Built-in tool note_gap (GN4, second cut)", 5, 6 row "Person erase", 8 row GN4, 9 question 6)
