@@ -169,6 +169,7 @@ fn fixture_with(perms: Perms, overrides: serde_json::Value) -> Fx {
     store.issue_lease(&lease(RUN)).expect("lease");
     let mut catalog = builtin_tool_catalog();
     catalog.extend(catalog_entries());
+    crate::session::gate_triage(&mut catalog, &store, SESSION);
     store
         .record_tool_catalog(SESSION, &catalog)
         .expect("catalog");
@@ -2199,4 +2200,55 @@ mod data_cards {
             .unwrap()
             .contains("all quiet"));
     }
+}
+
+fn pick_args() -> prost_types::Struct {
+    vam_spec::harness::json_to_struct(&json!({"route": "do", "why": "plain"})).expect("object")
+}
+
+#[test]
+fn choose_route_is_allowed_under_a_default_deny() {
+    let on = fixture_with(
+        Perms::Rules(ToolDefault::Deny, vec![]),
+        json!({"loop": {"triage": true}}),
+    );
+    let advertised = on.ctx.advertised_tool_names(&on.store);
+    assert!(
+        advertised.contains(&"choose_route".to_string()),
+        "{advertised:?}"
+    );
+    let resp = intent(&on, "choose_route", &pick_args());
+    assert_eq!(
+        resp.disposition,
+        Disposition::Authorized as i32,
+        "{:?}",
+        resp.error
+    );
+    assert_eq!(decisions(&on, "choose_route"), ["ALLOW"]);
+    // With the lever off the tool is not in the catalog: not advertised, and a call is denied.
+    let off = fixture_with(Perms::Rules(ToolDefault::Deny, vec![]), json!({}));
+    assert!(!off
+        .ctx
+        .advertised_tool_names(&off.store)
+        .contains(&"choose_route".to_string()));
+    let resp = intent(&off, "choose_route", &pick_args());
+    assert_eq!(resp.disposition, Disposition::Denied as i32);
+}
+
+#[test]
+fn an_agent_forbid_on_choose_route_wins() {
+    let fx = fixture_with(
+        Perms::Rules(
+            ToolDefault::Allow,
+            vec![("builtin:choose_route", PermissionDecision::Deny)],
+        ),
+        json!({"loop": {"triage": true}}),
+    );
+    assert!(!fx
+        .ctx
+        .advertised_tool_names(&fx.store)
+        .contains(&"choose_route".to_string()));
+    let resp = intent(&fx, "choose_route", &pick_args());
+    assert_eq!(resp.disposition, Disposition::Denied as i32);
+    assert_eq!(decisions(&fx, "choose_route"), ["DENY"]);
 }

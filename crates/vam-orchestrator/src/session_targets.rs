@@ -296,7 +296,8 @@ pub fn targets_for_agent(
                 // Only the host's own builtin entry: a skill, MCP or hosted tool that
                 // happens to share the name gets no default allow.
                 if classified.kind == SourceKind::Builtin
-                    && vam_spec::outbox::is_outbox_tool(&entry.tool_name)
+                    && (vam_spec::outbox::is_outbox_tool(&entry.tool_name)
+                        || entry.tool_name == vam_spec::triage::CHOOSE_ROUTE_TOOL)
                     && classified.target.to_string() == format!("builtin:{}", entry.tool_name)
                 {
                     keep_outbox_tool(&mut scoped, permissions, &classified.target, provenance);
@@ -379,7 +380,7 @@ const DELEGATE_OPT_IN_RULE: &str = "opt-in tool (needs an explicit allow or ask 
 const ASK_PERSON_OPT_IN_RULE: &str = "opt-in tool (needs an explicit ask rule)";
 const OUTBOX_DEFAULT_RULE: &str = "conversation tool (host default)";
 
-/// `post_message` and `show` stay with an agent that never named them (AR-3.9, Q10),
+/// `choose_route` (triage TR1) is kept the same way. `post_message` and `show` stay with an agent that never named them (AR-3.9, Q10),
 /// as `start_playbook` does through its overlay. The platform policy forbids any tool
 /// whose agent decision is `deny`, and a default deny sets that, so the overlay alone
 /// cannot keep them: the agent decision becomes `allow` here unless the agent has a
