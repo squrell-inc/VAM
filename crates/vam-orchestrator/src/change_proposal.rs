@@ -881,6 +881,14 @@ impl SqliteWorkflowStore {
 const TERMINAL_RUN_STATES_SQL: &str =
     "'SUCCEEDED','FAILED','CANCELLED','TIMED_OUT','EXPIRED','REJECTED'";
 
+/// Closes the admins' open `change.requested` notification of every task row that ended
+/// `failed` (the task ended before anyone decided), so it stops asking for an action.
+const RESOLVE_FAILED_TASK_NOTES: &str = "UPDATE notifications
+     SET resolved_at = ?1, resolved_reason = 'run_ended', updated_at = ?1
+     WHERE kind = 'change.requested' AND resolved_at IS NULL
+       AND subject_key IN (SELECT proposal_id FROM change_proposals
+                           WHERE scope = 'task' AND state = 'failed')";
+
 /// GN-R64: in the transaction that ends `run_id`, drops the run's task-only allows and closes
 /// its unanswered task rows as `failed`, with no decider.
 pub(crate) fn close_task_rows_for_run(
@@ -902,6 +910,7 @@ pub(crate) fn close_task_rows_for_run(
          WHERE run_id = ?1 AND scope = 'task' AND state IN ('pending', 'deciding')",
         params![run_id, now, TASK_ENDED_REASON],
     )?;
+    conn.execute(RESOLVE_FAILED_TASK_NOTES, params![now])?;
     Ok(())
 }
 
@@ -914,6 +923,10 @@ impl SqliteWorkflowStore {
                  SET state = 'failed', decided_by = '', decision_reason = ?2, decided_at = ?3
                  WHERE proposal_id = ?1 AND state IN ('pending', 'deciding') AND scope = 'task'",
                 params![proposal_id, reason, crate::catalog::unix_timestamp()],
+            );
+            let _ = conn.execute(
+                RESOLVE_FAILED_TASK_NOTES,
+                params![crate::catalog::unix_timestamp()],
             );
         }
     }
@@ -1171,6 +1184,7 @@ impl SqliteWorkflowStore {
             ),
             params![now, TASK_ENDED_REASON],
         )?;
+        conn.execute(RESOLVE_FAILED_TASK_NOTES, params![now])?;
         Ok(dropped + closed)
     }
 }
@@ -1827,7 +1841,23 @@ mod tests {
         park_task(&store, "p2", "run-1", &facts, &second);
         {
             let conn = store.proposals_conn().unwrap();
+            // An org admin's open "change requested" note for the unanswered row.
+            conn.execute(
+                "INSERT INTO notifications (id, user_id, kind, severity, subject_key, title, body,
+                    action, created_at, updated_at)
+                 VALUES ('n1', 'admin', 'change.requested', 'action', 'p2', 't', 'b', '{}', 1, 1)",
+                [],
+            )
+            .unwrap();
             close_task_rows_for_run(&conn, "run-1", 9).unwrap();
+            let resolved: Option<i64> = conn
+                .query_row(
+                    "SELECT resolved_at FROM notifications WHERE id = 'n1'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(resolved, Some(9), "the admin's note closes with the task");
         }
         assert!(!store.session_has_task_allow("sess-1", "portal.vendor.com"));
         let closed = store.get_change_row("p2").unwrap().unwrap();
