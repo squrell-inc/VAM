@@ -940,7 +940,7 @@ async fn bake_into(job: BakeJob<'_>) -> Result<BakeTiming, OrchestratorError> {
                 .map_err(|e| OrchestratorError::Core(format!("golden bake pause: {}", e)))?;
             let pause_ms = t_pause.elapsed().as_millis();
             let t_snap = std::time::Instant::now();
-            vmm.create_snapshot(&paths_for_snap.vm_mem, &paths_for_snap.vm_state)
+            vmm.create_snapshot(&paths_for_snap.vm_mem, &paths_for_snap.vm_state, false)
                 .map_err(|e| OrchestratorError::Core(format!("golden bake snapshot: {}", e)))?;
             let snapshot_ms = t_snap.elapsed().as_millis();
             if !paths_for_snap.vm_mem.is_file() || !paths_for_snap.vm_state.is_file() {
@@ -1213,6 +1213,7 @@ async fn soak_once(
             &session_image_blocking,
             &restore_uds_blocking,
             None,
+            false,
         );
         (vmm, res)
     })
@@ -1260,12 +1261,16 @@ async fn soak_once(
 const RESTORE_SOAK_GENERATION: i64 = 1;
 
 /// Load paused snapshot, patch drive + vsock, resume. Caller binds vsock ports before resume.
+/// `track_dirty_pages` loads the snapshot with Firecracker's dirty-page tracking on, so the
+/// session can later be saved as a diff against it (SU-R26); `false` is the load as it always
+/// was.
 pub fn restore_from_golden(
     vmm: &mut dyn Vmm,
     golden: &GoldenRestoreCandidate,
     drive9_image_path: &Path,
     vsock_uds_path: &Path,
     timer: Option<SharedPhaseTimer>,
+    track_dirty_pages: bool,
 ) -> Result<(), OrchestratorError> {
     let disk_len = fs::metadata(&golden.paths.companion_disk)
         .map_err(|e| OrchestratorError::Core(format!("restore golden disk: {}", e)))?
@@ -1281,6 +1286,7 @@ pub fn restore_from_golden(
         drive9_image_path,
         vsock_uds_path,
         timer,
+        track_dirty_pages,
     )
 }
 
@@ -1304,6 +1310,7 @@ pub fn restore_snapshot_files(
     drive9_image_path: &Path,
     vsock_uds_path: &Path,
     timer: Option<SharedPhaseTimer>,
+    track_dirty_pages: bool,
 ) -> Result<(), OrchestratorError> {
     let mut steps = Vec::new();
     let mut sink = Some(&mut steps as &mut Vec<(&'static str, u128)>);
@@ -1327,8 +1334,14 @@ pub fn restore_snapshot_files(
     // The snapshot records the VM's vsock socket. Rebinding it on load would
     // fail with "Address in use" while that file exists, so load straight onto
     // the session's own path.
-    vmm.load_snapshot(files.mem, files.state, false, Some(vsock_uds_path))
-        .map_err(|e| OrchestratorError::Core(format!("restore load_snapshot: {}", e)))?;
+    vmm.load_snapshot(
+        files.mem,
+        files.state,
+        false,
+        Some(vsock_uds_path),
+        track_dirty_pages,
+    )
+    .map_err(|e| OrchestratorError::Core(format!("restore load_snapshot: {}", e)))?;
     vam_core::record_timing_step(&mut sink, "snapshot_load", t);
 
     let t = std::time::Instant::now();
@@ -1376,7 +1389,7 @@ pub fn restore_suspended_files(
     vmm.stage_suspended_restore(mem, state, rootfs, drive9_image_path)
         .map_err(|e| OrchestratorError::Core(format!("restore stage: {}", e)))?;
     vam_core::record_timing_step(&mut sink, "snapshot_stage", t_stage);
-    vmm.load_snapshot(mem, state, false, Some(vsock_uds_path))
+    vmm.load_snapshot(mem, state, false, Some(vsock_uds_path), false)
         .map_err(|e| OrchestratorError::Core(format!("restore load_snapshot: {}", e)))?;
     vam_core::record_timing_step(&mut sink, "snapshot_load", t);
     let t = std::time::Instant::now();
@@ -2283,6 +2296,7 @@ mod tests {
             Path::new("/session.ext4"),
             Path::new("/run/vam-vsock-x.socket"),
             None,
+            false,
         )
         .unwrap();
         let h = history_of(&history);
@@ -2339,6 +2353,7 @@ mod tests {
             Path::new("/s.ext4"),
             Path::new("/u"),
             None,
+            false,
         )
         .unwrap_err();
         assert!(err.to_string().contains("golden disk"), "{err}");

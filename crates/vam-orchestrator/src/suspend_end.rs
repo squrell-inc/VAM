@@ -149,8 +149,8 @@ pub(crate) async fn keep_machine<'a>(
         now,
     )
     .await;
-    let dir = match opened {
-        Ok(dir) => dir,
+    let (dir, diff) = match opened {
+        Ok(opened) => opened,
         Err(reason) => return skip(reason),
     };
     // From here the row and folder exist: the guard deletes them unless the end keeps them.
@@ -166,6 +166,7 @@ pub(crate) async fn keep_machine<'a>(
             run_id.to_string(),
             dir,
             park.master_key,
+            diff,
         )
         .await
     {

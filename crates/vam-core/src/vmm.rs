@@ -95,11 +95,14 @@ pub trait Vmm: Send + Sync {
     /// Resumes guest CPU execution.
     fn resume(&mut self) -> Result<(), VamCoreError>;
 
-    /// Creates a Firecracker VM memory and state snapshot.
+    /// Creates a Firecracker VM memory and state snapshot. `diff` writes a `Diff` snapshot: a
+    /// sparse memory file with only the pages dirtied since the snapshot was loaded with
+    /// `track_dirty_pages` (SU-R27); the state file is always in full. `false` is a `Full` one.
     fn create_snapshot(
         &mut self,
         mem_file_path: &std::path::Path,
         snapshot_path: &std::path::Path,
+        diff: bool,
     ) -> Result<(), VamCoreError>;
 
     /// Puts what `load_snapshot` and `patch_data_drive_path` will need where the VMM can
@@ -135,12 +138,15 @@ pub trait Vmm: Send + Sync {
     /// Restores a microVM from a previously captured snapshot.
     /// `vsock_uds_override` rebinds the restored vsock device to a new host UDS
     /// path at load time, so the path recorded in the snapshot is never bound.
+    /// `track_dirty_pages` asks Firecracker to track the pages the guest dirties after the load
+    /// (SU-R26); `false` sends today's body, without the field.
     fn load_snapshot(
         &mut self,
         mem_file_path: &std::path::Path,
         snapshot_path: &std::path::Path,
         resume: bool,
         vsock_uds_override: Option<&std::path::Path>,
+        track_dirty_pages: bool,
     ) -> Result<(), VamCoreError>;
 
     /// Updates a guest data drive path after snapshot load (VM must be paused).
@@ -281,12 +287,16 @@ impl Vmm for MockVmm {
         &mut self,
         mem_file_path: &std::path::Path,
         snapshot_path: &std::path::Path,
+        diff: bool,
     ) -> Result<(), VamCoreError> {
         self.record(&format!(
             "create_snapshot:{}:{}",
             mem_file_path.display(),
             snapshot_path.display()
         ));
+        if diff {
+            self.record("create_snapshot_diff");
+        }
         if let Some(err) = &self.snapshot_error {
             return Err(VamCoreError::SnapshotFailed(err.clone()));
         }
@@ -341,6 +351,7 @@ impl Vmm for MockVmm {
         snapshot_path: &std::path::Path,
         resume: bool,
         vsock_uds_override: Option<&std::path::Path>,
+        track_dirty_pages: bool,
     ) -> Result<(), VamCoreError> {
         self.record(&format!(
             "load_snapshot:{}:{}:{}",
@@ -348,6 +359,9 @@ impl Vmm for MockVmm {
             snapshot_path.display(),
             resume
         ));
+        if track_dirty_pages {
+            self.record("load_snapshot_track_dirty_pages");
+        }
         if let Some(uds_path) = vsock_uds_override {
             self.record(&format!(
                 "load_snapshot_vsock_override:{}",
@@ -588,6 +602,7 @@ impl FirecrackerVmm {
         &mut self,
         mem_file_path: &std::path::Path,
         snapshot_path: &std::path::Path,
+        diff: bool,
     ) -> Result<(), VamCoreError> {
         let jail = spawned_jail(&self.jail)?.clone();
         let instance = self
@@ -597,9 +612,7 @@ impl FirecrackerVmm {
         let params = vam_firecracker::models::snapshot_create_params::SnapshotCreateParams {
             mem_file_path: PathBuf::from(jail::IN_JAIL_MEM),
             snapshot_path: PathBuf::from(jail::IN_JAIL_STATE),
-            snapshot_type: Some(
-                vam_firecracker::models::snapshot_create_params::SnapshotType::Full,
-            ),
+            snapshot_type: Some(snapshot_type(diff)),
             version: None,
         };
         instance
@@ -684,6 +697,16 @@ fn link_host_to_jail(links: &mut Vec<PathBuf>, host: &std::path::Path, jail: &Ja
 }
 
 /// The jail of a jailed VMM that has spawned; an error when it has not.
+/// The Firecracker snapshot type of a `create_snapshot` call.
+fn snapshot_type(diff: bool) -> vam_firecracker::models::snapshot_create_params::SnapshotType {
+    use vam_firecracker::models::snapshot_create_params::SnapshotType;
+    if diff {
+        SnapshotType::Diff
+    } else {
+        SnapshotType::Full
+    }
+}
+
 fn spawned_jail(jail: &Option<Jail>) -> Result<&Jail, VamCoreError> {
     jail.as_ref()
         .ok_or_else(|| VamCoreError::InvalidConfig("VMM not spawned".to_string()))
@@ -1050,10 +1073,11 @@ impl Vmm for FirecrackerVmm {
         &mut self,
         mem_file_path: &std::path::Path,
         snapshot_path: &std::path::Path,
+        diff: bool,
     ) -> Result<(), VamCoreError> {
         self.attach_adopted()?;
         if self.use_jailer {
-            return self.create_snapshot_jailed(mem_file_path, snapshot_path);
+            return self.create_snapshot_jailed(mem_file_path, snapshot_path, diff);
         }
         let instance = self
             .instance
@@ -1062,9 +1086,7 @@ impl Vmm for FirecrackerVmm {
         let params = vam_firecracker::models::snapshot_create_params::SnapshotCreateParams {
             mem_file_path: mem_file_path.to_path_buf(),
             snapshot_path: snapshot_path.to_path_buf(),
-            snapshot_type: Some(
-                vam_firecracker::models::snapshot_create_params::SnapshotType::Full,
-            ),
+            snapshot_type: Some(snapshot_type(diff)),
             version: None,
         };
         instance
@@ -1131,6 +1153,7 @@ impl Vmm for FirecrackerVmm {
         snapshot_path: &std::path::Path,
         resume: bool,
         vsock_uds_override: Option<&std::path::Path>,
+        track_dirty_pages: bool,
     ) -> Result<(), VamCoreError> {
         let jailed = self.use_jailer;
         if jailed {
@@ -1155,6 +1178,8 @@ impl Vmm for FirecrackerVmm {
             },
             resume_vm: Some(resume),
             enable_diff_snapshots: None,
+            // Omitted unless asked for: the body is exactly today's when tracking is off.
+            track_dirty_pages: track_dirty_pages.then_some(true),
             mem_backend: None,
             vsock_override: vsock_uds_override.map(|uds_path| {
                 vam_firecracker::models::VsockOverride {
@@ -1571,6 +1596,7 @@ mod tests {
             std::path::Path::new("/tmp/state.bin"),
             false,
             Some(std::path::Path::new("/tmp/vsock.socket")),
+            true,
         )
         .unwrap();
         mock.patch_data_drive_path("data0", std::path::Path::new("/tmp/drive9.ext4"))
@@ -1579,6 +1605,9 @@ mod tests {
 
         let history = mock.get_history();
         assert!(history.iter().any(|h| h.starts_with("load_snapshot:")));
+        assert!(history
+            .iter()
+            .any(|h| h == "load_snapshot_track_dirty_pages"));
         assert!(history
             .iter()
             .any(|h| h.starts_with("patch_data_drive:data0:")));

@@ -439,6 +439,10 @@ pub struct SqliteWorkflowStore {
     /// The suspend settings and the node's master key, set by `vamd` at start (SU1). A resume
     /// reads the key from here to decrypt a run's snapshot; with none set, no snapshot is used.
     pub(crate) suspend_config: std::sync::RwLock<Option<crate::suspend::ParkConfig>>,
+    /// Sessions restored from a golden snapshot with dirty-page tracking on (SU-R26), by session
+    /// id, with the golden key each loaded. In memory only: after a vamd restart a session is
+    /// not found here and parks as a full snapshot.
+    pub(crate) dirty_tracked: std::sync::Mutex<std::collections::HashMap<String, String>>,
 }
 
 /// Marks the `intended` journal row that waits on `approval_id` as failed (`denied` or
@@ -661,6 +665,7 @@ impl SqliteWorkflowStore {
             )),
             streams: std::sync::Arc::default(),
             suspend_config: std::sync::RwLock::new(None),
+            dirty_tracked: std::sync::Mutex::default(),
         };
         store.initialize_users_schema()?;
         store.initialize_api_keys_schema()?;
@@ -2903,6 +2908,7 @@ impl SqliteWorkflowStore {
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         lock.remove(session_id);
+        self.forget_dirty_tracking(session_id);
     }
 
     /// Persisted counters for `run_id`, or `None` when the run has not been metered.

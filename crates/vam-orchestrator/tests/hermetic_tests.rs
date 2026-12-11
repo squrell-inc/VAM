@@ -1588,6 +1588,94 @@ async fn two_golden_restores_run_at_once() {
     manager_handle.await.unwrap();
 }
 
+/// SU-R26: a golden restore loads with `track_dirty_pages` only while `VAMD_SUSPEND` is on; with
+/// it off the load is exactly as before. A suspended resume never tracks.
+#[tokio::test]
+async fn golden_restore_tracks_dirty_pages_only_with_suspend_on() {
+    let _env = HERMETIC_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _state = isolate_state();
+    let drive9_guard = tempfile::tempdir().expect("drive9 temp");
+    let drive9 = drive9_guard.path().to_path_buf();
+    std::env::set_var("VAM_DRIVE9_ROOT", &drive9);
+    std::env::set_var("VAM_SNAPSHOT_RESTORE", "1");
+    std::env::remove_var("VAM_GOLDEN_GEOMETRY");
+    install_fake_golden_snapshot(&drive9);
+    let golden_key = vam_orchestrator::golden::default_golden_key().expect("golden key");
+
+    // (label, the node's suspend config, whether the load tracks)
+    let cases = [
+        ("no-config", None, false),
+        (
+            "switch-off",
+            Some(suspend_config(false, 86_400, u64::MAX)),
+            false,
+        ),
+        (
+            "switch-on",
+            Some(suspend_config(true, 86_400, u64::MAX)),
+            true,
+        ),
+    ];
+    for (label, config, tracks) in cases {
+        let store = Arc::new(SqliteWorkflowStore::in_memory().unwrap());
+        if let Some(config) = config {
+            store.set_suspend_config(config);
+        }
+        let history = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (manager, manager_handle) = golden_manager(
+            store.clone(),
+            Arc::new(CidAllocator::default()),
+            history.clone(),
+            false,
+            false,
+        );
+        let session_id = format!("session-track-{label}");
+        let vm_id = format!("vm-track-{label}");
+        let vsock_uds_path = format!("/tmp/vam-vsock-{vm_id}.socket");
+        for port in 52..=55 {
+            let _ = std::fs::remove_file(format!("{vsock_uds_path}_{port}"));
+        }
+        tokio::spawn(mock_vsock_guest_for_restore(vsock_uds_path));
+        manager
+            .create_session(
+                session_id.clone(),
+                None,
+                vm_id,
+                format!("workspace-track-{label}"),
+                "default".to_string(),
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            store.load_session(&session_id).unwrap().observed_state,
+            ObservedState::Running,
+            "{label}"
+        );
+        let hist = history.lock().unwrap().clone();
+        assert_eq!(
+            hist.iter()
+                .filter(|h| h.starts_with("load_snapshot:"))
+                .count(),
+            1,
+            "{label}: a golden restore: {hist:?}"
+        );
+        assert_eq!(
+            hist.iter().any(|h| h == "load_snapshot_track_dirty_pages"),
+            tracks,
+            "{label}: {hist:?}"
+        );
+        // The session remembers which golden snapshot it loaded with tracking.
+        assert_eq!(
+            store.dirty_tracking_base(&session_id),
+            tracks.then(|| golden_key.clone()),
+            "{label}"
+        );
+        drop(manager);
+        manager_handle.await.unwrap();
+    }
+}
+
 /// RR-R4: a failed restore boots cold on the slot it already took; no second slot.
 #[tokio::test]
 async fn failed_restore_boots_cold_on_the_same_slot() {
@@ -4092,6 +4180,74 @@ async fn keep_warm_end_writes_a_snapshot() {
     rig.finish().await;
 }
 
+/// SU-R27: a session restored from a golden snapshot with tracking on parks as a `Diff` against
+/// that golden key (recorded on the row); a cold-booted one parks `Full`, with no base.
+#[tokio::test]
+async fn a_golden_session_parks_as_a_diff() {
+    use vam_orchestrator::suspend;
+    let _env = HERMETIC_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+    // Restored from golden with tracking on: a diff.
+    let state = isolate_state();
+    let rig = suspend_rig(seed_paused_hitl("suspend-diff"), state, None);
+    let store = rig.wait.store.clone();
+    let run = rig.wait.run_id.clone();
+    store.note_dirty_tracking(&rig.wait.session_id, "golden-key-of-the-load");
+    let parked = rig
+        .sweep(Some(&suspend_config(true, 86_400, u64::MAX)))
+        .await;
+    assert_eq!(parked, 1);
+    let history = rig.history();
+    assert_eq!(
+        history
+            .iter()
+            .filter(|a| a.starts_with("create_snapshot:"))
+            .count(),
+        1,
+        "{history:?}"
+    );
+    assert!(
+        history.iter().any(|a| a == "create_snapshot_diff"),
+        "a Diff snapshot: {history:?}"
+    );
+    let row = suspend::get(&store, &run).unwrap().expect("row");
+    assert_eq!(row.state, suspend::State::Suspended);
+    assert_eq!(row.diff_base.as_deref(), Some("golden-key-of-the-load"));
+    // `bytes` is what the sealed files hold on disk, which is what the node cap counts.
+    let dir = suspend::snapshot_dir(&rig.drive9, &run);
+    assert_eq!(row.bytes as u64, suspend::dir_bytes(&dir).unwrap());
+    assert_eq!(suspend::total_bytes(&store).unwrap(), row.bytes as u64);
+    rig.finish().await;
+
+    // Cold-booted (nothing noted for the session): a full snapshot, no base.
+    let state = isolate_state();
+    let rig = suspend_rig(seed_paused_hitl("suspend-full"), state, None);
+    let store = rig.wait.store.clone();
+    let run = rig.wait.run_id.clone();
+    assert_eq!(store.dirty_tracking_base(&rig.wait.session_id), None);
+    let parked = rig
+        .sweep(Some(&suspend_config(true, 86_400, u64::MAX)))
+        .await;
+    assert_eq!(parked, 1);
+    let history = rig.history();
+    assert_eq!(
+        history
+            .iter()
+            .filter(|a| a.starts_with("create_snapshot:"))
+            .count(),
+        1,
+        "{history:?}"
+    );
+    assert!(
+        !history.iter().any(|a| a == "create_snapshot_diff"),
+        "a Full snapshot: {history:?}"
+    );
+    let row = suspend::get(&store, &run).unwrap().expect("row");
+    assert_eq!(row.state, suspend::State::Suspended);
+    assert_eq!(row.diff_base, None);
+    rig.finish().await;
+}
+
 #[tokio::test]
 async fn snapshot_state_and_disk_are_encrypted_at_rest() {
     use vam_orchestrator::suspend::{self, FileRole};
@@ -4409,6 +4565,19 @@ impl SuspendRig {
         expires_at: i64,
         key: &[u8; 32],
     ) -> std::path::PathBuf {
+        self.park_with_snapshot_as(golden_key, head, expires_at, key, None)
+            .await
+    }
+
+    /// [`Self::park_with_snapshot`], the row marked as a diff of `diff_base` when given.
+    async fn park_with_snapshot_as(
+        &self,
+        golden_key: &str,
+        head: &str,
+        expires_at: i64,
+        key: &[u8; 32],
+        diff_base: Option<&str>,
+    ) -> std::path::PathBuf {
         use vam_orchestrator::suspend;
         let parked = self.sweep(None).await;
         self.assert_parked_the_old_way(parked);
@@ -4428,6 +4597,9 @@ impl SuspendRig {
             unix_now() - 30,
         )
         .unwrap();
+        if let Some(base) = diff_base {
+            assert!(suspend::record_diff_base(store, run, base).unwrap());
+        }
         std::fs::write(dir.join(suspend::STATE_FILE), SUSPEND_STATE).unwrap();
         std::fs::write(dir.join(suspend::MEMORY_FILE), &self.memory).unwrap();
         std::fs::write(dir.join(suspend::DISK_FILE), SUSPEND_DISK).unwrap();
@@ -4795,6 +4967,53 @@ async fn resume_falls_back_on_each_reason() {
         std::env::remove_var("VAM_RESEED_TIMEOUT_SECS");
     }
     RESEED_MODE.store(0, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Until diff resume is built (SU-R29), a diff row never loads: the resume falls back with a
+/// reason, and nothing is loaded.
+#[tokio::test]
+async fn a_diff_row_falls_back_until_diff_resume_is_built() {
+    let _env = HERMETIC_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let state = isolate_state();
+    RESEED_MODE.store(0, std::sync::atomic::Ordering::SeqCst);
+    let rig = suspend_rig(seed_paused_hitl("suspend-diff-fallback"), state, None);
+    std::fs::remove_file(
+        rig.drive9
+            .join("workspaces")
+            .join(&rig.wait.workspace_id)
+            .join("HEAD"),
+    )
+    .unwrap();
+    let store = rig.wait.store.clone();
+    let run = rig.wait.run_id.clone();
+    store.set_suspend_config(suspend_config(true, 86_400, u64::MAX));
+    rig.park_with_snapshot_as(
+        &node_golden_key(),
+        "",
+        unix_now() + 3_600,
+        &SUSPEND_KEY,
+        Some(&node_golden_key()),
+    )
+    .await;
+
+    let request = rig.decide().await;
+
+    assert!(request.is_some(), "the resume task still ran");
+    assert_eq!(store.get_run_state(&run).unwrap(), "SUCCEEDED");
+    assert_eq!(boot_paths(&store, &run), vec!["cold".to_string()]);
+    rig.assert_no_snapshot_left();
+    assert_eq!(
+        receipt_suspend_lines(&store, &run),
+        vec!["suspend fell back: diff resume is not built yet".to_string()]
+    );
+    assert!(
+        !rig.history()
+            .iter()
+            .any(|a| a.starts_with("load_snapshot:")),
+        "a diff memory file is never loaded as a full one: {:?}",
+        rig.history()
+    );
+    rig.finish().await;
 }
 
 #[tokio::test]
