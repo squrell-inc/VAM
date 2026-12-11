@@ -99,7 +99,7 @@ CI lines: waves 1-2 `CI: tests=vam-orchestrator`; waves 3-4 `CI: scenarios=a-par
 **Items** (each cites the requirements it delivers)
 
 - [x] `SU-2.1` run-end write (`suspend_end.rs`, `finalize_run_session`, `manager.rs`, `suspend.rs`): `VAMD_SUSPEND_BETWEEN_RUNS`; `run_suspend` gains `kind`, `thread_ref`, `agent_id`, `workspace_id`, `person_id` (migrated in place) and one between-runs row per thread; at a clean end pause the VM, compare the paused image's files hash with the newest complete turn commit's, snapshot and seal when equal, kill with no guest `Shutdown`, settle as a live end, record `head_after`; any other answer ends as today with a receipt line. SU-R17, R18, R19, R20, R25.
-- [ ] `SU-2.2` next-run restore (`manager.rs` create path, `golden.rs`): claim the thread's snapshot atomically as a third restore source, reseed with the new identity, send the new task, delete the snapshot; fall-backs with `suspend fell back`; drops on thread, agent, Space and forget; docs. SU-R21, R22, R23, R24.
+- [x] `SU-2.2` next-run restore (`manager.rs` create path, `golden.rs`): claim the thread's snapshot atomically as a third restore source, reseed with the new identity, send the new task, delete the snapshot; fall-backs with `suspend fell back`; drops on thread, agent, Space and forget; docs. SU-R21, R22, R23, R24.
 
 **Waves**
 

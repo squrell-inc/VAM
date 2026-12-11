@@ -7,14 +7,14 @@ nodeEnv: { VAMD_SUSPEND: "1", VAMD_SUSPEND_BETWEEN_RUNS: "1" }
 description: >
   The first run writes a marker to `/tmp` and ends. A run in another thread of the same agent and
   Space then writes a file, which moves the Space's HEAD. The follow-up in the first thread does not
-  find the marker, and its receipt says the snapshot was not used. Red today: the receipt has no
-  suspend line.
+  find the marker, and its receipt says the snapshot was not used.
 given:
   - org-admin
   - agent-with-shell
 when:
   - chat: "e2e-step:write Leave a marker in tmp"
   - expect: { run: succeeded }
+  - wait-suspended: {}
   - identity-request: { as: org-admin, credential: key, path: /v1/spaces, status: 200, remember: { field: "spaces.name={{name:agent-with-shell}}.spaceId", as: sp } }
   - identity-request: { as: org-admin, credential: key, path: "/v1/spaces/{{sp}}", status: 200, remember: { field: threads.0.threadId, as: first_thread } }
   - chat: "e2e-step:other Write a file in another thread"
@@ -42,5 +42,4 @@ mock:
     reply: { text: looked }
   - when: { step: read }
     reply: { toolCall: { name: run, args: { command: "cat /tmp/marker || echo marker-gone" } } }
-status: pending
-expectFail: { step: then.2, class: product }
+status: active

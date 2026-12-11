@@ -877,6 +877,11 @@ pub enum Refusal {
     DiskNotPlaced,
     /// The VMM refused the snapshot.
     LoadFailed,
+    /// A between-runs snapshot was written by another agent than the one the new run uses
+    /// (SU-R22).
+    DifferentAgent,
+    /// A between-runs snapshot belongs to another workspace than the new run's (SU-R22).
+    DifferentWorkspace,
     /// The guest did not accept the reseed (`timed_out` when it did not answer in time).
     ReseedFailed {
         timed_out: bool,
@@ -900,6 +905,12 @@ impl std::fmt::Display for Refusal {
             ),
             Refusal::DiskNotPlaced => write!(f, "the kept disk image could not be put in place"),
             Refusal::LoadFailed => write!(f, "the VMM could not load the snapshot"),
+            Refusal::DifferentAgent => {
+                write!(f, "the snapshot was kept by a different agent")
+            }
+            Refusal::DifferentWorkspace => {
+                write!(f, "the snapshot was kept for a different workspace")
+            }
             Refusal::ReseedFailed { timed_out: true } => write!(
                 f,
                 "the restored guest did not answer the reseed within the boot timeout"
@@ -937,9 +948,9 @@ pub struct Prepared {
 }
 
 /// SU-R6, SU-R16: checks the run's snapshot, marks it `RESUMING` and decrypts its memory, state
-/// and disk files into `resume_dir` (created mode 0700; the memory and state files are 0644
-/// inside it, because a jailed VMM reads the files it is linked to as another user, and nobody
-/// can reach them through the folder; the disk stays 0600). `Ok(None)` when the run has no
+/// and disk files into `resume_dir` (created mode 0700; every file 0600: a jailed VMM gets them
+/// owned by its jail uid when they are staged, `Vmm::stage_suspended_restore`, so no file is ever
+/// readable by another user, also through its link in the jail). `Ok(None)` when the run has no
 /// snapshot. An `Err` leaves the row and the snapshot as they are, and removes any decrypted
 /// file it wrote: the caller deletes the rest ([`delete`]) and the run resumes on a fresh VM
 /// (SU-R8).
@@ -997,9 +1008,6 @@ pub fn prepare_resume(
                 &dir.join(role.sealed_name()),
                 &out(role),
             )?;
-            if role != FileRole::Disk {
-                fs::set_permissions(out(role), fs::Permissions::from_mode(0o644))?;
-            }
             Ok(())
         })
     });
@@ -1017,6 +1025,52 @@ pub fn prepare_resume(
         state: out(FileRole::State),
         disk: out(FileRole::Disk),
     }))
+}
+
+/// SU-R21: the thread's between-runs row, in any state.
+pub fn between_runs_row(
+    store: &SqliteWorkflowStore,
+    workspace_id: &str,
+    thread_ref: &str,
+) -> Result<Option<SuspendRow>, OrchestratorError> {
+    let connection = lock(store)?;
+    let found = connection
+        .query_row(
+            &format!(
+                "SELECT {ROW_COLUMNS} FROM run_suspend
+                 WHERE kind = 'between_runs' AND workspace_id = ?1 AND thread_ref = ?2"
+            ),
+            params![workspace_id, thread_ref],
+            row_from,
+        )
+        .optional()?;
+    match found {
+        None => Ok(None),
+        Some((mut row, state, kind)) => {
+            row.state = State::parse(&state)
+                .ok_or_else(|| OrchestratorError::CorruptState(format!("run_suspend {state}")))?;
+            row.kind = Kind::parse(&kind)
+                .ok_or_else(|| OrchestratorError::CorruptState(format!("run_suspend {kind}")))?;
+            Ok(Some(row))
+        }
+    }
+}
+
+/// SU-R21, SU-R22: whether a new run may boot on a between-runs snapshot as far as who it
+/// belongs to is concerned: the same agent and the same workspace. (The HEAD, the keys and the
+/// files are checked by [`prepare_resume`].)
+pub fn check_follow_up(
+    row: &SuspendRow,
+    workspace_id: &str,
+    agent_id: &str,
+) -> Result<(), Refusal> {
+    if row.workspace_id != workspace_id {
+        return Err(Refusal::DifferentWorkspace);
+    }
+    if row.agent_id != agent_id {
+        return Err(Refusal::DifferentAgent);
+    }
+    Ok(())
 }
 
 /// How long a decision waits for a park that is still writing its snapshot.
@@ -1112,9 +1166,47 @@ pub(crate) fn drop_rows_of_space(
     let run_ids = run_ids_by(
         connection,
         "SELECT run_id FROM run_suspend
-         WHERE run_id IN (SELECT run_id FROM runs WHERE space_id = ?1)",
+         WHERE run_id IN (SELECT run_id FROM runs WHERE space_id = ?1)
+            OR (kind = 'between_runs' AND workspace_id = ?1)",
         space_id,
     )?;
+    drop_stored(connection, &run_ids)
+}
+
+/// SU-R23: deletes the thread's between-runs snapshot (the thread was deleted).
+pub(crate) fn drop_between_runs_of_thread(
+    connection: &Connection,
+    workspace_id: &str,
+    thread_ref: &str,
+) -> Result<usize, OrchestratorError> {
+    let mut statement = connection.prepare(
+        "SELECT run_id FROM run_suspend
+         WHERE kind = 'between_runs' AND workspace_id = ?1 AND thread_ref = ?2",
+    )?;
+    let run_ids: Vec<String> = statement
+        .query_map(params![workspace_id, thread_ref], |row| {
+            row.get::<_, String>(0)
+        })?
+        .collect::<Result<_, _>>()?;
+    drop(statement);
+    drop_stored(connection, &run_ids)
+}
+
+/// SU-R23: deletes the between-runs snapshots an agent kept for `person` (the agent was deleted
+/// or the person's access to it revoked).
+pub(crate) fn drop_between_runs_of_agent(
+    connection: &Connection,
+    agent_id: &str,
+    person: &str,
+) -> Result<usize, OrchestratorError> {
+    let mut statement = connection.prepare(
+        "SELECT run_id FROM run_suspend
+         WHERE kind = 'between_runs' AND agent_id = ?1 AND person_id = ?2",
+    )?;
+    let run_ids: Vec<String> = statement
+        .query_map(params![agent_id, person], |row| row.get::<_, String>(0))?
+        .collect::<Result<_, _>>()?;
+    drop(statement);
     drop_stored(connection, &run_ids)
 }
 
@@ -1128,7 +1220,8 @@ pub fn drop_for_person(
     let run_ids = run_ids_by(
         &connection,
         "SELECT run_id FROM run_suspend
-         WHERE run_id IN (SELECT run_id FROM runs WHERE owner_user_id = ?1)",
+         WHERE run_id IN (SELECT run_id FROM runs WHERE owner_user_id = ?1)
+            OR (kind = 'between_runs' AND person_id = ?1)",
         person,
     )?;
     drop_stored(&connection, &run_ids)
@@ -2150,6 +2243,173 @@ mod tests {
         assert!(get(&store, "run-a2").unwrap().is_none() && !dirs[1].exists());
         assert!(get(&store, "run-b1").unwrap().is_some() && dirs[2].exists());
         assert_eq!(drop_for_person(&store, "alice").unwrap(), 0);
+    }
+
+    /// A kept between-runs snapshot of `thread` in `workspace`, for `agent` and `person`.
+    fn kept_for_thread(
+        store: &SqliteWorkflowStore,
+        root: &Path,
+        run_id: &str,
+        (workspace, thread): (&str, &str),
+        (agent, person): (&str, &str),
+        expires_at: i64,
+    ) -> PathBuf {
+        let dir = begin_write(
+            store,
+            root,
+            &NewSnapshot {
+                between_runs: Some(BetweenRuns {
+                    thread_ref: thread,
+                    agent_id: agent,
+                    workspace_id: workspace,
+                    person_id: person,
+                }),
+                ..snapshot(run_id, expires_at)
+            },
+            1,
+        )
+        .unwrap();
+        fs::write(dir.join(MEMORY_ENC_FILE), b"xxxx").unwrap();
+        fs::write(dir.join(DISK_FILE), b"d").unwrap();
+        mark_suspended(store, run_id, 5).unwrap();
+        dir
+    }
+
+    #[test]
+    fn between_runs_snapshots_are_dropped() {
+        let root = tempfile::tempdir().unwrap();
+        let store = store();
+        // The runs that wrote them are over and their rows are gone or kept: a between-runs
+        // snapshot is found by its own columns, never through its run.
+        let rows = [
+            ("run-thread", ("sp_1", "t1"), ("agent-a", "alice")),
+            ("run-agent", ("sp_2", "t1"), ("agent-x", "bob")),
+            ("run-agent-other", ("sp_3", "t1"), ("agent-x", "carol")),
+            ("run-space", ("sp_4", "t1"), ("agent-a", "dave")),
+            ("run-forget", ("sp_5", "t1"), ("agent-a", "erin")),
+            ("run-forget-other", ("sp_5", "t2"), ("agent-a", "frank")),
+            ("run-old", ("sp_6", "t1"), ("agent-a", "gina")),
+        ];
+        let dirs: Vec<PathBuf> = rows
+            .iter()
+            .map(|(id, thread, who)| {
+                let expires = if *id == "run-old" { 50 } else { 9999 };
+                kept_for_thread(&store, root.path(), id, *thread, *who, expires)
+            })
+            .collect();
+        let gone = |id: &str| get(&store, id).unwrap().is_none();
+        let at = |id: &str| rows.iter().position(|r| r.0 == id).unwrap();
+
+        // The thread is deleted: its snapshot goes and no other.
+        {
+            let conn = store.connection.lock().unwrap();
+            assert_eq!(drop_between_runs_of_thread(&conn, "sp_1", "t1").unwrap(), 1);
+            assert_eq!(drop_between_runs_of_thread(&conn, "sp_1", "t1").unwrap(), 0);
+        }
+        assert!(gone("run-thread") && !dirs[at("run-thread")].exists());
+        assert!(!gone("run-agent") && dirs[at("run-agent")].exists());
+
+        // The agent's access is revoked for bob: his snapshot goes, carol's stays.
+        {
+            let conn = store.connection.lock().unwrap();
+            assert_eq!(
+                drop_between_runs_of_agent(&conn, "agent-x", "bob").unwrap(),
+                1
+            );
+        }
+        assert!(gone("run-agent") && !dirs[at("run-agent")].exists());
+        assert!(!gone("run-agent-other"));
+
+        // The Space is erased (no run row names it): the snapshot of its thread goes.
+        {
+            let conn = store.connection.lock().unwrap();
+            crate::app_retention::erase_space_rows(&conn, "sp_4").unwrap();
+        }
+        assert!(gone("run-space") && !dirs[at("run-space")].exists());
+        assert!(!gone("run-forget"));
+
+        // A memory forget is answered for erin: every between-runs snapshot of hers goes.
+        sql(&store, "PRAGMA foreign_keys = OFF");
+        let forgot = "{\"text\":\"Forgot f_01ARZ3NDEKTSV4RRFFQ69G5FAV (personal)\"}";
+        assert_eq!(
+            crate::memory_tool::forget_answered(&store, "erin", forgot),
+            1
+        );
+        assert!(gone("run-forget") && !dirs[at("run-forget")].exists());
+        assert!(!gone("run-forget-other") && dirs[at("run-forget-other")].exists());
+
+        // Expiry deletes it like any snapshot, and a folder with no row goes with it.
+        let orphan = suspend_root(root.path()).join("no-row");
+        fs::create_dir_all(&orphan).unwrap();
+        assert_eq!(sweep(&store, root.path(), 100).unwrap(), 2);
+        assert!(gone("run-old") && !dirs[at("run-old")].exists() && !orphan.exists());
+
+        // The node cap counts it: 4 bytes of memory and 1 of disk are 5 per snapshot kept.
+        assert_eq!(total_bytes(&store).unwrap(), 10);
+        let settings = Settings {
+            max_bytes: 12,
+            ..Settings::default()
+        };
+        let facts = |estimate_bytes| ParkFacts {
+            process_mode: false,
+            origin: "run",
+            storage_profile: "default",
+            background_work: false,
+            node_bytes: total_bytes(&store).unwrap(),
+            estimate_bytes,
+        };
+        assert!(check_eligible(&settings, &facts(2)).is_ok());
+        assert!(matches!(
+            check_eligible(&settings, &facts(3)),
+            Err(Skip::NodeFull { used: 10, .. })
+        ));
+
+        // Start cleans a half-written one and leaves a kept one.
+        let dir = begin_write(
+            &store,
+            root.path(),
+            &NewSnapshot {
+                between_runs: Some(BetweenRuns {
+                    thread_ref: "t9",
+                    agent_id: "agent-a",
+                    workspace_id: "sp_9",
+                    person_id: "hank",
+                }),
+                ..snapshot("run-half", 9999)
+            },
+            1,
+        )
+        .unwrap();
+        assert_eq!(startup_cleanup(&store, root.path()).unwrap(), 1);
+        assert!(gone("run-half") && !dir.exists());
+        assert!(!gone("run-agent-other") && !gone("run-forget-other"));
+    }
+
+    #[test]
+    fn a_follow_up_belongs_to_its_agent_and_workspace() {
+        let root = tempfile::tempdir().unwrap();
+        let store = store();
+        kept_for_thread(
+            &store,
+            root.path(),
+            "run-prev",
+            ("sp_1", "main"),
+            ("agent-a", "alice"),
+            9999,
+        );
+        let row = between_runs_row(&store, "sp_1", "main").unwrap().unwrap();
+        assert_eq!(check_follow_up(&row, "sp_1", "agent-a"), Ok(()));
+        assert_eq!(
+            check_follow_up(&row, "sp_1", "agent-b"),
+            Err(Refusal::DifferentAgent)
+        );
+        assert_eq!(
+            check_follow_up(&row, "sp_2", "agent-a"),
+            Err(Refusal::DifferentWorkspace)
+        );
+        // Another thread of the Space, or another Space, has no row.
+        assert!(between_runs_row(&store, "sp_1", "side").unwrap().is_none());
+        assert!(between_runs_row(&store, "sp_2", "main").unwrap().is_none());
     }
 
     #[test]

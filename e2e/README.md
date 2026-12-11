@@ -797,6 +797,8 @@ count. Duplicates are counted here, never by the journal under test.
   left), so the parked run was suspended. None is `product`.
 - `suspend-dir-empty: {}` waits (up to 20s) until the node's drive9 `suspend/` holds no folder; a
   folder left is `product`.
+- These three suspend steps look only at folders made since the scenario started: the node's state
+  folder outlives a scenario, and an earlier run may have left a between-runs snapshot there.
 - `expect: { ledger: { piece, tool, title?, count } }` waits (up to 20s) until the named broker piece's
   ledger holds exactly `count` lines for the tool (and title); a different count is `product`.
 - Event names with no emitter yet: `effect.recorded`, `effect.replayed`, `effect.reconciled`,
