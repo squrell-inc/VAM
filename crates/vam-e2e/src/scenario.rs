@@ -206,6 +206,9 @@ pub enum Step {
     /// `wait-suspended: {}`: waits (up to 90 s) until a snapshot folder under the node's drive9
     /// `suspend/` is sealed (fails as `product` when none is).
     WaitSuspended(crate::engine::effects::WaitSuspended),
+    /// `wait-pool: {}`: waits (up to 90 s) until the node's warm pool holds a VM (fails as
+    /// `product` when it never does).
+    WaitPool(crate::engine::effects::WaitPool),
     /// `flood: { as, path, count, method, body }`: `count` quick requests (GET unless `method`) of `path` with one identity's key.
     Flood(Flood),
     /// `set-node: { allowedModels, defaultModel, defaultGateway }`: the node's model settings for this scenario
@@ -569,6 +572,7 @@ impl<'de> Deserialize<'de> for Step {
             "remove-snapshot" => Step::RemoveSnapshot(val(v)?),
             "suspend-dir-empty" => Step::SuspendDirEmpty(val(v)?),
             "wait-suspended" => Step::WaitSuspended(val(v)?),
+            "wait-pool" => Step::WaitPool(val(v)?),
             "flood" => Step::Flood(val(v)?),
             "set-node" => Step::SetNode(val(v)?),
             "fire-trigger" => Step::FireTrigger(val(v)?),

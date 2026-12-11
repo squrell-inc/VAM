@@ -795,6 +795,10 @@ count. Duplicates are counted here, never by the journal under test.
 - `wait-suspended: {}` waits (up to 90s: the keep-warm sweep runs once a minute) until a folder
   under the node's drive9 `suspend/` is sealed (its three `.enc` files there, no plaintext file
   left), so the parked run was suspended. None is `product`.
+- `wait-pool: {}` waits (up to 90s: the pool fills at vamd start and on the minute tick) until the
+  node's `<state>/drive9/warm-pool.json` names a pooled VM, so a run started next can take it
+  (`VAMD_WARM_POOL` in `nodeEnv`). A pool that never fills is `product`; a node without a state
+  folder of its own is `env`.
 - `suspend-dir-empty: {}` waits (up to 20s) until the node's drive9 `suspend/` holds no folder; a
   folder left is `product`.
 - These three suspend steps look only at folders made since the scenario started: the node's state

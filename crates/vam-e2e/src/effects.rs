@@ -31,6 +31,11 @@ pub struct SuspendDirEmpty {}
 #[serde(deny_unknown_fields)]
 pub struct WaitSuspended {}
 
+/// `wait-pool: {}`
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WaitPool {}
+
 /// The files a finished (sealed) snapshot folder holds, and the plaintext files that are gone
 /// once it is sealed (names as in `vam_orchestrator::suspend`, which this crate may not depend on).
 const SEALED_FILES: [&str; 3] = ["vm_mem.bin.enc", "vm_state.bin.enc", "disk.ext4.enc"];
@@ -38,6 +43,18 @@ const PLAIN_FILES: [&str; 3] = ["vm_mem.bin", "vm_state.bin", "disk.ext4"];
 
 /// The keep-warm sweep runs once a minute, so a park can take that long to start.
 const SUSPEND_WAIT: Duration = Duration::from_secs(90);
+
+/// The warm pool is filled at vamd start and on the sweeper's minute ticks, and the first fill
+/// waits for the golden snapshot.
+const POOL_WAIT: Duration = Duration::from_secs(90);
+
+/// Whether the pool's state file (`warm-pool.json`, a list of rows) names at least one VM.
+fn pool_names_a_vm(state_file: &Path) -> bool {
+    std::fs::read(state_file)
+        .ok()
+        .and_then(|raw| serde_json::from_slice::<Vec<serde_json::Value>>(&raw).ok())
+        .is_some_and(|rows| !rows.is_empty())
+}
 
 /// A snapshot folder whose sealed files are all there and whose plaintext files are all gone.
 fn sealed(folder: &Path) -> bool {
@@ -283,6 +300,48 @@ impl Engine {
         }
     }
 
+    /// Waits (up to 90 s) until the node's warm pool holds a VM: `<state>/drive9/warm-pool.json`
+    /// names one. A node that never fills its pool (the switch is off, or no golden snapshot) is
+    /// `product`.
+    pub(super) fn wait_pool(&mut self, _w: &WaitPool) -> Result<(), Fail> {
+        let want = "a pooled VM in the node's warm pool";
+        let file = self
+            .vamd
+            .state_dir()
+            .map(|s| s.join("drive9").join("warm-pool.json"))
+            .ok_or_else(|| {
+                Fail::new(Class::Env, want, "this node has no state folder of its own")
+            })?;
+        let r = self.wait_for(POOL_WAIT, None, |_| {
+            Ok(if pool_names_a_vm(&file) {
+                Probe::Met
+            } else {
+                Probe::Pending
+            })
+        });
+        match r {
+            Ok(()) => Ok(()),
+            Err(super::WaitEnd::Fail(f)) => Err(f),
+            Err(_) => {
+                let said: Vec<String> = self
+                    .vamd
+                    .log_tail(20_000)
+                    .lines()
+                    .filter(|l| l.contains("[pool]"))
+                    .map(str::to_string)
+                    .collect();
+                Err(product(
+                    want,
+                    format!(
+                        "{} names none; the node logged about the pool:\n{}",
+                        file.display(),
+                        said.join("\n")
+                    ),
+                ))
+            }
+        }
+    }
+
     /// Checks the node's `suspend/` holds no folder, waiting up to 20 s: the drop runs in the
     /// same call that ends the run, but a store sweep may also be the one that removes it.
     pub(super) fn suspend_dir_empty(&mut self, _c: &SuspendDirEmpty) -> Result<(), Fail> {
@@ -453,6 +512,15 @@ mod tests {
         assert!(
             serde_yaml::from_str::<crate::scenario::Step>("remove-snapshot: { x: 1 }").is_err()
         );
+        let s: crate::scenario::Step = serde_yaml::from_str("wait-pool: {}").unwrap();
+        assert!(matches!(s, crate::scenario::Step::WaitPool(_)));
+        let state = std::env::temp_dir().join(format!("effects-pool-{}.json", std::process::id()));
+        assert!(!pool_names_a_vm(&state));
+        std::fs::write(&state, b"[]").unwrap();
+        assert!(!pool_names_a_vm(&state));
+        std::fs::write(&state, br#"[{"session_id":"sess-run-pool-a"}]"#).unwrap();
+        assert!(pool_names_a_vm(&state));
+        let _ = std::fs::remove_file(&state);
 
         let dir = std::env::temp_dir().join(format!("effects-suspend-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

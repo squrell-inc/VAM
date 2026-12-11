@@ -195,6 +195,11 @@ pub struct MockVmm {
     /// When set, `create_snapshot` calls it once the snapshot is written: a test uses it to make
     /// something happen while the VMM is writing (a user's stop, say).
     pub on_snapshot: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// When set, `load_snapshot` calls it after recording the load (a test binds the guest's
+    /// socket then, where a restore after a killed VM would otherwise find none).
+    pub on_load: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// When set, `patch_data_drive_path` fails with this message (a claim that cannot patch).
+    pub patch_drive_error: Option<String>,
 }
 
 impl Default for MockVmm {
@@ -213,6 +218,8 @@ impl MockVmm {
             snapshot_files: None,
             load_snapshot_error: None,
             on_snapshot: None,
+            patch_drive_error: None,
+            on_load: None,
         }
     }
 
@@ -225,6 +232,8 @@ impl MockVmm {
             snapshot_files: None,
             load_snapshot_error: None,
             on_snapshot: None,
+            patch_drive_error: None,
+            on_load: None,
         }
     }
 
@@ -371,6 +380,9 @@ impl Vmm for MockVmm {
         if let Some(ref err) = self.load_snapshot_error {
             return Err(VamCoreError::InvalidConfig(err.clone()));
         }
+        if let Some(hook) = &self.on_load {
+            hook();
+        }
         Ok(())
     }
 
@@ -384,6 +396,9 @@ impl Vmm for MockVmm {
             drive_id,
             path_on_host.display()
         ));
+        if let Some(err) = &self.patch_drive_error {
+            return Err(VamCoreError::InvalidConfig(err.clone()));
+        }
         Ok(())
     }
 

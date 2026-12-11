@@ -1325,14 +1325,18 @@ fn install_fake_golden_snapshot_of(
 }
 
 async fn mock_vsock_guest_for_restore(vsock_base: String) {
+    let _ = std::fs::remove_file(&vsock_base);
+    let listener = tokio::net::UnixListener::bind(&vsock_base).expect("bind mux uds");
+    serve_restore_guest(listener).await;
+}
+
+/// The guest side of one reseed on `listener`.
+async fn serve_restore_guest(listener: tokio::net::UnixListener) {
     use prost::Message;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-    use tokio::net::UnixListener;
     use vam_spec::v1::{ResumeFromSnapshotRequest, ResumeFromSnapshotResponse, VsockEnvelope};
     use vam_vsock::frame::{Frame, FrameType};
 
-    let _ = std::fs::remove_file(&vsock_base);
-    let listener = UnixListener::bind(&vsock_base).expect("bind mux uds");
     let (mut stream, _) = listener.accept().await.expect("mux accept");
 
     let mut reader = BufReader::new(&mut stream);
@@ -6030,6 +6034,472 @@ async fn a_session_takes_a_pool_slot_when_the_node_is_full() {
     // Exactly one pooled VM went; the other stays.
     assert_eq!(pool.len(), 1);
     assert_eq!(count_of(&pool_history, "shutdown"), 1);
+
+    drop(manager);
+    manager_handle.await.unwrap();
+    let pool_drain = pool.clone();
+    tokio::task::spawn_blocking(move || pool_drain.drain_all("test"))
+        .await
+        .unwrap();
+}
+
+// ---- SU4: a run claims a pooled VM (SU-R32, R33, R35) ----
+
+/// A manager over `allocator` whose factory hands out `MockVmm`s sharing `history`. The first
+/// handle made fails `patch_data_drive_path` when `patch_fails` is set (the claim's); the
+/// first is pid 12345 and each later one the test process's pid, as `golden_manager` does.
+fn claim_manager(
+    store: Arc<SqliteWorkflowStore>,
+    allocator: Arc<CidAllocator>,
+    history: Arc<std::sync::Mutex<Vec<String>>>,
+    patch_fails: bool,
+) -> (SessionManager, tokio::task::JoinHandle<()>) {
+    claim_manager_with_guest(store, allocator, history, patch_fails, None)
+}
+
+/// [`claim_manager`] whose golden restores bind a guest on `guest_vm_id`'s mux socket when they
+/// load the snapshot.
+fn claim_manager_with_guest(
+    store: Arc<SqliteWorkflowStore>,
+    allocator: Arc<CidAllocator>,
+    history: Arc<std::sync::Mutex<Vec<String>>>,
+    patch_fails: bool,
+    guest_vm_id: Option<Arc<std::sync::Mutex<String>>>,
+) -> (SessionManager, tokio::task::JoinHandle<()>) {
+    let made = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let vmm_factory: VmmFactory = Arc::new(move |_, _| {
+        let mut vmm = MockVmm::with_shared_history(history.clone());
+        let nth = made.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if nth > 0 {
+            vmm.pid = Some(std::process::id());
+        }
+        if patch_fails && nth == 0 {
+            vmm.patch_drive_error = Some("simulated patch failure".to_string());
+        }
+        if let (Some(vm_id), true) = (guest_vm_id.clone(), nth > 0) {
+            let handle = tokio::runtime::Handle::current();
+            vmm.on_load = Some(Arc::new(move || {
+                let path = format!("/tmp/vam-vsock-{}.socket", vm_id.lock().unwrap());
+                let _ = std::fs::remove_file(&path);
+                let listener = std::os::unix::net::UnixListener::bind(&path).expect("bind mux");
+                listener.set_nonblocking(true).unwrap();
+                handle.spawn(async move {
+                    serve_restore_guest(tokio::net::UnixListener::from_std(listener).unwrap()).await
+                });
+            }));
+        }
+        Box::new(vmm)
+    });
+    let (manager, cmd_rx) =
+        SessionManager::new(store.clone(), allocator.clone(), vmm_factory.clone());
+    let (workspace_manager, catalog_cache) = drive9_runtime().expect("drive9");
+    let handle = tokio::spawn(run_manager_loop(
+        store.clone(),
+        SecretsVault::for_tests(store),
+        allocator,
+        vmm_factory,
+        workspace_manager,
+        catalog_cache,
+        Arc::new(NetResourcePool::for_tests()),
+        cmd_rx,
+        vam_telemetry::TelemetryCapture::default(),
+    ));
+    (manager, handle)
+}
+
+/// A pool factory whose first VM is pid 12345 and later ones the test process's pid, so claimed
+/// sessions can each record a pid of their own.
+fn distinct_pid_pool_factory(history: Arc<std::sync::Mutex<Vec<String>>>) -> VmmFactory {
+    let made = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    Arc::new(move |_, _| {
+        let mut vmm = MockVmm::with_shared_history(history.clone());
+        if made.fetch_add(1, std::sync::atomic::Ordering::SeqCst) > 0 {
+            vmm.pid = Some(std::process::id());
+        }
+        Box::new(vmm)
+    })
+}
+
+/// The `session.booted` paths recorded for `session_id`.
+fn session_boot_paths(store: &SqliteWorkflowStore, session_id: &str) -> Vec<String> {
+    store
+        .read_outbox_for_run(session_id, 0)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.event_type == "vam.v1.session.booted")
+        .map(|e| {
+            let compact = e.payload.replace([' ', '\n'], "");
+            ["suspended", "restore", "warm-pool", "cold"]
+                .into_iter()
+                .find(|p| compact.contains(&format!("\"bootPath\":\"{p}\"")))
+                .unwrap_or("?")
+                .to_string()
+        })
+        .collect()
+}
+
+async fn wait_for_pool(pool: &Arc<vam_orchestrator::warm_pool::WarmPool>, len: usize) {
+    for _ in 0..200 {
+        if pool.len() == len {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    panic!("the pool never reached {len} VMs (has {})", pool.len());
+}
+
+/// Binds a mock guest on the vsock mux of `vm_id`, as the pooled or restored guest.
+fn spawn_guest_for(vm_id: &str) {
+    let path = format!("/tmp/vam-vsock-{vm_id}.socket");
+    for port in 52..=55 {
+        let _ = std::fs::remove_file(format!("{path}_{port}"));
+    }
+    tokio::spawn(mock_vsock_guest_for_restore(path));
+}
+
+/// One run's claim and boot, as `POST /v1/runs` does it: take a pooled VM of the default key (its
+/// session id becomes the run's), else a fresh id, then create the session.
+async fn start_claiming_run(
+    manager: &SessionManager,
+    store: &SqliteWorkflowStore,
+    key: &str,
+    label: &str,
+) -> String {
+    let claim = manager.claim_pooled_vm(key);
+    let session_id = match &claim {
+        Some(claim) => claim.session_id().to_string(),
+        None => format!("sess-run-{label}"),
+    };
+    let vm_id = format!("vm-{session_id}");
+    spawn_guest_for(&vm_id);
+    store
+        .create_session_with_owner(
+            &session_id,
+            Some(&format!("run-session-{label}")),
+            &vm_id,
+            &format!("workspace-{label}"),
+            "default",
+            "local",
+        )
+        .ok();
+    manager
+        .create_session_with_claim(
+            session_id.clone(),
+            Some(format!("run-session-{label}")),
+            vm_id,
+            format!("workspace-{label}"),
+            "default".to_string(),
+            None,
+            claim,
+        )
+        .await
+        .unwrap();
+    session_id
+}
+
+/// SU-R32: with two pooled VMs two runs at once take one each; with one, the second takes none
+/// and restores from the golden snapshot. A claim patches and resumes the pooled VM (no second
+/// spawn or load for that session), boots with `warm-pool`, records the VMM's pid and slot, and
+/// the pool fills a replacement.
+#[tokio::test]
+async fn two_runs_at_once_take_two_pool_vms_or_one_and_a_restore() {
+    let _env = HERMETIC_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _state = isolate_state();
+    let drive9_guard = tempfile::tempdir().expect("drive9 temp");
+    let drive9 = drive9_guard.path().to_path_buf();
+    std::env::set_var("VAM_DRIVE9_ROOT", &drive9);
+    std::env::set_var("VAM_SNAPSHOT_RESTORE", "1");
+    std::env::remove_var("VAM_GOLDEN_GEOMETRY");
+    install_fake_golden_snapshot(&drive9);
+    let key = vam_orchestrator::golden::default_golden_key().expect("golden key");
+
+    for (pooled, claims, restores) in [(2usize, 2usize, 0usize), (1, 1, 1)] {
+        let allocator = Arc::new(CidAllocator::default());
+        let pool_history = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let pool = vam_orchestrator::warm_pool::WarmPool::start(
+            allocator.clone(),
+            distinct_pid_pool_factory(pool_history.clone()),
+            drive9.clone(),
+            pooled,
+            false,
+        );
+        let tick = pool.clone();
+        tokio::task::spawn_blocking(move || tick.tick())
+            .await
+            .unwrap();
+        assert_eq!(pool.len(), pooled);
+        let pooled_ids = pool.session_ids();
+        let spawns_before = count_of(&pool_history, "spawn");
+
+        let store = Arc::new(SqliteWorkflowStore::in_memory().unwrap());
+        let history = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (manager, manager_handle) =
+            claim_manager(store.clone(), allocator.clone(), history.clone(), false);
+
+        // Both runs take their claim at once: exactly `claims` get a pooled VM, never the same.
+        let (a, b) = tokio::join!(async { manager.claim_pooled_vm(&key) }, async {
+            manager.claim_pooled_vm(&key)
+        });
+        let taken: Vec<_> = [a, b].into_iter().flatten().collect();
+        assert_eq!(taken.len(), claims, "{pooled} pooled");
+        let mut ids: Vec<String> = taken.iter().map(|c| c.session_id().to_string()).collect();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), claims);
+        assert!(ids.iter().all(|id| pooled_ids.contains(id)));
+        let slots: Vec<u32> = taken.iter().map(|c| c.vm().unwrap().slot).collect();
+
+        let mut sessions = Vec::new();
+        let mut claims_iter = taken.into_iter();
+        for n in 0..2 {
+            let claim = claims_iter.next();
+            let session_id = match &claim {
+                Some(c) => c.session_id().to_string(),
+                None => format!("sess-run-restore-{pooled}-{n}"),
+            };
+            let vm_id = format!("vm-{session_id}");
+            spawn_guest_for(&vm_id);
+            manager
+                .create_session_with_claim(
+                    session_id.clone(),
+                    None,
+                    vm_id,
+                    format!("workspace-claim-{pooled}-{n}"),
+                    "default".to_string(),
+                    None,
+                    claim,
+                )
+                .await
+                .unwrap();
+            sessions.push(session_id);
+        }
+
+        let mut warm = 0;
+        let mut restored = 0;
+        for session_id in &sessions {
+            let record = store.load_session(session_id).unwrap();
+            assert_eq!(record.observed_state, ObservedState::Running);
+            let paths = session_boot_paths(&store, session_id);
+            if paths == ["warm-pool"] {
+                warm += 1;
+                // The session runs on the pooled VM's slot and pid.
+                assert!(slots.contains(&record.guest_cid.expect("slot recorded")));
+                assert!(pooled_ids.contains(session_id));
+            } else {
+                assert_eq!(paths, ["restore"], "{session_id}");
+                restored += 1;
+            }
+        }
+        assert_eq!((warm, restored), (claims, restores));
+
+        {
+            let hist = history.lock().unwrap();
+            // The claims patched and resumed; the pooled VMs were not spawned or loaded again.
+            assert_eq!(
+                hist.iter()
+                    .filter(|h| h.starts_with("patch_data_drive:"))
+                    .count(),
+                claims + restores,
+                "{hist:?}"
+            );
+            assert_eq!(
+                hist.iter().filter(|h| *h == "resume").count(),
+                claims + restores
+            );
+            assert_eq!(
+                hist.iter()
+                    .filter(|h| h.starts_with("load_snapshot:"))
+                    .count(),
+                restores,
+                "only a restore loads: {hist:?}"
+            );
+            assert_eq!(hist.iter().filter(|h| *h == "spawn").count(), restores);
+            assert!(
+                hist.iter().any(|h| h.starts_with("adopt:")),
+                "the claim acts on the pooled VMM through an adopted handle: {hist:?}"
+            );
+        }
+
+        // One replacement per claim, in the background.
+        wait_for_pool(&pool, pooled).await;
+        assert_eq!(count_of(&pool_history, "spawn"), spawns_before + claims);
+
+        drop(manager);
+        manager_handle.await.unwrap();
+        let pool_drain = pool.clone();
+        tokio::task::spawn_blocking(move || pool_drain.drain_all("test"))
+            .await
+            .unwrap();
+    }
+}
+
+/// SU-R33: a claim whose patch fails kills the pooled VM and boots the same session under the
+/// same id by today's golden restore; the run does not fail.
+#[tokio::test]
+async fn a_failed_claim_boots_as_today() {
+    let _env = HERMETIC_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _state = isolate_state();
+    let drive9_guard = tempfile::tempdir().expect("drive9 temp");
+    let drive9 = drive9_guard.path().to_path_buf();
+    std::env::set_var("VAM_DRIVE9_ROOT", &drive9);
+    std::env::set_var("VAM_SNAPSHOT_RESTORE", "1");
+    std::env::remove_var("VAM_GOLDEN_GEOMETRY");
+    install_fake_golden_snapshot(&drive9);
+    let key = vam_orchestrator::golden::default_golden_key().expect("golden key");
+
+    let allocator = Arc::new(CidAllocator::default());
+    let pool_history = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let pool = vam_orchestrator::warm_pool::WarmPool::start(
+        allocator.clone(),
+        pool_factory(pool_history.clone()),
+        drive9.clone(),
+        1,
+        false,
+    );
+    let tick = pool.clone();
+    tokio::task::spawn_blocking(move || tick.tick())
+        .await
+        .unwrap();
+    assert_eq!(pool.len(), 1);
+
+    let store = Arc::new(SqliteWorkflowStore::in_memory().unwrap());
+    let history = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let guest_vm = Arc::new(std::sync::Mutex::new(String::new()));
+    let (manager, manager_handle) = claim_manager_with_guest(
+        store.clone(),
+        allocator.clone(),
+        history.clone(),
+        true,
+        Some(guest_vm.clone()),
+    );
+    let claim = manager.claim_pooled_vm(&key).expect("a pooled VM");
+    let session_id = claim.session_id().to_string();
+    let pooled_slot = claim.vm().unwrap().slot;
+    let vm_id = format!("vm-{session_id}");
+    // The pooled VM is killed with its socket, so the guest of the restore that follows binds
+    // when that restore loads the snapshot.
+    *guest_vm.lock().unwrap() = vm_id.clone();
+    manager
+        .create_session_with_claim(
+            session_id.clone(),
+            None,
+            vm_id,
+            "workspace-failed-claim".into(),
+            "default".into(),
+            None,
+            Some(claim),
+        )
+        .await
+        .expect("the run does not fail because of the pool");
+
+    let record = store.load_session(&session_id).unwrap();
+    assert_eq!(record.observed_state, ObservedState::Running);
+    assert_eq!(session_boot_paths(&store, &session_id), ["restore"]);
+    // The pooled VM was killed (its slot stays with the session), and the session loaded the
+    // golden snapshot itself.
+    assert_eq!(count_of(&pool_history, "shutdown"), 1);
+    assert_eq!(record.guest_cid, Some(pooled_slot));
+    assert!(allocator.is_allocated(pooled_slot));
+    {
+        let hist = history.lock().unwrap();
+        assert!(hist.iter().any(|h| h.starts_with("patch_data_drive:")));
+        assert_eq!(
+            hist.iter()
+                .filter(|h| h.starts_with("load_snapshot:"))
+                .count(),
+            1,
+            "the restore after the failed claim: {hist:?}"
+        );
+    }
+    // The pool filled a replacement on a slot of its own.
+    wait_for_pool(&pool, 1).await;
+    assert!(!pool.session_ids().contains(&session_id));
+
+    drop(manager);
+    manager_handle.await.unwrap();
+    let pool_drain = pool.clone();
+    tokio::task::spawn_blocking(move || pool_drain.drain_all("test"))
+        .await
+        .unwrap();
+}
+
+/// SU-R35: a pooled VM loaded with dirty-page tracking, claimed with suspend on, remembers the
+/// golden key and memory file it mapped, so the session parks as a diff. When the memory file is
+/// not the one the VM loaded, the claim falls back and the session restores as today.
+#[tokio::test]
+async fn a_pool_vm_claimed_with_suspend_on_parks_as_a_diff() {
+    let _env = HERMETIC_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _state = isolate_state();
+    let drive9_guard = tempfile::tempdir().expect("drive9 temp");
+    let drive9 = drive9_guard.path().to_path_buf();
+    std::env::set_var("VAM_DRIVE9_ROOT", &drive9);
+    std::env::set_var("VAM_SNAPSHOT_RESTORE", "1");
+    std::env::remove_var("VAM_GOLDEN_GEOMETRY");
+    install_fake_golden_snapshot(&drive9);
+    let key = vam_orchestrator::golden::default_golden_key().expect("golden key");
+    let golden_paths = vam_orchestrator::golden::golden_paths_for_key(
+        &vam_orchestrator::golden::golden_root(&drive9),
+        &key,
+    );
+
+    let allocator = Arc::new(CidAllocator::default());
+    let pool_history = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let pool = vam_orchestrator::warm_pool::WarmPool::start(
+        allocator.clone(),
+        pool_factory(pool_history.clone()),
+        drive9.clone(),
+        1,
+        true,
+    );
+    let tick = pool.clone();
+    tokio::task::spawn_blocking(move || tick.tick())
+        .await
+        .unwrap();
+    assert_eq!(
+        count_of(&pool_history, "load_snapshot_track_dirty_pages"),
+        1
+    );
+    let identity = vam_orchestrator::golden::memory_identity(&golden_paths).unwrap();
+
+    let store = Arc::new(SqliteWorkflowStore::in_memory().unwrap());
+    store.set_suspend_config(suspend_config(true, 86_400, u64::MAX));
+    let history = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let guest_vm = Arc::new(std::sync::Mutex::new(String::new()));
+    let (manager, manager_handle) = claim_manager_with_guest(
+        store.clone(),
+        allocator.clone(),
+        history.clone(),
+        false,
+        Some(guest_vm.clone()),
+    );
+    *guest_vm.lock().unwrap() = format!("vm-{}", pool.session_ids()[0]);
+
+    // The identity still matches: warm-pool boot, remembered as a diff base.
+    let session_id = start_claiming_run(&manager, &store, &key, "diff-match").await;
+    assert_eq!(session_boot_paths(&store, &session_id), ["warm-pool"]);
+    assert_eq!(
+        store.dirty_tracking_base(&session_id),
+        Some(vam_orchestrator::suspend::diff_base_text(&key, &identity))
+    );
+    wait_for_pool(&pool, 1).await;
+
+    // The memory file changed since the pooled VM loaded it (a re-bake): the claim falls back.
+    std::fs::write(&golden_paths.vm_mem, b"a different memory file, re-baked").unwrap();
+    let new_identity = vam_orchestrator::golden::memory_identity(&golden_paths).unwrap();
+    assert_ne!(new_identity, identity);
+    let shutdowns = count_of(&pool_history, "shutdown");
+    *guest_vm.lock().unwrap() = format!("vm-{}", pool.session_ids()[0]);
+    let session_id = start_claiming_run(&manager, &store, &key, "diff-changed").await;
+    assert_eq!(session_boot_paths(&store, &session_id), ["restore"]);
+    assert_eq!(count_of(&pool_history, "shutdown"), shutdowns + 1);
+    // The restore that followed tracked the new file, as SU3 does.
+    assert_eq!(
+        store.dirty_tracking_base(&session_id),
+        Some(vam_orchestrator::suspend::diff_base_text(
+            &key,
+            &new_identity
+        ))
+    );
 
     drop(manager);
     manager_handle.await.unwrap();

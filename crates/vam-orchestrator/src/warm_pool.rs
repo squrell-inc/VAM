@@ -7,8 +7,10 @@
 //! slot of its own and a lease on its golden key. It has no workspace drive patched in, no
 //! identity, and it is never resumed or reseeded. Off unless `VAMD_WARM_POOL` is above 0.
 //!
-//! This file fills and drains the pool (SU-R31, R34). Nothing takes a pooled VM yet: a claim
-//! (SU-R32, R33, R35) is [`WarmPool::take`]'s job, and the entries carry what it needs.
+//! This file fills and drains the pool (SU-R31, R34) and hands a VM to a run (SU-R32): a run
+//! started through `POST /v1/runs` takes one with [`WarmPool::claim`], uses its session id, and
+//! the create path patches the run's drive into it, resumes and reseeds it. A [`PoolClaim`] kills
+//! the VM when it is dropped unused, so no early return leaves a VM and a slot behind.
 //!
 //! **Ownership of the VMM.** A pooled VM runs as its own process. Once it is loaded the pool
 //! detaches its handle and drops it, keeping only the pid, so dropping a handle never kills a
@@ -76,6 +78,60 @@ pub struct PooledVm {
     /// Holds the golden snapshot against eviction while the VM maps it.
     pub lease: GoldenLease,
     pub created_at: std::time::Instant,
+}
+
+/// A pooled VM taken for a run (SU-R32). Whoever holds it owns the VM, its slot and its lease;
+/// dropped unused it stops the VM, so a run that fails before it boots leaves nothing behind.
+pub struct PoolClaim {
+    pool: Arc<WarmPool>,
+    vm: Option<PooledVm>,
+    /// The session took the slot over: stopping the VM leaves the slot to the session.
+    slot_with_session: bool,
+    /// The session row names the VMM: its teardown owns the process from here.
+    recorded: bool,
+}
+
+impl PoolClaim {
+    /// The session id of the pooled VM, which the run uses.
+    pub fn session_id(&self) -> &str {
+        self.vm.as_ref().map_or("", |v| v.session_id.as_str())
+    }
+
+    /// The claimed VM, unless it was stopped already.
+    pub fn vm(&self) -> Option<&PooledVm> {
+        self.vm.as_ref()
+    }
+
+    /// The session now owns the VM's slot and frees it itself.
+    pub fn hand_slot_to_session(&mut self) {
+        self.slot_with_session = true;
+    }
+
+    /// The session row records the VMM's pid; dropping the claim no longer stops the VM.
+    pub fn mark_recorded(&mut self) {
+        self.recorded = true;
+    }
+
+    /// The pool the VM came from.
+    pub fn pool(&self) -> &Arc<WarmPool> {
+        &self.pool
+    }
+
+    /// Stops the VM now, if it is still there (blocking). Its slot is freed unless the session
+    /// took it over.
+    pub fn stop(&mut self, why: &str) {
+        if let Some(vm) = self.vm.take() {
+            self.pool.kill_vm(vm, why, !self.slot_with_session);
+        }
+    }
+}
+
+impl Drop for PoolClaim {
+    fn drop(&mut self) {
+        if !self.recorded {
+            self.stop("a claim was dropped unused");
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -352,14 +408,30 @@ impl WarmPool {
         })
     }
 
-    /// Takes one pooled VM out of the pool, for a claim (SU-R32, PR B). The caller owns it:
-    /// its slot and lease go with it.
+    /// Takes one pooled VM out of the pool. The caller owns it: its slot and lease go with it.
     pub fn take(&self) -> Option<PooledVm> {
         let vm = lock(&self.entries).pop();
         if vm.is_some() {
             self.write_state();
         }
         vm
+    }
+
+    /// Takes one pooled VM of golden key `key` for a run, atomically: two runs never get the
+    /// same VM. `None` when none of that key is ready (SU-R32).
+    pub fn claim(self: &Arc<Self>, key: &str) -> Option<PoolClaim> {
+        let vm = {
+            let mut entries = lock(&self.entries);
+            let at = entries.iter().rposition(|e| e.golden_key == key)?;
+            entries.remove(at)
+        };
+        self.write_state();
+        Some(PoolClaim {
+            pool: self.clone(),
+            vm: Some(vm),
+            slot_with_session: false,
+            recorded: false,
+        })
     }
 
     /// Stops one pooled VM and frees its slot and lease. Returns whether one was there. Blocking.
@@ -382,6 +454,12 @@ impl WarmPool {
 
     /// Stops a pooled VM and frees its slot and lease.
     pub fn kill(&self, vm: PooledVm, why: &str) {
+        self.kill_vm(vm, why, true);
+    }
+
+    /// [`Self::kill`], leaving the slot to its new owner when `free_slot` is false (a session
+    /// that took the slot over and boots again on it).
+    fn kill_vm(&self, vm: PooledVm, why: &str, free_slot: bool) {
         eprintln!("[pool] draining {}: {why}", vm.session_id);
         let mut vmm = crate::manager::adopted_vmm(&self.vmm_factory, &vm.vm_id, vm.slot, vm.pid);
         if let Err(e) = vmm.shutdown() {
@@ -390,8 +468,21 @@ impl WarmPool {
         // Stopped once, on purpose: the handle's drop must not signal the pid again.
         vmm.detach();
         let _ = std::fs::remove_file(vam_core::jail::vsock_uds_path(&vm.vm_id));
-        self.allocator.release(vm.slot);
+        if free_slot {
+            self.allocator.release(vm.slot);
+        }
         // `vm.lease` drops here, releasing the golden snapshot.
+    }
+
+    /// Fills the pool again in the background (after a claim). A pass in progress makes this one
+    /// wait for it, so two never overfill.
+    pub fn refill_in_background(self: &Arc<Self>) {
+        let pool = self.clone();
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn_blocking(move || pool.tick());
+        } else {
+            std::thread::spawn(move || pool.tick());
+        }
     }
 
     /// Writes the ids, pids and start times of the pooled VMs, for the next start's cleanup.

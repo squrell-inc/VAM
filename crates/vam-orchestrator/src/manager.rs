@@ -126,6 +126,8 @@ struct SuspendedBoot {
 enum RestoreSource {
     Suspended(Box<SuspendedBoot>),
     Golden(Box<crate::golden::GoldenRestoreCandidate>),
+    /// A paused VM of the warm pool, loaded ahead of time under this session's id (SU-R32).
+    Pool(Box<crate::warm_pool::PoolClaim>),
 }
 
 impl RestoreSource {
@@ -134,6 +136,7 @@ impl RestoreSource {
         match self {
             RestoreSource::Suspended(_) => "suspended",
             RestoreSource::Golden(_) => "restore",
+            RestoreSource::Pool(_) => "warm-pool",
         }
     }
 }
@@ -1379,6 +1382,8 @@ pub enum ManagerCommand {
         workspace_id: String,
         storage_profile_id: String,
         timer: Option<SharedPhaseTimer>,
+        /// A pooled VM the run claimed (SU-R32); `None` for every other session.
+        pool_claim: Option<crate::warm_pool::PoolClaim>,
         reply: oneshot::Sender<Result<(), OrchestratorError>>,
     },
     TerminateSession {
@@ -1441,16 +1446,35 @@ pub enum ManagerCommand {
 #[derive(Clone)]
 pub struct SessionManager {
     cmd_tx: mpsc::Sender<ManagerCommand>,
+    cid_allocator: Arc<CidAllocator>,
 }
 
 impl SessionManager {
     pub fn new(
         _store: Arc<SqliteWorkflowStore>,
-        _cid_allocator: Arc<CidAllocator>,
+        cid_allocator: Arc<CidAllocator>,
         _vmm_factory: VmmFactory,
     ) -> (Self, mpsc::Receiver<ManagerCommand>) {
         let (cmd_tx, cmd_rx) = mpsc::channel(100);
-        (Self { cmd_tx }, cmd_rx)
+        (
+            Self {
+                cmd_tx,
+                cid_allocator,
+            },
+            cmd_rx,
+        )
+    }
+
+    /// Whether this node keeps a warm pool.
+    pub fn has_warm_pool(&self) -> bool {
+        crate::warm_pool::pool_for(&self.cid_allocator).is_some()
+    }
+
+    /// Takes one pooled VM of golden key `key` for a run about to start (SU-R32), atomically.
+    /// The run then uses [`PoolClaim::session_id`](crate::warm_pool::PoolClaim) and passes the
+    /// claim to [`Self::create_session_with_claim`].
+    pub fn claim_pooled_vm(&self, key: &str) -> Option<crate::warm_pool::PoolClaim> {
+        crate::warm_pool::pool_for(&self.cid_allocator)?.claim(key)
     }
 
     pub async fn create_session(
@@ -1462,6 +1486,32 @@ impl SessionManager {
         storage_profile_id: String,
         timer: Option<SharedPhaseTimer>,
     ) -> Result<(), OrchestratorError> {
+        self.create_session_with_claim(
+            session_id,
+            idempotency_key,
+            vm_id,
+            workspace_id,
+            storage_profile_id,
+            timer,
+            None,
+        )
+        .await
+    }
+
+    /// [`Self::create_session`] for a run that claimed a pooled VM: `session_id` is the claim's.
+    /// The claim is used when the session's golden key is the VM's; otherwise, or when the claim
+    /// fails, the VM is stopped and the session boots as it would without a pool (SU-R33).
+    #[allow(clippy::too_many_arguments)] // the create call's inputs plus the claim
+    pub async fn create_session_with_claim(
+        &self,
+        session_id: String,
+        idempotency_key: Option<String>,
+        vm_id: String,
+        workspace_id: String,
+        storage_profile_id: String,
+        timer: Option<SharedPhaseTimer>,
+        pool_claim: Option<crate::warm_pool::PoolClaim>,
+    ) -> Result<(), OrchestratorError> {
         let (reply, rx) = oneshot::channel();
         self.cmd_tx
             .send(ManagerCommand::CreateSession {
@@ -1471,6 +1521,7 @@ impl SessionManager {
                 workspace_id,
                 storage_profile_id,
                 timer,
+                pool_claim,
                 reply,
             })
             .await
@@ -1700,6 +1751,7 @@ pub async fn run_manager_loop(
                 workspace_id,
                 storage_profile_id,
                 timer,
+                pool_claim,
                 reply,
             } => {
                 let res = handle_create_session(
@@ -1717,6 +1769,7 @@ pub async fn run_manager_loop(
                     storage_profile_id,
                     timer,
                     telemetry_capture,
+                    pool_claim,
                 )
                 .await;
                 let _ = reply.send(res);
@@ -1883,6 +1936,7 @@ async fn handle_create_session(
     storage_profile_id: String,
     timer: Option<SharedPhaseTimer>,
     telemetry_capture: vam_telemetry::TelemetryCapture,
+    mut pool_claim: Option<crate::warm_pool::PoolClaim>,
 ) -> Result<(), OrchestratorError> {
     let boot_start_instant = std::time::Instant::now();
     // 1. Commit row to DB first (CREATING state). Satisfies O05 (durable before physical).
@@ -2338,19 +2392,56 @@ async fn handle_create_session(
     let golden_lease = golden_candidate
         .as_ref()
         .map(|g| crate::golden::lease(&g.meta.key));
-    let allocated = match cid_allocator.allocate() {
-        Ok(cid) => Ok(cid),
-        Err(first) => {
-            // SU-R34: a node with no free slot gives up one pooled VM, then tries once more.
-            let a = cid_allocator.clone();
-            let freed = crate::warm_pool::pool_for(&cid_allocator).is_some()
-                && tokio::task::spawn_blocking(move || crate::warm_pool::free_one_slot(&a))
-                    .await
-                    .unwrap_or(false);
-            if freed {
-                cid_allocator.allocate()
-            } else {
-                Err(first)
+    // A pooled VM the run claimed (SU-R32) is used when this session boots from the golden
+    // snapshot the VM was loaded from. Any other case stops it before anything else boots under
+    // the same id (SU-R33): a session that resumes its own snapshot, boots cold, or needs another
+    // golden key.
+    let pool_refill = pool_claim.as_ref().map(|claim| claim.pool().clone());
+    let unusable = pool_claim
+        .as_ref()
+        .and_then(|claim| match (&golden_candidate, claim.vm()) {
+            _ if suspended_boot.is_some() => Some("the run resumes from a snapshot".to_string()),
+            (_, None) => Some("the pooled VM is gone".to_string()),
+            (_, Some(vm)) if vm.session_id != session_id => {
+                Some("the claim is for another session".to_string())
+            }
+            (None, _) => Some("the run does not boot from a golden snapshot".to_string()),
+            (Some(golden), Some(vm)) if golden.meta.key != vm.golden_key => {
+                Some("the run needs another golden snapshot".to_string())
+            }
+            _ => None,
+        });
+    if let Some(reason) = unusable {
+        if let Some(mut claim) = pool_claim.take() {
+            eprintln!("[pool] claim fell back: {reason}");
+            tokio::task::spawn_blocking(move || claim.stop(&format!("claim fell back: {reason}")))
+                .await
+                .map_err(|_| OrchestratorError::Core("Tokio task panic".to_string()))?;
+            if let Some(pool) = &pool_refill {
+                pool.refill_in_background();
+            }
+        }
+    }
+    let allocated = if let Some(claim) = pool_claim.as_mut() {
+        // The pooled VM's slot is the session's: no second one is taken.
+        let slot = claim.vm().map(|vm| vm.slot);
+        claim.hand_slot_to_session();
+        slot.ok_or_else(|| vam_core::VamCoreError::InvalidConfig("pooled VM is gone".into()))
+    } else {
+        match cid_allocator.allocate() {
+            Ok(cid) => Ok(cid),
+            Err(first) => {
+                // SU-R34: a node with no free slot gives up one pooled VM, then tries once more.
+                let a = cid_allocator.clone();
+                let freed = crate::warm_pool::pool_for(&cid_allocator).is_some()
+                    && tokio::task::spawn_blocking(move || crate::warm_pool::free_one_slot(&a))
+                        .await
+                        .unwrap_or(false);
+                if freed {
+                    cid_allocator.allocate()
+                } else {
+                    Err(first)
+                }
             }
         }
     };
@@ -2584,8 +2675,10 @@ async fn handle_create_session(
         .is_some_and(|config| config.settings.enabled);
     let mut golden_lease = golden_lease;
     loop {
-        let source = if let Some(boot) = suspended_left.take() {
+        let mut source = if let Some(boot) = suspended_left.take() {
             RestoreSource::Suspended(Box::new(boot))
+        } else if let Some(claim) = pool_claim.take() {
+            RestoreSource::Pool(Box::new(claim))
         } else if let Some(golden) = golden_left.take() {
             RestoreSource::Golden(Box::new(golden))
         } else {
@@ -2613,7 +2706,7 @@ async fn handle_create_session(
             }
             _ => None,
         };
-        let restore_res: Result<(), OrchestratorError> = match &source {
+        let restore_res: Result<(), OrchestratorError> = match &mut source {
             RestoreSource::Golden(golden) => {
                 let golden_clone = (**golden).clone();
                 let lease = golden_lease.take();
@@ -2633,6 +2726,57 @@ async fn handle_create_session(
                 .await
                 .map_err(|_| OrchestratorError::Core("Tokio task panic".to_string()))
                 .and_then(|r| r)
+            }
+            RestoreSource::Pool(claim) => {
+                // SU-R32: the VM is loaded and paused already. Check it still maps the golden
+                // memory file it was loaded from when its pages are tracked (SU-R35), then patch
+                // the run's drive in and resume.
+                let claimed = claim.vm().map(|vm| {
+                    (
+                        vm.vm_id.clone(),
+                        vm.pid,
+                        vm.track_dirty_pages,
+                        vm.golden_identity.clone(),
+                    )
+                });
+                let golden_now = golden_candidate
+                    .as_ref()
+                    .and_then(|g| crate::golden::memory_identity(&g.paths));
+                let timer_pool = timer.clone();
+                tokio::task::spawn_blocking(move || -> Result<(), OrchestratorError> {
+                    let (pooled_vm_id, pid, tracked, identity) = claimed
+                        .ok_or_else(|| OrchestratorError::Core("pooled VM is gone".to_string()))?;
+                    if tracked && (identity.is_none() || identity != golden_now) {
+                        return Err(OrchestratorError::Core(
+                            "the golden memory file changed since the pooled VM loaded it"
+                                .to_string(),
+                        ));
+                    }
+                    let mut vmm = acting_vmm(&vmm_factory_restore, &pooled_vm_id, slot, pid);
+                    let mut steps: Vec<(&'static str, u128)> = Vec::new();
+                    let t = std::time::Instant::now();
+                    vmm.patch_data_drive_path("data0", &drive9_clone)
+                        .map_err(|e| OrchestratorError::Core(format!("claim patch drive: {e}")))?;
+                    steps.push(("snapshot_patch_drive", t.elapsed().as_micros()));
+                    let t = std::time::Instant::now();
+                    vmm.resume()
+                        .map_err(|e| OrchestratorError::Core(format!("claim resume: {e}")))?;
+                    steps.push(("snapshot_resume", t.elapsed().as_micros()));
+                    merge_shared(&timer_pool, steps);
+                    // The row names the VMM the pool started: pause, snapshot and stop reach
+                    // it through adopted handles, as for a golden restore.
+                    let start_time = if pid == 12345 {
+                        123456789_u64
+                    } else {
+                        crate::reconcile::get_process_start_time(pid)?
+                    };
+                    store_restore.record_vmm(&session_id_restore, pid, start_time, slot)?;
+                    Ok(())
+                })
+                .await
+                .map_err(|_| OrchestratorError::Core("Tokio task panic".to_string()))
+                .and_then(|r| r)
+                .inspect(|_| claim.mark_recorded())
             }
             RestoreSource::Suspended(boot) => {
                 // The kept disk becomes the session's data drive, unchanged; the image
@@ -2674,6 +2818,19 @@ async fn handle_create_session(
                     }
                 }
             }
+        };
+
+        // A pooled VM whose claim failed (patch, resume or the identity check) is stopped now,
+        // its jail and sockets with it, and this session boots under the same id as it would
+        // without a pool (SU-R33). Its slot stays with the session.
+        let restore_res = match (restore_res, &mut source) {
+            (Err(e), RestoreSource::Pool(claim)) => {
+                eprintln!("[pool] claim fell back: {e}");
+                claim.stop("claim fell back");
+                claim.pool().refill_in_background();
+                Err(e)
+            }
+            (res, _) => res,
         };
 
         // Why this source did not boot the session, when it did not.
@@ -2777,6 +2934,31 @@ async fn handle_create_session(
                                 &session_id,
                             );
                         }
+                        RestoreSource::Pool(claim) => {
+                            // SU-R35: the identity was checked against the one read before the
+                            // pooled load (so it is the file the VM maps); remember the base.
+                            if let (Some(vm), Some(golden)) = (claim.vm(), &golden_candidate) {
+                                if vm.track_dirty_pages {
+                                    if let Some(identity) = &vm.golden_identity {
+                                        store.note_dirty_tracking(
+                                            &session_id,
+                                            &crate::suspend::diff_base_text(
+                                                &golden.meta.key,
+                                                identity,
+                                            ),
+                                        );
+                                    }
+                                }
+                            }
+                            let elapsed_ms = boot_start_instant.elapsed().as_millis() as u64;
+                            let _ = vam_telemetry::report_slo_observation(
+                                vam_telemetry::SloTier::Restore,
+                                elapsed_ms,
+                                &session_id,
+                            );
+                            // One replacement, in the background (SU-R32).
+                            claim.pool().refill_in_background();
+                        }
                         RestoreSource::Suspended(boot) => {
                             // SU-R9: the run is on its own machine; the snapshot has done its
                             // work and goes, the session's unused image with it.
@@ -2793,10 +2975,18 @@ async fn handle_create_session(
                     "[orchestrator] snapshot reseed failed for session '{}': {} — falling back",
                     session_id, reseed_err
                 );
-                // Kill the restored VM before anything else boots (SU-R8).
-                let mut vmm = vmm_factory.clone()(&vm_id, cid);
-                let _ = vmm.shutdown();
+                // Kill the restored VM before anything else boots (SU-R8). A pooled VM is
+                // stopped through its pid, and its slot stays with this session.
+                if let RestoreSource::Pool(claim) = &mut source {
+                    eprintln!("[pool] claim fell back: guest reseed: {reseed_err}");
+                    claim.stop("claim fell back: the guest was not reseeded");
+                    claim.pool().refill_in_background();
+                } else {
+                    let mut vmm = vmm_factory.clone()(&vm_id, cid);
+                    let _ = vmm.shutdown();
+                }
                 match &source {
+                    RestoreSource::Pool(_) => None,
                     RestoreSource::Golden(_) => {
                         eprintln!(
                             "[orchestrator] session '{}' boot path: cold (restore failed: guest reseed: {})",
@@ -2810,6 +3000,7 @@ async fn handle_create_session(
                 }
             }
             Err(e) => match &source {
+                RestoreSource::Pool(_) => None,
                 RestoreSource::Golden(_) => {
                     eprintln!(
                         "[orchestrator] golden restore failed for session '{}': {} — cold boot fallback",
@@ -3503,6 +3694,7 @@ async fn handle_restore_session(
         storage_profile_id,
         None,
         telemetry_capture,
+        None,
     )
     .await
 }

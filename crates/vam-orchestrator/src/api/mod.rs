@@ -3112,6 +3112,7 @@ async fn run_lifecycle(
     owner_user_id: String,
     timer: Option<crate::timing::SharedPhaseTimer>,
     inbound_parent: Option<vam_telemetry::Traceparent>,
+    pool_claim: Option<crate::warm_pool::PoolClaim>,
 ) {
     let run_span = tracing::info_span!(
         "run",
@@ -3132,13 +3133,14 @@ async fn run_lifecycle(
     let boot_result = {
         let _boot_guard = boot_span.enter();
         manager
-            .create_session(
+            .create_session_with_claim(
                 session_id.clone(),
                 Some(format!("run-session-{}", spec_idem)),
                 vm_id,
                 workspace_id.clone(),
                 "default".to_string(),
                 timer.clone(),
+                pool_claim,
             )
             .await
     };

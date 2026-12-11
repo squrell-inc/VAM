@@ -42,11 +42,11 @@ Status: met
 
 **SU-R32.** WHEN a run started through `POST /v1/runs` needs a VM of the default golden key and a pooled VM is ready, THE SYSTEM SHALL take exactly one pooled VM atomically. The run's session uses the pooled session id. Its data drive is patched, the VM is resumed and reseeded with the run's identity and lease generation, the session boots with `session.booted` path `warm-pool`, and one replacement is filled in the background.
 Scenario: `a-run-starts-on-a-warm-pool-vm` (new, firecracker; nodeEnv `VAMD_WARM_POOL: "1"`; checks the boot path and that the run succeeds); hermetic test `two_runs_at_once_take_two_pool_vms_or_one_and_a_restore` (new)
-Status: pending
+Status: met
 
 **SU-R33.** WHEN a claim fails at any step (patch, resume or reseed), THE SYSTEM SHALL kill that pooled VM, free its slot and boot the same session by today's golden restore (or cold boot) under the same session id, and log `[pool] claim fell back: <reason>`. The run SHALL not fail because of the pool.
 Scenario: hermetic test `a_failed_claim_boots_as_today` (new)
-Status: pending
+Status: met
 
 **SU-R34.** WHEN the default golden key changes (re-bake or eviction), `VAMD_WARM_POOL` is lowered, the node shuts down, or a session needs a slot and none is free, THE SYSTEM SHALL kill pooled VMs (only as many as needed for a slot) and free their slots and leases. At vamd start, pooled VMs left by an earlier process SHALL be killed and their session ids SHALL never be used.
 Scenario: hermetic tests `the_pool_drains_on_a_new_golden_key` and `a_session_takes_a_pool_slot_when_the_node_is_full` (new)
@@ -54,11 +54,11 @@ Status: met
 
 **SU-R35.** WHEN `VAMD_SUSPEND=1`, a pooled VM SHALL load with `track_dirty_pages`, and the golden memory identity SHALL be read before its load and checked at claim, as SU-R26 and SU-R29 do for a golden restore. A claimed session then parks as a diff (SU-R27). WHEN the identity no longer matches at claim, the claim SHALL fall back (SU-R33).
 Scenario: hermetic test `a_pool_vm_claimed_with_suspend_on_parks_as_a_diff` (new)
-Status: pending
+Status: met
 
 **SU-R36.** WHEN the change ships, THE SYSTEM SHALL describe `VAMD_WARM_POOL` in `orchestrator/overview.md` (configuration), and say in `architecture/cold-start.md` what a pooled VM holds before a claim (no workspace, no identity, paused), what it costs (RAM and a slot each), and that it is off by default.
 Unproven: docs; `cargo run -p vam-e2e -- check` passes.
-Status: pending
+Status: met
 
 ## Spec changes
 

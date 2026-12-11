@@ -829,7 +829,13 @@ pub async fn start_run(
         .map(|v| vam_storage::WorkspaceAgentVersion::from_spec(v).label())
         .unwrap_or_default();
 
-    let session_id = format!("sess-run-{}", uuid_like());
+    // A warm-pool VM of the key this run would restore from, when the node keeps a pool (SU-R32):
+    // the run takes its session id, and the create path patches the run's drive into it.
+    let pool_claim = claim_pooled_vm(state, &agent);
+    let session_id = match &pool_claim {
+        Some(claim) => claim.session_id().to_string(),
+        None => format!("sess-run-{}", uuid_like()),
+    };
     state.store.persist_run_spec_with_origin(
         &run_id,
         &spec_json,
@@ -1012,6 +1018,7 @@ pub async fn start_run(
             owner_user_id,
             Some(phase_timer),
             inbound_parent,
+            pool_claim,
         )
         .await;
     });
@@ -1024,6 +1031,41 @@ pub async fn start_run(
         session_id,
         agent_version,
     })
+}
+
+/// Takes one warm-pool VM for a run whose machine is the node's default golden key (SU-R32).
+/// Only a key that equals the pooled VM's is claimed; any other image or size, or a node without
+/// a pool, claims nothing and the run boots as before.
+fn claim_pooled_vm(
+    state: &AppState,
+    agent: &vam_spec::v1::AgentSpec,
+) -> Option<crate::warm_pool::PoolClaim> {
+    if !state.manager.has_warm_pool() {
+        return None;
+    }
+    // The same image and size the session will be given below.
+    let (rootfs, vcpu, mem_mib) = match crate::node_base::resolve_run_image(&state.store, agent) {
+        Ok(Some(image)) => {
+            let request = agent
+                .resource_requirements
+                .as_ref()
+                .map(|r| (r.vcpu_count, r.memory_mib));
+            let size = crate::vm_size::SizeClasses::from_env()
+                .resolve_floor(request, crate::node_base::image_floor(&image));
+            let rootfs = crate::node_base::rootfs_of(&image)
+                .ok()?
+                .unwrap_or_else(crate::golden::resolve_rootfs_path);
+            (rootfs, size.size.vcpu, size.size.mem_mib)
+        }
+        Ok(None) => (
+            crate::golden::resolve_rootfs_path(),
+            crate::golden::GOLDEN_VCPU,
+            crate::golden::GOLDEN_MEM_MIB,
+        ),
+        Err(_) => return None,
+    };
+    let key = crate::golden::golden_key_for(&rootfs, vcpu, mem_mib).ok()?;
+    state.manager.claim_pooled_vm(&key)
 }
 
 #[cfg(test)]
