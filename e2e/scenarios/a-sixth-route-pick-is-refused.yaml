@@ -33,5 +33,4 @@ mock:
         - { name: choose_route, args: { route: decline, why: "Sixth pick" } }
   - when: { step: six }
     reply: { text: "Triage missing." }
-status: pending
-expectFail: { step: when.0, class: product }
+status: active

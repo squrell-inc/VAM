@@ -33,5 +33,4 @@ mock:
     reply: { toolCall: { name: choose_route, args: { route: do, why: why-marker-7 } } }
   - when: { step: triage }
     reply: { text: "Triage missing." }
-status: pending
-expectFail: { step: when.0, class: product }
+status: active

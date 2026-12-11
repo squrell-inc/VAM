@@ -39,5 +39,4 @@ mock:
     reply: { text: Done. }
   - when: { step: bad }
     reply: { text: Done. }
-status: pending
-expectFail: { step: then.0, class: product }
+status: active

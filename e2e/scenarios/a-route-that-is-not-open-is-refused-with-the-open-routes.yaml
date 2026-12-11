@@ -31,5 +31,4 @@ mock:
     reply: { toolCall: { name: choose_route, args: { route: hand, why: "Someone else should do it" } } }
   - when: { step: refuse }
     reply: { text: "Triage missing." }
-status: pending
-expectFail: { step: when.0, class: product }
+status: active
