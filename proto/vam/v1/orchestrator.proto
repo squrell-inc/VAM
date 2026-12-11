@@ -294,7 +294,8 @@ message GetNodeModelUsageResponse {
 
 // One group of gap notes in `GET /v1/node/gap-notes`: the same kind, reason and subject.
 message GapNoteRow {
-  // `denial`, `loop_warning`, `loop_stop` or `repair_budget`.
+  // `denial`, `loop_warning`, `loop_stop`, `repair_budget` or `agent_note` (the agent's own
+  // note: `reason` is its `why`, `subject` its `wanted`; the `workaround` text is never served).
   string kind = 1;
   // The DenialReason name for a denial; empty otherwise.
   string reason = 2;

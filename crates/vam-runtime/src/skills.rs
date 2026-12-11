@@ -12,6 +12,7 @@ pub const STEP_COMPLETE_TOOL_NAME: &str = "step_complete";
 pub const START_PLAYBOOK_TOOL_NAME: &str = "start_playbook";
 /// Name of the read-only notification list tool.
 pub const NOTIFICATIONS_LIST_TOOL_NAME: &str = "notifications_list";
+pub const NOTE_GAP_TOOL_NAME: &str = "note_gap";
 pub const PAGE_PUBLISH_TOOL_NAME: &str = "page_publish";
 /// The built-in pages skill vamd seeds into every session (HP-R8).
 pub const PAGES_SKILL_ID: &str = "vam-pages";
@@ -593,6 +594,30 @@ pub fn notifications_list_tool_spec() -> ToolSpec {
     }
 }
 
+/// Host-exec tool that notes what the agent wanted and could not get (GN4). Offered only with
+/// the harness switch `tools.noteGap` on (`outbox::allowed_for`) and when the host advertises
+/// it. vamd checks the text again and writes one admin-only row; the answer holds no text.
+pub fn note_gap_tool_spec() -> ToolSpec {
+    ToolSpec {
+        name: NOTE_GAP_TOOL_NAME.to_string(),
+        description: "Note one thing you wanted and could not get, for the people who run this agent. Say what you wanted (`wanted`, at most 120 characters), why it was missing (`why`) and what you did instead (`workaround`, at most 200 characters). Plain text, no links. It changes nothing and grants nothing; a run may note 3 gaps. Carry on with the task after you note one."
+            .to_string(),
+        input_schema_json: r#"{"type":"object","properties":{"wanted":{"type":"string","maxLength":120},"why":{"type":"string","enum":["missing_tool","missing_access","missing_info","missing_skill","other"]},"workaround":{"type":"string","maxLength":200}},"required":["wanted","why"]}"#
+            .to_string(),
+        execution_provider: Some(vam_spec::v1::tool_spec::ExecutionProvider::HostExec(
+            HostExecSpec {
+                adapter_id: NOTE_GAP_TOOL_NAME.to_string(),
+                config: Default::default(),
+            },
+        )),
+        required_secrets: vec![],
+        side_effect: SideEffectClass::ReadOnly as i32,
+        output_schema_json: String::new(),
+        timeout: None,
+        ..Default::default()
+    }
+}
+
 /// Host-exec tool that publishes a page from the workspace: vamd checks the file with the page
 /// cleaner, freezes a copy as a version and (with `show`) posts a card in chat. The host decides
 /// whether the run may call it (a permission rule on `builtin:page_publish`). The file must
@@ -962,6 +987,8 @@ pub fn boot_candidate_tools(
     tools.extend(crate::outbox::tool_specs());
     // Offered only when the host advertises it (a permission rule opts in).
     tools.push(notifications_list_tool_spec());
+    // Offered only with `tools.noteGap` on and when the host advertises it.
+    tools.push(note_gap_tool_spec());
     // Offered only when the host advertises it (a permission rule on `builtin:page_publish`).
     tools.push(page_publish_tool_spec());
     // Offered only when the host advertises it (a rule names `builtin:delegate_run`).

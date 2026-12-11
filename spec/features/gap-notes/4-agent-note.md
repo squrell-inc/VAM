@@ -61,56 +61,56 @@ None new. `GET /v1/node/gap-notes` (GN1) returns agent notes as ordinary rows of
 
 **GN-R42.** THE SYSTEM SHALL accept the lever `tools.noteGap` (bool, default `false`, a free switch) in the `harness` struct, and SHALL leave it out of the harness record and digest while it is `false`, so profile digests do not move and a guest built before GN4 (which denies unknown fields) still reads the default harness.
 Proves: unit test `note_gap_is_a_free_switch_left_out_while_off` in `harness.rs`.
-Status: pending
+Status: met
 
 **GN-R43.** WHEN the run's harness has `tools.noteGap` on and the host advertises `note_gap`, THE SYSTEM SHALL offer the model `note_gap {wanted: string ≤ 120 chars, why: enum[missing_tool, missing_access, missing_info, missing_skill, other], workaround: string ≤ 200 chars}` (`wanted` and `why` required), a host-exec tool of side-effect class read-only; WHEN the lever is off, THE SYSTEM SHALL not offer it.
 Proves: the-agent-notes-a-gap-and-admins-see-it-labelled (new, `offersTool: note_gap`); with-the-lever-off-note-gap-is-not-offered (new).
-Status: pending
+Status: met
 
 **GN-R44.** THE SYSTEM SHALL list `note_gap` in each session's built-in catalog as `command: host`, side-effect class read-only, permission target `builtin:note_gap`, kept by default like the outbox tools unless a rule names it (an explicit deny leaves it out), and SHALL add it to `app_surface::OWN_TOOLS`.
 Proves: the-agent-notes-a-gap-and-admins-see-it-labelled (agent with `default: deny`); unit test in `session_targets.rs` (an explicit deny removes it).
-Status: pending
+Status: met
 
 **GN-R45.** WHEN `note_gap` is called in a run whose harness has `tools.noteGap` off, THE SYSTEM SHALL answer a tool error "note_gap is not enabled for this run (the harness switch tools.noteGap is off)." and write nothing.
 Unproven: the guest never offers it with the lever off; unit test `note_gap_is_refused_with_the_lever_off` in `gap_notes/tests.rs`.
-Status: pending
+Status: met
 
 **GN-R46.** WHEN `note_gap` is called, THE SYSTEM SHALL check on the host that `why` is one of the five values, `wanted` is 1 to 120 characters, `workaround` at most 200, both plain text (`change_proposal::plain`) with no links (`looks_like_link`), and no other field is present; a failed check SHALL be a tool error naming the field, and nothing is written.
 Proves: unit test `note_gap_checks_its_arguments` (a link, an HTML tag, 121 chars, an unknown `why`, an extra field).
-Status: pending
+Status: met
 
 **GN-R47.** WHEN the checks pass, THE SYSTEM SHALL write one `gap_notes` row at once (not at run end) with `kind` `agent_note`, `source` `agent`, `reason` the `why` value, `subject` the trimmed `wanted` (cut to 253 bytes on a character boundary), `text` the trimmed `workaround`, `fix_change` empty, `hits` 1, and `run_id`, `space_id`, `agent_urn`, `agent_version` taken from the leased run, never from the arguments; and SHALL answer exactly `{"noted": true}`.
 Proves: the-agent-notes-a-gap-and-admins-see-it-labelled.
-Status: pending
+Status: met
 
 **GN-R48.** WHEN the same `why` and `wanted` are noted again in the run, THE SYSTEM SHALL add 1 to that row's `hits` and keep its first `text`; WHEN the run's `agent_note` rows already hold 3 hits in all, THE SYSTEM SHALL answer a tool error starting `note_gap: limit` ("note_gap: limit reached. A run may note 3 gaps; carry on with the task.") and write nothing.
 Proves: a-fourth-gap-note-in-one-run-is-refused (new).
-Status: pending
+Status: met
 
 **GN-R49.** WHEN vamd starts on a store whose `gap_notes` table lacks them, THE SYSTEM SHALL add `text TEXT NOT NULL DEFAULT ''` and `source TEXT NOT NULL DEFAULT 'host'`; the run-end writer SHALL keep writing `source` `host` and never kind `agent_note`, and its 64-note cap SHALL count host notes only.
 Proves: unit test `schema_adds_text_and_source_to_an_old_table`.
-Status: pending
+Status: met
 
 **GN-R50.** WHEN an admin reads `GET /v1/node/gap-notes`, THE SYSTEM SHALL return agent notes as rows of kind `agent_note` grouped like the others (`reason` the `why`, `subject` the `wanted`), with no new field and never the `text`; `docs/api/openapi.yaml` (`GapNoteRow.kind` enum) and the proto comment SHALL list `agent_note`.
 Contract: docs/api/openapi.yaml `/v1/node/gap-notes` get
 Proves: the-agent-notes-a-gap-and-admins-see-it-labelled (body has the row and lacks the workaround text).
-Status: pending
+Status: met
 
 **GN-R51.** WHEN an admin runs `vam node gap-notes`, THE SYSTEM SHALL print the host rows first, then a line "The agent said:" and one line per `agent_note` row (`"<subject>" (<why in words>) runs=N agents=N last-seen=...`), as plain text.
 Proves: the-agent-notes-a-gap-and-admins-see-it-labelled (CLI step).
-Status: pending
+Status: met
 
 **GN-R52.** THE SYSTEM SHALL keep agent note text out of every prompt, memory write or proposal, capability map, event payload, receipt and notification: the tool's result holds no note text, and the guest-tool outcome event carries only the tool name and exit code.
 Proves: the-agent-notes-a-gap-and-admins-see-it-labelled (the tool result is exactly `{"noted": true}`); unit test that `gap_notes` text is read only by the report query.
-Status: pending
+Status: met
 
 **GN-R53.** WHEN a Space is erased or a note passes 90 days, THE SYSTEM SHALL delete agent notes as it does host notes (GN-R10); WHEN memory's M12 person-erase hook is built, the `agent_note` rows of that person's runs SHALL join it.
 Proves: unit tests `space_erase_drops_agent_notes` and `sweep_drops_notes_older_than_90_days` (extended with an agent row). The M12 part is tracked, not built here.
-Status: pending
+Status: met
 
 **GN-R54.** (Squrell-App) WHEN the "What would have helped" section has rows of kind `agent_note`, THE SYSTEM SHALL leave them out of the main table and the fallback sentence, and show them below it under "Notes from agents", each as "The agent said:" followed by the subject as plain text (never a link or HTML, cut at 120 characters), the `why` in words, runs, agents and last seen.
 Unproven: app UI; unit tests in `src/services/gapNotes.test.ts` and `src/components/org/OrgSettingsGapNotesWorkspace.test.tsx` (a subject with `<a href=...>` and `https://...`).
-Status: pending
+Status: met (Squrell-App PR 106, merge 6ed3b1e)
 
 ## Scenarios (new, `e2e/scenarios/`, all `needs: process`, `status: pending`)
 

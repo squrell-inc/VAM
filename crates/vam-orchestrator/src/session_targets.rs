@@ -36,6 +36,8 @@ const PLAYBOOK_CONTROL_TOOLS: &[&str] = &[
     "check_playbook_finish",
     crate::playbook_activation::START_PLAYBOOK_TOOL,
     crate::notifications_tool::TOOL,
+    // Read-only, kept by default like the outbox tools (GN4): `builtin:note_gap`.
+    crate::gap_notes::NOTE_GAP_TOOL,
     // A host tool with no skill, decided like any built-in: `builtin:page_publish`.
     crate::page_publish::TOOL,
     // Read-only and decided like any built-in: `builtin:memory`, no opt-in rule.
@@ -293,7 +295,8 @@ pub fn targets_for_agent(
                 // Only the host's own builtin entry: a skill, MCP or hosted tool that
                 // happens to share the name gets no default allow.
                 if classified.kind == SourceKind::Builtin
-                    && vam_spec::outbox::is_outbox_tool(&entry.tool_name)
+                    && (vam_spec::outbox::is_outbox_tool(&entry.tool_name)
+                        || entry.tool_name == crate::gap_notes::NOTE_GAP_TOOL)
                     && classified.target.to_string() == format!("builtin:{}", entry.tool_name)
                 {
                     keep_outbox_tool(&mut scoped, permissions, &classified.target, provenance);
@@ -1070,6 +1073,24 @@ mod tests {
             by_name(&rows, "notifications_list").agent_rule,
             ScopeRule::Allow
         );
+    }
+
+    #[test]
+    fn note_gap_is_kept_by_default_and_an_explicit_deny_removes_it() {
+        let cat = [crate::gap_notes::note_gap_catalog_entry()];
+        let (rows, skipped) = targets_for_agent(Some(&deny_by_default()), &draft(), &cat, &[]);
+        assert!(skipped.is_empty(), "{skipped:?}");
+        let row = by_name(&rows, "note_gap");
+        assert_eq!(row.target, "builtin:note_gap");
+        assert_eq!(row.source_kind, SourceKind::Builtin);
+        assert_eq!(row.agent_rule, ScopeRule::Allow);
+        let mut permissions = deny_by_default();
+        permissions.tools.as_mut().unwrap().rules = vec![PermissionRule {
+            target: "builtin:note_gap".to_string(),
+            decision: PermissionDecision::Deny as i32,
+        }];
+        let (rows, _) = targets_for_agent(Some(&permissions), &draft(), &cat, &[]);
+        assert_eq!(by_name(&rows, "note_gap").agent_rule, ScopeRule::Deny);
     }
 
     #[test]

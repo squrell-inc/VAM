@@ -1,0 +1,37 @@
+# Proves: GN-R43, GN-R44, GN-R47, GN-R50, GN-R51, GN-R52
+id: the-agent-notes-a-gap-and-admins-see-it-labelled
+title: With the lever on an agent notes a gap, the answer holds no text, and admins read it labelled as the agent's words
+description: >
+  With the lever `tools.noteGap` on, an agent whose policy is default deny is offered `note_gap` (the host keeps it, as it keeps
+  the outbox tools). The model notes one gap. The tool result is exactly `{"noted":true}` and carries none of the note's text.
+  An admin reading the gap notes sees one row of kind `agent_note` with the `why` as its reason and the `wanted` as its subject,
+  and the route never serves the workaround. The CLI prints it apart, after "The agent said:".
+tags: [chat]
+needs: process
+given:
+  - { piece: org-admin, as: admin }
+  - agent-with-builtins
+when:
+  - chat: { text: "e2e-step:ask Export the CRM list", harness: { tools: { noteGap: true } } }
+then:
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: '{"noted":true}' } }
+  - expect: { thread: { role: tool, contains: "paste the list", absent: true } }
+  - expect: { thread: { role: assistant, contains: "Noted." } }
+  - identity-request: { as: admin, credential: key, method: get, path: "/v1/node/gap-notes?agent={{urn:agent-with-builtins}}", status: 200, contains: '"kind":"agent_note","reason":"missing_tool","subject":"a CRM export tool"', lacks: "paste the list" }
+  - cli: { as: admin, args: [node, gap-notes], root: { from: version/empty }, exit: ok, contains: ["The agent said:", "a CRM export tool"], absent: ["paste the list"] }
+guards:
+  - vam:crates/vam-orchestrator/src/gap_notes.rs
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+  - vam:crates/vam-orchestrator/src/session_targets.rs
+  - vam:crates/vam-runtime/src/skills.rs
+  - vam:crates/vam-runtime/src/outbox.rs
+  - vam:crates/vam-cli/src/cmd/node.rs
+mock:
+  - when: { step: ask, toolName: note_gap }
+    reply: { text: "Noted." }
+  - when: { step: ask, offersTool: note_gap, stepStart: true }
+    reply: { toolCall: { name: note_gap, args: { wanted: "a CRM export tool", why: missing_tool, workaround: "asked the user to paste the list" } } }
+  - when: { step: ask }
+    reply: { text: "note_gap was not offered." }
+status: active

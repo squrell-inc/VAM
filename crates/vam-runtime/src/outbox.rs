@@ -117,11 +117,20 @@ pub fn tool_specs() -> Vec<ToolSpec> {
 }
 
 /// The advertised allowlist for a run: `show` stays only with `human.jig` on, and
-/// `propose_change` only with `human.proposeChange` on.
-pub fn allowed_for(allowed: Vec<String>, human_jig: bool, propose_change: bool) -> Vec<String> {
+/// `propose_change` only with `human.proposeChange` on, `note_gap` only with `tools.noteGap` on.
+pub fn allowed_for(
+    allowed: Vec<String>,
+    human_jig: bool,
+    propose_change: bool,
+    note_gap: bool,
+) -> Vec<String> {
     allowed
         .into_iter()
-        .filter(|n| (human_jig || n != SHOW_TOOL) && (propose_change || n != PROPOSE_CHANGE_TOOL))
+        .filter(|n| {
+            (human_jig || n != SHOW_TOOL)
+                && (propose_change || n != PROPOSE_CHANGE_TOOL)
+                && (note_gap || n != crate::skills::NOTE_GAP_TOOL_NAME)
+        })
         .collect()
 }
 
@@ -356,10 +365,10 @@ mod tests {
     fn show_is_dropped_unless_the_jig_switch_is_on() {
         let all = vec!["run".to_string(), "post_message".into(), "show".into()];
         assert_eq!(
-            allowed_for(all.clone(), false, false),
+            allowed_for(all.clone(), false, false, false),
             ["run", "post_message"]
         );
-        assert_eq!(allowed_for(all.clone(), true, true), all);
+        assert_eq!(allowed_for(all.clone(), true, true, false), all);
     }
 
     #[test]
@@ -484,9 +493,9 @@ mod tests {
             "ask_user".to_string(),
             "show".to_string(),
         ];
-        let off = allowed_for(advertised.clone(), false, false);
+        let off = allowed_for(advertised.clone(), false, false, false);
         assert!(off.contains(&"ask_user".to_string()) && !off.contains(&"show".to_string()));
-        assert!(allowed_for(advertised, true, false).contains(&"ask_user".to_string()));
+        assert!(allowed_for(advertised, true, false, false).contains(&"ask_user".to_string()));
         assert!(validate_args(
             "ask_user",
             &json!({"jig": "vam.question", "data": {"question": "q"}})
@@ -506,8 +515,11 @@ mod tests {
         let all: Vec<String> = ["post_message", "propose_change"]
             .map(String::from)
             .to_vec();
-        assert_eq!(allowed_for(all.clone(), true, false), ["post_message"]);
-        assert_eq!(allowed_for(all.clone(), false, true), all);
+        assert_eq!(
+            allowed_for(all.clone(), true, false, false),
+            ["post_message"]
+        );
+        assert_eq!(allowed_for(all.clone(), false, true, false), all);
         let ok =
             json!({"change": "ALLOW_HOST", "target": "api.example.com", "reason": "price list"});
         assert!(validate_args("propose_change", &ok).is_ok());

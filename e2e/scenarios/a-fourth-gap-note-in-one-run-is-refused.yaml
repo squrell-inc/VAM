@@ -1,0 +1,29 @@
+# Proves: GN-R48
+id: a-fourth-gap-note-in-one-run-is-refused
+title: A run may note three gaps; the fourth call is refused with a typed error and writes nothing
+description: >
+  With the lever on, the mock calls `note_gap` with the same words until a tool result says `note_gap: limit`, then stops. The
+  same words add one hit each time, so the one row an admin reads has three hits and one run.
+tags: [chat]
+needs: process
+given:
+  - { piece: org-admin, as: admin }
+  - agent-with-builtins
+when:
+  - chat: { text: "e2e-step:ask Keep noting the limit gap", harness: { tools: { noteGap: true } } }
+then:
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "note_gap: limit" } }
+  - expect: { thread: { role: assistant, contains: "Stopped." } }
+  - identity-request: { as: admin, credential: key, method: get, path: "/v1/node/gap-notes?agent={{urn:agent-with-builtins}}", status: 200, contains: '"subject":"a limit probe tool"', fields: { rows.0.kind: agent_note, rows.0.hits: "3", rows.0.runs: "1", totals.notes: "1" } }
+guards:
+  - vam:crates/vam-orchestrator/src/gap_notes.rs
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+mock:
+  - when: { step: ask, toolName: note_gap, anyContains: "note_gap: limit" }
+    reply: { text: "Stopped." }
+  - when: { step: ask, toolName: note_gap }
+    reply: { toolCall: { name: note_gap, args: { wanted: "a limit probe tool", why: missing_tool, workaround: "carried on" } } }
+  - when: { step: ask, stepStart: true }
+    reply: { toolCall: { name: note_gap, args: { wanted: "a limit probe tool", why: missing_tool, workaround: "carried on" } } }
+status: active
