@@ -34,6 +34,19 @@ pub fn route_line(route: &str) -> &'static str {
     }
 }
 
+/// The fixed status line for a run's last route (TR-R25); empty for a name outside [`ROUTES`].
+pub fn status_line(route: &str) -> &'static str {
+    match route {
+        "do" => "Chose to do it itself",
+        "make" => "Chose to make something to look at",
+        "ask" => "Chose to ask first",
+        "hand" => "Chose to hand it to another agent",
+        "unblock" => "Chose to propose a change that unblocks it",
+        "decline" => "Chose to decline this request",
+        _ => "",
+    }
+}
+
 /// The routes a run may pick, from the names of the tools it is offered, in [`ROUTES`] order:
 /// `do` and `decline` always, `make` with `page_publish`, `ask` with `ask_user` or `ask_person`,
 /// `hand` with `delegate_run`, `unblock` with `propose_change`.
@@ -120,6 +133,19 @@ mod tests {
 
     fn names(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn every_route_has_a_status_line() {
+        let lines: Vec<&str> = ROUTES.iter().map(|r| status_line(r)).collect();
+        assert!(lines.iter().all(|l| l.starts_with("Chose to ")));
+        let mut unique = lines.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(unique.len(), ROUTES.len());
+        assert_eq!(status_line("do"), "Chose to do it itself");
+        assert_eq!(status_line("decline"), "Chose to decline this request");
+        assert_eq!(status_line("other"), "");
     }
 
     #[test]

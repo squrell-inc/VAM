@@ -3,11 +3,12 @@
 ```yaml
 status: active
 slug: triage
-current_phase: TR1 verified (#453, #456); next TR2/TR3 specs, then release
+current_phase: TR1 verified (#453, #456); TR3 built (VAM half, TR-R30 open); TR2 next, then release
 design_docs:
   - design/triage.md
 specs:
   - spec/features/triage/1-route-tool.md
+  - spec/features/triage/3-route-status-and-notes.md
 ```
 
 ## Goal
@@ -44,7 +45,7 @@ Do not re-litigate without editing this list.
 |---|---|---|---|---|
 | TR1 | Route tool and record | `1-route-tool.md` (TR-R1..R16) | main after lanes 9 (`feat/gap-notes`) and 10 (`feat/judge-advisor`, JA1) release | verified 2026-12-11 (#453, #456; 16/16 met, 4 scenarios active) |
 | TR2 | Route tasks in the benchmark | not written | TR1 | Six mock-world tasks (right route do, make, ask, hand, unblock, decline), route score from the receipt, one paid row decides the default. |
-| TR3 | Route in status and gap notes | not written | TR1, GN1 on main | Status first line from `run_routes`; `declined` gap-note kind with no text. |
+| TR3 | Route in status and gap notes | `3-route-status-and-notes.md` (TR-R25..R31) | TR1, GN1 on main | VAM half built (TR3 PR); TR-R30 (Squrell App sentence) waits for GN2 on Squrell-App main |
 
 ### Phase TR1 — Route tool and record
 
@@ -123,6 +124,42 @@ first step re-runs them to confirm they are still red at the same step.
 5. Field name for the first pick's count: the spec's frontmatter says `prior_calls = 4`, TR-R15 and the scenario say `first_prior_calls` / `firstPriorCalls`. Default: `first_prior_calls = 4` (the requirement text wins), noted in the spec change table in wave 3.
 6. Wave 1 as one PR across guest and host to save CI, as HB1 and TB1 did. Default: yes.
 
+### Phase TR3 — Route in status and gap notes
+
+**Goal:** the status of a run starts with a fixed line for its last route, and a run whose last pick is `decline` writes one `declined` gap note with no text, shown by the CLI with a fixed sentence.
+**Depends on:** TR1 (verified); GN1 on main (met). TR-R30 only: GN2 on Squrell-App main.
+**Plan:** drafted 2026-12-11 under the harness drive; one PR (waves 0 and 1) into `feat/triage`.
+**Exit:** TR-R25..R29 and R31 met (unit tests named in the spec); the 2 scenarios active and green; `where-are-you-is-answered-without-a-model-call` and the gap-notes scenarios still green. TR-R30 stays `pending` until GN2 is on Squrell-App main (open item 1).
+
+**Scenario delta**
+
+| Scenario | Change | Layer | Given | Requirement ids |
+|---|---|---|---|---|
+| `the-status-route-starts-with-the-route-the-run-chose` | new | process | org-admin, agent-plain, `harness: {loop: {triage: true}}` | TR-R25 (last route, ended run), R27 (decline then do: no note) |
+| `a-run-that-declines-becomes-a-declined-gap-note` | new | process | org-admin, agent-plain, lever on | TR-R25, R27, R28, R29 |
+
+No scenario changes or retires. `where-are-you-is-answered-without-a-model-call` stays green unchanged (TR-R26, a run with no pick). TR-R31 is docs (`vam-e2e check`). TR-R30 is a Squrell-App unit test.
+
+**Items**
+
+- [x] `TR-3.1` `vam-spec` `triage.rs`: `status_line(route)` with the six fixed lines beside `route_line`. TR-R25. Tests: `every_route_has_a_status_line`.
+- [x] `TR-3.2` Status: `Facts.route` read inside `read_facts`'s locked block (last `run_routes` row by `seq`), `render` puts the line first and cuts the rest, never the route line; the "receipt only" comment on `run_routes` updated. TR-R25, R26. Tests: `status_starts_with_the_last_route`, `route_line_is_kept_under_the_ten_line_cap`, `ended_run_status_keeps_the_route_line`, `status_has_no_route_line_without_a_pick`.
+- [x] `TR-3.3` Gap-note writer: `RunRecords.last_route`, `map_run` adds one `declined` note (hits 1, no text) only when the last route is `decline`, inside the 64 cap. TR-R27. Tests: `declined_note_only_when_the_last_route_is_decline`, `declined_note_has_no_text`.
+- [x] `TR-3.4` Report and contract: `declined` in `docs/api/openapi.yaml` `GapNoteRow.kind` and the route description, proto comment on `GapNoteRow.kind`, SDK types regenerated. TR-R28. Tests: `two_declining_runs_make_one_row_with_runs_2`.
+- [x] `TR-3.5` CLI: `gap_sentence` "declined requests". TR-R29. Tests: `gap_sentence_for_declined`.
+- [x] `TR-3.6` Docs: `orchestrator/session.md` ("Where is a run?"), the status `lines` description in openapi, `runtime/tools.md` `choose_route` section. TR-R31.
+- [ ] `TR-3.7` (open, not built here) Squrell App `gapSentence` for `declined` on a Squrell-App `feat/triage` branch cut from main once GN2 is there. TR-R30. Test: `src/services/gapNotes.test.ts` (vitest).
+
+**Waves** (wave 0 and wave 1 in one PR to save CI, as TR1)
+
+| Wave | Items | Turns green | Repo | Model | Budget | Lane | Depends on | CI | Status | PR |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 0 + 1 | scenarios, TR-3.1..3.6 | both | vam | Sonnet medium | 90 min | no | TR1 verified | `CI: scenarios=the-status-route-starts-with-the-route-the-run-chose,a-run-that-declines-becomes-a-declined-gap-note,where-are-you-is-answered-without-a-model-call,a-denied-site-becomes-a-gap-note tests=workspace` (renamed id, see progress log) | [x] | TR3 |
+
+**Open items**
+
+1. TR-R30 (Squrell App sentence "Agents declined N requests") waits for GN2 on Squrell-App main; `Status: pending` in the spec, item `TR-3.7` unticked. The VAM half ships alone.
+
 ## Progress log
 
 | Date | Wave | PR | Scenarios green / red | Fix cycles | Wall time | Note |
@@ -130,3 +167,4 @@ first step re-runs them to confirm they are still red at the same step.
 | 2026-12-10 | breakdown | — | 0 / 0 | — | — | TR1 breakdown drafted; awaiting approval and lanes 9 and 10 on main |
 | 2026-12-11 | 0 + 1 | #453 | 4 / 0 | 1 | about 2 h | One PR for both waves (open question 6). The 4 scenarios were red at `when.0` (and `then.0` for the lever-off one) before the code, green after; test-only receipt `lacks` matcher added (open question 3); `agent-plain` offers `ask_user`, so `ask` is open (question 4). Receipt `triage.*` steps wait for wave 3. |
 | 2026-12-11 | 2 + 3 | TR1 w2+3 | 4 / 0 | 0 | about 1.5 h | One PR for both waves, as for 0 and 1. The receipt `triage.*` steps were added to the three scenarios and committed first: the three lever-on ones were red at `then.3` or `then.4` (no `receipt.triage`), the lever-off one is an absent guard that already held. Then green with the code. Host check and the `run_routes` row are written together after every gate and guard (one transaction; spec change). Review fixes of #453: the guest counts a pick after the PEP allows it; a refused pick is exempt from the repair budget and resample (class A, "carry on"); the unused `is_route` is gone and `TRIAGE_SWITCH` is used by the host refusal; the forbid test has the default-deny case. TR-R9..R16 met. |
+| 2026-12-11 | 0 + 1 | TR3 | 2 / 0 | 0 | about 1 h | One PR for both waves. The 2 scenarios were committed first as pending and red at `then.1` (status `lines.0` absent), class product. Then green with the code. TR-R25..R29 and R31 met; TR-R30 waits for GN2 on Squrell-App main. The declined scenario was renamed (spec change, class A): scenarios run in id order on one shared node and the first name sorted before `a-denied-site-becomes-a-gap-note`, whose unfiltered read then counted the declined note. |

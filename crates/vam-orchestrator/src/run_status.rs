@@ -3,7 +3,7 @@
 //! No model is called and the guest is never started, woken or messaged. Everything here is read
 //! from the host's own rows in one pass over the store: the run row, the thread's task board,
 //! the run's last `tool.invoked` event, its pending approvals and questions, its open requests,
-//! its live delegations and its model usage rows. The thread log is never read.
+//! its live delegations, its model usage rows and the route of its last `choose_route` pick. The thread log is never read.
 //!
 //! Every line is a fixed template over those rows (a state, an assignee label, a time, a count).
 //! A line never carries a tool result, model text or a board note; the only agent text in one is
@@ -61,6 +61,8 @@ pub struct Facts {
     pub waiting: Vec<Wait>,
     pub cost_micros: i64,
     pub tokens: i64,
+    /// The route of the run's last `run_routes` row (highest `seq`), if it picked one (TR-R25).
+    pub route: Option<String>,
 }
 
 fn rfc3339(secs: i64) -> String {
@@ -148,11 +150,20 @@ pub fn render(facts: &Facts, now: i64) -> Value {
     let total = facts.steps.len();
     let current = facts.steps.iter().find(|s| s.step.state == "in_progress");
     let mut lines: Vec<String> = Vec::new();
+    // The route line comes first and is never the one cut (TR-R25).
+    let route_line = facts
+        .route
+        .as_deref()
+        .map(vam_spec::triage::status_line)
+        .filter(|line| !line.is_empty());
     if let Some(step) = current {
         lines.push(current_line(step, total, now));
     }
     lines.extend(facts.waiting.iter().map(|w| wait_line(w, now)));
-    lines.truncate(LINES_MAX);
+    lines.truncate(LINES_MAX - usize::from(route_line.is_some()));
+    if let Some(line) = route_line {
+        lines.insert(0, line.to_string());
+    }
     json!({
         "runId": facts.run_id,
         "state": facts.state,
@@ -359,6 +370,15 @@ pub fn read_facts(
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
 
+        // The last route is a host fact read in the same pass (TR-R25, TB-R37).
+        let route: Option<String> = conn
+            .query_row(
+                "SELECT route FROM run_routes WHERE run_id = ?1 ORDER BY seq DESC LIMIT 1",
+                params![run_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+
         // A finished run waits on nothing (TB-R36).
         let raw = if crate::receipt::is_terminal(&state) {
             Raw {
@@ -378,6 +398,7 @@ pub fn read_facts(
                 waiting: raw.waits,
                 cost_micros,
                 tokens,
+                route,
             },
             raw.delegations,
         )
