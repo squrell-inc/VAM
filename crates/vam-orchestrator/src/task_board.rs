@@ -727,6 +727,8 @@ pub fn rebuild_after_rollback(store: &SqliteWorkflowStore, scope: &BoardScope, r
 pub const LINK_DELEGATION: &str = "delegation";
 /// `link_kind` of a step asked of a colleague; `link_id` is the request id.
 pub const LINK_REQUEST: &str = "request";
+/// `link_kind` of a step given to a background job; `link_id` is the job id (BG-R33).
+pub const LINK_BACKGROUND: &str = "background";
 
 /// The longest label or reason a host line carries, in chars (TB-R29).
 const HOST_TEXT_MAX: usize = 80;
@@ -778,7 +780,7 @@ pub struct HandOff {
     pub space_id: String,
     pub thread_id: String,
     pub run_id: String,
-    /// [`LINK_DELEGATION`] or [`LINK_REQUEST`].
+    /// [`LINK_DELEGATION`], [`LINK_REQUEST`] or [`LINK_BACKGROUND`].
     pub kind: &'static str,
     /// The child run id or the request id.
     pub link_id: String,
@@ -892,9 +894,18 @@ fn link_step(
         steps: read_steps(tx, &hand_off.space_id, &hand_off.thread_id)?,
     };
     let total = board.steps.len();
-    let line = step_line("in_progress", old.position, total, &old.content, None)
-        .map(|line| format!("{line} ({})", line_text(&hand_off.label, HOST_TEXT_MAX)))
-        .unwrap_or_default();
+    let line = if hand_off.kind == LINK_BACKGROUND {
+        // BG-R34: the host's own words only, no step text.
+        format!(
+            "Step {} started: {}",
+            old.position,
+            line_text(&hand_off.label, HOST_TEXT_MAX)
+        )
+    } else {
+        step_line("in_progress", old.position, total, &old.content, None)
+            .map(|line| format!("{line} ({})", line_text(&hand_off.label, HOST_TEXT_MAX)))
+            .unwrap_or_default()
+    };
     let events = host_events(
         tx,
         &hand_off.run_id,
@@ -1106,6 +1117,52 @@ pub fn on_delegation_state(
         &row.parent_run_id,
         LINK_DELEGATION,
         child_run_id,
+        tick,
+    );
+}
+
+/// A linked job moved (BG-R34), set directly from its own row, as TB3's host ticks do: review
+/// ready (and a conflict reopen) is `blocked` with `Review ready`; sent back for changes is
+/// `in_progress` with `changes asked` (BG-R50); applied is `completed`;
+/// discarded, expired and failed are `canceled`. `agent_state` stays. Other states, and a job
+/// that links no step, do nothing. Only vamd's words go into a line, never the agent's.
+pub fn on_background_state(
+    store: &SqliteWorkflowStore,
+    job: &crate::background::JobRow,
+    new_state: &str,
+) {
+    use crate::background::{
+        STATE_APPLIED, STATE_DISCARDED, STATE_EXPIRED, STATE_FAILED, STATE_REVIEW, STATE_RUNNING,
+    };
+    let tick = match new_state {
+        STATE_RUNNING => Tick {
+            to: "in_progress",
+            line: Box::new(|n| format!("Step {n} in progress: changes asked")),
+        },
+        STATE_REVIEW => Tick {
+            to: "blocked",
+            line: Box::new(|n| format!("Step {n} blocked: Review ready")),
+        },
+        STATE_APPLIED => Tick {
+            to: "completed",
+            line: Box::new(|n| format!("Step {n} done: background job applied")),
+        },
+        STATE_DISCARDED | STATE_EXPIRED | STATE_FAILED => {
+            let word = new_state.to_string();
+            Tick {
+                to: "canceled",
+                line: Box::new(move |n| format!("Step {n} canceled: background job {word}")),
+            }
+        }
+        _ => return,
+    };
+    move_linked(
+        store,
+        &job.main_space_id,
+        &job.main_thread_id,
+        &job.parent_run_id,
+        LINK_BACKGROUND,
+        &job.job_id,
         tick,
     );
 }

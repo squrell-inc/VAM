@@ -24,6 +24,10 @@ message ChatMessage {
   // Images a `view_page` tool result carries (read-anything RA2). Empty on every
   // other message. The host checks each part before the provider sees it.
   repeated ImagePart images = 5;
+  // Tool names this tool message loaded (tool search TS2): `find_tools` results and the first
+  // direct call to a held-back tool. Empty on every other message. Read by the Anthropic
+  // provider (`tool_reference` blocks) and by the shared renderer of the other providers.
+  repeated string tool_references = 6;
 }
 
 // One image on a tool message: `image/png` or `image/jpeg`, at most 2 MiB and
@@ -54,6 +58,12 @@ message ContextHint {
     // is not part of the conversation. The host checks it and records it on
     // its own lane; the main lane never carries it.
     LANE_NOTE = 3;
+    // A fresh-context call to the run's advisor (judge-advisor JA2): no tools, the fixed advisor
+    // prompt. vamd classifies it itself and picks the model from the run's roles.
+    LANE_ADVISOR = 4;
+    // A fresh-context check before finish (judge-advisor JA3): no tools, the fixed judge prompt.
+    // Served on the run's advisor, else the run's model; vamd reads the verdict itself.
+    LANE_JUDGE = 5;
   }
   Lane lane = 1;
   // Index, among the request's messages after the system message, of the first

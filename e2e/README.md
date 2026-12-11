@@ -360,6 +360,11 @@ are in `e2e/world/`. Copy `agent-workspaces-are-isolated.yaml`.
   `always` also saves the decision on the agent's draft (Always allow / Always
   deny). `refused: true` passes only on a 4xx answer with the approval still A reject that is not remembered sends a fixed `rejectionReason`.
   pending. `decide-gate` takes `refused` and `as` the same way.
+- `approve: { gate: <step id>, as }` and `deny: { gate: <step id>, as }` decide the newest pending gate with that
+  step id across the scenario's runs (APPROVED or REJECTED), not a tool approval. It takes no `always` or `amend`.
+  A gate that only takes Apply or Discard (a background review) is decided this way.
+- `submit: { gate: <step id>, response: { ... }, refused, as }` decides the newest pending gate with that step id
+  SUBMITTED with that `response` (test-only: a background review is sent back with `{ choice: changes, message }`).
 - `expect: { approval: pending, tool, fields }` and
   `expect: { gate: pending, step, fields }` match `fields` on the pending claims
   (exact dotted camelCase paths, `{ contains: text }` for a substring).

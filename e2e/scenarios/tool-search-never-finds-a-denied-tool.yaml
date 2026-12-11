@@ -1,0 +1,41 @@
+# Proves: TS-R10
+id: tool-search-never-finds-a-denied-tool
+title: Tool search never finds, appends or runs a connection tool the policy denies
+description: >
+  The agent denies one of the twelve tools (the exchange rate). The model selects it and an allowed one: only the allowed one is loaded and the denied name is reported not found. A direct call to the denied tool never reaches the connection.
+tags: [chat, connectors]
+needs: process
+given:
+  - org-member
+  - mock-toolbox-server
+  - agent-that-reads-the-toolbox-but-not-exchange-rates
+when:
+  - connector-connect: { id: box, url: "https://mcp.toolbox.example/mcp", piece: mock-toolbox-server, as: org-member }
+  - identity-request: { as: org-member, credential: key, method: post, path: /v1/mcp/connections/box/refresh, status: 200, body: { approveDrift: true } }
+  - chat: { text: "e2e-step:deny Load the rate and stock tools", agent: agent-that-reads-the-toolbox-but-not-exchange-rates, as: org-member, harness: { tools: { deferred: true } } }
+then:
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "not found" } }
+  - expect: { thread: { role: tool, contains: "box__toolbox_get_stock_level" } }
+  - expect: { thread: { role: assistant, contains: "Done" } }
+  - expect: { mock-requests: { piece: mock-toolbox-server, path: /toolbox/mcp, lacks: ["tool=toolbox_get_exchange_rate"] } }
+guards:
+  - vam:crates/vam-runtime/src/agent.rs
+  - vam:crates/vam-runtime/src/instruction.rs
+  - vam:crates/vam-orchestrator/src/session.rs
+  - vam:crates/vam-spec/src/harness.rs
+  - vam:crates/vam-security/src/advertise.rs
+mock:
+  - when: { step: deny, toolName: box__toolbox_get_exchange_rate }
+    reply: { text: Done. }
+  - when: { step: deny, toolName: find_tools, offersTool: box__toolbox_get_exchange_rate }
+    reply: { text: Leaked the denied tool. }
+  - when: { step: deny, toolName: find_tools, offersTool: box__toolbox_get_stock_level }
+    reply: { toolCall: { name: box__toolbox_get_exchange_rate, args: {}, unoffered: true } }
+  - when: { step: deny, toolName: find_tools }
+    reply: { text: Nothing loaded. }
+  - when: { step: deny, stepStart: true, offersTool: find_tools }
+    reply: { toolCall: { name: find_tools, args: { query: "select:box__toolbox_get_exchange_rate,box__toolbox_get_stock_level" } } }
+  - when: { step: deny, stepStart: true }
+    reply: { text: No find_tools. }
+status: active

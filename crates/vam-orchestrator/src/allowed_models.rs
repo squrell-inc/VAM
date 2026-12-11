@@ -75,6 +75,10 @@ impl SqliteWorkflowStore {
             "ALTER TABLE node_operator_settings ADD COLUMN default_primary_agent_urn TEXT",
             [],
         );
+        let _ = connection.execute(
+            "ALTER TABLE node_operator_settings ADD COLUMN document_reader_model TEXT",
+            [],
+        );
         Ok(())
     }
 
@@ -304,43 +308,153 @@ impl SqliteWorkflowStore {
         Ok(gateway)
     }
 
+    /// The node's document reader (JA-R29), if one is set.
+    pub fn get_operator_document_reader(&self) -> Result<Option<String>, OrchestratorError> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        let stored: Option<Option<String>> = connection
+            .query_row(
+                "SELECT document_reader_model FROM node_operator_settings WHERE id = ?1",
+                params![SETTINGS_ROW_ID],
+                |row| row.get(0),
+            )
+            .optional_not_found()?;
+        Ok(stored.flatten().filter(|m| !m.trim().is_empty()))
+    }
+
     /// Replaces the allowlist and, when `default` is `Some`, the node default (`Some("")`
     /// clears it). The pair is validated first: a default must be on a non-empty list, and
     /// the stored default is checked against the new list when `default` is `None`.
-    /// Nothing is written when the pair is refused.
+    /// Nothing is written when the pair is refused. The stored document reader is checked
+    /// against the new list too.
     pub fn replace_operator_models(
         &self,
         models: &[String],
         default: Option<&str>,
     ) -> Result<(Vec<String>, Option<String>), OrchestratorError> {
+        let saved = self.replace_operator_model_settings(models, default, None, &[])?;
+        Ok((saved.models, saved.default_model))
+    }
+
+    /// [`Self::replace_operator_models`] with the document reader (JA-R29): `reader` `Some`
+    /// names a new one (`Some("")` clears it) and is checked against `records`; `None` keeps
+    /// the stored one, which must still be on the new list. Nothing is written on a refusal.
+    pub fn replace_operator_model_settings(
+        &self,
+        models: &[String],
+        default: Option<&str>,
+        reader: Option<&str>,
+        records: &[ModelRow],
+    ) -> Result<OperatorModelSettings, OrchestratorError> {
         let normalized = normalize_allowed_models(models)?;
-        let wanted = match default {
-            Some(d) => Some(d.trim().to_string()).filter(|d| !d.is_empty()),
-            None => self.get_operator_default_model()?,
-        };
-        if let Some(d) = &wanted {
-            validate_default_model(d, &normalized)?;
-        }
-        let json = serde_json::to_string(&normalized)
-            .map_err(|e| OrchestratorError::Core(e.to_string()))?;
-        let updated_at = unix_now_secs()?;
+        // The stored values are read, checked and replaced under one lock, so two PUTs at once
+        // never overwrite each other's settings.
         let connection = self
             .connection
             .lock()
             .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        let stored: Option<(Option<String>, Option<String>)> = connection
+            .query_row(
+                "SELECT default_model, document_reader_model FROM node_operator_settings WHERE id = ?1",
+                params![SETTINGS_ROW_ID],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional_not_found()?;
+        let (stored_default, stored_reader) = stored.unwrap_or_default();
+        let stored_default = stored_default.filter(|m| !m.trim().is_empty());
+        let stored_reader = stored_reader.filter(|m| !m.trim().is_empty());
+        let wanted = match default {
+            Some(d) => Some(d.trim().to_string()).filter(|d| !d.is_empty()),
+            None => stored_default,
+        };
+        if let Some(d) = &wanted {
+            validate_default_model(d, &normalized)?;
+        }
+        let wanted_reader = match reader {
+            Some(r) => match r.trim() {
+                "" => None,
+                r => Some(validate_document_reader(r, &normalized, records)?),
+            },
+            None => match stored_reader {
+                Some(stored) => {
+                    if normalized.is_empty() || !normalized.contains(&stored) {
+                        return Err(OrchestratorError::InvalidContract(format!(
+                            "documentReaderModel '{stored}' is not on the new list; clear it first (documentReaderModel: \"\")"
+                        )));
+                    }
+                    Some(stored)
+                }
+                None => None,
+            },
+        };
+        let json = serde_json::to_string(&normalized)
+            .map_err(|e| OrchestratorError::Core(e.to_string()))?;
+        let updated_at = unix_now_secs()?;
         connection.execute(
             "
-            INSERT INTO node_operator_settings (id, allowed_models_json, updated_at, default_model)
-            VALUES (?1, ?2, ?3, ?4)
+            INSERT INTO node_operator_settings (id, allowed_models_json, updated_at, default_model, document_reader_model)
+            VALUES (?1, ?2, ?3, ?4, ?5)
             ON CONFLICT(id) DO UPDATE SET
                 allowed_models_json = excluded.allowed_models_json,
                 default_model = excluded.default_model,
+                document_reader_model = excluded.document_reader_model,
                 updated_at = excluded.updated_at
             ",
-            params![SETTINGS_ROW_ID, json, updated_at, wanted],
+            params![SETTINGS_ROW_ID, json, updated_at, wanted, wanted_reader],
         )?;
-        Ok((normalized, wanted))
+        Ok(OperatorModelSettings {
+            models: normalized,
+            default_model: wanted,
+            document_reader_model: wanted_reader,
+        })
     }
+}
+
+/// What a PUT of the node's model settings saved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OperatorModelSettings {
+    pub models: Vec<String>,
+    pub default_model: Option<String>,
+    pub document_reader_model: Option<String>,
+}
+
+/// The record a document reader may use (JA-R29): enabled, reads `image`, makes text. Matched
+/// by model name or record id.
+pub fn reader_record<'a>(records: &'a [ModelRow], wanted: &str) -> Option<&'a ModelRow> {
+    records.iter().find(|r| {
+        (r.model_name == wanted || r.id == wanted)
+            && r.enabled
+            && r.input_modalities.iter().any(|m| m == "image")
+            && r.makes("text")
+    })
+}
+
+/// A new document reader (JA-R29): needs a published list, a record that passes
+/// [`reader_record`], and that record's model name on the list. Answers the model name.
+pub fn validate_document_reader(
+    wanted: &str,
+    allowlist: &[String],
+    records: &[ModelRow],
+) -> Result<String, OrchestratorError> {
+    if allowlist.is_empty() {
+        return Err(OrchestratorError::InvalidContract(
+            "documentReaderModel needs a published allowlist".into(),
+        ));
+    }
+    let Some(record) = reader_record(records, wanted) else {
+        return Err(OrchestratorError::InvalidContract(format!(
+            "documentReaderModel '{wanted}' must name an enabled model record that reads images and makes text"
+        )));
+    };
+    if !allowlist.contains(&record.model_name) {
+        return Err(OrchestratorError::InvalidContract(format!(
+            "documentReaderModel '{wanted}' is not on the operator allowlist (allowed: {})",
+            allowlist.join(", ")
+        )));
+    }
+    Ok(record.model_name.clone())
 }
 
 /// Gateway an unknown slash model id goes to when the operator set none.
@@ -793,6 +907,289 @@ fn set_input_model(spec: &mut RunSpec, model: &str) {
         },
     );
     spec.inputs = Some(inputs);
+}
+
+// ---- model roles (design/judge-advisor.md, JA1) -------------------------------------------------
+
+/// `inputs` key the host writes with the run's resolved model roles: `{helper, advisor}` model
+/// names. Never the caller's: a value the caller sent is replaced or removed.
+pub const INPUT_MODEL_ROLES: &str = "model_roles";
+/// `inputs` key the host writes with one fixed line per role the run could not use.
+pub const INPUT_MODEL_ROLE_NOTES: &str = "model_roles_notes";
+
+/// The roles a run resolved to: model names, `None` for a role left out.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ResolvedRoles {
+    pub helper: Option<String>,
+    pub advisor: Option<String>,
+    /// One fixed line per role left out.
+    pub notes: Vec<String>,
+}
+
+/// Resolves the agent's `model_roles` against the node (JA-R4, JA-R5) and writes the host-only
+/// inputs: `model_roles` (absent when no role is left) and `model_roles_notes`. Each role takes a
+/// model name or record id, must match a record that is enabled and makes text, must be on a
+/// published allowlist by exact model name, and the helper's record must support tools (its
+/// request carries the run's tool definitions). A role equal to the run's model is left out. It
+/// never refuses the run.
+pub fn resolve_model_roles(
+    spec: &mut RunSpec,
+    roles: Option<&vam_spec::v1::ModelRoles>,
+    run_model: &str,
+    node: &NodeModels<'_>,
+) -> ResolvedRoles {
+    let mut out = ResolvedRoles::default();
+    if let Some(roles) = roles {
+        for (role, wanted) in [("helper", &roles.helper), ("advisor", &roles.advisor)] {
+            let wanted = wanted.trim();
+            if wanted.is_empty() {
+                continue;
+            }
+            match resolve_one_role(role, wanted, run_model, node) {
+                Ok(name) => match role {
+                    "helper" => out.helper = Some(name),
+                    _ => out.advisor = Some(name),
+                },
+                Err(note) => out.notes.push(note),
+            }
+        }
+    }
+    let mut inputs = spec.inputs.take().unwrap_or_default();
+    inputs.fields.remove(INPUT_MODEL_ROLES);
+    inputs.fields.remove(INPUT_MODEL_ROLE_NOTES);
+    let mut fields = std::collections::BTreeMap::new();
+    for (key, value) in [("helper", &out.helper), ("advisor", &out.advisor)] {
+        if let Some(name) = value {
+            fields.insert(
+                key.to_string(),
+                prost_types::Value {
+                    kind: Some(prost_types::value::Kind::StringValue(name.clone())),
+                },
+            );
+        }
+    }
+    if !fields.is_empty() {
+        inputs.fields.insert(
+            INPUT_MODEL_ROLES.to_string(),
+            prost_types::Value {
+                kind: Some(prost_types::value::Kind::StructValue(prost_types::Struct {
+                    fields,
+                })),
+            },
+        );
+    }
+    if !out.notes.is_empty() {
+        inputs.fields.insert(
+            INPUT_MODEL_ROLE_NOTES.to_string(),
+            prost_types::Value {
+                kind: Some(prost_types::value::Kind::ListValue(
+                    prost_types::ListValue {
+                        values: out
+                            .notes
+                            .iter()
+                            .map(|n| prost_types::Value {
+                                kind: Some(prost_types::value::Kind::StringValue(n.clone())),
+                            })
+                            .collect(),
+                    },
+                )),
+            },
+        );
+    }
+    spec.inputs = Some(inputs);
+    out
+}
+
+/// Writes the node's document reader to host-only `inputs.model_roles.reader` (JA-R30) when its
+/// record still passes [`reader_record`] and it is on the published list; otherwise the run has
+/// no reader. Call after [`resolve_model_roles`], which already removed any caller value.
+pub fn resolve_document_reader(
+    spec: &mut RunSpec,
+    reader: Option<&str>,
+    node: &NodeModels<'_>,
+) -> Option<String> {
+    let wanted = reader.map(str::trim).filter(|r| !r.is_empty())?;
+    let record = reader_record(node.records, wanted)?;
+    if node.allowlist.is_empty() || !node.allowlist.contains(&record.model_name) {
+        return None;
+    }
+    let name = record.model_name.clone();
+    let mut inputs = spec.inputs.take().unwrap_or_default();
+    let entry = inputs
+        .fields
+        .entry(INPUT_MODEL_ROLES.to_string())
+        .or_insert_with(|| prost_types::Value {
+            kind: Some(prost_types::value::Kind::StructValue(
+                prost_types::Struct::default(),
+            )),
+        });
+    if !matches!(entry.kind, Some(prost_types::value::Kind::StructValue(_))) {
+        entry.kind = Some(prost_types::value::Kind::StructValue(
+            prost_types::Struct::default(),
+        ));
+    }
+    if let Some(prost_types::value::Kind::StructValue(roles)) = entry.kind.as_mut() {
+        roles.fields.insert(
+            "reader".to_string(),
+            prost_types::Value {
+                kind: Some(prost_types::value::Kind::StringValue(name.clone())),
+            },
+        );
+    }
+    spec.inputs = Some(inputs);
+    Some(name)
+}
+
+/// One role's model name, or the fixed note that says why it is left out.
+fn resolve_one_role(
+    role: &str,
+    wanted: &str,
+    run_model: &str,
+    node: &NodeModels<'_>,
+) -> Result<String, String> {
+    let not_allowed = || format!("{role} {wanted} is not allowed on this node; not used");
+    let enabled: Vec<&ModelRow> = node
+        .records
+        .iter()
+        .filter(|r| (r.model_name == wanted || r.id == wanted) && r.enabled)
+        .collect();
+    let usable = enabled
+        .iter()
+        .find(|r| r.makes("text") && (role != "helper" || r.supports_tools));
+    let Some(record) = usable else {
+        return Err(not_allowed());
+    };
+    let name = record.model_name.clone();
+    if !node.allowlist.is_empty() && !node.allowlist.contains(&name) {
+        return Err(not_allowed());
+    }
+    if name == run_model.trim() {
+        return Err(format!("{role} {wanted} is the run's model; not used"));
+    }
+    Ok(name)
+}
+
+/// The agent's own `model_roles`, or the nearest set up its `extends` chain (JA-R3): a child that
+/// sets roles uses them whole. At most `MAX_EXTENDS_DEPTH` hops; a parent that cannot be read
+/// ends the walk with no roles.
+pub fn effective_model_roles(
+    store: &SqliteWorkflowStore,
+    agent: &AgentSpec,
+    owner_user_id: &str,
+) -> Option<vam_spec::v1::ModelRoles> {
+    let mut current = agent.clone();
+    for _ in 0..=vam_spec::MAX_EXTENDS_DEPTH {
+        if let Some(roles) = current.model_roles.as_ref() {
+            return Some(roles.clone());
+        }
+        let parent = current.extends.as_ref()?;
+        let urn = parent.resource_id.as_ref().map(|r| r.urn.clone())?;
+        let next = match parent.version.as_ref() {
+            Some(version) => store
+                .get_agent_at_version_admitted(&urn, version, owner_user_id, true)
+                .ok()?,
+            None => store.get_agent_admitted(&urn, owner_user_id, true).ok()?,
+        };
+        current = next;
+    }
+    None
+}
+
+/// The run's role plan for the broker (JA-R6, JA-R8), read per request from the stored spec:
+/// the run's model and provider and its resolved helper. `None` when the run cannot be read.
+pub fn role_plan_for(spec: &RunSpec, serve_as_mock: bool) -> Option<vam_inference::RolePlan> {
+    let run_model = extract_model(spec);
+    let run_model = run_model.trim();
+    if run_model.is_empty() {
+        return None;
+    }
+    let role = |name: &str| {
+        spec.inputs
+            .as_ref()
+            .and_then(|i| i.fields.get(INPUT_MODEL_ROLES))
+            .and_then(|v| match &v.kind {
+                Some(prost_types::value::Kind::StructValue(s)) => s.fields.get(name),
+                _ => None,
+            })
+            .and_then(|v| match &v.kind {
+                Some(prost_types::value::Kind::StringValue(s)) if !s.trim().is_empty() => {
+                    Some(s.trim().to_string())
+                }
+                _ => None,
+            })
+    };
+    Some(vam_inference::RolePlan {
+        run_model: run_model.to_string(),
+        run_provider: input_string(spec, "model_provider").unwrap_or_default(),
+        helper: role("helper"),
+        advisor: role("advisor"),
+        reader: role("reader"),
+        serve_as_mock,
+        advisor_calls_recorded: 0,
+        judge_calls_recorded: 0,
+    })
+}
+
+/// The fixed notes vamd wrote for roles the run could not use (JA-R5), for the receipt.
+pub fn role_notes(spec: &RunSpec) -> Vec<String> {
+    spec.inputs
+        .as_ref()
+        .and_then(|i| i.fields.get(INPUT_MODEL_ROLE_NOTES))
+        .and_then(|v| match &v.kind {
+            Some(prost_types::value::Kind::ListValue(l)) => Some(
+                l.values
+                    .iter()
+                    .filter_map(|v| match &v.kind {
+                        Some(prost_types::value::Kind::StringValue(s)) => Some(s.clone()),
+                        _ => None,
+                    })
+                    .collect(),
+            ),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+impl SqliteWorkflowStore {
+    /// [`role_plan_for`] for the run now bound to `session_id`. `None` on any failure to read it.
+    /// The run's model and roles for `session_id` (JA-R21): `NoRun` when no run is bound,
+    /// `Unreadable` when one is bound but its spec or model cannot be read.
+    pub fn role_plan_for_session(&self, session_id: &str) -> vam_inference::RoleLookup {
+        use vam_inference::RoleLookup;
+        let run_id = match self.find_run_id_for_session(session_id) {
+            Ok(Some(run_id)) => run_id,
+            Ok(None) => return RoleLookup::NoRun,
+            Err(_) => return RoleLookup::Unreadable,
+        };
+        let Some(spec) = self
+            .get_run_spec_context(&run_id)
+            .ok()
+            .and_then(|(json, _, _)| json)
+            .and_then(|json| {
+                vam_spec::encoding::json_to_proto::<RunSpec>("vam.v1.RunSpec", &json).ok()
+            })
+        else {
+            return RoleLookup::Unreadable;
+        };
+        #[cfg(feature = "process-guest")]
+        let as_mock = crate::process_mode::is_active();
+        #[cfg(not(feature = "process-guest"))]
+        let as_mock = false;
+        let Some(mut plan) = role_plan_for(&spec, as_mock) else {
+            return RoleLookup::Unreadable;
+        };
+        // The per-run caps count what the host recorded, so a park or a new session does not
+        // reset them (JA-R18, JA-R24). A count that cannot be read fails closed.
+        let (Ok(advisor), Ok(judge)) = (
+            self.role_calls(&run_id, vam_inference::ROLE_ADVISOR),
+            self.role_calls(&run_id, vam_inference::ROLE_JUDGE),
+        ) else {
+            return RoleLookup::Unreadable;
+        };
+        plan.advisor_calls_recorded = advisor;
+        plan.judge_calls_recorded = judge;
+        RoleLookup::Plan(plan)
+    }
 }
 
 #[cfg(test)]
@@ -1437,5 +1834,288 @@ mod primary_agent_tests {
         );
         store.set_node_primary_agent(None).unwrap();
         assert_eq!(store.get_node_primary_agent().unwrap(), None);
+    }
+}
+
+#[cfg(test)]
+mod model_roles_tests {
+    use super::*;
+
+    fn rec(id: &str, enabled: bool, out: &[&str]) -> ModelRow {
+        let mut row = ModelRow::from_builtin(&vam_inference::ModelCatalogEntry::default());
+        row.id = id.into();
+        row.model_name = id.into();
+        row.enabled = enabled;
+        row.output_modalities = out.iter().map(|s| s.to_string()).collect();
+        row
+    }
+
+    // ---- judge-advisor JA1: model roles ----
+
+    fn roles(helper: &str, advisor: &str) -> vam_spec::v1::ModelRoles {
+        vam_spec::v1::ModelRoles {
+            helper: helper.into(),
+            advisor: advisor.into(),
+        }
+    }
+
+    fn input_roles(spec: &RunSpec) -> Option<prost_types::Struct> {
+        match spec
+            .inputs
+            .as_ref()?
+            .fields
+            .get(INPUT_MODEL_ROLES)?
+            .kind
+            .as_ref()?
+        {
+            prost_types::value::Kind::StructValue(s) => Some(s.clone()),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn roles_resolve_by_name_or_id_and_are_written_by_the_host() {
+        let mut gpt = rec("openai--gpt-4o", true, &["text"]);
+        gpt.model_name = "openai/gpt-4o".into();
+        gpt.supports_tools = true;
+        let mut strong = rec("strong", true, &["text"]);
+        strong.supports_tools = false;
+        let records = vec![gpt, strong];
+        let allow = vec![
+            "main".to_string(),
+            "openai/gpt-4o".to_string(),
+            "strong".to_string(),
+        ];
+        let node = NodeModels {
+            allowlist: &allow,
+            default: None,
+            catalog_default: "main",
+            records: &records,
+        };
+        let mut spec = RunSpec::default();
+        // A value the caller sent is replaced.
+        set_input_string(&mut spec, INPUT_MODEL_ROLES, "caller wrote this");
+        let out = resolve_model_roles(
+            &mut spec,
+            Some(&roles("openai--gpt-4o", "strong")),
+            "main",
+            &node,
+        );
+        assert_eq!(out.helper.as_deref(), Some("openai/gpt-4o"));
+        // The advisor need not support tools: it gets none.
+        assert_eq!(out.advisor.as_deref(), Some("strong"));
+        assert!(out.notes.is_empty());
+        let written = input_roles(&spec).expect("host-written roles");
+        assert_eq!(written.fields.len(), 2);
+        assert_eq!(role_notes(&spec), Vec::<String>::new());
+        let plan = role_plan_for(
+            &{
+                let mut s = spec.clone();
+                set_input_model(&mut s, "main");
+                s
+            },
+            false,
+        )
+        .expect("plan");
+        assert_eq!(plan.helper.as_deref(), Some("openai/gpt-4o"));
+        assert_eq!(plan.run_model, "main");
+    }
+
+    #[test]
+    fn roles_the_node_cannot_use_are_left_out_with_a_note_and_never_refuse() {
+        let mut no_tools = rec("no-tools", true, &["text"]);
+        no_tools.supports_tools = false;
+        let mut off = rec("off", false, &["text"]);
+        off.supports_tools = true;
+        let mut listed = rec("listed", true, &["text"]);
+        listed.supports_tools = true;
+        let mut unlisted = rec("unlisted", true, &["text"]);
+        unlisted.supports_tools = true;
+        let records = vec![no_tools, off, listed, unlisted];
+        let allow = vec![
+            "main".to_string(),
+            "listed".to_string(),
+            "no-tools".to_string(),
+        ];
+        let node = NodeModels {
+            allowlist: &allow,
+            default: None,
+            catalog_default: "main",
+            records: &records,
+        };
+        let cases = [
+            (
+                "no-tools",
+                "helper no-tools is not allowed on this node; not used",
+            ),
+            ("off", "helper off is not allowed on this node; not used"),
+            (
+                "unlisted",
+                "helper unlisted is not allowed on this node; not used",
+            ),
+            (
+                "no-record",
+                "helper no-record is not allowed on this node; not used",
+            ),
+        ];
+        for (helper, note) in cases {
+            let mut spec = RunSpec::default();
+            let out = resolve_model_roles(&mut spec, Some(&roles(helper, "")), "main", &node);
+            assert_eq!(out.helper, None, "{helper}");
+            assert_eq!(out.notes, vec![note.to_string()]);
+            assert!(input_roles(&spec).is_none());
+            assert_eq!(role_notes(&spec), vec![note.to_string()]);
+        }
+        let mut spec = RunSpec::default();
+        let out = resolve_model_roles(&mut spec, Some(&roles("listed", "")), "listed", &node);
+        assert_eq!(
+            out.notes,
+            vec!["helper listed is the run's model; not used".to_string()]
+        );
+        // No roles at all: nothing written, a caller's value removed.
+        let mut spec = RunSpec::default();
+        set_input_string(&mut spec, INPUT_MODEL_ROLES, "caller");
+        let out = resolve_model_roles(&mut spec, None, "main", &node);
+        assert_eq!(out, ResolvedRoles::default());
+        assert!(!spec.inputs.unwrap().fields.contains_key(INPUT_MODEL_ROLES));
+    }
+
+    // ---- judge-advisor JA4: the document reader ----
+
+    fn reader_rec(id: &str, enabled: bool, input: &[&str]) -> ModelRow {
+        let mut row = rec(id, enabled, &["text"]);
+        row.input_modalities = input.iter().map(|s| s.to_string()).collect();
+        row
+    }
+
+    fn reader_records() -> Vec<ModelRow> {
+        vec![
+            reader_rec("eyes", true, &["text", "image"]),
+            reader_rec("blind", true, &["text"]),
+            reader_rec("off-eyes", false, &["text", "image"]),
+        ]
+    }
+
+    fn strs(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// JA-R29: a reader is stored when its record reads images and makes text and it is on the
+    /// list; omitted leaves it, `""` clears it, and a list that drops it is refused.
+    #[test]
+    fn an_operator_names_clears_and_keeps_the_document_reader() {
+        let store = SqliteWorkflowStore::in_memory().expect("store");
+        let records = reader_records();
+        let list = strs(&["main", "eyes"]);
+        let saved = store
+            .replace_operator_model_settings(&list, None, Some("eyes"), &records)
+            .unwrap();
+        assert_eq!(saved.document_reader_model.as_deref(), Some("eyes"));
+        assert_eq!(
+            store.get_operator_document_reader().unwrap().as_deref(),
+            Some("eyes")
+        );
+        let kept = store
+            .replace_operator_model_settings(&list, None, None, &records)
+            .unwrap();
+        assert_eq!(kept.document_reader_model.as_deref(), Some("eyes"));
+        let dropped = store
+            .replace_operator_models(&strs(&["main"]), None)
+            .unwrap_err();
+        assert!(
+            dropped.to_string().contains("documentReaderModel"),
+            "{dropped}"
+        );
+        assert_eq!(store.list_operator_allowed_models().unwrap(), list);
+        let cleared = store
+            .replace_operator_model_settings(&strs(&["main"]), None, Some(""), &records)
+            .unwrap();
+        assert_eq!(cleared.document_reader_model, None);
+        assert_eq!(store.get_operator_document_reader().unwrap(), None);
+    }
+
+    /// JA-R29: a text-only, disabled, unknown or unlisted reader, or any reader with no list, is
+    /// refused naming the field, and nothing is saved.
+    #[test]
+    fn a_bad_document_reader_is_refused_and_nothing_is_saved() {
+        let store = SqliteWorkflowStore::in_memory().expect("store");
+        let records = reader_records();
+        let list = strs(&["main", "eyes", "blind", "off-eyes"]);
+        store.replace_operator_models(&list, None).unwrap();
+        for bad in ["blind", "off-eyes", "nope"] {
+            let err = store
+                .replace_operator_model_settings(&list, None, Some(bad), &records)
+                .unwrap_err();
+            assert!(
+                err.to_string().contains("documentReaderModel"),
+                "{bad}: {err}"
+            );
+        }
+        let err = store
+            .replace_operator_model_settings(&strs(&["main"]), None, Some("eyes"), &records)
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("not on the operator allowlist"),
+            "{err}"
+        );
+        let err = store
+            .replace_operator_model_settings(&[], None, Some("eyes"), &records)
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            OrchestratorError::InvalidContract(
+                "documentReaderModel needs a published allowlist".into()
+            )
+            .to_string()
+        );
+        assert_eq!(store.list_operator_allowed_models().unwrap(), list);
+        assert_eq!(store.get_operator_document_reader().unwrap(), None);
+    }
+
+    /// JA-R30: the reader is written to host-only `inputs.model_roles.reader` beside the roles,
+    /// replacing a caller's value, and left out when its record no longer passes or it is off
+    /// the list.
+    #[test]
+    fn a_run_gets_the_node_reader_only_while_it_still_passes() {
+        let records = reader_records();
+        let list = strs(&["main", "eyes", "blind"]);
+        let node = NodeModels {
+            allowlist: &list,
+            default: None,
+            catalog_default: "main",
+            records: &records,
+        };
+        let mut spec = RunSpec::default();
+        set_input_string(&mut spec, INPUT_MODEL_ROLES, "caller");
+        resolve_model_roles(&mut spec, None, "main", &node);
+        assert_eq!(
+            resolve_document_reader(&mut spec, Some("eyes"), &node).as_deref(),
+            Some("eyes")
+        );
+        let roles = input_roles(&spec).expect("roles written");
+        assert_eq!(
+            roles.fields.get("reader").and_then(|v| match &v.kind {
+                Some(prost_types::value::Kind::StringValue(s)) => Some(s.as_str()),
+                _ => None,
+            }),
+            Some("eyes")
+        );
+        set_input_string(&mut spec, "model", "main");
+        let plan = role_plan_for(&spec, false).expect("plan");
+        assert_eq!(plan.reader.as_deref(), Some("eyes"));
+        for gone in ["blind", "off-eyes", "nope"] {
+            let mut spec = RunSpec::default();
+            assert_eq!(resolve_document_reader(&mut spec, Some(gone), &node), None);
+            assert!(input_roles(&spec).is_none(), "{gone}");
+        }
+        let empty: Vec<String> = Vec::new();
+        let unrestricted = NodeModels {
+            allowlist: &empty,
+            ..node
+        };
+        assert_eq!(
+            resolve_document_reader(&mut RunSpec::default(), Some("eyes"), &unrestricted),
+            None
+        );
     }
 }

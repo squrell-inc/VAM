@@ -166,7 +166,7 @@ impl SqliteWorkflowStore {
         let (after_t, after_id) = after.unwrap_or((i64::MIN, String::new()));
         let mut stmt = conn.prepare(&format!(
             "SELECT {SPACE_COLUMNS} FROM spaces WHERE owner_user_id = ?1 AND app_id = ?2 \
-             AND (created_at, space_id) > (?3, ?4) ORDER BY created_at, space_id LIMIT ?5"
+             AND hidden_for_job IS NULL AND (created_at, space_id) > (?3, ?4) ORDER BY created_at, space_id LIMIT ?5"
         ))?;
         let rows = stmt
             .query_map(

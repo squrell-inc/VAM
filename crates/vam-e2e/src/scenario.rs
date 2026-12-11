@@ -175,6 +175,9 @@ pub enum Step {
     /// `deny: latest`, or `deny: {always, refused, as}`
     Deny(Decide),
     DecideGate(DecideGate),
+    /// `submit: { gate, response, as, refused }`: SUBMITTED with a response on the newest pending
+    /// gate with that step id (test-only; a background review is sent back this way).
+    Submit(Submit),
     StartPlaybook(StartPlaybook),
     /// `stop-session: {}`: terminates the session of the latest run (of `agent`, when given)
     /// and waits for the run to end. Pairs with `chat { wait: false }` to stop a running task.
@@ -200,7 +203,7 @@ pub enum Step {
     KillGuest(crate::engine::effects::KillGuest),
     /// `flood: { as, path, count, method, body }`: `count` quick requests (GET unless `method`) of `path` with one identity's key.
     Flood(Flood),
-    /// `set-node: { allowedModels, defaultModel, defaultGateway }`: the node's model settings for this scenario
+    /// `set-node: { allowedModels, defaultModel, defaultGateway, documentReaderModel }`: the node's model settings for this scenario
     /// (`PUT /v1/node/allowed-models`); the runner restores its own at the next scenario.
     SetNode(SetNode),
     /// `fire-trigger: { key, times, kind, label }`: the test broker fires its grant.
@@ -548,6 +551,7 @@ impl<'de> Deserialize<'de> for Step {
             "node-script" => Step::NodeScript(val(v)?),
             "deny" => Step::Deny(val(v)?),
             "decide-gate" => Step::DecideGate(val(v)?),
+            "submit" => Step::Submit(val(v)?),
             "start-playbook" => Step::StartPlaybook(val(v)?),
             "stop-session" => Step::StopSession(val(v)?),
             "restart-vamd" => Step::RestartVamd(val(v)?),
@@ -635,6 +639,10 @@ pub struct DecideOpts {
     pub via: Option<crate::engine::notifications::Via>,
     /// On `approve`: decide AMENDED with these argument values (`amendedArgs`).
     pub amend: Option<BTreeMap<String, serde_yaml::Value>>,
+    /// Decide the newest pending gate with this step id, across the scenario's runs, instead of
+    /// a tool approval: `approve` gives APPROVED and `deny` gives REJECTED. Not with `always`
+    /// or `amend`.
+    pub gate: Option<String>,
 }
 
 impl Decide {
@@ -744,7 +752,8 @@ pub struct ChatFull {
     /// `inline:`. Needs `refused: true` as well.
     #[serde(rename = "inlinePlaybook")]
     pub inline_playbook: Option<String>,
-    /// With `inlinePlaybook`: extra run `inputs` (what the playbook's input schema requires).
+    /// Extra run `inputs`: what an inline playbook's schema requires, an App run's `surface`, or
+    /// a host-written key a caller tries to set.
     #[serde(default)]
     pub inputs: BTreeMap<String, serde_yaml::Value>,
     /// Alias of an `app` piece: the run starts with that App's key, in the Space named by
@@ -884,6 +893,23 @@ pub struct DecideGate {
     pub as_: Option<String>,
     /// As for `approve`: `cli` or `app`.
     pub via: Option<crate::engine::notifications::Via>,
+}
+
+/// `submit`: decides a gate SUBMITTED with `response`, picked by its step id across the
+/// scenario's runs like `approve: { gate }`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Submit {
+    /// Step id of the gate (`background_review`).
+    pub gate: String,
+    /// The decision's `response` object.
+    pub response: BTreeMap<String, serde_yaml::Value>,
+    /// The step passes only when vamd answers 4xx and the gate stays pending.
+    #[serde(default)]
+    pub refused: bool,
+    /// Alias of the `org` piece whose identity decides; the run's identity when omitted.
+    #[serde(rename = "as")]
+    pub as_: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1194,6 +1220,8 @@ pub struct SetNode {
     pub default_model: Option<String>,
     /// `vercel` or `openrouter`: where a slash model id the catalog does not know goes.
     pub default_gateway: Option<String>,
+    /// The node's document reader (`""` clears it; omitted leaves it).
+    pub document_reader_model: Option<String>,
 }
 
 /// `node-script`: runs `node <script>` from the repo root. The script gets `VAM_URL`, `VAM_APP_KEY`
@@ -1280,6 +1308,17 @@ pub struct AtLeast {
 
 #[cfg(test)]
 mod harness_tests {
+    #[test]
+    fn submit_names_a_gate_and_a_response() {
+        let s: Step = serde_yaml::from_str(
+            "submit: { gate: background_review, response: { choice: changes, message: hi }, as: member }",
+        )
+        .unwrap();
+        assert!(matches!(&s, Step::Submit(x)
+            if x.gate == "background_review" && x.response.len() == 2 && x.as_.as_deref() == Some("member")));
+        assert!(serde_yaml::from_str::<Step>("submit: { gate: g }").is_err());
+    }
+
     use super::*;
 
     #[test]

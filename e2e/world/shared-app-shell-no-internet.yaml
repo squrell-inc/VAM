@@ -1,0 +1,7 @@
+piece: shared-app-shell-no-internet
+kind: app
+# A shared App owned by the publisher on the agent offered run with no internet granted.
+requires: [org-publisher, agent-with-shell-and-no-internet]
+agent: agent-with-shell-and-no-internet
+body:
+  name: "{{name}}"

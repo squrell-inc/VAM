@@ -611,6 +611,9 @@ jobs:
       - name: Summary
         if: always()
         run: |
+          # Report only: `head` closes a pipe early, the writer before it gets SIGPIPE
+          # ("sed: couldn't flush stdout"), and pipefail would fail the whole lane.
+          set +o pipefail
           end=$(date +%s)
           {
             echo "### firecracker lane"

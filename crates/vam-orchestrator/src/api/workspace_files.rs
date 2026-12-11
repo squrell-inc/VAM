@@ -226,6 +226,29 @@ async fn put_workspace_file(
         }
         .into());
     }
+    // A background apply holds the Space by a reservation while it moves HEAD; an upload then
+    // could be lost or could undo the applied changes.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    if let Some(held) = state
+        .store
+        .active_workspace_reservation(&workspace_id, now)?
+    {
+        if state
+            .store
+            .get_background_job_of_run(&held.run_id)?
+            .is_some()
+        {
+            return Err(OrchestratorError::WorkspaceReserved {
+                workspace_id,
+                cancel_command: crate::error::cancel_run_command(&held.run_id),
+                run_id: held.run_id,
+            }
+            .into());
+        }
+    }
 
     let content_type = headers.get(CONTENT_TYPE).and_then(|v| v.to_str().ok());
     let bytes = decode_upload_body(content_type, &body)?;

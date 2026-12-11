@@ -305,7 +305,12 @@ impl QueuedCaller {
         use crate::api::run_start::RunSource;
         if !matches!(
             self.source,
-            Some(RunSource::Delegate { .. } | RunSource::Report { .. } | RunSource::Request { .. })
+            Some(
+                RunSource::Delegate { .. }
+                    | RunSource::Report { .. }
+                    | RunSource::Request { .. }
+                    | RunSource::Background { .. }
+            )
         ) || self.session_token
             || self.key_id.is_empty()
         {
@@ -817,6 +822,7 @@ mod tests {
                 tool_calls: vec![],
                 tool_call_id: String::new(),
                 images: Vec::new(),
+                tool_references: Vec::new(),
             };
             let mut rec = NewRecord::new(
                 "message",

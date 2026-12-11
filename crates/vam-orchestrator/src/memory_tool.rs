@@ -737,16 +737,7 @@ pub fn answer_pages(store: &SqliteWorkflowStore, run_id: &str, args: &Struct) ->
     else {
         return refused();
     };
-    let offered = spec
-        .inputs
-        .as_ref()
-        .and_then(|i| i.fields.get(KINDS_FIELD))
-        .and_then(|v| match &v.kind {
-            Some(Kind::StringValue(s)) => Some(s.split(',').any(|w| w.trim() == "pages")),
-            _ => None,
-        })
-        .unwrap_or(false);
-    if !offered || !spec.app_id.is_empty() || spec.space_id.trim().is_empty() {
+    if !kind_offered(&spec, "pages") || !spec.app_id.is_empty() || spec.space_id.trim().is_empty() {
         return refused();
     }
     let Some(owner) = store
@@ -806,6 +797,19 @@ pub fn answer_pages(store: &SqliteWorkflowStore, run_id: &str, args: &Struct) ->
     }
 }
 
+/// Whether the run's host-written `memory_kinds` input offers `kind`. A run with no such input,
+/// or one that is not text, is offered nothing here (fail closed).
+fn kind_offered(spec: &vam_spec::v1::RunSpec, kind: &str) -> bool {
+    spec.inputs
+        .as_ref()
+        .and_then(|i| i.fields.get(KINDS_FIELD))
+        .and_then(|v| match &v.kind {
+            Some(Kind::StringValue(s)) => Some(s.split(',').any(|w| w.trim() == kind)),
+            _ => None,
+        })
+        .unwrap_or(false)
+}
+
 /// The kind of a `personal` or `space` call; `None` for any other kind (the `agents` path).
 pub fn recall_kind(args: &Struct) -> Option<&'static str> {
     match args.fields.get("kind").and_then(|v| v.kind.as_ref()) {
@@ -850,6 +854,11 @@ fn recheck(
         vam_spec::encoding::json_to_proto::<vam_spec::v1::RunSpec>("vam.v1.RunSpec", &spec_json)
             .map_err(|_| kind_unavailable())?;
     if kind == "space" && spec.space_id.trim().is_empty() {
+        return Err(kind_unavailable());
+    }
+    // TC-R3: the kind was offered to this run at its start (a shared App with `memory: off` is
+    // offered no `space`). The guest makes the same check; the host's own rows decide.
+    if !kind_offered(&spec, kind) {
         return Err(kind_unavailable());
     }
     // Every id the broker keys on comes from this stamp (MS-R15); an unreadable run or App is an
@@ -1374,6 +1383,7 @@ mod tests {
                 .collect(),
             tool_call_id: id.into(),
             images: Vec::new(),
+            tool_references: Vec::new(),
         };
         let mut r = NewRecord::new(
             record_kind::MESSAGE,
@@ -2160,8 +2170,21 @@ mod tests {
 
     /// The run's spec as vamd stored it at the start: its Space.
     fn set_space(store: &SqliteWorkflowStore, run_id: &str, space_id: &str) {
+        set_space_kinds(store, run_id, space_id, "run,personal,space");
+    }
+
+    /// A run's spec with a Space and the host-written `memory_kinds` input.
+    fn set_space_kinds(store: &SqliteWorkflowStore, run_id: &str, space_id: &str, kinds: &str) {
+        let mut inputs = Struct::default();
+        inputs.fields.insert(
+            KINDS_FIELD.into(),
+            prost_types::Value {
+                kind: Some(Kind::StringValue(kinds.into())),
+            },
+        );
         let spec = vam_spec::v1::RunSpec {
             space_id: space_id.to_string(),
+            inputs: Some(inputs),
             ..Default::default()
         };
         let json = vam_spec::encoding::proto_to_json("vam.v1.RunSpec", &spec).unwrap();
@@ -2362,6 +2385,53 @@ mod tests {
         add_run(&bare, "r1", None);
         set_space(&bare, "r1", "sp_1");
         refused(recall(&bare, "r1", "personal").await);
+    }
+
+    /// TC-R3: a kind the run was not offered is refused by the host, and nothing is dialed. This
+    /// is the shared App with `memory: off` (no `space` in `memory_kinds`), whatever the guest sends.
+    #[tokio::test]
+    async fn a_kind_the_run_was_not_offered_is_refused_by_the_host() {
+        let (store, seen, _dir) = memory_world(|_| Ok(ok_answer(good())));
+        add_run(&store, "r-off", None);
+        set_space_kinds(&store, "r-off", "sp_app", "run");
+        app_run(&store, "r-off");
+        let e = recall(&store, "r-off", "space").await.unwrap_err();
+        assert!(e.starts_with("memory_kind_unavailable:"), "{e}");
+        // A personal run offered only `personal` reads no Space memory either.
+        add_run(&store, "r-personal", None);
+        set_space_kinds(&store, "r-personal", "sp_1", "run,personal");
+        assert!(recall(&store, "r-personal", "space").await.is_err());
+        assert_eq!(seen.lock().unwrap().len(), 0, "nothing was dialed");
+        assert!(recall(&store, "r-personal", "personal").await.is_ok());
+        // A spec with no `memory_kinds` input at all is offered nothing.
+        add_run(&store, "r-none", None);
+        let json = vam_spec::encoding::proto_to_json(
+            "vam.v1.RunSpec",
+            &vam_spec::v1::RunSpec {
+                space_id: "sp_1".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let changed = store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE runs SET spec_json = ?1 WHERE run_id = 'r-none'",
+                params![json],
+            )
+            .unwrap();
+        assert_eq!(changed, 1);
+        for kind in ["space", "personal"] {
+            let e = recall(&store, "r-none", kind).await.unwrap_err();
+            assert!(e.starts_with("memory_kind_unavailable:"), "{e}");
+        }
+        assert_eq!(
+            seen.lock().unwrap().len(),
+            1,
+            "only the offered personal read dialed"
+        );
     }
 
     #[tokio::test]
@@ -2615,6 +2685,7 @@ mod tests {
                 .collect(),
             tool_call_id: String::new(),
             images: Vec::new(),
+            tool_references: Vec::new(),
         });
         for (id, _, _, result) in calls {
             push(WireMessage {
@@ -2623,6 +2694,7 @@ mod tests {
                 tool_calls: vec![],
                 tool_call_id: id.to_string(),
                 images: Vec::new(),
+                tool_references: Vec::new(),
             });
         }
         tree.append("t1", records).unwrap();

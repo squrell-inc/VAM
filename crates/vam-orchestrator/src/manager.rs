@@ -1413,6 +1413,7 @@ async fn handle_create_session(
             // same name fails closed in the merge.
             let mut builtins = crate::session::builtin_tool_catalog();
             crate::session::gate_image_tools(&mut builtins, &store_catalog, &session_id_catalog);
+            crate::session::gate_find_tools(&mut builtins, &store_catalog, &session_id_catalog);
             builtins.extend(crate::outbox::catalog_entries());
             // In the catalog only for an agent with an explicit allow rule (a same-name skill tool fails closed); a permission
             // rule on `builtin:notifications_list` decides whether it is offered.
@@ -1424,6 +1425,9 @@ async fn handle_create_session(
             builtins.push(crate::memory_tool::catalog_entry());
             // `page_publish`: decided like any built-in (a rule on `builtin:page_publish`).
             builtins.push(crate::page_publish::catalog_entry());
+            // `background_start`: decided like any built-in (a rule on `builtin:background_start`,
+            // a deny rule or `default: deny` leaves it out); it always asks first (BG-R5).
+            builtins.push(crate::background::catalog_entry());
             // `delegate_run`: only for an agent whose policy names `builtin:delegate_run` with
             // allow or ask (owner decision 3), whatever the run's source.
             if crate::delegation::session_opted_in(&store_catalog, &session_id_catalog) {

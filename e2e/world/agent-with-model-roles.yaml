@@ -1,0 +1,14 @@
+piece: agent-with-model-roles
+kind: agent
+release: true
+body:
+  spec:
+    resourceId: { urn: "urn:vam:agent:local.vam.dev/e2e/{{name}}" }
+    displayName: Agent with a helper and an advisor
+    description: Plain chat agent that names a helper and an advisor model
+    role: Tester
+    systemInstructions: Answer briefly. Finish with task_complete.
+    allowAnyPlaybook: true
+    modelRoles:
+      helper: claude-haiku-5-5
+      advisor: claude-sonnet-5-5

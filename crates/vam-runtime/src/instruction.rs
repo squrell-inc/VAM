@@ -694,8 +694,36 @@ pub fn build_system_parts_with(
     skill_extensions: &str,
     reminders: bool,
 ) -> SystemPrompt {
+    build_system_parts_held(
+        workspace_root,
+        inputs,
+        tools,
+        skills_catalog,
+        skill_extensions,
+        reminders,
+        "",
+    )
+}
+
+/// [`build_system_parts_with`] with the tool search lines (TS-R4): one line per held-back
+/// connection, after the inventory. `held_back` is empty when nothing is held back.
+pub fn build_system_parts_held(
+    workspace_root: &Path,
+    inputs: Option<&Struct>,
+    tools: &[ToolSpec],
+    skills_catalog: &str,
+    skill_extensions: &str,
+    reminders: bool,
+    held_back: &str,
+) -> SystemPrompt {
     let template = load_template_source(workspace_root);
-    let inventory = format_tools_inventory(tools);
+    let mut inventory = format_tools_inventory(tools);
+    if !held_back.is_empty() {
+        if !inventory.is_empty() {
+            inventory.push('\n');
+        }
+        inventory.push_str(held_back);
+    }
     let facts = detect_machine_facts();
     let guidance = environment_guidance_with(tools, reminders);
     let ctx = RenderContext {
@@ -752,6 +780,7 @@ impl SystemPrompt {
             tool_calls: vec![],
             tool_call_id: String::new(),
             images: Vec::new(),
+            tool_references: Vec::new(),
         };
         let mut out = vec![message(&self.fixed)];
         if !self.per_run.is_empty() {

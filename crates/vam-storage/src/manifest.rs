@@ -646,6 +646,32 @@ impl ManifestManager {
         MerkleManifest::deserialize(&content)
     }
 
+    /// Makes `to_workspace` a copy of `from_workspace`'s files at `from_hash` (BG-R6): a new
+    /// manifest under the copy's own id over the same chunks, leaving out the host's `.vam/`
+    /// (the source's thread logs and board notes), then the copy's HEAD. No chunk is written,
+    /// so the copy costs nothing until a file changes. Returns the copy's manifest hash.
+    /// A source with no HEAD (`from_hash` empty) gives the copy no HEAD either: `None`.
+    pub fn copy_files_without_vam(
+        &self,
+        from_workspace: &str,
+        from_hash: &str,
+        to_workspace: &str,
+    ) -> Result<Option<String>, Drive9Error> {
+        if from_hash.is_empty() {
+            return Ok(None);
+        }
+        let source = self.get_manifest(from_workspace, from_hash)?;
+        let mut copy = MerkleManifest::new(to_workspace.to_string(), None);
+        copy.files = source
+            .files
+            .into_iter()
+            .filter(|f| f.path != ".vam" && !f.path.starts_with(".vam/"))
+            .collect();
+        let hash = self.commit_manifest(&copy)?;
+        self.write_head(to_workspace, &hash)?;
+        Ok(Some(hash))
+    }
+
     /// Reads the active manifest hash from HEAD file.
     pub fn read_head(&self, workspace_id: &str) -> Result<Option<String>, Drive9Error> {
         let head_path = self.layout.head_path(workspace_id);
@@ -658,6 +684,42 @@ impl ManifestManager {
         } else {
             Ok(Some(hash))
         }
+    }
+
+    /// Moves HEAD to `new_hash` only if it still reads `expected` (`None`: no HEAD yet). Holds an
+    /// advisory lock on `HEAD.lock` across the read and the write, so two callers that both use
+    /// this cannot both win. `Ok(false)` when HEAD is something else; nothing is written then.
+    /// The manifest `new_hash` names must already be committed.
+    pub fn compare_and_set_head(
+        &self,
+        workspace_id: &str,
+        expected: Option<&str>,
+        new_hash: &str,
+    ) -> Result<bool, Drive9Error> {
+        let head_path = self.layout.head_path(workspace_id);
+        if let Some(parent) = head_path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let lock = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(head_path.with_extension("lock"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            // SAFETY: `flock` on a descriptor this function owns; it is released when `lock`
+            // is closed at the end of the function.
+            if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } != 0 {
+                return Err(Drive9Error::Io(std::io::Error::last_os_error()));
+            }
+        }
+        if self.read_head(workspace_id)?.as_deref() != expected {
+            return Ok(false);
+        }
+        self.write_head(workspace_id, new_hash)?;
+        drop(lock);
+        Ok(true)
     }
 
     /// Writes/commits the active manifest hash to HEAD file (compare-and-swap style logic on caller if needed).
@@ -761,6 +823,66 @@ mod tests {
     /// Stores `body` as a chunk and returns its hash, so an overlay can name it.
     fn stored(m: &ManifestManager, body: &str) -> String {
         m.chunk_store.put_chunk(body.as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn copy_files_without_vam_keeps_chunks_and_drops_the_host_dir() {
+        let dir = tempdir().unwrap();
+        let m = manager(dir.path());
+        let a = stored(&m, "a");
+        let b = stored(&m, "b");
+        let log = stored(&m, "log");
+        let mut main = mf(&[
+            (".vam/threads/t1/log", log.as_str()),
+            ("workspace/a.txt", a.as_str()),
+            ("workspace/b.txt", b.as_str()),
+        ]);
+        main.workspace_id = "main".into();
+        let main_hash = m.commit_manifest(&main).unwrap();
+        m.write_head("main", &main_hash).unwrap();
+
+        let copy_hash = m
+            .copy_files_without_vam("main", &main_hash, "copy")
+            .unwrap()
+            .expect("a copy HEAD");
+        assert_eq!(
+            m.read_head("copy").unwrap().as_deref(),
+            Some(copy_hash.as_str())
+        );
+        let copy = m.get_manifest("copy", &copy_hash).unwrap();
+        assert_eq!(copy.workspace_id, "copy");
+        assert_eq!(
+            pairs(&copy),
+            vec![
+                ("workspace/a.txt".to_string(), a),
+                ("workspace/b.txt".to_string(), b)
+            ]
+        );
+        // The files are the main files (the conversation is left out of that hash anyway).
+        assert_eq!(copy.files_hash(), main.files_hash());
+        // The source is untouched, and an empty source makes no HEAD.
+        assert_eq!(
+            m.read_head("main").unwrap().as_deref(),
+            Some(main_hash.as_str())
+        );
+        assert_eq!(m.copy_files_without_vam("main", "", "none").unwrap(), None);
+        assert_eq!(m.read_head("none").unwrap(), None);
+    }
+
+    #[test]
+    fn compare_and_set_head_moves_only_from_the_head_it_read() {
+        let dir = tempdir().unwrap();
+        let m = manager(dir.path());
+        // No HEAD yet: only "none" matches.
+        assert!(!m.compare_and_set_head("w", Some("old"), "one").unwrap());
+        assert_eq!(m.read_head("w").unwrap(), None);
+        assert!(m.compare_and_set_head("w", None, "one").unwrap());
+        assert_eq!(m.read_head("w").unwrap().as_deref(), Some("one"));
+        // A stale expectation writes nothing.
+        assert!(!m.compare_and_set_head("w", Some("zero"), "two").unwrap());
+        assert_eq!(m.read_head("w").unwrap().as_deref(), Some("one"));
+        assert!(m.compare_and_set_head("w", Some("one"), "two").unwrap());
+        assert_eq!(m.read_head("w").unwrap().as_deref(), Some("two"));
     }
 
     const LIMITS: DataLimits = DataLimits {

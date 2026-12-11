@@ -9,10 +9,24 @@ proves:
   - invalid-tool-arguments-return-a-typed-error
   - host-tool-output-fits-frame
   - progress-shows-while-the-task-runs
+  - an-agent-finds-a-held-back-connection-tool
+  - with-tool-search-off-every-connection-tool-is-offered
+  - a-small-connection-is-not-held-back
+  - an-agent-loads-held-back-tools-by-name
+  - a-search-that-finds-nothing-names-the-connections
+  - an-agent-calls-a-held-back-tool-without-searching
+  - tool-search-never-finds-a-denied-tool
   - question-waits-for-an-answer-and-resumes
   - a-delegated-step-ticks-itself-off
   - a-step-asked-of-a-colleague-ticks-itself-off
   - a-hand-off-to-an-unknown-step-goes-ahead
+  - a-background-start-that-is-denied-or-over-the-limit-starts-nothing
+  - a-background-agent-cannot-start-another-or-delegate
+  - a-background-job-in-an-app-space-is-refused
+  - a-discarded-background-job-changes-nothing
+  - stopping-a-background-job-discards-it
+  - a-background-job-comes-back-for-review-and-applies
+  - a-background-job-waits-for-the-main-task-before-applying
   - a-planned-task-shows-its-board-on-the-thread
   - old-todo-calls-still-work
   - a-bad-todo-state-is-refused-and-the-board-is-unchanged
@@ -49,6 +63,7 @@ These run in the guest, against the workspace (`crates/vam-runtime/src/primitive
 | `run` | run a shell command through the process supervisor (below) |
 | `todo_write` | keep the todo list in `.vam/agent/todos.json`; vamd mirrors it onto the thread's task board ([below](#todo_write-and-the-task-board)) |
 | `load_skill` | read a skill ([Agent loop](/runtime/agent/)) |
+| `find_tools` | find tools that are held back from the request ([below](#finding-tools-on-demand)); offered only when the run's `tools.deferred` switch is on |
 
 The loop adds `task_complete` when a run asks for an explicit claim (`agent.rs:748`) and `start_playbook` while a
 playbook may be started. Three more come from the talk-back path: `post_message`, `show` (only with the `human.jig`
@@ -57,6 +72,62 @@ of these goes to the host or to MCP.
 
 Proved by `thread-history-lists-tool-results` (results appear in the thread) and
 `tool-call-first-try-saves-a-draft`.
+
+## Finding tools on demand
+
+With `tools.deferred` on, vamd puts the read-only built-in `find_tools` in the session's catalog (an agent on
+`tools.default: deny` also needs a `builtin:find_tools` allow rule; with the switch off the PEP denies a call to it).
+At run start or resume the guest looks at the tools the host advertised. When `find_tools` is advertised and 10 or
+more of them belong to MCP connections (a `host_exec` adapter id starting `mcp:`, counted across all connections
+together), it leaves those tools out of the request and offers `find_tools` instead. With fewer, or without
+`find_tools`, every advertised tool is offered and `find_tools` is not. What the model is offered is the same on every
+provider; how the request carries it differs on Claude (below). Only MCP
+connection tools are held back; built-ins, host tools, playbook tools and skill tools loaded with `load_skill` never
+are.
+
+The static system message leaves the held-back tools out of its tool list and adds one line per connection with its
+held-back tool count and the name `find_tools`. It is set once and does not change when tools are found or called.
+
+`find_tools {query, limit}`:
+
+| Field | Meaning |
+|---|---|
+| `query` | 1 to 500 characters. Words are ranked with BM25 over each held-back tool's name, description and argument names (lower case, split on anything that is not a letter or digit, `k1` 1.2, `b` 0.75). `select:name1,name2` loads up to 10 exact names instead. |
+| `limit` | 1 to 10, default 5. Not used by `select:`. |
+
+The answer has one line per tool (`<name>: <first line of its description>`, with `(already available)` for a tool the
+model already has) and ends with `Now available. Call them directly.`. The found tools that are not yet offered go to
+the end of the tool list, in name order, as after a skill load; the system messages are never rewritten. A name that
+`select:` cannot find is listed as `not found`. A search with no match answers with the query and the held-back
+connections with the count of their tools still held back; it is a result, not an error. An empty or over-long
+`query`, a `limit` outside 1 to 10 or an unknown field gets the typed `invalid_arguments` error naming the field, and
+nothing is loaded.
+
+A held-back tool the model calls by name without searching runs as any offered tool (argument check, PEP and Cedar,
+execution or the typed error) and is then added to the tool list, also when its arguments were refused.
+
+**Deferred tools on Claude.** The guest sends every held-back tool in the request's tool list from the first request,
+after the offered ones in name order, marked `deferred`, and puts the names a `find_tools` result (or a first direct
+call to a held-back tool) loaded on that result message as its `tool_references`. The list then stays the same for the
+rest of the run, so loading a tool never changes the request's tools and the prompt cache holds through every load.
+The one exception is after compaction: a loaded tool whose references were all removed with the summarised messages is
+sent with `deferred` off (compaction already starts a new cache). Clearing and compaction keep `tool_references` on
+every message they retain, and the thread log, a resumed run and a context the host hands a guest carry them like image
+parts. The Anthropic provider sends a deferred tool with `defer_loading: true` and a result with references as a
+`tool_result` made of `tool_reference` blocks, with the answer text right after; every other provider is offered the
+plain tools plus each tool a message references, as before, and sends no reference ([Inference](/runtime/inference/#deferred-tools)).
+The host refuses a request whose `tool_references` name a tool not left in its tools, or sit on a message that is not a
+tool result. The system messages never change either way.
+
+Holding back changes only what the model is shown. Only tools the host advertised at run start (Cedar filtered) can
+be found, added or run through this path, and every call to a found tool goes through the PEP as before. On a resume
+the guest applies the recorded `find_tools` results and direct calls again in their order, and clearing or compaction
+of a result keeps the tools it loaded. The switch is off in every profile.
+
+Proved by `an-agent-finds-a-held-back-connection-tool`, `with-tool-search-off-every-connection-tool-is-offered`,
+`a-small-connection-is-not-held-back`, `an-agent-loads-held-back-tools-by-name`,
+`a-search-that-finds-nothing-names-the-connections`, `an-agent-calls-a-held-back-tool-without-searching` and
+`tool-search-never-finds-a-denied-tool`. Resume order, clearing, the fixed tool list and the references are proved by unit tests only (`held_back_tools_are_sent_deferred`, `tool_list_is_stable_across_loads`, `compacted_references_undefer_their_tools`, `tool_references_round_trip_the_thread_log`, `resume_keeps_tool_references`, `unknown_tool_reference_is_refused`, `filtered_out_reference_is_refused`); the seven scenarios also guard what the other providers are offered.
 
 ## `todo_write` and the task board
 
@@ -190,6 +261,70 @@ the child run. The receipts name each side: `delegations`, `requestDelegate` and
 Proved by `the-assistant-hands-work-to-another-agent-and-reports-back` (held at one `then` that waits on an owner
 decision) and the scenarios of the delegation lane; the scheduled hand-off by
 `a-scheduled-assistant-hands-work-off-and-reports-back` and `a-scheduled-hand-off-to-a-busy-space-waits-and-reports`.
+
+## Background jobs
+
+Every run of a person's agent is offered `background_start`, a host tool that hands a long or side job to a
+background agent in a copy of the Space. Its arguments are `title` (1 to 120 characters, one line), `message` (1 byte
+to 8 KiB, the brief) and an optional `step` (up to 64 characters) that links a board step to the job. The call
+always asks the person, with a locked card (no Always) that shows the title, the first 300 characters of the brief
+and that the files land only after review. A denial answers "background job not started" and records nothing. A
+call is refused with no card for a bad shape (`background_invalid`), for a run that may not hand off work, a shared
+App's run or Space (`background_not_here`; a background run cannot start another), or when the Space already has 2
+open jobs or the person 4 (`background_limit`).
+
+After approval, one store step records the job. The copy is a hidden Space (`hidden_for_job`) with the main Space's
+owner, agent and pinned version, whose files start from the main Space's latest saved files without the host's
+`.vam/` folder, over the same stored chunks. No Space list shows it and no person or run can name it to start a run
+or hand off work; only the owner's thread read and Stop by run id reach its thread. The background thread has
+`origin.kind: background`; the main thread lists the job in `children` and the linked board step carries
+`link.kind: background`. The run starts at once in its own VM beside the main Space's live task, as the same person,
+agent, version and model; its tool approvals read "Background: <title>". The tool answers
+`{status: "started", backgroundId, threadId}` without waiting. A background run reads the owner's memory and the main
+Space's memory and cannot save any.
+
+When the background run ends well, vamd compares its files with the main Space per path outside `.vam/` (the host's
+folder at the top of the Space, and the guest's `workspace/.vam/`, where every run keeps its observation log), by content
+and never by manifest hash, and opens a review: an approval of kind `gate` with step id `background_review` on the
+background run, for the job's owner, that expires 7 days later. The card is written by vamd from host facts: the title,
+the changed files (path, added, changed or deleted, size) and the conflicts (paths where the Space changed the file
+too), each capped at 200 paths with the total, and the background agent's final reply cut to 4 KiB and labelled as
+its own words, never file contents. A run that fails gets a card that says "The background job failed" and takes only
+Discard. See [Playbooks, gates and approvals](/runtime/workflow/#background-reviews) for how it is decided.
+
+Besides Apply and Discard the owner can ask for changes: the job goes back to `running` on a rebuilt copy (the main
+Space's latest saved files with the job's changes kept, overlaps named to the agent), and a new run on the same thread
+carries the owner's message and a host note. See
+[Playbooks, gates and approvals](/runtime/workflow/#ask-for-changes). Its review step moves `in_progress` ("changes
+asked") and back to `blocked`.
+
+Discard drops the copy and changes nothing in the main Space. So do Stop on the background thread (running, or in
+review), seven days without an answer, and the person losing the right to run the agent (the background run's next
+tool call is refused, the run is stopped and the job discarded). Erasing the main Space erases its copies, their jobs
+and open reviews with it. The linked board step moves by the host alone: review ready `blocked` ("Review ready"),
+applied `completed` ("Step {n} done: background job applied"), discarded, expired or failed `canceled`.
+
+Apply is a host step: no model runs and no tokens are spent. The owner's APPROVED on a review sets the job `applying`
+and is answered at once. vamd then writes the job's files into the main Space when that Space has no live task and no
+reservation (a parked run's included); a decision that arrives while a task holds the Space waits, and the job is
+written in the queue pass that runs once the Space frees (and again after a restart, for a job a crash left
+`applying`). While it writes, vamd holds the Space's reservation, so no new task starts on the files being replaced (the reservation lasts 120 seconds).
+It compares the three file lists again, per path. If any path conflicts it writes nothing: the job goes back to
+`review` with a new gate that lists the new changed files and conflicts, the same 7 day expiry as the first review
+(`review_at` does not move), and `review_ready` is emitted again. Otherwise it writes a new manifest for the main
+Space (only the changed paths; every other file, and the Space's own `.vam/`, are main's), records the snapshot, and
+moves the Space's HEAD last, only if HEAD is still the one it read; if the Space moved, it computes again. A crash
+leaves the Space either unchanged or fully applied, with the job still `applying`, which the next start finishes. On
+success the job is `applied` with `decided_at`, the host leaves a record in the main thread (who, when, the title and
+the files count, never file contents), `vam.v1.background.applied` carries the files count, the copy is dropped and
+the board step is `completed`. Apply is not undone by Stop: a later Stop on the main thread rolls back only to the
+start of that later task. If the person may no longer use the job's agent, APPROVED is refused with the gate left open
+and the reason on the card; Discard is still taken. Undo apply is not built.
+
+Proved by `a-background-job-comes-back-for-review-and-applies`, `a-background-job-waits-for-the-main-task-before-applying`,
+`a-discarded-background-job-changes-nothing`, `stopping-a-background-job-discards-it` and, for the checks
+before the card, `a-background-start-that-is-denied-or-over-the-limit-starts-nothing`,
+`a-background-agent-cannot-start-another-or-delegate` and `a-background-job-in-an-app-space-is-refused`.
 
 ## Memory
 

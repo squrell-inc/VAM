@@ -127,6 +127,78 @@ mod imp {
         }
     }
 
+    /// The filter for the `run` tool's commands: no line to the host of their own.
+    ///
+    /// A command the agent runs keeps its network (the egress proxy's socket, TCP through the
+    /// guest's interface), but it must not open `AF_VSOCK`: the host's control port is for the
+    /// runtime alone. `socket(AF_VSOCK, ..)` fails with `EACCES`, and so do the `io_uring` calls, which
+    /// can create a socket without `socket(2)`. Everything else is allowed.
+    pub struct HostLinkFilter {
+        prog: Vec<sock_filter>,
+    }
+
+    impl HostLinkFilter {
+        pub fn new() -> Self {
+            let deny = RET_ERRNO | libc::EACCES as u32;
+            let prog = vec![
+                /* 0 */ stmt(BPF_LD_W_ABS, OFF_ARCH),
+                /* 1 */ jump(BPF_JEQ_K, AUDIT_ARCH, 1, 0),
+                /* 2 */ stmt(BPF_RET_K, RET_KILL_PROCESS),
+                /* 3 */ stmt(BPF_LD_W_ABS, OFF_NR),
+                /* 4 */ jump(BPF_JSET_K, X32_BIT, 7, 0), // -> 12
+                /* 5 */ jump(BPF_JEQ_K, libc::SYS_io_uring_setup as u32, 6, 0),
+                /* 6 */ jump(BPF_JEQ_K, libc::SYS_io_uring_enter as u32, 5, 0),
+                /* 7 */ jump(BPF_JEQ_K, libc::SYS_io_uring_register as u32, 4, 0),
+                /* 8 */ jump(BPF_JEQ_K, libc::SYS_socket as u32, 1, 0), // -> 10
+                /* 9 */ stmt(BPF_RET_K, RET_ALLOW),
+                /* 10 */ stmt(BPF_LD_W_ABS, OFF_ARG0),
+                /* 11 */ jump(BPF_JEQ_K, libc::AF_VSOCK as u32, 0, 1), // else -> 13
+                /* 12 */ stmt(BPF_RET_K, deny),
+                /* 13 */ stmt(BPF_RET_K, RET_ALLOW),
+            ];
+            Self { prog }
+        }
+
+        /// Loads the filter into the calling thread. Only raw syscalls: safe between `fork` and
+        /// `exec`. A privileged caller (the guest's runtime, before it drops to the guest uid)
+        /// loads it as is, so set-uid programs keep working in the command; any other caller
+        /// must set no_new_privs first. Irreversible; a failure means the command must not run.
+        pub fn install(&self) -> std::io::Result<()> {
+            let fprog = sock_fprog {
+                len: self.prog.len() as u16,
+                filter: self.prog.as_ptr() as *mut sock_filter,
+            };
+            let load = || {
+                // SAFETY: a plain syscall; `fprog` points at `self.prog`, which outlives it.
+                unsafe {
+                    libc::prctl(
+                        libc::PR_SET_SECCOMP,
+                        libc::SECCOMP_MODE_FILTER as libc::c_ulong,
+                        &fprog as *const sock_fprog,
+                    )
+                }
+            };
+            if load() == 0 {
+                return Ok(());
+            }
+            // Not privileged: the kernel wants no_new_privs before a filter.
+            // SAFETY: a plain syscall.
+            if unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if load() != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        }
+    }
+
+    impl Default for HostLinkFilter {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+
     /// Whether this kernel can load a seccomp filter (checked without loading one).
     pub fn supported() -> bool {
         // SAFETY: PR_GET_SECCOMP only reads the calling thread's mode; it fails with EINVAL
@@ -161,9 +233,72 @@ mod imp {
         }
     }
 
+    /// No filter on this platform; callers check [`supported`] first.
+    pub struct HostLinkFilter;
+
+    impl HostLinkFilter {
+        pub fn new() -> Self {
+            Self
+        }
+        pub fn install(&self) -> std::io::Result<()> {
+            Err(std::io::Error::other(
+                "seccomp host-link filter unsupported on this platform",
+            ))
+        }
+    }
+
+    impl Default for HostLinkFilter {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+
     pub fn supported() -> bool {
         false
     }
 }
 
-pub use imp::{supported, SocketFilter};
+pub use imp::{supported, HostLinkFilter, SocketFilter};
+
+#[cfg(all(
+    test,
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    target_endian = "little"
+))]
+mod tests {
+    use super::HostLinkFilter;
+    use std::os::unix::process::CommandExt;
+
+    /// A command under the host-link filter cannot open `AF_VSOCK`, and keeps its other sockets.
+    #[test]
+    fn host_link_filter_refuses_vsock_and_keeps_other_sockets() {
+        if !super::supported() {
+            return;
+        }
+        let filter = HostLinkFilter::new();
+        let mut cmd = std::process::Command::new("true");
+        // SAFETY: the closure makes raw syscalls only.
+        unsafe {
+            cmd.pre_exec(move || {
+                filter.install()?;
+                let vsock = libc::socket(libc::AF_VSOCK, libc::SOCK_STREAM, 0);
+                let refused = vsock == -1
+                    && std::io::Error::last_os_error().raw_os_error() == Some(libc::EACCES);
+                if !refused {
+                    return Err(std::io::Error::from_raw_os_error(libc::ENOTRECOVERABLE));
+                }
+                for family in [libc::AF_UNIX, libc::AF_INET] {
+                    let fd = libc::socket(family, libc::SOCK_STREAM, 0);
+                    if fd < 0 {
+                        return Err(std::io::Error::from_raw_os_error(libc::EPROTO));
+                    }
+                    libc::close(fd);
+                }
+                Ok(())
+            });
+        }
+        let status = cmd.status().expect("the filtered child starts");
+        assert!(status.success());
+    }
+}

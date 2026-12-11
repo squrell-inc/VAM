@@ -211,6 +211,33 @@ mod tests {
         assert!(chunk_store.has_chunk(&shared_hash));
     }
 
+    /// A background job reads its base manifest (the main Space's HEAD at copy time) after the
+    /// main Space moved on (BG-R23). Every manifest on disk is a root, not only HEAD, so the
+    /// base's chunks stay for as long as its manifest file does; nothing prunes a turn manifest.
+    #[test]
+    fn gc_keeps_the_chunks_of_a_manifest_that_is_no_longer_head() {
+        let dir = tempdir().unwrap();
+        let layout = Drive9Config::new(dir.path()).layout();
+        let chunk_store = ChunkStore::new(layout.clone());
+        let manager = ManifestManager::new(layout.clone(), chunk_store.clone());
+
+        let ws = "sp_main";
+        let old_hash = chunk_store.put_chunk(b"only-in-the-base").unwrap();
+        let new_hash = chunk_store.put_chunk(b"in-the-new-head").unwrap();
+        let base =
+            commit_manifest_with_chunks(&layout, &chunk_store, ws, vec![old_hash.clone()]).unwrap();
+        manager.write_head(ws, &base).unwrap();
+        // The main Space moves on: HEAD names a manifest that no longer holds the old chunk.
+        let next =
+            commit_manifest_with_chunks(&layout, &chunk_store, ws, vec![new_hash.clone()]).unwrap();
+        manager.write_head(ws, &next).unwrap();
+
+        let removed = sweep_unreferenced_chunks(&layout).unwrap();
+        assert_eq!(removed, 0, "the base manifest still names its chunk");
+        assert!(chunk_store.has_chunk(&old_hash));
+        assert!(manager.get_manifest(ws, &base).is_ok());
+    }
+
     #[test]
     fn collect_referenced_chunks_spans_all_workspace_directories() {
         let dir = tempdir().unwrap();

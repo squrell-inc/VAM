@@ -1,0 +1,36 @@
+# Proves: TS-R2, TS-R3
+id: with-tool-search-off-every-connection-tool-is-offered
+title: With tool search off, every connection tool is offered and find_tools is not
+description: >
+  The same agent and 12-tool connection without the switch. The first request offers the first and the last connection tool and does not offer find_tools; both calls run.
+tags: [chat, connectors]
+needs: process
+given:
+  - org-member
+  - mock-toolbox-server
+  - agent-that-reads-the-toolbox
+when:
+  - connector-connect: { id: box, url: "https://mcp.toolbox.example/mcp", piece: mock-toolbox-server, as: org-member }
+  - identity-request: { as: org-member, credential: key, method: post, path: /v1/mcp/connections/box/refresh, status: 200, body: { approveDrift: true } }
+  - chat: { text: "e2e-step:all Read invoices and the exchange rate", agent: agent-that-reads-the-toolbox, as: org-member }
+then:
+  - expect: { run: succeeded }
+  - expect: { thread: { role: assistant, contains: "Rate read" } }
+  - expect: { mock-requests: { piece: mock-toolbox-server, path: /toolbox/mcp, has: ["tool=toolbox_search_invoices", "tool=toolbox_get_exchange_rate"] } }
+guards:
+  - vam:crates/vam-runtime/src/agent.rs
+  - vam:crates/vam-runtime/src/instruction.rs
+  - vam:crates/vam-orchestrator/src/session.rs
+  - vam:crates/vam-spec/src/harness.rs
+mock:
+  - when: { step: all, toolName: box__toolbox_get_exchange_rate }
+    reply: { text: Rate read. }
+  - when: { step: all, toolName: box__toolbox_search_invoices, offersTool: box__toolbox_get_exchange_rate }
+    reply: { toolCall: { name: box__toolbox_get_exchange_rate, args: {} } }
+  - when: { step: all, stepStart: true, offersTool: find_tools }
+    reply: { text: find_tools offered with the switch off. }
+  - when: { step: all, stepStart: true, offersTool: box__toolbox_search_invoices }
+    reply: { toolCall: { name: box__toolbox_search_invoices, args: {} } }
+  - when: { step: all, stepStart: true }
+    reply: { text: Connection tools missing. }
+status: active
