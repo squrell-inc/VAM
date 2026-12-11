@@ -81,6 +81,7 @@ pub mod inbox_store;
 pub mod isolation;
 pub mod keys;
 pub mod ledger;
+pub mod ledger_note;
 pub mod manager;
 pub mod marketplace;
 pub mod mcp_client;

@@ -45,12 +45,12 @@ The guest's own todo recitation is turned off for that run, so there is only one
 `context.ledgerNote`, default off, left out of the stored record while off (like `capabilityMap`),
 settable only through the raw harness input that the bench uses (App keys refused as today, A2).
 Proves: Unproven (unit test: vam-spec::harness::ledger_note_is_off_and_left_out_by_default)
-Status: pending
+Status: met
 
 **LV-R13** WHEN a run's stored harness has `context.ledgerNote` on THE SYSTEM SHALL store
 `context.reciteTodo` as off for that run, so the guest sends no recitation note.
 Proves: the-host-plan-note-reaches-the-model-when-the-switch-is-on
-Status: pending
+Status: met
 
 **LV-R14** WHEN the broker serves a request that the observer classified as main, for a run with
 `context.ledgerNote` on whose thread has at least one plan row THE SYSTEM SHALL append, after the
@@ -58,36 +58,36 @@ observer has seen the request and before the provider or mock gets it, exactly o
 the recitation shape (`NOTE_LABEL` first) with the note-lane hint, so the observer never records it
 and the moving cache mark sits before it.
 Proves: the-host-plan-note-reaches-the-model-when-the-switch-is-on; Unproven (unit test: vam-inference::broker::the_host_note_is_appended_after_the_observer)
-Status: pending
+Status: met
 
 **LV-R15** WHEN the switch is off, the run has no plan rows on its thread, or the request is a
 summary, advisor, judge, helper or document-reader exchange THE SYSTEM SHALL add no note.
 Proves: the-host-plan-note-reaches-the-model-when-the-switch-is-on; Unproven (unit test: vam-inference::broker::no_host_note_on_side_lanes)
-Status: pending
+Status: met
 
 **LV-R16** WHEN vamd renders the note THE SYSTEM SHALL write only fixed-shape lines: a header
 `Board v<version> (from vamd):`, one line per plan row `<position>. [<state>] <content> (<assignee>)`
 with content cut to 120 bytes on a character boundary, and one `Waiting: background job for step
 <step> is ready for review` line per background job of the run in review; total at most
 `NOTE_PLAN_CAP` bytes, dropping completed rows first and never cutting a line.
-Proves: the-host-plan-note-reaches-the-model-when-the-switch-is-on; Unproven (unit test: vam-orchestrator::ledger_note::the_note_drops_done_rows_first_and_never_cuts_a_line)
-Status: pending
+Proves: the-host-plan-note-reaches-the-model-when-the-switch-is-on; Unproven (unit tests: vam-orchestrator::ledger_note::the_note_has_fixed_lines, the_note_drops_done_rows_first_and_never_cuts_a_line)
+Status: met
 
 **LV-R17** WHEN vamd renders the note THE SYSTEM SHALL read only the thread's `run_plans` rows and
 the run's `background_jobs` rows through the work ledger store; the renderer module SHALL hold no
 handle to the memory tool, the memory broker or the pinned brief (N6).
 Proves: Unproven (unit test: vam-orchestrator::ledger_note::the_renderer_imports_no_memory_path)
-Status: pending
+Status: met
 
 **LV-R18** WHEN rendering the note fails THE SYSTEM SHALL send the request without a note and
 log the error; the run goes on.
 Proves: Unproven (unit test: vam-inference::broker::a_failed_note_sends_the_request_unchanged)
-Status: pending
+Status: met
 
 **LV-R19** WHEN LV2 ships THE SYSTEM SHALL list `context.ledgerNote` (default off, LV2) in the
 lever inventory of `design/harness.md` and describe it on the docs page `runtime/agent.md`.
 Proves: Unproven (docs; checked in the spec review)
-Status: pending
+Status: met
 
 ## Scenarios (new)
 
@@ -102,3 +102,4 @@ No model cost (mock provider), `needs: process`.
 
 | Date | Requirement | Class | Approved by | PR | Note |
 |---|---|---|---|---|---|
+| 2026-12-11 | LV-R16 | A | orchestrator | LV2 wave | Step content and assignee are folded to one line (whitespace collapsed); the assignee is cut to 64 bytes; a job with no step reads `Waiting: a background job is ready for review`. |
