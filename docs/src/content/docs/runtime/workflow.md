@@ -17,6 +17,10 @@ proves:
   - stopping-a-suspended-run-drops-its-snapshot
   - crates/vam-orchestrator/tests/hermetic_tests.rs::suspend_resume_loads_snapshot
   - crates/vam-orchestrator/tests/hermetic_tests.rs::resume_falls_back_on_each_reason
+  - a-follow-up-runs-on-the-machine-the-last-run-left
+  - a-follow-up-after-the-workspace-moved-starts-fresh
+  - crates/vam-orchestrator/tests/hermetic_tests.rs::follow_up_boots_from_the_threads_snapshot
+  - crates/vam-orchestrator/tests/hermetic_tests.rs::between_runs_falls_back_on_each_reason
   - question-waits-for-an-answer-and-resumes
   - crates/vam-cli/tests/playbook_test_cli.rs
   - crates/vam-orchestrator/src/daemon.rs::tool_hitl_timeout_parser_uses_one_hour_default
@@ -121,10 +125,31 @@ the node: rebuild the guest image after updating.
 | `VAMD_SUSPEND` | `1` turns suspend at park on. Off by default; off writes no snapshot and changes nothing. |
 | `VAMD_SUSPEND_TTL_SECS` | How long a snapshot is kept, default 86400 (24 hours), never past the workspace reservation. |
 | `VAMD_SUSPEND_MAX_BYTES` | The most all snapshots on the node may use, default 20 GiB. Past it, a run parks the old way. |
+| `VAMD_SUSPEND_BETWEEN_RUNS` | `1` (with `VAMD_SUSPEND` on) keeps a run's machine when it ends cleanly, for the thread's next run. Off by default; off writes no snapshot and changes nothing. |
 
 Proved by the microVM scenarios `a-parked-run-resumes-on-its-own-machine`,
 `a-parked-run-falls-back-when-its-snapshot-is-gone` and `stopping-a-suspended-run-drops-its-snapshot`, and by
 the hermetic tests `suspend_resume_loads_snapshot` and `resume_falls_back_on_each_reason`.
+
+### Suspend between runs
+
+With `VAMD_SUSPEND=1` and `VAMD_SUSPEND_BETWEEN_RUNS=1`, a run that ends `succeeded` on a microVM keeps its
+machine as well. The snapshot is written only when the files on the paused disk are exactly the run's newest
+turn commit; otherwise the run ends as before. A follow-up run in the same thread, for the same agent and
+workspace, can then start on the last run's machine: what the agent loaded or started is still there. The
+node claims the snapshot (one run at a time), restores it as for a parked run (`data.bootPath: suspended`),
+reseeds the guest with the new session's identity and sends the new run's task. The snapshot is deleted once
+the machine is up, and the follow-up's receipt says `resumed from suspend (snapshot age N s)`. If the snapshot
+cannot be used (any of the reasons above, another agent, or the workspace moved because another run or an App
+call changed it) it is deleted, the run boots as today, and the receipt says `suspend fell back: <reason>`.
+A snapshot goes when its thread, its agent or the person's access to it is deleted or revoked, when its Space is
+erased, when a memory forget is answered for the person, and when it expires.
+
+The default stays off until the memory erase hook (M12) lands.
+
+Proved by the microVM scenarios `a-follow-up-runs-on-the-machine-the-last-run-left` and
+`a-follow-up-after-the-workspace-moved-starts-fresh`, and by the hermetic tests
+`follow_up_boots_from_the_threads_snapshot` and `between_runs_falls_back_on_each_reason`.
 
 ## Approval tokens
 

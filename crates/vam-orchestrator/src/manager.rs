@@ -110,7 +110,11 @@ fn mint_session_ca(
 
 /// A run's snapshot that passed its checks: decrypted and ready to load (SU-R6, SU-R16).
 struct SuspendedBoot {
+    /// The run the snapshot's row belongs to: the resumed run itself for a parked snapshot, the
+    /// thread's last run for a between-runs one.
     run_id: String,
+    /// The run whose session boots from it, and whose receipt carries the lines.
+    receipt_run: String,
     prepared: crate::suspend::Prepared,
     /// The folder holding the decrypted memory, state and disk files, in the session's own
     /// folder (the disk is renamed out of it into the session's image path).
@@ -155,10 +159,38 @@ fn record_restored_vmm(
     Ok(())
 }
 
+/// SU-R21: the thread's between-runs snapshot for the new run `run_id` on `workspace_id`, when
+/// there is one that is not being written or resumed already (a second run starting at once finds
+/// it claimed and boots as today).
+fn follow_up_snapshot(
+    store: &SqliteWorkflowStore,
+    run_id: &str,
+    workspace_id: &str,
+) -> Option<(crate::suspend::SuspendRow, String)> {
+    let (spec_json, _, agent) = store.get_run_spec_context(run_id).ok()?;
+    let spec =
+        vam_spec::encoding::json_to_proto::<vam_spec::v1::RunSpec>("vam.v1.RunSpec", &spec_json?)
+            .ok()?;
+    let thread_ref = if spec.thread_id.is_empty() {
+        crate::run_context::extract_thread_ref(&spec).ok()?
+    } else {
+        spec.thread_id.clone()
+    };
+    let row = crate::suspend::between_runs_row(store, workspace_id, &thread_ref)
+        .ok()
+        .flatten()?;
+    (row.state == crate::suspend::State::Suspended).then(|| (row, agent.unwrap_or_default()))
+}
+
 /// SU-R6, SU-R8, SU-R16: the checks and the decryption of the run's snapshot, for the session that
 /// resumes the run. `None` when the run has no snapshot or its snapshot cannot be used; an
 /// unusable one is deleted and the receipt says why (`suspend fell back: <reason>`), and the
 /// session boots as it does today.
+///
+/// A session of a new run (`new_run`) that has no snapshot of its own looks for its thread's
+/// between-runs snapshot instead (SU-R21, SU-R22): the same checks, plus the same agent and the
+/// same workspace, and the snapshot is claimed before it is decrypted.
+#[allow(clippy::too_many_arguments)] // one boot's inputs; a params struct would only rename them
 async fn prepare_suspended_boot(
     store: &Arc<SqliteWorkflowStore>,
     workspace_manager: &Arc<vam_storage::WorkspaceManager>,
@@ -167,18 +199,30 @@ async fn prepare_suspended_boot(
     rootfs: &std::path::Path,
     vcpu: u8,
     mem_mib: usize,
+    new_run: bool,
 ) -> Option<SuspendedBoot> {
-    let run_id = store.find_run_id_for_session(session_id).ok().flatten()?;
-    if !matches!(crate::suspend::get(store, &run_id), Ok(Some(_))) {
+    let receipt_run = store.find_run_id_for_session(session_id).ok().flatten()?;
+    let (run_id, between_runs) = if matches!(crate::suspend::get(store, &receipt_run), Ok(Some(_)))
+    {
+        (receipt_run.clone(), None)
+    } else if new_run {
+        let (row, agent) = follow_up_snapshot(store, &receipt_run, workspace_id)?;
+        (row.run_id.clone(), Some((row, agent)))
+    } else {
         return None;
-    }
+    };
     let root = drive9_root();
     let fall_back = |why: crate::suspend::Refusal| {
-        tracing::info!("[suspend] run '{run_id}' resumes the old way: suspend fell back: {why}");
+        tracing::info!("[suspend] run '{receipt_run}' boots the old way: suspend fell back: {why}");
         drop_snapshot(store, &run_id);
-        crate::suspend::add_note_logged(store, &run_id, &crate::suspend::note_fell_back(&why));
+        crate::suspend::add_note_logged(store, &receipt_run, &crate::suspend::note_fell_back(&why));
         None
     };
+    if let Some((row, agent)) = &between_runs {
+        if let Err(why) = crate::suspend::check_follow_up(row, workspace_id, agent) {
+            return fall_back(why);
+        }
+    }
     // No master key: the snapshot files cannot be read.
     let Some(config) = store.suspend_config() else {
         return fall_back(crate::suspend::Refusal::CannotDecrypt);
@@ -226,11 +270,15 @@ async fn prepare_suspended_boot(
     match prepared {
         Ok(Ok(Some(prepared))) => Some(SuspendedBoot {
             run_id: run_id.clone(),
+            receipt_run: receipt_run.clone(),
             prepared,
             mem_dir,
             rootfs: rootfs.to_path_buf(),
         }),
         Ok(Ok(None)) => None,
+        // Another run claimed the thread's snapshot first: it is theirs, and this run boots as
+        // it does today (SU-R21).
+        Ok(Err(crate::suspend::Refusal::NotReady(_))) if between_runs.is_some() => None,
         Ok(Err(why)) => {
             let _ = std::fs::remove_dir_all(&mem_dir);
             fall_back(why)
@@ -289,9 +337,13 @@ fn abandon_suspended_boot(
     drop_snapshot(store, &boot.run_id);
     tracing::info!(
         "[suspend] run '{}' resumes the old way: suspend fell back: {why}",
-        boot.run_id
+        boot.receipt_run
     );
-    crate::suspend::add_note_logged(store, &boot.run_id, &crate::suspend::note_fell_back(why));
+    crate::suspend::add_note_logged(
+        store,
+        &boot.receipt_run,
+        &crate::suspend::note_fell_back(why),
+    );
 }
 
 /// SU-R9: the run is on its own machine. The snapshot files and row go, the session's unused
@@ -308,12 +360,12 @@ fn finish_suspended_resume(
     drop_snapshot(store, &boot.run_id);
     crate::suspend::add_note_logged(
         store,
-        &boot.run_id,
+        &boot.receipt_run,
         &crate::suspend::note_resumed(boot.prepared.age_secs),
     );
     tracing::info!(
         "[suspend] run '{}' resumed from its snapshot (age {} s)",
-        boot.run_id,
+        boot.receipt_run,
         boot.prepared.age_secs
     );
 }
@@ -2218,6 +2270,11 @@ async fn handle_create_session(
         &run_rootfs,
         run_vcpu,
         run_mem_mib,
+        // A fresh run's session (the start path names its key `run-session-…`) may boot on its
+        // thread's kept machine; a resumed one never does.
+        idempotency_key
+            .as_deref()
+            .is_some_and(|key| key.starts_with("run-session-")),
     )
     .await;
     let golden_candidate = match crate::golden::resolve_restore_candidate_for(
@@ -3779,6 +3836,7 @@ mod tests {
         let store = SqliteWorkflowStore::in_memory().unwrap();
         let boot = SuspendedBoot {
             run_id: "run-x".to_string(),
+            receipt_run: "run-x".to_string(),
             prepared: crate::suspend::Prepared {
                 row: crate::suspend::SuspendRow {
                     run_id: "run-x".to_string(),

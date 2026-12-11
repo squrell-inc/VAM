@@ -4980,3 +4980,533 @@ async fn wait_for_park_write_ends_with_the_write() {
     // A kept snapshot is not a write in progress.
     assert_eq!(wait(100).await, Ok(false));
 }
+
+// ---- suspend between runs: the follow-up run (SU2, SU-R21, R22) ----
+
+/// The thread the ended run and the follow-up share.
+const FOLLOW_UP_THREAD: &str = "main";
+const FOLLOW_UP_AGENT: &str = "urn:vam:agent:local.vam.dev/acme/test";
+
+/// A follow-up run's ids.
+struct FollowUp {
+    run_id: String,
+    session_id: String,
+    vm_id: String,
+}
+
+impl SuspendRig {
+    /// The thread's last run is over: its session is down, its workspace released, and the
+    /// workspace has no HEAD file (so the HEAD a follow-up compares is empty).
+    async fn end_the_last_run(&self) {
+        let parked = self.sweep(None).await;
+        self.assert_parked_the_old_way(parked);
+        self.wait
+            .store
+            .release_run_reservation(&self.wait.run_id)
+            .unwrap();
+        std::fs::remove_file(
+            self.drive9
+                .join("workspaces")
+                .join(&self.wait.workspace_id)
+                .join("HEAD"),
+        )
+        .unwrap();
+    }
+
+    /// The between-runs snapshot the thread's last run left, as its end writes it, with the
+    /// given row values and files sealed under `key`.
+    fn keep_between_runs(
+        &self,
+        owner: vam_orchestrator::suspend::BetweenRuns<'_>,
+        golden_key: &str,
+        head: &str,
+        expires_at: i64,
+        key: &[u8; 32],
+    ) -> std::path::PathBuf {
+        use vam_orchestrator::suspend;
+        let store = &self.wait.store;
+        let run = "urn:vam:run:local.vam.dev/acme/run-previous";
+        let dir = suspend::begin_write(
+            store,
+            &self.drive9,
+            &suspend::NewSnapshot {
+                run_id: run,
+                between_runs: Some(owner),
+                golden_key,
+                workspace_head: head,
+                vm_size: "2x512",
+                expires_at,
+            },
+            unix_now() - 30,
+        )
+        .unwrap();
+        std::fs::write(dir.join(suspend::STATE_FILE), SUSPEND_STATE).unwrap();
+        std::fs::write(dir.join(suspend::MEMORY_FILE), &self.memory).unwrap();
+        std::fs::write(dir.join(suspend::DISK_FILE), SUSPEND_DISK).unwrap();
+        let bytes = suspend::seal_snapshot(key, run, &dir).unwrap();
+        assert!(suspend::mark_suspended(store, run, bytes).unwrap());
+        dir
+    }
+
+    fn owner<'a>(
+        &'a self,
+        agent: &'a str,
+        workspace: &'a str,
+    ) -> vam_orchestrator::suspend::BetweenRuns<'a> {
+        vam_orchestrator::suspend::BetweenRuns {
+            thread_ref: FOLLOW_UP_THREAD,
+            agent_id: agent,
+            workspace_id: workspace,
+            person_id: "local",
+        }
+    }
+
+    /// A new run in the thread, with its own session id (the session row is made by the boot).
+    fn new_run(&self, label: &str) -> FollowUp {
+        let run_id = format!("urn:vam:run:local.vam.dev/acme/run-follow-{label}");
+        let session_id = format!("sess-follow-{label}");
+        let spec = format!(
+            r#"{{"inputs":{{"prompt":"follow up"}},"threadId":"{FOLLOW_UP_THREAD}","threadRef":"{FOLLOW_UP_THREAD}","spaceId":"{}","maxDuration":"30s"}}"#,
+            self.wait.workspace_id
+        );
+        self.wait
+            .store
+            .persist_run_spec(
+                &run_id,
+                &spec,
+                Some(&session_id),
+                FOLLOW_UP_AGENT,
+                None,
+                "User::\"local\"",
+            )
+            .unwrap();
+        FollowUp {
+            vm_id: format!("vm-follow-{label}"),
+            run_id,
+            session_id,
+        }
+    }
+
+    /// The session row of a new run, made before the boot and given a moment for the guest
+    /// watcher to serve its mux (the restore dials it as soon as the VMM has loaded).
+    async fn open_session(&self, run: &FollowUp) {
+        self.wait
+            .store
+            .create_session(
+                &run.session_id,
+                Some(&format!("run-session-{}", run.session_id)),
+                &run.vm_id,
+                &self.wait.workspace_id,
+                "default",
+            )
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+
+    /// Boots the new run's session as run start does (its key is `run-session-…`).
+    async fn boot(&self, manager: &SessionManager, run: &FollowUp) {
+        manager
+            .create_session(
+                run.session_id.clone(),
+                Some(format!("run-session-{}", run.session_id)),
+                run.vm_id.clone(),
+                self.wait.workspace_id.clone(),
+                "default".to_string(),
+                None,
+            )
+            .await
+            .expect("the follow-up session boots");
+    }
+
+    fn follow_up_watcher(&self) -> tokio::task::JoinHandle<()> {
+        watch_cold_boot(
+            self.wait.store.clone(),
+            self.wait.session_id.clone(),
+            Arc::new(std::sync::Mutex::new(None)),
+        )
+    }
+
+    fn assert_the_threads_snapshot_is_gone(&self) {
+        use vam_orchestrator::suspend;
+        assert_eq!(
+            suspend::between_runs_row(&self.wait.store, &self.wait.workspace_id, FOLLOW_UP_THREAD)
+                .unwrap(),
+            None,
+            "the row is gone"
+        );
+        assert!(
+            self.suspend_folders().is_empty(),
+            "no snapshot folder: {:?}",
+            self.suspend_folders()
+        );
+    }
+}
+
+#[tokio::test]
+async fn follow_up_boots_from_the_threads_snapshot() {
+    use vam_orchestrator::suspend;
+    let _env = HERMETIC_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let state = isolate_state();
+    RESEED_MODE.store(0, std::sync::atomic::Ordering::SeqCst);
+    RESEEDS_SEEN.store(0, std::sync::atomic::Ordering::SeqCst);
+    let rig = suspend_rig(seed_paused_hitl("follow-up"), state, None);
+    let store = rig.wait.store.clone();
+    store.set_suspend_config(suspend_config(true, 86_400, u64::MAX));
+    rig.end_the_last_run().await;
+    // The ended run holds an approval grant on its own session.
+    decide_paused(&rig.wait);
+    let workspace = rig.wait.workspace_id.clone();
+    rig.keep_between_runs(
+        rig.owner(FOLLOW_UP_AGENT, &workspace),
+        &node_golden_key(),
+        "",
+        unix_now() + 3_600,
+        &SUSPEND_KEY,
+    );
+    let run = rig.new_run("a");
+
+    let watcher = rig.follow_up_watcher();
+    rig.open_session(&run).await;
+    rig.boot(&rig.manager, &run).await;
+    watcher.abort();
+
+    // The new run's session loaded the thread's snapshot on its own vsock path, with the kept
+    // disk as its data drive, and was reseeded: a boot from the snapshot, not a cold boot.
+    assert_eq!(
+        boot_paths(&store, &run.run_id),
+        vec!["suspended".to_string()]
+    );
+    assert_eq!(RESEEDS_SEEN.load(std::sync::atomic::Ordering::SeqCst), 1);
+    let history = rig.history();
+    let at = |what: String| history.iter().position(|a| a.starts_with(&what));
+    let memory_file = rig
+        .layout
+        .session_dir(&run.session_id)
+        .join("suspend-resume")
+        .join(suspend::MEMORY_FILE);
+    let load = at(format!("load_snapshot:{}:", memory_file.display()))
+        .unwrap_or_else(|| panic!("no load_snapshot of the decrypted memory: {history:?}"));
+    assert!(
+        history.iter().any(|a| *a
+            == format!(
+                "load_snapshot_vsock_override:/tmp/vam-vsock-{}.socket",
+                run.vm_id
+            )),
+        "the new session's own vsock path: {history:?}"
+    );
+    let image = rig.layout.session_image_path(&run.session_id);
+    let stage = at("stage_suspended_restore:".to_string())
+        .unwrap_or_else(|| panic!("no suspended staging: {history:?}"));
+    assert!(
+        history[stage].ends_with(&format!(":{}", image.display())),
+        "{history:?}"
+    );
+    assert!(stage < load, "{history:?}");
+    assert!(at("patch_data_drive:".to_string()).is_none(), "{history:?}");
+    assert!(
+        at("configure_hardware".to_string()).is_none(),
+        "{history:?}"
+    );
+
+    // The reseed carries the new session's identity: its own lease generation, and none of the
+    // ended run's grants.
+    let booted = store.load_session(&run.session_id).unwrap();
+    assert_eq!(booted.lifecycle_generation, 2);
+    assert_eq!(booted.observed_state, ObservedState::Running);
+    assert!(store.has_hitl_grant(
+        &rig.wait.session_id,
+        "jira_create_issue",
+        &rig.wait.args_digest
+    ));
+    assert!(
+        !store.has_hitl_grant(&run.session_id, "jira_create_issue", &rig.wait.args_digest),
+        "an old grant is refused on the new session"
+    );
+    assert_eq!(
+        store
+            .find_run_id_for_session(&run.session_id)
+            .unwrap()
+            .as_deref(),
+        Some(run.run_id.as_str())
+    );
+
+    // The snapshot is gone, and so is every decrypted file; the new run's receipt says so.
+    rig.assert_the_threads_snapshot_is_gone();
+    assert!(!memory_file.exists() && !memory_file.parent().unwrap().exists());
+    let lines = suspend::notes(&store, &run.run_id).unwrap();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].starts_with("resumed from suspend (snapshot age "),
+        "{lines:?}"
+    );
+    assert!(suspend::notes(&store, &rig.wait.run_id).unwrap().is_empty());
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn two_runs_at_once_claim_one_snapshot() {
+    use vam_orchestrator::suspend;
+    let _env = HERMETIC_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let state = isolate_state();
+    RESEED_MODE.store(0, std::sync::atomic::Ordering::SeqCst);
+    RESEEDS_SEEN.store(0, std::sync::atomic::Ordering::SeqCst);
+    let rig = suspend_rig(seed_paused_hitl("follow-claim"), state, None);
+    let store = rig.wait.store.clone();
+    store.set_suspend_config(suspend_config(true, 86_400, u64::MAX));
+    rig.end_the_last_run().await;
+    let workspace = rig.wait.workspace_id.clone();
+    let dir = rig.keep_between_runs(
+        rig.owner(FOLLOW_UP_AGENT, &workspace),
+        &node_golden_key(),
+        "",
+        unix_now() + 3_600,
+        &SUSPEND_KEY,
+    );
+    let previous = suspend::between_runs_row(&store, &workspace, FOLLOW_UP_THREAD)
+        .unwrap()
+        .expect("the thread's snapshot");
+
+    // Two runs reach the claim at the same instant: one wins, the other is told it is held.
+    let golden_key = node_golden_key();
+    let barrier = Arc::new(std::sync::Barrier::new(2));
+    let racers: Vec<_> = (0..2)
+        .map(|n| {
+            let (store, barrier, run, golden_key, drive9) = (
+                store.clone(),
+                barrier.clone(),
+                previous.run_id.clone(),
+                golden_key.clone(),
+                rig.drive9.clone(),
+            );
+            let resume_dir = rig.drive9.join(format!("claim-{n}"));
+            std::thread::spawn(move || {
+                barrier.wait();
+                suspend::prepare_resume(
+                    &store,
+                    &SUSPEND_KEY,
+                    &drive9,
+                    &run,
+                    suspend::ResumeChecks {
+                        golden_key: &golden_key,
+                        workspace_head: "",
+                        now: unix_now(),
+                    },
+                    &resume_dir,
+                )
+            })
+        })
+        .collect();
+    let results: Vec<_> = racers.into_iter().map(|r| r.join().unwrap()).collect();
+    let won = results.iter().filter(|r| matches!(r, Ok(Some(_)))).count();
+    let lost = results
+        .iter()
+        .filter(|r| matches!(r, Err(suspend::Refusal::NotReady(_))))
+        .count();
+    assert_eq!((won, lost), (1, 1), "{results:?}");
+    for n in 0..2 {
+        let _ = std::fs::remove_dir_all(rig.drive9.join(format!("claim-{n}")));
+    }
+    assert_eq!(
+        suspend::between_runs_row(&store, &workspace, FOLLOW_UP_THREAD)
+            .unwrap()
+            .map(|r| r.state),
+        Some(suspend::State::Resuming)
+    );
+
+    // A run that starts while the first holds the claim boots as today: no load, no fall-back
+    // line, and the claim and its files are left to the run that holds them.
+    let run = rig.new_run("late");
+    let watcher = rig.follow_up_watcher();
+    rig.open_session(&run).await;
+    rig.boot(&rig.manager, &run).await;
+    watcher.abort();
+    assert_eq!(boot_paths(&store, &run.run_id), vec!["cold".to_string()]);
+    assert!(suspend::notes(&store, &run.run_id).unwrap().is_empty());
+    assert_eq!(RESEEDS_SEEN.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert!(!rig
+        .history()
+        .iter()
+        .any(|a| a.starts_with("load_snapshot:")));
+    assert!(dir.exists());
+    assert_eq!(
+        suspend::between_runs_row(&store, &workspace, FOLLOW_UP_THREAD)
+            .unwrap()
+            .map(|r| r.state),
+        Some(suspend::State::Resuming)
+    );
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn between_runs_falls_back_on_each_reason() {
+    use vam_orchestrator::suspend;
+    let _env = HERMETIC_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    #[derive(Clone, Copy)]
+    enum Wrong {
+        GoldenKey,
+        MasterKey,
+        Head,
+        FileMissing,
+        Expired,
+        Load,
+        Reseed,
+        Agent,
+    }
+    let cases = [
+        (
+            "golden-key",
+            Wrong::GoldenKey,
+            "suspend fell back: the node's image, kernel or VM size changed since the park (golden key differs)",
+        ),
+        (
+            "master-key",
+            Wrong::MasterKey,
+            "suspend fell back: a snapshot file could not be decrypted (node key changed, file damaged or swapped)",
+        ),
+        (
+            "head",
+            Wrong::Head,
+            "suspend fell back: the workspace moved since the park (HEAD differs)",
+        ),
+        (
+            "file",
+            Wrong::FileMissing,
+            "suspend fell back: snapshot file missing (vm_state.bin.enc)",
+        ),
+        (
+            "expired",
+            Wrong::Expired,
+            "suspend fell back: the snapshot expired",
+        ),
+        (
+            "load",
+            Wrong::Load,
+            "suspend fell back: the VMM could not load the snapshot",
+        ),
+        (
+            "reseed",
+            Wrong::Reseed,
+            "suspend fell back: the restored guest did not answer the reseed within the boot timeout",
+        ),
+        (
+            "agent",
+            Wrong::Agent,
+            "suspend fell back: the snapshot was kept by a different agent",
+        ),
+    ];
+    for (label, wrong, receipt_line) in cases {
+        let state = isolate_state();
+        RESEED_MODE.store(
+            u8::from(matches!(wrong, Wrong::Reseed)),
+            std::sync::atomic::Ordering::SeqCst,
+        );
+        if matches!(wrong, Wrong::Reseed) {
+            std::env::set_var("VAM_RESEED_TIMEOUT_SECS", "1");
+        }
+        let load_error = matches!(wrong, Wrong::Load).then_some("bad snapshot");
+        let rig = suspend_rig_with(
+            seed_paused_hitl(&format!("follow-fall-{label}")),
+            state,
+            None,
+            load_error,
+        );
+        let store = rig.wait.store.clone();
+        store.set_suspend_config(suspend_config(true, 86_400, u64::MAX));
+        rig.end_the_last_run().await;
+        let key = if matches!(wrong, Wrong::MasterKey) {
+            [9u8; 32]
+        } else {
+            SUSPEND_KEY
+        };
+        let golden_key = if matches!(wrong, Wrong::GoldenKey) {
+            "stale-golden-key".to_string()
+        } else {
+            node_golden_key()
+        };
+        let head = if matches!(wrong, Wrong::Head) {
+            "head-after-another-run"
+        } else {
+            ""
+        };
+        let expires_at = if matches!(wrong, Wrong::Expired) {
+            unix_now() - 1
+        } else {
+            unix_now() + 3_600
+        };
+        let agent = if matches!(wrong, Wrong::Agent) {
+            "urn:vam:agent:local.vam.dev/acme/other"
+        } else {
+            FOLLOW_UP_AGENT
+        };
+        let workspace = rig.wait.workspace_id.clone();
+        let dir = rig.keep_between_runs(
+            rig.owner(agent, &workspace),
+            &golden_key,
+            head,
+            expires_at,
+            &key,
+        );
+        if matches!(wrong, Wrong::FileMissing) {
+            std::fs::remove_file(dir.join(suspend::STATE_ENC_FILE)).unwrap();
+        }
+        let run = rig.new_run("a");
+
+        let watcher = rig.follow_up_watcher();
+        rig.boot(&rig.manager, &run).await;
+        watcher.abort();
+
+        // Every reason: today's boot on a fresh machine, the snapshot gone, the receipt says why.
+        assert_eq!(
+            boot_paths(&store, &run.run_id),
+            vec!["cold".to_string()],
+            "{label}"
+        );
+        rig.assert_the_threads_snapshot_is_gone();
+        assert!(
+            std::fs::metadata(rig.layout.session_image_path(&run.session_id))
+                .map(|m| m.len() != SUSPEND_DISK.len() as u64)
+                .unwrap_or(true),
+            "{label}: the session's own image is back, not the kept disk"
+        );
+        assert!(
+            !rig.layout
+                .session_dir(&run.session_id)
+                .join("suspend-resume")
+                .exists(),
+            "{label}: no decrypted memory left"
+        );
+        assert_eq!(
+            suspend::notes(&store, &run.run_id).unwrap(),
+            vec![receipt_line.to_string()],
+            "{label}"
+        );
+        let history = rig.history();
+        match wrong {
+            Wrong::Load => assert!(
+                history.iter().any(|a| a.starts_with("load_snapshot:")),
+                "{label}: {history:?}"
+            ),
+            Wrong::Reseed => {
+                let load = history.iter().position(|a| a.starts_with("load_snapshot:"));
+                let kill = load.and_then(|at| {
+                    history[at..]
+                        .iter()
+                        .position(|a| a == "shutdown")
+                        .map(|k| k + at)
+                });
+                let boot = history.iter().position(|a| a == "configure_hardware");
+                assert!(
+                    load.is_some() && kill.is_some() && kill < boot,
+                    "{label}: kill before the fresh boot: {history:?}"
+                );
+            }
+            _ => assert!(
+                !history.iter().any(|a| a.starts_with("load_snapshot:")),
+                "{label}: nothing was loaded: {history:?}"
+            ),
+        }
+        rig.finish().await;
+        std::env::remove_var("VAM_RESEED_TIMEOUT_SECS");
+    }
+    RESEED_MODE.store(0, std::sync::atomic::Ordering::SeqCst);
+}

@@ -42,7 +42,7 @@ Scenario: hermetic test `between_runs_off_ends_as_today` (no node config, `VAMD_
 Status: met
 
 **SU-R18.** WHEN both switches are on and a run ends `succeeded` on a microVM session that SU-R5's checks allow and the run's turn commits were not refused (fewer than `MAX_TURN_COMMITS_PER_RUN`), THE SYSTEM SHALL, in `finalize_run_session` in place of the VM stop: pause the VM; read the live workspace manifest from the paused image; and only if it equals the manifest of the run's newest complete turn commit (taken with the guest frozen, so nothing was left unflushed), write and seal a snapshot as SU1 does (SU-R2, R3, R16), kill the VMM, and settle the workspace with the normal end (`Live`) disposition; the receipt, outbox and `head_after` publish as today. If the manifests differ, it SHALL resume the VM and end the run exactly as today (guest Shutdown).
-Scenario: `a-follow-up-runs-on-the-machine-the-last-run-left` (new, pending until the next-run restore lands); hermetic tests `run_end_writes_a_between_runs_snapshot` (new; pause, `create_snapshot`, kill in that order and never a resume; sealed files; HEAD and receipt as a live end) and `a_write_after_the_last_commit_ends_as_today` (new; a file changed after the newest commit makes the manifests differ, no snapshot, no file lost)
+Scenario: `a-follow-up-runs-on-the-machine-the-last-run-left` (new); hermetic tests `run_end_writes_a_between_runs_snapshot` (new; pause, `create_snapshot`, kill in that order and never a resume; sealed files; HEAD and receipt as a live end) and `a_write_after_the_last_commit_ends_as_today` (new; a file changed after the newest commit makes the manifests differ, no snapshot, no file lost)
 Status: met
 
 **SU-R19.** WHEN a run ends any other way (failed, stopped, budget, a round without a complete commit, an ineligible session), THE SYSTEM SHALL end it as today and keep no between-runs snapshot for it; the receipt of the ending run SHALL say `suspend skipped: <reason>` for the SU-R5 reasons, `commit limit reached` and `files changed after the last commit`; a clean suspend SHALL add `suspended for the next run` to it.
@@ -55,19 +55,19 @@ Status: met
 
 **SU-R21.** WHEN a new run's session is created and its thread has a usable between-runs snapshot (same agent and workspace; SU-R6's checks, with workspace HEAD equal to the one recorded), THE SYSTEM SHALL claim it atomically (`SUSPENDED` → `RESUMING`; a second run starting at once finds it claimed and boots as today), choose it as a third restore source where the golden candidate is chosen today, boot from it as SU-R6 and R7 do (`bootPath: suspended`), reseed the guest with the new session's identity and lease generation (the ended run's grants stay revoked), send the new run's task (not a resume), delete the snapshot, and the receipt SHALL say `resumed from suspend` with its age.
 Scenario: `a-follow-up-runs-on-the-machine-the-last-run-left` (new; the second run's shell finds a marker the first run left in guest tmpfs); hermetic tests `follow_up_boots_from_the_threads_snapshot` (new; reseed carries the new identity, an old grant is refused) and `two_runs_at_once_claim_one_snapshot` (new)
-Status: approved
+Status: met
 
 **SU-R22.** WHEN such a start cannot use the snapshot (any SU-R8 reason, a different agent or workspace, the workspace HEAD moved because another run or an App call changed it), THE SYSTEM SHALL delete it and boot as today, and the receipt SHALL say `suspend fell back: <reason>`.
 Scenario: `a-follow-up-after-the-workspace-moved-starts-fresh` (new); hermetic test `between_runs_falls_back_on_each_reason` (new)
-Status: approved
+Status: met
 
 **SU-R23.** WHEN the thread is deleted, the agent is deleted or revoked, the Space is erased, or a memory forget is recorded for the person (matched by the row's `person_id`), THE SYSTEM SHALL delete the thread's between-runs snapshot; expiry, node cap, startup cleanup and the orphan sweep SHALL treat it as SU1 snapshots (SU-R12, R13).
 Unproven: hermetic test `between_runs_snapshots_are_dropped` (new; includes the node cap)
-Status: approved
+Status: met
 
 **SU-R24.** WHEN the change ships, THE SYSTEM SHALL document `VAMD_SUSPEND_BETWEEN_RUNS` next to the other suspend settings and say in `runtime/workflow.md` that a follow-up can start on the last run's machine, and that the default stays off until the memory erase hook.
 Unproven: docs; `cargo run -p vam-e2e -- check` passes.
-Status: approved
+Status: met
 
 **SU-R25.** WHEN a stop arrives while a run's end is writing its between-runs snapshot, THE SYSTEM SHALL finish or drop the write, keep no snapshot, and end the run as stopped as today.
 Scenario: hermetic test `stop_during_the_end_write_keeps_no_snapshot` (new; the stop is recorded inside the VMM's `create_snapshot`: the VM is resumed, no row, no folder, the end goes on as today)
