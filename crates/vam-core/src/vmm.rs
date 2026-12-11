@@ -673,6 +673,12 @@ impl FirecrackerVmm {
     /// publishes them) and each is given to root, mode 0644, and linked out to the
     /// golden paths. `vm_state.bin` records the in-jail names, so the snapshot restores
     /// in any jail with the same layout. The jail itself stays for `shutdown`.
+    ///
+    /// The VMM is gone once the snapshot is written, whether or not the export that follows
+    /// succeeds: a caller that `resume`s after a failed snapshot (a suspend write, SU-R14) has
+    /// nothing to resume on a jailed VM, and its fallback (the old park or run end, which
+    /// restores from the workspace) is the only recovery there. The golden bake's publication
+    /// rule is not affected: it only publishes files this call exported.
     fn create_snapshot_jailed(
         &mut self,
         mem_file_path: &std::path::Path,
