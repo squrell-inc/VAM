@@ -64,7 +64,7 @@ pub use evidence::{
     verify_evidence_pack, verify_evidence_pack_report, write_evidence_dir, ArtifactsPack,
     DenialRow, EvidenceManifest, EvidencePackResponse, PackReport, TrajectoryPack,
     TrajectoryPackEvent, FILE_ARTIFACTS, FILE_ATTESTATION, FILE_ATTESTATION_DSSE,
-    FILE_ATTESTATION_ENVELOPE, FILE_AUDIT, FILE_DENIALS, FILE_MANIFEST, FILE_RECEIPT,
+    FILE_ATTESTATION_ENVELOPE, FILE_AUDIT, FILE_DENIALS, FILE_LEDGER, FILE_MANIFEST, FILE_RECEIPT,
     FILE_TRAJECTORY, HASHED_FILES, OPTIONAL_HASHED_FILES,
 };
 pub use guardrail::{

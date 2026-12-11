@@ -109,7 +109,8 @@ Do not re-litigate without editing this list.
    push stays the pinned brief, at most 1 KB, frozen for the run, in the
    per-run system block. Tests for any item: did a person say it (else not
    memory)? Is it about this task only (then ledger)? Would the host be lying
-   if it were stale (then read it live).
+   if it were stale (then read it live). The ledger is read as a view over
+   vamd's own records, never a store of its own (`design/ledger-views.md` LV1).
 
 ## 1. The lever inventory
 

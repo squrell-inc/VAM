@@ -230,6 +230,16 @@ same node key. Attestations signed before the node key was introduced are
 reported as "unverifiable" and do not fail the pack, and packs without a receipt
 still verify.
 
+The pack also carries `ledger.json`, the run's work ledger: one item per route
+pick, plan step, Cedar decision, denial, journaled effect, gap note, background
+job, suspend and receipt, in time order. Each item names its source table and
+row key, its state and time, a few fixed facts (tool name, effect class, reason
+code) and digests, never message, step or tool text; a plan step carries the
+sha256 of its words. It is built from the rows when the pack is exported, so a
+row removed by Space erase is gone from it too. `vam evidence verify` checks its
+hash when present, and packs without it still verify. `"partial": true` means a
+source could not be read or the run passed 10,000 items.
+
 ## Node signing keys
 
 Two secret files live in `<state dir>/signing/`, created on first start with mode 0600 (the

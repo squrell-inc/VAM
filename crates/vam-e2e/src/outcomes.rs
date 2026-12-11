@@ -211,6 +211,9 @@ pub fn check_step(st: &Step, given: &BTreeSet<String>) -> Vec<String> {
             if v.trusted_keys.is_some() && v.file.is_none() {
                 out.push("`trustedKeys` goes with `file`".to_string());
             }
+            if v.ledger.is_some() && !v.pack {
+                out.push("`ledger` goes with `pack: true`".to_string());
+            }
         }
         _ => {}
     }

@@ -27,10 +27,13 @@ pub const FILE_DENIALS: &str = "denials.jsonl";
 pub const FILE_RECEIPT: &str = "receipt.json";
 /// The signed attestation envelope (`vam.v1.run.attested`), as stored.
 pub const FILE_ATTESTATION_ENVELOPE: &str = "attestation.envelope.json";
+/// The run's work ledger (ledger views LV1): ids, states and digests, no free text. Not the
+/// audit hash chain in `audit.jsonl`.
+pub const FILE_LEDGER: &str = "ledger.json";
 
 /// Files a pack may carry. Hashed in the manifest when present; a pack
 /// without them still verifies.
-pub const OPTIONAL_HASHED_FILES: &[&str] = &[FILE_RECEIPT, FILE_ATTESTATION_ENVELOPE];
+pub const OPTIONAL_HASHED_FILES: &[&str] = &[FILE_RECEIPT, FILE_ATTESTATION_ENVELOPE, FILE_LEDGER];
 
 pub const HASHED_FILES: &[&str] = &[
     FILE_ATTESTATION,
@@ -706,6 +709,45 @@ mod tests {
         write_intact_pack(dir.path());
         assert!(!dir.path().join(FILE_RECEIPT).exists());
         verify_evidence_pack(dir.path()).expect("older packs pass");
+    }
+
+    #[test]
+    fn a_pack_without_a_ledger_still_verifies() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_intact_pack(dir.path());
+        assert!(!dir.path().join(FILE_LEDGER).exists());
+        verify_evidence_pack(dir.path()).expect("older packs pass");
+        add_files(dir.path(), &[(FILE_LEDGER, "{\"version\":1}".to_string())]);
+        verify_evidence_pack(dir.path()).expect("a hashed ledger passes");
+    }
+
+    #[test]
+    fn a_listed_but_missing_ledger_fails() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_intact_pack(dir.path());
+        add_files(dir.path(), &[(FILE_LEDGER, "{\"version\":1}".to_string())]);
+        fs::remove_file(dir.path().join(FILE_LEDGER)).unwrap();
+        let err = verify_evidence_pack(dir.path()).expect_err("missing");
+        assert!(err.to_string().contains("lists ledger.json"), "{err}");
+    }
+
+    #[test]
+    fn an_unhashed_ledger_fails() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_intact_pack(dir.path());
+        fs::write(dir.path().join(FILE_LEDGER), "{}").unwrap();
+        let err = verify_evidence_pack(dir.path()).expect_err("unhashed");
+        assert!(
+            err.to_string().contains("ledger.json is not covered"),
+            "{err}"
+        );
+        add_files(dir.path(), &[(FILE_LEDGER, "{\"version\":1}".to_string())]);
+        fs::write(dir.path().join(FILE_LEDGER), "{\"version\":2}").unwrap();
+        let err = verify_evidence_pack(dir.path()).expect_err("changed");
+        assert!(
+            err.to_string().contains("hash mismatch for ledger.json"),
+            "{err}"
+        );
     }
 
     #[test]

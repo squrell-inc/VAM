@@ -80,6 +80,7 @@ pub mod inbox;
 pub mod inbox_store;
 pub mod isolation;
 pub mod keys;
+pub mod ledger;
 pub mod manager;
 pub mod marketplace;
 pub mod mcp_client;

@@ -239,5 +239,5 @@ Limits: 50 steps per thread. `run_plans` rows go with Space erase (`app_retentio
 - Stream for App keys and the SDK; phone push; step-change notifications.
 - "Approve the plan first" for long or costly tasks; automatic steer-or-question routing.
 - Board rows for background agents (lane 7 uses `background`), in-VM workers and processes (long-work).
-- Board as ledger items (lane 14); past plans as a memory kind (N3, later).
+- Board as ledger items: done in ledger views LV1 (`design/ledger-views.md`). Past plans as a memory kind (N3, later).
 

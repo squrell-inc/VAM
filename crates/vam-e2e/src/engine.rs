@@ -2407,6 +2407,19 @@ impl Engine {
                 std::fs::write(dir.join(name), content.as_str().unwrap_or_default())
                     .map_err(|e| envf(e.to_string()))?;
             }
+            if let Some(check) = &v.ledger {
+                let text = files
+                    .get("ledger.json")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| {
+                        Fail::new(
+                            Class::Product,
+                            what,
+                            "the evidence pack holds no ledger.json",
+                        )
+                    })?;
+                ledger_verdict(text, check).map_err(|m| Fail::new(Class::Product, what, m))?;
+            }
             run_cli(
                 cli.as_deref(),
                 &["evidence", "verify", &dir.to_string_lossy()],
@@ -4741,6 +4754,31 @@ fn first_str(values: &[&Value]) -> String {
         .find(|s| !s.is_empty())
         .unwrap_or_default()
         .to_string()
+}
+
+/// The pack's `ledger.json` holds each kind in `check.kinds` and none of `check.lacks`.
+fn ledger_verdict(text: &str, check: &crate::scenario::LedgerCheck) -> Result<(), String> {
+    let doc: Value = serde_json::from_str(text).map_err(|e| format!("ledger.json: {e}"))?;
+    let found: Vec<&str> = doc["items"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|i| i["kind"].as_str()).collect())
+        .unwrap_or_default();
+    let mut bad = Vec::new();
+    for kind in &check.kinds {
+        if !found.contains(&kind.as_str()) {
+            bad.push(format!("no `{kind}` item (found {found:?})"));
+        }
+    }
+    for text_out in &check.lacks {
+        if text.contains(text_out.as_str()) {
+            bad.push(format!("ledger.json holds `{text_out}`"));
+        }
+    }
+    if bad.is_empty() {
+        Ok(())
+    } else {
+        Err(bad.join("; "))
+    }
 }
 
 #[cfg(test)]
