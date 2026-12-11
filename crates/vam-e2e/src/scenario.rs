@@ -1128,7 +1128,11 @@ pub struct ThreadInfoExpect {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReceiptExpect {
+    #[serde(default)]
     pub fields: BTreeMap<String, serde_yaml::Value>,
+    /// Test-only: a text the whole answer (the receipt, the model appendix and the signature,
+    /// as JSON text) must not contain, for a marker that must reach no part of the receipt.
+    pub lacks: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

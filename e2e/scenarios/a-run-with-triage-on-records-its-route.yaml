@@ -1,0 +1,37 @@
+id: a-run-with-triage-on-records-its-route
+title: With the triage lever on the model is offered choose_route and told how to use it, and its picks are answered in the same loop
+description: >
+  A run turns the triage lever on through its harness switches. The request offers choose_route and carries the routing section in
+  the system prompt. The model picks do, then ask, each with a one-line why; both picks are answered with ok and the run goes on in
+  the same loop and finishes. The receipt shows the switch as an override and holds no part of the why line.
+tags: [chat]
+needs: process
+given:
+  - org-admin
+  - agent-plain
+when:
+  - chat: { text: "e2e-step:triage Help me with this", harness: { loop: { triage: true } } }
+  - expect: { run: succeeded }
+then:
+  - expect: { thread: { role: tool, contains: '"ok": true' } }
+  - expect: { thread: { role: assistant, contains: "Picked do then ask" } }
+  - expect: { receipt: { fields: { receipt.harness.overrides.loop.triage: true }, lacks: why-marker-7 } }
+guards:
+  - vam:crates/vam-spec/src/harness.rs
+  - vam:crates/vam-spec/src/triage.rs
+  - vam:crates/vam-runtime/src/agent.rs
+  - vam:crates/vam-runtime/src/triage.rs
+  - vam:crates/vam-runtime/src/instruction.rs
+  - vam:crates/vam-orchestrator/src/session.rs
+  - vam:crates/vam-orchestrator/src/security.rs
+mock:
+  - when: { step: triage, contains: '"route": "ask"' }
+    reply: { text: "Picked do then ask." }
+  - when: { step: triage, contains: '"route": "do"' }
+    reply: { toolCall: { name: choose_route, args: { route: ask, why: why-marker-7 } } }
+  - when: { step: triage, stepStart: true, offersTool: choose_route, systemContains: "Choosing how to help" }
+    reply: { toolCall: { name: choose_route, args: { route: do, why: why-marker-7 } } }
+  - when: { step: triage }
+    reply: { text: "Triage missing." }
+status: pending
+expectFail: { step: when.0, class: product }

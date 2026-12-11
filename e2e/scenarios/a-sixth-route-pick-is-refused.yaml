@@ -1,0 +1,37 @@
+id: a-sixth-route-pick-is-refused
+title: A run may pick a route five times; the sixth pick is refused and the run carries on
+description: >
+  With the triage lever on, the model makes six picks in one reply. The first five are answered with ok. The sixth gets an error
+  that says the route was already chosen five times, and the run goes on and finishes.
+tags: [chat]
+needs: process
+given:
+  - org-admin
+  - agent-plain
+when:
+  - chat: { text: "e2e-step:six Keep choosing", harness: { loop: { triage: true } } }
+  - expect: { run: succeeded }
+then:
+  - expect: { thread: { role: tool, contains: '"ok": true' } }
+  - expect: { thread: { role: tool, contains: "route already chosen 5 times; carry on" } }
+  - expect: { thread: { role: assistant, contains: "Carried on" } }
+guards:
+  - vam:crates/vam-spec/src/triage.rs
+  - vam:crates/vam-runtime/src/agent.rs
+  - vam:crates/vam-runtime/src/triage.rs
+mock:
+  - when: { step: six, contains: "route already chosen 5 times; carry on" }
+    reply: { text: Carried on. }
+  - when: { step: six, stepStart: true, offersTool: choose_route }
+    reply:
+      toolCall: { name: choose_route, args: { route: do, why: "First pick" } }
+      alsoToolCalls:
+        - { name: choose_route, args: { route: decline, why: "Second pick" } }
+        - { name: choose_route, args: { route: do, why: "Third pick" } }
+        - { name: choose_route, args: { route: decline, why: "Fourth pick" } }
+        - { name: choose_route, args: { route: do, why: "Fifth pick" } }
+        - { name: choose_route, args: { route: decline, why: "Sixth pick" } }
+  - when: { step: six }
+    reply: { text: "Triage missing." }
+status: pending
+expectFail: { step: when.0, class: product }

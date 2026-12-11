@@ -1,0 +1,43 @@
+id: the-triage-lever-is-off-by-default-and-changes-nothing
+title: With the triage lever off the model is not offered choose_route, the prompt is unchanged, and a call to it is refused
+description: >
+  A run with no harness switches is not offered choose_route and its system prompt has no routing section; its receipt prints no
+  harness overrides. A turn in which the model calls choose_route anyway gets an error back. A run that sends the triage switch with a value that is not true or false is
+  refused with the switch's name, and starts nothing.
+tags: [chat]
+needs: process
+given:
+  - org-admin
+  - agent-plain
+when:
+  - chat: "e2e-step:control Which tools do you have?"
+  - expect: { run: succeeded }
+  - expect: { thread: { role: assistant, contains: "route absent" } }
+  - expect: { receipt: { fields: { receipt.harness.overrides: { absent: true } } } }
+  - chat: { text: "e2e-step:probe Pick a route anyway", thread: continue }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "Error" } }
+  - chat: { text: "e2e-step:bad Turn it on", harness: { loop: { triage: "yes" } }, refused: true }
+then:
+  - expect: { refused: true, status: 400, contains: "harness switch 'loop.triage' must be true or false" }
+guards:
+  - vam:crates/vam-spec/src/harness.rs
+  - vam:crates/vam-spec/src/triage.rs
+  - vam:crates/vam-runtime/src/agent.rs
+  - vam:crates/vam-runtime/src/instruction.rs
+  - vam:crates/vam-orchestrator/src/session.rs
+mock:
+  - when: { step: control, systemContains: "Choosing how to help" }
+    reply: { text: "prompt changed" }
+  - when: { step: control, offersTool: choose_route }
+    reply: { text: "route offered" }
+  - when: { step: control }
+    reply: { text: "route absent" }
+  - when: { step: probe, stepStart: true }
+    reply: { toolCall: { name: choose_route, args: { route: do, why: "plain request" }, unoffered: true } }
+  - when: { step: probe }
+    reply: { text: Done. }
+  - when: { step: bad }
+    reply: { text: Done. }
+status: pending
+expectFail: { step: then.0, class: product }

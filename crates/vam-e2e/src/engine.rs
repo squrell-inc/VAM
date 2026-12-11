@@ -2327,11 +2327,18 @@ impl Engine {
     /// `{receipt, modelAppendix, signature}`.
     fn expect_receipt(&mut self, x: &crate::scenario::ReceiptExpect) -> Result<(), Fail> {
         let what = format!(
-            "receipt reports {}",
-            serde_json::to_string(&x.fields).unwrap_or_default()
+            "receipt reports {}{}",
+            serde_json::to_string(&x.fields).unwrap_or_default(),
+            x.lacks
+                .as_deref()
+                .map(|t| format!(" and lacks `{t}`"))
+                .unwrap_or_default()
         );
         let (_, body) = self.fetch_receipt(&what)?;
-        let bad = field_problems(&body, &x.fields);
+        let mut bad = field_problems(&body, &x.fields);
+        if let Some(text) = x.lacks.as_deref().filter(|t| body.to_string().contains(t)) {
+            bad.push(format!("the receipt holds `{text}`"));
+        }
         if bad.is_empty() {
             Ok(())
         } else {
