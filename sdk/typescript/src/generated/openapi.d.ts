@@ -1025,8 +1025,9 @@ export interface paths {
         /**
          * Read what held agents back
          * @description The gap notes vamd wrote when runs ended with something held back (a refused tool, site,
-         *     secret, connector or agent that someone could fix, a quota, a loop warning, a loop stop or
-         *     a spent repair budget), grouped by `kind`, `reason` and `subject`. A note counts on the
+         *     secret, connector or agent that someone could fix, a quota, a loop warning, a loop stop,
+         *     a spent repair budget, or a last route pick of `decline` as a `declined` note with no reason
+         *     or subject), grouped by `kind`, `reason` and `subject`. A note counts on the
          *     UTC day it was written, `from` to `to` inclusive. Rows are sorted by `runs`, then
          *     `lastSeen`, highest first, at most 200. `agent` keeps only the notes of that agent urn.
          *     The body names no user. Requires `users:admin` (org admin).
@@ -11523,7 +11524,12 @@ export interface paths {
                                 /** @description A fixed template over the step's state, assignee label and time. */
                                 line?: string;
                             }[];
-                            /** @description The current step's line, then one line per `waitingOn` entry. */
+                            /** @description When the run has picked a route, one fixed line for the last route first (`Chose to do it
+                             *     itself`, `Chose to make something to look at`, `Chose to ask first`, `Chose to hand it to
+                             *     another agent`, `Chose to propose a change that unblocks it` or `Chose to decline this
+                             *     request`), then the current step's line, then one line per `waitingOn` entry. The route
+                             *     line is never the one cut.
+                             *      */
                             lines: string[];
                         };
                     };
@@ -13967,7 +13973,7 @@ export interface components {
         };
         GapNoteRow: {
             /** @enum {string} */
-            kind?: "denial" | "loop_warning" | "loop_stop" | "repair_budget";
+            kind?: "denial" | "loop_warning" | "loop_stop" | "repair_budget" | "declined";
             /** @description The DenialReason name for a denial; empty otherwise. */
             reason?: string;
             subject?: string;

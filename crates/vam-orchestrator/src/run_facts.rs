@@ -800,7 +800,8 @@ impl SqliteWorkflowStore {
         Ok(Some(next))
     }
 
-    /// The run's kept picks, in order. Read for the receipt only (TR-R15); no decision reads it.
+    /// The run's kept picks, in order. Read for the receipt (TR-R15); the status route reads the last row in its own pass (TR-R25).
+    /// No decision reads it.
     pub fn run_routes(&self, run_id: &str) -> Result<Vec<RunRoute>, OrchestratorError> {
         let connection = self
             .connection

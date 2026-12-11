@@ -245,6 +245,7 @@ fn loop_warnings_are_counted_from_the_runs_user_messages_and_never_stored_as_tex
         error: "",
         loop_warnings: Some(n),
         advertised: &[],
+        last_route: None,
     });
     assert_eq!(
         notes,
@@ -262,6 +263,7 @@ fn loop_warnings_are_counted_from_the_runs_user_messages_and_never_stored_as_tex
         error: "",
         loop_warnings: None,
         advertised: &[],
+        last_route: None,
     });
     assert!(none.is_empty());
 }
@@ -282,6 +284,7 @@ fn a_loop_stop_names_the_one_advertised_tool_and_an_alternation_names_none() {
         error: "loop_detected: alternation: read_file then write_file; the task was stopped",
         loop_warnings: None,
         advertised: &tools,
+        last_route: None,
     });
     assert_eq!(notes.len(), 1);
     assert_eq!(
@@ -641,4 +644,91 @@ fn parse_range_defaults_and_refuses_bad_ranges() {
         let err = parse_range(from, to, today).unwrap_err().to_string();
         assert!(err.contains("invalid_range"), "{err}");
     }
+}
+
+#[test]
+fn declined_note_only_when_the_last_route_is_decline() {
+    // Last pick decline: one note.
+    let store = store();
+    store.record_run_route(RUN, "do").unwrap();
+    store.record_run_route(RUN, "decline").unwrap();
+    end(&store, None);
+    assert_eq!(rows(&store), vec![row("declined", "", "", "", 1)]);
+    // Decline then do: none.
+    let swapped = store_with_picks(&["decline", "do"]);
+    end(&swapped, None);
+    assert!(rows(&swapped).is_empty());
+    // No pick: none.
+    let none = store_with_picks(&[]);
+    end(&none, None);
+    assert!(rows(&none).is_empty());
+}
+
+fn store_with_picks(picks: &[&str]) -> SqliteWorkflowStore {
+    let store = store();
+    for pick in picks {
+        store.record_run_route(RUN, pick).unwrap();
+    }
+    store
+}
+
+#[test]
+fn declined_note_has_no_text() {
+    let store = store_with_picks(&["decline"]);
+    end(&store, Some("model unavailable"));
+    let notes = rows(&store);
+    assert_eq!(notes, vec![row("declined", "", "", "", 1)]);
+    // The map reads only the route, and fits inside the cap beside 64 other notes.
+    let events: Vec<OutboxEvent> = Vec::new();
+    let made = map_run(&RunRecords {
+        events: &events,
+        error: "",
+        loop_warnings: None,
+        advertised: &[],
+        last_route: Some("decline"),
+    });
+    assert_eq!(made.len(), 1);
+    assert_eq!(made[0].kind, KIND_DECLINED);
+    assert!(
+        made[0].reason.is_empty() && made[0].subject.is_empty() && made[0].fix_change.is_empty()
+    );
+    assert_eq!(made[0].hits, 1);
+}
+
+#[test]
+fn two_declining_runs_make_one_row_with_runs_2() {
+    let store = store();
+    put(
+        &store,
+        "1",
+        "r1",
+        "a1",
+        ("declined", "", "", ""),
+        1,
+        D1 + 10,
+    );
+    put(
+        &store,
+        "2",
+        "r2",
+        "a1",
+        ("declined", "", "", ""),
+        1,
+        D1 + 20,
+    );
+    let report = store
+        .gap_notes_report(day("2026-12-01"), day("2026-12-01"), None)
+        .unwrap();
+    assert_eq!(report.rows.len(), 1);
+    let row = &report.rows[0];
+    assert_eq!(
+        (row.kind.as_str(), row.reason.as_str(), row.subject.as_str()),
+        ("declined", "", "")
+    );
+    assert_eq!((row.runs, row.hits), (2, 2));
+    // One row per agent filter too.
+    let other = store
+        .gap_notes_report(day("2026-12-01"), day("2026-12-01"), Some("a2"))
+        .unwrap();
+    assert!(other.rows.is_empty());
 }

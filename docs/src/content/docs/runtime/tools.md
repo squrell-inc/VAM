@@ -12,6 +12,8 @@ proves:
   - an-agent-finds-a-held-back-connection-tool
   - a-route-that-is-not-open-is-refused-with-the-open-routes
   - a-sixth-route-pick-is-refused
+  - the-status-route-starts-with-the-route-the-run-chose
+  - a-run-that-declines-becomes-a-declined-gap-note
   - with-tool-search-off-every-connection-tool-is-offered
   - a-small-connection-is-not-held-back
   - an-agent-loads-held-back-tools-by-name
@@ -112,6 +114,14 @@ before it and when. vamd never writes the `why` to any record, event, telemetry 
 `tool.invoked` event never carries `choose_route` arguments, even with body capture on. The only place it survives is the run's own thread transcript, which keeps tool-call arguments as for any tool. No later decision reads a
 row, except to count to 5. A failed write is logged and the call goes through; the receipt may then show fewer
 picks. Rows survive a guest restart and count toward the 5. Erasing a Space deletes its runs' rows.
+
+The last pick shows in two places, both fixed text over the row and never the `why`. The run's status
+(`GET /v1/runs/{id}/status`) starts its `lines[]` with one line for the last route: `Chose to do it itself`,
+`Chose to make something to look at`, `Chose to ask first`, `Chose to hand it to another agent`,
+`Chose to propose a change that unblocks it` or `Chose to decline this request`. When the run ends with its last
+pick `decline`, vamd writes one `declined` gap note with no reason, subject or text, so an admin sees how often
+agents declined (`vam node gap-notes` prints it as `declined requests`). A run that declined and then picked
+another route writes no note.
 
 Proved by `a-run-with-triage-on-records-its-route`, `a-route-that-is-not-open-is-refused-with-the-open-routes` and
 `a-sixth-route-pick-is-refused`; the host check and the rows by unit tests in `crates/vam-orchestrator/src/security.rs`

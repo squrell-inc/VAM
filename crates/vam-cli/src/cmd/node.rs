@@ -546,6 +546,7 @@ fn gap_sentence(kind: &str, reason: &str, subject: &str) -> String {
             .trim_end()
             .to_string(),
         ("loop_warning", _) => "loop warnings".to_string(),
+        ("declined", _) => "declined requests".to_string(),
         ("loop_stop", _) if subject.is_empty() => "stopped in a loop".to_string(),
         ("loop_stop", _) => format!("stopped in a loop on {subject}"),
         ("repair_budget", _) if subject.is_empty() => "ran out of repairs".to_string(),
@@ -918,6 +919,16 @@ mod tests {
     use super::{find_model, merge_model, model_lines, ModelFlags};
 
     const MODELS: &str = r#"{"models":[{"id":"team-haiku","provider":"anthropic","modelName":"team-haiku","inputModalities":["text"],"outputModalities":["text"],"contextWindow":8000,"prices":{"inputMicro":"1500000","outputMicro":5000000},"enabled":true,"allowed":false,"source":"operator"}]}"#;
+
+    #[test]
+    fn gap_sentence_for_declined() {
+        assert_eq!(super::gap_sentence("declined", "", ""), "declined requests");
+        let body = r#"{"rows":[{"kind":"declined","reason":"","subject":"","runs":"2","agents":"1","lastSeen":"2026-12-11T00:00:00Z"}],"totals":{"runs":"2","notes":"2"},"from":"2026-12-01","to":"2026-12-11"}"#;
+        assert_eq!(
+            super::gap_note_lines(body)[0],
+            "declined requests runs=2 agents=1 last-seen=2026-12-11T00:00:00Z"
+        );
+    }
 
     #[test]
     fn gap_note_lines_print_a_sentence_per_row_and_a_total() {
