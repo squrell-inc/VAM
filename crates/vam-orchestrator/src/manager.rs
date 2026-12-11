@@ -3510,6 +3510,9 @@ async fn handle_suspend_session(
     let state_path = dir.join(crate::suspend::STATE_FILE);
 
     // 1. Pause, then write the full snapshot.
+    // Firecracker resets its dirty-page bitmap on every snapshot, so once one is attempted a later
+    // snapshot of this session is no longer a diff of the golden base: it must be Full.
+    store.forget_dirty_tracking(&session_id);
     let factory = vmm_factory.clone();
     let (vm_for_snapshot, mem_for_snapshot, state_for_snapshot) =
         (vm_id.clone(), mem_path.clone(), state_path.clone());
@@ -3701,6 +3704,9 @@ async fn handle_suspend_run_end(
     }
 
     // 3. The snapshot of the paused VM.
+    // Firecracker resets its dirty-page bitmap on every snapshot: if this run end falls back and
+    // the session keeps running, its next snapshot must be Full, not a diff of the golden base.
+    store.forget_dirty_tracking(&session_id);
     let mem_path = dir.join(crate::suspend::MEMORY_FILE);
     let state_path = dir.join(crate::suspend::STATE_FILE);
     let factory = vmm_factory.clone();

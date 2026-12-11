@@ -696,7 +696,6 @@ fn link_host_to_jail(links: &mut Vec<PathBuf>, host: &std::path::Path, jail: &Ja
     }
 }
 
-/// The jail of a jailed VMM that has spawned; an error when it has not.
 /// The Firecracker snapshot type of a `create_snapshot` call.
 fn snapshot_type(diff: bool) -> vam_firecracker::models::snapshot_create_params::SnapshotType {
     use vam_firecracker::models::snapshot_create_params::SnapshotType;
@@ -707,6 +706,7 @@ fn snapshot_type(diff: bool) -> vam_firecracker::models::snapshot_create_params:
     }
 }
 
+/// The jail of a jailed VMM that has spawned; an error when it has not.
 fn spawned_jail(jail: &Option<Jail>) -> Result<&Jail, VamCoreError> {
     jail.as_ref()
         .ok_or_else(|| VamCoreError::InvalidConfig("VMM not spawned".to_string()))

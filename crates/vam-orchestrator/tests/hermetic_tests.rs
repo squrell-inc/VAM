@@ -4213,6 +4213,9 @@ async fn a_golden_session_parks_as_a_diff() {
     let row = suspend::get(&store, &run).unwrap().expect("row");
     assert_eq!(row.state, suspend::State::Suspended);
     assert_eq!(row.diff_base.as_deref(), Some("golden-key-of-the-load"));
+    // Firecracker resets its dirty bitmap on a snapshot, so once one is taken the session is no
+    // longer a diff of the golden base: any later snapshot of it is Full.
+    assert_eq!(store.dirty_tracking_base(&rig.wait.session_id), None);
     // `bytes` is what the sealed files hold on disk, which is what the node cap counts.
     let dir = suspend::snapshot_dir(&rig.drive9, &run);
     assert_eq!(row.bytes as u64, suspend::dir_bytes(&dir).unwrap());

@@ -1678,8 +1678,6 @@ fn decrypt_file(
         .truncate(true)
         .mode(0o600)
         .open(out)?;
-    // The recorded length first: what no chunk covers stays a hole.
-    output.set_len(file_len)?;
     let mut total = 0u64;
     let mut index = 0u64;
     // The end of the data written so far: chunks come in file order and never overlap.
@@ -1729,6 +1727,9 @@ fn decrypt_file(
         }
         index += 1;
     }
+    // The recorded length last, once every chunk (each binds it) has opened: what no chunk
+    // covers stays a hole, and a tampered header never sizes the file.
+    output.set_len(file_len)?;
     output.sync_all()?;
     Ok(total)
 }
