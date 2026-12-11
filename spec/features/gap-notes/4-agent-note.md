@@ -110,7 +110,7 @@ Status: met
 
 **GN-R54.** (Squrell-App) WHEN the "What would have helped" section has rows of kind `agent_note`, THE SYSTEM SHALL leave them out of the main table and the fallback sentence, and show them below it under "Notes from agents", each as "The agent said:" followed by the subject as plain text (never a link or HTML, cut at 120 characters), the `why` in words, runs, agents and last seen.
 Unproven: app UI; unit tests in `src/services/gapNotes.test.ts` and `src/components/org/OrgSettingsGapNotesWorkspace.test.tsx` (a subject with `<a href=...>` and `https://...`).
-Status: pending
+Status: met (Squrell-App PR 106, merge 6ed3b1e)
 
 ## Scenarios (new, `e2e/scenarios/`, all `needs: process`, `status: pending`)
 
