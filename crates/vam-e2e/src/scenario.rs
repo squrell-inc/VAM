@@ -200,7 +200,7 @@ pub enum Step {
     KillGuest(crate::engine::effects::KillGuest),
     /// `flood: { as, path, count, method, body }`: `count` quick requests (GET unless `method`) of `path` with one identity's key.
     Flood(Flood),
-    /// `set-node: { allowedModels, defaultModel, defaultGateway }`: the node's model settings for this scenario
+    /// `set-node: { allowedModels, defaultModel, defaultGateway, documentReaderModel }`: the node's model settings for this scenario
     /// (`PUT /v1/node/allowed-models`); the runner restores its own at the next scenario.
     SetNode(SetNode),
     /// `fire-trigger: { key, times, kind, label }`: the test broker fires its grant.
@@ -1195,6 +1195,8 @@ pub struct SetNode {
     pub default_model: Option<String>,
     /// `vercel` or `openrouter`: where a slash model id the catalog does not know goes.
     pub default_gateway: Option<String>,
+    /// The node's document reader (`""` clears it; omitted leaves it).
+    pub document_reader_model: Option<String>,
 }
 
 /// `node-script`: runs `node <script>` from the repo root. The script gets `VAM_URL`, `VAM_APP_KEY`

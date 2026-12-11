@@ -50,7 +50,7 @@ nothing saved. `GET` SHALL return it (empty when unset). A reader whose record i
 or removed is dropped at the next run start (JA-R30).
 Proves: an-operator-names-a-document-reader, a-bad-document-reader-is-refused
 Contract: openapi PutOperatorAllowedModelsRequest, GetOperatorAllowedModelsResponse
-Status: pending
+Status: met
 
 **JA-R30** WHEN a run starts and the node has a document reader whose record still passes JA-R29's
 rule THE SYSTEM SHALL write it to host-only `inputs.model_roles.reader` (caller values replaced) and
@@ -59,7 +59,7 @@ reader THE SYSTEM SHALL offer `view_page` in all three places that gate it today
 catalog `gate_image_tools`, broker step 3d, and `apply_image_gates`), so the guest offers it and the
 PEP allows it. RA-R26 then applies only when no reader is set. A running session keeps its reader.
 Proves: a-text-only-model-reads-a-page-through-the-reader
-Status: pending
+Status: met
 
 **JA-R31** WHEN a request to a text-only model carries an image part and the session has a reader
 THE SYSTEM SHALL, after the image check (RA-R24), send that image alone to the reader with a fixed
@@ -67,7 +67,7 @@ transcription prompt (no tools, output capped at 2,048 tokens, spend checked; th
 `image_rejected` retry does not apply) and replace the part with `[page text read by the document
 reader, may contain errors]` followed by the reply, in place of the RA-R27 placeholder.
 Proves: a-text-only-model-reads-a-page-through-the-reader; unit test of prompt, cap and placement
-Status: pending
+Status: met
 
 **JA-R32** WHEN the same image appears again in the session (the guest resends history, so this is
 the normal case) THE SYSTEM SHALL reuse the stored transcript, keyed by the sha256 that the image
@@ -75,20 +75,20 @@ check verified against the bytes, and make no reader call. The cache is shared a
 session's per-request broker clones (`Arc<Mutex<..>>`, like `FallbackHook`), holds at most 64
 transcripts, and is dropped when the session ends.
 Proves: a-text-only-model-reads-a-page-through-the-reader; unit test: N requests carrying one image make one reader call
-Status: pending
+Status: met
 
 **JA-R33** WHEN a reader call fails, is refused by the spend pre-flight, or returns no text THE SYSTEM
 SHALL send `[could not read this page]` for that part and carry on; nothing is guessed. A failed call
 still writes a 0-token `reader` row. The scenario's mock reader returns an error.
 Proves: a-failing-reader-says-it-could-not-read-the-page
-Status: pending
+Status: met
 
 **JA-R34** WHEN a session makes reader calls THE SYSTEM SHALL record each on `run_models` and the
 receipt as role `reader`, priced from the reader's record and charged to the run's budget, through
 a role-usage callback on `with_roles`; the exchange observer and thread recorder never see reader
 calls, so they never touch the thread log.
 Proves: a-text-only-model-reads-a-page-through-the-reader; unit test of the usage callback
-Status: pending
+Status: met
 
 ## New scenarios (W0)
 

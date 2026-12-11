@@ -721,17 +721,21 @@ pub async fn start_run(
         &agent,
         caller.owner_user_id.as_str(),
     );
+    let node_models = crate::allowed_models::NodeModels {
+        allowlist: &allowlist,
+        default: node_default.as_deref(),
+        catalog_default: &catalog_default,
+        records: &records,
+    };
     crate::allowed_models::resolve_model_roles(
         &mut spec,
         model_roles.as_ref(),
         &model,
-        &crate::allowed_models::NodeModels {
-            allowlist: &allowlist,
-            default: node_default.as_deref(),
-            catalog_default: &catalog_default,
-            records: &records,
-        },
+        &node_models,
     );
+    // The node's document reader (JA-R30): host-written, dropped when its record no longer passes.
+    let reader = state.store.get_operator_document_reader()?;
+    crate::allowed_models::resolve_document_reader(&mut spec, reader.as_deref(), &node_models);
 
     let run_id = spec
         .run_id

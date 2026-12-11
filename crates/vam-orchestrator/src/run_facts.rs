@@ -564,6 +564,21 @@ impl SqliteWorkflowStore {
 
     /// Counts one served call against the model that served it and adds its cost (MR-R24,
     /// MR-R25). The one write every host-side usage writer goes through.
+    /// Calls the run made under `role` (`advisor`, `judge`, ...), made and failed alike: the sum
+    /// of its `run_models` rows. Read for the per-run caps, which hold across sessions.
+    pub fn role_calls(&self, run_id: &str, role: &str) -> Result<u32, OrchestratorError> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        let calls: i64 = connection.query_row(
+            "SELECT COALESCE(SUM(calls), 0) FROM run_models WHERE run_id = ?1 AND role = ?2",
+            params![run_id, role],
+            |row| row.get(0),
+        )?;
+        Ok(u32::try_from(calls.max(0)).unwrap_or(u32::MAX))
+    }
+
     pub fn record_model_usage(&self, usage: &ModelUsage<'_>) -> Result<(), OrchestratorError> {
         let now = crate::catalog::unix_timestamp();
         let connection = self
@@ -1469,6 +1484,27 @@ mod run_facts {
             ),
             ("small", "helper", 2)
         );
+    }
+
+    /// The per-run advisor and judge caps read these counts, so they hold across sessions.
+    #[test]
+    fn role_calls_sum_a_runs_rows_for_one_role() {
+        let store = store();
+        let run = "urn:vam:run:local.vam.dev/acme/r-role-calls";
+        let mut advisor = usage(run, "big", 100, 10, 5);
+        advisor.role = "advisor";
+        store.record_model_usage(&advisor).unwrap();
+        store.record_model_usage(&advisor).unwrap();
+        let mut failed = usage(run, "big", 0, 0, 0);
+        failed.role = "advisor";
+        failed.provider = "other";
+        store.record_model_usage(&failed).unwrap();
+        store
+            .record_model_usage(&usage(run, "big", 1, 1, 1))
+            .unwrap();
+        assert_eq!(store.role_calls(run, "advisor").unwrap(), 3);
+        assert_eq!(store.role_calls(run, "judge").unwrap(), 0);
+        assert_eq!(store.role_calls("urn:vam:run:other", "advisor").unwrap(), 0);
     }
 
     #[test]

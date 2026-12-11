@@ -205,6 +205,9 @@ message GetOperatorAllowedModelsResponse {
   // Where a slash model id the catalog does not know is sent: `vercel` or `openrouter`.
   // `vercel` when the operator has not set one.
   string default_gateway = 4;
+  // The node's document reader: a vision model that turns page images into text for runs whose
+  // model reads text only. Always present; empty when none is set.
+  optional string document_reader_model = 5;
 }
 
 message PutOperatorAllowedModelsRequest {
@@ -214,12 +217,17 @@ message PutOperatorAllowedModelsRequest {
   optional string default_model = 2;
   // Absent leaves the stored gateway as is. `vercel` or `openrouter`.
   optional string default_gateway = 3;
+  // Absent leaves the stored document reader as is; an empty string clears it. Must name an
+  // enabled model record that reads images and makes text, on a non-empty list.
+  optional string document_reader_model = 4;
 }
 
 message PutOperatorAllowedModelsResponse {
   repeated string models = 1;
   optional string default_model = 2;
   string default_gateway = 3;
+  // Always present; empty when none is set.
+  optional string document_reader_model = 4;
 }
 
 // Model records: GET /v1/models, PUT and DELETE /v1/node/models/{id}.

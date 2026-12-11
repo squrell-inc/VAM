@@ -253,6 +253,8 @@ pub const ROLE_HELPER: &str = "helper";
 pub const ROLE_ADVISOR: &str = "advisor";
 /// The role of a judge call (JA3).
 pub const ROLE_JUDGE: &str = "judge";
+/// The role of a document reader call (JA4).
+pub const ROLE_READER: &str = "reader";
 
 /// The run's models, read per request from the run vamd stored (judge-advisor JA1). The guest can
 /// neither set nor read it: it asks for the run's model, and the broker picks a role's model.
@@ -266,9 +268,16 @@ pub struct RolePlan {
     pub helper: Option<String>,
     /// The advisor's model name, when the run has one (JA2).
     pub advisor: Option<String>,
+    /// The node's document reader, when the run has one (JA4, JA-R30): page images for a model
+    /// that reads text only are turned into text by it.
+    pub reader: Option<String>,
     /// A test node (process-guest) answers role models from the scripted mock, each keeping its
     /// own model id, as fallback does.
     pub serve_as_mock: bool,
+    /// Advisor and judge calls the host already recorded for this run (its `run_models` rows),
+    /// so the per-run caps hold across a park or a new session (JA-R18, JA-R24).
+    pub advisor_calls_recorded: u32,
+    pub judge_calls_recorded: u32,
 }
 
 /// What the role source found for the session (JA-R21).
@@ -289,15 +298,64 @@ pub type RoleSource = Arc<dyn Fn() -> RoleLookup + Send + Sync>;
 /// the role's model, its provider and the role.
 pub type RoleFailureCallback = Arc<dyn Fn(&str, &str, &str) + Send + Sync>;
 
-/// Role plan and failure notice of one session's broker.
+/// A call the host made for a role on its own (the document reader, JA-R34): recorded on
+/// `run_models` with its role. Zero tokens when the call failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoleUsage {
+    pub model: String,
+    pub provider: String,
+    pub role: String,
+    pub prompt_tokens: i64,
+    pub completion_tokens: i64,
+    pub cost_micro: i64,
+    pub cache: CacheTokens,
+}
+
+/// Told of each call the host made for a role on its own (JA-R34). The exchange observer and the
+/// thread recorder never see these calls.
+pub type RoleUsageCallback = Arc<dyn Fn(&RoleUsage) + Send + Sync>;
+
+/// A session's document reader transcripts, keyed by the sha256 the image check verified
+/// against the bytes (JA-R32). At most [`vam_spec::judge_advisor::READER_CACHE_MAX`]; the oldest
+/// goes first. `None` is a page the reader could not read.
+#[derive(Debug, Default)]
+struct TranscriptCache {
+    texts: HashMap<String, Option<String>>,
+    order: std::collections::VecDeque<String>,
+}
+
+impl TranscriptCache {
+    fn get(&self, sha256: &str) -> Option<Option<String>> {
+        self.texts.get(sha256).cloned()
+    }
+
+    fn put(&mut self, sha256: &str, text: Option<String>) {
+        if self.texts.insert(sha256.to_string(), text).is_none() {
+            self.order.push_back(sha256.to_string());
+        }
+        while self.order.len() > vam_spec::judge_advisor::READER_CACHE_MAX {
+            if let Some(oldest) = self.order.pop_front() {
+                self.texts.remove(&oldest);
+            }
+        }
+    }
+}
+
+/// Role plan and failure notice of one session's broker. Cloned per request; the counters and
+/// the transcript cache are shared by every clone and dropped with the session.
 #[derive(Clone)]
 struct RoleHook {
     source: RoleSource,
     on_failure: Option<RoleFailureCallback>,
+    on_usage: Option<RoleUsageCallback>,
     /// Advisor and judge calls this session's broker has taken, made, failed or refused alike
     /// (JA-R18, JA-R24).
     advisor_calls: Arc<std::sync::atomic::AtomicU32>,
     judge_calls: Arc<std::sync::atomic::AtomicU32>,
+    /// The run's recorded advisor and judge calls when this session served its first request:
+    /// the session's own calls count on top of them.
+    recorded_at_start: Arc<std::sync::OnceLock<(u32, u32)>>,
+    transcripts: Arc<Mutex<TranscriptCache>>,
 }
 
 /// The one switch a task made: the model that failed, the one that took over, and why.
@@ -353,15 +411,236 @@ impl FallbackHook {
 
 /// The image gates of a model that reads text only (read-anything RA-R26, RA-R27): no
 /// `view_page` in the tools, and each image part sent as a text note. Applied to the first
-/// model's request and again to a fallback model's.
-fn apply_image_gates(entry: &crate::catalog::ModelCatalogEntry, req: &mut InferenceRequest) {
+/// model's request and again to a fallback model's. With a document reader (JA-R30)
+/// `view_page` stays: the reader already turned the parts of the first model's request into
+/// text, and a part still here gets the note.
+fn apply_image_gates(
+    entry: &crate::catalog::ModelCatalogEntry,
+    req: &mut InferenceRequest,
+    has_reader: bool,
+) {
     if entry.input_image {
         return;
     }
-    req.tools.retain(|t| t.name != VIEW_PAGE_TOOL);
+    if !has_reader {
+        req.tools.retain(|t| t.name != VIEW_PAGE_TOOL);
+    }
     for message in req.messages.iter_mut() {
         vam_spec::image_part::replace_parts(message, vam_spec::image_part::text_only_note);
     }
+}
+
+/// The harness options of an advisor, judge or document reader call: thinking off, and on
+/// Claude, where thinking cannot be switched off (HB-R35), the lowest effort. No `tool_choice`:
+/// the call has no tools.
+fn side_call_adapter(
+    entry: &crate::catalog::ModelCatalogEntry,
+    adapter: &vam_spec::harness::Adapter,
+) -> vam_spec::harness::Adapter {
+    vam_spec::harness::Adapter {
+        thinking: "off".to_string(),
+        tool_choice: "auto".to_string(),
+        effort: if crate::wire::is_claude_path(entry) {
+            "low".to_string()
+        } else {
+            "default".to_string()
+        },
+        ..adapter.clone()
+    }
+}
+
+/// What a document reader call needs (JA-R31): the reader's model, how it is served, and the
+/// session's budget, secrets and transcript cache.
+struct ReaderCall<'a> {
+    model: &'a str,
+    as_mock: bool,
+    catalog: &'a ModelCatalog,
+    secrets: &'a dyn SecretLookup,
+    budget: &'a SessionBudget,
+    mock_scripts: Option<Arc<MockScripts>>,
+    mock_trace: Option<crate::mock_script::MockTraceCallback>,
+    adapter: vam_spec::harness::Adapter,
+    hook: &'a RoleHook,
+    /// The scripted mock's script of the request (test nodes): a reader served as the mock
+    /// answers from the same script, picked by model name.
+    mock_script: Option<String>,
+}
+
+/// Replaces each image part of `req` with the reader's text (JA-R31): the marker line and the
+/// transcript, or `[could not read this page]` (JA-R33), on a line of its own after the
+/// message's text. A transcript stored for the same verified sha256 is reused with no call
+/// (JA-R32).
+async fn read_parts(req: &mut InferenceRequest, call: &ReaderCall<'_>) {
+    for index in 0..req.messages.len() {
+        let parts = std::mem::take(&mut req.messages[index].images);
+        for part in &parts {
+            let cached = call
+                .hook
+                .transcripts
+                .lock()
+                .ok()
+                .and_then(|cache| cache.get(&part.sha256));
+            let text = match cached {
+                Some(text) => text,
+                None => {
+                    let text = read_page(part, call).await;
+                    if let Ok(mut cache) = call.hook.transcripts.lock() {
+                        cache.put(&part.sha256, text.clone());
+                    }
+                    text
+                }
+            };
+            let message = &mut req.messages[index];
+            if !message.content.is_empty() {
+                message.content.push('\n');
+            }
+            message
+                .content
+                .push_str(&vam_spec::judge_advisor::reader_note(text.as_deref()));
+        }
+    }
+}
+
+/// The request of one reader call (JA-R31): the fixed prompt and the image alone on one user
+/// message, no tools, the reply capped at 2,048 tokens. A reader served as the scripted mock also
+/// gets the request's script marker, so a test picks its reply by model name.
+fn reader_request(
+    part: &vam_spec::v1::ImagePart,
+    entry: &crate::catalog::ModelCatalogEntry,
+    mock_script: Option<&str>,
+) -> InferenceRequest {
+    let mut messages = Vec::new();
+    if let Some(script) = mock_script.filter(|_| entry.provider == "mock") {
+        messages.push(vam_spec::v1::ChatMessage {
+            role: "system".to_string(),
+            content: format!("{}{script}", crate::mock_script::MARKER),
+            ..Default::default()
+        });
+    }
+    messages.push(vam_spec::v1::ChatMessage {
+        role: "user".to_string(),
+        content: vam_spec::judge_advisor::READER_PROMPT.to_string(),
+        images: vec![part.clone()],
+        ..Default::default()
+    });
+    InferenceRequest {
+        model_preference: Some(vam_spec::v1::ModelPreference {
+            model_name: entry.model_name.clone(),
+            provider: entry.provider.clone(),
+            max_completion_tokens: vam_spec::judge_advisor::READER_MAX_TOKENS,
+            ..Default::default()
+        }),
+        messages,
+        tools: Vec::new(),
+        context_hint: None,
+    }
+}
+
+/// One document reader call: the image alone with the fixed prompt, no tools, the reply capped
+/// at 2,048 tokens, spend checked first; no `image_rejected` retry (JA-R31). `None` when the
+/// pre-flight refused it, the call failed, or the reply had no text (JA-R33). A call that was
+/// made is told to `on_usage` with role `reader`, charged to the budget (JA-R34); a failed one
+/// with 0 tokens.
+async fn read_page(part: &vam_spec::v1::ImagePart, call: &ReaderCall<'_>) -> Option<String> {
+    if call.budget.check_preflight().is_err() {
+        return None;
+    }
+    let mut entry = call.catalog.get(call.model)?.clone();
+    if call.as_mock {
+        entry.provider = "mock".to_string();
+    }
+    let key = if entry.provider == "mock" {
+        Some(SecretString::new("mock-key".to_string()))
+    } else {
+        call.secrets.get_secret(&entry.secret_ref)
+    };
+    let provider: Box<dyn InferenceProvider> = match entry.provider.as_str() {
+        "mock" => Box::new(
+            match call.mock_scripts.clone() {
+                Some(scripts) => MockProvider::with_scripts(scripts),
+                None => MockProvider::new(),
+            }
+            .with_trace(call.mock_trace.clone()),
+        ),
+        "openai" | "openrouter" | "vercel" => Box::new(OpenAiProvider::new()),
+        "anthropic" => Box::new(AnthropicProvider::new()),
+        _ => return None,
+    };
+    let failed = || {
+        if let Some(cb) = call.hook.on_usage.as_ref() {
+            cb(&RoleUsage {
+                model: entry.model_name.clone(),
+                provider: entry.provider.clone(),
+                role: ROLE_READER.to_string(),
+                prompt_tokens: 0,
+                completion_tokens: 0,
+                cost_micro: 0,
+                cache: CacheTokens::default(),
+            });
+        }
+    };
+    let Some(key) = key else {
+        failed();
+        return None;
+    };
+    let request = reader_request(part, &entry, call.mock_script.as_deref());
+    let wire = WireOptions {
+        plan: plan_wire(&entry, &side_call_adapter(&entry, &call.adapter), false),
+        ..Default::default()
+    };
+    let Ok(mut rx) = provider
+        .infer_with(
+            request,
+            entry.clone(),
+            Some(key),
+            &CachePlan::implicit(),
+            &wire,
+        )
+        .await
+    else {
+        failed();
+        return None;
+    };
+    let mut text = String::new();
+    let mut usage: Option<vam_spec::v1::TokenUsage> = None;
+    while let Some(chunk) = rx.recv().await {
+        match chunk {
+            Ok(chunk) if chunk.error.is_none() => {
+                text.push_str(&chunk.delta);
+                if chunk.usage.is_some() {
+                    usage = chunk.usage;
+                }
+            }
+            _ => {
+                failed();
+                return None;
+            }
+        }
+    }
+    match usage {
+        Some(usage) => {
+            // Charged like any other exchange; an over-budget answer is still used, and the
+            // next pre-flight refuses.
+            let _ = call.budget.record_exchange(&usage, &entry);
+            if let Some(cb) = call.hook.on_usage.as_ref() {
+                cb(&RoleUsage {
+                    model: entry.model_name.clone(),
+                    provider: entry.provider.clone(),
+                    role: ROLE_READER.to_string(),
+                    prompt_tokens: usage.prompt_tokens as i64,
+                    completion_tokens: usage.completion_tokens as i64,
+                    cost_micro: entry.cost_micro(&usage),
+                    cache: CacheTokens {
+                        read: usage.cached_tokens as i64,
+                        written: usage.cache_creation_tokens as i64,
+                        unknown: usage.cached_tokens_unknown,
+                    },
+                });
+            }
+        }
+        None => failed(),
+    }
+    Some(text).filter(|t| !t.trim().is_empty())
 }
 
 /// Why a failed provider call may move to another model: 429, 529, 5xx, or a transport error.
@@ -540,17 +819,22 @@ impl InferenceBrokerServer {
 
     /// Locks each request to the run's model and sends a checked compaction summary to the
     /// run's helper (judge-advisor JA1). `source` is read per request; `on_failure` is told when a
-    /// role's call failed and the run's model took it over.
+    /// role's call failed and the run's model took it over; `on_usage` is told of each document
+    /// reader call (JA-R34), which the exchange observer never sees.
     pub fn with_roles(
         mut self,
         source: RoleSource,
         on_failure: Option<RoleFailureCallback>,
+        on_usage: Option<RoleUsageCallback>,
     ) -> Self {
         self.roles = Some(RoleHook {
             source,
             on_failure,
+            on_usage,
             advisor_calls: Arc::new(std::sync::atomic::AtomicU32::new(0)),
             judge_calls: Arc::new(std::sync::atomic::AtomicU32::new(0)),
+            recorded_at_start: Arc::new(std::sync::OnceLock::new()),
+            transcripts: Arc::new(Mutex::new(TranscriptCache::default())),
         });
         self
     }
@@ -801,6 +1085,13 @@ impl InferenceBrokerServer {
         });
         let mut side_entry: Option<crate::catalog::ModelCatalogEntry> = None;
         let mut advisor_trigger: Option<&'static str> = None;
+        // The run's recorded advisor and judge calls as this session first saw them.
+        let recorded_side_calls = match (roles.as_ref(), role_plan.as_ref()) {
+            (Some(hook), Some(plan)) => *hook
+                .recorded_at_start
+                .get_or_init(|| (plan.advisor_calls_recorded, plan.judge_calls_recorded)),
+            _ => (0, 0),
+        };
         if let Some(lane) = side_lane {
             let picked = role_plan.as_ref().and_then(|plan| match lane {
                 ExchangeLane::Advisor => plan.advisor.clone().map(|m| (m, plan.serve_as_mock)),
@@ -821,14 +1112,16 @@ impl InferenceBrokerServer {
                 .await;
                 return Ok(());
             };
-            let (counter, cap, max_tokens) = match (lane, roles.as_ref()) {
+            let (counter, recorded, cap, max_tokens) = match (lane, roles.as_ref()) {
                 (ExchangeLane::Advisor, Some(hook)) => (
                     &hook.advisor_calls,
+                    recorded_side_calls.0,
                     vam_spec::judge_advisor::ADVISOR_PER_RUN,
                     vam_spec::judge_advisor::ADVISOR_MAX_TOKENS,
                 ),
                 (_, Some(hook)) => (
                     &hook.judge_calls,
+                    recorded_side_calls.1,
                     vam_spec::judge_advisor::JUDGE_PER_RUN,
                     vam_spec::judge_advisor::JUDGE_MAX_TOKENS,
                 ),
@@ -843,8 +1136,10 @@ impl InferenceBrokerServer {
                     return Ok(());
                 }
             };
+            // The run's cap counts the calls recorded before this session and this session's
+            // own, so a park or a new session does not reset it.
             let taken = counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            if taken >= cap {
+            if recorded.saturating_add(taken) >= cap {
                 Self::send_error(
                     correlation_id,
                     VamErrorCode::ResourceExhausted,
@@ -939,8 +1234,13 @@ impl InferenceBrokerServer {
         }
 
         // 3d. A model that reads text only is never offered `view_page` (read-anything RA-R26):
-        // the entry decides, never the loop.
-        if !entry.input_image {
+        // the entry decides, never the loop. With a document reader it is (JA-R30): the reader
+        // turns each page into text below. A side call has no tools at all.
+        let reader = role_plan
+            .as_ref()
+            .filter(|_| side_entry.is_none())
+            .and_then(|p| p.reader.clone().map(|r| (r, p.serve_as_mock)));
+        if !entry.input_image && reader.is_none() {
             req.tools.retain(|t| t.name != VIEW_PAGE_TOOL);
         }
 
@@ -1098,10 +1398,31 @@ impl InferenceBrokerServer {
                 return Ok(());
             }
         }
-        // 5c. A model that reads text only gets each image part as a text note (RA-R27). The
-        // observer recorded the parts as the guest sent them, so the next request still
-        // extends the log.
-        apply_image_gates(&entry, &mut req);
+        // 5c. A model that reads text only gets each image part as a text note (RA-R27), or,
+        // when the run has a document reader, as the reader's text (JA-R31..R33). The observer
+        // recorded the parts as the guest sent them, so the next request still extends the log,
+        // and it never sees the reader's calls.
+        if let (false, true, Some((reader_model, as_mock)), Some(hook)) = (
+            entry.input_image,
+            had_images,
+            reader.as_ref(),
+            roles.as_ref(),
+        ) {
+            let call = ReaderCall {
+                model: reader_model,
+                as_mock: *as_mock,
+                catalog: &catalog,
+                secrets: secrets.as_ref(),
+                budget: &budget,
+                mock_scripts: mock_scripts.clone(),
+                mock_trace: mock_trace.clone(),
+                adapter: host_wire.harness.as_ref().map(|f| f()).unwrap_or_default(),
+                hook,
+                mock_script: crate::mock_script::requested_script(&req.messages),
+            };
+            read_parts(&mut req, &call).await;
+        }
+        apply_image_gates(&entry, &mut req, reader.is_some());
         let abort = |observer: &Option<Arc<dyn ExchangeObserver>>| {
             if let Some(observer) = observer {
                 observer.on_abort(exchange_id);
@@ -1133,8 +1454,14 @@ impl InferenceBrokerServer {
         let adapter = host_wire.harness.as_ref().map(|f| f()).unwrap_or_default();
         let is_resample = vam_spec::compaction::is_resample_hint(req.context_hint.as_ref());
         let build_wire = |entry: &crate::catalog::ModelCatalogEntry, req: &InferenceRequest| {
+            // An advisor or judge call thinks as little as the model allows (JA2, JA3).
+            let side = side_lane.map(|_| side_call_adapter(entry, &adapter));
             let mut wire = WireOptions {
-                plan: plan_wire(entry, &adapter, !req.tools.is_empty()),
+                plan: plan_wire(
+                    entry,
+                    side.as_ref().unwrap_or(&adapter),
+                    !req.tools.is_empty(),
+                ),
                 ..Default::default()
             };
             if wire.plan.claude {
@@ -1189,7 +1516,7 @@ impl InferenceBrokerServer {
                     match (h_key, make_provider(h_entry.provider.as_str())) {
                         (Some(h_key), Some(h_provider)) => {
                             let mut h_req = req.clone();
-                            apply_image_gates(&h_entry, &mut h_req);
+                            apply_image_gates(&h_entry, &mut h_req, reader.is_some());
                             let h_plan = if is_downgraded(&h_entry.provider, &h_entry.model_name) {
                                 CachePlan::implicit()
                             } else {
@@ -1229,9 +1556,11 @@ impl InferenceBrokerServer {
         } else {
             // The fallback plan is read before the request is sent; a copy of the request is kept
             // only when there is one.
+            // An advisor or judge call never moves the run to another model: its failure only
+            // counts on the receipt (JA-R20, JA-R28).
             let fallback_plan = fallback
                 .as_ref()
-                .filter(|hook| hook.current().is_none())
+                .filter(|hook| side_entry.is_none() && hook.current().is_none())
                 .and_then(|hook| (hook.source)());
             let retry_req = fallback_plan.as_ref().map(|_| req.clone());
             rx = match provider
@@ -1283,7 +1612,7 @@ impl InferenceBrokerServer {
                                 // The fallback model gets the same image gates as the first one
                                 // (RA-R26, RA-R27): a text-only model sees no `view_page` and no parts.
                                 let mut retry_req = retry_req;
-                                apply_image_gates(&next_entry, &mut retry_req);
+                                apply_image_gates(&next_entry, &mut retry_req, reader.is_some());
                                 let next_wire = build_wire(&next_entry, &retry_req);
                                 match next_provider
                                     .infer_with(
@@ -2642,12 +2971,12 @@ data: [DONE]\n\n";
         let mut seeing = catalog.get(FIRST).unwrap().clone();
         seeing.input_image = true;
         let mut kept = req.clone();
-        apply_image_gates(&seeing, &mut kept);
+        apply_image_gates(&seeing, &mut kept, false);
         assert_eq!(kept.tools.len(), 2);
         assert_eq!(kept.messages[0].images.len(), 1);
         let mut text_only = seeing.clone();
         text_only.input_image = false;
-        apply_image_gates(&text_only, &mut req);
+        apply_image_gates(&text_only, &mut req, false);
         assert_eq!(req.tools.len(), 1);
         assert_eq!(req.tools[0].name, "read_file");
         assert!(req.messages[0].images.is_empty());
@@ -3060,6 +3389,7 @@ data: [DONE]\n\n";
                 Some(Arc::new(move |model: &str, _p: &str, role: &str| {
                     failed.lock().unwrap().push(format!("{role}:{model}"))
                 })),
+                None,
             );
         }
         let server = Arc::new(server);
@@ -3122,6 +3452,7 @@ data: [DONE]\n\n";
             helper: Some(HELPER.to_string()),
             advisor: None,
             serve_as_mock: true,
+            ..RolePlan::default()
         }
     }
 
@@ -3249,6 +3580,7 @@ data: [DONE]\n\n";
             helper: None,
             advisor: advisor.map(str::to_string),
             serve_as_mock: true,
+            ..RolePlan::default()
         }
     }
 
@@ -3403,5 +3735,393 @@ data: [DONE]\n\n";
         )
         .await;
         assert!(out[0].1.is_none(), "{:?}", out[0].1);
+    }
+
+    // ---- JA4: the document reader ----
+
+    const READER: &str = "claude-haiku-5-5";
+
+    /// A small PNG part with its sha256, as the guest's `view_page` sends it.
+    fn page_part(shade: u8) -> vam_spec::v1::ImagePart {
+        use sha2::{Digest, Sha256};
+        let img = image::RgbImage::from_pixel(4, 4, image::Rgb([shade, 0, 0]));
+        let mut data = Vec::new();
+        img.write_to(
+            &mut std::io::Cursor::new(&mut data),
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+        let sha256 = Sha256::digest(&data)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        vam_spec::v1::ImagePart {
+            media_type: "image/png".to_string(),
+            data,
+            sha256,
+        }
+    }
+
+    fn plan_with_reader() -> RolePlan {
+        RolePlan {
+            run_model: FIRST.to_string(),
+            run_provider: "mock".to_string(),
+            reader: Some(READER.to_string()),
+            serve_as_mock: true,
+            ..RolePlan::default()
+        }
+    }
+
+    /// A request for the run's model whose last message is a `view_page` result with `part`.
+    fn page_request(part: vam_spec::v1::ImagePart) -> InferenceRequest {
+        let mut request = role_request(FIRST, false);
+        request.tools = vec![
+            vam_spec::v1::ToolSpec {
+                name: VIEW_PAGE_TOOL.to_string(),
+                ..Default::default()
+            },
+            vam_spec::v1::ToolSpec {
+                name: "read_file".to_string(),
+                ..Default::default()
+            },
+        ];
+        request.messages.push(ChatMessage {
+            role: "assistant".to_string(),
+            content: String::new(),
+            tool_calls: vec![vam_spec::v1::ToolCall {
+                id: "c1".to_string(),
+                name: VIEW_PAGE_TOOL.to_string(),
+                arguments: r#"{"path":"photo.png"}"#.to_string(),
+            }],
+            tool_call_id: String::new(),
+            images: Vec::new(),
+        });
+        request.messages.push(ChatMessage {
+            role: "tool".to_string(),
+            content: "Image photo.png, 4x4 px.".to_string(),
+            tool_calls: vec![],
+            tool_call_id: "c1".to_string(),
+            images: vec![part],
+        });
+        request
+    }
+
+    /// Runs `requests` through one broker with `rules` (script `rl`), `lookup` and, when set, a
+    /// fallback plan; per request the text and error, then the role usage told and the switches.
+    #[allow(clippy::type_complexity)]
+    async fn reader_run(
+        rules: &str,
+        lookup: RoleLookup,
+        fallback: Option<FallbackPlan>,
+        observer: Option<ExchangeLane>,
+        requests: Vec<InferenceRequest>,
+    ) -> (
+        Vec<(String, Option<ErrorStatus>)>,
+        Vec<RoleUsage>,
+        Vec<ModelFallback>,
+    ) {
+        let dir = tempdir().unwrap();
+        let sock_path = dir.path().join("rd.sock");
+        let listener = UnixListener::bind(&sock_path).unwrap();
+        let script: crate::mock_script::MockScript =
+            serde_json::from_str(&format!(r#"{{"id": "rl", "rules": [{rules}]}}"#)).unwrap();
+        let usages: Arc<Mutex<Vec<RoleUsage>>> = Arc::default();
+        let switches: Arc<Mutex<Vec<ModelFallback>>> = Arc::default();
+        let seen = usages.clone();
+        let mut server = InferenceBrokerServer::new(
+            Arc::new(ModelCatalog::new()),
+            Arc::new(SessionBudget::new(None)),
+            Arc::new(SimpleSecretLookup::new()),
+        )
+        .with_mock_scripts(Arc::new(MockScripts::from_scripts(vec![script]).unwrap()))
+        .with_roles(
+            Arc::new(move || lookup.clone()),
+            None,
+            Some(Arc::new(move |u: &RoleUsage| {
+                seen.lock().unwrap().push(u.clone())
+            })),
+        );
+        if let Some(plan) = fallback {
+            let seen = switches.clone();
+            server = server.with_fallback(
+                Arc::new(move || Some(plan.clone())),
+                Some(Arc::new(move |s: &ModelFallback| {
+                    seen.lock().unwrap().push(s.clone())
+                })),
+            );
+        }
+        if let Some(lane) = observer {
+            server = server.with_exchange_observer(Arc::new(AcceptAll { lane }));
+        }
+        let server = Arc::new(server);
+        tokio::spawn(async move {
+            if let Ok((stream, _)) = listener.accept().await {
+                server.handle_connection(stream).await;
+            }
+        });
+        let client = UnixStream::connect(&sock_path).await.unwrap();
+        let (mut reader, mut writer) = tokio::io::split(client);
+        let mut results = Vec::new();
+        for (i, request) in requests.into_iter().enumerate() {
+            let mut payload = Vec::new();
+            request.encode(&mut payload).unwrap();
+            for f in split_payload(&payload, 30 + i as u32, FrameType::StreamInference) {
+                f.write_to(&mut writer).await.unwrap();
+            }
+            let mut text = String::new();
+            let mut error = None;
+            loop {
+                let f = Frame::read_from(&mut reader).await.unwrap();
+                let chunk = StreamChunk::decode(&f.payload).unwrap();
+                if !chunk.payload.is_empty() {
+                    let resp = InferenceResponseChunk::decode(chunk.payload.as_ref()).unwrap();
+                    text.push_str(&resp.delta);
+                    error = error.or(resp.error);
+                }
+                if chunk.end_of_message {
+                    break;
+                }
+            }
+            results.push((text, error));
+        }
+        let usages = usages.lock().unwrap().clone();
+        let switches = switches.lock().unwrap().clone();
+        (results, usages, switches)
+    }
+
+    fn reader_rules(reader_reply: &str) -> String {
+        format!(
+            r#"{{"when": {{"model": "{READER}"}}, "reply": {reader_reply}}},
+               {{"when": {{"model": "{FIRST}", "anyContains": "{marker}", "offersTool": "view_page"}}, "reply": {{"text": "saw the page"}}}},
+               {{"when": {{"model": "{FIRST}", "anyContains": "{failed}"}}, "reply": {{"text": "could not read"}}}},
+               {{"when": {{"model": "{FIRST}"}}, "reply": {{"text": "no page text"}}}}"#,
+            marker = vam_spec::judge_advisor::READER_MARKER
+                .trim_start_matches('[')
+                .trim_end_matches(']'),
+            failed = vam_spec::judge_advisor::READER_FAILED
+                .trim_start_matches('[')
+                .trim_end_matches(']'),
+        )
+    }
+
+    /// JA-R31: the reader's request is the fixed prompt and the image alone, no tools, capped.
+    #[test]
+    fn the_reader_request_is_the_prompt_and_the_image_alone_capped() {
+        let part = page_part(10);
+        let catalog = ModelCatalog::new();
+        let entry = catalog.get(READER).unwrap().clone();
+        let req = reader_request(&part, &entry, Some("rl"));
+        assert!(req.tools.is_empty());
+        assert_eq!(
+            req.model_preference.as_ref().unwrap().max_completion_tokens,
+            vam_spec::judge_advisor::READER_MAX_TOKENS
+        );
+        assert_eq!(
+            req.messages.len(),
+            1,
+            "no script marker for a real provider"
+        );
+        assert_eq!(req.messages[0].role, "user");
+        assert_eq!(
+            req.messages[0].content,
+            vam_spec::judge_advisor::READER_PROMPT
+        );
+        assert_eq!(req.messages[0].images, vec![part.clone()]);
+        let mut as_mock = entry.clone();
+        as_mock.provider = "mock".to_string();
+        let req = reader_request(&part, &as_mock, Some("rl"));
+        assert_eq!(req.messages[0].content, "mock-script:rl");
+        assert_eq!(req.messages[1].images, vec![part]);
+    }
+
+    /// JA-R31, JA-R32: each part becomes the marker and the transcript on a line after the
+    /// message's text; a stored transcript is used with no call.
+    #[tokio::test]
+    async fn a_part_is_replaced_by_the_marker_and_the_stored_transcript() {
+        let part = page_part(20);
+        let hook = RoleHook {
+            source: Arc::new(|| RoleLookup::NoRun),
+            on_failure: None,
+            on_usage: Some(Arc::new(|_: &RoleUsage| panic!("no reader call"))),
+            advisor_calls: Arc::default(),
+            judge_calls: Arc::default(),
+            recorded_at_start: Arc::default(),
+            transcripts: Arc::default(),
+        };
+        hook.transcripts
+            .lock()
+            .unwrap()
+            .put(&part.sha256, Some("INVOICE 42".to_string()));
+        let catalog = ModelCatalog::new();
+        let budget = SessionBudget::new(None);
+        let secrets = SimpleSecretLookup::new();
+        let call = ReaderCall {
+            model: READER,
+            as_mock: true,
+            catalog: &catalog,
+            secrets: &secrets,
+            budget: &budget,
+            mock_scripts: None,
+            mock_trace: None,
+            adapter: Default::default(),
+            hook: &hook,
+            mock_script: None,
+        };
+        let mut req = page_request(part);
+        read_parts(&mut req, &call).await;
+        let last = req.messages.last().unwrap();
+        assert!(last.images.is_empty());
+        assert_eq!(
+            last.content,
+            format!(
+                "Image photo.png, 4x4 px.\n{}\nINVOICE 42",
+                vam_spec::judge_advisor::READER_MARKER
+            )
+        );
+    }
+
+    /// JA-R30..R32, JA-R34: a text-only run model with a reader keeps `view_page`, gets the page as
+    /// the reader's text, and N requests carrying one image make one reader call, told as a
+    /// `reader` row priced from the reader's entry.
+    #[tokio::test]
+    async fn requests_carrying_one_image_make_one_reader_call() {
+        let part = page_part(30);
+        let requests = (0..3).map(|_| page_request(part.clone())).collect();
+        let (out, usages, _) = reader_run(
+            &reader_rules(r#"{"text": "INVOICE 42 TOTAL 9.99"}"#),
+            RoleLookup::Plan(plan_with_reader()),
+            None,
+            None,
+            requests,
+        )
+        .await;
+        for (text, error) in &out {
+            assert!(error.is_none(), "{error:?}");
+            assert_eq!(text, "saw the page");
+        }
+        assert_eq!(usages.len(), 1, "{usages:?}");
+        assert_eq!(usages[0].role, ROLE_READER);
+        assert_eq!(usages[0].model, READER);
+        assert!(usages[0].prompt_tokens > 0);
+        assert!(usages[0].cost_micro > 0, "priced from the reader's entry");
+    }
+
+    /// Without a reader nothing changes (RA-R26, RA-R27): no reader call, the note instead.
+    #[tokio::test]
+    async fn without_a_reader_the_page_is_the_text_only_note() {
+        let mut plan = plan_with_reader();
+        plan.reader = None;
+        let (out, usages, _) = reader_run(
+            &reader_rules(r#"{"text": "never"}"#),
+            RoleLookup::Plan(plan),
+            None,
+            None,
+            vec![page_request(page_part(40))],
+        )
+        .await;
+        assert_eq!(out[0].0, "no page text");
+        assert!(usages.is_empty());
+    }
+
+    /// JA-R33: a failed reader call sends `[could not read this page]`, writes a 0-token `reader`
+    /// row, and never moves the run to another model.
+    #[tokio::test]
+    async fn a_failing_reader_says_it_could_not_read_the_page() {
+        let (out, usages, switches) = reader_run(
+            &reader_rules(r#"{"fail": {"status": 503}}"#),
+            RoleLookup::Plan(plan_with_reader()),
+            Some(FallbackPlan {
+                candidates: vec![FIRST.to_string(), SECOND.to_string()],
+                serve_as_mock: true,
+            }),
+            None,
+            vec![page_request(page_part(50))],
+        )
+        .await;
+        assert!(out[0].1.is_none(), "{:?}", out[0].1);
+        assert_eq!(out[0].0, "could not read");
+        assert_eq!(usages.len(), 1);
+        assert_eq!(usages[0].role, ROLE_READER);
+        assert_eq!(usages[0].prompt_tokens, 0);
+        assert!(switches.is_empty());
+    }
+
+    /// Follow-up to JA2/JA3: a failing advisor call never moves the run to another model.
+    #[tokio::test]
+    async fn a_failing_advisor_call_never_switches_the_run_model() {
+        let rules = format!(
+            r#"{{"when": {{"model": "{HELPER}"}}, "reply": {{"fail": {{"status": 503}}}}}},
+               {{"when": {{}}, "reply": {{"text": "from another model"}}}}"#
+        );
+        let mut plan = plan_with_advisor(Some(HELPER));
+        plan.reader = None;
+        let (out, _, switches) = reader_run(
+            &rules,
+            RoleLookup::Plan(plan),
+            Some(FallbackPlan {
+                candidates: vec![HELPER.to_string(), "openai/gpt-4o-mini".to_string()],
+                serve_as_mock: true,
+            }),
+            Some(ExchangeLane::Advisor),
+            vec![side_request(vam_spec::v1::context_hint::Lane::Advisor, "x")],
+        )
+        .await;
+        assert!(out[0].1.is_some(), "the advisor call fails: {:?}", out[0]);
+        assert!(switches.is_empty(), "{switches:?}");
+    }
+
+    /// Follow-up to JA2/JA3: the per-run cap counts the calls the host recorded before this
+    /// session, so a park or a new session does not reset it.
+    #[tokio::test]
+    async fn the_run_cap_counts_calls_recorded_before_the_session() {
+        let cap = vam_spec::judge_advisor::ADVISOR_PER_RUN;
+        let mut plan = plan_with_advisor(Some(HELPER));
+        plan.advisor_calls_recorded = cap - 1;
+        let requests = (0..2)
+            .map(|_| side_request(vam_spec::v1::context_hint::Lane::Advisor, "x"))
+            .collect();
+        let (out, _) = role_run_with(
+            r#"{"text": "advice"}"#,
+            Some(RoleLookup::Plan(plan.clone())),
+            Some(ExchangeLane::Advisor),
+            requests,
+        )
+        .await;
+        assert!(out[0].1.is_none(), "{:?}", out[0].1);
+        let refused = out[1].1.clone().expect("over the cap");
+        assert_eq!(refused.code, VamErrorCode::ResourceExhausted as i32);
+        plan.advisor_calls_recorded = cap;
+        let (out, _) = role_run_with(
+            r#"{"text": "advice"}"#,
+            Some(RoleLookup::Plan(plan)),
+            Some(ExchangeLane::Advisor),
+            vec![side_request(vam_spec::v1::context_hint::Lane::Advisor, "x")],
+        )
+        .await;
+        assert!(out[0].1.is_some(), "a new session at the cap is refused");
+    }
+
+    /// Follow-up to JA2/JA3: advisor, judge and reader calls ask for thinking off, and on Claude,
+    /// where it cannot be switched off, the lowest effort.
+    #[test]
+    fn side_calls_turn_thinking_off_or_down() {
+        let catalog = ModelCatalog::new();
+        let run = vam_spec::harness::Adapter {
+            thinking: "keep".to_string(),
+            effort: "high".to_string(),
+            ..Default::default()
+        };
+        let claude = catalog.get(READER).unwrap();
+        let side = side_call_adapter(claude, &run);
+        assert_eq!(side.thinking, "off");
+        assert_eq!(side.effort, "low");
+        assert_eq!(
+            plan_wire(claude, &side, false).claude_effort.as_deref(),
+            Some("low")
+        );
+        let other = catalog.get(SECOND).unwrap();
+        let side = side_call_adapter(other, &run);
+        assert_eq!(side.thinking, "off");
+        assert_eq!(side.effort, "default");
     }
 }
