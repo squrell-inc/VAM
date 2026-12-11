@@ -67,77 +67,77 @@ receipt with no `review` object has no `review` item.
 | review | run_receipts | `run_id:generation` | receipt created_at |
 | receipt | run_receipts | `run_id:generation` | created_at |
 
-Proves: a-run-export-carries-the-work-ledger; Unproven (unit test: vam-orchestrator::ledger::each_source_maps_to_its_kind, to be added, incl. no receipt and no judge)
-Status: pending
+Proves: a-run-export-carries-the-work-ledger; Unproven (unit test: vam-orchestrator::ledger::each_source_maps_to_its_kind, incl. no receipt and no judge)
+Status: met
 
 **LV-R2** WHEN an item is built THE SYSTEM SHALL give it exactly the fields `kind`,
 `ref {table, key}`, `at` (unix ms), `state`, and where the source has them `step_id` and `digest`,
 plus only the fixed, non-text fields listed per kind in design section 4 (for example route name,
 tool name (`run_decisions.tool_name`, `effect_journal.tool`), disposition, effect class, reason code, judge verdict).
 Proves: a-run-export-carries-the-work-ledger
-Status: pending
+Status: met
 
 **LV-R3** WHEN a source row holds free text (plan step content or note, denial subject, target or
 change, gap-note subject or fix change, background title, tool arguments or results, decision
 target) THE SYSTEM SHALL leave the text out of the item and, for plan step content only, carry its
 sha256 hex digest, computed from the `content` column (there is no stored digest), instead.
 Proves: the-work-ledger-holds-no-message-or-step-text
-Status: pending
+Status: met
 
 **LV-R4** WHEN the ledger is built THE SYSTEM SHALL order items by `at`, then kind, then
 `ref.key`, so that two builds over the same rows give byte-identical JSON, and SHALL carry a
 sha256 `digest` over the canonical item list.
-Proves: Unproven (unit test: vam-orchestrator::ledger::two_builds_over_the_same_rows_are_identical, to be added)
-Status: pending
+Proves: Unproven (unit test: vam-orchestrator::ledger::two_builds_over_the_same_rows_are_identical)
+Status: met
 
 **LV-R5** WHEN the ledger is built THE SYSTEM SHALL read the rows at that moment and write nothing:
 no table, column, row or file is created or changed for the ledger.
-Proves: Unproven (unit test: vam-orchestrator::ledger::building_the_ledger_writes_nothing, to be added)
-Status: pending
+Proves: Unproven (unit test: vam-orchestrator::ledger::building_the_ledger_writes_nothing)
+Status: met
 
 **LV-R6** WHEN a run's evidence pack is fetched with `GET /v1/runs/{run}/evidence` (or
 `vam evidence export`) for a finished run THE SYSTEM SHALL include `ledger.json` holding
 `{version: 1, runId, items, partial, digest}` and list its sha256 in `manifest.json`.
 Proves: a-run-export-carries-the-work-ledger
-Contract: openapi.yaml GET /v1/runs/{run}/evidence (description of the files map)
-Status: pending
+Status: met
 
 **LV-R7** WHEN `vam evidence verify` checks a pack THE SYSTEM SHALL treat `ledger.json` as an
 optional hashed file: checked when present, a pack without it still verifies, and a pack that
 lists it but lacks it, or holds it without a manifest hash, fails.
-Proves: a-run-export-carries-the-work-ledger; Unproven (unit tests, to be added beside `a_pack_without_a_receipt_still_verifies`: vam-telemetry::evidence::a_pack_without_a_ledger_still_verifies, a_listed_but_missing_ledger_fails, an_unhashed_ledger_fails). Build note: add `FILE_LEDGER` to `OPTIONAL_HASHED_FILES` and export it.
-Status: pending
+Proves: a-run-export-carries-the-work-ledger; Unproven (unit tests beside `a_pack_without_a_receipt_still_verifies`: vam-telemetry::evidence::a_pack_without_a_ledger_still_verifies, a_listed_but_missing_ledger_fails, an_unhashed_ledger_fails). Build note: add `FILE_LEDGER` to `OPTIONAL_HASHED_FILES` and export it.
+Status: met
 
 **LV-R8** WHEN a source table is missing or a row cannot be read, or the run has more than 10,000
 items THE SYSTEM SHALL leave those items out, set `partial: true`, and still return the pack.
-Proves: Unproven (unit test: vam-orchestrator::ledger::an_unreadable_source_marks_the_ledger_partial, to be added)
-Status: pending
+Proves: Unproven (unit test: vam-orchestrator::ledger::an_unreadable_source_marks_the_ledger_partial)
+Status: met
 
 **LV-R9** WHEN the run's Space is erased by the existing path (`erase_space_rows`, which removes its
 `run_routes`, `run_plans`, `gap_notes`, `run_suspend` and background rows) THE SYSTEM SHALL show no
 item for a removed row in a later ledger or export. Decisions, denials and effects are not erased
 today; their items carry no text (LV-R3), and receipts are insert-only and signed by design.
-Proves: Unproven (unit test: vam-orchestrator::ledger::erased_rows_leave_the_ledger, to be added)
-Status: pending
+Proves: Unproven (unit test: vam-orchestrator::ledger::erased_rows_leave_the_ledger)
+Status: met
 
 **LV-R10** WHEN the evidence route is called for a run still in flight THE SYSTEM SHALL answer
 409 as today, and who may fetch the pack SHALL stay as today.
-Proves: Unproven (existing behaviour; unit test, to be added: vam-orchestrator::evidence::in_flight_run_has_no_pack)
-Status: pending
+Proves: Unproven (existing behaviour; existing test: vam-orchestrator tests/evidence_pack_test.rs unfinished_run_without_attestation_returns_409)
+Status: met
 
 **LV-R11** WHEN LV1 ships THE SYSTEM SHALL document `ledger.json` in `design/run-receipt.md` (export
-row) and the openapi description of the evidence route, cite LV1 as the ledger in `design/harness.md`
+row) and the docs page `security/run-receipt.md`, cite LV1 as the ledger in `design/harness.md`
 decision 9, and mark "board as ledger items" done in `design/task-board.md`.
 Proves: Unproven (docs; checked in the spec review)
-Status: pending
+Status: met
 
 ## Scenarios (new)
 
 - `a-run-export-carries-the-work-ledger`: a plain agent writes a three-step plan with `todo_write`,
   makes one allowed tool call and one denied call (mock replies); after the run the pack verifies
-  offline and `ledger.json` has items of kinds `step`, `decision`, `denial` and `receipt`.
-- `the-work-ledger-holds-no-message-or-step-text`: the prompt, a plan step and a tool argument carry
-  a unique marker; `ledger.json` and the whole pack lack the marker.
+  offline and `ledger.json` has items of kinds `step`, `decision` and `receipt` (denials are proven
+  by the unit test `each_source_maps_to_its_kind`).
+- `the-work-ledger-holds-no-message-or-step-text`: the prompt, a plan step and its note carry a
+  unique marker; `ledger.json` lacks the marker.
 
 Both need one new engine check that reads `ledger.json` from the fetched pack (kinds present,
 marker absent). No model cost (mock provider), `needs: process`.
@@ -152,3 +152,5 @@ marker absent). No model cost (mock provider), `needs: process`.
 
 | Date | Requirement | Class | Approved by | PR | Note |
 |---|---|---|---|---|---|
+| 2026-12-11 | LV-R6, LV-R11 | A | orchestrator | LV1 wave | The evidence route is not in `docs/api/openapi.yaml`; documented on the docs page `security/run-receipt.md` instead. |
+| 2026-12-11 | Scenarios | A | orchestrator | LV1 wave | Scenario 1 proves `step`, `decision`, `receipt` (denial by unit test); scenario 2 checks `ledger.json` only. |

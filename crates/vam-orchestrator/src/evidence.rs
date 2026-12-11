@@ -14,7 +14,8 @@ use vam_telemetry::{
     finish_pack, is_deny_disposition, sha256_hex, to_jsonl, wrap_attestation_dsse, ArtifactsPack,
     AuditRecord, DenialRow, EvidencePackResponse, RunOutcomeAttestation, TrajectoryPack,
     TrajectoryPackEvent, FILE_ARTIFACTS, FILE_ATTESTATION, FILE_ATTESTATION_DSSE,
-    FILE_ATTESTATION_ENVELOPE, FILE_AUDIT, FILE_DENIALS, FILE_RECEIPT, FILE_TRAJECTORY,
+    FILE_ATTESTATION_ENVELOPE, FILE_AUDIT, FILE_DENIALS, FILE_LEDGER, FILE_RECEIPT,
+    FILE_TRAJECTORY,
 };
 
 use crate::error::{OrchestratorError, OutboxEvent};
@@ -123,6 +124,9 @@ pub fn assemble_evidence_pack(
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0);
 
+    // The work ledger (LV-R6): built from the rows as they are now, ids and digests only.
+    let ledger_json = store.work_ledger(run_id)?.to_json()?;
+    files.insert(FILE_LEDGER.to_string(), ledger_json);
     finish_pack(run_id, exported_at_unix_ms, files)
         .map_err(|e| OrchestratorError::Core(e.to_string()))
 }
