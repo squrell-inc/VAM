@@ -789,11 +789,12 @@ async fn warmup_real_golden(
     }
 }
 
-/// `MockVmm::get_pid`: the bake has no real guest to wait for.
+/// `MockVmm::get_pid`: the bake has no real guest to wait for (tests only).
+#[cfg(test)]
 const MOCK_VMM_PID: u32 = 12345;
 
 fn bake_needs_stand_in_guest(vmm_pid: Option<u32>) -> bool {
-    vmm_pid == Some(MOCK_VMM_PID)
+    vmm_pid.is_some_and(crate::manager::is_mock_pid)
 }
 
 /// How long each bake wait may take.
