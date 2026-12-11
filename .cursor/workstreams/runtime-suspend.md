@@ -136,6 +136,6 @@ CI lines: PR1 `CI: tests=vam-orchestrator`; PR2 `CI: scenarios=a-follow-up-runs-
 | A | SU-3.1 | hermetic + unit tests R26-R28 | vam | Sonnet high (VM lifecycle) | 90 min | SU2 PR2 merged | [ ] | |
 | B | SU-3.2 | tests R29; docs R30; existing suspend scenarios stay green | vam | Sonnet high (VM lifecycle) | 90 min | A | [ ] | |
 
-CI lines: A `CI: tests=vam-orchestrator`; B `CI: scenarios=a-parked-run-resumes-from-its-suspended-machine lane=yes`.
+CI lines: A `CI: tests=vam-orchestrator`; B `CI: scenarios=a-parked-run-resumes-on-its-own-machine lane=yes`.
 
 **Later, tracked:** decrypt on page fault (UFFD), diff chains across several suspends.
