@@ -203,19 +203,24 @@ pub(crate) async fn post_decide(
         }
     }
     require_catalog_read(&auth)?;
-    // Approving writes the owner's draft permissions: it needs the draft-write gate.
-    require_agent_draft_write(&auth)?;
+    let existing = state.store.get_change_row(&id)?;
+    let is_task = existing
+        .as_ref()
+        .is_some_and(|r| r.scope == crate::change_proposal::SCOPE_TASK);
+    // Approving writes the owner's draft permissions: it needs the draft-write gate. A task-only
+    // row writes no draft, so only `may_decide` (org admin) gates it.
+    if !is_task {
+        require_agent_draft_write(&auth)?;
+    }
     let _key = require_replay_key(&headers)?;
     let (approve, reason) = parse_decision(&body)?;
     let approver = Approver {
         user_id: auth.owner_user_id(),
         users_admin: auth.has_users_admin(),
-        can_write_drafts: true, // checked above by `require_agent_draft_write`
+        can_write_drafts: true, // `require_agent_draft_write` above; a task row never reads it
     };
-    if let Some(row) = state.store.get_change_row(&id)? {
-        if row.scope == crate::change_proposal::SCOPE_TASK {
-            return decide_task(&state, &auth, &row, approve, &reason).await;
-        }
+    if let Some(row) = existing.filter(|_| is_task) {
+        return decide_task(&state, &auth, &row, approve, &reason).await;
     }
     match state
         .store

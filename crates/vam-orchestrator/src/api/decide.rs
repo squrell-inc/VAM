@@ -373,7 +373,14 @@ pub async fn decide_task_park(
         .replace_stored_answer(request_id, &answer.to_string())?;
     let stored = state.store.get_approval(request_id)?;
     let kind = stored.kind.clone();
-    after_decision(state, record, decision, stored, kind)
+    // The run still resumes, told that nothing was allowed; the caller is told the same (409).
+    let decided = after_decision(state, record, decision, stored, kind)?;
+    if approve && !written {
+        return Err(OrchestratorError::Conflict(format!(
+            "change request '{request_id}' is already decided"
+        )));
+    }
+    Ok(decided)
 }
 
 #[cfg(test)]
@@ -431,21 +438,23 @@ mod tests {
     }
 
     fn park(store: &SqliteWorkflowStore, id: &str, run: &str, scope: &str) {
-        store
-            .record_published_approval_of_kind(
-                id,
-                run,
-                crate::users::LOCAL_USER_ID,
-                "{}",
-                crate::hitl::APPROVAL_KIND_CHANGE_PROPOSAL,
-                vam_spec::outbox::PROPOSE_CHANGE_TOOL,
-            )
-            .expect("park");
         let mut planned = plan_args(
             &serde_json::json!({"change": "ALLOW_HOST", "target": "portal.vendor.com", "reason": ""}),
         )
         .expect("plan");
         planned.scope = scope.to_string();
+        let requested =
+            serde_json::json!({"jig": "vam.change_proposal", "data": planned.card}).to_string();
+        store
+            .record_published_approval_of_kind(
+                id,
+                run,
+                crate::users::LOCAL_USER_ID,
+                &requested,
+                crate::hitl::APPROVAL_KIND_CHANGE_PROPOSAL,
+                vam_spec::outbox::PROPOSE_CHANGE_TOOL,
+            )
+            .expect("park");
         let facts = RunFacts {
             requester: crate::users::LOCAL_USER_ID.into(),
             thread_id: "th".into(),
@@ -453,6 +462,34 @@ mod tests {
         store
             .insert_change_proposal(id, run, &facts, "urn:vam:agent:h/o/a", &planned, 1)
             .expect("proposal");
+    }
+
+    #[tokio::test]
+    async fn approving_a_task_row_that_cannot_settle_answers_conflict_and_writes_no_allow() {
+        let store = Arc::new(SqliteWorkflowStore::in_memory().expect("store"));
+        let run = "urn:vam:run:local.vam.dev/acme/run-race";
+        store
+            .create_run(&ResourceId {
+                urn: run.to_string(),
+            })
+            .expect("run");
+        // The row has no session, as a row whose claim was lost to the run ending settles false.
+        park(&store, "appr-race", run, SCOPE_TASK);
+        assert!(store.claim_task_row("appr-race"));
+        let state = app(store.clone());
+        let admin = DeciderCaller {
+            allow_remember: false,
+            can_write_drafts: false,
+            ..caller("admin", true)
+        };
+        let err = decide_task_park(&state, &admin, "appr-race", true, "")
+            .await
+            .expect_err("the approval cannot be settled");
+        assert!(matches!(err, OrchestratorError::Conflict(_)), "{err:?}");
+        assert!(!store.session_has_task_allow("", "portal.vendor.com"));
+        assert!(store.task_hosts_for_run(run).is_empty());
+        let row = store.get_change_row("appr-race").unwrap().unwrap();
+        assert_ne!(row.state, "approved");
     }
 
     #[tokio::test]

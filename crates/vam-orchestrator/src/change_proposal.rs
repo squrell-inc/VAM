@@ -495,13 +495,37 @@ impl SqliteWorkflowStore {
         planned: &Planned,
         now: i64,
     ) -> Result<(), OrchestratorError> {
+        self.insert_change_proposal_for_session(
+            proposal_id,
+            run_id,
+            facts,
+            agent_urn,
+            planned,
+            now,
+            "",
+        )
+    }
+
+    /// [`Self::insert_change_proposal`] with the parking session written by the same statement, so
+    /// no reader sees the row with an empty `session_id`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_change_proposal_for_session(
+        &self,
+        proposal_id: &str,
+        run_id: &str,
+        facts: &RunFacts,
+        agent_urn: &str,
+        planned: &Planned,
+        now: i64,
+        session_id: &str,
+    ) -> Result<(), OrchestratorError> {
         let conn = self.proposals_conn()?;
         conn.execute(
             "INSERT OR IGNORE INTO change_proposals
                (proposal_id, run_id, thread_id, agent_urn, change, target, reason, state,
-                requester_user_id, routed_to, created_at, scope)
+                requester_user_id, routed_to, created_at, scope, session_id)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9,
-                     CASE WHEN ?11 = 'task' THEN 'org_admin' ELSE 'self' END, ?10, ?11)",
+                     CASE WHEN ?11 = 'task' THEN 'org_admin' ELSE 'self' END, ?10, ?11, ?12)",
             params![
                 proposal_id,
                 run_id,
@@ -513,7 +537,8 @@ impl SqliteWorkflowStore {
                 STATE_PENDING,
                 facts.requester,
                 now,
-                planned.scope
+                planned.scope,
+                session_id
             ],
         )?;
         Ok(())
@@ -683,16 +708,6 @@ pub(crate) fn may_decide(
 }
 
 impl SqliteWorkflowStore {
-    /// Records the session that parked a proposal (the tool catalog its ALLOW_TOOL names).
-    pub fn set_proposal_session(&self, proposal_id: &str, session_id: &str) {
-        if let Ok(conn) = self.proposals_conn() {
-            let _ = conn.execute(
-                "UPDATE change_proposals SET session_id = ?2 WHERE proposal_id = ?1",
-                params![proposal_id, session_id],
-            );
-        }
-    }
-
     pub fn get_change_row(
         &self,
         proposal_id: &str,
@@ -743,7 +758,7 @@ impl SqliteWorkflowStore {
         let conn = self.proposals_conn()?;
         let mut stmt = conn.prepare(&format!(
             "SELECT {ROW_COLS} FROM change_proposals
-             WHERE requester_user_id = ?1
+             WHERE requester_user_id = ?1 AND scope != 'task'
                AND (?2 IS NULL OR created_at < ?2 OR (created_at = ?2 AND proposal_id < ?3))
              ORDER BY created_at DESC, proposal_id DESC"
         ))?;
@@ -1059,7 +1074,8 @@ impl SqliteWorkflowStore {
         let changed = tx.execute(
             "UPDATE change_proposals
              SET state = ?2, decided_by = ?3, decided_at = ?4, decision_reason = ?5
-             WHERE proposal_id = ?1 AND state = 'deciding' AND scope = 'task'",
+             WHERE proposal_id = ?1 AND state = 'deciding' AND scope = 'task'
+               AND (?2 != 'approved' OR session_id != '')",
             params![
                 proposal_id,
                 if approve {
@@ -1687,9 +1703,16 @@ mod tests {
         planned: &Planned,
     ) {
         store
-            .insert_change_proposal(id, run, facts, "urn:vam:agent:h/o/a", planned, 1)
+            .insert_change_proposal_for_session(
+                id,
+                run,
+                facts,
+                "urn:vam:agent:h/o/a",
+                planned,
+                1,
+                "sess-1",
+            )
             .unwrap();
-        store.set_proposal_session(id, "sess-1");
     }
 
     #[test]

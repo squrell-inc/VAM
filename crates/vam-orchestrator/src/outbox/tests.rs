@@ -58,6 +58,8 @@ enum Perms {
     /// No `permissions`: the legacy policy path.
     Legacy,
     Rules(ToolDefault, Vec<(&'static str, PermissionDecision)>),
+    /// Tools denied by default, and the internet denied by default (an agent with no site).
+    NoInternet,
 }
 
 struct Fx {
@@ -96,6 +98,20 @@ fn fixture_with(perms: Perms, overrides: serde_json::Value) -> Fx {
                 security_profile_name: "restricted-egress".to_string(),
                 ..Default::default()
             }),
+        ),
+        Perms::NoInternet => (
+            Some(AgentPermissions {
+                tools: Some(ToolPermissions {
+                    default: ToolDefault::Deny as i32,
+                    rules: vec![],
+                }),
+                internet: Some(vam_spec::v1::InternetPermissions {
+                    default: vam_spec::v1::HostDefault::Deny as i32,
+                    rules: vec![],
+                }),
+                ..Default::default()
+            }),
+            None,
         ),
         Perms::Rules(default, rules) => (
             Some(AgentPermissions {
@@ -2201,4 +2217,112 @@ mod data_cards {
             .unwrap()
             .contains("all quiet"));
     }
+}
+
+// ---- GN5: any public site, for this task only ----
+
+const TASK_HOST: &str = "portal.vendor.com";
+
+fn task_fx(perms: Perms) -> Fx {
+    fixture_with(perms, json!({"human": {"proposeChange": true}}))
+}
+
+fn plan_task_host(
+    fx: &Fx,
+    permissions_mode: bool,
+) -> Result<crate::change_proposal::Checked, String> {
+    crate::change_proposal::plan(
+        &fx.store,
+        SESSION,
+        &fx.run,
+        &propose_args("ALLOW_HOST", TASK_HOST, ""),
+        1_000_000,
+        permissions_mode,
+    )
+}
+
+fn proposal_rows(fx: &Fx) -> i64 {
+    fx.store
+        .proposals_conn()
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM change_proposals", [], |r| r.get(0))
+        .unwrap()
+}
+
+#[test]
+fn a_task_only_ask_is_refused_for_app_legacy_and_permissionless_sessions() {
+    const TEXT: &str =
+        "propose_change: a site for this task can only be asked in an agent's own chat.";
+    // The ask is fine in an agent's own permissions-mode chat (the control).
+    let own = task_fx(Perms::NoInternet);
+    let checked = plan_task_host(&own, true).expect("own chat is asked");
+    assert_eq!(checked.planned.scope, crate::change_proposal::SCOPE_TASK);
+
+    // An App session (`origin = 'app'`), even under permissions.
+    let app = task_fx(Perms::NoInternet);
+    app.store
+        .proposals_conn()
+        .unwrap()
+        .execute(
+            "UPDATE sessions SET origin = 'app' WHERE session_id = ?1",
+            [SESSION],
+        )
+        .unwrap();
+    assert_eq!(plan_task_host(&app, true).unwrap_err(), TEXT);
+    assert_eq!(proposal_rows(&app), 0);
+
+    // A legacy session (no permissions on the agent; the gate is not in permissions mode).
+    let legacy = task_fx(Perms::Legacy);
+    assert_eq!(plan_task_host(&legacy, false).unwrap_err(), TEXT);
+    assert_eq!(proposal_rows(&legacy), 0);
+
+    // A session that does not run under permissions, whatever its agent says.
+    let none = task_fx(Perms::NoInternet);
+    assert_eq!(plan_task_host(&none, false).unwrap_err(), TEXT);
+    assert_eq!(proposal_rows(&none), 0);
+
+    // Through the gate: a denial with the text and no approval parked.
+    let resp = intent(
+        &legacy,
+        "propose_change",
+        &propose_args("ALLOW_HOST", TASK_HOST, ""),
+    );
+    assert_eq!(resp.disposition, Disposition::Denied as i32, "{resp:?}");
+    assert_eq!(proposal_rows(&legacy), 0);
+}
+
+#[test]
+fn a_task_only_ask_for_a_host_an_app_limit_forbids_says_a_rule_refuses() {
+    const APP_ID_NOTE: &str = "alice";
+    let fx = task_fx(Perms::NoInternet);
+    let app = fx
+        .store
+        .create_shared_app_once(APP_ID_NOTE, "k", "n", AGENT, "1.0.0")
+        .unwrap();
+    let id = app.app_id.clone();
+    let limit = format!(
+        "forbid (principal in App::\"{id}\", action == Action::\"EgressRequest\", resource) when {{ context.host == \"{TASK_HOST}\" }};"
+    );
+    fx.store
+        .set_app_limit(APP_ID_NOTE, &id, false, Some(&limit))
+        .unwrap();
+    fx.store
+        .stamp_run_place(&fx.run, Some(&id), "space")
+        .unwrap();
+    let err = plan_task_host(&fx, true).unwrap_err();
+    assert_eq!(
+        err,
+        format!("propose_change: a rule refuses '{TASK_HOST}' for this agent, and a task-only allow cannot override it.")
+    );
+    assert_eq!(proposal_rows(&fx), 0);
+    // The limit forbids only its host.
+    let other = crate::change_proposal::plan(
+        &fx.store,
+        SESSION,
+        &fx.run,
+        &propose_args("ALLOW_HOST", "ok.vendor.com", ""),
+        1_000_000,
+        true,
+    );
+    assert!(other.is_ok(), "{other:?}");
 }

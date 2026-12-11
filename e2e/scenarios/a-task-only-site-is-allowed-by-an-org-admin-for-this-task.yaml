@@ -13,6 +13,7 @@ when:
   - expect: { run: paused }
   - identity-request: { as: member, credential: key, method: get, path: /v1/approvals, status: 200, lacks: propose_change }
   - identity-request: { as: member, credential: key, method: get, path: /v1/change-requests, status: 200, lacks: "for this task only" }
+  - identity-request: { as: member, credential: key, method: get, path: "/v1/change-requests?scope=mine", status: 200, lacks: "for this task only" }
   - identity-request: { as: admin, credential: key, method: get, path: /v1/change-requests, status: 200, contains: "for this task only", fields: { requests.0.routedTo: org_admin, requests.0.target: oversize.e2e.test, requests.0.card.risk: high }, remember: { field: requests.0.id, as: crq } }
   - identity-request: { as: member, credential: key, method: post, path: "/v1/change-requests/{{crq}}/decide", status: 404, body: { decision: approve } }
   - identity-request: { as: admin, credential: key, method: post, path: "/v1/change-requests/{{crq}}/decide", status: 200, body: { decision: approve }, fields: { request.state: approved } }

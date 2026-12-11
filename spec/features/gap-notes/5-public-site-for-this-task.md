@@ -99,15 +99,15 @@ Proves: a-task-only-site-must-be-a-public-name (new); unit test `task_host_must_
 Status: met
 
 **GN-R56.** WHEN the target is a host the agent's skills declare, THE SYSTEM SHALL keep today's path unchanged (a card to the member, a lasting draft rule on approval); WHEN it is an undeclared public name, THE SYSTEM SHALL treat the proposal as **this task only**, and only for a permissions-mode session that is not an app session (`session_origin` `app`); any other session SHALL get "propose_change: a site for this task can only be asked in an agent's own chat." and no card.
-Proves: proposal-for-a-released-agent-says-when-it-takes-effect (existing, still passes); a-task-only-site-is-allowed-by-an-org-admin-for-this-task (new); unit test `declared_hosts_keep_the_lasting_path`.
+Proves: proposal-for-a-released-agent-says-when-it-takes-effect (existing, still passes); a-task-only-site-is-allowed-by-an-org-admin-for-this-task (new); unit test `declared_hosts_keep_the_lasting_path`; unit test `a_task_only_ask_is_refused_for_app_legacy_and_permissionless_sessions` in `outbox/tests.rs` (App, legacy and no-permissions sessions get the text and no row).
 Status: met
 
 **GN-R57.** WHEN a task-only proposal names a host the session can already reach (`SessionEgressAuthorizer::authorize` answers Allow) THE SYSTEM SHALL answer "propose_change: this agent can already reach '<host>'; nothing to ask." with no card; and WHEN the refusal comes from an explicit rule that names the host, an App limit or App switch, THE SYSTEM SHALL answer "propose_change: a rule refuses '<host>' for this agent, and a task-only allow cannot override it." with no card.
-Proves: a-task-only-ask-for-a-reachable-site-makes-no-card (new, `agent-with-shell`, whose internet default allows `example.com`); an-explicit-deny-beats-a-task-only-allow (new).
+Proves: a-task-only-ask-for-a-reachable-site-makes-no-card (new, `agent-with-shell`, whose internet default allows `example.com`); an-explicit-deny-beats-a-task-only-allow (new); unit test `a_task_only_ask_for_a_host_an_app_limit_forbids_says_a_rule_refuses` in `outbox/tests.rs` (an App limit on the host: the text and no row).
 Status: met
 
 **GN-R58.** WHEN a task-only proposal passes its checks, THE SYSTEM SHALL store one `change_proposals` row with `routed_to` `org_admin`, `source` `proposal`, `session_id` the run's session, and a new internal column `scope` `task` (default `lasting` for every other row, not served by any route), notify only the org admins (`fix_recipients(OrgAdmin)`, never the requester), and build the card from host text: title "Allow this agent to reach <host> for this task only", effect "This agent will reach this site until the task ends. Nothing is saved to its permissions.", risk `high`.
-Proves: a-task-only-site-is-allowed-by-an-org-admin-for-this-task (admin's `GET /v1/change-requests` row has `routedTo` `org_admin` and `card.title` containing "for this task only"; the member's list lacks it); unit test `task_card_names_the_risk`.
+Proves: a-task-only-site-is-allowed-by-an-org-admin-for-this-task (admin's `GET /v1/change-requests` row has `routedTo` `org_admin` and `card.title` containing "for this task only"; the member's list, also with `scope=mine`, lacks it); unit test `task_card_names_the_risk`.
 Status: met
 
 **GN-R59.** WHEN a task-only proposal is stored, THE SYSTEM SHALL park the call as today (approval of kind `change_proposal`, the HITL timeout) so the run waits, and SHALL make that approval decidable only through the change-requests queue: no member's approvals list offers it, and `POST /v1/approvals/{id}/decide` SHALL answer 403 "An org admin decides this in Change requests." for every caller.
@@ -139,7 +139,7 @@ Proves: unit test `startup_drops_allows_of_dead_sessions` in `reconcile.rs`; a-t
 Status: met
 
 **GN-R66.** WHEN an org admin decides a task-only row that is no longer `pending`, or whose parked approval is closed (timed out, stopped, run ended), THE SYSTEM SHALL answer 409 "change request '<id>' is already decided" and write no allow.
-Proves: a-task-only-ask-closes-when-the-task-ends (admin decide after the stop gets 409).
+Proves: a-task-only-ask-closes-when-the-task-ends (admin decide after the stop gets 409); unit test `approving_a_task_row_that_cannot_settle_answers_conflict_and_writes_no_allow` in `decide.rs` (the approval settles, the row cannot: Conflict, no allow).
 Status: met
 
 **GN-R67.** WHEN a task-only proposal is checked, THE SYSTEM SHALL apply today's limits: at most `MAX_PROPOSALS_PER_RUN` (3) proposals per run, none while the same host waits in the run or thread, none in the cooldown after a refusal, and at most `HOST_REQUESTS_PER_DAY` (10) `ALLOW_HOST` rows sent to someone per requester and agent in 24 hours, counting task-only proposals and denial-card asks together; past a limit the tool error SHALL start "propose_change: rate limited" and nothing is stored.
