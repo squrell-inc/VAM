@@ -185,6 +185,15 @@ erased, when a memory forget is answered for the person, and when it expires.
 
 The default stays off until the memory erase hook (M12) lands.
 
+**Known limitation: writes the guest has not flushed.** The check before the snapshot compares the run's
+newest turn commit with the files on the paused disk image as the host reads it. Nothing syncs or freezes the
+guest's filesystem before the pause, so a write still in the guest's page cache (for example from a background
+process a `run` command started after the last commit, or from a final round whose commit the guest skipped
+because `syncfs` failed) is not on the image yet. The check then passes, and the kept machine carries files
+that no turn commit records; the thread's next run resumes them. Closing this needs the guest to sync and
+freeze its filesystem until the VM is paused and snapshotted, a guest path that does not exist yet. Until it
+does, treat `VAMD_SUSPEND_BETWEEN_RUNS` as unsafe for workspaces where that matters, and keep it off.
+
 Proved by the microVM scenarios `a-follow-up-runs-on-the-machine-the-last-run-left` and
 `a-follow-up-after-the-workspace-moved-starts-fresh`, and by the hermetic tests
 `follow_up_boots_from_the_threads_snapshot` and `between_runs_falls_back_on_each_reason`.
@@ -198,7 +207,10 @@ is sealed), and the row records which golden snapshot it is a diff of. Dirty-pag
 a golden snapshot (a cold boot, or a resume of a suspended snapshot) is saved in full. At resume the node
 copies the golden memory file (a reflink where the filesystem allows, else a sparse copy), writes the decrypted
 diff over it at the pages' offsets, and loads that file as for any suspended snapshot; the built file is deleted
-once the machine is up. A re-bake of the golden snapshot makes older diffs fall back: if the golden snapshot is
+once the machine is up. A diff is sealed only when the filesystem reports the memory file's holes: on one that
+cannot (no `SEEK_HOLE`, or a file that reports none), a clean page would be sealed as zeros and written over the
+golden copy at resume, so the diff is refused and the run parks or ends the old way. A re-bake of the golden
+snapshot makes older diffs fall back: if the golden snapshot is
 gone, or has been baked again (a new memory file under the same key), the run's receipt says
 `suspend fell back: the golden base is gone` and the run boots as today.
 

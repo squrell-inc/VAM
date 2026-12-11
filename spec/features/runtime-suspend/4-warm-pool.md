@@ -66,3 +66,4 @@ Status: met
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
+| 2026-12-11 | SU-R33, R34 | A | coordinator | review fixes for #455 | A pooled VM's pid is signalled only while its start time is the one read at the fill (else only its files are cleaned), and a stop counts only once the exit is confirmed: an unconfirmed one keeps its slot allocated and its record in `warm-pool.json`, and a claim that falls back on it fails the session instead of booting under the same id. A drain keeps the record until the stop is over; startup reports stopped, gone and still-running VMs apart and keeps the records of the last. The mock pid 12345 is trusted only in tests |
