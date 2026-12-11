@@ -53,7 +53,7 @@ fn row_json(row: &ChangeRow) -> Value {
         "createdAt": rfc3339(row.created_at),
         "decidedAt": row.decided_at.map(rfc3339),
         "source": row.source,
-        "card": crate::change_proposal::card_for(&row.change, &row.target),
+        "card": crate::change_proposal::card_for_scope(&row.change, &row.target, &row.scope),
     })
 }
 
@@ -203,15 +203,25 @@ pub(crate) async fn post_decide(
         }
     }
     require_catalog_read(&auth)?;
-    // Approving writes the owner's draft permissions: it needs the draft-write gate.
-    require_agent_draft_write(&auth)?;
+    let existing = state.store.get_change_row(&id)?;
+    let is_task = existing
+        .as_ref()
+        .is_some_and(|r| r.scope == crate::change_proposal::SCOPE_TASK);
+    // Approving writes the owner's draft permissions: it needs the draft-write gate. A task-only
+    // row writes no draft, so only `may_decide` (org admin) gates it.
+    if !is_task {
+        require_agent_draft_write(&auth)?;
+    }
     let _key = require_replay_key(&headers)?;
     let (approve, reason) = parse_decision(&body)?;
     let approver = Approver {
         user_id: auth.owner_user_id(),
         users_admin: auth.has_users_admin(),
-        can_write_drafts: true, // checked above by `require_agent_draft_write`
+        can_write_drafts: true, // `require_agent_draft_write` above; a task row never reads it
     };
+    if let Some(row) = existing.filter(|_| is_task) {
+        return decide_task(&state, &auth, &row, approve, &reason).await;
+    }
     match state
         .store
         .decide_queued_change(&id, &approver, approve, &reason)
@@ -224,6 +234,66 @@ pub(crate) async fn post_decide(
         .into()),
         Err(QueueError::CannotApply(why)) => {
             Err(OrchestratorError::PermissionDenied(why.to_string()).into())
+        }
+    }
+}
+
+/// Decides a task-only row (GN5): only an org admin sees it (`may_decide`), and deciding it
+/// settles the run's parked approval, so the run resumes. Approving writes the session's allow and
+/// nothing to the agent's permissions.
+async fn decide_task(
+    state: &AppState,
+    auth: &AuthContext,
+    row: &ChangeRow,
+    approve: bool,
+    reason: &str,
+) -> Result<Response, ApiError> {
+    let id = &row.proposal_id;
+    if !may_decide(
+        &state.store,
+        row,
+        auth.owner_user_id(),
+        auth.has_users_admin(),
+    ) {
+        return Err(not_found(id).into());
+    }
+    let closed =
+        || OrchestratorError::Conflict(format!("change request '{id}' is already decided"));
+    if row.state != STATE_PENDING || !state.store.claim_task_row(id) {
+        return Err(closed().into());
+    }
+    let admin = crate::api::decide::DeciderCaller {
+        user_id: auth.owner_user_id().to_string(),
+        principal: auth.key.record.principal.clone(),
+        surface: crate::run_facts::SURFACE_API.to_string(),
+        allow_remember: false,
+        users_admin: auth.has_users_admin(),
+        can_write_drafts: false,
+    };
+    match crate::api::decide::decide_task_park(state, &admin, id, approve, reason).await {
+        Ok(_) => {
+            let done = state
+                .store
+                .get_change_row(id)?
+                .ok_or_else(|| not_found(id))?;
+            state.store.raise_change_decided(&done);
+            Ok(answer(&done, None, false))
+        }
+        // The approval is closed (timed out, stopped, run ended): nothing is allowed.
+        Err(
+            OrchestratorError::ApprovalAlreadyDecided(_)
+            | OrchestratorError::ApprovalNotFound(_)
+            | OrchestratorError::Conflict(_),
+        ) => {
+            state.store.fail_task_row(
+                id,
+                "The request was no longer open when an org admin answered, so nothing was allowed.",
+            );
+            Err(closed().into())
+        }
+        Err(e) => {
+            state.store.release_task_row(id);
+            Err(e.into())
         }
     }
 }

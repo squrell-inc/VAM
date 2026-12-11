@@ -1,0 +1,29 @@
+# Proves: GN-R33
+id: a-plain-agents-capability-map-says-what-is-not-here
+title: A plain agent's capability map says what is not here
+description: >
+  An agent with only file tools, no web, no delegation and no asking, run with the lever on, has a "Not here" line naming web and hand-over in the second system message, and no "Hand over:" line.
+tags: [chat]
+needs: process
+given:
+  - org-admin
+  - agent-with-builtins
+when:
+  - chat: { text: "e2e-step:map Say what you can do", harness: { context: { capabilityMap: true } } }
+  - expect: { run: succeeded }
+then:
+  - expect: { thread: { role: assistant, contains: "not-here line present" } }
+guards:
+  - vam:crates/vam-orchestrator/src/capability_map.rs
+  - vam:crates/vam-orchestrator/src/api/run_start.rs
+  - vam:crates/vam-runtime/src/instruction.rs
+  - vam:crates/vam-spec/src/harness.rs
+mock:
+  - when:
+      step: map
+      systemAt:
+        - { index: 1, contains: ["## What you can do here", "Not here: web", "hand-over"], lacks: ["Hand over:"] }
+    reply: { text: not-here line present }
+  - when: { step: map }
+    reply: { text: not-here line missing }
+status: active

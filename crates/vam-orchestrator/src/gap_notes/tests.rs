@@ -113,7 +113,9 @@ fn schema_has_no_person_column_and_is_unique_per_run_kind_reason_subject() {
             "subject",
             "fix_change",
             "hits",
-            "created_at"
+            "created_at",
+            "text",
+            "source"
         ]
     );
     let insert = "INSERT INTO gap_notes (id, run_id, kind, reason, subject, hits, created_at)
@@ -641,4 +643,300 @@ fn parse_range_defaults_and_refuses_bad_ranges() {
         let err = parse_range(from, to, today).unwrap_err().to_string();
         assert!(err.contains("invalid_range"), "{err}");
     }
+}
+
+// ---- the agent's own note (GN4) --------------------------------------------------------------
+
+/// A run whose stored spec carries the harness record, with `tools.noteGap` as given.
+fn note_store(lever: Option<bool>) -> SqliteWorkflowStore {
+    let overrides = match lever {
+        Some(on) => serde_json::json!({ "tools": { "noteGap": on } }),
+        None => serde_json::json!({}),
+    };
+    let resolved = vam_spec::harness::Harness::resolve(&overrides).unwrap();
+    let record = vam_spec::harness::Harness::record(&resolved).unwrap();
+    let mut inputs = prost_types::Struct::default();
+    inputs.fields.insert(
+        vam_spec::harness::INPUT_KEY.to_string(),
+        prost_types::Value {
+            kind: Some(prost_types::value::Kind::StructValue(
+                vam_spec::harness::json_to_struct(&record).unwrap(),
+            )),
+        },
+    );
+    let spec = vam_spec::v1::RunSpec {
+        inputs: Some(inputs),
+        ..Default::default()
+    };
+    let json = vam_spec::encoding::proto_to_json("vam.v1.RunSpec", &spec).unwrap();
+    let store = SqliteWorkflowStore::in_memory().expect("store");
+    store
+        .persist_run_spec(RUN, &json, Some(SESSION), AGENT, None, "User::\"t\"")
+        .expect("run");
+    store
+        .connection
+        .lock()
+        .unwrap()
+        .execute("UPDATE runs SET space_id = 'sp_1' WHERE run_id = ?1", [RUN])
+        .unwrap();
+    store
+}
+
+fn args(value: serde_json::Value) -> prost_types::Struct {
+    vam_spec::harness::json_to_struct(&value).unwrap()
+}
+
+fn note(wanted: &str, why: &str, workaround: &str) -> prost_types::Struct {
+    args(serde_json::json!({ "wanted": wanted, "why": why, "workaround": workaround }))
+}
+
+type Stored = (String, String, String, String, String, i64, String, String);
+
+fn stored(store: &SqliteWorkflowStore) -> Vec<Stored> {
+    let c = store.connection.lock().unwrap();
+    let mut s = c
+        .prepare(
+            "SELECT kind, source, reason, subject, text, hits, space_id, agent_urn
+             FROM gap_notes ORDER BY rowid",
+        )
+        .unwrap();
+    s.query_map([], |r| {
+        Ok((
+            r.get(0)?,
+            r.get(1)?,
+            r.get(2)?,
+            r.get(3)?,
+            r.get(4)?,
+            r.get(5)?,
+            r.get(6)?,
+            r.get(7)?,
+        ))
+    })
+    .unwrap()
+    .map(|r| r.unwrap())
+    .collect()
+}
+
+#[test]
+fn note_gap_is_refused_with_the_lever_off() {
+    for lever in [None, Some(false)] {
+        let store = note_store(lever);
+        let err = note_gap(&store, RUN, &note("a CRM tool", "missing_tool", "")).unwrap_err();
+        assert_eq!(
+            err,
+            "note_gap is not enabled for this run (the harness switch tools.noteGap is off)."
+        );
+        assert!(stored(&store).is_empty());
+    }
+}
+
+#[test]
+fn note_gap_writes_one_row_at_once_from_the_leased_run() {
+    let store = note_store(Some(true));
+    let out = note_gap(
+        &store,
+        RUN,
+        &note("  a CRM export tool ", "missing_tool", " asked the user "),
+    )
+    .unwrap();
+    assert_eq!(out, r#"{"noted":true}"#);
+    assert_eq!(
+        stored(&store),
+        vec![(
+            "agent_note".into(),
+            "agent".into(),
+            "missing_tool".into(),
+            "a CRM export tool".into(),
+            "asked the user".into(),
+            1,
+            "sp_1".into(),
+            AGENT.into()
+        )]
+    );
+}
+
+#[test]
+fn note_gap_checks_its_arguments() {
+    let store = note_store(Some(true));
+    let long = "x".repeat(121);
+    let cases = [
+        (note("see https://example.com now", "other", ""), "wanted"),
+        (note("see example.com/x", "other", ""), "wanted"),
+        (
+            note("a <b>tag</b>", "other", "see www.example.com"),
+            "workaround",
+        ),
+        (note("a\u{202E}b", "other", ""), "wanted"),
+        (note(&long, "other", ""), "wanted"),
+        (note("fine", "other", &"y".repeat(201)), "workaround"),
+        (note("fine", "nope", ""), "why"),
+        (note("   ", "other", ""), "wanted"),
+        (
+            args(serde_json::json!({"wanted": "a", "why": "other", "runId": "x"})),
+            "runId",
+        ),
+        (args(serde_json::json!({"why": "other"})), "wanted"),
+    ];
+    for (given, field) in cases {
+        let err = note_gap(&store, RUN, &given).unwrap_err();
+        // An HTML tag is plain text with no link: it is stored as text, never rendered.
+        if field == "workaround" && err.is_empty() {
+            continue;
+        }
+        assert!(err.contains(field), "{err} should name {field}");
+    }
+    // 120 characters and 200 characters are fine.
+    assert!(note_gap(
+        &store,
+        RUN,
+        &note(&"x".repeat(120), "other", &"y".repeat(200))
+    )
+    .is_ok());
+    assert_eq!(stored(&store).len(), 1);
+}
+
+#[test]
+fn the_same_note_again_adds_a_hit_and_a_fourth_is_refused() {
+    let store = note_store(Some(true));
+    note_gap(&store, RUN, &note("a CRM tool", "missing_tool", "first")).unwrap();
+    note_gap(&store, RUN, &note("a CRM tool", "missing_tool", "second")).unwrap();
+    note_gap(&store, RUN, &note("a CRM tool", "missing_info", "third")).unwrap();
+    let err = note_gap(&store, RUN, &note("another", "other", "")).unwrap_err();
+    assert!(err.starts_with("note_gap: limit"), "{err}");
+    let err = note_gap(&store, RUN, &note("a CRM tool", "missing_tool", "")).unwrap_err();
+    assert!(err.starts_with("note_gap: limit"), "{err}");
+    let rows = stored(&store);
+    assert_eq!(rows.len(), 2);
+    assert_eq!((rows[0].5, rows[0].4.as_str()), (2, "first"));
+    assert_eq!(rows[1].5, 1);
+}
+
+#[test]
+fn the_subject_is_cut_on_a_character_boundary() {
+    let store = note_store(Some(true));
+    // 120 three-byte characters are 360 bytes; 84 of them fit in 253 bytes.
+    note_gap(&store, RUN, &note(&"\u{20AC}".repeat(120), "other", "")).unwrap();
+    assert_eq!(stored(&store)[0].3, "\u{20AC}".repeat(84));
+}
+
+#[test]
+fn the_run_end_writer_keeps_source_host_and_counts_host_notes_only() {
+    let store = note_store(Some(true));
+    note_gap(&store, RUN, &note("a CRM tool", "missing_tool", "")).unwrap();
+    policy_event(&store, &denial(DenialReason::Quota, "", None));
+    end(&store, None);
+    let rows = stored(&store);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(
+        (rows[0].0.as_str(), rows[0].1.as_str()),
+        ("agent_note", "agent")
+    );
+    assert_eq!((rows[1].0.as_str(), rows[1].1.as_str()), ("denial", "host"));
+}
+
+#[test]
+fn schema_adds_text_and_source_to_an_old_table() {
+    let c = rusqlite::Connection::open_in_memory().unwrap();
+    c.execute_batch(
+        "CREATE TABLE gap_notes (
+            id TEXT PRIMARY KEY NOT NULL, run_id TEXT NOT NULL, space_id TEXT,
+            agent_urn TEXT NOT NULL DEFAULT '', agent_version TEXT NOT NULL DEFAULT '',
+            kind TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '', subject TEXT NOT NULL DEFAULT '',
+            fix_change TEXT NOT NULL DEFAULT '', hits INTEGER NOT NULL, created_at INTEGER NOT NULL,
+            UNIQUE (run_id, kind, reason, subject));
+         CREATE TABLE workflow_outbox (run_id TEXT, sequence INTEGER);
+         INSERT INTO gap_notes (id, run_id, kind, hits, created_at) VALUES ('a', 'r', 'denial', 1, 1);",
+    )
+    .unwrap();
+    initialize_schema(&c).unwrap();
+    initialize_schema(&c).unwrap();
+    let (text, source): (String, String) = c
+        .query_row("SELECT text, source FROM gap_notes", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!((text.as_str(), source.as_str()), ("", "host"));
+}
+
+#[test]
+fn space_erase_drops_agent_notes() {
+    let store = note_store(Some(true));
+    note_gap(&store, RUN, &note("a CRM tool", "missing_tool", "w")).unwrap();
+    {
+        let c = store.connection.lock().unwrap();
+        crate::app_retention::erase_space_rows(&c, "sp_1").unwrap();
+    }
+    assert!(stored(&store).is_empty());
+}
+
+#[test]
+fn an_agent_note_older_than_90_days_is_swept() {
+    let store = note_store(Some(true));
+    note_gap(&store, RUN, &note("a CRM tool", "missing_tool", "w")).unwrap();
+    let now = crate::catalog::unix_timestamp() + 91 * 86_400;
+    assert_eq!(sweep_old_notes(&store, now).unwrap(), 1);
+    assert!(stored(&store).is_empty());
+}
+
+#[test]
+fn the_report_groups_agent_notes_and_never_serves_the_text() {
+    let store = note_store(Some(true));
+    note_gap(
+        &store,
+        RUN,
+        &note("a CRM tool", "missing_tool", "paste the list"),
+    )
+    .unwrap();
+    let today = crate::model_usage::utc_today();
+    let report = store.gap_notes_report(today, today, None).unwrap();
+    assert_eq!(report.rows.len(), 1);
+    let row = &report.rows[0];
+    assert_eq!(
+        (row.kind.as_str(), row.reason.as_str(), row.subject.as_str()),
+        ("agent_note", "missing_tool", "a CRM tool")
+    );
+    assert!(!format!("{row:?}").contains("paste the list"));
+}
+
+/// GN-R52: the `text` column is read by no query outside this module's own source; nothing
+/// feeds it to memory, a prompt, the capability map, an event or a notification.
+#[test]
+fn gap_notes_text_is_read_by_no_other_source() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut offenders = Vec::new();
+    let mut stack = vec![dir];
+    while let Some(d) = stack.pop() {
+        for entry in std::fs::read_dir(&d).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                let name = path.to_string_lossy().to_string();
+                if name.ends_with("gap_notes.rs") || name.contains("/gap_notes/") {
+                    continue;
+                }
+                let src = std::fs::read_to_string(&path).unwrap();
+                // Production code only; a test module may build rows of its own.
+                let prod = src.split("#[cfg(test)]").next().unwrap_or("");
+                if prod.contains("FROM gap_notes") || prod.contains("from gap_notes") {
+                    offenders.push(name);
+                }
+            }
+        }
+    }
+    assert!(offenders.is_empty(), "{offenders:?}");
+    let src = include_str!("../gap_notes.rs");
+    let prod = src.split("#[cfg(test)]").next().unwrap();
+    let selects: Vec<&str> = prod.matches("SELECT").collect();
+    assert!(!selects.is_empty());
+    // The report query does not select `text`.
+    let report = prod.split("pub fn gap_notes_report").nth(1).unwrap();
+    assert!(!report.contains(
+        "SELECT run_id, agent_urn, kind, reason, subject, fix_change, hits, created_at, text"
+    ));
+    assert!(!report
+        .split("FROM gap_notes")
+        .next()
+        .unwrap()
+        .contains("text"));
 }

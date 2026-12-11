@@ -1,0 +1,45 @@
+# Proves: GN-R37
+id: the-capability-map-stays-the-same-after-an-approval
+title: The capability map stays the same after an approval
+description: >
+  An agent that delegates, run with the lever on, calls delegate_run and waits for approval. After the approval the resumed task's second system message still holds the same "Agents you can hand work to:" line.
+tags: [delegation, approval]
+needs: process
+given:
+  - { piece: org-member, as: member }
+  - { piece: agent-that-delegates, as: boss }
+  - { piece: agent-plain, as: kid }
+when:
+  - chat: { text: "e2e-step:ask Ask {{name:kid}} to write the note", agent: boss, as: member, harness: { context: { capabilityMap: true } } }
+  - expect: { approval: pending, tool: delegate_run }
+  - approve: { as: member }
+  - expect: { run: succeeded }
+then:
+  - expect: { thread: { role: assistant, contains: "same map after approval" } }
+guards:
+  - vam:crates/vam-orchestrator/src/capability_map.rs
+  - vam:crates/vam-orchestrator/src/api/run_start.rs
+  - vam:crates/vam-runtime/src/instruction.rs
+  - vam:crates/vam-spec/src/harness.rs
+  - vam:crates/vam-orchestrator/src/api/mod.rs
+mock:
+  - when: { contains: "<vam:report" }
+    reply: { text: "The note is done." }
+  - when:
+      step: ask
+      lastRole: user
+      contains: "has already executed"
+      systemAt:
+        - { index: 1, contains: ["## What you can do here", "Agents you can hand work to:"] }
+    reply: { text: same map after approval }
+  - when: { step: ask, lastRole: user, contains: "has already executed" }
+    reply: { text: map changed }
+  - when: { step: ask, stepStart: true }
+    reply:
+      toolCall:
+        name: delegate_run
+        args:
+          agentUrn: "urn:vam:agent:local.vam.dev/e2e/{{last:kid-}}"
+          title: "Write the note"
+          message: "e2e-step:child Write the note. mock-script:the-capability-map-stays-the-same-after-an-approval"
+status: active

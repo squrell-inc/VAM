@@ -4747,6 +4747,9 @@ async fn boot_resume_session(
     }
     // Still before the manager boots the session and starts its brokers.
     store.set_run_session_id(run_id, session_id)?;
+    // The sites an org admin allowed for this task move to the new session before its brokers
+    // start: the admin may have approved after the asking session was taken down (GN-R60).
+    store.move_task_allows_to_session(run_id, &prior.session_id, session_id)?;
     pin_suspended_image(store, run_id, &prior.session_id, session_id)?;
 
     // The manager adopts the row inserted above.

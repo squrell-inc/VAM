@@ -894,6 +894,29 @@ impl SessionSecurityContext {
                 },
                 Err(msg) => return tool_error_response(msg),
             }
+        } else if adapter_id == crate::gap_notes::NOTE_GAP_TOOL
+            || tool_name == crate::gap_notes::NOTE_GAP_TOOL
+        {
+            // Run, Space and agent come from the leased run (`run_id` above), never from the
+            // arguments. The harness switch is checked again here. The event carries no text.
+            let outcome = crate::gap_notes::note_gap(store, &run_id, &args);
+            crate::trajectory::emit_guest_tool_outcome(
+                store,
+                &run_id,
+                &serde_json::json!({
+                    "tool_name": tool_name,
+                    "exit_code": i32::from(outcome.is_err()),
+                    "host": true,
+                }),
+                outcome.is_err(),
+            );
+            match outcome {
+                Ok(text) => HostToolOutput {
+                    text,
+                    artifact: None,
+                },
+                Err(msg) => return tool_error_response(msg),
+            }
         } else if adapter_id == crate::page_publish::TOOL || tool_name == crate::page_publish::TOOL
         {
             // Run, owner, Space and agent come from the leased run, never from the arguments.

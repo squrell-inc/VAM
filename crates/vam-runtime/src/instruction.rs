@@ -649,6 +649,19 @@ pub fn surface_note_section(inputs: Option<&Struct>) -> String {
     format!("\n\n## This chat\n{}\n", text.trim_end())
 }
 
+/// The capability map section (GN3): the host-only `capability_map` input, built by vamd from
+/// host facts at run start. Empty when absent or empty. It grants nothing.
+pub fn capability_map_section(inputs: Option<&Struct>) -> String {
+    let text = field_str(inputs, "capability_map");
+    if text.trim().is_empty() {
+        return String::new();
+    }
+    format!(
+        "\n\n## What you can do here\nHost facts for this task. They grant nothing; every call is still checked.\n{}\n",
+        text.trim_end()
+    )
+}
+
 pub fn build_system_prompt(
     workspace_root: &Path,
     inputs: Option<&Struct>,
@@ -741,6 +754,7 @@ pub fn build_system_parts_held(
     fixed.push_str(&playbook_offer_section(inputs, tools));
     let mut per_run = hook_context_section(inputs);
     per_run.push_str(&surface_note_section(inputs));
+    per_run.push_str(&capability_map_section(inputs));
     let remember = tools.iter().any(|t| t.name == "remember");
     per_run.push_str(&memory_map_section(
         &crate::memory::kinds_in_tools(tools),
@@ -931,6 +945,59 @@ mod tests {
         );
         assert_eq!(surface_note_section(None), "");
         assert_eq!(surface_note_section(Some(&hook_inputs("x"))), "");
+    }
+
+    fn map_inputs(text: &str) -> Struct {
+        let mut inputs = hook_inputs("PINNED");
+        inputs.fields.insert(
+            "surface_note".to_string(),
+            prost_types::Value {
+                kind: Some(prost_types::value::Kind::StringValue("NOTE".to_string())),
+            },
+        );
+        inputs.fields.insert(
+            "capability_map".to_string(),
+            prost_types::Value {
+                kind: Some(prost_types::value::Kind::StringValue(text.to_string())),
+            },
+        );
+        inputs
+    }
+
+    #[test]
+    fn capability_map_section_sits_before_the_memory_map() {
+        use crate::memory::Kind;
+        let dir = std::env::temp_dir();
+        let mut tools = crate::primitives::builtin_tool_specs();
+        tools.push(crate::memory::tool_spec(&[Kind::Run]).unwrap());
+        let inputs = map_inputs("Make: x.");
+        let section = capability_map_section(Some(&inputs));
+        assert_eq!(
+            section,
+            "\n\n## What you can do here\nHost facts for this task. They grant nothing; every call is still checked.\nMake: x.\n"
+        );
+        let parts = build_system_parts_with(&dir, Some(&inputs), &tools, "", "", true);
+        let pinned = hook_context_section(Some(&inputs));
+        let chat = surface_note_section(Some(&inputs));
+        let map = memory_map_section(&[Kind::Run], false);
+        assert_eq!(parts.per_run, format!("{pinned}{chat}{section}{map}"));
+        assert!(!parts.fixed.contains("## What you can do here"));
+    }
+
+    #[test]
+    fn no_map_input_leaves_the_per_run_block_unchanged() {
+        let dir = std::env::temp_dir();
+        let tools = crate::primitives::builtin_tool_specs();
+        let base = build_system_prompt(&dir, None, &tools, "", "");
+        assert_eq!(capability_map_section(None), "");
+        for text in ["", "  \n"] {
+            let inputs = map_inputs(text);
+            let with = build_system_prompt(&dir, Some(&inputs), &tools, "", "");
+            assert!(!with.contains("## What you can do here"));
+        }
+        let plain = hook_inputs("x");
+        assert_eq!(capability_map_section(Some(&plain)), "");
+        assert!(!base.contains("## What you can do here"));
     }
 
     #[test]

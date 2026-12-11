@@ -153,6 +153,11 @@ pub struct Tools {
     pub deferred: bool,
     pub mask: bool,
     pub examples: bool,
+    /// The agent's own gap note (GN4): with it on, the agent is offered `note_gap`. Off by
+    /// default; left out of the record while off, so digests do not move and an older guest
+    /// (which denies unknown fields) still reads the record.
+    #[serde(skip_serializing_if = "is_false")]
+    pub note_gap: bool,
 }
 
 /// L3, call hygiene.
@@ -197,6 +202,15 @@ pub struct Context {
     /// still reads the default harness during a vamd-first rollout.
     #[serde(skip_serializing_if = "is_true")]
     pub recall_from_log: bool,
+    /// Capability map (GN3): vamd builds a short list of what the agent can do here and the
+    /// guest shows it in the per-run block. Off by default; left out of the record while off,
+    /// so the base digest does not move and an older guest still reads the record.
+    #[serde(skip_serializing_if = "is_false")]
+    pub capability_map: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 fn is_true(value: &bool) -> bool {
@@ -213,6 +227,7 @@ impl Default for Context {
             recite_todo: false,
             reminders: true,
             recall_from_log: true,
+            capability_map: false,
         }
     }
 }
@@ -395,6 +410,8 @@ fn rule_for(path: &str) -> Rule {
         | "context.reminders"
         // Built in run recall RC1: with it off, the run kind answers from VM copies only.
         | "context.recallFromLog"
+        // Built in GN3: with it on, vamd stamps a capability map in the per-run block.
+        | "context.capabilityMap"
         // Built in AR-3.9: with it on, the agent is offered `show`.
         | "human.jig"
         // Built in self-aware S3: with it on, the agent is offered `propose_change`.
@@ -407,6 +424,8 @@ fn rule_for(path: &str) -> Rule {
         | "loop.escalate"
         | "loop.verifyBeforeFinish" => Rule::Free,
         "tools.examples" => Rule::Free,
+        // Built in GN4: with it on, the agent is offered `note_gap`.
+        "tools.noteGap" => Rule::Free,
         // Built in tool search TS1: with it on, 10+ MCP connection tools are held back and found with `find_tools`.
         "tools.deferred" => Rule::Free,
         "adapter.thinking" => Rule::OneOf(
@@ -546,6 +565,14 @@ impl Harness {
             context
                 .entry("recallFromLog")
                 .or_insert(Value::Bool(chosen_harness.context.recall_from_log));
+            context
+                .entry("capabilityMap")
+                .or_insert(Value::Bool(chosen_harness.context.capability_map));
+        }
+        if let Some(Value::Object(tools)) = base.get_mut("tools") {
+            tools
+                .entry("noteGap")
+                .or_insert(Value::Bool(chosen_harness.tools.note_gap));
         }
         let mut merged = base.clone();
         let mut changed = Map::new();
@@ -1212,6 +1239,36 @@ mod tests {
         let rec = Harness::record(&off).unwrap();
         assert_eq!(rec["switches"]["context"]["recallFromLog"], false);
         assert_ne!(rec["digest"], on["digest"]);
+    }
+
+    #[test]
+    fn note_gap_is_a_free_switch_left_out_while_off() {
+        let off = resolve(json!({})).unwrap();
+        let rec = Harness::record(&off).unwrap();
+        assert!(rec["switches"]["tools"].get("noteGap").is_none());
+        assert!(!off.harness.tools.note_gap);
+        let on = resolve(json!({"tools": {"noteGap": true}})).unwrap();
+        assert!(on.harness.tools.note_gap);
+        let rec = Harness::record(&on).unwrap();
+        assert_eq!(rec["switches"]["tools"]["noteGap"], true);
+        assert_eq!(rec["overrides"]["tools"]["noteGap"], true);
+        assert_ne!(rec["digest"], Harness::record(&off).unwrap()["digest"]);
+        // Saying the default is no change.
+        let same = resolve(json!({"tools": {"noteGap": false}})).unwrap();
+        assert!(same.overrides.is_empty());
+    }
+
+    #[test]
+    fn capability_map_is_recorded_only_when_on() {
+        let off = Harness::record(&resolve(json!({})).unwrap()).unwrap();
+        assert!(off["switches"]["context"].get("capabilityMap").is_none());
+        assert!(off.get("overrides").is_none());
+        let on = resolve(json!({"context": {"capabilityMap": true}})).unwrap();
+        assert!(on.harness.context.capability_map);
+        let rec = Harness::record(&on).unwrap();
+        assert_eq!(rec["switches"]["context"]["capabilityMap"], true);
+        assert_eq!(rec["overrides"]["context"]["capabilityMap"], true);
+        assert_ne!(rec["digest"], off["digest"]);
     }
 
     #[test]

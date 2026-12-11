@@ -2451,6 +2451,9 @@ async fn handle_create_session(
             // `memory`: read-only, decided like any built-in (a deny rule or `default: deny`
             // leaves it out of the agent's tools); the entrypoint names the kinds on offer.
             builtins.push(crate::memory_tool::catalog_entry());
+            // `note_gap` (GN4): read-only, kept like the outbox tools unless a rule names it;
+            // the run's harness switch `tools.noteGap` decides whether the guest offers it.
+            builtins.push(crate::gap_notes::note_gap_catalog_entry());
             // `page_publish`: decided like any built-in (a rule on `builtin:page_publish`).
             builtins.push(crate::page_publish::catalog_entry());
             // `background_start`: decided like any built-in (a rule on `builtin:background_start`,

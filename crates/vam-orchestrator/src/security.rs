@@ -3066,11 +3066,17 @@ impl SessionSecurityContext {
             .unwrap_or("");
         let args = request.arguments.clone().unwrap_or_default();
         let now = unix_timestamp();
-        let checked =
-            match crate::change_proposal::plan(store, &self.session_id, run_id, &args, now) {
-                Ok(checked) => checked,
-                Err(message) => return deny(message),
-            };
+        let checked = match crate::change_proposal::plan(
+            store,
+            &self.session_id,
+            run_id,
+            &args,
+            now,
+            self.permissions_mode,
+        ) {
+            Ok(checked) => checked,
+            Err(message) => return deny(message),
+        };
         let planned = checked.planned.clone();
         let Some(approval) = crate::hitl::change_proposal_approval(&planned.card) else {
             return deny("propose_change could not build its card".to_string());
@@ -3112,17 +3118,31 @@ impl SessionSecurityContext {
             Some(&approval),
         ) {
             Ok(()) => {
-                // The row follows the park, keyed by the approval; if it cannot be written the
-                // run is already parked and the person's decision still resumes it.
-                let _ = store.insert_change_proposal(
+                // The row follows the park, keyed by the approval. If it cannot be written the
+                // park is undone, so no approval waits without its proposal row.
+                if let Err(e) = store.insert_change_proposal_for_session(
                     &request_id,
                     run_id,
                     &checked.facts,
                     &checked.agent_urn,
                     &planned,
                     now,
-                );
-                store.set_proposal_session(&request_id, &self.session_id);
+                    &self.session_id,
+                ) {
+                    if let Err(undo) = store.unregister_hitl_suspend(
+                        &key,
+                        &ResourceId {
+                            urn: request_id.clone(),
+                        },
+                    ) {
+                        tracing::warn!("propose_change park not undone: {undo}");
+                    }
+                    return deny(format!("failed to record the proposal: {e}"));
+                }
+                // A task-only site goes to the org admins, never to the member (GN-R58).
+                if planned.scope == crate::change_proposal::SCOPE_TASK {
+                    store.raise_change_requested(&request_id);
+                }
                 DecisionOutcome::Suspend {
                     approval_request_id: request_id,
                     diagnostic_message: "The agent is waiting for a person to decide its proposal"

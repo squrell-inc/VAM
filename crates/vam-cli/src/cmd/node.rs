@@ -554,29 +554,64 @@ fn gap_sentence(kind: &str, reason: &str, subject: &str) -> String {
     }
 }
 
-/// The lines of a `GET /v1/node/gap-notes` body: one per row, then a total line (GN-R15).
+/// The `why` of an agent note in words (GN-R51).
+fn why_in_words(why: &str) -> String {
+    match why {
+        "missing_tool" => "a tool was missing".to_string(),
+        "missing_access" => "access was missing".to_string(),
+        "missing_info" => "information was missing".to_string(),
+        "missing_skill" => "a skill was missing".to_string(),
+        "other" => "another reason".to_string(),
+        other => other.chars().filter(|c| !c.is_control()).collect(),
+    }
+}
+
+/// An agent's words, as plain text: control characters are dropped.
+fn plain_text(text: &str) -> String {
+    text.chars().filter(|c| !c.is_control()).collect()
+}
+
+/// The lines of a `GET /v1/node/gap-notes` body: one per host row, then "The agent said:" and one
+/// line per `agent_note` row, then a total line (GN-R15, GN-R51).
 pub fn gap_note_lines(body: &str) -> Vec<String> {
     let v: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
-    let mut lines: Vec<String> = v["rows"]
-        .as_array()
-        .map(|rows| {
-            rows.iter()
-                .map(|r| {
-                    format!(
-                        "{} runs={} agents={} last-seen={}",
-                        gap_sentence(
-                            r["kind"].as_str().unwrap_or(""),
-                            r["reason"].as_str().unwrap_or(""),
-                            r["subject"].as_str().unwrap_or("")
-                        ),
-                        count(&r["runs"]),
-                        count(&r["agents"]),
-                        r["lastSeen"].as_str().unwrap_or("?")
-                    )
-                })
-                .collect()
+    let rows = v["rows"].as_array().cloned().unwrap_or_default();
+    let (agent, host): (Vec<_>, Vec<_>) = rows
+        .iter()
+        .partition(|r| r["kind"].as_str() == Some("agent_note"));
+    let tail = |r: &serde_json::Value| {
+        format!(
+            "runs={} agents={} last-seen={}",
+            count(&r["runs"]),
+            count(&r["agents"]),
+            r["lastSeen"].as_str().unwrap_or("?")
+        )
+    };
+    let mut lines: Vec<String> = host
+        .iter()
+        .map(|r| {
+            format!(
+                "{} {}",
+                gap_sentence(
+                    r["kind"].as_str().unwrap_or(""),
+                    r["reason"].as_str().unwrap_or(""),
+                    r["subject"].as_str().unwrap_or("")
+                ),
+                tail(r)
+            )
         })
-        .unwrap_or_default();
+        .collect();
+    if !agent.is_empty() {
+        lines.push("The agent said:".to_string());
+        lines.extend(agent.iter().map(|r| {
+            format!(
+                "\"{}\" ({}) {}",
+                plain_text(r["subject"].as_str().unwrap_or("")),
+                why_in_words(r["reason"].as_str().unwrap_or("")),
+                tail(r)
+            )
+        }));
+    }
     let t = &v["totals"];
     lines.push(format!(
         "total runs={} notes={} ({} to {})",
@@ -936,6 +971,23 @@ mod tests {
         assert_eq!(
             super::gap_note_lines("{}"),
             ["total runs=0 notes=0 (? to ?)"]
+        );
+    }
+
+    #[test]
+    fn agent_notes_print_apart_after_the_host_rows_as_plain_text() {
+        let body = r#"{"from":"2026-11-11","to":"2026-12-10","rows":[
+          {"kind":"agent_note","reason":"missing_tool","subject":"a CRM export tool","runs":"1","agents":1,"lastSeen":"2026-12-09T14:02:00Z"},
+          {"kind":"denial","reason":"EGRESS_RULE","subject":"example.com","runs":"2","agents":1,"lastSeen":"2026-12-09T14:02:00Z"}],
+          "totals":{"runs":"3","notes":"2"}}"#;
+        assert_eq!(
+            super::gap_note_lines(body),
+            [
+                "refused the site example.com runs=2 agents=1 last-seen=2026-12-09T14:02:00Z",
+                "The agent said:",
+                "\"a CRM export tool\" (a tool was missing) runs=1 agents=1 last-seen=2026-12-09T14:02:00Z",
+                "total runs=3 notes=2 (2026-11-11 to 2026-12-10)"
+            ]
         );
     }
 

@@ -24,6 +24,7 @@ pub mod ask_person;
 pub mod background;
 pub mod brokers;
 pub mod caller_context;
+pub mod capability_map;
 pub mod card_refresh;
 pub mod catalog;
 pub mod catalog_freeze;

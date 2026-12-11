@@ -79,6 +79,13 @@ pub async fn decide_as(
         ));
     }
     let decision = input.decision;
+    // A site for one task is decided only in Change requests, by an org admin, whoever asks here
+    // (GN-R59).
+    if state.store.is_task_proposal(&request_id.urn) {
+        return Err(OrchestratorError::PermissionDenied(
+            "An org admin decides this in Change requests.".into(),
+        ));
+    }
     // A background job's review gate is decided before anything is recorded: it belongs to a run
     // that has ended, so it never claims or resumes one (BG-R21).
     let review = crate::background::Decision {
@@ -185,6 +192,18 @@ pub async fn decide_as(
             .replace_stored_answer(&request_id.urn, &outcome.to_string())?;
         stored = state.store.get_approval(&request_id.urn)?;
     }
+    after_decision(state, record, decision, stored, stored_kind)
+}
+
+/// Everything after a decision is recorded: which decisions resume the parked run, the one resume
+/// it owns, and the background dispatch. Shared by [`decide_as`] and [`decide_task_park`].
+fn after_decision(
+    state: &AppState,
+    record: ApprovalRecord,
+    decision: &'static str,
+    stored: StoredApproval,
+    stored_kind: String,
+) -> Result<Decided, OrchestratorError> {
     let is_gate = stored_kind == crate::hitl::APPROVAL_KIND_GATE;
     // An outside action's approval belongs to no parked run: it may be recorded under a
     // person's live run, and that run must never be resumed by it (OA-R21, OA-R31).
@@ -293,4 +312,299 @@ pub async fn decide_as(
     });
 
     Ok(Decided { record, stored })
+}
+
+/// Settles the parked approval of a task-only proposal on behalf of the org admin who decided its
+/// row in Change requests (GN-R60, GN-R61). `admin` is the authenticated decider; the approval's
+/// owner (the member who ran the task) is only the key the store looks the approval up by, and the
+/// decision is recorded as the admin's. `allow_written` is whether the host wrote the allow.
+/// Nothing is written to any agent permission.
+pub async fn decide_task_park(
+    state: &AppState,
+    admin: &DeciderCaller,
+    request_id: &str,
+    approve: bool,
+    reason: &str,
+) -> Result<Decided, OrchestratorError> {
+    let owner = state.store.approval_owner_user_id(request_id)?;
+    let id = ResourceId {
+        urn: request_id.to_string(),
+    };
+    let token_id = ResourceId {
+        urn: format!("urn:vam:token:local.vam.dev/acme/{}", uuid_like()),
+    };
+    let decision: &'static str = if approve { "SUBMITTED" } else { "REJECTED" };
+    let response_json =
+        serde_json::json!({ "decision": if approve { "approve" } else { "refuse" } }).to_string();
+    let decided_by = crate::owner::resolved_owner(&admin.user_id).to_string();
+    let record = state.store.decide_approval_for_task_park(
+        &id,
+        &token_id,
+        decision,
+        &admin.principal,
+        &owner,
+        &decided_by,
+        if reason.is_empty() {
+            None
+        } else {
+            Some(reason)
+        },
+        Some(response_json.as_str()),
+        &admin.surface,
+    )?;
+    // The approval is decided and the run is not yet resumed (that is `after_decision`): write the
+    // allow with the row, so the run finds it on its first retry.
+    let now = crate::catalog::unix_timestamp();
+    let (change, target) = state
+        .store
+        .get_change_row(request_id)
+        .ok()
+        .flatten()
+        .map(|r| (r.change, r.target))
+        .unwrap_or_default();
+    let task_answer =
+        |written: bool| task_park_answer(approve, written, &change, &target).to_string();
+    // A settle error is not a lost claim: it is a server error, the claim goes back to pending
+    // (by the caller) and nothing is said about the task. The answer the run reads is written
+    // by the same transaction as the allow, so the two agree.
+    let written = state.store.settle_task_row(
+        request_id,
+        approve,
+        &decided_by,
+        reason,
+        now,
+        Some(&task_answer(true)),
+    )?;
+    if !written {
+        // Claim lost (the run ended): the run reads that nothing was allowed. A failed write
+        // here must not keep the run paused, so it is logged and the run resumes.
+        if let Err(e) = state
+            .store
+            .replace_stored_answer(request_id, &task_answer(false))
+        {
+            tracing::warn!("task-only answer for '{request_id}' not written: {e}");
+        }
+    }
+    let stored = state.store.get_approval(request_id)?;
+    let kind = stored.kind.clone();
+    // The run still resumes, told that nothing was allowed; the caller is told the same (409).
+    let decided = after_decision(state, record, decision, stored, kind)?;
+    if approve && !written {
+        return Err(OrchestratorError::Conflict(format!(
+            "change request '{request_id}' is already decided"
+        )));
+    }
+    Ok(decided)
+}
+
+/// The answer the run reads for a task-only proposal: what the org admin decided, and whether the
+/// host wrote the allow.
+fn task_park_answer(approve: bool, written: bool, change: &str, target: &str) -> serde_json::Value {
+    if approve && written {
+        serde_json::json!({
+            "outcome": "allowed_for_task",
+            "change": change,
+            "target": target,
+            "note": "An org admin allowed this site until the task ends. Try it again now.",
+        })
+    } else if approve {
+        serde_json::json!({
+            "outcome": "failed",
+            "change": change,
+            "target": target,
+            "note": "The task ended before the site could be allowed, so nothing was changed.",
+        })
+    } else {
+        serde_json::json!({
+            "outcome": "refused",
+            "change": change,
+            "target": target,
+            "note": "A person refused this change. Do not propose it again; tell the user what you need instead.",
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::api::auth::ControlPlanePdp;
+    use crate::change_proposal::{plan_args, RunFacts, SCOPE_LASTING, SCOPE_TASK};
+    use crate::manager::SessionManager;
+    use crate::secrets::SecretsVault;
+    use crate::workflow::SqliteWorkflowStore;
+
+    fn app(store: Arc<SqliteWorkflowStore>) -> AppState {
+        let (manager, _rx) = SessionManager::new(
+            store.clone(),
+            Arc::new(vam_core::CidAllocator::default()),
+            Arc::new(|_vm_id, _cid| -> Box<dyn vam_core::Vmm> {
+                unreachable!("this test boots no VM")
+            }),
+        );
+        AppState {
+            store: store.clone(),
+            vault: SecretsVault::for_tests(store),
+            manager,
+            pdp: Arc::new(ControlPlanePdp::new().expect("pdp")),
+            listen_addr: "127.0.0.1:0".to_string(),
+            draining: Arc::new(AtomicBool::new(false)),
+            ready: Arc::new(AtomicBool::new(true)),
+            e2e_mock_scripts: false,
+        }
+    }
+
+    fn caller(user: &str, admin: bool) -> DeciderCaller {
+        DeciderCaller {
+            user_id: user.to_string(),
+            principal: format!("User::\"{user}\""),
+            surface: "api".to_string(),
+            allow_remember: true,
+            users_admin: admin,
+            can_write_drafts: admin,
+        }
+    }
+
+    fn approve() -> DecideInput {
+        DecideInput {
+            decision: "SUBMITTED",
+            remember: None,
+            rejection_reason: String::new(),
+            amended_args_json: None,
+            response_json: Some(r#"{"decision":"approve"}"#.to_string()),
+            expected_revision: None,
+        }
+    }
+
+    fn park(store: &SqliteWorkflowStore, id: &str, run: &str, scope: &str) {
+        let mut planned = plan_args(
+            &serde_json::json!({"change": "ALLOW_HOST", "target": "portal.vendor.com", "reason": ""}),
+        )
+        .expect("plan");
+        planned.scope = scope.to_string();
+        let requested =
+            serde_json::json!({"jig": "vam.change_proposal", "data": planned.card}).to_string();
+        store
+            .record_published_approval_of_kind(
+                id,
+                run,
+                crate::users::LOCAL_USER_ID,
+                &requested,
+                crate::hitl::APPROVAL_KIND_CHANGE_PROPOSAL,
+                vam_spec::outbox::PROPOSE_CHANGE_TOOL,
+            )
+            .expect("park");
+        let facts = RunFacts {
+            requester: crate::users::LOCAL_USER_ID.into(),
+            thread_id: "th".into(),
+        };
+        store
+            .insert_change_proposal(id, run, &facts, "urn:vam:agent:h/o/a", &planned, 1)
+            .expect("proposal");
+    }
+
+    #[tokio::test]
+    async fn approving_a_task_row_that_cannot_settle_answers_conflict_and_writes_no_allow() {
+        let store = Arc::new(SqliteWorkflowStore::in_memory().expect("store"));
+        let run = "urn:vam:run:local.vam.dev/acme/run-race";
+        store
+            .create_run(&ResourceId {
+                urn: run.to_string(),
+            })
+            .expect("run");
+        // The row has no session, as a row whose claim was lost to the run ending settles false.
+        park(&store, "appr-race", run, SCOPE_TASK);
+        assert!(store.claim_task_row("appr-race"));
+        let state = app(store.clone());
+        let admin = DeciderCaller {
+            allow_remember: false,
+            can_write_drafts: false,
+            ..caller("admin", true)
+        };
+        let err = decide_task_park(&state, &admin, "appr-race", true, "")
+            .await
+            .expect_err("the approval cannot be settled");
+        assert!(matches!(err, OrchestratorError::Conflict(_)), "{err:?}");
+        assert!(!store.session_has_task_allow("", "portal.vendor.com"));
+        assert!(store.task_hosts_for_run(run).unwrap().is_empty());
+        let row = store.get_change_row("appr-race").unwrap().unwrap();
+        assert_ne!(row.state, "approved");
+    }
+
+    #[tokio::test]
+    async fn a_task_only_park_is_not_listed_and_cannot_be_decided_from_approvals() {
+        let store = Arc::new(SqliteWorkflowStore::in_memory().expect("store"));
+        for run in [
+            "urn:vam:run:local.vam.dev/acme/run-task",
+            "urn:vam:run:local.vam.dev/acme/run-lasting",
+        ] {
+            store
+                .create_run(&ResourceId {
+                    urn: run.to_string(),
+                })
+                .expect("run");
+        }
+        park(
+            &store,
+            "appr-task",
+            "urn:vam:run:local.vam.dev/acme/run-task",
+            SCOPE_TASK,
+        );
+        park(
+            &store,
+            "appr-lasting",
+            "urn:vam:run:local.vam.dev/acme/run-lasting",
+            SCOPE_LASTING,
+        );
+        store
+            .record_published_approval(
+                "appr-tool",
+                "urn:vam:run:local.vam.dev/acme/run-lasting",
+                crate::users::LOCAL_USER_ID,
+                "{}",
+            )
+            .expect("tool approval");
+        let state = app(store.clone());
+
+        let ids = |rows: Vec<StoredApproval>| -> Vec<String> {
+            rows.into_iter().map(|a| a.request_id).collect()
+        };
+        let listed = ids(store
+            .list_published_approvals_for_owner(crate::users::LOCAL_USER_ID)
+            .unwrap());
+        assert!(!listed.contains(&"appr-task".to_string()), "{listed:?}");
+        assert!(listed.contains(&"appr-lasting".to_string()), "{listed:?}");
+        assert!(listed.contains(&"appr-tool".to_string()), "{listed:?}");
+        let page = ids(store
+            .list_published_approvals_page_for_owner(crate::users::LOCAL_USER_ID, 10, None)
+            .unwrap());
+        assert_eq!(page, listed);
+        // The run's own wait still sees the row.
+        assert!(store
+            .list_published_approvals()
+            .unwrap()
+            .iter()
+            .any(|a| a.request_id == "appr-task"));
+
+        for (user, admin) in [(crate::users::LOCAL_USER_ID, false), ("admin", true)] {
+            let id = ResourceId {
+                urn: "appr-task".to_string(),
+            };
+            let err = decide_as(&state, caller(user, admin), id, approve())
+                .await
+                .expect_err("task-only park is not decided here");
+            assert!(
+                matches!(&err, OrchestratorError::PermissionDenied(m)
+                    if m == "An org admin decides this in Change requests."),
+                "{user}: {err:?}"
+            );
+        }
+        assert!(store
+            .get_approval("appr-task")
+            .expect("still there")
+            .decision
+            .is_none());
+    }
 }

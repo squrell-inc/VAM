@@ -138,9 +138,12 @@ async fn run_react_loop(
         && !crate::instruction::attached_playbooks(inputs).is_empty();
     let allowed_names = match crate::pep::list_advertised_tools().await {
         // `show` only with `human.jig`; the host refuses it otherwise too.
-        Ok(names) => {
-            crate::outbox::allowed_for(names, harness.human.jig, harness.human.propose_change)
-        }
+        Ok(names) => crate::outbox::allowed_for(
+            names,
+            harness.human.jig,
+            harness.human.propose_change,
+            harness.tools.note_gap,
+        ),
         Err(e) => {
             tracing::error!(
                 "Failed to list advertised tools from host PEP; fail-closed to empty allowlist: {}",
@@ -7368,13 +7371,53 @@ mod tests {
                 .map(|t| t.name)
                 .collect()
         };
-        let on = names(crate::outbox::allowed_for(advertised.clone(), true, false));
+        let on = names(crate::outbox::allowed_for(
+            advertised.clone(),
+            true,
+            false,
+            false,
+        ));
         assert!(on.contains(&"post_message".to_string()) && on.contains(&"show".to_string()));
-        let off = names(crate::outbox::allowed_for(advertised, false, false));
+        let off = names(crate::outbox::allowed_for(advertised, false, false, false));
         assert!(off.contains(&"post_message".to_string()) && !off.contains(&"show".to_string()));
         // An agent that denies post_message (not advertised) does not see it.
         let denied = names(vec!["read_file".to_string()]);
         assert!(!denied.contains(&"post_message".to_string()));
+    }
+
+    #[test]
+    fn note_gap_is_offered_only_with_the_lever_on_and_the_host_advertising_it() {
+        let runtime = SkillsRuntime::default();
+        let advertised = vec!["read_file".to_string(), "note_gap".to_string()];
+        let names = |allowed: Vec<String>| -> Vec<String> {
+            rebuild_tools_list(&runtime, &allowed, "", false, Termination::Unset)
+                .into_iter()
+                .map(|t| t.name)
+                .collect()
+        };
+        let on = names(crate::outbox::allowed_for(
+            advertised.clone(),
+            false,
+            false,
+            true,
+        ));
+        assert!(on.contains(&"note_gap".to_string()));
+        let off = names(crate::outbox::allowed_for(advertised, false, false, false));
+        assert!(!off.contains(&"note_gap".to_string()));
+        // Lever on but the host does not advertise it: not offered.
+        let denied = names(crate::outbox::allowed_for(
+            vec!["read_file".to_string()],
+            false,
+            false,
+            true,
+        ));
+        assert!(!denied.contains(&"note_gap".to_string()));
+        let spec = crate::skills::note_gap_tool_spec();
+        assert_eq!(
+            spec.side_effect,
+            vam_spec::v1::SideEffectClass::ReadOnly as i32
+        );
+        assert!(is_host_exec_tool("note_gap", &runtime, ""));
     }
 
     #[test]
