@@ -70,13 +70,13 @@ Proves: `the-status-route-starts-with-the-route-the-run-chose`, `a-run-that-decl
 unit test `ended_run_status_keeps_the_route_line` (new);
 unit tests `status_starts_with_the_last_route`, `route_line_is_kept_under_the_ten_line_cap`,
 `every_route_has_a_status_line` (new)
-Status: pending
+Status: met
 
 **TR-R26** WHEN a run has no `run_routes` row (lever off, or no pick) THE SYSTEM SHALL answer the
 status route exactly as before TR3.
 Proves: `where-are-you-is-answered-without-a-model-call` (unchanged, stays green); unit test
 `status_has_no_route_line_without_a_pick` (new)
-Status: pending
+Status: met
 
 **TR-R27** WHEN the gap-note writer runs for a terminal run (GN-R2) whose last `run_routes` row is
 `decline` THE SYSTEM SHALL add one note with `kind` `declined`, `reason`, `subject` and
@@ -86,7 +86,7 @@ rows for this, never the `why`, the thread or the run's text.
 Proves: `a-run-that-declines-becomes-a-declined-gap-note`, `the-status-route-starts-with-the-route-the-run-chose`
 (decline then do: no note); unit tests `declined_note_only_when_the_last_route_is_decline`,
 `declined_note_has_no_text` (new, `gap_notes/tests.rs`)
-Status: pending
+Status: met
 
 **TR-R28** WHEN an admin calls `GET /v1/node/gap-notes` THE SYSTEM SHALL return `declined` notes as
 ordinary rows grouped by kind, reason and subject (one row per range and agent filter, `runs` the
@@ -95,13 +95,13 @@ number of declining runs), with no other change to the body. `docs/api/openapi.y
 `GapNoteRow.kind` lists it. This is an additive contract change to a published enum, not a new route.
 Contract: docs/api/openapi.yaml `/v1/node/gap-notes` get
 Proves: unit test `two_declining_runs_make_one_row_with_runs_2` (new); `a-run-that-declines-becomes-a-declined-gap-note`
-Status: pending
+Status: met
 
 **TR-R29** WHEN `vam node gap-notes` prints a `declined` row THE SYSTEM SHALL use the fixed
 sentence "declined requests" (then `runs=`, `agents=`, `last-seen=` as for every row).
 Proves: `a-run-that-declines-becomes-a-declined-gap-note` (cli step); unit test
 `gap_sentence_for_declined` (new, `node.rs`)
-Status: pending
+Status: met
 
 **TR-R30** WHEN the Squrell App's "What would have helped" tab shows a `declined` row THE SYSTEM
 SHALL show the fixed sentence "Agents declined N requests" ("1 request" for one), N the row's
@@ -115,7 +115,7 @@ Status: pending
 `lines` description in `docs/api/openapi.yaml`, and note the status line and the `declined` note in
 the `choose_route` section of `docs/src/content/docs/runtime/tools.md`.
 Unproven: docs; checked by `vam-e2e check` and the spec review.
-Status: pending
+Status: met
 
 ## Scenarios (proposed, `e2e/scenarios/`, all `needs: process`, mock model)
 

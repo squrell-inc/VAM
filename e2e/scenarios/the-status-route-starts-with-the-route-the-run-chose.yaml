@@ -29,5 +29,4 @@ mock:
     reply: { toolCall: { name: choose_route, args: { route: decline, why: why-marker-8 } } }
   - when: { step: swap }
     reply: { text: "Triage missing." }
-status: pending
-expectFail: { step: then.1, class: product }
+status: active
