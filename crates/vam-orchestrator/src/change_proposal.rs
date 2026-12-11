@@ -53,8 +53,35 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
         "ALTER TABLE change_proposals ADD COLUMN source TEXT NOT NULL DEFAULT 'proposal'",
         [],
     );
+    // `lasting` (a draft rule on approval) or `task` (an allow for one run, GN-R58). Internal:
+    // no route serves it.
+    let _ = connection.execute(
+        "ALTER TABLE change_proposals ADD COLUMN scope TEXT NOT NULL DEFAULT 'lasting'",
+        [],
+    );
+    // The hosts an org admin allowed one session to reach (GN-R60). Read by the egress gate.
+    connection.execute_batch(
+        "
+        CREATE TABLE IF NOT EXISTS session_egress_allows (
+            session_id TEXT NOT NULL,
+            host TEXT NOT NULL,
+            decided_by TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            UNIQUE(session_id, host)
+        );
+        ",
+    )?;
     Ok(())
 }
+
+/// A proposal whose approval writes a draft rule (every change, and a host the skills declare).
+pub const SCOPE_LASTING: &str = "lasting";
+/// A proposal for a public site no skill declares: allowed for this task only (GN5).
+pub const SCOPE_TASK: &str = "task";
+
+/// Why a task row closed with no answer from an org admin (GN-R64).
+pub const TASK_ENDED_REASON: &str =
+    "The task ended before an org admin answered, so nothing was allowed.";
 
 /// States of a stored proposal (the `ChangeProposalState` names, lower case).
 pub const STATE_PENDING: &str = "pending";
@@ -468,12 +495,37 @@ impl SqliteWorkflowStore {
         planned: &Planned,
         now: i64,
     ) -> Result<(), OrchestratorError> {
+        self.insert_change_proposal_for_session(
+            proposal_id,
+            run_id,
+            facts,
+            agent_urn,
+            planned,
+            now,
+            "",
+        )
+    }
+
+    /// [`Self::insert_change_proposal`] with the parking session written by the same statement, so
+    /// no reader sees the row with an empty `session_id`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_change_proposal_for_session(
+        &self,
+        proposal_id: &str,
+        run_id: &str,
+        facts: &RunFacts,
+        agent_urn: &str,
+        planned: &Planned,
+        now: i64,
+        session_id: &str,
+    ) -> Result<(), OrchestratorError> {
         let conn = self.proposals_conn()?;
         conn.execute(
             "INSERT OR IGNORE INTO change_proposals
                (proposal_id, run_id, thread_id, agent_urn, change, target, reason, state,
-                requester_user_id, routed_to, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'self', ?10)",
+                requester_user_id, routed_to, created_at, scope, session_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9,
+                     CASE WHEN ?11 = 'task' THEN 'org_admin' ELSE 'self' END, ?10, ?11, ?12)",
             params![
                 proposal_id,
                 run_id,
@@ -484,7 +536,9 @@ impl SqliteWorkflowStore {
                 planned.reason,
                 STATE_PENDING,
                 facts.requester,
-                now
+                now,
+                planned.scope,
+                session_id
             ],
         )?;
         Ok(())
@@ -595,11 +649,13 @@ pub struct ChangeRow {
     pub source: String,
     /// The run the proposal or the refusal came from (empty for a refusal before any run).
     pub run_id: String,
+    /// [`SCOPE_LASTING`] or [`SCOPE_TASK`]. Never served; it words the card.
+    pub scope: String,
 }
 
 const ROW_COLS: &str = "proposal_id, thread_id, agent_urn, change, target, reason, state, \
     requester_user_id, routed_to, session_id, decided_by, decision_reason, created_at, decided_at, \
-    source, run_id";
+    source, run_id, scope";
 
 fn map_change_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ChangeRow> {
     Ok(ChangeRow {
@@ -619,6 +675,7 @@ fn map_change_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ChangeRow> {
         decided_at: r.get(13)?,
         source: r.get(14)?,
         run_id: r.get(15)?,
+        scope: r.get(16)?,
     })
 }
 
@@ -651,16 +708,6 @@ pub(crate) fn may_decide(
 }
 
 impl SqliteWorkflowStore {
-    /// Records the session that parked a proposal (the tool catalog its ALLOW_TOOL names).
-    pub fn set_proposal_session(&self, proposal_id: &str, session_id: &str) {
-        if let Ok(conn) = self.proposals_conn() {
-            let _ = conn.execute(
-                "UPDATE change_proposals SET session_id = ?2 WHERE proposal_id = ?1",
-                params![proposal_id, session_id],
-            );
-        }
-    }
-
     pub fn get_change_row(
         &self,
         proposal_id: &str,
@@ -711,7 +758,7 @@ impl SqliteWorkflowStore {
         let conn = self.proposals_conn()?;
         let mut stmt = conn.prepare(&format!(
             "SELECT {ROW_COLS} FROM change_proposals
-             WHERE requester_user_id = ?1
+             WHERE requester_user_id = ?1 AND scope != 'task'
                AND (?2 IS NULL OR created_at < ?2 OR (created_at = ?2 AND proposal_id < ?3))
              ORDER BY created_at DESC, proposal_id DESC"
         ))?;
@@ -831,6 +878,251 @@ impl SqliteWorkflowStore {
     }
 }
 
+const TERMINAL_RUN_STATES_SQL: &str =
+    "'SUCCEEDED','FAILED','CANCELLED','TIMED_OUT','EXPIRED','REJECTED'";
+
+/// GN-R64: in the transaction that ends `run_id`, drops the run's task-only allows and closes
+/// its unanswered task rows as `failed`, with no decider.
+pub(crate) fn close_task_rows_for_run(
+    conn: &Connection,
+    run_id: &str,
+    now: i64,
+) -> Result<(), OrchestratorError> {
+    conn.execute(
+        "DELETE FROM session_egress_allows WHERE EXISTS (
+             SELECT 1 FROM change_proposals p
+             WHERE p.run_id = ?1 AND p.scope = 'task' AND p.state = 'approved'
+               AND p.session_id = session_egress_allows.session_id
+               AND p.target = session_egress_allows.host)",
+        params![run_id],
+    )?;
+    conn.execute(
+        "UPDATE change_proposals
+         SET state = 'failed', decided_by = '', decision_reason = ?3, decided_at = ?2
+         WHERE run_id = ?1 AND scope = 'task' AND state IN ('pending', 'deciding')",
+        params![run_id, now, TASK_ENDED_REASON],
+    )?;
+    Ok(())
+}
+
+impl SqliteWorkflowStore {
+    /// Closes a claimed task row as `failed` with no decider (its approval was no longer open).
+    pub fn fail_task_row(&self, proposal_id: &str, reason: &str) {
+        if let Ok(conn) = self.proposals_conn() {
+            let _ = conn.execute(
+                "UPDATE change_proposals
+                 SET state = 'failed', decided_by = '', decision_reason = ?2, decided_at = ?3
+                 WHERE proposal_id = ?1 AND state IN ('pending', 'deciding') AND scope = 'task'",
+                params![proposal_id, reason, crate::catalog::unix_timestamp()],
+            );
+        }
+    }
+
+    /// GN-R67: `ALLOW_HOST` rows sent to someone for one requester and agent in the last 24
+    /// hours (task-only proposals and denial-card asks together) stop at the daily cap.
+    pub fn check_host_ask_cap(
+        &self,
+        requester: &str,
+        agent_urn: &str,
+        now: i64,
+    ) -> Result<(), String> {
+        let n = self
+            .host_asks_sent(requester, agent_urn, now)
+            .map_err(|_| "propose_change is unavailable right now.".to_string())?;
+        if n >= crate::denial_fix::HOST_REQUESTS_PER_DAY {
+            return Err(
+                "propose_change: rate limited. Too many site requests for this agent in the last 24 hours; try again later."
+                    .to_string(),
+            );
+        }
+        Ok(())
+    }
+
+    /// `ALLOW_HOST` rows of the requester for the agent sent in the last 24 hours: the fix on a
+    /// denial's card and task-only proposals.
+    pub(crate) fn host_asks_sent(
+        &self,
+        requester: &str,
+        agent_urn: &str,
+        now: i64,
+    ) -> Result<i64, OrchestratorError> {
+        let conn = self.proposals_conn()?;
+        Ok(conn.query_row(
+            "SELECT COUNT(*) FROM change_proposals
+             WHERE requester_user_id = ?1 AND agent_urn = ?2 AND change = 'ALLOW_HOST'
+               AND (source = 'denial' OR scope = 'task') AND routed_to != 'self'
+               AND created_at >= ?3",
+            params![requester, agent_urn, now - crate::denial_fix::DEDUPE_SECS],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Whether `proposal_id` is the parked approval of a task-only proposal (GN-R59).
+    pub fn is_task_proposal(&self, proposal_id: &str) -> bool {
+        self.proposals_conn()
+            .ok()
+            .and_then(|conn| {
+                conn.query_row(
+                    "SELECT 1 FROM change_proposals WHERE proposal_id = ?1 AND scope = 'task'",
+                    params![proposal_id],
+                    |_| Ok(()),
+                )
+                .optional()
+                .ok()
+                .flatten()
+            })
+            .is_some()
+    }
+
+    /// Whether an org admin allowed `host` (exact) for the session. Fails closed.
+    pub fn session_has_task_allow(&self, session_id: &str, host: &str) -> bool {
+        let host = normalize_host(host);
+        self.proposals_conn().is_ok_and(|conn| {
+            conn.query_row(
+                "SELECT 1 FROM session_egress_allows WHERE session_id = ?1 AND host = ?2",
+                params![session_id, host],
+                |_| Ok(()),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .is_some()
+        })
+    }
+
+    /// The hosts allowed for a session now.
+    pub fn session_task_hosts(&self, session_id: &str) -> Vec<String> {
+        let Ok(conn) = self.proposals_conn() else {
+            return Vec::new();
+        };
+        let Ok(mut stmt) =
+            conn.prepare("SELECT host FROM session_egress_allows WHERE session_id = ?1")
+        else {
+            return Vec::new();
+        };
+        stmt.query_map(params![session_id], |r| r.get::<_, String>(0))
+            .map(|rows| rows.flatten().collect())
+            .unwrap_or_default()
+    }
+
+    /// GN-R64: the session ended, so every allow of it goes.
+    pub fn drop_session_egress_allows(&self, session_id: &str) {
+        if let Ok(conn) = self.proposals_conn() {
+            let _ = conn.execute(
+                "DELETE FROM session_egress_allows WHERE session_id = ?1",
+                params![session_id],
+            );
+        }
+    }
+
+    /// GN-R68: the hosts an org admin approved for the run, `(host, decided_by)`, sorted by host.
+    pub fn task_hosts_for_run(&self, run_id: &str) -> Vec<(String, String)> {
+        let Ok(conn) = self.proposals_conn() else {
+            return Vec::new();
+        };
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT target, decided_by FROM change_proposals
+             WHERE run_id = ?1 AND scope = 'task' AND state = 'approved' ORDER BY target",
+        ) else {
+            return Vec::new();
+        };
+        stmt.query_map(params![run_id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map(|rows| rows.flatten().collect())
+            .unwrap_or_default()
+    }
+
+    /// Moves a pending task row to `deciding`; false if someone else holds it or it is closed.
+    pub fn claim_task_row(&self, proposal_id: &str) -> bool {
+        self.proposals_conn()
+            .ok()
+            .and_then(|conn| {
+                conn.execute(
+                    "UPDATE change_proposals SET state = 'deciding'
+                     WHERE proposal_id = ?1 AND state = 'pending' AND scope = 'task'",
+                    params![proposal_id],
+                )
+                .ok()
+            })
+            .unwrap_or(0)
+            == 1
+    }
+
+    /// Gives a claimed task row back (the approval could not be decided).
+    pub fn release_task_row(&self, proposal_id: &str) {
+        if let Ok(conn) = self.proposals_conn() {
+            let _ = conn.execute(
+                "UPDATE change_proposals SET state = 'pending'
+                 WHERE proposal_id = ?1 AND state = 'deciding' AND scope = 'task'",
+                params![proposal_id],
+            );
+        }
+    }
+
+    /// Closes a claimed task row as `approved` (writing the allow in the same transaction) or
+    /// `refused`. Returns false when the claim was lost (the run ended meanwhile); then no allow
+    /// is written. Nothing is written to any agent permission.
+    pub fn settle_task_row(
+        &self,
+        proposal_id: &str,
+        approve: bool,
+        decided_by: &str,
+        reason: &str,
+        now: i64,
+    ) -> Result<bool, OrchestratorError> {
+        let conn = self.proposals_conn()?;
+        let tx = conn.unchecked_transaction()?;
+        let changed = tx.execute(
+            "UPDATE change_proposals
+             SET state = ?2, decided_by = ?3, decided_at = ?4, decision_reason = ?5
+             WHERE proposal_id = ?1 AND state = 'deciding' AND scope = 'task'
+               AND (?2 != 'approved' OR session_id != '')",
+            params![
+                proposal_id,
+                if approve {
+                    STATE_APPROVED
+                } else {
+                    STATE_REFUSED
+                },
+                decided_by,
+                now,
+                reason.chars().take(1000).collect::<String>()
+            ],
+        )?;
+        if changed == 1 && approve {
+            tx.execute(
+                "INSERT OR IGNORE INTO session_egress_allows (session_id, host, decided_by, created_at)
+                 SELECT session_id, target, ?2, ?3 FROM change_proposals WHERE proposal_id = ?1",
+                params![proposal_id, decided_by, now],
+            )?;
+        }
+        tx.commit()?;
+        Ok(changed == 1)
+    }
+
+    /// GN-R65, at start: drops the allows of sessions that are `TERMINATED`, `FAILED` or gone, and
+    /// closes the pending task rows whose run is terminal or whose session is gone.
+    pub fn sweep_task_allows(&self, now: i64) -> Result<usize, OrchestratorError> {
+        let conn = self.proposals_conn()?;
+        let dropped = conn.execute(
+            "DELETE FROM session_egress_allows WHERE session_id NOT IN
+               (SELECT session_id FROM sessions WHERE observed_state NOT IN ('TERMINATED','FAILED'))",
+            [],
+        )?;
+        let closed = conn.execute(
+            &format!(
+                "UPDATE change_proposals
+                 SET state = 'failed', decided_by = '', decision_reason = ?2, decided_at = ?1
+                 WHERE scope = 'task' AND state IN ('pending', 'deciding')
+                   AND (run_id NOT IN (SELECT run_id FROM runs WHERE state NOT IN ({TERMINAL_RUN_STATES_SQL}))
+                        OR session_id NOT IN
+                           (SELECT session_id FROM sessions WHERE observed_state NOT IN ('TERMINATED','FAILED')))"
+            ),
+            params![now, TASK_ENDED_REASON],
+        )?;
+        Ok(dropped + closed)
+    }
+}
+
 /// Longest `target`, in bytes. Longer than any connector id, binding, tool name or host (253).
 pub const MAX_TARGET_BYTES: usize = 300;
 
@@ -840,6 +1132,8 @@ pub struct Planned {
     pub change: String,
     pub target: String,
     pub reason: String,
+    /// [`SCOPE_LASTING`] or [`SCOPE_TASK`].
+    pub scope: String,
     /// The `vam.change_proposal` card data.
     pub card: Value,
 }
@@ -917,19 +1211,87 @@ fn template(change: &str, target: &str) -> (String, &'static str, &'static str) 
     }
 }
 
+/// (title, effect, risk) of a task-only host card (GN-R58): host text only.
+fn task_template(target: &str) -> (String, &'static str, &'static str) {
+    (
+        format!("Allow this agent to reach {target} for this task only"),
+        "This agent will reach this site until the task ends. Nothing is saved to its permissions.",
+        "high",
+    )
+}
+
 /// The host-written lines of a stored proposal's card (never the agent's words).
-pub(crate) fn card_for(change: &str, target: &str) -> Value {
-    let (title, effect, risk) = template(change, target);
+pub(crate) fn card_for_scope(change: &str, target: &str, scope: &str) -> Value {
+    let (title, effect, risk) = if scope == SCOPE_TASK {
+        task_template(target)
+    } else {
+        template(change, target)
+    };
     json!({ "title": title, "effect": effect, "risk": risk })
 }
 
+/// The normalized host of a task-only ask, or the tool error (GN-R55).
+pub(crate) fn check_task_host(target: &str) -> Result<String, String> {
+    let host = normalize_host(target);
+    vam_spec::connector_listing::check_public_dns_host("propose_change", &host).map_err(|_| {
+        format!("propose_change: invalid_target: '{target}' is not a public site name, so it cannot be proposed.")
+    })?;
+    Ok(host)
+}
+
+/// Whether the session may be asked for a task-only site (GN-R56): a permissions-mode session
+/// that is not an app session.
+fn task_session_ok(store: &SqliteWorkflowStore, session_id: &str, permissions_mode: bool) -> bool {
+    permissions_mode && store.session_origin(session_id).is_ok_and(|o| o != "app")
+}
+
+/// GN-R57: a host the session can already reach, or one a rule refuses, is not asked.
+fn check_reachability(
+    store: &SqliteWorkflowStore,
+    session_id: &str,
+    agent_urn: &str,
+    host: &str,
+) -> Result<(), String> {
+    use vam_network::EgressAuthorizer;
+    let unavailable = || "propose_change is unavailable right now.".to_string();
+    let refused = || {
+        format!("propose_change: a rule refuses '{host}' for this agent, and a task-only allow cannot override it.")
+    };
+    let app_limit =
+        crate::brokers::app_limit_for_session(store, session_id).map_err(|_| unavailable())?;
+    if app_limit.as_ref().is_some_and(|g| g.forbids_egress(host)) {
+        return Err(refused());
+    }
+    let authorizer = crate::brokers::SessionEgressAuthorizer::build(
+        store,
+        session_id,
+        Some(agent_urn).filter(|u| !u.is_empty()),
+        crate::security::SessionPolicyMode::Permissions,
+        &[],
+    )
+    .with_app_limit(app_limit);
+    match authorizer.authorize(host) {
+        vam_network::EgressAuthorization::Allow { .. } => Err(format!(
+            "propose_change: this agent can already reach '{host}'; nothing to ask."
+        )),
+        vam_network::EgressAuthorization::Deny { rule, .. } => match rule.as_str() {
+            // Only the agent's own default refusal is one a task allow may widen.
+            "agent rule internet:*" | "no egress rule matched" => Ok(()),
+            "egress policy unavailable" | "egress policy error" => Err(unavailable()),
+            _ => Err(refused()),
+        },
+    }
+}
+
 /// Check one `propose_change` call. `Err` is the message the model sees; nothing is written.
+/// `permissions_mode` is whether the session runs under the agent's permissions.
 pub fn plan(
     store: &SqliteWorkflowStore,
     session_id: &str,
     run_id: &str,
     args: &prost_types::Struct,
     now: i64,
+    permissions_mode: bool,
 ) -> Result<Checked, String> {
     if !run_has_propose_change(store, run_id) {
         return Err(format!(
@@ -937,11 +1299,32 @@ pub fn plan(
             vam_spec::outbox::PROPOSE_CHANGE_SWITCH
         ));
     }
-    let planned = plan_args(&crate::playbook_activation::struct_to_json(args))?;
+    let mut planned = plan_args(&crate::playbook_activation::struct_to_json(args))?;
     let (declared, agent_urn) = declared(store, session_id)?;
-    check_declared(&planned.change, &planned.target, &declared)?;
+    let task_host = planned.change == "ALLOW_HOST" && !declared.hosts.contains(&planned.target);
+    if task_host {
+        // An undeclared host: this task only (GN-R55..R57).
+        check_task_host(&planned.target)?;
+        if !task_session_ok(store, session_id, permissions_mode) {
+            return Err(
+                "propose_change: a site for this task can only be asked in an agent's own chat."
+                    .to_string(),
+            );
+        }
+        check_reachability(store, session_id, &agent_urn, &planned.target)?;
+        planned.scope = SCOPE_TASK.to_string();
+        let (title, effect, risk) = task_template(&planned.target);
+        planned.card["title"] = json!(title);
+        planned.card["effect"] = json!(effect);
+        planned.card["risk"] = json!(risk);
+    } else {
+        check_declared(&planned.change, &planned.target, &declared)?;
+    }
     let facts = run_facts(store, run_id);
     store.check_proposal_limits(run_id, &facts, &planned.change, &planned.target, now)?;
+    if task_host {
+        store.check_host_ask_cap(&facts.requester, &agent_urn, now)?;
+    }
     Ok(Checked {
         planned,
         facts,
@@ -1003,6 +1386,7 @@ pub(crate) fn plan_args(args: &Value) -> Result<Planned, String> {
         change: change.to_string(),
         target: target.to_string(),
         reason: reason.to_string(),
+        scope: SCOPE_LASTING.to_string(),
         card,
     })
 }
@@ -1194,6 +1578,7 @@ mod tests {
             decided_at: None,
             source: "proposal".into(),
             run_id: String::new(),
+            scope: SCOPE_LASTING.into(),
         };
         assert!(
             !may_decide(&store, &row, "u2", true),
@@ -1233,5 +1618,206 @@ mod tests {
             (row.state.as_str(), row.routed_to.as_str()),
             (STATE_PENDING, "agent_owner")
         );
+    }
+
+    // ---- GN5: any public site, for this task only ----
+
+    #[test]
+    fn task_host_must_be_a_public_name() {
+        for bad in [
+            "localhost",
+            "10.0.0.5",
+            "0x7f.1",
+            "[::1]",
+            "printer.local",
+            "db.internal",
+            "*.example.com",
+            "example.com:8443",
+            "a/b",
+            &format!("{}.example.com", "a".repeat(250)),
+        ] {
+            let err = check_task_host(bad).unwrap_err();
+            assert!(err.contains("invalid_target"), "{bad}: {err}");
+            assert!(err.contains("is not a public site name"), "{bad}: {err}");
+        }
+        assert_eq!(
+            check_task_host(" Portal.Vendor.com. ").unwrap(),
+            "portal.vendor.com"
+        );
+        assert!(check_task_host("xn--bcher-kva.example").is_ok());
+        assert!(check_task_host("oversize.e2e.test").is_ok());
+    }
+
+    #[test]
+    fn declared_hosts_keep_the_lasting_path() {
+        let d = declared_fixture();
+        let p = plan_args(
+            &json!({"change": "ALLOW_HOST", "target": "API.example.com", "reason": "prices"}),
+        )
+        .unwrap();
+        assert_eq!(p.scope, SCOPE_LASTING);
+        assert!(d.hosts.contains(&p.target));
+        assert!(check_declared(&p.change, &p.target, &d).is_ok());
+        assert_eq!(p.card["title"], "Allow this agent to reach api.example.com");
+        assert_eq!(
+            card_for_scope("ALLOW_HOST", "api.example.com", SCOPE_LASTING)["effect"],
+            "Changes the agent's draft permissions. It takes effect on the next release."
+        );
+        // An undeclared host is not on the lasting path.
+        assert!(check_declared("ALLOW_HOST", "portal.vendor.com", &d).is_err());
+    }
+
+    #[test]
+    fn task_card_names_the_risk() {
+        let card = card_for_scope("ALLOW_HOST", "portal.vendor.com", SCOPE_TASK);
+        assert_eq!(
+            card["title"],
+            "Allow this agent to reach portal.vendor.com for this task only"
+        );
+        assert_eq!(
+            card["effect"],
+            "This agent will reach this site until the task ends. Nothing is saved to its permissions."
+        );
+        assert_eq!(card["risk"], "high");
+    }
+
+    fn task_fixture() -> (SqliteWorkflowStore, RunFacts, Planned) {
+        let store = SqliteWorkflowStore::in_memory().expect("store");
+        let mut planned = plan_args(
+            &json!({"change": "ALLOW_HOST", "target": "portal.vendor.com", "reason": ""}),
+        )
+        .unwrap();
+        planned.scope = SCOPE_TASK.into();
+        let facts = RunFacts {
+            requester: "u1".into(),
+            thread_id: "th_1".into(),
+        };
+        (store, facts, planned)
+    }
+
+    fn park_task(
+        store: &SqliteWorkflowStore,
+        id: &str,
+        run: &str,
+        facts: &RunFacts,
+        planned: &Planned,
+    ) {
+        store
+            .insert_change_proposal_for_session(
+                id,
+                run,
+                facts,
+                "urn:vam:agent:h/o/a",
+                planned,
+                1,
+                "sess-1",
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn approving_a_task_row_writes_no_draft() {
+        let (store, facts, planned) = task_fixture();
+        park_task(&store, "p1", "run-1", &facts, &planned);
+        let row = store.get_change_row("p1").unwrap().unwrap();
+        assert_eq!(
+            (row.routed_to.as_str(), row.scope.as_str()),
+            ("org_admin", SCOPE_TASK)
+        );
+        assert!(store.is_task_proposal("p1"));
+        assert!(!store.session_has_task_allow("sess-1", "portal.vendor.com"));
+        assert!(store.claim_task_row("p1"));
+        assert!(!store.claim_task_row("p1"), "one decider only");
+        assert!(store.settle_task_row("p1", true, "admin", "", 5).unwrap());
+        let row = store.get_change_row("p1").unwrap().unwrap();
+        assert_eq!(
+            (row.state.as_str(), row.decided_by.as_str()),
+            ("approved", "admin")
+        );
+        assert!(store.session_has_task_allow("sess-1", "portal.vendor.com"));
+        assert!(!store.session_has_task_allow("sess-2", "portal.vendor.com"));
+        // The agent's permissions are not written: the agent here does not even exist, and an
+        // ALLOW_HOST decided the lasting way would have had to find its draft.
+        assert_eq!(
+            store.task_hosts_for_run("run-1"),
+            vec![("portal.vendor.com".to_string(), "admin".to_string())]
+        );
+    }
+
+    #[test]
+    fn refusing_a_task_row_allows_nothing_and_starts_the_cooldown() {
+        let (store, facts, planned) = task_fixture();
+        park_task(&store, "p1", "run-1", &facts, &planned);
+        assert!(store.claim_task_row("p1"));
+        assert!(store
+            .settle_task_row("p1", false, "admin", "no", 5)
+            .unwrap());
+        assert!(!store.session_has_task_allow("sess-1", "portal.vendor.com"));
+        assert!(store.task_hosts_for_run("run-1").is_empty());
+        let err = store
+            .check_proposal_limits("run-2", &facts, "ALLOW_HOST", "portal.vendor.com", 10)
+            .unwrap_err();
+        assert!(err.contains("refused"), "{err}");
+    }
+
+    #[test]
+    fn run_end_drops_task_allows_and_closes_pending_rows() {
+        let (store, facts, planned) = task_fixture();
+        park_task(&store, "p1", "run-1", &facts, &planned);
+        assert!(store.claim_task_row("p1"));
+        store.settle_task_row("p1", true, "admin", "", 5).unwrap();
+        let mut second = planned.clone();
+        second.target = "other.vendor.com".into();
+        park_task(&store, "p2", "run-1", &facts, &second);
+        {
+            let conn = store.proposals_conn().unwrap();
+            close_task_rows_for_run(&conn, "run-1", 9).unwrap();
+        }
+        assert!(!store.session_has_task_allow("sess-1", "portal.vendor.com"));
+        let closed = store.get_change_row("p2").unwrap().unwrap();
+        assert_eq!(closed.state, STATE_FAILED);
+        assert_eq!(closed.decided_by, "");
+        assert_eq!(closed.decision_reason, TASK_ENDED_REASON);
+        // The approved row stays approved: the receipt still lists the host.
+        assert_eq!(
+            store.get_change_row("p1").unwrap().unwrap().state,
+            STATE_APPROVED
+        );
+        assert_eq!(store.task_hosts_for_run("run-1").len(), 1);
+    }
+
+    #[test]
+    fn task_host_asks_share_the_daily_host_cap() {
+        let (store, facts, planned) = task_fixture();
+        let agent = "urn:vam:agent:h/o/a";
+        for i in 0..crate::denial_fix::HOST_REQUESTS_PER_DAY {
+            assert!(store.check_host_ask_cap("u1", agent, 100).is_ok(), "{i}");
+            let mut p = planned.clone();
+            p.target = format!("h{i}.vendor.com");
+            let id = format!("p{i}");
+            // Half of them are a denial card's ask, half a task-only proposal.
+            if i % 2 == 0 {
+                store
+                    .insert_change_proposal(&id, "run-1", &facts, agent, &p, 100)
+                    .unwrap();
+            } else {
+                store
+                    .proposals_conn()
+                    .unwrap()
+                    .execute(
+                        "INSERT INTO change_proposals (proposal_id, run_id, agent_urn, change, target,
+                            state, requester_user_id, routed_to, created_at, source)
+                         VALUES (?1, '', ?2, 'ALLOW_HOST', ?3, 'pending', 'u1', 'org_admin', 100, 'denial')",
+                        params![id, agent, p.target],
+                    )
+                    .unwrap();
+            }
+        }
+        let err = store.check_host_ask_cap("u1", agent, 101).unwrap_err();
+        assert!(err.starts_with("propose_change: rate limited"), "{err}");
+        assert!(store.check_host_ask_cap("u2", agent, 101).is_ok());
+        assert!(store
+            .check_host_ask_cap("u1", agent, 100 + crate::denial_fix::DEDUPE_SECS + 1)
+            .is_ok());
     }
 }

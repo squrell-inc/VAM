@@ -1,0 +1,24 @@
+id: a-task-only-site-must-be-a-public-name
+title: A private or internal name cannot be proposed as a site for one task
+description: >
+  The agent proposes a name that is not a public site name. The host answers the call with invalid_target, makes no card and no approval, and the run finishes. An org admin's list of change requests does not hold it.
+tags: [approval, egress]
+needs: process
+given:
+  - { piece: org-admin, as: admin }
+  - agent-with-shell-and-no-internet
+when:
+  - chat: { text: "e2e-step:ask Fetch the metadata", as: admin, harness: { human: { proposeChange: true } } }
+then:
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: invalid_target } }
+  - identity-request: { as: admin, credential: key, method: get, path: "/v1/change-requests?state=all", status: 200, lacks: metadata.google.internal }
+guards:
+  - vam:crates/vam-orchestrator/src/change_proposal.rs
+  - vam:crates/vam-orchestrator/src/security.rs
+mock:
+  - when: { step: ask, toolName: propose_change }
+    reply: { text: That was refused. }
+  - when: { step: ask, stepStart: true }
+    reply: { toolCall: { name: propose_change, args: { change: ALLOW_HOST, target: metadata.google.internal, reason: "the metadata service lists the instance" } } }
+status: active

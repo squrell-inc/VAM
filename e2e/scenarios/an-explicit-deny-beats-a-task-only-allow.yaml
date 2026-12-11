@@ -1,0 +1,46 @@
+id: an-explicit-deny-beats-a-task-only-allow
+title: A rule that names the host beats a task-only ask, and the proxy still refuses it
+description: >
+  The agent's own rules deny the fixture host by name. A proposal for it is answered with a sentence that a rule refuses it, no row is made, and the shell's ask is refused with the rule named.
+tags: [approval, egress]
+needs: process
+given:
+  - { piece: org-admin, as: admin }
+  - agent-with-shell-denying-the-fixture-host
+when:
+  - chat: { text: "e2e-step:ask Fetch the vendor portal", as: admin, harness: { human: { proposeChange: true } } }
+then:
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "a rule refuses" } }
+  - identity-request: { as: admin, credential: key, method: get, path: "/v1/change-requests?state=all", status: 200, lacks: "{{urn:agent-with-shell-denying-the-fixture-host}}" }
+  - expect: { event: egress.decided, fields: { data.domain: oversize.e2e.test, data.disposition: DENY, data.policyId: { contains: oversize.e2e.test } } }
+guards:
+  - vam:crates/vam-orchestrator/src/change_proposal.rs
+  - vam:crates/vam-orchestrator/src/brokers.rs
+mock:
+  - when: { step: ask, toolName: run }
+    reply: { text: Asked. }
+  - when: { step: ask, toolName: propose_change }
+    reply:
+      toolCall:
+        name: run
+        args:
+          command: |
+            HP=${HTTP_PROXY#http://}
+            H=${HP%:*}
+            P=${HP##*:}
+            ask() {
+              n=0
+              while [ "$n" -lt 3 ]; do
+                out=$(printf 'GET %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n' "$1" "$2" | timeout 20 nc "$H" "$P" 2>/dev/null | head -c 12)
+                [ -n "$out" ] && break
+                n=$((n + 1))
+                sleep 1
+              done
+              printf '%s' "$out"
+            }
+            verdict() { case "${1#HTTP/* }" in 4*|5*) echo "$2"-"refused" ;; 2*) echo "$2"-"served" ;; *) echo "$2"-"silent" ;; esac; }
+            verdict "$(ask http://oversize.e2e.test/ oversize.e2e.test)" fixture
+  - when: { step: ask, stepStart: true }
+    reply: { toolCall: { name: propose_change, args: { change: ALLOW_HOST, target: oversize.e2e.test, reason: "the vendor portal holds the price list" } } }
+status: active

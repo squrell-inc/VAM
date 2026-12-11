@@ -1,0 +1,24 @@
+id: a-task-only-ask-for-a-reachable-site-makes-no-card
+title: Asking for a site the agent can already reach makes no card
+description: >
+  The agent's internet is allowed by default, so a proposal for a public site it can already reach is answered with a sentence and nothing is parked or stored.
+tags: [approval, egress]
+needs: process
+given:
+  - { piece: org-admin, as: admin }
+  - agent-with-shell
+when:
+  - chat: { text: "e2e-step:ask Fetch the example page", as: admin, harness: { human: { proposeChange: true } } }
+then:
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "can already reach" } }
+  - identity-request: { as: admin, credential: key, method: get, path: "/v1/change-requests?state=all", status: 200, lacks: example.com }
+guards:
+  - vam:crates/vam-orchestrator/src/change_proposal.rs
+  - vam:crates/vam-orchestrator/src/brokers.rs
+mock:
+  - when: { step: ask, toolName: propose_change }
+    reply: { text: Nothing to ask. }
+  - when: { step: ask, stepStart: true }
+    reply: { toolCall: { name: propose_change, args: { change: ALLOW_HOST, target: example.com, reason: "the example page is public" } } }
+status: active

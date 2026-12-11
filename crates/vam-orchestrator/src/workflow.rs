@@ -19,6 +19,11 @@ use vam_spec::v1::{
 };
 use vam_spec::validation::Validate;
 
+/// A site allowed for one task is decided only in Change requests, so its parked approval is in
+/// no person's approvals list (GN-R59). The run's own wait and resume read the row directly.
+const HIDDEN_TASK_PARK: &str = "NOT EXISTS (SELECT 1 FROM change_proposals p
+    WHERE p.proposal_id = approvals.request_id AND p.scope = 'task')";
+
 const APPROVAL_SELECT: &str = "
             SELECT request_id, run_id, step_id, attempt_id, session_id, tool_name,
                     approval_message, requested_args_json, amendable_schema_json, args_digest,
@@ -1218,6 +1223,7 @@ impl SqliteWorkflowStore {
                 "{APPROVAL_SELECT}
                  FROM approvals
                  WHERE decision IS NULL AND published = 1 AND owner_user_id = ?1
+                   AND {HIDDEN_TASK_PARK}
                  ORDER BY created_at ASC"
             )
         } else {
@@ -1264,6 +1270,7 @@ impl SqliteWorkflowStore {
             "{APPROVAL_SELECT}
              FROM approvals
              WHERE decision IS NULL AND published = 1 AND owner_user_id = ?1
+               AND {HIDDEN_TASK_PARK}
                AND (?4 OR created_at > ?2 OR (created_at = ?2 AND request_id > ?3))
              ORDER BY created_at ASC, request_id ASC LIMIT ?5"
         );
@@ -1377,6 +1384,68 @@ impl SqliteWorkflowStore {
         response_json: Option<&str>,
         surface: &str,
     ) -> Result<ApprovalRecord, OrchestratorError> {
+        self.decide_approval_inner(
+            request_id,
+            token_id,
+            decision,
+            reviewer_principal,
+            caller_user_id,
+            caller_user_id,
+            rejection_reason,
+            amended_args_json,
+            expected_revision,
+            response_json,
+            surface,
+        )
+    }
+
+    /// Records an org admin's decision on the parked approval of a task-only proposal (GN-R60).
+    /// The approval is looked up and its approver checked as its owner (`owner_user_id`, the member
+    /// who ran the task); the decision is recorded as `decided_by`. The caller (the change-requests
+    /// route) has already checked that `decided_by` may decide the row.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn decide_approval_for_task_park(
+        &self,
+        request_id: &ResourceId,
+        token_id: &ResourceId,
+        decision: &str,
+        reviewer_principal: &str,
+        owner_user_id: &str,
+        decided_by: &str,
+        rejection_reason: Option<&str>,
+        response_json: Option<&str>,
+        surface: &str,
+    ) -> Result<ApprovalRecord, OrchestratorError> {
+        self.decide_approval_inner(
+            request_id,
+            token_id,
+            decision,
+            reviewer_principal,
+            owner_user_id,
+            decided_by,
+            rejection_reason,
+            None,
+            None,
+            response_json,
+            surface,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn decide_approval_inner(
+        &self,
+        request_id: &ResourceId,
+        token_id: &ResourceId,
+        decision: &str,
+        reviewer_principal: &str,
+        lookup_user_id: &str,
+        caller_user_id: &str,
+        rejection_reason: Option<&str>,
+        amended_args_json: Option<&str>,
+        expected_revision: Option<i64>,
+        response_json: Option<&str>,
+        surface: &str,
+    ) -> Result<ApprovalRecord, OrchestratorError> {
         if !matches!(
             decision,
             "APPROVED" | "AMENDED" | "REJECTED" | "SUBMITTED" | crate::hitl::DECISION_RECONNECTED
@@ -1385,11 +1454,11 @@ impl SqliteWorkflowStore {
                 "approval decisions must be APPROVED, AMENDED, REJECTED, or SUBMITTED".to_string(),
             ));
         }
-        let stored = self.get_approval_for_owner(&request_id.urn, caller_user_id)?;
+        let stored = self.get_approval_for_owner(&request_id.urn, lookup_user_id)?;
         if !stored.published {
             return Err(OrchestratorError::ApprovalNotFound(request_id.urn.clone()));
         }
-        if !HitlApprover::parse(&stored.approver_user_id).allows_decider(caller_user_id) {
+        if !HitlApprover::parse(&stored.approver_user_id).allows_decider(lookup_user_id) {
             return Err(OrchestratorError::PermissionDenied(
                 "caller is not the selected HITL approver".into(),
             ));
