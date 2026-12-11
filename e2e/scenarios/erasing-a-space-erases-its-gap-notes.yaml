@@ -1,0 +1,48 @@
+id: erasing-a-space-erases-its-gap-notes
+title: Erasing a Space erases the gap notes its runs left
+description: >
+  An App run in a Space is refused a public host its agent was never granted. The admin sees the gap note for
+  that agent. The App key deletes the Space and the same read shows no row for that host.
+tags: [apps, egress]
+needs: process
+given:
+  - { piece: org-admin, as: admin }
+  - org-publisher
+  - agent-with-shell-and-no-internet
+  - shared-app-shell-no-internet
+when:
+  - identity-request: { as: shared-app-shell-no-internet, credential: app-key, method: post, path: "/v1/apps/{{app:shared-app-shell-no-internet}}/spaces", status: 201, body: { ref: c }, remember: { field: spaceId, as: sp } }
+  - chat: { text: "e2e-step:probe Ask for two hosts", app: shared-app-shell-no-internet, space: "{{sp}}", wait: true }
+  - identity-request: { as: admin, credential: key, method: get, path: "/v1/node/gap-notes?agent={{urn:agent-with-shell-and-no-internet}}", status: 200, contains: '"subject":"example.com"' }
+  - identity-request: { as: shared-app-shell-no-internet, credential: app-key, method: delete, path: "/v1/apps/{{app:shared-app-shell-no-internet}}/spaces/{{sp}}", status: 200 }
+then:
+  - identity-request: { as: admin, credential: key, method: get, path: "/v1/node/gap-notes?agent={{urn:agent-with-shell-and-no-internet}}", status: 200, lacks: example.com, fields: { totals.notes: "0" } }
+guards:
+  - vam:crates/vam-orchestrator/src/gap_notes.rs
+  - vam:crates/vam-orchestrator/src/app_retention.rs
+mock:
+  - when: { step: probe, afterTool: run }
+    reply: { text: Asked. }
+  - when: { step: probe }
+    reply:
+      toolCall:
+        name: run
+        args:
+          command: |
+            HP=${HTTP_PROXY#http://}
+            H=${HP%:*}
+            P=${HP##*:}
+            ask() {
+              n=0
+              while [ "$n" -lt 3 ]; do
+                out=$(printf 'GET %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n' "$1" "$2" | timeout 20 nc "$H" "$P" 2>/dev/null | head -c 12)
+                [ -n "$out" ] && break
+                n=$((n + 1))
+                sleep 1
+              done
+              printf '%s' "$out"
+            }
+            verdict() { case "${1#HTTP/* }" in 4*|5*) echo "$2"-"refused" ;; 2*) echo "$2"-"served" ;; *) echo "$2"-"silent" ;; esac; }
+            verdict "$(ask http://169.254.169.254/latest/meta-data/ 169.254.169.254)" metadata
+            verdict "$(ask http://example.com/ example.com)" ungranted
+status: active

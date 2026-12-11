@@ -88,9 +88,16 @@ pub struct SkillsRuntime {
     /// Skill bodies, keyed by skill id so the order never depends on load order.
     extensions: std::collections::BTreeMap<String, String>,
     tools: Vec<ToolSpec>,
+    /// The skill's name (its connection, for an MCP skill) for each tool it registered.
+    tool_skill: std::collections::HashMap<String, String>,
 }
 
 impl SkillsRuntime {
+    /// The name of the skill that registered `tool_name`.
+    pub fn skill_name_of_tool(&self, tool_name: &str) -> Option<String> {
+        self.tool_skill.get(tool_name).cloned()
+    }
+
     pub fn extensions_text(&self) -> String {
         self.extensions
             .values()
@@ -1082,6 +1089,12 @@ fn load_at(runtime: &mut SkillsRuntime, skill_id: &str, mount: &Path) -> Result<
     runtime
         .extensions
         .insert(skill_id.to_string(), body.clone());
+    let skill_name = catalog_metadata(&dir, skill_id).0;
+    for tool in &manifest_tools {
+        runtime
+            .tool_skill
+            .insert(tool.name.clone(), skill_name.clone());
+    }
     runtime.tools.extend(manifest_tools);
     // Sorted so the tool list is the same whatever order skills were loaded in,
     // including after a resume (stable prompt prefix).

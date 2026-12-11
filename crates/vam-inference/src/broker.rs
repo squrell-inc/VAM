@@ -609,8 +609,17 @@ impl InferenceBrokerServer {
         let mut req = InferenceRequest::decode(payload.as_ref())
             .map_err(|e| VamInferenceError::Serialization(e.to_string()))?;
 
-        // 1a. Image parts come from the untrusted guest: every one is checked before the
-        // provider is called or the budget charged (read-anything RA-R24).
+        // 1a. Defense-in-depth: intersect guest tools with host-advertised names. A deferred
+        // tool is filtered exactly like the others (TS-R16).
+        if let Some(ref provider) = advertised_tools {
+            let allowed: std::collections::HashSet<String> =
+                provider.advertised_tool_names().into_iter().collect();
+            req.tools.retain(|t| allowed.contains(&t.name));
+        }
+
+        // 1b. Image parts and tool references come from the untrusted guest: every one is
+        // checked before the provider is called or the budget charged (read-anything RA-R24,
+        // tool search TS-R16). The references are checked against the tools left by 1a.
         if let Err(e) = crate::image_check::check_parts(&req.messages) {
             Self::send_error(
                 correlation_id,
@@ -621,14 +630,17 @@ impl InferenceBrokerServer {
             .await;
             return Ok(());
         }
-        let had_images = req.messages.iter().any(|m| !m.images.is_empty());
-
-        // 1b. Defense-in-depth: intersect guest tools with host-advertised names
-        if let Some(ref provider) = advertised_tools {
-            let allowed: std::collections::HashSet<String> =
-                provider.advertised_tool_names().into_iter().collect();
-            req.tools.retain(|t| allowed.contains(&t.name));
+        if let Err(e) = vam_spec::tool_defer::check_references(&req.messages, &req.tools) {
+            Self::send_error(
+                correlation_id,
+                VamErrorCode::InvalidArgument,
+                &format!("{}: {e}", vam_spec::tool_defer::TOOL_REFERENCES_INVALID),
+                &tx,
+            )
+            .await;
+            return Ok(());
         }
+        let had_images = req.messages.iter().any(|m| !m.images.is_empty());
 
         // 2. Pre-flight budget check
         if let Err(e) = budget.check_preflight() {
@@ -1304,6 +1316,7 @@ mod tests {
                 tool_calls: vec![],
                 tool_call_id: String::new(),
                 images: Vec::new(),
+                tool_references: Vec::new(),
             }],
             tools: vec![],
             context_hint: None,
@@ -1379,6 +1392,7 @@ mod tests {
                 tool_calls: vec![],
                 tool_call_id: String::new(),
                 images: Vec::new(),
+                tool_references: Vec::new(),
             }],
             tools: vec![],
             context_hint: None,
@@ -1516,6 +1530,7 @@ mod tests {
                     tool_calls: vec![],
                     tool_call_id: String::new(),
                     images: Vec::new(),
+                    tool_references: Vec::new(),
                 },
                 ChatMessage {
                     role: "user".to_string(),
@@ -1523,6 +1538,7 @@ mod tests {
                     tool_calls: vec![],
                     tool_call_id: String::new(),
                     images: Vec::new(),
+                    tool_references: Vec::new(),
                 },
             ],
             tools: tools
@@ -1558,6 +1574,123 @@ mod tests {
                 return observer.events.lock().unwrap().clone();
             }
         }
+    }
+
+    /// Sends a request with `tool_references` on its messages through a broker that advertises
+    /// `echo` only; returns the error the guest got, if any.
+    async fn reference_error(
+        messages: Vec<ChatMessage>,
+        tools: Vec<(&str, bool)>,
+    ) -> Option<String> {
+        let dir = tempdir().unwrap();
+        let sock_path = dir.path().join("r.sock");
+        let listener = UnixListener::bind(&sock_path).unwrap();
+        let server = Arc::new(InferenceBrokerServer::with_advertised_tools(
+            Arc::new(ModelCatalog::new()),
+            Arc::new(SessionBudget::new(None)),
+            Arc::new(SimpleSecretLookup::new()),
+            Some(Arc::new(OnlyEcho)),
+        ));
+        tokio::spawn(async move {
+            if let Ok((stream, _)) = listener.accept().await {
+                server.handle_connection(stream).await;
+            }
+        });
+        let client = UnixStream::connect(&sock_path).await.unwrap();
+        let (mut reader, mut writer) = tokio::io::split(client);
+        let request = InferenceRequest {
+            model_preference: Some(ModelPreference {
+                provider: "mock".to_string(),
+                model_name: "mock-model".to_string(),
+                temperature: 0.0,
+                top_p: 1.0,
+                max_completion_tokens: 0,
+            }),
+            messages,
+            tools: tools
+                .into_iter()
+                .map(|(name, deferred)| vam_spec::v1::ToolSpec {
+                    name: name.to_string(),
+                    deferred,
+                    ..Default::default()
+                })
+                .collect(),
+            context_hint: None,
+        };
+        let mut payload = Vec::new();
+        request.encode(&mut payload).unwrap();
+        for f in split_payload(&payload, 11, FrameType::StreamInference) {
+            f.write_to(&mut writer).await.unwrap();
+        }
+        let mut error = None;
+        loop {
+            let f = Frame::read_from(&mut reader).await.unwrap();
+            let chunk = StreamChunk::decode(&f.payload).unwrap();
+            if !chunk.payload.is_empty() {
+                if let Ok(resp) = InferenceResponseChunk::decode(chunk.payload.as_ref()) {
+                    if let Some(err) = resp.error {
+                        error = Some(err.message);
+                    }
+                }
+            }
+            if chunk.end_of_message {
+                return error;
+            }
+        }
+    }
+
+    fn result_with(references: &[&str]) -> ChatMessage {
+        ChatMessage {
+            role: "tool".to_string(),
+            content: "loaded".to_string(),
+            tool_call_id: "c1".to_string(),
+            tool_references: references.iter().map(|r| r.to_string()).collect(),
+            ..Default::default()
+        }
+    }
+
+    fn user_says(text: &str) -> ChatMessage {
+        ChatMessage {
+            role: "user".to_string(),
+            content: text.to_string(),
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn unknown_tool_reference_is_refused() {
+        // A name no tool of the request has.
+        let messages = vec![user_says("hi"), result_with(&["ghost"])];
+        let error = reference_error(messages, vec![("echo", false)])
+            .await
+            .expect("refused");
+        assert!(error.starts_with("tool_references_invalid"), "{error}");
+        assert!(error.contains("ghost"), "{error}");
+        // A reference on a message that is not a tool result.
+        let mut on_user = user_says("hi");
+        on_user.tool_references = vec!["echo".to_string()];
+        let error = reference_error(vec![on_user], vec![("echo", false)])
+            .await
+            .expect("refused");
+        assert!(error.contains("tool_references"), "{error}");
+        // A name the request does have passes.
+        let messages = vec![user_says("hi"), result_with(&["echo"])];
+        assert_eq!(
+            reference_error(messages, vec![("echo", true), ("other", false)]).await,
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn filtered_out_reference_is_refused() {
+        // `secret_tool` is deferred and not advertised: the filter drops it like any other tool,
+        // so a result that references it names a tool no longer in the request.
+        let messages = vec![user_says("hi"), result_with(&["secret_tool"])];
+        let error = reference_error(messages, vec![("echo", false), ("secret_tool", true)])
+            .await
+            .expect("refused");
+        assert!(error.starts_with("tool_references_invalid"), "{error}");
+        assert!(error.contains("secret_tool"), "{error}");
     }
 
     #[tokio::test]
@@ -1758,6 +1891,7 @@ data: [DONE]\n\n";
                 tool_calls: vec![],
                 tool_call_id: String::new(),
                 images: Vec::new(),
+                tool_references: Vec::new(),
             }],
             tools: vec![],
             context_hint: Some(vam_spec::v1::ContextHint {
@@ -1994,6 +2128,7 @@ data: [DONE]\n\n";
             tool_calls: vec![],
             tool_call_id: String::new(),
             images: Vec::new(),
+            tool_references: Vec::new(),
         }
     }
 
@@ -2108,6 +2243,7 @@ data: [DONE]\n\n";
             }],
             tool_call_id: String::new(),
             images: Vec::new(),
+            tool_references: Vec::new(),
         };
         let tool = ChatMessage {
             role: "tool".to_string(),
@@ -2115,6 +2251,7 @@ data: [DONE]\n\n";
             tool_calls: vec![],
             tool_call_id: "call_1".to_string(),
             images: Vec::new(),
+            tool_references: Vec::new(),
         };
         let second = rig
             .ask(
@@ -2242,6 +2379,7 @@ data: [DONE]\n\n";
                     tool_calls: vec![],
                     tool_call_id: String::new(),
                     images: Vec::new(),
+                    tool_references: Vec::new(),
                 }],
                 &[],
             )
@@ -2264,6 +2402,7 @@ data: [DONE]\n\n";
                     data: vec![1, 2, 3],
                     sha256: "ab".repeat(32),
                 }],
+                tool_references: vec![],
             }],
             tools: vec![
                 vam_spec::v1::ToolSpec {
@@ -2367,6 +2506,7 @@ data: [DONE]\n\n";
                     tool_calls: vec![],
                     tool_call_id: String::new(),
                     images: Vec::new(),
+                    tool_references: Vec::new(),
                 }],
                 tools: vec![],
                 context_hint: None,

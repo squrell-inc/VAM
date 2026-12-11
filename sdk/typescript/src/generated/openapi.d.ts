@@ -1015,6 +1015,79 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/node/gap-notes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read what held agents back
+         * @description The gap notes vamd wrote when runs ended with something held back (a refused tool, site,
+         *     secret, connector or agent that someone could fix, a quota, a loop warning, a loop stop or
+         *     a spent repair budget), grouped by `kind`, `reason` and `subject`. A note counts on the
+         *     UTC day it was written, `from` to `to` inclusive. Rows are sorted by `runs`, then
+         *     `lastSeen`, highest first, at most 200. `agent` keeps only the notes of that agent urn.
+         *     The body names no user. Requires `users:admin` (org admin).
+         *
+         */
+        get: {
+            parameters: {
+                query?: {
+                    /** @description First UTC day. Default 29 days before `to`. */
+                    from?: string;
+                    /** @description Last UTC day. Default today. */
+                    to?: string;
+                    /** @description Only notes of this agent urn. */
+                    agent?: string;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The grouped notes. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["GetNodeGapNotesResponse"];
+                    };
+                };
+                /** @description `invalid_range`: a date that is not YYYY-MM-DD, `from` after `to`, or a range over 92 days. The message starts with `invalid_range`. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Authenticated caller is missing `users:admin`. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/pages": {
         parameters: {
             query?: never;
@@ -13879,6 +13952,50 @@ export interface components {
             totals?: components["schemas"]["ModelUsageTotals"];
             /** Format: int64 */
             unpricedCalls?: number;
+        };
+        GapNoteRow: {
+            /** @enum {string} */
+            kind?: "denial" | "loop_warning" | "loop_stop" | "repair_budget";
+            /** @description The DenialReason name for a denial; empty otherwise. */
+            reason?: string;
+            subject?: string;
+            /** @description The FixChange name of the first note that had one; empty when none did. */
+            fixChange?: string;
+            /**
+             * Format: int64
+             * @description Distinct runs.
+             */
+            runs?: number;
+            /** Format: int64 */
+            hits?: number;
+            /**
+             * Format: int64
+             * @description Distinct agents.
+             */
+            agents?: number;
+            agentUrns?: string[];
+            /** Format: date-time */
+            lastSeen?: string;
+        };
+        GapNoteTotals: {
+            /**
+             * Format: int64
+             * @description Distinct runs with a note in the range.
+             */
+            runs?: number;
+            /**
+             * Format: int64
+             * @description Note rows in the range.
+             */
+            notes?: number;
+        };
+        GetNodeGapNotesResponse: {
+            /** Format: date */
+            from?: string;
+            /** Format: date */
+            to?: string;
+            rows?: components["schemas"]["GapNoteRow"][];
+            totals?: components["schemas"]["GapNoteTotals"];
         };
         /** @description The whole record. `id` is the path; `source` and `allowed` are not sent. */
         PutNodeModelRequest: {

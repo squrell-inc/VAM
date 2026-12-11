@@ -16,6 +16,23 @@ pub static DESCRIPTOR_POOL: Lazy<DescriptorPool> = Lazy::new(|| {
 
 /// Convert any prost message to a canonical JSON string using prost-reflect
 pub fn proto_to_json<T: Message>(proto_name: &str, msg: &T) -> Result<String, String> {
+    proto_to_json_with(proto_name, msg, false)
+}
+
+/// Like [`proto_to_json`], but a field at its default (an empty string, a zero, an empty list)
+/// is written too, so a reader can rely on every key being there.
+pub fn proto_to_json_with_defaults<T: Message>(
+    proto_name: &str,
+    msg: &T,
+) -> Result<String, String> {
+    proto_to_json_with(proto_name, msg, true)
+}
+
+fn proto_to_json_with<T: Message>(
+    proto_name: &str,
+    msg: &T,
+    with_defaults: bool,
+) -> Result<String, String> {
     let desc = DESCRIPTOR_POOL
         .get_message_by_name(proto_name)
         .ok_or_else(|| format!("message '{}' not found in descriptor pool", proto_name))?;
@@ -29,9 +46,16 @@ pub fn proto_to_json<T: Message>(proto_name: &str, msg: &T) -> Result<String, St
 
     let mut out = Vec::new();
     let mut serializer = Serializer::new(&mut out);
-    dynamic
-        .serialize(&mut serializer)
-        .map_err(|e| format!("failed to serialize JSON: {}", e))?;
+    if with_defaults {
+        let options = prost_reflect::SerializeOptions::new().skip_default_fields(false);
+        dynamic
+            .serialize_with_options(&mut serializer, &options)
+            .map_err(|e| format!("failed to serialize JSON: {}", e))?;
+    } else {
+        dynamic
+            .serialize(&mut serializer)
+            .map_err(|e| format!("failed to serialize JSON: {}", e))?;
+    }
 
     let json =
         String::from_utf8(out).map_err(|e| format!("invalid UTF-8 in serialized JSON: {}", e))?;

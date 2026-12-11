@@ -1,0 +1,47 @@
+id: gap-notes-name-no-people-and-only-admins-read-them
+title: Only an org admin reads gap notes, and the body names no person
+description: >
+  A member's run is refused a public host. The member asking for the gap notes gets 403 and no rows; without
+  credentials the answer is 401. The admin reads the row, and the body holds neither the member's user id nor
+  their name.
+tags: [chat, egress, permissions]
+needs: process
+given:
+  - { piece: org-admin, as: admin }
+  - { piece: org-member, as: member }
+  - agent-with-shell-and-no-internet
+when:
+  - identity-request: { as: member, credential: key, path: /v1/me, status: 200, remember: { field: userId, as: mid } }
+  - chat: { text: "e2e-step:probe Ask for two hosts", as: member }
+  - expect: { run: succeeded }
+then:
+  - identity-request: { as: member, credential: key, method: get, path: /v1/node/gap-notes, status: 403, lacks: example.com }
+  - identity-request: { as: admin, credential: key, method: get, path: /v1/node/gap-notes, status: 200, contains: example.com, lacks: "{{mid}}" }
+guards:
+  - vam:crates/vam-orchestrator/src/gap_notes.rs
+mock:
+  - when: { step: probe, afterTool: run }
+    reply: { text: Asked. }
+  - when: { step: probe }
+    reply:
+      toolCall:
+        name: run
+        args:
+          command: |
+            HP=${HTTP_PROXY#http://}
+            H=${HP%:*}
+            P=${HP##*:}
+            ask() {
+              n=0
+              while [ "$n" -lt 3 ]; do
+                out=$(printf 'GET %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n' "$1" "$2" | timeout 20 nc "$H" "$P" 2>/dev/null | head -c 12)
+                [ -n "$out" ] && break
+                n=$((n + 1))
+                sleep 1
+              done
+              printf '%s' "$out"
+            }
+            verdict() { case "${1#HTTP/* }" in 4*|5*) echo "$2"-"refused" ;; 2*) echo "$2"-"served" ;; *) echo "$2"-"silent" ;; esac; }
+            verdict "$(ask http://169.254.169.254/latest/meta-data/ 169.254.169.254)" metadata
+            verdict "$(ask http://example.com/ example.com)" ungranted
+status: active

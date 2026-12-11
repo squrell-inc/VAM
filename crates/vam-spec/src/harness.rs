@@ -36,6 +36,7 @@
 //! | `adapter.toolChoice`, `adapter.effort` | wave 2 (built; sent only when the catalog entry supports them) |
 //! | `adapter.resampleOnInvalid` | wave 3 (built; one resample at 0.7, labelled `resample`) |
 //! | `tools.examples` | wave 3 (built; one `Example:` line on builtins, `task_complete` and the playbook tools) |
+//! | `tools.deferred` | tool search TS1 (built; with 10+ MCP connection tools advertised and `find_tools` allowed, the guest holds them back and `find_tools` loads them) |
 //!
 //! The profiles `open-strong` and `open-small` set some of these, so until
 //! waves 2 and 3 merge they differ from `base` only in `calls.repairBudget`,
@@ -403,6 +404,8 @@ fn rule_for(path: &str) -> Rule {
         // Built in AR-4.8: one fallback to another allowlisted model after the provider's retries fail.
         | "reliability.fallback" => Rule::Free,
         "tools.examples" => Rule::Free,
+        // Built in tool search TS1: with it on, 10+ MCP connection tools are held back and found with `find_tools`.
+        "tools.deferred" => Rule::Free,
         "adapter.thinking" => Rule::OneOf(
             &["drop", "strip", "keep", "off", "catalog"],
             "drop, strip, keep, off or catalog",
@@ -912,7 +915,6 @@ mod tests {
     fn levers_not_built_accept_only_their_default() {
         for (v, name) in [
             (json!({"tools": {"rank": true}}), "tools.rank"),
-            (json!({"tools": {"deferred": true}}), "tools.deferred"),
             (json!({"tools": {"mask": true}}), "tools.mask"),
             (json!({"calls": {"parallel": true}}), "calls.parallel"),
             (
@@ -941,6 +943,47 @@ mod tests {
             .unwrap()
             .overrides
             .is_empty());
+    }
+
+    #[test]
+    fn tools_deferred_is_a_free_switch() {
+        assert!(!Harness::default().tools.deferred);
+        let on = resolve(json!({"tools": {"deferred": true}})).unwrap();
+        assert!(on.harness.tools.deferred);
+        assert_eq!(on.overrides["tools"]["deferred"], json!(true));
+        assert!(
+            on.harness.digest(PROFILE_BASE, BASE_VERSION).unwrap()
+                != Harness::default()
+                    .digest(PROFILE_BASE, BASE_VERSION)
+                    .unwrap()
+        );
+        // The default and an explicit false change nothing.
+        assert!(resolve(json!({"tools": {"deferred": false}}))
+            .unwrap()
+            .overrides
+            .is_empty());
+        assert_eq!(
+            resolve(json!({"tools": {"deferred": "yes"}})).unwrap_err(),
+            HarnessError::BadValue {
+                switch: "tools.deferred".into(),
+                expected: "true or false"
+            }
+        );
+    }
+
+    #[test]
+    fn profiles_keep_tools_deferred_off() {
+        for p in PROFILES {
+            assert!(!p.harness().tools.deferred, "{}", p.name);
+        }
+        // The base digest stays the published one (see `base_digest_is_the_published_one`).
+        let rec = Harness::record(&resolve(json!({})).unwrap()).unwrap();
+        assert_eq!(
+            rec["digest"],
+            Harness::default()
+                .digest(PROFILE_BASE, BASE_VERSION)
+                .unwrap()
+        );
     }
 
     #[test]

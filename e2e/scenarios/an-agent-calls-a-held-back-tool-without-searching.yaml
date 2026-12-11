@@ -1,0 +1,34 @@
+# Proves: TS-R9
+id: an-agent-calls-a-held-back-tool-without-searching
+title: A held-back tool called without a search runs and is offered on the next request
+description: >
+  The model calls a held-back tool by its name without searching first (the mock sends a call to a tool the request did not offer). The call runs through the normal path and the next request offers the tool.
+tags: [chat, connectors]
+needs: process
+given:
+  - org-member
+  - mock-toolbox-server
+  - agent-that-reads-the-toolbox
+when:
+  - connector-connect: { id: box, url: "https://mcp.toolbox.example/mcp", piece: mock-toolbox-server, as: org-member }
+  - identity-request: { as: org-member, credential: key, method: post, path: /v1/mcp/connections/box/refresh, status: 200, body: { approveDrift: true } }
+  - chat: { text: "e2e-step:direct Read the exchange rate", agent: agent-that-reads-the-toolbox, as: org-member, harness: { tools: { deferred: true } } }
+then:
+  - expect: { run: succeeded }
+  - expect: { thread: { role: assistant, contains: "Offered after the call" } }
+  - expect: { mock-requests: { piece: mock-toolbox-server, path: /toolbox/mcp, count: 1, with: "tool=toolbox_get_exchange_rate" } }
+guards:
+  - vam:crates/vam-runtime/src/agent.rs
+  - vam:crates/vam-runtime/src/instruction.rs
+  - vam:crates/vam-orchestrator/src/session.rs
+  - vam:crates/vam-spec/src/harness.rs
+mock:
+  - when: { step: direct, toolName: box__toolbox_get_exchange_rate, offersTool: box__toolbox_get_exchange_rate }
+    reply: { text: Offered after the call. }
+  - when: { step: direct, toolName: box__toolbox_get_exchange_rate }
+    reply: { text: Not offered after the call. }
+  - when: { step: direct, stepStart: true, offersTool: find_tools }
+    reply: { toolCall: { name: box__toolbox_get_exchange_rate, args: {}, unoffered: true } }
+  - when: { step: direct, stepStart: true }
+    reply: { text: No find_tools. }
+status: active

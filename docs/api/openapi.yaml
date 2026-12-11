@@ -541,6 +541,53 @@ paths:
         "403":
           description: Authenticated caller is missing `brokers:admin`.
 
+  /v1/node/gap-notes:
+    get:
+      summary: Read what held agents back
+      description: |
+        The gap notes vamd wrote when runs ended with something held back (a refused tool, site,
+        secret, connector or agent that someone could fix, a quota, a loop warning, a loop stop or
+        a spent repair budget), grouped by `kind`, `reason` and `subject`. A note counts on the
+        UTC day it was written, `from` to `to` inclusive. Rows are sorted by `runs`, then
+        `lastSeen`, highest first, at most 200. `agent` keeps only the notes of that agent urn.
+        The body names no user. Requires `users:admin` (org admin).
+      parameters:
+        - name: from
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+          description: First UTC day. Default 29 days before `to`.
+        - name: to
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+          description: Last UTC day. Default today.
+        - name: agent
+          in: query
+          required: false
+          schema:
+            type: string
+          description: Only notes of this agent urn.
+      responses:
+        "200":
+          description: The grouped notes.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GetNodeGapNotesResponse"
+        "400":
+          description: >-
+            `invalid_range`: a date that is not YYYY-MM-DD, `from` after `to`, or a range over 92
+            days. The message starts with `invalid_range`.
+        "401":
+          description: Missing or invalid bearer token.
+        "403":
+          description: Authenticated caller is missing `users:admin`.
+
   /v1/pages:
     get:
       summary: List the caller's pages
@@ -8033,6 +8080,69 @@ components:
         unpricedCalls:
           type: integer
           format: int64
+
+    GapNoteRow:
+      type: object
+      properties:
+        kind:
+          type: string
+          enum: [denial, loop_warning, loop_stop, repair_budget]
+        reason:
+          type: string
+          description: The DenialReason name for a denial; empty otherwise.
+        subject:
+          type: string
+        fixChange:
+          type: string
+          description: The FixChange name of the first note that had one; empty when none did.
+        runs:
+          type: integer
+          format: int64
+          description: Distinct runs.
+        hits:
+          type: integer
+          format: int64
+        agents:
+          type: integer
+          format: int64
+          description: Distinct agents.
+        agentUrns:
+          type: array
+          maxItems: 5
+          items:
+            type: string
+        lastSeen:
+          type: string
+          format: date-time
+
+    GapNoteTotals:
+      type: object
+      properties:
+        runs:
+          type: integer
+          format: int64
+          description: Distinct runs with a note in the range.
+        notes:
+          type: integer
+          format: int64
+          description: Note rows in the range.
+
+    GetNodeGapNotesResponse:
+      type: object
+      properties:
+        from:
+          type: string
+          format: date
+        to:
+          type: string
+          format: date
+        rows:
+          type: array
+          maxItems: 200
+          items:
+            $ref: "#/components/schemas/GapNoteRow"
+        totals:
+          $ref: "#/components/schemas/GapNoteTotals"
 
     PutNodeModelRequest:
       type: object

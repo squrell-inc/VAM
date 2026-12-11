@@ -55,6 +55,7 @@ pub mod error;
 pub mod events;
 pub mod evidence;
 pub mod first_key;
+pub mod gap_notes;
 pub mod gateway;
 pub mod golden;
 pub mod golden_queue;

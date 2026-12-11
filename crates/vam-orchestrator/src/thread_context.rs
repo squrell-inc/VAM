@@ -138,6 +138,7 @@ fn to_spec(
             .collect(),
         tool_call_id: wire.tool_call_id,
         images,
+        tool_references: wire.tool_references,
     }
 }
 
@@ -387,6 +388,7 @@ mod tests {
             tool_calls: vec![],
             tool_call_id: String::new(),
             images: Vec::new(),
+            tool_references: Vec::new(),
         });
         let mut r = NewRecord::new(kind::MESSAGE, "broker", message_body(&m, None));
         r.run = run.into();
@@ -454,6 +456,36 @@ mod tests {
             .map(|m| m.content)
             .collect();
         assert_eq!(texts, ["remember", "hello", "hi", "again"]);
+    }
+
+    #[test]
+    fn a_host_handed_context_keeps_tool_references() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TreeThreadStore::new(dir.path());
+        let loaded = LogMessage::from_wire(&StoreWire {
+            role: "tool".into(),
+            content: "loaded".into(),
+            tool_calls: vec![],
+            tool_call_id: "c1".into(),
+            images: Vec::new(),
+            tool_references: vec!["box__get_invoice".into()],
+        });
+        let mut record = NewRecord::new(kind::MESSAGE, "broker", message_body(&loaded, None));
+        record.run = "run-1".into();
+        store
+            .append("main", vec![msg("run-1", "user", "hi"), record])
+            .unwrap();
+        let sources: Vec<Box<dyn ContextSource>> =
+            vec![Box::new(ThreadLogSource::new(dir.path(), "main"))];
+        let built = build_context("run-2", &sources).unwrap();
+        assert_eq!(
+            built.context.messages[1].tool_references,
+            ["box__get_invoice"]
+        );
+        assert!(built.context.messages[0].tool_references.is_empty());
+        // The bytes the guest verifies carry the field, and only on the message that has it.
+        let text = String::from_utf8(built.bytes.clone()).unwrap();
+        assert_eq!(text.matches("tool_references").count(), 1);
     }
 
     #[test]

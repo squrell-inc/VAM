@@ -41,6 +41,9 @@ pub struct WireMessage {
     /// send the part again. Absent for a message with no parts.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<WireImage>,
+    /// Tool names a tool result loaded (tool search TS2). Absent for every other message.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_references: Vec<String>,
 }
 
 /// One image part in the wire shape.
@@ -213,6 +216,7 @@ impl ThreadContext {
             tool_calls: vec![],
             tool_call_id: String::new(),
             images: Vec::new(),
+            tool_references: Vec::new(),
         };
         let mut out: Vec<WireMessage> = self
             .blocks
@@ -296,12 +300,16 @@ pub fn tail_digest(tail: &[WireMessage]) -> String {
                 .iter()
                 .map(|c| serde_json::json!({"id": c.id, "name": c.name, "arguments": c.arguments}))
                 .collect();
-            serde_json::json!({
+            let mut value = serde_json::json!({
                 "role": m.role,
                 "content": m.content,
                 "tool_calls": calls,
                 "tool_call_id": m.tool_call_id,
-            })
+            });
+            if !m.tool_references.is_empty() {
+                value["tool_references"] = serde_json::json!(m.tool_references);
+            }
+            value
         })
         .collect();
     sha256_hex(canonical_json(&Value::Array(values)).as_bytes())
@@ -328,6 +336,7 @@ pub fn tool_may_write_files(name: &str) -> bool {
         name,
         "read_file"
             | "view_page"
+            | "find_tools"
             | "glob"
             | "grep"
             | "load_skill"
@@ -359,6 +368,7 @@ mod tests {
             tool_calls: vec![],
             tool_call_id: String::new(),
             images: Vec::new(),
+            tool_references: Vec::new(),
         }
     }
 
@@ -385,6 +395,7 @@ mod tests {
             tool_calls: vec![],
             tool_call_id: id.into(),
             images: Vec::new(),
+            tool_references: Vec::new(),
         }
     }
 

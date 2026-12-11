@@ -695,6 +695,7 @@ impl SqliteWorkflowStore {
             crate::apps::initialize_schema(&connection)?;
             crate::notifications::initialize_schema(&connection)?;
             crate::denials::initialize_schema(&connection)?;
+            crate::gap_notes::initialize_schema(&connection)?;
             crate::change_proposal::initialize_schema(&connection)?;
             crate::delegation::initialize_schema(&connection)?;
             crate::background::initialize_schema(&connection)?;
@@ -1822,6 +1823,8 @@ impl SqliteWorkflowStore {
             .lock()
             .map_err(|_| OrchestratorError::StorageUnavailable)?;
         let transaction = connection.unchecked_transaction()?;
+        // Runs this sweep ended, for their gap notes after the commit.
+        let mut ended_runs: Vec<String> = Vec::new();
         let mut stmt = transaction.prepare(
             "SELECT a.request_id, a.run_id, a.step_id, a.attempt_id, a.session_id, s.workspace_id,
                     COALESCE(a.kind, 'tool_call')
@@ -1915,8 +1918,14 @@ impl SqliteWorkflowStore {
                 [run_id],
             )?;
             expired_out.push(expired_row.clone());
+            ended_runs.push(run_id.to_string());
         }
         transaction.commit()?;
+        drop(connection);
+        // Gap notes (GN-R2): after the commit, with the store unlocked.
+        for run_id in &ended_runs {
+            self.write_gap_notes(run_id);
+        }
         Ok(expired_out)
     }
 
@@ -2235,6 +2244,7 @@ impl SqliteWorkflowStore {
                 |row| row.get(0),
             )
             .optional()?;
+        let mut ended = false;
         let resume = match playbook_state.as_deref() {
             Some(PLAYBOOK_RUN_SUCCEEDED) => {
                 transaction.execute(
@@ -2243,6 +2253,7 @@ impl SqliteWorkflowStore {
                     [&run_id],
                 )?;
                 transaction.execute("DELETE FROM run_reservations WHERE run_id = ?1", [&run_id])?;
+                ended = true;
                 None
             }
             Some(PLAYBOOK_RUN_FAILED) => {
@@ -2252,6 +2263,7 @@ impl SqliteWorkflowStore {
                     [&run_id],
                 )?;
                 transaction.execute("DELETE FROM run_reservations WHERE run_id = ?1", [&run_id])?;
+                ended = true;
                 None
             }
             _ => {
@@ -2280,6 +2292,11 @@ impl SqliteWorkflowStore {
             }
         };
         transaction.commit()?;
+        drop(connection);
+        if ended {
+            // Gap notes (GN-R2): after the commit, with the store unlocked.
+            self.write_gap_notes(&run_id);
+        }
         Ok(resume)
     }
 
