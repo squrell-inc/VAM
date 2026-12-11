@@ -499,6 +499,46 @@ impl FirecrackerVmm {
         self.jail = None;
     }
 
+    /// An adopted handle (built for a process another handle spawned) has no API client of its
+    /// own: connect one to the running Firecracker's API socket, so pause, resume and snapshot
+    /// reach it. A jailed VM's jail is known from its id. No-op once connected.
+    fn attach_adopted(&mut self) -> Result<(), VamCoreError> {
+        if self.instance.is_some() {
+            return Ok(());
+        }
+        let pid = self
+            .adopted_pid
+            .ok_or_else(|| VamCoreError::InvalidConfig("VMM not running".to_string()))?;
+        let exec = PathBuf::from(self.exec_name()?);
+        let (socket, jail_root) = if self.use_jailer {
+            let root = self
+                .jail_dir()
+                .ok_or_else(|| VamCoreError::InvalidConfig("no jail for the VMM".to_string()))?
+                .join("root");
+            (
+                root.join(jail::IN_JAIL_API_SOCKET.trim_start_matches('/')),
+                Some(root),
+            )
+        } else {
+            (self.socket_path.clone(), None)
+        };
+        // The command is never run: the process exists already.
+        let mut instance = Instance::new(
+            socket,
+            jail_root.clone(),
+            None,
+            Some(false),
+            std::process::Command::new("true"),
+            exec,
+        );
+        instance.attach(pid).map_err(VamCoreError::FirecrackerSdk)?;
+        if let Some(root) = jail_root {
+            self.jail = Some(Jail::new(root, self.jail_cfg.uid, self.jail_cfg.gid));
+        }
+        self.instance = Some(instance);
+        Ok(())
+    }
+
     /// Snapshot of a paused jailed VM. Firecracker writes `/mem.snap` and `/vm.state`
     /// inside the jail; then it is killed (nothing may hold those files while root
     /// publishes them) and each is given to root, mode 0644, and linked out to the
@@ -947,6 +987,7 @@ impl Vmm for FirecrackerVmm {
     }
 
     fn pause(&mut self) -> Result<(), VamCoreError> {
+        self.attach_adopted()?;
         let instance = self
             .instance
             .as_mut()
@@ -956,6 +997,7 @@ impl Vmm for FirecrackerVmm {
     }
 
     fn resume(&mut self) -> Result<(), VamCoreError> {
+        self.attach_adopted()?;
         let instance = self
             .instance
             .as_mut()
@@ -969,6 +1011,7 @@ impl Vmm for FirecrackerVmm {
         mem_file_path: &std::path::Path,
         snapshot_path: &std::path::Path,
     ) -> Result<(), VamCoreError> {
+        self.attach_adopted()?;
         if self.use_jailer {
             return self.create_snapshot_jailed(mem_file_path, snapshot_path);
         }
@@ -1342,6 +1385,40 @@ mod tests {
         assert!(start.elapsed() >= Duration::from_millis(200));
         let _ = child.kill();
         let _ = child.wait();
+    }
+
+    /// An adopted handle reaches the running Firecracker through its API socket: pause sends
+    /// `PATCH /vm` there instead of failing with "VMM not running" (SU1 park).
+    #[cfg(unix)]
+    #[test]
+    fn an_adopted_handle_pauses_through_the_api_socket() {
+        use std::io::{Read, Write};
+        let id = format!("adopt-pause-{}", std::process::id());
+        let socket = PathBuf::from(format!("/tmp/vam-fc-{id}.socket"));
+        let _ = fs::remove_file(&socket);
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut conn, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let n = conn.read(&mut buf).unwrap();
+            conn.write_all(b"HTTP/1.1 204 No Content\r\n\r\n").unwrap();
+            String::from_utf8_lossy(&buf[..n]).into_owned()
+        });
+        let mut vmm = FirecrackerVmm::new_adopted(
+            id,
+            PathBuf::from("/nonexistent/firecracker"),
+            PathBuf::from("/nonexistent/jailer"),
+            false,
+            3,
+            u32::MAX,
+        );
+        vmm.pause().expect("pause through the socket");
+        let request = server.join().unwrap();
+        assert!(request.starts_with("PATCH /vm"), "{request}");
+        assert!(request.contains("Paused"), "{request}");
+        // No process to stop: keep teardown away from the made-up pid.
+        vmm.detach();
+        let _ = fs::remove_file(&socket);
     }
 
     #[cfg(unix)]
