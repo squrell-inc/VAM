@@ -153,13 +153,13 @@ SU3 VERIFIED 2026-12-11 (#448, #449). A re-bake reuses the golden key, so `diff_
 **Items** (each cites the requirements it delivers)
 
 - [x] `SU-4.1` pool fill and drain (`manager.rs`, new `warm_pool.rs`, `golden.rs`): the setting; pooled VMs spawned, staged and loaded paused under pre-made session ids with their own slots and golden leases; drain on key change, lower N, shutdown and full node; kill leftovers at start. SU-R31, R34.
-- [ ] `SU-4.2` claim (`api/run_start.rs`, `manager.rs`): atomic take, patch drive, resume, reseed, boot path `warm-pool`, refill; fall back under the same id; dirty-page tracking and identity check with suspend on; docs. SU-R32, R33, R35, R36.
+- [x] `SU-4.2` claim (`api/run_start.rs`, `manager.rs`): atomic take, patch drive, resume, reseed, boot path `warm-pool`, refill; fall back under the same id; dirty-page tracking and identity check with suspend on; docs. SU-R32, R33, R35, R36.
 
 **Waves**
 
 | Wave | Items | Turns green | Repo | Model | Budget | Depends on | Status | PR |
 |---|---|---|---|---|---|---|---|---|
-| A | SU-4.1 | hermetic tests R31, R34 | vam | Sonnet high (VM lifecycle) | 90 min | SU3 PR B merged | [ ] | |
+| A | SU-4.1 | hermetic tests R31, R34 | vam | Sonnet high (VM lifecycle) | 90 min | SU3 PR B merged | [x] | #450 |
 | B | SU-4.2 | `a-run-starts-on-a-warm-pool-vm`; hermetic tests R32, R33, R35; docs R36 | vam | Sonnet high (VM lifecycle) | 90 min | A | [ ] | |
 
 CI lines: A `CI: tests=vam-orchestrator`; B `CI: scenarios=a-run-starts-on-a-warm-pool-vm,two-sessions-restore-from-the-golden-snapshot-at-once lane=yes`.

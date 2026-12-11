@@ -156,6 +156,12 @@ pub trait Vmm: Send + Sync {
         path_on_host: &std::path::Path,
     ) -> Result<(), VamCoreError>;
 
+    /// Jailed: links the host's vsock listeners, bound after the VM was loaded (a warm pool
+    /// claim), into its jail so the guest can reach them once resumed. The default does nothing.
+    fn link_vsock_listeners(&mut self) -> Result<(), VamCoreError> {
+        Ok(())
+    }
+
     /// Rebinds the guest vsock UDS mux path after snapshot load (VM must be paused).
     fn patch_vsock_uds_path(&mut self, uds_path: &std::path::Path) -> Result<(), VamCoreError>;
 
@@ -195,6 +201,13 @@ pub struct MockVmm {
     /// When set, `create_snapshot` calls it once the snapshot is written: a test uses it to make
     /// something happen while the VMM is writing (a user's stop, say).
     pub on_snapshot: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// When set, `load_snapshot` calls it after recording the load (a test binds the guest's
+    /// socket then, where a restore after a killed VM would otherwise find none).
+    pub on_load: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// When set, `patch_data_drive_path` fails with this message (a claim that cannot patch).
+    pub patch_drive_error: Option<String>,
+    /// When set, `resume` records the call and fails with this message (a claim that cannot resume).
+    pub resume_error: Option<String>,
 }
 
 impl Default for MockVmm {
@@ -213,6 +226,9 @@ impl MockVmm {
             snapshot_files: None,
             load_snapshot_error: None,
             on_snapshot: None,
+            patch_drive_error: None,
+            resume_error: None,
+            on_load: None,
         }
     }
 
@@ -225,6 +241,9 @@ impl MockVmm {
             snapshot_files: None,
             load_snapshot_error: None,
             on_snapshot: None,
+            patch_drive_error: None,
+            resume_error: None,
+            on_load: None,
         }
     }
 
@@ -280,6 +299,9 @@ impl Vmm for MockVmm {
 
     fn resume(&mut self) -> Result<(), VamCoreError> {
         self.record("resume");
+        if let Some(err) = &self.resume_error {
+            return Err(VamCoreError::InvalidConfig(err.clone()));
+        }
         Ok(())
     }
 
@@ -371,6 +393,9 @@ impl Vmm for MockVmm {
         if let Some(ref err) = self.load_snapshot_error {
             return Err(VamCoreError::InvalidConfig(err.clone()));
         }
+        if let Some(hook) = &self.on_load {
+            hook();
+        }
         Ok(())
     }
 
@@ -384,11 +409,19 @@ impl Vmm for MockVmm {
             drive_id,
             path_on_host.display()
         ));
+        if let Some(err) = &self.patch_drive_error {
+            return Err(VamCoreError::InvalidConfig(err.clone()));
+        }
         Ok(())
     }
 
     fn patch_vsock_uds_path(&mut self, uds_path: &std::path::Path) -> Result<(), VamCoreError> {
         self.record(&format!("patch_vsock:{}", uds_path.display()));
+        Ok(())
+    }
+
+    fn link_vsock_listeners(&mut self) -> Result<(), VamCoreError> {
+        self.record("link_vsock_listeners");
         Ok(())
     }
 
@@ -1215,11 +1248,24 @@ impl Vmm for FirecrackerVmm {
         Ok(())
     }
 
+    fn link_vsock_listeners(&mut self) -> Result<(), VamCoreError> {
+        if !self.use_jailer {
+            return Ok(());
+        }
+        self.attach_adopted()?;
+        let jail = spawned_jail(&self.jail)?;
+        jail.link_listener_sockets(&self.vsock_uds_path, jail::IN_JAIL_VSOCK)
+            .map_err(jail_err)?;
+        Ok(())
+    }
+
     fn patch_data_drive_path(
         &mut self,
         drive_id: &str,
         path_on_host: &std::path::Path,
     ) -> Result<(), VamCoreError> {
+        // An adopted handle (a warm pool claim) reaches the running VMM and its jail first.
+        self.attach_adopted()?;
         let jail = if self.use_jailer {
             Some(spawned_jail(&self.jail)?.clone())
         } else {
@@ -1506,6 +1552,36 @@ mod tests {
         assert!(request.starts_with("PATCH /vm"), "{request}");
         assert!(request.contains("Paused"), "{request}");
         // No process to stop: keep teardown away from the made-up pid.
+        vmm.detach();
+        let _ = fs::remove_file(&socket);
+    }
+
+    #[test]
+    fn an_adopted_handle_patches_a_drive_through_the_api_socket() {
+        use std::io::{Read, Write};
+        let id = format!("adopt-patch-{}", std::process::id());
+        let socket = PathBuf::from(format!("/tmp/vam-fc-{id}.socket"));
+        let _ = fs::remove_file(&socket);
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut conn, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let n = conn.read(&mut buf).unwrap();
+            conn.write_all(b"HTTP/1.1 204 No Content\r\n\r\n").unwrap();
+            String::from_utf8_lossy(&buf[..n]).into_owned()
+        });
+        let mut vmm = FirecrackerVmm::new_adopted(
+            id,
+            PathBuf::from("/nonexistent/firecracker"),
+            PathBuf::from("/nonexistent/jailer"),
+            false,
+            3,
+            u32::MAX,
+        );
+        vmm.patch_data_drive_path("data0", std::path::Path::new("/tmp/session.ext4"))
+            .expect("patch through the socket");
+        let request = server.join().unwrap();
+        assert!(request.starts_with("PATCH /drives/data0"), "{request}");
         vmm.detach();
         let _ = fs::remove_file(&socket);
     }

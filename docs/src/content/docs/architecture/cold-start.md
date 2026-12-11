@@ -5,6 +5,7 @@ status: shipped
 proves:
   - vm-restores-from-the-golden-snapshot
   - two-sessions-restore-from-the-golden-snapshot-at-once
+  - a-run-starts-on-a-warm-pool-vm
   - crates/vam-orchestrator/src/golden.rs::bake_waits_for_the_real_guest
 ---
 
@@ -87,8 +88,28 @@ session emits `session.booted` with `data.bootPath: suspended`. When that snapsh
 is exactly the one on this page, golden restore or cold. See
 [Playbooks, gates and approvals](/runtime/workflow/#suspend-at-park).
 
+## The warm pool
+
+About 100 ms of a golden restore is spawning the VMM, staging the files and loading the snapshot, and none
+of it depends on the run. With `VAMD_WARM_POOL=N` (N above 0, off by default), a node keeps up to N VMs
+that have done exactly that, so a new run only has to patch in its own workspace drive, resume and reseed.
+
+A pooled VM is loaded from the default golden snapshot and left **paused**. It has no workspace drive
+patched in, no identity and no reseed: nothing of a run is in it. It costs RAM, the guest memory it maps,
+and a slot of the node's CID allocator, each. The pool fills when vamd starts and on the minute tick, and
+gives its VMs up first: a session that finds the node full takes a pooled VM's slot, the pool stops
+refilling for a few minutes, and a new golden snapshot, a lower N or a shutdown drains it. A VM an earlier
+vamd left behind is stopped at start.
+
+A run started through `POST /v1/runs` on the node's default image and size takes one pooled VM and uses its
+session id. The session emits `session.booted` with `data.bootPath: warm-pool`, and one replacement is
+filled in the background. The scenario `a-run-starts-on-a-warm-pool-vm` shows it. When the claim fails (the
+drive patch, the resume or the reseed), the pooled VM is stopped and the same session boots as it would
+without a pool, golden restore or cold; the run does not fail. Follow-ups, App runs and resumes do not
+claim a pooled VM.
+
 ## Not built
 
 - No demand-paged memory (UFFD): `vam-core` and `vamd` never set a UFFD memory backend (the vendored Firecracker client has the type; nothing uses it).
-- No pool of paused, ready sessions: each session restores on demand.
+- No pool for images or sizes other than the node's default, and no automatic pool size: the pool is `VAMD_WARM_POOL` VMs of the default snapshot, for new runs only.
 - No suspend by default: a parked run keeps no snapshot unless the node sets `VAMD_SUSPEND=1`, and a run whose snapshot cannot be used boots as above.
