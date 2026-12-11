@@ -64,11 +64,11 @@ fall-back. Later phases: suspend between runs (SU2), smaller snapshots (SU3), wa
 
 | Wave | Items | Turns green | Repo | Model | Budget | Depends on | Status | PR |
 |---|---|---|---|---|---|---|---|---|
-| 0 | scenarios | — (pending) | vam | Sonnet low | 30 min | — | [x] | |
-| 1 | SU-1.1 | hermetic tests R3, R4, R12, R13 | vam | Sonnet medium | 60 min | 0 | [x] | |
-| 2 | SU-1.2 | hermetic tests R1, R2, R5, R14 | vam | Sonnet high (VM lifecycle) | 90 min | 1 | [x] | |
-| 3 | SU-1.3 | resume and fall-back scenarios; tests R6-R9 | vam | Sonnet high (VM lifecycle) | 90 min | 2, RR1 on main | [x] | |
-| 4 | SU-1.4 + runner steps (remove snapshot folder, `suspend/` empty) | stop scenario (written here); tests R10, R11; docs R15 | vam | Sonnet medium | 60 min | 3 | [x] | |
+| 0 | scenarios | — (pending) | vam | Sonnet low | 30 min | — | [x] |#423 |
+| 1 | SU-1.1 | hermetic tests R3, R4, R12, R13 | vam | Sonnet medium | 60 min | 0 | [x] |#423 |
+| 2 | SU-1.2 | hermetic tests R1, R2, R5, R14 | vam | Sonnet high (VM lifecycle) | 90 min | 1 | [x] |#425 |
+| 3 | SU-1.3 | resume and fall-back scenarios; tests R6-R9 | vam | Sonnet high (VM lifecycle) | 90 min | 2, RR1 on main | [x] |#434 |
+| 4 | SU-1.4 + runner steps (remove snapshot folder, `suspend/` empty) | stop scenario (written here); tests R10, R11; docs R15 | vam | Sonnet medium | 60 min | 3 | [x] |#434 |
 
 CI lines: waves 1-2 `CI: tests=vam-orchestrator`; waves 3-4 `CI: scenarios=a-parked-run-resumes-on-its-own-machine,a-parked-run-falls-back-when-its-snapshot-is-gone,stopping-a-suspended-run-drops-its-snapshot lane=yes`.
 
@@ -77,5 +77,7 @@ CI lines: waves 1-2 `CI: tests=vam-orchestrator`; waves 3-4 `CI: scenarios=a-par
 - Where the receipt lines go: resolved in wave 3. No receipt notes list existed, so the lines are an additive `suspend.lines` receipt section read from the `run_suspend_note` table (spec change row).
 - If the guest needs a change for the reseed (wave 3): resolved. It did (`vam-runtime` keeps its drive and background tasks across a restore of its own snapshot and drops dead tasks, guest unit tests added): rebuild the guest image. Default was: make it with a guest unit test and add "rebuild the guest image" to the deploy note.
 - Resolved in wave 3 (`settle_park_write`, waits on the `WRITING` row). Wave 3 must handle a decision that arrives while the park is writing (row `WRITING`, VM paused): wait for the park to finish, then resume from the snapshot, or fall back; never resume into the paused VM the sweeper is about to kill. The suspend write also runs inline in the manager loop; keep it short or move it off the loop.
+- Microvm findings (fixed in #434 before merge): an adopted VMM handle had no API client, so the park could not pause the VM; a run snapshot needs its own jail staging (memory and state owned by the jail uid, kept disk at the recorded session-drive name); debug-build sealing was too slow with the pure Rust cipher (now ring); the sweep runs once a minute (runner step `wait-suspended`). Follow-up: an unjailed node always falls back at resume (recorded drive path is the old session's).
+- SU1 VERIFIED 2026-12-11. Deploy note: rebuild the guest image (vam-runtime change); `VAMD_SUSPEND` stays off by default.
 - Resolved in wave 3 (`run_suspend_note`). Wave 3 must persist the `suspend skipped: <reason>` reason for the receipt (wave 2 only logs it; no receipt notes list exists).
 - Background-work eligibility is a stub (`background_work: false`): no background process or worker state exists yet (design/long-work.md is design only). Wire it when that lands.

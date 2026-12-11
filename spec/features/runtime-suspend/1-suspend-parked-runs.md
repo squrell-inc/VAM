@@ -3,7 +3,8 @@ feature: Suspend and resume
 code: SU
 lane: runtime-suspend (branch feat/runtime-suspend)
 phase: SU1
-status: approved
+status: verified
+verified: 2026-12-11, PRs #423 #425 #434 merged into feat/runtime-suspend; every requirement met; microVM scenarios green on CI (firecracker job, head a4cd7937)
 approved_by: coordinator for Roshan (owner), 2026-12-10 15:52Z, under Roshan's 2026-12-09 delegation for the harness lanes (answers: settle at last turn commit, gate keepWarm in scenarios)
 design: design/runtime-suspend.md (§2 flows, §3 Data, §4 Interfaces, §5 safety, §6 failure paths, §8 SU1, §9 answers 1-5)
 tracker: .cursor/workstreams/agent-runtime.md (A11, Phase 5 park)
