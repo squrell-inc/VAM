@@ -1242,6 +1242,8 @@ impl Vmm for FirecrackerVmm {
         drive_id: &str,
         path_on_host: &std::path::Path,
     ) -> Result<(), VamCoreError> {
+        // An adopted handle (a warm pool claim) reaches the running VMM and its jail first.
+        self.attach_adopted()?;
         let jail = if self.use_jailer {
             Some(spawned_jail(&self.jail)?.clone())
         } else {
@@ -1528,6 +1530,36 @@ mod tests {
         assert!(request.starts_with("PATCH /vm"), "{request}");
         assert!(request.contains("Paused"), "{request}");
         // No process to stop: keep teardown away from the made-up pid.
+        vmm.detach();
+        let _ = fs::remove_file(&socket);
+    }
+
+    #[test]
+    fn an_adopted_handle_patches_a_drive_through_the_api_socket() {
+        use std::io::{Read, Write};
+        let id = format!("adopt-patch-{}", std::process::id());
+        let socket = PathBuf::from(format!("/tmp/vam-fc-{id}.socket"));
+        let _ = fs::remove_file(&socket);
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut conn, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let n = conn.read(&mut buf).unwrap();
+            conn.write_all(b"HTTP/1.1 204 No Content\r\n\r\n").unwrap();
+            String::from_utf8_lossy(&buf[..n]).into_owned()
+        });
+        let mut vmm = FirecrackerVmm::new_adopted(
+            id,
+            PathBuf::from("/nonexistent/firecracker"),
+            PathBuf::from("/nonexistent/jailer"),
+            false,
+            3,
+            u32::MAX,
+        );
+        vmm.patch_data_drive_path("data0", std::path::Path::new("/tmp/session.ext4"))
+            .expect("patch through the socket");
+        let request = server.join().unwrap();
+        assert!(request.starts_with("PATCH /drives/data0"), "{request}");
         vmm.detach();
         let _ = fs::remove_file(&socket);
     }
