@@ -10,6 +10,8 @@ proves:
   - host-tool-output-fits-frame
   - progress-shows-while-the-task-runs
   - an-agent-finds-a-held-back-connection-tool
+  - a-route-that-is-not-open-is-refused-with-the-open-routes
+  - a-sixth-route-pick-is-refused
   - with-tool-search-off-every-connection-tool-is-offered
   - a-small-connection-is-not-held-back
   - an-agent-loads-held-back-tools-by-name
@@ -64,6 +66,7 @@ These run in the guest, against the workspace (`crates/vam-runtime/src/primitive
 | `todo_write` | keep the todo list in `.vam/agent/todos.json`; vamd mirrors it onto the thread's task board ([below](#todo_write-and-the-task-board)) |
 | `load_skill` | read a skill ([Agent loop](/runtime/agent/)) |
 | `find_tools` | find tools that are held back from the request ([below](#finding-tools-on-demand)); offered only when the run's `tools.deferred` switch is on |
+| `choose_route` | pick how to help, with a one-line why ([below](#choose_route)); offered only when the run's `loop.triage` switch is on |
 
 The loop adds `task_complete` when a run asks for an explicit claim (`agent.rs:748`) and `start_playbook` while a
 playbook may be started. Three more come from the talk-back path: `post_message`, `show` (only with the `human.jig`
@@ -72,6 +75,47 @@ of these goes to the host or to MCP.
 
 Proved by `thread-history-lists-tool-results` (results appear in the thread) and
 `tool-call-first-try-saves-a-draft`.
+
+## `choose_route`
+
+With the `loop.triage` switch on ([Agent loop](/runtime/agent/)) the model is offered `choose_route {route, why}`
+and asked, in the static system prompt, to call it once before its first other tool call on a new request. It is
+read-only, is answered in the same loop and is never forced with `tool_choice`. A route grants nothing: Cedar still
+gates every tool the model calls next, and an agent's own `forbid` on `choose_route` wins.
+
+The routes, in this order, and when each is open to the run:
+
+| Route | Open when the run is offered |
+|---|---|
+| `do` | always |
+| `make` | `page_publish` |
+| `ask` | `ask_user` or `ask_person` |
+| `hand` | `delegate_run` |
+| `unblock` | `propose_change` |
+| `decline` | always |
+
+The guest builds the list once at run start from the tools it is offered, so a run narrowed by an App's switches
+sees fewer routes. `why` is 1 to 160 Unicode characters. A run may pick 5 times; a call that the host allows
+returns `{"route": "<route>", "ok": true}`. A refused pick is a tool error that says what to do and does not end the
+run (it never counts toward `calls.repairBudget` or a resample):
+
+| Error | When |
+|---|---|
+| `route <route> is not open here; open routes: <list>` | the route is not in this run's list |
+| `why is required: one line, at most 160 characters` | `why` is missing, empty or over 160 characters |
+| `route already chosen 5 times; carry on` | the run already made 5 picks |
+
+The guest checks the arguments before the host sees the call. vamd checks again after Cedar (a gate refusal with the
+normal denial record, for a lever that is off, a route outside the six, a bad `why` or 5 rows already kept) and
+then keeps the pick as one `run_routes` row: the route, its number, how many other tool calls the run had decided
+before it and when. Nothing stores the `why`: it is not in the row, the events, the logs or the receipt, and the
+`tool.invoked` event never carries `choose_route` arguments, even with body capture on. No later decision reads a
+row, except to count to 5. A failed write is logged and the call goes through; the receipt may then show fewer
+picks. Rows survive a guest restart and count toward the 5. Erasing a Space deletes its runs' rows.
+
+Proved by `a-run-with-triage-on-records-its-route`, `a-route-that-is-not-open-is-refused-with-the-open-routes` and
+`a-sixth-route-pick-is-refused`; the host check and the rows by unit tests in `crates/vam-orchestrator/src/security.rs`
+(`route_tests`) and `run_facts.rs`.
 
 ## Finding tools on demand
 

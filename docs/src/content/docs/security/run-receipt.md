@@ -15,6 +15,9 @@ proves:
   - a-run-without-cache-fields-has-no-hit-ratio
   - the-advisor-helps-after-a-loop-warning
   - the-judge-sends-work-back-once
+  - a-run-with-triage-on-records-its-route
+  - a-sixth-route-pick-is-refused
+  - the-triage-lever-is-off-by-default-and-changes-nothing
   - node-reports-the-isolation-it-runs
   - crates/vam-cli/tests/receipt_cli.rs
   - crates/vam-orchestrator/tests/node_signing_keys_tests.rs
@@ -137,6 +140,20 @@ or failed) and `advisorTriggers` lists why, once each: `loop_warning`, `repair` 
 it asked the judge, `judgeCalls` counts the calls and `judgeVerdict` is vamd's own reading of the
 replies: `pass`, `fail_then_pass`, `fail` or `error`. Each key is absent when the run made no such call.
 `receipt.model[]` shows the advisor and the judge as their own rows, with role `advisor` or `judge`.
+
+## The triage line
+
+`receipt.triage` is present only when the run's `loop.triage` switch was on (the switch itself shows as
+`receipt.harness.overrides.loop.triage: true`). It reads the host's `run_routes` rows, never the model's text:
+`firstRoute` and `lastRoute` (`""` when the run made no pick), `picks` (0 to 5), and `firstPriorCalls`, the number of
+other tool calls the run had decided before its first pick (0 means the pick came first; 0 when there is none).
+The `why` line the model wrote is not stored anywhere, so it cannot appear here. A pick whose row could not be
+written is not counted. A receipt of a run with the switch off has no `triage` key and a receipt issued before the
+field existed still verifies.
+
+```json
+"triage": {"firstRoute": "do", "lastRoute": "ask", "picks": 2, "firstPriorCalls": 0}
+```
 
 ## Prompt cache metering
 

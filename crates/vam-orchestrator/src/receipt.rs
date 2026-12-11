@@ -409,6 +409,9 @@ pub struct Input {
     pub surface: Option<Value>,
     /// Fixed lines for model roles the run could not use (judge-advisor JA-R5).
     pub role_notes: Vec<String>,
+    /// The run's kept `choose_route` picks, oldest first (TR-R15). `None` unless the run's
+    /// `loop.triage` was on, so the receipt of any other run does not change.
+    pub triage: Option<Vec<crate::run_facts::RunRoute>>,
     /// The run's effect journal rows, oldest first. `None` for a run created before the
     /// node first started with the effects section (the Phase 1 object is written).
     pub effects: Option<Vec<EffectRow>>,
@@ -522,6 +525,9 @@ pub fn gather(
         })
         .unwrap_or_default();
     let heads = store.run_workspace_heads(run_id)?;
+    let triage_was_on = spec.as_ref().is_some_and(|s| {
+        vam_spec::harness::Harness::from_inputs(s.inputs.as_ref()).is_ok_and(|h| h.loop_.triage)
+    });
     let trajectory = match trajectory_digest {
         Some(d) => Some(d.to_string()),
         None => store
@@ -563,6 +569,11 @@ pub fn gather(
             .as_ref()
             .map(crate::allowed_models::role_notes)
             .unwrap_or_default(),
+        triage: if triage_was_on {
+            Some(store.run_routes(run_id)?)
+        } else {
+            None
+        },
         effects,
         delegation: crate::delegation::receipt_facts(store, run_id),
         memory: crate::memory_tool::receipt_facts(store, run_id)?,
@@ -1044,6 +1055,17 @@ fn review_json(role_notes: &[String], models: &[crate::run_facts::RunModelFact])
     Value::Object(review)
 }
 
+/// The receipt's `triage` object (TR-R15): the first and last route, the number of picks and how
+/// many other calls came before the first pick, all read from `run_routes`. Never the why.
+fn triage_json(routes: &[crate::run_facts::RunRoute]) -> Value {
+    json!({
+        "firstRoute": routes.first().map(|r| r.route.as_str()).unwrap_or(""),
+        "lastRoute": routes.last().map(|r| r.route.as_str()).unwrap_or(""),
+        "picks": routes.len(),
+        "firstPriorCalls": routes.first().map_or(0, |r| r.prior_calls),
+    })
+}
+
 pub fn build(input: &Input) -> Result<(Value, Value), OrchestratorError> {
     let appendix = appendix(input);
     let appendix_digest = vam_security::receipt::appendix_digest(&appendix)
@@ -1274,6 +1296,8 @@ pub fn build(input: &Input) -> Result<(Value, Value), OrchestratorError> {
         "review".into(),
         review_json(&input.role_notes, &input.facts.models),
     );
+    // Triage TR-R15: host facts about the run's route picks; absent when the lever was off.
+    put(&mut r, "triage", input.triage.as_deref().map(triage_json));
     let (iso, image) = isolation(&input.facts.isolation);
     r.insert("isolation".into(), iso);
     put(&mut r, "image", with_machine(image, &input.facts.images));
@@ -1654,6 +1678,7 @@ mod tests {
             harness: None,
             surface: None,
             role_notes: Vec::new(),
+            triage: None,
             effects: None,
             delegation: DelegationFacts::default(),
             memory: MemoryFacts::default(),
@@ -2156,6 +2181,37 @@ mod tests {
         assert!(harness_fact(&spec_with_harness(None)).is_none());
         let (r, _) = build(&input()).unwrap();
         assert!(r.get("harness").is_none());
+    }
+
+    #[test]
+    fn triage_is_absent_unless_the_lever_was_on_and_holds_host_facts_only() {
+        use crate::run_facts::RunRoute;
+        let (r, _) = build(&input()).unwrap();
+        assert!(r.get("triage").is_none());
+        let row = |seq, route: &str, prior| RunRoute {
+            seq,
+            route: route.into(),
+            prior_calls: prior,
+            picked_at: 10,
+        };
+        // On with no pick kept: empty routes and zeros, not absent.
+        let mut i = input();
+        i.triage = Some(vec![]);
+        let (r, _) = build(&i).unwrap();
+        assert_eq!(
+            r["triage"],
+            json!({"firstRoute": "", "lastRoute": "", "picks": 0, "firstPriorCalls": 0})
+        );
+        i.triage = Some(vec![row(1, "do", 0), row(2, "ask", 3)]);
+        let (r, _) = build(&i).unwrap();
+        assert_eq!(
+            r["triage"],
+            json!({"firstRoute": "do", "lastRoute": "ask", "picks": 2, "firstPriorCalls": 0})
+        );
+        i.triage = Some(vec![row(1, "make", 2)]);
+        let (r, _) = build(&i).unwrap();
+        assert_eq!(r["triage"]["firstPriorCalls"], 2);
+        assert_eq!(r["triage"].as_object().unwrap().len(), 4);
     }
 
     #[test]

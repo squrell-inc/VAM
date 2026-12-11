@@ -113,11 +113,6 @@ pub fn tool_digest() -> String {
     crate::validation::builtin_tool_digest(CHOOSE_ROUTE_TOOL)
 }
 
-/// Whether `route` is one of the six.
-pub fn is_route(route: &str) -> bool {
-    ROUTES.contains(&route)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

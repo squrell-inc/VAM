@@ -832,14 +832,16 @@ async fn run_react_loop(
             if let Some(req) = resample_req.as_ref().filter(|_| {
                 !force_finalize
                     && tool_calls.iter().any(|tc| {
-                        checked_call_args(
-                            &tc.name,
-                            &tc.arguments,
-                            harness.calls.validate,
-                            &tools_list,
-                            &route_state,
-                        )
-                        .is_err()
+                        // A refused pick is answered as it is, never sampled again.
+                        counts_toward_repair(&tc.name)
+                            && checked_call_args(
+                                &tc.name,
+                                &tc.arguments,
+                                harness.calls.validate,
+                                &tools_list,
+                                &route_state,
+                            )
+                            .is_err()
                     })
             }) {
                 if let Ok(Some(again)) = budget
@@ -931,9 +933,6 @@ async fn run_react_loop(
                 );
                 match parsed {
                     Ok(val) => {
-                        if crate::triage::is_tool(tool_name) {
-                            route_state.note_pick();
-                        }
                         invalid_streak = (String::new(), 0);
                         review.on_valid_call();
                         args_canonical = val.to_string();
@@ -958,11 +957,12 @@ async fn run_react_loop(
                         if let Some(detector) = loop_detector.as_mut() {
                             detector.observe(tool_name, args_json.trim(), &message);
                         }
-                        if invalid_streak.0 == *tool_name {
-                            invalid_streak.1 += 1;
-                        } else {
-                            invalid_streak = (tool_name.clone(), 1);
+                        // A refused pick is a typed answer to carry on from (TR-R6), not a
+                        // repair loop: it never counts toward `calls.repairBudget`.
+                        if !counts_toward_repair(tool_name) {
+                            continue;
                         }
+                        note_invalid_call(&mut invalid_streak, tool_name);
                         let budget = harness.calls.repair_budget;
                         review.on_invalid_call(invalid_streak.1, budget);
                         if budget > 0 && invalid_streak.1 >= budget {
@@ -1454,8 +1454,10 @@ async fn run_react_loop(
                     );
                     answer
                 } else if crate::triage::is_tool(tool_name) {
-                    // The pick passed the guest check and the PEP; it is answered here, in the
-                    // same loop. The why is not read again.
+                    // The pick passed the guest check and the PEP allowed it; it is answered here,
+                    // in the same loop, and only now counted: a pick the host refused does not use
+                    // up one of the five (TR-R6). The why is not read again.
+                    route_state.note_pick();
                     let route = serde_json::from_str::<serde_json::Value>(&args_canonical)
                         .ok()
                         .and_then(|v| v.get("route").and_then(|r| r.as_str().map(str::to_string)))
@@ -2009,6 +2011,22 @@ fn warn_on_prompt_digest_change(
         if now.as_deref() != Some(logged) {
             tracing::warn!("tool definitions differ from the thread's logged tools (prefix break)");
         }
+    }
+}
+
+/// Whether a refused call to this tool counts toward `calls.repairBudget` and
+/// `adapter.resampleOnInvalid`. A refused `choose_route` does not: its typed error says what is
+/// open and the run carries on (TR-R6).
+fn counts_toward_repair(tool_name: &str) -> bool {
+    !crate::triage::is_tool(tool_name)
+}
+
+/// Counts one refused call into the streak of refused calls to the same tool.
+fn note_invalid_call(streak: &mut (String, u32), tool_name: &str) {
+    if streak.0 == tool_name {
+        streak.1 += 1;
+    } else {
+        *streak = (tool_name.to_string(), 1);
     }
 }
 
@@ -7305,6 +7323,34 @@ mod tests {
                                    "meta": {"a": [1, {"b": null}]}})
             );
         });
+    }
+
+    #[test]
+    fn refused_picks_never_end_the_run_through_the_repair_budget() {
+        // A refused `choose_route` is exempt from the repair streak and from the resample
+        // (TR-R6, "carry on"); a refused call to any other tool still counts.
+        assert!(!counts_toward_repair("choose_route"));
+        assert!(counts_toward_repair("read_file"));
+        let mut streak = (String::new(), 0);
+        let budget = 3;
+        for _ in 0..10 {
+            if counts_toward_repair("choose_route") {
+                note_invalid_call(&mut streak, "choose_route");
+            }
+            assert!(
+                streak.1 < budget,
+                "a refused pick must not spend the budget"
+            );
+        }
+        assert_eq!(streak, (String::new(), 0));
+        // A streak of another tool is neither extended nor reset by a refused pick.
+        note_invalid_call(&mut streak, "read_file");
+        note_invalid_call(&mut streak, "read_file");
+        assert_eq!(streak, ("read_file".to_string(), 2));
+        assert!(!counts_toward_repair("choose_route"));
+        assert_eq!(streak.1, 2);
+        note_invalid_call(&mut streak, "read_file");
+        assert!(streak.1 >= budget);
     }
 
     #[test]

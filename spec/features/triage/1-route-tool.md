@@ -97,11 +97,11 @@ Proves: `a-run-with-triage-on-records-its-route`
 Status: met
 
 **TR-R6** WHEN the route is not in this run's list, `why` is missing, empty or over 160 characters, or
-the guest has already counted 5 picks in this session THE SYSTEM SHALL return a typed tool error from the guest, checked before the PEP, and
-not call the PEP: `route <route> is not open here; open routes: <list>`, `why is required: one line, at
+the guest has already counted 5 picks the PEP allowed in this session THE SYSTEM SHALL return a typed tool error from the guest, checked before the PEP, and
+not call the PEP, and SHALL carry on in the same loop (a refused pick never counts toward `calls.repairBudget`, never ends the run and is never resampled): `route <route> is not open here; open routes: <list>`, `why is required: one line, at
 most 160 characters`, or `route already chosen 5 times; carry on`.
 Proves: `a-route-that-is-not-open-is-refused-with-the-open-routes`, `a-sixth-route-pick-is-refused`;
-unit test `choose_route_errors_name_the_open_routes` (new)
+unit tests `choose_route_errors_name_the_open_routes`, `refused_picks_never_end_the_run_through_the_repair_budget` (new)
 Status: met
 
 ### The prompt
@@ -133,13 +133,13 @@ picks cannot pass 5.
 Proves: `the-triage-lever-is-off-by-default-and-changes-nothing` (unoffered call gets an error);
 unit tests `choose_route_is_refused_when_triage_is_off`, `a_route_outside_the_closed_list_is_a_gate_refusal`,
 `a_sixth_row_is_a_gate_refusal`, `parallel_picks_stop_at_five` (new, `security.rs`)
-Status: pending
+Status: met
 
 **TR-R10** WHEN vamd starts on a fresh or existing database THE SYSTEM SHALL have table `run_routes`
 in `run_facts.rs` with `run_id TEXT`, `seq INTEGER`, `route TEXT`, `prior_calls INTEGER`, `picked_at INTEGER`
 and `PRIMARY KEY (run_id, seq)`, and no column for `why` or any other model text.
 Proves: unit test `run_routes_table_created` (new)
-Status: pending
+Status: met
 
 **TR-R11** WHEN a `choose_route` call is allowed (Cedar, every gate and guard, and the host check passed)
 THE SYSTEM SHALL insert one `run_routes` row with the next `seq` for the run (1 to 5), the route, `prior_calls`
@@ -151,19 +151,19 @@ the cap of 5.
 Proves: `a-run-with-triage-on-records-its-route` (receipt lacks the why marker); unit tests
 `an_allowed_choose_route_writes_one_row_without_why`, `a_route_row_decides_nothing`,
 `body_capture_skips_choose_route_args` (new)
-Status: pending
+Status: met
 
 **TR-R12** WHEN writing the `run_routes` row fails THE SYSTEM SHALL log it and still allow the call, as
 `mirror_todo_write` does, so the receipt may show fewer picks.
 Proves: unit test `a_failed_route_write_still_allows_the_call` (new; drops the table)
-Status: pending
+Status: met
 
 **TR-R13** WHEN a run resumes after a guest crash or park THE SYSTEM SHALL keep its `run_routes` rows,
 go on with the next `seq`, and count them toward the cap of 5, even though the new guest's own count
 starts at 0.
 Unproven: process mode does not reliably start a fresh guest mid-run; unit test
 `host_cap_counts_rows_already_written` (new).
-Status: pending
+Status: met
 
 **TR-R14** WHEN a Space is erased (`app_retention.rs:324` `erase_space_rows`) THE SYSTEM SHALL delete
 the `run_routes` rows of the Space's runs in the same erase, and WHEN vamd drops a run's rows (host
@@ -171,7 +171,7 @@ session purge, `host_session.rs:237` `drop_rows_on`) the run's `run_routes` rows
 Proves: unit tests `erase_space_rows_removes_run_routes`, `dropped_host_session_takes_its_routes` (new;
 the purge half needs no code, since `drop_rows_on` deletes from every table with a `run_id` column,
 `host_session.rs:262-270`, and the test guards the schema)
-Status: pending
+Status: met
 
 ### The receipt
 
@@ -181,7 +181,7 @@ was on THE SYSTEM SHALL fill `RunReceipt.triage` (new message `ReceiptTriage`, t
 host facts only, and leave `triage` absent when the lever was off.
 Proves: `a-run-with-triage-on-records-its-route`, `a-sixth-route-pick-is-refused`,
 `the-triage-lever-is-off-by-default-and-changes-nothing`
-Status: pending
+Status: met
 
 ### Docs
 
@@ -189,7 +189,7 @@ Status: pending
 and `choose_route` (routes, limits, errors, no why stored) in `docs/src/content/docs/runtime/tools.md`,
 and, if TR-R15 is approved, `receipt.triage` with the receipt fields.
 Unproven: docs; checked by `vam-e2e check` and the spec review.
-Status: pending
+Status: met
 
 ## Scenarios (new, `e2e/scenarios/`, all `needs: process`, mock model)
 
@@ -224,3 +224,7 @@ scenarios then prove the tool, the prompt and the errors, and unit tests prove t
 | 2026-12-10 | TR-R7 | A | coordinator | spec | The section's pointer to the capability map (design section 5) waits for GN3, which is not built; listed in Out of scope. |
 | 2026-12-10 | TR-R11 | A | coordinator | spec | `choose_route` arguments are never captured in tool-invoked event bodies, so the why line cannot reach vamd's store through telemetry. |
 | 2026-12-11 | TR-R15 | B | Roshan (decision card, 02:35Z) | spec | New receipt proto field `RunReceipt.triage` approved; TR-R15 is no longer pending the owner. |
+| 2026-12-11 | TR-R6 | A | coordinator (review fix of #453) | TR1 w2+3 | The guest counts a pick when the PEP allows it, not when its arguments pass the guest check, so a pick the host refuses does not use up one of the five. The count and the typed errors are otherwise as before. |
+| 2026-12-11 | TR-R6 | A | coordinator (review fix of #453) | TR1 w2+3 | "Carry on" made explicit: a refused `choose_route` never counts toward `calls.repairBudget` or `adapter.resampleOnInvalid` and so never ends the run (before, a profile with a repair budget of 2 or 3 failed the run after that many refused picks in a row). |
+| 2026-12-11 | TR-R9, R11 | A | coordinator | TR1 w2+3 | The host check and the row are written together after every other gate and guard have allowed the call (one transaction counts the rows and inserts), not as a separate mirror after the decision: a parallel sixth pick is then a real gate refusal, not an allowed call with no row, and a call a guard denies keeps no row. A row that cannot be written is still logged and the call allowed (R12). A lever that is off or a route outside the six has the same refusal path. |
+| 2026-12-11 | TR-R15 | A | coordinator | TR1 w2+3 | The count's field is `first_prior_calls` (`firstPriorCalls` in the receipt JSON), as the requirement text says (tracker open question 5; the design's older name was `prior_calls`). Field 15 follows JA1's `review` = 14. `triage` is read only from `run_routes` and is present, with zeros and empty routes, for a lever-on run that made no pick. |
