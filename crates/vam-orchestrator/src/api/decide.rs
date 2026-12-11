@@ -355,10 +355,6 @@ pub async fn decide_task_park(
     // The approval is decided and the run is not yet resumed (that is `after_decision`): write the
     // allow with the row, so the run finds it on its first retry.
     let now = crate::catalog::unix_timestamp();
-    let written = state
-        .store
-        .settle_task_row(request_id, approve, &decided_by, reason, now)
-        .unwrap_or(false);
     let (change, target) = state
         .store
         .get_change_row(request_id)
@@ -366,7 +362,45 @@ pub async fn decide_task_park(
         .flatten()
         .map(|r| (r.change, r.target))
         .unwrap_or_default();
-    let answer = if approve && written {
+    let task_answer =
+        |written: bool| task_park_answer(approve, written, &change, &target).to_string();
+    // A settle error is not a lost claim: it is a server error, the claim goes back to pending
+    // (by the caller) and nothing is said about the task. The answer the run reads is written
+    // by the same transaction as the allow, so the two agree.
+    let written = state.store.settle_task_row(
+        request_id,
+        approve,
+        &decided_by,
+        reason,
+        now,
+        Some(&task_answer(true)),
+    )?;
+    if !written {
+        // Claim lost (the run ended): the run reads that nothing was allowed. A failed write
+        // here must not keep the run paused, so it is logged and the run resumes.
+        if let Err(e) = state
+            .store
+            .replace_stored_answer(request_id, &task_answer(false))
+        {
+            tracing::warn!("task-only answer for '{request_id}' not written: {e}");
+        }
+    }
+    let stored = state.store.get_approval(request_id)?;
+    let kind = stored.kind.clone();
+    // The run still resumes, told that nothing was allowed; the caller is told the same (409).
+    let decided = after_decision(state, record, decision, stored, kind)?;
+    if approve && !written {
+        return Err(OrchestratorError::Conflict(format!(
+            "change request '{request_id}' is already decided"
+        )));
+    }
+    Ok(decided)
+}
+
+/// The answer the run reads for a task-only proposal: what the org admin decided, and whether the
+/// host wrote the allow.
+fn task_park_answer(approve: bool, written: bool, change: &str, target: &str) -> serde_json::Value {
+    if approve && written {
         serde_json::json!({
             "outcome": "allowed_for_task",
             "change": change,
@@ -387,20 +421,7 @@ pub async fn decide_task_park(
             "target": target,
             "note": "A person refused this change. Do not propose it again; tell the user what you need instead.",
         })
-    };
-    state
-        .store
-        .replace_stored_answer(request_id, &answer.to_string())?;
-    let stored = state.store.get_approval(request_id)?;
-    let kind = stored.kind.clone();
-    // The run still resumes, told that nothing was allowed; the caller is told the same (409).
-    let decided = after_decision(state, record, decision, stored, kind)?;
-    if approve && !written {
-        return Err(OrchestratorError::Conflict(format!(
-            "change request '{request_id}' is already decided"
-        )));
     }
-    Ok(decided)
 }
 
 #[cfg(test)]
@@ -507,7 +528,7 @@ mod tests {
             .expect_err("the approval cannot be settled");
         assert!(matches!(err, OrchestratorError::Conflict(_)), "{err:?}");
         assert!(!store.session_has_task_allow("", "portal.vendor.com"));
-        assert!(store.task_hosts_for_run(run).is_empty());
+        assert!(store.task_hosts_for_run(run).unwrap().is_empty());
         let row = store.get_change_row("appr-race").unwrap().unwrap();
         assert_ne!(row.state, "approved");
     }

@@ -1086,6 +1086,38 @@ impl SqliteWorkflowStore {
         Ok(())
     }
 
+    /// Undoes [`Self::register_hitl_suspend_custom`] for a park that never reached the person:
+    /// drops the pending row and returns the attempt from `SUSPENDING` to `RUNNING`.
+    pub fn unregister_hitl_suspend(
+        &self,
+        key: &AttemptKey,
+        request_id: &ResourceId,
+    ) -> Result<(), OrchestratorError> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        let transaction = connection.unchecked_transaction()?;
+        transaction.execute(
+            "DELETE FROM hitl_pending WHERE request_id = ?1",
+            [&request_id.urn],
+        )?;
+        transaction.execute(
+            "UPDATE attempts SET state = ?1
+             WHERE run_id = ?2 AND step_id = ?3 AND attempt_id = ?4 AND state = ?5",
+            params![
+                AttemptState::Running.as_str(),
+                key.run_id,
+                key.step_id,
+                key.attempt_id,
+                AttemptState::Suspending.as_str()
+            ],
+        )?;
+        increment_revision(&transaction, &key.run_id)?;
+        transaction.commit()?;
+        Ok(())
+    }
+
     pub fn create_approval(
         &self,
         key: &AttemptKey,
@@ -1998,6 +2030,12 @@ impl SqliteWorkflowStore {
             transaction.execute(
                 "UPDATE runs SET warm_until = NULL WHERE run_id = ?1",
                 [run_id],
+            )?;
+            // GN-R64: the run ended, so its task-only rows close with it.
+            crate::change_proposal::close_task_rows_for_run(
+                &transaction,
+                run_id,
+                unix_timestamp(),
             )?;
             expired_out.push(expired_row.clone());
             ended_runs.push(run_id.to_string());

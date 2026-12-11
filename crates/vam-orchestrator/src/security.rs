@@ -3118,9 +3118,9 @@ impl SessionSecurityContext {
             Some(&approval),
         ) {
             Ok(()) => {
-                // The row follows the park, keyed by the approval; if it cannot be written the
-                // run is already parked and the person's decision still resumes it.
-                let _ = store.insert_change_proposal_for_session(
+                // The row follows the park, keyed by the approval. If it cannot be written the
+                // park is undone, so no approval waits without its proposal row.
+                if let Err(e) = store.insert_change_proposal_for_session(
                     &request_id,
                     run_id,
                     &checked.facts,
@@ -3128,7 +3128,17 @@ impl SessionSecurityContext {
                     &planned,
                     now,
                     &self.session_id,
-                );
+                ) {
+                    if let Err(undo) = store.unregister_hitl_suspend(
+                        &key,
+                        &ResourceId {
+                            urn: request_id.clone(),
+                        },
+                    ) {
+                        tracing::warn!("propose_change park not undone: {undo}");
+                    }
+                    return deny(format!("failed to record the proposal: {e}"));
+                }
                 // A task-only site goes to the org admins, never to the member (GN-R58).
                 if planned.scope == crate::change_proposal::SCOPE_TASK {
                     store.raise_change_requested(&request_id);

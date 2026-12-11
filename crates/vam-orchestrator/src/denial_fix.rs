@@ -222,6 +222,7 @@ impl SqliteWorkflowStore {
                 "SELECT proposal_id FROM change_proposals
                  WHERE requester_user_id = ?1 AND change = ?2 AND target = ?3
                    AND state = 'pending' AND routed_to != 'self' AND created_at >= ?4
+                   AND scope != 'task'
                    AND (?5 = 0 OR agent_urn = ?6)
                  ORDER BY created_at DESC, proposal_id DESC LIMIT 1",
                 params![
