@@ -436,6 +436,9 @@ pub struct SqliteWorkflowStore {
     pub(crate) model_catalog: std::sync::RwLock<std::sync::Arc<vam_inference::ModelCatalog>>,
     /// The open `GET /v1/stream` connections of each person (TB-R45).
     pub streams: std::sync::Arc<crate::stream::Streams>,
+    /// The suspend settings and the node's master key, set by `vamd` at start (SU1). A resume
+    /// reads the key from here to decrypt a run's snapshot; with none set, no snapshot is used.
+    pub(crate) suspend_config: std::sync::RwLock<Option<crate::suspend::ParkConfig>>,
 }
 
 /// Marks the `intended` journal row that waits on `approval_id` as failed (`denied` or
@@ -657,6 +660,7 @@ impl SqliteWorkflowStore {
                 vam_inference::ModelCatalog::from_records(Vec::new()),
             )),
             streams: std::sync::Arc::default(),
+            suspend_config: std::sync::RwLock::new(None),
         };
         store.initialize_users_schema()?;
         store.initialize_api_keys_schema()?;

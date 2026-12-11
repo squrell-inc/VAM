@@ -32,7 +32,7 @@ flowchart TD
   S -->|no| T[Today's park: shut down]
   S -->|yes| P[Pause VM]
   P --> W[Full snapshot: vm_state + memory]
-  W --> K[Encrypt memory file; keep the session's disk image as is]
+  W --> K[Keep the session's disk image as is; encrypt memory, state and disk]
   K --> X[Kill VMM, free RAM and slot; settle workspace at last turn commit; reserve workspace]
   X --> R[(run_suspend row: state SUSPENDED)]
   R --> D[Decision arrives]
@@ -53,7 +53,7 @@ sequenceDiagram
   participant VM as Guest (vam-runtime)
   App->>vamd: decision (approve / answer)
   vamd->>vamd: check run_suspend row, key, HEAD, expiry
-  vamd->>vamd: decrypt memory file, allocate slot, new session row
+  vamd->>vamd: decrypt memory, state and disk files, allocate slot, new session row
   vamd->>VM: LoadSnapshot (vsock_override, same disk image) + Resume
   VM->>VM: transport reset seen: drop in-flight task
   vamd->>VM: reseed (as after a golden restore)
@@ -89,7 +89,7 @@ stateDiagram-v2
 | `bytes` | INTEGER | vamd | For the node cap |
 | `expires_at` | INTEGER unix | vamd | Park time + `VAMD_SUSPEND_TTL_SECS` (default 24 h), never later than the workspace reservation |
 | `created_at` | INTEGER | vamd | |
-| Files in `dir` | `vm_state.bin`, `vm_mem.bin.enc`, `disk.ext4` | vamd | Memory encrypted (AES-256-GCM, chunked) with a per-snapshot key derived from the node's secrets master key. `disk.ext4` is the session's own image, kept unchanged so the guest page cache stays true |
+| Files in `dir` | `vm_state.bin.enc`, `vm_mem.bin.enc`, `disk.ext4.enc` | vamd | All three sealed (security review F5, SU-R16); each AES-256-GCM, chunked, with a per-file key derived from the node's secrets master key, the run hash, a random salt and the role. `disk.ext4.enc` seals the session's own image, kept unchanged so the guest page cache stays true |
 
 No new fields on existing tables. `sessions` gets nothing new; the resumed VM is a new session row, as a resume is today.
 
@@ -107,7 +107,7 @@ No new fields on existing tables. `sessions` gets nothing new; the resumed VM is
 ## 5. Permissions and safety
 
 - Nobody calls suspend; vamd decides. No person or agent can read, list or download a snapshot.
-- Snapshots hold whatever was in guest RAM, so they are user data at rest: memory file encrypted, folder readable only by vamd, never inside a jail the VM can write.
+- Snapshots hold whatever was in guest RAM, so they are user data at rest: memory, state and disk files encrypted with the file's role bound in (SU-R16), folder readable only by vamd, never inside a jail the VM can write.
 - Deleted when: the run reaches any end state, the run is deleted, its Space is erased, the agent is revoked or deleted, the person uses memory "forget" or erase (all snapshots of that person's runs go), expiry, or the node key or golden key changes. The sweep that removes abandoned run rows also removes orphan folders.
 - Off by default until the memory erase hook (M12) exists, then on by default (choice H3, note N9).
 - Limits: one snapshot per run; node cap `VAMD_SUSPEND_MAX_BYTES`; when full, the run parks the old way.

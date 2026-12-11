@@ -33,6 +33,7 @@ New tracker: copy `_template.md` to `<slug>.md` and add a row below. Team norms 
 | `memory` | Memory layer Parts 1 and 2: memory map, read-only `memory` tool, agent discovery (`design/memory.md`, specs in `spec/features/memory/`); branch `feat/memory` (VAM and vam-marketplace) | active | M1-M3 built and verified 2026-12-07; release to `main` on the owner's word |
 | `read-anything` | Read anything (harness lane 2): `vam-doc` in the guest, `read_file` outline cards and page or sheet ranges, then `view_page` and image parts (`design/read-anything.md`, specs in `spec/features/read-anything/`); branch `feat/read-anything` | shipped | Released to main 2026-12-10 (RA1, RA2) |
 | `task-board` | Task board and steer ingest (harness lane 3): host-kept board from `todo_write`, status route, one SSE stream, steers as memory episodes (`design/task-board.md`, specs in `spec/features/task-board/`); branch `feat/task-board` | active | TB1-TB4 shipped with this release; TB5 built; TB6 waits for a paid check |
+| `runtime-restores` | Concurrent golden restores: every session restores from the golden snapshot at once (`design/runtime-restores.md`); branch `feat/runtime-restores` | active | RR1 verified 2026-12-10 (#408); released to main 2026-12-10 |
 
 ## Backlog (no tracker)
 

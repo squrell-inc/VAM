@@ -198,6 +198,14 @@ pub enum Step {
     DecideTogether(crate::engine::steer::DecideTogether),
     /// `kill-guest: {}`: SIGKILLs the latest run's guest (a crash, never a stop).
     KillGuest(crate::engine::effects::KillGuest),
+    /// `remove-snapshot: {}`: removes the parked run's snapshot folder under the node's drive9
+    /// `suspend/` (fails as `product` when the run left none).
+    RemoveSnapshot(crate::engine::effects::RemoveSnapshot),
+    /// `suspend-dir-empty: {}`: the node's drive9 `suspend/` holds no folder (waits up to 20 s).
+    SuspendDirEmpty(crate::engine::effects::SuspendDirEmpty),
+    /// `wait-suspended: {}`: waits (up to 90 s) until a snapshot folder under the node's drive9
+    /// `suspend/` is sealed (fails as `product` when none is).
+    WaitSuspended(crate::engine::effects::WaitSuspended),
     /// `flood: { as, path, count, method, body }`: `count` quick requests (GET unless `method`) of `path` with one identity's key.
     Flood(Flood),
     /// `set-node: { allowedModels, defaultModel, defaultGateway }`: the node's model settings for this scenario
@@ -558,6 +566,9 @@ impl<'de> Deserialize<'de> for Step {
             "answer" => Step::Answer(val(v)?),
             "decide-together" => Step::DecideTogether(val(v)?),
             "kill-guest" => Step::KillGuest(val(v)?),
+            "remove-snapshot" => Step::RemoveSnapshot(val(v)?),
+            "suspend-dir-empty" => Step::SuspendDirEmpty(val(v)?),
+            "wait-suspended" => Step::WaitSuspended(val(v)?),
             "flood" => Step::Flood(val(v)?),
             "set-node" => Step::SetNode(val(v)?),
             "fire-trigger" => Step::FireTrigger(val(v)?),

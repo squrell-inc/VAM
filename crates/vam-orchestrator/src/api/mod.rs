@@ -4717,6 +4717,50 @@ async fn fail_parked_resume(
     }
 }
 
+/// Waits (bounded) for a park that is writing the run's snapshot, see
+/// [`crate::suspend::wait_for_park_write`]. The session is the one the sweeper is taking down
+/// (the VM is paused for the snapshot, or about to be shut down after a failed write): once the
+/// write is over, a session that is still warm gets a short further wait to be gone, so the
+/// caller's warm check does not see a VM that is being killed. `Err` carries the message the run
+/// fails with.
+async fn settle_park_write(
+    store: &SqliteWorkflowStore,
+    run_id: &str,
+    session_id: &str,
+) -> Result<(), String> {
+    match crate::suspend::wait_for_park_write(store, run_id, crate::suspend::PARK_WRITE_WAIT).await
+    {
+        Ok(false) => return Ok(()),
+        Ok(true) => {}
+        Err(()) => {
+            return Err(
+                "the park was still saving the run's machine; the run could not be resumed"
+                    .to_string(),
+            )
+        }
+    }
+    // The write is over. With a snapshot the VM is already gone (the row is marked after the
+    // VM is killed). Without one, the write failed and the old park's shutdown is next.
+    if crate::suspend::get(store, run_id)
+        .ok()
+        .flatten()
+        .is_some_and(|row| row.state == crate::suspend::State::Suspended)
+    {
+        return Ok(());
+    }
+    for _ in 0..100 {
+        let warm = store
+            .load_session(session_id)
+            .ok()
+            .is_some_and(|session| crate::manager::session_is_warm(&session));
+        if !warm {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    Ok(())
+}
+
 async fn resume_run_after_hitl_decision(
     manager: SessionManager,
     store: Arc<SqliteWorkflowStore>,
@@ -4727,6 +4771,39 @@ async fn resume_run_after_hitl_decision(
     let (thread_ref, model) = thread_ref_and_model_from_run(store.as_ref(), &record.run_id)?;
     if store.get_run_state(&record.run_id).ok().as_deref() == Some("PAUSED") {
         let _ = store.update_run_state(&record.run_id, "RUNNING");
+    }
+
+    // A park that is still writing the run's snapshot has its VM paused and about to be killed:
+    // the decision never resumes into it (SU-R6). It waits for the park to end, then goes on
+    // from the snapshot, or from a fresh VM when the write failed.
+    if let Err(message) =
+        settle_park_write(store.as_ref(), &record.run_id, &record.session_id).await
+    {
+        // Every suspend failure falls back (SU-R8): take the paused VM down, drop the snapshot
+        // and resume on a fresh VM as today.
+        tracing::warn!(
+            "[suspend] run '{}': {message}; taking the VM down and resuming the old way",
+            record.run_id
+        );
+        if let Err(e) = manager.terminate_session(record.session_id.clone()).await {
+            tracing::warn!(
+                "[suspend] run '{}': could not take the parked VM down: {e}",
+                record.run_id
+            );
+        }
+        if let Err(e) =
+            crate::suspend::delete(store.as_ref(), &crate::suspend::node_root(), &record.run_id)
+        {
+            tracing::warn!(
+                "[suspend] run '{}': could not drop the snapshot: {e}",
+                record.run_id
+            );
+        }
+        crate::suspend::add_note_logged(
+            store.as_ref(),
+            &record.run_id,
+            "suspend fell back: the park was still saving the machine",
+        );
     }
 
     let prior = store.load_session(&record.session_id)?;

@@ -1,6 +1,5 @@
-# Pending. Missing runner step: remove the run's snapshot folder under the node's drive9
-# `suspend/` directory while the run is parked. Runs vamd with VAMD_SUSPEND=1 through nodeEnv.
-# When the step exists it goes after the `sleep`, and the `expectFail` line goes.
+# Runs vamd with VAMD_SUSPEND=1 through nodeEnv. The snapshot folder under the node's drive9
+# `suspend/` is removed while the run is parked.
 id: a-parked-run-falls-back-when-its-snapshot-is-gone
 title: A parked run whose snapshot is gone resumes the old way and says so
 tags: [gate, playbook]
@@ -8,31 +7,33 @@ needs: firecracker
 nodeEnv: { VAMD_SUSPEND: "1" }
 given:
   - org-admin
-  - agent-with-shell
+  - agent-with-shell-and-steps
   - playbook-with-short-keep-warm-gate
 when:
   - start-playbook: { playbook: playbook-with-short-keep-warm-gate, label: run }
   - expect: { gate: pending, step: confirm }
-  - sleep: { secs: 6 }
+  - wait-suspended: {}
+  - remove-snapshot: {}
   - decide-gate: { option: go }
 then:
   - expect: { run: succeeded }
   - expect: { thread: { role: tool, contains: marker-gone } }
-  - expect: { receipt: { fields: { receipt: { contains: "suspend fell back" } } } }
+  - expect: { receipt: { fields: { receipt.suspend.lines.0: { contains: "suspend fell back" } } } }
 guards:
   - vam:crates/vam-orchestrator/src/suspend.rs
   - vam:crates/vam-orchestrator/src/manager.rs
   - vam:crates/vam-orchestrator/src/golden.rs
 mock:
-  - when: { step: run, lastRole: user, contains: "Missing required steps: finish" }
-    reply: { toolCall: { name: run, args: { command: "cat /tmp/marker || echo marker-gone" } } }
-  - when: { step: run, afterTool: step_complete }
-    reply: { text: step done }
-  - when: { step: run, afterTool: run, contains: "Missing required steps" }
-    reply: { toolCall: { name: step_complete, args: { step_id: finish, outcome: done } } }
-  - when: { step: run, afterTool: run }
+  # The write prints `wrote-2` (computed, so the command text never holds it). A resume carries
+  # the gate's "was decided with outcome" note, so it reads the marker instead of writing it.
+  - when: { step: run, lastRole: tool, toolName: run, contains: wrote-2 }
     reply: { toolCall: { name: step_complete, args: { step_id: prepare, outcome: done } } }
+  - when: { step: run, lastRole: tool, toolName: run }
+    reply: { toolCall: { name: step_complete, args: { step_id: finish, outcome: done } } }
+  - when: { step: run, lastRole: tool, toolName: step_complete }
+    reply: { text: step done }
+  - when: { step: run, lastRole: user, anyContains: "was decided with outcome" }
+    reply: { toolCall: { name: run, args: { command: "cat /tmp/marker || echo marker-gone" } } }
   - when: { step: run }
-    reply: { toolCall: { name: run, args: { command: "echo parked-marker > /tmp/marker" } } }
-status: pending
-expectFail: { step: then.2, class: product }
+    reply: { toolCall: { name: run, args: { command: "echo parked-marker > /tmp/marker && echo wrote-$((1+1))" } } }
+status: active

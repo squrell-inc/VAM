@@ -2,7 +2,7 @@ use prost::bytes::Bytes;
 use prost::Message;
 use std::collections::HashMap;
 use std::os::unix::fs::PermissionsExt;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, UnixListener};
@@ -12,9 +12,13 @@ use vam_spec::v1::{EgressRequest, EgressResponse, VsockEnvelope};
 use vam_vsock::frame::{Frame, FrameType};
 
 pub struct EgressClient {
-    request_tx: mpsc::Sender<Frame>,
+    /// Where requests go: the writer of the current transport. Replaced by [`Self::reconnect`].
+    request_tx: Mutex<mpsc::Sender<Frame>>,
     pending: Arc<Mutex<HashMap<u32, oneshot::Sender<VsockEnvelope>>>>,
     next_cid: AtomicU32,
+    /// Counts the transports this client had; a transport that ends fails the requests waiting
+    /// on it only while it is still the current one.
+    epoch: Arc<AtomicU64>,
 }
 
 impl EgressClient {
@@ -22,12 +26,33 @@ impl EgressClient {
     where
         S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
     {
-        let (mut reader, mut writer) = tokio::io::split(stream);
-        let (request_tx, mut request_rx) = mpsc::channel::<Frame>(128);
         let pending = Arc::new(Mutex::new(
             HashMap::<u32, oneshot::Sender<VsockEnvelope>>::new(),
         ));
+        let epoch = Arc::new(AtomicU64::new(0));
+        let request_tx = Self::attach(stream, &pending, &epoch);
+        Self {
+            request_tx: Mutex::new(request_tx),
+            pending,
+            next_cid: AtomicU32::new(1),
+            epoch,
+        }
+    }
+
+    /// Starts the reader and writer of one transport and returns the writer's queue.
+    fn attach<S>(
+        stream: S,
+        pending: &Arc<Mutex<HashMap<u32, oneshot::Sender<VsockEnvelope>>>>,
+        epoch: &Arc<AtomicU64>,
+    ) -> mpsc::Sender<Frame>
+    where
+        S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
+    {
+        let (mut reader, mut writer) = tokio::io::split(stream);
+        let (request_tx, mut request_rx) = mpsc::channel::<Frame>(128);
         let pending_clone = pending.clone();
+        let mine = epoch.fetch_add(1, Ordering::SeqCst) + 1;
+        let epoch_clone = epoch.clone();
 
         tokio::spawn(async move {
             while let Some(frame) = request_rx.recv().await {
@@ -52,13 +77,27 @@ impl EgressClient {
                     }
                 }
             }
+            // The transport is gone (a snapshot restore resets every vsock connection). A
+            // request still waiting on it will never be answered: fail it now, so the caller
+            // gets an error instead of a hang. A newer transport's requests are not touched.
+            if epoch_clone.load(Ordering::SeqCst) == mine {
+                pending_clone.lock().unwrap().clear();
+            }
         });
 
-        Self {
-            request_tx,
-            pending,
-            next_cid: AtomicU32::new(1),
-        }
+        request_tx
+    }
+
+    /// Moves the client onto a new transport (the host's egress broker dialled again after this
+    /// machine was restored from a snapshot of itself, which reset the old connection). Requests
+    /// that were waiting on the old one fail; later ones use the new one.
+    pub fn reconnect<S>(&self, stream: S)
+    where
+        S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
+    {
+        let request_tx = Self::attach(stream, &self.pending, &self.epoch);
+        self.pending.lock().unwrap().clear();
+        *self.request_tx.lock().unwrap() = request_tx;
     }
 
     pub async fn request(&self, req: EgressRequest) -> Result<EgressResponse, String> {
@@ -88,7 +127,8 @@ impl EgressClient {
         let (tx, rx) = oneshot::channel();
         self.pending.lock().unwrap().insert(cid, tx);
 
-        self.request_tx
+        let request_tx = self.request_tx.lock().unwrap().clone();
+        request_tx
             .send(frame)
             .await
             .map_err(|_| "Vsock channel closed".to_string())?;
@@ -394,6 +434,27 @@ pub struct BoundEgress {
 
 static ADVERTISED_PROXY_URL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
+/// The client of the egress proxy this guest runs, so a restore of the guest's own snapshot can
+/// move it onto a new connection to the host (see [`reconnect_guest_proxy`]).
+static GUEST_PROXY_CLIENT: Mutex<Option<Arc<EgressClient>>> = Mutex::new(None);
+
+/// After this guest was restored from a snapshot of itself (a suspended run's own machine), its
+/// connection to the host's egress broker is dead: moves the running proxy onto `stream`, a new
+/// one. Gives the stream back when no proxy is running, so the caller can start one.
+pub fn reconnect_guest_proxy<S>(stream: S) -> Result<(), S>
+where
+    S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
+{
+    let client = GUEST_PROXY_CLIENT.lock().ok().and_then(|slot| slot.clone());
+    match client {
+        Some(client) => {
+            client.reconnect(stream);
+            Ok(())
+        }
+        None => Err(stream),
+    }
+}
+
 /// Sets the proxy URL tool processes get by default (once; later calls are ignored).
 pub fn advertise_proxy_url(url: String) {
     let _ = ADVERTISED_PROXY_URL.set(url);
@@ -510,6 +571,9 @@ where
     S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
 {
     let client = Arc::new(EgressClient::new(vsock_stream));
+    if let Ok(mut slot) = GUEST_PROXY_CLIENT.lock() {
+        *slot = Some(client.clone());
+    }
 
     #[cfg(unix)]
     let (unix_ok, unix_err, unix_listener) = {
@@ -584,6 +648,68 @@ where
 
 #[cfg(test)]
 mod tests {
+
+    /// SU-R7: a machine restored from its own snapshot has a dead egress connection. A request
+    /// waiting on it fails at once, and the proxy goes on over a new connection.
+    #[tokio::test]
+    async fn the_egress_client_moves_to_a_new_connection_after_its_old_one_died() {
+        let (client_end, mut old_server) = tokio::io::duplex(64 * 1024);
+        let client = Arc::new(EgressClient::new(client_end));
+
+        let waiting = client.clone();
+        let first = tokio::spawn(async move { waiting.request(EgressRequest::default()).await });
+        // The request reaches the old connection, which then dies with the restore.
+        Frame::read_from(&mut old_server).await.unwrap();
+        drop(old_server);
+        let failed = tokio::time::timeout(std::time::Duration::from_secs(5), first)
+            .await
+            .expect("a request on a dead connection fails, it does not hang")
+            .unwrap();
+        assert!(failed.is_err());
+
+        let (new_end, mut new_server) = tokio::io::duplex(64 * 1024);
+        client.reconnect(new_end);
+        let asking = client.clone();
+        let second = tokio::spawn(async move {
+            asking
+                .request(EgressRequest {
+                    method: "GET".to_string(),
+                    ..Default::default()
+                })
+                .await
+        });
+        let frame = Frame::read_from(&mut new_server).await.unwrap();
+        let mut body = Vec::new();
+        EgressResponse {
+            status_code: 204,
+            ..Default::default()
+        }
+        .encode(&mut body)
+        .unwrap();
+        let mut payload = Vec::new();
+        VsockEnvelope {
+            method: "EgressResponse".to_string(),
+            correlation_id: frame.correlation_id,
+            payload: body,
+            error: None,
+            trace_context: None,
+        }
+        .encode(&mut payload)
+        .unwrap();
+        Frame {
+            frame_type: FrameType::StreamEgress,
+            correlation_id: frame.correlation_id,
+            payload: Bytes::from(payload),
+        }
+        .write_to(&mut new_server)
+        .await
+        .unwrap();
+        let answered = second
+            .await
+            .unwrap()
+            .expect("answered on the new connection");
+        assert_eq!(answered.status_code, 204);
+    }
     use super::*;
 
     #[test]

@@ -1027,29 +1027,35 @@ async fn main() {
     });
 
     // Suspend at park (SU-R1, R2): off unless `VAMD_SUSPEND` is on. The memory file's key comes
-    // from the same master key the secrets vault uses. A node that cannot read it parks as before.
+    // from the same master key the secrets vault uses. A node that cannot read it parks as
+    // before. The key is also kept for the resume (SU-R6), switch on or off, so a snapshot
+    // written before the switch went off is still used or deleted, never left unreadable.
     let suspend_park = {
         let settings = vam_orchestrator::suspend::Settings::from_env();
-        if settings.enabled {
-            match vam_orchestrator::secrets::load_or_create_master_key(db_path) {
-                Ok(master_key) => {
+        match vam_orchestrator::secrets::load_or_create_master_key(db_path) {
+            Ok(master_key) => {
+                let config = vam_orchestrator::suspend::ParkConfig {
+                    settings,
+                    master_key,
+                };
+                store.set_suspend_config(config.clone());
+                if config.settings.enabled {
                     tracing::info!(
                         "[vamd] suspend on: ttl {}s, node limit {} bytes",
-                        settings.ttl_secs,
-                        settings.max_bytes
+                        config.settings.ttl_secs,
+                        config.settings.max_bytes
                     );
-                    Some(vam_orchestrator::suspend::ParkConfig {
-                        settings,
-                        master_key,
-                    })
-                }
-                Err(e) => {
-                    tracing::error!("[vamd] suspend off: the master key is not readable: {e}");
+                    Some(config)
+                } else {
                     None
                 }
             }
-        } else {
-            None
+            Err(e) => {
+                if settings.enabled {
+                    tracing::error!("[vamd] suspend off: the master key is not readable: {e}");
+                }
+                None
+            }
         }
     };
     let store_sweeper = store.clone();

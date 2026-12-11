@@ -20,9 +20,8 @@ use std::io::{Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use aes_gcm::aead::{Aead, KeyInit, Payload};
-use aes_gcm::{Aes256Gcm, Nonce};
 use hmac::{Hmac, Mac};
+use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM};
 use rusqlite::{params, Connection, OptionalExtension};
 use sha2::{Digest, Sha256};
 
@@ -35,9 +34,14 @@ pub const SUSPEND_DIR: &str = "suspend";
 pub const MEMORY_ENC_FILE: &str = "vm_mem.bin.enc";
 /// Name of the plaintext memory file the VMM writes (removed once encrypted).
 pub const MEMORY_FILE: &str = "vm_mem.bin";
-/// Name of the VM state file inside a snapshot folder.
+/// Name of the encrypted VM state file inside a snapshot folder.
+pub const STATE_ENC_FILE: &str = "vm_state.bin.enc";
+/// Name of the plaintext VM state file the VMM writes (removed once encrypted).
 pub const STATE_FILE: &str = "vm_state.bin";
-/// Name of the session's own data disk image inside a snapshot folder, kept unchanged.
+/// Name of the encrypted copy of the session's own data disk image inside a snapshot folder.
+pub const DISK_ENC_FILE: &str = "disk.ext4.enc";
+/// Name of the session's own data disk image as the park moves it in (removed once encrypted)
+/// and as a resume decrypts it.
 pub const DISK_FILE: &str = "disk.ext4";
 
 const ENV_ENABLED: &str = "VAMD_SUSPEND";
@@ -46,7 +50,10 @@ const ENV_MAX_BYTES: &str = "VAMD_SUSPEND_MAX_BYTES";
 const DEFAULT_TTL_SECS: i64 = 86_400;
 const DEFAULT_MAX_BYTES: u64 = 20 * 1024 * 1024 * 1024;
 
-const MAGIC: &[u8; 8] = b"VAMSUS1\0";
+/// Version 2: the file's role is bound into the key derivation and every chunk's associated
+/// data (SU-R16). Version 1 files (memory only, no role) are simply refused, so the resume falls
+/// back; there is no migration, because suspend is unreleased and off by default.
+const MAGIC: &[u8; 8] = b"VAMSUS2\0";
 /// Plaintext bytes per encrypted chunk.
 const CHUNK_BYTES: usize = 1024 * 1024;
 const TAG_BYTES: usize = 16;
@@ -176,7 +183,14 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
             bytes INTEGER NOT NULL DEFAULT 0,
             expires_at INTEGER NOT NULL,
             created_at INTEGER NOT NULL
-        );",
+        );
+        CREATE TABLE IF NOT EXISTS run_suspend_note (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            run_id TEXT NOT NULL,
+            line TEXT NOT NULL,
+            created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS run_suspend_note_run ON run_suspend_note (run_id, id);",
     )?;
     Ok(())
 }
@@ -425,6 +439,8 @@ pub fn startup_cleanup(
     store: &SqliteWorkflowStore,
     drive9_root: &Path,
 ) -> Result<usize, OrchestratorError> {
+    // First, so a store error below never leaves decrypted memory behind.
+    let plain = remove_decrypted_leftovers(drive9_root);
     let connection = lock(store)?;
     let mut statement = connection
         .prepare("SELECT run_id FROM run_suspend WHERE state IN ('WRITING','RESUMING')")?;
@@ -433,7 +449,37 @@ pub fn startup_cleanup(
         .collect::<Result<_, _>>()?;
     drop(statement);
     let rows = drop_rows(&connection, drive9_root, &half_done)?;
-    Ok(rows + sweep_orphan_folders(&connection, drive9_root)?)
+    let ended = drop_finished_runs(&connection)?;
+    Ok(plain + rows + ended + sweep_orphan_folders(&connection, drive9_root)?)
+}
+
+/// The folder a resume decrypts the memory, state and disk files into, inside the new session's
+/// folder (SU-R16).
+pub const RESUME_MEMORY_DIR: &str = "suspend-resume";
+
+/// Deletes every `suspend-resume` folder under `sessions/*` and `kept/*`: a decrypted memory
+/// file, state file or disk a crashed resume left there must not outlive the restart (it runs before the dead
+/// session trees are settled, so a failed settle never keeps one under `kept/`).
+fn remove_decrypted_leftovers(drive9_root: &Path) -> usize {
+    let mut removed = 0;
+    for parent in [drive9_root.join("sessions"), drive9_root.join("kept")] {
+        let Ok(entries) = fs::read_dir(&parent) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let dir = entry.path().join(RESUME_MEMORY_DIR);
+            if dir.is_dir() {
+                match fs::remove_dir_all(&dir) {
+                    Ok(()) => removed += 1,
+                    Err(e) => tracing::warn!(
+                        "[suspend] could not delete decrypted leftovers {}: {e}",
+                        dir.display()
+                    ),
+                }
+            }
+        }
+    }
+    removed
 }
 
 /// In each sweeper pass: deletes snapshots past `expires_at` (row and folder) and folders with no
@@ -448,7 +494,8 @@ pub fn sweep(
     // in progress, which deletes its own files; a crash leaves it to the startup cleanup.
     let expired = run_ids_where(&connection, "state = 'SUSPENDED' AND expires_at <= ?1", now)?;
     let rows = drop_rows(&connection, drive9_root, &expired)?;
-    Ok(rows + sweep_orphan_folders(&connection, drive9_root)?)
+    let ended = drop_finished_runs(&connection)?;
+    Ok(rows + ended + sweep_orphan_folders(&connection, drive9_root)?)
 }
 
 // ---- park: eligibility and bookkeeping (SU-R2, R5) ------------------------------------------
@@ -593,6 +640,365 @@ impl std::fmt::Debug for ParkConfig {
     }
 }
 
+// ---- receipt lines (SU-R5, R8, R9) -----------------------------------------------------------
+
+/// The receipt line of a run that resumed from its snapshot (SU-R9).
+pub fn note_resumed(age_secs: i64) -> String {
+    format!("resumed from suspend (snapshot age {} s)", age_secs.max(0))
+}
+
+/// The receipt line of a run whose snapshot could not be used (SU-R8).
+pub fn note_fell_back(reason: &Refusal) -> String {
+    format!("suspend fell back: {reason}")
+}
+
+/// The receipt line of a run that was not suspended at its park (SU-R5).
+pub fn note_skipped(reason: &Skip) -> String {
+    format!("suspend skipped: {reason}")
+}
+
+/// Adds one line to the run's receipt notes. The lines carry no user content, so they stay
+/// with the run row (a Space erase keeps the run rows too) and the receipt reads them when it
+/// is issued.
+pub fn add_note(
+    store: &SqliteWorkflowStore,
+    run_id: &str,
+    line: &str,
+    now: i64,
+) -> Result<(), OrchestratorError> {
+    let connection = lock(store)?;
+    connection.execute(
+        "INSERT INTO run_suspend_note (run_id, line, created_at) VALUES (?1, ?2, ?3)",
+        params![run_id, line, now],
+    )?;
+    Ok(())
+}
+
+/// [`add_note`], logging a failure: a note is a receipt line, never a reason to fail a park or a
+/// resume.
+pub fn add_note_logged(store: &SqliteWorkflowStore, run_id: &str, line: &str) {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    if let Err(e) = add_note(store, run_id, line, now) {
+        tracing::warn!("[suspend] could not record the receipt line of run '{run_id}': {e}");
+    }
+}
+
+/// The run's receipt lines, oldest first.
+pub fn notes(store: &SqliteWorkflowStore, run_id: &str) -> Result<Vec<String>, OrchestratorError> {
+    let connection = lock(store)?;
+    let mut statement =
+        connection.prepare("SELECT line FROM run_suspend_note WHERE run_id = ?1 ORDER BY id")?;
+    let rows = statement.query_map(params![run_id], |row| row.get::<_, String>(0))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+// ---- resume (SU-R6, R8) ----------------------------------------------------------------------
+
+/// Why a snapshot is not used at resume (SU-R8). `Display` is the reason text: the receipt line
+/// is `suspend fell back: <reason>`. Never a host path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refusal {
+    /// The row is not `SUSPENDED` (still being written, or a resume already holds it).
+    NotReady(&'static str),
+    Expired,
+    GoldenKeyChanged,
+    HeadMoved,
+    FileMissing(&'static str),
+    /// Wrong key (the node's master key changed) or a damaged file.
+    CannotDecrypt,
+    /// The kept disk image could not be put in the new session's place.
+    DiskNotPlaced,
+    /// The VMM refused the snapshot.
+    LoadFailed,
+    /// The guest did not accept the reseed (`timed_out` when it did not answer in time).
+    ReseedFailed {
+        timed_out: bool,
+    },
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Refusal::NotReady(why) => write!(f, "the snapshot is not ready ({why})"),
+            Refusal::Expired => write!(f, "the snapshot expired"),
+            Refusal::GoldenKeyChanged => write!(
+                f,
+                "the node's image, kernel or VM size changed since the park (golden key differs)"
+            ),
+            Refusal::HeadMoved => write!(f, "the workspace moved since the park (HEAD differs)"),
+            Refusal::FileMissing(name) => write!(f, "snapshot file missing ({name})"),
+            Refusal::CannotDecrypt => write!(
+                f,
+                "a snapshot file could not be decrypted (node key changed, file damaged or swapped)"
+            ),
+            Refusal::DiskNotPlaced => write!(f, "the kept disk image could not be put in place"),
+            Refusal::LoadFailed => write!(f, "the VMM could not load the snapshot"),
+            Refusal::ReseedFailed { timed_out: true } => write!(
+                f,
+                "the restored guest did not answer the reseed within the boot timeout"
+            ),
+            Refusal::ReseedFailed { timed_out: false } => {
+                write!(f, "the restored guest refused the reseed")
+            }
+        }
+    }
+}
+
+/// What the resume compares the row against: the node's golden key for the run's image and size,
+/// the workspace HEAD now, and the clock.
+#[derive(Debug, Clone, Copy)]
+pub struct ResumeChecks<'a> {
+    pub golden_key: &'a str,
+    pub workspace_head: &'a str,
+    pub now: i64,
+}
+
+/// A snapshot that passed the checks: its row is `RESUMING` and its three files are decrypted
+/// into the resume folder.
+#[derive(Debug, Clone)]
+pub struct Prepared {
+    pub row: SuspendRow,
+    /// The decrypted memory file, in the folder the caller named.
+    pub memory: PathBuf,
+    /// The decrypted VM state file, in the same folder.
+    pub state: PathBuf,
+    /// The decrypted disk image, in the same folder: the caller renames it into the session's
+    /// image path (same filesystem), so it does not stay behind.
+    pub disk: PathBuf,
+    /// Seconds between the park and now.
+    pub age_secs: i64,
+}
+
+/// SU-R6, SU-R16: checks the run's snapshot, marks it `RESUMING` and decrypts its memory, state
+/// and disk files into `resume_dir` (created mode 0700; the memory and state files are 0644
+/// inside it, because a jailed VMM reads the files it is linked to as another user, and nobody
+/// can reach them through the folder; the disk stays 0600). `Ok(None)` when the run has no
+/// snapshot. An `Err` leaves the row and the snapshot as they are, and removes any decrypted
+/// file it wrote: the caller deletes the rest ([`delete`]) and the run resumes on a fresh VM
+/// (SU-R8).
+pub fn prepare_resume(
+    store: &SqliteWorkflowStore,
+    master_key: &[u8; 32],
+    drive9_root: &Path,
+    run_id: &str,
+    checks: ResumeChecks<'_>,
+    resume_dir: &Path,
+) -> Result<Option<Prepared>, Refusal> {
+    let row = match get(store, run_id) {
+        Ok(Some(row)) => row,
+        Ok(None) => return Ok(None),
+        Err(e) => {
+            tracing::warn!("[suspend] run '{run_id}': the snapshot row is unreadable: {e}");
+            return Ok(None);
+        }
+    };
+    match row.state {
+        State::Suspended => {}
+        State::Writing => return Err(Refusal::NotReady("still being written")),
+        State::Resuming => return Err(Refusal::NotReady("a resume already holds it")),
+    }
+    if checks.now >= row.expires_at {
+        return Err(Refusal::Expired);
+    }
+    if row.golden_key != checks.golden_key {
+        return Err(Refusal::GoldenKeyChanged);
+    }
+    if row.workspace_head != checks.workspace_head {
+        return Err(Refusal::HeadMoved);
+    }
+    let dir = snapshot_dir(drive9_root, run_id);
+    for role in FileRole::ALL {
+        if !dir.join(role.sealed_name()).is_file() {
+            return Err(Refusal::FileMissing(role.sealed_name()));
+        }
+    }
+    match mark_resuming(store, run_id) {
+        Ok(true) => {}
+        Ok(false) => return Err(Refusal::NotReady("a resume already holds it")),
+        Err(e) => {
+            tracing::warn!("[suspend] run '{run_id}': could not mark the snapshot RESUMING: {e}");
+            return Err(Refusal::NotReady("its row could not be updated"));
+        }
+    }
+    let out = |role: FileRole| resume_dir.join(role.plain_name());
+    let decrypted = create_private_dir(resume_dir).and_then(|()| {
+        FileRole::ALL.into_iter().try_for_each(|role| {
+            decrypt_snapshot_file(
+                master_key,
+                run_id,
+                role,
+                &dir.join(role.sealed_name()),
+                &out(role),
+            )?;
+            if role != FileRole::Disk {
+                fs::set_permissions(out(role), fs::Permissions::from_mode(0o644))?;
+            }
+            Ok(())
+        })
+    });
+    if let Err(e) = decrypted {
+        tracing::warn!("[suspend] run '{run_id}': the snapshot did not decrypt: {e}");
+        for role in FileRole::ALL {
+            let _ = fs::remove_file(out(role));
+        }
+        return Err(Refusal::CannotDecrypt);
+    }
+    Ok(Some(Prepared {
+        age_secs: (checks.now - row.created_at).max(0),
+        row,
+        memory: out(FileRole::Memory),
+        state: out(FileRole::State),
+        disk: out(FileRole::Disk),
+    }))
+}
+
+/// How long a decision waits for a park that is still writing its snapshot.
+pub const PARK_WRITE_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// A decision on a run whose park is mid-write (SU-R6, row `WRITING`, the VM paused for the
+/// snapshot): waits, polling the row, until the write ends. Returns `Ok(true)` when it was
+/// writing and has ended (the row is `SUSPENDED`, or it is gone because the write failed and the
+/// run parked the old way), `Ok(false)` when no write was in progress, and `Err(())` when it was
+/// still writing after `limit`. The decision must never resume into the paused VM.
+pub async fn wait_for_park_write(
+    store: &SqliteWorkflowStore,
+    run_id: &str,
+    limit: std::time::Duration,
+) -> Result<bool, ()> {
+    let writing = |store: &SqliteWorkflowStore| matches!(get(store, run_id), Ok(Some(row)) if row.state == State::Writing);
+    if !writing(store) {
+        return Ok(false);
+    }
+    let deadline = tokio::time::Instant::now() + limit;
+    while tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        if !writing(store) {
+            return Ok(true);
+        }
+    }
+    Err(())
+}
+
+// ---- drops (SU-R10, R11) ---------------------------------------------------------------------
+
+/// Deletes the folders the rows of `run_ids` name, and the rows. The folder is the row's own
+/// `dir`, so a caller needs no drive9 root; one that does not sit directly under a folder named
+/// `suspend` is left alone (a damaged row never points a delete elsewhere).
+fn drop_stored(connection: &Connection, run_ids: &[String]) -> Result<usize, OrchestratorError> {
+    let mut dropped = 0;
+    for run_id in run_ids {
+        let dir: Option<String> = connection
+            .query_row(
+                "SELECT dir FROM run_suspend WHERE run_id = ?1",
+                params![run_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(dir) = dir else { continue };
+        let dir = PathBuf::from(dir);
+        let under_suspend = dir
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|name| name == SUSPEND_DIR);
+        if under_suspend {
+            remove_dir_quietly(&dir);
+        } else {
+            tracing::warn!(
+                "[suspend] run '{run_id}': the row names {}, not under a {SUSPEND_DIR} folder; its row goes, the folder stays",
+                dir.display()
+            );
+        }
+        connection.execute("DELETE FROM run_suspend WHERE run_id = ?1", params![run_id])?;
+        dropped += 1;
+    }
+    Ok(dropped)
+}
+
+fn run_ids_by(
+    connection: &Connection,
+    sql: &str,
+    bind: &str,
+) -> Result<Vec<String>, OrchestratorError> {
+    let mut statement = connection.prepare(sql)?;
+    let rows = statement.query_map(params![bind], |row| row.get::<_, String>(0))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// Deletes the run's folder and row on `connection`: for the end of a run, which holds the
+/// store's connection already (a call that locks it again would wait forever). Nothing happens
+/// for a run with no snapshot.
+pub(crate) fn drop_run_on(connection: &Connection, run_id: &str) -> Result<(), OrchestratorError> {
+    drop_stored(connection, &[run_id.to_string()]).map(|_| ())
+}
+
+/// Deletes the snapshots of every run in a Space (same transaction as the Space's other rows).
+pub(crate) fn drop_rows_of_space(
+    connection: &Connection,
+    space_id: &str,
+) -> Result<usize, OrchestratorError> {
+    let run_ids = run_ids_by(
+        connection,
+        "SELECT run_id FROM run_suspend
+         WHERE run_id IN (SELECT run_id FROM runs WHERE space_id = ?1)",
+        space_id,
+    )?;
+    drop_stored(connection, &run_ids)
+}
+
+/// Deletes the snapshots of every run of `person` (SU-R11: a memory forget was answered for
+/// them). Returns how many went.
+pub fn drop_for_person(
+    store: &SqliteWorkflowStore,
+    person: &str,
+) -> Result<usize, OrchestratorError> {
+    let connection = lock(store)?;
+    let run_ids = run_ids_by(
+        &connection,
+        "SELECT run_id FROM run_suspend
+         WHERE run_id IN (SELECT run_id FROM runs WHERE owner_user_id = ?1)",
+        person,
+    )?;
+    drop_stored(&connection, &run_ids)
+}
+
+/// Deletes the snapshots of runs that ended by a path that never reached [`drop_run_on`] (a
+/// safety net, run by [`sweep`] and at start).
+fn drop_finished_runs(connection: &Connection) -> Result<usize, OrchestratorError> {
+    let ended = crate::receipt::TERMINAL_STATES
+        .iter()
+        .map(|s| format!("'{s}'"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let mut statement = connection.prepare(&format!(
+        "SELECT run_id FROM run_suspend
+         WHERE run_id IN (SELECT run_id FROM runs WHERE state IN ({ended}))"
+    ))?;
+    let run_ids: Vec<String> = statement
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<Result<_, _>>()?;
+    drop(statement);
+    drop_stored(connection, &run_ids)
+}
+
+impl SqliteWorkflowStore {
+    /// Sets the suspend settings and the master key a resume decrypts with. `vamd` calls it once
+    /// at start, with the key whenever it is readable, so a snapshot written before the switch
+    /// went off can still be resumed or deleted.
+    pub fn set_suspend_config(&self, config: ParkConfig) {
+        if let Ok(mut slot) = self.suspend_config.write() {
+            *slot = Some(config);
+        }
+    }
+
+    /// The config [`Self::set_suspend_config`] set, if any.
+    pub fn suspend_config(&self) -> Option<ParkConfig> {
+        self.suspend_config.read().ok().and_then(|c| c.clone())
+    }
+}
+
 // ---- encryption ------------------------------------------------------------------------------
 
 fn hmac(key: &[u8], parts: &[&[u8]]) -> Result<[u8; 32], OrchestratorError> {
@@ -630,18 +1036,69 @@ fn hkdf_sha256(
 /// Random bytes written after the magic of every encrypted file and mixed into its key.
 const FILE_SALT_BYTES: usize = 32;
 
-/// The per-snapshot key: HKDF-SHA256(master key, salt = run hash || the file's random salt,
-/// info = a fixed label). The random salt makes every snapshot's key unique, even when one run
-/// is suspended more than once, so the counter nonces are never reused under one key.
+/// Which of a snapshot's three files a sealed file is. The role is bound into the key and every
+/// chunk's associated data, so a sealed file cannot be passed off as another role's (SU-R16).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileRole {
+    Memory,
+    State,
+    Disk,
+}
+
+impl FileRole {
+    /// Every role, in the order a park seals them and a resume opens them.
+    pub const ALL: [FileRole; 3] = [FileRole::Memory, FileRole::State, FileRole::Disk];
+
+    fn byte(self) -> u8 {
+        match self {
+            FileRole::Memory => 1,
+            FileRole::State => 2,
+            FileRole::Disk => 3,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            FileRole::Memory => "memory",
+            FileRole::State => "state",
+            FileRole::Disk => "disk",
+        }
+    }
+
+    /// The plaintext name inside a snapshot folder (park) or a resume folder (resume).
+    pub fn plain_name(self) -> &'static str {
+        match self {
+            FileRole::Memory => MEMORY_FILE,
+            FileRole::State => STATE_FILE,
+            FileRole::Disk => DISK_FILE,
+        }
+    }
+
+    /// The sealed name inside a snapshot folder.
+    pub fn sealed_name(self) -> &'static str {
+        match self {
+            FileRole::Memory => MEMORY_ENC_FILE,
+            FileRole::State => STATE_ENC_FILE,
+            FileRole::Disk => DISK_ENC_FILE,
+        }
+    }
+}
+
+/// The per-file key: HKDF-SHA256(master key, salt = run hash || the file's random salt,
+/// info = a fixed label || the file's role). The random salt makes every file's key unique, even
+/// when one run is suspended more than once, so the counter nonces are never reused under one
+/// key; the run hash and the role tie the key to one run and one role.
 pub fn snapshot_key(
     master_key: &[u8; 32],
     run_id: &str,
+    role: FileRole,
     file_salt: &[u8; FILE_SALT_BYTES],
 ) -> Result<[u8; 32], OrchestratorError> {
     let mut salt = run_hash(run_id).into_bytes();
     salt.extend_from_slice(file_salt);
+    let info = format!("vam suspend snapshot v2 {}", role.label());
     let mut key = [0u8; 32];
-    hkdf_sha256(master_key, &salt, b"vam suspend snapshot v1", &mut key)?;
+    hkdf_sha256(master_key, &salt, info.as_bytes(), &mut key)?;
     Ok(key)
 }
 
@@ -651,13 +1108,23 @@ fn chunk_nonce(index: u64) -> [u8; 12] {
     nonce
 }
 
-/// The chunk's index and whether it is the last one are bound in, so a dropped, reordered or
-/// truncated chunk fails to decrypt.
-fn chunk_aad(index: u64, last: bool) -> [u8; 9] {
-    let mut aad = [0u8; 9];
-    aad[..8].copy_from_slice(&index.to_be_bytes());
-    aad[8] = u8::from(last);
+/// The file's role, the chunk's index and whether it is the last one are bound in, so a dropped,
+/// reordered or truncated chunk, or a file used under another role, fails to decrypt.
+fn chunk_aad(role: FileRole, index: u64, last: bool) -> [u8; 10] {
+    let mut aad = [0u8; 10];
+    aad[0] = role.byte();
+    aad[1..9].copy_from_slice(&index.to_be_bytes());
+    aad[9] = u8::from(last);
     aad
+}
+
+/// AES-256-GCM through `ring`, whose core is assembly: the same format as any AES-GCM
+/// (ciphertext then the 16-byte tag), and fast in debug builds too, where a pure Rust cipher ran
+/// at about 5 MB/s and a test node took minutes to park a 512 MiB VM.
+fn chunk_cipher(key: &[u8]) -> Result<LessSafeKey, OrchestratorError> {
+    UnboundKey::new(&AES_256_GCM, key)
+        .map(LessSafeKey::new)
+        .map_err(|_| OrchestratorError::SecretsMasterKey("bad snapshot key length".to_string()))
 }
 
 fn crypto_error(what: &str) -> OrchestratorError {
@@ -676,31 +1143,59 @@ fn read_full(reader: &mut impl Read, buf: &mut [u8]) -> std::io::Result<usize> {
     Ok(filled)
 }
 
-/// Encrypts `<dir>/vm_mem.bin` to `<dir>/vm_mem.bin.enc` (mode 0600, written under a temporary
-/// name and renamed) and removes the plaintext, on success and on failure. Returns the size of
-/// the encrypted file.
-pub fn encrypt_memory_file(
+/// Encrypts the role's plaintext file in `dir` (for example `vm_mem.bin`) to its sealed name (for
+/// example `vm_mem.bin.enc`; mode 0600, written under a temporary name and renamed) and removes
+/// the plaintext, on success and on failure. Returns the size of the sealed file.
+pub fn encrypt_snapshot_file(
+    master_key: &[u8; 32],
+    run_id: &str,
+    role: FileRole,
+    dir: &Path,
+) -> Result<u64, OrchestratorError> {
+    let plain = dir.join(role.plain_name());
+    let result = encrypt_file(
+        master_key,
+        run_id,
+        role,
+        &plain,
+        &dir.join(role.sealed_name()),
+    );
+    let _ = fs::remove_file(&plain);
+    result
+}
+
+/// SU-R16: seals the memory, state and disk files of a snapshot folder. On any failure every
+/// plaintext and sealed file in the folder is removed, so a failed park leaves nothing readable.
+/// Returns the folder's size once all three are sealed.
+pub fn seal_snapshot(
     master_key: &[u8; 32],
     run_id: &str,
     dir: &Path,
 ) -> Result<u64, OrchestratorError> {
-    let plain = dir.join(MEMORY_FILE);
-    let result = encrypt_file(master_key, run_id, &plain, &dir.join(MEMORY_ENC_FILE));
-    let _ = fs::remove_file(&plain);
-    result
+    let sealed = FileRole::ALL
+        .into_iter()
+        .try_for_each(|role| encrypt_snapshot_file(master_key, run_id, role, dir).map(|_| ()));
+    if let Err(e) = sealed {
+        for role in FileRole::ALL {
+            let _ = fs::remove_file(dir.join(role.plain_name()));
+            let _ = fs::remove_file(dir.join(role.sealed_name()));
+        }
+        return Err(e);
+    }
+    dir_bytes(dir)
 }
 
 fn encrypt_file(
     master_key: &[u8; 32],
     run_id: &str,
+    role: FileRole,
     plain: &Path,
     enc: &Path,
 ) -> Result<u64, OrchestratorError> {
     let mut file_salt = [0u8; FILE_SALT_BYTES];
     rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut file_salt);
-    let key = snapshot_key(master_key, run_id, &file_salt)?;
-    let cipher = Aes256Gcm::new_from_slice(&key)
-        .map_err(|e| OrchestratorError::SecretsMasterKey(e.to_string()))?;
+    let key = snapshot_key(master_key, run_id, role, &file_salt)?;
+    let cipher = chunk_cipher(&key)?;
     let tmp = enc.with_extension("enc.tmp");
     let outcome = (|| -> Result<u64, OrchestratorError> {
         let mut input = fs::File::open(plain)?;
@@ -725,13 +1220,12 @@ fn encrypt_file(
                 0
             };
             let last = next_len == 0;
-            let sealed = cipher
-                .encrypt(
-                    Nonce::from_slice(&chunk_nonce(index)),
-                    Payload {
-                        msg: &current[..current_len],
-                        aad: &chunk_aad(index, last),
-                    },
+            let mut sealed = current[..current_len].to_vec();
+            cipher
+                .seal_in_place_append_tag(
+                    Nonce::assume_unique_for_key(chunk_nonce(index)),
+                    Aad::from(chunk_aad(role, index, last)),
+                    &mut sealed,
                 )
                 .map_err(|_| crypto_error("encrypt failed"))?;
             output.write_all(&(sealed.len() as u32).to_be_bytes())?;
@@ -759,15 +1253,17 @@ fn encrypt_file(
     }
 }
 
-/// Decrypts the encrypted memory file `enc` to `out` (mode 0600). A wrong key, a changed byte, a
-/// dropped chunk or a truncated file is an error and leaves no `out` behind.
-pub fn decrypt_memory_file(
+/// Decrypts the sealed file `enc` of the given role to `out` (mode 0600). A wrong key, another
+/// run's file, a file of another role, a changed byte, a dropped chunk or a truncated file is an
+/// error and leaves no `out` behind.
+pub fn decrypt_snapshot_file(
     master_key: &[u8; 32],
     run_id: &str,
+    role: FileRole,
     enc: &Path,
     out: &Path,
 ) -> Result<u64, OrchestratorError> {
-    let result = decrypt_file(master_key, run_id, enc, out);
+    let result = decrypt_file(master_key, run_id, role, enc, out);
     if result.is_err() {
         let _ = fs::remove_file(out);
     }
@@ -777,6 +1273,7 @@ pub fn decrypt_memory_file(
 fn decrypt_file(
     master_key: &[u8; 32],
     run_id: &str,
+    role: FileRole,
     enc: &Path,
     out: &Path,
 ) -> Result<u64, OrchestratorError> {
@@ -789,9 +1286,8 @@ fn decrypt_file(
     if read_full(&mut input, &mut file_salt)? != FILE_SALT_BYTES {
         return Err(crypto_error("truncated"));
     }
-    let key = snapshot_key(master_key, run_id, &file_salt)?;
-    let cipher = Aes256Gcm::new_from_slice(&key)
-        .map_err(|e| OrchestratorError::SecretsMasterKey(e.to_string()))?;
+    let key = snapshot_key(master_key, run_id, role, &file_salt)?;
+    let cipher = chunk_cipher(&key)?;
     let mut output = fs::OpenOptions::new()
         .write(true)
         .create(true)
@@ -821,15 +1317,13 @@ fn decrypt_file(
             _ => return Err(crypto_error("truncated")),
         };
         let plain = cipher
-            .decrypt(
-                Nonce::from_slice(&chunk_nonce(index)),
-                Payload {
-                    msg: &sealed[..len],
-                    aad: &chunk_aad(index, last),
-                },
+            .open_in_place(
+                Nonce::assume_unique_for_key(chunk_nonce(index)),
+                Aad::from(chunk_aad(role, index, last)),
+                &mut sealed[..len],
             )
             .map_err(|_| crypto_error("decrypt failed"))?;
-        output.write_all(&plain)?;
+        output.write_all(plain)?;
         total += plain.len() as u64;
         if last {
             break;
@@ -1005,7 +1499,7 @@ mod tests {
 
         let plain = memory_bytes();
         fs::write(dir.join(MEMORY_FILE), &plain).unwrap();
-        let size = encrypt_memory_file(&master, "run-1", &dir).unwrap();
+        let size = encrypt_snapshot_file(&master, "run-1", FileRole::Memory, &dir).unwrap();
 
         // No plaintext file, and the ciphertext holds no trace of the marker.
         assert!(!dir.join(MEMORY_FILE).exists());
@@ -1029,13 +1523,27 @@ mod tests {
         // The right key round-trips; a wrong master key or another run's key fails.
         let out = dir.join("round-trip");
         assert_eq!(
-            decrypt_memory_file(&master, "run-1", &dir.join(MEMORY_ENC_FILE), &out).unwrap(),
+            decrypt_snapshot_file(
+                &master,
+                "run-1",
+                FileRole::Memory,
+                &dir.join(MEMORY_ENC_FILE),
+                &out
+            )
+            .unwrap(),
             plain.len() as u64
         );
         assert_eq!(fs::read(&out).unwrap(), plain);
         fs::remove_file(&out).unwrap();
         for (key, run) in [([8u8; 32], "run-1"), (master, "run-2")] {
-            assert!(decrypt_memory_file(&key, run, &dir.join(MEMORY_ENC_FILE), &out).is_err());
+            assert!(decrypt_snapshot_file(
+                &key,
+                run,
+                FileRole::Memory,
+                &dir.join(MEMORY_ENC_FILE),
+                &out
+            )
+            .is_err());
             assert!(!out.exists(), "a failed decrypt leaves no output");
         }
 
@@ -1043,10 +1551,78 @@ mod tests {
         let mut tampered = enc.clone();
         tampered[enc.len() / 2] ^= 1;
         fs::write(dir.join("tampered"), &tampered).unwrap();
-        assert!(decrypt_memory_file(&master, "run-1", &dir.join("tampered"), &out).is_err());
-        let first_chunk_end = 8 + 4 + CHUNK_BYTES + TAG_BYTES;
+        assert!(decrypt_snapshot_file(
+            &master,
+            "run-1",
+            FileRole::Memory,
+            &dir.join("tampered"),
+            &out
+        )
+        .is_err());
+        let first_chunk_end = 8 + FILE_SALT_BYTES + 4 + CHUNK_BYTES + TAG_BYTES;
         fs::write(dir.join("short"), &enc[..first_chunk_end]).unwrap();
-        assert!(decrypt_memory_file(&master, "run-1", &dir.join("short"), &out).is_err());
+        assert!(decrypt_snapshot_file(
+            &master,
+            "run-1",
+            FileRole::Memory,
+            &dir.join("short"),
+            &out
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn a_sealed_file_only_opens_under_its_role_and_run() {
+        let root = tempfile::tempdir().unwrap();
+        let master = [3u8; 32];
+        let dir = root.path().join("d");
+        fs::create_dir(&dir).unwrap();
+        for role in FileRole::ALL {
+            fs::write(dir.join(role.plain_name()), MARKER).unwrap();
+        }
+        let size = seal_snapshot(&master, "run-a", &dir).unwrap();
+        let mut names: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            vec![DISK_ENC_FILE, MEMORY_ENC_FILE, STATE_ENC_FILE],
+            "only the sealed files remain"
+        );
+        assert_eq!(
+            size,
+            FileRole::ALL
+                .iter()
+                .map(|r| fs::metadata(dir.join(r.sealed_name())).unwrap().len())
+                .sum::<u64>()
+        );
+        let out = dir.join("out");
+        for role in FileRole::ALL {
+            let enc = dir.join(role.sealed_name());
+            decrypt_snapshot_file(&master, "run-a", role, &enc, &out).unwrap();
+            assert_eq!(fs::read(&out).unwrap(), MARKER);
+            fs::remove_file(&out).unwrap();
+            // Another role's name for the same bytes, and another run, both fail.
+            for other in FileRole::ALL.into_iter().filter(|o| *o != role) {
+                assert!(decrypt_snapshot_file(&master, "run-a", other, &enc, &out).is_err());
+            }
+            assert!(decrypt_snapshot_file(&master, "run-b", role, &enc, &out).is_err());
+            assert!(!out.exists());
+        }
+    }
+
+    #[test]
+    fn a_failed_seal_leaves_nothing_readable() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("d");
+        fs::create_dir(&dir).unwrap();
+        // The state file is missing: the memory is sealed first, then the seal fails.
+        fs::write(dir.join(MEMORY_FILE), MARKER).unwrap();
+        fs::write(dir.join(DISK_FILE), MARKER).unwrap();
+        assert!(seal_snapshot(&[3u8; 32], "run", &dir).is_err());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
     }
 
     #[test]
@@ -1058,9 +1634,16 @@ mod tests {
             fs::create_dir(&dir).unwrap();
             let plain = vec![0xA5u8; len];
             fs::write(dir.join(MEMORY_FILE), &plain).unwrap();
-            encrypt_memory_file(&master, "run", &dir).unwrap();
+            encrypt_snapshot_file(&master, "run", FileRole::Memory, &dir).unwrap();
             let out = dir.join("out");
-            decrypt_memory_file(&master, "run", &dir.join(MEMORY_ENC_FILE), &out).unwrap();
+            decrypt_snapshot_file(
+                &master,
+                "run",
+                FileRole::Memory,
+                &dir.join(MEMORY_ENC_FILE),
+                &out,
+            )
+            .unwrap();
             assert_eq!(fs::read(&out).unwrap(), plain, "length {len}");
         }
     }
@@ -1213,7 +1796,7 @@ mod tests {
         let mut sealed = Vec::new();
         for _ in 0..2 {
             fs::write(dir.path().join(MEMORY_FILE), MARKER).unwrap();
-            encrypt_memory_file(&master, "run-twice", dir.path()).unwrap();
+            encrypt_snapshot_file(&master, "run-twice", FileRole::Memory, dir.path()).unwrap();
             sealed.push(fs::read(dir.path().join(MEMORY_ENC_FILE)).unwrap());
         }
         assert_ne!(
@@ -1221,13 +1804,206 @@ mod tests {
             "same run, same plaintext: ciphertexts must differ"
         );
         let out = dir.path().join("plain.out");
-        decrypt_memory_file(
+        decrypt_snapshot_file(
             &master,
             "run-twice",
+            FileRole::Memory,
             &dir.path().join(MEMORY_ENC_FILE),
             &out,
         )
         .unwrap();
         assert_eq!(fs::read(&out).unwrap(), MARKER);
+    }
+
+    // ---- wave 4: drops (SU-R10, R11) ----
+
+    fn run(store: &SqliteWorkflowStore, id: &str) {
+        sql(
+            store,
+            &format!(
+                "INSERT INTO runs (run_id, state, revision, owner_user_id, created_at)
+                 VALUES ('{id}', 'RUNNING', 0, 'local', 0)"
+            ),
+        );
+    }
+
+    fn sql(store: &SqliteWorkflowStore, statement: &str) {
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(statement, [])
+            .unwrap();
+    }
+
+    /// A kept snapshot for `run_id` under `root`; returns its folder.
+    fn kept(store: &SqliteWorkflowStore, root: &Path, run_id: &str) -> PathBuf {
+        let dir = begin_write(store, root, &snapshot(run_id, 9999), 1).unwrap();
+        fs::write(dir.join(MEMORY_ENC_FILE), b"x").unwrap();
+        fs::write(dir.join(DISK_FILE), b"d").unwrap();
+        mark_suspended(store, run_id, 2).unwrap();
+        dir
+    }
+
+    #[test]
+    fn run_end_and_space_erase_drop_snapshots() {
+        let root = tempfile::tempdir().unwrap();
+        let store = store();
+        let ids = [
+            "run-stop",
+            "run-fail",
+            "run-direct",
+            "run-in",
+            "run-out",
+            "run-live",
+        ];
+        for id in ids {
+            run(&store, id);
+        }
+        let dirs: Vec<PathBuf> = ids.iter().map(|id| kept(&store, root.path(), id)).collect();
+        let gone = |id: &str| get(&store, id).unwrap().is_none();
+        sql(&store, "UPDATE runs SET state = 'PAUSED'");
+
+        // A run that ends drops its snapshot in the transaction that records the end: through
+        // `update_run_state` (a stop, an expiry) and through the result of a run.
+        store.update_run_state("run-stop", "CANCELLED").unwrap();
+        assert!(gone("run-stop") && !dirs[0].exists());
+        store
+            .complete_run_with_result("run-fail", "FAILED", "{}")
+            .unwrap();
+        assert!(gone("run-fail") && !dirs[1].exists());
+        // A state in between is no end.
+        store.update_run_state("run-live", "RUNNING").unwrap();
+        assert!(!gone("run-live") && dirs[5].exists());
+
+        // An end written by a path that bypasses both is caught by the sweep.
+        sql(
+            &store,
+            "UPDATE runs SET state = 'TIMED_OUT' WHERE run_id = 'run-direct'",
+        );
+        assert!(!gone("run-direct"));
+        assert_eq!(sweep(&store, root.path(), 10).unwrap(), 1);
+        assert!(gone("run-direct") && !dirs[2].exists());
+
+        // A Space erase drops the snapshots of the Space's runs and no other.
+        sql(
+            &store,
+            "UPDATE runs SET space_id = 'sp_1' WHERE run_id = 'run-in'",
+        );
+        sql(
+            &store,
+            "UPDATE runs SET space_id = 'sp_2' WHERE run_id IN ('run-out', 'run-live')",
+        );
+        {
+            let conn = store.connection.lock().unwrap();
+            crate::app_retention::erase_space_rows(&conn, "sp_1").unwrap();
+        }
+        assert!(gone("run-in") && !dirs[3].exists());
+        assert!(!gone("run-out") && dirs[4].exists());
+        assert!(!gone("run-live") && dirs[5].exists());
+        // The folder of every run that is left is still the only thing under `suspend/`.
+        assert_eq!(fs::read_dir(suspend_root(root.path())).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn a_row_pointing_outside_suspend_never_deletes_that_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let store = store();
+        run(&store, "run-bad");
+        kept(&store, root.path(), "run-bad");
+        let precious = root.path().join("precious");
+        fs::create_dir(&precious).unwrap();
+        sql(
+            &store,
+            &format!(
+                "UPDATE run_suspend SET dir = '{}' WHERE run_id = 'run-bad'",
+                precious.display()
+            ),
+        );
+        store.update_run_state("run-bad", "FAILED").unwrap();
+        assert!(get(&store, "run-bad").unwrap().is_none());
+        assert!(precious.exists());
+    }
+
+    #[test]
+    fn forget_drops_the_persons_snapshots() {
+        let root = tempfile::tempdir().unwrap();
+        let store = store();
+        let ids = ["run-a1", "run-a2", "run-b1"];
+        // The two people need no user rows for what this proves.
+        sql(&store, "PRAGMA foreign_keys = OFF");
+        for id in ids {
+            run(&store, id);
+        }
+        sql(
+            &store,
+            "UPDATE runs SET owner_user_id = 'alice' WHERE run_id IN ('run-a1', 'run-a2')",
+        );
+        sql(
+            &store,
+            "UPDATE runs SET owner_user_id = 'bob' WHERE run_id = 'run-b1'",
+        );
+        let dirs: Vec<PathBuf> = ids.iter().map(|id| kept(&store, root.path(), id)).collect();
+
+        // A save is not a forget: nothing goes.
+        let saved = "Remembered f_01ARZ3NDEKTSV4RRFFQ69G5FAV (personal)";
+        assert_eq!(
+            crate::memory_tool::forget_answered(&store, "alice", saved),
+            0
+        );
+        // A refused forget is not an answered one.
+        assert_eq!(
+            crate::memory_tool::forget_answered(&store, "alice", "memory_not_found: no such fact"),
+            0
+        );
+        assert!(dirs.iter().all(|d| d.exists()));
+
+        // The broker answers a forget for alice: every snapshot of her runs goes, bob's stays.
+        let forgot = "{\"text\":\"Forgot f_01ARZ3NDEKTSV4RRFFQ69G5FAV (personal)\"}";
+        assert_eq!(
+            crate::memory_tool::forget_answered(&store, "alice", forgot),
+            2
+        );
+        assert!(get(&store, "run-a1").unwrap().is_none() && !dirs[0].exists());
+        assert!(get(&store, "run-a2").unwrap().is_none() && !dirs[1].exists());
+        assert!(get(&store, "run-b1").unwrap().is_some() && dirs[2].exists());
+        assert_eq!(drop_for_person(&store, "alice").unwrap(), 0);
+    }
+
+    #[test]
+    fn the_receipt_lines_keep_their_order() {
+        let store = store();
+        add_note(&store, "run-n", &note_skipped(&Skip::AppSession), 1).unwrap();
+        add_note(&store, "run-n", &note_fell_back(&Refusal::Expired), 2).unwrap();
+        add_note(&store, "run-n", &note_resumed(-3), 3).unwrap();
+        add_note(&store, "run-other", "x", 4).unwrap();
+        assert_eq!(
+            notes(&store, "run-n").unwrap(),
+            vec![
+                "suspend skipped: app session".to_string(),
+                "suspend fell back: the snapshot expired".to_string(),
+                "resumed from suspend (snapshot age 0 s)".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn startup_cleanup_removes_decrypted_memory_left_by_a_crashed_resume() {
+        let root = tempfile::tempdir().unwrap();
+        let store = store();
+        for parent in ["sessions/s1", "kept/k1"] {
+            let dir = root.path().join(parent).join(RESUME_MEMORY_DIR);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join(MEMORY_FILE), MARKER).unwrap();
+        }
+        fs::write(root.path().join("sessions/s1/drive9.ext4"), b"disk").unwrap();
+        startup_cleanup(&store, root.path()).unwrap();
+        assert!(!root
+            .path()
+            .join("sessions/s1")
+            .join(RESUME_MEMORY_DIR)
+            .exists());
+        assert!(!root.path().join("kept/k1").join(RESUME_MEMORY_DIR).exists());
+        assert!(root.path().join("sessions/s1/drive9.ext4").exists());
     }
 }
