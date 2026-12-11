@@ -3,7 +3,7 @@
 ```yaml
 status: active
 slug: triage
-current_phase: TR1 verified (#453, #456); TR3 VAM half merged (#459, TR-R30 open); TR2 built (#460; R23 paid row open, owner step); then release
+current_phase: TR1 verified (#453, #456); TR2 built (#460, R23 paid row open, owner step); TR3 VAM half built (#459, R30 app sentence open, waits for GN2 on Squrell-App main); ready for /release
 design_docs:
   - design/triage.md
 specs:
