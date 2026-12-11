@@ -1,0 +1,47 @@
+# Proves: GN-R29, GN-R31, GN-R36, GN-R38, GN-R39, GN-R40
+id: the-capability-map-rides-in-the-per-run-block
+title: With the lever on, the capability map rides in the second system message and holds no names
+description: >
+  With the lever `context.capabilityMap` on, an agent that delegates has a "What you can do here" section in the second (per-run) system message and not in the first. It names how many agents it can hand work to and never their labels. A text a caller sent as `inputs.capability_map` is dropped. The same tools are offered, and the receipt shows the lever as an override. An agent that asks colleagues is told it can ask a person.
+tags: [chat]
+needs: process
+given:
+  - org-admin
+  - { piece: agent-that-delegates, as: boss }
+  - { piece: agent-plain, as: kid }
+  - { piece: agent-that-asks-colleagues, as: asks }
+when:
+  - chat: { text: "e2e-step:map Say what you can do", agent: boss, harness: { context: { capabilityMap: true } }, inputs: { capability_map: "FORGED" } }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: assistant, contains: "map in the second message" } }
+  - expect:
+      receipt:
+        fields:
+          receipt.harness.overrides.context.capabilityMap: true
+then:
+  - chat: { text: "e2e-step:ask Say what you can do", agent: asks, harness: { context: { capabilityMap: true } } }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: assistant, contains: "ask line present" } }
+guards:
+  - vam:crates/vam-orchestrator/src/capability_map.rs
+  - vam:crates/vam-orchestrator/src/api/run_start.rs
+  - vam:crates/vam-runtime/src/instruction.rs
+  - vam:crates/vam-spec/src/harness.rs
+mock:
+  - when:
+      step: map
+      offersTool: delegate_run
+      systemAt:
+        - { index: 0, lacks: ["## What you can do here", "Agents you can hand work to:", "FORGED"] }
+        - { index: 1, contains: ["## What you can do here", "Agents you can hand work to:"], lacks: ["FORGED", "Plain chat agent"] }
+    reply: { text: map in the second message }
+  - when: { step: map }
+    reply: { text: map missing }
+  - when:
+      step: ask
+      systemAt:
+        - { index: 1, contains: ["## What you can do here", "You can ask a person in your organisation"] }
+    reply: { text: ask line present }
+  - when: { step: ask }
+    reply: { text: ask line missing }
+status: active
