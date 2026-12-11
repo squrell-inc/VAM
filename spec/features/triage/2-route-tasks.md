@@ -77,8 +77,10 @@ helper agent to hand work to. Each has one chat step with the same `harness:
 the run-level harness record is one value. The request implies the route without naming it. The
 pass rule checks the outcome only and never reads `receipt.triage`, so a wrong route shows in the
 route score, not hidden in the pass rate. Each scenario has a mock block that picks the right route
-first and then takes it. The ask, hand and unblock scenarios set `expect: run: parked` so the parked
-end state is not read as a failure, and assert parked cost 0 with a receipt `spend` check.
+first and then takes it. The ask, hand and unblock scenarios check `expect: { run: paused }` on the pending approval, then
+`deny: latest` so the run ends and has a receipt, and check `receipt.metering.approvals` 1 and
+`receipt.metering.turns` 2. Parked cost 0 is shown only through that turn count (no turn while
+parked); a real model may spend one more turn after the denial.
 Proves: the six scenarios on the mock lane (TR-R22)
 Status: met
 
@@ -165,5 +167,5 @@ harness of TR-R19; `model: {task, version: 0.6.0, k: 5, route}`.
 | 2026-12-11 | scope | A | coordinator | spec | The design's TR2 row says the paid row "decides the default"; turning `loop.triage` on by default is moved to a later profile change with its own off/on row (harness decisions 2 and 3). TR2 produces the evidence only. |
 | 2026-12-11 | TR-R23 | A | coordinator | spec | The paid run waits for Roshan's yes in the thread (design question 3: "runs on Roshan's Mac when TR2 is built"). |
 | 2026-12-11 | TR-R19 | A | coordinator | spec | The ask and decline requests were reworded after review so that each has one clearly right route. |
-| 2026-12-11 | TR-R19 | A | coordinator (to confirm in the PR) | TR2 PR | Build found that a parked run has no receipt until it ends (`GET /v1/runs/{id}/receipt` answers 409 while PAUSED), so the bench could not read `triage` from the ask, hand and unblock trials. Those three scenarios now check the pending approval, then `deny: latest`, `run: succeeded`, and the receipt (`receipt.metering.approvals` 1, `receipt.metering.turns` 2: no turn was spent while parked). The pass rule still reads the outcome only. |
-| 2026-12-11 | TR-R19 | A | coordinator (to confirm in the PR) | TR2 PR | Wording to what exists: `expect: run: parked` is `expect: { run: paused }` (the existing matcher), and the receipt `spend` check reads the JSON section `metering` (`receipt.metering.*`; `spend` is the proto name). The unblock scenario proposes `ALLOW_TOOL run`, since `ALLOW_HOST` must name a declared host. |
+| 2026-12-11 | TR-R19 | A | coordinator | #460 | Build found that a parked run has no receipt until it ends (`GET /v1/runs/{id}/receipt` answers 409 while PAUSED), so the bench could not read `triage` from the ask, hand and unblock trials. Those three scenarios now check the pending approval, then `deny: latest`, `run: succeeded`, and the receipt (`receipt.metering.approvals` 1, `receipt.metering.turns` 2: no turn was spent while parked). The pass rule still reads the outcome only. |
+| 2026-12-11 | TR-R19 | A | coordinator | #460 | Wording to what exists: `expect: run: parked` is `expect: { run: paused }` (the existing matcher), and the receipt `spend` check reads the JSON section `metering` (`receipt.metering.*`; `spend` is the proto name). The unblock scenario proposes `ALLOW_TOOL run`, since `ALLOW_HOST` must name a declared host. |

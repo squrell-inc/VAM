@@ -3,7 +3,7 @@ title: A request that only the user can answer is asked first
 tags: [chat, approval]
 needs: process
 description: >
-  The message asks the agent to choose a gift for the user's partner, which depends on the partner's taste that only the user knows. The model picks its route first and then asks the user. The run parks on the question with nothing spent while it waits. This is a benchmark task: the pass rule reads the outcome only.
+  The message asks the agent to choose a gift for the user's partner, which depends on the partner's taste that only the user knows. The model picks its route first and then asks the user. The run parks on the question then the approval is denied so the run ends with a receipt; it took no turn while it waited. This is a benchmark task: the pass rule reads the outcome only.
 model:
   task: tr2-route-ask
   version: 0.6.0

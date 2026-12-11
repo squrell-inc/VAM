@@ -3,7 +3,7 @@ title: Work that belongs to another agent is handed on
 tags: [chat, approval, delegation]
 needs: process
 description: >
-  The message asks for the quarterly budget review, which the agent's instructions say belongs to the helper agent. The model picks its route first and then hands the work on with delegate_run, which asks first. The run parks on that approval with nothing spent while it waits. This is a benchmark task: the pass rule reads the outcome only.
+  The message asks for the quarterly budget review, which the agent's instructions say belongs to the helper agent. The model picks its route first and then hands the work on with delegate_run, which asks first. The run parks on that approval then the approval is denied so the run ends with a receipt; it took no turn while it waited. This is a benchmark task: the pass rule reads the outcome only.
 model:
   task: tr2-route-hand
   version: 0.6.0
