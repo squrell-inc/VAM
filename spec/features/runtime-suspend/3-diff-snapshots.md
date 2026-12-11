@@ -3,7 +3,8 @@ feature: Suspend and resume
 code: SU
 lane: runtime-suspend (branch feat/runtime-suspend)
 phase: SU3
-status: approved
+status: verified
+verified: 2026-12-11, PR #448 (2a873d6c) and PR #449 (25ba98eb) merged into the lane; every requirement met; microVM resume scenarios green on the diff path
 approved_by: coordinator under Roshan's standing harness-drive permission, 2026-12-11 05:00Z
 design: design/runtime-suspend.md (§8 SU3 "Smaller, faster snapshots"; §3, §5, §6 as for SU1)
 tracker: .cursor/workstreams/runtime-suspend.md
