@@ -152,7 +152,11 @@ impl ToolSearch {
     }
 
     /// A rebuilt list after a resume (TS-R11): the loads recorded in `history` are applied again
-    /// in their recorded order, each one after everything offered before it.
+    /// in their recorded order, each one after everything offered before it. A `find_tools`
+    /// call loads what its result references, so a call with no result yet (pending approval,
+    /// or denied on this resume) loads nothing; a direct call to a held-back tool that has a
+    /// result loads it whatever became of it (TS-R9). The pending call of a HITL resume is the
+    /// caller's to add.
     pub fn restore(
         &self,
         rebuilt: Vec<ToolSpec>,
@@ -166,11 +170,21 @@ impl ToolSearch {
         for message in history.iter().filter(|m| m.role == "assistant") {
             for call in &message.tool_calls {
                 let names = if call.name == TOOL_NAME {
-                    parse_object(&call.arguments)
-                        .and_then(|args| self.search(&args).ok())
-                        .map(|found| found.names)
+                    history
+                        .iter()
+                        .find(|m| m.role == "tool" && m.tool_call_id == call.id)
+                        .map(|result| result.tool_references.clone())
                         .unwrap_or_default()
-                } else if self.is_held(&call.name) {
+                } else if self.is_held(&call.name)
+                    && history.iter().any(|m| {
+                        m.role == "tool"
+                            && m.tool_call_id == call.id
+                            && m.content != crate::hitl_checkpoint::SIBLING_PLACEHOLDER
+                    })
+                {
+                    // A call the run reached has a result; a sibling after a suspended call
+                    // was never reached (it has none, or the placeholder an approval closed it
+                    // with), and the suspended call itself is the caller's to add.
                     vec![call.name.clone()]
                 } else {
                     continue;
@@ -179,6 +193,23 @@ impl ToolSearch {
             }
         }
         out
+    }
+
+    /// Drops the references that name no tool this run holds back (TS-R15, TS-R16): a thread
+    /// continued after a connection was removed, or in a run with tool search off, still carries
+    /// the references of earlier runs, and the broker refuses a reference to a tool the request
+    /// does not hold. Returns how many were dropped.
+    pub fn prune_references(&self, messages: &mut [ChatMessage]) -> usize {
+        let mut dropped = 0;
+        for message in messages
+            .iter_mut()
+            .filter(|m| !m.tool_references.is_empty())
+        {
+            let before = message.tool_references.len();
+            message.tool_references.retain(|name| self.is_held(name));
+            dropped += before - message.tool_references.len();
+        }
+        dropped
     }
 
     /// The tools of one request (TS-R15). `offered` is the guest's list: what was offered at run
@@ -473,14 +504,6 @@ fn select_names(query: &str) -> Vec<String> {
         .map(|n| n.trim().to_string())
         .filter(|n| !n.is_empty())
         .collect()
-}
-
-fn parse_object(raw: &str) -> Option<Value> {
-    match serde_json::from_str::<Value>(raw) {
-        Ok(v @ Value::Object(_)) => Some(v),
-        _ if raw.trim().is_empty() => Some(Value::Object(Default::default())),
-        _ => None,
-    }
 }
 
 /// A tool of an MCP connection: the only kind that is held back.
@@ -825,13 +848,55 @@ mod tests {
     #[test]
     fn resume_reapplies_found_tools_in_order() {
         let (offered, search) = plan(twelve());
+        // A `find_tools` call loads what its result references.
+        let call = |id: &str, calls: &[(&str, &str)]| {
+            let mut m = assistant(calls);
+            for (i, c) in m.tool_calls.iter_mut().enumerate() {
+                c.id = if i == 0 {
+                    id.into()
+                } else {
+                    format!("{id}-{i}")
+                };
+            }
+            m
+        };
         let history = vec![
-            assistant(&[(TOOL_NAME, r#"{"query":"exchange rate","limit":1}"#)]),
+            call(
+                "s1",
+                &[(TOOL_NAME, r#"{"query":"exchange rate","limit":1}"#)],
+            ),
+            loaded_result("s1", &["box__get_exchange_rate"]),
             // A bad call loads nothing; a direct call to a held-back tool loads it.
-            assistant(&[(TOOL_NAME, r#"{"query":""}"#), ("box__get_invoice", "{}")]),
-            assistant(&[(TOOL_NAME, r#"{"query":"select:box__get_customer"}"#)]),
+            call(
+                "s2",
+                &[(TOOL_NAME, r#"{"query":""}"#), ("box__get_invoice", "{}")],
+            ),
+            loaded_result("s2", &[]),
+            loaded_result("s2-1", &["box__get_invoice"]),
+            call(
+                "s3",
+                &[(TOOL_NAME, r#"{"query":"select:box__get_customer"}"#)],
+            ),
+            loaded_result("s3", &["box__get_customer"]),
             // Not held back: nothing to apply.
             assistant(&[("read_file", "{}"), ("box__unknown", "{}")]),
+            // No result yet (pending approval, or denied on this resume), and a sibling the
+            // run never reached: nothing loads.
+            call(
+                "s4",
+                &[
+                    (TOOL_NAME, r#"{"query":"select:box__list_refunds"}"#),
+                    ("box__list_customers", "{}"),
+                ],
+            ),
+            // A sibling an earlier approval closed with the placeholder never ran either.
+            call("s5", &[("box__list_refunds", "{}")]),
+            ChatMessage {
+                role: "tool".into(),
+                tool_call_id: "s5".into(),
+                content: crate::hitl_checkpoint::SIBLING_PLACEHOLDER.into(),
+                ..Default::default()
+            },
         ];
         let rebuilt = twelve();
         let restored = search.restore(rebuilt, &history, append);
@@ -870,6 +935,25 @@ mod tests {
             )),
             ["read_file"]
         );
+    }
+
+    #[test]
+    fn references_to_tools_no_longer_held_back_are_dropped() {
+        let (_, search) = plan(twelve());
+        // A continued thread: one result references a tool this run holds back and one whose
+        // connection was removed since.
+        let mut messages = vec![
+            loaded_result("a", &["box__get_invoice", "gone__tool"]),
+            loaded_result("b", &["gone__tool"]),
+        ];
+        assert_eq!(search.prune_references(&mut messages), 2);
+        assert_eq!(messages[0].tool_references, ["box__get_invoice"]);
+        assert!(messages[1].tool_references.is_empty());
+        // With tool search off nothing is held back: every reference goes.
+        let (_, off) = plan(vec![builtin("read_file")]);
+        let mut messages = vec![loaded_result("a", &["box__get_invoice"])];
+        assert_eq!(off.prune_references(&mut messages), 1);
+        assert!(messages[0].tool_references.is_empty());
     }
 
     #[test]

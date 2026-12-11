@@ -253,13 +253,31 @@ impl Engine {
             let path = format!("/v1/runs/{}/receipt", seg(&self.ctx.runs[i].run_id));
             let key = self.run_key(i);
             let api = &self.api;
-            super::poll_while_pending(
+            let r = super::poll_while_pending(
                 || api.get_as(key.as_deref(), &path),
                 RECEIPT_SETTLE,
                 super::RECEIPT_POLL,
                 deadline,
             )
             .map_err(conn)?;
+            if r.status == 409 {
+                // Still no receipt: fine for a run left open, a fault for one that ended.
+                self.refresh(i)?;
+                let run = &self.ctx.runs[i];
+                if super::is_terminal(&run.state) {
+                    return Err(Fail::new(
+                        Class::Product,
+                        "an ended run has its receipt before its outcomes are read",
+                        format!(
+                            "run {} is {} and its receipt was still not issued when the wait \
+                             ended (up to {}s, or the scenario deadline)",
+                            run.run_id,
+                            run.state,
+                            RECEIPT_SETTLE.as_secs()
+                        ),
+                    ));
+                }
+            }
         }
         Ok(())
     }
