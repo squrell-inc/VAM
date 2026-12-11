@@ -201,6 +201,8 @@ No scenario changes or retires. `where-are-you-is-answered-without-a-model-call`
 **Open items**
 
 1. TR-R30 (Squrell App sentence "Agents declined N requests") done in Squrell-App #108, item `TR-3.7` ticked. The remaining owner step is TR-R23, the paid row (`TR-2.7`).
+2. Later: a page-outcome matcher (a published page exists) for `a-request-for-something-to-look-at-becomes-a-page`, so the make task's pass rule does not lean on the run outcome alone (review note on #464).
+3. Later: turning `loop.triage` on by default, a profile change with its own benchmark row.
 
 ## Progress log
 
