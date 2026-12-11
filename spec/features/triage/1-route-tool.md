@@ -64,14 +64,14 @@ the existing `receipt.harness.overrides.loop.triage: true` (a new `is_false` ski
 `is_true`, `harness.rs:201`).
 Proves: `a-run-with-triage-on-records-its-route` (its `harness.overrides` check only),
 `the-triage-lever-is-off-by-default-and-changes-nothing`; unit tests `loop_triage_is_recorded_only_when_on` (new), `base_digest_is_the_published_one` (existing, unchanged)
-Status: pending
+Status: met
 
 **TR-R2** WHEN a run's `loop.triage` is off THE SYSTEM SHALL behave exactly as before TR1: no
 `choose_route` in the tool list, the system prompt byte for byte the same, no `run_routes` row, the same
 harness record and digest, and no `triage` on the receipt.
 Proves: `the-triage-lever-is-off-by-default-and-changes-nothing`; unit test
 `prompt_is_unchanged_without_choose_route` (new)
-Status: pending
+Status: met
 
 ### The tool
 
@@ -80,7 +80,7 @@ run's advertised built-in tools (never when the lever is off) and the guest add 
 description and schema) under 400 bytes.
 Proves: `a-run-with-triage-on-records-its-route` (mock `offersTool: choose_route`); unit test
 `choose_route_spec_is_under_400_bytes` (new)
-Status: pending
+Status: met
 
 **TR-R4** WHEN the guest builds its tool list at run start THE SYSTEM SHALL build the `route` enum of
 `choose_route` from that list, in the fixed order `do`, `make`, `ask`, `hand`, `unblock`, `decline`:
@@ -88,13 +88,13 @@ Status: pending
 `hand` only with `delegate_run`, `unblock` only with `propose_change`, and keep that list for the run.
 Proves: `a-route-that-is-not-open-is-refused-with-the-open-routes`; unit test
 `route_list_follows_the_offered_tools` (new; includes a list narrowed as App switches narrow it)
-Status: pending
+Status: met
 
 **TR-R5** WHEN the model calls `choose_route` with `route` from this run's list and `why` of 1 to 160
 Unicode characters (guest and host count the same way; other keys are ignored), and the PEP allows the call, THE SYSTEM SHALL return
 `{"route": "<route>", "ok": true}` and carry on in the same loop.
 Proves: `a-run-with-triage-on-records-its-route`
-Status: pending
+Status: met
 
 **TR-R6** WHEN the route is not in this run's list, `why` is missing, empty or over 160 characters, or
 the guest has already counted 5 picks in this session THE SYSTEM SHALL return a typed tool error from the guest, checked before the PEP, and
@@ -102,7 +102,7 @@ not call the PEP: `route <route> is not open here; open routes: <list>`, `why is
 most 160 characters`, or `route already chosen 5 times; carry on`.
 Proves: `a-route-that-is-not-open-is-refused-with-the-open-routes`, `a-sixth-route-pick-is-refused`;
 unit test `choose_route_errors_name_the_open_routes` (new)
-Status: pending
+Status: met
 
 ### The prompt
 
@@ -112,7 +112,7 @@ before your first other tool call on a new request, with the best route and one 
 routes, one fixed line each in the TR-R4 order, and no others; call it again only if you change course,
 for example after a refusal. The section is the same bytes for the same tool list.
 Proves: unit tests `choosing_how_to_help_lists_only_open_routes`, `choosing_how_to_help_is_in_the_static_part` (new)
-Status: pending
+Status: met
 
 ### The permission check and the record
 
@@ -122,7 +122,7 @@ default deny, `session_targets.rs:385` `keep_outbox_tool`, and a Cedar permit be
 `security.rs:174`), while an agent's own explicit forbid still wins.
 Proves: `a-run-with-triage-on-records-its-route`; unit tests `choose_route_is_an_own_tool`,
 `choose_route_is_allowed_under_a_default_deny`, `an_agent_forbid_on_choose_route_wins` (new)
-Status: pending
+Status: met
 
 **TR-R9** WHEN Cedar allows a `choose_route` call THE SYSTEM SHALL refuse it as a gate refusal (with the
 normal audit and denial records, as `todo_write`'s host check) if the run's `loop.triage` is off, the

@@ -505,7 +505,9 @@ without a `username` a refused create is class `harness`. `world/org-member-emai
 - `expect: { receipt: { fields } }` reads `GET /v1/runs/{id}/receipt` of the latest run and
   matches `fields` as dotted camelCase paths over `{receipt, modelAppendix, signature}` (array
   items by index, e.g. `receipt.toolCalls.lines.0.tool`). A non-2xx answer is `product`, even when
-  every field is `absent`.
+  every field is `absent`. `expect: { receipt: { lacks: <text> } }` (alone or with `fields`) also
+  fails when the answer's whole JSON text holds `<text>`, for a marker that must not reach any part of the
+  receipt (a model's own words). A test aid: `fields` cannot say "nowhere".
 - Any `fields` family (event, approval, gate, node, receipt) also takes `{ present: true }` and
   `{ absent: true }` (a missing path or `null` is absent; `false` flips the meaning). A wanted `false`
   is also met by a field the API left out (proto3 JSON omits `false`), but only when the field's

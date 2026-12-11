@@ -1168,6 +1168,31 @@ pub fn gate_find_tools(
     }
 }
 
+/// Adds `choose_route` to a session's catalog only when the run's resolved `loop.triage` is
+/// true (TR-R3): with no catalog row the tool is not advertised, the guest does not offer it,
+/// and the PEP denies a call to it. A run whose harness cannot be read gets the same as a run
+/// with the switch off.
+pub fn gate_triage(
+    builtins: &mut Vec<ToolCatalogEntry>,
+    store: &SqliteWorkflowStore,
+    session_id: &str,
+) {
+    let on = crate::thread_recorder::session_harness(store, session_id)
+        .map(|h| h.loop_.triage)
+        .unwrap_or(false);
+    if on {
+        builtins.push(ToolCatalogEntry {
+            tool_name: vam_spec::triage::CHOOSE_ROUTE_TOOL.to_string(),
+            command: "builtin".to_string(),
+            entrypoint: vam_spec::triage::CHOOSE_ROUTE_TOOL.to_string(),
+            digest: vam_spec::triage::tool_digest(),
+            side_effect: vam_spec::v1::SideEffectClass::ReadOnly as i32,
+            skill_name: String::new(),
+            approval_required: false,
+        });
+    }
+}
+
 /// Merge runtime builtins with skill and hosted tools; fail-closed on name collision.
 pub fn merge_tool_catalog(
     builtins: Vec<ToolCatalogEntry>,

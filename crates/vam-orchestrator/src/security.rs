@@ -189,6 +189,12 @@ permit (
     action == Action::"ExecuteTool",
     resource == Tool::"ask_user"
 );
+
+permit (
+    principal,
+    action == Action::"ExecuteTool",
+    resource == Tool::"choose_route"
+);
 "#;
 
 /// Return the playbook Cedar overlay when the session's run has a playbook row

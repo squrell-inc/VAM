@@ -138,9 +138,12 @@ async fn run_react_loop(
         && !crate::instruction::attached_playbooks(inputs).is_empty();
     let allowed_names = match crate::pep::list_advertised_tools().await {
         // `show` only with `human.jig`; the host refuses it otherwise too.
-        Ok(names) => {
-            crate::outbox::allowed_for(names, harness.human.jig, harness.human.propose_change)
-        }
+        Ok(names) => crate::outbox::allowed_for(
+            names,
+            harness.human.jig,
+            harness.human.propose_change,
+            harness.loop_.triage,
+        ),
         Err(e) => {
             tracing::error!(
                 "Failed to list advertised tools from host PEP; fail-closed to empty allowlist: {}",
@@ -149,6 +152,8 @@ async fn run_react_loop(
             Vec::new()
         }
     };
+    // TR-R4: the routes `choose_route` offers are fixed here for the run, from the offered tools.
+    let mut route_state = crate::triage::RouteState::from_offered(&allowed_names);
     // HP-R10, HP-R11: the built-in `vam-pages` skill is listed (and loadable) only when the run
     // may call both `page_publish` and `load_skill`; an unreadable list hides it (fail closed).
     let pages_offered = skills::pages_skill_offered(&allowed_names);
@@ -827,11 +832,12 @@ async fn run_react_loop(
             if let Some(req) = resample_req.as_ref().filter(|_| {
                 !force_finalize
                     && tool_calls.iter().any(|tc| {
-                        checked_tool_args(
+                        checked_call_args(
                             &tc.name,
                             &tc.arguments,
                             harness.calls.validate,
                             &tools_list,
+                            &route_state,
                         )
                         .is_err()
                     })
@@ -916,10 +922,18 @@ async fn run_react_loop(
                 // typed error to the model. The call does not reach the PEP or the tool.
                 let mut args_struct = Struct::default();
                 let args_canonical: String;
-                let parsed =
-                    checked_tool_args(tool_name, args_json, harness.calls.validate, &tools_list);
+                let parsed = checked_call_args(
+                    tool_name,
+                    args_json,
+                    harness.calls.validate,
+                    &tools_list,
+                    &route_state,
+                );
                 match parsed {
                     Ok(val) => {
+                        if crate::triage::is_tool(tool_name) {
+                            route_state.note_pick();
+                        }
                         invalid_streak = (String::new(), 0);
                         review.on_valid_call();
                         args_canonical = val.to_string();
@@ -1439,6 +1453,14 @@ async fn run_react_loop(
                         &answer,
                     );
                     answer
+                } else if crate::triage::is_tool(tool_name) {
+                    // The pick passed the guest check and the PEP; it is answered here, in the
+                    // same loop. The why is not read again.
+                    let route = serde_json::from_str::<serde_json::Value>(&args_canonical)
+                        .ok()
+                        .and_then(|v| v.get("route").and_then(|r| r.as_str().map(str::to_string)))
+                        .unwrap_or_default();
+                    vam_spec::triage::picked_result(&route)
                 } else if crate::outbox::is_tool(tool_name) {
                     crate::outbox::execute(
                         lease,
@@ -1988,6 +2010,20 @@ fn warn_on_prompt_digest_change(
             tracing::warn!("tool definitions differ from the thread's logged tools (prefix break)");
         }
     }
+}
+
+/// [`checked_tool_args`], then the `choose_route` checks that need the run's routes and its count
+/// (TR-R6): all before the PEP.
+fn checked_call_args(
+    tool_name: &str,
+    raw_args: &str,
+    validate: bool,
+    tools_list: &[vam_spec::v1::ToolSpec],
+    routes: &crate::triage::RouteState,
+) -> Result<serde_json::Value, vam_spec::call_check::CallError> {
+    let value = checked_tool_args(tool_name, raw_args, validate, tools_list)?;
+    routes.check(tool_name, &value)?;
+    Ok(value)
 }
 
 const DEFAULT_MAX_ITERATIONS: usize = 50;
@@ -3442,6 +3478,9 @@ fn resolve_script_digest(
     if crate::outbox::is_tool(tool_name) {
         return Some(crate::outbox::tool_digest(tool_name));
     }
+    if crate::triage::is_tool(tool_name) {
+        return Some(vam_spec::triage::tool_digest());
+    }
     // `memory` is answered in the VM, but vamd's catalog lists it as a host tool of its own:
     // present the digest of that entry, so the PEP's tamper check stays strict.
     if tool_name == crate::memory::TOOL_NAME {
@@ -4114,6 +4153,12 @@ pub(crate) fn filter_tools_by_advertised(
     // when, and only when, the host advertises it (also in the builtin fallback).
     if let Some(spec) = crate::memory::tool_spec(&crate::memory::offered_kinds(allowed)) {
         tools.push(spec);
+    }
+    // `choose_route` is built from the advertised names, so its route list follows them (TR-R4).
+    if allowed.iter().any(|n| crate::triage::is_tool(n)) {
+        tools.push(crate::triage::tool_spec(&vam_spec::triage::open_routes(
+            allowed,
+        )));
     }
     tools
 }
@@ -7276,9 +7321,14 @@ mod tests {
                 .map(|t| t.name)
                 .collect()
         };
-        let on = names(crate::outbox::allowed_for(advertised.clone(), true, false));
+        let on = names(crate::outbox::allowed_for(
+            advertised.clone(),
+            true,
+            false,
+            false,
+        ));
         assert!(on.contains(&"post_message".to_string()) && on.contains(&"show".to_string()));
-        let off = names(crate::outbox::allowed_for(advertised, false, false));
+        let off = names(crate::outbox::allowed_for(advertised, false, false, false));
         assert!(off.contains(&"post_message".to_string()) && !off.contains(&"show".to_string()));
         // An agent that denies post_message (not advertised) does not see it.
         let denied = names(vec!["read_file".to_string()]);
