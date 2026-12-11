@@ -60,8 +60,7 @@ same job with the new lists and the first expiry. A failed job, and a job whose 
 refuse APPROVED with the gate left open. SUBMITTED with `response` `{choice: "changes", message}` is Ask for changes
 (next section). AMENDED, any other SUBMITTED and a standing rule (`remember`) are refused as an invalid decision
 (400) with the gate left open. After 7 days
-the gate timeout (not the playbook `on_timeout` lookup, and not the parked-run approval sweep) expires the job and
-settles the gate as EXPIRED; a run that has ended is left as it was. See [Tools](/runtime/tools/#background-jobs).
+the gate timeout (not the playbook `on_timeout` lookup, and not the parked-run approval sweep) settles the gate as EXPIRED and ends the job: `expired` for a job in `review`, `discarded` for a failed one; a run that has ended is left as it was. See [Tools](/runtime/tools/#background-jobs).
 
 ### Ask for changes
 

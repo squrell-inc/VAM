@@ -704,10 +704,6 @@ pub(crate) fn settle(
     job: &JobRow,
     end: &Ending<'_>,
 ) -> Result<bool, OrchestratorError> {
-    // A run that never started has no end to wait for: it ends now so it can never start.
-    if run_is_unstarted(store, &job.run_id) {
-        let _ = store.fail_queued_run(&job.run_id, "the background job was discarded");
-    }
     let at = now();
     let (events, before, dropped) = {
         let c = store
@@ -727,12 +723,26 @@ pub(crate) fn settle(
         };
         let moved = tx.execute(
             "UPDATE background_jobs SET state = ?2, decided_at = ?3
-             WHERE job_id = ?1 AND state IN ('running', 'review', 'failed')",
-            params![job.job_id, end.state, at],
+             WHERE job_id = ?1 AND state IN ('running', 'review', 'failed')
+               AND run_id = ?4 AND (?5 IS NULL OR review_approval_id = ?5)",
+            params![
+                job.job_id,
+                end.state,
+                at,
+                job.run_id,
+                job.review_approval_id
+            ],
         )?;
         if moved == 0 {
             return Ok(false);
         }
+        // A run that never started has no end to wait for: it ends now so it can never start.
+        // In this step, so a failure leaves the job open and reaches the caller.
+        crate::inbox_store::fail_queued_run_in(
+            &tx,
+            &job.run_id,
+            "the background job was discarded",
+        )?;
         let mut events = Vec::new();
         if let Some(gate) = before.review_approval_id.as_deref() {
             end_gate(&tx, gate, &end.gate, at)?;
@@ -1126,9 +1136,40 @@ pub struct Decision<'a> {
     pub response_json: Option<&'a str>,
 }
 
-/// Whether `stored` is a background review gate.
+/// Whether `stored` could be a background review gate by its kind and step id. A playbook may
+/// use the same step id, so a gate is the host's only when a job row names it
+/// ([`gate_has_job`]).
 pub fn is_review_gate(stored: &StoredApproval) -> bool {
     stored.kind == crate::hitl::APPROVAL_KIND_GATE && stored.step_id == REVIEW_STEP
+}
+
+/// Whether `request_id` is a gate of a background job: a job's row names it, or it belongs to a
+/// run the host started for a job (a gate the job has since left, by Ask for changes, is still
+/// the host's).
+pub(crate) fn gate_has_job(c: &Connection, request_id: &str) -> bool {
+    c.query_row(
+        "SELECT 1 FROM approvals a LEFT JOIN runs r ON r.run_id = a.run_id
+         WHERE a.request_id = ?1
+           AND (substr(COALESCE(r.source, ''), 1, length(?2)) = ?2
+                OR EXISTS (SELECT 1 FROM background_jobs j WHERE j.review_approval_id = ?1))",
+        params![request_id, format!("{SOURCE_PREFIX}{JOB_PREFIX}")],
+        |_| Ok(()),
+    )
+    .optional()
+    .ok()
+    .flatten()
+    .is_some()
+}
+
+pub(crate) fn is_host_gate(
+    store: &SqliteWorkflowStore,
+    request_id: &str,
+) -> Result<bool, OrchestratorError> {
+    let c = store
+        .connection
+        .lock()
+        .map_err(|_| OrchestratorError::StorageUnavailable)?;
+    Ok(gate_has_job(&c, request_id))
 }
 
 /// Takes a decision on a review gate before anything is recorded; `None` when `request_id` is
@@ -1145,7 +1186,7 @@ pub fn decide(
     d: &Decision<'_>,
 ) -> Result<Option<(ApprovalRecord, StoredApproval)>, OrchestratorError> {
     let stored = match store.get_approval_for_owner(d.request_id, d.user_id) {
-        Ok(stored) if is_review_gate(&stored) => stored,
+        Ok(stored) if is_review_gate(&stored) && is_host_gate(store, d.request_id)? => stored,
         // Not a review gate, or not there for this person: the playbook path decides it.
         Ok(_) | Err(OrchestratorError::ApprovalNotFound(_)) => return Ok(None),
         // A store error is not "not found": it must not send a gate down the playbook path.

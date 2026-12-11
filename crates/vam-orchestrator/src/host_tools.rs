@@ -1104,7 +1104,12 @@ impl SessionSecurityContext {
                 },
                 Err(msg) => return tool_error_response(msg),
             }
-        } else if adapter_id == crate::background::TOOL || tool_name == crate::background::TOOL {
+        } else if adapter_id == crate::background::TOOL && tool_name != crate::background::TOOL {
+            // The adapter is reserved to the tool that carries the owner's locked approval.
+            return tool_error_response(
+                "this tool may not use the background_start adapter".to_string(),
+            );
+        } else if tool_name == crate::background::TOOL {
             // Reached only after the person approved the start on the card. Run, owner and
             // Space come from the leased run, never from the arguments, and every check runs
             // again here whatever the card showed (BG-R2 to R4).

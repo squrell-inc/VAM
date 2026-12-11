@@ -31,7 +31,7 @@ pub use review::{
     CARD_REPLY_BYTES, EVENT_DISCARDED, EVENT_EXPIRED, EVENT_RECORD, EVENT_REVIEW_READY,
     FAILED_LINE, MAX_LISTED_PATHS, REPLY_LABEL, REVIEW_SECS, REVIEW_STEP,
 };
-pub(crate) use review::{copies_of, erase_copies_in};
+pub(crate) use review::{copies_of, erase_copies_in, gate_has_job, is_host_gate};
 
 /// The tool's name, in the guest, the host catalog and the permission target.
 pub const TOOL: &str = "background_start";
@@ -4412,6 +4412,153 @@ mod tests {
                 .filter(|l| l.as_str() == "Step 2 blocked: Review ready")
                 .count(),
             2
+        );
+    }
+
+    // ---- review findings on the release PR ----------------------------------------------------
+
+    #[test]
+    fn a_stale_apply_cannot_move_a_reopened_job_to_applying() {
+        let (store, space) = world();
+        let dir = tempfile::tempdir().unwrap();
+        let (layout, _, _) = layout_with_files(dir.path(), &space);
+        let job = job_in_review(&store, &layout);
+        let old_gate = gate_id(&job);
+        write_in(&layout, &space, "workspace/notes.txt", "main's notes");
+        approve_review(&store, &layout, &job);
+        assert_eq!(
+            apply::apply_one(&store, &layout, &job.job_id),
+            apply::Outcome::Reopened
+        );
+        let back = store.get_background_job(&job.job_id).unwrap().unwrap();
+        assert_ne!(back.review_approval_id.as_deref(), Some(old_gate.as_str()));
+        // A second Apply that read the old gate (and the job as it was) is refused.
+        let stale = decision(&job, "u1", "APPROVED", &old_gate);
+        let err = apply::approve(&store, &job, &stale).unwrap_err();
+        assert!(matches!(err, OrchestratorError::ApprovalAlreadyDecided(_)));
+        let after = store.get_background_job(&job.job_id).unwrap().unwrap();
+        assert_eq!(after.state, STATE_REVIEW, "the new gate was not approved");
+    }
+
+    #[test]
+    fn a_stale_settlement_does_not_touch_a_newer_run() {
+        let (store, space) = world();
+        let dir = tempfile::tempdir().unwrap();
+        let (layout, _, _) = layout_with_files(dir.path(), &space);
+        let job = job_in_review(&store, &layout);
+        let sent = ask_review(&store, &layout, &job, ASK);
+        assert_ne!(sent.run_id, job.run_id);
+        assert_eq!(sent.state, STATE_RUNNING);
+        // Discard of the old gate, a timeout of it, and a Stop of the old run all read `job`.
+        let discard = review::Ending::discarded("u1", "discarded");
+        assert!(!review::settle(&store, &layout, &job, &discard).unwrap());
+        let expired = review::Ending {
+            state: STATE_EXPIRED,
+            gate: review::GateEnd::Expired,
+            by: None,
+            why: "expired",
+        };
+        assert!(!review::settle(&store, &layout, &job, &expired).unwrap());
+        let now = store.get_background_job(&job.job_id).unwrap().unwrap();
+        assert_eq!(now.state, STATE_RUNNING);
+        assert_eq!(now.run_id, sent.run_id);
+        assert_eq!(run_state(&store, &sent.run_id), "PENDING");
+        // A settlement of the current run still works.
+        assert!(review::settle(&store, &layout, &sent, &discard).unwrap());
+    }
+
+    #[test]
+    fn a_queued_stop_commits_run_and_job_together_or_not_at_all() {
+        let (store, space) = world();
+        let dir = tempfile::tempdir().unwrap();
+        let (layout, _, _) = layout_with_files(dir.path(), &space);
+        let job = start_job(&store, &layout, "call-1", None);
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER no_fail BEFORE UPDATE OF state ON runs
+                 WHEN NEW.state = 'FAILED'
+                 BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+            )
+            .unwrap();
+        assert!(!stop_before_start(&store, &job.run_id, "u1"));
+        let still = store.get_background_job(&job.job_id).unwrap().unwrap();
+        assert_eq!(still.state, STATE_RUNNING, "no success on a failed commit");
+        assert_eq!(run_state(&store, &job.run_id), "PENDING");
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute_batch("DROP TRIGGER no_fail;")
+            .unwrap();
+        assert!(stop_before_start(&store, &job.run_id, "u1"));
+        assert_eq!(run_state(&store, &job.run_id), "FAILED");
+        assert_eq!(
+            store
+                .get_background_job(&job.job_id)
+                .unwrap()
+                .unwrap()
+                .state,
+            STATE_DISCARDED
+        );
+    }
+
+    #[test]
+    fn the_changes_prompt_budgets_the_path_list_in_bytes() {
+        let long = |i: usize| format!("{}/{}{i:03}", "é".repeat(100), "ü".repeat(95));
+        let overlaps: Vec<String> = (0..200).map(long).collect();
+        let owner = "Please fix the layout. ".repeat(300);
+        let prompt = changes::changes_message(&owner, &overlaps);
+        assert!(prompt.starts_with(&owner), "the owner's message is whole");
+        let list_start = prompt.find("were also changed").unwrap();
+        assert!(prompt.len() - list_start < changes::MAX_LIST_BYTES + 200);
+        let listed = prompt.matches("é").count() / 100;
+        assert!(listed > 0 && listed < 200, "{listed}");
+        assert!(
+            prompt.contains(&format!("and {} more", 200 - listed)),
+            "the omitted count keeps the total"
+        );
+    }
+
+    #[test]
+    fn a_playbook_gate_named_background_review_keeps_its_own_path() {
+        let (store, space) = world();
+        let dir = tempfile::tempdir().unwrap();
+        let (layout, _, _) = layout_with_files(dir.path(), &space);
+        let job = job_in_review(&store, &layout);
+        let id = gate_id(&job);
+        // The same gate, on an ordinary run with no job naming it, is a playbook gate.
+        {
+            let c = store.connection.lock().unwrap();
+            c.execute(
+                "UPDATE background_jobs SET review_approval_id = NULL WHERE job_id = ?1",
+                [&job.job_id],
+            )
+            .unwrap();
+            c.execute(
+                "UPDATE runs SET source = 'api' WHERE run_id = ?1",
+                [&job.run_id],
+            )
+            .unwrap();
+        }
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE approvals SET expires_at = 1 WHERE request_id = ?1",
+                [&id],
+            )
+            .unwrap();
+        let d = decision(&job, "u1", "APPROVED", &id);
+        assert!(decide(&store, &layout, &d).unwrap().is_none());
+        let expired = store.expire_stale_approvals().unwrap();
+        assert_eq!(expired.len(), 1, "the ordinary expiry takes it");
+        assert_eq!(
+            store.get_approval(&id).unwrap().decision.as_deref(),
+            Some("EXPIRED")
         );
     }
 }

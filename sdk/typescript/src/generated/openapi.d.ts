@@ -10435,7 +10435,7 @@ export interface paths {
                             origin?: components["schemas"]["ThreadOrigin"];
                             /** @description Present on a request thread only. */
                             request?: components["schemas"]["ThreadRequest"];
-                            /** @description Delegations and background jobs this thread started, oldest first. `label` is the child thread's label; `state` `waiting` means the child is paused on a person. A background job's entry carries `kind: background` and `jobId`; its `spaceId` is a hidden copy Space that no Space list shows. */
+                            /** @description Delegations first, then background jobs this thread started, oldest first within each group. `label` is the child thread's label; `state` `waiting` means the child is paused on a person. A background job's entry carries `kind: background` and `jobId`; its `spaceId` is a hidden copy Space that no Space list shows. */
                             children?: components["schemas"]["ThreadChild"][];
                             /** @description Timeline turns of a legacy thread; 0 otherwise. */
                             turns?: number;

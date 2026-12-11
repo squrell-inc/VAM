@@ -1384,7 +1384,14 @@ impl SessionSecurityContext {
         // A background run is checked against its owner's access every time: when the person
         // may no longer run the job's agent, the job is discarded and the call is denied; the
         // queue pass stops the run (BG-R30).
-        if let Some(reason) = crate::background::revoked_refusal(store, run_id) {
+        // The run is the session's own: a guest that leaves the lease's run out must not skip
+        // the check.
+        let bound_run = store
+            .find_run_id_for_session(&self.session_id)
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| run_id.to_string());
+        if let Some(reason) = crate::background::revoked_refusal(store, &bound_run) {
             return ToolIntentResponse {
                 disposition: Disposition::Denied as i32,
                 approval_request_id: None,
@@ -1733,7 +1740,7 @@ impl SessionSecurityContext {
         // App's switches said, so a shared App's run gets the same text as any other (BG-R3).
         // It only refuses; it never allows what Cedar refused.
         if tool_name == crate::background::TOOL {
-            if let Some(reason) = crate::background::not_here_refusal(store, run_id) {
+            if let Some(reason) = crate::background::not_here_refusal(store, &bound_run) {
                 decided_by = crate::run_facts::decided_by::GATE;
                 outcome = DecisionOutcome::Deny {
                     diagnostic_message: reason,

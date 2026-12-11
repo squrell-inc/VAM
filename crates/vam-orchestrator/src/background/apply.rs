@@ -83,8 +83,9 @@ pub(super) fn approve(
             .map_err(|_| OrchestratorError::StorageUnavailable)?;
         let tx = c.unchecked_transaction()?;
         let moved = tx.execute(
-            "UPDATE background_jobs SET state = 'applying' WHERE job_id = ?1 AND state = 'review'",
-            [&job.job_id],
+            "UPDATE background_jobs SET state = 'applying'
+             WHERE job_id = ?1 AND state = 'review' AND review_approval_id = ?2",
+            params![job.job_id, d.request_id],
         )?;
         if moved == 0 {
             return Err(OrchestratorError::ApprovalAlreadyDecided(
