@@ -147,7 +147,7 @@ Receipt gains `jobMode: {steps, fellBackAt}` when job mode ran. Written by vamd 
 | Crash or park mid-step in job mode | Resume reads the board: the `doing` step restarts as a fresh Act job; the effect journal stops repeat side effects (`effect_reconcile.rs`). |
 | Suspend (lane 13) | Same as today; job state is the board, so nothing extra to snapshot. |
 | Act job fails twice | Loop falls back to the main loop for the rest; `fellBackAt` on the receipt. |
-| Agent revoked or Space deleted | Run stops as today; source rows go with Space erase, so the view and export show nothing more. |
+| Agent revoked or Space deleted | Run stops as today. Space erase removes routes, plan rows, gap notes, suspend and background rows, so they leave the view; decisions, denials and effects stay as ids and digests only (no text). |
 | Older guest with `jobMode` set | Guest rejects unknown field today, so vamd leaves it out unless the guest reports the LV3 version. |
 
 ## 8. What it changes in existing designs
