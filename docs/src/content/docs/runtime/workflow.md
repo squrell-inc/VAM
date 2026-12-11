@@ -151,6 +151,23 @@ Proved by the microVM scenarios `a-follow-up-runs-on-the-machine-the-last-run-le
 `a-follow-up-after-the-workspace-moved-starts-fresh`, and by the hermetic tests
 `follow_up_boots_from_the_threads_snapshot` and `between_runs_falls_back_on_each_reason`.
 
+### Diff snapshots
+
+A suspended VM that was restored from a golden snapshot is saved as a diff against it: only the memory pages
+the session changed since the restore are written and encrypted (the memory file is sparse, and only its data
+is sealed), and the row records which golden snapshot it is a diff of. Dirty-page tracking runs only while
+`VAMD_SUSPEND` is on; with it off, a golden restore loads exactly as before. A session that did not boot from
+a golden snapshot (a cold boot, or a resume of a suspended snapshot) is saved in full. At resume the node
+copies the golden memory file (a reflink where the filesystem allows, else a sparse copy), writes the decrypted
+diff over it at the pages' offsets, and loads that file as for any suspended snapshot; the built file is deleted
+once the machine is up. A re-bake of the golden snapshot makes older diffs fall back: if the golden snapshot is
+gone, or has been baked again (a new memory file under the same key), the run's receipt says
+`suspend fell back: the golden base is gone` and the run boots as today.
+
+Proved by the microVM scenarios `a-parked-run-resumes-on-its-own-machine` and
+`a-follow-up-runs-on-the-machine-the-last-run-left` (on a jailed microVM node they take the diff path) and the
+hermetic tests `a_golden_session_parks_as_a_diff` and `diff_resume_falls_back_when_the_golden_base_is_gone`.
+
 ## Approval tokens
 
 `vam-security` signs approval claims with Ed25519 under a domain name for each message type, so bytes signed for

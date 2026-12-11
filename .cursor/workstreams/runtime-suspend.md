@@ -128,13 +128,13 @@ CI lines: PR1 `CI: tests=vam-orchestrator`; PR2 `CI: scenarios=a-follow-up-runs-
 **Items** (each cites the requirements it delivers)
 
 - [x] `SU-3.1` diff write (`golden.rs`, `manager.rs`, `suspend.rs`): `track_dirty_pages` on golden restore while `VAMD_SUSPEND=1`; `Diff` snapshot for golden-restored sessions with the golden key on the row; sparse-aware sealing with offsets in the chunk AAD and a bumped format version. SU-R26, R27, R28.
-- [ ] `SU-3.2` diff resume (`suspend.rs`, `golden.rs`, docs): check the golden base, build memory as a reflink or sparse copy of the golden memory with the diff written in, fall back when the base is gone; docs. SU-R29, R30.
+- [x] `SU-3.2` diff resume (`suspend.rs`, `golden.rs`, docs): check the golden base, build memory as a reflink or sparse copy of the golden memory with the diff written in, fall back when the base is gone; docs. SU-R29, R30.
 
 **Waves**
 
 | Wave | Items | Turns green | Repo | Model | Budget | Depends on | Status | PR |
 |---|---|---|---|---|---|---|---|---|
-| A | SU-3.1 | hermetic + unit tests R26-R28 | vam | Sonnet high (VM lifecycle) | 90 min | SU2 PR2 merged | [ ] | |
+| A | SU-3.1 | hermetic + unit tests R26-R28 | vam | Sonnet high (VM lifecycle) | 90 min | SU2 PR2 merged | [x] | #448 |
 | B | SU-3.2 | tests R29; docs R30; existing suspend scenarios stay green | vam | Sonnet high (VM lifecycle) | 90 min | A | [ ] | |
 
 CI lines: A `CI: tests=vam-orchestrator`; B `CI: scenarios=a-parked-run-resumes-on-its-own-machine lane=yes`.

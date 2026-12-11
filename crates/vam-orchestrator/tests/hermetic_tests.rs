@@ -1665,10 +1665,16 @@ async fn golden_restore_tracks_dirty_pages_only_with_suspend_on() {
             tracks,
             "{label}: {hist:?}"
         );
-        // The session remembers which golden snapshot it loaded with tracking.
+        // The session remembers which golden snapshot it loaded with tracking, and which memory
+        // file of it (SU-R29).
+        let golden_paths = vam_orchestrator::golden::golden_paths_for_key(
+            &vam_orchestrator::golden::golden_root(&drive9),
+            &golden_key,
+        );
+        let identity = vam_orchestrator::golden::memory_identity(&golden_paths).unwrap();
         assert_eq!(
             store.dirty_tracking_base(&session_id),
-            tracks.then(|| golden_key.clone()),
+            tracks.then(|| vam_orchestrator::suspend::diff_base_text(&golden_key, &identity)),
             "{label}"
         );
         drop(manager);
@@ -4972,10 +4978,10 @@ async fn resume_falls_back_on_each_reason() {
     RESEED_MODE.store(0, std::sync::atomic::Ordering::SeqCst);
 }
 
-/// Until diff resume is built (SU-R29), a diff row never loads: the resume falls back with a
-/// reason, and nothing is loaded.
+/// SU-R29: a diff row whose golden base is no longer on the node never loads: the resume falls
+/// back with `the golden base is gone`, and nothing is loaded.
 #[tokio::test]
-async fn a_diff_row_falls_back_until_diff_resume_is_built() {
+async fn diff_resume_falls_back_when_the_golden_base_is_gone() {
     let _env = HERMETIC_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let state = isolate_state();
     RESEED_MODE.store(0, std::sync::atomic::Ordering::SeqCst);
@@ -4995,7 +5001,11 @@ async fn a_diff_row_falls_back_until_diff_resume_is_built() {
         "",
         unix_now() + 3_600,
         &SUSPEND_KEY,
-        Some(&node_golden_key()),
+        // No golden snapshot of this key was ever baked under the test node's drive9 root.
+        Some(&vam_orchestrator::suspend::diff_base_text(
+            &node_golden_key(),
+            "4096-1.2",
+        )),
     )
     .await;
 
@@ -5007,13 +5017,13 @@ async fn a_diff_row_falls_back_until_diff_resume_is_built() {
     rig.assert_no_snapshot_left();
     assert_eq!(
         receipt_suspend_lines(&store, &run),
-        vec!["suspend fell back: diff resume is not built yet".to_string()]
+        vec!["suspend fell back: the golden base is gone".to_string()]
     );
     assert!(
         !rig.history()
             .iter()
             .any(|a| a.starts_with("load_snapshot:")),
-        "a diff memory file is never loaded as a full one: {:?}",
+        "a diff memory file is never loaded without its base: {:?}",
         rig.history()
     );
     rig.finish().await;
