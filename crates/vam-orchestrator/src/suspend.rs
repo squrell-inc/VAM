@@ -20,9 +20,8 @@ use std::io::{Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use aes_gcm::aead::{Aead, KeyInit, Payload};
-use aes_gcm::{Aes256Gcm, Nonce};
 use hmac::{Hmac, Mac};
+use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM};
 use rusqlite::{params, Connection, OptionalExtension};
 use sha2::{Digest, Sha256};
 
@@ -1119,6 +1118,15 @@ fn chunk_aad(role: FileRole, index: u64, last: bool) -> [u8; 10] {
     aad
 }
 
+/// AES-256-GCM through `ring`, whose core is assembly: the same format as any AES-GCM
+/// (ciphertext then the 16-byte tag), and fast in debug builds too, where a pure Rust cipher ran
+/// at about 5 MB/s and a test node took minutes to park a 512 MiB VM.
+fn chunk_cipher(key: &[u8]) -> Result<LessSafeKey, OrchestratorError> {
+    UnboundKey::new(&AES_256_GCM, key)
+        .map(LessSafeKey::new)
+        .map_err(|_| OrchestratorError::SecretsMasterKey("bad snapshot key length".to_string()))
+}
+
 fn crypto_error(what: &str) -> OrchestratorError {
     OrchestratorError::SecretDecryptFailed(format!("suspend snapshot: {what}"))
 }
@@ -1187,8 +1195,7 @@ fn encrypt_file(
     let mut file_salt = [0u8; FILE_SALT_BYTES];
     rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut file_salt);
     let key = snapshot_key(master_key, run_id, role, &file_salt)?;
-    let cipher = Aes256Gcm::new_from_slice(&key)
-        .map_err(|e| OrchestratorError::SecretsMasterKey(e.to_string()))?;
+    let cipher = chunk_cipher(&key)?;
     let tmp = enc.with_extension("enc.tmp");
     let outcome = (|| -> Result<u64, OrchestratorError> {
         let mut input = fs::File::open(plain)?;
@@ -1213,13 +1220,12 @@ fn encrypt_file(
                 0
             };
             let last = next_len == 0;
-            let sealed = cipher
-                .encrypt(
-                    Nonce::from_slice(&chunk_nonce(index)),
-                    Payload {
-                        msg: &current[..current_len],
-                        aad: &chunk_aad(role, index, last),
-                    },
+            let mut sealed = current[..current_len].to_vec();
+            cipher
+                .seal_in_place_append_tag(
+                    Nonce::assume_unique_for_key(chunk_nonce(index)),
+                    Aad::from(chunk_aad(role, index, last)),
+                    &mut sealed,
                 )
                 .map_err(|_| crypto_error("encrypt failed"))?;
             output.write_all(&(sealed.len() as u32).to_be_bytes())?;
@@ -1281,8 +1287,7 @@ fn decrypt_file(
         return Err(crypto_error("truncated"));
     }
     let key = snapshot_key(master_key, run_id, role, &file_salt)?;
-    let cipher = Aes256Gcm::new_from_slice(&key)
-        .map_err(|e| OrchestratorError::SecretsMasterKey(e.to_string()))?;
+    let cipher = chunk_cipher(&key)?;
     let mut output = fs::OpenOptions::new()
         .write(true)
         .create(true)
@@ -1312,15 +1317,13 @@ fn decrypt_file(
             _ => return Err(crypto_error("truncated")),
         };
         let plain = cipher
-            .decrypt(
-                Nonce::from_slice(&chunk_nonce(index)),
-                Payload {
-                    msg: &sealed[..len],
-                    aad: &chunk_aad(role, index, last),
-                },
+            .open_in_place(
+                Nonce::assume_unique_for_key(chunk_nonce(index)),
+                Aad::from(chunk_aad(role, index, last)),
+                &mut sealed[..len],
             )
             .map_err(|_| crypto_error("decrypt failed"))?;
-        output.write_all(&plain)?;
+        output.write_all(plain)?;
         total += plain.len() as u64;
         if last {
             break;
