@@ -231,6 +231,8 @@ pub fn emit_tool_invoked(
     if let Some(p) = path.filter(|s| !s.is_empty()) {
         payload["path"] = serde_json::Value::String(p.to_string());
     }
+    // GN-R52: a gap note's text stays out of event payloads; the name and digest are kept.
+    let redacted_args = redacted_args.filter(|_| tool_name != crate::gap_notes::NOTE_GAP_TOOL);
     if let Some(args) = redacted_args {
         let bytes = args.to_string().into_bytes();
         let captured = crate::pep_capture::persist_redacted_bytes(capture, chunk_store, &bytes);
@@ -603,6 +605,37 @@ mod tests {
 
         let chain = ctx.audit_ledger.get_chain().unwrap();
         assert!(chain.iter().all(|r| !r.context_digest.is_empty()));
+    }
+
+    #[test]
+    fn a_gap_note_keeps_its_arguments_out_of_the_event() {
+        let store = SqliteWorkflowStore::in_memory().expect("store");
+        let run_id = "urn:vam:run:gap-note-args";
+        let args = serde_json::json!({"note": "private words"});
+        for tool in [crate::gap_notes::NOTE_GAP_TOOL, "bash"] {
+            emit_tool_invoked(
+                &store,
+                run_id,
+                tool,
+                "digest",
+                None,
+                vam_telemetry::TelemetryCapture::RedactedFull,
+                None,
+                Some(&args),
+            );
+        }
+        let events = store.read_outbox_for_run(run_id, 0).expect("outbox");
+        let payload = |tool: &str| {
+            events
+                .iter()
+                .find(|e| e.payload.contains(&format!("\"tool_name\":\"{tool}\"")))
+                .map(|e| e.payload.clone())
+                .expect("event")
+        };
+        let note = payload(crate::gap_notes::NOTE_GAP_TOOL);
+        assert!(note.contains("\"args_digest\""));
+        assert!(!note.contains("private words") && !note.contains("args_preview"));
+        assert!(payload("bash").contains("args_preview"));
     }
 
     #[test]

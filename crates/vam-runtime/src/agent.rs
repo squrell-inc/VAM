@@ -143,6 +143,7 @@ async fn run_react_loop(
             harness.human.jig,
             harness.human.propose_change,
             harness.loop_.triage,
+            harness.tools.note_gap,
         ),
         Err(e) => {
             tracing::error!(
@@ -259,6 +260,11 @@ async fn run_react_loop(
             }
             tools_list =
                 tool_search.restore(tools_list, &checkpoint_history(&cp), append_new_tools);
+            // The denied call, when it is a held-back tool, was loaded when it was made (TS-R9).
+            tools_list = append_new_tools(
+                &tools_list,
+                tool_search.for_direct_call(&tools_list, &tool_name),
+            );
             system_prompt = build_run_system_prompt(
                 &ws_root,
                 inputs,
@@ -289,6 +295,15 @@ async fn run_react_loop(
                 &mut max_iterations,
                 &mut claim_reprompted,
             );
+            // A denied direct call to a held-back tool still loaded it (TS-R9); a denied
+            // `find_tools` loaded nothing.
+            if tool_search.is_held(&tool_name) {
+                set_result_references(
+                    &mut messages,
+                    &cp.pending_tool_call_id,
+                    vec![tool_name.clone()],
+                );
+            }
             force_finalize = true;
         } else {
             let tool_call_id = "hitl_denied_0".to_string();
@@ -364,6 +379,11 @@ async fn run_react_loop(
                 );
             }
             tools_list = tool_search.restore(tools_list, &checkpoint_history(cp), append_new_tools);
+            // The pending call, when it is a held-back tool, was loaded when it was made (TS-R9).
+            tools_list = append_new_tools(
+                &tools_list,
+                tool_search.for_direct_call(&tools_list, &tool_name),
+            );
             system_prompt = build_run_system_prompt(
                 &ws_root,
                 inputs,
@@ -392,6 +412,8 @@ async fn run_react_loop(
                     .map(|cp| cp.pending_tool_call_id.as_str())
                     .unwrap_or(""),
                 checkpoint.as_ref(),
+                &tool_search,
+                &tools_list,
             )
             .await
         };
@@ -422,6 +444,18 @@ async fn run_react_loop(
                         &tool_search,
                     );
                 }
+                // The tools the approved call loads: what an approved `find_tools` found, or
+                // the held-back tool itself (the resume already offers it, TS-R9). Its result
+                // carries them, so the next request sends the same list (TS-R15).
+                let loaded = if tool_name == crate::tool_search::TOOL_NAME
+                    && !observation_is_error(&observation)
+                {
+                    load_found_tools(&tool_search, &mut tools_list, &tool_args_json)
+                } else if tool_search.is_held(&tool_name) {
+                    vec![tool_name.clone()]
+                } else {
+                    Vec::new()
+                };
                 if let Some(cp) = checkpoint {
                     approved_call_id = Some(cp.pending_tool_call_id.clone());
                     apply_hitl_checkpoint_restore(
@@ -442,6 +476,7 @@ async fn run_react_loop(
                         &mut max_iterations,
                         &mut claim_reprompted,
                     );
+                    set_result_references(&mut messages, &cp.pending_tool_call_id, loaded);
                 } else {
                     apply_hitl_resume_fallback(
                         &system_prompt,
@@ -523,6 +558,12 @@ async fn run_react_loop(
             Ok(None) => {}
             Err(message) => return Ok(fail_task(lease, 13, message, None)),
         }
+    }
+    // References of earlier runs to tools this run does not hold back (a removed connection,
+    // or tool search off) would make the broker refuse every request of the thread.
+    let dropped = tool_search.prune_references(&mut messages);
+    if dropped > 0 {
+        tracing::info!("dropped {dropped} tool references to tools this run does not hold back");
     }
     let mut rounds_since_clear = 0usize;
     // Turn commits: asked after a round that ran a tool that may write files.
@@ -913,6 +954,10 @@ async fn run_react_loop(
                             call_refs.insert(tc.id.clone(), names);
                         }
                     }
+                    // Like the history, a logged answer keeps only references to tools this
+                    // run holds back.
+                    let mut done = done;
+                    tool_search.prune_references(std::slice::from_mut(&mut done));
                     messages.push(done);
                     continue;
                 }
@@ -1163,6 +1208,16 @@ async fn run_react_loop(
                                 &format!("approval {}", req_id),
                             );
                             let pending_tool_call_id = tc.id.clone();
+                            // The results of this round so far carry the tools their calls
+                            // loaded before they go into the tail, so a resume sends the same
+                            // tool list (TS-R15).
+                            for message in &mut messages[results_from..] {
+                                if message.role == "tool" {
+                                    if let Some(names) = call_refs.get(&message.tool_call_id) {
+                                        message.tool_references = names.clone();
+                                    }
+                                }
+                            }
                             let run_urn = lease
                                 .run_id
                                 .as_ref()
@@ -3242,6 +3297,8 @@ async fn execute_hitl_approved_tool_observation(
     result_cap: usize,
     call_id: &str,
     checkpoint: Option<&HitlContinuation>,
+    tool_search: &crate::tool_search::ToolSearch,
+    offered: &[vam_spec::v1::ToolSpec],
 ) -> Result<String, TaskOutcome> {
     let ws_root = crate::primitives::workspace_root();
     if let Err(e) = ensure_skill_for_tool(skills_runtime, tool_name) {
@@ -3338,6 +3395,17 @@ async fn execute_hitl_approved_tool_observation(
     };
 
     append_tool_observation(&ws_root, tool_name, "authorized", "hitl-resume executing");
+
+    // `find_tools` under an ask rule: answered in the guest as in the loop (TS-R5); the caller
+    // loads what it found.
+    if tool_name == crate::tool_search::TOOL_NAME {
+        let value = serde_json::from_str::<serde_json::Value>(&struct_to_json_string(tool_args))
+            .unwrap_or_default();
+        return Ok(match tool_search.run(offered, &value) {
+            Ok(found) => found.text,
+            Err(e) => e.message().to_string(),
+        });
+    }
 
     // `memory` under an ask policy: answered as in the loop. The host already checked that the
     // agents kind is offered to this run; the copies of cleared results did not survive the
@@ -3900,6 +3968,26 @@ fn checkpoint_history(checkpoint: &HitlContinuation) -> Vec<ChatMessage> {
         .collect()
 }
 
+/// Puts `names` on the result of call `call_id`: the tools that call loaded (TS-R15).
+fn set_result_references(messages: &mut [ChatMessage], call_id: &str, names: Vec<String>) {
+    if names.is_empty() {
+        return;
+    }
+    if let Some(result) = messages
+        .iter_mut()
+        .rev()
+        .find(|m| m.role == "tool" && m.tool_call_id == call_id)
+    {
+        result.tool_references = names;
+    }
+}
+
+/// Whether a tool result reads as an error (a denial, a refusal, a failed call).
+fn observation_is_error(text: &str) -> bool {
+    let head = text.trim_start();
+    head.starts_with("Error:") || head.starts_with("tool_error:") || head.starts_with("error:")
+}
+
 /// Appends what a `find_tools` call with `args_json` returns, without an answer: a call whose
 /// result the log already holds, or the host replayed, still loads its tools (TS-R11). Returns
 /// the names the call returned: the references its result carries (TS-R15).
@@ -3912,7 +4000,10 @@ fn load_found_tools(
         .unwrap_or_else(|_| serde_json::Value::Object(Default::default()));
     match tool_search.specs_found(&args) {
         Ok(specs) => {
-            let names = specs.iter().map(|t| t.name.clone()).collect();
+            // In name order, the order `append_new_tools` adds them in (TS-R5); the answer text
+            // keeps the ranking.
+            let mut names: Vec<String> = specs.iter().map(|t| t.name.clone()).collect();
+            names.sort();
             *tools_list = append_new_tools(tools_list, specs);
             names
         }
@@ -5711,6 +5802,8 @@ mod tests {
             4096,
             "call_pending",
             Some(&checkpoint),
+            &crate::tool_search::ToolSearch::default(),
+            &[],
         )
         .await;
         serving_52.abort();
@@ -7501,13 +7594,55 @@ mod tests {
             true,
             false,
             false,
+            false,
         ));
         assert!(on.contains(&"post_message".to_string()) && on.contains(&"show".to_string()));
-        let off = names(crate::outbox::allowed_for(advertised, false, false, false));
+        let off = names(crate::outbox::allowed_for(
+            advertised, false, false, false, false,
+        ));
         assert!(off.contains(&"post_message".to_string()) && !off.contains(&"show".to_string()));
         // An agent that denies post_message (not advertised) does not see it.
         let denied = names(vec!["read_file".to_string()]);
         assert!(!denied.contains(&"post_message".to_string()));
+    }
+
+    #[test]
+    fn note_gap_is_offered_only_with_the_lever_on_and_the_host_advertising_it() {
+        let runtime = SkillsRuntime::default();
+        let advertised = vec!["read_file".to_string(), "note_gap".to_string()];
+        let names = |allowed: Vec<String>| -> Vec<String> {
+            rebuild_tools_list(&runtime, &allowed, "", false, Termination::Unset)
+                .into_iter()
+                .map(|t| t.name)
+                .collect()
+        };
+        let on = names(crate::outbox::allowed_for(
+            advertised.clone(),
+            false,
+            false,
+            false,
+            true,
+        ));
+        assert!(on.contains(&"note_gap".to_string()));
+        let off = names(crate::outbox::allowed_for(
+            advertised, false, false, false, false,
+        ));
+        assert!(!off.contains(&"note_gap".to_string()));
+        // Lever on but the host does not advertise it: not offered.
+        let denied = names(crate::outbox::allowed_for(
+            vec!["read_file".to_string()],
+            false,
+            false,
+            false,
+            true,
+        ));
+        assert!(!denied.contains(&"note_gap".to_string()));
+        let spec = crate::skills::note_gap_tool_spec();
+        assert_eq!(
+            spec.side_effect,
+            vam_spec::v1::SideEffectClass::ReadOnly as i32
+        );
+        assert!(is_host_exec_tool("note_gap", &runtime, ""));
     }
 
     #[test]

@@ -1315,7 +1315,8 @@ pub async fn spawn_session_brokers(
                 &allowed_domains,
             )
         }
-        .with_app_limit(app_limit_54);
+        .with_app_limit(app_limit_54)
+        .with_live_task_allows(store_clone_54.clone(), session_id_clone_54.clone());
         eprintln!(
             "[orchestrator] Egress Broker session {} bindings={} allowed_domains={:?}",
             session_id_clone_54,
@@ -1576,7 +1577,16 @@ pub(crate) struct SessionEgressAuthorizer {
     /// The agent's owner can allow a host its default refuses: a permissions agent that is not a
     /// marketplace install. Read once at build; it only words the guest-facing refusal.
     owner_can_allow: bool,
+    /// Whether an org admin allowed this exact host for the session for one task (GN5). Only a
+    /// permissions-mode session that is not an app session has one.
+    task_allows: Option<TaskAllows>,
 }
+
+/// Looks up the hosts an org admin allowed for a session, by exact name.
+type TaskAllows = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
+/// The rule an allow for one task is reported under (`egress.decided` `policyId`).
+pub(crate) const TASK_ALLOW_RULE: &str = "task-only allow (org admin)";
 
 /// The limit of the shared App a session's run belongs to, if it has one. A stored limit that no
 /// longer builds is an error: the session does not start without its limit.
@@ -1701,12 +1711,26 @@ impl SessionEgressAuthorizer {
                 .flatten()
                 .is_some_and(|urn| matches!(store.agent_is_installed(&urn), Ok(false)));
         match policy {
-            Ok(policy) => Self {
-                policy: Some(policy),
-                origin,
-                app_limit: None,
-                owner_can_allow,
-            },
+            Ok(policy) => {
+                // A permissions session that is not an app session may carry task allows. A
+                // snapshot is read now; the proxy swaps in a live lookup (`with_live_task_allows`).
+                let task_allows = (origin == EgressRuleOrigin::Agent
+                    && store
+                        .session_origin(session_id)
+                        .is_ok_and(|origin| origin != "app"))
+                .then(|| {
+                    let hosts: std::collections::BTreeSet<String> =
+                        store.session_task_hosts(session_id).into_iter().collect();
+                    Arc::new(move |host: &str| hosts.contains(host)) as TaskAllows
+                });
+                Self {
+                    policy: Some(policy),
+                    origin,
+                    app_limit: None,
+                    owner_can_allow,
+                    task_allows,
+                }
+            }
             Err(message) => {
                 eprintln!(
                     "[orchestrator] ERROR session {session_id} egress policy could not be built; denying all egress: {message}"
@@ -1716,6 +1740,7 @@ impl SessionEgressAuthorizer {
                     origin,
                     app_limit: None,
                     owner_can_allow: false,
+                    task_allows: None,
                 }
             }
         }
@@ -1728,7 +1753,42 @@ impl SessionEgressAuthorizer {
             origin: EgressRuleOrigin::SecretDestination,
             app_limit: None,
             owner_can_allow: false,
+            task_allows: None,
         }
+    }
+
+    /// Reads the session's allows from the store on every decision, so one an org admin gives
+    /// takes effect on the next connection and one dropped at the run's end stops at once. Only
+    /// where `build` made the session eligible (permissions mode, not an app session).
+    pub(crate) fn with_live_task_allows(
+        mut self,
+        store: Arc<SqliteWorkflowStore>,
+        session_id: String,
+    ) -> Self {
+        if self.task_allows.is_some() {
+            self.task_allows = Some(Arc::new(move |host: &str| {
+                store.session_has_task_allow(&session_id, host)
+            }));
+        }
+        self
+    }
+
+    /// An allow for one task applies only where the agent's own rules refuse by default, and
+    /// never past an App limit (GN-R62). An explicit deny rule, a legacy session and an app
+    /// session never reach here with an allow.
+    fn task_allowed(&self, host: &str) -> bool {
+        self.origin == EgressRuleOrigin::Agent
+            && !self
+                .app_limit
+                .as_ref()
+                .is_some_and(|gate| gate.forbids_egress(host))
+            && self.task_allows.as_ref().is_some_and(|has| {
+                has(host
+                    .trim()
+                    .trim_end_matches('.')
+                    .to_ascii_lowercase()
+                    .as_str())
+            })
     }
 
     pub(crate) fn with_app_limit(
@@ -1799,6 +1859,16 @@ impl vam_network::EgressAuthorizer for SessionEgressAuthorizer {
             Ok(decision) if decision.allowed => Allow {
                 rule: self.label(&decision.deciding_rule),
             },
+            // The agent's own default refused (no rule, or `internet:*`) and an org admin allowed
+            // this exact host for this task.
+            Ok(decision)
+                if matches!(decision.deciding_rule.as_str(), "" | "internet:*")
+                    && self.task_allowed(host) =>
+            {
+                Allow {
+                    rule: TASK_ALLOW_RULE.to_string(),
+                }
+            }
             // Cedar denies by default when no permit matches; that is the
             // `internet:*` default in permissions mode.
             Ok(decision)
@@ -2088,6 +2158,7 @@ mod egress_authorizer_tests {
             origin: EgressRuleOrigin::Agent,
             app_limit: None,
             owner_can_allow: true,
+            task_allows: None,
         }
     }
 
@@ -2100,6 +2171,7 @@ mod egress_authorizer_tests {
             origin: EgressRuleOrigin::SecretDestination,
             app_limit: None,
             owner_can_allow: false,
+            task_allows: None,
         }
     }
 
@@ -2115,6 +2187,126 @@ mod egress_authorizer_tests {
             // Only the agent's own default is the owner's to widen.
             owner_can_allow: rule == "agent rule internet:*",
         }
+    }
+
+    fn with_task_hosts(
+        mut authorizer: SessionEgressAuthorizer,
+        hosts: &[&str],
+    ) -> SessionEgressAuthorizer {
+        let hosts: std::collections::BTreeSet<String> =
+            hosts.iter().map(|h| h.to_string()).collect();
+        authorizer.task_allows = Some(Arc::new(move |h: &str| hosts.contains(h)));
+        authorizer
+    }
+
+    #[test]
+    fn a_task_allow_is_one_exact_host() {
+        let task = allow(TASK_ALLOW_RULE);
+        let authorizer = with_task_hosts(
+            agent_authorizer(&permissions(HostDefault::Deny, &[])),
+            &["portal.vendor.com"],
+        );
+        assert_eq!(authorizer.authorize("portal.vendor.com"), task);
+        assert_eq!(authorizer.authorize("Portal.Vendor.com."), task);
+        // Not a subdomain, not the parent, not a sibling, not a name that merely ends alike.
+        for other in [
+            "a.portal.vendor.com",
+            "vendor.com",
+            "other.vendor.com",
+            "xportal.vendor.com",
+            "portal.vendor.com.evil.example",
+        ] {
+            assert_eq!(
+                authorizer.authorize(other),
+                deny("agent rule internet:*"),
+                "{other}"
+            );
+        }
+        // No allow row: today's answer.
+        let none = with_task_hosts(agent_authorizer(&permissions(HostDefault::Deny, &[])), &[]);
+        assert_eq!(
+            none.authorize("portal.vendor.com"),
+            deny("agent rule internet:*")
+        );
+    }
+
+    #[test]
+    fn explicit_deny_and_app_limit_beat_a_task_allow() {
+        // An explicit rule that names the host wins, whatever the default.
+        let denied = with_task_hosts(
+            agent_authorizer(&permissions(
+                HostDefault::Deny,
+                &[("portal.vendor.com", PermissionDecision::Deny)],
+            )),
+            &["portal.vendor.com"],
+        );
+        assert_eq!(
+            denied.authorize("portal.vendor.com"),
+            deny("agent rule portal.vendor.com")
+        );
+        let wild = with_task_hosts(
+            agent_authorizer(&permissions(
+                HostDefault::Allow,
+                &[("*.vendor.com", PermissionDecision::Deny)],
+            )),
+            &["portal.vendor.com"],
+        );
+        assert_eq!(
+            wild.authorize("portal.vendor.com"),
+            deny("agent rule *.vendor.com")
+        );
+        // An App limit forbidding the host: the answer stays the agent's refusal.
+        const APP: &str = "app_aaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let limit = format!(
+            "forbid (principal in App::\"{APP}\", action == Action::\"EgressRequest\", resource) when {{ context.host == \"portal.vendor.com\" }};"
+        );
+        let gate = Arc::new(vam_security::app_limit::AppLimitGate::new(APP, &limit).unwrap());
+        let limited = with_task_hosts(
+            agent_authorizer(&permissions(HostDefault::Deny, &[])),
+            &["portal.vendor.com", "ok.vendor.com"],
+        )
+        .with_app_limit(Some(gate));
+        assert_eq!(
+            limited.authorize("portal.vendor.com"),
+            deny("agent rule internet:*")
+        );
+        assert_eq!(
+            limited.authorize("ok.vendor.com"),
+            allow(TASK_ALLOW_RULE),
+            "the limit forbids only its host"
+        );
+        // A legacy session and an app session's deny-all are never widened.
+        let legacy = with_task_hosts(legacy_authorizer(&["a.test"]), &["portal.vendor.com"]);
+        assert!(matches!(
+            legacy.authorize("portal.vendor.com"),
+            EgressAuthorization::Deny { .. }
+        ));
+        let app = with_task_hosts(SessionEgressAuthorizer::deny_all(), &["portal.vendor.com"]);
+        assert!(matches!(
+            app.authorize("portal.vendor.com"),
+            EgressAuthorization::Deny { .. }
+        ));
+    }
+
+    #[test]
+    fn a_task_allow_does_not_widen_secret_destinations() {
+        // The authorizer decides whether a host may be reached. A secret is injected only where
+        // its own `allowedDestinations` say, a separate check that never reads the task allow.
+        let domains = crate::secrets::broker_allowed_domains(&[]);
+        assert!(domains.is_empty(), "no binding, no destination");
+        // A legacy authorizer is the secret-destination origin: a task allow adds no host to it.
+        let legacy = with_task_hosts(
+            legacy_authorizer(&["api.vendor.com"]),
+            &["portal.vendor.com"],
+        );
+        assert!(matches!(
+            legacy.authorize("api.vendor.com"),
+            EgressAuthorization::Allow { .. }
+        ));
+        assert!(matches!(
+            legacy.authorize("portal.vendor.com"),
+            EgressAuthorization::Deny { .. }
+        ));
     }
 
     #[test]
@@ -2366,6 +2558,7 @@ mod egress_authorizer_tests {
             origin: EgressRuleOrigin::Agent,
             app_limit: None,
             owner_can_allow: false,
+            task_allows: None,
         };
         assert_eq!(broken.authorize("example.com"), deny("egress policy error"));
     }

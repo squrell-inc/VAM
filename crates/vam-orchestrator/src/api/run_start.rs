@@ -403,6 +403,8 @@ pub async fn start_run(
     // MPB-R18: `hook_context` is the host's alone. A caller's value goes before anything reads
     // the inputs, as `memory_kinds` does, so no later step (hooks, the stored spec) sees it.
     crate::hook_context::remove_caller_value(&mut spec.inputs);
+    // GN-R28: `capability_map` is the host's alone, dropped the same way.
+    crate::capability_map::remove_caller_value(&mut spec.inputs);
 
     if let Some(existing_run_id) = state
         .store
@@ -837,7 +839,29 @@ pub async fn start_run(
     {
         offer.space = false;
     }
+    let agents_kind = offer.agents;
     spec.inputs = crate::memory_tool::insert_kinds(spec.inputs.clone(), offer);
+
+    // The capability map (GN-R29): built once from the facts on hand, only when the lever is on.
+    // `insert` drops any earlier value, so a lever that is off leaves no input.
+    let harness = vam_spec::harness::Harness::from_inputs(spec.inputs.as_ref())
+        .map_err(|e| OrchestratorError::InvalidContract(e.to_string()))?;
+    let map = harness.context.capability_map.then(|| {
+        crate::capability_map::build(&crate::capability_map::Facts {
+            propose_change: harness.human.propose_change,
+            page_publish_rule: crate::capability_map::page_publish_rule(agent.permissions.as_ref()),
+            delegate_offered: crate::delegation::offers(agent.permissions.as_ref()),
+            may_hand_off,
+            agents: delegate_agents.len(),
+            agents_kind,
+            ask_person_offered: crate::ask_person::offers(agent.permissions.as_ref()),
+            web: crate::web_admission::agent_web_enabled(&agent),
+            app: surface_plan
+                .as_ref()
+                .map(|p| crate::capability_map::AppSwitches::from_surface(&p.surface)),
+        })
+    });
+    spec.inputs = crate::capability_map::insert(spec.inputs.clone(), map.flatten().as_deref());
 
     // Tags (AC-R25): the host line per person after the person's text, and the people as the
     // reserved run input the `ask_person` schema reads. A client-sent value is dropped.
@@ -863,7 +887,16 @@ pub async fn start_run(
         .map(|v| vam_storage::WorkspaceAgentVersion::from_spec(v).label())
         .unwrap_or_default();
 
-    let session_id = format!("sess-run-{}", uuid_like());
+    // A warm-pool VM of the key this run would restore from, when the node keeps a pool (SU-R32):
+    // the run takes its session id, and the create path patches the run's drive into it. The
+    // claim stays here, ahead of the fallible steps below, because the run's rows (spec, hooks,
+    // session) are written under the pooled VM's session id; a claim dropped on an error path
+    // stops its VM off the async worker and refills the pool.
+    let pool_claim = claim_pooled_vm(state, &agent).await;
+    let session_id = match &pool_claim {
+        Some(claim) => claim.session_id().to_string(),
+        None => format!("sess-run-{}", uuid_like()),
+    };
     state.store.persist_run_spec_with_origin(
         &run_id,
         &spec_json,
@@ -1046,6 +1079,7 @@ pub async fn start_run(
             owner_user_id,
             Some(phase_timer),
             inbound_parent,
+            pool_claim,
         )
         .await;
     });
@@ -1058,6 +1092,51 @@ pub async fn start_run(
         session_id,
         agent_version,
     })
+}
+
+/// Takes one warm-pool VM for a run whose machine is the node's default golden key (SU-R32).
+/// Only a key that equals the pooled VM's is claimed; any other image or size, or a node without
+/// a pool, claims nothing and the run boots as before.
+async fn claim_pooled_vm(
+    state: &AppState,
+    agent: &vam_spec::v1::AgentSpec,
+) -> Option<crate::warm_pool::PoolClaim> {
+    if !state.manager.has_warm_pool() {
+        return None;
+    }
+    // Hashing the kernel and rootfs of a cold cache, and reading the size classes, are blocking
+    // work: off the async worker.
+    let store = state.store.clone();
+    let manager = state.manager.clone();
+    let agent = agent.clone();
+    tokio::task::spawn_blocking(move || {
+        // The same image and size the session will be given below.
+        let (rootfs, vcpu, mem_mib) = match crate::node_base::resolve_run_image(&store, &agent) {
+            Ok(Some(image)) => {
+                let request = agent
+                    .resource_requirements
+                    .as_ref()
+                    .map(|r| (r.vcpu_count, r.memory_mib));
+                let size = crate::vm_size::SizeClasses::from_env()
+                    .resolve_floor(request, crate::node_base::image_floor(&image));
+                let rootfs = crate::node_base::rootfs_of(&image)
+                    .ok()?
+                    .unwrap_or_else(crate::golden::resolve_rootfs_path);
+                (rootfs, size.size.vcpu, size.size.mem_mib)
+            }
+            Ok(None) => (
+                crate::golden::resolve_rootfs_path(),
+                crate::golden::GOLDEN_VCPU,
+                crate::golden::GOLDEN_MEM_MIB,
+            ),
+            Err(_) => return None,
+        };
+        let key = crate::golden::golden_key_for(&rootfs, vcpu, mem_mib).ok()?;
+        manager.claim_pooled_vm(&key)
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 #[cfg(test)]

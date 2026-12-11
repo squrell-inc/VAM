@@ -894,6 +894,29 @@ impl SessionSecurityContext {
                 },
                 Err(msg) => return tool_error_response(msg),
             }
+        } else if adapter_id == crate::gap_notes::NOTE_GAP_TOOL
+            || tool_name == crate::gap_notes::NOTE_GAP_TOOL
+        {
+            // Run, Space and agent come from the leased run (`run_id` above), never from the
+            // arguments. The harness switch is checked again here. The event carries no text.
+            let outcome = crate::gap_notes::note_gap(store, &run_id, &args);
+            crate::trajectory::emit_guest_tool_outcome(
+                store,
+                &run_id,
+                &serde_json::json!({
+                    "tool_name": tool_name,
+                    "exit_code": i32::from(outcome.is_err()),
+                    "host": true,
+                }),
+                outcome.is_err(),
+            );
+            match outcome {
+                Ok(text) => HostToolOutput {
+                    text,
+                    artifact: None,
+                },
+                Err(msg) => return tool_error_response(msg),
+            }
         } else if adapter_id == crate::page_publish::TOOL || tool_name == crate::page_publish::TOOL
         {
             // Run, owner, Space and agent come from the leased run, never from the arguments.
@@ -4338,6 +4361,16 @@ async fn invoke_hosted_tool(
         // MEB-R17: the broker's `usage` never reaches the model; it is recorded against the
         // run, priced from the record the approved label names.
         crate::memory_embedding::absorb_usage(store, &approval.manifest, call.run_id, &mut output);
+        // SU-R11: an answered forget drops the saved machines of the person's parked runs.
+        if call.export_tool_name == crate::memory_tool::REMEMBER_TOOL {
+            if let Some(answer) = &output {
+                crate::memory_tool::forget_answered(
+                    store,
+                    &call.caller.user_id,
+                    &struct_to_value(answer).to_string(),
+                );
+            }
+        }
     }
     Ok(HspSuccess {
         output,

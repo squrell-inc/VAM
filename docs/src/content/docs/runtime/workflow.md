@@ -14,6 +14,15 @@ proves:
   - always-allow-and-always-deny-are-remembered
   - released-agent-approvals-are-once-only
   - parked-approval-survives-a-restart
+  - a-parked-run-resumes-on-its-own-machine
+  - a-parked-run-falls-back-when-its-snapshot-is-gone
+  - stopping-a-suspended-run-drops-its-snapshot
+  - crates/vam-orchestrator/tests/hermetic_tests.rs::suspend_resume_loads_snapshot
+  - crates/vam-orchestrator/tests/hermetic_tests.rs::resume_falls_back_on_each_reason
+  - a-follow-up-runs-on-the-machine-the-last-run-left
+  - a-follow-up-after-the-workspace-moved-starts-fresh
+  - crates/vam-orchestrator/tests/hermetic_tests.rs::follow_up_boots_from_the_threads_snapshot
+  - crates/vam-orchestrator/tests/hermetic_tests.rs::between_runs_falls_back_on_each_reason
   - question-waits-for-an-answer-and-resumes
   - crates/vam-cli/tests/playbook_test_cli.rs
   - crates/vam-orchestrator/src/daemon.rs::tool_hitl_timeout_parser_uses_one_hour_default
@@ -118,6 +127,116 @@ On a pause the guest saves a continuation checkpoint and the host keeps it in SQ
 the host checks a SHA-256 digest before it stores the bytes, and the guest checks it again on resume
 (`hitl_checkpoint.rs`). A decision for an earlier generation is refused. A parked approval survives a restart of
 `vamd` (`parked-approval-survives-a-restart`).
+
+## Suspend at park
+
+With `VAMD_SUSPEND=1` on a microVM node, a run that parks keeps its machine instead of losing it. When
+the keep-warm window ends, vamd pauses the VM, writes a snapshot (VM state and memory; a full one, or a diff
+for a session restored from a golden snapshot, see [Diff snapshots](#diff-snapshots)) under the node's
+drive9 root in `suspend/<run hash>/`, keeps the session's own disk image there unchanged, and ends the VMM.
+The memory, state and disk files are each encrypted at rest (`vm_mem.bin.enc`, `vm_state.bin.enc`,
+`disk.ext4.enc`) with a key derived from the node's master key, the run and the file's role, so a file
+cannot be swapped for another role's or another run's. The workspace is settled
+and reserved exactly as for a park without suspend. The run keeps its place (`PAUSED`); a snapshot is never
+written for a process-mode node, an App session, a run with a background process or worker, a storage profile
+other than `default`, or when the node's snapshots would pass the cap.
+
+When the decision arrives, the run first tries its own snapshot, before the golden snapshot. The node
+checks that the golden key, the workspace HEAD and the three files are as at the park, that the snapshot has
+not expired and that all three files still decrypt (a file that does not falls back). It then restores the VM on a new session's vsock path with the kept
+disk as its data drive, reseeds the guest as for a golden restore, emits `session.booted` with
+`data.bootPath: suspended`, and sends the same resume task as today. The snapshot and its decrypted
+files are deleted as soon as the restored machine is up. A decision that arrives while the snapshot is still
+being written waits for the write to end, up to two minutes, and never resumes into the paused VM. The same
+holds while a park that could not be suspended (a skipped or failed write) takes the VM down the old way: the
+decision waits for that teardown, then resumes on a fresh VM. If the wait or the teardown times out, or the
+old session is still warm (or not yet terminated) afterwards, the run fails and no replacement VM is booted
+beside the old one. The snapshot is kept only once the VMM is confirmed gone after its shutdown; when it is
+not, every later teardown of that session (the old park's, a decision's, a run end's) also waits for a
+confirmed exit before it releases the guest CID or settles the workspace.
+
+On a jailed node, writing the snapshot ends the VMM even when the write then fails, so there is no paused VM
+to resume after a failed write: the fallback (the old park, or the old run end) is the only recovery there.
+
+Any failure, whatever the reason, deletes the snapshot and resumes the old way: a fresh VM from the golden
+snapshot (or a cold boot) and the host checkpoint. That includes a run whose pinned image the node no longer
+holds (`suspend fell back: the run's image is no longer on the node`): it resumes on the image a resume
+without suspend picks. The run's receipt says which happened, in its `suspend`
+section (`receipt.suspend.lines`): `resumed from suspend (snapshot age N s)`,
+`suspend fell back: <reason>` or `suspend skipped: <reason>` (the run could not be suspended and parked the
+old way). A snapshot goes when its run ends in any way, when the run or its Space is deleted, when a memory
+forget is answered for the person who owns the run, and when it expires. After a restore from the run's own
+snapshot, the guest keeps its drive and processes; a task that was in flight when the machine was parked is
+dropped by the guest and resumed from the host checkpoint. This needs the guest image of the same build as
+the node: rebuild the guest image after updating. A `vamd` whose database does not open runs on an empty
+in-memory store; it then deletes no snapshot folder for having no row (only decrypted leftovers go), so the
+snapshots are still there once the database opens again.
+
+| Setting | Effect |
+|---|---|
+| `VAMD_SUSPEND` | `1` turns suspend at park on. Off by default; off writes no snapshot and changes nothing. |
+| `VAMD_SUSPEND_TTL_SECS` | How long a snapshot is kept, default 86400 (24 hours), never past the workspace reservation. |
+| `VAMD_SUSPEND_MAX_BYTES` | The most all snapshots on the node may use, default 20 GiB. Past it, a run parks the old way. |
+| `VAMD_SUSPEND_BETWEEN_RUNS` | `1` (with `VAMD_SUSPEND` on) keeps a run's machine when it ends cleanly, for the thread's next run. Off by default; off writes no snapshot and changes nothing. |
+
+Proved by the microVM scenarios `a-parked-run-resumes-on-its-own-machine`,
+`a-parked-run-falls-back-when-its-snapshot-is-gone` and `stopping-a-suspended-run-drops-its-snapshot`, and by
+the hermetic tests `suspend_resume_loads_snapshot` and `resume_falls_back_on_each_reason`.
+
+### Suspend between runs
+
+With `VAMD_SUSPEND=1` and `VAMD_SUSPEND_BETWEEN_RUNS=1`, a run that ends `succeeded` on a microVM keeps its
+machine as well. The snapshot is written only when the files on the paused disk are exactly the run's newest
+turn commit; otherwise the run ends as before. A follow-up run in the same thread, for the same agent and
+workspace, can then start on the last run's machine: what the agent loaded or started is still there. The
+node claims the snapshot (one run at a time), restores it as for a parked run (`data.bootPath: suspended`),
+reseeds the guest with the new session's identity and sends the new run's task. The snapshot is deleted once
+the machine is up, and the follow-up's receipt says `resumed from suspend (snapshot age N s)`. If the snapshot
+cannot be used (any of the reasons above, another agent, or the workspace moved because another run or an App
+call changed it) it is deleted, the run boots as today, and the receipt says `suspend fell back: <reason>`.
+A snapshot goes when its thread, its agent or the person's access to it is deleted or revoked, when its Space is
+erased, when a memory forget is answered for the person, and when it expires.
+
+The default stays off until the memory erase hook (M12) lands.
+
+If the kill of the paused VM cannot confirm that the VMM is gone, no machine is kept (`suspend skipped: the
+VM's exit was not confirmed`) and the run end takes the VM down the old way once more. That teardown also
+releases the guest CID and settles the workspace only once the exit is confirmed; when it still is not, the
+end stops there, as for any failed teardown.
+
+**Known limitation: writes the guest has not flushed.** The check before the snapshot compares the run's
+newest turn commit with the files on the paused disk image as the host reads it. Nothing syncs or freezes the
+guest's filesystem before the pause, so a write still in the guest's page cache (for example from a background
+process a `run` command started after the last commit, or from a final round whose commit the guest skipped
+because `syncfs` failed) is not on the image yet. The check then passes, and the kept machine carries files
+that no turn commit records; the thread's next run resumes them. Closing this needs the guest to sync and
+freeze its filesystem until the VM is paused and snapshotted, a guest path that does not exist yet. Until it
+does, treat `VAMD_SUSPEND_BETWEEN_RUNS` as unsafe for workspaces where that matters, and keep it off.
+
+Proved by the microVM scenarios `a-follow-up-runs-on-the-machine-the-last-run-left` and
+`a-follow-up-after-the-workspace-moved-starts-fresh`, and by the hermetic tests
+`follow_up_boots_from_the_threads_snapshot` and `between_runs_falls_back_on_each_reason`.
+
+### Diff snapshots
+
+A suspended VM that was restored from a golden snapshot is saved as a diff against it: only the memory pages
+the session changed since the restore are written and encrypted (the memory file is sparse, and only its data
+is sealed), and the row records which golden snapshot it is a diff of. Dirty-page tracking runs only while
+`VAMD_SUSPEND` is on; with it off, a golden restore loads exactly as before. A session that did not boot from
+a golden snapshot (a cold boot, or a resume of a suspended snapshot) is saved in full. At resume the node
+copies the golden memory file (a reflink where the filesystem allows, else a sparse copy), writes the decrypted
+diff over it at the pages' offsets, and loads that file as for any suspended snapshot; the built file is deleted
+once the machine is up. A diff is sealed only when the filesystem reports the memory file's holes: on one that
+cannot (no `SEEK_HOLE`, or a file that reports none), a clean page would be sealed as zeros and written over the
+golden copy at resume, so the diff is refused and the run parks or ends the old way. A re-bake of the golden
+snapshot makes older diffs fall back: if the golden snapshot is
+gone, or has been baked again (a new memory file under the same key, told apart by its size, modification
+time, device and inode), the run's receipt says
+`suspend fell back: the golden base is gone` and the run boots as today.
+
+Proved by the microVM scenarios `a-parked-run-resumes-on-its-own-machine` and
+`a-follow-up-runs-on-the-machine-the-last-run-left` (on a jailed microVM node they take the diff path) and the
+hermetic tests `a_golden_session_parks_as_a_diff` and `diff_resume_falls_back_when_the_golden_base_is_gone`.
 
 ## Approval tokens
 

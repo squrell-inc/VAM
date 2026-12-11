@@ -646,6 +646,7 @@ pub(crate) fn seed_targets(
     crate::session::gate_triage(&mut builtins, store, session_id);
     builtins.extend(crate::outbox::catalog_entries());
     builtins.push(crate::memory_tool::catalog_entry());
+    builtins.push(crate::gap_notes::note_gap_catalog_entry());
     builtins.push(crate::page_publish::catalog_entry());
     let skills: Vec<_> = crate::session::parse_skills_catalog(skills_dir)
         .into_iter()

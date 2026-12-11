@@ -309,6 +309,30 @@ fn written(text: &str) -> Vec<crate::receipt::MemoryWrite> {
     found
 }
 
+/// SU-R11: a `remember` call answered a forget for `person`. A saved machine holds what the guest
+/// had in memory, the forgotten fact included, so every snapshot of that person's suspended runs
+/// goes (their runs then resume on a fresh machine). Returns how many went; `0` for an answer that
+/// forgot nothing.
+pub fn forget_answered(store: &crate::SqliteWorkflowStore, person: &str, answer: &str) -> usize {
+    if !written(answer).iter().any(|w| w.action == "forgotten") {
+        return 0;
+    }
+    match crate::suspend::drop_for_person(store, person) {
+        Ok(dropped) => {
+            if dropped > 0 {
+                tracing::info!(
+                    "[suspend] a memory forget was answered: dropped {dropped} snapshot(s) of the person's runs"
+                );
+            }
+            dropped
+        }
+        Err(e) => {
+            tracing::warn!("[suspend] could not drop the snapshots after a memory forget: {e}");
+            0
+        }
+    }
+}
+
 /// The run's outbox event vamd writes for each agents call it answered: the call id and the URNs
 /// it returned (MD-R11). Host-observed, so the receipt never signs URNs the guest wrote.
 pub const EVENT_AGENTS_ANSWERED: &str = "vam.v1.memory.agents_answered";

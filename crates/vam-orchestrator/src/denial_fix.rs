@@ -222,6 +222,7 @@ impl SqliteWorkflowStore {
                 "SELECT proposal_id FROM change_proposals
                  WHERE requester_user_id = ?1 AND change = ?2 AND target = ?3
                    AND state = 'pending' AND routed_to != 'self' AND created_at >= ?4
+                   AND scope != 'task'
                    AND (?5 = 0 OR agent_urn = ?6)
                  ORDER BY created_at DESC, proposal_id DESC LIMIT 1",
                 params![
@@ -248,7 +249,8 @@ impl SqliteWorkflowStore {
         Ok(conn.query_row(
             "SELECT COUNT(*) FROM change_proposals
              WHERE requester_user_id = ?1 AND agent_urn = ?2 AND change = 'ALLOW_HOST'
-               AND source = 'denial' AND routed_to != 'self' AND created_at >= ?3",
+               AND (source = 'denial' OR scope = 'task') AND routed_to != 'self'
+               AND created_at >= ?3",
             params![o.den.caller_user_id, o.den.agent_urn, now - DEDUPE_SECS],
             |r| r.get(0),
         )?)

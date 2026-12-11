@@ -25,7 +25,8 @@ pub const SCHEMA_VERSION: u32 = 2;
 /// Schema 1 kept the system prompt at `messages[0]`. It is still accepted.
 pub const SCHEMA_VERSION_V1: u32 = 1;
 
-const SIBLING_PLACEHOLDER: &str = "This sibling tool call was not executed because another tool \
+pub(crate) const SIBLING_PLACEHOLDER: &str =
+    "This sibling tool call was not executed because another tool \
      in the same turn required human approval. Continue the task with any remaining tools you \
      still need.";
 

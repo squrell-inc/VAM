@@ -402,6 +402,7 @@ pub const OWN_TOOLS: &[&str] = &[
     "request_decline",
     "propose_change",
     "choose_route",
+    "note_gap",
 ];
 /// The read-only side-effect class of a catalog entry (`SIDE_EFFECT_CLASS_READ_ONLY`).
 const SIDE_EFFECT_READ_ONLY: i32 = 1;

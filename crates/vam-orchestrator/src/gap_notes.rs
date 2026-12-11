@@ -13,6 +13,10 @@
 //! a denial's already-cleaned subject or the one of the run's advertised tool names that the run
 //! error mentions, and the loop kinds keep counts only. There is no user id, email or name column.
 //!
+//! GN4 adds the agent's own note: with the harness switch `tools.noteGap` on, the guest tool
+//! `note_gap` ends here ([`note_gap`]), which writes one `agent_note` row (source `agent`) at
+//! once. Its `text` column is never served; only the report query reads the table.
+//!
 //! The writer is best effort. It runs after the terminal state is committed, never returns an
 //! error and never changes the run: a failure is logged and not retried.
 
@@ -31,6 +35,28 @@ pub const KIND_LOOP_STOP: &str = "loop_stop";
 pub const KIND_REPAIR_BUDGET: &str = "repair_budget";
 /// The run's last `choose_route` pick was `decline` (TR-R27).
 pub const KIND_DECLINED: &str = "declined";
+/// The agent's own note (GN4).
+pub const KIND_AGENT_NOTE: &str = "agent_note";
+/// `gap_notes.source`: written by vamd from its records, or by the agent's `note_gap`.
+pub const SOURCE_HOST: &str = "host";
+pub const SOURCE_AGENT: &str = "agent";
+
+/// The host built-in agent tool (GN4).
+pub const NOTE_GAP_TOOL: &str = "note_gap";
+/// The harness switch that offers it; off by default.
+pub const NOTE_GAP_SWITCH: &str = "tools.noteGap";
+/// Hits of agent notes one run may write.
+pub const MAX_AGENT_NOTES_PER_RUN: i64 = 3;
+pub const MAX_WANTED_CHARS: usize = 120;
+pub const MAX_WORKAROUND_CHARS: usize = 200;
+/// The `why` values `note_gap` accepts.
+pub const NOTE_GAP_WHY: &[&str] = &[
+    "missing_tool",
+    "missing_access",
+    "missing_info",
+    "missing_skill",
+    "other",
+];
 
 /// Most notes one run writes (the design's limit, as `denials::MAX_DENIAL_ROWS_PER_SESSION`).
 pub const MAX_NOTES_PER_RUN: usize = 64;
@@ -63,6 +89,21 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
         CREATE INDEX IF NOT EXISTS idx_outbox_run_sequence ON workflow_outbox(run_id, sequence);
         ",
     )?;
+    // GN4: the agent's note keeps its second text and who wrote the row. Added to a table that
+    // lacks them, once.
+    for (column, definition) in [
+        ("text", "text TEXT NOT NULL DEFAULT ''"),
+        ("source", "source TEXT NOT NULL DEFAULT 'host'"),
+    ] {
+        let present: i64 = connection.query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('gap_notes') WHERE name = ?1",
+            params![column],
+            |row| row.get(0),
+        )?;
+        if present == 0 {
+            connection.execute_batch(&format!("ALTER TABLE gap_notes ADD COLUMN {definition};"))?;
+        }
+    }
     Ok(())
 }
 
@@ -292,6 +333,189 @@ pub(crate) fn map_run(records: &RunRecords<'_>) -> Vec<Note> {
     notes
 }
 
+/// The agent version the run's spec pins for `agent_urn`, as text; empty when none.
+fn pinned_version_text(spec_json: Option<&str>, agent_urn: &str) -> String {
+    spec_json
+        .and_then(|json| {
+            vam_spec::encoding::json_to_proto::<vam_spec::v1::RunSpec>("vam.v1.RunSpec", json).ok()
+        })
+        .and_then(|spec| {
+            crate::policy_legacy::pinned_agent_version(&spec, agent_urn)
+                .map(crate::security::version_text)
+        })
+        .unwrap_or_default()
+}
+
+// ---- the agent's own note (GN4) --------------------------------------------------------------
+
+/// Catalog entry: a host tool of the host's own, read-only. Kept by default (as the outbox
+/// tools are) unless an agent rule names it; the harness switch decides whether it is offered.
+pub fn note_gap_catalog_entry() -> crate::session::ToolCatalogEntry {
+    crate::session::ToolCatalogEntry {
+        tool_name: NOTE_GAP_TOOL.to_string(),
+        command: "host".to_string(),
+        entrypoint: NOTE_GAP_TOOL.to_string(),
+        digest: vam_spec::validation::host_tool_digest(NOTE_GAP_TOOL),
+        side_effect: vam_spec::v1::SideEffectClass::ReadOnly as i32,
+        skill_name: String::new(),
+        approval_required: false,
+    }
+}
+
+/// The run's `tools.noteGap` switch from its stored spec. Missing or unreadable is off.
+pub(crate) fn run_has_note_gap(store: &SqliteWorkflowStore, run_id: &str) -> bool {
+    store
+        .get_run_spec_context(run_id)
+        .ok()
+        .and_then(|(spec_json, _, _)| spec_json)
+        .and_then(|json| {
+            vam_spec::encoding::json_to_proto::<vam_spec::v1::RunSpec>("vam.v1.RunSpec", &json).ok()
+        })
+        .and_then(|spec| vam_spec::harness::Harness::from_inputs(spec.inputs.as_ref()).ok())
+        .is_some_and(|h| h.tools.note_gap)
+}
+
+/// What a `note_gap` call carries once checked: trimmed, plain, within its caps.
+#[derive(Debug, PartialEq, Eq)]
+struct CheckedNote {
+    why: String,
+    wanted: String,
+    workaround: String,
+}
+
+fn check_note_args(args: &serde_json::Value) -> Result<CheckedNote, String> {
+    let Some(map) = args.as_object() else {
+        return Err("note_gap: the arguments must be an object.".to_string());
+    };
+    if let Some(extra) = map
+        .keys()
+        .find(|k| !matches!(k.as_str(), "wanted" | "why" | "workaround"))
+    {
+        return Err(format!(
+            "note_gap: unexpected field '{extra}'. note_gap takes only wanted, why and workaround."
+        ));
+    }
+    let field = |name: &str, max: usize, required: bool| -> Result<String, String> {
+        let text = match map.get(name) {
+            None | Some(serde_json::Value::Null) if !required => return Ok(String::new()),
+            Some(serde_json::Value::String(text)) => text.trim(),
+            _ => return Err(format!("note_gap: {name} must be a string.")),
+        };
+        if required && text.is_empty() {
+            return Err(format!("note_gap: {name} cannot be empty."));
+        }
+        if text.chars().count() > max {
+            return Err(format!(
+                "note_gap: {name} must be at most {max} characters."
+            ));
+        }
+        if !crate::change_proposal::plain(text) {
+            return Err(format!("note_gap: {name} must be plain text."));
+        }
+        if crate::change_proposal::looks_like_link(text) {
+            return Err(format!("note_gap: {name} cannot contain links."));
+        }
+        Ok(text.to_string())
+    };
+    let why = match map.get("why") {
+        Some(serde_json::Value::String(why)) if NOTE_GAP_WHY.contains(&why.as_str()) => why.clone(),
+        _ => {
+            return Err(format!(
+                "note_gap: why must be one of {}.",
+                NOTE_GAP_WHY.join(", ")
+            ))
+        }
+    };
+    Ok(CheckedNote {
+        why,
+        wanted: field("wanted", MAX_WANTED_CHARS, true)?,
+        workaround: field("workaround", MAX_WORKAROUND_CHARS, false)?,
+    })
+}
+
+/// Run `note_gap` for `run_id`. Run, Space and agent come from the leased run, never from the
+/// arguments. `Err` is the text of a tool error; nothing is written then. The answer holds no
+/// note text (GN-R52).
+pub fn note_gap(
+    store: &SqliteWorkflowStore,
+    run_id: &str,
+    args: &prost_types::Struct,
+) -> Result<String, String> {
+    if !run_has_note_gap(store, run_id) {
+        return Err(format!(
+            "note_gap is not enabled for this run (the harness switch {NOTE_GAP_SWITCH} is off)."
+        ));
+    }
+    let note = check_note_args(&crate::playbook_activation::struct_to_json(args))?;
+    let unavailable = |_: &dyn std::fmt::Debug| "note_gap is unavailable right now.".to_string();
+    let connection = store
+        .connection
+        .lock()
+        .map_err(|e| unavailable(&e.to_string()))?;
+    let (space_id, agent_urn, spec_json) = connection
+        .query_row(
+            "SELECT space_id, agent_urn, spec_json FROM runs WHERE run_id = ?1",
+            params![run_id],
+            |row| {
+                Ok((
+                    row.get::<_, Option<String>>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            },
+        )
+        .map_err(|e| unavailable(&e))?;
+    let agent_urn = agent_urn.unwrap_or_default();
+    let agent_version = pinned_version_text(spec_json.as_deref(), &agent_urn);
+    let subject = cap_subject(&note.wanted);
+    let tx = connection
+        .unchecked_transaction()
+        .map_err(|e| unavailable(&e))?;
+    let spent: i64 = tx
+        .query_row(
+            "SELECT COALESCE(SUM(hits), 0) FROM gap_notes WHERE run_id = ?1 AND kind = ?2",
+            params![run_id, KIND_AGENT_NOTE],
+            |row| row.get(0),
+        )
+        .map_err(|e| unavailable(&e))?;
+    if spent >= MAX_AGENT_NOTES_PER_RUN {
+        return Err(format!(
+            "note_gap: limit reached. A run may note {MAX_AGENT_NOTES_PER_RUN} gaps; carry on with the task."
+        ));
+    }
+    let again = tx
+        .execute(
+            "UPDATE gap_notes SET hits = hits + 1
+             WHERE run_id = ?1 AND kind = ?2 AND reason = ?3 AND subject = ?4",
+            params![run_id, KIND_AGENT_NOTE, note.why, subject],
+        )
+        .map_err(|e| unavailable(&e))?;
+    if again == 0 {
+        tx.execute(
+            "INSERT INTO gap_notes
+               (id, run_id, space_id, agent_urn, agent_version, kind, reason, subject,
+                fix_change, hits, created_at, text, source)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, '', 1, ?9, ?10, ?11)",
+            params![
+                crate::spaces::mint_id("gn_"),
+                run_id,
+                space_id,
+                agent_urn,
+                agent_version,
+                KIND_AGENT_NOTE,
+                note.why,
+                subject,
+                crate::catalog::unix_timestamp(),
+                note.workaround,
+                SOURCE_AGENT,
+            ],
+        )
+        .map_err(|e| unavailable(&e))?;
+    }
+    tx.commit().map_err(|e| unavailable(&e))?;
+    Ok(serde_json::json!({ "noted": true }).to_string())
+}
+
 // ---- writer ----------------------------------------------------------------------------------
 
 impl SqliteWorkflowStore {
@@ -358,17 +582,7 @@ impl SqliteWorkflowStore {
         if notes.is_empty() {
             return Ok(0);
         }
-        let agent_version = spec_json
-            .as_deref()
-            .and_then(|json| {
-                vam_spec::encoding::json_to_proto::<vam_spec::v1::RunSpec>("vam.v1.RunSpec", json)
-                    .ok()
-            })
-            .and_then(|spec| {
-                crate::policy_legacy::pinned_agent_version(&spec, &agent_urn)
-                    .map(crate::security::version_text)
-            })
-            .unwrap_or_default();
+        let agent_version = pinned_version_text(spec_json.as_deref(), &agent_urn);
         let now = crate::catalog::unix_timestamp();
         let connection = self
             .connection
@@ -380,8 +594,8 @@ impl SqliteWorkflowStore {
             written += tx.execute(
                 "INSERT OR IGNORE INTO gap_notes
                    (id, run_id, space_id, agent_urn, agent_version, kind, reason, subject,
-                    fix_change, hits, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                    fix_change, hits, created_at, source)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'host')",
                 params![
                     crate::spaces::mint_id("gn_"),
                     run_id,

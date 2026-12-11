@@ -1027,7 +1027,9 @@ export interface paths {
          * @description The gap notes vamd wrote when runs ended with something held back (a refused tool, site,
          *     secret, connector or agent that someone could fix, a quota, a loop warning, a loop stop,
          *     a spent repair budget, or a last route pick of `decline` as a `declined` note with no reason
-         *     or subject), grouped by `kind`, `reason` and `subject`. A note counts on the
+         *     or subject), and the notes agents wrote themselves with `note_gap` (kind
+         *     `agent_note`; `reason` is the agent's `why`, `subject` its `wanted`, and its other text is
+         *     never served), grouped by `kind`, `reason` and `subject`. A note counts on the
          *     UTC day it was written, `from` to `to` inclusive. Rows are sorted by `runs`, then
          *     `lastSeen`, highest first, at most 200. `agent` keeps only the notes of that agent urn.
          *     The body names no user. Requires `users:admin` (org admin).
@@ -13973,7 +13975,7 @@ export interface components {
         };
         GapNoteRow: {
             /** @enum {string} */
-            kind?: "denial" | "loop_warning" | "loop_stop" | "repair_budget" | "declined";
+            kind?: "denial" | "loop_warning" | "loop_stop" | "repair_budget" | "agent_note" | "declined";
             /** @description The DenialReason name for a denial; empty otherwise. */
             reason?: string;
             subject?: string;

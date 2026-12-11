@@ -383,6 +383,27 @@ pub fn golden_files_valid(paths: &GoldenSnapshotPaths, expected_key: &str) -> bo
     meta.key == expected_key
 }
 
+/// What names one particular memory file of a golden snapshot: its length, modification time,
+/// device and inode (`<size>-<mtime>.<nsec>-<dev>.<ino>`). The golden key is a hash of the inputs
+/// (kernel, rootfs, size), so evicting a snapshot and baking it again gives the same key and a
+/// different memory file; a diff snapshot (SU-R29) records this next to the key and is only
+/// rebuilt on the memory file it was taken against. The inode tells a file replaced by another of
+/// the same size and modification time apart. An identity recorded in an older form (without the
+/// device and inode) never matches, so its diff snapshot falls back. `None` when the file is not
+/// there.
+pub fn memory_identity(paths: &GoldenSnapshotPaths) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = fs::metadata(&paths.vm_mem).ok()?;
+    Some(format!(
+        "{}-{}.{}-{}.{}",
+        meta.size(),
+        meta.mtime(),
+        meta.mtime_nsec(),
+        meta.dev(),
+        meta.ino()
+    ))
+}
+
 /// Why a session boots cold instead of from the golden snapshot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ColdBootReason {
@@ -485,6 +506,32 @@ pub fn resolve_restore_candidate_for(
         ));
     }
     image_fits_golden_disk(image_path)?;
+    candidate_for_default_kernel(drive9_root, rootfs, vcpu, mem_mib)
+}
+
+/// The warm pool's snapshot (SU-R31): the node's default image at the default size, when restore
+/// is on and its snapshot is complete. No session image is involved.
+pub fn resolve_pool_candidate(
+    drive9_root: &Path,
+) -> Result<GoldenRestoreCandidate, ColdBootReason> {
+    if !snapshot_restore_enabled() {
+        return Err(ColdBootReason::RestoreDisabled);
+    }
+    candidate_for_default_kernel(
+        drive9_root,
+        &resolve_rootfs_path(),
+        GOLDEN_VCPU,
+        GOLDEN_MEM_MIB,
+    )
+}
+
+/// The key, the files and the meta of the golden snapshot of `rootfs` at a size.
+fn candidate_for_default_kernel(
+    drive9_root: &Path,
+    rootfs: &Path,
+    vcpu: u8,
+    mem_mib: usize,
+) -> Result<GoldenRestoreCandidate, ColdBootReason> {
     let kernel = resolve_guest_kernel_path();
     let t_key = std::time::Instant::now();
     let (key, cached) = compute_golden_key_traced(&kernel, rootfs, vcpu, mem_mib)
@@ -747,11 +794,12 @@ async fn warmup_real_golden(
     }
 }
 
-/// `MockVmm::get_pid`: the bake has no real guest to wait for.
+/// `MockVmm::get_pid`: the bake has no real guest to wait for (tests only).
+#[cfg(test)]
 const MOCK_VMM_PID: u32 = 12345;
 
 fn bake_needs_stand_in_guest(vmm_pid: Option<u32>) -> bool {
-    vmm_pid == Some(MOCK_VMM_PID)
+    vmm_pid.is_some_and(crate::manager::is_mock_pid)
 }
 
 /// How long each bake wait may take.
@@ -940,7 +988,7 @@ async fn bake_into(job: BakeJob<'_>) -> Result<BakeTiming, OrchestratorError> {
                 .map_err(|e| OrchestratorError::Core(format!("golden bake pause: {}", e)))?;
             let pause_ms = t_pause.elapsed().as_millis();
             let t_snap = std::time::Instant::now();
-            vmm.create_snapshot(&paths_for_snap.vm_mem, &paths_for_snap.vm_state)
+            vmm.create_snapshot(&paths_for_snap.vm_mem, &paths_for_snap.vm_state, false)
                 .map_err(|e| OrchestratorError::Core(format!("golden bake snapshot: {}", e)))?;
             let snapshot_ms = t_snap.elapsed().as_millis();
             if !paths_for_snap.vm_mem.is_file() || !paths_for_snap.vm_state.is_file() {
@@ -1213,6 +1261,7 @@ async fn soak_once(
             &session_image_blocking,
             &restore_uds_blocking,
             None,
+            false,
         );
         (vmm, res)
     })
@@ -1260,46 +1309,103 @@ async fn soak_once(
 const RESTORE_SOAK_GENERATION: i64 = 1;
 
 /// Load paused snapshot, patch drive + vsock, resume. Caller binds vsock ports before resume.
+/// `track_dirty_pages` loads the snapshot with Firecracker's dirty-page tracking on, so the
+/// session can later be saved as a diff against it (SU-R26); `false` is the load as it always
+/// was.
 pub fn restore_from_golden(
     vmm: &mut dyn Vmm,
     golden: &GoldenRestoreCandidate,
     drive9_image_path: &Path,
     vsock_uds_path: &Path,
     timer: Option<SharedPhaseTimer>,
+    track_dirty_pages: bool,
 ) -> Result<(), OrchestratorError> {
-    let mut steps = Vec::new();
-    let mut sink = Some(&mut steps as &mut Vec<(&'static str, u128)>);
+    let disk_len = fs::metadata(&golden.paths.companion_disk)
+        .map_err(|e| OrchestratorError::Core(format!("restore golden disk: {}", e)))?
+        .len();
+    restore_snapshot_files(
+        vmm,
+        &SnapshotFiles {
+            mem: &golden.paths.vm_mem,
+            state: &golden.paths.vm_state,
+            rootfs: &golden.rootfs,
+            recorded_disk_len: disk_len,
+        },
+        drive9_image_path,
+        vsock_uds_path,
+        timer,
+        track_dirty_pages,
+    )
+}
+
+/// The files one snapshot restore needs.
+pub struct SnapshotFiles<'a> {
+    /// The memory file (plaintext).
+    pub mem: &'a Path,
+    pub state: &'a Path,
+    /// The rootfs the snapshot records.
+    pub rootfs: &'a Path,
+    /// The size of the data drive the snapshot records: a jailed VMM gets a placeholder of this
+    /// size where the state names it, until the real image is patched in.
+    pub recorded_disk_len: u64,
+}
+
+/// The part of a restore that does not depend on the run (SU-R31): spawn, stage the files, load
+/// the snapshot paused onto `vsock_uds_path`. Nothing is patched or resumed. The warm pool stops
+/// here; [`restore_snapshot_files`] goes on. A failure leaves the VMM for the caller to shut down.
+pub fn load_paused_from_golden(
+    vmm: &mut dyn Vmm,
+    files: &SnapshotFiles<'_>,
+    vsock_uds_path: &Path,
+    track_dirty_pages: bool,
+    steps: &mut Vec<(&'static str, u128)>,
+) -> Result<(), OrchestratorError> {
+    let mut sink = Some(&mut *steps);
 
     let t = std::time::Instant::now();
     vmm.spawn()
         .map_err(|e| OrchestratorError::Core(format!("restore spawn: {}", e)))?;
 
-    // Jailed: the golden memory and state, the rootfs and a stand-in for the recorded
+    // Jailed: the memory and state, the rootfs and a stand-in for the recorded
     // data drive go into this session's jail. Nothing for an unjailed VMM.
     let t_stage = std::time::Instant::now();
-    let disk_len = fs::metadata(&golden.paths.companion_disk)
-        .map_err(|e| OrchestratorError::Core(format!("restore golden disk: {}", e)))?
-        .len();
     vmm.stage_snapshot_restore(
-        &golden.paths.vm_mem,
-        &golden.paths.vm_state,
-        &golden.rootfs,
-        disk_len,
+        files.mem,
+        files.state,
+        files.rootfs,
+        files.recorded_disk_len,
     )
     .map_err(|e| OrchestratorError::Core(format!("restore stage: {}", e)))?;
     vam_core::record_timing_step(&mut sink, "snapshot_stage", t_stage);
 
-    // The snapshot records the bake VM's vsock socket. Rebinding it on load would
+    // The snapshot records the VM's vsock socket. Rebinding it on load would
     // fail with "Address in use" while that file exists, so load straight onto
     // the session's own path.
     vmm.load_snapshot(
-        &golden.paths.vm_mem,
-        &golden.paths.vm_state,
+        files.mem,
+        files.state,
         false,
         Some(vsock_uds_path),
+        track_dirty_pages,
     )
     .map_err(|e| OrchestratorError::Core(format!("restore load_snapshot: {}", e)))?;
     vam_core::record_timing_step(&mut sink, "snapshot_load", t);
+    Ok(())
+}
+
+/// Restores a golden snapshot: spawn, stage, load onto the session's own vsock socket, patch the
+/// data drive to `drive9_image_path`, resume.
+pub fn restore_snapshot_files(
+    vmm: &mut dyn Vmm,
+    files: &SnapshotFiles<'_>,
+    drive9_image_path: &Path,
+    vsock_uds_path: &Path,
+    timer: Option<SharedPhaseTimer>,
+    track_dirty_pages: bool,
+) -> Result<(), OrchestratorError> {
+    let mut steps = Vec::new();
+    load_paused_from_golden(vmm, files, vsock_uds_path, track_dirty_pages, &mut steps)?;
+    let mut sink = Some(&mut steps as &mut Vec<(&'static str, u128)>);
 
     let t = std::time::Instant::now();
     vmm.patch_data_drive_path("data0", drive9_image_path)
@@ -1319,6 +1425,40 @@ pub fn restore_from_golden(
             .collect::<Vec<_>>()
             .join(" ")
     );
+    merge_shared(&timer, steps);
+    Ok(())
+}
+
+/// The restore of a run's own snapshot (SU-R6): spawn, stage the decrypted memory and state and
+/// the kept disk (`Vmm::stage_suspended_restore`), load onto the session's own vsock socket,
+/// resume. The snapshot already records the session drive the kept disk is staged as, so there
+/// is no drive patch. On an unjailed node the recorded drive path is the old session's, which
+/// is gone, so the load fails and the resume falls back (SU-R8).
+pub fn restore_suspended_files(
+    vmm: &mut dyn Vmm,
+    mem: &Path,
+    state: &Path,
+    rootfs: &Path,
+    drive9_image_path: &Path,
+    vsock_uds_path: &Path,
+    timer: Option<SharedPhaseTimer>,
+) -> Result<(), OrchestratorError> {
+    let mut steps = Vec::new();
+    let mut sink = Some(&mut steps as &mut Vec<(&'static str, u128)>);
+    let t = std::time::Instant::now();
+    vmm.spawn()
+        .map_err(|e| OrchestratorError::Core(format!("restore spawn: {}", e)))?;
+    let t_stage = std::time::Instant::now();
+    vmm.stage_suspended_restore(mem, state, rootfs, drive9_image_path)
+        .map_err(|e| OrchestratorError::Core(format!("restore stage: {}", e)))?;
+    vam_core::record_timing_step(&mut sink, "snapshot_stage", t_stage);
+    vmm.load_snapshot(mem, state, false, Some(vsock_uds_path), false)
+        .map_err(|e| OrchestratorError::Core(format!("restore load_snapshot: {}", e)))?;
+    vam_core::record_timing_step(&mut sink, "snapshot_load", t);
+    let t = std::time::Instant::now();
+    vmm.resume()
+        .map_err(|e| OrchestratorError::Core(format!("restore resume: {}", e)))?;
+    vam_core::record_timing_step(&mut sink, "snapshot_resume", t);
     merge_shared(&timer, steps);
     Ok(())
 }
@@ -1585,6 +1725,49 @@ pub fn golden_bytes(golden_base: &Path) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    /// SU-R29: a memory file replaced by another of the same size whose modification time was
+    /// kept (a copy with `cp -p`, say) is another file: its identity differs, so a diff snapshot
+    /// taken against the first is never rebuilt on the second. An identity in the older form
+    /// (size and time only) matches neither.
+    #[test]
+    fn a_replaced_memory_file_with_the_same_size_and_mtime_has_another_identity() {
+        let dir = tempfile::tempdir().expect("dir");
+        let paths = super::golden_paths_for_key(dir.path(), "key");
+        std::fs::create_dir_all(&paths.dir).unwrap();
+        std::fs::write(&paths.vm_mem, b"memory-a").unwrap();
+        let before = super::memory_identity(&paths).expect("identity");
+        let mtime = std::fs::metadata(&paths.vm_mem)
+            .unwrap()
+            .modified()
+            .unwrap();
+        // Keep the first file's inode taken, so the replacement cannot reuse it.
+        let held = dir.path().join("held");
+        std::fs::hard_link(&paths.vm_mem, &held).unwrap();
+
+        let replacement = paths.dir.join("vm_mem.bin.new");
+        std::fs::write(&replacement, b"memory-b").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&replacement)
+            .unwrap()
+            .set_modified(mtime)
+            .unwrap();
+        std::fs::rename(&replacement, &paths.vm_mem).unwrap();
+
+        let after = super::memory_identity(&paths).expect("identity");
+        assert_eq!(
+            std::fs::metadata(&paths.vm_mem)
+                .unwrap()
+                .modified()
+                .unwrap(),
+            mtime
+        );
+        assert_ne!(before, after, "same size and mtime, another file");
+        let (older_form, _) = before.rsplit_once('-').expect("size-mtime part");
+        assert_ne!(older_form, after);
+        assert_ne!(older_form, before);
+    }
+
     #[test]
     fn image_digests_hash_the_kernel_and_rootfs_files() {
         let dir = tempfile::tempdir().expect("dir");
@@ -2219,6 +2402,7 @@ mod tests {
             Path::new("/session.ext4"),
             Path::new("/run/vam-vsock-x.socket"),
             None,
+            false,
         )
         .unwrap();
         let h = history_of(&history);
@@ -2275,6 +2459,7 @@ mod tests {
             Path::new("/s.ext4"),
             Path::new("/u"),
             None,
+            false,
         )
         .unwrap_err();
         assert!(err.to_string().contains("golden disk"), "{err}");

@@ -1,0 +1,27 @@
+# Proves: GN-R43
+id: with-the-lever-off-note-gap-is-not-offered
+title: With the lever off the model is not offered note_gap and no agent note is written
+description: >
+  The same agent as the one that notes a gap, with no lever. The mock replies "offered" when `note_gap` is among the tools and
+  "not offered" otherwise. The thread says "not offered", and an admin reading the gap notes sees no agent note.
+tags: [chat]
+needs: process
+given:
+  - { piece: org-admin, as: admin }
+  - agent-with-builtins
+when:
+  - chat: "e2e-step:ask Export the lever-off list"
+then:
+  - expect: { run: succeeded }
+  - expect: { thread: { role: assistant, contains: "not offered" } }
+  - identity-request: { as: admin, credential: key, method: get, path: "/v1/node/gap-notes?agent={{urn:agent-with-builtins}}", status: 200, lacks: agent_note }
+guards:
+  - vam:crates/vam-runtime/src/outbox.rs
+  - vam:crates/vam-runtime/src/agent.rs
+  - vam:crates/vam-spec/src/harness.rs
+mock:
+  - when: { step: ask, offersTool: note_gap }
+    reply: { text: "offered" }
+  - when: { step: ask }
+    reply: { text: "not offered" }
+status: active

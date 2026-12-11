@@ -348,6 +348,8 @@ pub(crate) fn erase_space_rows(
     )?;
     // The per-run hook context rows (MPB-R20): system-prompt material the Space's runs kept.
     crate::hook_context::delete_rows_of_space(conn, space_id)?;
+    // The saved machines of the Space's parked runs (SU-R10).
+    crate::suspend::drop_rows_of_space(conn, space_id)?;
     // Gap notes name the Space only so this delete can find them (GN-R10).
     crate::gap_notes::delete_rows_of_space(conn, space_id)?;
     // The task boards of the Space's threads (TB-R14).

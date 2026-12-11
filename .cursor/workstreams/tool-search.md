@@ -144,6 +144,15 @@ TS2 verified 2026-12-10: TS-R14..R21 met; spec `status: verified`.
 - A tool message with `tool_references` never carries `is_error` (a direct call to a held-back
   tool with invalid arguments); the error text reaches the model as plain text. Anthropic does not
   document `is_error` with `tool_reference` content.
+- Fixed after release (CodeRabbit on #438, one PR): references to tools a run no longer holds
+  back are dropped at run start (a removed connection no longer blocks the thread); an approved
+  `find_tools` under an ask rule runs and loads; a resume loads only searches with a result;
+  results carry their references before a suspend and after an approval or denial; references
+  are in name order; a refused result with references keeps `is_error`; e2e outcomes reads name a
+  receipt that never came.
+- Still open: a crash resume after compaction removed a load's call and result offers that tool
+  deferred again (the model searches or calls it again). A real fix keeps the loaded names in the
+  host's crash state: a thread-context field, so it goes to the owner first.
 - Token estimates in the guest use the offered view, not the request's full deferred list (minor).
 - Paid check (Roshan's Mac, after release): one Haiku 5.5 run with a 12-tool connection and
   `inputs.harness: {tools: {deferred: true}}`; the receipt shows cache reads on the request after

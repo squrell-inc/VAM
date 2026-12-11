@@ -19,6 +19,11 @@ use vam_spec::v1::{
 };
 use vam_spec::validation::Validate;
 
+/// A site allowed for one task is decided only in Change requests, so its parked approval is in
+/// no person's approvals list (GN-R59). The run's own wait and resume read the row directly.
+const HIDDEN_TASK_PARK: &str = "NOT EXISTS (SELECT 1 FROM change_proposals p
+    WHERE p.proposal_id = approvals.request_id AND p.scope = 'task')";
+
 const APPROVAL_SELECT: &str = "
             SELECT request_id, run_id, step_id, attempt_id, session_id, tool_name,
                     approval_message, requested_args_json, amendable_schema_json, args_digest,
@@ -436,6 +441,13 @@ pub struct SqliteWorkflowStore {
     pub(crate) model_catalog: std::sync::RwLock<std::sync::Arc<vam_inference::ModelCatalog>>,
     /// The open `GET /v1/stream` connections of each person (TB-R45).
     pub streams: std::sync::Arc<crate::stream::Streams>,
+    /// The suspend settings and the node's master key, set by `vamd` at start (SU1). A resume
+    /// reads the key from here to decrypt a run's snapshot; with none set, no snapshot is used.
+    pub(crate) suspend_config: std::sync::RwLock<Option<crate::suspend::ParkConfig>>,
+    /// Sessions restored from a golden snapshot with dirty-page tracking on (SU-R26), by session
+    /// id, with the golden key each loaded. In memory only: after a vamd restart a session is
+    /// not found here and parks as a full snapshot.
+    pub(crate) dirty_tracked: std::sync::Mutex<std::collections::HashMap<String, String>>,
 }
 
 /// Marks the `intended` journal row that waits on `approval_id` as failed (`denied` or
@@ -657,6 +669,8 @@ impl SqliteWorkflowStore {
                 vam_inference::ModelCatalog::from_records(Vec::new()),
             )),
             streams: std::sync::Arc::default(),
+            suspend_config: std::sync::RwLock::new(None),
+            dirty_tracked: std::sync::Mutex::default(),
         };
         store.initialize_users_schema()?;
         store.initialize_api_keys_schema()?;
@@ -713,6 +727,7 @@ impl SqliteWorkflowStore {
             crate::agent_access::initialize_schema(&connection)?;
             crate::session_image::initialize_schema(&connection)?;
             crate::hook_context::initialize_schema(&connection)?;
+            crate::suspend::initialize_schema(&connection)?;
             crate::task_board::initialize_schema(&connection)?;
             crate::stream::initialize_schema(&connection)?;
             crate::run_status::initialize_schema(&connection)?;
@@ -1071,6 +1086,38 @@ impl SqliteWorkflowStore {
         Ok(())
     }
 
+    /// Undoes [`Self::register_hitl_suspend_custom`] for a park that never reached the person:
+    /// drops the pending row and returns the attempt from `SUSPENDING` to `RUNNING`.
+    pub fn unregister_hitl_suspend(
+        &self,
+        key: &AttemptKey,
+        request_id: &ResourceId,
+    ) -> Result<(), OrchestratorError> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        let transaction = connection.unchecked_transaction()?;
+        transaction.execute(
+            "DELETE FROM hitl_pending WHERE request_id = ?1",
+            [&request_id.urn],
+        )?;
+        transaction.execute(
+            "UPDATE attempts SET state = ?1
+             WHERE run_id = ?2 AND step_id = ?3 AND attempt_id = ?4 AND state = ?5",
+            params![
+                AttemptState::Running.as_str(),
+                key.run_id,
+                key.step_id,
+                key.attempt_id,
+                AttemptState::Suspending.as_str()
+            ],
+        )?;
+        increment_revision(&transaction, &key.run_id)?;
+        transaction.commit()?;
+        Ok(())
+    }
+
     pub fn create_approval(
         &self,
         key: &AttemptKey,
@@ -1227,6 +1274,7 @@ impl SqliteWorkflowStore {
                 "{APPROVAL_SELECT}
                  FROM approvals
                  WHERE decision IS NULL AND published = 1 AND owner_user_id = ?1
+                   AND {HIDDEN_TASK_PARK}
                  ORDER BY created_at ASC"
             )
         } else {
@@ -1273,6 +1321,7 @@ impl SqliteWorkflowStore {
             "{APPROVAL_SELECT}
              FROM approvals
              WHERE decision IS NULL AND published = 1 AND owner_user_id = ?1
+               AND {HIDDEN_TASK_PARK}
                AND (?4 OR created_at > ?2 OR (created_at = ?2 AND request_id > ?3))
              ORDER BY created_at ASC, request_id ASC LIMIT ?5"
         );
@@ -1386,6 +1435,68 @@ impl SqliteWorkflowStore {
         response_json: Option<&str>,
         surface: &str,
     ) -> Result<ApprovalRecord, OrchestratorError> {
+        self.decide_approval_inner(
+            request_id,
+            token_id,
+            decision,
+            reviewer_principal,
+            caller_user_id,
+            caller_user_id,
+            rejection_reason,
+            amended_args_json,
+            expected_revision,
+            response_json,
+            surface,
+        )
+    }
+
+    /// Records an org admin's decision on the parked approval of a task-only proposal (GN-R60).
+    /// The approval is looked up and its approver checked as its owner (`owner_user_id`, the member
+    /// who ran the task); the decision is recorded as `decided_by`. The caller (the change-requests
+    /// route) has already checked that `decided_by` may decide the row.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn decide_approval_for_task_park(
+        &self,
+        request_id: &ResourceId,
+        token_id: &ResourceId,
+        decision: &str,
+        reviewer_principal: &str,
+        owner_user_id: &str,
+        decided_by: &str,
+        rejection_reason: Option<&str>,
+        response_json: Option<&str>,
+        surface: &str,
+    ) -> Result<ApprovalRecord, OrchestratorError> {
+        self.decide_approval_inner(
+            request_id,
+            token_id,
+            decision,
+            reviewer_principal,
+            owner_user_id,
+            decided_by,
+            rejection_reason,
+            None,
+            None,
+            response_json,
+            surface,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn decide_approval_inner(
+        &self,
+        request_id: &ResourceId,
+        token_id: &ResourceId,
+        decision: &str,
+        reviewer_principal: &str,
+        lookup_user_id: &str,
+        caller_user_id: &str,
+        rejection_reason: Option<&str>,
+        amended_args_json: Option<&str>,
+        expected_revision: Option<i64>,
+        response_json: Option<&str>,
+        surface: &str,
+    ) -> Result<ApprovalRecord, OrchestratorError> {
         if !matches!(
             decision,
             "APPROVED" | "AMENDED" | "REJECTED" | "SUBMITTED" | crate::hitl::DECISION_RECONNECTED
@@ -1394,11 +1505,11 @@ impl SqliteWorkflowStore {
                 "approval decisions must be APPROVED, AMENDED, REJECTED, or SUBMITTED".to_string(),
             ));
         }
-        let stored = self.get_approval_for_owner(&request_id.urn, caller_user_id)?;
+        let stored = self.get_approval_for_owner(&request_id.urn, lookup_user_id)?;
         if !stored.published {
             return Err(OrchestratorError::ApprovalNotFound(request_id.urn.clone()));
         }
-        if !HitlApprover::parse(&stored.approver_user_id).allows_decider(caller_user_id) {
+        if !HitlApprover::parse(&stored.approver_user_id).allows_decider(lookup_user_id) {
             return Err(OrchestratorError::PermissionDenied(
                 "caller is not the selected HITL approver".into(),
             ));
@@ -1919,6 +2030,12 @@ impl SqliteWorkflowStore {
             transaction.execute(
                 "UPDATE runs SET warm_until = NULL WHERE run_id = ?1",
                 [run_id],
+            )?;
+            // GN-R64: the run ended, so its task-only rows close with it.
+            crate::change_proposal::close_task_rows_for_run(
+                &transaction,
+                run_id,
+                unix_timestamp(),
             )?;
             expired_out.push(expired_row.clone());
             ended_runs.push(run_id.to_string());
@@ -2942,6 +3059,7 @@ impl SqliteWorkflowStore {
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         lock.remove(session_id);
+        self.forget_dirty_tracking(session_id);
     }
 
     /// Persisted counters for `run_id`, or `None` when the run has not been metered.

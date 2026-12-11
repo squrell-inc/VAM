@@ -16,6 +16,75 @@ use std::time::{Duration, Instant};
 #[serde(deny_unknown_fields)]
 pub struct KillGuest {}
 
+/// `remove-snapshot: {}`
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RemoveSnapshot {}
+
+/// `suspend-dir-empty: {}`
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SuspendDirEmpty {}
+
+/// `wait-suspended: {}`
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WaitSuspended {}
+
+/// `wait-pool: {}`
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WaitPool {}
+
+/// The files a finished (sealed) snapshot folder holds, and the plaintext files that are gone
+/// once it is sealed (names as in `vam_orchestrator::suspend`, which this crate may not depend on).
+const SEALED_FILES: [&str; 3] = ["vm_mem.bin.enc", "vm_state.bin.enc", "disk.ext4.enc"];
+const PLAIN_FILES: [&str; 3] = ["vm_mem.bin", "vm_state.bin", "disk.ext4"];
+
+/// The keep-warm sweep runs once a minute, so a park can take that long to start.
+const SUSPEND_WAIT: Duration = Duration::from_secs(90);
+
+/// The warm pool is filled at vamd start and on the sweeper's minute ticks, and the first fill
+/// waits for the golden snapshot.
+const POOL_WAIT: Duration = Duration::from_secs(90);
+
+/// Whether the pool's state file (`warm-pool.json`, a list of rows) names at least one VM.
+fn pool_names_a_vm(state_file: &Path) -> bool {
+    std::fs::read(state_file)
+        .ok()
+        .and_then(|raw| serde_json::from_slice::<Vec<serde_json::Value>>(&raw).ok())
+        .is_some_and(|rows| !rows.is_empty())
+}
+
+/// A snapshot folder whose sealed files are all there and whose plaintext files are all gone.
+fn sealed(folder: &Path) -> bool {
+    SEALED_FILES.iter().all(|f| folder.join(f).is_file())
+        && PLAIN_FILES.iter().all(|f| !folder.join(f).exists())
+}
+
+/// The folders of the snapshots a node keeps for its parked runs: `suspend/` under its drive9
+/// root. Each is one run's (the folder is named by a hash of the run id).
+/// The folders under `suspend/` that are not in `baseline`.
+fn folders_since(suspend: &Path, baseline: &[PathBuf]) -> Vec<PathBuf> {
+    snapshot_folders(suspend)
+        .into_iter()
+        .filter(|f| !baseline.contains(f))
+        .collect()
+}
+
+pub(super) fn snapshot_folders(suspend: &Path) -> Vec<PathBuf> {
+    let Ok(rd) = std::fs::read_dir(suspend) else {
+        return Vec::new();
+    };
+    let mut out: Vec<PathBuf> = rd
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    out.sort();
+    out
+}
+
 /// `ledger: { piece, tool, title?, count }`: the broker of the `piece` has exactly `count` ledger
 /// lines for the tool (and the title, when given).
 #[derive(Debug, Clone, Deserialize)]
@@ -140,6 +209,162 @@ impl Engine {
             std::thread::sleep(Duration::from_millis(50));
         }
         Ok(())
+    }
+
+    /// The node's `suspend/` folder: `<state>/drive9/suspend`.
+    fn suspend_dir(&self, want: &str) -> Result<PathBuf, Fail> {
+        self.vamd
+            .state_dir()
+            .map(|s| s.join("drive9").join("suspend"))
+            .ok_or_else(|| Fail::new(Class::Env, want, "this node has no state folder of its own"))
+    }
+
+    /// The folders under `suspend/` that were not there when this scenario started: the node's
+    /// state folder outlives a scenario, and an earlier one (a run that ended with a between-runs
+    /// snapshot) may have left a folder of its own.
+    fn new_snapshot_folders(&self, dir: &Path) -> Vec<PathBuf> {
+        folders_since(dir, &self.suspend_baseline)
+    }
+
+    /// Removes the snapshot folder of the run parked on the node (a node parks one run at a time
+    /// in these scenarios, so every folder under `suspend/` is that run's). The node's row stays;
+    /// the run's next decision finds the files gone.
+    pub(super) fn remove_snapshot(&mut self, _r: &RemoveSnapshot) -> Result<(), Fail> {
+        let want = "the parked run's snapshot folder is removed";
+        let dir = self.suspend_dir(want)?;
+        let folders = self.new_snapshot_folders(&dir);
+        if folders.is_empty() {
+            return Err(product(
+                "a snapshot folder under the node's `suspend/` while the run is parked",
+                "none (the run was not suspended)",
+            ));
+        }
+        for f in &folders {
+            std::fs::remove_dir_all(f).map_err(|e| {
+                Fail::new(
+                    Class::Env,
+                    want,
+                    format!("could not remove {}: {e}", f.display()),
+                )
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Waits (up to 90 s, the keep-warm sweep runs once a minute) until a snapshot folder under
+    /// the node's `suspend/` is sealed: the parked run was suspended.
+    pub(super) fn wait_suspended(&mut self, _w: &WaitSuspended) -> Result<(), Fail> {
+        let want = "a sealed snapshot folder under the node's `suspend/`";
+        let dir = self.suspend_dir(want)?;
+        let mut seen = 0usize;
+        let baseline = self.suspend_baseline.clone();
+        let r = self.wait_for(SUSPEND_WAIT, None, |_| {
+            let folders = folders_since(&dir, &baseline);
+            seen = folders.len();
+            Ok(if folders.iter().any(|f| sealed(f)) {
+                Probe::Met
+            } else {
+                Probe::Pending
+            })
+        });
+        match r {
+            Ok(()) => Ok(()),
+            Err(super::WaitEnd::Fail(f)) => Err(f),
+            Err(_) => {
+                // What the node said about the park, so a miss can be read from the brief.
+                let said: Vec<String> = self
+                    .vamd
+                    .log_tail(20_000)
+                    .lines()
+                    .filter(|l| {
+                        l.contains("[suspend]")
+                            || l.contains("keep-warm")
+                            || l.contains("[vamd] suspend")
+                            || l.contains("[vamd] parked")
+                    })
+                    .map(str::to_string)
+                    .collect();
+                let found = if seen == 0 {
+                    "none (the run was not suspended)".to_string()
+                } else {
+                    format!("{seen} folder(s), none sealed")
+                };
+                Err(product(
+                    want,
+                    format!(
+                        "{found}; the node logged about the park:\n{}",
+                        said.join("\n")
+                    ),
+                ))
+            }
+        }
+    }
+
+    /// Waits (up to 90 s) until the node's warm pool holds a VM: `<state>/drive9/warm-pool.json`
+    /// names one. A node that never fills its pool (the switch is off, or no golden snapshot) is
+    /// `product`.
+    pub(super) fn wait_pool(&mut self, _w: &WaitPool) -> Result<(), Fail> {
+        let want = "a pooled VM in the node's warm pool";
+        let file = self
+            .vamd
+            .state_dir()
+            .map(|s| s.join("drive9").join("warm-pool.json"))
+            .ok_or_else(|| {
+                Fail::new(Class::Env, want, "this node has no state folder of its own")
+            })?;
+        let r = self.wait_for(POOL_WAIT, None, |_| {
+            Ok(if pool_names_a_vm(&file) {
+                Probe::Met
+            } else {
+                Probe::Pending
+            })
+        });
+        match r {
+            Ok(()) => Ok(()),
+            Err(super::WaitEnd::Fail(f)) => Err(f),
+            Err(_) => {
+                let said: Vec<String> = self
+                    .vamd
+                    .log_tail(20_000)
+                    .lines()
+                    .filter(|l| l.contains("[pool]"))
+                    .map(str::to_string)
+                    .collect();
+                Err(product(
+                    want,
+                    format!(
+                        "{} names none; the node logged about the pool:\n{}",
+                        file.display(),
+                        said.join("\n")
+                    ),
+                ))
+            }
+        }
+    }
+
+    /// Checks the node's `suspend/` holds no folder, waiting up to 20 s: the drop runs in the
+    /// same call that ends the run, but a store sweep may also be the one that removes it.
+    pub(super) fn suspend_dir_empty(&mut self, _c: &SuspendDirEmpty) -> Result<(), Fail> {
+        let dir = self.suspend_dir("the node's `suspend/` holds no folder")?;
+        let budget = self.cfg.step_budget.min(Duration::from_secs(20));
+        let mut seen: Vec<PathBuf> = Vec::new();
+        let baseline = self.suspend_baseline.clone();
+        let r = self.wait_for(budget, None, |_| {
+            seen = folders_since(&dir, &baseline);
+            Ok(if seen.is_empty() {
+                Probe::Met
+            } else {
+                Probe::Pending
+            })
+        });
+        match r {
+            Ok(()) => Ok(()),
+            Err(super::WaitEnd::Fail(f)) => Err(f),
+            Err(_) => Err(product(
+                "the node's `suspend/` holds no folder",
+                format!("{} folder(s) left", seen.len()),
+            )),
+        }
     }
 
     /// Reads the broker's ledger through the broker binary: `(tool, title, count)` rows.
@@ -273,6 +498,41 @@ mod tests {
         assert_eq!(vmm_pids(&dir, "sess-b"), vec![102]);
         assert_eq!(vmm_pids(&dir, "other"), vec![101, 102]);
         assert!(vmm_pids(&dir.join("none"), "x").is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_snapshot_steps_parse_and_only_folders_count() {
+        let s: crate::scenario::Step = serde_yaml::from_str("remove-snapshot: {}").unwrap();
+        assert!(matches!(s, crate::scenario::Step::RemoveSnapshot(_)));
+        let s: crate::scenario::Step = serde_yaml::from_str("suspend-dir-empty: {}").unwrap();
+        assert!(matches!(s, crate::scenario::Step::SuspendDirEmpty(_)));
+        let s: crate::scenario::Step = serde_yaml::from_str("wait-suspended: {}").unwrap();
+        assert!(matches!(s, crate::scenario::Step::WaitSuspended(_)));
+        assert!(
+            serde_yaml::from_str::<crate::scenario::Step>("remove-snapshot: { x: 1 }").is_err()
+        );
+        let s: crate::scenario::Step = serde_yaml::from_str("wait-pool: {}").unwrap();
+        assert!(matches!(s, crate::scenario::Step::WaitPool(_)));
+        let state = std::env::temp_dir().join(format!("effects-pool-{}.json", std::process::id()));
+        assert!(!pool_names_a_vm(&state));
+        std::fs::write(&state, b"[]").unwrap();
+        assert!(!pool_names_a_vm(&state));
+        std::fs::write(&state, br#"[{"session_id":"sess-run-pool-a"}]"#).unwrap();
+        assert!(pool_names_a_vm(&state));
+        let _ = std::fs::remove_file(&state);
+
+        let dir = std::env::temp_dir().join(format!("effects-suspend-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(snapshot_folders(&dir).is_empty());
+        std::fs::create_dir_all(dir.join("abc")).unwrap();
+        std::fs::write(dir.join("stray-file"), b"x").unwrap();
+        assert_eq!(snapshot_folders(&dir), vec![dir.join("abc")]);
+        // A folder an earlier scenario left is not this scenario's.
+        let baseline = snapshot_folders(&dir);
+        assert!(folders_since(&dir, &baseline).is_empty());
+        std::fs::create_dir_all(dir.join("def")).unwrap();
+        assert_eq!(folders_since(&dir, &baseline), vec![dir.join("def")]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

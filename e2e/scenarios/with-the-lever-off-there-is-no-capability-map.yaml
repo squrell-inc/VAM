@@ -1,0 +1,35 @@
+# Proves: GN-R27, GN-R28, GN-R39, GN-R40
+id: with-the-lever-off-there-is-no-capability-map
+title: With the lever off there is no capability map, and a caller's text is dropped
+description: >
+  A run with no lever has no "What you can do here" section in any system message, even when the caller sent `inputs.capability_map`. The same tools are offered, and the receipt shows no harness overrides.
+tags: [chat]
+needs: process
+given:
+  - org-admin
+  - { piece: agent-that-delegates, as: boss }
+  - { piece: agent-plain, as: kid }
+when:
+  - chat: { text: "e2e-step:plain Say what you can do", agent: boss, inputs: { capability_map: "FORGED" } }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: assistant, contains: "no map" } }
+then:
+  - expect:
+      receipt:
+        fields:
+          receipt.harness.overrides: { absent: true }
+guards:
+  - vam:crates/vam-orchestrator/src/capability_map.rs
+  - vam:crates/vam-orchestrator/src/api/run_start.rs
+  - vam:crates/vam-runtime/src/instruction.rs
+  - vam:crates/vam-spec/src/harness.rs
+mock:
+  - when: { step: plain, systemContains: "## What you can do here" }
+    reply: { text: map leaked }
+  - when: { step: plain, systemContains: "FORGED" }
+    reply: { text: forged text leaked }
+  - when: { step: plain, offersTool: delegate_run }
+    reply: { text: no map }
+  - when: { step: plain }
+    reply: { text: tool missing }
+status: active

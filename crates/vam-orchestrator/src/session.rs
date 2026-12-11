@@ -553,6 +553,16 @@ impl SqliteWorkflowStore {
             "vam.v1.session.state-changed",
             target_state.as_str(),
         )?;
+        // The session ended: the sites an org admin allowed it for a task go with it (GN-R64).
+        if matches!(
+            target_state,
+            ObservedState::Terminated | ObservedState::Failed
+        ) {
+            transaction.execute(
+                "DELETE FROM session_egress_allows WHERE session_id = ?1",
+                [session_id],
+            )?;
+        }
 
         transaction.commit()?;
         Ok(())

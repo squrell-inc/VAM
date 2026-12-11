@@ -479,8 +479,8 @@ without a `username` a refused create is class `harness`. `world/org-member-emai
   `spec` as the run's `inlineAgent` (no `agentRef`) and/or the playbook piece's `spec` as `inlinePlaybook` (with
   `agent:` or `inline:`), under the name `<piece>-<as>-<scenario>-<runTag>`. vamd accepts neither, so `check`
   refuses either field without `refused: true`, and a start that is accepted fails the step at once (class
-  `product`) instead of waiting for the run. `inputs: { k: v }` (with `inlinePlaybook` only) adds run inputs, so a
-  playbook's input schema is met and the refusal under test is the inline rule.
+  `product`) instead of waiting for the run. `inputs: { k: v }` adds run inputs (so a
+  playbook's input schema is met, or a host-only value is sent for the host to drop).
 - `expect: { refused: true, status: <n>, contains }`: with `refused`, the refusal's exact HTTP status (without
   `status`, any 4xx passes). Read after a `chat` step; a refusal from another step records no status (class
   `scenario`).
@@ -802,6 +802,21 @@ count. Duplicates are counted here, never by the journal under test.
 - `kill-guest: {}` sends SIGKILL to the latest run's process guest (found through the pid files
   under `/tmp/vam-process-guest` and the node's state dir) and waits until it is gone. A crash, never
   a stop. Needs process mode; no live guest is `env`.
+- `remove-snapshot: {}` removes the folders under the node's drive9 `suspend/` (`<state>/drive9/suspend`,
+  one folder per suspended run; a node parks one run at a time in a scenario), while the run is
+  parked, so its next decision finds the snapshot gone. No folder is `product` (the run was not
+  suspended); a node without a state folder of its own is `env`.
+- `wait-suspended: {}` waits (up to 90s: the keep-warm sweep runs once a minute) until a folder
+  under the node's drive9 `suspend/` is sealed (its three `.enc` files there, no plaintext file
+  left), so the parked run was suspended. None is `product`.
+- `wait-pool: {}` waits (up to 90s: the pool fills at vamd start and on the minute tick) until the
+  node's `<state>/drive9/warm-pool.json` names a pooled VM, so a run started next can take it
+  (`VAMD_WARM_POOL` in `nodeEnv`). A pool that never fills is `product`; a node without a state
+  folder of its own is `env`.
+- `suspend-dir-empty: {}` waits (up to 20s) until the node's drive9 `suspend/` holds no folder; a
+  folder left is `product`.
+- These three suspend steps look only at folders made since the scenario started: the node's state
+  folder outlives a scenario, and an earlier run may have left a between-runs snapshot there.
 - `expect: { ledger: { piece, tool, title?, count } }` waits (up to 20s) until the named broker piece's
   ledger holds exactly `count` lines for the tool (and title); a different count is `product`.
 - Event names with no emitter yet: `effect.recorded`, `effect.replayed`, `effect.reconciled`,

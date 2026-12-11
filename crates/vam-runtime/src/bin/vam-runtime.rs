@@ -1,5 +1,6 @@
 use std::io;
 use std::panic;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::sleep;
@@ -82,7 +83,55 @@ fn post_registration_plan(golden_bake: bool) -> PostRegistrationPlan {
     }
 }
 
-async fn spawn_egress_proxy_connector() {
+/// Set once this guest has started its host flush loop and its egress connector: at registration
+/// (every guest but the golden bake VM) or at its first `ResumeFromSnapshot` (the bake VM,
+/// restored). A `ResumeFromSnapshot` that finds it set is a restore of this machine's own
+/// snapshot, a suspended run (SU1), not of the golden one.
+static BACKGROUND_STARTED: AtomicBool = AtomicBool::new(false);
+
+/// What `ResumeFromSnapshot` does, by which kind of restore it follows.
+#[cfg(not(feature = "process-guest"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ResumePlan {
+    /// Unmount and mount Drive9 again: the data drive was swapped for another image.
+    remount_drive: bool,
+    /// Start the telemetry flush loop and the egress connector: the golden bake VM started
+    /// neither.
+    start_background: bool,
+    /// Put the running egress proxy on a new connection to the host (the old one died with the
+    /// restore). The flush loop redials by itself and brokers are dialled per call.
+    reconnect_egress: bool,
+    /// Drop every task still registered: its connection to the host died with the restore (the
+    /// host sends the resume task again from its own checkpoint).
+    drop_active_tasks: bool,
+}
+
+/// The first resume of this guest follows a golden restore (new data drive, nothing started yet).
+/// Any later one follows a restore of the machine's own snapshot: the data drive is the same
+/// image, unchanged, so it is not remounted (a mount a process still uses would not unmount),
+/// the background tasks are running, and what the old connections carried is lost.
+#[cfg(not(feature = "process-guest"))]
+fn resume_plan(background_started: bool) -> ResumePlan {
+    if background_started {
+        ResumePlan {
+            remount_drive: false,
+            start_background: false,
+            reconnect_egress: true,
+            drop_active_tasks: true,
+        }
+    } else {
+        ResumePlan {
+            remount_drive: true,
+            start_background: true,
+            reconnect_egress: false,
+            drop_active_tasks: false,
+        }
+    }
+}
+
+/// Dials the host egress broker (port 54) and serves the guest proxy over it. With `reconnect`,
+/// the proxy already runs: it is moved onto the new connection instead of started again.
+async fn spawn_egress_proxy_connector(reconnect: bool) {
     if !init::egress_enabled() {
         eprintln!("[guest-agent] Egress proxy not configured; not starting it.");
         return;
@@ -94,6 +143,20 @@ async fn spawn_egress_proxy_connector() {
                     eprintln!(
                         "[guest-agent] Reconnected to Host Egress Broker on Port 54 after snapshot restore."
                     );
+                    let stream = if reconnect {
+                        match vam_runtime::reconnect_guest_proxy(stream) {
+                            Ok(()) => {
+                                eprintln!(
+                                    "[guest-agent] Egress proxy moved to the new connection."
+                                );
+                                break;
+                            }
+                            // No proxy was running: start one.
+                            Err(stream) => stream,
+                        }
+                    } else {
+                        stream
+                    };
                     if let Err(e) = init::start_egress_proxy(stream).await {
                         eprintln!("[guest-agent] Guest proxy error: {}", e);
                     }
@@ -340,7 +403,10 @@ async fn async_main() -> io::Result<()> {
 
     // Dial Host (CID 2, port 54) to start the guest egress HTTP proxy in the background
     if plan.egress_connector {
-        spawn_egress_proxy_connector().await;
+        spawn_egress_proxy_connector(false).await;
+    }
+    if plan.flush_loop && plan.egress_connector {
+        BACKGROUND_STARTED.store(true, Ordering::SeqCst);
     }
 
     // Now accept loop for host-initiated connections
@@ -845,11 +911,14 @@ where
                         req.entropy.len()
                     ));
                 }
+                let plan = resume_plan(BACKGROUND_STARTED.swap(true, Ordering::SeqCst));
                 resume_checkpoint("request received");
                 let t_resume = std::time::Instant::now();
-                resume_checkpoint("remount start");
-                init::remount_drive9_after_snapshot();
-                resume_checkpoint("remount done");
+                if plan.remount_drive {
+                    resume_checkpoint("remount start");
+                    init::remount_drive9_after_snapshot();
+                    resume_checkpoint("remount done");
+                }
                 let remount_ms = t_resume.elapsed().as_millis();
                 init::write_entropy_to_urandom(&req.entropy)?;
                 resume_checkpoint("entropy done");
@@ -857,10 +926,18 @@ where
                 init::set_guest_clock_unix_nanos(req.clock_unix_nanos)?;
                 resume_checkpoint("clock done");
                 let clock_ms = t_resume.elapsed().as_millis();
+                if plan.drop_active_tasks {
+                    let dropped = vam_runtime::cancel_all_active_leases();
+                    eprintln!("[guest-agent] dropped {dropped} task(s) whose transport died");
+                }
                 executor.fence_min_generation(req.lease_min_generation);
                 // The bake VM deferred both (see `post_registration_plan`).
-                start_host_flush_loop();
-                spawn_egress_proxy_connector().await;
+                if plan.start_background {
+                    start_host_flush_loop();
+                    spawn_egress_proxy_connector(false).await;
+                } else if plan.reconnect_egress {
+                    spawn_egress_proxy_connector(true).await;
+                }
                 resume_checkpoint("fence and egress done");
                 eprintln!(
                     "[guest-agent] resume timing: remount={}ms entropy_at={}ms clock_at={}ms total={}ms",
@@ -1214,6 +1291,36 @@ mod tests {
                 egress_connector: true
             }
         );
+    }
+
+    #[cfg(not(feature = "process-guest"))]
+    #[test]
+    fn a_restore_of_the_machines_own_snapshot_keeps_its_drive_and_drops_dead_tasks() {
+        // The first resume follows a golden restore: new drive, nothing started yet.
+        assert_eq!(
+            resume_plan(false),
+            ResumePlan {
+                remount_drive: true,
+                start_background: true,
+                reconnect_egress: false,
+                drop_active_tasks: false,
+            }
+        );
+        // Any later one follows a suspended run's own snapshot (SU-R7): same drive image, the
+        // flush loop and proxy already run, and a task whose transport died is dropped.
+        assert_eq!(
+            resume_plan(true),
+            ResumePlan {
+                remount_drive: false,
+                start_background: false,
+                reconnect_egress: true,
+                drop_active_tasks: true,
+            }
+        );
+        // The flag is what tells them apart: a normal guest sets it at registration.
+        let first = AtomicBool::new(false);
+        assert!(!first.swap(true, Ordering::SeqCst));
+        assert!(first.swap(true, Ordering::SeqCst));
     }
 
     #[test]

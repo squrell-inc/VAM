@@ -1,0 +1,107 @@
+id: a-task-only-site-is-allowed-by-an-org-admin-for-this-task
+title: A site no skill declares is allowed for one task by an org admin, then dropped when the task ends
+description: >
+  The agent has no internet granted. Its shell asks the fixture host and is refused, so the agent proposes that site. The member never decides it: it is not in the member's approvals, and only an org admin sees it in Change requests, with a card that says it is for this task only. The member's try to decide it in Change requests is answered 404. When the admin approves, the run resumes, the shell reaches the host, and the receipt lists the host. A second task of the same agent is refused the host again.
+tags: [chat, egress, approval, members]
+needs: process
+given:
+  - { piece: org-admin, as: admin }
+  - { piece: org-member, as: member }
+  - agent-with-shell-and-no-internet
+when:
+  - chat: { text: "e2e-step:ask Fetch the vendor portal", as: member, harness: { human: { proposeChange: true } } }
+  - expect: { run: paused }
+  - identity-request: { as: member, credential: key, method: get, path: /v1/approvals, status: 200, lacks: propose_change }
+  - identity-request: { as: member, credential: key, method: get, path: /v1/change-requests, status: 200, lacks: "for this task only" }
+  - identity-request: { as: member, credential: key, method: get, path: "/v1/change-requests?scope=mine", status: 200, lacks: "for this task only" }
+  - identity-request: { as: admin, credential: key, method: get, path: /v1/change-requests, status: 200, contains: "for this task only", fields: { requests.0.routedTo: org_admin, requests.0.target: oversize.e2e.test, requests.0.card.risk: high }, remember: { field: requests.0.id, as: crq } }
+  - identity-request: { as: member, credential: key, method: post, path: "/v1/change-requests/{{crq}}/decide", status: 404, body: { decision: approve } }
+  - identity-request: { as: admin, credential: key, method: post, path: "/v1/change-requests/{{crq}}/decide", status: 200, body: { decision: approve }, fields: { request.state: approved } }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:again Ask the portal in a second task", as: member }
+  - expect: { run: succeeded }
+then:
+  - expect: { of: 0, thread: { role: tool, contains: allowed_for_task } }
+  - expect: { of: 0, event: egress.decided, fields: { data.domain: oversize.e2e.test, data.disposition: DENY } }
+  - expect: { of: 0, event: egress.decided, fields: { data.domain: oversize.e2e.test, data.disposition: ALLOW, data.policyId: { contains: "task-only allow" } } }
+  - expect: { of: 0, receipt: { fields: { receipt.taskHosts.0.host: oversize.e2e.test } } }
+  - expect: { of: 1, event: egress.decided, fields: { data.domain: oversize.e2e.test, data.disposition: DENY } }
+  - expect: { of: 1, event: egress.decided, absent: true, fields: { data.disposition: ALLOW } }
+  - expect: { of: 1, receipt: { fields: { receipt.taskHosts: { absent: true } } } }
+guards:
+  - vam:crates/vam-orchestrator/src/change_proposal.rs
+  - vam:crates/vam-orchestrator/src/brokers.rs
+  - vam:crates/vam-orchestrator/src/api/change_requests.rs
+  - vam:crates/vam-orchestrator/src/api/decide.rs
+  - vam:crates/vam-orchestrator/src/receipt.rs
+mock:
+  - when: { step: ask, toolName: run, afterTool: propose_change }
+    reply: { text: Asked again. }
+  - when: { step: ask, toolName: propose_change }
+    reply:
+      toolCall:
+        name: run
+        args:
+          command: |
+            HP=${HTTP_PROXY#http://}
+            H=${HP%:*}
+            P=${HP##*:}
+            ask() {
+              n=0
+              while [ "$n" -lt 3 ]; do
+                out=$(printf 'GET %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n' "$1" "$2" | timeout 20 nc "$H" "$P" 2>/dev/null | head -c 12)
+                [ -n "$out" ] && break
+                n=$((n + 1))
+                sleep 1
+              done
+              printf '%s' "$out"
+            }
+            verdict() { case "${1#HTTP/* }" in 4*|5*) echo "$2"-"refused" ;; 2*) echo "$2"-"served" ;; *) echo "$2"-"silent" ;; esac; }
+            verdict "$(ask http://oversize.e2e.test/ oversize.e2e.test)" fixture
+  - when: { step: ask, toolName: run }
+    reply: { toolCall: { name: propose_change, args: { change: ALLOW_HOST, target: oversize.e2e.test, reason: "the vendor portal holds the price list" } } }
+  - when: { step: ask, stepStart: true }
+    reply:
+      toolCall:
+        name: run
+        args:
+          command: |
+            HP=${HTTP_PROXY#http://}
+            H=${HP%:*}
+            P=${HP##*:}
+            ask() {
+              n=0
+              while [ "$n" -lt 3 ]; do
+                out=$(printf 'GET %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n' "$1" "$2" | timeout 20 nc "$H" "$P" 2>/dev/null | head -c 12)
+                [ -n "$out" ] && break
+                n=$((n + 1))
+                sleep 1
+              done
+              printf '%s' "$out"
+            }
+            verdict() { case "${1#HTTP/* }" in 4*|5*) echo "$2"-"refused" ;; 2*) echo "$2"-"served" ;; *) echo "$2"-"silent" ;; esac; }
+            verdict "$(ask http://oversize.e2e.test/ oversize.e2e.test)" fixture
+  - when: { step: again, toolName: run }
+    reply: { text: Asked. }
+  - when: { step: again, stepStart: true }
+    reply:
+      toolCall:
+        name: run
+        args:
+          command: |
+            HP=${HTTP_PROXY#http://}
+            H=${HP%:*}
+            P=${HP##*:}
+            ask() {
+              n=0
+              while [ "$n" -lt 3 ]; do
+                out=$(printf 'GET %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n' "$1" "$2" | timeout 20 nc "$H" "$P" 2>/dev/null | head -c 12)
+                [ -n "$out" ] && break
+                n=$((n + 1))
+                sleep 1
+              done
+              printf '%s' "$out"
+            }
+            verdict() { case "${1#HTTP/* }" in 4*|5*) echo "$2"-"refused" ;; 2*) echo "$2"-"served" ;; *) echo "$2"-"silent" ;; esac; }
+            verdict "$(ask http://oversize.e2e.test/ oversize.e2e.test)" fixture
+status: active

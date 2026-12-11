@@ -229,6 +229,14 @@ pub fn run_startup_reconciliation(
         }
     }
 
+    // A site an org admin allowed for one task does not outlive its session or run: drop the
+    // allows of dead sessions and close the rows of ended tasks (GN-R65).
+    match store.sweep_task_allows(now) {
+        Ok(0) => {}
+        Ok(n) => tracing::info!("[reconcile] {n} task-only site allow(s) or row(s) dropped"),
+        Err(e) => tracing::warn!("[reconcile] task-only allows not swept: {e}"),
+    }
+
     // 6. Drop Drive9 write locks held by sessions that were not adopted.
     // A stale write.lock must not block a later run. This does not release a
     // parked run's row in run_reservations; that reservation still blocks
@@ -345,6 +353,51 @@ mod tests {
         assert_eq!(row.error_code.as_deref(), Some("machine_unavailable"));
         assert_eq!(row.reply().unwrap().http_status, 503);
         assert_eq!(row.idempotency_key.as_deref(), Some("k"));
+    }
+
+    #[test]
+    fn startup_drops_allows_of_dead_sessions() {
+        let root = tempfile::tempdir().unwrap();
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        // One live session (adopted below) and one dead one.
+        dead_session(&store, root.path(), "dead", "ws-1", 4001);
+        store
+            .update_observed_state("dead", ObservedState::Terminating)
+            .unwrap();
+        store
+            .update_observed_state("dead", ObservedState::Terminated)
+            .unwrap();
+        store
+            .create_session("live", None, "vm-live", "ws-2", "prof")
+            .unwrap();
+        {
+            let c = store.connection.lock().unwrap();
+            for sess in ["dead", "live", "missing"] {
+                c.execute(
+                    "INSERT INTO session_egress_allows VALUES (?1, 'a.vendor.com', 'admin', 1)",
+                    [sess],
+                )
+                .unwrap();
+            }
+            // A pending task row of a session that is gone.
+            c.execute(
+                "INSERT INTO change_proposals (proposal_id, run_id, session_id, change, target, state,
+                    requester_user_id, routed_to, created_at, scope)
+                 VALUES ('p1', 'run-x', 'missing', 'ALLOW_HOST', 'a.vendor.com', 'pending', 'u1',
+                         'org_admin', 1, 'task')",
+                [],
+            )
+            .unwrap();
+        }
+        run_startup_reconciliation(&store, &CidAllocator::default(), Some(vec![]), None).unwrap();
+        assert!(!store.session_has_task_allow("dead", "a.vendor.com"));
+        assert!(!store.session_has_task_allow("missing", "a.vendor.com"));
+        let row = store.get_change_row("p1").unwrap().unwrap();
+        assert_eq!(row.state, "failed");
+        assert_eq!(
+            row.decision_reason,
+            crate::change_proposal::TASK_ENDED_REASON
+        );
     }
 
     #[test]

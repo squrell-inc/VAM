@@ -47,8 +47,8 @@ pub use drive9::{Drive9Client, Drive9GuestError};
 #[cfg(not(feature = "process-guest"))]
 pub use egress::start_guest_proxy;
 pub use egress::{
-    advertise_proxy_url, proxy_url, start_guest_proxy_with, BoundEgress, EgressClient,
-    EgressEndpoint,
+    advertise_proxy_url, proxy_url, reconnect_guest_proxy, start_guest_proxy_with, BoundEgress,
+    EgressClient, EgressEndpoint,
 };
 pub use exec::{
     cancel_active_lease, cancel_all_active_leases, execute_tool_subprocess,
