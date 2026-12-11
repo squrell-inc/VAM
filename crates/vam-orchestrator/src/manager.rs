@@ -1067,7 +1067,7 @@ pub(crate) async fn open_snapshot_write(
     expires_at: i64,
     between_runs: Option<crate::suspend::BetweenRuns<'_>>,
     now: i64,
-) -> Result<std::path::PathBuf, crate::suspend::Skip> {
+) -> Result<(std::path::PathBuf, bool), crate::suspend::Skip> {
     let origin = match store.session_origin(&session.session_id) {
         Ok(origin) => origin,
         Err(e) => {
@@ -1175,7 +1175,23 @@ pub(crate) async fn open_snapshot_write(
         now,
     );
     match opened {
-        Ok(dir) => Ok(dir),
+        Ok(dir) => {
+            // SU-R27: a session loaded from a golden snapshot with tracking on is saved as a
+            // diff against it; the row says so. Any other session writes a full snapshot.
+            let Some(base) = store.dirty_tracking_base(&session.session_id) else {
+                return Ok((dir, false));
+            };
+            if let Err(e) = crate::suspend::record_diff_base(store, run_id, &base) {
+                tracing::warn!(
+                    "[suspend] run '{run_id}' keeps no snapshot: could not record its diff base: {e}"
+                );
+                drop_snapshot(store, run_id);
+                return Err(crate::suspend::Skip::Unavailable(
+                    "the snapshot could not be opened".to_string(),
+                ));
+            }
+            Ok((dir, true))
+        }
         Err(e) => {
             tracing::warn!("[suspend] run '{run_id}' keeps no snapshot: could not open one: {e}");
             Err(crate::suspend::Skip::Unavailable(
@@ -1200,7 +1216,7 @@ async fn suspend_write(
     let run_id = &candidate.run_id;
     let reservation_expires_at =
         (candidate.reservation_expires_at != i64::MAX).then_some(candidate.reservation_expires_at);
-    let dir = match open_snapshot_write(
+    let (dir, diff) = match open_snapshot_write(
         store,
         park,
         run_id,
@@ -1211,7 +1227,7 @@ async fn suspend_write(
     )
     .await
     {
-        Ok(dir) => dir,
+        Ok(opened) => opened,
         Err(reason) => {
             tracing::info!("[suspend] run '{run_id}' parks the old way: suspend skipped: {reason}");
             // The receipt of the run says so once it is issued (SU-R5).
@@ -1220,7 +1236,7 @@ async fn suspend_write(
         }
     };
     match manager
-        .suspend_session(session.session_id.clone(), dir)
+        .suspend_session(session.session_id.clone(), dir, diff)
         .await
     {
         Ok(workspace_head) => Some(WrittenSnapshot { workspace_head }),
@@ -1397,6 +1413,8 @@ pub enum ManagerCommand {
     SuspendSession {
         session_id: String,
         dir: std::path::PathBuf,
+        /// Write a `Diff` snapshot (SU-R27).
+        diff: bool,
         reply: oneshot::Sender<Result<String, OrchestratorError>>,
     },
     /// A run's end that keeps its machine (SU-R18): pause, compare, snapshot into `dir` and seal
@@ -1406,6 +1424,8 @@ pub enum ManagerCommand {
         run_id: String,
         dir: std::path::PathBuf,
         key: [u8; 32],
+        /// Write a `Diff` snapshot (SU-R27).
+        diff: bool,
         reply: oneshot::Sender<Result<u64, RunEndWriteError>>,
     },
     PauseSession {
@@ -1587,12 +1607,14 @@ impl SessionManager {
         &self,
         session_id: String,
         dir: std::path::PathBuf,
+        diff: bool,
     ) -> Result<String, OrchestratorError> {
         let (reply, rx) = oneshot::channel();
         self.cmd_tx
             .send(ManagerCommand::SuspendSession {
                 session_id,
                 dir,
+                diff,
                 reply,
             })
             .await
@@ -1616,6 +1638,7 @@ impl SessionManager {
         run_id: String,
         dir: std::path::PathBuf,
         key: [u8; 32],
+        diff: bool,
     ) -> Result<u64, RunEndWriteError> {
         let (reply, rx) = oneshot::channel();
         let closed = || RunEndWriteError::Failed("SessionManager channel closed".to_string());
@@ -1625,6 +1648,7 @@ impl SessionManager {
                 run_id,
                 dir,
                 key,
+                diff,
                 reply,
             })
             .await
@@ -1774,6 +1798,7 @@ pub async fn run_manager_loop(
             ManagerCommand::SuspendSession {
                 session_id,
                 dir,
+                diff,
                 reply,
             } => {
                 let res = handle_suspend_session(
@@ -1784,6 +1809,7 @@ pub async fn run_manager_loop(
                     net_pool.clone(),
                     session_id,
                     dir,
+                    diff,
                 )
                 .await;
                 let _ = reply.send(res);
@@ -1793,6 +1819,7 @@ pub async fn run_manager_loop(
                 run_id,
                 dir,
                 key,
+                diff,
                 reply,
             } => {
                 let res = handle_suspend_run_end(
@@ -1803,6 +1830,7 @@ pub async fn run_manager_loop(
                     run_id,
                     dir,
                     key,
+                    diff,
                 )
                 .await;
                 let _ = reply.send(res);
@@ -2533,6 +2561,11 @@ async fn handle_create_session(
     // never suspended has no first source, so it boots as before.
     let mut suspended_left = suspended_boot;
     let mut golden_left = golden_candidate.clone();
+    // SU-R26: a golden restore tracks the pages the guest dirties only when suspend is on, so the
+    // park can save a diff; with the switch off the load is as it always was.
+    let track_dirty_pages = store
+        .suspend_config()
+        .is_some_and(|config| config.settings.enabled);
     let mut golden_lease = golden_lease;
     loop {
         let source = if let Some(boot) = suspended_left.take() {
@@ -2569,6 +2602,7 @@ async fn handle_create_session(
                         &drive9_clone,
                         &vsock_clone,
                         timer_restore,
+                        track_dirty_pages,
                     )?;
                     record_restored_vmm(vmm, &store_restore, &session_id_restore, slot)
                 })
@@ -2690,7 +2724,11 @@ async fn handle_create_session(
                     .await
                     .map_err(|_| OrchestratorError::Core("Tokio task panic".to_string()))??;
                     match &source {
-                        RestoreSource::Golden(_) => {
+                        RestoreSource::Golden(golden) => {
+                            if track_dirty_pages {
+                                // Remembered only now that the session runs on this load.
+                                store.note_dirty_tracking(&session_id, &golden.meta.key);
+                            }
                             let elapsed_ms = boot_start_instant.elapsed().as_millis() as u64;
                             let _ = vam_telemetry::report_slo_observation(
                                 vam_telemetry::SloTier::Restore,
@@ -3443,6 +3481,7 @@ fn resume_after_failed_suspend(vmm_factory: &VmmFactory, vm_id: &str, cid: u32, 
 /// the VMM with no guest `Shutdown`, settle the workspace at the last complete turn commit.
 /// Returns the workspace HEAD after the settle. On an error the disk image is back in its place
 /// and a paused VM is resumed, so the old park can finish the job.
+#[allow(clippy::too_many_arguments)] // flat parameter list is the established call shape
 async fn handle_suspend_session(
     store: Arc<SqliteWorkflowStore>,
     cid_allocator: Arc<CidAllocator>,
@@ -3451,6 +3490,7 @@ async fn handle_suspend_session(
     net_pool: Arc<NetResourcePool>,
     session_id: String,
     dir: std::path::PathBuf,
+    diff: bool,
 ) -> Result<String, OrchestratorError> {
     let record = store.load_session(&session_id)?;
     if !session_is_warm(&record) {
@@ -3470,6 +3510,9 @@ async fn handle_suspend_session(
     let state_path = dir.join(crate::suspend::STATE_FILE);
 
     // 1. Pause, then write the full snapshot.
+    // Firecracker resets its dirty-page bitmap on every snapshot, so once one is attempted a later
+    // snapshot of this session is no longer a diff of the golden base: it must be Full.
+    store.forget_dirty_tracking(&session_id);
     let factory = vmm_factory.clone();
     let (vm_for_snapshot, mem_for_snapshot, state_for_snapshot) =
         (vm_id.clone(), mem_path.clone(), state_path.clone());
@@ -3481,7 +3524,7 @@ async fn handle_suspend_session(
         vmm.pause()
             .map_err(|e| OrchestratorError::Core(format!("suspend pause failed: {e}")))?;
         let written = vmm
-            .create_snapshot(&mem_for_snapshot, &state_for_snapshot)
+            .create_snapshot(&mem_for_snapshot, &state_for_snapshot, diff)
             .map_err(|e| OrchestratorError::Core(format!("suspend snapshot failed: {e}")))
             .and_then(|()| {
                 if mem_for_snapshot.is_file() && state_for_snapshot.is_file() {
@@ -3585,6 +3628,7 @@ fn committed_files_hash(
 
 /// The VM part of a run's end that keeps its machine (SU-R18, SU-R25). See
 /// [`SessionManager::suspend_run_end`].
+#[allow(clippy::too_many_arguments)] // flat parameter list is the established call shape
 async fn handle_suspend_run_end(
     store: Arc<SqliteWorkflowStore>,
     vmm_factory: VmmFactory,
@@ -3593,6 +3637,7 @@ async fn handle_suspend_run_end(
     run_id: String,
     dir: std::path::PathBuf,
     key: [u8; 32],
+    diff: bool,
 ) -> Result<u64, RunEndWriteError> {
     let failed = |what: String| RunEndWriteError::Failed(what);
     let record = store
@@ -3659,6 +3704,9 @@ async fn handle_suspend_run_end(
     }
 
     // 3. The snapshot of the paused VM.
+    // Firecracker resets its dirty-page bitmap on every snapshot: if this run end falls back and
+    // the session keeps running, its next snapshot must be Full, not a diff of the golden base.
+    store.forget_dirty_tracking(&session_id);
     let mem_path = dir.join(crate::suspend::MEMORY_FILE);
     let state_path = dir.join(crate::suspend::STATE_FILE);
     let factory = vmm_factory.clone();
@@ -3666,7 +3714,7 @@ async fn handle_suspend_run_end(
         (vm_id.clone(), mem_path, state_path);
     let written = tokio::task::spawn_blocking(move || -> Result<(), String> {
         acting_vmm(&factory, &vm_for_snapshot, cid, pid)
-            .create_snapshot(&mem_for_snapshot, &state_for_snapshot)
+            .create_snapshot(&mem_for_snapshot, &state_for_snapshot, diff)
             .map_err(|e| format!("suspend snapshot failed: {e}"))?;
         if mem_for_snapshot.is_file() && state_for_snapshot.is_file() {
             Ok(())
@@ -3853,6 +3901,7 @@ mod tests {
                     bytes: 0,
                     expires_at: 0,
                     created_at: 0,
+                    diff_base: None,
                 },
                 memory: dir.path().join("mem/vm_mem.bin"),
                 state: dir.path().join("vm_state.bin"),

@@ -17,6 +17,7 @@
 
 use std::fs;
 use std::io::{Read, Write};
+use std::os::unix::fs::FileExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -51,13 +52,19 @@ const ENV_MAX_BYTES: &str = "VAMD_SUSPEND_MAX_BYTES";
 const DEFAULT_TTL_SECS: i64 = 86_400;
 const DEFAULT_MAX_BYTES: u64 = 20 * 1024 * 1024 * 1024;
 
-/// Version 2: the file's role is bound into the key derivation and every chunk's associated
-/// data (SU-R16). Version 1 files (memory only, no role) are simply refused, so the resume falls
-/// back; there is no migration, because suspend is unreleased and off by default.
-const MAGIC: &[u8; 8] = b"VAMSUS2\0";
+/// Version 3 (SU-R28): only the data regions of a file are sealed. The header records the file's
+/// length, and every chunk carries its offset in the file, which is bound into its associated
+/// data with the file's role (SU-R16) and the length. Version 1 (memory only, no role) and 2
+/// (dense chunks) files are simply refused, so the resume falls back; there is no migration,
+/// because suspend is unreleased and off by default.
+const MAGIC: &[u8; 8] = b"VAMSUS3\0";
 /// Plaintext bytes per encrypted chunk.
 const CHUNK_BYTES: usize = 1024 * 1024;
 const TAG_BYTES: usize = 16;
+/// Magic, the file's salt and the file's length.
+const HEADER_BYTES: usize = 8 + FILE_SALT_BYTES + 8;
+/// Before each chunk: its offset in the file (u64) and its sealed length (u32), big endian.
+const CHUNK_HEADER_BYTES: usize = 8 + 4;
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -215,6 +222,9 @@ pub struct SuspendRow {
     pub bytes: i64,
     pub expires_at: i64,
     pub created_at: i64,
+    /// Set when the memory file is a `Diff` snapshot (SU-R27): the golden key of the golden
+    /// snapshot whose memory it is a diff of. `None` for a full snapshot.
+    pub diff_base: Option<String>,
 }
 
 /// What a caller gives to open a snapshot (`created_at` is the call's `now`).
@@ -240,6 +250,10 @@ const SU2_COLUMNS: [(&str, &str); 5] = [
     ("workspace_id", "TEXT NOT NULL DEFAULT ''"),
     ("person_id", "TEXT NOT NULL DEFAULT ''"),
 ];
+
+/// The column SU3 added to `run_suspend` (SU-R27): the golden key a diff snapshot is a diff of,
+/// `NULL` for a full one. A table SU1 or SU2 made gets it by `ALTER TABLE`.
+const SU3_COLUMNS: [(&str, &str); 1] = [("diff_base", "TEXT")];
 
 pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), OrchestratorError> {
     connection.execute_batch(
@@ -272,7 +286,7 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
             have.insert(name?);
         }
     }
-    for (name, definition) in SU2_COLUMNS {
+    for (name, definition) in SU2_COLUMNS.into_iter().chain(SU3_COLUMNS) {
         if !have.contains(name) {
             connection.execute(
                 &format!("ALTER TABLE run_suspend ADD COLUMN {name} {definition}"),
@@ -341,6 +355,7 @@ fn row_from(row: &rusqlite::Row<'_>) -> rusqlite::Result<(SuspendRow, String, St
             bytes: row.get(6)?,
             expires_at: row.get(7)?,
             created_at: row.get(8)?,
+            diff_base: row.get(14)?,
         },
         state,
         kind,
@@ -348,7 +363,7 @@ fn row_from(row: &rusqlite::Row<'_>) -> rusqlite::Result<(SuspendRow, String, St
 }
 
 const ROW_COLUMNS: &str = "run_id, state, golden_key, workspace_head, vm_size, dir, bytes, \
-     expires_at, created_at, kind, thread_ref, agent_id, workspace_id, person_id";
+     expires_at, created_at, kind, thread_ref, agent_id, workspace_id, person_id, diff_base";
 
 fn lock(
     store: &SqliteWorkflowStore,
@@ -467,6 +482,21 @@ pub fn begin_write(
         return Err(e);
     }
     Ok(dir)
+}
+
+/// SU-R27: records on a row still being written that its memory file is a `Diff` snapshot of the
+/// golden snapshot of `golden_key`. False when the run has no `WRITING` row.
+pub fn record_diff_base(
+    store: &SqliteWorkflowStore,
+    run_id: &str,
+    golden_key: &str,
+) -> Result<bool, OrchestratorError> {
+    let connection = lock(store)?;
+    let changed = connection.execute(
+        "UPDATE run_suspend SET diff_base = ?2 WHERE run_id = ?1 AND state = 'WRITING'",
+        params![run_id, golden_key],
+    )?;
+    Ok(changed == 1)
 }
 
 /// `WRITING` to `SUSPENDED`, with the size of what was kept. False when the run has no `WRITING` row.
@@ -882,6 +912,9 @@ pub enum Refusal {
     DifferentAgent,
     /// A between-runs snapshot belongs to another workspace than the new run's (SU-R22).
     DifferentWorkspace,
+    /// The snapshot is a diff against a golden snapshot and the resume of a diff is not built
+    /// yet (SU-R29): never load a diff memory file as if it were a full one.
+    DiffNotBuilt,
     /// The guest did not accept the reseed (`timed_out` when it did not answer in time).
     ReseedFailed {
         timed_out: bool,
@@ -911,6 +944,7 @@ impl std::fmt::Display for Refusal {
             Refusal::DifferentWorkspace => {
                 write!(f, "the snapshot was kept for a different workspace")
             }
+            Refusal::DiffNotBuilt => write!(f, "diff resume is not built yet"),
             Refusal::ReseedFailed { timed_out: true } => write!(
                 f,
                 "the restored guest did not answer the reseed within the boot timeout"
@@ -983,6 +1017,10 @@ pub fn prepare_resume(
     }
     if row.workspace_head != checks.workspace_head {
         return Err(Refusal::HeadMoved);
+    }
+    // SU-R29 is not built: a diff memory file is only the pages the session changed.
+    if row.diff_base.is_some() {
+        return Err(Refusal::DiffNotBuilt);
     }
     let dir = snapshot_dir(drive9_root, run_id);
     for role in FileRole::ALL {
@@ -1256,6 +1294,27 @@ impl SqliteWorkflowStore {
         }
     }
 
+    /// SU-R26: remembers that the session was restored from the golden snapshot of `golden_key`
+    /// with dirty-page tracking on, so its park can write a diff against it.
+    pub fn note_dirty_tracking(&self, session_id: &str, golden_key: &str) {
+        if let Ok(mut tracked) = self.dirty_tracked.lock() {
+            tracked.insert(session_id.to_string(), golden_key.to_string());
+        }
+    }
+
+    /// The golden key a session was restored from with tracking on, if it was (and vamd has not
+    /// restarted since).
+    pub fn dirty_tracking_base(&self, session_id: &str) -> Option<String> {
+        self.dirty_tracked.lock().ok()?.get(session_id).cloned()
+    }
+
+    /// Forgets a session's tracking (the session ended).
+    pub fn forget_dirty_tracking(&self, session_id: &str) {
+        if let Ok(mut tracked) = self.dirty_tracked.lock() {
+            tracked.remove(session_id);
+        }
+    }
+
     /// The config [`Self::set_suspend_config`] set, if any.
     pub fn suspend_config(&self) -> Option<ParkConfig> {
         self.suspend_config.read().ok().and_then(|c| c.clone())
@@ -1359,7 +1418,7 @@ pub fn snapshot_key(
 ) -> Result<[u8; 32], OrchestratorError> {
     let mut salt = run_hash(run_id).into_bytes();
     salt.extend_from_slice(file_salt);
-    let info = format!("vam suspend snapshot v2 {}", role.label());
+    let info = format!("vam suspend snapshot v3 {}", role.label());
     let mut key = [0u8; 32];
     hkdf_sha256(master_key, &salt, info.as_bytes(), &mut key)?;
     Ok(key)
@@ -1371,13 +1430,16 @@ fn chunk_nonce(index: u64) -> [u8; 12] {
     nonce
 }
 
-/// The file's role, the chunk's index and whether it is the last one are bound in, so a dropped,
-/// reordered or truncated chunk, or a file used under another role, fails to decrypt.
-fn chunk_aad(role: FileRole, index: u64, last: bool) -> [u8; 10] {
-    let mut aad = [0u8; 10];
+/// The file's role, the chunk's index, whether it is the last one, the chunk's offset in the
+/// file and the file's length are bound in, so a dropped, reordered, moved or truncated chunk, a
+/// changed length, or a file used under another role, fails to decrypt (SU-R16, SU-R28).
+fn chunk_aad(role: FileRole, index: u64, last: bool, offset: u64, file_len: u64) -> [u8; 26] {
+    let mut aad = [0u8; 26];
     aad[0] = role.byte();
     aad[1..9].copy_from_slice(&index.to_be_bytes());
     aad[9] = u8::from(last);
+    aad[10..18].copy_from_slice(&offset.to_be_bytes());
+    aad[18..26].copy_from_slice(&file_len.to_be_bytes());
     aad
 }
 
@@ -1461,7 +1523,9 @@ fn encrypt_file(
     let cipher = chunk_cipher(&key)?;
     let tmp = enc.with_extension("enc.tmp");
     let outcome = (|| -> Result<u64, OrchestratorError> {
-        let mut input = fs::File::open(plain)?;
+        let input = fs::File::open(plain)?;
+        let file_len = input.metadata()?.len();
+        let chunks = chunk_plan(&data_regions(&input, file_len)?);
         let mut output = fs::OpenOptions::new()
             .write(true)
             .create(true)
@@ -1470,36 +1534,25 @@ fn encrypt_file(
             .open(&tmp)?;
         output.write_all(MAGIC)?;
         output.write_all(&file_salt)?;
-        let mut written = (MAGIC.len() + FILE_SALT_BYTES) as u64;
-        let mut current = vec![0u8; CHUNK_BYTES];
-        let mut next = vec![0u8; CHUNK_BYTES];
-        let mut current_len = read_full(&mut input, &mut current)?;
-        let mut index = 0u64;
-        loop {
-            // Look one chunk ahead to know which chunk is the last (a full chunk then EOF too).
-            let next_len = if current_len == CHUNK_BYTES {
-                read_full(&mut input, &mut next)?
-            } else {
-                0
-            };
-            let last = next_len == 0;
-            let mut sealed = current[..current_len].to_vec();
+        output.write_all(&file_len.to_be_bytes())?;
+        let mut written = HEADER_BYTES as u64;
+        let mut buf = Vec::with_capacity(CHUNK_BYTES + TAG_BYTES);
+        for (index, &(offset, len)) in chunks.iter().enumerate() {
+            let last = index + 1 == chunks.len();
+            buf.clear();
+            buf.resize(len as usize, 0);
+            input.read_exact_at(&mut buf, offset)?;
             cipher
                 .seal_in_place_append_tag(
-                    Nonce::assume_unique_for_key(chunk_nonce(index)),
-                    Aad::from(chunk_aad(role, index, last)),
-                    &mut sealed,
+                    Nonce::assume_unique_for_key(chunk_nonce(index as u64)),
+                    Aad::from(chunk_aad(role, index as u64, last, offset, file_len)),
+                    &mut buf,
                 )
                 .map_err(|_| crypto_error("encrypt failed"))?;
-            output.write_all(&(sealed.len() as u32).to_be_bytes())?;
-            output.write_all(&sealed)?;
-            written += 4 + sealed.len() as u64;
-            if last {
-                break;
-            }
-            std::mem::swap(&mut current, &mut next);
-            current_len = next_len;
-            index += 1;
+            output.write_all(&offset.to_be_bytes())?;
+            output.write_all(&(buf.len() as u32).to_be_bytes())?;
+            output.write_all(&buf)?;
+            written += CHUNK_HEADER_BYTES as u64 + buf.len() as u64;
         }
         output.sync_all()?;
         Ok(written)
@@ -1516,9 +1569,72 @@ fn encrypt_file(
     }
 }
 
-/// Decrypts the sealed file `enc` of the given role to `out` (mode 0600). A wrong key, another
-/// run's file, a file of another role, a changed byte, a dropped chunk or a truncated file is an
-/// error and leaves no `out` behind.
+/// The `(offset, length)` of every stretch of `file` that holds data, found with `SEEK_DATA` and
+/// `SEEK_HOLE` (SU-R28): a diff snapshot's memory file is sparse, and only the pages it wrote
+/// are sealed. A filesystem that does not support the seeks, or a file with no holes, is one
+/// region of the whole file. The regions are in order and never overlap.
+fn data_regions(file: &fs::File, len: u64) -> std::io::Result<Vec<(u64, u64)>> {
+    use std::os::unix::io::AsRawFd;
+    let whole = || {
+        if len == 0 {
+            Vec::new()
+        } else {
+            vec![(0, len)]
+        }
+    };
+    let fd = file.as_raw_fd();
+    let mut regions = Vec::new();
+    let mut pos = 0u64;
+    while pos < len {
+        // SAFETY: `fd` is open for the whole call and `lseek` reads no memory of ours.
+        let data = unsafe { libc::lseek(fd, pos as libc::off_t, libc::SEEK_DATA) };
+        if data < 0 {
+            return match std::io::Error::last_os_error().raw_os_error() {
+                // Nothing but a hole to the end of the file.
+                Some(libc::ENXIO) => Ok(regions),
+                // The filesystem has no SEEK_DATA: treat the file as data from end to end.
+                _ => Ok(whole()),
+            };
+        }
+        let data = data as u64;
+        // SAFETY: as above.
+        let hole = unsafe { libc::lseek(fd, data as libc::off_t, libc::SEEK_HOLE) };
+        if hole < 0 {
+            return Ok(whole());
+        }
+        let end = (hole as u64).min(len);
+        if end <= data {
+            return Ok(whole());
+        }
+        regions.push((data, end - data));
+        pos = end;
+    }
+    Ok(regions)
+}
+
+/// Splits data regions into chunks of at most [`CHUNK_BYTES`]. A file with no data (empty, or all
+/// hole) is one empty chunk at offset 0, so a sealed file always holds a last chunk to check.
+fn chunk_plan(regions: &[(u64, u64)]) -> Vec<(u64, u64)> {
+    let mut chunks = Vec::new();
+    for &(start, len) in regions {
+        let mut done = 0u64;
+        while done < len {
+            let take = (len - done).min(CHUNK_BYTES as u64);
+            chunks.push((start + done, take));
+            done += take;
+        }
+    }
+    if chunks.is_empty() {
+        chunks.push((0, 0));
+    }
+    chunks
+}
+
+/// Decrypts the sealed file `enc` of the given role to `out` (mode 0600), a file of the recorded
+/// length with each chunk written at its offset, so holes stay holes. A wrong key, another run's
+/// file, a file of another role, a changed byte, a moved, dropped or reordered chunk, a file of
+/// an older format or a truncated file is an error and leaves no `out` behind. Returns the bytes
+/// of data written.
 pub fn decrypt_snapshot_file(
     master_key: &[u8; 32],
     run_id: &str,
@@ -1549,9 +1665,14 @@ fn decrypt_file(
     if read_full(&mut input, &mut file_salt)? != FILE_SALT_BYTES {
         return Err(crypto_error("truncated"));
     }
+    let mut len_bytes = [0u8; 8];
+    if read_full(&mut input, &mut len_bytes)? != len_bytes.len() {
+        return Err(crypto_error("truncated"));
+    }
+    let file_len = u64::from_be_bytes(len_bytes);
     let key = snapshot_key(master_key, run_id, role, &file_salt)?;
     let cipher = chunk_cipher(&key)?;
-    let mut output = fs::OpenOptions::new()
+    let output = fs::OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(true)
@@ -1559,40 +1680,56 @@ fn decrypt_file(
         .open(out)?;
     let mut total = 0u64;
     let mut index = 0u64;
+    // The end of the data written so far: chunks come in file order and never overlap.
+    let mut covered = 0u64;
     let mut sealed = vec![0u8; CHUNK_BYTES + TAG_BYTES];
-    // The length prefix of the chunk to read next; the file must hold at least one chunk.
-    let mut prefix = [0u8; 4];
-    if read_full(&mut input, &mut prefix)? != 4 {
+    // The header of the chunk to read next; the file must hold at least one chunk.
+    let mut header = [0u8; CHUNK_HEADER_BYTES];
+    if read_full(&mut input, &mut header)? != CHUNK_HEADER_BYTES {
         return Err(crypto_error("truncated"));
     }
     loop {
-        let len = u32::from_be_bytes(prefix) as usize;
+        let [o0, o1, o2, o3, o4, o5, o6, o7, l0, l1, l2, l3] = header;
+        let offset = u64::from_be_bytes([o0, o1, o2, o3, o4, o5, o6, o7]);
+        let len = u32::from_be_bytes([l0, l1, l2, l3]) as usize;
         if !(TAG_BYTES..=CHUNK_BYTES + TAG_BYTES).contains(&len) {
             return Err(crypto_error("bad chunk length"));
+        }
+        let plain_len = (len - TAG_BYTES) as u64;
+        if offset < covered
+            || offset
+                .checked_add(plain_len)
+                .is_none_or(|end| end > file_len)
+        {
+            return Err(crypto_error("chunk outside the file"));
         }
         if read_full(&mut input, &mut sealed[..len])? != len {
             return Err(crypto_error("truncated"));
         }
         // A chunk is the last one when the file ends right after it.
-        let last = match read_full(&mut input, &mut prefix)? {
+        let last = match read_full(&mut input, &mut header)? {
             0 => true,
-            4 => false,
+            CHUNK_HEADER_BYTES => false,
             _ => return Err(crypto_error("truncated")),
         };
         let plain = cipher
             .open_in_place(
                 Nonce::assume_unique_for_key(chunk_nonce(index)),
-                Aad::from(chunk_aad(role, index, last)),
+                Aad::from(chunk_aad(role, index, last, offset, file_len)),
                 &mut sealed[..len],
             )
             .map_err(|_| crypto_error("decrypt failed"))?;
-        output.write_all(plain)?;
-        total += plain.len() as u64;
+        output.write_all_at(plain, offset)?;
+        covered = offset + plain_len;
+        total += plain_len;
         if last {
             break;
         }
         index += 1;
     }
+    // The recorded length last, once every chunk (each binds it) has opened: what no chunk
+    // covers stays a hole, and a tampered header never sizes the file.
+    output.set_len(file_len)?;
     output.sync_all()?;
     Ok(total)
 }
@@ -1824,7 +1961,7 @@ mod tests {
             &out
         )
         .is_err());
-        let first_chunk_end = 8 + FILE_SALT_BYTES + 4 + CHUNK_BYTES + TAG_BYTES;
+        let first_chunk_end = HEADER_BYTES + CHUNK_HEADER_BYTES + CHUNK_BYTES + TAG_BYTES;
         fs::write(dir.join("short"), &enc[..first_chunk_end]).unwrap();
         assert!(decrypt_snapshot_file(
             &master,
@@ -1911,6 +2048,173 @@ mod tests {
             .unwrap();
             assert_eq!(fs::read(&out).unwrap(), plain, "length {len}");
         }
+    }
+
+    /// A file of `len` bytes with data only at the given `(offset, byte)` runs of 8 KiB; the rest
+    /// is a hole (when the filesystem has them).
+    fn sparse_file(path: &Path, len: u64, runs: &[(u64, u8)]) {
+        let file = fs::File::create(path).unwrap();
+        file.set_len(len).unwrap();
+        for &(offset, byte) in runs {
+            file.write_all_at(&vec![byte; 8192], offset).unwrap();
+        }
+    }
+
+    /// SU-R28: a sparse file seals only its data regions and decrypts to the same length, the same
+    /// bytes, and holes where it had them.
+    #[test]
+    fn sealing_keeps_holes() {
+        use std::os::unix::fs::MetadataExt;
+        let root = tempfile::tempdir().unwrap();
+        let master = [5u8; 32];
+        let dir = root.path().join("d");
+        fs::create_dir(&dir).unwrap();
+        let len = 64 * CHUNK_BYTES as u64;
+        let plain = dir.join(MEMORY_FILE);
+        sparse_file(
+            &plain,
+            len,
+            &[
+                (0, 0xA1),
+                (7 * CHUNK_BYTES as u64 + 4096, 0xB2),
+                (len - 8192, 0xC3),
+            ],
+        );
+        let original = fs::read(&plain).unwrap();
+        let source_is_sparse = fs::metadata(&plain).unwrap().blocks() * 512 < len / 4;
+
+        let sealed_len = encrypt_snapshot_file(&master, "run", FileRole::Memory, &dir).unwrap();
+        // Three small regions: nowhere near the 64 MiB of the file.
+        if source_is_sparse {
+            assert!(
+                sealed_len < 4 * 1024 * 1024,
+                "only the data regions are sealed: {sealed_len} bytes"
+            );
+        }
+        let enc = dir.join(MEMORY_ENC_FILE);
+        assert_eq!(fs::metadata(&enc).unwrap().len(), sealed_len);
+
+        let out = dir.join("out");
+        let data = decrypt_snapshot_file(&master, "run", FileRole::Memory, &enc, &out).unwrap();
+        assert_eq!(
+            fs::metadata(&out).unwrap().len(),
+            len,
+            "the recorded length"
+        );
+        assert_eq!(
+            fs::read(&out).unwrap(),
+            original,
+            "the same bytes, zeros in the holes"
+        );
+        if source_is_sparse {
+            assert!(data < len / 4, "{data} bytes of data written");
+            assert!(
+                fs::metadata(&out).unwrap().blocks() * 512 < len / 4,
+                "the holes stayed holes"
+            );
+        }
+
+        // An empty file and an all-hole file round-trip as well.
+        for (name, len) in [("empty", 0u64), ("hole", 3 * CHUNK_BYTES as u64)] {
+            let d = root.path().join(name);
+            fs::create_dir(&d).unwrap();
+            sparse_file(&d.join(MEMORY_FILE), len, &[]);
+            encrypt_snapshot_file(&master, "run", FileRole::Memory, &d).unwrap();
+            let o = d.join("out");
+            decrypt_snapshot_file(
+                &master,
+                "run",
+                FileRole::Memory,
+                &d.join(MEMORY_ENC_FILE),
+                &o,
+            )
+            .unwrap();
+            assert_eq!(fs::read(&o).unwrap(), vec![0u8; len as usize], "{name}");
+        }
+    }
+
+    /// The regions of a file with no `SEEK_DATA` support (here a file without holes) are one.
+    #[test]
+    fn a_dense_file_is_one_data_region() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("f");
+        fs::write(&path, vec![1u8; 3 * CHUNK_BYTES + 5]).unwrap();
+        let file = fs::File::open(&path).unwrap();
+        let len = file.metadata().unwrap().len();
+        let regions = data_regions(&file, len).unwrap();
+        assert_eq!(regions, vec![(0, len)]);
+        assert_eq!(chunk_plan(&regions).len(), 4);
+        assert_eq!(chunk_plan(&[]), vec![(0, 0)]);
+    }
+
+    /// SU-R28: a chunk moved to another offset, a dropped chunk, reordered chunks and a file of
+    /// the old format all fail to decrypt, and leave no output.
+    #[test]
+    fn a_moved_chunk_fails_to_decrypt() {
+        let root = tempfile::tempdir().unwrap();
+        let master = [5u8; 32];
+        let dir = root.path().join("d");
+        fs::create_dir(&dir).unwrap();
+        let len = 8 * CHUNK_BYTES as u64;
+        // Data only at the start of chunk-sized stretches 0 and 4, so two data chunks (or two
+        // chunks of one region when the filesystem has no holes, which tests the same checks).
+        let plain = dir.join(MEMORY_FILE);
+        sparse_file(&plain, len, &[(0, 0xA1), (4 * CHUNK_BYTES as u64, 0xB2)]);
+        encrypt_snapshot_file(&master, "run", FileRole::Memory, &dir).unwrap();
+        let enc = fs::read(dir.join(MEMORY_ENC_FILE)).unwrap();
+        let out = dir.join("out");
+        let opens = |bytes: &[u8]| {
+            let path = dir.join("candidate");
+            fs::write(&path, bytes).unwrap();
+            let result = decrypt_snapshot_file(&master, "run", FileRole::Memory, &path, &out);
+            assert!(result.is_err() || out.exists());
+            if result.is_err() {
+                assert!(!out.exists(), "a failed decrypt leaves no output");
+            }
+            let _ = fs::remove_file(&out);
+            result.is_ok()
+        };
+        assert!(opens(&enc), "the untouched file opens");
+
+        // The chunk records: (start in the file, end).
+        let mut records = Vec::new();
+        let mut at = HEADER_BYTES;
+        while at < enc.len() {
+            let sealed = u32::from_be_bytes(enc[at + 8..at + 12].try_into().unwrap()) as usize;
+            records.push((at, at + CHUNK_HEADER_BYTES + sealed));
+            at += CHUNK_HEADER_BYTES + sealed;
+        }
+        assert!(records.len() >= 2, "{} chunks", records.len());
+
+        // A chunk moved: its offset field names another place that still fits in the file.
+        let mut moved = enc.clone();
+        let (start, _) = records[0];
+        let offset = u64::from_be_bytes(moved[start..start + 8].try_into().unwrap());
+        moved[start..start + 8].copy_from_slice(&(offset + 4096).to_be_bytes());
+        assert!(!opens(&moved), "a moved chunk");
+
+        // The first chunk dropped.
+        let mut dropped = enc[..HEADER_BYTES].to_vec();
+        dropped.extend_from_slice(&enc[records[0].1..]);
+        assert!(!opens(&dropped), "a dropped chunk");
+
+        // The first two chunks swapped.
+        let mut swapped = enc[..HEADER_BYTES].to_vec();
+        swapped.extend_from_slice(&enc[records[1].0..records[1].1]);
+        swapped.extend_from_slice(&enc[records[0].0..records[0].1]);
+        swapped.extend_from_slice(&enc[records[1].1..]);
+        assert!(!opens(&swapped), "reordered chunks");
+
+        // The recorded length changed.
+        let mut longer = enc.clone();
+        let length_at = 8 + FILE_SALT_BYTES;
+        longer[length_at..length_at + 8].copy_from_slice(&(len + 4096).to_be_bytes());
+        assert!(!opens(&longer), "a changed file length");
+
+        // A file of the previous format is refused.
+        let mut old = enc.clone();
+        old[..8].copy_from_slice(b"VAMSUS2\0");
+        assert!(!opens(&old), "an old-version file");
     }
 
     #[test]
@@ -2581,6 +2885,15 @@ mod tests {
             )
             .unwrap();
         assert_eq!(indexes, 1);
+        // SU3's column is there too, `NULL` for the old row (a full snapshot).
+        let diff_base: Option<String> = connection
+            .query_row(
+                "SELECT diff_base FROM run_suspend WHERE run_id = 'old'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(diff_base, None);
         // Two parked rows share the empty thread: the index covers between-runs rows only.
         connection
             .execute(

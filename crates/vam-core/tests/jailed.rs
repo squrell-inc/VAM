@@ -264,6 +264,7 @@ fn jailed_restore_stages_the_golden_files_read_only() {
             &state,
             false,
             Some(&vam_core::jail::vsock_uds_path(&id)),
+            false,
         )
         .expect_err("a fake snapshot cannot load");
     let msg = err.to_string();
