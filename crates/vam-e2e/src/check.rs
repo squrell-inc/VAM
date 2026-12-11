@@ -947,7 +947,12 @@ fn check_scenario(
             }
             Step::Answer(a) => refer_org(errors, p, &pos, &org_aliases, a.as_.as_deref()),
             Step::DecideTogether(d) => refer_org(errors, p, &pos, &org_aliases, d.as_.as_deref()),
-            Step::Stop(_) | Step::KillGuest(_) => {}
+            Step::Stop(_)
+            | Step::KillGuest(_)
+            | Step::RemoveSnapshot(_)
+            | Step::SuspendDirEmpty(_)
+            | Step::WaitSuspended(_)
+            | Step::WaitPool(_) => {}
             Step::NotificationMark(m) => {
                 for msg in crate::engine::notifications::check_mark(m, &org_aliases) {
                     errors.push(CheckError::new(

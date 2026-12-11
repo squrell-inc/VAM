@@ -418,6 +418,9 @@ pub struct Input {
     pub pages: Vec<Value>,
     /// The app calls the owner made into this run's session, reported by the guest (AP-R24).
     pub app_calls: Vec<Value>,
+    /// What suspend did for the run, one line each, oldest first: `resumed from suspend (...)`,
+    /// `suspend fell back: <reason>`, `suspend skipped: <reason>` (SU-R5, R8, R9).
+    pub suspend: Vec<String>,
 }
 
 // ---- gather -------------------------------------------------------------------------------
@@ -568,6 +571,7 @@ pub fn gather(
         memory: crate::memory_tool::receipt_facts(store, run_id)?,
         pages: crate::page_publish::receipt_lines(store, run_id),
         app_calls: crate::app_call::receipt_lines(store, run_id),
+        suspend: crate::suspend::notes(store, run_id).unwrap_or_default(),
     })
 }
 
@@ -1212,6 +1216,10 @@ pub fn build(input: &Input) -> Result<(Value, Value), OrchestratorError> {
     if !input.app_calls.is_empty() {
         r.insert("appCalls".into(), json!({ "lines": input.app_calls }));
     }
+    // SU-R5, R8, R9: what suspend did for this run; absent when it did nothing (switch off).
+    if !input.suspend.is_empty() {
+        r.insert("suspend".into(), json!({ "lines": input.suspend }));
+    }
     put(&mut r, "startedAt", input.facts.created_at.map(Value::from));
     put(&mut r, "endedAt", input.facts.ended_at.map(Value::from));
 
@@ -1659,6 +1667,7 @@ mod tests {
             memory: MemoryFacts::default(),
             pages: vec![],
             app_calls: vec![],
+            suspend: vec![],
         }
     }
 

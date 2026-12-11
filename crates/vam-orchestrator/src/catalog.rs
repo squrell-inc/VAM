@@ -2276,6 +2276,8 @@ impl SqliteWorkflowStore {
             crate::notifications::resolve_for_run(&transaction, run_id, "run_ended")?;
             // Nor system-prompt material to hand a resumed task (MPB-R20).
             crate::hook_context::delete_row(&transaction, run_id)?;
+            // Nor a saved machine to resume it on (SU-R10).
+            crate::suspend::drop_run_on(&transaction, run_id)?;
         }
         transaction.commit()?;
         drop(connection);
@@ -2339,6 +2341,8 @@ impl SqliteWorkflowStore {
         crate::workflow::append_outbox(&transaction, run_id, "vam.v1.run.completed", result_json)?;
         if crate::receipt::is_terminal(state) {
             crate::hook_context::delete_row(&transaction, run_id)?;
+            // Nor a saved machine to resume it on (SU-R10).
+            crate::suspend::drop_run_on(&transaction, run_id)?;
         }
         transaction.commit()?;
         drop(connection);

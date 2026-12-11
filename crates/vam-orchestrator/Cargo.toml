@@ -9,6 +9,7 @@ description = "Durable host-owned workflow orchestration for VAM"
 
 [dependencies]
 aes-gcm = "0.10"
+ring = "0.17"
 argon2 = { version = "0.5", features = ["std"] }
 axum = { version = "0.8", features = ["multipart"] }
 axum-server = { version = "0.9", features = ["tls-rustls"] }

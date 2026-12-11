@@ -751,6 +751,8 @@ impl SqliteWorkflowStore {
                  AND space_id IN (SELECT space_id FROM spaces WHERE owner_user_id = ?3)",
                 params![space_id, thread_id, owner],
             )?;
+            // SU-R23: the thread's kept machine goes with the thread.
+            crate::suspend::drop_between_runs_of_thread(&connection, space_id, thread_id)?;
             connection.execute(
                 "UPDATE spaces SET default_thread_id = NULL WHERE space_id = ?1 \
                  AND owner_user_id = ?2 AND default_thread_id = ?3",

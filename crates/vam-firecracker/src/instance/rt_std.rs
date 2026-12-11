@@ -58,6 +58,15 @@ impl Instance {
         Ok(())
     }
 
+    /// Connects to the API socket of a `firecracker` process that is already running (spawned by
+    /// another handle), without spawning one. `firecracker_pid` is that process.
+    pub fn attach(&mut self, firecracker_pid: u32) -> Result<()> {
+        let socket_agent = SocketAgent::new(&self.socket_on_host, Duration::from_secs(3))?;
+        self.agent = Some(socket_agent);
+        self.firecracker_pid = Some(firecracker_pid);
+        Ok(())
+    }
+
     /// Utility method for starting the instance.
     /// Wrapper around [`Instance::create_sync_action`] with parameter [`ActionType::InstanceStart`].
     pub fn send_instance_start(&mut self) -> Result<()> {

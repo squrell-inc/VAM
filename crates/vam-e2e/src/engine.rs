@@ -341,6 +341,9 @@ pub struct Engine {
     node_reader_touched: bool,
     /// The `nodeEnv` the running vamd was started with; a scenario with another one restarts it.
     node_env_applied: std::collections::BTreeMap<String, String>,
+    /// The folders under the node's `suspend/` when the scenario started; the suspend steps look
+    /// only at folders made since.
+    suspend_baseline: Vec<std::path::PathBuf>,
     /// The `model_provider` input a bench run sends (`vercel` routes through the AI Gateway).
     model_provider: Option<String>,
     /// The guest mode every scenario needs, in place of its own `needs` (a bench on the vm node).
@@ -381,6 +384,7 @@ impl Engine {
             node_gateway_touched: false,
             node_reader_touched: false,
             node_env_applied: std::collections::BTreeMap::new(),
+            suspend_baseline: Vec::new(),
             model_provider: None,
             mode_override: None,
             trial_suffix: String::new(),
@@ -919,6 +923,11 @@ impl Engine {
             return Ok(Arranged::default());
         }
         self.apply_node_env(s)?;
+        self.suspend_baseline = self
+            .vamd
+            .state_dir()
+            .map(|d| effects::snapshot_folders(&d.join("drive9").join("suspend")))
+            .unwrap_or_default();
         for g in &s.given {
             self.apply_piece(s, g.piece(), g.alias())?;
         }
@@ -3179,6 +3188,10 @@ impl Engine {
             Step::Answer(a) => self.answer(a),
             Step::DecideTogether(d) => self.decide_together(d),
             Step::KillGuest(k) => self.kill_guest(k),
+            Step::RemoveSnapshot(r) => self.remove_snapshot(r),
+            Step::SuspendDirEmpty(c) => self.suspend_dir_empty(c),
+            Step::WaitSuspended(w) => self.wait_suspended(w),
+            Step::WaitPool(w) => self.wait_pool(w),
             Step::Flood(f) => self.flood(f),
             Step::SetNode(n) => self.set_node(n),
             Step::FireTrigger(f) => self.fire_trigger(f),

@@ -14,7 +14,7 @@ use vam_orchestrator::api::{self, AppState};
 use vam_orchestrator::daemon::DaemonConfig;
 use vam_orchestrator::manager::{
     drive9_layout, drive9_runtime, net_pool_for_runtime, run_manager_loop, sweep_active_duration,
-    sweep_expired_approvals, sweep_keep_warm, SessionManager,
+    sweep_expired_approvals, sweep_keep_warm_with, SessionManager,
 };
 use vam_orchestrator::reconcile::run_startup_reconciliation;
 use vam_orchestrator::secrets::SecretsVault;
@@ -707,6 +707,16 @@ async fn main() {
         Ok(n) => tracing::info!("[vamd] removed {n} finished run hook context row(s)"),
         Err(e) => tracing::warn!("[vamd] hook context sweep failed: {e}"),
     }
+    // Suspend snapshots: files of half-written or half-resumed ones go, kept ones stay, and a
+    // folder with no row goes (SU-R13).
+    match vam_orchestrator::suspend::startup_cleanup(
+        &store,
+        &vam_orchestrator::suspend::node_root(),
+    ) {
+        Ok(0) => {}
+        Ok(n) => tracing::info!("[vamd] removed {n} stale suspend snapshot(s)"),
+        Err(e) => tracing::warn!("[vamd] suspend cleanup failed: {e}"),
+    }
     // Gap notes older than 90 days (GN-R10).
     match vam_orchestrator::gap_notes::sweep_old_notes(&store, vam_orchestrator::spaces::now()) {
         Ok(0) => {}
@@ -778,6 +788,34 @@ async fn main() {
         Some(mode) => vam_orchestrator::process_mode::vmm_factory(mode),
         None => vmm_factory,
     };
+    // Pooled VMs an earlier vamd left (SU-R34): they have no session row, so reconciliation never
+    // saw them. Stopped before anything fills the pool again, whether or not the pool is on now.
+    if vm_node {
+        let (root, factory) = (drive9_root.clone(), vmm_factory.clone());
+        match tokio::task::spawn_blocking(move || {
+            vam_orchestrator::warm_pool::cleanup_left_over(&root, &factory)
+        })
+        .await
+        {
+            Ok(found) => {
+                if found.stopped + found.gone > 0 {
+                    tracing::info!(
+                        "[vamd] pooled VM(s) left by an earlier start: {} stopped, {} already gone",
+                        found.stopped,
+                        found.gone
+                    );
+                }
+                if found.still_running > 0 {
+                    tracing::warn!(
+                        "[vamd] {} pooled VM(s) left by an earlier start are still running after \
+                         their shutdown; their records stay for the next start",
+                        found.still_running
+                    );
+                }
+            }
+            Err(e) => tracing::warn!("[vamd] pool cleanup failed: {e}"),
+        }
+    }
     #[cfg(feature = "process-guest")]
     let drive9 = match &process_mode {
         Some(_) => {
@@ -1022,6 +1060,57 @@ async fn main() {
         }
     });
 
+    // Suspend at park (SU-R1, R2): off unless `VAMD_SUSPEND` is on. The memory file's key comes
+    // from the same master key the secrets vault uses. A node that cannot read it parks as
+    // before. The key is also kept for the resume (SU-R6), switch on or off, so a snapshot
+    // written before the switch went off is still used or deleted, never left unreadable.
+    let suspend_park = {
+        let settings = vam_orchestrator::suspend::Settings::from_env();
+        match vam_orchestrator::secrets::load_or_create_master_key(db_path) {
+            Ok(master_key) => {
+                let config = vam_orchestrator::suspend::ParkConfig {
+                    settings,
+                    master_key,
+                };
+                store.set_suspend_config(config.clone());
+                if config.settings.enabled {
+                    tracing::info!(
+                        "[vamd] suspend on: ttl {}s, node limit {} bytes",
+                        config.settings.ttl_secs,
+                        config.settings.max_bytes
+                    );
+                    Some(config)
+                } else {
+                    None
+                }
+            }
+            Err(e) => {
+                if settings.enabled {
+                    tracing::error!("[vamd] suspend off: the master key is not readable: {e}");
+                }
+                None
+            }
+        }
+    };
+    // Warm pool (SU-R31): off unless `VAMD_WARM_POOL` is above 0 on a microVM node that restores
+    // from the golden snapshot. Read once here; the sweeper tops it up and drains it.
+    let warm_pool = {
+        let target = vam_orchestrator::warm_pool::target_from_env();
+        (vm_node && target > 0 && vam_orchestrator::golden::snapshot_restore_enabled()).then(|| {
+            tracing::info!("[vamd] warm pool on: up to {target} paused VM(s)");
+            vam_orchestrator::warm_pool::WarmPool::start(
+                cid_allocator.clone(),
+                vmm_factory.clone(),
+                drive9_root.clone(),
+                target,
+                suspend_park.is_some(),
+            )
+        })
+    };
+    if let Some(pool) = warm_pool.clone() {
+        tokio::task::spawn_blocking(move || pool.tick());
+    }
+    let pool_sweeper = warm_pool.clone();
     let store_sweeper = store.clone();
     let sweeper_layout = drive9_layout();
     let idle_ttl_secs = config.session_idle_ttl_secs;
@@ -1073,6 +1162,16 @@ async fn main() {
                 Ok(0) => {}
                 Ok(n) => tracing::info!("[vamd] removed {n} finished run hook context row(s)"),
                 Err(e) => tracing::error!("[vamd] hook context sweeper error: {e}"),
+            }
+            // Expired suspend snapshots and folders with no row (SU-R12, R13).
+            match vam_orchestrator::suspend::sweep(
+                &store_sweeper,
+                &vam_orchestrator::suspend::node_root(),
+                vam_orchestrator::spaces::now(),
+            ) {
+                Ok(0) => {}
+                Ok(n) => tracing::info!("[vamd] removed {n} expired suspend snapshot(s)"),
+                Err(e) => tracing::error!("[vamd] suspend sweeper error: {e}"),
             }
             // Page app call rows keep their answer 24 h and their stderr tail 7 days (AP-R21).
             let now = std::time::SystemTime::now()
@@ -1145,12 +1244,23 @@ async fn main() {
                     Err(e) => tracing::error!("[vamd] grant expiry sweeper join error: {}", e),
                 }
             }
-            match sweep_keep_warm(&store_sweeper, &manager_sweeper, &sweeper_layout).await {
+            match sweep_keep_warm_with(
+                &store_sweeper,
+                &manager_sweeper,
+                &sweeper_layout,
+                suspend_park.as_ref(),
+            )
+            .await
+            {
                 Ok(0) => {}
                 Ok(parked) => {
                     tracing::info!("[vamd] parked {} run(s) after keep-warm", parked);
                 }
                 Err(e) => tracing::error!("[vamd] keep-warm sweeper error: {}", e),
+            }
+            if let Some(pool) = pool_sweeper.clone() {
+                // Off the sweeper's path: a fill takes a moment per VM.
+                tokio::task::spawn_blocking(move || pool.tick());
             }
         }
     });
@@ -1259,9 +1369,17 @@ async fn main() {
         Ok(Err(e)) => tracing::error!("[vamd] app sessions not ended for shutdown: {e}"),
         Err(_) => tracing::warn!("[vamd] app sessions still ending at the shutdown budget"),
     }
+    // Pooled VMs go with the process (SU-R34); a sweeper tick filling one is waited for.
+    sweeper_handle.abort();
+    if let Some(pool) = warm_pool {
+        let _ = tokio::time::timeout(
+            APP_SHUTDOWN_BUDGET,
+            tokio::task::spawn_blocking(move || pool.drain_all("vamd is shutting down")),
+        )
+        .await;
+    }
     server_handle.abort();
     telemetry_handle.abort();
-    sweeper_handle.abort();
     receipt_sweeper_handle.abort();
     delivery_handle.abort();
     retention_handle.abort();

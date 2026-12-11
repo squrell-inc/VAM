@@ -3114,6 +3114,7 @@ async fn run_lifecycle(
     owner_user_id: String,
     timer: Option<crate::timing::SharedPhaseTimer>,
     inbound_parent: Option<vam_telemetry::Traceparent>,
+    pool_claim: Option<crate::warm_pool::PoolClaim>,
 ) {
     let run_span = tracing::info_span!(
         "run",
@@ -3134,13 +3135,14 @@ async fn run_lifecycle(
     let boot_result = {
         let _boot_guard = boot_span.enter();
         manager
-            .create_session(
+            .create_session_with_claim(
                 session_id.clone(),
                 Some(format!("run-session-{}", spec_idem)),
                 vm_id,
                 workspace_id.clone(),
                 "default".to_string(),
                 timer.clone(),
+                pool_claim,
             )
             .await
     };
@@ -3372,7 +3374,30 @@ async fn finalize_run_session(
     // then the files of the end commit (and their hash) are fixed, so the
     // conversation can record the hash before the files are composed into HEAD.
     store.session_ends.begin_finalize(session_id);
-    if let Err(e) = manager.stop_session_vm(session_id.to_string()).await {
+    // A run that succeeded may keep its machine for the thread's next run (SU2): the VM is then
+    // paused with a sealed snapshot, and goes down with no guest `Shutdown`. Anything else, or
+    // any failure of the write, leaves the VM running for the old teardown.
+    let kept_machine = if outcome.succeeded && !stopped {
+        crate::suspend_end::keep_machine(
+            store,
+            manager,
+            &crate::suspend_end::EndRun {
+                run_id,
+                session_id,
+                workspace_id,
+                thread_ref,
+            },
+        )
+        .await
+    } else {
+        None
+    };
+    let stopped_vm = if kept_machine.is_some() {
+        manager.kill_suspended_vm(session_id.to_string()).await
+    } else {
+        manager.stop_session_vm(session_id.to_string()).await
+    };
+    if let Err(e) = stopped_vm {
         tracing::error!("[orchestrator] post-run VM teardown failed: {}", e);
         return;
     }
@@ -3501,6 +3526,16 @@ async fn finalize_run_session(
         })
         .to_string()
     });
+    // The machine kept at the start of the end is for the thread's next run only when the
+    // workspace settled and left a HEAD. Done before the result is published, so a follow-up that
+    // starts the moment the run is seen to end finds it.
+    if let Some(machine) = kept_machine {
+        let head_after = match (kept.is_none(), store.run_workspace_heads(run_id)) {
+            (true, Ok(Some(heads))) => heads.head_after.unwrap_or_default(),
+            _ => String::new(),
+        };
+        machine.finish(&head_after);
+    }
     if let Err(e) =
         store.publish_run_result(run_id, kept_result.as_deref().map(|json| ("FAILED", json)))
     {
@@ -4690,6 +4725,12 @@ async fn boot_resume_session(
     }
     // Still before the manager boots the session and starts its brokers.
     store.set_run_session_id(run_id, session_id)?;
+    // A run with a suspended machine resumes on the image and size it was pinned to, so the
+    // boot checks its snapshot against the key of that machine (SU-R6). Only then: a resume
+    // with no snapshot boots as it always has.
+    if crate::suspend::get(store, run_id)?.is_some() {
+        store.copy_session_image(&prior.session_id, session_id)?;
+    }
 
     // The manager adopts the row inserted above.
     manager
@@ -4725,6 +4766,47 @@ async fn fail_parked_resume(
     }
 }
 
+/// Waits (bounded) for a park that is writing the run's snapshot, see
+/// [`crate::suspend::wait_for_park_write`]. The session is the one the sweeper is taking down
+/// (the VM is paused for the snapshot, or about to be shut down after a failed write): once the
+/// write is over, a session that is still warm gets a short further wait to be gone, so the
+/// caller's warm check does not see a VM that is being killed; a session still warm after that
+/// wait is never resumed into (`Err`: the caller takes it down and resumes the old way). `Err`
+/// carries the reason.
+async fn settle_park_write(
+    store: &SqliteWorkflowStore,
+    run_id: &str,
+    session_id: &str,
+) -> Result<(), String> {
+    match crate::suspend::wait_for_park_write(store, run_id, crate::suspend::PARK_WRITE_WAIT).await
+    {
+        Ok(false) => return Ok(()),
+        Ok(true) => {}
+        Err(()) => return Err("the park was still saving the machine".to_string()),
+    }
+    // The write is over. With a snapshot the VM is already gone (the row is marked after the
+    // VM is killed). Without one, the write failed and the old park's shutdown is next.
+    if crate::suspend::get(store, run_id)
+        .ok()
+        .flatten()
+        .is_some_and(|row| row.state == crate::suspend::State::Suspended)
+    {
+        return Ok(());
+    }
+    for _ in 0..100 {
+        let warm = store
+            .load_session(session_id)
+            .ok()
+            .is_some_and(|session| crate::manager::session_is_warm(&session));
+        if !warm {
+            return Ok(());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    // The park's teardown of this VM has not finished: the decision does not resume into it.
+    Err("the park was still taking the machine down".to_string())
+}
+
 async fn resume_run_after_hitl_decision(
     manager: SessionManager,
     store: Arc<SqliteWorkflowStore>,
@@ -4735,6 +4817,67 @@ async fn resume_run_after_hitl_decision(
     let (thread_ref, model) = thread_ref_and_model_from_run(store.as_ref(), &record.run_id)?;
     if store.get_run_state(&record.run_id).ok().as_deref() == Some("PAUSED") {
         let _ = store.update_run_state(&record.run_id, "RUNNING");
+    }
+
+    // A park that is still writing the run's snapshot has its VM paused and about to be killed:
+    // the decision never resumes into it (SU-R6). It waits for the park to end, then goes on
+    // from the snapshot, or from a fresh VM when the write failed.
+    if let Err(message) =
+        settle_park_write(store.as_ref(), &record.run_id, &record.session_id).await
+    {
+        // Every suspend failure falls back (SU-R8): take the paused VM down, drop the snapshot
+        // and resume on a fresh VM as today.
+        tracing::warn!(
+            "[suspend] run '{}': {message}; taking the VM down and resuming the old way",
+            record.run_id
+        );
+        // Bounded: the teardown queues behind the park on the session manager. A VM that is not
+        // confirmed down is never resumed into, and no fresh VM boots beside it: the run fails.
+        let torn_down = match tokio::time::timeout(
+            crate::suspend::PARK_WRITE_WAIT,
+            manager.terminate_session(record.session_id.clone()),
+        )
+        .await
+        {
+            Ok(Ok(())) => true,
+            Ok(Err(e)) => {
+                tracing::warn!(
+                    "[suspend] run '{}': could not take the parked VM down: {e}",
+                    record.run_id
+                );
+                false
+            }
+            Err(_) => {
+                tracing::warn!(
+                    "[suspend] run '{}': taking the parked VM down did not finish in time",
+                    record.run_id
+                );
+                false
+            }
+        };
+        let still_warm = store
+            .load_session(&record.session_id)
+            .ok()
+            .is_none_or(|session| crate::manager::session_is_warm(&session));
+        if let Err(e) =
+            crate::suspend::delete(store.as_ref(), &crate::suspend::node_root(), &record.run_id)
+        {
+            tracing::warn!(
+                "[suspend] run '{}': could not drop the snapshot: {e}",
+                record.run_id
+            );
+        }
+        crate::suspend::add_note_logged(
+            store.as_ref(),
+            &record.run_id,
+            &format!("suspend fell back: {message}"),
+        );
+        if !torn_down || still_warm {
+            let message =
+                "the parked run's machine could not be taken down; the run was not resumed";
+            fail_parked_resume(&manager, store.as_ref(), &record.run_id, None, message).await;
+            return Err(OrchestratorError::Core(message.to_string()));
+        }
     }
 
     let prior = store.load_session(&record.session_id)?;
@@ -5668,6 +5811,30 @@ mod cold_resume_binding_tests {
         assert_ne!(first.lease_id, second.lease_id);
         store.issue_lease(&first).expect("first resume lease");
         store.issue_lease(&second).expect("second resume lease");
+    }
+
+    /// SU-R21: a machine the thread's last run kept is reseeded above every generation that run
+    /// was given (its guest never lowers its fence), not at the golden restore's generation 2.
+    #[test]
+    fn a_kept_machine_is_reseeded_above_its_runs_last_generation() {
+        let run_id = "urn:vam:run:local.vam.dev/acme/run-kept-gen";
+        let store = SqliteWorkflowStore::in_memory().expect("store");
+        assert_eq!(
+            crate::suspend::retained_lease_generation(&store, run_id),
+            None
+        );
+        store
+            .persist_run_spec(run_id, "{}", Some("sess-k"), AGENT, None, "User::\"t\"")
+            .expect("run");
+        for generation in [2, 3] {
+            store
+                .issue_lease(&build_run_lease(run_id, generation))
+                .expect("lease");
+        }
+        assert_eq!(
+            crate::suspend::retained_lease_generation(&store, run_id),
+            Some(3)
+        );
     }
 }
 
@@ -7723,3 +7890,6 @@ mod approval_card_tests {
             .is_none());
     }
 }
+
+#[cfg(test)]
+mod suspend_end_tests;

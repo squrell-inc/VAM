@@ -1301,6 +1301,48 @@ impl WorkspaceManager {
         Ok(out)
     }
 
+    /// The [`files_hash`](crate::MerkleManifest::files_hash) of the session's live files, read
+    /// the way a live end reads them ([`EndBase::Live`]: the image through the safe reader, or
+    /// the tree, the host `.vam/` left out) and compared by hash only: HEAD does not move and
+    /// nothing is committed. The guest must not be writing (a paused VM). A run's end compares it
+    /// with the files hash of the run's newest turn commit to see whether anything was written
+    /// since.
+    pub fn live_files_hash(
+        &self,
+        session_id: &str,
+        workspace_id: &str,
+    ) -> Result<String, Drive9Error> {
+        let session_dir = self.layout.session_dir(session_id);
+        let materialized = session_dir.join("materialized");
+        let image_path = self.layout.session_image_path(session_id);
+        if !materialized.exists() && !image_path.exists() {
+            return Err(Drive9Error::Layout(format!(
+                "Session '{}' has not been materialized",
+                session_id
+            )));
+        }
+        let head = self.manifest_manager.read_head(workspace_id)?;
+        let manifest = if self.backend == Drive9Backend::Ext4Image && image_path.exists() {
+            self.manifest_manager
+                .build_from_image(
+                    workspace_id,
+                    self.image_io.as_ref(),
+                    &image_path,
+                    head,
+                    &ImageLimits::from_env(),
+                )?
+                .0
+        } else {
+            self.manifest_manager.build_from_dir_excluding(
+                workspace_id,
+                &materialized,
+                head,
+                &[VAM_DIR],
+            )?
+        };
+        Ok(manifest.files_hash())
+    }
+
     /// First phase of the end of a session: fixes the files the end commit will
     /// hold and their [`files_hash`](crate::MerkleManifest::files_hash), so the
     /// conversation can record the hash before the host `.vam/` is composed in.
