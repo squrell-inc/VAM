@@ -10435,7 +10435,7 @@ export interface paths {
                             origin?: components["schemas"]["ThreadOrigin"];
                             /** @description Present on a request thread only. */
                             request?: components["schemas"]["ThreadRequest"];
-                            /** @description Delegations this thread made (sub-agents), oldest first. `label` is the child thread's label; `state` `waiting` means the child is paused on a person. */
+                            /** @description Delegations first, then background jobs this thread started, oldest first within each group. `label` is the child thread's label; `state` `waiting` means the child is paused on a person. A background job's entry carries `kind: background` and `jobId`; its `spaceId` is a hidden copy Space that no Space list shows. */
                             children?: components["schemas"]["ThreadChild"][];
                             /** @description Timeline turns of a legacy thread; 0 otherwise. */
                             turns?: number;
@@ -10454,7 +10454,7 @@ export interface paths {
                                     agentState?: string;
                                     /** @description Set by vamd when the step is tied to other work. */
                                     link?: {
-                                        /** @description `delegation` or `request`. */
+                                        /** @description `delegation`, `request` or `background`. For `background`, `id` is the job id. */
                                         kind?: string;
                                         id?: string;
                                     };
@@ -11889,6 +11889,35 @@ export interface paths {
         /**
          * Decide Approval (Approve / Reject / Amend)
          * @description Submit an approval decision (1=APPROVED, 2=REJECTED, 3=AMENDED) to unblock or abort a paused run.
+         *
+         *     A background job's review is an approval of kind `gate` with step id `background_review`, on the
+         *     background run, which has already ended: deciding it never resumes that run. Only the job's owner may
+         *     decide it. REJECTED (Discard) ends the job as `discarded`, drops its hidden copy Space and leaves the
+         *     main Space unchanged. APPROVED (Apply) sets the job `applying` and is answered at once; vamd then
+         *     writes the changed files into the main Space as a host step (no model call) once that Space has no
+         *     live task, holding the Space's reservation while it writes. If the apply finds a conflict it writes
+         *     nothing, sets the job back to `review` and opens a new gate with the new lists and the same expiry.
+         *     APPROVED on a failed job, or for an owner who may no longer use the job's agent, is refused with the
+         *     gate left open (the card then carries the reason). SUBMITTED (decision 4) with `response`
+         *     `{choice: "changes", message}` is Ask for changes: `message` is 1 byte to 8 KiB, not white space only,
+         *     and passed on as sent; the response has exactly those two keys. Any other SUBMITTED, and AMENDED, are
+         *     refused as an invalid decision (400) with the gate left open, and so is a standing rule (`remember`).
+         *     Ask for changes is taken only for a job in `review`, only from its owner: a failed job answers 409 ("the
+         *     background job failed, so only Discard is taken"), a job already decided, applying or sent back answers
+         *     409 as already decided, and an owner who may no longer use the job's agent gets 403 with the reason on
+         *     the card (`applyRefused`), so only Discard is offered. When it is taken, the gate is settled as SUBMITTED
+         *     and answered at once, the job goes back to `running`, and vamd rebuilds the hidden copy from the main
+         *     Space's latest saved files with the job's own changes kept (the job's version wins where the main Space
+         *     changed the same file, and a file where the other side needs a folder: those paths are listed to the
+         *     agent as overlaps). A new run on the same background thread carries the message and a host note; its
+         *     final reply opens a new review against the refreshed base with a fresh 7 days. Rounds are not limited:
+         *     each needs the owner's own decision. The host writes one `vam.v1.background.record` event with
+         *     `state: running` and an `overlaps` count (see the event catalog). A review nobody decides expires 7 days after it opened: the job becomes `expired`
+         *     (a failed job, `discarded`). The card text and `requestedArgs` are built by vamd from host facts:
+         *     the title, up to 200 changed files (path, `added`, `changed` or `deleted`, size) and up to 200
+         *     conflicts with their totals, the expiry, and the background agent's final reply cut to 4 KiB and
+         *     labelled as its own words. A failed job's gate says "The background job failed" and lists nothing.
+         *
          */
         post: {
             parameters: {
@@ -13492,8 +13521,11 @@ export interface components {
             unknownTools?: string[];
         };
         ThreadOrigin: {
-            /** @enum {string} */
-            kind: "person" | "sub_agent" | "schedule" | "request";
+            /**
+             * @description `background` is the thread of a background job, in a hidden copy Space; `fromSpaceId`, `fromThreadId` and `fromRunId` name the main thread and the run that started the job.
+             * @enum {string}
+             */
+            kind: "person" | "sub_agent" | "schedule" | "request" | "background";
             /** @description A colleague's request (`kind: request`): who asked, read now. Never the asker's Space, thread or run ids. */
             fromUser?: components["schemas"]["Person"];
             fromSpaceId?: string;
@@ -13528,8 +13560,18 @@ export interface components {
             label: string;
             agentUrn: string;
             agentLabel: string;
-            /** @enum {string} */
-            state: "queued" | "running" | "waiting" | "done" | "failed" | "not_started";
+            /**
+             * @description A delegation is `queued`, `running`, `waiting`, `done`, `failed` or `not_started`. A background job is `running`, `review` (the run ended and waits for the person), `applying`, `applied`, `failed` (the run failed; only Discard is offered), `discarded` or `expired`.
+             * @enum {string}
+             */
+            state: "queued" | "running" | "waiting" | "done" | "failed" | "not_started" | "review" | "applying" | "applied" | "discarded" | "expired";
+            /**
+             * @description Only on a background job's entry; delegation entries carry no `kind`.
+             * @enum {string}
+             */
+            kind?: "background";
+            /** @description Only on a background job's entry (`bg_...`). */
+            jobId?: string;
         };
         MessageAuthor: {
             /** @enum {string} */
@@ -14981,6 +15023,16 @@ export interface components {
             threadRef?: string;
             /** @example assistant6 */
             workspaceId?: string;
+            /**
+             * @description The Space the run belongs to. Absent for a run recorded before Spaces.
+             * @example sp_01hxyz
+             */
+            spaceId?: string;
+            /**
+             * @description The thread the run belongs to inside that Space. Absent for a run recorded before Spaces.
+             * @example th_01hxyz
+             */
+            threadId?: string;
             /** @example Summarize the workspace timeline */
             prompt?: string;
             /**
@@ -15128,7 +15180,7 @@ export interface components {
              * @example 1
              */
             decision: number;
-            /** @description The answer for decision 4. At most 16 KiB; checked against the question's result schema; a refused answer is a 4xx and the question stays pending. */
+            /** @description The answer for decision 4. At most 16 KiB; checked against the question's result schema; a refused answer is a 4xx and the question stays pending. On a background review gate (step `background_review`) the only accepted response is `{choice: "changes", message}` (Ask for changes), with a `message` of 1 byte to 8 KiB that is not white space only. */
             response?: {
                 [key: string]: unknown;
             };

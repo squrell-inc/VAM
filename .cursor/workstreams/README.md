@@ -35,6 +35,7 @@ New tracker: copy `_template.md` to `<slug>.md` and add a row below. Team norms 
 | `tool-search` | Tool search (harness lane 12): `tools.deferred` switch, MCP connection tools held back and loaded with `find_tools` (`design/tool-search.md`, specs in `spec/features/tool-search/`); branch `feat/tool-search` | shipped | Released to main 2026-12-10 (TS1, TS2) |
 | `task-board` | Task board and steer ingest (harness lane 3): host-kept board from `todo_write`, status route, one SSE stream, steers as memory episodes (`design/task-board.md`, specs in `spec/features/task-board/`); branch `feat/task-board` | active | TB1-TB4 shipped with this release; TB5 built; TB6 waits for a paid check |
 | `runtime-restores` | Concurrent golden restores: every session restores from the golden snapshot at once (`design/runtime-restores.md`); branch `feat/runtime-restores` | active | RR1 verified 2026-12-10 (#408); released to main 2026-12-10 |
+| `background-agents` | Background agents (harness lane 7): a job on a hidden copy Space, review gate on the approvals queue, host apply (`design/background-agents.md`, specs in `spec/features/background-agents/`); branch `feat/background-agents` | shipped | BG1-BG3 verified 2026-12-10; released to main with this release |
 
 ## Backlog (no tracker)
 

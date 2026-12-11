@@ -1,0 +1,74 @@
+id: a-background-job-that-conflicts-is-not-applied
+title: A background job that conflicts is not applied
+tags: [approval, delegation]
+needs: process
+description: >
+  The Space holds shared.txt. A background job is started and, before it finishes, the main task changes shared.txt one way while the job changes it another. At review the member applies. Nothing is written: the main Space keeps its own change, the job goes back to review and the review gate is raised again with a conflict naming shared.txt.
+given:
+  - { piece: org-member, as: member }
+  - { piece: agent-that-plans-and-starts-background-jobs, as: boss }
+when:
+  - chat: { text: "e2e-step:seed Write the shared note", agent: boss, as: member }
+  - expect: { approval: pending, tool: write_file }
+  - approve: { as: member }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:go Plan the work and start step 2 in the background", agent: boss, as: member }
+  - expect: { approval: pending, tool: background_start }
+  - approve: { as: member }
+  - expect: { run: succeeded }
+  - wait-run: { agent: boss, label: bg }
+  - expect: { approval: pending, tool: write_file }
+  - chat: { text: "e2e-step:edit Change the shared note", agent: boss, as: member }
+  - expect: { approval: pending, tool: write_file }
+  - approve: { as: member }
+  - expect: { run: succeeded }
+  - expect: { of: 0, file: { path: shared.txt, equals: "main change" } }
+  - approve: { as: member }
+  - expect: { of: 2, run: succeeded }
+  - expect: { of: 2, gate: pending, step: background_review, fields: { approvalMessage: { contains: "shared.txt" } } }
+  - approve: { gate: background_review, as: member }
+then:
+  - expect: { of: 2, gate: pending, step: background_review, fields: { approvalMessage: { contains: "shared.txt" } } }
+  - expect: { of: 0, file: { path: shared.txt, equals: "main change" } }
+  - expect: { of: 1, event: background.review_ready }
+  - expect: { of: 1, event: background.applied, absent: true }
+  - expect: { of: 1, thread-info: { fields: { children.0.state: review } } }
+guards:
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+  - vam:crates/vam-orchestrator/src/security.rs
+  - vam:crates/vam-orchestrator/src/delegation.rs
+  - vam:crates/vam-orchestrator/src/spaces.rs
+  - vam:crates/vam-orchestrator/src/api/run_start.rs
+  - vam:crates/vam-orchestrator/src/api/queue.rs
+  - vam:crates/vam-orchestrator/src/api/decide.rs
+  - vam:crates/vam-orchestrator/src/api/stop.rs
+  - vam:crates/vam-orchestrator/src/task_board.rs
+  - vam:crates/vam-orchestrator/src/workflow.rs
+  - vam:crates/vam-orchestrator/src/catalog.rs
+  - vam:crates/vam-orchestrator/src/manager.rs
+mock:
+  - when: { step: seed, lastRole: user, contains: "has already executed" }
+    reply: { text: "Written." }
+  - when: { step: seed, stepStart: true }
+    reply: { toolCall: { name: write_file, args: { path: shared.txt, content: "base" } } }
+  - when: { step: edit, lastRole: user, contains: "has already executed" }
+    reply: { text: "Changed." }
+  - when: { step: edit, stepStart: true }
+    reply: { toolCall: { name: write_file, args: { path: shared.txt, content: "main change" } } }
+  - when: { step: go, lastRole: user, contains: "has already executed" }
+    reply: { text: "Started." }
+  - when: { step: go, toolName: todo_write }
+    reply:
+      toolCall:
+        name: background_start
+        args:
+          title: "Tidy notes"
+          message: "e2e-step:bg Write the report. mock-script:a-background-job-that-conflicts-is-not-applied"
+          step: "2"
+  - when: { step: go, stepStart: true }
+    reply: { toolCall: { name: todo_write, args: { todos: [ { id: "1", content: gather-the-figures-8, status: pending }, { id: "2", content: tidy-the-notes-8, status: pending } ] } } }
+  - when: { step: bg, lastRole: user, contains: "has already executed" }
+    reply: { text: "Changed the note." }
+  - when: { step: bg, stepStart: true }
+    reply: { toolCall: { name: write_file, args: { path: shared.txt, content: "background change" } } }
+status: active

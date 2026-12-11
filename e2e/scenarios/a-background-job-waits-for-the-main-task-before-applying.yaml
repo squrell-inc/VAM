@@ -1,0 +1,64 @@
+id: a-background-job-waits-for-the-main-task-before-applying
+title: A background job waits for the main task before applying
+tags: [approval, delegation]
+needs: process
+description: >
+  The background job reaches review. While a slow task holds the main Space, the member applies the job. The decision is accepted at once and the job is applying, but the main Space has no file until the slow task ends. Then the file lands and the job is applied.
+given:
+  - { piece: org-member, as: member }
+  - { piece: agent-that-plans-and-starts-background-jobs, as: boss }
+when:
+  - chat: { text: "e2e-step:go Plan the work and start step 2 in the background", agent: boss, as: member }
+  - expect: { approval: pending, tool: background_start }
+  - approve: { as: member }
+  - expect: { run: succeeded }
+  - wait-run: { agent: boss, label: bg }
+  - expect: { approval: pending, tool: write_file }
+  - approve: { as: member }
+  - expect: { run: succeeded }
+  - expect: { gate: pending, step: background_review }
+  - chat: { text: "e2e-step:slow Hold the Space", agent: boss, as: member, wait: false }
+  - expect: { event: tool.invoked, tool: run }
+  - approve: { gate: background_review, as: member }
+  - expect: { of: 0, thread-info: { fields: { children.0.state: applying } } }
+  - expect: { of: 0, file: { path: report.txt, absent: true } }
+  - expect: { of: 2, run: succeeded }
+then:
+  - expect: { of: 0, event: background.applied }
+  - expect: { of: 0, file: { path: report.txt, equals: "from the background" } }
+  - expect: { of: 0, thread-info: { fields: { children.0.state: applied } } }
+guards:
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+  - vam:crates/vam-orchestrator/src/security.rs
+  - vam:crates/vam-orchestrator/src/delegation.rs
+  - vam:crates/vam-orchestrator/src/spaces.rs
+  - vam:crates/vam-orchestrator/src/api/run_start.rs
+  - vam:crates/vam-orchestrator/src/api/queue.rs
+  - vam:crates/vam-orchestrator/src/api/decide.rs
+  - vam:crates/vam-orchestrator/src/api/stop.rs
+  - vam:crates/vam-orchestrator/src/task_board.rs
+  - vam:crates/vam-orchestrator/src/workflow.rs
+  - vam:crates/vam-orchestrator/src/catalog.rs
+  - vam:crates/vam-orchestrator/src/manager.rs
+mock:
+  - when: { step: go, lastRole: user, contains: "has already executed" }
+    reply: { text: "Started." }
+  - when: { step: go, toolName: todo_write }
+    reply:
+      toolCall:
+        name: background_start
+        args:
+          title: "Tidy notes"
+          message: "e2e-step:bg Write the report. mock-script:a-background-job-waits-for-the-main-task-before-applying"
+          step: "2"
+  - when: { step: go, stepStart: true }
+    reply: { toolCall: { name: todo_write, args: { todos: [ { id: "1", content: gather-the-figures-8, status: pending }, { id: "2", content: tidy-the-notes-8, status: pending } ] } } }
+  - when: { step: slow, toolName: run }
+    reply: { text: "Held." }
+  - when: { step: slow, stepStart: true }
+    reply: { toolCall: { name: run, args: { command: "sleep 8" } } }
+  - when: { step: bg, lastRole: user, contains: "has already executed" }
+    reply: { text: "Wrote the report." }
+  - when: { step: bg, stepStart: true }
+    reply: { toolCall: { name: write_file, args: { path: report.txt, content: "from the background" } } }
+status: active

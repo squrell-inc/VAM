@@ -2283,6 +2283,7 @@ impl SqliteWorkflowStore {
             self.queue_wake.notify_one();
         }
         crate::delegation::on_run_state(self, run_id, state);
+        crate::background::on_run_state(self, run_id, state);
         crate::pins::on_run_state(self, run_id, state);
         if crate::receipt::is_terminal(state) {
             // Best effort, after the terminal commit (GN-R2).
@@ -2347,6 +2348,7 @@ impl SqliteWorkflowStore {
         self.clear_persisted_run_stop(run_id);
         self.queue_wake.notify_one();
         crate::delegation::on_run_state(self, run_id, state);
+        crate::background::on_run_state(self, run_id, state);
         crate::pins::on_run_state(self, run_id, state);
         if crate::receipt::is_terminal(state) {
             // Best effort, after the terminal commit (GN-R2).

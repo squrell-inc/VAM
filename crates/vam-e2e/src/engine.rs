@@ -2124,6 +2124,12 @@ impl Engine {
         .map_err(|e| self.wait_fail(e, "the run resumes after the decision", Some(i)))
     }
 
+    /// `approve` / `deny`: a tool approval, or the gate `gate` names (test-only pick by step id).
+    fn decide_picked(&mut self, decision: &str, opts: &DecideOpts) -> Result<(), Fail> {
+        let gate = opts.gate.clone();
+        self.decide(gate.is_some(), decision, None, gate.as_deref(), opts)
+    }
+
     fn decide_gate(&mut self, g: &DecideGate) -> Result<(), Fail> {
         let opts = DecideOpts {
             always: false,
@@ -2131,12 +2137,33 @@ impl Engine {
             as_: g.as_.clone(),
             via: g.via,
             amend: None,
+            gate: None,
         };
         self.decide(
             true,
             "HITL_DECISION_SUBMITTED",
             Some(json!({ "option": g.option })),
             g.gate.as_deref(),
+            &opts,
+        )
+    }
+
+    /// `submit`: SUBMITTED with `response` on the newest pending gate with that step id.
+    fn submit_gate(&mut self, s: &crate::scenario::Submit) -> Result<(), Fail> {
+        let opts = DecideOpts {
+            always: false,
+            refused: s.refused,
+            as_: s.as_.clone(),
+            via: None,
+            amend: None,
+            gate: None,
+        };
+        let response = serde_json::to_value(&s.response).unwrap_or(Value::Null);
+        self.decide(
+            true,
+            "HITL_DECISION_SUBMITTED",
+            Some(response),
+            Some(&s.gate),
             &opts,
         )
     }
@@ -3111,9 +3138,10 @@ impl Engine {
     fn step_dispatch(&mut self, s: &Scenario, st: &Step) -> Result<(), Fail> {
         match st {
             Step::Chat(c) => self.chat(c, s),
-            Step::Approve(d) => self.decide(false, "HITL_DECISION_APPROVED", None, None, &d.opts()),
-            Step::Deny(d) => self.decide(false, "HITL_DECISION_REJECTED", None, None, &d.opts()),
+            Step::Approve(d) => self.decide_picked("HITL_DECISION_APPROVED", &d.opts()),
+            Step::Deny(d) => self.decide_picked("HITL_DECISION_REJECTED", &d.opts()),
             Step::DecideGate(g) => self.decide_gate(g),
+            Step::Submit(s) => self.submit_gate(s),
             Step::StartPlaybook(sp) => self.start_playbook(sp, s),
             Step::StopSession(r) => self.stop_session(r.agent.as_deref()),
             Step::RestartVamd(_) => self.restart_vamd(),
