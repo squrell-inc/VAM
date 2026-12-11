@@ -341,6 +341,13 @@ pub struct RequestReplyFact {
     pub replied_run_id: Option<String>,
 }
 
+/// A background job the run started (BG-R35): its id and title.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackgroundJobFact {
+    pub job_id: String,
+    pub title: String,
+}
+
 /// The delegation facts of one run (PA-R231); all empty for a run that took no part.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DelegationFacts {
@@ -352,6 +359,8 @@ pub struct DelegationFacts {
     pub requests: Vec<AskedRequest>,
     /// The asking run: its children, oldest first.
     pub delegations: Vec<DelegatedChild>,
+    /// The asking run: the background jobs it started, oldest first (BG-R35).
+    pub background: Vec<BackgroundJobFact>,
     /// The child run: `(parent run id, the child's agent urn)`.
     pub requested_by: Option<(String, String)>,
     /// The report run: one `(child run id, child receipt digest)` per joined child.
@@ -398,6 +407,8 @@ pub struct Input {
     pub harness: Option<HarnessFact>,
     /// The App switches stamped on a shared-App run (spec AS2, AS-R31); `None` for any other run.
     pub surface: Option<Value>,
+    /// Fixed lines for model roles the run could not use (judge-advisor JA-R5).
+    pub role_notes: Vec<String>,
     /// The run's effect journal rows, oldest first. `None` for a run created before the
     /// node first started with the effects section (the Phase 1 object is written).
     pub effects: Option<Vec<EffectRow>>,
@@ -548,6 +559,10 @@ pub fn gather(
         trajectory_digest: trajectory,
         harness: spec.as_ref().and_then(harness_fact),
         surface: spec.as_ref().and_then(surface_fact),
+        role_notes: spec
+            .as_ref()
+            .map(crate::allowed_models::role_notes)
+            .unwrap_or_default(),
         effects,
         delegation: crate::delegation::receipt_facts(store, run_id),
         memory: crate::memory_tool::receipt_facts(store, run_id)?,
@@ -987,6 +1002,48 @@ pub fn appendix(input: &Input) -> Value {
 }
 
 /// Builds the host tier and the appendix (the host tier carries the appendix digest).
+/// The receipt's `review` object: role notes, and the advisor and judge
+/// calls read from the host's `run_models` rows (never from guest text).
+fn review_json(role_notes: &[String], models: &[crate::run_facts::RunModelFact]) -> Value {
+    let mut advisor_calls: i64 = 0;
+    let mut advisor_triggers: Vec<String> = Vec::new();
+    let mut judge_calls: i64 = 0;
+    let mut verdicts: Vec<&str> = Vec::new();
+    for m in models {
+        match m.role.as_str() {
+            "advisor" => {
+                advisor_calls += m.calls;
+                for t in &m.reviews {
+                    if vam_spec::judge_advisor::TRIGGERS.contains(&t.as_str())
+                        && !advisor_triggers.contains(t)
+                    {
+                        advisor_triggers.push(t.clone());
+                    }
+                }
+            }
+            "judge" => {
+                judge_calls += m.calls;
+                verdicts.extend(m.reviews.iter().map(String::as_str));
+            }
+            _ => {}
+        }
+    }
+    let mut review = serde_json::Map::new();
+    review.insert("roleNotes".into(), json!(role_notes));
+    if advisor_calls > 0 {
+        review.insert("advisorCalls".into(), json!(advisor_calls));
+        review.insert("advisorTriggers".into(), json!(advisor_triggers));
+    }
+    if judge_calls > 0 {
+        review.insert("judgeCalls".into(), json!(judge_calls));
+        review.insert(
+            "judgeVerdict".into(),
+            json!(vam_spec::judge_advisor::run_verdict(&verdicts)),
+        );
+    }
+    Value::Object(review)
+}
+
 pub fn build(input: &Input) -> Result<(Value, Value), OrchestratorError> {
     let appendix = appendix(input);
     let appendix_digest = vam_security::receipt::appendix_digest(&appendix)
@@ -1039,6 +1096,15 @@ pub fn build(input: &Input) -> Result<(Value, Value), OrchestratorError> {
             })
             .collect();
         r.insert("delegations".into(), Value::Array(children));
+    }
+    // BG-R35: one line per background job the run started, title and job id.
+    if !d.background.is_empty() {
+        let jobs: Vec<Value> = d
+            .background
+            .iter()
+            .map(|j| json!({"jobId": j.job_id, "title": j.title}))
+            .collect();
+        r.insert("backgroundJobs".into(), Value::Array(jobs));
     }
     // AC-R39: the requests this run made, ids and digests only, never the message.
     if !d.requests.is_empty() {
@@ -1192,6 +1258,7 @@ pub fn build(input: &Input) -> Result<(Value, Value), OrchestratorError> {
                         "provider": m.provider,
                         "endpointHost": m.endpoint_host,
                         "calls": m.calls,
+                        "role": m.role,
                         "promptTokens": m.prompt_tokens,
                         "completionTokens": m.completion_tokens,
                         "cacheReadTokens": m.cache_read_tokens,
@@ -1200,6 +1267,12 @@ pub fn build(input: &Input) -> Result<(Value, Value), OrchestratorError> {
                 })
                 .collect(),
         ),
+    );
+    // Judge-advisor JA-R11: host facts about model roles, never model text.
+    // JA-R20 / JA-R28: advisor and judge facts from the host's own records.
+    r.insert(
+        "review".into(),
+        review_json(&input.role_notes, &input.facts.models),
     );
     let (iso, image) = isolation(&input.facts.isolation);
     r.insert("isolation".into(), iso);
@@ -1580,6 +1653,7 @@ mod tests {
             trajectory_digest: Some("t".into()),
             harness: None,
             surface: None,
+            role_notes: Vec::new(),
             effects: None,
             delegation: DelegationFacts::default(),
             memory: MemoryFacts::default(),
@@ -1606,7 +1680,46 @@ mod tests {
             cache_read_tokens: read,
             cache_write_tokens: write,
             cache_reported_calls: reported,
+            role: "main".into(),
+            reviews: Vec::new(),
         }
+    }
+
+    #[test]
+    fn the_receipt_review_reads_advisor_and_judge_rows() {
+        let row = |role: &str, calls: i64, reviews: &[&str]| crate::run_facts::RunModelFact {
+            role: role.into(),
+            calls,
+            reviews: reviews.iter().map(|r| r.to_string()).collect(),
+            ..model_fact(1, 0, 0, 0)
+        };
+        let none = review_json(&[], &[row("main", 3, &[])]);
+        assert_eq!(
+            none,
+            json!({ "roleNotes": [] }),
+            "keys are absent without calls"
+        );
+        let models = vec![
+            row("main", 3, &[]),
+            row(
+                "advisor",
+                2,
+                &["loop_warning", "judge_fail", "loop_warning", "bogus"],
+            ),
+            row("judge", 2, &["fail", "pass"]),
+        ];
+        let review = review_json(&["advisor dropped".into()], &models);
+        assert_eq!(review["advisorCalls"], 2);
+        assert_eq!(
+            review["advisorTriggers"],
+            json!(["loop_warning", "judge_fail"])
+        );
+        assert_eq!(review["judgeCalls"], 2);
+        assert_eq!(review["judgeVerdict"], "fail_then_pass");
+        assert_eq!(review["roleNotes"], json!(["advisor dropped"]));
+        // A failed judge call is recorded as `error`.
+        let failed = review_json(&[], &[row("judge", 1, &["error"])]);
+        assert_eq!(failed["judgeVerdict"], "error");
     }
 
     #[test]
@@ -1791,6 +1904,22 @@ mod tests {
         let mut without = r.clone();
         without.as_object_mut().unwrap().remove("requestTrigger");
         assert_eq!(without, person);
+    }
+
+    #[test]
+    fn the_asking_run_lists_the_background_jobs_it_started() {
+        let (plain, _) = build(&input()).unwrap();
+        assert!(plain.get("backgroundJobs").is_none());
+        let mut i = input();
+        i.delegation.background = vec![BackgroundJobFact {
+            job_id: "bg_1".into(),
+            title: "Match invoices".into(),
+        }];
+        let (r, _) = build(&i).unwrap();
+        assert_eq!(
+            r["backgroundJobs"],
+            json!([{"jobId": "bg_1", "title": "Match invoices"}])
+        );
     }
 
     #[test]

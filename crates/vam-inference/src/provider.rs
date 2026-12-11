@@ -1248,6 +1248,17 @@ pub(crate) fn build_openai_body_with(
                 })
                 .collect();
             val_msg["tool_calls"] = serde_json::json!(tcs);
+        } else if msg.role == "user" && !msg.images.is_empty() {
+            // Only the host's document reader call puts a part on a user message (JA-R31); a
+            // guest's never reaches here (RA-R24 refuses it).
+            let mut parts = vec![serde_json::json!({ "type": "text", "text": msg.content })];
+            parts.extend(msg.images.iter().map(|part| {
+                serde_json::json!({
+                    "type": "image_url",
+                    "image_url": { "url": image_data_url(part) },
+                })
+            }));
+            val_msg["content"] = serde_json::Value::Array(parts);
         } else if msg.role == "tool" {
             val_msg["tool_call_id"] = serde_json::json!(msg.tool_call_id);
             pending_images.extend(msg.images.iter().map(|part| {
@@ -1628,11 +1639,23 @@ fn build_anthropic_body_with(
                 push_tool_result(&mut messages, block, Vec::new());
             }
             _ => {
-                let blocks = if msg.content.trim().is_empty() {
+                let mut blocks = if msg.content.trim().is_empty() {
                     vec![]
                 } else {
                     vec![serde_json::json!({ "type": "text", "text": msg.content })]
                 };
+                // Only the host's document reader call puts a part on a user message (JA-R31);
+                // a guest's never reaches here (RA-R24 refuses it).
+                blocks.extend(msg.images.iter().map(|part| {
+                    serde_json::json!({
+                        "type": "image",
+                        "source": {
+                            "type": "base64",
+                            "media_type": part.media_type,
+                            "data": base64::engine::general_purpose::STANDARD.encode(&part.data),
+                        },
+                    })
+                }));
                 push_blocks(&mut messages, "user", blocks);
             }
         }

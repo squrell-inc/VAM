@@ -10,10 +10,12 @@ pub mod provider;
 pub mod wire;
 
 pub use broker::{
-    AdvertisedToolsProvider, BudgetRefusalCallback, CompletionExtras, ExchangeObserver,
-    ExchangeRefusal, ExchangeRequest, ExchangeResponse, FallbackCallback, FallbackPlan,
-    FallbackSource, HarnessSource, InferenceBrokerServer, InferenceCompletionCallback,
-    ModelFallback, SecretLookup, SimpleSecretLookup, CONTEXT_TOO_LONG,
+    AdvertisedToolsProvider, BudgetRefusalCallback, CompletionExtras, ExchangeLane,
+    ExchangeObserver, ExchangeRefusal, ExchangeRequest, ExchangeResponse, FallbackCallback,
+    FallbackPlan, FallbackSource, HarnessSource, InferenceBrokerServer,
+    InferenceCompletionCallback, ModelFallback, RoleFailureCallback, RoleLookup, RolePlan,
+    RoleSource, RoleUsage, RoleUsageCallback, SecretLookup, SimpleSecretLookup, CONTEXT_TOO_LONG,
+    ROLE_ADVISOR, ROLE_HELPER, ROLE_JUDGE, ROLE_READER,
 };
 pub use budget::{EstimatedCost, SessionBudget, UsageSummaryWithProvenance};
 pub use cache::{

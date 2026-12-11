@@ -337,6 +337,8 @@ pub struct Engine {
     node_sharing_touched: bool,
     /// A scenario named a default gateway; the next scenario puts `vercel` back.
     node_gateway_touched: bool,
+    /// The node's document reader was set; the reset clears it with the models.
+    node_reader_touched: bool,
     /// The `nodeEnv` the running vamd was started with; a scenario with another one restarts it.
     node_env_applied: std::collections::BTreeMap<String, String>,
     /// The `model_provider` input a bench run sends (`vercel` routes through the AI Gateway).
@@ -377,6 +379,7 @@ impl Engine {
             pages_published: false,
             node_sharing_touched: false,
             node_gateway_touched: false,
+            node_reader_touched: false,
             node_env_applied: std::collections::BTreeMap::new(),
             model_provider: None,
             mode_override: None,
@@ -458,7 +461,7 @@ impl Engine {
 
     fn prepare_inner(&mut self) -> Result<(), Fail> {
         self.wait_healthy()?;
-        self.put_node_models(&self.base_models(), None, None)
+        self.put_node_models(&self.base_models(), None, None, false)
     }
 
     /// The models the runner allows on the node: the mock model and any real ones it was given.
@@ -469,15 +472,20 @@ impl Engine {
     }
 
     /// `PUT /v1/node/allowed-models`; `default` is sent only when set (`""` clears it).
+    /// `clear_reader` also clears the document reader, which the shorter base list would drop.
     fn put_node_models(
         &self,
         models: &[String],
         default: Option<&str>,
         gateway: Option<&str>,
+        clear_reader: bool,
     ) -> Result<(), Fail> {
         let mut body = json!({ "models": models });
         if let Some(d) = default {
             body["defaultModel"] = json!(d);
+        }
+        if clear_reader {
+            body["documentReaderModel"] = json!("");
         }
         if let Some(g) = gateway {
             body["defaultGateway"] = json!(g);
@@ -504,6 +512,9 @@ impl Engine {
         if let Some(g) = &n.default_gateway {
             body["defaultGateway"] = json!(g);
         }
+        if let Some(reader) = &n.document_reader_model {
+            body["documentReaderModel"] = json!(reader);
+        }
         let r = self
             .api
             .put("/v1/node/allowed-models", &body)
@@ -511,6 +522,10 @@ impl Engine {
         if r.ok() {
             self.node_models_touched = true;
             self.node_gateway_touched |= n.default_gateway.is_some();
+            self.node_reader_touched |= n
+                .document_reader_model
+                .as_deref()
+                .is_some_and(|m| !m.is_empty());
             return Ok(());
         }
         Err(Fail::new(
@@ -579,9 +594,15 @@ impl Engine {
             // A failure here shows at the scenario's first step as an env failure.
             let gateway = self.node_gateway_touched.then_some("vercel");
             self.prepare_error = self
-                .put_node_models(&self.base_models(), Some(""), gateway)
+                .put_node_models(
+                    &self.base_models(),
+                    Some(""),
+                    gateway,
+                    self.node_reader_touched,
+                )
                 .err();
             self.node_models_touched = false;
+            self.node_reader_touched = false;
             self.node_gateway_touched = false;
         }
         self.ctx = Ctx {
@@ -1746,9 +1767,11 @@ impl Engine {
         }
         if let Some(p) = &inline_playbook {
             body["inlinePlaybook"] = p["spec"].clone();
-            for (k, v) in c.inputs().into_iter().flatten() {
-                body["spec"]["inputs"][k] = serde_json::to_value(v).unwrap_or(Value::Null);
-            }
+        }
+        // Extra run `inputs`: what an inline playbook's schema requires, or a value the caller
+        // sends that the host must overwrite (a host-written key such as `model_roles`).
+        for (k, v) in c.inputs().into_iter().flatten() {
+            body["spec"]["inputs"][k] = serde_json::to_value(v).unwrap_or(Value::Null);
         }
         if let Some((space, thread_id)) = place {
             body["spec"]["spaceId"] = json!(space);
@@ -2124,6 +2147,12 @@ impl Engine {
         .map_err(|e| self.wait_fail(e, "the run resumes after the decision", Some(i)))
     }
 
+    /// `approve` / `deny`: a tool approval, or the gate `gate` names (test-only pick by step id).
+    fn decide_picked(&mut self, decision: &str, opts: &DecideOpts) -> Result<(), Fail> {
+        let gate = opts.gate.clone();
+        self.decide(gate.is_some(), decision, None, gate.as_deref(), opts)
+    }
+
     fn decide_gate(&mut self, g: &DecideGate) -> Result<(), Fail> {
         let opts = DecideOpts {
             always: false,
@@ -2131,12 +2160,33 @@ impl Engine {
             as_: g.as_.clone(),
             via: g.via,
             amend: None,
+            gate: None,
         };
         self.decide(
             true,
             "HITL_DECISION_SUBMITTED",
             Some(json!({ "option": g.option })),
             g.gate.as_deref(),
+            &opts,
+        )
+    }
+
+    /// `submit`: SUBMITTED with `response` on the newest pending gate with that step id.
+    fn submit_gate(&mut self, s: &crate::scenario::Submit) -> Result<(), Fail> {
+        let opts = DecideOpts {
+            always: false,
+            refused: s.refused,
+            as_: s.as_.clone(),
+            via: None,
+            amend: None,
+            gate: None,
+        };
+        let response = serde_json::to_value(&s.response).unwrap_or(Value::Null);
+        self.decide(
+            true,
+            "HITL_DECISION_SUBMITTED",
+            Some(response),
+            Some(&s.gate),
             &opts,
         )
     }
@@ -3111,9 +3161,10 @@ impl Engine {
     fn step_dispatch(&mut self, s: &Scenario, st: &Step) -> Result<(), Fail> {
         match st {
             Step::Chat(c) => self.chat(c, s),
-            Step::Approve(d) => self.decide(false, "HITL_DECISION_APPROVED", None, None, &d.opts()),
-            Step::Deny(d) => self.decide(false, "HITL_DECISION_REJECTED", None, None, &d.opts()),
+            Step::Approve(d) => self.decide_picked("HITL_DECISION_APPROVED", &d.opts()),
+            Step::Deny(d) => self.decide_picked("HITL_DECISION_REJECTED", &d.opts()),
             Step::DecideGate(g) => self.decide_gate(g),
+            Step::Submit(s) => self.submit_gate(s),
             Step::StartPlaybook(sp) => self.start_playbook(sp, s),
             Step::StopSession(r) => self.stop_session(r.agent.as_deref()),
             Step::RestartVamd(_) => self.restart_vamd(),

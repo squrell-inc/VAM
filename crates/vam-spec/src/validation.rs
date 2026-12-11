@@ -2782,6 +2782,14 @@ impl Validate for ToolSpec {
                     ),
                     "is_adapter_id",
                 );
+            } else if host.adapter_id == "background_start" && self.name != "background_start" {
+                // The adapter starts a background job; only the tool of that name carries the
+                // owner's locked approval.
+                errors.push(
+                    "host_exec.adapter_id",
+                    "the adapter 'background_start' belongs to the tool of that name",
+                    "reserved_adapter_id",
+                );
             }
             let secret_names: HashSet<&str> = self
                 .required_secrets
@@ -3202,6 +3210,14 @@ impl Validate for AgentSpec {
         if let Some(image) = &self.image_ref {
             if let Some(why) = crate::image_ref::problem(image) {
                 errors.push("image_ref", why, "image_ref_invalid");
+            }
+        }
+
+        if let Some(roles) = &self.model_roles {
+            for (role, model) in [("helper", &roles.helper), ("advisor", &roles.advisor)] {
+                if let Some(why) = model_role_problem(role, model) {
+                    errors.push(format!("model_roles.{role}"), why, "model_role_invalid");
+                }
             }
         }
 
@@ -4058,6 +4074,23 @@ pub fn playbook_enforcement_warnings(spec: &PlaybookSpec) -> Vec<String> {
     } else {
         vec![STEP_TRACKING_ONLY_WARNING.to_string()]
     }
+}
+
+/// Most bytes a `modelRoles` value may hold (a model name or record id).
+pub const MAX_MODEL_ROLE_BYTES: usize = 256;
+
+/// Why a `modelRoles.<role>` value is refused: an empty field is "not set" in the stored form, so
+/// only a value that is all spaces or too long is wrong here. `None` when it is fine.
+fn model_role_problem(role: &str, model: &str) -> Option<String> {
+    if !model.is_empty() && model.trim().is_empty() {
+        return Some(format!("modelRoles.{role} must not be empty"));
+    }
+    if model.len() > MAX_MODEL_ROLE_BYTES {
+        return Some(format!(
+            "modelRoles.{role} is longer than {MAX_MODEL_ROLE_BYTES} bytes"
+        ));
+    }
+    None
 }
 
 #[cfg(test)]
@@ -5100,6 +5133,29 @@ mod tests {
             ..valid
         };
         assert!(negative_creation.validate().is_err());
+    }
+
+    #[test]
+    fn background_start_adapter_belongs_to_the_tool_of_that_name() {
+        let tool = |name: &str| ToolSpec {
+            name: name.into(),
+            description: "d".into(),
+            input_schema_json: "{}".into(),
+            output_schema_json: "{\"type\":\"object\"}".into(),
+            execution_provider: Some(crate::v1::tool_spec::ExecutionProvider::HostExec(
+                crate::v1::HostExecSpec {
+                    adapter_id: "background_start".into(),
+                    ..Default::default()
+                },
+            )),
+            ..Default::default()
+        };
+        assert!(tool("background_start").validate().is_ok());
+        let err = tool("start_side_job").validate().unwrap_err();
+        assert!(err
+            .field_violations
+            .iter()
+            .any(|v| v.field_path == "host_exec.adapter_id"));
     }
 
     #[test]

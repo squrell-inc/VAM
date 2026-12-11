@@ -128,6 +128,9 @@ pub struct SpaceRow {
     pub agent_version: Option<String>,
     /// The pin before the last change, for a rollback.
     pub previous_agent_version: Option<String>,
+    /// The `background_jobs.job_id` this Space is the hidden copy of; `None` for every other
+    /// Space. Such a Space is left out of every list and cannot be named by a run (BG-R11).
+    pub hidden_for_job: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -165,6 +168,8 @@ pub enum OriginKind {
     Schedule,
     /// A colleague's request (AC1): the thread vamd opened for the recipient.
     Request,
+    /// A background job's thread in its hidden copy Space (BG-R7).
+    Background,
 }
 
 impl OriginKind {
@@ -174,6 +179,7 @@ impl OriginKind {
             OriginKind::SubAgent => "sub_agent",
             OriginKind::Schedule => "schedule",
             OriginKind::Request => "request",
+            OriginKind::Background => "background",
         }
     }
 
@@ -184,6 +190,7 @@ impl OriginKind {
             "sub_agent" => Ok(OriginKind::SubAgent),
             "schedule" => Ok(OriginKind::Schedule),
             "request" => Ok(OriginKind::Request),
+            "background" => Ok(OriginKind::Background),
             other => Err(OrchestratorError::InvalidContract(format!(
                 "unknown thread origin kind: {other}"
             ))),
@@ -215,7 +222,7 @@ impl ThreadRow {
 pub(crate) const SPACE_COLUMNS: &str =
     "space_id, owner_user_id, agent_urn, label, is_default, default_key, \
      default_thread_id, created_via, created_by_grant_id, created_at, last_active_at, \
-     agent_version, previous_agent_version, app_id, keep";
+     agent_version, previous_agent_version, app_id, keep, hidden_for_job";
 const THREAD_COLUMNS: &str = "space_id, thread_id, label, state, created_via, \
      created_by_grant_id, created_at, fresh_start, parent_thread, continued_by, \
      origin_kind, origin_space_id, origin_thread_id, origin_run_id, started_by_agent_urn, \
@@ -238,6 +245,7 @@ pub(crate) fn space_from_row(row: &Row<'_>) -> rusqlite::Result<SpaceRow> {
         previous_agent_version: row.get(12)?,
         app_id: row.get(13)?,
         keep: row.get::<_, i64>(14)? != 0,
+        hidden_for_job: row.get(15)?,
     })
 }
 
@@ -338,6 +346,8 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
         add_column_if_missing(connection, "threads", column, "TEXT")?;
     }
     add_column_if_missing(connection, "spaces", "keep", "INTEGER NOT NULL DEFAULT 0")?;
+    // Set on the hidden copy Space of a background job (BG-R10, BG-R11).
+    add_column_if_missing(connection, "spaces", "hidden_for_job", "TEXT")?;
     crate::app_quota::init_schema(connection)?;
     connection.execute_batch(
         "CREATE TABLE IF NOT EXISTS space_version_keys (
@@ -812,6 +822,7 @@ impl SqliteWorkflowStore {
         let mut stmt = conn.prepare(&format!(
             "SELECT {SPACE_COLUMNS} FROM spaces WHERE owner_user_id = ?1 \
              AND (?2 IS NULL OR agent_urn = ?2) AND (created_at, space_id) > (?3, ?4) \
+             AND hidden_for_job IS NULL \
              AND (app_id IS NULL OR app_id NOT IN (SELECT app_id FROM apps WHERE kind = 'shared')) \
              ORDER BY created_at, space_id LIMIT ?5"
         ))?;
@@ -834,7 +845,7 @@ impl SqliteWorkflowStore {
         let conn = self.spaces_conn()?;
         let mut stmt = conn.prepare(
             "SELECT space_id FROM spaces WHERE owner_user_id = ?1 \
-             AND IFNULL(agent_urn, '') = ?2 AND is_default = 1",
+             AND IFNULL(agent_urn, '') = ?2 AND is_default = 1 AND hidden_for_job IS NULL",
         )?;
         let rows = stmt
             .query_map(params![owner, agent_urn], |row| row.get::<_, String>(0))?
@@ -969,6 +980,72 @@ pub(crate) fn create_sub_agent_thread_in(
     get_thread_in(conn, owner, space_id, &thread_id)
 }
 
+/// A new thread a background job runs in (owner checked), on a connection the caller holds:
+/// `created_via = 'run'` and `origin_kind = background` with the main run's Space, thread and
+/// run, so the thread read answers where the job came from (BG-R7, BG-R15).
+pub(crate) fn create_background_thread_in(
+    conn: &Connection,
+    owner: &str,
+    space_id: &str,
+    label: &str,
+    origin: &SubAgentOrigin,
+) -> Result<ThreadRow, OrchestratorError> {
+    get_space_in(conn, owner, space_id)?;
+    let thread_id = mint_id(THREAD_PREFIX);
+    let t = now();
+    conn.execute(
+        "INSERT INTO threads (space_id, thread_id, label, state, created_via, created_at, \
+         origin_kind, origin_space_id, origin_thread_id, origin_run_id, started_by_agent_urn) \
+         VALUES (?1, ?2, ?3, 'live', 'run', ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![
+            space_id,
+            thread_id,
+            label,
+            t,
+            OriginKind::Background.as_str(),
+            origin.from_space_id,
+            origin.from_thread_id,
+            origin.from_run_id,
+            origin.started_by_agent_urn,
+        ],
+    )?;
+    conn.execute(
+        "UPDATE spaces SET last_active_at = ?2, \
+         default_thread_id = COALESCE(default_thread_id, ?3) WHERE space_id = ?1",
+        params![space_id, t, thread_id],
+    )?;
+    get_thread_in(conn, owner, space_id, &thread_id)
+}
+
+/// The hidden copy Space of a background job (BG-R6), on a connection the caller holds: not a
+/// default Space, the main Space's owner, agent and pinned version, `hidden_for_job` set.
+pub(crate) fn create_hidden_space_in(
+    conn: &Connection,
+    owner: &str,
+    space_id: &str,
+    agent_urn: Option<&str>,
+    agent_version: Option<&str>,
+    label: &str,
+    job_id: &str,
+) -> Result<SpaceRow, OrchestratorError> {
+    let t = now();
+    conn.execute(
+        "INSERT INTO spaces (space_id, owner_user_id, agent_urn, label, is_default, \
+         created_via, created_at, last_active_at, agent_version, hidden_for_job) \
+         VALUES (?1, ?2, ?3, ?4, 0, 'run', ?5, ?5, ?6, ?7)",
+        params![
+            space_id,
+            owner,
+            agent_urn.filter(|u| !u.is_empty()),
+            label,
+            t,
+            agent_version,
+            job_id
+        ],
+    )?;
+    get_space_in(conn, owner, space_id)
+}
+
 /// A new thread for a request on the recipient's Space (owner checked), on a connection the
 /// caller holds: `created_via = 'run'` (today's set), `origin_kind = request` and the request id.
 /// The label is a snapshot ("Request from {asker}").
@@ -1040,11 +1117,33 @@ pub(crate) fn not_found_thread() -> OrchestratorError {
 }
 
 /// The Space a route names: an `sp_…` id the owner holds. A name is a label, not a key, so it
-/// reaches nothing; a foreign id is "not found" like a missing one.
+/// reaches nothing; a foreign id is "not found" like a missing one. A background job's hidden
+/// copy Space is not found either (BG-R11): only the thread read routes reach it
+/// ([`space_for_thread_read`]), and Stop goes by run id.
 pub fn space_for_route(
     store: &SqliteWorkflowStore,
     owner: &str,
     raw: &str,
+) -> Result<String, OrchestratorError> {
+    routed_space(store, owner, raw, false)
+}
+
+/// [`space_for_route`] for the two routes that read a thread by id, which also reach the
+/// background thread of a hidden copy Space (BG-R11, BG-R15). Nothing else may call it: files,
+/// renames, upgrades, sessions and the thread list answer not found for a hidden Space.
+pub fn space_for_thread_read(
+    store: &SqliteWorkflowStore,
+    owner: &str,
+    raw: &str,
+) -> Result<String, OrchestratorError> {
+    routed_space(store, owner, raw, true)
+}
+
+fn routed_space(
+    store: &SqliteWorkflowStore,
+    owner: &str,
+    raw: &str,
+    allow_hidden: bool,
 ) -> Result<String, OrchestratorError> {
     let id = raw.trim();
     if !is_space_id(id) {
@@ -1054,6 +1153,9 @@ pub fn space_for_route(
     // An App's Spaces are the App's, not the owner's workspaces: the personal routes answer 404
     // and the owner reads them through `/v1/apps/{id}/spaces`.
     if store.is_shared_app_space(&row) {
+        return Err(not_found_space());
+    }
+    if row.hidden_for_job.is_some() && !allow_hidden {
         return Err(not_found_space());
     }
     Ok(row.space_id)
@@ -1077,6 +1179,9 @@ pub struct PlaceRequest<'a> {
     pub space_label: &'a str,
     pub agent_urn: Option<&'a str>,
     pub kind: DefaultKind,
+    /// The background job whose run this is: the only caller that may name that job's hidden
+    /// copy Space (BG-R11). `None` for every other run.
+    pub job_id: Option<&'a str>,
 }
 
 /// Resolves the place of a run: a Space id (owner checked) or the agent's default Space; a
@@ -1093,7 +1198,14 @@ pub fn resolve_place(
             &clean_label(req.space_label, DEFAULT_SPACE_LABEL)?,
         )?
     } else {
-        store.fill_space_app(store.get_space(req.owner, req.space_id.trim())?)
+        let space = store.get_space(req.owner, req.space_id.trim())?;
+        // A hidden copy is named by its own job's run alone; anyone else is told it is not found.
+        if let Some(job) = space.hidden_for_job.as_deref() {
+            if req.job_id != Some(job) {
+                return Err(not_found_space());
+            }
+        }
+        store.fill_space_app(space)
     };
     let thread = if req.thread_id.trim().is_empty() {
         store.create_thread(
@@ -1125,6 +1237,7 @@ mod tests {
             space_label: "",
             agent_urn: Some("urn:agent:a"),
             kind: DefaultKind::Released,
+            job_id: None,
         }
     }
 

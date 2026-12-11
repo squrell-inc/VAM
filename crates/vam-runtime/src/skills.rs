@@ -47,6 +47,8 @@ pub const DELEGATE_RUN_TOOL_NAME: &str = "delegate_run";
 /// Run input with the agents `delegate_run` offers (host-written JSON `[{urn, label}]`).
 pub const DELEGATE_AGENTS_INPUT: &str = "delegate_agents";
 pub const ASK_PERSON_TOOL_NAME: &str = "ask_person";
+/// Name of the host tool that hands a long or side job to a background agent (BG-R1).
+pub const BACKGROUND_START_TOOL_NAME: &str = "background_start";
 pub const REQUEST_REPLY_TOOL_NAME: &str = "request_reply";
 pub const REQUEST_DECLINE_TOOL_NAME: &str = "request_decline";
 /// Run input with the people tagged in the task's first message (host-written JSON
@@ -727,6 +729,41 @@ pub fn delegate_run_tool_spec(agents: &[OfferedAgent]) -> ToolSpec {
     }
 }
 
+/// Host-exec tool that starts a background job (BG-R1). The host decides whether it is offered
+/// (a rule on `builtin:background_start`, like any built-in), always asks the user first on a
+/// card of its own, and checks every argument again. The background agent does not see this
+/// conversation, so `message` is the whole brief.
+pub fn background_start_tool_spec() -> ToolSpec {
+    let schema = serde_json::json!({
+        "type": "object",
+        "properties": {
+            "title": {"type": "string", "minLength": 1, "maxLength": 120,
+                      "description": "Short name of the job, shown to the user."},
+            "message": {"type": "string", "minLength": 1, "maxLength": 8192,
+                        "description": "The brief: everything the background agent needs. It does not see this conversation."},
+            "step": {"type": "string", "maxLength": 64,
+                     "description": STEP_ARG_DESCRIPTION}
+        },
+        "required": ["title", "message"]
+    });
+    ToolSpec {
+        name: BACKGROUND_START_TOOL_NAME.to_string(),
+        description: "Hand a long or side job to a background agent. It works on a hidden copy of this Space's latest saved files, in its own thread, as the user, while you carry on. Nothing lands in this Space until the user reviews and applies it. The user is asked to approve the start. It answers at once; do not wait for the job. If the job is a step of your to-do list, pass its id as `step` and the host ticks it for you. A background agent cannot start another background job or hand work to another agent.".to_string(),
+        input_schema_json: schema.to_string(),
+        execution_provider: Some(vam_spec::v1::tool_spec::ExecutionProvider::HostExec(
+            HostExecSpec {
+                adapter_id: BACKGROUND_START_TOOL_NAME.to_string(),
+                config: Default::default(),
+            },
+        )),
+        required_secrets: vec![],
+        side_effect: SideEffectClass::MutableExternal as i32,
+        output_schema_json: String::new(),
+        timeout: None,
+        ..Default::default()
+    }
+}
+
 /// A person tagged in the task's first message (run input `mentioned_people`).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 pub struct MentionedPerson {
@@ -973,6 +1010,8 @@ pub fn boot_candidate_tools(
     tools.push(page_publish_tool_spec());
     // Offered only when the host advertises it (a rule names `builtin:delegate_run`).
     tools.push(delegate_run_tool_spec(&current_delegate_agents()));
+    // Offered only when the host advertises it (a rule on `builtin:background_start`).
+    tools.push(background_start_tool_spec());
     // Offered only when the host advertises it (a rule of exactly `ask` on `builtin:ask_person`).
     tools.push(ask_person_tool_spec(&current_mentioned_people()));
     // Offered only when the host advertises them (a rule of exactly `ask` on
@@ -1605,6 +1644,54 @@ mod tests {
         assert!(check(&ask, r#"{"toUserId":"u","message":"M","step":"1"}"#).is_ok());
         assert!(check(&ask, r#"{"toUserId":"u","message":"M"}"#).is_ok());
         assert!(check(&ask, r#"{"toUserId":"u","message":"M","step":["1"]}"#).is_err());
+    }
+
+    #[test]
+    fn background_start_schema() {
+        // BG-R1: `title` and `message` required, `step` optional, the limits in the schema, a
+        // host tool that asks first, and offered with the other boot tools.
+        let spec = background_start_tool_spec();
+        assert_eq!(spec.name, BACKGROUND_START_TOOL_NAME);
+        assert_eq!(spec.side_effect, SideEffectClass::MutableExternal as i32);
+        assert!(matches!(
+            spec.execution_provider,
+            Some(vam_spec::v1::tool_spec::ExecutionProvider::HostExec(ref h))
+                if h.adapter_id == BACKGROUND_START_TOOL_NAME
+        ));
+        let schema: serde_json::Value = serde_json::from_str(&spec.input_schema_json).unwrap();
+        let required: Vec<&str> = schema["required"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|r| r.as_str())
+            .collect();
+        assert_eq!(required, ["title", "message"]);
+        let props = &schema["properties"];
+        assert_eq!(props["title"]["minLength"], 1);
+        assert_eq!(props["title"]["maxLength"], 120);
+        assert_eq!(props["message"]["minLength"], 1);
+        assert_eq!(props["message"]["maxLength"], 8192);
+        assert_eq!(props["step"]["type"], "string");
+        assert_eq!(props["step"]["maxLength"], 64);
+        assert!(spec.description.contains("`step`"));
+        let boot = boot_candidate_tools(&[], "", false);
+        assert!(boot.iter().any(|t| t.name == BACKGROUND_START_TOOL_NAME));
+    }
+
+    #[test]
+    fn call_check_background_start() {
+        let spec = background_start_tool_spec();
+        let check = |args: serde_json::Value| {
+            vam_spec::call_check::check_args(&spec.name, &args, &spec.input_schema_json, false)
+        };
+        assert!(check(serde_json::json!({"title": "T", "message": "M"})).is_ok());
+        assert!(check(serde_json::json!({"title": "T", "message": "M", "step": "2"})).is_ok());
+        // A missing or mistyped argument does not pass. The length limits are the host's to
+        // refuse (`background_invalid`), as `delegate_run`'s are.
+        assert!(check(serde_json::json!({"message": "M"})).is_err());
+        assert!(check(serde_json::json!({"title": "T"})).is_err());
+        assert!(check(serde_json::json!({"title": 1, "message": "M"})).is_err());
+        assert!(check(serde_json::json!({"title": "T", "message": "M", "step": 2})).is_err());
     }
 
     #[test]

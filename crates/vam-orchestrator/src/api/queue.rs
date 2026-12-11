@@ -46,10 +46,17 @@ pub async fn run_queue_pass(state: &AppState) -> usize {
     let _pass = PASS.lock().await;
     let store = &state.store;
     // Delegated children recorded by `delegate_run` (PA-3.5) start first, in the same pass.
+    // Background jobs the owner approved are applied first (BG-R22): a job that waited for a
+    // task is written before the pass starts queued work on its Space, and a job a crash left
+    // `applying` is retried here at start (BG-R25).
+    crate::background::apply_pending(store);
     let mut started = super::delegate_start::start_children(state).await;
+    // Background jobs recorded by `background_start` (BG-R7) start in the same pass.
+    started += super::delegate_start::start_backgrounds(state).await;
     // Report runs of ended children (PA-3.8) start in the same pass, before queued messages.
     started += super::delegate_start::start_reports(state).await;
     started += super::delegate_start::start_reply_reports(state).await;
+    stop_discarded_backgrounds(state);
     crate::inbox::queue_ended_runs_steers(store);
     let queued = match store.list_queued() {
         Ok(rows) => rows,
@@ -78,6 +85,31 @@ pub async fn run_queue_pass(state: &AppState) -> usize {
         }
     }
     started
+}
+
+/// Background runs vamd discarded while they were live (BG-R30) are stopped here: the
+/// permission check could only deny the call. One stop per run at a time; a stop that fails is
+/// tried again by the next pass.
+fn stop_discarded_backgrounds(state: &AppState) {
+    static STOPPING: std::sync::Mutex<Option<HashSet<String>>> = std::sync::Mutex::new(None);
+    for (run_id, owner) in crate::background::runs_to_stop(&state.store) {
+        let fresh = STOPPING
+            .lock()
+            .map(|mut set| set.get_or_insert_with(HashSet::new).insert(run_id.clone()))
+            .unwrap_or(false);
+        if !fresh {
+            continue;
+        }
+        let state = state.clone();
+        tokio::spawn(async move {
+            super::stop::stop_for_host(&state, &owner, &run_id).await;
+            if let Ok(mut set) = STOPPING.lock() {
+                if let Some(set) = set.as_mut() {
+                    set.remove(&run_id);
+                }
+            }
+        });
+    }
 }
 
 /// What the starter does with a queued message now.

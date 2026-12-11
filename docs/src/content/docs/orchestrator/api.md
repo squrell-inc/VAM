@@ -62,7 +62,7 @@ request and response shapes, is the OpenAPI file the node serves.
 | Runs | `/v1/runs` (an agent or playbook by reference only: `inlineAgent` and `inlinePlaybook` are refused with 400, so save with `PUT /v1/agents` or `PUT /v1/playbooks` first), and `messages`, `stop`, `cancel`, `events`, `status` under `/v1/runs/{id}` |
 | Stream | `GET /v1/stream`: one resumable server-sent event stream of the caller's own runs (see [Live event stream](/orchestrator/stream/)) |
 | Apps | `/v1/apps`, `/v1/apps/{id}`, `/v1/apps/{id}/deactivate` (see [Apps](#apps)) |
-| Approvals | `/v1/approvals`, `/v1/approvals/{id}/decide` |
+| Approvals | `/v1/approvals`, `/v1/approvals/{id}/decide`. A background job's review gate takes APPROVED (Apply), REJECTED (Discard) or SUBMITTED with `response` `{choice: "changes", message}` (Ask for changes; message up to 8 KiB, response up to 16 KiB); see [Workflow](/runtime/workflow/) |
 | Secrets | `/v1/secrets`, `/v1/org/secrets` |
 | Node | `/v1/health`, `/v1/node` |
 

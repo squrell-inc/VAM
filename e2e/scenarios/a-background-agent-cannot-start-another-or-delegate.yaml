@@ -1,0 +1,44 @@
+id: a-background-agent-cannot-start-another-or-delegate
+title: A background agent cannot start another background job or delegate
+tags: [delegation]
+needs: process
+description: >
+  The member approves a background start. The background run, whose agent may use both tools, calls `background_start` and `delegate_run`. Neither raises a card: the first answers `background_not_here` and the second `delegate_not_from_person`, and the thread holds both refusals.
+given:
+  - { piece: org-member, as: member }
+  - { piece: agent-that-plans-and-starts-background-jobs, as: boss }
+when:
+  - chat: { text: "e2e-step:go Start a job that tries to start more", agent: boss, as: member }
+  - expect: { approval: pending, tool: background_start }
+  - approve: { as: member }
+  - expect: { run: succeeded }
+  - wait-run: { agent: boss, label: bg }
+  - expect: { run: succeeded }
+then:
+  - expect: { thread: { role: tool, contains: background_not_here } }
+  - expect: { thread: { role: tool, contains: delegate_not_from_person } }
+guards:
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+  - vam:crates/vam-orchestrator/src/security.rs
+  - vam:crates/vam-orchestrator/src/delegation.rs
+  - vam:crates/vam-orchestrator/src/spaces.rs
+  - vam:crates/vam-orchestrator/src/api/run_start.rs
+  - vam:crates/vam-orchestrator/src/api/queue.rs
+mock:
+  - when: { step: go, lastRole: user, contains: "has already executed" }
+    reply: { text: "Started." }
+  - when: { step: go, stepStart: true }
+    reply: { toolCall: { name: background_start, args: { title: "Try more", message: "e2e-step:bg Start another job and hand work on. {{last:boss-}} mock-script:a-background-agent-cannot-start-another-or-delegate" } } }
+  - when: { step: bg, toolName: delegate_run }
+    reply: { text: "Could not start more." }
+  - when: { step: bg, toolName: background_start }
+    reply:
+      toolCall:
+        name: delegate_run
+        args:
+          agentUrn: "urn:vam:agent:local.vam.dev/e2e/{{last:boss-}}"
+          title: "Hand it on"
+          message: "e2e-step:grandchild Never starts. mock-script:a-background-agent-cannot-start-another-or-delegate"
+  - when: { step: bg, stepStart: true }
+    reply: { toolCall: { name: background_start, args: { title: "Another job", message: "e2e-step:grandchild Never starts. mock-script:a-background-agent-cannot-start-another-or-delegate" } } }
+status: active
