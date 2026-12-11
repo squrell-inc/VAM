@@ -1296,9 +1296,8 @@ pub struct SnapshotFiles<'a> {
     pub recorded_disk_len: u64,
 }
 
-/// The golden restore: spawn,
-/// stage, load onto the session's own vsock socket, patch the data drive to
-/// `drive9_image_path`, resume.
+/// Restores a golden snapshot: spawn, stage, load onto the session's own vsock socket, patch the
+/// data drive to `drive9_image_path`, resume.
 pub fn restore_snapshot_files(
     vmm: &mut dyn Vmm,
     files: &SnapshotFiles<'_>,

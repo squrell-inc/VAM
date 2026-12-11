@@ -3254,9 +3254,12 @@ async fn handle_restore_session(
 /// Resumes a VM a failed suspend write left paused, so the old park's guest `Shutdown` reaches
 /// it. Best effort: a VMM that is gone (a jailed `create_snapshot` kills it) has nothing to resume.
 fn resume_after_failed_suspend(vmm_factory: &VmmFactory, vm_id: &str, cid: u32, pid: u32) {
-    if let Err(e) = adopted_vmm(vmm_factory, vm_id, cid, pid).resume() {
+    let mut vmm = adopted_vmm(vmm_factory, vm_id, cid, pid);
+    if let Err(e) = vmm.resume() {
         tracing::debug!("[suspend] VM '{vm_id}' not resumed after a failed write: {e}");
     }
+    // The old park still has to reach this VM: dropping the handle must not stop it.
+    vmm.detach();
 }
 
 /// The VM part of a suspend park (SU-R2): pause, snapshot, keep the session's disk image, kill
@@ -3295,6 +3298,9 @@ async fn handle_suspend_session(
         (vm_id.clone(), mem_path.clone(), state_path.clone());
     tokio::task::spawn_blocking(move || -> Result<(), OrchestratorError> {
         let mut vmm = adopted_vmm(&factory, &vm_for_snapshot, cid, pid);
+        // This handle only pauses and snapshots. The kill below (or the old park after a failed
+        // write) ends the VM, never this handle's drop.
+        vmm.detach();
         vmm.pause()
             .map_err(|e| OrchestratorError::Core(format!("suspend pause failed: {e}")))?;
         let written = vmm
@@ -3400,6 +3406,8 @@ async fn handle_pause_session(
         let vm_id = record.vm_id.clone();
         tokio::task::spawn_blocking(move || -> Result<(), OrchestratorError> {
             let mut vmm = adopted_vmm(&vmm_factory, &vm_id, cid, pid);
+            // The VM lives on: the handle's drop must not stop it.
+            vmm.detach();
             let _ = start_time;
             vmm.pause()
                 .map_err(|e| OrchestratorError::Core(format!("VMM pause failed: {}", e)))
@@ -3436,6 +3444,8 @@ async fn handle_resume_session(
         let vm_id = record.vm_id.clone();
         tokio::task::spawn_blocking(move || -> Result<(), OrchestratorError> {
             let mut vmm = adopted_vmm(&vmm_factory, &vm_id, cid, pid);
+            // The VM lives on: the handle's drop must not stop it.
+            vmm.detach();
             let _ = start_time;
             vmm.resume()
                 .map_err(|e| OrchestratorError::Core(format!("VMM resume failed: {}", e)))
@@ -3636,7 +3646,14 @@ mod tests {
             .expect("resume");
         assert_eq!(
             *history.lock().unwrap(),
-            vec!["adopt:4242", "pause", "adopt:4242", "resume"]
+            vec![
+                "adopt:4242",
+                "detach",
+                "pause",
+                "adopt:4242",
+                "detach",
+                "resume"
+            ]
         );
     }
 
