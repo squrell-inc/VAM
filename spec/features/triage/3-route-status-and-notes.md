@@ -17,7 +17,7 @@ changed_routes:
   - GET /v1/node/gap-notes  # additive: `kind` enum gains `declined`; same row shape (as GN4 added `agent_note`)
 new_protocol: []  # proto `GapNoteRow.kind` is a string; only its comment lists the new kind
 locked_decisions_relied_on:
-  - Harness decision 9, ledger and memory rule (N0): the route is a host fact; the `why` line is never stored, shown in status or put in a gap note.
+  - Harness decision 9, ledger and memory rule (N0): the route is a host fact; the `why` line is never stored in route facts, shown in status or put in a gap note (it stays only in the thread transcript).
   - Harness decision 6, the harness never loosens security (`.cursor/workstreams/harness.md:57`): a line and a note grant nothing.
   - Gap-notes locked decision 2, no model, tool or guest text in host-written notes (`.cursor/workstreams/gap-notes.md:26`); N5, gap notes never flow into memory.
   - Task board TB-R35 and TB-R37 (`spec/features/task-board/3-hand-offs-and-status.md:98, 106`): status lines are fixed templates over stored rows, one store read path, no model call.

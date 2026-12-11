@@ -1772,7 +1772,8 @@ impl InferenceBrokerServer {
                     for tc in &chunk.tool_calls {
                         println!(
                             "[broker:trace] 🤖 [LLM Decision] Tool Call -> {}({})",
-                            tc.name, tc.arguments
+                            tc.name,
+                            logged_arguments(tc)
                         );
                     }
 
@@ -1962,21 +1963,7 @@ impl InferenceBrokerServer {
 
         if let Some(ref cb) = completion_callback {
             let duration_ms = start_time.elapsed().as_millis() as i64;
-            let tool_calls_json = if accumulated_tool_calls.is_empty() {
-                String::new()
-            } else {
-                let items: Vec<serde_json::Value> = accumulated_tool_calls
-                    .iter()
-                    .map(|tc| {
-                        serde_json::json!({
-                            "id": tc.id,
-                            "name": tc.name,
-                            "arguments": tc.arguments,
-                        })
-                    })
-                    .collect();
-                serde_json::to_string(&items).unwrap_or_else(|_| "[]".to_string())
-            };
+            let tool_calls_json = captured_tool_calls_json(&accumulated_tool_calls);
             cb(
                 &entry.model_name,
                 &entry.provider,
@@ -2030,6 +2017,61 @@ impl InferenceBrokerServer {
         };
 
         let _ = tx.send(frame).await;
+    }
+}
+
+/// A tool call's arguments as they may appear in a log line or a telemetry capture. The
+/// `choose_route` arguments hold the model's free-text `why`, which stays only in the thread
+/// transcript (TR-R11), so they are left out; the guest still gets the call unchanged.
+fn logged_arguments(tc: &vam_spec::v1::ToolCall) -> &str {
+    if tc.name == vam_spec::triage::CHOOSE_ROUTE_TOOL {
+        "{}"
+    } else {
+        &tc.arguments
+    }
+}
+
+/// The tool calls handed to the completion callback, which captures them to CAS and the
+/// `inference.completed` preview. Empty when the turn made no call.
+fn captured_tool_calls_json(calls: &[vam_spec::v1::ToolCall]) -> String {
+    if calls.is_empty() {
+        return String::new();
+    }
+    let items: Vec<serde_json::Value> = calls
+        .iter()
+        .map(|tc| {
+            serde_json::json!({
+                "id": tc.id,
+                "name": tc.name,
+                "arguments": logged_arguments(tc),
+            })
+        })
+        .collect();
+    serde_json::to_string(&items).unwrap_or_else(|_| "[]".to_string())
+}
+
+#[cfg(test)]
+mod capture_tests {
+    #[test]
+    fn choose_route_arguments_stay_out_of_the_captured_tool_calls() {
+        let calls = vec![
+            vam_spec::v1::ToolCall {
+                id: "c1".into(),
+                name: "choose_route".into(),
+                arguments: r#"{"route":"do","why":"private reason"}"#.into(),
+            },
+            vam_spec::v1::ToolCall {
+                id: "c2".into(),
+                name: "read_file".into(),
+                arguments: r#"{"path":"a.txt"}"#.into(),
+            },
+        ];
+        let json = super::captured_tool_calls_json(&calls);
+        assert!(!json.contains("private reason"), "{json}");
+        assert!(json.contains(r#""name":"choose_route""#) && json.contains(r#""id":"c1""#));
+        assert!(json.contains("a.txt"));
+        assert_eq!(super::logged_arguments(&calls[0]), "{}");
+        assert_eq!(super::captured_tool_calls_json(&[]), "");
     }
 }
 

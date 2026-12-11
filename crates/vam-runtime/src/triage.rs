@@ -74,6 +74,12 @@ impl RouteState {
     pub fn note_pick(&mut self) {
         self.picks += 1;
     }
+
+    /// The picks counted so far.
+    #[cfg(test)]
+    pub fn picks(&self) -> usize {
+        self.picks
+    }
 }
 
 #[cfg(test)]

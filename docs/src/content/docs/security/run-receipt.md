@@ -149,7 +149,7 @@ replies: `pass`, `fail_then_pass`, `fail` or `error`. Each key is absent when th
 `receipt.harness.overrides.loop.triage: true`). It reads the host's `run_routes` rows, never the model's text:
 `firstRoute` and `lastRoute` (`""` when the run made no pick), `picks` (0 to 5), and `firstPriorCalls`, the number of
 other tool calls the run had decided before its first pick (0 means the pick came first; 0 when there is none).
-The `why` line the model wrote is not stored anywhere, so it cannot appear here. A pick whose row could not be
+The `why` line the model wrote is not stored in the route facts or the receipt (it stays only in the thread transcript), so it cannot appear here. A pick whose row could not be
 written is not counted. A receipt of a run with the switch off has no `triage` key and a receipt issued before the
 field existed still verifies.
 

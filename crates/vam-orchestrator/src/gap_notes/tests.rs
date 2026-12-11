@@ -675,6 +675,26 @@ fn store_with_picks(picks: &[&str]) -> SqliteWorkflowStore {
 }
 
 #[test]
+fn declined_note_keeps_its_slot_under_the_cap() {
+    let store = store();
+    for i in 0..(MAX_NOTES_PER_RUN + 2) {
+        policy_event(
+            &store,
+            &denial(
+                DenialReason::PolicyRule,
+                &format!("tool{i:03}"),
+                Some(FixChange::AllowTool),
+            ),
+        );
+    }
+    store.record_run_route(RUN, "decline").unwrap();
+    end(&store, None);
+    let got = rows(&store);
+    assert_eq!(got.len(), MAX_NOTES_PER_RUN);
+    assert!(got.iter().any(|r| r.0 == "declined"), "{got:?}");
+}
+
+#[test]
 fn declined_note_has_no_text() {
     let store = store_with_picks(&["decline"]);
     end(&store, Some("model unavailable"));

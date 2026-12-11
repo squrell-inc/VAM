@@ -321,6 +321,8 @@ pub(crate) fn map_run(records: &RunRecords<'_>) -> Vec<Note> {
         });
     }
     if records.last_route == Some("decline") {
+        // Keep a slot for it: a run that ended by declining always shows as declined.
+        notes.truncate(MAX_NOTES_PER_RUN - 1);
         notes.push(Note {
             kind: KIND_DECLINED,
             reason: String::new(),

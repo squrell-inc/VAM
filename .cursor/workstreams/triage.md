@@ -3,7 +3,7 @@
 ```yaml
 status: released
 slug: triage
-current_phase: TR1 verified (#453, #456); TR2 built (#460, R23 paid row open, owner step); TR3 VAM half built (#459, R30 app sentence open, waits for GN2 on Squrell-App main); ready for /release
+current_phase: TR1-TR3 shipped 2026-12-11 (#453, #456, #459, #460; TR-R30 in Squrell-App #108); open: TR-R23 paid row, owner step
 design_docs:
   - design/triage.md
 specs:
@@ -200,7 +200,7 @@ No scenario changes or retires. `where-are-you-is-answered-without-a-model-call`
 
 **Open items**
 
-1. TR-R30 (Squrell App sentence "Agents declined N requests") waits for GN2 on Squrell-App main; `Status: pending` in the spec, item `TR-3.7` unticked. The VAM half ships alone.
+1. TR-R30 (Squrell App sentence "Agents declined N requests") done in Squrell-App #108, item `TR-3.7` ticked. The remaining owner step is TR-R23, the paid row (`TR-2.7`).
 
 ## Progress log
 
