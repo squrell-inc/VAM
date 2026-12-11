@@ -1,7 +1,7 @@
 # Workstream: In-loop triage (harness lane 11)
 
 ```yaml
-status: active
+status: released
 slug: triage
 current_phase: TR1 verified (#453, #456); TR2 built (#460, R23 paid row open, owner step); TR3 VAM half built (#459, R30 app sentence open, waits for GN2 on Squrell-App main); ready for /release
 design_docs:
@@ -44,9 +44,9 @@ Do not re-litigate without editing this list.
 
 | Phase | Name | Spec | Depends on | Status |
 |---|---|---|---|---|
-| TR1 | Route tool and record | `1-route-tool.md` (TR-R1..R16) | main after lanes 9 (`feat/gap-notes`) and 10 (`feat/judge-advisor`, JA1) release | verified 2026-12-11 (#453, #456; 16/16 met, 4 scenarios active) |
-| TR2 | Route tasks in the benchmark | `2-route-tasks.md` (TR-R17..R24) | TR1 | built 2026-12-11 (R17-R22, R24 met; R23 paid row pending, owner step) |
-| TR3 | Route in status and gap notes | `3-route-status-and-notes.md` (TR-R25..R31) | TR1, GN1 on main | VAM half built (TR3 PR); TR-R30 (Squrell App sentence) waits for GN2 on Squrell-App main |
+| TR1 | Route tool and record | `1-route-tool.md` (TR-R1..R16) | main after lanes 9 (`feat/gap-notes`) and 10 (`feat/judge-advisor`, JA1) release | shipped 2026-12-11 (#453, #456; 16/16 met, 4 scenarios active) |
+| TR2 | Route tasks in the benchmark | `2-route-tasks.md` (TR-R17..R24) | TR1 | shipped 2026-12-11 (#460; R17-R22, R24 met; R23 paid row pending, owner step) |
+| TR3 | Route in status and gap notes | `3-route-status-and-notes.md` (TR-R25..R31) | TR1, GN1 on main | shipped 2026-12-11 (#459; TR-R30 Squrell App sentence pending until GN2 is on Squrell-App main) |
 
 ### Phase TR1 — Route tool and record
 

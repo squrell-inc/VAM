@@ -4,7 +4,9 @@ code: TR
 lane: feat/triage
 phase: TR2
 title: Route tasks in the benchmark
-status: approved
+status: shipped
+shipped: 2026-12-11
+open_after_release: TR-R23 (paid bench row) stays pending until Roshan says yes and it runs on his Mac
 approved_by: coordinator on Roshan's behalf under the harness drive, 2026-12-11 11:11Z
 design: design/triage.md (sections 3, 7 "Model never calls `choose_route`" and "calls it late", 9, 10 row TR2; question 3)
 design_page: https://claude.ai/artifact/RFGcoZ1iu1p8o46TaiLyFF

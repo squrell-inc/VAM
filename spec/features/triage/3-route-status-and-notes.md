@@ -4,7 +4,9 @@ code: TR
 lane: feat/triage
 phase: TR3
 title: Route in status and gap notes
-status: approved
+status: shipped
+shipped: 2026-12-11
+open_after_release: TR-R30 (Squrell App sentence) stays pending until GN2 is on Squrell-App main
 approved_by: coordinator on Roshan's behalf under the harness drive, 2026-12-11 11:11Z
 design: design/triage.md (sections 2, 3 row "Declines leave no trace", 5 "Status and gap notes (TR3)", 6, 7 row "Gap notes (GN1) not on main", 10 row TR3; question 6)
 design_page: https://claude.ai/artifact/RFGcoZ1iu1p8o46TaiLyFF
