@@ -269,7 +269,8 @@ impl Engine {
                         Class::Product,
                         "an ended run has its receipt before its outcomes are read",
                         format!(
-                            "run {} is {} and its receipt is still not issued after {}s",
+                            "run {} is {} and its receipt was still not issued when the wait \
+                             ended (up to {}s, or the scenario deadline)",
                             run.run_id,
                             run.state,
                             RECEIPT_SETTLE.as_secs()

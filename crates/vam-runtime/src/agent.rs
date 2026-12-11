@@ -945,6 +945,10 @@ async fn run_react_loop(
                             call_refs.insert(tc.id.clone(), names);
                         }
                     }
+                    // Like the history, a logged answer keeps only references to tools this
+                    // run holds back.
+                    let mut done = done;
+                    tool_search.prune_references(std::slice::from_mut(&mut done));
                     messages.push(done);
                     continue;
                 }

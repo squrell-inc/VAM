@@ -176,12 +176,15 @@ impl ToolSearch {
                         .map(|result| result.tool_references.clone())
                         .unwrap_or_default()
                 } else if self.is_held(&call.name)
-                    && history
-                        .iter()
-                        .any(|m| m.role == "tool" && m.tool_call_id == call.id)
+                    && history.iter().any(|m| {
+                        m.role == "tool"
+                            && m.tool_call_id == call.id
+                            && m.content != crate::hitl_checkpoint::SIBLING_PLACEHOLDER
+                    })
                 {
                     // A call the run reached has a result; a sibling after a suspended call
-                    // was never reached, and the suspended call itself is the caller's to add.
+                    // was never reached (it has none, or the placeholder an approval closed it
+                    // with), and the suspended call itself is the caller's to add.
                     vec![call.name.clone()]
                 } else {
                     continue;
@@ -886,6 +889,14 @@ mod tests {
                     ("box__list_customers", "{}"),
                 ],
             ),
+            // A sibling an earlier approval closed with the placeholder never ran either.
+            call("s5", &[("box__list_refunds", "{}")]),
+            ChatMessage {
+                role: "tool".into(),
+                tool_call_id: "s5".into(),
+                content: crate::hitl_checkpoint::SIBLING_PLACEHOLDER.into(),
+                ..Default::default()
+            },
         ];
         let rebuilt = twelve();
         let restored = search.restore(rebuilt, &history, append);
