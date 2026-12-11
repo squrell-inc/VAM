@@ -96,19 +96,19 @@ shapes). `GET /v1/runs/{id}/receipt` gains one optional key (question 5).
 
 **GN-R55.** WHEN `propose_change` names `ALLOW_HOST` with a target that is not a host the agent's skills declare, THE SYSTEM SHALL check the normalized target (trimmed, lower case, trailing dot removed) with `vam_spec::connector_listing::check_public_dns_host`: at least two labels of letters, digits and `-`, at most 253 bytes, a last label that is not all digits, no `*`, `:`, `/`, `[` or `@`, not `localhost`, and no suffix in `INTERNAL_SUFFIXES` (`.localhost`, `.local`, `.localdomain`, `.internal`, `.intranet`, `.corp`, `.home`, `.lan`, `.private`, `.svc`, `.home.arpa`); a name that fails SHALL get the tool error "propose_change: invalid_target: '<target>' is not a public site name, so it cannot be proposed." and no card, row, approval or notification is made.
 Proves: a-task-only-site-must-be-a-public-name (new); unit test `task_host_must_be_a_public_name` in `change_proposal.rs` (`localhost`, `10.0.0.5`, `0x7f.1`, `[::1]`, `printer.local`, `db.internal`, `*.example.com`, `example.com:8443`, `a/b`, a 254-byte name; `portal.vendor.com` and `xn--bcher-kva.example` pass).
-Status: pending
+Status: met
 
 **GN-R56.** WHEN the target is a host the agent's skills declare, THE SYSTEM SHALL keep today's path unchanged (a card to the member, a lasting draft rule on approval); WHEN it is an undeclared public name, THE SYSTEM SHALL treat the proposal as **this task only**, and only for a permissions-mode session that is not an app session (`session_origin` `app`); any other session SHALL get "propose_change: a site for this task can only be asked in an agent's own chat." and no card.
 Proves: proposal-for-a-released-agent-says-when-it-takes-effect (existing, still passes); a-task-only-site-is-allowed-by-an-org-admin-for-this-task (new); unit test `declared_hosts_keep_the_lasting_path`.
-Status: pending
+Status: met
 
 **GN-R57.** WHEN a task-only proposal names a host the session can already reach (`SessionEgressAuthorizer::authorize` answers Allow) THE SYSTEM SHALL answer "propose_change: this agent can already reach '<host>'; nothing to ask." with no card; and WHEN the refusal comes from an explicit rule that names the host, an App limit or App switch, THE SYSTEM SHALL answer "propose_change: a rule refuses '<host>' for this agent, and a task-only allow cannot override it." with no card.
 Proves: a-task-only-ask-for-a-reachable-site-makes-no-card (new, `agent-with-shell`, whose internet default allows `example.com`); an-explicit-deny-beats-a-task-only-allow (new).
-Status: pending
+Status: met
 
 **GN-R58.** WHEN a task-only proposal passes its checks, THE SYSTEM SHALL store one `change_proposals` row with `routed_to` `org_admin`, `source` `proposal`, `session_id` the run's session, and a new internal column `scope` `task` (default `lasting` for every other row, not served by any route), notify only the org admins (`fix_recipients(OrgAdmin)`, never the requester), and build the card from host text: title "Allow this agent to reach <host> for this task only", effect "This agent will reach this site until the task ends. Nothing is saved to its permissions.", risk `high`.
 Proves: a-task-only-site-is-allowed-by-an-org-admin-for-this-task (admin's `GET /v1/change-requests` row has `routedTo` `org_admin` and `card.title` containing "for this task only"; the member's list lacks it); unit test `task_card_names_the_risk`.
-Status: pending
+Status: met
 
 **GN-R59.** WHEN a task-only proposal is stored, THE SYSTEM SHALL park the call as today (approval of kind `change_proposal`, the HITL timeout) so the run waits, and SHALL make that approval decidable only through the change-requests queue: no member's approvals list offers it, and `POST /v1/approvals/{id}/decide` SHALL answer 403 "An org admin decides this in Change requests." for every caller.
 Proves: a-task-only-site-is-allowed-by-an-org-admin-for-this-task (member's approvals decide gets 403; member's change-requests decide gets 404).
@@ -116,39 +116,39 @@ Status: pending
 
 **GN-R60.** WHEN a caller with `users:admin` approves a pending task-only row through `POST /v1/change-requests/{id}/decide` while its run's approval is still open, THE SYSTEM SHALL, after claiming the row: insert (`session_id`, `host`, `decided_by`, `created_at`) into `session_egress_allows` (`UNIQUE(session_id, host)`), set the row `approved`, write no agent permission or draft, settle the parked approval with the host answer `{"outcome": "allowed_for_task", "change": "ALLOW_HOST", "target": "<host>", "note": "An org admin allowed this site until the task ends. Try it again now."}` and resume the run; a caller without `users:admin` SHALL get 404, as today.
 Proves: a-task-only-site-is-allowed-by-an-org-admin-for-this-task (tool result contains `allowed_for_task`; then `egress.decided` ALLOW for the host); unit test `approving_a_task_row_writes_no_draft`.
-Status: pending
+Status: met
 
 **GN-R61.** WHEN an org admin refuses a task-only row, THE SYSTEM SHALL set it `refused`, write no allow, settle the parked approval with today's refused answer and resume the run; the 24-hour cooldown for the same host in the thread (`PROPOSAL_COOLDOWN_SECS`) SHALL apply as today.
 Proves: unit test `refusing_a_task_row_allows_nothing_and_starts_the_cooldown`.
-Status: pending
+Status: met
 
 **GN-R62.** WHEN the egress gate asks `SessionEgressAuthorizer::authorize` about a host (guest proxy on ports 54 and 55, and host-side `web_fetch` admission), THE SYSTEM SHALL answer Allow with rule `task-only allow (org admin)` only when Cedar denied by default (deciding rule empty or `internet:*`), the session is a permissions-mode, non-app session, no App limit or switch forbids the host, and `session_egress_allows` holds that exact host for the session; the allow SHALL take effect on the next connection without restarting the session, and in every other case the answer SHALL be what it is today (an explicit deny rule, App limit, deny-all or legacy policy wins).
 Proves: a-task-only-site-is-allowed-by-an-org-admin-for-this-task (`egress.decided` for `oversize.e2e.test`: DENY before, ALLOW after with `policyId` containing "task-only allow"); an-explicit-deny-beats-a-task-only-allow (new); unit test `explicit_deny_and_app_limit_beat_a_task_allow` and `a_task_allow_is_one_exact_host` in `brokers.rs`.
-Status: pending
+Status: met
 
 **GN-R63.** WHEN a task-only allow exists, THE SYSTEM SHALL still run DNS, the platform IP floor and the pinned dial before the authorizer, so a host that resolves (or rebinds) to a protected address is refused with rule `platform ip floor`, and SHALL never let a session secret reach a host outside that secret's `allowedDestinations`.
 Proves: unit test `platform_ip_floor_runs_before_and_without_the_authorizer` (existing, `broker.rs` line 2555, still passes); unit test `a_task_allow_does_not_widen_secret_destinations` (new).
-Status: pending
+Status: met
 
 **GN-R64.** WHEN the run that asked reaches a terminal state, THE SYSTEM SHALL, in the same transaction as the terminal state, delete that run's task-only allows from `session_egress_allows` and close its pending task-only rows as `failed` with `decidedBy` empty and `decisionReason` "The task ended before an org admin answered, so nothing was allowed."; WHEN the session ends (`handle_terminate_session` reaches `TERMINATED`, or the session is `FAILED`), THE SYSTEM SHALL delete every allow of that session.
 Proves: a-task-only-ask-closes-when-the-task-ends (new); a-task-only-site-is-allowed-by-an-org-admin-for-this-task (a second run of the same agent gets DENY for the host); unit test `run_end_drops_task_allows_and_closes_pending_rows`.
-Status: pending
+Status: met
 
 **GN-R65.** WHEN vamd starts, THE SYSTEM SHALL delete the allows whose session is `TERMINATED`, `FAILED` or missing, and close any pending task-only row whose run is terminal or whose session is gone, as in GN-R64, before any session is served.
 Proves: unit test `startup_drops_allows_of_dead_sessions` in `reconcile.rs`; a-task-only-ask-closes-when-the-task-ends (`restart-vamd` step, the closed row stays closed).
-Status: pending
+Status: met
 
 **GN-R66.** WHEN an org admin decides a task-only row that is no longer `pending`, or whose parked approval is closed (timed out, stopped, run ended), THE SYSTEM SHALL answer 409 "change request '<id>' is already decided" and write no allow.
 Proves: a-task-only-ask-closes-when-the-task-ends (admin decide after the stop gets 409).
-Status: pending
+Status: met
 
 **GN-R67.** WHEN a task-only proposal is checked, THE SYSTEM SHALL apply today's limits: at most `MAX_PROPOSALS_PER_RUN` (3) proposals per run, none while the same host waits in the run or thread, none in the cooldown after a refusal, and at most `HOST_REQUESTS_PER_DAY` (10) `ALLOW_HOST` rows sent to someone per requester and agent in 24 hours, counting task-only proposals and denial-card asks together; past a limit the tool error SHALL start "propose_change: rate limited" and nothing is stored.
 Proves: proposals-stop-at-the-run-limit (existing, still passes); unit test `task_host_asks_share_the_daily_host_cap`.
-Status: pending
+Status: met
 
 **GN-R68.** WHEN a run's receipt is issued and the run had approved task-only rows, THE SYSTEM SHALL list them in the signed host tier as `taskHosts: [{"host": "<host>", "decidedBy": "<user id>"}]`, sorted by host, read from the approved `change_proposals` rows (so a dropped allow is still listed); a run with none SHALL have no `taskHosts` key, so older receipts and their digests do not change.
 Proves: a-task-only-site-is-allowed-by-an-org-admin-for-this-task (`expect: receipt` has `taskHosts.0.host` `oversize.e2e.test`); unit test `receipt_lists_task_hosts_only_when_present`.
-Status: pending
+Status: met
 
 ## Scenarios (`e2e/scenarios/`, all `needs: process`, `status: pending`)
 

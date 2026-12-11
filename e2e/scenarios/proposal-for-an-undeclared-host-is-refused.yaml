@@ -11,7 +11,7 @@ when:
   - chat: { text: "e2e-step:ask Fetch the prices", harness: { human: { proposeChange: true } } }
 then:
   - expect: { run: succeeded }
-  - expect: { thread: { role: tool, contains: "cannot be proposed" } }
+  - expect: { thread: { role: tool, contains: invalid_target } }
 guards:
   - vam:crates/vam-orchestrator/src/change_proposal.rs
   - vam:crates/vam-orchestrator/src/security.rs
@@ -19,5 +19,5 @@ mock:
   - when: { step: ask, toolName: propose_change }
     reply: { text: "That was refused." }
   - when: { step: ask, stepStart: true }
-    reply: { toolCall: { name: propose_change, args: { change: ALLOW_HOST, target: evil.example, reason: "the price list is there" } } }
+    reply: { toolCall: { name: propose_change, args: { change: ALLOW_HOST, target: printer.local, reason: "the price list is there" } } }
 status: active

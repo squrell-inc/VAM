@@ -1,0 +1,29 @@
+id: a-task-only-ask-closes-when-the-task-ends
+title: A task-only ask still waiting when its task is stopped closes as failed and allows nothing
+description: >
+  The agent proposes a site and the run waits. The member stops the task. The admin's row for it is failed with a host reason, deciding it is answered 409, and after vamd restarts the row is still failed.
+tags: [approval, egress, members]
+needs: process
+given:
+  - { piece: org-admin, as: admin }
+  - { piece: org-member, as: member }
+  - agent-with-shell-and-no-internet
+when:
+  - chat: { text: "e2e-step:ask Fetch the vendor portal", as: member, harness: { human: { proposeChange: true } } }
+  - expect: { approval: pending, tool: propose_change }
+  - identity-request: { as: admin, credential: key, method: get, path: /v1/change-requests, status: 200, contains: "for this task only", remember: { field: requests.0.id, as: crq } }
+  - stop: { of: 0 }
+  - identity-request: { as: admin, credential: key, method: get, path: "/v1/change-requests?state=all", status: 200, fields: { requests.0.state: failed, requests.0.decidedBy: "", requests.0.decisionReason: "The task ended before an org admin answered, so nothing was allowed." } }
+  - identity-request: { as: admin, credential: key, method: post, path: "/v1/change-requests/{{crq}}/decide", status: 409, body: { decision: approve } }
+  - restart-vamd: {}
+then:
+  - identity-request: { as: admin, credential: key, method: get, path: "/v1/change-requests?state=all", status: 200, fields: { requests.0.state: failed } }
+  - identity-request: { as: admin, credential: key, method: post, path: "/v1/change-requests/{{crq}}/decide", status: 409, body: { decision: approve } }
+guards:
+  - vam:crates/vam-orchestrator/src/change_proposal.rs
+  - vam:crates/vam-orchestrator/src/catalog.rs
+  - vam:crates/vam-orchestrator/src/reconcile.rs
+mock:
+  - when: { step: ask, stepStart: true }
+    reply: { toolCall: { name: propose_change, args: { change: ALLOW_HOST, target: oversize.e2e.test, reason: "the vendor portal holds the price list" } } }
+status: active

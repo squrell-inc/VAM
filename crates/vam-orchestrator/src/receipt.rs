@@ -407,6 +407,9 @@ pub struct Input {
     pub pages: Vec<Value>,
     /// The app calls the owner made into this run's session, reported by the guest (AP-R24).
     pub app_calls: Vec<Value>,
+    /// The sites an org admin allowed for this run only, `{host, decidedBy}` sorted by host
+    /// (GN-R68). Empty for almost every run.
+    pub task_hosts: Vec<Value>,
 }
 
 // ---- gather -------------------------------------------------------------------------------
@@ -553,7 +556,18 @@ pub fn gather(
         memory: crate::memory_tool::receipt_facts(store, run_id)?,
         pages: crate::page_publish::receipt_lines(store, run_id),
         app_calls: crate::app_call::receipt_lines(store, run_id),
+        task_hosts: task_host_lines(store, run_id),
     })
+}
+
+/// The approved task-only rows of the run, read from `change_proposals` so a dropped allow is still
+/// listed (GN-R68).
+fn task_host_lines(store: &SqliteWorkflowStore, run_id: &str) -> Vec<Value> {
+    store
+        .task_hosts_for_run(run_id)
+        .into_iter()
+        .map(|(host, decided_by)| json!({"host": host, "decidedBy": decided_by}))
+        .collect()
 }
 
 // ---- build --------------------------------------------------------------------------------
@@ -1146,6 +1160,11 @@ pub fn build(input: &Input) -> Result<(Value, Value), OrchestratorError> {
     if !input.app_calls.is_empty() {
         r.insert("appCalls".into(), json!({ "lines": input.app_calls }));
     }
+    // GN-R68: the sites an org admin allowed for this run only; absent with none, so an older
+    // receipt and its digest do not change.
+    if !input.task_hosts.is_empty() {
+        r.insert("taskHosts".into(), Value::Array(input.task_hosts.clone()));
+    }
     put(&mut r, "startedAt", input.facts.created_at.map(Value::from));
     put(&mut r, "endedAt", input.facts.ended_at.map(Value::from));
 
@@ -1585,6 +1604,7 @@ mod tests {
             memory: MemoryFacts::default(),
             pages: vec![],
             app_calls: vec![],
+            task_hosts: vec![],
         }
     }
 
@@ -1607,6 +1627,59 @@ mod tests {
             cache_write_tokens: write,
             cache_reported_calls: reported,
         }
+    }
+
+    #[test]
+    fn receipt_lists_task_hosts_only_when_present() {
+        let (plain, _) = build(&input()).unwrap();
+        assert!(plain.get("taskHosts").is_none());
+        let mut i = input();
+        i.task_hosts = vec![
+            json!({"host": "a.vendor.com", "decidedBy": "admin"}),
+            json!({"host": "b.vendor.com", "decidedBy": "admin"}),
+        ];
+        let (r, _) = build(&i).unwrap();
+        assert_eq!(
+            r["taskHosts"],
+            json!([
+                {"host": "a.vendor.com", "decidedBy": "admin"},
+                {"host": "b.vendor.com", "decidedBy": "admin"}
+            ])
+        );
+        // Everything else is unchanged, so an older receipt and its digest do not move.
+        let mut without = r.clone();
+        without.as_object_mut().unwrap().remove("taskHosts");
+        assert_eq!(without, plain);
+    }
+
+    #[test]
+    fn the_store_reads_task_hosts_sorted_from_approved_rows() {
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        {
+            let c = store.connection.lock().unwrap();
+            for (id, host, state) in [
+                ("p1", "b.vendor.com", "approved"),
+                ("p2", "a.vendor.com", "approved"),
+                ("p3", "c.vendor.com", "refused"),
+            ] {
+                c.execute(
+                    "INSERT INTO change_proposals (proposal_id, run_id, change, target, state,
+                        requester_user_id, routed_to, created_at, scope, decided_by)
+                     VALUES (?1, 'run-1', 'ALLOW_HOST', ?2, ?3, 'u1', 'org_admin', 1, 'task', 'admin')",
+                    params![id, host, state],
+                )
+                .unwrap();
+            }
+        }
+        let lines = task_host_lines(&store, "run-1");
+        assert_eq!(
+            lines,
+            vec![
+                json!({"host": "a.vendor.com", "decidedBy": "admin"}),
+                json!({"host": "b.vendor.com", "decidedBy": "admin"})
+            ]
+        );
+        assert!(task_host_lines(&store, "run-2").is_empty());
     }
 
     #[test]

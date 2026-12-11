@@ -1714,7 +1714,7 @@ fn propose_change_refuses_a_target_the_agent_does_not_declare() {
         json!({"human": {"proposeChange": true}}),
     );
     for (change, target) in [
-        ("ALLOW_HOST", "evil.example"),
+        ("ALLOW_HOST", "printer.local"),
         ("ALLOW_TOOL", "no_such_tool"),
         ("ALLOW_TOOL", "propose_change"),
         ("SET_SECRET", "ANY_SECRET"),
@@ -1789,6 +1789,7 @@ fn the_run_cap_and_the_refusal_cooldown_are_enforced_from_stored_rows() {
         change: "ALLOW_HOST".into(),
         target: target.into(),
         reason: String::new(),
+        scope: "lasting".into(),
         card: json!({}),
     };
     let now = 1_000_000;
@@ -1971,6 +1972,7 @@ fn guided_changes_are_approved_without_a_write_and_enabling_needs_an_admin() {
             change: change.into(),
             target: "x".into(),
             reason: String::new(),
+            scope: "lasting".into(),
             card: json!({}),
         };
         fx.store

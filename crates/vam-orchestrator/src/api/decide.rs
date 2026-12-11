@@ -79,6 +79,13 @@ pub async fn decide_as(
         ));
     }
     let decision = input.decision;
+    // A site for one task is decided only in Change requests, by an org admin, whoever asks here
+    // (GN-R59).
+    if state.store.is_task_proposal(&request_id.urn) {
+        return Err(OrchestratorError::PermissionDenied(
+            "An org admin decides this in Change requests.".into(),
+        ));
+    }
     if !caller.allow_remember {
         if let Ok(pending) = state
             .store
@@ -165,6 +172,18 @@ pub async fn decide_as(
             .replace_stored_answer(&request_id.urn, &outcome.to_string())?;
         stored = state.store.get_approval(&request_id.urn)?;
     }
+    after_decision(state, record, decision, stored, stored_kind)
+}
+
+/// Everything after a decision is recorded: which decisions resume the parked run, the one resume
+/// it owns, and the background dispatch. Shared by [`decide_as`] and [`decide_task_park`].
+fn after_decision(
+    state: &AppState,
+    record: ApprovalRecord,
+    decision: &'static str,
+    stored: StoredApproval,
+    stored_kind: String,
+) -> Result<Decided, OrchestratorError> {
     let is_gate = stored_kind == crate::hitl::APPROVAL_KIND_GATE;
     // An outside action's approval belongs to no parked run: it may be recorded under a
     // person's live run, and that run must never be resumed by it (OA-R21, OA-R31).
@@ -273,4 +292,86 @@ pub async fn decide_as(
     });
 
     Ok(Decided { record, stored })
+}
+
+/// Settles the parked approval of a task-only proposal on behalf of the org admin who decided its
+/// row in Change requests (GN-R60, GN-R61). `admin` is the authenticated decider; the approval's
+/// owner (the member who ran the task) is only the key the store looks the approval up by, and the
+/// decision is recorded as the admin's. `allow_written` is whether the host wrote the allow.
+/// Nothing is written to any agent permission.
+pub async fn decide_task_park(
+    state: &AppState,
+    admin: &DeciderCaller,
+    request_id: &str,
+    approve: bool,
+    reason: &str,
+) -> Result<Decided, OrchestratorError> {
+    let owner = state.store.approval_owner_user_id(request_id)?;
+    let id = ResourceId {
+        urn: request_id.to_string(),
+    };
+    let token_id = ResourceId {
+        urn: format!("urn:vam:token:local.vam.dev/acme/{}", uuid_like()),
+    };
+    let decision: &'static str = if approve { "SUBMITTED" } else { "REJECTED" };
+    let response_json =
+        serde_json::json!({ "decision": if approve { "approve" } else { "refuse" } }).to_string();
+    let decided_by = crate::owner::resolved_owner(&admin.user_id).to_string();
+    let record = state.store.decide_approval_for_task_park(
+        &id,
+        &token_id,
+        decision,
+        &admin.principal,
+        &owner,
+        &decided_by,
+        if reason.is_empty() {
+            None
+        } else {
+            Some(reason)
+        },
+        Some(response_json.as_str()),
+        &admin.surface,
+    )?;
+    // The approval is decided and the run is not yet resumed (that is `after_decision`): write the
+    // allow with the row, so the run finds it on its first retry.
+    let now = crate::catalog::unix_timestamp();
+    let written = state
+        .store
+        .settle_task_row(request_id, approve, &decided_by, reason, now)
+        .unwrap_or(false);
+    let (change, target) = state
+        .store
+        .get_change_row(request_id)
+        .ok()
+        .flatten()
+        .map(|r| (r.change, r.target))
+        .unwrap_or_default();
+    let answer = if approve && written {
+        serde_json::json!({
+            "outcome": "allowed_for_task",
+            "change": change,
+            "target": target,
+            "note": "An org admin allowed this site until the task ends. Try it again now.",
+        })
+    } else if approve {
+        serde_json::json!({
+            "outcome": "failed",
+            "change": change,
+            "target": target,
+            "note": "The task ended before the site could be allowed, so nothing was changed.",
+        })
+    } else {
+        serde_json::json!({
+            "outcome": "refused",
+            "change": change,
+            "target": target,
+            "note": "A person refused this change. Do not propose it again; tell the user what you need instead.",
+        })
+    };
+    state
+        .store
+        .replace_stored_answer(request_id, &answer.to_string())?;
+    let stored = state.store.get_approval(request_id)?;
+    let kind = stored.kind.clone();
+    after_decision(state, record, decision, stored, kind)
 }

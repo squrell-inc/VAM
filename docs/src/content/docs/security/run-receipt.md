@@ -114,6 +114,7 @@ ids, agent URNs, states and digests, never a message or a reply.
 | The report run | `requestReports` | `[{childRunId, receiptDigest}]`, one per child the run reports, in the order the children ended; `receiptDigest` is left out when the child had no receipt |
 | A run that published pages | `pages` | `{lines: [{callId, pageId, version, manifestHash}]}`, one per `page_publish` call that stored a version, oldest first; absent when the run published none |
 | A run whose machine took app calls | `appCalls` | `{lines: [{callId, pageId, version, action, status, by, reportedBy, note}]}`, one per page app call the owner made while the run was live, oldest first; `by` is `owner`, `reportedBy` is `guest` and `note` reads "app call by owner, reported by the guest" (the host records the call, the guest ran it and reported its result); never the input; absent when the run took none |
+| A run that an org admin allowed a site for, for this task only | `taskHosts` | `[{host, decidedBy}]`, sorted by host, one per approved task-only site (read from the approved change requests, so a dropped allow is still listed); absent when the run had none |
 
 ## The harness line
 
