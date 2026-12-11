@@ -467,6 +467,7 @@ pub fn resolve_harness(spec: &mut RunSpec) -> Result<(), OrchestratorError> {
             )
         }
     };
+    let overrides = with_effective_escalate(overrides, &inputs);
     let record = vam_spec::harness::Harness::resolve(&overrides)
         .and_then(|resolved| vam_spec::harness::Harness::record(&resolved));
     let stored = match record {
@@ -484,6 +485,37 @@ pub fn resolve_harness(spec: &mut RunSpec) -> Result<(), OrchestratorError> {
     );
     spec.inputs = Some(inputs);
     Ok(())
+}
+
+/// `loop.escalate` follows the run's advisor (judge-advisor JA-R14): with an advisor in the
+/// host-written `inputs.model_roles` and no `loop.escalate` key from the caller it is on; with no
+/// advisor it is off whatever the caller sent. Stored in the run's record, so the receipt shows it.
+fn with_effective_escalate(
+    mut overrides: serde_json::Value,
+    inputs: &prost_types::Struct,
+) -> serde_json::Value {
+    let has_advisor = inputs
+        .fields
+        .get(crate::allowed_models::INPUT_MODEL_ROLES)
+        .and_then(|v| match &v.kind {
+            Some(Kind::StructValue(s)) => s.fields.get("advisor"),
+            _ => None,
+        })
+        .is_some_and(|v| matches!(&v.kind, Some(Kind::StringValue(s)) if !s.trim().is_empty()));
+    let serde_json::Value::Object(map) = &mut overrides else {
+        return overrides;
+    };
+    let lp = map
+        .entry("loop")
+        .or_insert_with(|| serde_json::Value::Object(Default::default()));
+    if let serde_json::Value::Object(lp) = lp {
+        if !has_advisor {
+            lp.insert("escalate".into(), serde_json::Value::Bool(false));
+        } else if !lp.contains_key("escalate") {
+            lp.insert("escalate".into(), serde_json::Value::Bool(true));
+        }
+    }
+    overrides
 }
 
 fn caller_max_iterations(inputs: &prost_types::Struct) -> Option<i32> {

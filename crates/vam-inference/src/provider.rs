@@ -832,6 +832,10 @@ impl InferenceProvider for OpenAiProvider {
 
         let endpoint = catalog_entry.endpoint.clone();
 
+        // No deferred loading here: the model is offered the tools it saw under TS1, and no
+        // reference goes on the wire (TS-R18).
+        let request = vam_spec::tool_defer::render_request(request);
+
         // OpenAI-compatible APIs reject '.' and names over 64 characters. Send a
         // wire name and map tool calls back to the guest name before they leave.
         let api_to_canonical = wire_to_canonical_names(&request.tools);
@@ -1244,6 +1248,17 @@ pub(crate) fn build_openai_body_with(
                 })
                 .collect();
             val_msg["tool_calls"] = serde_json::json!(tcs);
+        } else if msg.role == "user" && !msg.images.is_empty() {
+            // Only the host's document reader call puts a part on a user message (JA-R31); a
+            // guest's never reaches here (RA-R24 refuses it).
+            let mut parts = vec![serde_json::json!({ "type": "text", "text": msg.content })];
+            parts.extend(msg.images.iter().map(|part| {
+                serde_json::json!({
+                    "type": "image_url",
+                    "image_url": { "url": image_data_url(part) },
+                })
+            }));
+            val_msg["content"] = serde_json::Value::Array(parts);
         } else if msg.role == "tool" {
             val_msg["tool_call_id"] = serde_json::json!(msg.tool_call_id);
             pending_images.extend(msg.images.iter().map(|part| {
@@ -1488,6 +1503,32 @@ fn build_anthropic_body_with(
         messages.push(serde_json::json!({ "role": role, "content": blocks }));
     }
 
+    /// Adds a tool result to the user turn, then `after` (blocks of text that belong with it).
+    /// Every `tool_result` of the turn comes first, then the other blocks, in message order
+    /// (TS-R17): the result goes after the results already there, the extra blocks at the end.
+    fn push_tool_result(
+        messages: &mut Vec<serde_json::Value>,
+        result: serde_json::Value,
+        after: Vec<serde_json::Value>,
+    ) {
+        if let Some(last) = messages.last_mut() {
+            if last["role"] == "user" {
+                if let Some(content) = last["content"].as_array_mut() {
+                    let at = content
+                        .iter()
+                        .take_while(|b| b["type"] == "tool_result")
+                        .count();
+                    content.insert(at, result);
+                    content.extend(after);
+                    return;
+                }
+            }
+        }
+        let mut content = vec![result];
+        content.extend(after);
+        messages.push(serde_json::json!({ "role": "user", "content": content }));
+    }
+
     for (msg_index, msg) in request
         .messages
         .iter()
@@ -1528,6 +1569,45 @@ fn build_anthropic_body_with(
                 }
                 push_blocks(&mut messages, "assistant", blocks);
             }
+            "tool" if !msg.tool_references.is_empty() => {
+                // Tool search (TS2): the result is the references alone; the answer text (and
+                // any image) follows as blocks after every result of the turn.
+                let content: Vec<serde_json::Value> = msg
+                    .tool_references
+                    .iter()
+                    .map(|name| {
+                        serde_json::json!({
+                            "type": "tool_reference",
+                            "tool_name": provider_wire_tool_name(name),
+                        })
+                    })
+                    .collect();
+                let mut block = serde_json::json!({
+                    "type": "tool_result",
+                    "tool_use_id": msg.tool_call_id,
+                    "content": content,
+                });
+                // A held-back tool called directly and then refused still loads (TS-R9): its
+                // result stays marked as an error, as the plain branch marks it.
+                if tool_result_is_error(&msg.content) {
+                    block["is_error"] = serde_json::json!(true);
+                }
+                let mut after = Vec::new();
+                if !msg.content.trim().is_empty() {
+                    after.push(serde_json::json!({ "type": "text", "text": msg.content }));
+                }
+                after.extend(msg.images.iter().map(|part| {
+                    serde_json::json!({
+                        "type": "image",
+                        "source": {
+                            "type": "base64",
+                            "media_type": part.media_type,
+                            "data": base64::engine::general_purpose::STANDARD.encode(&part.data),
+                        },
+                    })
+                }));
+                push_tool_result(&mut messages, block, after);
+            }
             "tool" => {
                 // Image parts follow the text inside the result (read-anything RA-R28).
                 let content = if msg.images.is_empty() {
@@ -1555,15 +1635,27 @@ fn build_anthropic_body_with(
                 if tool_result_is_error(&msg.content) {
                     block["is_error"] = serde_json::json!(true);
                 }
-                // Consecutive results join one user message, in call order.
-                push_blocks(&mut messages, "user", vec![block]);
+                // Consecutive results join one user message, in call order, results first.
+                push_tool_result(&mut messages, block, Vec::new());
             }
             _ => {
-                let blocks = if msg.content.trim().is_empty() {
+                let mut blocks = if msg.content.trim().is_empty() {
                     vec![]
                 } else {
                     vec![serde_json::json!({ "type": "text", "text": msg.content })]
                 };
+                // Only the host's document reader call puts a part on a user message (JA-R31);
+                // a guest's never reaches here (RA-R24 refuses it).
+                blocks.extend(msg.images.iter().map(|part| {
+                    serde_json::json!({
+                        "type": "image",
+                        "source": {
+                            "type": "base64",
+                            "media_type": part.media_type,
+                            "data": base64::engine::general_purpose::STANDARD.encode(&part.data),
+                        },
+                    })
+                }));
                 push_blocks(&mut messages, "user", blocks);
             }
         }
@@ -1613,17 +1705,23 @@ fn build_anthropic_body_with(
             .tools
             .iter()
             .map(|tool| {
-                serde_json::json!({
+                let mut value = serde_json::json!({
                     "name": provider_wire_tool_name(&tool.name),
                     "description": tool.description,
                     "input_schema": tool_parameters_schema(&tool.input_schema_json),
-                })
+                });
+                if tool.deferred {
+                    // Held back by tool search (TS2): kept out of the prompt until a result
+                    // references it. A deferred tool never carries `cache_control`.
+                    value["defer_loading"] = serde_json::json!(true);
+                }
+                value
             })
             .collect();
         if explicit && system_texts.is_empty() {
-            // No system block: the static marker goes on the last tool.
-            if let Some(last) = tools.last_mut() {
-                last["cache_control"] = cache_marker(plan.static_ttl);
+            // No system block: the static marker goes on the last tool that is not deferred.
+            if let Some(index) = request.tools.iter().rposition(|t| !t.deferred) {
+                tools[index]["cache_control"] = cache_marker(plan.static_ttl);
             }
         }
         body["tools"] = serde_json::json!(tools);
@@ -1995,6 +2093,17 @@ impl AnthropicStreamState {
     }
 }
 
+/// Which field a 400 pointed at, and so which retry was sent.
+#[derive(Clone, Copy)]
+enum Retry {
+    /// Deferred tools (TS-R19): the request rendered as for the other providers.
+    Defer,
+    /// The thinking binding fields (HB-R34).
+    Binding,
+    /// The cache fields.
+    Cache,
+}
+
 #[derive(Debug, Clone)]
 pub struct AnthropicProvider {
     client: reqwest::Client,
@@ -2072,6 +2181,30 @@ impl InferenceProvider for AnthropicProvider {
         // Same wire alias as OpenAI: names over 64 characters are not sent raw.
         let wire_to_canonical = wire_to_canonical_names(&request.tools);
         let claude = wire.plan.claude;
+        // Deferred tools (TS2): sent with `defer_loading` unless this model refused them before;
+        // then the request is rendered as for every other provider (TS-R19). `defer_retry` is the
+        // one retry of a request that was sent deferred.
+        let has_deferred = vam_spec::tool_defer::has_deferred(&request.tools);
+        let deferring = has_deferred
+            && !crate::defer::is_defer_downgraded(
+                &catalog_entry.provider,
+                &catalog_entry.model_name,
+            );
+        let rendered = has_deferred.then(|| vam_spec::tool_defer::render_request(request.clone()));
+        let defer_retry = deferring.then(|| {
+            build_anthropic_body_with(
+                rendered.as_ref().unwrap_or(&request),
+                &catalog_entry.model_name,
+                plan,
+                catalog_entry.max_output_tokens,
+                wire,
+            )
+        });
+        let request = if has_deferred && !deferring {
+            rendered.unwrap_or(request)
+        } else {
+            request
+        };
         let body = build_anthropic_body_with(
             &request,
             &catalog_entry.model_name,
@@ -2150,17 +2283,24 @@ impl InferenceProvider for AnthropicProvider {
             // A 400 that names the binding fields (one retry without them, remembered per model)
             // or a cache field (one retry without cache fields).
             let mut downgraded = false;
-            if resp.status().as_u16() == 400 && (claude || fallback_body.is_some()) {
+            if resp.status().as_u16() == 400
+                && (claude || fallback_body.is_some() || defer_retry.is_some())
+            {
                 let text = resp.text().await.unwrap_or_default();
                 let text = text.replace(key.expose_secret(), "***");
-                let retry_body = match (&binding_free, &fallback_body) {
-                    (Some(plain), _) if is_binding_related_error(&text) => {
-                        Some((plain, &plain_headers, true))
+                let retry_body = match (&binding_free, &fallback_body, &defer_retry) {
+                    (_, _, Some(rendered)) if crate::defer::is_defer_related_error(&text) => {
+                        Some((rendered, &headers, Retry::Defer))
                     }
-                    (_, Some(fb)) if is_cache_related_error(&text) => Some((fb, &headers, false)),
+                    (Some(plain), _, _) if is_binding_related_error(&text) => {
+                        Some((plain, &plain_headers, Retry::Binding))
+                    }
+                    (_, Some(fb), _) if is_cache_related_error(&text) => {
+                        Some((fb, &headers, Retry::Cache))
+                    }
                     _ => None,
                 };
-                let Some((retry_body, retry_headers, binding)) = retry_body else {
+                let Some((retry_body, retry_headers, kind)) = retry_body else {
                     let _ = tx
                         .send(Err(VamInferenceError::ProviderError {
                             provider: "anthropic".to_string(),
@@ -2186,11 +2326,19 @@ impl InferenceProvider for AnthropicProvider {
                 };
                 // Remembered only when the retry is accepted.
                 if resp.status().is_success() {
-                    if binding {
-                        note_binding_downgrade(&cache_scope.0, &cache_scope.1, &text);
-                        downgraded = true;
-                    } else {
-                        note_downgrade(&cache_scope.0, &cache_scope.1, &text);
+                    match kind {
+                        Retry::Binding => {
+                            note_binding_downgrade(&cache_scope.0, &cache_scope.1, &text);
+                            downgraded = true;
+                        }
+                        Retry::Cache => note_downgrade(&cache_scope.0, &cache_scope.1, &text),
+                        Retry::Defer => {
+                            crate::defer::note_defer_downgrade(
+                                &cache_scope.0,
+                                &cache_scope.1,
+                                &text,
+                            );
+                        }
                     }
                 }
             }
@@ -2277,6 +2425,7 @@ mod tests {
                 tool_calls: vec![],
                 tool_call_id: String::new(),
                 images: Vec::new(),
+                tool_references: Vec::new(),
             }],
             tools: vec![],
             context_hint: None,
@@ -2338,6 +2487,7 @@ mod tests {
             tool_calls: vec![],
             tool_call_id: String::new(),
             images: Vec::new(),
+            tool_references: Vec::new(),
         }
     }
 
@@ -2806,6 +2956,7 @@ mod tests {
             tool_calls: vec![],
             tool_call_id: String::new(),
             images: Vec::new(),
+            tool_references: Vec::new(),
         }
     }
 
@@ -4653,5 +4804,441 @@ data: [DONE]\n\n"
             ..entry
         };
         assert!(crate::wire::plan_wire(&other, &adapter, true).claude);
+    }
+
+    // ---- deferred tools (tool search TS2) ----
+
+    fn deferred_tool(name: &str) -> ToolSpec {
+        ToolSpec {
+            deferred: true,
+            ..named_tool(name)
+        }
+    }
+
+    fn find_tools_call(id: &str) -> vam_spec::v1::ChatMessage {
+        let mut call = msg("assistant", "");
+        call.tool_calls = vec![ToolCall {
+            id: id.to_string(),
+            name: "find_tools".to_string(),
+            arguments: r#"{"query":"invoice"}"#.to_string(),
+        }];
+        call
+    }
+
+    fn loaded_result(id: &str, text: &str, refs: &[&str]) -> vam_spec::v1::ChatMessage {
+        let mut result = msg("tool", text);
+        result.tool_call_id = id.to_string();
+        result.tool_references = refs.iter().map(|r| r.to_string()).collect();
+        result
+    }
+
+    /// The guest's request before a load: two plain tools, then three held-back ones.
+    fn before_load() -> InferenceRequest {
+        InferenceRequest {
+            model_preference: None,
+            messages: vec![
+                msg("system", "You are an agent."),
+                msg("system", "Run notes."),
+                msg("user", "find the invoice"),
+            ],
+            tools: vec![
+                named_tool("read_file"),
+                named_tool("find_tools"),
+                deferred_tool("box.get_invoice"),
+                deferred_tool("box.list_customers"),
+                deferred_tool("box__list_refunds"),
+            ],
+            context_hint: None,
+        }
+    }
+
+    /// The same request after `find_tools` loaded one tool: only the messages grew.
+    fn after_load() -> InferenceRequest {
+        let mut request = before_load();
+        request.messages.push(find_tools_call("toolu_1"));
+        request.messages.push(loaded_result(
+            "toolu_1",
+            "box.get_invoice: Read one invoice\nNow available. Call them directly.",
+            &["box.get_invoice"],
+        ));
+        request
+    }
+
+    #[test]
+    fn anthropic_body_defers_held_back_tools() {
+        let body = build_anthropic_body(&before_load(), "m", &CachePlan::implicit());
+        let tools = body["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 5);
+        for (tool, deferred) in tools.iter().zip([false, false, true, true, true]) {
+            assert_eq!(
+                tool.get("defer_loading").is_some_and(|v| v == true),
+                deferred,
+                "{tool}"
+            );
+            assert!(deferred || tool.get("defer_loading").is_none());
+        }
+        // Names go through the same wire alias as tool definitions everywhere.
+        assert_eq!(tools[2]["name"], provider_wire_tool_name("box.get_invoice"));
+        assert_ne!(tools[2]["name"], "box.get_invoice");
+    }
+
+    #[test]
+    fn anthropic_tool_result_carries_tool_references() {
+        let body = build_anthropic_body(&after_load(), "m", &CachePlan::implicit());
+        let messages = body["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 3);
+        assert_eq!(messages[2]["role"], "user");
+        let blocks = messages[2]["content"].as_array().unwrap();
+        assert_eq!(blocks.len(), 2);
+        // The result is the references alone, each name through the wire alias ...
+        assert_eq!(blocks[0]["type"], "tool_result");
+        assert_eq!(blocks[0]["tool_use_id"], "toolu_1");
+        assert_eq!(
+            blocks[0]["content"],
+            serde_json::json!([{
+                "type": "tool_reference",
+                "tool_name": provider_wire_tool_name("box.get_invoice"),
+            }])
+        );
+        // ... and the answer text is a text block right after it.
+        assert_eq!(blocks[1]["type"], "text");
+        assert!(blocks[1]["text"]
+            .as_str()
+            .unwrap()
+            .ends_with("Call them directly."));
+    }
+
+    #[test]
+    fn a_refused_result_with_references_stays_an_error() {
+        let mut request = before_load();
+        let mut calls = msg("assistant", "");
+        calls.tool_calls.push(ToolCall {
+            id: "t1".to_string(),
+            name: "box.get_invoice".to_string(),
+            arguments: "{}".to_string(),
+        });
+        request.messages.push(calls);
+        request.messages.push(loaded_result(
+            "t1",
+            "Error: Tool 'box.get_invoice' was denied",
+            &["box.get_invoice"],
+        ));
+        let body = build_anthropic_body(&request, "m", &CachePlan::implicit());
+        let blocks = body["messages"][2]["content"].as_array().unwrap();
+        assert_eq!(blocks[0]["type"], "tool_result");
+        assert_eq!(blocks[0]["is_error"], true);
+        // A successful load is not marked.
+        let ok = build_anthropic_body(&after_load(), "m", &CachePlan::implicit());
+        assert!(ok["messages"][2]["content"][0].get("is_error").is_none());
+    }
+
+    #[test]
+    fn parallel_results_put_text_after_all_results() {
+        let mut request = before_load();
+        let mut calls = msg("assistant", "");
+        for id in ["t1", "t2", "t3"] {
+            calls.tool_calls.push(ToolCall {
+                id: id.to_string(),
+                name: "find_tools".to_string(),
+                arguments: "{}".to_string(),
+            });
+        }
+        request.messages.push(calls);
+        request
+            .messages
+            .push(loaded_result("t1", "first answer", &["box.get_invoice"]));
+        request
+            .messages
+            .push(loaded_result("t2", "plain answer", &[]));
+        request.messages.push(loaded_result(
+            "t3",
+            "third answer",
+            &["box.list_customers", "box__list_refunds"],
+        ));
+        request.messages.push(msg("user", "steer"));
+        let body = build_anthropic_body(&request, "m", &CachePlan::implicit());
+        let blocks = body["messages"][2]["content"].as_array().unwrap();
+        let kinds: Vec<(&str, String)> = blocks
+            .iter()
+            .map(|b| {
+                let id = b["tool_use_id"]
+                    .as_str()
+                    .or_else(|| b["text"].as_str())
+                    .unwrap_or_default();
+                (b["type"].as_str().unwrap(), id.to_string())
+            })
+            .collect();
+        // Every tool_result first, in call order; then the texts in message order; then the
+        // user text that followed.
+        assert_eq!(
+            kinds,
+            [
+                ("tool_result", "t1".to_string()),
+                ("tool_result", "t2".to_string()),
+                ("tool_result", "t3".to_string()),
+                ("text", "first answer".to_string()),
+                ("text", "third answer".to_string()),
+                ("text", "steer".to_string()),
+            ]
+        );
+        // The plain result keeps its text inside, as before.
+        assert_eq!(blocks[1]["content"], "plain answer");
+        assert_eq!(blocks[2]["content"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn deferred_tools_never_carry_a_cache_mark() {
+        let entry = explicit_long();
+        for with_system in [true, false] {
+            let mut request = after_load();
+            if !with_system {
+                request.messages.retain(|m| m.role != "system");
+            }
+            let body = build_anthropic_body(&request, "m", &plan_for(&entry));
+            let tools = body["tools"].as_array().unwrap();
+            for tool in tools {
+                if tool.get("defer_loading").is_some() {
+                    assert!(tool.get("cache_control").is_none(), "{tool}");
+                }
+            }
+            // With no system block the static mark sits on the last tool that is not deferred.
+            assert_eq!(
+                tools[1].get("cache_control").is_some(),
+                !with_system,
+                "{with_system}"
+            );
+            assert!(count_markers(&body) <= 4);
+        }
+        // All of it deferred but one: that one carries the mark.
+        let mut request = before_load();
+        request.messages.retain(|m| m.role != "system");
+        request.tools.remove(0);
+        let body = build_anthropic_body(&request, "m", &plan_for(&entry));
+        let marked: Vec<&str> = body["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|t| t.get("cache_control").is_some())
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(marked, ["find_tools"].map(provider_wire_tool_name));
+    }
+
+    #[test]
+    fn tools_and_system_stay_byte_identical_across_a_load() {
+        let entry = explicit_long();
+        let first = build_anthropic_body(&before_load(), "m", &plan_for(&entry));
+        let second = build_anthropic_body(&after_load(), "m", &plan_for(&entry));
+        assert_eq!(first["tools"].to_string(), second["tools"].to_string());
+        assert_eq!(first["system"].to_string(), second["system"].to_string());
+        // The load added messages only.
+        assert_eq!(first["messages"].as_array().unwrap().len(), 1);
+        assert_eq!(second["messages"].as_array().unwrap().len(), 3);
+        assert!(!first.to_string().contains("tool_reference"));
+        assert!(second.to_string().contains("tool_reference"));
+    }
+
+    #[test]
+    fn old_requests_render_unchanged() {
+        // A request from a guest that sets neither field, as the bodies looked before TS2.
+        let mut request = two_turn_request();
+        request.tools.truncate(1);
+        let anthropic = build_anthropic_body(&request, "m", &CachePlan::implicit());
+        assert_eq!(
+            anthropic["tools"].to_string(),
+            r#"[{"name":"echo_ping","description":"long tool","input_schema":{"type":"object"}}]"#
+        );
+        assert_eq!(
+            anthropic["messages"].to_string(),
+            r#"[{"role":"user","content":[{"type":"text","text":"ping please"}]},{"role":"assistant","content":[{"type":"text","text":"Checking."},{"type":"tool_use","id":"toolu_1","name":"echo_ping","input":{"a":1}},{"type":"tool_use","id":"toolu_2","name":"read_file","input":{}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"pong"},{"type":"tool_result","tool_use_id":"toolu_2","content":"Error: no such file","is_error":true},{"type":"text","text":"Continue."}]}]"#
+        );
+        assert!(!anthropic.to_string().contains("defer_loading"));
+        assert!(!anthropic.to_string().contains("tool_reference"));
+        // The same request through the shared renderer is the request itself.
+        let again = vam_spec::tool_defer::render_request(request.clone());
+        assert_eq!(again, request);
+        let entry = catalog("openai", "http://127.0.0.1:1");
+        assert_eq!(
+            build_openai_body(&again, &entry, &CachePlan::implicit()),
+            build_openai_body(&request, &entry, &CachePlan::implicit())
+        );
+    }
+
+    fn tool_names_in(body: &serde_json::Value) -> Vec<String> {
+        body["tools"]
+            .as_array()
+            .map(|tools| {
+                tools
+                    .iter()
+                    .map(|t| {
+                        t["function"]["name"]
+                            .as_str()
+                            .or_else(|| t["name"].as_str())
+                            .unwrap_or_default()
+                            .to_string()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    #[tokio::test]
+    async fn other_providers_render_the_ts1_list() {
+        // Before a load: the plain tools only. After it: the loaded tool follows them. Never a
+        // deferred field or a reference on the wire.
+        for (request, want) in [
+            (before_load(), vec!["read_file", "find_tools"]),
+            (
+                after_load(),
+                vec!["read_file", "find_tools", "box.get_invoice"],
+            ),
+        ] {
+            let (port, mut bodies) = serve_sequence(vec![sse_ok()]).await;
+            let provider = OpenAiProvider::new().with_retry_policy(fast_retry());
+            let mut rx = provider
+                .infer(
+                    request,
+                    catalog("openrouter", &format!("http://127.0.0.1:{port}")),
+                    Some(SecretString::new("key".to_string())),
+                    &CachePlan::implicit(),
+                )
+                .await
+                .unwrap();
+            assert!(drain(&mut rx).await);
+            let text = String::from_utf8(bodies.recv().await.unwrap()).unwrap();
+            let body: serde_json::Value = serde_json::from_str(&text).unwrap();
+            let want: Vec<String> = want.iter().map(|n| provider_wire_tool_name(n)).collect();
+            assert_eq!(tool_names_in(&body), want);
+            assert!(!text.contains("tool_reference") && !text.contains("defer_loading"));
+        }
+    }
+
+    fn defer_400() -> String {
+        http_response(
+            "400 Bad Request",
+            "application/json",
+            r#"{"error":{"message":"tools.2.defer_loading: Extra inputs are not permitted"}}"#,
+        )
+    }
+
+    fn deferral_entry(model: &str) -> ModelCatalogEntry {
+        let mut entry = entry_with("anthropic", CacheMode::Implicit, CacheRetention::Long);
+        entry.model_name = model.to_string();
+        entry
+    }
+
+    async fn ask_anthropic(
+        mut entry: ModelCatalogEntry,
+        port: u16,
+        request: InferenceRequest,
+    ) -> bool {
+        entry.endpoint = format!("http://127.0.0.1:{port}");
+        let provider = AnthropicProvider::new().with_retry_policy(fast_retry());
+        let mut rx = provider
+            .infer(
+                request,
+                entry,
+                Some(SecretString::new("key".to_string())),
+                &CachePlan::implicit(),
+            )
+            .await
+            .unwrap();
+        drain(&mut rx).await
+    }
+
+    #[tokio::test]
+    async fn rejected_defer_loading_falls_back_once() {
+        let entry = deferral_entry("defer-fallback-model");
+        let (port, mut bodies) =
+            serve_sequence(vec![defer_400(), anthropic_ok(), anthropic_ok()]).await;
+        // First request: sent deferred, refused, sent again rendered as TS1 and accepted.
+        assert!(ask_anthropic(entry.clone(), port, after_load()).await);
+        let first: serde_json::Value =
+            serde_json::from_slice(&bodies.recv().await.unwrap()).unwrap();
+        let retry: serde_json::Value =
+            serde_json::from_slice(&bodies.recv().await.unwrap()).unwrap();
+        assert!(first.to_string().contains("defer_loading"));
+        assert!(first.to_string().contains("tool_reference"));
+        let retry_text = retry.to_string();
+        assert!(!retry_text.contains("defer_loading") && !retry_text.contains("tool_reference"));
+        assert_eq!(
+            tool_names_in(&retry),
+            ["read_file", "find_tools", "box.get_invoice"].map(provider_wire_tool_name)
+        );
+        // The refusal is remembered for this provider and model, in its own store.
+        assert!(crate::defer::is_defer_downgraded(
+            "anthropic",
+            "defer-fallback-model"
+        ));
+        assert!(!crate::cache::is_downgraded(
+            "anthropic",
+            "defer-fallback-model"
+        ));
+        assert!(!crate::defer::is_defer_downgraded(
+            "anthropic",
+            "defer-fallback-other"
+        ));
+        // Every later request is rendered that way at once: no refused attempt first.
+        assert!(ask_anthropic(entry, port, before_load()).await);
+        let later: serde_json::Value =
+            serde_json::from_slice(&bodies.recv().await.unwrap()).unwrap();
+        assert!(!later.to_string().contains("defer_loading"));
+        assert_eq!(
+            tool_names_in(&later),
+            ["read_file", "find_tools"].map(provider_wire_tool_name)
+        );
+    }
+
+    #[tokio::test]
+    async fn unrelated_400_keeps_deferral() {
+        let entry = deferral_entry("defer-unrelated-model");
+        let other = http_response(
+            "400 Bad Request",
+            "application/json",
+            r#"{"error":{"message":"max_tokens: must be positive"}}"#,
+        );
+        let (port, mut bodies) = serve_sequence(vec![other, anthropic_ok()]).await;
+        // The 400 is the answer: no second attempt, nothing remembered.
+        assert!(!ask_anthropic(entry.clone(), port, after_load()).await);
+        let first: serde_json::Value =
+            serde_json::from_slice(&bodies.recv().await.unwrap()).unwrap();
+        assert!(first.to_string().contains("defer_loading"));
+        assert!(!crate::defer::is_defer_downgraded(
+            "anthropic",
+            "defer-unrelated-model"
+        ));
+        // The next request still goes out deferred.
+        assert!(ask_anthropic(entry, port, before_load()).await);
+        let next: serde_json::Value =
+            serde_json::from_slice(&bodies.recv().await.unwrap()).unwrap();
+        assert!(next.to_string().contains("defer_loading"));
+    }
+
+    #[tokio::test]
+    async fn mock_offers_only_rendered_tools() {
+        // A script rule that needs a tool offered: it matches once the tool is referenced, not
+        // while the tool is only deferred in the request.
+        let script: crate::mock_script::MockScript = serde_json::from_str(
+            r#"{"id": "defer", "rules": [
+                {"when": {"offersTool": "box.get_invoice"}, "reply": {"text": "loaded"}},
+                {"reply": {"text": "not loaded"}}
+            ]}"#,
+        )
+        .unwrap();
+        let scripts = std::sync::Arc::new(MockScripts::from_scripts(vec![script]).unwrap());
+        for (request, want) in [(before_load(), "not loaded"), (after_load(), "loaded")] {
+            let mut request = request;
+            request.messages[0].content = "mock-script:defer".to_string();
+            let provider = MockProvider::with_scripts(scripts.clone());
+            let mut rx = provider
+                .infer(request, mock_catalog_entry(), None, &CachePlan::implicit())
+                .await
+                .unwrap();
+            let mut text = String::new();
+            while let Some(chunk) = rx.recv().await {
+                text.push_str(&chunk.unwrap().delta);
+            }
+            assert_eq!(text, want);
+        }
     }
 }

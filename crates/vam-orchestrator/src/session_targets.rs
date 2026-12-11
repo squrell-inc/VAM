@@ -45,6 +45,9 @@ const PLAYBOOK_CONTROL_TOOLS: &[&str] = &[
     // A host tool with no skill: without this it would get no target. Classified as
     // `builtin:delegate_run` (PA-R202).
     crate::delegation::TOOL,
+    // A host tool with no skill, classified as `builtin:background_start` and decided like any
+    // built-in (BG-R1).
+    crate::background::TOOL,
     // A host tool with no skill, classified as `builtin:ask_person` (offered on an exact `ask`).
     crate::ask_person::TOOL,
     // Host tools with no skill, classified as `builtin:request_reply` and

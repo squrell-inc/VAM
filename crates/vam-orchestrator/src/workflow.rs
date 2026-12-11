@@ -703,6 +703,7 @@ impl SqliteWorkflowStore {
             crate::gap_notes::initialize_schema(&connection)?;
             crate::change_proposal::initialize_schema(&connection)?;
             crate::delegation::initialize_schema(&connection)?;
+            crate::background::initialize_schema(&connection)?;
             crate::denial_fix::migrate_fix_requests(&connection)?;
             crate::contacts::initialize_schema(&connection)?;
             crate::node_notify::initialize_schema(&connection)?;
@@ -990,7 +991,15 @@ impl SqliteWorkflowStore {
                 crate::delegation::approval_message_for_run(self, &key.run_id, &args_value)
             }
             None => {
-                render_approval_message_with_description(tool_name, model_description.as_deref())
+                let message = render_approval_message_with_description(
+                    tool_name,
+                    model_description.as_deref(),
+                );
+                // A tool approval of a background job's run names the job (BG-R9).
+                match crate::background::run_title(self, &key.run_id) {
+                    Some(title) => format!("{title}\n{message}"),
+                    None => message,
+                }
             }
         };
         let created_at = unix_timestamp();
@@ -1912,6 +1921,14 @@ impl SqliteWorkflowStore {
 
         let mut expired_out = Vec::new();
         for (expired_row, step_id, attempt_id, kind) in &expired {
+            // A background review gate expires through `apply_gate_timeouts`, never as a parked
+            // run's approval: its run has ended and must stay as it is.
+            if kind == APPROVAL_KIND_GATE
+                && step_id == crate::background::REVIEW_STEP
+                && crate::background::gate_has_job(&transaction, &expired_row.request_id)
+            {
+                continue;
+            }
             if kind == APPROVAL_KIND_GATE
                 && gate_on_timeout_label(&transaction, &expired_row.run_id, step_id)?.is_some()
             {
@@ -2188,17 +2205,27 @@ impl SqliteWorkflowStore {
                 .lock()
                 .map_err(|_| OrchestratorError::StorageUnavailable)?;
             let mut stmt = connection.prepare(
-                "SELECT request_id FROM approvals
+                "SELECT request_id, step_id FROM approvals
                  WHERE decision IS NULL AND published = 1 AND kind = 'gate'
                    AND expires_at IS NOT NULL AND expires_at <= ?1
                  ORDER BY request_id ASC",
             )?;
-            let rows = stmt.query_map([now], |row| row.get::<_, String>(0))?;
+            let rows = stmt.query_map([now], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
             rows.collect::<Result<Vec<_>, _>>()
                 .map_err(OrchestratorError::Database)?
         };
         let mut resumes = Vec::new();
-        for request_id in due {
+        for (request_id, step_id) in due {
+            // A background job's review gate is not a playbook gate: its run has ended, so there
+            // is no `on_timeout` to look up and nothing to resume (BG-R29).
+            if step_id == crate::background::REVIEW_STEP
+                && crate::background::is_host_gate(self, &request_id)?
+            {
+                crate::background::on_review_timeout(self, &request_id);
+                continue;
+            }
             if let Some(record) = self.apply_one_gate_timeout(&request_id)? {
                 resumes.push(record);
             }

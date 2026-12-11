@@ -1,0 +1,39 @@
+id: the-advisor-helps-before-the-repair-budget-ends
+title: An agent with an advisor that makes an invalid call is advised once before its repair budget ends
+description: >
+  The run validates calls with a repair budget of 2. The first call has unparsable arguments, one
+  below the budget, so the advisor is asked once; with its advice the model makes a valid call and
+  the run succeeds instead of failing on the second invalid call.
+tags: [chat]
+needs: process
+given:
+  - org-admin
+  - agent-with-an-advisor-and-builtins
+when:
+  - set-node: { allowedModels: ["mock-model", "claude-haiku-5-5", "claude-sonnet-5-5"], defaultModel: mock-model }
+  - chat: { text: "e2e-step:fix Save the note", harness: { calls: { validate: true, repairBudget: 2 } } }
+then:
+  - expect: { thread: { role: tool, contains: "invalid arguments for write_file" } }
+  - expect: { thread: { role: user, contains: "Advice from a stronger model (not from the person):" } }
+  - expect: { run: succeeded }
+  - expect: { file: { path: note.txt, present: true } }
+  - expect: { receipt: { fields: { receipt.model.1.name: claude-sonnet-5-5, receipt.model.1.role: advisor, receipt.review.advisorCalls: 1, receipt.review.advisorTriggers: [repair] } } }
+guards:
+  - vam:crates/vam-runtime/src/agent.rs
+  - vam:crates/vam-runtime/src/review.rs
+  - vam:crates/vam-inference/src/broker.rs
+  - vam:crates/vam-orchestrator/src/thread_recorder.rs
+  - vam:crates/vam-orchestrator/src/receipt.rs
+  - vam:crates/vam-orchestrator/src/run_context.rs
+mock:
+  - when: { model: claude-sonnet-5-5 }
+    reply: { text: "Send the arguments as complete JSON with path and content." }
+  - when: { step: fix, anyContains: "Saved the note." }
+    reply: { text: "Saved the note." }
+  - when: { step: fix, toolName: write_file, anyContains: "Advice from a stronger model" }
+    reply: { text: "Saved the note." }
+  - when: { step: fix, contains: "Advice from a stronger model" }
+    reply: { toolCall: { name: write_file, args: { path: note.txt, content: fern } } }
+  - when: { step: fix }
+    reply: { toolCall: { name: write_file, rawArgs: '{"path": "note.txt", "content": "fe' } }
+status: active

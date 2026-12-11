@@ -12,7 +12,7 @@ when:
   - expect: { approval: pending, tool: schedule_create }
   - approve: latest
   - expect: { run: succeeded }
-  - identity-request: { as: org-admin, credential: key, path: /v1/spaces, status: 200, remember: { field: "spaces.name={{name:agent-with-schedule-tools}}.spaceId", as: sp } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/spaces?pageSize=1000", status: 200, remember: { field: "spaces.name={{name:agent-with-schedule-tools}}.spaceId", as: sp } }
   - identity-request: { as: org-admin, credential: key, path: "/v1/spaces/{{sp}}", status: 200, remember: { field: workspaceId, as: ws } }
   - identity-request: { as: org-admin, credential: key, path: "/v1/spaces/{{sp}}", status: 200, remember: { field: "threads.name=nightly-note.threadId", as: th } }
   - identity-request: { as: org-admin, credential: key, path: "/v1/spaces/{{sp}}", status: 200, fields: { "threads.name=nightly-note.origin.kind": schedule } }

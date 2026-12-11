@@ -513,6 +513,7 @@ mod tests {
             tool_calls: vec![call("c1")],
             tool_call_id: String::new(),
             images: Vec::new(),
+            tool_references: Vec::new(),
         };
         // Exact reply, and a reply the guest rewrote but whose call id is the same.
         for m in [msg(""), msg("rewritten")] {
@@ -596,6 +597,7 @@ mod tests {
             tool_calls: vec![call(id)],
             tool_call_id: String::new(),
             images: Vec::new(),
+            tool_references: Vec::new(),
         }
     }
 

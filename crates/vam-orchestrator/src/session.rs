@@ -1076,7 +1076,7 @@ pub fn builtin_tool_catalog() -> Vec<ToolCatalogEntry> {
         .iter()
         .map(|name| {
             let side_effect = match *name {
-                "read_file" | "glob" | "grep" | "view_page" => 1,
+                "read_file" | "glob" | "grep" | "view_page" | "find_tools" => 1,
                 _ => 2,
             };
             ToolCatalogEntry {
@@ -1124,16 +1124,57 @@ pub fn session_model_reads_images(store: &SqliteWorkflowStore, session_id: &str)
         .unwrap_or(false)
 }
 
-/// Leaves `view_page` out of a session's catalog when its model reads text only (RA-R26): with
-/// no catalog row the tool is not advertised, the guest does not offer it, and the PEP denies a
-/// call to it as it denies any tool the session does not have.
+/// Whether `session_id`'s run has a document reader (judge-advisor JA-R30): the host-only
+/// `inputs.model_roles.reader` vamd wrote at run start. False when the run cannot be read.
+pub fn session_has_document_reader(store: &SqliteWorkflowStore, session_id: &str) -> bool {
+    let Some(run_id) = store.find_run_id_for_session(session_id).ok().flatten() else {
+        return false;
+    };
+    store
+        .get_run_spec_context(&run_id)
+        .ok()
+        .and_then(|(spec, _, _)| spec)
+        .and_then(|json| serde_json::from_str::<serde_json::Value>(&json).ok())
+        .and_then(|v| {
+            v.get("inputs")
+                .and_then(|i| i.get(crate::allowed_models::INPUT_MODEL_ROLES))
+                .and_then(|r| r.get("reader"))
+                .and_then(|m| m.as_str())
+                .map(|m| !m.trim().is_empty())
+        })
+        .unwrap_or(false)
+}
+
+/// Leaves `view_page` out of a session's catalog when its model reads text only and the run has
+/// no document reader (RA-R26, JA-R30): with no catalog row the tool is not advertised, the guest
+/// does not offer it, and the PEP denies a call to it as it denies any tool the session does not
+/// have.
 pub fn gate_image_tools(
     builtins: &mut Vec<ToolCatalogEntry>,
     store: &SqliteWorkflowStore,
     session_id: &str,
 ) {
-    if !session_model_reads_images(store, session_id) {
+    if !session_model_reads_images(store, session_id)
+        && !session_has_document_reader(store, session_id)
+    {
         builtins.retain(|entry| entry.tool_name != "view_page");
+    }
+}
+
+/// Leaves `find_tools` out of a session's catalog unless the run's resolved `tools.deferred` is
+/// true (tool search TS-R2): with no catalog row the tool is not advertised, the guest holds
+/// nothing back and does not offer it, and the PEP denies a call to it. A run whose harness
+/// cannot be read gets the same as a run with the switch off.
+pub fn gate_find_tools(
+    builtins: &mut Vec<ToolCatalogEntry>,
+    store: &SqliteWorkflowStore,
+    session_id: &str,
+) {
+    let deferred = crate::thread_recorder::session_harness(store, session_id)
+        .map(|h| h.tools.deferred)
+        .unwrap_or(false);
+    if !deferred {
+        builtins.retain(|entry| entry.tool_name != "find_tools");
     }
 }
 
@@ -1488,7 +1529,7 @@ mod tests {
     #[test]
     fn test_builtin_tool_catalog_digest() {
         let catalog = builtin_tool_catalog();
-        assert_eq!(catalog.len(), 10);
+        assert_eq!(catalog.len(), 11);
         assert!(catalog
             .iter()
             .any(|e| e.tool_name == "read_file" && e.command == "builtin"));
@@ -1533,7 +1574,7 @@ mod tests {
             approval_required: false,
         }];
         let merged = merge_tool_catalog(builtins, skills, vec![]).unwrap();
-        assert_eq!(merged.len(), 11);
+        assert_eq!(merged.len(), 12);
     }
 
     #[test]

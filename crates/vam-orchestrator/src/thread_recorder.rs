@@ -47,7 +47,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
-use vam_inference::{ExchangeObserver, ExchangeRefusal, ExchangeRequest, ExchangeResponse};
+use vam_inference::{
+    ExchangeLane, ExchangeObserver, ExchangeRefusal, ExchangeRequest, ExchangeResponse,
+};
 use vam_spec::compaction as cmp;
 use vam_spec::thread_context::tools_blob;
 use vam_storage::log_quota::{LogQuota, LogUsage};
@@ -205,6 +207,8 @@ pub struct ThreadRecorder {
     stable: Mutex<HashMap<u64, bool>>,
     /// Verified summary exchanges awaiting their response, by exchange id.
     summaries: Mutex<HashMap<u64, SummaryPending>>,
+    /// Advisor and judge exchanges awaiting their response: `exchange_id -> (lane, round)`.
+    sides: Mutex<HashMap<u64, (&'static str, u64)>>,
     round: AtomicU64,
     sealed: AtomicBool,
     /// The user stopped a task parked on an approval: the calls it never ran are answered
@@ -251,6 +255,7 @@ fn to_wire(m: &vam_spec::v1::ChatMessage) -> WireMessage {
             .iter()
             .map(|p| (p.media_type.clone(), p.sha256.clone()))
             .collect(),
+        tool_references: m.tool_references.clone(),
     }
 }
 
@@ -278,6 +283,7 @@ fn spec_wire(m: &vam_spec::v1::ChatMessage) -> vam_spec::thread_context::WireMes
                 data: String::new(),
             })
             .collect(),
+        tool_references: m.tool_references.clone(),
     }
 }
 
@@ -464,6 +470,7 @@ impl ThreadRecorder {
             pending: Mutex::new(HashMap::new()),
             stable: Mutex::new(HashMap::new()),
             summaries: Mutex::new(HashMap::new()),
+            sides: Mutex::new(HashMap::new()),
             round: AtomicU64::new(0),
             sealed: AtomicBool::new(false),
             user_stop: AtomicBool::new(false),
@@ -979,13 +986,13 @@ impl ThreadRecorder {
         }
     }
 
-    async fn record_request(&self, req: ExchangeRequest) -> Result<(), ExchangeRefusal> {
+    async fn record_request(&self, req: ExchangeRequest) -> Result<ExchangeLane, ExchangeRefusal> {
         if self.sealed.load(Ordering::SeqCst) {
             self.dropped.fetch_add(1, Ordering::Relaxed);
-            return Ok(());
+            return Ok(ExchangeLane::Main);
         }
         let Some(scope) = self.scope() else {
-            return Ok(());
+            return Ok(ExchangeLane::Main);
         };
         let mut st = self.state.lock().await;
         if let Some(message) = st.refusing.clone() {
@@ -1004,7 +1011,7 @@ impl ThreadRecorder {
                 "recorder_error"
             };
             self.note_failure(&scope, &mut st, reason, &e).await;
-            return self.after_failure(&st);
+            return self.after_failure(&st).map(|()| ExchangeLane::Main);
         }
         // The 16 MiB context guard. The guest compacts well before it; this is
         // the host's own limit, whatever the guest believes.
@@ -1017,6 +1024,12 @@ impl ThreadRecorder {
                      byte limit; it could not be compacted enough"
                 ),
             });
+        }
+
+        // An advisor or judge exchange (JA-R17, JA-R24) is a fresh context: it never extends or
+        // moves the main lane. It is classified here, by the host, from its shape alone.
+        if let Some(side) = Self::side_lane_of(&req) {
+            return self.record_side_request(&scope, &mut st, &req, side).await;
         }
 
         let (system, all_rest) = split_system(&req.messages);
@@ -1136,12 +1149,12 @@ impl ThreadRecorder {
                 Ok(Err(e)) => {
                     self.note_failure(&scope, &mut st, "prompt_store_error", &e.to_string())
                         .await;
-                    return self.after_failure(&st);
+                    return self.after_failure(&st).map(|()| ExchangeLane::Main);
                 }
                 Err(e) => {
                     self.note_failure(&scope, &mut st, "prompt_store_error", &e.to_string())
                         .await;
-                    return self.after_failure(&st);
+                    return self.after_failure(&st).map(|()| ExchangeLane::Main);
                 }
             }
         }
@@ -1172,12 +1185,12 @@ impl ThreadRecorder {
                 Ok(Err(e)) => {
                     self.note_failure(&scope, &mut st, "prompt_store_error", &e.to_string())
                         .await;
-                    return self.after_failure(&st);
+                    return self.after_failure(&st).map(|()| ExchangeLane::Main);
                 }
                 Err(e) => {
                     self.note_failure(&scope, &mut st, "prompt_store_error", &e.to_string())
                         .await;
-                    return self.after_failure(&st);
+                    return self.after_failure(&st).map(|()| ExchangeLane::Main);
                 }
             }
         }
@@ -1326,10 +1339,17 @@ impl ThreadRecorder {
                 new_note = Some(sha);
             }
         }
+        // The host's own classification of this exchange (judge-advisor JA-R13): a note only
+        // when the note label passed its check; a summary only once the verified plan is kept.
+        let note_lane = if note.is_some() {
+            ExchangeLane::Note
+        } else {
+            ExchangeLane::Main
+        };
         if batch.is_empty() {
             st.system_sha = system_sha;
             st.tools_sha = tools_sha;
-            return Ok(());
+            return Ok(note_lane);
         }
         let appended_messages = !added.is_empty();
         match self.append(&scope, batch).await {
@@ -1348,12 +1368,14 @@ impl ThreadRecorder {
                 for (index, sha) in added {
                     st.context.push((receipt.first_seq + index as u64, sha));
                 }
+                let mut lane = note_lane;
                 if let Some(mut plan) = summary_plan.take() {
                     // The kept message's seq is read from the host's record.
                     if let Some((seq, _)) = st.context.get(plan.keep_index) {
                         plan.keep_from_seq = *seq;
                         if let Ok(mut map) = self.summaries.lock() {
                             map.insert(req.exchange_id, plan);
+                            lane = ExchangeLane::Summary;
                         }
                     }
                 }
@@ -1369,7 +1391,7 @@ impl ThreadRecorder {
                     self.note_tool_result_boundary(&scope, &st, rest);
                     self.clear_recorded_results(&scope.run_id, rest);
                 }
-                Ok(())
+                Ok(lane)
             }
             Err(ThreadLogError::QuotaExceeded {
                 scope: which,
@@ -1381,8 +1403,118 @@ impl ThreadRecorder {
             Err(e) => {
                 self.note_failure(&scope, &mut st, "recorder_error", &e.to_string())
                     .await;
-                self.after_failure(&st)
+                self.after_failure(&st).map(|()| ExchangeLane::Main)
             }
+        }
+    }
+
+    /// The side lane a request declares, when its label is the advisor or judge lane.
+    fn side_lane_of(req: &ExchangeRequest) -> Option<ExchangeLane> {
+        let lane = req.context_hint.as_ref()?.lane;
+        if lane == vam_spec::v1::context_hint::Lane::Advisor as i32 {
+            Some(ExchangeLane::Advisor)
+        } else if lane == vam_spec::v1::context_hint::Lane::Judge as i32 {
+            Some(ExchangeLane::Judge)
+        } else {
+            None
+        }
+    }
+
+    /// Checks and records an advisor or judge request. It is recognised only when it offers no
+    /// tools and its first message is the system message holding the fixed prompt exactly; then
+    /// its messages go to their own lane with parent `main` and the main context is untouched.
+    /// Anything else is answered `Main`, which the broker refuses for a side label.
+    async fn record_side_request(
+        &self,
+        scope: &RecorderScope,
+        st: &mut State,
+        req: &ExchangeRequest,
+        side: ExchangeLane,
+    ) -> Result<ExchangeLane, ExchangeRefusal> {
+        let (prompt, lane_name) = match side {
+            ExchangeLane::Advisor => (
+                vam_spec::judge_advisor::ADVISOR_PROMPT,
+                vam_spec::judge_advisor::ADVISOR_LANE,
+            ),
+            _ => (
+                vam_spec::judge_advisor::JUDGE_PROMPT,
+                vam_spec::judge_advisor::JUDGE_LANE,
+            ),
+        };
+        let first_is_prompt = req
+            .messages
+            .first()
+            .is_some_and(|m| m.role == "system" && m.content == prompt);
+        let later_system = req.messages.iter().skip(1).any(|m| m.role == "system");
+        if !req.tools.is_empty() || !first_is_prompt || later_system {
+            return Ok(ExchangeLane::Main);
+        }
+        let round = self.round.load(Ordering::Relaxed);
+        let batch: Vec<NewRecord> = req
+            .messages
+            .iter()
+            .skip(1)
+            .map(|m| {
+                let mut rec = Self::record(
+                    scope,
+                    kind::MESSAGE,
+                    "broker",
+                    round,
+                    message_body(&LogMessage::from_wire(&to_wire(m)), None),
+                );
+                rec.lane = lane_name.to_string();
+                rec.parent_lane = Some(MAIN_LANE.to_string());
+                rec
+            })
+            .collect();
+        match self.append(scope, batch).await {
+            Ok(receipt) => {
+                st.head = Some(receipt.head);
+                if let Ok(mut map) = self.sides.lock() {
+                    map.insert(req.exchange_id, (lane_name, round));
+                }
+                Ok(side)
+            }
+            Err(ThreadLogError::QuotaExceeded {
+                scope: which,
+                limit,
+                used,
+            }) => Err(self
+                .note_quota(scope, st, which.as_str(), limit, used)
+                .await),
+            // Not recorded means not recognised: the broker refuses the call.
+            Err(_) => Ok(ExchangeLane::Main),
+        }
+    }
+
+    /// Records an advisor or judge reply on its own lane. The main lane is untouched.
+    async fn record_side_response(
+        &self,
+        scope: &RecorderScope,
+        st: &mut State,
+        resp: &ExchangeResponse,
+        lane_name: &'static str,
+        round: u64,
+    ) {
+        let wire = WireMessage {
+            role: "assistant".to_string(),
+            content: resp.text.clone(),
+            tool_calls: Vec::new(),
+            tool_call_id: String::new(),
+            images: Vec::new(),
+            tool_references: Vec::new(),
+        };
+        let mut rec = Self::record(
+            scope,
+            kind::MESSAGE,
+            "broker",
+            round,
+            message_body(&LogMessage::from_wire(&wire), None),
+        );
+        rec.lane = lane_name.to_string();
+        rec.parent_lane = Some(MAIN_LANE.to_string());
+        if let Ok(receipt) = self.append(scope, vec![rec]).await {
+            st.head = Some(receipt.head);
         }
     }
 
@@ -1488,6 +1620,7 @@ impl ThreadRecorder {
             tool_calls,
             tool_call_id: String::new(),
             images: Vec::new(),
+            tool_references: Vec::new(),
         });
         let usage = resp.usage.as_ref().map(|u| {
             json!({
@@ -1761,6 +1894,16 @@ impl ThreadRecorder {
             self.note_failure(&scope, &mut st, reason, &e).await;
             return;
         }
+        let side = self
+            .sides
+            .lock()
+            .ok()
+            .and_then(|mut m| m.remove(&resp.exchange_id));
+        if let Some((lane_name, side_round)) = side {
+            self.record_side_response(&scope, &mut st, &resp, lane_name, side_round)
+                .await;
+            return;
+        }
         let summary_plan = self
             .summaries
             .lock()
@@ -1804,6 +1947,7 @@ impl ThreadRecorder {
             tool_calls,
             tool_call_id: String::new(),
             images: Vec::new(),
+            tool_references: Vec::new(),
         };
         let message = LogMessage::from_wire(&wire);
         let prefix_stable = self
@@ -2011,6 +2155,7 @@ impl ThreadRecorder {
                 tool_calls: vec![],
                 tool_call_id: message.tool_call_id.clone(),
                 images: Vec::new(),
+                tool_references: message.tool_references.clone(),
             };
             let log_message = LogMessage::from_wire(&wire);
             added.push(log_message.msg_sha256());
@@ -2287,6 +2432,7 @@ impl ThreadRecorder {
                             tool_calls: vec![call.clone()],
                             tool_call_id: String::new(),
                             images: Vec::new(),
+                            tool_references: Vec::new(),
                         };
                         let result_wire = WireMessage {
                             role: "tool".to_string(),
@@ -2294,6 +2440,7 @@ impl ThreadRecorder {
                             tool_calls: vec![],
                             tool_call_id: call.0.clone(),
                             images: Vec::new(),
+                            tool_references: Vec::new(),
                         };
                         for wire in [call_wire, result_wire] {
                             let message = LogMessage::from_wire(&wire);
@@ -2339,6 +2486,7 @@ impl ThreadRecorder {
                                 tool_calls: vec![],
                                 tool_call_id: call_id.clone(),
                                 images: Vec::new(),
+                                tool_references: Vec::new(),
                             };
                             let message = LogMessage::from_wire(&wire);
                             host_results.push(message.msg_sha256());
@@ -2468,7 +2616,7 @@ impl ExchangeObserver for ThreadRecorder {
     fn on_request(
         &self,
         request: ExchangeRequest,
-    ) -> futures_util::future::BoxFuture<'_, Result<(), ExchangeRefusal>> {
+    ) -> futures_util::future::BoxFuture<'_, Result<ExchangeLane, ExchangeRefusal>> {
         Box::pin(self.record_request(request))
     }
 
@@ -2482,6 +2630,9 @@ impl ExchangeObserver for ThreadRecorder {
         }
         if let Ok(mut summaries) = self.summaries.lock() {
             summaries.remove(&exchange_id);
+        }
+        if let Ok(mut sides) = self.sides.lock() {
+            sides.remove(&exchange_id);
         }
         if let Ok(mut stable) = self.stable.lock() {
             stable.remove(&exchange_id);

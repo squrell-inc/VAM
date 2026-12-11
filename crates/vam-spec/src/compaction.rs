@@ -111,6 +111,7 @@ fn user(content: String) -> ChatMessage {
         tool_calls: vec![],
         tool_call_id: String::new(),
         images: Vec::new(),
+        tool_references: Vec::new(),
     }
 }
 
@@ -228,7 +229,8 @@ pub fn summary_message(model_text: &str, summarised: &[ChatMessage]) -> ChatMess
 
 /// Digest of a message in the canonical wire form the thread log uses
 /// (`role`, `content`, `tool_calls`, `tool_call_id`, and `images` when the message has image
-/// parts: each part's media type and sha256, never its bytes). A message with no parts hashes
+/// parts: each part's media type and sha256, never its bytes; and `tool_references` when the
+/// message has any). A message with no parts hashes
 /// exactly as before parts existed (RA-R23).
 pub fn message_digest(m: &ChatMessage) -> String {
     let calls: Vec<serde_json::Value> = m
@@ -250,6 +252,9 @@ pub fn message_digest(m: &ChatMessage) -> String {
             .collect();
         value["images"] = serde_json::Value::Array(images);
     }
+    if !m.tool_references.is_empty() {
+        value["tool_references"] = json!(m.tool_references);
+    }
     sha256_hex(canonical_json(&value).as_bytes())
 }
 
@@ -262,6 +267,7 @@ pub fn approx_bytes(m: &ChatMessage) -> usize {
             .iter()
             .map(|c| c.id.len() + c.name.len() + c.arguments.len() + 16)
             .sum::<usize>()
+        + m.tool_references.iter().map(|n| n.len() + 8).sum::<usize>()
         + m.images
             .iter()
             .map(|p| crate::image_part::part_tokens(p) as usize * 4)
@@ -346,6 +352,7 @@ mod tests {
             tool_calls: vec![],
             tool_call_id: String::new(),
             images: Vec::new(),
+            tool_references: Vec::new(),
         }
     }
 

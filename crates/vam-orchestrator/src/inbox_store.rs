@@ -763,23 +763,13 @@ impl SqliteWorkflowStore {
             .lock()
             .map_err(|_| OrchestratorError::StorageUnavailable)?;
         let transaction = connection.unchecked_transaction()?;
-        let result =
-            serde_json::json!({ "error": message, "reason": "queue_start_failed" }).to_string();
-        let changed = transaction.execute(
-            "UPDATE runs SET state = 'FAILED', revision = revision + 1, result_json = ?2
-             WHERE run_id = ?1 AND state = 'PENDING' AND session_id IS NULL",
-            params![run_id, result],
-        )?;
-        if changed > 0 {
-            crate::workflow::append_outbox(&transaction, run_id, "vam.v1.run.state", "FAILED")?;
-            crate::workflow::append_outbox(&transaction, run_id, "vam.v1.run.completed", &result)?;
-        }
+        let changed = fail_queued_run_in(&transaction, run_id, message)?;
         transaction.commit()?;
         drop(connection);
-        if changed > 0 {
+        if changed {
             self.queue_wake.notify_one();
         }
-        Ok(changed > 0)
+        Ok(changed)
     }
 
     /// Ends a queued run whose window passed (`not_after`): EXPIRED, never started. `false`
@@ -968,6 +958,26 @@ impl SqliteWorkflowStore {
         let rows = statement.query_map(params![workspace_id], read_row)?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
+}
+
+/// [`SqliteWorkflowStore::fail_queued_run`] inside the caller's transaction.
+pub(crate) fn fail_queued_run_in(
+    transaction: &rusqlite::Transaction<'_>,
+    run_id: &str,
+    message: &str,
+) -> Result<bool, OrchestratorError> {
+    let result =
+        serde_json::json!({ "error": message, "reason": "queue_start_failed" }).to_string();
+    let changed = transaction.execute(
+        "UPDATE runs SET state = 'FAILED', revision = revision + 1, result_json = ?2
+         WHERE run_id = ?1 AND state = 'PENDING' AND session_id IS NULL",
+        params![run_id, result],
+    )?;
+    if changed > 0 {
+        crate::workflow::append_outbox(transaction, run_id, "vam.v1.run.state", "FAILED")?;
+        crate::workflow::append_outbox(transaction, run_id, "vam.v1.run.completed", &result)?;
+    }
+    Ok(changed > 0)
 }
 
 #[cfg(test)]

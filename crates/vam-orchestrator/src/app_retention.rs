@@ -165,13 +165,14 @@ impl SqliteWorkflowStore {
     }
 
     /// Erases a Space of the App: its threads, its create-key row and the Space itself. 409
-    /// while a run is live on it. The caller removes the workspace tree afterwards.
+    /// while a run is live on it. The caller removes the workspace tree afterwards, and the
+    /// trees of the returned copy Spaces (none for a shared App, which starts no jobs).
     pub fn delete_app_space(
         &self,
         owner: &str,
         app_id: &str,
         space_id: &str,
-    ) -> Result<(), OrchestratorError> {
+    ) -> Result<Vec<String>, OrchestratorError> {
         let conn = self.spaces_conn()?;
         let tx = Transaction::new_unchecked(&conn, TransactionBehavior::Immediate)?;
         let app = crate::apps::get_app_in(&tx, owner, app_id, false)?;
@@ -190,9 +191,10 @@ impl SqliteWorkflowStore {
                 "a run is still live on this Space; stop it first".into(),
             ));
         }
+        let copies = crate::background::copies_of(&tx, space_id)?;
         erase_space_rows(&tx, space_id)?;
         tx.commit()?;
-        Ok(())
+        Ok(copies)
     }
 }
 
@@ -270,14 +272,18 @@ impl SqliteWorkflowStore {
                     .optional()?
                     .is_some_and(|(at, keep_now)| at == last_active_at && keep_now == keep);
                 if still_idle && !space_blocked_in(&tx, &space_id)? {
+                    let copies = crate::background::copies_of(&tx, &space_id)?;
                     erase_space_rows(&tx, &space_id)?;
                     tx.commit()?;
-                    true
+                    Some(copies)
                 } else {
-                    false
+                    None
                 }
             };
-            if erased {
+            if let Some(copies) = erased {
+                for copy in copies {
+                    remove_space_tree_in(layout, &copy);
+                }
                 remove_space_tree_in(layout, &space_id);
                 let payload = serde_json::json!({
                     "spaceId": space_id, "appId": app_id, "ownerUserId": owner,
@@ -325,6 +331,9 @@ pub(crate) fn erase_space_rows(
     conn: &rusqlite::Connection,
     space_id: &str,
 ) -> Result<(), OrchestratorError> {
+    // The Space's background copies, their job rows and open review gates go in the same
+    // transaction (BG-R31); the caller removes the copies' trees ([`crate::background::copies_of`]).
+    crate::background::erase_copies_in(conn, space_id)?;
     // Content goes now: the prompts and results of the Space's runs, queued messages and
     // notifications. The run rows stay with their state and metering, so usage and billing
     // still add up; they no longer carry anything a customer said.

@@ -642,6 +642,7 @@ pub(crate) fn seed_targets(
         .map_err(fail)?;
     let mut builtins = crate::session::builtin_tool_catalog();
     crate::session::gate_image_tools(&mut builtins, store, session_id);
+    crate::session::gate_find_tools(&mut builtins, store, session_id);
     builtins.extend(crate::outbox::catalog_entries());
     builtins.push(crate::memory_tool::catalog_entry());
     builtins.push(crate::gap_notes::note_gap_catalog_entry());

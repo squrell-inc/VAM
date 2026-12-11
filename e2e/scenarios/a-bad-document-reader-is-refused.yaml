@@ -1,0 +1,22 @@
+id: a-bad-document-reader-is-refused
+title: A document reader that cannot read pages, is not on the list, or has no list to be on is refused and nothing is saved
+description: >
+  A text-only model, a model that is not on the list, an unknown id, and any reader on a node with no published list are each
+  refused with a message naming the field; the node's settings read back as they were.
+tags: [permissions]
+needs: process
+given:
+  - { piece: org-admin, as: admin }
+when:
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/allowed-models, status: 200, body: { models: [mock-model, claude-haiku-5-5], defaultModel: mock-model } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/allowed-models, status: 400, body: { models: [mock-model, claude-haiku-5-5], defaultModel: mock-model, documentReaderModel: mock-model }, contains: documentReaderModel }
+then:
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/allowed-models, status: 400, body: { models: [mock-model], defaultModel: mock-model, documentReaderModel: claude-haiku-5-5 }, contains: documentReaderModel }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/allowed-models, status: 400, body: { models: [mock-model, claude-haiku-5-5], defaultModel: mock-model, documentReaderModel: no-such-model }, contains: documentReaderModel }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/allowed-models, status: 400, body: { models: [], documentReaderModel: claude-haiku-5-5 }, contains: "documentReaderModel needs a published allowlist" }
+  - identity-request: { as: admin, credential: key, method: get, path: /v1/node/allowed-models, status: 200, contains: '"models":["mock-model","claude-haiku-5-5"]' }
+  - identity-request: { as: admin, credential: key, method: get, path: /v1/node/allowed-models, status: 200, lacks: '"documentReaderModel":"claude-haiku-5-5"' }
+guards:
+  - vam:crates/vam-orchestrator/src/allowed_models.rs
+  - vam:crates/vam-orchestrator/src/api/allowed_models.rs
+status: active

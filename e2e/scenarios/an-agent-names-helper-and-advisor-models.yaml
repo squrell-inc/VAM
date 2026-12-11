@@ -1,0 +1,15 @@
+id: an-agent-names-helper-and-advisor-models
+title: An agent's helper and advisor models are stored and read back unchanged
+tags: [release]
+needs: process
+given:
+  - { piece: org-admin, as: admin }
+  - agent-with-model-roles
+when:
+  - identity-request: { as: admin, credential: key, path: "/v1/agents/{{urn:agent-with-model-roles}}", status: 200 }
+then:
+  - identity-request: { as: admin, credential: key, path: "/v1/agents/{{urn:agent-with-model-roles}}", status: 200, fields: { spec.modelRoles.helper: claude-haiku-5-5, spec.modelRoles.advisor: claude-sonnet-5-5 } }
+guards:
+  - vam:crates/vam-spec/src/encoding.rs
+  - vam:crates/vam-spec/src/validation.rs
+status: active

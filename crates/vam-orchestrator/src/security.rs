@@ -1381,6 +1381,32 @@ impl SessionSecurityContext {
             return response;
         }
 
+        // A background run is checked against its owner's access every time: when the person
+        // may no longer run the job's agent, the job is discarded and the call is denied; the
+        // queue pass stops the run (BG-R30).
+        // The run is the session's own: a guest that leaves the lease's run out must not skip
+        // the check.
+        let bound_run = store
+            .find_run_id_for_session(&self.session_id)
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| run_id.to_string());
+        if let Some(reason) = crate::background::revoked_refusal(store, &bound_run) {
+            return ToolIntentResponse {
+                disposition: Disposition::Denied as i32,
+                approval_request_id: None,
+                error: Some(ErrorStatus {
+                    code: 7, // PERMISSION_DENIED
+                    message: reason,
+                    details: vec![],
+                    retryable: false,
+                }),
+                capability_token: None,
+                resource_envelope: None,
+                replayed: None,
+            };
+        }
+
         // A call to an MCP connection that must be signed in again parks until it is
         // reconnected; it is journaled `intended` and never sent (E10 Phase 4, AR-4.9).
         if let Some(response) = self.park_for_reauth(
@@ -1643,6 +1669,7 @@ impl SessionSecurityContext {
                         matching_policies: vec![],
                     };
                 } else if tool_name == crate::ask_person::TOOL
+                    || tool_name == crate::background::TOOL
                     || crate::request_reply::is_reply_tool(&tool_name)
                 {
                     // Cedar's generic suspend would stamp an "always" choice on the card. The
@@ -1705,6 +1732,20 @@ impl SessionSecurityContext {
                         };
                     }
                 }
+            }
+        }
+
+        // background_start from a run that may not start a job (a shared App's run, a background
+        // job, a delegated child): refused with `background_not_here` whatever the policy or the
+        // App's switches said, so a shared App's run gets the same text as any other (BG-R3).
+        // It only refuses; it never allows what Cedar refused.
+        if tool_name == crate::background::TOOL {
+            if let Some(reason) = crate::background::not_here_refusal(store, &bound_run) {
+                decided_by = crate::run_facts::decided_by::GATE;
+                outcome = DecisionOutcome::Deny {
+                    diagnostic_message: reason,
+                    matching_policies: vec![],
+                };
             }
         }
 
@@ -1784,6 +1825,22 @@ impl SessionSecurityContext {
         // can never skip it. It never allows what Cedar refused.
         if tool_name == crate::ask_person::TOOL && outcome.is_allowed() {
             outcome = self.gate_ask_person(store, &request, &computed_digest, outcome);
+            if !outcome.is_allowed() {
+                decided_by = crate::run_facts::decided_by::GATE;
+            }
+        }
+
+        // background_start: Cedar allowed the call (or answered `ask`). The host refuses what it
+        // must with no card, and otherwise forces its own locked card whatever the policy says:
+        // an `allow` can never skip it. It never allows what Cedar refused.
+        if tool_name == crate::background::TOOL && outcome.is_allowed() {
+            outcome = self.gate_background_start(
+                store,
+                &request,
+                &canonical_args_json,
+                &computed_digest,
+                outcome,
+            );
             if !outcome.is_allowed() {
                 decided_by = crate::run_facts::decided_by::GATE;
             }
@@ -2806,6 +2863,89 @@ impl SessionSecurityContext {
                 diagnostic_message: format!(
                     "Asking {} needs the person's approval of the exact text",
                     checked.recipient.label
+                ),
+            },
+            Err(e) => deny(format!("failed to register HITL suspend: {e}")),
+        }
+    }
+
+    /// Decide a `background_start` call after Cedar allowed it (or answered `ask`), on the model
+    /// of [`Self::gate_ask_person`].
+    ///
+    /// 1. Every refusal (`background::check`: `background_invalid`, `background_not_here`,
+    ///    `background_limit`) denies with its typed text and shows no card (BG-R2 to R4).
+    /// 2. A one-time grant for this exact args digest (the call resumed after Allow) allows. The
+    ///    gate spends it on sight (allow or deny), and the host tool runs the checks again.
+    /// 3. Otherwise the call parks on the host's own card: the title, the first 300 characters
+    ///    of the brief and the line that files land only after review, with no "always" choice
+    ///    and nothing to amend, whatever the policy says (BG-R5).
+    ///
+    /// Nothing is stored here. A gate never allows what Cedar refused: it runs only on an
+    /// allowed outcome.
+    fn gate_background_start(
+        &self,
+        store: &SqliteWorkflowStore,
+        request: &ToolIntentRequest,
+        canonical_args: &serde_json::Value,
+        args_digest: &str,
+        allowed: DecisionOutcome,
+    ) -> DecisionOutcome {
+        let deny = |message: String| DecisionOutcome::Deny {
+            diagnostic_message: message,
+            matching_policies: vec![],
+        };
+        let run_id = request
+            .lease
+            .as_ref()
+            .and_then(|l| l.run_id.as_ref())
+            .map(|r| r.urn.as_str())
+            .unwrap_or("");
+        let args = request.arguments.clone().unwrap_or_default();
+        // The one-time approval is spent the moment the gate looks at it, whatever the gate
+        // then decides.
+        let granted = self.store_has_grant(store, crate::background::TOOL, args_digest);
+        if granted {
+            store.delete_hitl_grant(&self.session_id, crate::background::TOOL, args_digest);
+        }
+        let checked = match crate::background::check(store, run_id, &args) {
+            Ok(checked) => checked,
+            Err(message) => return deny(message),
+        };
+        if granted {
+            return allowed;
+        }
+        let Some(key) = lease_attempt_key(request.lease.as_ref()) else {
+            return deny("HITL suspend requires an active execution lease".to_string());
+        };
+        let approval = crate::hitl::StartPlaybookApproval {
+            // No field can be edited on this card: the person approves exactly this start.
+            amendable_schema: serde_json::json!({}),
+            message: crate::background::approval_message(&checked.title, &checked.message),
+            locked_reason: Some(crate::background::LOCKED_REASON.to_string()),
+        };
+        let request_id = self.allocate_hitl_request_id();
+        let timeout_secs = store
+            .tool_hitl_timeout_secs()
+            .unwrap_or(crate::allowed_models::DEFAULT_TOOL_HITL_TIMEOUT_SECS);
+        let expires_at = unix_timestamp().saturating_add(timeout_secs);
+        match store.register_hitl_suspend_custom(
+            &key,
+            &self.session_id,
+            &ResourceId {
+                urn: request_id.clone(),
+            },
+            crate::background::TOOL,
+            // The resumed call is made from these args, so they are the call's own.
+            &canonical_args.to_string(),
+            args_digest,
+            Some(expires_at),
+            Some(&approval),
+        ) {
+            Ok(()) => DecisionOutcome::Suspend {
+                approval_request_id: request_id,
+                diagnostic_message: format!(
+                    "Starting the background job \"{}\" needs the person's approval",
+                    checked.title
                 ),
             },
             Err(e) => deny(format!("failed to register HITL suspend: {e}")),

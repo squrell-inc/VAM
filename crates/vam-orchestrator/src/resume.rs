@@ -438,6 +438,7 @@ mod tests {
                 .collect(),
             tool_call_id: id.into(),
             images: Vec::new(),
+            tool_references: Vec::new(),
         }
     }
 

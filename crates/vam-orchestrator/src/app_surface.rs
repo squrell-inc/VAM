@@ -390,6 +390,7 @@ pub const OWN_TOOLS: &[&str] = &[
     "task_complete",
     "memory",
     "delegate_run",
+    "background_start",
     "ask_person",
     "page_publish",
     "notifications_list",

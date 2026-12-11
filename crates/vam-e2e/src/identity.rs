@@ -981,6 +981,9 @@ impl Engine {
         if x.path.starts_with("/v1/node/primary-agent") && write {
             self.node_primary_touched = true;
         }
+        if x.path.starts_with("/v1/node/allowed-models") && write {
+            self.node_models_touched = true;
+        }
         if x.path.starts_with("/v1/node/models/") && write {
             self.node_records_touched = true;
         }
@@ -1016,6 +1019,13 @@ impl Engine {
             .api
             .call_keyed(method, &path, body.as_ref(), Some(&bearer), idem.as_deref())
             .map_err(conn)?;
+        if path.starts_with("/v1/node/allowed-models")
+            && r.ok()
+            && r.body.contains("\"documentReaderModel\":\"")
+            && !r.body.contains("\"documentReaderModel\":\"\"")
+        {
+            self.node_reader_touched = true;
+        }
         let seen = scrub(&format!("{} {}", r.status, r.body), &[&bearer]);
         if r.status != x.status {
             return Err(product(want, seen));

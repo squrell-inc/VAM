@@ -1831,6 +1831,7 @@ pub fn receipt_facts(store: &SqliteWorkflowStore, run_id: &str) -> crate::receip
             facts.requested_by = Some((row.parent_run_id, asker));
         }
     }
+    facts.background = crate::background::receipt_facts(store, run_id);
     facts.requests = crate::ask_person::receipt_requests(store, run_id);
     crate::requests::receipt_facts_into(store, run_id, &mut facts);
     facts.reports = store
@@ -1904,6 +1905,12 @@ pub fn children_json(
             "state": read_state(store, &row),
         }));
     }
+    // The background jobs the thread started (BG-R15), after its delegations.
+    out.extend(crate::background::children_json(
+        store,
+        &owner,
+        parent_thread_id,
+    ));
     serde_json::Value::Array(out)
 }
 
@@ -2046,10 +2053,19 @@ pub fn origin_json(
         }
         return out;
     }
+    let text = |v: &Option<String>| v.clone().unwrap_or_default();
+    // A background thread answers where the job came from (BG-R15).
+    if kind == crate::spaces::OriginKind::Background {
+        if let Some(o) = out.as_object_mut() {
+            o.insert("fromSpaceId".into(), text(&row.origin_space_id).into());
+            o.insert("fromThreadId".into(), text(&row.origin_thread_id).into());
+            o.insert("fromRunId".into(), text(&row.origin_run_id).into());
+        }
+        return out;
+    }
     if kind != crate::spaces::OriginKind::SubAgent {
         return out;
     }
-    let text = |v: &Option<String>| v.clone().unwrap_or_default();
     let urn = text(&row.started_by_agent_urn);
     let label = store
         .get_agent_record_visible(&urn, owner, org_admin)

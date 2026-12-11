@@ -75,6 +75,9 @@ pub fn stamp_caller_context(
         .as_ref()
         .map(|spec| (spec.space_id.clone(), spec.thread_id.clone()))
         .unwrap_or_default();
+    // A background job's hidden copy Space reads as its main Space, so the run reads the main
+    // Space's memory (BG-R13).
+    let space_id = crate::background::main_space_of_copy(store, &space_id).unwrap_or(space_id);
     // `broker:<id>` for a triggered run, empty for a person (or an unknown run).
     let run_source = store.run_source(run_id).ok().flatten().unwrap_or_default();
 
