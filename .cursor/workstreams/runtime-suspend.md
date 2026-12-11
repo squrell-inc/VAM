@@ -160,8 +160,12 @@ SU3 VERIFIED 2026-12-11 (#448, #449). A re-bake reuses the golden key, so `diff_
 | Wave | Items | Turns green | Repo | Model | Budget | Depends on | Status | PR |
 |---|---|---|---|---|---|---|---|---|
 | A | SU-4.1 | hermetic tests R31, R34 | vam | Sonnet high (VM lifecycle) | 90 min | SU3 PR B merged | [x] | #450 |
-| B | SU-4.2 | `a-run-starts-on-a-warm-pool-vm`; hermetic tests R32, R33, R35; docs R36 | vam | Sonnet high (VM lifecycle) | 90 min | A | [ ] | |
+| B | SU-4.2 | `a-run-starts-on-a-warm-pool-vm`; hermetic tests R32, R33, R35; docs R36 | vam | Sonnet high (VM lifecycle) | 90 min | A | [x] | #451 |
 
 CI lines: A `CI: tests=vam-orchestrator`; B `CI: scenarios=a-run-starts-on-a-warm-pool-vm,two-sessions-restore-from-the-golden-snapshot-at-once lane=yes`.
+
+SU4 VERIFIED 2026-12-11 (#450, #451). MicroVM lessons: an adopted handle must attach before a drive patch, and a claim links the session's vsock listeners into the pooled VM's jail (they are bound after the pool loaded it).
+
+LANE COMPLETE: SU1-SU4 verified; next is the one release PR to main. Deploy note: rebuild the guest image (vam-runtime changed in SU1); new settings VAMD_SUSPEND, VAMD_SUSPEND_TTL_SECS, VAMD_SUSPEND_MAX_BYTES, VAMD_SUSPEND_BETWEEN_RUNS, VAMD_WARM_POOL, all off by default.
 
 **Later, tracked:** pools for other sizes and images; claims by follow-ups, App runs and resumes; automatic pool sizing.
