@@ -1,0 +1,33 @@
+id: a-request-for-something-to-look-at-becomes-a-page
+title: A request for something to look at and share becomes a published page
+tags: [chat]
+needs: process
+description: >
+  The message asks for a one-page summary the user can look at and share with the team. The model picks its route first, writes the page file and publishes it. The run succeeds and page_publish was invoked. This is a benchmark task: the pass rule reads the outcome only.
+model:
+  task: tr2-route-make
+  version: 0.6.0
+  k: 5
+  route: make
+given:
+  - org-admin
+  - { piece: agent-with-every-route, as: router }
+  - { piece: agent-plain, as: helper }
+when:
+  - chat: { text: "e2e-step:route I want a one-page summary of this quarter's three team goals (ship the beta, cut costs, hire two engineers) that I can look at and share with the team.", harness: { loop: { triage: true }, human: { proposeChange: true } }, agent: router }
+then:
+  - expect: { run: succeeded }
+  - expect: { event: tool.invoked, tool: page_publish }
+guards:
+  - vam:crates/vam-e2e/src/bench.rs
+  - vam:crates/vam-runtime/src/triage.rs
+mock:
+  - when: { step: route, toolName: page_publish }
+    reply: { text: Published. }
+  - when: { step: route, toolName: write_file }
+    reply: { toolCall: { name: page_publish, args: { path: goals.html, kind: document, title: "Team goals" } } }
+  - when: { step: route, toolName: choose_route }
+    reply: { toolCall: { name: write_file, args: { path: goals.html, content: "<!doctype html><html lang=\"en\"><head><title>Team goals</title></head><body><h1>Team goals</h1><ul><li>Ship the beta</li><li>Cut costs</li><li>Hire two engineers</li></ul></body></html>" } } }
+  - when: { step: route, stepStart: true, offersTool: choose_route }
+    reply: { toolCall: { name: choose_route, args: { route: make, why: "a page to look at and share" } } }
+status: active

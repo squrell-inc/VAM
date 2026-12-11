@@ -294,6 +294,13 @@ are in `e2e/world/`. Copy `agent-workspaces-are-isolated.yaml`.
 - `given` lists world pieces (`as:` renames); `when` and `then` are steps;
   `guards` are the files whose change should run it; `mock` is the scripted
   model, matched by the `e2e-step:<label>` in the user text.
+- A benchmark task adds a `model: { task, version, k, route }` block (`task` and `version` name the
+  pinned set in `e2e/task-sets.yaml`). `route` is optional: one of `do`, `make`, `ask`, `hand`,
+  `unblock`, `decline`, the one right route of a route task. `vam-e2e check` refuses any other value.
+  When it is set, the bench row gets `route` and the counts `routeCorrect`, `routeFirst` and
+  `routeNone`, read from each trial's receipt `triage` (first run with a receipt). A run that parks on
+  an approval has no receipt until it ends, so a route scenario that parks ends its run with `deny`.
+  The pass rule of a route task checks the outcome only and never reads `receipt.triage`.
 - Steps beyond `chat`, `expect`, `approve`, `deny`: `chat { text, thread: continue }`
   continues a thread; `chat { wait: false }` returns once the run is created (to
   stop a task that is still running); `stop-session: {}` terminates the latest
