@@ -1274,11 +1274,20 @@ async fn test_restricted_direct_fails_without_tap_pool() {
 }
 
 fn install_fake_golden_snapshot(drive9_root: &std::path::Path) {
+    install_fake_golden_snapshot_of(drive9_root, "test-rootfs.ext4", b"test-rootfs-bytes");
+}
+
+/// [`install_fake_golden_snapshot`] for an image of its own: another rootfs is another key.
+fn install_fake_golden_snapshot_of(
+    drive9_root: &std::path::Path,
+    rootfs_name: &str,
+    rootfs_bytes: &[u8],
+) {
     std::fs::create_dir_all(drive9_root).expect("drive9 root");
     let kernel = drive9_root.join("test-vmlinux");
-    let rootfs = drive9_root.join("test-rootfs.ext4");
+    let rootfs = drive9_root.join(rootfs_name);
     std::fs::write(&kernel, b"test-kernel-bytes").expect("kernel stub");
-    std::fs::write(&rootfs, b"test-rootfs-bytes").expect("rootfs stub");
+    std::fs::write(&rootfs, rootfs_bytes).expect("rootfs stub");
     std::env::set_var("VAM_KERNEL_PATH", &kernel);
     std::env::set_var("VAM_ROOTFS_PATH", &rootfs);
 
@@ -5741,4 +5750,291 @@ async fn between_runs_falls_back_on_each_reason() {
         std::env::remove_var("VAM_RESEED_TIMEOUT_SECS");
     }
     RESEED_MODE.store(0, std::sync::atomic::Ordering::SeqCst);
+}
+
+// ---- SU4: the warm pool (SU-R31, R34) ----
+
+/// A pool VMM factory whose VMMs share `history`.
+fn pool_factory(history: Arc<std::sync::Mutex<Vec<String>>>) -> VmmFactory {
+    Arc::new(move |_, _| Box::new(MockVmm::with_shared_history(history.clone())))
+}
+
+fn count_of(history: &Arc<std::sync::Mutex<Vec<String>>>, entry: &str) -> usize {
+    history
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|h| h.as_str() == entry)
+        .count()
+}
+
+/// SU-R31: the pool brings itself up to N VMs, each spawned, staged and loaded paused under its
+/// own `sess-run-pool-` id and slot, with nothing patched, resumed or reseeded.
+#[tokio::test]
+async fn the_pool_fills_paused_vms_without_identity() {
+    let _env = HERMETIC_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _state = isolate_state();
+    let drive9_guard = tempfile::tempdir().expect("drive9 temp");
+    let drive9 = drive9_guard.path().to_path_buf();
+    std::env::set_var("VAM_DRIVE9_ROOT", &drive9);
+    std::env::set_var("VAM_SNAPSHOT_RESTORE", "1");
+    install_fake_golden_snapshot(&drive9);
+    let key = vam_orchestrator::golden::default_golden_key().expect("golden key");
+
+    let allocator = Arc::new(CidAllocator::default());
+    let history = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let pool = vam_orchestrator::warm_pool::WarmPool::start(
+        allocator.clone(),
+        pool_factory(history.clone()),
+        drive9.clone(),
+        2,
+        true,
+    );
+    let pool_tick = pool.clone();
+    tokio::task::spawn_blocking(move || pool_tick.tick())
+        .await
+        .unwrap();
+
+    assert_eq!(pool.len(), 2);
+    assert_eq!(count_of(&history, "spawn"), 2);
+    {
+        let hist = history.lock().unwrap();
+        let loads = hist
+            .iter()
+            .filter(|h| h.starts_with("load_snapshot:"))
+            .count();
+        assert_eq!(loads, 2, "{hist:?}");
+        let overrides = hist
+            .iter()
+            .filter(|h| h.starts_with("load_snapshot_vsock_override:"))
+            .count();
+        assert_eq!(overrides, 2, "{hist:?}");
+        // Suspend is on for this pool: loaded with dirty-page tracking.
+        assert_eq!(
+            hist.iter()
+                .filter(|h| *h == "load_snapshot_track_dirty_pages")
+                .count(),
+            2
+        );
+        for forbidden in [
+            "patch_data_drive",
+            "resume",
+            "shutdown",
+            "configure_hardware",
+        ] {
+            assert!(
+                !hist.iter().any(|h| h.starts_with(forbidden)),
+                "{forbidden} in {hist:?}"
+            );
+        }
+        // Each VMM handle is detached once loaded, so dropping it cannot stop the VM.
+        assert_eq!(hist.iter().filter(|h| *h == "detach").count(), 2);
+    }
+    let ids = pool.session_ids();
+    assert!(ids
+        .iter()
+        .all(|id| id.starts_with(vam_orchestrator::warm_pool::POOL_ID_PREFIX)));
+    assert_ne!(ids[0], ids[1]);
+    // Two slots are held, and the golden snapshot is leased.
+    assert_eq!(allocator.allocate().unwrap(), 5);
+    assert!(vam_orchestrator::golden::leased_keys().contains(&key));
+    // No session rows: the pool never touched a store.
+    assert!(vam_orchestrator::warm_pool::state_file(&drive9).exists());
+
+    // A second pass has nothing to add.
+    let pool_tick = pool.clone();
+    tokio::task::spawn_blocking(move || pool_tick.tick())
+        .await
+        .unwrap();
+    assert_eq!(count_of(&history, "spawn"), 2);
+
+    // Shutdown kills both and frees the slots and the lease.
+    let pool_drain = pool.clone();
+    tokio::task::spawn_blocking(move || pool_drain.drain_all("test"))
+        .await
+        .unwrap();
+    assert_eq!(count_of(&history, "shutdown"), 2);
+    assert!(pool.is_empty());
+    assert!(!vam_orchestrator::golden::leased_keys().contains(&key));
+    assert_eq!(allocator.allocate().unwrap(), 3);
+    assert!(!vam_orchestrator::warm_pool::state_file(&drive9).exists());
+}
+
+/// SU-R31: with `VAMD_WARM_POOL` unset or 0 nothing is pooled, and a session boots as before.
+#[tokio::test]
+async fn no_pool_when_the_switch_is_off() {
+    let _env = HERMETIC_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _state = isolate_state();
+    let drive9_guard = tempfile::tempdir().expect("drive9 temp");
+    let drive9 = drive9_guard.path().to_path_buf();
+    std::env::set_var("VAM_DRIVE9_ROOT", &drive9);
+    std::env::set_var("VAM_SNAPSHOT_RESTORE", "1");
+    install_fake_golden_snapshot(&drive9);
+
+    std::env::remove_var("VAMD_WARM_POOL");
+    assert_eq!(vam_orchestrator::warm_pool::target_from_env(), 0);
+    std::env::set_var("VAMD_WARM_POOL", "0");
+    assert_eq!(vam_orchestrator::warm_pool::target_from_env(), 0);
+    std::env::remove_var("VAMD_WARM_POOL");
+
+    // A pool of 0 spawns nothing, and the allocator has no pool to ask for a slot.
+    let allocator = Arc::new(CidAllocator::default());
+    assert!(vam_orchestrator::warm_pool::pool_for(&allocator).is_none());
+    let history = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let pool = vam_orchestrator::warm_pool::WarmPool::start(
+        allocator.clone(),
+        pool_factory(history.clone()),
+        drive9.clone(),
+        0,
+        false,
+    );
+    let pool_tick = pool.clone();
+    tokio::task::spawn_blocking(move || pool_tick.tick())
+        .await
+        .unwrap();
+    assert!(pool.is_empty());
+    assert!(history.lock().unwrap().is_empty());
+    assert!(!vam_orchestrator::warm_pool::state_file(&drive9).exists());
+    let pool_drain = pool.clone();
+    tokio::task::spawn_blocking(move || pool_drain.drain_all("test"))
+        .await
+        .unwrap();
+    assert!(vam_orchestrator::warm_pool::pool_for(&allocator).is_none());
+}
+
+/// SU-R34: a new default golden key drains every pooled VM (slots and leases freed), and the pool
+/// fills again from the new snapshot once it is ready. A lower target drains only the extras.
+#[tokio::test]
+async fn the_pool_drains_on_a_new_golden_key() {
+    let _env = HERMETIC_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _state = isolate_state();
+    let drive9_guard = tempfile::tempdir().expect("drive9 temp");
+    let drive9 = drive9_guard.path().to_path_buf();
+    std::env::set_var("VAM_DRIVE9_ROOT", &drive9);
+    std::env::set_var("VAM_SNAPSHOT_RESTORE", "1");
+    install_fake_golden_snapshot(&drive9);
+    let old_key = vam_orchestrator::golden::default_golden_key().expect("golden key");
+
+    let allocator = Arc::new(CidAllocator::default());
+    let history = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let pool = vam_orchestrator::warm_pool::WarmPool::start(
+        allocator.clone(),
+        pool_factory(history.clone()),
+        drive9.clone(),
+        3,
+        false,
+    );
+    let tick = |pool: Arc<vam_orchestrator::warm_pool::WarmPool>| async move {
+        tokio::task::spawn_blocking(move || pool.tick())
+            .await
+            .unwrap()
+    };
+    tick(pool.clone()).await;
+    assert_eq!(pool.len(), 3);
+
+    // A lower N drains only the extras.
+    pool.set_target(2);
+    tick(pool.clone()).await;
+    assert_eq!(pool.len(), 2);
+    assert_eq!(count_of(&history, "shutdown"), 1);
+
+    // A re-bake of another image: the default key moves and its snapshot is not ready yet.
+    let new_rootfs = drive9.join("test-rootfs-new.ext4");
+    std::fs::write(&new_rootfs, b"another-rootfs").unwrap();
+    std::env::set_var("VAM_ROOTFS_PATH", &new_rootfs);
+    let new_key = vam_orchestrator::golden::default_golden_key().expect("new key");
+    assert_ne!(new_key, old_key);
+    tick(pool.clone()).await;
+    assert!(pool.is_empty());
+    assert_eq!(count_of(&history, "shutdown"), 3);
+    assert!(!vam_orchestrator::golden::leased_keys().contains(&old_key));
+    assert_eq!(allocator.allocate().unwrap(), 3, "the slots are free");
+    allocator.release(3);
+    assert!(!vam_orchestrator::warm_pool::state_file(&drive9).exists());
+
+    // Once the new snapshot is ready the pool fills from it.
+    install_fake_golden_snapshot_of(&drive9, "test-rootfs-new.ext4", b"another-rootfs");
+    tick(pool.clone()).await;
+    assert_eq!(pool.len(), 2);
+    assert!(vam_orchestrator::golden::leased_keys().contains(&new_key));
+    assert!(!vam_orchestrator::golden::leased_keys().contains(&old_key));
+
+    let pool_drain = pool.clone();
+    tokio::task::spawn_blocking(move || pool_drain.drain_all("test"))
+        .await
+        .unwrap();
+}
+
+/// SU-R34: a session that finds the node full takes exactly one pooled VM's slot and boots.
+#[tokio::test]
+async fn a_session_takes_a_pool_slot_when_the_node_is_full() {
+    let _env = HERMETIC_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _state = isolate_state();
+    let drive9_guard = tempfile::tempdir().expect("drive9 temp");
+    let drive9 = drive9_guard.path().to_path_buf();
+    std::env::set_var("VAM_DRIVE9_ROOT", &drive9);
+    std::env::set_var("VAM_SNAPSHOT_RESTORE", "1");
+    std::env::remove_var("VAM_GOLDEN_GEOMETRY");
+    install_fake_golden_snapshot(&drive9);
+
+    // A node of two slots, both held by the pool.
+    let allocator = Arc::new(CidAllocator::new(3, 4));
+    let pool_history = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let pool = vam_orchestrator::warm_pool::WarmPool::start(
+        allocator.clone(),
+        pool_factory(pool_history.clone()),
+        drive9.clone(),
+        2,
+        false,
+    );
+    let pool_tick = pool.clone();
+    tokio::task::spawn_blocking(move || pool_tick.tick())
+        .await
+        .unwrap();
+    assert_eq!(pool.len(), 2);
+    assert!(allocator.allocate().is_err(), "the node is full");
+
+    let store = Arc::new(SqliteWorkflowStore::in_memory().unwrap());
+    let session_history = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (manager, manager_handle) = golden_manager(
+        store.clone(),
+        allocator.clone(),
+        session_history.clone(),
+        false,
+        false,
+    );
+    let vm_id = "vm-pool-full";
+    let vsock_uds_path = format!("/tmp/vam-vsock-{vm_id}.socket");
+    for port in 52..=55 {
+        let _ = std::fs::remove_file(format!("{vsock_uds_path}_{port}"));
+    }
+    tokio::spawn(mock_vsock_guest_for_restore(vsock_uds_path));
+    manager
+        .create_session(
+            "session-pool-full".into(),
+            None,
+            vm_id.into(),
+            "workspace-pool-full".into(),
+            "default".into(),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .load_session("session-pool-full")
+            .unwrap()
+            .observed_state,
+        ObservedState::Running
+    );
+    // Exactly one pooled VM went; the other stays.
+    assert_eq!(pool.len(), 1);
+    assert_eq!(count_of(&pool_history, "shutdown"), 1);
+
+    drop(manager);
+    manager_handle.await.unwrap();
+    let pool_drain = pool.clone();
+    tokio::task::spawn_blocking(move || pool_drain.drain_all("test"))
+        .await
+        .unwrap();
 }

@@ -2338,7 +2338,23 @@ async fn handle_create_session(
     let golden_lease = golden_candidate
         .as_ref()
         .map(|g| crate::golden::lease(&g.meta.key));
-    let cid = cid_allocator.allocate().map_err(|e| {
+    let allocated = match cid_allocator.allocate() {
+        Ok(cid) => Ok(cid),
+        Err(first) => {
+            // SU-R34: a node with no free slot gives up one pooled VM, then tries once more.
+            let a = cid_allocator.clone();
+            let freed = crate::warm_pool::pool_for(&cid_allocator).is_some()
+                && tokio::task::spawn_blocking(move || crate::warm_pool::free_one_slot(&a))
+                    .await
+                    .unwrap_or(false);
+            if freed {
+                cid_allocator.allocate()
+            } else {
+                Err(first)
+            }
+        }
+    };
+    let cid = allocated.map_err(|e| {
         let _ = store.update_observed_state(&session_id, crate::session::ObservedState::Failed);
         OrchestratorError::Core(format!("CID allocation failed: {}", e))
     })?;

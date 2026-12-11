@@ -150,7 +150,7 @@ CI lines: A `CI: tests=vam-orchestrator`; B `CI: scenarios=a-parked-run-resumes-
 
 **Items** (each cites the requirements it delivers)
 
-- [ ] `SU-4.1` pool fill and drain (`manager.rs`, new `warm_pool.rs`, `golden.rs`): the setting; pooled VMs spawned, staged and loaded paused under pre-made session ids with their own slots and golden leases; drain on key change, lower N, shutdown and full node; kill leftovers at start. SU-R31, R34.
+- [x] `SU-4.1` pool fill and drain (`manager.rs`, new `warm_pool.rs`, `golden.rs`): the setting; pooled VMs spawned, staged and loaded paused under pre-made session ids with their own slots and golden leases; drain on key change, lower N, shutdown and full node; kill leftovers at start. SU-R31, R34.
 - [ ] `SU-4.2` claim (`api/run_start.rs`, `manager.rs`): atomic take, patch drive, resume, reseed, boot path `warm-pool`, refill; fall back under the same id; dirty-page tracking and identity check with suspend on; docs. SU-R32, R33, R35, R36.
 
 **Waves**

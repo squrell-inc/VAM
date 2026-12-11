@@ -782,6 +782,20 @@ async fn main() {
         Some(mode) => vam_orchestrator::process_mode::vmm_factory(mode),
         None => vmm_factory,
     };
+    // Pooled VMs an earlier vamd left (SU-R34): they have no session row, so reconciliation never
+    // saw them. Stopped before anything fills the pool again, whether or not the pool is on now.
+    if vm_node {
+        let (root, factory) = (drive9_root.clone(), vmm_factory.clone());
+        match tokio::task::spawn_blocking(move || {
+            vam_orchestrator::warm_pool::cleanup_left_over(&root, &factory)
+        })
+        .await
+        {
+            Ok(0) => {}
+            Ok(n) => tracing::info!("[vamd] stopped {n} pooled VM(s) left by an earlier start"),
+            Err(e) => tracing::warn!("[vamd] pool cleanup failed: {e}"),
+        }
+    }
     #[cfg(feature = "process-guest")]
     let drive9 = match &process_mode {
         Some(_) => {
@@ -1058,6 +1072,25 @@ async fn main() {
             }
         }
     };
+    // Warm pool (SU-R31): off unless `VAMD_WARM_POOL` is above 0 on a microVM node that restores
+    // from the golden snapshot. Read once here; the sweeper tops it up and drains it.
+    let warm_pool = {
+        let target = vam_orchestrator::warm_pool::target_from_env();
+        (vm_node && target > 0 && vam_orchestrator::golden::snapshot_restore_enabled()).then(|| {
+            tracing::info!("[vamd] warm pool on: up to {target} paused VM(s)");
+            vam_orchestrator::warm_pool::WarmPool::start(
+                cid_allocator.clone(),
+                vmm_factory.clone(),
+                drive9_root.clone(),
+                target,
+                suspend_park.is_some(),
+            )
+        })
+    };
+    if let Some(pool) = warm_pool.clone() {
+        tokio::task::spawn_blocking(move || pool.tick());
+    }
+    let pool_sweeper = warm_pool.clone();
     let store_sweeper = store.clone();
     let sweeper_layout = drive9_layout();
     let idle_ttl_secs = config.session_idle_ttl_secs;
@@ -1194,6 +1227,10 @@ async fn main() {
                 }
                 Err(e) => tracing::error!("[vamd] keep-warm sweeper error: {}", e),
             }
+            if let Some(pool) = pool_sweeper.clone() {
+                // Off the sweeper's path: a fill takes a moment per VM.
+                tokio::task::spawn_blocking(move || pool.tick());
+            }
         }
     });
 
@@ -1301,9 +1338,17 @@ async fn main() {
         Ok(Err(e)) => tracing::error!("[vamd] app sessions not ended for shutdown: {e}"),
         Err(_) => tracing::warn!("[vamd] app sessions still ending at the shutdown budget"),
     }
+    // Pooled VMs go with the process (SU-R34); a sweeper tick filling one is waited for.
+    sweeper_handle.abort();
+    if let Some(pool) = warm_pool {
+        let _ = tokio::time::timeout(
+            APP_SHUTDOWN_BUDGET,
+            tokio::task::spawn_blocking(move || pool.drain_all("vamd is shutting down")),
+        )
+        .await;
+    }
     server_handle.abort();
     telemetry_handle.abort();
-    sweeper_handle.abort();
     receipt_sweeper_handle.abort();
     delivery_handle.abort();
     retention_handle.abort();
