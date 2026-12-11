@@ -203,6 +203,7 @@ No scenario changes or retires. `where-are-you-is-answered-without-a-model-call`
 1. TR-R30 (Squrell App sentence "Agents declined N requests") done in Squrell-App #108, item `TR-3.7` ticked. The remaining owner step is TR-R23, the paid row (`TR-2.7`).
 2. Later: a page-outcome matcher (a published page exists) for `a-request-for-something-to-look-at-becomes-a-page`, so the make task's pass rule does not lean on the run outcome alone (review note on #464).
 3. Later: turning `loop.triage` on by default, a profile change with its own benchmark row.
+5. Before the paid row (TR-R23): the ask, hand and unblock scenarios assert `receipt.metering.turns: 2`, which holds on the scripted mock but can fail a live trial whose model skips the optional pick or makes an extra call. Decide (a scenario `then` change, owner's call) whether the bench drops the exact turn count or TR-R19's parked-cost claim uses another signal (review note on #464).
 4. Later: key `run_routes` rows by call id, so a pick retried after a guest crash (recorded, but its answer not yet logged) is not counted twice; needs an additive `call_id` column and a TR1 spec note (review note on #464).
 
 ## Progress log
