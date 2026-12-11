@@ -349,9 +349,25 @@ impl SqliteWorkflowStore {
         records: &[ModelRow],
     ) -> Result<OperatorModelSettings, OrchestratorError> {
         let normalized = normalize_allowed_models(models)?;
+        // The stored values are read, checked and replaced under one lock, so two PUTs at once
+        // never overwrite each other's settings.
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        let stored: Option<(Option<String>, Option<String>)> = connection
+            .query_row(
+                "SELECT default_model, document_reader_model FROM node_operator_settings WHERE id = ?1",
+                params![SETTINGS_ROW_ID],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional_not_found()?;
+        let (stored_default, stored_reader) = stored.unwrap_or_default();
+        let stored_default = stored_default.filter(|m| !m.trim().is_empty());
+        let stored_reader = stored_reader.filter(|m| !m.trim().is_empty());
         let wanted = match default {
             Some(d) => Some(d.trim().to_string()).filter(|d| !d.is_empty()),
-            None => self.get_operator_default_model()?,
+            None => stored_default,
         };
         if let Some(d) = &wanted {
             validate_default_model(d, &normalized)?;
@@ -361,7 +377,7 @@ impl SqliteWorkflowStore {
                 "" => None,
                 r => Some(validate_document_reader(r, &normalized, records)?),
             },
-            None => match self.get_operator_document_reader()? {
+            None => match stored_reader {
                 Some(stored) => {
                     if normalized.is_empty() || !normalized.contains(&stored) {
                         return Err(OrchestratorError::InvalidContract(format!(
@@ -376,10 +392,6 @@ impl SqliteWorkflowStore {
         let json = serde_json::to_string(&normalized)
             .map_err(|e| OrchestratorError::Core(e.to_string()))?;
         let updated_at = unix_now_secs()?;
-        let connection = self
-            .connection
-            .lock()
-            .map_err(|_| OrchestratorError::StorageUnavailable)?;
         connection.execute(
             "
             INSERT INTO node_operator_settings (id, allowed_models_json, updated_at, default_model, document_reader_model)

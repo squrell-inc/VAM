@@ -542,12 +542,27 @@ fn reader_request(
 /// made is told to `on_usage` with role `reader`, charged to the budget (JA-R34); a failed one
 /// with 0 tokens.
 async fn read_page(part: &vam_spec::v1::ImagePart, call: &ReaderCall<'_>) -> Option<String> {
-    if call.budget.check_preflight().is_err() {
-        return None;
-    }
     let mut entry = call.catalog.get(call.model)?.clone();
     if call.as_mock {
         entry.provider = "mock".to_string();
+    }
+    let refused = |entry: &crate::catalog::ModelCatalogEntry| {
+        if let Some(cb) = call.hook.on_usage.as_ref() {
+            cb(&RoleUsage {
+                model: entry.model_name.clone(),
+                provider: entry.provider.clone(),
+                role: ROLE_READER.to_string(),
+                prompt_tokens: 0,
+                completion_tokens: 0,
+                cost_micro: 0,
+                cache: CacheTokens::default(),
+            });
+        }
+    };
+    // A pre-flight refusal makes no provider call but still leaves a 0-token row (JA-R33).
+    if call.budget.check_preflight().is_err() {
+        refused(&entry);
+        return None;
     }
     let key = if entry.provider == "mock" {
         Some(SecretString::new("mock-key".to_string()))
@@ -1080,6 +1095,11 @@ impl InferenceBrokerServer {
                 )
                 .await;
                 return Ok(());
+            } else if !plan.run_provider.trim().is_empty() {
+                // The name matches; the provider (which picks the gateway) is the host's too.
+                if let Some(pref) = req.model_preference.as_mut() {
+                    pref.provider = plan.run_provider.clone();
+                }
             }
         }
 
@@ -1161,7 +1181,21 @@ impl InferenceBrokerServer {
                 .await;
                 return Ok(());
             }
-            let Some(mut found) = catalog.get(&model).cloned() else {
+            // A judge with no advisor runs on the run's own model, resolved the way the run's
+            // requests are (a gateway model need not be a catalog entry), on the run's provider.
+            let run_pref = role_plan
+                .as_ref()
+                .filter(|plan| lane == ExchangeLane::Judge && plan.advisor.is_none())
+                .map(|plan| vam_spec::v1::ModelPreference {
+                    model_name: plan.run_model.clone(),
+                    provider: plan.run_provider.clone(),
+                    ..Default::default()
+                });
+            let resolved = match run_pref {
+                Some(pref) => catalog.resolve(Some(&pref), None).ok(),
+                None => catalog.get(&model).cloned(),
+            };
+            let Some(mut found) = resolved else {
                 Self::send_error(
                     correlation_id,
                     VamErrorCode::PermissionDenied,
@@ -1433,6 +1467,24 @@ impl InferenceBrokerServer {
                 mock_script: crate::mock_script::requested_script(&req.messages),
             };
             read_parts(&mut req, &call).await;
+            // The reader's calls are charged; if they spent the rest of the budget, the request
+            // itself is not sent (the reader's usage stays recorded).
+            if let Err(e) = budget.check_preflight() {
+                if let Some(cb) = budget_refusal.as_ref() {
+                    cb();
+                }
+                if let Some(observer) = &observer {
+                    observer.on_abort(exchange_id);
+                }
+                Self::send_error(
+                    correlation_id,
+                    VamErrorCode::ResourceExhausted,
+                    &e.to_string(),
+                    &tx,
+                )
+                .await;
+                return Ok(());
+            }
         }
         apply_image_gates(&entry, &mut req, reader.is_some());
         let abort = |observer: &Option<Arc<dyn ExchangeObserver>>| {
@@ -1540,9 +1592,27 @@ impl InferenceBrokerServer {
                                 .await
                             {
                                 Ok(mut h_rx) => {
-                                    let first = h_rx.recv().await;
-                                    if matches!(first, Some(Ok(_))) {
-                                        helper_stream = Some((h_entry, h_wire, h_rx, first));
+                                    // The whole summary is read before it is used: a stream
+                                    // that errors at any point (or sends an error chunk) is
+                                    // dropped unseen and the run's model takes over (JA-R7).
+                                    let mut chunks = Vec::new();
+                                    let mut usable = true;
+                                    while let Some(chunk) = h_rx.recv().await {
+                                        let bad = !matches!(&chunk, Ok(c) if c.error.is_none());
+                                        chunks.push(chunk);
+                                        if bad {
+                                            usable = false;
+                                            break;
+                                        }
+                                    }
+                                    if usable && !chunks.is_empty() {
+                                        let (b_tx, b_rx) = tokio::sync::mpsc::channel(chunks.len());
+                                        let mut chunks = chunks.into_iter();
+                                        let first = chunks.next();
+                                        for chunk in chunks {
+                                            let _ = b_tx.try_send(chunk);
+                                        }
+                                        helper_stream = Some((h_entry, h_wire, b_rx, first));
                                     } else {
                                         failed(&h_entry);
                                     }
