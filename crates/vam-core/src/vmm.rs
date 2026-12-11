@@ -117,6 +117,21 @@ pub trait Vmm: Send + Sync {
         Ok(())
     }
 
+    /// Stages a run's own snapshot (SU1 resume) into the jail before `load_snapshot`. Unlike a
+    /// golden snapshot, its memory and state are this session's own decrypted files: they go in
+    /// owned by the jail uid (never made world-readable). The snapshot records the data drive
+    /// under the session-drive name a golden restore patched in, so the kept disk goes in under
+    /// that name and needs no patch. Nothing for an unjailed VMM.
+    fn stage_suspended_restore(
+        &mut self,
+        _mem_file_path: &std::path::Path,
+        _snapshot_path: &std::path::Path,
+        _rootfs_path: &std::path::Path,
+        _disk_path: &std::path::Path,
+    ) -> Result<(), VamCoreError> {
+        Ok(())
+    }
+
     /// Restores a microVM from a previously captured snapshot.
     /// `vsock_uds_override` rebinds the restored vsock device to a new host UDS
     /// path at load time, so the path recorded in the snapshot is never bound.
@@ -291,6 +306,23 @@ impl Vmm for MockVmm {
             snapshot_path.display(),
             rootfs_path.display(),
             golden_disk_len
+        ));
+        Ok(())
+    }
+
+    fn stage_suspended_restore(
+        &mut self,
+        mem_file_path: &std::path::Path,
+        snapshot_path: &std::path::Path,
+        rootfs_path: &std::path::Path,
+        disk_path: &std::path::Path,
+    ) -> Result<(), VamCoreError> {
+        self.record(&format!(
+            "stage_suspended_restore:{}:{}:{}:{}",
+            mem_file_path.display(),
+            snapshot_path.display(),
+            rootfs_path.display(),
+            disk_path.display()
         ));
         Ok(())
     }
@@ -1056,6 +1088,30 @@ impl Vmm for FirecrackerVmm {
         jail.create_placeholder_disk(&jail::in_jail_data_drive(0), golden_disk_len)
             .map_err(jail_err)?;
         // The guest connects to the host's listeners as soon as it runs.
+        jail.link_listener_sockets(&self.vsock_uds_path, jail::IN_JAIL_VSOCK)
+            .map_err(jail_err)?;
+        Ok(())
+    }
+
+    fn stage_suspended_restore(
+        &mut self,
+        mem_file_path: &std::path::Path,
+        snapshot_path: &std::path::Path,
+        rootfs_path: &std::path::Path,
+        disk_path: &std::path::Path,
+    ) -> Result<(), VamCoreError> {
+        if !self.use_jailer {
+            return Ok(());
+        }
+        let jail = spawned_jail(&self.jail)?;
+        jail.stage_owned(mem_file_path, jail::IN_JAIL_MEM)
+            .map_err(jail_err)?;
+        jail.stage_owned(snapshot_path, jail::IN_JAIL_STATE)
+            .map_err(jail_err)?;
+        jail.stage_shared(rootfs_path, jail::IN_JAIL_ROOTFS, "rootfs")
+            .map_err(jail_err)?;
+        jail.stage_owned(disk_path, jail::IN_JAIL_DATA_SESSION)
+            .map_err(jail_err)?;
         jail.link_listener_sockets(&self.vsock_uds_path, jail::IN_JAIL_VSOCK)
             .map_err(jail_err)?;
         Ok(())

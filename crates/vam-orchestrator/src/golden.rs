@@ -1296,7 +1296,7 @@ pub struct SnapshotFiles<'a> {
     pub recorded_disk_len: u64,
 }
 
-/// The restore both a golden restore and a suspended run's resume (SU-R6) go through: spawn,
+/// The golden restore: spawn,
 /// stage, load onto the session's own vsock socket, patch the data drive to
 /// `drive9_image_path`, resume.
 pub fn restore_snapshot_files(
@@ -1350,6 +1350,40 @@ pub fn restore_snapshot_files(
             .collect::<Vec<_>>()
             .join(" ")
     );
+    merge_shared(&timer, steps);
+    Ok(())
+}
+
+/// The restore of a run's own snapshot (SU-R6): spawn, stage the decrypted memory and state and
+/// the kept disk (`Vmm::stage_suspended_restore`), load onto the session's own vsock socket,
+/// resume. The snapshot already records the session drive the kept disk is staged as, so there
+/// is no drive patch. On an unjailed node the recorded drive path is the old session's, which
+/// is gone, so the load fails and the resume falls back (SU-R8).
+pub fn restore_suspended_files(
+    vmm: &mut dyn Vmm,
+    mem: &Path,
+    state: &Path,
+    rootfs: &Path,
+    drive9_image_path: &Path,
+    vsock_uds_path: &Path,
+    timer: Option<SharedPhaseTimer>,
+) -> Result<(), OrchestratorError> {
+    let mut steps = Vec::new();
+    let mut sink = Some(&mut steps as &mut Vec<(&'static str, u128)>);
+    let t = std::time::Instant::now();
+    vmm.spawn()
+        .map_err(|e| OrchestratorError::Core(format!("restore spawn: {}", e)))?;
+    let t_stage = std::time::Instant::now();
+    vmm.stage_suspended_restore(mem, state, rootfs, drive9_image_path)
+        .map_err(|e| OrchestratorError::Core(format!("restore stage: {}", e)))?;
+    vam_core::record_timing_step(&mut sink, "snapshot_stage", t_stage);
+    vmm.load_snapshot(mem, state, false, Some(vsock_uds_path))
+        .map_err(|e| OrchestratorError::Core(format!("restore load_snapshot: {}", e)))?;
+    vam_core::record_timing_step(&mut sink, "snapshot_load", t);
+    let t = std::time::Instant::now();
+    vmm.resume()
+        .map_err(|e| OrchestratorError::Core(format!("restore resume: {}", e)))?;
+    vam_core::record_timing_step(&mut sink, "snapshot_resume", t);
     merge_shared(&timer, steps);
     Ok(())
 }

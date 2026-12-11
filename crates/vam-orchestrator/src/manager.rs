@@ -2416,20 +2416,14 @@ async fn handle_create_session(
                         let rootfs = boot.rootfs.clone();
                         let (mem, state) =
                             (boot.prepared.memory.clone(), boot.prepared.state.clone());
-                        let disk_len = std::fs::metadata(&drive9_image_path)
-                            .map(|m| m.len())
-                            .unwrap_or(0);
                         let res = tokio::task::spawn_blocking(
                             move || -> Result<(), OrchestratorError> {
                                 let mut vmm = vmm_factory_restore(&vm_id_restore, slot);
-                                crate::golden::restore_snapshot_files(
+                                crate::golden::restore_suspended_files(
                                     vmm.as_mut(),
-                                    &crate::golden::SnapshotFiles {
-                                        mem: &mem,
-                                        state: &state,
-                                        rootfs: &rootfs,
-                                        recorded_disk_len: disk_len,
-                                    },
+                                    &mem,
+                                    &state,
+                                    &rootfs,
                                     &drive9_clone,
                                     &vsock_clone,
                                     timer_restore,
@@ -2574,9 +2568,10 @@ async fn handle_create_session(
                     None
                 }
                 RestoreSource::Suspended(_) => {
-                    eprintln!(
-                        "[orchestrator] suspended restore failed for session '{}': {}",
-                        session_id, e
+                    tracing::warn!(
+                        "[suspend] suspended restore failed for session '{}': {}",
+                        session_id,
+                        e
                     );
                     // The VMM may be half up: kill it before anything else boots.
                     let mut vmm = vmm_factory.clone()(&vm_id, cid);

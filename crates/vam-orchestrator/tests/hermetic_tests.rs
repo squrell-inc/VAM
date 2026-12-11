@@ -4579,13 +4579,22 @@ async fn suspend_resume_loads_snapshot() {
             .any(|a| *a == format!("load_snapshot_vsock_override:{override_path}")),
         "the new session's own vsock path: {history:?}"
     );
+    // The kept disk is staged as the session drive the snapshot records: no drive patch.
     let image = rig.layout.session_image_path(&resumed.session_id);
-    let patch = at(format!("patch_data_drive:data0:{}", image.display()))
-        .unwrap_or_else(|| panic!("no data drive patch: {history:?}"));
-    assert!(load < patch, "{history:?}");
+    let stage = at("stage_suspended_restore:".to_string())
+        .unwrap_or_else(|| panic!("no suspended staging: {history:?}"));
     assert!(
-        history.iter().skip(patch).any(|a| a == "resume"),
-        "resumed after the drive patch: {history:?}"
+        history[stage].ends_with(&format!(":{}", image.display())),
+        "{history:?}"
+    );
+    assert!(stage < load, "{history:?}");
+    assert!(
+        at("patch_data_drive:".to_string()).is_none(),
+        "no drive patch: {history:?}"
+    );
+    assert!(
+        history.iter().skip(load).any(|a| a == "resume"),
+        "resumed after the load: {history:?}"
     );
     assert!(
         at("configure_hardware".to_string()).is_none(),
