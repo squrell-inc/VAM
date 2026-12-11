@@ -249,6 +249,11 @@ async fn run_react_loop(
             }
             tools_list =
                 tool_search.restore(tools_list, &checkpoint_history(&cp), append_new_tools);
+            // The denied call, when it is a held-back tool, was loaded when it was made (TS-R9).
+            tools_list = append_new_tools(
+                &tools_list,
+                tool_search.for_direct_call(&tools_list, &tool_name),
+            );
             system_prompt = build_run_system_prompt(
                 &ws_root,
                 inputs,
@@ -363,6 +368,11 @@ async fn run_react_loop(
                 );
             }
             tools_list = tool_search.restore(tools_list, &checkpoint_history(cp), append_new_tools);
+            // The pending call, when it is a held-back tool, was loaded when it was made (TS-R9).
+            tools_list = append_new_tools(
+                &tools_list,
+                tool_search.for_direct_call(&tools_list, &tool_name),
+            );
             system_prompt = build_run_system_prompt(
                 &ws_root,
                 inputs,

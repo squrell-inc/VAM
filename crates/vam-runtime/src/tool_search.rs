@@ -154,8 +154,9 @@ impl ToolSearch {
     /// A rebuilt list after a resume (TS-R11): the loads recorded in `history` are applied again
     /// in their recorded order, each one after everything offered before it. A `find_tools`
     /// call loads what its result references, so a call with no result yet (pending approval,
-    /// or denied on this resume) loads nothing; a direct call to a held-back tool loads it
-    /// whatever became of it (TS-R9).
+    /// or denied on this resume) loads nothing; a direct call to a held-back tool that has a
+    /// result loads it whatever became of it (TS-R9). The pending call of a HITL resume is the
+    /// caller's to add.
     pub fn restore(
         &self,
         rebuilt: Vec<ToolSpec>,
@@ -174,7 +175,13 @@ impl ToolSearch {
                         .find(|m| m.role == "tool" && m.tool_call_id == call.id)
                         .map(|result| result.tool_references.clone())
                         .unwrap_or_default()
-                } else if self.is_held(&call.name) {
+                } else if self.is_held(&call.name)
+                    && history
+                        .iter()
+                        .any(|m| m.role == "tool" && m.tool_call_id == call.id)
+                {
+                    // A call the run reached has a result; a sibling after a suspended call
+                    // was never reached, and the suspended call itself is the caller's to add.
                     vec![call.name.clone()]
                 } else {
                     continue;
@@ -841,7 +848,13 @@ mod tests {
         // A `find_tools` call loads what its result references.
         let call = |id: &str, calls: &[(&str, &str)]| {
             let mut m = assistant(calls);
-            m.tool_calls[0].id = id.into();
+            for (i, c) in m.tool_calls.iter_mut().enumerate() {
+                c.id = if i == 0 {
+                    id.into()
+                } else {
+                    format!("{id}-{i}")
+                };
+            }
             m
         };
         let history = vec![
@@ -856,6 +869,7 @@ mod tests {
                 &[(TOOL_NAME, r#"{"query":""}"#), ("box__get_invoice", "{}")],
             ),
             loaded_result("s2", &[]),
+            loaded_result("s2-1", &["box__get_invoice"]),
             call(
                 "s3",
                 &[(TOOL_NAME, r#"{"query":"select:box__get_customer"}"#)],
@@ -863,10 +877,14 @@ mod tests {
             loaded_result("s3", &["box__get_customer"]),
             // Not held back: nothing to apply.
             assistant(&[("read_file", "{}"), ("box__unknown", "{}")]),
-            // No result yet (pending approval, or denied on this resume): nothing loads.
+            // No result yet (pending approval, or denied on this resume), and a sibling the
+            // run never reached: nothing loads.
             call(
                 "s4",
-                &[(TOOL_NAME, r#"{"query":"select:box__list_refunds"}"#)],
+                &[
+                    (TOOL_NAME, r#"{"query":"select:box__list_refunds"}"#),
+                    ("box__list_customers", "{}"),
+                ],
             ),
         ];
         let rebuilt = twelve();
