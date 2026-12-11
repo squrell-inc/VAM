@@ -3,7 +3,8 @@ feature: Suspend and resume
 code: SU
 lane: runtime-suspend (branch feat/runtime-suspend)
 phase: SU4
-status: verified
+status: shipped
+shipped: 2026-12-11 (lane release feat/runtime-suspend to main)
 verified: 2026-12-11, PR #450 (3e711070) and PR #451 merged into the lane; every requirement met; a-run-starts-on-a-warm-pool-vm green on the microVM job
 approved_by: coordinator under Roshan's standing harness-drive permission, 2026-12-11 06:27Z (VAMD_WARM_POOL default 0 approved as an operator setting)
 design: design/runtime-suspend.md (§8 SU4 "Warm pool")

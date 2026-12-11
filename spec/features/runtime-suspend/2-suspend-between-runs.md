@@ -3,7 +3,8 @@ feature: Suspend and resume
 code: SU
 lane: runtime-suspend (branch feat/runtime-suspend)
 phase: SU2
-status: verified
+status: shipped
+shipped: 2026-12-11 (lane release feat/runtime-suspend to main)
 verified: 2026-12-11, PR #446 (777afcac) and PR #447 (19f06667) merged into the lane; both follow-up scenarios green on the microVM job
 approved_by: coordinator for Roshan (owner), 2026-12-10 21:18Z, under the harness drive (switch off by default; disk-matches-newest-commit rule; two PRs)
 design: design/runtime-suspend.md (§8 SU2; §3, §5, §6 as for SU1)
