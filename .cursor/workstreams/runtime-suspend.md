@@ -135,9 +135,11 @@ CI lines: PR1 `CI: tests=vam-orchestrator`; PR2 `CI: scenarios=a-follow-up-runs-
 | Wave | Items | Turns green | Repo | Model | Budget | Depends on | Status | PR |
 |---|---|---|---|---|---|---|---|---|
 | A | SU-3.1 | hermetic + unit tests R26-R28 | vam | Sonnet high (VM lifecycle) | 90 min | SU2 PR2 merged | [x] | #448 |
-| B | SU-3.2 | tests R29; docs R30; existing suspend scenarios stay green | vam | Sonnet high (VM lifecycle) | 90 min | A | [ ] | |
+| B | SU-3.2 | tests R29; docs R30; existing suspend scenarios stay green | vam | Sonnet high (VM lifecycle) | 90 min | A | [x] | #449 |
 
 CI lines: A `CI: tests=vam-orchestrator`; B `CI: scenarios=a-parked-run-resumes-on-its-own-machine lane=yes`.
+
+SU3 VERIFIED 2026-12-11 (#448, #449). A re-bake reuses the golden key, so `diff_base` binds the golden memory file's identity (`key@size-mtime`), read before the load.
 
 **Later, tracked:** decrypt on page fault (UFFD), diff chains across several suspends.
 
