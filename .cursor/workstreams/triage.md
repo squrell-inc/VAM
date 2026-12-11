@@ -35,7 +35,7 @@ Do not re-litigate without editing this list.
 4. Harness decision 9 (ledger rule N0): the route is a host fact in vamd; the `why` line is model text and is never stored, logged, captured or written to memory.
 5. Harness "What we are not building": no second agent loop; the pick is one tool call in the same loop.
 6. Design answers (coordinator, 2026-12-10): a tool, not a text line (Q1); not forced (Q2); off until a row (Q3); why not stored (Q4); cap of 5 picks per run (Q5).
-7. `RunReceipt.triage` (TR-R15) is a proto change that only Roshan approves (design Q7); it is built in its own last wave and dropped if he declines.
+7. `RunReceipt.triage` (TR-R15) is a proto change that only Roshan approves (design Q7); it is built in its own last wave and dropped if he declines. Approved by Roshan 2026-12-11 02:35Z: wave 3 runs.
 8. No AI trailers, session links or "Generated with" lines in commits or PR bodies (AGENTS.md §7).
 
 ## Phases

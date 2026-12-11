@@ -1,6 +1,6 @@
 # Design: in-loop triage
 
-Status: **approved 2026-12-10** by the coordinator under the harness drive (all questions as recommended). The new receipt field `RunReceipt.triage` is a proto change and goes to Roshan by name (question 7).
+Status: **approved 2026-12-10** by the coordinator under the harness drive (all questions as recommended). The new receipt field `RunReceipt.triage` is a proto change and was approved by Roshan on 2026-12-11 (question 7).
 
 Lane 11, branch `feat/triage` (VAM only). Spec code **TR**, specs at `spec/features/triage/`.
 Scope: [Better VAM harness: scope](https://claude.ai/artifact/UtYHfvBmGKd7cHVz2D9amw), lane 11 · plan: [Better VAM harness](https://claude.ai/artifact/JHbG1kZJSV82eBqbjAKH1Q) (first cut: "a route line from the main model, in the same loop; a separate triage call only after a benchmark") · research: `resourceful-harness/research/3-reasoning-harnesses.md` F.2, open question 4.

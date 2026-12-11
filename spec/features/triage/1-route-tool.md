@@ -5,7 +5,7 @@ lane: feat/triage
 phase: TR1
 title: Route tool and record
 status: approved
-approved_by: coordinator on Roshan's behalf under the harness drive, 2026-12-10 21:07Z (TR-R15 pending Roshan, design Q7)
+approved_by: coordinator on Roshan's behalf under the harness drive, 2026-12-10 21:07Z; TR-R15 (receipt field) approved by Roshan 2026-12-11 02:35Z on a decision card
 design: design/triage.md (sections 2, 4, 5 "Built-in tool `choose_route`" and "Prompt section", 6, 7, 10 row TR1; questions 1 to 5 and 7)
 design_page: https://claude.ai/artifact/RFGcoZ1iu1p8o46TaiLyFF
 tracker: .cursor/workstreams/triage.md (made at /build)
@@ -13,7 +13,7 @@ depends_on: main after lanes 9 (gap notes) and 10 (judge and advisor, JA1) relea
 new_routes: []
 changed_routes: []
 new_protocol:
-  - RunReceipt.triage (field 15, after JA1's field 14), message ReceiptTriage { first_route = 1; last_route = 2; picks = 3; first_prior_calls = 4; }: pending owner decision (design Q7). No guest and host wire change.
+  - RunReceipt.triage (field 15, after JA1's field 14), message ReceiptTriage { first_route = 1; last_route = 2; picks = 3; first_prior_calls = 4; }: approved by Roshan 2026-12-11 (design Q7). No guest and host wire change.
 locked_decisions_relied_on:
   - Harness decision 3, a lever becomes a default only with a row: `loop.triage` ships off; TR2 brings the row.
   - Harness decision 5, errors are honest: a bad pick gets a typed error naming the open routes, never `{}`.
@@ -175,13 +175,13 @@ Status: pending
 
 ### The receipt
 
-**TR-R15** (pending owner decision, design Q7) WHEN a receipt is built for a run whose `loop.triage`
+**TR-R15** WHEN a receipt is built for a run whose `loop.triage`
 was on THE SYSTEM SHALL fill `RunReceipt.triage` (new message `ReceiptTriage`, the next free field: 15 once JA1's `review` = 14 is on main) from
 `run_routes` with `first_route`, `last_route` (`""` when none), `picks` and `first_prior_calls` (0 when none),
 host facts only, and leave `triage` absent when the lever was off.
 Proves: `a-run-with-triage-on-records-its-route`, `a-sixth-route-pick-is-refused`,
 `the-triage-lever-is-off-by-default-and-changes-nothing`
-Status: pending owner decision (design Q7)
+Status: pending
 
 ### Docs
 
@@ -223,3 +223,4 @@ scenarios then prove the tool, the prompt and the errors, and unit tests prove t
 | 2026-12-10 | TR-R14 | A | coordinator | spec | Space erase deletes `run_routes`, while today's erase keeps `run_models` and `run_decisions` (metering); follows design section 4 "with Space erase". |
 | 2026-12-10 | TR-R7 | A | coordinator | spec | The section's pointer to the capability map (design section 5) waits for GN3, which is not built; listed in Out of scope. |
 | 2026-12-10 | TR-R11 | A | coordinator | spec | `choose_route` arguments are never captured in tool-invoked event bodies, so the why line cannot reach vamd's store through telemetry. |
+| 2026-12-11 | TR-R15 | B | Roshan (decision card, 02:35Z) | spec | New receipt proto field `RunReceipt.triage` approved; TR-R15 is no longer pending the owner. |
