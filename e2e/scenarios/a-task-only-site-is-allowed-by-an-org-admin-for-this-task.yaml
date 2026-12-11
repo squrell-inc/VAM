@@ -1,7 +1,7 @@
 id: a-task-only-site-is-allowed-by-an-org-admin-for-this-task
 title: A site no skill declares is allowed for one task by an org admin, then dropped when the task ends
 description: >
-  The agent has no internet granted. Its shell asks the fixture host and is refused, so the agent proposes that site. The member never decides it: only an org admin sees it in Change requests, with a card that says it is for this task only. The member's try to decide it from approvals is refused. When the admin approves, the run resumes, the shell reaches the host, and the receipt lists the host. A second task of the same agent is refused the host again.
+  The agent has no internet granted. Its shell asks the fixture host and is refused, so the agent proposes that site. The member never decides it: it is not in the member's approvals, and only an org admin sees it in Change requests, with a card that says it is for this task only. The member's try to decide it in Change requests is answered 404. When the admin approves, the run resumes, the shell reaches the host, and the receipt lists the host. A second task of the same agent is refused the host again.
 tags: [chat, egress, approval, members]
 needs: process
 given:
@@ -10,9 +10,8 @@ given:
   - agent-with-shell-and-no-internet
 when:
   - chat: { text: "e2e-step:ask Fetch the vendor portal", as: member, harness: { human: { proposeChange: true } } }
-  - expect: { approval: pending, tool: propose_change }
-  - identity-request: { as: member, credential: key, method: get, path: /v1/approvals, status: 200, remember: { field: approvals.0.claims.requestId.urn, as: apr } }
-  - identity-request: { as: member, credential: key, method: post, path: "/v1/approvals/{{apr}}/decide", status: 403, body: { requestId: { urn: "{{apr}}" }, decision: HITL_DECISION_SUBMITTED, response: { decision: approve } }, contains: "An org admin decides this in Change requests." }
+  - expect: { run: paused }
+  - identity-request: { as: member, credential: key, method: get, path: /v1/approvals, status: 200, lacks: propose_change }
   - identity-request: { as: member, credential: key, method: get, path: /v1/change-requests, status: 200, lacks: "for this task only" }
   - identity-request: { as: admin, credential: key, method: get, path: /v1/change-requests, status: 200, contains: "for this task only", fields: { requests.0.routedTo: org_admin, requests.0.target: oversize.e2e.test, requests.0.card.risk: high }, remember: { field: requests.0.id, as: crq } }
   - identity-request: { as: member, credential: key, method: post, path: "/v1/change-requests/{{crq}}/decide", status: 404, body: { decision: approve } }

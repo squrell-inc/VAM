@@ -375,3 +375,158 @@ pub async fn decide_task_park(
     let kind = stored.kind.clone();
     after_decision(state, record, decision, stored, kind)
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::api::auth::ControlPlanePdp;
+    use crate::change_proposal::{plan_args, RunFacts, SCOPE_LASTING, SCOPE_TASK};
+    use crate::manager::SessionManager;
+    use crate::secrets::SecretsVault;
+    use crate::workflow::SqliteWorkflowStore;
+
+    fn app(store: Arc<SqliteWorkflowStore>) -> AppState {
+        let (manager, _rx) = SessionManager::new(
+            store.clone(),
+            Arc::new(vam_core::CidAllocator::default()),
+            Arc::new(|_vm_id, _cid| -> Box<dyn vam_core::Vmm> {
+                unreachable!("this test boots no VM")
+            }),
+        );
+        AppState {
+            store: store.clone(),
+            vault: SecretsVault::for_tests(store),
+            manager,
+            pdp: Arc::new(ControlPlanePdp::new().expect("pdp")),
+            listen_addr: "127.0.0.1:0".to_string(),
+            draining: Arc::new(AtomicBool::new(false)),
+            ready: Arc::new(AtomicBool::new(true)),
+            e2e_mock_scripts: false,
+        }
+    }
+
+    fn caller(user: &str, admin: bool) -> DeciderCaller {
+        DeciderCaller {
+            user_id: user.to_string(),
+            principal: format!("User::\"{user}\""),
+            surface: "api".to_string(),
+            allow_remember: true,
+            users_admin: admin,
+            can_write_drafts: admin,
+        }
+    }
+
+    fn approve() -> DecideInput {
+        DecideInput {
+            decision: "SUBMITTED",
+            remember: None,
+            rejection_reason: String::new(),
+            amended_args_json: None,
+            response_json: Some(r#"{"decision":"approve"}"#.to_string()),
+            expected_revision: None,
+        }
+    }
+
+    fn park(store: &SqliteWorkflowStore, id: &str, run: &str, scope: &str) {
+        store
+            .record_published_approval_of_kind(
+                id,
+                run,
+                crate::users::LOCAL_USER_ID,
+                "{}",
+                crate::hitl::APPROVAL_KIND_CHANGE_PROPOSAL,
+                vam_spec::outbox::PROPOSE_CHANGE_TOOL,
+            )
+            .expect("park");
+        let mut planned = plan_args(
+            &serde_json::json!({"change": "ALLOW_HOST", "target": "portal.vendor.com", "reason": ""}),
+        )
+        .expect("plan");
+        planned.scope = scope.to_string();
+        let facts = RunFacts {
+            requester: crate::users::LOCAL_USER_ID.into(),
+            thread_id: "th".into(),
+        };
+        store
+            .insert_change_proposal(id, run, &facts, "urn:vam:agent:h/o/a", &planned, 1)
+            .expect("proposal");
+    }
+
+    #[tokio::test]
+    async fn a_task_only_park_is_not_listed_and_cannot_be_decided_from_approvals() {
+        let store = Arc::new(SqliteWorkflowStore::in_memory().expect("store"));
+        for run in [
+            "urn:vam:run:local.vam.dev/acme/run-task",
+            "urn:vam:run:local.vam.dev/acme/run-lasting",
+        ] {
+            store
+                .create_run(&ResourceId {
+                    urn: run.to_string(),
+                })
+                .expect("run");
+        }
+        park(
+            &store,
+            "appr-task",
+            "urn:vam:run:local.vam.dev/acme/run-task",
+            SCOPE_TASK,
+        );
+        park(
+            &store,
+            "appr-lasting",
+            "urn:vam:run:local.vam.dev/acme/run-lasting",
+            SCOPE_LASTING,
+        );
+        store
+            .record_published_approval(
+                "appr-tool",
+                "urn:vam:run:local.vam.dev/acme/run-lasting",
+                crate::users::LOCAL_USER_ID,
+                "{}",
+            )
+            .expect("tool approval");
+        let state = app(store.clone());
+
+        let ids = |rows: Vec<StoredApproval>| -> Vec<String> {
+            rows.into_iter().map(|a| a.request_id).collect()
+        };
+        let listed = ids(store
+            .list_published_approvals_for_owner(crate::users::LOCAL_USER_ID)
+            .unwrap());
+        assert!(!listed.contains(&"appr-task".to_string()), "{listed:?}");
+        assert!(listed.contains(&"appr-lasting".to_string()), "{listed:?}");
+        assert!(listed.contains(&"appr-tool".to_string()), "{listed:?}");
+        let page = ids(store
+            .list_published_approvals_page_for_owner(crate::users::LOCAL_USER_ID, 10, None)
+            .unwrap());
+        assert_eq!(page, listed);
+        // The run's own wait still sees the row.
+        assert!(store
+            .list_published_approvals()
+            .unwrap()
+            .iter()
+            .any(|a| a.request_id == "appr-task"));
+
+        for (user, admin) in [(crate::users::LOCAL_USER_ID, false), ("admin", true)] {
+            let id = ResourceId {
+                urn: "appr-task".to_string(),
+            };
+            let err = decide_as(&state, caller(user, admin), id, approve())
+                .await
+                .expect_err("task-only park is not decided here");
+            assert!(
+                matches!(&err, OrchestratorError::PermissionDenied(m)
+                    if m == "An org admin decides this in Change requests."),
+                "{user}: {err:?}"
+            );
+        }
+        assert!(store
+            .get_approval("appr-task")
+            .expect("still there")
+            .decision
+            .is_none());
+    }
+}

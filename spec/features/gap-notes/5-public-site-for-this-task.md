@@ -111,8 +111,8 @@ Proves: a-task-only-site-is-allowed-by-an-org-admin-for-this-task (admin's `GET 
 Status: met
 
 **GN-R59.** WHEN a task-only proposal is stored, THE SYSTEM SHALL park the call as today (approval of kind `change_proposal`, the HITL timeout) so the run waits, and SHALL make that approval decidable only through the change-requests queue: no member's approvals list offers it, and `POST /v1/approvals/{id}/decide` SHALL answer 403 "An org admin decides this in Change requests." for every caller.
-Proves: a-task-only-site-is-allowed-by-an-org-admin-for-this-task (member's approvals decide gets 403; member's change-requests decide gets 404).
-Status: pending
+Proves: a-task-only-site-is-allowed-by-an-org-admin-for-this-task (member's approvals list lacks it; member's change-requests decide gets 404); unit test `a_task_only_park_is_not_listed_and_cannot_be_decided_from_approvals` (not listed; decide answers 403 for a member and for an admin).
+Status: met
 
 **GN-R60.** WHEN a caller with `users:admin` approves a pending task-only row through `POST /v1/change-requests/{id}/decide` while its run's approval is still open, THE SYSTEM SHALL, after claiming the row: insert (`session_id`, `host`, `decided_by`, `created_at`) into `session_egress_allows` (`UNIQUE(session_id, host)`), set the row `approved`, write no agent permission or draft, settle the parked approval with the host answer `{"outcome": "allowed_for_task", "change": "ALLOW_HOST", "target": "<host>", "note": "An org admin allowed this site until the task ends. Try it again now."}` and resume the run; a caller without `users:admin` SHALL get 404, as today.
 Proves: a-task-only-site-is-allowed-by-an-org-admin-for-this-task (tool result contains `allowed_for_task`; then `egress.decided` ALLOW for the host); unit test `approving_a_task_row_writes_no_draft`.
@@ -189,3 +189,4 @@ CI: scenarios=a-task-only-site-is-allowed-by-an-org-admin-for-this-task,a-task-o
 | 2026-12-11 | GN-R64 | A | Roshan 2026-12-11 | spec | Design says the allow ends with the session; the spec also ends it when the asking run ends (question 2). Narrower than the design. |
 | 2026-12-11 | GN-R59 | A | Roshan 2026-12-11 | spec | Design says the proposal "goes to org admins (not the member)"; the spec keeps today's park so the run waits, and makes that park decidable only from the queue (questions 1 and 6). |
 | 2026-12-11 | scenario `proposal-for-an-undeclared-host-is-refused` | B | Roshan 2026-12-11 | spec | Its public target is now a valid task-only ask; the target becomes `printer.local` and the expected text `invalid_target`. |
+| 2026-12-11 | GN-R59 | A | orchestrator | 457 | 403 proven by a unit test, since the park is hidden from every approvals list as the requirement says. |

@@ -19,6 +19,11 @@ use vam_spec::v1::{
 };
 use vam_spec::validation::Validate;
 
+/// A site allowed for one task is decided only in Change requests, so its parked approval is in
+/// no person's approvals list (GN-R59). The run's own wait and resume read the row directly.
+const HIDDEN_TASK_PARK: &str = "NOT EXISTS (SELECT 1 FROM change_proposals p
+    WHERE p.proposal_id = approvals.request_id AND p.scope = 'task')";
+
 const APPROVAL_SELECT: &str = "
             SELECT request_id, run_id, step_id, attempt_id, session_id, tool_name,
                     approval_message, requested_args_json, amendable_schema_json, args_digest,
@@ -1218,6 +1223,7 @@ impl SqliteWorkflowStore {
                 "{APPROVAL_SELECT}
                  FROM approvals
                  WHERE decision IS NULL AND published = 1 AND owner_user_id = ?1
+                   AND {HIDDEN_TASK_PARK}
                  ORDER BY created_at ASC"
             )
         } else {
@@ -1264,6 +1270,7 @@ impl SqliteWorkflowStore {
             "{APPROVAL_SELECT}
              FROM approvals
              WHERE decision IS NULL AND published = 1 AND owner_user_id = ?1
+               AND {HIDDEN_TASK_PARK}
                AND (?4 OR created_at > ?2 OR (created_at = ?2 AND request_id > ?3))
              ORDER BY created_at ASC, request_id ASC LIMIT ?5"
         );
