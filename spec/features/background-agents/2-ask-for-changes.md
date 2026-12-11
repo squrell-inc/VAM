@@ -133,7 +133,7 @@ Status: met
 Scenario: `asking-for-changes-clears-a-conflict-and-tells-the-agent` (new); unit test `rebuild_lists_overlaps_copy_wins` (new)
 Status: met
 
-**BG-R44.** WHEN the fresh copy is built THE SYSTEM SHALL, in one store step and only if the job is still `review`, set the job `running` with `base_manifest` = the main HEAD hash the rebuild read, `review_at`, `changed_files` and `conflicts` cleared (`changed_files` then holds only the `rebuilding` key of BG-R45) and `run_id` = a new PENDING run on the job's background thread, keyed by the gate's id so a repeated decision makes no second run.
+**BG-R44.** WHEN the fresh copy is built THE SYSTEM SHALL, in one store step and only if the job is still `review`, set the job `running` with `base_manifest` = the main HEAD hash the rebuild read, `review_at`, `review_approval_id`, `changed_files` and `conflicts` cleared (`changed_files` then holds only the `rebuilding` key of BG-R45) and `run_id` = a new PENDING run on the job's background thread, keyed by the gate's id so a repeated decision makes no second run.
 Scenario: `asking-a-background-job-for-changes-continues-on-the-latest-files` (new); unit test `ask_for_changes_moves_job_to_running_in_one_step` (new)
 Status: met
 
@@ -205,3 +205,4 @@ Existing scenarios that must stay green: `a-background-job-comes-back-for-review
 | 2026-12-10 | BG-R45 | A | coordinator 2026-12-10 | | The rebuilt manifest hash and its source HEAD are kept in the job's `changed_files` JSON under `rebuilding` (no schema change) |
 | 2026-12-10 | BG-R49 | A | coordinator 2026-12-10 | | `vam.v1.background.record` gains an additive `overlaps` count (absent on BG1 records) and the new "sent back for changes" line |
 | 2026-12-10 | BG-R21 (BG1), BG-R39 | A | coordinator 2026-12-10 | | BG-R39 replaces BG-R21's SUBMITTED refusal; `review_gate_takes_only_apply_or_discard` is re-scoped to refuse SUBMITTED without `choice: "changes"` and AMENDED |
+| 2026-12-11 | BG-R44 | A | Roshan (owner) 2026-12-11 09:20Z | #437 | Wording: `review_approval_id` is cleared with the other review fields, as built |
