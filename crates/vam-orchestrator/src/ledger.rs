@@ -318,27 +318,26 @@ fn effects(c: &Connection, run_id: &str) -> rusqlite::Result<Found> {
 }
 
 fn gaps(c: &Connection, run_id: &str) -> rusqlite::Result<Found> {
-    let mut s =
-        c.prepare("SELECT id, kind, reason, hits, created_at FROM gap_notes WHERE run_id = ?1")?;
-    let rows = s.query_map([run_id], |r| {
-        Ok(Item {
+    // The query lives in `gap_notes`, the one reader of that table (GN-R52).
+    let rows = crate::gap_notes::ledger_rows(c, run_id)?;
+    Ok(keep(rows.into_iter().map(|row| {
+        row.map(|(id, kind, reason, hits, created_at)| Item {
             kind: "gap",
             reference: ItemRef {
                 table: "gap_notes",
-                key: r.get(0)?,
+                key: id,
             },
-            at: millis(r.get(4)?),
+            at: millis(created_at),
             state: "noted".into(),
             step_id: None,
             digest: None,
             facts: facts([
-                ("kind", json!(r.get::<_, String>(1)?)),
-                ("reason", json!(r.get::<_, String>(2)?)),
-                ("hits", json!(r.get::<_, i64>(3)?)),
+                ("kind", json!(kind)),
+                ("reason", json!(reason)),
+                ("hits", json!(hits)),
             ]),
         })
-    })?;
-    Ok(keep(rows))
+    })))
 }
 
 fn background(c: &Connection, run_id: &str) -> rusqlite::Result<Found> {
