@@ -308,7 +308,7 @@ Apply is a host step: no model runs and no tokens are spent. The owner's APPROVE
 and is answered at once. vamd then writes the job's files into the main Space when that Space has no live task and no
 reservation (a parked run's included); a decision that arrives while a task holds the Space waits, and the job is
 written in the queue pass that runs once the Space frees (and again after a restart, for a job a crash left
-`applying`). While it writes, vamd holds the Space's reservation, so no new task starts on the files being replaced.
+`applying`). While it writes, vamd holds the Space's reservation, so no new task starts on the files being replaced (the reservation lasts 120 seconds).
 It compares the three file lists again, per path. If any path conflicts it writes nothing: the job goes back to
 `review` with a new gate that lists the new changed files and conflicts, the same 7 day expiry as the first review
 (`review_at` does not move), and `review_ready` is emitted again. Otherwise it writes a new manifest for the main

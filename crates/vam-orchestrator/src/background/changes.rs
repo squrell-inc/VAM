@@ -25,6 +25,10 @@ use vam_storage::{ChunkStore, Drive9Layout, ManifestManager, MerkleManifest, Reb
 /// The `choice` of an Ask for changes.
 const CHOICE: &str = "changes";
 
+/// The most bytes the overlap path list may take in the run's message, so the owner's message
+/// and the rest of the request fit the guest's single frame.
+pub(crate) const MAX_LIST_BYTES: usize = 16 * 1024;
+
 /// The host note's first line (BG-R46).
 const NOTE_LINE: &str = "Note from VAM: your files now start from the main Space's latest saved \
      files, with your changes kept.";
@@ -86,14 +90,19 @@ pub(crate) fn changes_message(message: &str, overlaps: &[String]) -> String {
     let mut out = format!("{message}\n\n{NOTE_LINE}");
     if !overlaps.is_empty() {
         out.push_str("\nThese files were also changed in the main Space; your version was kept:\n");
+        let mut listed = 0usize;
+        let mut bytes = 0usize;
         for path in overlaps.iter().take(MAX_LISTED_PATHS) {
-            out.push_str(&format!("  {}\n", display_path(path)));
+            let line = format!("  {}\n", display_path(path));
+            if bytes + line.len() > MAX_LIST_BYTES {
+                break;
+            }
+            bytes += line.len();
+            out.push_str(&line);
+            listed += 1;
         }
-        if overlaps.len() > MAX_LISTED_PATHS {
-            out.push_str(&format!(
-                "  and {} more\n",
-                overlaps.len() - MAX_LISTED_PATHS
-            ));
+        if overlaps.len() > listed {
+            out.push_str(&format!("  and {} more\n", overlaps.len() - listed));
         }
     }
     out

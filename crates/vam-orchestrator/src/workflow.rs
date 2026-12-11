@@ -1854,7 +1854,10 @@ impl SqliteWorkflowStore {
         for (expired_row, step_id, attempt_id, kind) in &expired {
             // A background review gate expires through `apply_gate_timeouts`, never as a parked
             // run's approval: its run has ended and must stay as it is.
-            if kind == APPROVAL_KIND_GATE && step_id == crate::background::REVIEW_STEP {
+            if kind == APPROVAL_KIND_GATE
+                && step_id == crate::background::REVIEW_STEP
+                && crate::background::gate_has_job(&transaction, &expired_row.request_id)
+            {
                 continue;
             }
             if kind == APPROVAL_KIND_GATE
@@ -2148,7 +2151,9 @@ impl SqliteWorkflowStore {
         for (request_id, step_id) in due {
             // A background job's review gate is not a playbook gate: its run has ended, so there
             // is no `on_timeout` to look up and nothing to resume (BG-R29).
-            if step_id == crate::background::REVIEW_STEP {
+            if step_id == crate::background::REVIEW_STEP
+                && crate::background::is_host_gate(self, &request_id)?
+            {
                 crate::background::on_review_timeout(self, &request_id);
                 continue;
             }
