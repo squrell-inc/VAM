@@ -4,7 +4,8 @@ code: GN
 lane: feat/gap-notes (VAM docs; Squrell-App code on its own feat/gap-notes)
 phase: GN2
 title: What would have helped (Squrell App)
-status: verified
+status: shipped
+shipped: 2026-12-11
 approved_by: coordinator for Roshan (Roshan 2026-12-10 03:53Z allows the coordinator to approve), 2026-12-10 23:27Z; section after Change requests, named "What would have helped"
 approved_at: 2026-12-10
 design: design/gap-notes.md (section 4 "App (GN2)", 5, 8 row GN2)

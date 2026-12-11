@@ -4,7 +4,8 @@ code: GN
 lane: feat/gap-notes (VAM; no Squrell-App change expected, see question 8)
 phase: GN5
 title: Any public site, for this task only (harness H7)
-status: approved
+status: shipped
+shipped: 2026-12-11
 approved_by: Roshan (decision cards, 2026-12-11 09:04Z; taskHosts approved on its own card)
 approved_at: 2026-12-11
 design: design/gap-notes.md (section 3 `session_egress_allows`, 4 "Fix card for any public site, for this task (GN5, H7)", 5 GN5 bullet, 6 row "GN5 session ends before the admin answers", 7 row "Self-aware: ALLOW_HOST only for declared hosts", 8 row GN5, 9 question 7)

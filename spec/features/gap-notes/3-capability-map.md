@@ -4,7 +4,8 @@ code: GN
 lane: feat/gap-notes
 phase: GN3
 title: Capability map
-status: verified
+status: shipped
+shipped: 2026-12-11
 approved_by: coordinator for Roshan (Roshan 2026-12-10 03:53Z allows the coordinator to approve), 2026-12-10 23:37Z; questions 1-4 yes; GN3b tracked as follow-up
 approved_at: 2026-12-10
 design: design/gap-notes.md (section 4 "Capability map (GN3)", 5, 6 row "Capability map over 1.5 KB", 8 row GN3, 9 question 5)
