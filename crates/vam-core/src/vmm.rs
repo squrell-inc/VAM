@@ -156,6 +156,12 @@ pub trait Vmm: Send + Sync {
         path_on_host: &std::path::Path,
     ) -> Result<(), VamCoreError>;
 
+    /// Jailed: links the host's vsock listeners, bound after the VM was loaded (a warm pool
+    /// claim), into its jail so the guest can reach them once resumed. The default does nothing.
+    fn link_vsock_listeners(&mut self) -> Result<(), VamCoreError> {
+        Ok(())
+    }
+
     /// Rebinds the guest vsock UDS mux path after snapshot load (VM must be paused).
     fn patch_vsock_uds_path(&mut self, uds_path: &std::path::Path) -> Result<(), VamCoreError>;
 
@@ -411,6 +417,11 @@ impl Vmm for MockVmm {
 
     fn patch_vsock_uds_path(&mut self, uds_path: &std::path::Path) -> Result<(), VamCoreError> {
         self.record(&format!("patch_vsock:{}", uds_path.display()));
+        Ok(())
+    }
+
+    fn link_vsock_listeners(&mut self) -> Result<(), VamCoreError> {
+        self.record("link_vsock_listeners");
         Ok(())
     }
 
@@ -1234,6 +1245,17 @@ impl Vmm for FirecrackerVmm {
             self.vsock_uds_path = uds_path.to_path_buf();
         }
         self.booted = true;
+        Ok(())
+    }
+
+    fn link_vsock_listeners(&mut self) -> Result<(), VamCoreError> {
+        if !self.use_jailer {
+            return Ok(());
+        }
+        self.attach_adopted()?;
+        let jail = spawned_jail(&self.jail)?;
+        jail.link_listener_sockets(&self.vsock_uds_path, jail::IN_JAIL_VSOCK)
+            .map_err(jail_err)?;
         Ok(())
     }
 

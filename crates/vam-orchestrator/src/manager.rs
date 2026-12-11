@@ -2760,6 +2760,10 @@ async fn handle_create_session(
                     vmm.patch_data_drive_path("data0", &drive9_clone)
                         .map_err(|e| OrchestratorError::Core(format!("claim patch drive: {e}")))?;
                     steps.push(("snapshot_patch_drive", t.elapsed().as_micros()));
+                    // The session's listeners were bound after the pool loaded this VM: link
+                    // them into its jail before the guest runs and dials them.
+                    vmm.link_vsock_listeners()
+                        .map_err(|e| OrchestratorError::Core(format!("claim vsock links: {e}")))?;
                     let t = std::time::Instant::now();
                     vmm.resume()
                         .map_err(|e| OrchestratorError::Core(format!("claim resume: {e}")))?;

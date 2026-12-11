@@ -6329,6 +6329,12 @@ async fn two_runs_at_once_take_two_pool_vms_or_one_and_a_restore() {
                 "only a restore loads: {hist:?}"
             );
             assert_eq!(hist.iter().filter(|h| *h == "spawn").count(), restores);
+            // Each claim links the session's listeners into the pooled VM's jail.
+            assert_eq!(
+                hist.iter().filter(|h| *h == "link_vsock_listeners").count(),
+                claims,
+                "{hist:?}"
+            );
             assert!(
                 hist.iter().any(|h| h.starts_with("adopt:")),
                 "the claim acts on the pooled VMM through an adopted handle: {hist:?}"
