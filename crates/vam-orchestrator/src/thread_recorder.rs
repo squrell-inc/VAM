@@ -255,6 +255,7 @@ fn to_wire(m: &vam_spec::v1::ChatMessage) -> WireMessage {
             .iter()
             .map(|p| (p.media_type.clone(), p.sha256.clone()))
             .collect(),
+        tool_references: m.tool_references.clone(),
     }
 }
 
@@ -282,6 +283,7 @@ fn spec_wire(m: &vam_spec::v1::ChatMessage) -> vam_spec::thread_context::WireMes
                 data: String::new(),
             })
             .collect(),
+        tool_references: m.tool_references.clone(),
     }
 }
 
@@ -1617,6 +1619,7 @@ impl ThreadRecorder {
             tool_calls,
             tool_call_id: String::new(),
             images: Vec::new(),
+            tool_references: Vec::new(),
         });
         let usage = resp.usage.as_ref().map(|u| {
             json!({
@@ -1943,6 +1946,7 @@ impl ThreadRecorder {
             tool_calls,
             tool_call_id: String::new(),
             images: Vec::new(),
+            tool_references: Vec::new(),
         };
         let message = LogMessage::from_wire(&wire);
         let prefix_stable = self
@@ -2150,6 +2154,7 @@ impl ThreadRecorder {
                 tool_calls: vec![],
                 tool_call_id: message.tool_call_id.clone(),
                 images: Vec::new(),
+                tool_references: message.tool_references.clone(),
             };
             let log_message = LogMessage::from_wire(&wire);
             added.push(log_message.msg_sha256());
@@ -2426,6 +2431,7 @@ impl ThreadRecorder {
                             tool_calls: vec![call.clone()],
                             tool_call_id: String::new(),
                             images: Vec::new(),
+                            tool_references: Vec::new(),
                         };
                         let result_wire = WireMessage {
                             role: "tool".to_string(),
@@ -2433,6 +2439,7 @@ impl ThreadRecorder {
                             tool_calls: vec![],
                             tool_call_id: call.0.clone(),
                             images: Vec::new(),
+                            tool_references: Vec::new(),
                         };
                         for wire in [call_wire, result_wire] {
                             let message = LogMessage::from_wire(&wire);
@@ -2478,6 +2485,7 @@ impl ThreadRecorder {
                                 tool_calls: vec![],
                                 tool_call_id: call_id.clone(),
                                 images: Vec::new(),
+                                tool_references: Vec::new(),
                             };
                             let message = LogMessage::from_wire(&wire);
                             host_results.push(message.msg_sha256());

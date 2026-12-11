@@ -175,6 +175,9 @@ pub enum Step {
     /// `deny: latest`, or `deny: {always, refused, as}`
     Deny(Decide),
     DecideGate(DecideGate),
+    /// `submit: { gate, response, as, refused }`: SUBMITTED with a response on the newest pending
+    /// gate with that step id (test-only; a background review is sent back this way).
+    Submit(Submit),
     StartPlaybook(StartPlaybook),
     /// `stop-session: {}`: terminates the session of the latest run (of `agent`, when given)
     /// and waits for the run to end. Pairs with `chat { wait: false }` to stop a running task.
@@ -548,6 +551,7 @@ impl<'de> Deserialize<'de> for Step {
             "node-script" => Step::NodeScript(val(v)?),
             "deny" => Step::Deny(val(v)?),
             "decide-gate" => Step::DecideGate(val(v)?),
+            "submit" => Step::Submit(val(v)?),
             "start-playbook" => Step::StartPlaybook(val(v)?),
             "stop-session" => Step::StopSession(val(v)?),
             "restart-vamd" => Step::RestartVamd(val(v)?),
@@ -635,6 +639,10 @@ pub struct DecideOpts {
     pub via: Option<crate::engine::notifications::Via>,
     /// On `approve`: decide AMENDED with these argument values (`amendedArgs`).
     pub amend: Option<BTreeMap<String, serde_yaml::Value>>,
+    /// Decide the newest pending gate with this step id, across the scenario's runs, instead of
+    /// a tool approval: `approve` gives APPROVED and `deny` gives REJECTED. Not with `always`
+    /// or `amend`.
+    pub gate: Option<String>,
 }
 
 impl Decide {
@@ -885,6 +893,23 @@ pub struct DecideGate {
     pub as_: Option<String>,
     /// As for `approve`: `cli` or `app`.
     pub via: Option<crate::engine::notifications::Via>,
+}
+
+/// `submit`: decides a gate SUBMITTED with `response`, picked by its step id across the
+/// scenario's runs like `approve: { gate }`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Submit {
+    /// Step id of the gate (`background_review`).
+    pub gate: String,
+    /// The decision's `response` object.
+    pub response: BTreeMap<String, serde_yaml::Value>,
+    /// The step passes only when vamd answers 4xx and the gate stays pending.
+    #[serde(default)]
+    pub refused: bool,
+    /// Alias of the `org` piece whose identity decides; the run's identity when omitted.
+    #[serde(rename = "as")]
+    pub as_: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1283,6 +1308,17 @@ pub struct AtLeast {
 
 #[cfg(test)]
 mod harness_tests {
+    #[test]
+    fn submit_names_a_gate_and_a_response() {
+        let s: Step = serde_yaml::from_str(
+            "submit: { gate: background_review, response: { choice: changes, message: hi }, as: member }",
+        )
+        .unwrap();
+        assert!(matches!(&s, Step::Submit(x)
+            if x.gate == "background_review" && x.response.len() == 2 && x.as_.as_deref() == Some("member")));
+        assert!(serde_yaml::from_str::<Step>("submit: { gate: g }").is_err());
+    }
+
     use super::*;
 
     #[test]

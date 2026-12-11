@@ -1,0 +1,63 @@
+id: a-background-job-comes-back-for-review-and-applies
+title: A background job comes back for review and applies
+tags: [approval, delegation]
+needs: process
+description: >
+  The assistant writes a two step board and starts step 2 in the background. The tool answers started and the main run ends while the background run still waits for its own tool approval, so the main agent did not wait for it. The member's Space list holds only the main Space. The background run asks one approval that names the job, writes a file and replies. A review gate lists the file and step 2 is blocked. The member applies: the file is in the main Space, the host records the decision, applied and review events arrive, step 2 is completed and the thread lists the job as applied.
+given:
+  - { piece: org-member, as: member }
+  - { piece: agent-that-plans-and-starts-background-jobs, as: boss }
+when:
+  - chat: { text: "e2e-step:go Plan the work and start step 2 in the background", agent: boss, as: member }
+  - expect: { approval: pending, tool: background_start }
+  - approve: { as: member }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: started } }
+  - expect: { event: background.started }
+  - expect: { thread-info: { fields: { plan.items.1.id: "2", plan.items.1.status: in_progress, plan.items.1.link.kind: background, children.0.kind: background, children.0.jobId: { present: true } } } }
+  - identity-request: { as: member, credential: key, path: /v1/spaces, status: 200, fields: { "spaces.1": { absent: true } } }
+  - wait-run: { agent: boss, label: bg }
+  - expect: { approval: pending, tool: write_file, fields: { approvalMessage: { contains: "Background: Tidy notes" } } }
+  - approve: { as: member }
+  - expect: { run: succeeded }
+  - expect: { gate: pending, step: background_review, fields: { approvalMessage: { contains: "report.txt" } } }
+  - expect: { of: 0, event: background.review_ready }
+  - expect: { of: 0, thread-info: { fields: { plan.items.1.status: blocked } } }
+  - approve: { gate: background_review, as: member }
+then:
+  - expect: { of: 0, event: background.applied }
+  - expect: { of: 0, file: { path: report.txt, equals: "from the background" } }
+  - expect: { of: 0, event: plan.step, fields: { stepId: "2", to: completed, by: host, line: { contains: "background job applied" } } }
+  - expect: { of: 0, thread-info: { fields: { plan.items.1.status: completed, children.0.state: applied } } }
+  - expect: { of: 0, thread-records: { kind: message, contains: "Tidy notes", min: 1, fields: { kind: message } } }
+guards:
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+  - vam:crates/vam-orchestrator/src/security.rs
+  - vam:crates/vam-orchestrator/src/delegation.rs
+  - vam:crates/vam-orchestrator/src/spaces.rs
+  - vam:crates/vam-orchestrator/src/api/run_start.rs
+  - vam:crates/vam-orchestrator/src/api/queue.rs
+  - vam:crates/vam-orchestrator/src/api/decide.rs
+  - vam:crates/vam-orchestrator/src/api/stop.rs
+  - vam:crates/vam-orchestrator/src/task_board.rs
+  - vam:crates/vam-orchestrator/src/workflow.rs
+  - vam:crates/vam-orchestrator/src/catalog.rs
+  - vam:crates/vam-orchestrator/src/manager.rs
+mock:
+  - when: { step: go, lastRole: user, contains: "has already executed" }
+    reply: { text: "Started." }
+  - when: { step: go, toolName: todo_write }
+    reply:
+      toolCall:
+        name: background_start
+        args:
+          title: "Tidy notes"
+          message: "e2e-step:bg Write the report. mock-script:a-background-job-comes-back-for-review-and-applies"
+          step: "2"
+  - when: { step: go, stepStart: true }
+    reply: { toolCall: { name: todo_write, args: { todos: [ { id: "1", content: gather-the-figures-8, status: pending }, { id: "2", content: tidy-the-notes-8, status: pending } ] } } }
+  - when: { step: bg, lastRole: user, contains: "has already executed" }
+    reply: { text: "Wrote the report." }
+  - when: { step: bg, stepStart: true }
+    reply: { toolCall: { name: write_file, args: { path: report.txt, content: "from the background" } } }
+status: active

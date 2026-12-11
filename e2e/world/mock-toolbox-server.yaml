@@ -1,0 +1,8 @@
+piece: mock-toolbox-server
+kind: mock-provider
+# The runner-hosted loopback MCP server of the tool-search scenarios: twelve read-only tools with
+# distinct names (toolbox_...) and distinct one-line descriptions, served at
+# https://mcp.toolbox.example/mcp through the `mcp:` seam. It shares the linear-server listener, so
+# it requires the same runner-made bearer; hand-add it as a connection with
+# `connector-connect: { id: box, url: "https://mcp.toolbox.example/mcp", piece: mock-toolbox-server }`.
+provider: linear-server

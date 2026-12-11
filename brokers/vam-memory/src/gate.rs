@@ -204,6 +204,16 @@ mod tests {
     }
 
     #[test]
+    fn remember_refused_in_background_run() {
+        let mut c = person("u1", "a1", "sp1");
+        c.run_source = "background:bg_1".into();
+        for scope in ["personal", "space"] {
+            let e = save(pref(scope), &c, &Rules::default()).unwrap_err();
+            assert!(e.message.starts_with("memory_scope_refused:"), "{e:?}");
+        }
+    }
+
+    #[test]
     fn personal_is_refused_in_a_shared_app() {
         let t = tempfile::tempdir().unwrap();
         let (store, _) = crate::store::tests_support::store(t.path());

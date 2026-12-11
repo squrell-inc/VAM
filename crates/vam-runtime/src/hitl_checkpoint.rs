@@ -44,6 +44,9 @@ pub struct SerdeChatMessage {
     pub tool_calls: Vec<SerdeToolCall>,
     #[serde(default)]
     pub tool_call_id: String,
+    /// Tools a tool result loaded (tool search TS2). Absent in older checkpoints.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_references: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -110,6 +113,7 @@ impl From<&ChatMessage> for SerdeChatMessage {
             content: message.content,
             tool_calls: value.tool_calls.iter().map(SerdeToolCall::from).collect(),
             tool_call_id: value.tool_call_id.clone(),
+            tool_references: value.tool_references.clone(),
         }
     }
 }
@@ -122,6 +126,7 @@ impl From<SerdeChatMessage> for ChatMessage {
             tool_calls: value.tool_calls.into_iter().map(ToolCall::from).collect(),
             tool_call_id: value.tool_call_id,
             images: Vec::new(),
+            tool_references: value.tool_references,
         }
     }
 }
@@ -273,6 +278,7 @@ pub fn append_approved_tool_and_placeholders(
         tool_calls: vec![],
         tool_call_id: pending_tool_call_id.to_string(),
         images: Vec::new(),
+        tool_references: Vec::new(),
     });
     for id in unanswered_tool_call_ids {
         if id == pending_tool_call_id {
@@ -290,6 +296,7 @@ pub fn append_approved_tool_and_placeholders(
             tool_calls: vec![],
             tool_call_id: id.clone(),
             images: Vec::new(),
+            tool_references: Vec::new(),
         });
     }
 }
@@ -321,6 +328,7 @@ pub fn restore_messages_from_checkpoint(
             tool_calls: vec![],
             tool_call_id: String::new(),
             images: Vec::new(),
+            tool_references: Vec::new(),
         });
     }
     messages
@@ -350,6 +358,7 @@ mod tests {
             tool_calls: vec![],
             tool_call_id: String::new(),
             images: Vec::new(),
+            tool_references: Vec::new(),
         });
         let stored = serde_messages_without_system(&messages);
         assert_eq!(stored.len(), 1, "neither system message is stored");
@@ -374,6 +383,7 @@ mod tests {
                     content: "Finish the plan.".to_string(),
                     tool_calls: vec![],
                     tool_call_id: String::new(),
+                    tool_references: vec![],
                 },
                 SerdeChatMessage {
                     role: "assistant".to_string(),
@@ -391,6 +401,7 @@ mod tests {
                         },
                     ],
                     tool_call_id: String::new(),
+                    tool_references: vec![],
                 },
             ],
             loaded_skill_ids: vec!["slack-notify".to_string()],
@@ -453,6 +464,7 @@ mod tests {
                 ],
                 tool_call_id: String::new(),
                 images: Vec::new(),
+                tool_references: Vec::new(),
             },
             ChatMessage {
                 role: "tool".to_string(),
@@ -460,6 +472,7 @@ mod tests {
                 tool_calls: vec![],
                 tool_call_id: "a".to_string(),
                 images: Vec::new(),
+                tool_references: Vec::new(),
             },
         ];
         assert_eq!(
@@ -522,6 +535,7 @@ mod tests {
                 tool_calls: vec![],
                 tool_call_id: String::new(),
                 images: Vec::new(),
+                tool_references: Vec::new(),
             },
             ChatMessage {
                 role: "user".to_string(),
@@ -529,6 +543,7 @@ mod tests {
                 tool_calls: vec![],
                 tool_call_id: String::new(),
                 images: Vec::new(),
+                tool_references: Vec::new(),
             },
         ];
         let stored = serde_messages_without_system(&messages);
@@ -623,6 +638,7 @@ mod tests {
                 content: "stored prompt".to_string(),
                 tool_calls: vec![],
                 tool_call_id: String::new(),
+                tool_references: vec![],
             },
         );
         let (bytes, digest) = encode_hitl_continuation(&with_system).expect("encode");

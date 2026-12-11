@@ -2782,6 +2782,14 @@ impl Validate for ToolSpec {
                     ),
                     "is_adapter_id",
                 );
+            } else if host.adapter_id == "background_start" && self.name != "background_start" {
+                // The adapter starts a background job; only the tool of that name carries the
+                // owner's locked approval.
+                errors.push(
+                    "host_exec.adapter_id",
+                    "the adapter 'background_start' belongs to the tool of that name",
+                    "reserved_adapter_id",
+                );
             }
             let secret_names: HashSet<&str> = self
                 .required_secrets
@@ -3756,6 +3764,7 @@ pub fn reserved_builtin_tool_names() -> &'static [&'static str] {
         "todo_write",
         "load_skill",
         "view_page",
+        "find_tools",
     ]
 }
 
@@ -5124,6 +5133,29 @@ mod tests {
             ..valid
         };
         assert!(negative_creation.validate().is_err());
+    }
+
+    #[test]
+    fn background_start_adapter_belongs_to_the_tool_of_that_name() {
+        let tool = |name: &str| ToolSpec {
+            name: name.into(),
+            description: "d".into(),
+            input_schema_json: "{}".into(),
+            output_schema_json: "{\"type\":\"object\"}".into(),
+            execution_provider: Some(crate::v1::tool_spec::ExecutionProvider::HostExec(
+                crate::v1::HostExecSpec {
+                    adapter_id: "background_start".into(),
+                    ..Default::default()
+                },
+            )),
+            ..Default::default()
+        };
+        assert!(tool("background_start").validate().is_ok());
+        let err = tool("start_side_job").validate().unwrap_err();
+        assert!(err
+            .field_violations
+            .iter()
+            .any(|v| v.field_path == "host_exec.adapter_id"));
     }
 
     #[test]

@@ -77,6 +77,7 @@ fn msg(role: &str, content: &str) -> ChatMessage {
         tool_calls: vec![],
         tool_call_id: String::new(),
         images: Vec::new(),
+        tool_references: Vec::new(),
     }
 }
 
@@ -95,6 +96,7 @@ fn assistant_calls(content: &str, calls: Vec<ToolCall>) -> ChatMessage {
         tool_calls: calls,
         tool_call_id: String::new(),
         images: Vec::new(),
+        tool_references: Vec::new(),
     }
 }
 
@@ -105,6 +107,7 @@ fn tool_msg(id: &str, content: &str) -> ChatMessage {
         tool_calls: vec![],
         tool_call_id: id.into(),
         images: Vec::new(),
+        tool_references: Vec::new(),
     }
 }
 
@@ -828,6 +831,7 @@ fn tail(pending: &str, results: &[(&str, &str)]) -> SuspendTail {
                 tool_calls: vec![],
                 tool_call_id: (*id).into(),
                 images: Vec::new(),
+                tool_references: Vec::new(),
             })
             .collect(),
         pending: PendingCall {
@@ -2969,6 +2973,7 @@ fn recorder_digests_all_leading_system_messages() {
         tool_calls: vec![],
         tool_call_id: String::new(),
         images: Vec::new(),
+        tool_references: Vec::new(),
     };
     let two = vec![
         msg("system", "STATIC"),
@@ -3049,6 +3054,54 @@ async fn an_image_is_stored_once_by_sha256_and_the_log_keeps_only_its_reference(
     assert_eq!(
         assembled[2].images,
         vec![("image/png".to_string(), sha.clone())]
+    );
+}
+
+#[tokio::test]
+async fn tool_references_round_trip_the_thread_log() {
+    let f = fixture();
+    let rec = f.recorder_for(THREAD);
+    let u = msg("user", "find the invoice tool");
+    let call1 = assistant_calls("", vec![call("c1", "find_tools", r#"{"query":"invoice"}"#)]);
+    let mut found = tool_msg("c1", "box__get_invoice: Read one invoice\nNow available.");
+    found.tool_references = vec!["box__get_invoice".into(), "box__list_refunds".into()];
+    // The digest the guest and the host compare is the one the log keeps.
+    assert_eq!(
+        vam_storage::thread_log::wire_sha256(&to_wire(&found)),
+        vam_spec::compaction::message_digest(&found)
+    );
+    let mut plain = found.clone();
+    plain.tool_references.clear();
+    assert_ne!(
+        vam_spec::compaction::message_digest(&found),
+        vam_spec::compaction::message_digest(&plain)
+    );
+    let first = vec![u.clone(), call1.clone(), found.clone()];
+    rec.on_request(request(1, "SYS", first.clone(), vec![]))
+        .await
+        .unwrap();
+    rec.on_response(response(1, "", vec![call("c2", "box__get_invoice", "{}")]))
+        .await;
+    // The next request repeats the same messages: the log matched them, with the references.
+    let mut second = first.clone();
+    second.extend([
+        assistant_calls("", vec![call("c2", "box__get_invoice", "{}")]),
+        tool_msg("c2", "invoice 7"),
+    ]);
+    rec.on_request(request(2, "SYS", second, vec![]))
+        .await
+        .unwrap();
+    assert!(f.records().iter().all(|r| r.kind != kind::ROLLBACK));
+    let assembled = f.assembled();
+    assert_eq!(
+        assembled[2].tool_references,
+        ["box__get_invoice", "box__list_refunds"]
+    );
+    assert!(assembled[4].tool_references.is_empty());
+    // The same results without references are another message, not a match.
+    assert_ne!(
+        vam_storage::thread_log::wire_sha256(&to_wire(&found)),
+        vam_storage::thread_log::wire_sha256(&to_wire(&plain))
     );
 }
 

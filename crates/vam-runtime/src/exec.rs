@@ -676,6 +676,11 @@ pub async fn execute_tool_subprocess_with_token(
     // must not allocate or read env.
     #[cfg(target_os = "linux")]
     let landlock_policy = crate::landlock::LandlockPolicy::from_configured_roots();
+    // No `AF_VSOCK` for the command: the host's control port is the runtime's alone. Built
+    // before the fork; where the kernel has seccomp, a filter that cannot be loaded stops the
+    // command (fail closed).
+    #[cfg(target_os = "linux")]
+    let host_link_filter = crate::seccomp::supported().then(crate::seccomp::HostLinkFilter::new);
     #[cfg(target_os = "linux")]
     unsafe {
         cmd.pre_exec(move || {
@@ -697,6 +702,11 @@ pub async fn execute_tool_subprocess_with_token(
             match crate::landlock::apply_landlock_sandbox(&landlock_policy) {
                 Ok(_) => {} // Ok(true) = applied, Ok(false) = kernel unsupported (graceful fallback)
                 Err(err) => return Err(err), // Real initialization failure -> abort execution!
+            }
+
+            // Loaded while still privileged, so the command keeps set-uid programs.
+            if let Some(filter) = host_link_filter.as_ref() {
+                filter.install()?;
             }
 
             // Drop privileges if running as root (inside the VM)

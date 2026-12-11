@@ -300,6 +300,42 @@ message GetNodeModelUsageResponse {
   int64 unpriced_calls = 6;
 }
 
+// One group of gap notes in `GET /v1/node/gap-notes`: the same kind, reason and subject.
+message GapNoteRow {
+  // `denial`, `loop_warning`, `loop_stop` or `repair_budget`.
+  string kind = 1;
+  // The DenialReason name for a denial; empty otherwise.
+  string reason = 2;
+  string subject = 3;
+  // The FixChange name of the first note that had one; empty when none did.
+  string fix_change = 4;
+  // Distinct runs.
+  int64 runs = 5;
+  int64 hits = 6;
+  // Distinct agents.
+  int64 agents = 7;
+  // At most 5, sorted.
+  repeated string agent_urns = 8;
+  // RFC 3339 UTC.
+  string last_seen = 9;
+}
+
+message GapNoteTotals {
+  // Distinct runs with a note in the range.
+  int64 runs = 1;
+  // Note rows in the range.
+  int64 notes = 2;
+}
+
+// What held runs back, by the UTC day each note was written, `from` to `to` inclusive.
+message GetNodeGapNotesResponse {
+  string from = 1;
+  string to = 2;
+  // Most runs first, then latest seen; at most 200.
+  repeated GapNoteRow rows = 3;
+  GapNoteTotals totals = 4;
+}
+
 // The whole record: PUT replaces it. The id is the path; `source` and `allowed` are not sent.
 message PutNodeModelRequest {
   string provider = 1;

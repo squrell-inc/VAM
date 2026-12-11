@@ -1,0 +1,97 @@
+id: asking-a-background-job-for-changes-continues-on-the-latest-files
+title: Asking a background job for changes continues it on the latest files
+tags: [approval, delegation]
+needs: process
+description: >
+  The Space holds notes.txt. A background job is started and writes report.txt while the main task changes notes.txt. At review the member asks for changes with a message. The job goes back to running, step 2 is in progress again and the host leaves a record. The same background thread carries on with a second run whose message holds the member's words: it sees the earlier reply, the main task's notes.txt and its own report.txt, rewrites the report and replies. The new review lists report.txt only and no conflict. The member applies: the main Space has the new notes.txt and the final report.txt.
+given:
+  - { piece: org-member, as: member }
+  - { piece: agent-that-plans-and-starts-background-jobs, as: boss }
+when:
+  - chat: { text: "e2e-step:seed Write the notes", agent: boss, as: member }
+  - expect: { approval: pending, tool: write_file }
+  - approve: { as: member }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:go Plan the work and start step 2 in the background", agent: boss, as: member }
+  - expect: { approval: pending, tool: background_start }
+  - approve: { as: member }
+  - expect: { run: succeeded }
+  - wait-run: { agent: boss, label: bg }
+  - expect: { approval: pending, tool: write_file }
+  - chat: { text: "e2e-step:edit Change the notes", agent: boss, as: member }
+  - expect: { approval: pending, tool: write_file }
+  - approve: { as: member }
+  - expect: { run: succeeded }
+  - expect: { of: 0, file: { path: notes.txt, equals: "main notes" } }
+  - approve: { as: member }
+  - expect: { of: 2, run: succeeded }
+  - expect: { of: 2, gate: pending, step: background_review, fields: { approvalMessage: { contains: "report.txt" } } }
+  - expect: { of: 1, thread-info: { fields: { plan.items.1.status: blocked, children.0.state: review } } }
+  - submit: { gate: background_review, response: { choice: changes, message: "e2e-step:more Add a summary line" }, as: member }
+  - expect: { of: 1, thread-info: { fields: { plan.items.1.status: in_progress, children.0.state: running } } }
+  - expect: { of: 1, event: background.record, fields: { state: running, by: { present: true }, overlaps: 0, line: { contains: "sent back for changes" } } }
+  - expect: { of: 1, event: plan.step, fields: { stepId: "2", to: in_progress, by: host, line: { contains: "changes asked" } } }
+  - wait-run: { agent: boss, label: more }
+  - expect: { thread: { role: user, contains: "Add a summary line" } }
+  - expect: { thread: { role: user, contains: "latest saved files" } }
+  - expect: { approval: pending, tool: write_file }
+  - approve: { as: member }
+  - expect: { run: succeeded }
+  - expect: { gate: pending, step: background_review, fields: { approvalMessage: { contains: "Review ready: 1 file changed, 0 conflicts" } } }
+  - expect: { of: 1, thread-info: { fields: { plan.items.1.status: blocked, children.0.state: review } } }
+  - approve: { gate: background_review, as: member }
+then:
+  - expect: { of: 0, file: { path: notes.txt, equals: "main notes" } }
+  - expect: { of: 0, file: { path: report.txt, equals: "final report" } }
+  - expect: { of: 1, event: background.review_ready }
+  - expect: { of: 1, event: background.applied }
+  - expect: { of: 1, thread-info: { fields: { plan.items.1.status: completed, children.0.state: applied } } }
+guards:
+  - vam:crates/vam-orchestrator/src/background.rs
+  - vam:crates/vam-orchestrator/src/background/review.rs
+  - vam:crates/vam-orchestrator/src/background/apply.rs
+  - vam:crates/vam-orchestrator/src/background/changes.rs
+  - vam:crates/vam-orchestrator/src/security.rs
+  - vam:crates/vam-orchestrator/src/spaces.rs
+  - vam:crates/vam-orchestrator/src/api/queue.rs
+  - vam:crates/vam-orchestrator/src/api/decide.rs
+  - vam:crates/vam-orchestrator/src/api/delegate_start.rs
+  - vam:crates/vam-orchestrator/src/task_board.rs
+  - vam:crates/vam-orchestrator/src/workflow.rs
+  - vam:crates/vam-orchestrator/src/catalog.rs
+  - vam:crates/vam-storage/src/three_way.rs
+  - vam:crates/vam-storage/src/manifest.rs
+mock:
+  - when: { step: seed, lastRole: user, contains: "has already executed" }
+    reply: { text: "Written." }
+  - when: { step: seed, stepStart: true }
+    reply: { toolCall: { name: write_file, args: { path: notes.txt, content: "base notes" } } }
+  - when: { step: edit, lastRole: user, contains: "has already executed" }
+    reply: { text: "Changed." }
+  - when: { step: edit, stepStart: true }
+    reply: { toolCall: { name: write_file, args: { path: notes.txt, content: "main notes" } } }
+  - when: { step: go, lastRole: user, contains: "has already executed" }
+    reply: { text: "Started." }
+  - when: { step: go, toolName: todo_write }
+    reply:
+      toolCall:
+        name: background_start
+        args:
+          title: "Tidy notes"
+          message: "e2e-step:bg Write the report. mock-script:asking-a-background-job-for-changes-continues-on-the-latest-files"
+          step: "2"
+  - when: { step: go, stepStart: true }
+    reply: { toolCall: { name: todo_write, args: { todos: [ { id: "1", content: gather-the-figures-8, status: pending }, { id: "2", content: tidy-the-notes-8, status: pending } ] } } }
+  - when: { step: bg, lastRole: user, contains: "has already executed" }
+    reply: { text: "Wrote the report." }
+  - when: { step: bg, stepStart: true }
+    reply: { toolCall: { name: write_file, args: { path: report.txt, content: "first report" } } }
+  - when: { step: more, lastRole: user, contains: "has already executed" }
+    reply: { text: "Added the summary line." }
+  - when: { step: more, toolName: read_file, contains: "first report" }
+    reply: { toolCall: { name: write_file, args: { path: report.txt, content: "final report" } } }
+  - when: { step: more, toolName: read_file, contains: "main notes" }
+    reply: { toolCall: { name: read_file, args: { path: report.txt } } }
+  - when: { step: more, stepStart: true, anyContains: "Wrote the report." }
+    reply: { toolCall: { name: read_file, args: { path: notes.txt } } }
+status: active

@@ -43,6 +43,10 @@ pub enum RunSource {
     CardRefresh {
         pin_id: String,
     },
+    /// A background job's run vamd starts in the job's hidden copy Space (BG-R7).
+    Background {
+        job_id: String,
+    },
 }
 
 impl RunSource {
@@ -57,7 +61,8 @@ impl RunSource {
             RunSource::Delegate { .. }
             | RunSource::Report { .. }
             | RunSource::Request { .. }
-            | RunSource::CardRefresh { .. } => crate::run_facts::SURFACE_SYSTEM,
+            | RunSource::CardRefresh { .. }
+            | RunSource::Background { .. } => crate::run_facts::SURFACE_SYSTEM,
         }
     }
 
@@ -81,6 +86,9 @@ impl RunSource {
             )),
             RunSource::CardRefresh { pin_id } => {
                 Some(format!("{}{pin_id}", crate::card_refresh::SOURCE_PREFIX))
+            }
+            RunSource::Background { job_id } => {
+                Some(format!("{}{job_id}", crate::background::SOURCE_PREFIX))
             }
         }
     }
@@ -470,6 +478,11 @@ pub async fn start_run(
             space_label: &crate::run_context::space_label_from_uri(&spec.workspace_ref_uri),
             agent_urn: requested_urn.as_deref(),
             kind,
+            // Only a job's own run may name that job's hidden copy Space (BG-R11).
+            job_id: match &caller.source {
+                RunSource::Background { job_id } => Some(job_id.as_str()),
+                _ => None,
+            },
         },
     )?;
     super::app_runs::check_place(state, caller, &place.space)?;

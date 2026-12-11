@@ -944,9 +944,36 @@ impl SessionSecurityContext {
             || tool_name == crate::memory_tool::TOOL
             || adapter_id.starts_with("memory:")
         {
-            // The `run` kind never reaches the host. `personal` and `space` go to the memory
-            // broker's `recall` (MS-R3, MS-R15); everything else is the agents kind (MD-R2). Run,
-            // person, Space and admin flag come from the leased run, never from the arguments.
+            // The `run` kind reaches the host only when the VM has no copy: vamd answers it from
+            // the leased run's thread log (RC1). `pages` is answered from the pages and pins
+            // tables (HP3). `personal` and `space` go to the memory broker's `recall` (MS-R3,
+            // MS-R15); everything else is the agents kind (MD-R2). Run, person, Space and admin
+            // flag come from the leased run, never from the arguments.
+            if crate::memory_tool::is_run_kind(&args) {
+                // The log read runs on a blocking thread, bounded at 20 s (RC-R10).
+                let outcome = crate::memory_tool::answer_run(store, &run_id, &args).await;
+                crate::trajectory::emit_guest_tool_outcome(
+                    store,
+                    &run_id,
+                    &serde_json::json!({
+                        "tool_name": tool_name,
+                        "exit_code": i32::from(outcome.is_err()),
+                        "host": true,
+                    }),
+                    outcome.is_err(),
+                );
+                let text_result = match outcome {
+                    Ok(text) => text,
+                    Err(msg) => msg,
+                };
+                return ExecuteHostToolResponse {
+                    text_result,
+                    artifact_relpath: String::new(),
+                    artifact_bytes: Vec::new(),
+                    extra_artifacts: Vec::new(),
+                    error: None,
+                };
+            }
             if crate::memory_tool::is_pages_call(&args) {
                 // HP-R23, HP-R24: answered from the pages and pins tables; never an error frame.
                 let text_result = crate::memory_tool::answer_pages(store, &run_id, &args);
@@ -1060,6 +1087,37 @@ impl SessionSecurityContext {
                      builtin:delegate_run"
                     .to_string())
             };
+            crate::trajectory::emit_guest_tool_outcome(
+                store,
+                &run_id,
+                &serde_json::json!({
+                    "tool_name": tool_name,
+                    "exit_code": i32::from(outcome.is_err()),
+                    "host": true,
+                }),
+                outcome.is_err(),
+            );
+            match outcome {
+                Ok(text) => HostToolOutput {
+                    text,
+                    artifact: None,
+                },
+                Err(msg) => return tool_error_response(msg),
+            }
+        } else if adapter_id == crate::background::TOOL && tool_name != crate::background::TOOL {
+            // The adapter is reserved to the tool that carries the owner's locked approval.
+            return tool_error_response(
+                "this tool may not use the background_start adapter".to_string(),
+            );
+        } else if tool_name == crate::background::TOOL {
+            // Reached only after the person approved the start on the card. Run, owner and
+            // Space come from the leased run, never from the arguments, and every check runs
+            // again here whatever the card showed (BG-R2 to R4).
+            let outcome = crate::background::run(store, &run_id, &args, &request.call_id);
+            // The approval covers this one call: the grant is spent.
+            if let Ok(digest) = vam_spec::canonical_args_digest(Some(&args)) {
+                store.delete_hitl_grant(&self.session_id, crate::background::TOOL, &digest);
+            }
             crate::trajectory::emit_guest_tool_outcome(
                 store,
                 &run_id,

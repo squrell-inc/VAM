@@ -1,0 +1,34 @@
+# Proves: RR-R1, RR-R2
+id: two-sessions-restore-from-the-golden-snapshot-at-once
+title: A second session started while another is running also restores from the golden snapshot
+tags: [chat]
+needs: firecracker
+description: >
+  Agent a runs a slow command, so its restored VM stays alive. While a's run is still running,
+  agent b is asked. Before RR1 the second session found the baked guest CID taken and booted
+  cold; now both sessions boot from the golden snapshot and both runs succeed.
+given:
+  - org-admin
+  - { piece: agent-with-shell, as: a }
+  - { piece: agent-with-shell, as: b }
+when:
+  - chat: { text: "e2e-step:hold Run the slow check", agent: a, wait: false }
+  - expect: { of: 0, event: session.booted, fields: { data.bootPath: restore } }
+  - expect: { of: 0, run: running }
+  - chat: { text: "e2e-step:second Hello", agent: b, wait: false }
+then:
+  - expect: { of: 1, event: session.booted, fields: { data.bootPath: restore } }
+  - expect: { of: 0, run: running }
+  - expect: { of: 0, run: succeeded }
+  - expect: { of: 1, run: succeeded }
+guards:
+  - vam:crates/vam-orchestrator/src/manager.rs
+  - vam:crates/vam-orchestrator/src/golden.rs
+mock:
+  - when: { step: hold, toolName: run }
+    reply: { text: done }
+  - when: { step: hold, stepStart: true }
+    reply: { toolCall: { name: run, args: { command: "sleep 8" } } }
+  - when: { step: second }
+    reply: { text: second reply }
+status: active

@@ -24,6 +24,10 @@ message ChatMessage {
   // Images a `view_page` tool result carries (read-anything RA2). Empty on every
   // other message. The host checks each part before the provider sees it.
   repeated ImagePart images = 5;
+  // Tool names this tool message loaded (tool search TS2): `find_tools` results and the first
+  // direct call to a held-back tool. Empty on every other message. Read by the Anthropic
+  // provider (`tool_reference` blocks) and by the shared renderer of the other providers.
+  repeated string tool_references = 6;
 }
 
 // One image on a tool message: `image/png` or `image/jpeg`, at most 2 MiB and

@@ -1,0 +1,20 @@
+piece: agent-that-sees-all-linear-tools
+kind: agent
+release: true
+body:
+  spec:
+    resourceId: { urn: "urn:vam:agent:local.vam.dev/e2e/{{name}}" }
+    displayName: Agent that is offered every vetted Linear tool
+    description: Agent that is offered every vetted Linear tool
+    role: Tester
+    systemInstructions: Use the tools when asked. Finish with task_complete.
+    allowAnyPlaybook: true
+    permissions:
+      tools:
+        default: deny
+        rules:
+          - { target: "builtin:find_tools", decision: allow }
+          - { target: "mcp:mcp.linear.app/mcp/list_issues", decision: allow }
+          - { target: "mcp:mcp.linear.app/mcp/get_issue", decision: allow }
+          - { target: "mcp:mcp.linear.app/mcp/save_issue", decision: allow }
+          - { target: "mcp:mcp.linear.app/mcp/save_comment", decision: allow }

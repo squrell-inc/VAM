@@ -91,6 +91,8 @@ async fn run_react_loop(
     crate::skills::set_mentioned_people(crate::skills::mentioned_people_from_inputs(inputs));
     // The memory kinds the host offers this task (`memory_kinds`; absent means `run`).
     crate::memory::set_task_kinds(crate::memory::kinds_from_inputs(inputs));
+    // Run recall (RC-R12): the harness lever, per task.
+    crate::memory::set_recall_from_log(harness.context.recall_from_log);
     let hitl_denied = parse_hitl_denied_inputs(inputs);
     let hitl_resume = if hitl_denied.is_some() {
         None
@@ -170,15 +172,22 @@ async fn run_react_loop(
             termination,
         );
     }
+    // TS-R3: with `find_tools` advertised and 10 or more MCP connection tools advertised, those
+    // tools are held back; otherwise everything is offered and `find_tools` is not.
+    let (offered, tool_search) = crate::tool_search::ToolSearch::plan(tools_list, |name| {
+        skills_runtime.skill_name_of_tool(name)
+    });
+    tools_list = offered;
     let ws_root = crate::primitives::workspace_root();
     // Parsed document copies whose source is gone or changed go at session start (RA-R13).
     crate::docs::sweep(&ws_root);
-    let mut system_prompt = build_agent_system_prompt(
+    let mut system_prompt = build_run_system_prompt(
         &ws_root,
         inputs,
         &tools_list,
         &skills_catalog,
         &skills_runtime.extensions_text(),
+        &tool_search,
     );
     tracing::debug!(
         "system prompt: {} chars; tools ({}): {:?}",
@@ -205,6 +214,7 @@ async fn run_react_loop(
         tool_calls: vec![],
         tool_call_id: String::new(),
         images: Vec::new(),
+        tool_references: Vec::new(),
     });
     // The call an approval just ran on resume: its result is this task's, not restored history.
     let mut approved_call_id: Option<String> = None;
@@ -242,12 +252,15 @@ async fn run_react_loop(
                     termination,
                 );
             }
-            system_prompt = build_agent_system_prompt(
+            tools_list =
+                tool_search.restore(tools_list, &checkpoint_history(&cp), append_new_tools);
+            system_prompt = build_run_system_prompt(
                 &ws_root,
                 inputs,
                 &tools_list,
                 &skills_catalog,
                 &skills_runtime.extensions_text(),
+                &tool_search,
             );
             let denied_nudge = hitl_denied_note(inputs).unwrap_or_else(default_hitl_denied_nudge);
             apply_hitl_checkpoint_restore(
@@ -285,6 +298,7 @@ async fn run_react_loop(
                 }],
                 tool_call_id: String::new(),
                 images: Vec::new(),
+                tool_references: Vec::new(),
             });
             messages.push(ChatMessage {
                 role: "tool".to_string(),
@@ -295,6 +309,7 @@ async fn run_react_loop(
                 tool_calls: vec![],
                 tool_call_id: tool_call_id.clone(),
                 images: Vec::new(),
+                tool_references: Vec::new(),
             });
             let denied_nudge = hitl_denied_note(inputs).unwrap_or_else(default_hitl_denied_nudge);
             messages.push(ChatMessage {
@@ -303,6 +318,7 @@ async fn run_react_loop(
                 tool_calls: vec![],
                 tool_call_id: String::new(),
                 images: Vec::new(),
+                tool_references: Vec::new(),
             });
             force_finalize = true;
         }
@@ -342,12 +358,14 @@ async fn run_react_loop(
                     termination,
                 );
             }
-            system_prompt = build_agent_system_prompt(
+            tools_list = tool_search.restore(tools_list, &checkpoint_history(cp), append_new_tools);
+            system_prompt = build_run_system_prompt(
                 &ws_root,
                 inputs,
                 &tools_list,
                 &skills_catalog,
                 &skills_runtime.extensions_text(),
+                &tool_search,
             );
         }
         // A question's answer is the human decision itself: it is the tool result,
@@ -380,19 +398,23 @@ async fn run_react_loop(
                 if playbook_started(&tool_name, &observation) && offer_start {
                     playbook_procedure = procedure_without_status(&observation);
                     offer_start = false;
-                    tools_list = rebuild_tools_list(
-                        &skills_runtime,
-                        &allowed_names,
-                        &playbook_procedure,
-                        offer_start,
-                        termination,
+                    tools_list = tool_search.keep_loaded(
+                        rebuild_tools_list(
+                            &skills_runtime,
+                            &allowed_names,
+                            &playbook_procedure,
+                            offer_start,
+                            termination,
+                        ),
+                        &tools_list,
                     );
-                    system_prompt = build_agent_system_prompt(
+                    system_prompt = build_run_system_prompt(
                         &ws_root,
                         inputs,
                         &tools_list,
                         &skills_catalog,
                         &skills_runtime.extensions_text(),
+                        &tool_search,
                     );
                 }
                 if let Some(cp) = checkpoint {
@@ -464,12 +486,14 @@ async fn run_react_loop(
                         termination,
                     );
                 }
-                system_prompt = build_agent_system_prompt(
+                tools_list = tool_search.restore(tools_list, &history, append_new_tools);
+                system_prompt = build_run_system_prompt(
                     &ws_root,
                     inputs,
                     &tools_list,
                     &skills_catalog,
                     &skills_runtime.extensions_text(),
+                    &tool_search,
                 );
                 // The conversation is the logged one: the task's own prompt is already in it.
                 let mut restored = system_prompt.messages();
@@ -598,7 +622,7 @@ async fn run_react_loop(
                         &client,
                         &model_pref,
                         &messages,
-                        &tools_view,
+                        &tool_search.request_tools(&tools_view, &messages),
                         cut,
                         reason,
                         todo_plan.as_deref(),
@@ -655,8 +679,15 @@ async fn run_react_loop(
                 .recite_todo
                 .then(|| read_todo_plan(&ws_root))
                 .flatten();
-            let inf_req =
-                build_inference_request(&model_pref, &messages, &tools_view, recitation.as_deref());
+            // TS2: held-back tools ride in the request marked deferred; the list is the same
+            // every round unless compaction dropped a loaded tool's last reference.
+            let request_tools = tool_search.request_tools(&tools_view, &messages);
+            let inf_req = build_inference_request(
+                &model_pref,
+                &messages,
+                &request_tools,
+                recitation.as_deref(),
+            );
             let resample_req = (harness.adapter.resample_on_invalid > 0).then(|| inf_req.clone());
 
             // Call broker for inference stream. The model call is charged to the round.
@@ -763,6 +794,7 @@ async fn run_react_loop(
                         tool_calls: tool_calls.clone(),
                         tool_call_id: String::new(),
                         images: Vec::new(),
+                        tool_references: Vec::new(),
                     });
                     for tc in &tool_calls {
                         messages.push(ChatMessage {
@@ -774,6 +806,7 @@ async fn run_react_loop(
                             tool_calls: vec![],
                             tool_call_id: tc.id.clone(),
                             images: Vec::new(),
+                            tool_references: Vec::new(),
                         });
                     }
                     messages.push(ChatMessage {
@@ -782,6 +815,7 @@ async fn run_react_loop(
                         tool_calls: vec![],
                         tool_call_id: String::new(),
                         images: Vec::new(),
+                        tool_references: Vec::new(),
                     });
                     continue;
                 }
@@ -841,15 +875,36 @@ async fn run_react_loop(
                 tool_calls: tool_calls.clone(),
                 tool_call_id: String::new(),
                 images: Vec::new(),
+                tool_references: Vec::new(),
             });
             let round_may_write = tool_calls
                 .iter()
                 .any(|tc| vam_spec::thread_context::tool_may_write_files(&tc.name));
             let results_from = messages.len();
+            // TS2: tools each call of this round loaded, by call id; set on its result below.
+            let mut call_refs: std::collections::HashMap<String, Vec<String>> =
+                std::collections::HashMap::new();
 
             for tc in tool_calls {
+                // TS-R9: a held-back tool called by name is offered from the next request on,
+                // whatever becomes of the call (invalid arguments included). Only a tool that
+                // was advertised at run start is held back, so nothing else is ever added.
+                let direct = tool_search.for_direct_call(&tools_list, &tc.name);
+                if !direct.is_empty() {
+                    call_refs.insert(
+                        tc.id.clone(),
+                        direct.iter().map(|t| t.name.clone()).collect(),
+                    );
+                }
+                tools_list = append_new_tools(&tools_list, direct);
                 // A result the log already holds is put back, not run again.
                 if let Some(done) = resumed_answers.remove(&tc.id) {
+                    if tc.name == crate::tool_search::TOOL_NAME {
+                        let names = load_found_tools(&tool_search, &mut tools_list, &tc.arguments);
+                        if !names.is_empty() {
+                            call_refs.insert(tc.id.clone(), names);
+                        }
+                    }
                     messages.push(done);
                     continue;
                 }
@@ -884,6 +939,7 @@ async fn run_react_loop(
                             tool_calls: vec![],
                             tool_call_id: tc.id.clone(),
                             images: Vec::new(),
+                            tool_references: Vec::new(),
                         });
                         if let Some(detector) = loop_detector.as_mut() {
                             detector.observe(tool_name, args_json.trim(), &message);
@@ -938,6 +994,7 @@ async fn run_react_loop(
                             tool_calls: vec![],
                             tool_call_id: tc.id.clone(),
                             images: Vec::new(),
+                            tool_references: Vec::new(),
                         });
                         continue;
                     }
@@ -989,6 +1046,7 @@ async fn run_react_loop(
                                 tool_calls: vec![],
                                 tool_call_id: tc.id.clone(),
                                 images: Vec::new(),
+                                tool_references: Vec::new(),
                             });
                             continue;
                         }
@@ -1011,6 +1069,7 @@ async fn run_react_loop(
                                 tool_calls: vec![],
                                 tool_call_id: tc.id.clone(),
                                 images: Vec::new(),
+                                tool_references: Vec::new(),
                             });
                             continue;
                         }
@@ -1069,6 +1128,7 @@ async fn run_react_loop(
                                 tool_calls: vec![],
                                 tool_call_id: tc.id.clone(),
                                 images: Vec::new(),
+                                tool_references: Vec::new(),
                             });
                             continue;
                         }
@@ -1219,6 +1279,7 @@ async fn run_react_loop(
                                 tool_calls: vec![],
                                 tool_call_id: tc.id.clone(),
                                 images: Vec::new(),
+                                tool_references: Vec::new(),
                             });
                             continue;
                         }
@@ -1230,7 +1291,29 @@ async fn run_react_loop(
                 // Image parts of this result: only `view_page` sets them (RA-R21).
                 let mut tool_images: Vec<vam_spec::v1::ImagePart> = Vec::new();
                 let tool_output = if let Some(recorded) = replayed_output {
+                    if tool_name == crate::tool_search::TOOL_NAME {
+                        let names = load_found_tools(&tool_search, &mut tools_list, &tc.arguments);
+                        if !names.is_empty() {
+                            call_refs.insert(tc.id.clone(), names);
+                        }
+                    }
                     recorded
+                } else if tool_name == crate::tool_search::TOOL_NAME {
+                    // The arguments passed `checked_tool_args` and the PEP; the search is
+                    // answered in the guest and appends what it finds (TS-R5).
+                    let value = serde_json::from_str::<serde_json::Value>(&args_canonical)
+                        .unwrap_or_default();
+                    match tool_search.run(&tools_list, &value) {
+                        Ok(found) => {
+                            let names =
+                                load_found_tools(&tool_search, &mut tools_list, &args_canonical);
+                            if !names.is_empty() {
+                                call_refs.insert(tc.id.clone(), names);
+                            }
+                            found.text
+                        }
+                        Err(e) => e.message().to_string(),
+                    }
                 } else if tool_name == "load_skill" {
                     match execute_load_skill(&mut skills_runtime, &args_struct, pages_offered) {
                         Ok(msg) => {
@@ -1243,6 +1326,7 @@ async fn run_react_loop(
                                 &playbook_procedure,
                                 offer_start,
                                 termination,
+                                &tool_search,
                             );
                             msg
                         }
@@ -1294,7 +1378,19 @@ async fn run_react_loop(
                     answer
                 } else if let Some(request) = memory_request.as_ref() {
                     let started = std::time::Instant::now();
-                    let answer = crate::memory::run(&memory_copies, request);
+                    // RC-R1, RC-R4: a miss in the VM's copies is asked of vamd (the thread log).
+                    let answer = if crate::memory::wants_host(&memory_copies, request) {
+                        let host = forward_run_recall(
+                            lease,
+                            &args_struct,
+                            capability_token.as_ref(),
+                            &tc.id,
+                        )
+                        .await;
+                        crate::memory::recall_answer(&memory_copies, request, host)
+                    } else {
+                        crate::memory::run(&memory_copies, request)
+                    };
                     let lease_urn = lease.lease_id.as_ref().map(|id| id.urn.as_str());
                     crate::exec::record_local_tool_exec(
                         tool_name,
@@ -1420,19 +1516,23 @@ async fn run_react_loop(
                     // prompt-cache miss.
                     playbook_procedure = procedure_without_status(&tool_output);
                     offer_start = false;
-                    tools_list = rebuild_tools_list(
-                        &skills_runtime,
-                        &allowed_names,
-                        &playbook_procedure,
-                        offer_start,
-                        termination,
+                    tools_list = tool_search.keep_loaded(
+                        rebuild_tools_list(
+                            &skills_runtime,
+                            &allowed_names,
+                            &playbook_procedure,
+                            offer_start,
+                            termination,
+                        ),
+                        &tools_list,
                     );
-                    system_prompt = build_agent_system_prompt(
+                    system_prompt = build_run_system_prompt(
                         &ws_root,
                         inputs,
                         &tools_list,
                         &skills_catalog,
                         &skills_runtime.extensions_text(),
+                        &tool_search,
                     );
                     replace_system_messages(&mut messages, &system_prompt);
                 }
@@ -1445,6 +1545,7 @@ async fn run_react_loop(
                     tool_calls: vec![],
                     tool_call_id: tc.id.clone(),
                     images: tool_images,
+                    tool_references: Vec::new(),
                 });
                 append_tool_observation(
                     &ws_root,
@@ -1470,6 +1571,13 @@ async fn run_react_loop(
             // The results of one round together stay within a share of the window,
             // so the context can never jump from under the trigger past what a
             // summary request can carry.
+            for message in &mut messages[results_from..] {
+                if let Some(names) = call_refs.remove(&message.tool_call_id) {
+                    if message.role == "tool" {
+                        message.tool_references = names;
+                    }
+                }
+            }
             crate::compaction::cap_round_results(&mut messages[results_from..], context_window);
             let mut loop_warned = false;
             if let Some(detector) = loop_detector.as_mut() {
@@ -1483,6 +1591,7 @@ async fn run_react_loop(
                             tool_calls: vec![],
                             tool_call_id: String::new(),
                             images: Vec::new(),
+                            tool_references: Vec::new(),
                         });
                     }
                     crate::loop_detect::Verdict::Stop(kind, detail) => {
@@ -1551,6 +1660,7 @@ async fn run_react_loop(
                         tool_calls: vec![],
                         tool_call_id: String::new(),
                         images: Vec::new(),
+                        tool_references: Vec::new(),
                     });
                 }
                 messages.push(ChatMessage {
@@ -1559,6 +1669,7 @@ async fn run_react_loop(
                     tool_calls: vec![],
                     tool_call_id: String::new(),
                     images: Vec::new(),
+                    tool_references: Vec::new(),
                 });
                 continue;
             }
@@ -1571,6 +1682,7 @@ async fn run_react_loop(
                     tool_calls: vec![],
                     tool_call_id: String::new(),
                     images: Vec::new(),
+                    tool_references: Vec::new(),
                 });
                 continue;
             }
@@ -1587,6 +1699,7 @@ async fn run_react_loop(
                     tool_calls: vec![],
                     tool_call_id: String::new(),
                     images: Vec::new(),
+                    tool_references: Vec::new(),
                 });
                 messages.push(ChatMessage {
                     role: "user".to_string(),
@@ -1594,6 +1707,7 @@ async fn run_react_loop(
                     tool_calls: vec![],
                     tool_call_id: String::new(),
                     images: Vec::new(),
+                    tool_references: Vec::new(),
                 });
                 continue;
             }
@@ -1612,6 +1726,7 @@ async fn run_react_loop(
                     tool_calls: vec![],
                     tool_call_id: String::new(),
                     images: Vec::new(),
+                    tool_references: Vec::new(),
                 });
                 continue;
             }
@@ -1691,6 +1806,7 @@ async fn run_react_loop(
                         tool_calls: vec![],
                         tool_call_id: String::new(),
                         images: Vec::new(),
+                        tool_references: Vec::new(),
                     });
                     messages.push(ChatMessage {
                         role: "user".to_string(),
@@ -1698,6 +1814,7 @@ async fn run_react_loop(
                         tool_calls: vec![],
                         tool_call_id: String::new(),
                         images: Vec::new(),
+                        tool_references: Vec::new(),
                     });
                     continue;
                 }
@@ -1743,6 +1860,7 @@ fn apply_steer(
         tool_calls: vec![],
         tool_call_id: String::new(),
         images: Vec::new(),
+        tool_references: Vec::new(),
     });
     if let Some(detector) = loop_detector.as_mut() {
         detector.clear();
@@ -1884,6 +2002,12 @@ fn checked_tool_args(
     tools_list: &[vam_spec::v1::ToolSpec],
 ) -> Result<serde_json::Value, vam_spec::call_check::CallError> {
     let value = vam_spec::call_check::parse_args(tool_name, raw_args)?;
+    // `find_tools` has its own rules (a length cap, `select:`, no extra field), checked with or
+    // without `calls.validate` like the board's (TS-R8).
+    if tool_name == crate::tool_search::TOOL_NAME {
+        crate::tool_search::check_args(&value)?;
+        return Ok(value);
+    }
     // The board's rules are not a schema switch: a bad state or assignee is refused with or
     // without `calls.validate` (TB-R3, R4, R5). vamd runs the same check before it mirrors.
     if tool_name == "todo_write" {
@@ -2773,6 +2897,7 @@ fn apply_hitl_resume_fallback(
         tool_calls: vec![],
         tool_call_id: String::new(),
         images: Vec::new(),
+        tool_references: Vec::new(),
     });
     messages.push(ChatMessage {
         role: "assistant".to_string(),
@@ -2784,6 +2909,7 @@ fn apply_hitl_resume_fallback(
         }],
         tool_call_id: String::new(),
         images: Vec::new(),
+        tool_references: Vec::new(),
     });
     messages.push(ChatMessage {
         role: "tool".to_string(),
@@ -2791,6 +2917,7 @@ fn apply_hitl_resume_fallback(
         tool_calls: vec![],
         tool_call_id,
         images: Vec::new(),
+        tool_references: Vec::new(),
     });
     if !resume_nudge.is_empty() {
         messages.push(ChatMessage {
@@ -2799,6 +2926,7 @@ fn apply_hitl_resume_fallback(
             tool_calls: vec![],
             tool_call_id: String::new(),
             images: Vec::new(),
+            tool_references: Vec::new(),
         });
     }
     if !observation.trim().is_empty() && !vam_spec::outbox::parks_for_answer(tool_name) {
@@ -3155,7 +3283,7 @@ async fn execute_hitl_approved_tool_observation(
 
     // `memory` under an ask policy: answered as in the loop. The host already checked that the
     // agents kind is offered to this run; the copies of cleared results did not survive the
-    // suspension (MC-R11), so a `run` kind call finds nothing.
+    // suspension (MC-R11), so a `run` kind call is answered by vamd from the log (RC-R3).
     if tool_name == crate::memory::TOOL_NAME {
         let checked = serde_json::from_str::<serde_json::Value>(&struct_to_json_string(tool_args))
             .map_err(|e| format!("memory_bad_request: {e}"))
@@ -3189,7 +3317,18 @@ async fn execute_hitl_approved_tool_observation(
                 };
                 crate::memory::host_answer(kind, host)
             }
-            Ok(request) => crate::memory::run(&crate::memory::CopyStore::default(), &request),
+            Ok(request) => {
+                // No copies survive a suspension: with run recall on, vamd answers from the log.
+                let empty = crate::memory::CopyStore::default();
+                if crate::memory::wants_host(&empty, &request) {
+                    let host =
+                        forward_run_recall(lease, tool_args, Some(&capability_token), call_id)
+                            .await;
+                    crate::memory::recall_answer(&empty, &request, host)
+                } else {
+                    crate::memory::run(&empty, &request)
+                }
+            }
         });
     }
 
@@ -3616,6 +3755,35 @@ fn extract_workspace_path(content: &str) -> Option<String> {
     None
 }
 
+/// Run recall (RC1): a run-kind `memory` call the VM cannot answer alone, forwarded to vamd as a
+/// host call of the `memory` tool with the very arguments the PEP authorized (the capability
+/// token binds their digest). Any failure, including the guest's 20 s limit, is `Err`.
+async fn forward_run_recall(
+    lease: &ExecutionLease,
+    args: &Struct,
+    capability_token: Option<&vam_spec::v1::SignedEnvelope>,
+    call_id: &str,
+) -> Result<String, String> {
+    let Some(token) = capability_token else {
+        return Err("no capability token".into());
+    };
+    let call =
+        crate::pep::execute_host_tool(lease, crate::memory::TOOL_NAME, Some(args), token, call_id);
+    match tokio::time::timeout(
+        Duration::from_secs(crate::memory::AGENTS_TIMEOUT_SECS),
+        call,
+    )
+    .await
+    {
+        Ok(Ok(resp)) => match resp.error {
+            None => Ok(resp.text_result),
+            Some(e) => Err(e.message),
+        },
+        Ok(Err(e)) => Err(e.to_string()),
+        Err(_) => Err("timed out".to_string()),
+    }
+}
+
 /// Where clearing may start on a resumed thread: after everything when its history opens with a
 /// compaction summary (right after the one or two system messages, HB-R23), else 0.
 fn initial_clear_floor(messages: &[ChatMessage]) -> usize {
@@ -3648,20 +3816,52 @@ fn tools_after_skill_load(
     playbook_procedure: &str,
     offer_start: bool,
     termination: Termination,
+    tool_search: &crate::tool_search::ToolSearch,
 ) -> Vec<vam_spec::v1::ToolSpec> {
-    let rebuilt = rebuild_tools_list(
+    // The held-back tools are not new: a skill load never offers them (TS-R3).
+    let rebuilt = tool_search.present(rebuild_tools_list(
         skills_runtime,
         allowed_names,
         playbook_procedure,
         offer_start,
         termination,
-    );
+    ));
     append_new_tools(offered, rebuilt)
+}
+
+/// The conversation a HITL checkpoint holds, for replaying `find_tools` loads (TS-R11).
+fn checkpoint_history(checkpoint: &HitlContinuation) -> Vec<ChatMessage> {
+    checkpoint
+        .messages
+        .iter()
+        .cloned()
+        .map(ChatMessage::from)
+        .collect()
+}
+
+/// Appends what a `find_tools` call with `args_json` returns, without an answer: a call whose
+/// result the log already holds, or the host replayed, still loads its tools (TS-R11). Returns
+/// the names the call returned: the references its result carries (TS-R15).
+fn load_found_tools(
+    tool_search: &crate::tool_search::ToolSearch,
+    tools_list: &mut Vec<vam_spec::v1::ToolSpec>,
+    args_json: &str,
+) -> Vec<String> {
+    let args = serde_json::from_str::<serde_json::Value>(args_json)
+        .unwrap_or_else(|_| serde_json::Value::Object(Default::default()));
+    match tool_search.specs_found(&args) {
+        Ok(specs) => {
+            let names = specs.iter().map(|t| t.name.clone()).collect();
+            *tools_list = append_new_tools(tools_list, specs);
+            names
+        }
+        Err(_) => Vec::new(),
+    }
 }
 
 /// The tool list after a skill load (HB-R21): every tool already offered keeps its place, and
 /// the tools `rebuilt` adds (already through the advertised filter) follow, sorted by name.
-fn append_new_tools(
+pub(crate) fn append_new_tools(
     offered: &[vam_spec::v1::ToolSpec],
     rebuilt: Vec<vam_spec::v1::ToolSpec>,
 ) -> Vec<vam_spec::v1::ToolSpec> {
@@ -3676,6 +3876,7 @@ fn append_new_tools(
     out
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn build_agent_system_prompt(
     workspace_root: &std::path::Path,
     inputs: Option<&Struct>,
@@ -3683,16 +3884,38 @@ fn build_agent_system_prompt(
     skills_catalog: &str,
     skill_extensions: &str,
 ) -> crate::instruction::SystemPrompt {
-    let reminders = vam_spec::harness::Harness::from_inputs(inputs)
-        .map(|h| h.context.reminders)
-        .unwrap_or(true);
-    crate::instruction::build_system_parts_with(
+    build_run_system_prompt(
         workspace_root,
         inputs,
         tools,
         skills_catalog,
         skill_extensions,
+        &crate::tool_search::ToolSearch::default(),
+    )
+}
+
+/// The system prompt of a run. The inventory lists the offered tools except the held-back ones
+/// (loaded since or not) and adds one line per held-back connection, so the static text is the
+/// same whatever `find_tools` has loaded (TS-R4).
+fn build_run_system_prompt(
+    workspace_root: &std::path::Path,
+    inputs: Option<&Struct>,
+    tools: &[vam_spec::v1::ToolSpec],
+    skills_catalog: &str,
+    skill_extensions: &str,
+    tool_search: &crate::tool_search::ToolSearch,
+) -> crate::instruction::SystemPrompt {
+    let reminders = vam_spec::harness::Harness::from_inputs(inputs)
+        .map(|h| h.context.reminders)
+        .unwrap_or(true);
+    crate::instruction::build_system_parts_held(
+        workspace_root,
+        inputs,
+        &tool_search.inventory_tools(tools),
+        skills_catalog,
+        skill_extensions,
         reminders,
+        &tool_search.connection_lines(),
     )
 }
 
@@ -4170,6 +4393,7 @@ mod prompt_tests {
             tool_calls: vec![],
             tool_call_id: String::new(),
             images: Vec::new(),
+            tool_references: Vec::new(),
         };
         let summary = vam_spec::compaction::summary_message("earlier work", &[]);
         let two = vec![
@@ -4205,6 +4429,7 @@ mod prompt_tests {
             "",
             false,
             Termination::ExplicitClaim,
+            &crate::tool_search::ToolSearch::default(),
         );
         // Every offered tool keeps its place; the new ones follow, sorted by name.
         assert_eq!(&after[..offered.len()], &offered[..]);
@@ -4218,6 +4443,7 @@ mod prompt_tests {
             "",
             false,
             Termination::ExplicitClaim,
+            &crate::tool_search::ToolSearch::default(),
         );
         assert_eq!(again, after);
     }
@@ -4230,8 +4456,15 @@ mod prompt_tests {
         let mut runtime = SkillsRuntime::default();
         let offered = rebuild_tools_list(&runtime, &allowed, "", false, Termination::Unset);
         runtime.load_with_mount("extra-tools", &mount).unwrap();
-        let after =
-            tools_after_skill_load(&offered, &runtime, &allowed, "", false, Termination::Unset);
+        let after = tools_after_skill_load(
+            &offered,
+            &runtime,
+            &allowed,
+            "",
+            false,
+            Termination::Unset,
+            &crate::tool_search::ToolSearch::default(),
+        );
         assert!(!names(&after).contains(&"not_advertised"));
         assert!(names(&after).contains(&"zz_tool"));
     }
@@ -4254,7 +4487,15 @@ mod prompt_tests {
         );
         assert!(result.contains("Use zz_tool, then aa_tool."));
         // The live loop keeps the messages built at run start: the skill text is not in them.
-        let _ = tools_after_skill_load(&offered, &runtime, &allowed, "", false, Termination::Unset);
+        let _ = tools_after_skill_load(
+            &offered,
+            &runtime,
+            &allowed,
+            "",
+            false,
+            Termination::Unset,
+            &crate::tool_search::ToolSearch::default(),
+        );
         assert_eq!(messages, prompt.messages());
         assert!(!messages.iter().any(|m| m.content.contains("Use zz_tool")));
     }
@@ -4289,6 +4530,7 @@ mod prompt_tests {
             tool_calls: vec![],
             tool_call_id: String::new(),
             images: Vec::new(),
+            tool_references: Vec::new(),
         });
         // A playbook start swaps both system messages and keeps the rest.
         let fresh = crate::instruction::SystemPrompt {
@@ -4316,6 +4558,7 @@ mod prompt_tests {
             "",
             false,
             Termination::ExplicitClaim,
+            &crate::tool_search::ToolSearch::default(),
         );
         // Resume rebuilds in boot order: the same tools, task_complete last again.
         let resumed = rebuild_tools_list(&runtime, &allowed, "", false, Termination::ExplicitClaim);
@@ -4879,6 +5122,7 @@ mod tests {
             tool_calls: vec![],
             tool_call_id: String::new(),
             images: Vec::new(),
+            tool_references: Vec::new(),
         }
     }
 
@@ -5793,6 +6037,7 @@ mod tests {
             tool_calls: vec![],
             tool_call_id: String::new(),
             images: Vec::new(),
+            tool_references: Vec::new(),
         };
         let mut calls = msg("assistant", "");
         calls.tool_calls = ["c1", "c2"]
@@ -6029,6 +6274,7 @@ mod tests {
                 .collect(),
             tool_call_id: id.into(),
             images: Vec::new(),
+            tool_references: Vec::new(),
         }
     }
 
@@ -6365,6 +6611,7 @@ mod tests {
                 tool_calls: vec![],
                 tool_call_id: String::new(),
                 images: Vec::new(),
+                tool_references: Vec::new(),
             },
             ChatMessage {
                 role: "tool".into(),
@@ -6372,6 +6619,7 @@ mod tests {
                 tool_calls: vec![],
                 tool_call_id: "call-1".into(),
                 images: Vec::new(),
+                tool_references: Vec::new(),
             },
         ]
     }
@@ -6469,6 +6717,7 @@ mod tests {
             tool_calls: vec![],
             tool_call_id: String::new(),
             images: Vec::new(),
+            tool_references: Vec::new(),
         };
         let mut call = msg("assistant", "");
         call.tool_calls = vec![WireToolCall {
@@ -7380,6 +7629,7 @@ mod tests {
             tool_calls: vec![],
             tool_call_id: "c1".to_string(),
             images: Vec::new(),
+            tool_references: Vec::new(),
         }];
         apply_steer(&mut messages, "new plan".to_string(), &mut detector);
         let last = messages.last().unwrap();
@@ -8104,6 +8354,7 @@ mod tests {
                     content: "Post then read notes.".to_string(),
                     tool_calls: vec![],
                     tool_call_id: String::new(),
+                    tool_references: vec![],
                 },
                 hitl_checkpoint::SerdeChatMessage {
                     role: "assistant".to_string(),
@@ -8121,6 +8372,7 @@ mod tests {
                         },
                     ],
                     tool_call_id: String::new(),
+                    tool_references: vec![],
                 },
             ],
             loaded_skill_ids: vec!["slack-notify".to_string()],
@@ -8270,6 +8522,7 @@ mod tests {
             tool_calls: vec![],
             tool_call_id: String::new(),
             images: Vec::new(),
+            tool_references: Vec::new(),
         }];
         let mut last_answer_candidate = String::new();
         let mut force_finalize = false;
@@ -8436,6 +8689,7 @@ mod tests {
                 tool_calls: vec![],
                 tool_call_id: String::new(),
                 images: Vec::new(),
+                tool_references: Vec::new(),
             },
             ChatMessage {
                 role: "user".to_string(),
@@ -8443,6 +8697,7 @@ mod tests {
                 tool_calls: vec![],
                 tool_call_id: String::new(),
                 images: Vec::new(),
+                tool_references: Vec::new(),
             },
             ChatMessage {
                 role: "assistant".to_string(),
@@ -8454,6 +8709,7 @@ mod tests {
                 }],
                 tool_call_id: String::new(),
                 images: Vec::new(),
+                tool_references: Vec::new(),
             },
         ];
         let continuation = HitlContinuation {
@@ -8733,6 +8989,7 @@ mod tests {
             tool_calls: vec![],
             tool_call_id: String::new(),
             images: Vec::new(),
+            tool_references: Vec::new(),
         };
         let ctx = ThreadContext {
             format: THREAD_CONTEXT_FORMAT.into(),

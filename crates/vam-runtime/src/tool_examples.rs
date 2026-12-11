@@ -19,6 +19,7 @@ pub fn example_args(tool: &str) -> Option<&'static str> {
         "glob" => r#"{"pattern":"src/**/*.rs"}"#,
         "grep" => r#"{"pattern":"fn main","path":"src"}"#,
         "load_skill" => r#"{"skill":"assistant-tools"}"#,
+        "find_tools" => r#"{"query":"create invoice","limit":3}"#,
         "run" => r#"{"command":"ls -la"}"#,
         "todo_write" => r#"{"todos":[{"id":"1","content":"Read the file","status":"pending"}]}"#,
         "task_complete" => r#"{"summary":"Saved the note to notes.txt."}"#,

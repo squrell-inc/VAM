@@ -993,6 +993,11 @@ pub fn builtin_tool_specs() -> Vec<ToolSpec> {
                     r#"{"type":"object","properties":{"path":{"type":"string"},"page":{"type":"integer","description":"PDF page number, default 1; ignored for images"}},"required":["path"]}"#,
                     SideEffectClass::ReadOnly as i32,
                 ),
+                "find_tools" => (
+                    crate::tool_search::DESCRIPTION,
+                    crate::tool_search::INPUT_SCHEMA,
+                    SideEffectClass::ReadOnly as i32,
+                ),
                 _ => unreachable!(),
             };
 

@@ -65,6 +65,7 @@ pub fn wire_to_chat(wire: &WireMessage) -> ChatMessage {
             .collect(),
         tool_call_id: wire.tool_call_id.clone(),
         images,
+        tool_references: wire.tool_references.clone(),
     }
 }
 
@@ -92,6 +93,7 @@ pub fn chat_to_wire(message: &ChatMessage) -> WireMessage {
                 data: String::new(),
             })
             .collect(),
+        tool_references: message.tool_references.clone(),
     }
 }
 
@@ -226,6 +228,7 @@ pub fn repair_dangling_calls(messages: &mut Vec<ChatMessage>) {
                     tool_calls: vec![],
                     tool_call_id: call.id.clone(),
                     images: Vec::new(),
+                    tool_references: Vec::new(),
                 })
                 .collect();
             let added = missing.len();
@@ -393,6 +396,7 @@ mod tests {
             tool_calls: vec![],
             tool_call_id: String::new(),
             images: Vec::new(),
+            tool_references: Vec::new(),
         }
     }
 
@@ -464,6 +468,7 @@ mod tests {
             tool_calls: calls,
             tool_call_id: String::new(),
             images: Vec::new(),
+            tool_references: Vec::new(),
         }
     }
 
@@ -474,7 +479,54 @@ mod tests {
             tool_calls: vec![],
             tool_call_id: id.into(),
             images: Vec::new(),
+            tool_references: Vec::new(),
         }
+    }
+
+    #[test]
+    fn resume_keeps_tool_references() {
+        // A `find_tools` result as the guest holds it, then as the host hands it back.
+        let mut loaded = chat("tool", "box__get_invoice: Read one invoice");
+        loaded.tool_call_id = "c1".into();
+        loaded.tool_references = vec!["box__get_invoice".into()];
+        let wire = chat_to_wire(&loaded);
+        assert_eq!(wire.tool_references, ["box__get_invoice"]);
+        assert_eq!(wire_to_chat(&wire), loaded);
+        // A checkpoint keeps them too, and so does the stored form of a suspended run.
+        assert_eq!(
+            chat_to_checkpoint_wire(&loaded).tool_references,
+            ["box__get_invoice"]
+        );
+        let stored = crate::hitl_checkpoint::SerdeChatMessage::from(&loaded);
+        let stored: crate::hitl_checkpoint::SerdeChatMessage =
+            serde_json::from_str(&serde_json::to_string(&stored).unwrap()).unwrap();
+        assert_eq!(ChatMessage::from(stored), loaded);
+        // A message with none writes no field: older readers and old logs see what they saw.
+        let plain = serde_json::to_string(&chat_to_wire(&chat("tool", "x"))).unwrap();
+        assert!(!plain.contains("tool_references"));
+        let plain = crate::hitl_checkpoint::SerdeChatMessage::from(&chat("tool", "x"));
+        assert!(!serde_json::to_string(&plain)
+            .unwrap()
+            .contains("tool_references"));
+        // A history handed over by the host comes back with the references on the result.
+        let ctx = ThreadContext {
+            format: THREAD_CONTEXT_FORMAT.into(),
+            version: THREAD_CONTEXT_VERSION,
+            run_id: "r".into(),
+            head_seq: 2,
+            head_digest: "d".into(),
+            system_sha256: None,
+            tools_sha256: None,
+            messages: vec![
+                chat_to_wire(&assistant(vec![call("c1", "find_tools")])),
+                wire,
+            ],
+            suspend: None,
+            crash: None,
+            blocks: vec![],
+        };
+        let restored = restore_history(&ctx);
+        assert_eq!(restored[1].tool_references, ["box__get_invoice"]);
     }
 
     #[test]
@@ -501,6 +553,7 @@ mod tests {
                     tool_calls: vec![],
                     tool_call_id: String::new(),
                     images: Vec::new(),
+                    tool_references: Vec::new(),
                 },
                 WireMessage {
                     role: "assistant".into(),
@@ -512,6 +565,7 @@ mod tests {
                     }],
                     tool_call_id: String::new(),
                     images: Vec::new(),
+                    tool_references: Vec::new(),
                 },
             ],
             suspend: None,

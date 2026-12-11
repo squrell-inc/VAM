@@ -13,6 +13,10 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::time::Duration;
+
+/// How long an outcomes read waits for one run's receipt to be issued.
+const RECEIPT_SETTLE: Duration = Duration::from_secs(5);
 
 /// `agent-stats: { piece, version?, k?, fields }`: `GET /v1/agents/{urn}/outcomes[?version=&k=]`.
 /// `version` is `X.Y.Z` or `draft`; `fields` are dotted camelCase paths into the answer, with
@@ -239,6 +243,27 @@ impl Engine {
         }
     }
 
+    /// Outcomes add up receipts, and the node issues a run's receipt as the last step of
+    /// finishing it, just after the run reads as ended. So before an outcomes read, wait (as
+    /// `fetch_receipt` does) until each run this scenario started has its receipt, within a
+    /// short budget per run: a run still open answers 409 until the budget is spent.
+    fn settle_receipts(&mut self) -> Result<(), Fail> {
+        let deadline = self.deadline;
+        for i in 0..self.ctx.runs.len() {
+            let path = format!("/v1/runs/{}/receipt", seg(&self.ctx.runs[i].run_id));
+            let key = self.run_key(i);
+            let api = &self.api;
+            super::poll_while_pending(
+                || api.get_as(key.as_deref(), &path),
+                RECEIPT_SETTLE,
+                super::RECEIPT_POLL,
+                deadline,
+            )
+            .map_err(conn)?;
+        }
+        Ok(())
+    }
+
     /// One GET of an outcomes route, fields checked; a non-2xx is `product`.
     fn read_outcomes(
         &mut self,
@@ -246,6 +271,7 @@ impl Engine {
         path: String,
         fields: &BTreeMap<String, serde_yaml::Value>,
     ) -> Result<(), Fail> {
+        self.settle_receipts()?;
         let r = self.api.get(&path).map_err(conn)?;
         if !r.ok() {
             return Err(Fail::new(

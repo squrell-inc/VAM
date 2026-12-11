@@ -134,7 +134,7 @@ proposals for the `harness` struct.
 | Lever | What | Today | Helps | Switch |
 |---|---|---|---|---|
 | Names, descriptions, examples | Clear names; one example per tool; concise `response_format` | fenced descriptions, 4096-char cap, no examples | B | `tools.examples` |
-| Ranking and search | Show the few tools that fit; defer the rest behind `find_tools`; BM25 or embedding | absent; whole Cedar-filtered list | B | `tools.rank`, `tools.deferred` |
+| Ranking and search | Show the few tools that fit; defer the rest behind `find_tools`; BM25 or embedding | `tools.deferred` built (tool search TS1: 10+ MCP connection tools held back, `find_tools` BM25 loads them); `tools.rank` absent | B | `tools.rank`, `tools.deferred` (built) |
 | Masking vs removal | Keep the list stable for the cache, mask availability | Cedar removes; no masking | S | `tools.mask` |
 | Side-effect classes in the surface | Tell the model which calls are mutating | present (`ToolSpec.side_effect`) | B | fixed |
 | Stable ordering for cache | Deterministic tool order | present through the host cache plan | B | fixed |

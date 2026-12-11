@@ -1,0 +1,52 @@
+id: stopping-a-background-job-discards-it
+title: Stopping a background job discards it
+tags: [chat]
+needs: process
+description: >
+  The member approves a background start and the background run begins a slow shell command. Stop on the background thread ends the run, the job is discarded with a discarded event, no review gate is left open, and the main Space has no file from the job.
+given:
+  - { piece: org-member, as: member }
+  - { piece: agent-that-plans-and-starts-background-jobs, as: boss }
+when:
+  - chat: { text: "e2e-step:go Plan the work and start step 2 in the background", agent: boss, as: member }
+  - expect: { approval: pending, tool: background_start }
+  - approve: { as: member }
+  - expect: { run: succeeded }
+  - wait-run: { agent: boss, label: bg }
+  - expect: { event: tool.invoked, tool: run }
+  - stop: {}
+  - expect: { run: failed }
+then:
+  - expect: { of: 0, event: background.discarded }
+  - expect: { of: 0, thread-info: { fields: { children.0.state: discarded, plan.items.1.status: canceled } } }
+  - expect: { of: 0, file: { path: report.txt, absent: true } }
+guards:
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+  - vam:crates/vam-orchestrator/src/security.rs
+  - vam:crates/vam-orchestrator/src/delegation.rs
+  - vam:crates/vam-orchestrator/src/spaces.rs
+  - vam:crates/vam-orchestrator/src/api/run_start.rs
+  - vam:crates/vam-orchestrator/src/api/queue.rs
+  - vam:crates/vam-orchestrator/src/api/decide.rs
+  - vam:crates/vam-orchestrator/src/api/stop.rs
+  - vam:crates/vam-orchestrator/src/task_board.rs
+  - vam:crates/vam-orchestrator/src/workflow.rs
+  - vam:crates/vam-orchestrator/src/catalog.rs
+mock:
+  - when: { step: go, lastRole: user, contains: "has already executed" }
+    reply: { text: "Started." }
+  - when: { step: go, toolName: todo_write }
+    reply:
+      toolCall:
+        name: background_start
+        args:
+          title: "Tidy notes"
+          message: "e2e-step:bg Write the report. mock-script:stopping-a-background-job-discards-it"
+          step: "2"
+  - when: { step: go, stepStart: true }
+    reply: { toolCall: { name: todo_write, args: { todos: [ { id: "1", content: gather-the-figures-8, status: pending }, { id: "2", content: tidy-the-notes-8, status: pending } ] } } }
+  - when: { step: bg, toolName: run }
+    reply: { text: done }
+  - when: { step: bg, stepStart: true }
+    reply: { toolCall: { name: run, args: { command: "sleep 60" } } }
+status: active

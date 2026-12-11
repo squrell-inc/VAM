@@ -38,6 +38,7 @@ pub mod skill_entrypoint;
 pub mod skill_frontmatter;
 pub mod text_tool_calls;
 pub mod thread_context;
+pub mod tool_defer;
 pub mod validation;
 pub mod vamfile_lite;
 
