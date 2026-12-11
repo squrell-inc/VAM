@@ -189,6 +189,43 @@ fn erased_rows_leave_the_ledger() {
 }
 
 #[test]
+fn model_chosen_ids_and_assignees_travel_without_their_text() {
+    assert_eq!(plain_id("2"), "2");
+    assert_eq!(plain_id("draft-summary_1.a"), "draft-summary_1.a");
+    let odd = plain_id("Ask Priya about invoices");
+    assert!(
+        odd.starts_with("sha256:") && !odd.contains("Priya"),
+        "{odd}"
+    );
+    assert_eq!(assignee_kind("self"), "self");
+    assert_eq!(assignee_kind("person:Priya Shah"), "person");
+    assert_eq!(assignee_kind("agent:finance-bot"), "agent");
+    assert_eq!(assignee_kind("Weird Value"), "other");
+}
+
+#[test]
+fn an_unreadable_row_is_left_out_and_marks_the_ledger_partial() {
+    let store = store();
+    seed(&store, true);
+    store
+        .connection
+        .lock()
+        .unwrap()
+        .execute(
+            "INSERT INTO denials (id, run_id, session_id, caller_user_id, agent_urn, reason,
+               subject, deciding_scope, target, change, who, created_at)
+             VALUES ('den-2', ?1, 's', 'u', 'a', 'egress', 'x', 'org', 'x', 'x', 'admin',
+               'not-a-time')",
+            [RUN],
+        )
+        .unwrap();
+    let ledger = store.work_ledger(RUN).unwrap();
+    assert!(ledger.partial);
+    let denials: Vec<_> = ledger.items.iter().filter(|i| i.kind == "denial").collect();
+    assert_eq!(denials.len(), 1, "{denials:?}");
+}
+
+#[test]
 fn seconds_become_milliseconds() {
     assert_eq!(millis(1_700_000_000), 1_700_000_000_000);
     assert_eq!(millis(1_700_000_000_123), 1_700_000_000_123);

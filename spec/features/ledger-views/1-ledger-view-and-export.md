@@ -81,6 +81,10 @@ Status: met
 change, gap-note subject or fix change, background title, tool arguments or results, decision
 target) THE SYSTEM SHALL leave the text out of the item and, for plan step content only, carry its
 sha256 hex digest, computed from the `content` column (there is no stored digest), instead.
+Model-chosen ids and names are kept out the same way: a plan step id travels as it is only when it
+is a short plain id (letters, digits, `-`, `_`, `.`, at most 32), else as `sha256:` plus 16 hex; a
+step's assignee travels only as its kind (`self`, `agent`, `person`, ...); a judge verdict outside
+the known set reads `other`.
 Proves: the-work-ledger-holds-no-message-or-step-text
 Status: met
 
@@ -153,4 +157,5 @@ marker absent). No model cost (mock provider), `needs: process`.
 | Date | Requirement | Class | Approved by | PR | Note |
 |---|---|---|---|---|---|
 | 2026-12-11 | LV-R6, LV-R11 | A | orchestrator | LV1 wave | The evidence route is not in `docs/api/openapi.yaml`; documented on the docs page `security/run-receipt.md` instead. |
+| 2026-12-11 | LV-R3, LV-R8 | A | orchestrator | LV1 wave | Spec review: step ids, assignee names and verdicts could carry model text, now kept out; an unreadable row (not only a whole source) is left out and marks the ledger partial. |
 | 2026-12-11 | Scenarios | A | orchestrator | LV1 wave | Scenario 1 proves `step`, `decision`, `receipt` (denial by unit test); scenario 2 checks `ledger.json` only. |
