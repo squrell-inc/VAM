@@ -186,6 +186,9 @@ pub struct MockVmm {
     pub snapshot_files: Option<(Vec<u8>, Vec<u8>)>,
     /// When set, `load_snapshot` records the call and fails with this message.
     pub load_snapshot_error: Option<String>,
+    /// When set, `create_snapshot` calls it once the snapshot is written: a test uses it to make
+    /// something happen while the VMM is writing (a user's stop, say).
+    pub on_snapshot: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl Default for MockVmm {
@@ -203,6 +206,7 @@ impl MockVmm {
             snapshot_error: None,
             snapshot_files: None,
             load_snapshot_error: None,
+            on_snapshot: None,
         }
     }
 
@@ -214,6 +218,7 @@ impl MockVmm {
             snapshot_error: None,
             snapshot_files: None,
             load_snapshot_error: None,
+            on_snapshot: None,
         }
     }
 
@@ -289,6 +294,9 @@ impl Vmm for MockVmm {
             std::fs::write(mem_file_path, mem)
                 .and_then(|()| std::fs::write(snapshot_path, state))
                 .map_err(|e| VamCoreError::SnapshotFailed(e.to_string()))?;
+        }
+        if let Some(hook) = &self.on_snapshot {
+            hook();
         }
         Ok(())
     }

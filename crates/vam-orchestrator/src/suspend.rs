@@ -45,6 +45,7 @@ pub const DISK_ENC_FILE: &str = "disk.ext4.enc";
 pub const DISK_FILE: &str = "disk.ext4";
 
 const ENV_ENABLED: &str = "VAMD_SUSPEND";
+const ENV_BETWEEN_RUNS: &str = "VAMD_SUSPEND_BETWEEN_RUNS";
 const ENV_TTL: &str = "VAMD_SUSPEND_TTL_SECS";
 const ENV_MAX_BYTES: &str = "VAMD_SUSPEND_MAX_BYTES";
 const DEFAULT_TTL_SECS: i64 = 86_400;
@@ -66,6 +67,9 @@ type HmacSha256 = Hmac<Sha256>;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
     pub enabled: bool,
+    /// `VAMD_SUSPEND_BETWEEN_RUNS` (SU2): a run that ends cleanly keeps its machine for the next
+    /// run of the thread. Only read together with `enabled`.
+    pub between_runs: bool,
     pub ttl_secs: i64,
     pub max_bytes: u64,
 }
@@ -74,6 +78,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             enabled: false,
+            between_runs: false,
             ttl_secs: DEFAULT_TTL_SECS,
             max_bytes: DEFAULT_MAX_BYTES,
         }
@@ -81,23 +86,28 @@ impl Default for Settings {
 }
 
 impl Settings {
-    /// `VAMD_SUSPEND` (off unless `1`, `true`, `yes` or `on`), `VAMD_SUSPEND_TTL_SECS` (default
-    /// 86400) and `VAMD_SUSPEND_MAX_BYTES` (default 20 GiB). An unparsable number keeps its default.
+    /// `VAMD_SUSPEND` and `VAMD_SUSPEND_BETWEEN_RUNS` (each off unless `1`, `true`, `yes` or
+    /// `on`), `VAMD_SUSPEND_TTL_SECS` (default 86400) and `VAMD_SUSPEND_MAX_BYTES` (default
+    /// 20 GiB). An unparsable number keeps its default.
     pub fn from_env() -> Self {
         Self::from_lookup(|name| std::env::var(name).ok())
     }
 
     fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Self {
         let defaults = Self::default();
-        Self {
-            enabled: get(ENV_ENABLED)
+        let switch = |name: &str| {
+            get(name)
                 .map(|v| {
                     matches!(
                         v.trim().to_ascii_lowercase().as_str(),
                         "1" | "true" | "yes" | "on"
                     )
                 })
-                .unwrap_or(false),
+                .unwrap_or(false)
+        };
+        Self {
+            enabled: switch(ENV_ENABLED),
+            between_runs: switch(ENV_BETWEEN_RUNS),
             ttl_secs: get(ENV_TTL)
                 .and_then(|v| v.trim().parse::<i64>().ok())
                 .filter(|v| *v > 0)
@@ -106,6 +116,11 @@ impl Settings {
                 .and_then(|v| v.trim().parse::<u64>().ok())
                 .unwrap_or(defaults.max_bytes),
         }
+    }
+
+    /// Both switches are on: a run's end may keep its machine for the thread's next run (SU-R17).
+    pub fn between_runs_on(&self) -> bool {
+        self.enabled && self.between_runs
     }
 
     /// `min(park time + TTL, reservation expiry)`; the reservation clamp applies when it is known.
@@ -147,11 +162,52 @@ impl State {
     }
 }
 
+/// What a snapshot is for (SU-R20).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// A run parked on a person (SU1): it goes with the run's end.
+    Parked,
+    /// A machine kept for the thread's next run (SU2): it outlives its run.
+    BetweenRuns,
+}
+
+impl Kind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Kind::Parked => "parked",
+            Kind::BetweenRuns => "between_runs",
+        }
+    }
+
+    fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "parked" => Some(Kind::Parked),
+            "between_runs" => Some(Kind::BetweenRuns),
+            _ => None,
+        }
+    }
+}
+
+/// Whose a between-runs snapshot is: the thread it continues, and who may use it (SU-R20). An
+/// empty string for a parked snapshot, which belongs to its run alone.
+#[derive(Debug, Clone, Copy)]
+pub struct BetweenRuns<'a> {
+    pub thread_ref: &'a str,
+    pub agent_id: &'a str,
+    pub workspace_id: &'a str,
+    pub person_id: &'a str,
+}
+
 /// One `run_suspend` row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SuspendRow {
     pub run_id: String,
     pub state: State,
+    pub kind: Kind,
+    pub thread_ref: String,
+    pub agent_id: String,
+    pub workspace_id: String,
+    pub person_id: String,
     pub golden_key: String,
     pub workspace_head: String,
     pub vm_size: String,
@@ -165,11 +221,25 @@ pub struct SuspendRow {
 #[derive(Debug, Clone)]
 pub struct NewSnapshot<'a> {
     pub run_id: &'a str,
+    /// `Some` for a between-runs snapshot (SU2); `None` for a parked one.
+    pub between_runs: Option<BetweenRuns<'a>>,
     pub golden_key: &'a str,
     pub workspace_head: &'a str,
     pub vm_size: &'a str,
     pub expires_at: i64,
 }
+
+/// The columns SU2 added to `run_suspend` (SU-R20): a table SU1 made gets them by `ALTER TABLE`.
+const SU2_COLUMNS: [(&str, &str); 5] = [
+    (
+        "kind",
+        "TEXT NOT NULL DEFAULT 'parked' CHECK (kind IN ('parked','between_runs'))",
+    ),
+    ("thread_ref", "TEXT NOT NULL DEFAULT ''"),
+    ("agent_id", "TEXT NOT NULL DEFAULT ''"),
+    ("workspace_id", "TEXT NOT NULL DEFAULT ''"),
+    ("person_id", "TEXT NOT NULL DEFAULT ''"),
+];
 
 pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), OrchestratorError> {
     connection.execute_batch(
@@ -191,6 +261,29 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
             created_at INTEGER NOT NULL
         );
         CREATE INDEX IF NOT EXISTS run_suspend_note_run ON run_suspend_note (run_id, id);",
+    )?;
+    // A table SU1 made has none of the SU2 columns; one made now gets them here as well, so the
+    // two paths end the same. Safe to run again.
+    let mut have = std::collections::HashSet::new();
+    {
+        let mut statement =
+            connection.prepare("SELECT name FROM pragma_table_info('run_suspend')")?;
+        for name in statement.query_map([], |row| row.get::<_, String>(0))? {
+            have.insert(name?);
+        }
+    }
+    for (name, definition) in SU2_COLUMNS {
+        if !have.contains(name) {
+            connection.execute(
+                &format!("ALTER TABLE run_suspend ADD COLUMN {name} {definition}"),
+                [],
+            )?;
+        }
+    }
+    // One between-runs snapshot per thread (a thread is its Space's `thread_ref`).
+    connection.execute_batch(
+        "CREATE UNIQUE INDEX IF NOT EXISTS run_suspend_one_between_runs_per_thread
+            ON run_suspend (workspace_id, thread_ref) WHERE kind = 'between_runs';",
     )?;
     Ok(())
 }
@@ -229,12 +322,18 @@ fn create_private_dir(path: &Path) -> Result<(), OrchestratorError> {
     Ok(())
 }
 
-fn row_from(row: &rusqlite::Row<'_>) -> rusqlite::Result<(SuspendRow, String)> {
+fn row_from(row: &rusqlite::Row<'_>) -> rusqlite::Result<(SuspendRow, String, String)> {
     let state: String = row.get(1)?;
+    let kind: String = row.get(9)?;
     Ok((
         SuspendRow {
             run_id: row.get(0)?,
             state: State::Writing,
+            kind: Kind::Parked,
+            thread_ref: row.get(10)?,
+            agent_id: row.get(11)?,
+            workspace_id: row.get(12)?,
+            person_id: row.get(13)?,
             golden_key: row.get(2)?,
             workspace_head: row.get(3)?,
             vm_size: row.get(4)?,
@@ -244,11 +343,12 @@ fn row_from(row: &rusqlite::Row<'_>) -> rusqlite::Result<(SuspendRow, String)> {
             created_at: row.get(8)?,
         },
         state,
+        kind,
     ))
 }
 
-const ROW_COLUMNS: &str =
-    "run_id, state, golden_key, workspace_head, vm_size, dir, bytes, expires_at, created_at";
+const ROW_COLUMNS: &str = "run_id, state, golden_key, workspace_head, vm_size, dir, bytes, \
+     expires_at, created_at, kind, thread_ref, agent_id, workspace_id, person_id";
 
 fn lock(
     store: &SqliteWorkflowStore,
@@ -274,9 +374,11 @@ pub fn get(
         .optional()?;
     match found {
         None => Ok(None),
-        Some((mut row, state)) => {
+        Some((mut row, state, kind)) => {
             row.state = State::parse(&state)
                 .ok_or_else(|| OrchestratorError::CorruptState(format!("run_suspend {state}")))?;
+            row.kind = Kind::parse(&kind)
+                .ok_or_else(|| OrchestratorError::CorruptState(format!("run_suspend {kind}")))?;
             Ok(Some(row))
         }
     }
@@ -284,7 +386,9 @@ pub fn get(
 
 /// Opens the run's snapshot: one `WRITING` row and its folder (mode 0700). A run never holds more
 /// than one snapshot, so a second call for the same run is refused with `Conflict` and creates
-/// nothing. Returns the folder path.
+/// nothing. A between-runs snapshot (SU-R20) also deletes the thread's older one first, row and
+/// folder, unless a resume holds it (`Conflict`: the run then ends without a snapshot). Returns
+/// the folder path.
 pub fn begin_write(
     store: &SqliteWorkflowStore,
     drive9_root: &Path,
@@ -295,10 +399,43 @@ pub fn begin_write(
     // The connection lock is held across the folder creation so a sweep never sees the folder
     // without its row.
     let connection = lock(store)?;
+    let (kind, owner) = match snapshot.between_runs {
+        Some(owner) => (Kind::BetweenRuns, owner),
+        None => (
+            Kind::Parked,
+            BetweenRuns {
+                thread_ref: "",
+                agent_id: "",
+                workspace_id: "",
+                person_id: "",
+            },
+        ),
+    };
+    if kind == Kind::BetweenRuns {
+        let mut statement = connection.prepare(
+            "SELECT run_id, state FROM run_suspend
+             WHERE kind = 'between_runs' AND workspace_id = ?1 AND thread_ref = ?2 AND run_id != ?3",
+        )?;
+        let older: Vec<(String, String)> = statement
+            .query_map(
+                params![owner.workspace_id, owner.thread_ref, snapshot.run_id],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )?
+            .collect::<Result<_, _>>()?;
+        drop(statement);
+        if let Some((held, _)) = older.iter().find(|(_, state)| state == "RESUMING") {
+            return Err(OrchestratorError::Conflict(format!(
+                "the snapshot of run {held} is being resumed"
+            )));
+        }
+        let older: Vec<String> = older.into_iter().map(|(run_id, _)| run_id).collect();
+        drop_rows(&connection, drive9_root, &older)?;
+    }
     let inserted = connection.execute(
         "INSERT OR IGNORE INTO run_suspend
-            (run_id, state, golden_key, workspace_head, vm_size, dir, bytes, expires_at, created_at)
-         VALUES (?1, 'WRITING', ?2, ?3, ?4, ?5, 0, ?6, ?7)",
+            (run_id, state, golden_key, workspace_head, vm_size, dir, bytes, expires_at, created_at,
+             kind, thread_ref, agent_id, workspace_id, person_id)
+         VALUES (?1, 'WRITING', ?2, ?3, ?4, ?5, 0, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
         params![
             snapshot.run_id,
             snapshot.golden_key,
@@ -306,7 +443,12 @@ pub fn begin_write(
             snapshot.vm_size,
             dir.to_string_lossy(),
             snapshot.expires_at,
-            now
+            now,
+            kind.as_str(),
+            owner.thread_ref,
+            owner.agent_id,
+            owner.workspace_id,
+            owner.person_id
         ],
     )?;
     if inserted == 0 {
@@ -516,6 +658,11 @@ pub enum Skip {
     },
     /// Something the write needs is missing (the image, the golden key, the master key).
     Unavailable(String),
+    /// The run took the most turn commits a run may take (SU-R18), so its last files may not be
+    /// in a commit.
+    CommitLimit,
+    /// The workspace image holds something the run's newest turn commit does not (SU-R18).
+    FilesChanged,
 }
 
 impl std::fmt::Display for Skip {
@@ -536,6 +683,8 @@ impl std::fmt::Display for Skip {
                 "node snapshot limit (VAMD_SUSPEND_MAX_BYTES {limit}; {used} used, about {estimate} more)"
             ),
             Skip::Unavailable(what) => write!(f, "{what}"),
+            Skip::CommitLimit => write!(f, "commit limit reached"),
+            Skip::FilesChanged => write!(f, "files changed after the last commit"),
         }
     }
 }
@@ -611,6 +760,18 @@ pub fn record_head(
     Ok(changed == 1)
 }
 
+/// The end of a between-runs write (SU-R18): records the workspace HEAD the run's end left and
+/// marks the row `SUSPENDED` with the size of what was kept. False when the run has no `WRITING`
+/// row (it was dropped meanwhile).
+pub fn finish_between_runs(
+    store: &SqliteWorkflowStore,
+    run_id: &str,
+    workspace_head: &str,
+    bytes: u64,
+) -> Result<bool, OrchestratorError> {
+    Ok(record_head(store, run_id, workspace_head)? && mark_suspended(store, run_id, bytes)?)
+}
+
 /// The size of the files directly inside a snapshot folder.
 pub fn dir_bytes(dir: &Path) -> Result<u64, OrchestratorError> {
     let mut total = 0u64;
@@ -652,10 +813,13 @@ pub fn note_fell_back(reason: &Refusal) -> String {
     format!("suspend fell back: {reason}")
 }
 
-/// The receipt line of a run that was not suspended at its park (SU-R5).
+/// The receipt line of a run that was not suspended at its park or its end (SU-R5, SU-R19).
 pub fn note_skipped(reason: &Skip) -> String {
     format!("suspend skipped: {reason}")
 }
+
+/// The receipt line of a run whose machine was kept for the next run (SU-R19).
+pub const NOTE_KEPT_FOR_NEXT_RUN: &str = "suspended for the next run";
 
 /// Adds one line to the run's receipt notes. The lines carry no user content, so they stay
 /// with the run row (a Space erase keeps the run rows too) and the receipt reads them when it
@@ -929,9 +1093,15 @@ fn run_ids_by(
 
 /// Deletes the run's folder and row on `connection`: for the end of a run, which holds the
 /// store's connection already (a call that locks it again would wait forever). Nothing happens
-/// for a run with no snapshot.
+/// for a run with no snapshot, and a between-runs snapshot stays (SU-R20: it is for the next
+/// run of the thread, not this one).
 pub(crate) fn drop_run_on(connection: &Connection, run_id: &str) -> Result<(), OrchestratorError> {
-    drop_stored(connection, &[run_id.to_string()]).map(|_| ())
+    let parked = run_ids_by(
+        connection,
+        "SELECT run_id FROM run_suspend WHERE kind = 'parked' AND run_id = ?1",
+        run_id,
+    )?;
+    drop_stored(connection, &parked).map(|_| ())
 }
 
 /// Deletes the snapshots of every run in a Space (same transaction as the Space's other rows).
@@ -974,7 +1144,7 @@ fn drop_finished_runs(connection: &Connection) -> Result<usize, OrchestratorErro
         .join(",");
     let mut statement = connection.prepare(&format!(
         "SELECT run_id FROM run_suspend
-         WHERE run_id IN (SELECT run_id FROM runs WHERE state IN ({ended}))"
+         WHERE kind = 'parked' AND run_id IN (SELECT run_id FROM runs WHERE state IN ({ended}))"
     ))?;
     let run_ids: Vec<String> = statement
         .query_map([], |row| row.get::<_, String>(0))?
@@ -1348,6 +1518,7 @@ mod tests {
     fn snapshot<'a>(run_id: &'a str, expires_at: i64) -> NewSnapshot<'a> {
         NewSnapshot {
             run_id,
+            between_runs: None,
             golden_key: "golden-1",
             workspace_head: "head-1",
             vm_size: "2x1024",
@@ -1382,6 +1553,7 @@ mod tests {
     fn on(max_bytes: u64) -> Settings {
         Settings {
             enabled: true,
+            between_runs: false,
             ttl_secs: 60,
             max_bytes,
         }
@@ -1706,6 +1878,16 @@ mod tests {
         });
         assert!(set.enabled);
         assert_eq!((set.ttl_secs, set.max_bytes), (60, 1000));
+        // SU-R17: the between-runs switch is its own, off by default, and counts only with the first.
+        assert!(!set.between_runs && !set.between_runs_on());
+        let both = Settings::from_lookup(|name| match name {
+            ENV_ENABLED | ENV_BETWEEN_RUNS => Some("on".into()),
+            _ => None,
+        });
+        assert!(both.between_runs_on());
+        let only_between =
+            Settings::from_lookup(|name| (name == ENV_BETWEEN_RUNS).then(|| "1".into()));
+        assert!(only_between.between_runs && !only_between.between_runs_on());
         let bad = Settings::from_lookup(|_| Some("junk".into()));
         assert!(!bad.enabled);
         assert_eq!(bad.ttl_secs, 86_400);
@@ -1985,6 +2167,168 @@ mod tests {
                 "resumed from suspend (snapshot age 0 s)".to_string(),
             ]
         );
+    }
+
+    // ---- SU2: between-runs rows (SU-R20) ----
+
+    fn between<'a>(run_id: &'a str, thread_ref: &'a str, workspace_id: &'a str) -> NewSnapshot<'a> {
+        NewSnapshot {
+            between_runs: Some(BetweenRuns {
+                thread_ref,
+                agent_id: "urn:vam:agent:local.vam.dev/acme/a",
+                workspace_id,
+                person_id: "local",
+            }),
+            ..snapshot(run_id, 9999)
+        }
+    }
+
+    fn kept_between(
+        store: &SqliteWorkflowStore,
+        root: &Path,
+        run_id: &str,
+        thread_ref: &str,
+        workspace_id: &str,
+    ) -> PathBuf {
+        let dir = begin_write(store, root, &between(run_id, thread_ref, workspace_id), 1).unwrap();
+        fs::write(dir.join(MEMORY_ENC_FILE), b"x").unwrap();
+        assert!(finish_between_runs(store, run_id, "head-after", 2).unwrap());
+        dir
+    }
+
+    #[test]
+    fn one_between_runs_snapshot_per_thread() {
+        let root = tempfile::tempdir().unwrap();
+        let store = store();
+        for id in ["run-1", "run-2", "run-3", "run-4", "run-park"] {
+            run(&store, id);
+        }
+        let first = kept_between(&store, root.path(), "run-1", "main", "ws-a");
+        let row = get(&store, "run-1").unwrap().unwrap();
+        assert_eq!(row.kind, Kind::BetweenRuns);
+        assert_eq!(
+            (
+                row.thread_ref.as_str(),
+                row.agent_id.as_str(),
+                row.workspace_id.as_str(),
+                row.person_id.as_str(),
+                row.workspace_head.as_str(),
+            ),
+            (
+                "main",
+                "urn:vam:agent:local.vam.dev/acme/a",
+                "ws-a",
+                "local",
+                "head-after"
+            )
+        );
+
+        // Another thread of the same Space, and the same name in another Space, are not touched.
+        let other_thread = kept_between(&store, root.path(), "run-3", "side", "ws-a");
+        let other_space = kept_between(&store, root.path(), "run-4", "main", "ws-b");
+        // The thread's next snapshot replaces its older one, row and folder.
+        let second = kept_between(&store, root.path(), "run-2", "main", "ws-a");
+        assert!(get(&store, "run-1").unwrap().is_none() && !first.exists());
+        assert!(get(&store, "run-2").unwrap().is_some() && second.exists());
+        assert!(other_thread.exists() && other_space.exists());
+        assert_eq!(
+            fs::read_dir(suspend_root(root.path())).unwrap().count(),
+            3,
+            "one folder per thread"
+        );
+        // The index is the guard under the replace: a second row for the thread is refused.
+        let clash = store.connection.lock().unwrap().execute(
+            "INSERT INTO run_suspend (run_id, state, golden_key, workspace_head, vm_size, dir,
+                expires_at, created_at, kind, thread_ref, workspace_id)
+             VALUES ('run-x', 'SUSPENDED', 'k', 'h', 's', 'd', 1, 1, 'between_runs', 'main', 'ws-a')",
+            [],
+        );
+        assert!(clash.is_err());
+        // A resume holding the older one is not replaced: the write is refused.
+        assert!(mark_resuming(&store, "run-2").unwrap());
+        assert!(matches!(
+            begin_write(&store, root.path(), &between("run-5", "main", "ws-a"), 2),
+            Err(OrchestratorError::Conflict(_))
+        ));
+        assert!(second.exists());
+
+        // SU1's terminal-state drop is for parked rows: a between-runs row outlives its run, a
+        // parked row does not.
+        let parked = kept(&store, root.path(), "run-park");
+        sql(&store, "UPDATE runs SET state = 'RUNNING'");
+        store.update_run_state("run-3", "SUCCEEDED").unwrap();
+        store.update_run_state("run-park", "SUCCEEDED").unwrap();
+        assert!(get(&store, "run-3").unwrap().is_some() && other_thread.exists());
+        assert!(get(&store, "run-park").unwrap().is_none() && !parked.exists());
+        sql(&store, "UPDATE runs SET state = 'FAILED'");
+        // The sweep's safety net spares it too, until it expires.
+        sweep(&store, root.path(), 10).unwrap();
+        assert!(get(&store, "run-3").unwrap().is_some());
+        sweep(&store, root.path(), 10_000).unwrap();
+        assert!(get(&store, "run-3").unwrap().is_none() && !other_thread.exists());
+    }
+
+    #[test]
+    fn a_table_made_by_su1_is_migrated_in_place() {
+        // The table as SU1 created it, with a parked row in it.
+        let connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE run_suspend (
+                    run_id TEXT PRIMARY KEY NOT NULL,
+                    state TEXT NOT NULL CHECK (state IN ('WRITING','SUSPENDED','RESUMING')),
+                    golden_key TEXT NOT NULL,
+                    workspace_head TEXT NOT NULL,
+                    vm_size TEXT NOT NULL,
+                    dir TEXT NOT NULL,
+                    bytes INTEGER NOT NULL DEFAULT 0,
+                    expires_at INTEGER NOT NULL,
+                    created_at INTEGER NOT NULL
+                );
+                INSERT INTO run_suspend VALUES ('old', 'SUSPENDED', 'k', 'h', '2x512', '/d/old', 5, 9, 1);",
+            )
+            .unwrap();
+        // Safe to run twice (vamd runs it at every start).
+        initialize_schema(&connection).unwrap();
+        initialize_schema(&connection).unwrap();
+        let (kind, thread, agent, workspace, person): (String, String, String, String, String) =
+            connection
+                .query_row(
+                    "SELECT kind, thread_ref, agent_id, workspace_id, person_id FROM run_suspend WHERE run_id = 'old'",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                )
+                .unwrap();
+        assert_eq!(
+            (
+                kind.as_str(),
+                thread.as_str(),
+                agent.as_str(),
+                workspace.as_str(),
+                person.as_str()
+            ),
+            ("parked", "", "", "", "")
+        );
+        // The kind is checked, and the index is in place.
+        assert!(connection
+            .execute("UPDATE run_suspend SET kind = 'other'", [])
+            .is_err());
+        let indexes: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_index_list('run_suspend') WHERE name = 'run_suspend_one_between_runs_per_thread'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(indexes, 1);
+        // Two parked rows share the empty thread: the index covers between-runs rows only.
+        connection
+            .execute(
+                "INSERT INTO run_suspend (run_id, state, golden_key, workspace_head, vm_size, dir, expires_at, created_at)
+                 VALUES ('old-2', 'SUSPENDED', 'k', 'h', 's', '/d/o2', 9, 1)",
+                [],
+            )
+            .unwrap();
     }
 
     #[test]

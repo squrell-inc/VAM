@@ -156,6 +156,7 @@ pub mod spaces;
 pub mod stored_refresh;
 pub mod stream;
 pub mod suspend;
+mod suspend_end;
 pub mod ttl;
 pub mod vm_size;
 pub use vam_security::ssrf_guard;

@@ -38,20 +38,20 @@ None. Reuses SU1's `bootPath: suspended`, receipt lines and settings, plus one n
 ## Requirements
 
 **SU-R17.** WHEN `VAMD_SUSPEND_BETWEEN_RUNS` is unset or `0`, or `VAMD_SUSPEND` is off, THE SYSTEM SHALL end runs exactly as today and SHALL write no between-runs snapshot.
-Unproven: hermetic test `between_runs_off_ends_as_today` (new)
-Status: approved
+Scenario: hermetic test `between_runs_off_ends_as_today` (no node config, `VAMD_SUSPEND` alone, and `VAMD_SUSPEND_BETWEEN_RUNS` alone: no pause, no `create_snapshot`, no row, no folder, no receipt line, the VMM shut down as before)
+Status: met
 
 **SU-R18.** WHEN both switches are on and a run ends `succeeded` on a microVM session that SU-R5's checks allow and the run's turn commits were not refused (fewer than `MAX_TURN_COMMITS_PER_RUN`), THE SYSTEM SHALL, in `finalize_run_session` in place of the VM stop: pause the VM; read the live workspace manifest from the paused image; and only if it equals the manifest of the run's newest complete turn commit (taken with the guest frozen, so nothing was left unflushed), write and seal a snapshot as SU1 does (SU-R2, R3, R16), kill the VMM, and settle the workspace with the normal end (`Live`) disposition; the receipt, outbox and `head_after` publish as today. If the manifests differ, it SHALL resume the VM and end the run exactly as today (guest Shutdown).
-Scenario: `a-follow-up-runs-on-the-machine-the-last-run-left` (new); hermetic tests `run_end_writes_a_between_runs_snapshot` (new) and `a_write_after_the_last_commit_ends_as_today` (new; a file changed after the newest commit makes the manifests differ, no snapshot, no file lost)
-Status: approved
+Scenario: `a-follow-up-runs-on-the-machine-the-last-run-left` (new, pending until the next-run restore lands); hermetic tests `run_end_writes_a_between_runs_snapshot` (new; pause, `create_snapshot`, kill in that order and never a resume; sealed files; HEAD and receipt as a live end) and `a_write_after_the_last_commit_ends_as_today` (new; a file changed after the newest commit makes the manifests differ, no snapshot, no file lost)
+Status: met
 
 **SU-R19.** WHEN a run ends any other way (failed, stopped, budget, a round without a complete commit, an ineligible session), THE SYSTEM SHALL end it as today and keep no between-runs snapshot for it; the receipt of the ending run SHALL say `suspend skipped: <reason>` for the SU-R5 reasons, `commit limit reached` and `files changed after the last commit`; a clean suspend SHALL add `suspended for the next run` to it.
-Unproven: hermetic test `only_clean_ends_are_suspended` (new; one case per reason)
-Status: approved
+Scenario: hermetic test `only_clean_ends_are_suspended` (new; failed run, a stop recorded before the end, `commit limit reached`, a round with no complete commit, storage profile and node limit, each with its receipt line or none). Process mode and a background worker cannot be built hermetically; `suspend::tests::each_ineligible_reason_is_named` covers them on the check itself, and app session on the same check.
+Status: met
 
 **SU-R20.** WHEN a between-runs snapshot is written, THE SYSTEM SHALL record it in `run_suspend` with new columns `kind` (`parked` or `between_runs`; SU1 rows are `parked`), `thread_ref`, `agent_id`, `workspace_id` and `person_id`, and `workspace_head` = the run's `head_after`; a unique index SHALL keep at most one `between_runs` row per thread, and writing one SHALL delete the thread's older one. A between-runs row is not deleted when its run ends (SU1's terminal-state drop applies to `parked` rows only). `expires_at` = end time + `VAMD_SUSPEND_TTL_SECS` (no reservation exists between runs).
-Unproven: hermetic test `one_between_runs_snapshot_per_thread` (new; also the migration of an SU1 table)
-Status: approved
+Scenario: hermetic tests `one_between_runs_snapshot_per_thread` (new; one row and folder per thread, the older one replaced, a parked row dropped at its run's end and a between-runs row not) and `a_table_made_by_su1_is_migrated_in_place` (new)
+Status: met
 
 **SU-R21.** WHEN a new run's session is created and its thread has a usable between-runs snapshot (same agent and workspace; SU-R6's checks, with workspace HEAD equal to the one recorded), THE SYSTEM SHALL claim it atomically (`SUSPENDED` → `RESUMING`; a second run starting at once finds it claimed and boots as today), choose it as a third restore source where the golden candidate is chosen today, boot from it as SU-R6 and R7 do (`bootPath: suspended`), reseed the guest with the new session's identity and lease generation (the ended run's grants stay revoked), send the new run's task (not a resume), delete the snapshot, and the receipt SHALL say `resumed from suspend` with its age.
 Scenario: `a-follow-up-runs-on-the-machine-the-last-run-left` (new; the second run's shell finds a marker the first run left in guest tmpfs); hermetic tests `follow_up_boots_from_the_threads_snapshot` (new; reseed carries the new identity, an old grant is refused) and `two_runs_at_once_claim_one_snapshot` (new)
@@ -70,8 +70,8 @@ Unproven: docs; `cargo run -p vam-e2e -- check` passes.
 Status: approved
 
 **SU-R25.** WHEN a stop arrives while a run's end is writing its between-runs snapshot, THE SYSTEM SHALL finish or drop the write, keep no snapshot, and end the run as stopped as today.
-Unproven: hermetic test `stop_during_the_end_write_keeps_no_snapshot` (new)
-Status: approved
+Scenario: hermetic test `stop_during_the_end_write_keeps_no_snapshot` (new; the stop is recorded inside the VMM's `create_snapshot`: the VM is resumed, no row, no folder, the end goes on as today)
+Status: met
 
 ## Notes
 
@@ -89,3 +89,7 @@ Status: approved
 
 | Date | Requirement | Class | Approved by | PR | Note |
 |---|---|---|---|---|---|
+| 2026-12-11 | SU-R20 | A | coordinator (harness drive) | SU2 PR 1 | The unique index is on (`workspace_id`, `thread_ref`): a `thread_ref` such as `main` is only unique inside its Space, so the pair is the thread. Writing a snapshot refuses (the run ends without one) while a resume holds the thread's older row |
+| 2026-12-11 | SU-R18 | A | coordinator (harness drive) | SU2 PR 1 | The two manifests are compared by their files hash (the hash that ignores the conversation), the live one read from the paused image by the safe reader and the commit's from its turn copy, as a stop resolves it. A run with no complete commit compares with the HEAD it started from, as a stop does |
+| 2026-12-11 | SU-R18 | A | coordinator (harness drive) | SU2 PR 1 | The session's disk image is hard-linked (copied when a link is not possible) into the snapshot folder, not moved: the end reads the image to settle the workspace after the VMM is killed, and the settle then reclaims the session folder. The three files are sealed before the kill, and the row becomes `SUSPENDED` after the settle, once `head_after` is known and before the result is published |
+| 2026-12-11 | SU-R25 | A | coordinator (harness drive) | SU2 PR 1 | A stop recorded for the run while its end writes, or before the row is marked, drops the snapshot and the end goes on as today; a run that already succeeded keeps that result, as for any stop that comes after the run finished |

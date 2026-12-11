@@ -81,3 +81,38 @@ CI lines: waves 1-2 `CI: tests=vam-orchestrator`; waves 3-4 `CI: scenarios=a-par
 - SU1 VERIFIED 2026-12-11. Deploy note: rebuild the guest image (vam-runtime change); `VAMD_SUSPEND` stays off by default.
 - Resolved in wave 3 (`run_suspend_note`). Wave 3 must persist the `suspend skipped: <reason>` reason for the receipt (wave 2 only logs it; no receipt notes list exists).
 - Background-work eligibility is a stub (`background_work: false`): no background process or worker state exists yet (design/long-work.md is design only). Wire it when that lands.
+
+### Phase SU2 — Suspend between runs
+
+**Goal:** spec `spec/features/runtime-suspend/2-suspend-between-runs.md` (SU-R17..R25), behind `VAMD_SUSPEND_BETWEEN_RUNS` (off by default until M12).
+**Depends on:** SU1 verified.
+**Plan:** approved 2026-12-10 (coordinator for the owner, harness drive; two PRs).
+**Exit:** every SU-R met; the two scenarios active (advisory `firecracker` job green); spec `verified`.
+
+**Scenario delta**
+
+| Scenario | Change | Layer | Given | Why |
+|---|---|---|---|---|
+| `a-follow-up-runs-on-the-machine-the-last-run-left` | new | firecracker | `org-admin`, `agent-with-shell` | SU-R18, R21 |
+| `a-follow-up-after-the-workspace-moved-starts-fresh` | new | firecracker | same | SU-R22 |
+
+**Items** (each cites the requirements it delivers)
+
+- [x] `SU-2.1` run-end write (`suspend_end.rs`, `finalize_run_session`, `manager.rs`, `suspend.rs`): `VAMD_SUSPEND_BETWEEN_RUNS`; `run_suspend` gains `kind`, `thread_ref`, `agent_id`, `workspace_id`, `person_id` (migrated in place) and one between-runs row per thread; at a clean end pause the VM, compare the paused image's files hash with the newest complete turn commit's, snapshot and seal when equal, kill with no guest `Shutdown`, settle as a live end, record `head_after`; any other answer ends as today with a receipt line. SU-R17, R18, R19, R20, R25.
+- [ ] `SU-2.2` next-run restore (`manager.rs` create path, `golden.rs`): claim the thread's snapshot atomically as a third restore source, reseed with the new identity, send the new task, delete the snapshot; fall-backs with `suspend fell back`; drops on thread, agent, Space and forget; docs. SU-R21, R22, R23, R24.
+
+**Waves**
+
+| Wave | Items | Turns green | Repo | Model | Budget | Depends on | Status | PR |
+|---|---|---|---|---|---|---|---|---|
+| 0 | scenarios | — (pending) | vam | Sonnet low | 30 min | — | [x] | |
+| PR1 | SU-2.1 | hermetic tests R17-R20, R25 | vam | Sonnet high (VM lifecycle) | 90 min | 0 | [x] | |
+| PR2 | SU-2.2 | both scenarios; tests R21-R23; docs R24 | vam | Sonnet high (VM lifecycle) | 90 min | PR1 | [ ] | |
+
+CI lines: PR1 `CI: tests=vam-orchestrator`; PR2 `CI: scenarios=a-follow-up-runs-on-the-machine-the-last-run-left,a-follow-up-after-the-workspace-moved-starts-fresh lane=yes`.
+
+**Open questions** (each with a default)
+
+- The one-per-thread index is on (`workspace_id`, `thread_ref`), because a `thread_ref` such as `main` is only unique inside its Space. Default: keep it; the spec's "per thread" reads the same.
+- A stop recorded while a run's end writes its snapshot (SU-R25) drops the snapshot; the run is already `succeeded` and keeps that result, as any stop that comes after a run finished does today.
+

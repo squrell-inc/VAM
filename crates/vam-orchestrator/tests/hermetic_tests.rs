@@ -3764,6 +3764,7 @@ fn suspend_config(
     vam_orchestrator::suspend::ParkConfig {
         settings: vam_orchestrator::suspend::Settings {
             enabled,
+            between_runs: false,
             ttl_secs,
             max_bytes,
         },
@@ -4067,6 +4068,7 @@ async fn keep_warm_end_writes_a_snapshot() {
         &rig.drive9,
         &suspend::NewSnapshot {
             run_id: &run,
+            between_runs: None,
             golden_key: "k",
             workspace_head: "h",
             vm_size: "2x512",
@@ -4312,6 +4314,7 @@ async fn a_run_with_a_snapshot_row_parks_the_old_way() {
         &rig.drive9,
         &suspend::NewSnapshot {
             run_id: &rig.wait.run_id,
+            between_runs: None,
             golden_key: "k",
             workspace_head: "h",
             vm_size: "2x512",
@@ -4416,6 +4419,7 @@ impl SuspendRig {
             &self.drive9,
             &suspend::NewSnapshot {
                 run_id: run,
+                between_runs: None,
                 golden_key,
                 workspace_head: head,
                 vm_size: "2x512",
@@ -4876,6 +4880,7 @@ async fn a_decision_during_the_park_write_never_resumes_into_the_paused_vm() {
         &rig.drive9,
         &suspend::NewSnapshot {
             run_id: &run,
+            between_runs: None,
             golden_key: &node_golden_key(),
             workspace_head: "",
             vm_size: "2x512",
@@ -4951,6 +4956,7 @@ async fn wait_for_park_write_ends_with_the_write() {
         root.path(),
         &suspend::NewSnapshot {
             run_id: "run-w",
+            between_runs: None,
             golden_key: "k",
             workspace_head: "h",
             vm_size: "2x512",

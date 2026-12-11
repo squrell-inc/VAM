@@ -3370,7 +3370,30 @@ async fn finalize_run_session(
     // then the files of the end commit (and their hash) are fixed, so the
     // conversation can record the hash before the files are composed into HEAD.
     store.session_ends.begin_finalize(session_id);
-    if let Err(e) = manager.stop_session_vm(session_id.to_string()).await {
+    // A run that succeeded may keep its machine for the thread's next run (SU2): the VM is then
+    // paused with a sealed snapshot, and goes down with no guest `Shutdown`. Anything else, or
+    // any failure of the write, leaves the VM running for the old teardown.
+    let kept_machine = if outcome.succeeded && !stopped {
+        crate::suspend_end::keep_machine(
+            store,
+            manager,
+            &crate::suspend_end::EndRun {
+                run_id,
+                session_id,
+                workspace_id,
+                thread_ref,
+            },
+        )
+        .await
+    } else {
+        None
+    };
+    let stopped_vm = if kept_machine.is_some() {
+        manager.kill_suspended_vm(session_id.to_string()).await
+    } else {
+        manager.stop_session_vm(session_id.to_string()).await
+    };
+    if let Err(e) = stopped_vm {
         tracing::error!("[orchestrator] post-run VM teardown failed: {}", e);
         return;
     }
@@ -3499,6 +3522,16 @@ async fn finalize_run_session(
         })
         .to_string()
     });
+    // The machine kept at the start of the end is for the thread's next run only when the
+    // workspace settled and left a HEAD. Done before the result is published, so a follow-up that
+    // starts the moment the run is seen to end finds it.
+    if let Some(machine) = kept_machine {
+        let head_after = match (kept.is_none(), store.run_workspace_heads(run_id)) {
+            (true, Ok(Some(heads))) => heads.head_after.unwrap_or_default(),
+            _ => String::new(),
+        };
+        machine.finish(&head_after);
+    }
     if let Err(e) =
         store.publish_run_result(run_id, kept_result.as_deref().map(|json| ("FAILED", json)))
     {
@@ -7790,3 +7823,6 @@ mod approval_card_tests {
             .is_none());
     }
 }
+
+#[cfg(test)]
+mod suspend_end_tests;
