@@ -948,9 +948,9 @@ pub struct Prepared {
 }
 
 /// SU-R6, SU-R16: checks the run's snapshot, marks it `RESUMING` and decrypts its memory, state
-/// and disk files into `resume_dir` (created mode 0700; the memory and state files are 0644
-/// inside it, because a jailed VMM reads the files it is linked to as another user, and nobody
-/// can reach them through the folder; the disk stays 0600). `Ok(None)` when the run has no
+/// and disk files into `resume_dir` (created mode 0700; every file 0600: a jailed VMM gets them
+/// owned by its jail uid when they are staged, `Vmm::stage_suspended_restore`, so no file is ever
+/// readable by another user, also through its link in the jail). `Ok(None)` when the run has no
 /// snapshot. An `Err` leaves the row and the snapshot as they are, and removes any decrypted
 /// file it wrote: the caller deletes the rest ([`delete`]) and the run resumes on a fresh VM
 /// (SU-R8).
@@ -1008,9 +1008,6 @@ pub fn prepare_resume(
                 &dir.join(role.sealed_name()),
                 &out(role),
             )?;
-            if role != FileRole::Disk {
-                fs::set_permissions(out(role), fs::Permissions::from_mode(0o644))?;
-            }
             Ok(())
         })
     });
