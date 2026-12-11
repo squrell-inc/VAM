@@ -196,6 +196,15 @@ pub struct Context {
     /// still reads the default harness during a vamd-first rollout.
     #[serde(skip_serializing_if = "is_true")]
     pub recall_from_log: bool,
+    /// Capability map (GN3): vamd builds a short list of what the agent can do here and the
+    /// guest shows it in the per-run block. Off by default; left out of the record while off,
+    /// so the base digest does not move and an older guest still reads the record.
+    #[serde(skip_serializing_if = "is_false")]
+    pub capability_map: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 fn is_true(value: &bool) -> bool {
@@ -212,6 +221,7 @@ impl Default for Context {
             recite_todo: false,
             reminders: true,
             recall_from_log: true,
+            capability_map: false,
         }
     }
 }
@@ -394,6 +404,8 @@ fn rule_for(path: &str) -> Rule {
         | "context.reminders"
         // Built in run recall RC1: with it off, the run kind answers from VM copies only.
         | "context.recallFromLog"
+        // Built in GN3: with it on, vamd stamps a capability map in the per-run block.
+        | "context.capabilityMap"
         // Built in AR-3.9: with it on, the agent is offered `show`.
         | "human.jig"
         // Built in self-aware S3: with it on, the agent is offered `propose_change`.
@@ -540,6 +552,9 @@ impl Harness {
             context
                 .entry("recallFromLog")
                 .or_insert(Value::Bool(chosen_harness.context.recall_from_log));
+            context
+                .entry("capabilityMap")
+                .or_insert(Value::Bool(chosen_harness.context.capability_map));
         }
         let mut merged = base.clone();
         let mut changed = Map::new();
@@ -1163,6 +1178,19 @@ mod tests {
         let rec = Harness::record(&off).unwrap();
         assert_eq!(rec["switches"]["context"]["recallFromLog"], false);
         assert_ne!(rec["digest"], on["digest"]);
+    }
+
+    #[test]
+    fn capability_map_is_recorded_only_when_on() {
+        let off = Harness::record(&resolve(json!({})).unwrap()).unwrap();
+        assert!(off["switches"]["context"].get("capabilityMap").is_none());
+        assert!(off.get("overrides").is_none());
+        let on = resolve(json!({"context": {"capabilityMap": true}})).unwrap();
+        assert!(on.harness.context.capability_map);
+        let rec = Harness::record(&on).unwrap();
+        assert_eq!(rec["switches"]["context"]["capabilityMap"], true);
+        assert_eq!(rec["overrides"]["context"]["capabilityMap"], true);
+        assert_ne!(rec["digest"], off["digest"]);
     }
 
     #[test]

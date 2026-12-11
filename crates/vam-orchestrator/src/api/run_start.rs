@@ -395,6 +395,8 @@ pub async fn start_run(
     // MPB-R18: `hook_context` is the host's alone. A caller's value goes before anything reads
     // the inputs, as `memory_kinds` does, so no later step (hooks, the stored spec) sees it.
     crate::hook_context::remove_caller_value(&mut spec.inputs);
+    // GN-R28: `capability_map` is the host's alone, dropped the same way.
+    crate::capability_map::remove_caller_value(&mut spec.inputs);
 
     if let Some(existing_run_id) = state
         .store
@@ -803,7 +805,29 @@ pub async fn start_run(
     {
         offer.space = false;
     }
+    let agents_kind = offer.agents;
     spec.inputs = crate::memory_tool::insert_kinds(spec.inputs.clone(), offer);
+
+    // The capability map (GN-R29): built once from the facts on hand, only when the lever is on.
+    // `insert` drops any earlier value, so a lever that is off leaves no input.
+    let harness = vam_spec::harness::Harness::from_inputs(spec.inputs.as_ref())
+        .map_err(|e| OrchestratorError::InvalidContract(e.to_string()))?;
+    let map = harness.context.capability_map.then(|| {
+        crate::capability_map::build(&crate::capability_map::Facts {
+            propose_change: harness.human.propose_change,
+            page_publish_rule: crate::capability_map::page_publish_rule(agent.permissions.as_ref()),
+            delegate_offered: crate::delegation::offers(agent.permissions.as_ref()),
+            may_hand_off,
+            agents: delegate_agents.len(),
+            agents_kind,
+            ask_person_offered: crate::ask_person::offers(agent.permissions.as_ref()),
+            web: crate::web_admission::agent_web_enabled(&agent),
+            app: surface_plan
+                .as_ref()
+                .map(|p| crate::capability_map::AppSwitches::from_surface(&p.surface)),
+        })
+    });
+    spec.inputs = crate::capability_map::insert(spec.inputs.clone(), map.flatten().as_deref());
 
     // Tags (AC-R25): the host line per person after the person's text, and the people as the
     // reserved run input the `ask_person` schema reads. A client-sent value is dropped.
