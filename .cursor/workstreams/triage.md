@@ -3,7 +3,7 @@
 ```yaml
 status: active
 slug: triage
-current_phase: TR1 (waves 0 and 1 in #453; waves 2 and 3 in one PR, built)
+current_phase: TR1 verified (#453, #456); next TR2/TR3 specs, then release
 design_docs:
   - design/triage.md
 specs:
@@ -42,7 +42,7 @@ Do not re-litigate without editing this list.
 
 | Phase | Name | Spec | Depends on | Status |
 |---|---|---|---|---|
-| TR1 | Route tool and record | `1-route-tool.md` (TR-R1..R16) | main after lanes 9 (`feat/gap-notes`) and 10 (`feat/judge-advisor`, JA1) release | breakdown drafted |
+| TR1 | Route tool and record | `1-route-tool.md` (TR-R1..R16) | main after lanes 9 (`feat/gap-notes`) and 10 (`feat/judge-advisor`, JA1) release | verified 2026-12-11 (#453, #456; 16/16 met, 4 scenarios active) |
 | TR2 | Route tasks in the benchmark | not written | TR1 | Six mock-world tasks (right route do, make, ask, hand, unblock, decline), route score from the receipt, one paid row decides the default. |
 | TR3 | Route in status and gap notes | not written | TR1, GN1 on main | Status first line from `run_routes`; `declined` gap-note kind with no text. |
 
@@ -54,7 +54,7 @@ receipt field only if Roshan approves Q7.
 field 14, `inputs.model_roles`) are released. Before wave 1, `feat/triage` merges `main` once (a
 lane-start merge, needed so TR-R15 takes field 15 and the PEP and `run_facts` code carry GN1 and
 JA1); no other `main` merge until the release PR.
-**Plan:** drafted 2026-12-10, awaiting approval.
+**Plan:** drafted 2026-12-10, approved by the coordinator under the harness drive. Waves 0+1 shipped as #453, waves 2+3 as #456 (one PR each to save CI). Verified 2026-12-11.
 **Exit:** TR-R1..R14 and R16 met (unit tests named in the spec); the 4 scenarios active and green;
 TR-R15 met or recorded as declined.
 

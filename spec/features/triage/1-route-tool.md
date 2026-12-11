@@ -4,7 +4,7 @@ code: TR
 lane: feat/triage
 phase: TR1
 title: Route tool and record
-status: approved
+status: verified
 approved_by: coordinator on Roshan's behalf under the harness drive, 2026-12-10 21:07Z; TR-R15 (receipt field) approved by Roshan 2026-12-11 02:35Z on a decision card
 design: design/triage.md (sections 2, 4, 5 "Built-in tool `choose_route`" and "Prompt section", 6, 7, 10 row TR1; questions 1 to 5 and 7)
 design_page: https://claude.ai/artifact/RFGcoZ1iu1p8o46TaiLyFF
