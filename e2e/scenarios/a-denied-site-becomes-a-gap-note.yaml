@@ -13,7 +13,7 @@ when:
   - chat: "e2e-step:probe Ask for two hosts"
 then:
   - expect: { run: succeeded }
-  - identity-request: { as: admin, credential: key, method: get, path: /v1/node/gap-notes, status: 200, contains: example.com, lacks: 169.254.169.254, fields: { rows.0.kind: denial, rows.0.reason: EGRESS_RULE, rows.0.subject: example.com, rows.0.fixChange: ALLOW_HOST, rows.0.runs: "1", totals.runs: "1" } }
+  - identity-request: { as: admin, credential: key, method: get, path: "/v1/node/gap-notes?agent={{urn:agent-with-shell-and-no-internet}}", status: 200, contains: example.com, lacks: 169.254.169.254, fields: { rows.0.kind: denial, rows.0.reason: EGRESS_RULE, rows.0.subject: example.com, rows.0.fixChange: ALLOW_HOST, rows.0.runs: "1", totals.runs: "1" } }
   - cli: { as: admin, args: [node, gap-notes], root: { from: version/empty }, exit: ok, contains: ["example.com", "total"], absent: ["169.254.169.254"] }
 guards:
   - vam:crates/vam-orchestrator/src/gap_notes.rs

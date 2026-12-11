@@ -414,6 +414,7 @@ async fn run_react_loop(
                 checkpoint.as_ref(),
                 &tool_search,
                 &tools_list,
+                &mut route_state,
             )
             .await
         };
@@ -3299,6 +3300,7 @@ async fn execute_hitl_approved_tool_observation(
     checkpoint: Option<&HitlContinuation>,
     tool_search: &crate::tool_search::ToolSearch,
     offered: &[vam_spec::v1::ToolSpec],
+    route_state: &mut crate::triage::RouteState,
 ) -> Result<String, TaskOutcome> {
     let ws_root = crate::primitives::workspace_root();
     if let Err(e) = ensure_skill_for_tool(skills_runtime, tool_name) {
@@ -3405,6 +3407,17 @@ async fn execute_hitl_approved_tool_observation(
             Ok(found) => found.text,
             Err(e) => e.message().to_string(),
         });
+    }
+
+    // `choose_route` under an ask rule: answered and counted as in the loop once the host
+    // allowed it (TR-R6); the why is not read again.
+    if crate::triage::is_tool(tool_name) {
+        route_state.note_pick();
+        let route = serde_json::from_str::<serde_json::Value>(&struct_to_json_string(tool_args))
+            .ok()
+            .and_then(|v| v.get("route").and_then(|r| r.as_str().map(str::to_string)))
+            .unwrap_or_default();
+        return Ok(vam_spec::triage::picked_result(&route));
     }
 
     // `memory` under an ask policy: answered as in the loop. The host already checked that the
@@ -5788,6 +5801,19 @@ mod tests {
         Result<String, TaskOutcome>,
         crate::pep::test_support::SharedMockHost,
     ) {
+        let mut routes = crate::triage::RouteState::default();
+        resumed_reintent_of("echo.ping", &Struct::default(), &mut routes, setup).await
+    }
+
+    async fn resumed_reintent_of(
+        tool: &str,
+        args: &Struct,
+        routes: &mut crate::triage::RouteState,
+        setup: impl FnOnce(&mut crate::pep::test_support::MockCheckpointHost),
+    ) -> (
+        Result<String, TaskOutcome>,
+        crate::pep::test_support::SharedMockHost,
+    ) {
         let host = crate::pep::test_support::shared_host(None);
         setup(&mut host.lock().expect("host"));
         let serving_52 = spawn_checkpoint_host(bind_mock_port(52), host.clone());
@@ -5795,8 +5821,8 @@ mod tests {
         let mut skills = SkillsRuntime::default();
         let result = execute_hitl_approved_tool_observation(
             &checkpoint_test_lease(),
-            "echo.ping",
-            &Struct::default(),
+            tool,
+            args,
             &mut skills,
             "",
             4096,
@@ -5804,11 +5830,38 @@ mod tests {
             Some(&checkpoint),
             &crate::tool_search::ToolSearch::default(),
             &[],
+            routes,
         )
         .await;
         serving_52.abort();
         unbind_mock_port(52);
         (result, host)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_approved_route_pick_is_answered_and_counted_on_resume() {
+        let _broker = mock_broker_lock();
+        run_socket_test(async {
+            let offered = vec!["choose_route".to_string()];
+            let mut routes = crate::triage::RouteState::from_offered(&offered);
+            let args =
+                vam_spec::harness::json_to_struct(&serde_json::json!({"route": "do", "why": "x"}))
+                    .expect("object");
+            let (result, host) = resumed_reintent_of("choose_route", &args, &mut routes, |h| {
+                h.intent_disposition =
+                    vam_spec::v1::tool_intent_response::Disposition::Authorized as i32;
+                h.capability_granted = true;
+            })
+            .await;
+            assert_eq!(
+                result.expect("an answer"),
+                vam_spec::triage::picked_result("do")
+            );
+            assert_eq!(routes.picks(), 1);
+            let guard = host.lock().expect("host");
+            assert!(!guard.methods_seen.iter().any(|m| m == "ExecuteHostTool"));
+        });
     }
 
     #[cfg(unix)]

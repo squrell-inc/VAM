@@ -85,12 +85,12 @@ stateDiagram-v2
 | `run_id` | TEXT | the run |
 | `seq` | INTEGER | 1 to 5, order of picks |
 | `route` | TEXT | closed list: `do`, `make`, `ask`, `hand`, `unblock`, `decline` |
-| `turn` | INTEGER | the model turn the pick came in (1 = first) |
+| `prior_calls` | INTEGER | the other tool calls the run decided before this pick (0 = the pick came first); built as `prior_calls` instead of a turn number, because the PEP has no turn (TR1 spec change) |
 | `picked_at` | INTEGER | seconds |
 
 `PRIMARY KEY (run_id, seq)`. No `why` text: that stays in the run's transcript, like any tool argument. Rows go with the run's other `run_*` facts and with Space erase.
 
-**Receipt**: new message `ReceiptTriage` on `RunReceipt` (next free field): `first_route`, `last_route` (strings, `""` when none), `picks` (count), `first_turn`. Host facts only.
+**Receipt**: new message `ReceiptTriage` on `RunReceipt` (next free field): `first_route`, `last_route` (strings, `""` when none), `picks` (count), `first_prior_calls`. Host facts only.
 
 **Harness**: new lever `loop.triage` (bool, default `false`), left out of the stored record when off so older guests still read it.
 
@@ -129,7 +129,7 @@ No new API routes. No wire change.
 | Case | What happens |
 |---|---|
 | Model never calls `choose_route` | Run works as today; receipt shows no route. TR2 counts this as a miss. |
-| Model calls it late (after other tools) | Recorded with its `turn`; the benchmark sees it was late. |
+| Model calls it late (after other tools) | Recorded with its `prior_calls`; the benchmark sees it was late. |
 | vamd fails to write the row | Logged; the call is still allowed (as `mirror_todo_write`); receipt may show fewer picks. |
 | Guest crash or park, then resume | Rows stay; the cap counts rows already written. |
 | Agent revoked, Space deleted or erased | Rows go with the run's other facts. |

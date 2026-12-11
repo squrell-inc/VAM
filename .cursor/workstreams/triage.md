@@ -3,7 +3,7 @@
 ```yaml
 status: released
 slug: triage
-current_phase: TR1 verified (#453, #456); TR2 built (#460, R23 paid row open, owner step); TR3 VAM half built (#459, R30 app sentence open, waits for GN2 on Squrell-App main); ready for /release
+current_phase: TR1-TR3 shipped 2026-12-11 (#453, #456, #459, #460; TR-R30 in Squrell-App #108); open: TR-R23 paid row, owner step
 design_docs:
   - design/triage.md
 specs:
@@ -200,7 +200,11 @@ No scenario changes or retires. `where-are-you-is-answered-without-a-model-call`
 
 **Open items**
 
-1. TR-R30 (Squrell App sentence "Agents declined N requests") waits for GN2 on Squrell-App main; `Status: pending` in the spec, item `TR-3.7` unticked. The VAM half ships alone.
+1. TR-R30 (Squrell App sentence "Agents declined N requests") done in Squrell-App #108, item `TR-3.7` ticked. The remaining owner step is TR-R23, the paid row (`TR-2.7`).
+2. Later: a page-outcome matcher (a published page exists) for `a-request-for-something-to-look-at-becomes-a-page`, so the make task's pass rule does not lean on the run outcome alone (review note on #464).
+3. Later: turning `loop.triage` on by default, a profile change with its own benchmark row.
+5. Before the paid row (TR-R23): the ask, hand and unblock scenarios assert `receipt.metering.turns: 2`, which holds on the scripted mock but can fail a live trial whose model skips the optional pick or makes an extra call. Decide (a scenario `then` change, owner's call) whether the bench drops the exact turn count or TR-R19's parked-cost claim uses another signal (review note on #464).
+4. Later: key `run_routes` rows by call id, so a pick retried after a guest crash (recorded, but its answer not yet logged) is not counted twice; needs an additive `call_id` column and a TR1 spec note (review note on #464).
 
 ## Progress log
 
