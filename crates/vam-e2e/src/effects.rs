@@ -237,14 +237,33 @@ impl Engine {
         match r {
             Ok(()) => Ok(()),
             Err(super::WaitEnd::Fail(f)) => Err(f),
-            Err(_) => Err(product(
-                want,
-                if seen == 0 {
+            Err(_) => {
+                // What the node said about the park, so a miss can be read from the brief.
+                let said: Vec<String> = self
+                    .vamd
+                    .log_tail(20_000)
+                    .lines()
+                    .filter(|l| {
+                        l.contains("[suspend]")
+                            || l.contains("keep-warm")
+                            || l.contains("[vamd] suspend")
+                            || l.contains("[vamd] parked")
+                    })
+                    .map(str::to_string)
+                    .collect();
+                let found = if seen == 0 {
                     "none (the run was not suspended)".to_string()
                 } else {
                     format!("{seen} folder(s), none sealed")
-                },
-            )),
+                };
+                Err(product(
+                    want,
+                    format!(
+                        "{found}; the node logged about the park:\n{}",
+                        said.join("\n")
+                    ),
+                ))
+            }
         }
     }
 
