@@ -56,6 +56,19 @@ pub(crate) fn adopted_vmm(
     vmm
 }
 
+/// [`adopted_vmm`] for a handle that only acts on the VM (pause, resume, snapshot): it is
+/// detached, so dropping it never stops the VM it acted on.
+pub(crate) fn acting_vmm(
+    vmm_factory: &VmmFactory,
+    vm_id: &str,
+    cid: u32,
+    pid: u32,
+) -> Box<dyn vam_core::Vmm> {
+    let mut vmm = adopted_vmm(vmm_factory, vm_id, cid, pid);
+    vmm.detach();
+    vmm
+}
+
 /// Kills the Firecracker process of a session whose guest never registered and
 /// removes the files it left in `/tmp`. Without this a failed boot leaves a
 /// running VM that nothing tracks.
@@ -3547,7 +3560,7 @@ async fn handle_suspend_run_end(
     let factory = vmm_factory.clone();
     let vm_for_pause = vm_id.clone();
     let paused = tokio::task::spawn_blocking(move || {
-        adopted_vmm(&factory, &vm_for_pause, cid, pid)
+        acting_vmm(&factory, &vm_for_pause, cid, pid)
             .pause()
             .map_err(|e| format!("suspend pause failed: {e}"))
     })
@@ -3595,7 +3608,7 @@ async fn handle_suspend_run_end(
     let (vm_for_snapshot, mem_for_snapshot, state_for_snapshot) =
         (vm_id.clone(), mem_path, state_path);
     let written = tokio::task::spawn_blocking(move || -> Result<(), String> {
-        adopted_vmm(&factory, &vm_for_snapshot, cid, pid)
+        acting_vmm(&factory, &vm_for_snapshot, cid, pid)
             .create_snapshot(&mem_for_snapshot, &state_for_snapshot)
             .map_err(|e| format!("suspend snapshot failed: {e}"))?;
         if mem_for_snapshot.is_file() && state_for_snapshot.is_file() {
