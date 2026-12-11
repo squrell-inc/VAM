@@ -12,7 +12,7 @@ given:
 when:
   - start-playbook: { playbook: playbook-with-short-keep-warm-gate, label: run }
   - expect: { gate: pending, step: confirm }
-  - sleep: { secs: 6 }
+  - wait-suspended: {}
   - remove-snapshot: {}
   - decide-gate: { option: go }
 then:
@@ -24,14 +24,16 @@ guards:
   - vam:crates/vam-orchestrator/src/manager.rs
   - vam:crates/vam-orchestrator/src/golden.rs
 mock:
-  - when: { step: run, lastRole: user, contains: "Missing required steps: finish" }
-    reply: { toolCall: { name: run, args: { command: "cat /tmp/marker || echo marker-gone" } } }
-  - when: { step: run, afterTool: step_complete }
-    reply: { text: step done }
-  - when: { step: run, afterTool: run, contains: "Missing required steps" }
-    reply: { toolCall: { name: step_complete, args: { step_id: finish, outcome: done } } }
-  - when: { step: run, afterTool: run }
+  # The write prints `wrote-2` (computed, so the command text never holds it). A resume carries
+  # the gate's "was decided with outcome" note, so it reads the marker instead of writing it.
+  - when: { step: run, lastRole: tool, toolName: run, contains: wrote-2 }
     reply: { toolCall: { name: step_complete, args: { step_id: prepare, outcome: done } } }
+  - when: { step: run, lastRole: tool, toolName: run }
+    reply: { toolCall: { name: step_complete, args: { step_id: finish, outcome: done } } }
+  - when: { step: run, lastRole: tool, toolName: step_complete }
+    reply: { text: step done }
+  - when: { step: run, lastRole: user, anyContains: "was decided with outcome" }
+    reply: { toolCall: { name: run, args: { command: "cat /tmp/marker || echo marker-gone" } } }
   - when: { step: run }
-    reply: { toolCall: { name: run, args: { command: "echo parked-marker > /tmp/marker" } } }
+    reply: { toolCall: { name: run, args: { command: "echo parked-marker > /tmp/marker && echo wrote-$((1+1))" } } }
 status: active

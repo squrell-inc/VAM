@@ -3130,6 +3130,7 @@ impl Engine {
             Step::KillGuest(k) => self.kill_guest(k),
             Step::RemoveSnapshot(r) => self.remove_snapshot(r),
             Step::SuspendDirEmpty(c) => self.suspend_dir_empty(c),
+            Step::WaitSuspended(w) => self.wait_suspended(w),
             Step::Flood(f) => self.flood(f),
             Step::SetNode(n) => self.set_node(n),
             Step::FireTrigger(f) => self.fire_trigger(f),

@@ -26,6 +26,25 @@ pub struct RemoveSnapshot {}
 #[serde(deny_unknown_fields)]
 pub struct SuspendDirEmpty {}
 
+/// `wait-suspended: {}`
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WaitSuspended {}
+
+/// The files a finished (sealed) snapshot folder holds, and the plaintext files that are gone
+/// once it is sealed (names as in `vam_orchestrator::suspend`, which this crate may not depend on).
+const SEALED_FILES: [&str; 3] = ["vm_mem.bin.enc", "vm_state.bin.enc", "disk.ext4.enc"];
+const PLAIN_FILES: [&str; 3] = ["vm_mem.bin", "vm_state.bin", "disk.ext4"];
+
+/// The keep-warm sweep runs once a minute, so a park can take that long to start.
+const SUSPEND_WAIT: Duration = Duration::from_secs(90);
+
+/// A snapshot folder whose sealed files are all there and whose plaintext files are all gone.
+fn sealed(folder: &Path) -> bool {
+    SEALED_FILES.iter().all(|f| folder.join(f).is_file())
+        && PLAIN_FILES.iter().all(|f| !folder.join(f).exists())
+}
+
 /// The folders of the snapshots a node keeps for its parked runs: `suspend/` under its drive9
 /// root. Each is one run's (the folder is named by a hash of the run id).
 fn snapshot_folders(suspend: &Path) -> Vec<PathBuf> {
@@ -200,6 +219,35 @@ impl Engine {
         Ok(())
     }
 
+    /// Waits (up to 90 s, the keep-warm sweep runs once a minute) until a snapshot folder under
+    /// the node's `suspend/` is sealed: the parked run was suspended.
+    pub(super) fn wait_suspended(&mut self, _w: &WaitSuspended) -> Result<(), Fail> {
+        let want = "a sealed snapshot folder under the node's `suspend/`";
+        let dir = self.suspend_dir(want)?;
+        let mut seen = 0usize;
+        let r = self.wait_for(SUSPEND_WAIT, None, |_| {
+            let folders = snapshot_folders(&dir);
+            seen = folders.len();
+            Ok(if folders.iter().any(|f| sealed(f)) {
+                Probe::Met
+            } else {
+                Probe::Pending
+            })
+        });
+        match r {
+            Ok(()) => Ok(()),
+            Err(super::WaitEnd::Fail(f)) => Err(f),
+            Err(_) => Err(product(
+                want,
+                if seen == 0 {
+                    "none (the run was not suspended)".to_string()
+                } else {
+                    format!("{seen} folder(s), none sealed")
+                },
+            )),
+        }
+    }
+
     /// Checks the node's `suspend/` holds no folder, waiting up to 20 s: the drop runs in the
     /// same call that ends the run, but a store sweep may also be the one that removes it.
     pub(super) fn suspend_dir_empty(&mut self, _c: &SuspendDirEmpty) -> Result<(), Fail> {
@@ -364,6 +412,8 @@ mod tests {
         assert!(matches!(s, crate::scenario::Step::RemoveSnapshot(_)));
         let s: crate::scenario::Step = serde_yaml::from_str("suspend-dir-empty: {}").unwrap();
         assert!(matches!(s, crate::scenario::Step::SuspendDirEmpty(_)));
+        let s: crate::scenario::Step = serde_yaml::from_str("wait-suspended: {}").unwrap();
+        assert!(matches!(s, crate::scenario::Step::WaitSuspended(_)));
         assert!(
             serde_yaml::from_str::<crate::scenario::Step>("remove-snapshot: { x: 1 }").is_err()
         );

@@ -938,7 +938,8 @@ fn check_scenario(
             Step::Stop(_)
             | Step::KillGuest(_)
             | Step::RemoveSnapshot(_)
-            | Step::SuspendDirEmpty(_) => {}
+            | Step::SuspendDirEmpty(_)
+            | Step::WaitSuspended(_) => {}
             Step::NotificationMark(m) => {
                 for msg in crate::engine::notifications::check_mark(m, &org_aliases) {
                     errors.push(CheckError::new(
