@@ -108,8 +108,8 @@ run (it never counts toward `calls.repairBudget` or a resample):
 The guest checks the arguments before the host sees the call. vamd checks again after Cedar (a gate refusal with the
 normal denial record, for a lever that is off, a route outside the six, a bad `why` or 5 rows already kept) and
 then keeps the pick as one `run_routes` row: the route, its number, how many other tool calls the run had decided
-before it and when. Nothing stores the `why`: it is not in the row, the events, the logs or the receipt, and the
-`tool.invoked` event never carries `choose_route` arguments, even with body capture on. No later decision reads a
+before it and when. vamd never writes the `why` to any record, event, telemetry body, log line, receipt, gap note or memory: it is not in the row, and the
+`tool.invoked` event never carries `choose_route` arguments, even with body capture on. The only place it survives is the run's own thread transcript, which keeps tool-call arguments as for any tool. No later decision reads a
 row, except to count to 5. A failed write is logged and the call goes through; the receipt may then show fewer
 picks. Rows survive a guest restart and count toward the 5. Erasing a Space deletes its runs' rows.
 

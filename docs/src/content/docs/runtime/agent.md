@@ -79,8 +79,8 @@ a model ([Inference](/runtime/inference/)); the catalog never applies it on its 
 |---|---|---|
 | `loop.detect` | `Detector` (`src/loop_detect.rs:45`) warns after five identical calls and stops on the next; trips on three alternating cycles and on three identical errors | `repeated-identical-call-is-caught-and-observed` |
 | `context.reciteTodo` | the todo list is repeated to the model each turn | `todo-is-recited-each-turn-when-enabled` |
-| `calls.repairBudget` | this many invalid calls in a row to one tool fail the task; 0 means unlimited | `agent.rs:734`; not proved |
-| `adapter.resampleOnInvalid` | one resample at a higher temperature for an invalid call, labelled `resample` (`src/resample.rs:26`) | `invalid-call-is-resampled-once-before-a-typed-error` |
+| `calls.repairBudget` | this many invalid calls in a row to one tool fail the task; 0 means unlimited. Refused `choose_route` picks never count toward it | `agent.rs:734`; not proved |
+| `adapter.resampleOnInvalid` | one resample at a higher temperature for an invalid call, labelled `resample` (`src/resample.rs:26`). Refused `choose_route` picks are never resampled or counted | `invalid-call-is-resampled-once-before-a-typed-error` |
 | `tools.examples` | one `Example:` line on each built-in tool description | `tool-descriptions-carry-one-example-when-enabled` |
 | `tools.deferred` | with 10 or more MCP connection tools advertised, holds them back and offers `find_tools` to load them ([Tools](/runtime/tools/#finding-tools-on-demand)); off in every profile | `an-agent-finds-a-held-back-connection-tool` |
 | `human.jig` | offers the `show` tool ([Jig](/runtime/jig/)) | `progress-shows-while-the-task-runs` |

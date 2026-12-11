@@ -7325,6 +7325,135 @@ mod tests {
         });
     }
 
+    /// Runs the loop with `loop.triage` on, `calls.repairBudget` 2 and one resample per invalid
+    /// call, against a scripted model and a mock host that advertises `choose_route`.
+    #[cfg(unix)]
+    async fn run_triage_script(
+        script: &str,
+        marker: &str,
+        setup: impl FnOnce(&mut crate::pep::test_support::MockCheckpointHost),
+    ) -> OutboxRun {
+        use vam_spec::v1::tool_intent_response::Disposition;
+
+        let host = crate::pep::test_support::shared_host(None);
+        {
+            let mut guard = host.lock().expect("host");
+            guard.intent_disposition = Disposition::Authorized as i32;
+            guard.capability_granted = true;
+            guard.advertised_tools = ["read_file", "choose_route"]
+                .iter()
+                .map(|name| name.to_string())
+                .collect();
+            setup(&mut guard);
+        }
+        let serving_52 = spawn_checkpoint_host(bind_mock_port(52), host.clone());
+        let script: MockScript = serde_json::from_str(script).expect("the script parses");
+        let scripts = MockScripts::from_scripts(vec![script]).expect("the script loads");
+        let serving_53 = spawn_scripted_inference_broker(bind_mock_port(53), Arc::new(scripts));
+        let mut inputs = Struct::default();
+        string_input(
+            &mut inputs.fields,
+            "system_instructions",
+            &format!("Work on the task. mock-script:{marker}"),
+        );
+        let resolved = vam_spec::harness::Harness::resolve(&serde_json::json!({
+            "loop": {"triage": true},
+            "calls": {"repairBudget": 2},
+            "adapter": {"resampleOnInvalid": 1}
+        }))
+        .expect("harness");
+        let record = vam_spec::harness::Harness::record(&resolved).expect("record");
+        inputs.fields.insert(
+            vam_spec::harness::INPUT_KEY.to_string(),
+            prost_types::Value {
+                kind: Some(prost_types::value::Kind::StructValue(
+                    vam_spec::harness::json_to_struct(&record).expect("struct"),
+                )),
+            },
+        );
+        let prompt = PromptAction {
+            instruction_template: "Do the work".to_string(),
+            inject_context_keys: vec![],
+        };
+        let outcome =
+            run_react_agent_loop_with_trace(&checkpoint_test_lease(), &prompt, Some(&inputs), None)
+                .await;
+        serving_52.abort();
+        serving_53.abort();
+        unbind_mock_port(52);
+        unbind_mock_port(53);
+        let guard = host.lock().expect("host");
+        OutboxRun {
+            outcome: outcome.expect("the run finishes"),
+            methods: guard.methods_seen.clone(),
+            intents: guard.intents_seen.clone(),
+            posts: guard.posts_seen.clone(),
+        }
+    }
+
+    // Three picks the guest refuses (a route that is not open, another one, then no `why`), each
+    // a different answer so a stateless script can tell them apart, then a good pick. A resample
+    // of a refused pick would be labelled `resampled` and end the run on the wrong text.
+    const REFUSED_PICKS_SCRIPT: &str = r#"{"id": "picks-refused", "rules": [
+        {"when": {"resampled": true}, "reply": {"text": "RESAMPLED"}},
+        {"when": {"lastRole": "tool", "contains": "\"ok\": true"}, "reply": {"text": "Done."}},
+        {"when": {"lastRole": "tool", "contains": "why is required"},
+         "reply": {"toolCall": {"name": "choose_route", "args": {"route": "do", "why": "ready now"}}}},
+        {"when": {"lastRole": "tool", "contains": "route unblock is not open"},
+         "reply": {"toolCall": {"name": "choose_route", "args": {"route": "do"}}}},
+        {"when": {"lastRole": "tool", "contains": "route hand is not open"},
+         "reply": {"toolCall": {"name": "choose_route", "args": {"route": "unblock", "why": "stuck"}}}},
+        {"when": {"lastRole": "user"},
+         "reply": {"toolCall": {"name": "choose_route", "args": {"route": "hand", "why": "pass it on"}}}}]}"#;
+
+    #[cfg(unix)]
+    #[test]
+    fn three_refused_picks_with_a_repair_budget_of_2_do_not_end_the_run() {
+        // Streak site: the third refusal would reach the budget of 2. Resample site: every refusal
+        // would be sampled again. Neither may happen to `choose_route`.
+        let _broker = mock_broker_lock();
+        run_socket_test(async {
+            let run = run_triage_script(REFUSED_PICKS_SCRIPT, "picks-refused", |_| {}).await;
+            assert_eq!(output_answer(&run.outcome), "Done.", "{:?}", run.outcome);
+            // Only the good pick reached the host: the guest refused the other three.
+            assert_eq!(run.intents, ["choose_route"]);
+        });
+    }
+
+    // Six picks in one round, all refused by the host. Had a refusal used up one of the five, the
+    // sixth would get the guest's "already chosen 5 times" answer instead of the host's.
+    const HOST_DENIED_PICKS_SCRIPT: &str = r#"{"id": "picks-denied", "rules": [
+        {"when": {"lastRole": "tool", "contains": "already chosen"}, "reply": {"text": "COUNTED"}},
+        {"when": {"lastRole": "tool", "contains": "no picks today"}, "reply": {"text": "Not counted."}},
+        {"when": {"lastRole": "user"},
+         "reply": {"toolCall": {"name": "choose_route", "args": {"route": "do", "why": "one"}},
+                   "alsoToolCalls": [
+           {"name": "choose_route", "args": {"route": "do", "why": "two"}},
+           {"name": "choose_route", "args": {"route": "do", "why": "three"}},
+           {"name": "choose_route", "args": {"route": "do", "why": "four"}},
+           {"name": "choose_route", "args": {"route": "do", "why": "five"}},
+           {"name": "choose_route", "args": {"route": "do", "why": "six"}}]}}]}"#;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pick_the_host_denies_does_not_advance_the_route_count() {
+        let _broker = mock_broker_lock();
+        run_socket_test(async {
+            let run = run_triage_script(HOST_DENIED_PICKS_SCRIPT, "picks-denied", |host| {
+                host.denied_tools
+                    .insert("choose_route".to_string(), "no picks today".to_string());
+            })
+            .await;
+            assert_eq!(
+                output_answer(&run.outcome),
+                "Not counted.",
+                "{:?}",
+                run.outcome
+            );
+            assert_eq!(run.intents.len(), 6, "{:?}", run.intents);
+        });
+    }
+
     #[test]
     fn refused_picks_never_end_the_run_through_the_repair_budget() {
         // A refused `choose_route` is exempt from the repair streak and from the resample

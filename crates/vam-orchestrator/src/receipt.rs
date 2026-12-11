@@ -570,7 +570,11 @@ pub fn gather(
             .map(crate::allowed_models::role_notes)
             .unwrap_or_default(),
         triage: if triage_was_on {
-            Some(store.run_routes(run_id)?)
+            // A failed read must not fail the whole receipt (TR-R12: it may show fewer picks).
+            Some(store.run_routes(run_id).unwrap_or_else(|e| {
+                tracing::warn!(run_id, error = %e, "run routes not read for the receipt");
+                Default::default()
+            }))
         } else {
             None
         },
