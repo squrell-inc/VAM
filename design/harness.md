@@ -160,6 +160,7 @@ proposals for the `harness` struct.
 | Clearing old tool results | Drop stale results, keep pointers | present (every 8 rounds) | B | `context.clearing` |
 | File memory and notes | `PLAN.md`, `notes/`; Harness-1 and StateM show gains from externalised bookkeeping | prompt guidance only | W | `context.file_memory` |
 | Todo recitation | Re-read the todo at every turn | `todo_write` exists, no recitation | W | `context.recite_todo` |
+| Host plan note | vamd adds the thread's board as a note to each main request (ledger views LV2); the guest's recitation is stored off | built, default off, needs a benchmark row | B | `context.ledgerNote` |
 | Cache-aware layout | Stable prefix, append-only, breakpoints | present (host cache plan) | B | fixed |
 | Reminders | The three `SYSTEM.md` bullets (`docs/src/content/docs/authoring/skill-manifest.md`) | present | B | `context.reminders` |
 

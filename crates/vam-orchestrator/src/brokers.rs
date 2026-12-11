@@ -1093,6 +1093,16 @@ pub async fn spawn_session_brokers(
             })
         };
 
+        // The host plan note (ledger views LV2), read per request from the run's stored harness
+        // and its thread board.
+        let ledger_note_source: vam_inference::LedgerNoteSource = {
+            let store = store_clone_53.clone();
+            let session_id = session_id_clone_53.clone();
+            Arc::new(move || {
+                crate::ledger_note::note_for_session(&store, &session_id).map_err(|e| e.to_string())
+            })
+        };
+
         let store_trace = store_clone_53.clone();
         let session_id_trace = session_id_clone_53.clone();
         let mock_trace_cb: vam_inference::MockTraceCallback =
@@ -1244,6 +1254,7 @@ pub async fn spawn_session_brokers(
         .with_roles(role_source, Some(role_failure), Some(role_usage))
         .with_cache_key_source(cache_key_source)
         .with_harness_source(harness_source)
+        .with_ledger_note_source(ledger_note_source)
         .with_completion_callback(inf_cb)
         .with_budget_refusal_callback(budget_refusal_cb)
         .with_mock_trace_callback(mock_trace_cb)

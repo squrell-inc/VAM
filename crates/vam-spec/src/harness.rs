@@ -207,6 +207,11 @@ pub struct Context {
     /// so the base digest does not move and an older guest still reads the record.
     #[serde(skip_serializing_if = "is_false")]
     pub capability_map: bool,
+    /// Host plan note (ledger views LV2): vamd's inference broker adds the thread's board as a
+    /// note to each main request, and the guest's own recitation is stored off (LV-R13). Off by
+    /// default; left out of the record while off, so the base digest does not move.
+    #[serde(skip_serializing_if = "is_false")]
+    pub ledger_note: bool,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -228,6 +233,7 @@ impl Default for Context {
             reminders: true,
             recall_from_log: true,
             capability_map: false,
+            ledger_note: false,
         }
     }
 }
@@ -417,6 +423,8 @@ fn rule_for(path: &str) -> Rule {
         | "context.recallFromLog"
         // Built in GN3: with it on, vamd stamps a capability map in the per-run block.
         | "context.capabilityMap"
+        // Built in ledger views LV2: with it on, vamd adds the board note to main requests.
+        | "context.ledgerNote"
         // Built in AR-3.9: with it on, the agent is offered `show`.
         | "human.jig"
         // Built in self-aware S3: with it on, the agent is offered `propose_change`.
@@ -575,6 +583,9 @@ impl Harness {
             context
                 .entry("capabilityMap")
                 .or_insert(Value::Bool(chosen_harness.context.capability_map));
+            context
+                .entry("ledgerNote")
+                .or_insert(Value::Bool(chosen_harness.context.ledger_note));
         }
         if let Some(Value::Object(tools)) = base.get_mut("tools") {
             tools
@@ -589,8 +600,12 @@ impl Harness {
         let mut merged = base.clone();
         let mut changed = Map::new();
         walk(given, &base, &mut merged, &mut changed, "")?;
-        let harness: Harness =
+        let mut harness: Harness =
             serde_json::from_value(merged).map_err(|e| HarnessError::Record(e.to_string()))?;
+        // One note only: with the host note on, the guest's recitation is stored off (LV-R13).
+        if harness.context.ledger_note {
+            harness.context.recite_todo = false;
+        }
         Ok(Resolved {
             profile: chosen.name,
             version: chosen.version,
@@ -1299,6 +1314,20 @@ mod tests {
         assert_eq!(rec["switches"]["context"]["capabilityMap"], true);
         assert_eq!(rec["overrides"]["context"]["capabilityMap"], true);
         assert_ne!(rec["digest"], off["digest"]);
+    }
+
+    #[test]
+    fn ledger_note_is_off_and_left_out_by_default() {
+        let off = resolve(json!({})).unwrap();
+        assert!(!off.harness.context.ledger_note);
+        let rec = Harness::record(&off).unwrap();
+        assert!(rec["switches"]["context"].get("ledgerNote").is_none());
+        let on = resolve(json!({"context": {"ledgerNote": true, "reciteTodo": true}})).unwrap();
+        assert!(on.harness.context.ledger_note);
+        assert!(!on.harness.context.recite_todo, "one note only (LV-R13)");
+        let rec = Harness::record(&on).unwrap();
+        assert_eq!(rec["switches"]["context"]["ledgerNote"], true);
+        assert_eq!(rec["switches"]["context"]["reciteTodo"], false);
     }
 
     #[test]

@@ -7,6 +7,7 @@ proves:
   - named-profile-prints-on-the-receipt-with-its-own-digest
   - repeated-identical-call-is-caught-and-observed
   - todo-is-recited-each-turn-when-enabled
+  - the-host-plan-note-reaches-the-model-when-the-switch-is-on
   - compaction-keeps-an-early-correction
   - follow-up-after-compaction
   - invalid-call-is-resampled-once-before-a-typed-error
@@ -79,6 +80,7 @@ a model ([Inference](/runtime/inference/)); the catalog never applies it on its 
 |---|---|---|
 | `loop.detect` | `Detector` (`src/loop_detect.rs:45`) warns after five identical calls and stops on the next; trips on three alternating cycles and on three identical errors | `repeated-identical-call-is-caught-and-observed` |
 | `context.reciteTodo` | the todo list is repeated to the model each turn | `todo-is-recited-each-turn-when-enabled` |
+| `context.ledgerNote` | vamd adds the thread's board (steps, states, assignees, background jobs ready for review) as a note to each main request; never stored, after the cache mark; the guest's own recitation is then off | `the-host-plan-note-reaches-the-model-when-the-switch-is-on` |
 | `calls.repairBudget` | this many invalid calls in a row to one tool fail the task; 0 means unlimited. Refused `choose_route` picks never count toward it | `agent.rs:734`; not proved |
 | `adapter.resampleOnInvalid` | one resample at a higher temperature for an invalid call, labelled `resample` (`src/resample.rs:26`). Refused `choose_route` picks are never resampled or counted | `invalid-call-is-resampled-once-before-a-typed-error` |
 | `tools.examples` | one `Example:` line on each built-in tool description | `tool-descriptions-carry-one-example-when-enabled` |
