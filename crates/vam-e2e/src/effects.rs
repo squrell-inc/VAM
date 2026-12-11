@@ -47,7 +47,15 @@ fn sealed(folder: &Path) -> bool {
 
 /// The folders of the snapshots a node keeps for its parked runs: `suspend/` under its drive9
 /// root. Each is one run's (the folder is named by a hash of the run id).
-fn snapshot_folders(suspend: &Path) -> Vec<PathBuf> {
+/// The folders under `suspend/` that are not in `baseline`.
+fn folders_since(suspend: &Path, baseline: &[PathBuf]) -> Vec<PathBuf> {
+    snapshot_folders(suspend)
+        .into_iter()
+        .filter(|f| !baseline.contains(f))
+        .collect()
+}
+
+pub(super) fn snapshot_folders(suspend: &Path) -> Vec<PathBuf> {
     let Ok(rd) = std::fs::read_dir(suspend) else {
         return Vec::new();
     };
@@ -194,13 +202,20 @@ impl Engine {
             .ok_or_else(|| Fail::new(Class::Env, want, "this node has no state folder of its own"))
     }
 
+    /// The folders under `suspend/` that were not there when this scenario started: the node's
+    /// state folder outlives a scenario, and an earlier one (a run that ended with a between-runs
+    /// snapshot) may have left a folder of its own.
+    fn new_snapshot_folders(&self, dir: &Path) -> Vec<PathBuf> {
+        folders_since(dir, &self.suspend_baseline)
+    }
+
     /// Removes the snapshot folder of the run parked on the node (a node parks one run at a time
     /// in these scenarios, so every folder under `suspend/` is that run's). The node's row stays;
     /// the run's next decision finds the files gone.
     pub(super) fn remove_snapshot(&mut self, _r: &RemoveSnapshot) -> Result<(), Fail> {
         let want = "the parked run's snapshot folder is removed";
         let dir = self.suspend_dir(want)?;
-        let folders = snapshot_folders(&dir);
+        let folders = self.new_snapshot_folders(&dir);
         if folders.is_empty() {
             return Err(product(
                 "a snapshot folder under the node's `suspend/` while the run is parked",
@@ -225,8 +240,9 @@ impl Engine {
         let want = "a sealed snapshot folder under the node's `suspend/`";
         let dir = self.suspend_dir(want)?;
         let mut seen = 0usize;
+        let baseline = self.suspend_baseline.clone();
         let r = self.wait_for(SUSPEND_WAIT, None, |_| {
-            let folders = snapshot_folders(&dir);
+            let folders = folders_since(&dir, &baseline);
             seen = folders.len();
             Ok(if folders.iter().any(|f| sealed(f)) {
                 Probe::Met
@@ -273,8 +289,9 @@ impl Engine {
         let dir = self.suspend_dir("the node's `suspend/` holds no folder")?;
         let budget = self.cfg.step_budget.min(Duration::from_secs(20));
         let mut seen: Vec<PathBuf> = Vec::new();
+        let baseline = self.suspend_baseline.clone();
         let r = self.wait_for(budget, None, |_| {
-            seen = snapshot_folders(&dir);
+            seen = folders_since(&dir, &baseline);
             Ok(if seen.is_empty() {
                 Probe::Met
             } else {
@@ -443,6 +460,11 @@ mod tests {
         std::fs::create_dir_all(dir.join("abc")).unwrap();
         std::fs::write(dir.join("stray-file"), b"x").unwrap();
         assert_eq!(snapshot_folders(&dir), vec![dir.join("abc")]);
+        // A folder an earlier scenario left is not this scenario's.
+        let baseline = snapshot_folders(&dir);
+        assert!(folders_since(&dir, &baseline).is_empty());
+        std::fs::create_dir_all(dir.join("def")).unwrap();
+        assert_eq!(folders_since(&dir, &baseline), vec![dir.join("def")]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

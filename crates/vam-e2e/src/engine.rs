@@ -339,6 +339,9 @@ pub struct Engine {
     node_gateway_touched: bool,
     /// The `nodeEnv` the running vamd was started with; a scenario with another one restarts it.
     node_env_applied: std::collections::BTreeMap<String, String>,
+    /// The folders under the node's `suspend/` when the scenario started; the suspend steps look
+    /// only at folders made since.
+    suspend_baseline: Vec<std::path::PathBuf>,
     /// The `model_provider` input a bench run sends (`vercel` routes through the AI Gateway).
     model_provider: Option<String>,
     /// The guest mode every scenario needs, in place of its own `needs` (a bench on the vm node).
@@ -378,6 +381,7 @@ impl Engine {
             node_sharing_touched: false,
             node_gateway_touched: false,
             node_env_applied: std::collections::BTreeMap::new(),
+            suspend_baseline: Vec::new(),
             model_provider: None,
             mode_override: None,
             trial_suffix: String::new(),
@@ -898,6 +902,11 @@ impl Engine {
             return Ok(Arranged::default());
         }
         self.apply_node_env(s)?;
+        self.suspend_baseline = self
+            .vamd
+            .state_dir()
+            .map(|d| effects::snapshot_folders(&d.join("drive9").join("suspend")))
+            .unwrap_or_default();
         for g in &s.given {
             self.apply_piece(s, g.piece(), g.alias())?;
         }
