@@ -4,7 +4,8 @@ code: JA
 lane: feat/judge-advisor
 phase: JA3
 title: Judge
-status: verified
+status: shipped
+shipped: 2026-12-11
 approved_by: coordinator (Roshan's harness delegation, 2026-12-09 20:00Z); wire lanes and receipt fields approved by Roshan 2026-12-10 18:07Z
 approved_at: 2026-12-10
 verified_at: 2026-12-10  # VAM #436 merge ba08bbf; spec review passed with notes; follow-ups in #439

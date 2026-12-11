@@ -4,7 +4,8 @@ code: JA
 lane: feat/judge-advisor
 phase: JA1
 title: Model roles
-status: verified
+status: shipped
+shipped: 2026-12-11
 verified_at: 2026-12-10  # VAM #430 (W0 + build folded, merge 4560218); 10 scenarios active, CI green; spec review passed with notes
 approved_by: coordinator (Roshan's harness delegation, 2026-12-09 20:00Z); the three new proto fields approved by Roshan 2026-12-10 18:07Z (decision card)
 approved_at: 2026-12-10

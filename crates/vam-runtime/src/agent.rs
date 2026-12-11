@@ -1031,6 +1031,7 @@ async fn run_react_loop(
                                     tool_calls: vec![],
                                     tool_call_id: tc.id.clone(),
                                     images: Vec::new(),
+                                    tool_references: Vec::new(),
                                 });
                                 continue;
                             }
@@ -1768,6 +1769,7 @@ async fn run_react_loop(
                             tool_calls: vec![],
                             tool_call_id: String::new(),
                             images: Vec::new(),
+                            tool_references: Vec::new(),
                         });
                         messages.push(ChatMessage {
                             role: "user".to_string(),
@@ -1775,6 +1777,7 @@ async fn run_react_loop(
                             tool_calls: vec![],
                             tool_call_id: String::new(),
                             images: Vec::new(),
+                            tool_references: Vec::new(),
                         });
                         if let Some(trigger) = review.take_trigger(false) {
                             consult_advisor(
@@ -2620,6 +2623,7 @@ async fn consult_advisor(
             tool_calls: vec![],
             tool_call_id: String::new(),
             images: Vec::new(),
+            tool_references: Vec::new(),
         });
     }
 }

@@ -1502,6 +1502,7 @@ impl ThreadRecorder {
             tool_calls: Vec::new(),
             tool_call_id: String::new(),
             images: Vec::new(),
+            tool_references: Vec::new(),
         };
         let mut rec = Self::record(
             scope,

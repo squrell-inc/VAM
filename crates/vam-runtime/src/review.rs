@@ -291,6 +291,7 @@ fn side_request(prompt: &str, body: String) -> Vec<ChatMessage> {
         tool_calls: vec![],
         tool_call_id: String::new(),
         images: Vec::new(),
+        tool_references: Vec::new(),
     };
     vec![msg("system", prompt.to_string()), msg("user", body)]
 }

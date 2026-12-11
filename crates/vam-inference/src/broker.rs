@@ -3460,6 +3460,7 @@ data: [DONE]\n\n";
                 tool_calls: vec![],
                 tool_call_id: String::new(),
                 images: Vec::new(),
+                tool_references: Vec::new(),
             }],
             tools: vec![],
             context_hint: summary.then(|| vam_spec::v1::ContextHint {
@@ -3739,6 +3740,7 @@ data: [DONE]\n\n";
                 tool_calls: vec![],
                 tool_call_id: String::new(),
                 images: Vec::new(),
+                tool_references: Vec::new(),
             },
             ChatMessage {
                 role: "user".to_string(),
@@ -3746,6 +3748,7 @@ data: [DONE]\n\n";
                 tool_calls: vec![],
                 tool_call_id: String::new(),
                 images: Vec::new(),
+                tool_references: Vec::new(),
             },
         ];
         request.tools = vec![vam_spec::v1::ToolSpec {
@@ -3935,6 +3938,7 @@ data: [DONE]\n\n";
             }],
             tool_call_id: String::new(),
             images: Vec::new(),
+            tool_references: Vec::new(),
         });
         request.messages.push(ChatMessage {
             role: "tool".to_string(),
@@ -3942,6 +3946,7 @@ data: [DONE]\n\n";
             tool_calls: vec![],
             tool_call_id: "c1".to_string(),
             images: vec![part],
+            tool_references: Vec::new(),
         });
         request
     }

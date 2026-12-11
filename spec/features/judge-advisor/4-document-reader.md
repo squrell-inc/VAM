@@ -4,7 +4,8 @@ code: JA
 lane: feat/judge-advisor
 phase: JA4
 title: Document reader
-status: verified
+status: shipped
+shipped: 2026-12-11
 verified_at: 2026-12-11  # VAM #439 merge 11c037d (W0 + build folded); 4 scenarios active, CI green; spec review passed with notes
 approved_by: coordinator (Roshan's harness delegation, 2026-12-09 20:00Z); documentReaderModel and the RA-R26/R27 change approved by Roshan 2026-12-10 18:07Z
 approved_at: 2026-12-10
