@@ -834,13 +834,16 @@ impl SqliteWorkflowStore {
     }
 }
 
+/// A gap note row as the work ledger reads it: id, kind, reason, hits, created_at.
+pub(crate) type LedgerRow = (String, String, String, i64, i64);
+
 /// One run's gap notes for the work ledger (ledger views LV1): id, kind, reason, hits and time,
 /// never `subject`, `fix_change` or `text` (LV-R3, GN-R52). The query stays in this module so the
 /// `text` column keeps one reader.
 pub(crate) fn ledger_rows(
     conn: &Connection,
     run_id: &str,
-) -> rusqlite::Result<Vec<rusqlite::Result<(String, String, String, i64, i64)>>> {
+) -> rusqlite::Result<Vec<rusqlite::Result<LedgerRow>>> {
     let mut statement =
         conn.prepare("SELECT id, kind, reason, hits, created_at FROM gap_notes WHERE run_id = ?1")?;
     let rows = statement
