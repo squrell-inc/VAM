@@ -991,30 +991,22 @@ fn drop_snapshot(store: &SqliteWorkflowStore, run_id: &str) {
     }
 }
 
-/// The suspend half of a park (SU-R2): decide eligibility, then write the snapshot and take the
-/// VM down. `None` means the run parks the old way: it was not eligible (the reason is logged at
-/// info level, SU-R5) or the write failed (partial files and row deleted, SU-R14), and the VM is
-/// still there, or already gone, for the old park to finish.
-async fn suspend_write(
+/// The SU-R5 checks, then the snapshot's `WRITING` row and folder: the part of a park (SU-R2) and
+/// of a run's end (SU-R18) that comes before the VM is touched. `expires_at` is the row's expiry;
+/// `between_runs` names the thread for a between-runs snapshot and is `None` for a parked one.
+pub(crate) async fn open_snapshot_write(
     store: &SqliteWorkflowStore,
-    manager: &SessionManager,
     park: &crate::suspend::ParkConfig,
-    candidate: &crate::workflow::ParkCandidate,
+    run_id: &str,
     session: &crate::session::SessionRecord,
+    expires_at: i64,
+    between_runs: Option<crate::suspend::BetweenRuns<'_>>,
     now: i64,
-) -> Option<WrittenSnapshot> {
-    let run_id = &candidate.run_id;
-    let skip = |reason: crate::suspend::Skip| {
-        tracing::info!("[suspend] run '{run_id}' parks the old way: suspend skipped: {reason}");
-        // The receipt of the run says so once it is issued (SU-R5).
-        crate::suspend::add_note_logged(store, run_id, &crate::suspend::note_skipped(&reason));
-        None
-    };
-
+) -> Result<std::path::PathBuf, crate::suspend::Skip> {
     let origin = match store.session_origin(&session.session_id) {
         Ok(origin) => origin,
         Err(e) => {
-            return skip(crate::suspend::Skip::Unavailable(format!(
+            return Err(crate::suspend::Skip::Unavailable(format!(
                 "session origin unreadable: {e}"
             )))
         }
@@ -1022,7 +1014,7 @@ async fn suspend_write(
     let image = match store.session_image(&session.session_id) {
         Ok(image) => image,
         Err(e) => {
-            return skip(crate::suspend::Skip::Unavailable(format!(
+            return Err(crate::suspend::Skip::Unavailable(format!(
                 "session image unreadable: {e}"
             )))
         }
@@ -1035,7 +1027,7 @@ async fn suspend_write(
                 i.mem_mib,
             ),
             Err(e) => {
-                return skip(crate::suspend::Skip::Unavailable(format!(
+                return Err(crate::suspend::Skip::Unavailable(format!(
                     "image unavailable: {e}"
                 )))
             }
@@ -1054,7 +1046,7 @@ async fn suspend_write(
     let node_bytes = match crate::suspend::total_bytes(store) {
         Ok(bytes) => bytes,
         Err(e) => {
-            return skip(crate::suspend::Skip::Unavailable(format!(
+            return Err(crate::suspend::Skip::Unavailable(format!(
                 "snapshot rows unreadable: {e}"
             )))
         }
@@ -1072,11 +1064,9 @@ async fn suspend_write(
             .saturating_mul(1024 * 1024)
             .saturating_add(disk_len.as_ref().copied().unwrap_or(0)),
     };
-    if let Err(reason) = crate::suspend::check_eligible(&park.settings, &facts) {
-        return skip(reason);
-    }
+    crate::suspend::check_eligible(&park.settings, &facts)?;
     if let Err(e) = disk_len {
-        return skip(crate::suspend::Skip::Unavailable(format!(
+        return Err(crate::suspend::Skip::Unavailable(format!(
             "session disk image missing: {e}"
         )));
     }
@@ -1091,43 +1081,77 @@ async fn suspend_write(
         {
             Ok(Ok(key)) => key,
             Ok(Err(e)) => {
-                return skip(crate::suspend::Skip::Unavailable(format!(
+                return Err(crate::suspend::Skip::Unavailable(format!(
                     "no golden key for the image: {e}"
                 )))
             }
             Err(_) => {
-                return skip(crate::suspend::Skip::Unavailable(
+                return Err(crate::suspend::Skip::Unavailable(
                     "golden key task failed".to_string(),
                 ))
             }
         }
     };
 
-    let reservation_expires_at =
-        (candidate.reservation_expires_at != i64::MAX).then_some(candidate.reservation_expires_at);
     let vm_size = crate::suspend::vm_size_text(vcpu, mem_mib);
     let opened = crate::suspend::begin_write(
         store,
         &root,
         &crate::suspend::NewSnapshot {
             run_id,
+            between_runs,
             golden_key: &golden_key,
-            // Known only after the settle; recorded by `suspend_finish`.
+            // Known only after the settle; recorded by `suspend_finish` (a park) or the run's
+            // end (between runs).
             workspace_head: "",
             vm_size: &vm_size,
-            expires_at: park.settings.expires_at(now, reservation_expires_at),
+            expires_at,
         },
         now,
     );
-    let dir = match opened {
-        Ok(dir) => dir,
+    match opened {
+        Ok(dir) => Ok(dir),
         Err(e) => {
-            tracing::warn!(
-                "[suspend] run '{run_id}' parks the old way: could not open a snapshot: {e}"
-            );
-            return skip(crate::suspend::Skip::Unavailable(
+            tracing::warn!("[suspend] run '{run_id}' keeps no snapshot: could not open one: {e}");
+            Err(crate::suspend::Skip::Unavailable(
                 "the snapshot could not be opened".to_string(),
-            ));
+            ))
+        }
+    }
+}
+
+/// The suspend half of a park (SU-R2): decide eligibility, then write the snapshot and take the
+/// VM down. `None` means the run parks the old way: it was not eligible (the reason is logged at
+/// info level, SU-R5) or the write failed (partial files and row deleted, SU-R14), and the VM is
+/// still there, or already gone, for the old park to finish.
+async fn suspend_write(
+    store: &SqliteWorkflowStore,
+    manager: &SessionManager,
+    park: &crate::suspend::ParkConfig,
+    candidate: &crate::workflow::ParkCandidate,
+    session: &crate::session::SessionRecord,
+    now: i64,
+) -> Option<WrittenSnapshot> {
+    let run_id = &candidate.run_id;
+    let reservation_expires_at =
+        (candidate.reservation_expires_at != i64::MAX).then_some(candidate.reservation_expires_at);
+    let dir = match open_snapshot_write(
+        store,
+        park,
+        run_id,
+        session,
+        park.settings.expires_at(now, reservation_expires_at),
+        None,
+        now,
+    )
+    .await
+    {
+        Ok(dir) => dir,
+        Err(reason) => {
+            tracing::info!("[suspend] run '{run_id}' parks the old way: suspend skipped: {reason}");
+            // The receipt of the run says so once it is issued (SU-R5).
+            crate::suspend::add_note_logged(store, run_id, &crate::suspend::note_skipped(&reason));
+            return None;
         }
     };
     match manager
@@ -1248,6 +1272,22 @@ pub enum TerminateMode {
     /// no guest `Shutdown`, and the workspace is settled at the last complete turn commit as a
     /// stop does. Only [`handle_suspend_session`] uses it.
     Suspend,
+    /// A run's end that keeps its machine (SU-R18): the VM is paused and snapshotted, so it is
+    /// killed with no guest `Shutdown`, and the tree is left to the run's finalizer, as for
+    /// [`TerminateMode::VmOnly`].
+    SuspendEnd,
+}
+
+/// Why a run's end could not keep its machine (SU-R18, SU-R25). On each the VM was resumed and
+/// nothing of the write is left in the session's place: the run ends as today.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunEndWriteError {
+    /// The workspace image holds something the run's newest turn commit does not.
+    FilesChanged,
+    /// The user's stop of the run was recorded while the write was running.
+    Stopped,
+    /// Anything else (pause, read, snapshot or disk failed).
+    Failed(String),
 }
 
 pub enum ManagerCommand {
@@ -1293,6 +1333,15 @@ pub enum ManagerCommand {
         session_id: String,
         dir: std::path::PathBuf,
         reply: oneshot::Sender<Result<String, OrchestratorError>>,
+    },
+    /// A run's end that keeps its machine (SU-R18): pause, compare, snapshot into `dir` and seal
+    /// it with `key`; the VM is left paused on `Ok`, which carries the size of what was kept.
+    SuspendRunEnd {
+        session_id: String,
+        run_id: String,
+        dir: std::path::PathBuf,
+        key: [u8; 32],
+        reply: oneshot::Sender<Result<u64, RunEndWriteError>>,
     },
     PauseSession {
         session_id: String,
@@ -1355,6 +1404,13 @@ impl SessionManager {
     /// run's finalizer ([`TerminateMode::VmOnly`]).
     pub async fn stop_session_vm(&self, session_id: String) -> Result<(), OrchestratorError> {
         self.terminate_session_with(session_id, TerminateMode::VmOnly)
+            .await
+    }
+
+    /// [`Self::stop_session_vm`] for a VM that [`Self::suspend_run_end`] paused and snapshotted:
+    /// no guest `Shutdown` is sent (the guest is paused, and its state is in the snapshot).
+    pub async fn kill_suspended_vm(&self, session_id: String) -> Result<(), OrchestratorError> {
+        self.terminate_session_with(session_id, TerminateMode::SuspendEnd)
             .await
     }
 
@@ -1479,6 +1535,36 @@ impl SessionManager {
         rx.await.map_err(|_| {
             OrchestratorError::Core("SessionManager reply channel closed".to_string())
         })?
+    }
+
+    /// The first half of a run's end that keeps its machine (SU-R18): pauses the VM, reads the
+    /// live workspace from the paused image and compares it with the run's newest complete turn
+    /// commit (taken with the guest frozen, so what it holds is flushed); only when the two match
+    /// writes the snapshot (`vm_state.bin`, `vm_mem.bin`), links the session's disk image as
+    /// `dir/disk.ext4` and seals the three files with `key` (SU-R16). Returns the folder's size.
+    /// The VM stays paused on `Ok`, for [`Self::kill_suspended_vm`]; on an error it is resumed
+    /// and no file of the write is left. A stop of the run recorded meanwhile ends the write
+    /// with [`RunEndWriteError::Stopped`] (SU-R25).
+    pub async fn suspend_run_end(
+        &self,
+        session_id: String,
+        run_id: String,
+        dir: std::path::PathBuf,
+        key: [u8; 32],
+    ) -> Result<u64, RunEndWriteError> {
+        let (reply, rx) = oneshot::channel();
+        let closed = || RunEndWriteError::Failed("SessionManager channel closed".to_string());
+        self.cmd_tx
+            .send(ManagerCommand::SuspendRunEnd {
+                session_id,
+                run_id,
+                dir,
+                key,
+                reply,
+            })
+            .await
+            .map_err(|_| closed())?;
+        rx.await.map_err(|_| closed())?
     }
 
     pub async fn pause_session(&self, session_id: String) -> Result<(), OrchestratorError> {
@@ -1633,6 +1719,25 @@ pub async fn run_manager_loop(
                     net_pool.clone(),
                     session_id,
                     dir,
+                )
+                .await;
+                let _ = reply.send(res);
+            }
+            ManagerCommand::SuspendRunEnd {
+                session_id,
+                run_id,
+                dir,
+                key,
+                reply,
+            } => {
+                let res = handle_suspend_run_end(
+                    store.clone(),
+                    vmm_factory.clone(),
+                    workspace_manager.clone(),
+                    session_id,
+                    run_id,
+                    dir,
+                    key,
                 )
                 .await;
                 let _ = reply.send(res);
@@ -3021,7 +3126,9 @@ async fn terminate_session_inner(
     let mut guest_gone = load_res.vmm_pid.is_some() && !session_vm_is_live(&load_res);
     // Graceful guest shutdown: flush Drive9 before killing Firecracker. A suspend park has paused
     // the guest and kept its disk as it is, so it sends none (SU-R2).
-    if mode != TerminateMode::Suspend && session_vm_is_live(&load_res) {
+    if !matches!(mode, TerminateMode::Suspend | TerminateMode::SuspendEnd)
+        && session_vm_is_live(&load_res)
+    {
         let vsock_path = vam_core::jail::vsock_uds_path(&vm_id);
         if let Err(e) = crate::driver::request_guest_shutdown(&vsock_path, 1).await {
             guest_gone = true;
@@ -3382,6 +3489,175 @@ async fn handle_suspend_session(
         .unwrap_or_default())
 }
 
+/// The files hash the run's newest complete turn commit holds, or (a run with no complete
+/// commit) the one HEAD holds: what a stop would roll back to ([`crate::turn_commit::resolve_stop_base_round`]).
+fn committed_files_hash(
+    store: &SqliteWorkflowStore,
+    workspaces: &vam_storage::WorkspaceManager,
+    run_id: &str,
+    session_id: &str,
+    workspace_id: &str,
+) -> Result<String, vam_storage::Drive9Error> {
+    match crate::turn_commit::resolve_stop_base_round(
+        store,
+        workspaces,
+        run_id,
+        session_id,
+        workspace_id,
+    )? {
+        Some((manifest, _round)) => workspaces.manifest_files_hash(workspace_id, &manifest),
+        None => Ok(workspaces
+            .head_manifest(workspace_id)?
+            .map(|head| head.files_hash())
+            .unwrap_or_else(vam_storage::MerkleManifest::empty_files_hash)),
+    }
+}
+
+/// The VM part of a run's end that keeps its machine (SU-R18, SU-R25). See
+/// [`SessionManager::suspend_run_end`].
+async fn handle_suspend_run_end(
+    store: Arc<SqliteWorkflowStore>,
+    vmm_factory: VmmFactory,
+    workspace_manager: Arc<vam_storage::WorkspaceManager>,
+    session_id: String,
+    run_id: String,
+    dir: std::path::PathBuf,
+    key: [u8; 32],
+) -> Result<u64, RunEndWriteError> {
+    let failed = |what: String| RunEndWriteError::Failed(what);
+    let record = store
+        .load_session(&session_id)
+        .map_err(|e| failed(e.to_string()))?;
+    if !session_is_warm(&record) {
+        return Err(failed(format!(
+            "session '{session_id}' is {}, not a running VM",
+            record.observed_state.as_str()
+        )));
+    }
+    let (Some(pid), Some(cid)) = (record.vmm_pid, record.guest_cid) else {
+        return Err(failed(format!(
+            "session '{session_id}' has no VMM to suspend"
+        )));
+    };
+    let vm_id = record.vm_id.clone();
+    let workspace_id = record.workspace_id.clone();
+    let resume = || resume_after_failed_suspend(&vmm_factory, &vm_id, cid, pid);
+
+    // 1. Pause: from here the guest writes nothing.
+    let factory = vmm_factory.clone();
+    let vm_for_pause = vm_id.clone();
+    let paused = tokio::task::spawn_blocking(move || {
+        adopted_vmm(&factory, &vm_for_pause, cid, pid)
+            .pause()
+            .map_err(|e| format!("suspend pause failed: {e}"))
+    })
+    .await
+    .map_err(|_| failed("Tokio task panic".to_string()))?;
+    if let Err(e) = paused {
+        resume();
+        return Err(failed(e));
+    }
+
+    // 2. The live files must be what the newest turn commit holds.
+    let (wm, db, run, session, workspace) = (
+        workspace_manager.clone(),
+        store.clone(),
+        run_id.clone(),
+        session_id.clone(),
+        workspace_id.clone(),
+    );
+    let compared = tokio::task::spawn_blocking(move || {
+        let live = wm.live_files_hash(&session, &workspace)?;
+        let committed = committed_files_hash(&db, &wm, &run, &session, &workspace)?;
+        Ok::<bool, vam_storage::Drive9Error>(live == committed)
+    })
+    .await;
+    match compared {
+        Ok(Ok(true)) => {}
+        Ok(Ok(false)) => {
+            resume();
+            return Err(RunEndWriteError::FilesChanged);
+        }
+        Ok(Err(e)) => {
+            resume();
+            return Err(failed(format!("the live files could not be compared: {e}")));
+        }
+        Err(_) => {
+            resume();
+            return Err(failed("Tokio task panic".to_string()));
+        }
+    }
+
+    // 3. The snapshot of the paused VM.
+    let mem_path = dir.join(crate::suspend::MEMORY_FILE);
+    let state_path = dir.join(crate::suspend::STATE_FILE);
+    let factory = vmm_factory.clone();
+    let (vm_for_snapshot, mem_for_snapshot, state_for_snapshot) =
+        (vm_id.clone(), mem_path, state_path);
+    let written = tokio::task::spawn_blocking(move || -> Result<(), String> {
+        adopted_vmm(&factory, &vm_for_snapshot, cid, pid)
+            .create_snapshot(&mem_for_snapshot, &state_for_snapshot)
+            .map_err(|e| format!("suspend snapshot failed: {e}"))?;
+        if mem_for_snapshot.is_file() && state_for_snapshot.is_file() {
+            Ok(())
+        } else {
+            Err("suspend snapshot failed: the VMM wrote no memory or state file".to_string())
+        }
+    })
+    .await
+    .map_err(|_| failed("Tokio task panic".to_string()))?;
+    if let Err(e) = written {
+        resume();
+        return Err(failed(e));
+    }
+
+    // 4. The session's disk image, as it is, beside the snapshot. It stays where it is as well:
+    // the end reads it to settle the workspace (the sealed copy then replaces this link).
+    let image = workspace_manager.layout().session_image_path(&session_id);
+    let kept_disk = dir.join(crate::suspend::DISK_FILE);
+    let linked = std::fs::hard_link(&image, &kept_disk).or_else(|link_error| {
+        tracing::debug!("[suspend] no hard link for the disk image ({link_error}); copying it");
+        vam_storage::copy_sparse(&image, &kept_disk).map(|_| ())
+    });
+    if let Err(e) = linked {
+        let _ = std::fs::remove_file(&kept_disk);
+        resume();
+        return Err(failed(format!(
+            "suspend could not keep the disk image: {e}"
+        )));
+    }
+
+    // 5. Seal the three files; the plain ones go (a failure leaves none of them).
+    let (owned_run, owned_dir) = (run_id.clone(), dir.clone());
+    let sealed = tokio::task::spawn_blocking(move || {
+        crate::suspend::seal_snapshot(&key, &owned_run, &owned_dir)
+    })
+    .await;
+    let bytes = match sealed {
+        Ok(Ok(bytes)) => bytes,
+        Ok(Err(e)) => {
+            resume();
+            return Err(failed(format!("sealing the snapshot failed: {e}")));
+        }
+        Err(_) => {
+            let _ = std::fs::remove_file(&kept_disk);
+            resume();
+            return Err(failed("Tokio task panic".to_string()));
+        }
+    };
+
+    // 6. A stop that came while the snapshot was written wins (SU-R25): nothing is kept.
+    if store.session_ends.run_stop_recorded(&run_id) {
+        for role in crate::suspend::FileRole::ALL {
+            let _ = std::fs::remove_file(dir.join(role.sealed_name()));
+            let _ = std::fs::remove_file(dir.join(role.plain_name()));
+        }
+        resume();
+        return Err(RunEndWriteError::Stopped);
+    }
+    Ok(bytes)
+}
+
 async fn handle_pause_session(
     store: Arc<SqliteWorkflowStore>,
     vmm_factory: VmmFactory,
@@ -3494,6 +3770,11 @@ mod tests {
                 row: crate::suspend::SuspendRow {
                     run_id: "run-x".to_string(),
                     state: crate::suspend::State::Resuming,
+                    kind: crate::suspend::Kind::Parked,
+                    thread_ref: String::new(),
+                    agent_id: String::new(),
+                    workspace_id: String::new(),
+                    person_id: String::new(),
                     golden_key: "k".to_string(),
                     workspace_head: String::new(),
                     vm_size: "2x512".to_string(),
