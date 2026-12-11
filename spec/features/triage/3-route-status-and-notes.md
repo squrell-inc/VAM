@@ -66,7 +66,7 @@ first"; `hand` "Chose to hand it to another agent"; `unblock` "Chose to propose 
 unblocks it"; `decline` "Chose to decline this request". The rows are read in the same store pass
 as the other facts (TB-R37); no `why`, model text or new field. A run that has ended shows its line
 too (TB-R36).
-Proves: `the-status-route-starts-with-the-route-the-run-chose`, `a-declined-request-becomes-a-declined-gap-note`;
+Proves: `the-status-route-starts-with-the-route-the-run-chose`, `a-run-that-declines-becomes-a-declined-gap-note`;
 unit test `ended_run_status_keeps_the_route_line` (new);
 unit tests `status_starts_with_the_last_route`, `route_line_is_kept_under_the_ten_line_cap`,
 `every_route_has_a_status_line` (new)
@@ -83,7 +83,7 @@ Status: pending
 `fix_change` empty, and `hits` 1, inside the 64-note cap like any host note; and SHALL write no
 `declined` note when the run has no row or its last route is not `decline`. It reads only the route
 rows for this, never the `why`, the thread or the run's text.
-Proves: `a-declined-request-becomes-a-declined-gap-note`, `the-status-route-starts-with-the-route-the-run-chose`
+Proves: `a-run-that-declines-becomes-a-declined-gap-note`, `the-status-route-starts-with-the-route-the-run-chose`
 (decline then do: no note); unit tests `declined_note_only_when_the_last_route_is_decline`,
 `declined_note_has_no_text` (new, `gap_notes/tests.rs`)
 Status: pending
@@ -94,12 +94,12 @@ number of declining runs), with no other change to the body. `docs/api/openapi.y
 `declined` to `GapNoteRow.kind` and names it in the route description; the proto comment on
 `GapNoteRow.kind` lists it. This is an additive contract change to a published enum, not a new route.
 Contract: docs/api/openapi.yaml `/v1/node/gap-notes` get
-Proves: unit test `two_declining_runs_make_one_row_with_runs_2` (new); `a-declined-request-becomes-a-declined-gap-note`
+Proves: unit test `two_declining_runs_make_one_row_with_runs_2` (new); `a-run-that-declines-becomes-a-declined-gap-note`
 Status: pending
 
 **TR-R29** WHEN `vam node gap-notes` prints a `declined` row THE SYSTEM SHALL use the fixed
 sentence "declined requests" (then `runs=`, `agents=`, `last-seen=` as for every row).
-Proves: `a-declined-request-becomes-a-declined-gap-note` (cli step); unit test
+Proves: `a-run-that-declines-becomes-a-declined-gap-note` (cli step); unit test
 `gap_sentence_for_declined` (new, `node.rs`)
 Status: pending
 
@@ -122,7 +122,7 @@ Status: pending
 | Scenario | Shape |
 |---|---|
 | `the-status-route-starts-with-the-route-the-run-chose` | `agent-plain`, `harness: {loop: {triage: true}}`: picks `decline`, then `do`, then finishes. Status `lines.0` is "Chose to do it itself"; gap notes for this agent show `totals.notes` "0" |
-| `a-declined-request-becomes-a-declined-gap-note` | `agent-plain`, lever on: picks `decline` with why `why-marker-8`, finishes with `task_complete`. Status `lines.0` is "Chose to decline this request"; admin reads `/v1/node/gap-notes?agent=` with `rows.0.kind` `declined`, `reason` "", `subject` "", `runs` "1", and the body lacks `why-marker-8`; `vam node gap-notes` prints "declined requests" |
+| `a-run-that-declines-becomes-a-declined-gap-note` | `agent-plain`, lever on: picks `decline` with why `why-marker-8`, finishes with `task_complete`. Status `lines.0` is "Chose to decline this request"; admin reads `/v1/node/gap-notes?agent=` with `rows.0.kind` `declined`, `reason` "", `subject` "", `runs` "1", and the body lacks `why-marker-8`; `vam node gap-notes` prints "declined requests" |
 
 ## Notes for the build
 
@@ -141,3 +141,4 @@ Status: pending
 |---|---|---|---|---|---|
 | 2026-12-11 | TR-R30 | A | coordinator | spec | Design says VAM only; GN2 (app tab) is built on Squrell-App feat/gap-notes, so the `declined` sentence is one small app change that waits for GN2 on Squrell-App main. The VAM half ships alone. |
 | 2026-12-11 | TR-R25 | A | coordinator | spec | Extends TB-R35: the status `lines[]` may start with one fixed route line; no new field. |
+| 2026-12-11 | scenario id | A | build session | TR3 PR | The proposed id `a-declined-request-becomes-a-declined-gap-note` is renamed `a-run-that-declines-becomes-a-declined-gap-note`. Scenarios run in id order on one shared node, and the old id sorted before `a-denied-site-becomes-a-gap-note`, whose unfiltered read (`totals.runs: "1"`) then also counted the declined note and failed. The new id sorts after it. No requirement or `then` changes. |

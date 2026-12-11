@@ -1,0 +1,33 @@
+id: the-status-route-starts-with-the-route-the-run-chose
+title: The status of a run starts with a fixed line for the last route it picked, and a run that changed its mind is not written up as declined
+description: >
+  With the triage lever on, the model first picks decline, then do, and finishes. The status of the finished run starts with the
+  fixed line for the last route, do, and an admin reading the gap notes for this agent finds none, because the last route was not
+  decline.
+tags: [chat, delegation]
+needs: process
+given:
+  - { piece: org-admin, as: admin }
+  - agent-plain
+when:
+  - chat: { text: "e2e-step:swap Help me with this", harness: { loop: { triage: true } } }
+  - expect: { run: succeeded }
+then:
+  - identity-request: { as: admin, credential: key, path: "/v1/runs?pageSize=1", status: 200, remember: { field: statuses.0.runId.urn, as: run } }
+  - identity-request: { as: admin, credential: key, path: "/v1/runs/{{run}}/status", status: 200, fields: { state: { matches: "SUCCEEDED" }, lines.0: "Chose to do it itself" } }
+  - identity-request: { as: admin, credential: key, method: get, path: "/v1/node/gap-notes?agent={{urn:agent-plain}}", status: 200, fields: { totals.notes: "0" } }
+guards:
+  - vam:crates/vam-orchestrator/src/run_status.rs
+  - vam:crates/vam-orchestrator/src/gap_notes.rs
+  - vam:crates/vam-spec/src/triage.rs
+mock:
+  - when: { step: swap, contains: '"route": "do"' }
+    reply: { text: "Changed my mind and finished." }
+  - when: { step: swap, contains: '"route": "decline"' }
+    reply: { toolCall: { name: choose_route, args: { route: do, why: why-marker-8 } } }
+  - when: { step: swap, stepStart: true, offersTool: choose_route, systemContains: "Choosing how to help" }
+    reply: { toolCall: { name: choose_route, args: { route: decline, why: why-marker-8 } } }
+  - when: { step: swap }
+    reply: { text: "Triage missing." }
+status: pending
+expectFail: { step: then.1, class: product }
