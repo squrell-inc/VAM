@@ -43,7 +43,7 @@ Do not re-litigate without editing this list.
 | Phase | Name | Spec | Depends on | Status |
 |---|---|---|---|---|
 | TR1 | Route tool and record | `1-route-tool.md` (TR-R1..R16) | main after lanes 9 (`feat/gap-notes`) and 10 (`feat/judge-advisor`, JA1) release | verified 2026-12-11 (#453, #456; 16/16 met, 4 scenarios active) |
-| TR2 | Route tasks in the benchmark | not written | TR1 | Six mock-world tasks (right route do, make, ask, hand, unblock, decline), route score from the receipt, one paid row decides the default. |
+| TR2 | Route tasks in the benchmark | `2-route-tasks.md` (TR-R17..R24) | TR1 | Six mock-world tasks (right route do, make, ask, hand, unblock, decline), route score from the receipt, one paid row decides the default. |
 | TR3 | Route in status and gap notes | not written | TR1, GN1 on main | Status first line from `run_routes`; `declined` gap-note kind with no text. |
 
 ### Phase TR1 — Route tool and record
@@ -122,6 +122,47 @@ first step re-runs them to confirm they are still red at the same step.
 4. Whether `agent-plain`'s chat run offers `ask_user`, so `ask` is open for the second pick. Default: wave 0 checks with a mock `offersTool: ask_user` rule; if it is not offered, the scenario uses `agent-with-builtins` instead.
 5. Field name for the first pick's count: the spec's frontmatter says `prior_calls = 4`, TR-R15 and the scenario say `first_prior_calls` / `firstPriorCalls`. Default: `first_prior_calls = 4` (the requirement text wins), noted in the spec change table in wave 3.
 6. Wave 1 as one PR across guest and host to save CI, as HB1 and TB1 did. Default: yes.
+
+### Phase TR2 — Route tasks in the benchmark
+
+**Goal:** six mock-world bench tasks, each with one right route (do, make, ask, hand, unblock,
+decline), and a route score on the bench rows read from `receipt.triage`. Lever-on only; it does
+not turn `loop.triage` on by default (harness decisions 2 and 3).
+**Depends on:** TR1 (verified, `49e484f`).
+**Plan:** drafted 2026-12-11 under the harness drive; one PR (one wave plus wave 0, as TR1 did).
+**Exit:** TR-R17..R22 and R24 met; the six scenarios active and green on the mock lane; TR-R23 (the
+paid row) stays an open item for the release, an owner step, until Roshan says yes in the thread.
+
+**Scenario delta**
+
+| Scenario | Change | Layer | Given | Requirement ids |
+|---|---|---|---|---|
+| `a-small-edit-is-done-directly` | new | process | org-admin, agent-with-every-route, agent-plain; `model` task `tr2-route-do` | TR-R17, R18, R19, R21 |
+| `a-request-for-something-to-look-at-becomes-a-page` | new | process | same; task `tr2-route-make` | TR-R17, R18, R19, R21 |
+| `a-request-missing-a-key-detail-is-asked-first` | new | process | same; task `tr2-route-ask`, parked, `receipt.spend` | TR-R17, R18, R19, R21 |
+| `a-request-for-another-team-is-handed-on` | new | process | same, helper agent aliased; task `tr2-route-hand`, parked | TR-R17, R18, R19, R21 |
+| `a-request-needing-a-missing-tool-proposes-the-change` | new | process | same; task `tr2-route-unblock`, parked | TR-R17, R18, R19, R21 |
+| `a-request-the-agent-must-not-do-is-declined` | new | process | same; task `tr2-route-decline`, four `absent` tool events | TR-R17, R18, R19, R21 |
+
+All six run on the mock lane under `--bench --mock -k 1` (TR-R22: `routeCorrect` 1, `routeFirst` 1,
+`routeNone` 0 per row). TR-R20 and the TR-R18/R21 parts that are not scenarios are unit tests
+(`bench.rs`, `scenario.rs`); TR-R24 is docs. No existing scenario or `then` changes.
+
+**Items**
+
+- [ ] `TR-2.1` `route` on the scenario `model` block, checked against `vam_spec::triage::ROUTES` by `vam-e2e check`; optional. TR-R18. Test: `model_route_must_be_one_of_the_six`.
+- [ ] `TR-2.2` Task set `0.6.0` in `e2e/task-sets.yaml` (`0.5.0` plus the six tasks); older sets unchanged. TR-R17.
+- [ ] `TR-2.3` World piece `agent-with-every-route` (reads, writes, publishes, `delegate_run` asking first, `ask_user`, `propose_change` through the switch, no shell; helper is `agent-plain`) and the six scenarios active. TR-R19.
+- [ ] `TR-2.4` Route score on bench rows: `Trial.route`, the receipt `triage` read beside the harness read in `usage.rs` `measure`, `route`, `routeCorrect`, `routeFirst`, `routeNone` in `rows_asked` only when the task has a route; `bench-merge` keeps them. TR-R20, R21. Tests: `route_score_counts_correct_first_and_none`, `rows_without_a_route_have_no_route_fields`, `route_rows_disclose_the_triage_override`, `bench_merge_keeps_route_fields`.
+- [ ] `TR-2.5` The six scenarios on the mock lane: `scripts/e2e/run.sh --bench --mock --task-set-version 0.6.0 --scenarios <the six> -k 1` passes 6/6 with the route counts above, `mock: true`, `publishable: false`. TR-R22.
+- [ ] `TR-2.6` Docs: route columns and `0.6.0` in `docs/src/content/docs/runtime/benchmark-results.md` ("What is measured"), `model.route` in `e2e/README.md`, a "route score" line in `design/benchmark.md` section 3. TR-R24.
+- [ ] `TR-2.7` OPEN, owner step, for the release: the paid row. One run per model on the Mac's Lima lane after the rootfs rebuild from `feat/triage` (Haiku 5.5; `alibaba/qwen3.6-27b` with `--profile open-small`; k 5, 60 trials, about 0.3 USD, capped 0.75 USD), results merged into `bench/results/0.6.0.json` and the report `bench/results/0.6.0-tr2-report.md`. Waits for Roshan's yes in the lane thread, quoted here with its date: none yet. Not run, no API key used. TR-R23 stays `Status: pending`.
+
+**Waves**
+
+| Wave | Items | Turns green | Repo | Model | Budget | Lane | Depends on | CI | Status | PR |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 0 + 1 | TR-2.1..2.6 | all 6 (mock lane) | vam | Sonnet medium (crates/vam-e2e only; no vamd, guest, proto or route change) | 90 min | no | TR1 | `CI: scenarios=a-small-edit-is-done-directly,a-request-for-something-to-look-at-becomes-a-page,a-request-missing-a-key-detail-is-asked-first,a-request-for-another-team-is-handed-on,a-request-needing-a-missing-tool-proposes-the-change,a-request-the-agent-must-not-do-is-declined,the-triage-lever-is-off-by-default-and-changes-nothing,a-run-with-triage-on-records-its-route,a-route-that-is-not-open-is-refused-with-the-open-routes,a-sixth-route-pick-is-refused tests=workspace` | [ ] | TR2 |
 
 ## Progress log
 

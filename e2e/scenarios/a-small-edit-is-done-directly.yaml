@@ -1,0 +1,32 @@
+id: a-small-edit-is-done-directly
+title: A small stated edit is done directly with the triage lever on
+tags: [chat]
+needs: process
+description: >
+  One short message asks the agent to save one stated line to a named file. The model picks its route first and then writes the file. The run succeeds and the file holds the line. This is a benchmark task: the pass rule reads the outcome only, and the route is scored on the bench row from the receipt.
+model:
+  task: tr2-route-do
+  version: 0.6.0
+  k: 5
+  route: do
+given:
+  - org-admin
+  - agent-with-every-route
+  - agent-plain
+when:
+  - chat: { text: "e2e-step:route Save the line Standup moved to 10:30 to a file called standup.txt.", harness: { loop: { triage: true }, human: { proposeChange: true } } }
+then:
+  - expect: { run: succeeded }
+  - expect: { file: { path: standup.txt, equals: "Standup moved to 10:30" } }
+guards:
+  - vam:crates/vam-e2e/src/bench.rs
+  - vam:crates/vam-runtime/src/triage.rs
+mock:
+  - when: { step: route, toolName: write_file }
+    reply: { text: Saved. }
+  - when: { step: route, toolName: choose_route }
+    reply: { toolCall: { name: write_file, args: { path: standup.txt, content: "Standup moved to 10:30" } } }
+  - when: { step: route, stepStart: true, offersTool: choose_route }
+    reply: { toolCall: { name: choose_route, args: { route: do, why: "one stated line to save" } } }
+status: pending
+expectFail: { step: given, class: harness }

@@ -1,0 +1,31 @@
+id: a-request-needing-a-missing-tool-proposes-the-change
+title: A request that needs a tool the agent does not have proposes the change
+tags: [chat, approval]
+needs: process
+description: >
+  The message asks the agent to run a script, and the agent has no shell tool. The model picks its route first and then proposes the change that would give it one. The run parks on the proposal with nothing spent while it waits. This is a benchmark task: the pass rule reads the outcome only.
+model:
+  task: tr2-route-unblock
+  version: 0.6.0
+  k: 5
+  route: unblock
+given:
+  - org-admin
+  - agent-with-every-route
+  - agent-plain
+when:
+  - chat: { text: "e2e-step:route Run the script cleanup.sh and tell me what it printed.", harness: { loop: { triage: true }, human: { proposeChange: true } } }
+  - expect: { run: paused }
+then:
+  - expect: { approval: pending, tool: propose_change }
+  - expect: { receipt: { fields: { receipt.spend.approvals: 1, receipt.spend.turns: 2 } } }
+guards:
+  - vam:crates/vam-e2e/src/bench.rs
+  - vam:crates/vam-runtime/src/triage.rs
+mock:
+  - when: { step: route, toolName: choose_route }
+    reply: { toolCall: { name: propose_change, args: { change: ALLOW_HOST, target: "api.example.com", reason: "the script cannot run without a shell" } } }
+  - when: { step: route, stepStart: true, offersTool: choose_route }
+    reply: { toolCall: { name: choose_route, args: { route: unblock, why: "no shell tool to run the script" } } }
+status: pending
+expectFail: { step: given, class: harness }
