@@ -64,6 +64,11 @@ message ContextHint {
     // A fresh-context check before finish (judge-advisor JA3): no tools, the fixed judge prompt.
     // Served on the run's advisor, else the run's model; vamd reads the verdict itself.
     LANE_JUDGE = 5;
+    // One step of a long plan in job mode (ledger views LV3): the run's system messages, the
+    // task's first message, the plan and "do step <id> only", then that step's turns. `reason`
+    // carries the step id. vamd records it on the lane `job:<id>` and serves it on the run's
+    // model with its tools; the main lane is untouched.
+    LANE_JOB = 6;
   }
   Lane lane = 1;
   // Index, among the request's messages after the system message, of the first

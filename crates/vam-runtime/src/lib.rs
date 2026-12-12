@@ -25,6 +25,7 @@ pub mod hitl_checkpoint;
 pub mod inbox;
 pub mod inference;
 pub mod instruction;
+pub mod job_mode;
 pub mod landlock;
 pub mod loop_detect;
 pub mod memory;

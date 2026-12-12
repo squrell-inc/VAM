@@ -140,8 +140,10 @@ rest of the host tier; a receipt issued before this field existed has no
 the roles dropped at run start. When the run asked its advisor, `advisorCalls` counts the calls (made
 or failed) and `advisorTriggers` lists why, once each: `loop_warning`, `repair` or `judge_fail`. When
 it asked the judge, `judgeCalls` counts the calls and `judgeVerdict` is vamd's own reading of the
-replies: `pass`, `fail_then_pass`, `fail` or `error`. Each key is absent when the run made no such call.
-`receipt.model[]` shows the advisor and the judge as their own rows, with role `advisor` or `judge`.
+replies: `pass`, `fail_then_pass`, `fail` or `error`. When the run used job mode (`loop.jobMode: long`),
+`jobCalls` counts its step calls. Each key is absent when the run made no such call.
+`receipt.model[]` shows the advisor, the judge and job steps as their own rows, with role `advisor`,
+`judge` or `job`.
 
 ## The triage line
 

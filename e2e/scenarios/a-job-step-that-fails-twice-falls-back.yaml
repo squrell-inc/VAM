@@ -1,0 +1,29 @@
+id: a-job-step-that-fails-twice-falls-back
+title: A job step that ends twice without being completed ends job mode, and the main loop goes on
+description: >
+  The run turns job mode on with a two-step threshold. The model writes a two-step plan, then
+  answers step 1 twice with text and never marks it completed. Job mode ends; the main transcript
+  gets one message naming the step it stopped at, and the model finishes in the main loop.
+tags: [chat]
+needs: process
+given:
+  - org-admin
+  - agent-with-todo-list
+when:
+  - chat: { text: "e2e-step:go Do the two chores", harness: { loop: { jobMode: long, jobMinSteps: 2 } } }
+then:
+  - expect: { run: succeeded }
+  - expect: { thread: { role: user, contains: "Job mode stopped at step 1." } }
+  - expect: { thread: { role: assistant, contains: "Finished in the main loop." } }
+  - expect: { receipt: { fields: { receipt.review.jobCalls: 2 } } }
+guards:
+  - vam:crates/vam-runtime/src/agent.rs
+  - vam:crates/vam-runtime/src/job_mode.rs
+mock:
+  - when: { step: go, contains: "Job mode stopped at step 1." }
+    reply: { text: "Finished in the main loop." }
+  - when: { step: go, contains: "Do step 1 only" }
+    reply: { text: "I could not do it." }
+  - when: { step: go }
+    reply: { toolCall: { name: todo_write, args: { todos: [ { id: "1", content: "alpha-chore", status: pending }, { id: "2", content: "beta-chore", status: pending } ] } } }
+status: active

@@ -1,0 +1,41 @@
+id: a-long-plan-runs-step-by-step-in-job-mode
+title: With job mode on, each step of a long own plan runs in a fresh context and the results come back to the main transcript
+description: >
+  The run turns job mode on with a two-step threshold. The model writes a two-step plan; the agent
+  then sends step 1 as a fresh request that says "Do step 1 only", and step 2 as another that says
+  "Do step 2 only" and holds none of step 1's turns (the mock answers "leaked" if a tool result from
+  before reaches it). When both steps are completed the main transcript gets one message of step
+  results and the model gives its answer. The receipt counts the job calls.
+tags: [chat]
+needs: process
+given:
+  - org-admin
+  - agent-with-todo-list
+when:
+  - chat: { text: "e2e-step:go Do the two chores", harness: { loop: { jobMode: long, jobMinSteps: 2 } } }
+then:
+  - expect: { run: succeeded }
+  - expect: { thread: { role: user, contains: "Step results (job mode):" } }
+  - expect: { thread: { role: assistant, contains: "All steps done." } }
+  - expect: { receipt: { fields: { receipt.review.jobCalls: 3 } } }
+guards:
+  - vam:crates/vam-runtime/src/agent.rs
+  - vam:crates/vam-runtime/src/job_mode.rs
+  - vam:crates/vam-inference/src/broker.rs
+  - vam:crates/vam-orchestrator/src/thread_recorder.rs
+  - vam:crates/vam-orchestrator/src/receipt.rs
+  - vam:crates/vam-spec/src/harness.rs
+mock:
+  - when: { step: go, contains: "Step results (job mode):" }
+    reply: { text: "All steps done." }
+  - when: { step: go, anyContains: "Do step 2 only", afterTool: write_file }
+    reply: { text: leaked }
+  - when: { step: go, contains: "Do step 2 only" }
+    reply: { toolCall: { name: todo_write, args: { todos: [ { id: "2", content: "beta-chore", status: completed } ] } } }
+  - when: { step: go, toolName: write_file, anyContains: "Do step 1 only" }
+    reply: { toolCall: { name: todo_write, args: { todos: [ { id: "1", content: "alpha-chore", status: completed } ] } } }
+  - when: { step: go, contains: "Do step 1 only" }
+    reply: { toolCall: { name: write_file, args: { path: alpha.txt, content: "alpha" } } }
+  - when: { step: go }
+    reply: { toolCall: { name: todo_write, args: { todos: [ { id: "1", content: "alpha-chore", status: pending }, { id: "2", content: "beta-chore", status: pending } ] } } }
+status: active

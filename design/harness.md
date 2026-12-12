@@ -161,6 +161,7 @@ proposals for the `harness` struct.
 | File memory and notes | `PLAN.md`, `notes/`; Harness-1 and StateM show gains from externalised bookkeeping | prompt guidance only | W | `context.file_memory` |
 | Todo recitation | Re-read the todo at every turn | `todo_write` exists, no recitation | W | `context.recite_todo` |
 | Host plan note | vamd adds the thread's board as a note to each main request (ledger views LV2); the guest's recitation is stored off | built, default off, needs a benchmark row | B | `context.ledgerNote` |
+| Job mode | With `long`, once the plan holds `jobMinSteps` (default 4) open own steps, each step runs as a fresh context on the job lane, then the results return to the main transcript (ledger views LV3) | built, default off, needs a benchmark row | B | `loop.jobMode`, `loop.jobMinSteps` |
 | Cache-aware layout | Stable prefix, append-only, breakpoints | present (host cache plan) | B | fixed |
 | Reminders | The three `SYSTEM.md` bullets (`docs/src/content/docs/authoring/skill-manifest.md`) | present | B | `context.reminders` |
 
@@ -399,8 +400,8 @@ the rest land in H0 to H3.
 
 ## What we are not building
 
-- No second agent loop. Switches live in `run_react_agent_loop_with_trace`
-  and its helpers.
+- One loop; job mode (LV3) runs long tasks' steps as fresh contexts inside it.
+  Switches live in `run_react_agent_loop_with_trace` and its helpers (H1).
 - No memory pushed into the prompt beyond the pinned brief (decision 9).
 - No run-time self-modifying harness (decision 8).
 - No reinforcement learning or fine-tuning of models (Agent Lightning is a

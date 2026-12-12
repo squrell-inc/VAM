@@ -114,7 +114,7 @@ fn keep<I: Iterator<Item = rusqlite::Result<Item>>>(rows: I) -> Found {
 
 /// A plan step id is chosen by the model (`todo_write`). A short plain id travels as it is;
 /// anything else travels as a digest, so no model text reaches the ledger (LV-R3).
-fn plain_id(id: &str) -> String {
+pub(crate) fn plain_id(id: &str) -> String {
     let plain = !id.is_empty()
         && id.len() <= 32
         && id

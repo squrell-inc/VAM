@@ -170,6 +170,9 @@ pub enum ExchangeLane {
     Advisor,
     /// A judge exchange the observer recognised: no tools, the fixed judge prompt (JA-R24).
     Judge,
+    /// One step of a long plan in job mode (LV-R25): recorded on its own lane, served on the
+    /// run's model with its tools.
+    Job,
 }
 
 /// Sees every exchange the broker serves. An observer cannot fail a response:
@@ -261,6 +264,8 @@ pub const ROLE_ADVISOR: &str = "advisor";
 pub const ROLE_JUDGE: &str = "judge";
 /// The role of a document reader call (JA4).
 pub const ROLE_READER: &str = "reader";
+/// The role of a job mode step call (ledger views LV3, LV-R25).
+pub const ROLE_JOB: &str = "job";
 
 /// The run's models, read per request from the run vamd stored (judge-advisor JA1). The guest can
 /// neither set nor read it: it asks for the run's model, and the broker picks a role's model.
@@ -1443,6 +1448,22 @@ impl InferenceBrokerServer {
                 host_lane = lane;
             }
         }
+        // A job step label the host did not record on its job lane is refused (LV-R25): served
+        // unrecorded, its reply would land on the main lane.
+        let job_hint = req
+            .context_hint
+            .as_ref()
+            .is_some_and(|h| h.lane == vam_spec::v1::context_hint::Lane::Job as i32);
+        if job_hint && host_lane != ExchangeLane::Job {
+            Self::send_error(
+                correlation_id,
+                VamErrorCode::PermissionDenied,
+                "the host did not recognise this job step request",
+                &tx,
+            )
+            .await;
+            return Ok(());
+        }
         // An advisor or judge call is served only when the host itself recognised it (JA-R17,
         // JA-R24); with no observer nothing is recognised.
         if let Some(lane) = side_lane {
@@ -1503,8 +1524,10 @@ impl InferenceBrokerServer {
         // 5e. The host plan note (ledger views LV2, LV-R14..R18): only on a main exchange the
         // observer has already seen, so it is never recorded; in the recitation shape on the note
         // lane, so the moving cache mark sits before it. A failed render sends the request as is.
+        // A job step request never gets it: it carries the plan (LV-R26).
         if host_lane == ExchangeLane::Main
             && side_lane.is_none()
+            && !job_hint
             && !vam_spec::compaction::is_resample_hint(req.context_hint.as_ref())
         {
             if let Some(source) = host_wire.ledger_note.as_ref() {
@@ -1593,7 +1616,9 @@ impl InferenceBrokerServer {
         // classified the exchange as a verified summary (JA-R13) and the host-read role plan names
         // a helper. The guest's hint is never read here. If the helper fails before its first
         // byte, the run's own model takes the request over.
-        let mut served_role: Option<&'static str> = None;
+        // A job step the host recognised is served like a main request and counted as `job`.
+        let mut served_role: Option<&'static str> =
+            (host_lane == ExchangeLane::Job).then_some(ROLE_JOB);
         let mut helper_stream = None;
         if host_lane == ExchangeLane::Summary {
             if let Some((plan_roles, helper)) = role_plan
@@ -3107,6 +3132,58 @@ data: [DONE]\n\n";
         let mut rig = rig_with_note(think_entry(port, true), "drop", Some(note)).await;
         rig.ask(vec![user("hi")], &[]).await;
         assert!(!body_text(&bodies.recv().await.unwrap()).contains("Harness reminder"));
+    }
+
+    #[tokio::test]
+    async fn no_host_note_on_job_requests() {
+        let (port, mut bodies) = serve_replies(vec![sse("", "ok", None)]).await;
+        let note: LedgerNoteSource = Arc::new(|| Ok(Some("Board v1 (from vamd):".into())));
+        let mut rig = rig_with_note(think_entry(port, true), "drop", Some(note)).await;
+        *rig.observer.lane.lock().unwrap() = Some(ExchangeLane::Job);
+        rig.ask(vec![user("Do step 1 only")], &[]).await;
+        let body = body_text(&bodies.recv().await.unwrap());
+        assert!(!body.contains("from vamd"), "{body}");
+        // A recognised job step is served on the run's model and counted under `job` (LV-R25).
+        assert_eq!(
+            rig.extras.lock().unwrap()[0].role.as_deref(),
+            Some(ROLE_JOB)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_job_label_the_host_did_not_record_is_refused() {
+        let mut request = role_request(FIRST, false);
+        request.context_hint = Some(vam_spec::v1::ContextHint {
+            lane: vam_spec::v1::context_hint::Lane::Job as i32,
+            reason: "1".into(),
+            ..Default::default()
+        });
+        // The observer answers Main: the label was not recognised, so nothing is served.
+        let (text, error, _, _) = role_run(
+            r#"{"text": "from the helper"}"#,
+            Some(plan_with_helper()),
+            Some(ExchangeLane::Main),
+            request.clone(),
+        )
+        .await;
+        let error = error.expect("refused");
+        assert!(
+            error.message.contains("did not recognise this job step"),
+            "{}",
+            error.message
+        );
+        assert!(text.is_empty());
+        // Recognised, it is served.
+        let (text, error, role, _) = role_run(
+            r#"{"text": "from the helper"}"#,
+            Some(plan_with_helper()),
+            Some(ExchangeLane::Job),
+            request,
+        )
+        .await;
+        assert!(error.is_none(), "{error:?}");
+        assert_eq!(text, "from the main model");
+        assert_eq!(role.as_deref(), Some(ROLE_JOB));
     }
 
     #[tokio::test]
