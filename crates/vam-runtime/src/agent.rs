@@ -1800,6 +1800,11 @@ async fn run_react_loop(
                     }
                     clear_floor = messages.len();
                     usage_tracker.reset();
+                    // A new step, or the return to the main transcript, starts loop
+                    // detection over, as the text-only transition does.
+                    if let Some(detector) = loop_detector.as_mut() {
+                        detector.clear();
+                    }
                 }
             } else if harness.loop_.job_mode_on() && todo_offered && !job_ran {
                 let open = crate::job_mode::open_own_steps(&ws_root);

@@ -1860,6 +1860,9 @@ impl InferenceBrokerServer {
                         };
                         total_spend_micro = Some(entry.cost_micro(usage));
                         if let Err(e) = budget.record_exchange(usage, &entry) {
+                            // The call reached the provider, so a side or job call still
+                            // counts on the receipt (JA-R20, LV-R27).
+                            side_failed(&entry);
                             abort(&observer);
                             Self::send_error(
                                 correlation_id,
