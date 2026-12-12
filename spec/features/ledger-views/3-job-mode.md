@@ -4,7 +4,8 @@ code: LV
 lane: ledger-views (branch feat/ledger-views)
 phase: LV3
 title: Job mode for long tasks
-status: approved
+status: shipped
+shipped: 2026-12-12
 approved_by: coordinator for Roshan (standing harness drive), 2026-12-12; proto value LANE_JOB approved by Roshan 2026-12-12 03:34Z
 design: design/ledger-views.md (sections 2 LV3 and its state diagram, 4 switches, 5 third bullet, 6 job mode bullet, 7 rows 3 to 5 and 7, 8 harness row, 9 row LV3, question 1)
 tracker: project files resourceful-harness/pages/design-ledger-views.md

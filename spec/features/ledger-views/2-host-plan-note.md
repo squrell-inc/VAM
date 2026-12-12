@@ -4,7 +4,8 @@ code: LV
 lane: ledger-views (branch feat/ledger-views)
 phase: LV2
 title: Host plan note
-status: approved
+status: shipped
+shipped: 2026-12-12
 approved_by: coordinator for Roshan (harness drive, standing approval 2026-12-10 03:53Z), 2026-12-11
 design: design/ledger-views.md (sections 2 LV2 and its sequence diagram, 4 switches, 5 second bullet, 6 renderer rule, 7 row 2, 9 row LV2)
 tracker: project files resourceful-harness/pages/design-ledger-views.md

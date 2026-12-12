@@ -4,7 +4,8 @@ code: LV
 lane: ledger-views (branch feat/ledger-views)
 phase: LV1
 title: Ledger view and export
-status: approved
+status: shipped
+shipped: 2026-12-12
 approved_by: coordinator for Roshan (harness drive, standing approval 2026-12-10 03:53Z), 2026-12-11
 design: design/ledger-views.md (sections 2 LV1, 4, 5 first bullet, 6, 7 rows 1 and 6, 9 row LV1)
 tracker: project files resourceful-harness/pages/design-ledger-views.md
