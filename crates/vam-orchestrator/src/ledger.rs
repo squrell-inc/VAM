@@ -301,7 +301,8 @@ fn effects(c: &Connection, run_id: &str) -> rusqlite::Result<Found> {
             kind: "effect",
             reference: ItemRef {
                 table: "effect_journal",
-                key: format!("{run_id}:{}", r.get::<_, String>(0)?),
+                // The call id is chosen by the model: plain ids only, else a digest (LV-R3).
+                key: format!("{run_id}:{}", plain_id(&r.get::<_, String>(0)?)),
             },
             at: millis(r.get(6)?),
             state: r.get(3)?,
@@ -416,9 +417,11 @@ fn receipts(c: &Connection, run_id: &str) -> rusqlite::Result<Found> {
         digest: Some(digest),
         facts: facts([("generation", json!(generation))]),
     }];
-    let review = serde_json::from_str::<Value>(&document)
-        .ok()
-        .and_then(|d| d.pointer("/receipt/review").cloned());
+    // An unreadable stored document keeps the receipt item and marks the ledger partial (LV-R8).
+    let Ok(parsed) = serde_json::from_str::<Value>(&document) else {
+        return Ok((items, true));
+    };
+    let review = parsed.pointer("/receipt/review").cloned();
     if let Some(review) = review {
         let judge_calls = review.get("judgeCalls").and_then(Value::as_i64);
         let advisor_calls = review.get("advisorCalls").and_then(Value::as_i64);

@@ -639,8 +639,27 @@ impl Harness {
         let mut harness: Harness =
             serde_json::from_value(merged).map_err(|e| HarnessError::Record(e.to_string()))?;
         // One note only: with the host note on, the guest's recitation is stored off (LV-R13).
+        // The recorded overrides follow: `reciteTodo` is an override only when it differs from
+        // the profile's value.
         if harness.context.ledger_note {
             harness.context.recite_todo = false;
+            if let Some(Value::Object(context)) = changed.get_mut("context") {
+                context.remove("reciteTodo");
+            }
+            if chosen_harness.context.recite_todo {
+                let context = changed
+                    .entry("context")
+                    .or_insert_with(|| Value::Object(Map::new()));
+                if let Value::Object(context) = context {
+                    context.insert("reciteTodo".into(), Value::Bool(false));
+                }
+            }
+            if changed
+                .get("context")
+                .is_some_and(|c| c.as_object().is_some_and(Map::is_empty))
+            {
+                changed.remove("context");
+            }
         }
         Ok(Resolved {
             profile: chosen.name,
@@ -1378,6 +1397,9 @@ mod tests {
         let rec = Harness::record(&off).unwrap();
         assert!(rec["switches"]["context"].get("ledgerNote").is_none());
         let on = resolve(json!({"context": {"ledgerNote": true, "reciteTodo": true}})).unwrap();
+        // The recorded overrides match the stored switches: recitation is not an override here.
+        assert!(on.overrides["context"].get("reciteTodo").is_none());
+        assert_eq!(on.overrides["context"]["ledgerNote"], true);
         assert!(on.harness.context.ledger_note);
         assert!(!on.harness.context.recite_todo, "one note only (LV-R13)");
         let rec = Harness::record(&on).unwrap();

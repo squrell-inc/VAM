@@ -117,7 +117,7 @@ No model cost (mock provider), `needs: process`.
 - The receipt shows `review.jobCalls` and a `job` model row instead of `jobMode {steps, fellBackAt}`; the fallback shows in the thread log (the step lane ends without the step completed).
 - Resume after a crash mid-step goes back to the main transcript; the board shows which steps are done (design section 7 said the step restarts as a fresh job).
 
-Tracked follow-ups: helper role for job requests, `jobMode {steps, fellBackAt}` receipt block, job resume.
+Tracked follow-ups: helper role for job requests, `jobMode {steps, fellBackAt}` receipt block, job resume; a job step that needs an approval (today the suspend tail is checked against the main lane, so the run fails clearly instead of parking); the last tool results of a step that completes in a tool round reach the job lane only through the step results message; a failed job reply append is not noted as a gap (as for advisor and judge replies).
 
 ## Spec changes
 
@@ -127,3 +127,4 @@ Tracked follow-ups: helper role for job requests, `jobMode {steps, fellBackAt}` 
 | 2026-12-12 | LV-R23 | A | coordinator | LV3 PR | Read with LV-R24: a step advances when it is completed (after a tool round or a text end); a text end without completion starts the step again once, then job mode ends. |
 | 2026-12-12 | LV-R21 | A | coordinator | LV3 PR | Details the spec left open: "open" means pending or in progress (blocked is not open); job mode starts once per task; while in job mode a steer waits for the main transcript, compaction and turn commits are not run (a provider limit ends job mode). |
 | 2026-12-12 | LV-R23, R24, R25 | A | coordinator | LV3 PR | Review details: a canceled step counts as done; the loop detector is cleared on each step change; a forced finish (no more tool calls) ends job mode at once; the results and fallback messages end with one line telling the model to go on; vamd refuses a job label it did not record on a job lane (an unrecorded reply would land on the main lane). |
+| 2026-12-12 | LV-R22, R24, R26, R27 | A | coordinator | release review | Release review (CodeRabbit) fixes: a job request never offers `task_complete` and the guest answers one without running it; no resample and no result clearing in a job step (the step id and recorded turns stay as sent); the task message is rebuilt from the instruction when compaction removed it; the iteration limit inside a job step fails the task instead of answering with a step reply; a failed job call is counted under role `job`. |

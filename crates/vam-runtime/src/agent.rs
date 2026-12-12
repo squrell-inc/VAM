@@ -716,7 +716,9 @@ async fn run_react_loop(
             // Batched clearing of old tool results: rarely, never per round, never on
             // a compaction round, and only after the kept tail of a compaction.
             rounds_since_clear += 1;
+            // Never in a job step: its recorded turns must stay as sent.
             if !compacted_now
+                && job.is_none()
                 && rounds_since_clear >= harness.context.clearing.every_rounds as usize
                 && crate::context_window::clear_old_results_keeping(
                     &mut messages,
@@ -759,7 +761,10 @@ async fn run_react_loop(
             if let Some(j) = job.as_ref() {
                 inf_req.context_hint = Some(crate::job_mode::hint(&j.step.id));
             }
-            let resample_req = (harness.adapter.resample_on_invalid > 0).then(|| inf_req.clone());
+            // A resample carries its own hint, which would lose the job step id: no resample in a
+            // job step.
+            let resample_req =
+                (harness.adapter.resample_on_invalid > 0 && job.is_none()).then(|| inf_req.clone());
 
             // Call broker for inference stream. The model call is charged to the round.
             let start_infer = std::time::Instant::now();
@@ -1065,6 +1070,20 @@ async fn run_react_loop(
                     }
                 }
 
+                // A job step never finishes the whole task: the call is answered and not run.
+                if tool_name == skills::TASK_COMPLETE_TOOL_NAME && job.is_some() {
+                    messages.push(ChatMessage {
+                        role: "tool".to_string(),
+                        content: "Not run: this request is one step of the plan. Mark the step \
+                                  completed with todo_write and reply with one result line."
+                            .to_string(),
+                        tool_calls: vec![],
+                        tool_call_id: tc.id.clone(),
+                        images: Vec::new(),
+                        tool_references: Vec::new(),
+                    });
+                    continue;
+                }
                 if tool_name == skills::TASK_COMPLETE_TOOL_NAME
                     && termination == Termination::ExplicitClaim
                 {
@@ -2014,6 +2033,18 @@ async fn run_react_loop(
         }
     }
 
+    // The cap ran out inside a job step: a step's reply is never the task's answer.
+    if let Some(j) = job.as_ref() {
+        return Ok(fail_task(
+            lease,
+            8,
+            format!(
+                "the iteration limit was reached in job mode at step {}",
+                vam_spec::compaction::cap_str(&j.step.id, 64)
+            ),
+            Some(total_tokens),
+        ));
+    }
     // The iteration cap is exhausted. Ask once more, then commit. The host
     // records FAILED when the playbook is still incomplete.
     match decide_playbook_finish(

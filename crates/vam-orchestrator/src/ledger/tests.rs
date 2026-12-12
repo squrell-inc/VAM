@@ -230,3 +230,49 @@ fn seconds_become_milliseconds() {
     assert_eq!(millis(1_700_000_000), 1_700_000_000_000);
     assert_eq!(millis(1_700_000_000_123), 1_700_000_000_123);
 }
+
+#[test]
+fn a_model_chosen_call_id_reaches_the_ledger_only_as_a_plain_id() {
+    let store = store();
+    seed(&store, false);
+    store
+        .connection
+        .lock()
+        .unwrap()
+        .execute(
+            "INSERT INTO effect_journal (run_id, call_id, tool, adapter, class, state,
+               idempotency_key, args_digest, result_digest, detail, created_at, updated_at)
+             VALUES (?1, 'Ask Priya about invoices', 'send_email', 'mcp', 'non_idempotent',
+               'confirmed', 'k2', 'sha256:a', 'sha256:r', '', 1700000008, 1700000008)",
+            [RUN],
+        )
+        .unwrap();
+    let ledger = store.work_ledger(RUN).unwrap();
+    let keys: Vec<_> = ledger
+        .items
+        .iter()
+        .filter(|i| i.kind == "effect")
+        .map(|i| i.reference.key.clone())
+        .collect();
+    assert!(keys.contains(&format!("{RUN}:call-1")), "{keys:?}");
+    assert!(!keys.iter().any(|k| k.contains("Priya")), "{keys:?}");
+}
+
+#[test]
+fn an_unreadable_receipt_document_marks_the_ledger_partial() {
+    let store = store();
+    // Receipts are insert-only: a second generation carries the unreadable document.
+    store
+        .connection
+        .lock()
+        .unwrap()
+        .execute(
+            "INSERT INTO run_receipts (run_id, generation, document, digest, key_id, created_at)
+             VALUES (?1, 1, 'not json', 'sha256:receipt', 'key-1', 1700000007)",
+            [RUN],
+        )
+        .unwrap();
+    let ledger = store.work_ledger(RUN).unwrap();
+    assert!(ledger.partial);
+    assert!(ledger.items.iter().any(|i| i.kind == "receipt"));
+}

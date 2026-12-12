@@ -160,3 +160,4 @@ marker absent). No model cost (mock provider), `needs: process`.
 | 2026-12-11 | LV-R6, LV-R11 | A | orchestrator | LV1 wave | The evidence route is not in `docs/api/openapi.yaml`; documented on the docs page `security/run-receipt.md` instead. |
 | 2026-12-11 | LV-R3, LV-R8 | A | orchestrator | LV1 wave | Spec review: step ids, assignee names and verdicts could carry model text, now kept out; an unreadable row (not only a whole source) is left out and marks the ledger partial. |
 | 2026-12-11 | Scenarios | A | orchestrator | LV1 wave | Scenario 1 proves `step`, `decision`, `receipt` (denial by unit test); scenario 2 checks `ledger.json` only. |
+| 2026-12-12 | LV-R3, LV-R8 | A | coordinator | release review | Effect keys pass the model-chosen call id through the plain-id rule; an unreadable stored receipt document keeps the receipt item and marks the ledger partial. |
