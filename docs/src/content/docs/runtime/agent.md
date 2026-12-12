@@ -8,6 +8,8 @@ proves:
   - repeated-identical-call-is-caught-and-observed
   - todo-is-recited-each-turn-when-enabled
   - the-host-plan-note-reaches-the-model-when-the-switch-is-on
+  - a-long-plan-runs-step-by-step-in-job-mode
+  - a-job-step-that-fails-twice-falls-back
   - compaction-keeps-an-early-correction
   - follow-up-after-compaction
   - invalid-call-is-resampled-once-before-a-typed-error
@@ -81,6 +83,7 @@ a model ([Inference](/runtime/inference/)); the catalog never applies it on its 
 | `loop.detect` | `Detector` (`src/loop_detect.rs:45`) warns after five identical calls and stops on the next; trips on three alternating cycles and on three identical errors | `repeated-identical-call-is-caught-and-observed` |
 | `context.reciteTodo` | the todo list is repeated to the model each turn | `todo-is-recited-each-turn-when-enabled` |
 | `context.ledgerNote` | vamd adds the thread's board (steps, states, assignees, background jobs ready for review) as a note to each main request; never stored, after the cache mark; the guest's own recitation is then off | `the-host-plan-note-reaches-the-model-when-the-switch-is-on` |
+| `loop.jobMode`, `loop.jobMinSteps` | `long` (default `off`): after a tool round, once the todo list holds `jobMinSteps` (2 to 20, default 4) open steps assigned to the agent itself, each step runs as a fresh request: the system messages, the task's first message, the plan and "Do step <id> only", then only that step's turns. No `memory` tool and no host note in those requests; vamd records them on the thread log lane `job:<id>` and counts them under the model role `job`. A completed step moves to the next; when none is left, one message of step results returns to the main transcript. A step that ends twice without being completed, or a failed job request, ends job mode with a message naming the step. Once per task; a resumed run goes back to the main transcript | `a-long-plan-runs-step-by-step-in-job-mode`, `a-job-step-that-fails-twice-falls-back` |
 | `calls.repairBudget` | this many invalid calls in a row to one tool fail the task; 0 means unlimited. Refused `choose_route` picks never count toward it | `agent.rs:734`; not proved |
 | `adapter.resampleOnInvalid` | one resample at a higher temperature for an invalid call, labelled `resample` (`src/resample.rs:26`). Refused `choose_route` picks are never resampled or counted | `invalid-call-is-resampled-once-before-a-typed-error` |
 | `tools.examples` | one `Example:` line on each built-in tool description | `tool-descriptions-carry-one-example-when-enabled` |

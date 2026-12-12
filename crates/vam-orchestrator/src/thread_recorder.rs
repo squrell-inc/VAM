@@ -207,8 +207,11 @@ pub struct ThreadRecorder {
     stable: Mutex<HashMap<u64, bool>>,
     /// Verified summary exchanges awaiting their response, by exchange id.
     summaries: Mutex<HashMap<u64, SummaryPending>>,
-    /// Advisor and judge exchanges awaiting their response: `exchange_id -> (lane, round)`.
-    sides: Mutex<HashMap<u64, (&'static str, u64)>>,
+    /// Advisor, judge and job exchanges awaiting their response: `exchange_id -> (lane, round)`.
+    sides: Mutex<HashMap<u64, (String, u64)>>,
+    /// Job lanes (LV-R25): how many of a step's messages its lane already holds, so each request
+    /// adds only its new turns.
+    jobs: Mutex<HashMap<String, usize>>,
     round: AtomicU64,
     sealed: AtomicBool,
     /// The user stopped a task parked on an approval: the calls it never ran are answered
@@ -237,6 +240,14 @@ impl std::fmt::Debug for ThreadRecorder {
             .field("session_id", &self.session_id)
             .finish_non_exhaustive()
     }
+}
+
+/// The thread log lane of a job mode step starts with this (LV-R25).
+const JOB_LANE_PREFIX: &str = "job:";
+
+/// `job:<id>`, the id made plain as on the ledger (LV-R3), so no model text names a lane.
+fn job_lane_name(step: &str) -> String {
+    format!("{JOB_LANE_PREFIX}{}", crate::ledger::plain_id(step))
 }
 
 fn to_wire(m: &vam_spec::v1::ChatMessage) -> WireMessage {
@@ -471,6 +482,7 @@ impl ThreadRecorder {
             stable: Mutex::new(HashMap::new()),
             summaries: Mutex::new(HashMap::new()),
             sides: Mutex::new(HashMap::new()),
+            jobs: Mutex::new(HashMap::new()),
             round: AtomicU64::new(0),
             sealed: AtomicBool::new(false),
             user_stop: AtomicBool::new(false),
@@ -1408,15 +1420,84 @@ impl ThreadRecorder {
         }
     }
 
-    /// The side lane a request declares, when its label is the advisor or judge lane.
+    /// The side lane a request declares, when its label is the advisor, judge or job lane.
     fn side_lane_of(req: &ExchangeRequest) -> Option<ExchangeLane> {
         let lane = req.context_hint.as_ref()?.lane;
         if lane == vam_spec::v1::context_hint::Lane::Advisor as i32 {
             Some(ExchangeLane::Advisor)
         } else if lane == vam_spec::v1::context_hint::Lane::Judge as i32 {
             Some(ExchangeLane::Judge)
+        } else if lane == vam_spec::v1::context_hint::Lane::Job as i32 {
+            Some(ExchangeLane::Job)
         } else {
             None
+        }
+    }
+
+    /// Records a job mode step request (LV-R25) on the lane `job:<id>` with parent `main`: only
+    /// the turns the lane does not hold yet; a request that does not extend the lane (the step
+    /// started again) is recorded whole. System messages are not copied (the main lane holds
+    /// them). The main lane is untouched. A request with no step id, or offering the `memory`
+    /// tool (LV-R26), is not recognised and answered `Main`.
+    async fn record_job_request(
+        &self,
+        scope: &RecorderScope,
+        st: &mut State,
+        req: &ExchangeRequest,
+    ) -> Result<ExchangeLane, ExchangeRefusal> {
+        let step = req
+            .context_hint
+            .as_ref()
+            .map(|h| h.reason.trim())
+            .unwrap_or("");
+        if step.is_empty() || req.tools.iter().any(|t| t.name == "memory") {
+            return Ok(ExchangeLane::Main);
+        }
+        let lane_name = job_lane_name(step);
+        let turns: Vec<&vam_spec::v1::ChatMessage> =
+            req.messages.iter().filter(|m| m.role != "system").collect();
+        let held = self
+            .jobs
+            .lock()
+            .ok()
+            .and_then(|m| m.get(&lane_name).copied())
+            .unwrap_or(0);
+        let from = if held < turns.len() { held } else { 0 };
+        let round = self.round.load(Ordering::Relaxed);
+        let batch: Vec<NewRecord> = turns[from..]
+            .iter()
+            .map(|m| {
+                let mut rec = Self::record(
+                    scope,
+                    kind::MESSAGE,
+                    "broker",
+                    round,
+                    message_body(&LogMessage::from_wire(&to_wire(m)), None),
+                );
+                rec.lane = lane_name.clone();
+                rec.parent_lane = Some(MAIN_LANE.to_string());
+                rec
+            })
+            .collect();
+        match self.append(scope, batch).await {
+            Ok(receipt) => {
+                st.head = Some(receipt.head);
+                if let Ok(mut map) = self.jobs.lock() {
+                    map.insert(lane_name.clone(), turns.len());
+                }
+                if let Ok(mut map) = self.sides.lock() {
+                    map.insert(req.exchange_id, (lane_name, round));
+                }
+                Ok(ExchangeLane::Job)
+            }
+            Err(ThreadLogError::QuotaExceeded {
+                scope: which,
+                limit,
+                used,
+            }) => Err(self
+                .note_quota(scope, st, which.as_str(), limit, used)
+                .await),
+            Err(_) => Ok(ExchangeLane::Main),
         }
     }
 
@@ -1431,6 +1512,9 @@ impl ThreadRecorder {
         req: &ExchangeRequest,
         side: ExchangeLane,
     ) -> Result<ExchangeLane, ExchangeRefusal> {
+        if side == ExchangeLane::Job {
+            return self.record_job_request(scope, st, req).await;
+        }
         let (prompt, lane_name) = match side {
             ExchangeLane::Advisor => (
                 vam_spec::judge_advisor::ADVISOR_PROMPT,
@@ -1471,7 +1555,7 @@ impl ThreadRecorder {
             Ok(receipt) => {
                 st.head = Some(receipt.head);
                 if let Ok(mut map) = self.sides.lock() {
-                    map.insert(req.exchange_id, (lane_name, round));
+                    map.insert(req.exchange_id, (lane_name.to_string(), round));
                 }
                 Ok(side)
             }
@@ -1487,19 +1571,28 @@ impl ThreadRecorder {
         }
     }
 
-    /// Records an advisor or judge reply on its own lane. The main lane is untouched.
+    /// Records an advisor, judge or job reply on its own lane. The main lane is untouched. A job
+    /// reply keeps its tool calls, and counts as a turn its lane holds.
     async fn record_side_response(
         &self,
         scope: &RecorderScope,
         st: &mut State,
         resp: &ExchangeResponse,
-        lane_name: &'static str,
+        lane_name: &str,
         round: u64,
     ) {
+        let is_job = lane_name.starts_with(JOB_LANE_PREFIX);
         let wire = WireMessage {
             role: "assistant".to_string(),
             content: resp.text.clone(),
-            tool_calls: Vec::new(),
+            tool_calls: if is_job {
+                resp.tool_calls
+                    .iter()
+                    .map(|c| (c.id.clone(), c.name.clone(), c.arguments.clone()))
+                    .collect()
+            } else {
+                Vec::new()
+            },
             tool_call_id: String::new(),
             images: Vec::new(),
             tool_references: Vec::new(),
@@ -1515,6 +1608,11 @@ impl ThreadRecorder {
         rec.parent_lane = Some(MAIN_LANE.to_string());
         if let Ok(receipt) = self.append(scope, vec![rec]).await {
             st.head = Some(receipt.head);
+            if is_job {
+                if let Ok(mut map) = self.jobs.lock() {
+                    *map.entry(lane_name.to_string()).or_insert(0) += 1;
+                }
+            }
         }
     }
 
@@ -1900,7 +1998,7 @@ impl ThreadRecorder {
             .ok()
             .and_then(|mut m| m.remove(&resp.exchange_id));
         if let Some((lane_name, side_round)) = side {
-            self.record_side_response(&scope, &mut st, &resp, lane_name, side_round)
+            self.record_side_response(&scope, &mut st, &resp, &lane_name, side_round)
                 .await;
             return;
         }
