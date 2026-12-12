@@ -17,6 +17,8 @@ pub const RESULT_LINE_BYTES: usize = 200;
 pub const MISSES_BEFORE_FALLBACK: u32 = 2;
 /// The tool job requests never offer (LV-R26).
 pub const MEMORY_TOOL: &str = "memory";
+/// Finishing the whole task is never a step's call.
+pub const TASK_COMPLETE_TOOL: &str = "task_complete";
 
 const TODO_FILE: &str = ".vam/agent/todos.json";
 
@@ -136,12 +138,13 @@ pub fn opening(
         .take_while(|m| m.role == "system")
         .cloned()
         .collect();
-    let task = main
+    // The task's own message; after a compaction moved it into a summary, the instruction.
+    match main
         .iter()
         .find(|m| m.role == "user" && m.content == instruction)
-        .or_else(|| main.iter().find(|m| m.role == "user"));
-    if let Some(task) = task {
-        out.push(task.clone());
+    {
+        Some(task) => out.push(task.clone()),
+        None => out.push(user(instruction.to_string())),
     }
     out.push(user(format!(
         "Plan:\n{}\n\nDo step {} only: {}. When it is done, mark it completed with todo_write \
@@ -182,11 +185,12 @@ pub fn hint(step_id: &str) -> ContextHint {
     }
 }
 
-/// The tools a job request offers: the main request's, without `memory` (LV-R26).
+/// The tools a job request offers: the main request's, without `memory` (LV-R26) and without
+/// `task_complete` (a step never finishes the whole task).
 pub fn tools(request_tools: &[vam_spec::v1::ToolSpec]) -> Vec<vam_spec::v1::ToolSpec> {
     request_tools
         .iter()
-        .filter(|t| t.name != MEMORY_TOOL)
+        .filter(|t| t.name != MEMORY_TOOL && t.name != TASK_COMPLETE_TOOL)
         .cloned()
         .collect()
 }
@@ -259,7 +263,12 @@ mod tests {
             name: name.into(),
             ..Default::default()
         };
-        let kept = tools(&[spec("read_file"), spec(MEMORY_TOOL), spec("todo_write")]);
+        let kept = tools(&[
+            spec("read_file"),
+            spec(MEMORY_TOOL),
+            spec(TASK_COMPLETE_TOOL),
+            spec("todo_write"),
+        ]);
         let names: Vec<_> = kept.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(names, vec!["read_file", "todo_write"]);
     }

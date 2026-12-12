@@ -104,3 +104,4 @@ No model cost (mock provider), `needs: process`.
 | Date | Requirement | Class | Approved by | PR | Note |
 |---|---|---|---|---|---|
 | 2026-12-11 | LV-R16 | A | orchestrator | LV2 wave | Step content and assignee are folded to one line (whitespace collapsed); the assignee is cut to 64 bytes; a job with no step reads `Waiting: a background job is ready for review`. |
+| 2026-12-12 | LV-R13 | A | coordinator | release review | The recorded overrides follow the forced `reciteTodo: false`: it is an override only when the profile's value differs. |

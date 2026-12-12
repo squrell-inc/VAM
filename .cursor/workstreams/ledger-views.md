@@ -35,6 +35,8 @@ memory pushed by the host (N6), any default turned on without a benchmark row, A
 ## Follow-ups
 
 - Job requests on the helper role's model; `jobMode {steps, fellBackAt}` receipt block; resume a job step after a crash (LV3 short of design).
+- Job mode and approvals: a job step that needs an approval fails the run clearly (the suspend tail is checked against the main lane); make suspend lane-aware or leave job mode first.
+- Job lane completeness: the last tool results of a step completed in a tool round, and a failed job reply append noted as a gap.
 - Paid benchmark rows for `context.ledgerNote` and `loop.jobMode` on Roshan's Mac before any default.
 - Full-text training export (H5, opt-in).
 

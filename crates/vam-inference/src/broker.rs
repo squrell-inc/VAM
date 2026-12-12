@@ -1553,10 +1553,12 @@ impl InferenceBrokerServer {
             }
         };
         // A failed advisor or judge call still counts on the receipt (JA-R20, JA-R28).
+        // A failed job step call counts too (LV-R27).
         let side_failed = |entry: &crate::catalog::ModelCatalogEntry| {
             let role = match side_lane {
                 Some(ExchangeLane::Advisor) => ROLE_ADVISOR,
                 Some(ExchangeLane::Judge) => ROLE_JUDGE,
+                _ if host_lane == ExchangeLane::Job => ROLE_JOB,
                 _ => return,
             };
             if let Some(cb) = roles.as_ref().and_then(|r| r.on_failure.as_ref()) {
