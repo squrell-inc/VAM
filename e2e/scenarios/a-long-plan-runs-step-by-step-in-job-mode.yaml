@@ -36,8 +36,6 @@ mock:
     reply: { toolCall: { name: todo_write, args: { todos: [ { id: "1", content: "alpha-chore", status: completed } ] } } }
   - when: { step: go, contains: "Do step 1 only" }
     reply: { toolCall: { name: write_file, args: { path: alpha.txt, content: "alpha" } } }
-  - when: { step: go, contains: "Job mode stopped" }
-    reply: { text: fell back }
   - when: { step: go }
     reply: { toolCall: { name: todo_write, args: { todos: [ { id: "1", content: "alpha-chore", status: pending }, { id: "2", content: "beta-chore", status: pending } ] } } }
 status: active

@@ -1448,6 +1448,22 @@ impl InferenceBrokerServer {
                 host_lane = lane;
             }
         }
+        // A job step label the host did not record on its job lane is refused (LV-R25): served
+        // unrecorded, its reply would land on the main lane.
+        let job_hint = req
+            .context_hint
+            .as_ref()
+            .is_some_and(|h| h.lane == vam_spec::v1::context_hint::Lane::Job as i32);
+        if job_hint && host_lane != ExchangeLane::Job {
+            Self::send_error(
+                correlation_id,
+                VamErrorCode::PermissionDenied,
+                "the host did not recognise this job step request",
+                &tx,
+            )
+            .await;
+            return Ok(());
+        }
         // An advisor or judge call is served only when the host itself recognised it (JA-R17,
         // JA-R24); with no observer nothing is recognised.
         if let Some(lane) = side_lane {
@@ -1508,11 +1524,7 @@ impl InferenceBrokerServer {
         // 5e. The host plan note (ledger views LV2, LV-R14..R18): only on a main exchange the
         // observer has already seen, so it is never recorded; in the recitation shape on the note
         // lane, so the moving cache mark sits before it. A failed render sends the request as is.
-        // A job step request never gets it, recognised or not: it carries the plan (LV-R26).
-        let job_hint = req
-            .context_hint
-            .as_ref()
-            .is_some_and(|h| h.lane == vam_spec::v1::context_hint::Lane::Job as i32);
+        // A job step request never gets it: it carries the plan (LV-R26).
         if host_lane == ExchangeLane::Main
             && side_lane.is_none()
             && !job_hint
@@ -3136,6 +3148,42 @@ data: [DONE]\n\n";
             rig.extras.lock().unwrap()[0].role.as_deref(),
             Some(ROLE_JOB)
         );
+    }
+
+    #[tokio::test]
+    async fn a_job_label_the_host_did_not_record_is_refused() {
+        let mut request = role_request(FIRST, false);
+        request.context_hint = Some(vam_spec::v1::ContextHint {
+            lane: vam_spec::v1::context_hint::Lane::Job as i32,
+            reason: "1".into(),
+            ..Default::default()
+        });
+        // The observer answers Main: the label was not recognised, so nothing is served.
+        let (text, error, _, _) = role_run(
+            r#"{"text": "from the helper"}"#,
+            Some(plan_with_helper()),
+            Some(ExchangeLane::Main),
+            request.clone(),
+        )
+        .await;
+        let error = error.expect("refused");
+        assert!(
+            error.message.contains("did not recognise this job step"),
+            "{}",
+            error.message
+        );
+        assert!(text.is_empty());
+        // Recognised, it is served.
+        let (text, error, role, _) = role_run(
+            r#"{"text": "from the helper"}"#,
+            Some(plan_with_helper()),
+            Some(ExchangeLane::Job),
+            request,
+        )
+        .await;
+        assert!(error.is_none(), "{error:?}");
+        assert_eq!(text, "from the main model");
+        assert_eq!(role.as_deref(), Some(ROLE_JOB));
     }
 
     #[tokio::test]
