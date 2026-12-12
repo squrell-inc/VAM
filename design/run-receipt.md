@@ -160,7 +160,7 @@ conventions of `RunStatus`. The exact schema is open question 1.
 | Effects | none | effect journal (E10 Phase 4) |
 | Spend | run-level metering (H1) | estimated cost from the catalog price, if present |
 | Signing | `vam-security` Ed25519 signs approval claims | signing the receipt; node key id in the document |
-| Export and verify | `vam evidence export` / `verify` | receipt inside the evidence pack; `vam receipt verify` as the public name |
+| Export and verify | `vam evidence export` / `verify` | receipt inside the evidence pack; `vam receipt verify` as the public name; the pack also carries `ledger.json`, the run's work ledger (ids, states, digests, no text; `design/ledger-views.md` LV1) |
 | Renderers | CLI markdown step receipt | canonical JSON; app view; notify short form |
 
 ## 3. Phases

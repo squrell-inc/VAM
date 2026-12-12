@@ -140,8 +140,10 @@ rest of the host tier; a receipt issued before this field existed has no
 the roles dropped at run start. When the run asked its advisor, `advisorCalls` counts the calls (made
 or failed) and `advisorTriggers` lists why, once each: `loop_warning`, `repair` or `judge_fail`. When
 it asked the judge, `judgeCalls` counts the calls and `judgeVerdict` is vamd's own reading of the
-replies: `pass`, `fail_then_pass`, `fail` or `error`. Each key is absent when the run made no such call.
-`receipt.model[]` shows the advisor and the judge as their own rows, with role `advisor` or `judge`.
+replies: `pass`, `fail_then_pass`, `fail` or `error`. When the run used job mode (`loop.jobMode: long`),
+`jobCalls` counts its step calls. Each key is absent when the run made no such call.
+`receipt.model[]` shows the advisor, the judge and job steps as their own rows, with role `advisor`,
+`judge` or `job`.
 
 ## The triage line
 
@@ -229,6 +231,16 @@ trajectory digest match the pack, and that the attestation was signed by the
 same node key. Attestations signed before the node key was introduced are
 reported as "unverifiable" and do not fail the pack, and packs without a receipt
 still verify.
+
+The pack also carries `ledger.json`, the run's work ledger: one item per route
+pick, plan step, Cedar decision, denial, journaled effect, gap note, background
+job, suspend and receipt, in time order. Each item names its source table and
+row key, its state and time, a few fixed facts (tool name, effect class, reason
+code) and digests, never message, step or tool text; a plan step carries the
+sha256 of its words. It is built from the rows when the pack is exported, so a
+row removed by Space erase is gone from it too. `vam evidence verify` checks its
+hash when present, and packs without it still verify. `"partial": true` means a
+source could not be read or the run passed 10,000 items.
 
 ## Node signing keys
 

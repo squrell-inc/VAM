@@ -207,6 +207,11 @@ pub struct Context {
     /// so the base digest does not move and an older guest still reads the record.
     #[serde(skip_serializing_if = "is_false")]
     pub capability_map: bool,
+    /// Host plan note (ledger views LV2): vamd's inference broker adds the thread's board as a
+    /// note to each main request, and the guest's own recitation is stored off (LV-R13). Off by
+    /// default; left out of the record while off, so the base digest does not move.
+    #[serde(skip_serializing_if = "is_false")]
+    pub ledger_note: bool,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -228,6 +233,7 @@ impl Default for Context {
             reminders: true,
             recall_from_log: true,
             capability_map: false,
+            ledger_note: false,
         }
     }
 }
@@ -282,6 +288,31 @@ pub struct Loop {
     /// record while off, so the `base` digest and older guests' reading of the record do not move.
     #[serde(skip_serializing_if = "is_false")]
     pub triage: bool,
+    /// Job mode (ledger views LV3): `off`, or `long` to run each of a long plan's own steps as a
+    /// fresh context. Left out of the record while off.
+    #[serde(skip_serializing_if = "is_job_mode_off")]
+    pub job_mode: String,
+    /// How many open own steps start job mode (LV-R21). Left out of the record at its default.
+    #[serde(skip_serializing_if = "is_default_job_min_steps")]
+    pub job_min_steps: u32,
+}
+
+/// `loop.jobMinSteps` when not set (LV-R20).
+pub const JOB_MIN_STEPS_DEFAULT: u32 = 4;
+
+fn is_job_mode_off(v: &str) -> bool {
+    v == "off"
+}
+
+fn is_default_job_min_steps(v: &u32) -> bool {
+    *v == JOB_MIN_STEPS_DEFAULT
+}
+
+impl Loop {
+    /// True when job mode is on (`loop.jobMode: long`).
+    pub fn job_mode_on(&self) -> bool {
+        self.job_mode == "long"
+    }
 }
 
 impl Default for Loop {
@@ -297,6 +328,8 @@ impl Default for Loop {
             reset_at_tokens: 0,
             helper: "off".into(),
             triage: false,
+            job_mode: "off".into(),
+            job_min_steps: JOB_MIN_STEPS_DEFAULT,
         }
     }
 }
@@ -417,6 +450,8 @@ fn rule_for(path: &str) -> Rule {
         | "context.recallFromLog"
         // Built in GN3: with it on, vamd stamps a capability map in the per-run block.
         | "context.capabilityMap"
+        // Built in ledger views LV2: with it on, vamd adds the board note to main requests.
+        | "context.ledgerNote"
         // Built in AR-3.9: with it on, the agent is offered `show`.
         | "human.jig"
         // Built in self-aware S3: with it on, the agent is offered `propose_change`.
@@ -431,6 +466,9 @@ fn rule_for(path: &str) -> Rule {
         // Built in triage TR1: with it on, the model is offered `choose_route`.
         | "loop.triage" => Rule::Free,
         "tools.examples" => Rule::Free,
+        // Built in ledger views LV3: job mode for long plans (bench only, A2).
+        "loop.jobMode" => Rule::OneOf(&["off", "long"], "off or long"),
+        "loop.jobMinSteps" => Rule::Range(2, 20),
         // Built in GN4: with it on, the agent is offered `note_gap`.
         "tools.noteGap" => Rule::Free,
         // Built in tool search TS1: with it on, 10+ MCP connection tools are held back and found with `find_tools`.
@@ -575,6 +613,9 @@ impl Harness {
             context
                 .entry("capabilityMap")
                 .or_insert(Value::Bool(chosen_harness.context.capability_map));
+            context
+                .entry("ledgerNote")
+                .or_insert(Value::Bool(chosen_harness.context.ledger_note));
         }
         if let Some(Value::Object(tools)) = base.get_mut("tools") {
             tools
@@ -585,12 +626,41 @@ impl Harness {
             loop_
                 .entry("triage")
                 .or_insert(Value::Bool(chosen_harness.loop_.triage));
+            loop_
+                .entry("jobMode")
+                .or_insert(Value::String(chosen_harness.loop_.job_mode.clone()));
+            loop_
+                .entry("jobMinSteps")
+                .or_insert(Value::from(chosen_harness.loop_.job_min_steps));
         }
         let mut merged = base.clone();
         let mut changed = Map::new();
         walk(given, &base, &mut merged, &mut changed, "")?;
-        let harness: Harness =
+        let mut harness: Harness =
             serde_json::from_value(merged).map_err(|e| HarnessError::Record(e.to_string()))?;
+        // One note only: with the host note on, the guest's recitation is stored off (LV-R13).
+        // The recorded overrides follow: `reciteTodo` is an override only when it differs from
+        // the profile's value.
+        if harness.context.ledger_note {
+            harness.context.recite_todo = false;
+            if let Some(Value::Object(context)) = changed.get_mut("context") {
+                context.remove("reciteTodo");
+            }
+            if chosen_harness.context.recite_todo {
+                let context = changed
+                    .entry("context")
+                    .or_insert_with(|| Value::Object(Map::new()));
+                if let Value::Object(context) = context {
+                    context.insert("reciteTodo".into(), Value::Bool(false));
+                }
+            }
+            if changed
+                .get("context")
+                .is_some_and(|c| c.as_object().is_some_and(Map::is_empty))
+            {
+                changed.remove("context");
+            }
+        }
         Ok(Resolved {
             profile: chosen.name,
             version: chosen.version,
@@ -1299,6 +1369,42 @@ mod tests {
         assert_eq!(rec["switches"]["context"]["capabilityMap"], true);
         assert_eq!(rec["overrides"]["context"]["capabilityMap"], true);
         assert_ne!(rec["digest"], off["digest"]);
+    }
+
+    #[test]
+    fn job_mode_is_off_and_left_out_by_default() {
+        let off = resolve(json!({})).unwrap();
+        assert!(!off.harness.loop_.job_mode_on());
+        assert_eq!(off.harness.loop_.job_min_steps, JOB_MIN_STEPS_DEFAULT);
+        let rec = Harness::record(&off).unwrap();
+        assert!(rec["switches"]["loop"].get("jobMode").is_none());
+        assert!(rec["switches"]["loop"].get("jobMinSteps").is_none());
+        let on = resolve(json!({"loop": {"jobMode": "long", "jobMinSteps": 2}})).unwrap();
+        assert!(on.harness.loop_.job_mode_on());
+        assert_eq!(on.harness.loop_.job_min_steps, 2);
+        let rec = Harness::record(&on).unwrap();
+        assert_eq!(rec["switches"]["loop"]["jobMode"], "long");
+        assert_eq!(rec["switches"]["loop"]["jobMinSteps"], 2);
+        assert!(resolve(json!({"loop": {"jobMode": "short"}})).is_err());
+        assert!(resolve(json!({"loop": {"jobMinSteps": 1}})).is_err());
+        assert!(resolve(json!({"loop": {"jobMinSteps": 21}})).is_err());
+    }
+
+    #[test]
+    fn ledger_note_is_off_and_left_out_by_default() {
+        let off = resolve(json!({})).unwrap();
+        assert!(!off.harness.context.ledger_note);
+        let rec = Harness::record(&off).unwrap();
+        assert!(rec["switches"]["context"].get("ledgerNote").is_none());
+        let on = resolve(json!({"context": {"ledgerNote": true, "reciteTodo": true}})).unwrap();
+        // The recorded overrides match the stored switches: recitation is not an override here.
+        assert!(on.overrides["context"].get("reciteTodo").is_none());
+        assert_eq!(on.overrides["context"]["ledgerNote"], true);
+        assert!(on.harness.context.ledger_note);
+        assert!(!on.harness.context.recite_todo, "one note only (LV-R13)");
+        let rec = Harness::record(&on).unwrap();
+        assert_eq!(rec["switches"]["context"]["ledgerNote"], true);
+        assert_eq!(rec["switches"]["context"]["reciteTodo"], false);
     }
 
     #[test]

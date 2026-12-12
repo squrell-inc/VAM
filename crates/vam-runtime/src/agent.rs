@@ -593,6 +593,13 @@ async fn run_react_loop(
         .filter(|id| approved_call_id.as_deref() != Some(id.as_str()))
         .collect();
     let mut forced_compaction: Option<&'static str> = None;
+    // Job mode (LV3, `loop.jobMode: long`): the step being run, and whether this task already
+    // ran its steps (job mode starts once per task).
+    let mut job: Option<crate::job_mode::Job> = None;
+    let mut job_ran = false;
+    // The round in which job mode last ended: if it was the last round, the main transcript never
+    // got a turn after the step results and no answer exists.
+    let mut job_left_at: Option<usize> = None;
     let mut limit_retry_used = false;
     let mut image_retry_used = false;
 
@@ -626,7 +633,13 @@ async fn run_react_loop(
             // Steers: everything the user sent since the last boundary arrives as one
             // user message, after the previous round's turn commit and before the
             // compaction check. An empty inbox changes nothing.
-            if let Some(text) = inbox.take(lease).await {
+            // In job mode a steer waits for the main transcript, where it belongs.
+            let steer = if job.is_some() {
+                None
+            } else {
+                inbox.take(lease).await
+            };
+            if let Some(text) = steer {
                 review
                     .steers
                     .push(vam_spec::compaction::cap_str(&text, 2 * 1024));
@@ -642,8 +655,15 @@ async fn run_react_loop(
                     .iter()
                     .map(prost::Message::encoded_len)
                     .sum::<usize>();
-            let trigger = forced_compaction.take().or_else(|| {
-                if compaction_backoff == 0 {
+            // A job step's context is small and is not the recorded main context: never compacted
+            // (a provider limit ends job mode instead, LV-R24).
+            let trigger = if job.is_some() {
+                None
+            } else {
+                forced_compaction.take()
+            }
+            .or_else(|| {
+                if compaction_backoff == 0 && job.is_none() {
                     crate::compaction::decide(
                         &usage_tracker.estimate(&messages, fixed_bytes),
                         context_window,
@@ -699,7 +719,9 @@ async fn run_react_loop(
             // Batched clearing of old tool results: rarely, never per round, never on
             // a compaction round, and only after the kept tail of a compaction.
             rounds_since_clear += 1;
+            // Never in a job step: its recorded turns must stay as sent.
             if !compacted_now
+                && job.is_none()
                 && rounds_since_clear >= harness.context.clearing.every_rounds as usize
                 && crate::context_window::clear_old_results_keeping(
                     &mut messages,
@@ -725,17 +747,27 @@ async fn run_react_loop(
                 .context
                 .recite_todo
                 .then(|| read_todo_plan(&ws_root))
-                .flatten();
+                .flatten()
+                .filter(|_| job.is_none());
             // TS2: held-back tools ride in the request marked deferred; the list is the same
             // every round unless compaction dropped a loaded tool's last reference.
-            let request_tools = tool_search.request_tools(&tools_view, &messages);
-            let inf_req = build_inference_request(
+            let mut request_tools = tool_search.request_tools(&tools_view, &messages);
+            if job.is_some() {
+                request_tools = crate::job_mode::tools(&request_tools);
+            }
+            let mut inf_req = build_inference_request(
                 &model_pref,
                 &messages,
                 &request_tools,
                 recitation.as_deref(),
             );
-            let resample_req = (harness.adapter.resample_on_invalid > 0).then(|| inf_req.clone());
+            if let Some(j) = job.as_ref() {
+                inf_req.context_hint = Some(crate::job_mode::hint(&j.step.id));
+            }
+            // A resample carries its own hint, which would lose the job step id: no resample in a
+            // job step.
+            let resample_req =
+                (harness.adapter.resample_on_invalid > 0 && job.is_none()).then(|| inf_req.clone());
 
             // Call broker for inference stream. The model call is charged to the round.
             let start_infer = std::time::Instant::now();
@@ -771,6 +803,20 @@ async fn run_react_loop(
                 };
                 let chunk = chunk_res?;
                 if let Some(err) = chunk.error {
+                    // A failed job request ends job mode; the main loop goes on (LV-R24).
+                    if let Some(j) = job.take() {
+                        tracing::warn!(
+                            "job mode ended: step {} failed: {}",
+                            j.step.id,
+                            err.message
+                        );
+                        let back = crate::job_mode::fallback_message(&j.results, &j.step.id);
+                        leave_job(j, back, &mut messages, &system_prompt);
+                        job_left_at = Some(iteration);
+                        clear_floor = messages.len();
+                        usage_tracker.reset();
+                        continue 'rounds;
+                    }
                     // The provider says the prompt does not fit: compact once and
                     // ask again once.
                     if err.message.starts_with(crate::compaction::CONTEXT_TOO_LONG)
@@ -1028,6 +1074,20 @@ async fn run_react_loop(
                     }
                 }
 
+                // A job step never finishes the whole task: the call is answered and not run.
+                if tool_name == skills::TASK_COMPLETE_TOOL_NAME && job.is_some() {
+                    messages.push(ChatMessage {
+                        role: "tool".to_string(),
+                        content: "Not run: this request is one step of the plan. Mark the step \
+                                  completed with todo_write and reply with one result line."
+                            .to_string(),
+                        tool_calls: vec![],
+                        tool_call_id: tc.id.clone(),
+                        images: Vec::new(),
+                        tool_references: Vec::new(),
+                    });
+                    continue;
+                }
                 if tool_name == skills::TASK_COMPLETE_TOOL_NAME
                     && termination == Termination::ExplicitClaim
                 {
@@ -1707,7 +1767,7 @@ async fn run_react_loop(
                 )
                 .await;
             }
-            if round_may_write && turn_commits_enabled {
+            if round_may_write && turn_commits_enabled && job.is_none() {
                 if let Err(message) = request_turn_commit(
                     &freezer,
                     lease,
@@ -1720,6 +1780,51 @@ async fn run_react_loop(
                     return Ok(fail_task(lease, 9, message, Some(total_tokens)));
                 }
             }
+            // Job mode (LV-R21, LV-R23): a completed step moves to the next; a long own plan
+            // starts job mode once per task.
+            if let Some(j) = job.as_mut() {
+                if !text_response.trim().is_empty() {
+                    j.last_text = text_response.clone();
+                }
+                if crate::job_mode::step_done(&ws_root, &j.step.id) {
+                    next_job_step(
+                        &mut job,
+                        &mut messages,
+                        &ws_root,
+                        &instruction,
+                        todo_offered,
+                        &system_prompt,
+                    );
+                    if job.is_none() {
+                        job_left_at = Some(iteration);
+                    }
+                    clear_floor = messages.len();
+                    usage_tracker.reset();
+                    // A new step, or the return to the main transcript, starts loop
+                    // detection over, as the text-only transition does.
+                    if let Some(detector) = loop_detector.as_mut() {
+                        detector.clear();
+                    }
+                }
+            } else if harness.loop_.job_mode_on() && todo_offered && !job_ran {
+                let open = crate::job_mode::open_own_steps(&ws_root);
+                if open.len() >= harness.loop_.job_min_steps as usize {
+                    job_ran = true;
+                    let step = open[0].clone();
+                    let (_, plan) = crate::review::read_plan(&ws_root, todo_offered);
+                    let mut fresh = crate::job_mode::opening(&messages, &instruction, &plan, &step);
+                    replace_system_messages(&mut fresh, &system_prompt);
+                    job = Some(crate::job_mode::Job::new(
+                        std::mem::replace(&mut messages, fresh),
+                        step,
+                    ));
+                    clear_floor = messages.len();
+                    usage_tracker.reset();
+                    if let Some(detector) = loop_detector.as_mut() {
+                        detector.clear();
+                    }
+                }
+            }
             let mut iter_attrs = std::collections::HashMap::new();
             iter_attrs.insert("iteration".to_string(), iteration.to_string());
             crate::telemetry::global_telemetry().record_span(
@@ -1728,6 +1833,44 @@ async fn run_react_loop(
                 trace_context.cloned(),
                 iter_attrs,
             );
+        } else if let Some(j) = job.as_mut() {
+            // A job step ended with text and no calls (LV-R23, LV-R24): a completed step moves
+            // on; otherwise the step starts again once, then job mode ends.
+            if !text_response.trim().is_empty() {
+                j.last_text = text_response.clone();
+            }
+            if crate::job_mode::step_done(&ws_root, &j.step.id) {
+                next_job_step(
+                    &mut job,
+                    &mut messages,
+                    &ws_root,
+                    &instruction,
+                    todo_offered,
+                    &system_prompt,
+                );
+            } else {
+                j.misses += 1;
+                if j.misses >= crate::job_mode::MISSES_BEFORE_FALLBACK || force_finalize {
+                    if let Some(j) = job.take() {
+                        let back = crate::job_mode::fallback_message(&j.results, &j.step.id);
+                        leave_job(j, back, &mut messages, &system_prompt);
+                    }
+                } else {
+                    let (_, plan) = crate::review::read_plan(&ws_root, todo_offered);
+                    let mut fresh = crate::job_mode::opening(&j.kept, &instruction, &plan, &j.step);
+                    replace_system_messages(&mut fresh, &system_prompt);
+                    messages = fresh;
+                }
+            }
+            if job.is_none() {
+                job_left_at = Some(iteration);
+            }
+            clear_floor = messages.len();
+            usage_tracker.reset();
+            if let Some(detector) = loop_detector.as_mut() {
+                detector.clear();
+            }
+            continue;
         } else {
             if force_finalize
                 && (text_response.trim().is_empty()
@@ -1905,6 +2048,29 @@ async fn run_react_loop(
         }
     }
 
+    // The cap ran out inside a job step, or in the round that ended job mode (the main
+    // transcript never answered): a step's reply is never the task's answer.
+    if let Some(j) = job.as_ref() {
+        return Ok(fail_task(
+            lease,
+            8,
+            format!(
+                "the iteration limit was reached in job mode at step {}",
+                vam_spec::compaction::cap_str(&j.step.id, 64)
+            ),
+            Some(total_tokens),
+        ));
+    }
+    if job_left_at.is_some_and(|at| at + 1 >= max_iterations) {
+        return Ok(fail_task(
+            lease,
+            8,
+            "the iteration limit was reached as job mode ended, before the main transcript \
+             answered"
+                .to_string(),
+            Some(total_tokens),
+        ));
+    }
     // The iteration cap is exhausted. Ask once more, then commit. The host
     // records FAILED when the playbook is still incomplete.
     match decide_playbook_finish(
@@ -3938,6 +4104,53 @@ fn initial_clear_floor(messages: &[ChatMessage]) -> usize {
     } else {
         0
     }
+}
+
+/// Job mode: the next open own step gets a fresh context; with none left the loop goes back to
+/// the kept main transcript plus the step results (LV-R23).
+fn next_job_step(
+    job: &mut Option<crate::job_mode::Job>,
+    messages: &mut Vec<ChatMessage>,
+    ws_root: &std::path::Path,
+    instruction: &str,
+    todo_offered: bool,
+    system_prompt: &crate::instruction::SystemPrompt,
+) {
+    let Some(j) = job.as_mut() else {
+        return;
+    };
+    let next = crate::job_mode::open_own_steps(ws_root)
+        .into_iter()
+        .find(|s| s.id != j.step.id);
+    match next {
+        Some(step) => {
+            j.advance(step);
+            let (_, plan) = crate::review::read_plan(ws_root, todo_offered);
+            let mut fresh = crate::job_mode::opening(&j.kept, instruction, &plan, &j.step);
+            replace_system_messages(&mut fresh, system_prompt);
+            *messages = fresh;
+        }
+        None => {
+            j.finish_step();
+            if let Some(j) = job.take() {
+                let back = crate::job_mode::results_message(&j.results);
+                leave_job(j, back, messages, system_prompt);
+            }
+        }
+    }
+}
+
+/// Ends job mode: the kept main transcript (with the current system messages) plus `back`.
+fn leave_job(
+    job: crate::job_mode::Job,
+    back: ChatMessage,
+    messages: &mut Vec<ChatMessage>,
+    system_prompt: &crate::instruction::SystemPrompt,
+) {
+    let mut kept = job.kept;
+    replace_system_messages(&mut kept, system_prompt);
+    kept.push(back);
+    *messages = kept;
 }
 
 /// Swaps the leading system messages for freshly built ones (a playbook start, HB-R24).

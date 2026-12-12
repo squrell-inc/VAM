@@ -553,6 +553,20 @@ pub struct VerifyReceipt {
     /// With `file`: a node key list (`vam node keys` output) passed as `--trusted-keys`.
     #[serde(rename = "trustedKeys")]
     pub trusted_keys: Option<String>,
+    /// With `pack`: checks on the pack's `ledger.json` (the run's work ledger).
+    pub ledger: Option<LedgerCheck>,
+}
+
+/// `verify-receipt: { pack: true, ledger: { kinds, lacks } }`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LedgerCheck {
+    /// Item kinds that must each appear at least once.
+    #[serde(default)]
+    pub kinds: Vec<String>,
+    /// Text that must not appear anywhere in `ledger.json`.
+    #[serde(default)]
+    pub lacks: Vec<String>,
 }
 
 // serde_yaml 0.9 reads externally tagged enums from `!tag` only, so `Step` maps a one-key

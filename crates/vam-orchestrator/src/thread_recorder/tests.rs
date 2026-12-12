@@ -3256,3 +3256,108 @@ async fn advisor_and_judge_exchanges_get_their_own_lanes_and_never_move_main() {
     assert_eq!(lane, ExchangeLane::Main);
     assert_eq!(f.recorder.stats().rollbacks, 0);
 }
+
+fn job_request(
+    id: u64,
+    step: &str,
+    rest: Vec<ChatMessage>,
+    tools: Vec<ToolSpec>,
+) -> ExchangeRequest {
+    let mut req = request(id, "SYS", rest, tools);
+    req.context_hint = Some(vam_spec::v1::ContextHint {
+        lane: vam_spec::v1::context_hint::Lane::Job as i32,
+        reason: step.to_string(),
+        ..Default::default()
+    });
+    req
+}
+
+#[tokio::test]
+async fn a_job_request_goes_to_its_own_lane() {
+    let f = fixture();
+    f.recorder
+        .record_task_start("go", "mock-model", "d1", false, None)
+        .await;
+    let last = three_rounds(&f.recorder).await;
+    let before = f.assembled();
+    let read = || vec![tool_spec("read_file", "Read a file")];
+
+    // A job step request is the host's `Job`; its turns go to `job:<id>` with parent `main`.
+    let mut turns = vec![msg("user", "go"), msg("user", "Plan\nDo step 1 only: read")];
+    let lane = f
+        .recorder
+        .on_request(job_request(20, "1", turns.clone(), read()))
+        .await
+        .unwrap();
+    assert_eq!(lane, ExchangeLane::Job);
+    let calls = vec![call("j1", "read_file", "{\"path\":\"a\"}")];
+    f.recorder
+        .on_response(response(20, "", calls.clone()))
+        .await;
+    // The next request of the step adds only its new turn: the reply is already recorded.
+    turns.push(assistant_calls("", calls));
+    turns.push(tool_msg("j1", "contents"));
+    let lane = f
+        .recorder
+        .on_request(job_request(21, "1", turns, read()))
+        .await
+        .unwrap();
+    assert_eq!(lane, ExchangeLane::Job);
+    f.recorder
+        .on_response(response(21, "Read a.", vec![]))
+        .await;
+    let job = lane_records(&f, "job:1");
+    assert_eq!(job.len(), 5, "two opening turns, two replies, one result");
+    assert!(job
+        .iter()
+        .all(|r| r.parent_lane.as_deref() == Some(MAIN_LANE)));
+
+    // A step id that is not plain names its lane by a digest; no id, or a memory tool, is not
+    // recognised.
+    let lane = f
+        .recorder
+        .on_request(job_request(
+            22,
+            "step with spaces",
+            vec![msg("user", "go")],
+            read(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(lane, ExchangeLane::Job);
+    assert!(f
+        .records()
+        .iter()
+        .any(|r| r.lane.starts_with("job:sha256:")));
+    let lane = f
+        .recorder
+        .on_request(job_request(23, "", vec![msg("user", "go")], read()))
+        .await
+        .unwrap();
+    assert_eq!(lane, ExchangeLane::Main);
+    let lane = f
+        .recorder
+        .on_request(job_request(
+            24,
+            "2",
+            vec![msg("user", "go")],
+            vec![tool_spec("memory", "Memory")],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(lane, ExchangeLane::Main);
+
+    // The main lane is untouched and the next main request still extends it.
+    assert_eq!(f.assembled(), before);
+    assert_eq!(verify_thread(&f.tree(), THREAD).unwrap(), Integrity::Ok);
+    let mut next = last.clone();
+    next.push(msg("assistant", "Saved."));
+    next.push(msg("user", "Step results:\n1. Read a."));
+    let lane = f
+        .recorder
+        .on_request(request(25, "SYS", next, read()))
+        .await
+        .unwrap();
+    assert_eq!(lane, ExchangeLane::Main);
+    assert_eq!(f.recorder.stats().rollbacks, 0);
+}

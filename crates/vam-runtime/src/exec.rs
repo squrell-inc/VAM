@@ -1283,7 +1283,14 @@ mod tests {
         static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
         LOCK.get_or_init(|| std::sync::Mutex::new(()))
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Holds the lock the tests that point `VAM_WORKSPACE_ROOT` at a temp dir take, so a
+    /// spawned child never gets a working directory that another test is deleting
+    /// ("Failed to spawn child: No such file or directory").
+    fn workspace_root_guard() -> std::sync::MutexGuard<'static, ()> {
+        crate::skills::skills_mount_test_guard()
     }
 
     use super::*;
@@ -1355,7 +1362,9 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn test_execute_tool_subprocess_resource_usage() {
+        let _ws = workspace_root_guard();
         let mut args = prost_types::Struct::default();
         args.fields.insert(
             "args".to_string(),
@@ -1392,7 +1401,9 @@ mod tests {
 
     #[tokio::test]
     #[cfg(unix)]
+    #[allow(clippy::await_holding_lock)]
     async fn test_s3_timeout_yields_legible_result_and_usage() {
+        let _ws = workspace_root_guard();
         let mut args = prost_types::Struct::default();
         args.fields.insert(
             "args".to_string(),
@@ -1470,7 +1481,9 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn test_run_builtin_delegates_to_sh() {
+        let _ws = workspace_root_guard();
         let mut args = prost_types::Struct::default();
         args.fields.insert(
             "command".to_string(),
@@ -1493,6 +1506,7 @@ mod tests {
     #[allow(clippy::await_holding_lock)]
     async fn test_phase_4_4_traceparent_injection() {
         let _guard = telemetry_test_guard();
+        let _ws = workspace_root_guard();
         use crate::telemetry::global_telemetry;
         use vam_spec::v1::TraceContext;
 
@@ -1548,6 +1562,7 @@ mod tests {
         use crate::telemetry::global_telemetry;
 
         let _guard = telemetry_test_guard();
+        let _ws = workspace_root_guard();
         let _ = global_telemetry().drain_batch(5000);
 
         let mut args = prost_types::Struct::default();

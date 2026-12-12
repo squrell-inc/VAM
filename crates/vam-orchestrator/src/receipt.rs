@@ -1045,6 +1045,7 @@ fn review_json(role_notes: &[String], models: &[crate::run_facts::RunModelFact])
     let mut advisor_triggers: Vec<String> = Vec::new();
     let mut judge_calls: i64 = 0;
     let mut verdicts: Vec<&str> = Vec::new();
+    let mut job_calls: i64 = 0;
     for m in models {
         match m.role.as_str() {
             "advisor" => {
@@ -1061,6 +1062,7 @@ fn review_json(role_notes: &[String], models: &[crate::run_facts::RunModelFact])
                 judge_calls += m.calls;
                 verdicts.extend(m.reviews.iter().map(String::as_str));
             }
+            "job" => job_calls += m.calls,
             _ => {}
         }
     }
@@ -1076,6 +1078,10 @@ fn review_json(role_notes: &[String], models: &[crate::run_facts::RunModelFact])
             "judgeVerdict".into(),
             json!(vam_spec::judge_advisor::run_verdict(&verdicts)),
         );
+    }
+    // Job mode step calls (LV-R27), counted from the host's `job` model rows.
+    if job_calls > 0 {
+        review.insert("jobCalls".into(), json!(job_calls));
     }
     Value::Object(review)
 }
@@ -1832,6 +1838,9 @@ mod tests {
         assert_eq!(review["judgeVerdict"], "fail_then_pass");
         assert_eq!(review["roleNotes"], json!(["advisor dropped"]));
         // A failed judge call is recorded as `error`.
+        let jobs = review_json(&[], &[row("main", 2, &[]), row("job", 3, &[])]);
+        assert_eq!(jobs["jobCalls"], 3);
+        assert!(none.get("jobCalls").is_none());
         let failed = review_json(&[], &[row("judge", 1, &["error"])]);
         assert_eq!(failed["judgeVerdict"], "error");
     }

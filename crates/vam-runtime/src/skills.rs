@@ -1059,7 +1059,10 @@ pub fn boot_candidate_tools(
 pub(crate) fn skills_mount_test_guard() -> std::sync::MutexGuard<'static, ()> {
     use std::sync::{Mutex, OnceLock};
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| Mutex::new(())).lock().unwrap()
+    // A test that failed while holding it must not fail every later test too.
+    LOCK.get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
 }
 
 impl SkillsRuntime {

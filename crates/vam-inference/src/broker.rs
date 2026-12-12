@@ -101,6 +101,10 @@ pub type InferenceCompletionCallback = Arc<
 /// never cached: a session can serve several runs, each with its own stored harness.
 pub type HarnessSource = Arc<dyn Fn() -> vam_spec::harness::Adapter + Send + Sync>;
 
+/// The host plan note for the run now bound to the session (ledger views LV2): `Ok(None)` when
+/// the run has `context.ledgerNote` off or no board. Read for every main request, never cached.
+pub type LedgerNoteSource = Arc<dyn Fn() -> Result<Option<String>, String> + Send + Sync>;
+
 /// Host-side inputs of the wire plan, grouped to keep `process_request` readable.
 #[derive(Clone, Default)]
 struct HostWire {
@@ -108,6 +112,8 @@ struct HostWire {
     reasoning: Arc<Mutex<ReasoningStore>>,
     /// Whole Claude replies for replay (HB-R28).
     replies: Arc<Mutex<ReplyStore>>,
+    /// The host plan note (LV2).
+    ledger_note: Option<LedgerNoteSource>,
 }
 
 /// A request as it goes to the provider: after the host's tool intersect, with
@@ -164,6 +170,9 @@ pub enum ExchangeLane {
     Advisor,
     /// A judge exchange the observer recognised: no tools, the fixed judge prompt (JA-R24).
     Judge,
+    /// One step of a long plan in job mode (LV-R25): recorded on its own lane, served on the
+    /// run's model with its tools.
+    Job,
 }
 
 /// Sees every exchange the broker serves. An observer cannot fail a response:
@@ -255,6 +264,8 @@ pub const ROLE_ADVISOR: &str = "advisor";
 pub const ROLE_JUDGE: &str = "judge";
 /// The role of a document reader call (JA4).
 pub const ROLE_READER: &str = "reader";
+/// The role of a job mode step call (ledger views LV3, LV-R25).
+pub const ROLE_JOB: &str = "job";
 
 /// The run's models, read per request from the run vamd stored (judge-advisor JA1). The guest can
 /// neither set nor read it: it asks for the run's model, and the broker picks a role's model.
@@ -814,6 +825,13 @@ impl InferenceBrokerServer {
     /// Without it every request uses the defaults, which change nothing.
     pub fn with_harness_source(mut self, source: HarnessSource) -> Self {
         self.host_wire.harness = Some(source);
+        self
+    }
+
+    /// Where the host plan note comes from (ledger views LV2). Set by `vamd` per session; the
+    /// note is added to main requests after the observer has seen them, so it is never recorded.
+    pub fn with_ledger_note_source(mut self, source: LedgerNoteSource) -> Self {
+        self.host_wire.ledger_note = Some(source);
         self
     }
 
@@ -1430,6 +1448,22 @@ impl InferenceBrokerServer {
                 host_lane = lane;
             }
         }
+        // A job step label the host did not record on its job lane is refused (LV-R25): served
+        // unrecorded, its reply would land on the main lane.
+        let job_hint = req
+            .context_hint
+            .as_ref()
+            .is_some_and(|h| h.lane == vam_spec::v1::context_hint::Lane::Job as i32);
+        if job_hint && host_lane != ExchangeLane::Job {
+            Self::send_error(
+                correlation_id,
+                VamErrorCode::PermissionDenied,
+                "the host did not recognise this job step request",
+                &tx,
+            )
+            .await;
+            return Ok(());
+        }
         // An advisor or judge call is served only when the host itself recognised it (JA-R17,
         // JA-R24); with no observer nothing is recognised.
         if let Some(lane) = side_lane {
@@ -1487,16 +1521,44 @@ impl InferenceBrokerServer {
             }
         }
         apply_image_gates(&entry, &mut req, reader.is_some());
+        // 5e. The host plan note (ledger views LV2, LV-R14..R18): only on a main exchange the
+        // observer has already seen, so it is never recorded; in the recitation shape on the note
+        // lane, so the moving cache mark sits before it. A failed render sends the request as is.
+        // A job step request never gets it: it carries the plan (LV-R26).
+        if host_lane == ExchangeLane::Main
+            && side_lane.is_none()
+            && !job_hint
+            && !vam_spec::compaction::is_resample_hint(req.context_hint.as_ref())
+        {
+            if let Some(source) = host_wire.ledger_note.as_ref() {
+                match source() {
+                    Ok(Some(text)) => {
+                        req.messages
+                            .push(vam_spec::compaction::recitation_note(&text));
+                        req.context_hint = Some(vam_spec::v1::ContextHint {
+                            lane: vam_spec::v1::context_hint::Lane::Note as i32,
+                            ..Default::default()
+                        });
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        eprintln!("[inference-broker] host plan note not added: {error}");
+                    }
+                }
+            }
+        }
         let abort = |observer: &Option<Arc<dyn ExchangeObserver>>| {
             if let Some(observer) = observer {
                 observer.on_abort(exchange_id);
             }
         };
         // A failed advisor or judge call still counts on the receipt (JA-R20, JA-R28).
+        // A failed job step call counts too (LV-R27).
         let side_failed = |entry: &crate::catalog::ModelCatalogEntry| {
             let role = match side_lane {
                 Some(ExchangeLane::Advisor) => ROLE_ADVISOR,
                 Some(ExchangeLane::Judge) => ROLE_JUDGE,
+                _ if host_lane == ExchangeLane::Job => ROLE_JOB,
                 _ => return,
             };
             if let Some(cb) = roles.as_ref().and_then(|r| r.on_failure.as_ref()) {
@@ -1556,7 +1618,9 @@ impl InferenceBrokerServer {
         // classified the exchange as a verified summary (JA-R13) and the host-read role plan names
         // a helper. The guest's hint is never read here. If the helper fails before its first
         // byte, the run's own model takes the request over.
-        let mut served_role: Option<&'static str> = None;
+        // A job step the host recognised is served like a main request and counted as `job`.
+        let mut served_role: Option<&'static str> =
+            (host_lane == ExchangeLane::Job).then_some(ROLE_JOB);
         let mut helper_stream = None;
         if host_lane == ExchangeLane::Summary {
             if let Some((plan_roles, helper)) = role_plan
@@ -1796,6 +1860,9 @@ impl InferenceBrokerServer {
                         };
                         total_spend_micro = Some(entry.cost_micro(usage));
                         if let Err(e) = budget.record_exchange(usage, &entry) {
+                            // The call reached the provider, so a side or job call still
+                            // counts on the receipt (JA-R20, LV-R27).
+                            side_failed(&entry);
                             abort(&observer);
                             Self::send_error(
                                 correlation_id,
@@ -2786,14 +2853,20 @@ data: [DONE]\n\n";
     #[derive(Default)]
     struct Capture {
         responses: Mutex<Vec<ExchangeResponse>>,
+        /// The messages of each request the observer saw.
+        seen: Mutex<Vec<Vec<ChatMessage>>>,
+        /// The lane the observer answers; `None` is `Main`.
+        lane: Mutex<Option<ExchangeLane>>,
     }
 
     impl ExchangeObserver for Capture {
         fn on_request(
             &self,
-            _request: ExchangeRequest,
+            request: ExchangeRequest,
         ) -> futures_util::future::BoxFuture<'_, Result<ExchangeLane, ExchangeRefusal>> {
-            Box::pin(async { Ok(ExchangeLane::Main) })
+            self.seen.lock().unwrap().push(request.messages);
+            let lane = self.lane.lock().unwrap().unwrap_or(ExchangeLane::Main);
+            Box::pin(async move { Ok(lane) })
         }
         fn on_response(
             &self,
@@ -2837,6 +2910,14 @@ data: [DONE]\n\n";
     }
 
     async fn rig(entry: crate::catalog::ModelCatalogEntry, thinking: &str) -> Rig {
+        rig_with_note(entry, thinking, None).await
+    }
+
+    async fn rig_with_note(
+        entry: crate::catalog::ModelCatalogEntry,
+        thinking: &str,
+        note: Option<LedgerNoteSource>,
+    ) -> Rig {
         let mut catalog = ModelCatalog::new();
         catalog.add_entry(entry);
         let secrets = Arc::new(SimpleSecretLookup::new());
@@ -2848,18 +2929,20 @@ data: [DONE]\n\n";
         let extras: Arc<Mutex<Vec<CompletionExtras>>> = Arc::default();
         let observer = Arc::new(Capture::default());
         let (a, e) = (adapter.clone(), extras.clone());
-        let server = Arc::new(
-            InferenceBrokerServer::new(
-                Arc::new(catalog),
-                Arc::new(SessionBudget::new(None)),
-                secrets,
-            )
-            .with_harness_source(Arc::new(move || a.lock().unwrap().clone()))
-            .with_completion_callback(Arc::new(move |_, _, _, _, _, _, _, _, _, x| {
-                e.lock().unwrap().push(x.clone());
-            }))
-            .with_exchange_observer(observer.clone()),
-        );
+        let mut server = InferenceBrokerServer::new(
+            Arc::new(catalog),
+            Arc::new(SessionBudget::new(None)),
+            secrets,
+        )
+        .with_harness_source(Arc::new(move || a.lock().unwrap().clone()))
+        .with_completion_callback(Arc::new(move |_, _, _, _, _, _, _, _, _, x| {
+            e.lock().unwrap().push(x.clone());
+        }))
+        .with_exchange_observer(observer.clone());
+        if let Some(note) = note {
+            server = server.with_ledger_note_source(note);
+        }
+        let server = Arc::new(server);
         let dir = tempdir().unwrap();
         let sock_path = dir.path().join("t.sock");
         let listener = UnixListener::bind(&sock_path).unwrap();
@@ -3007,6 +3090,119 @@ data: [DONE]\n\n";
                 assert_eq!(kept, reasoning);
             }
         }
+    }
+
+    // ---- ledger views LV2: the host plan note ----
+
+    fn body_text(body: &serde_json::Value) -> String {
+        body.to_string()
+    }
+
+    #[tokio::test]
+    async fn the_host_note_is_appended_after_the_observer() {
+        let (port, mut bodies) = serve_replies(vec![sse("", "ok", None)]).await;
+        let note: LedgerNoteSource = Arc::new(|| {
+            Ok(Some(
+                "Board v1 (from vamd):\n1. [pending] water-ferns (self)".into(),
+            ))
+        });
+        let mut rig = rig_with_note(think_entry(port, true), "drop", Some(note)).await;
+        rig.ask(vec![user("hi")], &[]).await;
+        let body = body_text(&bodies.recv().await.unwrap());
+        assert!(body.contains("Board v1 (from vamd)"), "{body}");
+        assert!(
+            body.contains(vam_spec::compaction::NOTE_LABEL.trim_end()),
+            "{body}"
+        );
+        // The observer saw the guest's request only: the note is never recorded.
+        let seen = rig.observer.seen.lock().unwrap().clone();
+        assert_eq!(seen.len(), 1);
+        assert!(seen[0].iter().all(|m| !m.content.contains("from vamd")));
+    }
+
+    #[tokio::test]
+    async fn no_host_note_on_side_lanes() {
+        for lane in [ExchangeLane::Summary, ExchangeLane::Note] {
+            let (port, mut bodies) = serve_replies(vec![sse("", "ok", None)]).await;
+            let note: LedgerNoteSource = Arc::new(|| Ok(Some("Board v1 (from vamd):".into())));
+            let mut rig = rig_with_note(think_entry(port, true), "drop", Some(note)).await;
+            *rig.observer.lane.lock().unwrap() = Some(lane);
+            rig.ask(vec![user("hi")], &[]).await;
+            let body = body_text(&bodies.recv().await.unwrap());
+            assert!(!body.contains("from vamd"), "{lane:?}: {body}");
+        }
+        // A run with the switch off (the source answers None) gets no note either.
+        let (port, mut bodies) = serve_replies(vec![sse("", "ok", None)]).await;
+        let note: LedgerNoteSource = Arc::new(|| Ok(None));
+        let mut rig = rig_with_note(think_entry(port, true), "drop", Some(note)).await;
+        rig.ask(vec![user("hi")], &[]).await;
+        assert!(!body_text(&bodies.recv().await.unwrap()).contains("Harness reminder"));
+    }
+
+    #[tokio::test]
+    async fn no_host_note_on_job_requests() {
+        let (port, mut bodies) = serve_replies(vec![sse("", "ok", None)]).await;
+        let note: LedgerNoteSource = Arc::new(|| Ok(Some("Board v1 (from vamd):".into())));
+        let mut rig = rig_with_note(think_entry(port, true), "drop", Some(note)).await;
+        *rig.observer.lane.lock().unwrap() = Some(ExchangeLane::Job);
+        rig.ask(vec![user("Do step 1 only")], &[]).await;
+        let body = body_text(&bodies.recv().await.unwrap());
+        assert!(!body.contains("from vamd"), "{body}");
+        // A recognised job step is served on the run's model and counted under `job` (LV-R25).
+        assert_eq!(
+            rig.extras.lock().unwrap()[0].role.as_deref(),
+            Some(ROLE_JOB)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_job_label_the_host_did_not_record_is_refused() {
+        let mut request = role_request(FIRST, false);
+        request.context_hint = Some(vam_spec::v1::ContextHint {
+            lane: vam_spec::v1::context_hint::Lane::Job as i32,
+            reason: "1".into(),
+            ..Default::default()
+        });
+        // The observer answers Main: the label was not recognised, so nothing is served.
+        let (text, error, _, _) = role_run(
+            r#"{"text": "from the helper"}"#,
+            Some(plan_with_helper()),
+            Some(ExchangeLane::Main),
+            request.clone(),
+        )
+        .await;
+        let error = error.expect("refused");
+        assert!(
+            error.message.contains("did not recognise this job step"),
+            "{}",
+            error.message
+        );
+        assert!(text.is_empty());
+        // Recognised, it is served.
+        let (text, error, role, _) = role_run(
+            r#"{"text": "from the helper"}"#,
+            Some(plan_with_helper()),
+            Some(ExchangeLane::Job),
+            request,
+        )
+        .await;
+        assert!(error.is_none(), "{error:?}");
+        assert_eq!(text, "from the main model");
+        assert_eq!(role.as_deref(), Some(ROLE_JOB));
+    }
+
+    #[tokio::test]
+    async fn a_failed_note_sends_the_request_unchanged() {
+        let (port, mut bodies) = serve_replies(vec![sse("", "ok", None)]).await;
+        let note: LedgerNoteSource = Arc::new(|| Err("store unavailable".into()));
+        let mut rig = rig_with_note(think_entry(port, true), "drop", Some(note)).await;
+        let frames = rig.ask(vec![user("hi")], &[]).await;
+        assert!(!frames.is_empty());
+        let body = body_text(&bodies.recv().await.unwrap());
+        assert!(
+            body.contains("hi") && !body.contains("Harness reminder"),
+            "{body}"
+        );
     }
 
     #[tokio::test]

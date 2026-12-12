@@ -1,0 +1,27 @@
+id: a-run-export-carries-the-work-ledger
+title: A finished run's evidence pack carries its work ledger and still verifies offline
+description: >
+  The model writes a three step plan with todo_write and finishes. The run's evidence pack holds
+  ledger.json, hashed in the manifest, with one item per plan step and the receipt, and the built
+  vam verifies the whole pack offline.
+tags: [chat]
+needs: process
+given:
+  - org-admin
+  - agent-with-todo-list
+when:
+  - chat: "e2e-step:plan Plan the report"
+then:
+  - expect: { run: succeeded }
+  - verify-receipt: { pack: true, ledger: { kinds: [step, decision, receipt] } }
+guards:
+  - vam:crates/vam-orchestrator/src/ledger.rs
+  - vam:crates/vam-orchestrator/src/evidence.rs
+  - vam:crates/vam-telemetry/src/evidence.rs
+  - vam:crates/vam-cli/src/cmd/evidence.rs
+mock:
+  - when: { step: plan, toolName: todo_write }
+    reply: { text: planned }
+  - when: { step: plan }
+    reply: { toolCall: { name: todo_write, args: { todos: [ { id: "1", content: collect-the-figures, status: completed }, { id: "2", content: draft-the-summary, status: in_progress }, { id: "3", content: send-it-out, status: pending } ] } } }
+status: active
