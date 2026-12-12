@@ -597,6 +597,9 @@ async fn run_react_loop(
     // ran its steps (job mode starts once per task).
     let mut job: Option<crate::job_mode::Job> = None;
     let mut job_ran = false;
+    // The round in which job mode last ended: if it was the last round, the main transcript never
+    // got a turn after the step results and no answer exists.
+    let mut job_left_at: Option<usize> = None;
     let mut limit_retry_used = false;
     let mut image_retry_used = false;
 
@@ -809,6 +812,7 @@ async fn run_react_loop(
                         );
                         let back = crate::job_mode::fallback_message(&j.results, &j.step.id);
                         leave_job(j, back, &mut messages, &system_prompt);
+                        job_left_at = Some(iteration);
                         clear_floor = messages.len();
                         usage_tracker.reset();
                         continue 'rounds;
@@ -1791,6 +1795,9 @@ async fn run_react_loop(
                         todo_offered,
                         &system_prompt,
                     );
+                    if job.is_none() {
+                        job_left_at = Some(iteration);
+                    }
                     clear_floor = messages.len();
                     usage_tracker.reset();
                 }
@@ -1849,6 +1856,9 @@ async fn run_react_loop(
                     replace_system_messages(&mut fresh, &system_prompt);
                     messages = fresh;
                 }
+            }
+            if job.is_none() {
+                job_left_at = Some(iteration);
             }
             clear_floor = messages.len();
             usage_tracker.reset();
@@ -2033,7 +2043,8 @@ async fn run_react_loop(
         }
     }
 
-    // The cap ran out inside a job step: a step's reply is never the task's answer.
+    // The cap ran out inside a job step, or in the round that ended job mode (the main
+    // transcript never answered): a step's reply is never the task's answer.
     if let Some(j) = job.as_ref() {
         return Ok(fail_task(
             lease,
@@ -2042,6 +2053,16 @@ async fn run_react_loop(
                 "the iteration limit was reached in job mode at step {}",
                 vam_spec::compaction::cap_str(&j.step.id, 64)
             ),
+            Some(total_tokens),
+        ));
+    }
+    if job_left_at.is_some_and(|at| at + 1 >= max_iterations) {
+        return Ok(fail_task(
+            lease,
+            8,
+            "the iteration limit was reached as job mode ended, before the main transcript \
+             answered"
+                .to_string(),
             Some(total_tokens),
         ));
     }
