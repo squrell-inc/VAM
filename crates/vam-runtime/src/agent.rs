@@ -153,6 +153,12 @@ async fn run_react_loop(
             Vec::new()
         }
     };
+    // HH-R63: read_file tells a run with no view_page why an image shows only its size.
+    crate::primitives::set_view_page_offered(
+        allowed_names
+            .iter()
+            .any(|n| n == crate::view_page::TOOL_NAME),
+    );
     // TR-R4: the routes `choose_route` offers are fixed here for the run, from the offered tools.
     let mut route_state = crate::triage::RouteState::from_offered(&allowed_names);
     // HP-R10, HP-R11: the built-in `vam-pages` skill is listed (and loadable) only when the run

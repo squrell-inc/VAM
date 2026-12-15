@@ -1,0 +1,41 @@
+id: a-text-only-model-is-told-why-it-cannot-see-an-image
+title: "A text-only model reading an image is told no vision model is enabled and pointed to vam node check"
+description: >
+  With the mock model record set to text only, the run is not offered view_page. The agent saves
+  a small picture and reads it with read_file: the answer keeps the binary line and the image size,
+  and adds a plain line saying no vision model is enabled for this run and that an admin can run
+  vam node check (HH-R63).
+tags: [workspace]
+needs: process
+given:
+  - { piece: org-admin, as: admin }
+  - agent-with-file-and-view-tools
+when:
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/models/mock-model, status: 200, body: {"provider": "mock", "modelName": "mock-model", "displayName": "Mock model", "inputModalities": ["text"], "outputModalities": ["text"], "contextWindow": 64000, "supportsTools": true, "supportsStructuredOutput": true, "prices": {"inputMicro": 0, "outputMicro": 0, "cacheReadMicro": 0, "cacheWriteMicro": 0}, "enabled": true} }
+  - chat: "e2e-step:write Save pic.png"
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:read Read pic.png", thread: continue }
+  - expect: { run: succeeded }
+then:
+  - expect: { thread: { role: tool, contains: "[binary file: pic.png, image/png, 70 bytes]" } }
+  - expect: { thread: { role: tool, contains: "No vision model is enabled for this run" } }
+  - expect: { thread: { role: tool, contains: "vam node check" } }
+  - identity-request: { as: admin, credential: key, method: delete, path: /v1/node/models/mock-model, status: 200 }
+guards:
+  - vam:crates/vam-runtime/src/primitives.rs
+  - vam:crates/vam-runtime/src/view_page.rs
+mock:
+  - when: { step: write, afterTool: write_file }
+    reply: { text: saved }
+  - when: { step: write }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: pic.png
+          content_base64: iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==
+  - when: { step: read, afterTool: read_file }
+    reply: { text: read }
+  - when: { step: read }
+    reply: { toolCall: { name: read_file, args: { path: pic.png } } }
+status: active

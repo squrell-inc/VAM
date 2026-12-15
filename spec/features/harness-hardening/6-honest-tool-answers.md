@@ -52,7 +52,7 @@ found (RA-R15's search order) THE SYSTEM SHALL return today's
 `The document reader is not installed on this node. An admin can run vam node check.`, with or
 without `pages`, `sheet` or `range`. (RA-R15 text change approved by Roshan 2026-12-15.)
 Proves: Unproven (unit tests in `docs.rs`: `missing_binary_falls_back_to_the_binary_line` (line 1000) asserts binary line + newline + reason, plus one case with `pages` and one with `sheet`; process-lane guests always have the reader, so a scenario cannot remove it)
-Status: pending
+Status: met
 
 **HH-R61** WHEN `view_page` is asked for a PDF page and the page renderer can't run, because
 `vam-doc-render` is not found or the PDFium library is not found or can't be loaded, THE SYSTEM
@@ -61,13 +61,13 @@ in place of `page rendering is not available on this image`, with no image part.
 say it today (`view_page.rs` line 160, and `render_main.rs` `unavailable()` line 49, which the
 child returns as its own `render_failed` result) use one shared text, so the guest shows the code once.
 Proves: Unproven (unit tests: `view_page.rs` with no renderer binary asserts the full answer; `vam-doc` test asserts `unavailable()` uses the shared text; the process lane always has both, so a scenario cannot remove them)
-Status: pending
+Status: met
 
 **HH-R62** WHEN `view_page` is asked for a PNG, JPEG, GIF or WebP and `vam-doc` is not found THE
 SYSTEM SHALL return `render_failed (<path>): the document reader is not installed on this node. An admin can run vam node check.`
 in place of `image decoding is not available on this image`, with no image part.
 Proves: Unproven (unit test: `view_page.rs` image with `VAM_DOC_BIN` pointing at a missing file, under the docs tests' env `guard()`)
-Status: pending
+Status: met
 
 **HH-R63** WHEN `read_file` reads a PNG, JPEG, GIF or WebP (RA-R14) in a run whose host-advertised
 tool list (the list the guest already reads at run start, `pep::list_advertised_tools`) does not
@@ -77,20 +77,20 @@ WHEN the list holds `view_page` the answer SHALL stay as RA-R14 says. No new inp
 protocol: the guest uses the list it has (an unreadable list is already treated as empty, so the
 line is added).
 Proves: a-text-only-model-is-told-why-it-cannot-see-an-image; an-agent-writes-a-binary-file-and-reads-its-type (existing, `then` unchanged)
-Status: pending
+Status: met
 
 **HH-R64** WHEN any HH6 reason sentence is written THE SYSTEM SHALL name only the missing piece and
 the `vam node check` command: no file path, environment variable, library or binary file name,
 URL or version.
 Proves: Unproven (unit test: each reason sentence of HH-R60 to R63, on its own and without the `<path>` or binary line before it, contains none of `/`, `VAM_`, `http`, `.so`, `vam-doc`, `pdfium`, or a digit)
-Status: pending
+Status: met
 
 **HH-R65** WHEN HH6 closes THE SYSTEM SHALL have a written finding at
 `design/harness-hardening-triage-unblock.md` (at most one page) that says, with file and line
 references, where triage chooses a route, why `unblock` is never chosen in real runs, and one or
 two fix options with size, in under 80 lines; it changes no code.
 Proves: Unproven (document; the wave's spec review checks it exists, cites code, and the PR changes no triage code)
-Status: pending
+Status: met
 
 ## New scenarios (W0)
 

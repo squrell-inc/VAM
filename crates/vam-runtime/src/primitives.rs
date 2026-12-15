@@ -413,6 +413,19 @@ fn read_file(args: &Struct) -> Result<String, String> {
     Ok(out)
 }
 
+/// Whether this run's host-advertised tool list holds `view_page` (HH-R63). Set once at run start
+/// from the list the guest already reads; an unreadable list leaves it off.
+static VIEW_PAGE_OFFERED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Records whether this run is offered `view_page`, from the host-advertised tool list (HH-R63).
+pub(crate) fn set_view_page_offered(offered: bool) {
+    VIEW_PAGE_OFFERED.store(offered, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn view_page_offered() -> bool {
+    VIEW_PAGE_OFFERED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// `read_file` on a file that is not UTF-8: a document card or part (RA-R1 to RA-R7), an image's
 /// binary line plus its size (RA-R14), or the binary line plus "not supported" (RA-R14).
 fn read_binary(
@@ -429,8 +442,10 @@ fn read_binary(
         let sel = vam_doc::render::Selector::from_args(pages, sheet, range)
             .map_err(|e| e.for_path(path))?;
         let ws = workspace_root();
+        // RA-R15, HH-R60: with no reader, the binary line is followed by the plain reason.
         return Ok(
-            crate::docs::read_document(&ws, path, resolved, bytes, kind, &sel)?.unwrap_or(line),
+            crate::docs::read_document(&ws, path, resolved, bytes, kind, &sel)?
+                .unwrap_or_else(|| format!("{line}\n{}", vam_doc::reason::READER_MISSING)),
         );
     }
     if pages.is_some() || sheet.is_some() || range.is_some() {
@@ -444,7 +459,14 @@ fn read_binary(
             Some((w, h)) => format!("Image size: {w}x{h} pixels"),
             None => "Image size: unknown (the image header could not be read)".to_string(),
         };
-        return Ok(format!("{line}\n{size}"));
+        // HH-R63: a run not offered view_page is told why only the size is shown.
+        if view_page_offered() {
+            return Ok(format!("{line}\n{size}"));
+        }
+        return Ok(format!(
+            "{line}\n{size}\n{}",
+            vam_doc::reason::NO_VISION_MODEL
+        ));
     }
     Ok(format!("{line}\nReading this type is not supported."))
 }
@@ -1578,7 +1600,8 @@ mod tests {
             &[("path", "pic.png"), ("content_base64", PNG_B64)],
         )
         .unwrap();
-        // RA-R14: images keep the FU line unchanged, then their size.
+        // RA-R14: images keep the FU line unchanged, then their size (run offered view_page).
+        set_view_page_offered(true);
         assert_eq!(
             call("read_file", &[("path", "pic.png")]).unwrap(),
             "[binary file: pic.png, image/png, 70 bytes]\nImage size: 1x1 pixels"
@@ -1588,6 +1611,12 @@ mod tests {
         assert_eq!(
             call("read_file", &[("path", "real.pdf")]).unwrap(),
             "[binary file: real.pdf, image/png, 10 bytes]\nImage size: unknown (the image header could not be read)"
+        );
+        // HH-R63: a run not offered view_page gets the no-vision line after the size.
+        set_view_page_offered(false);
+        assert_eq!(
+            call("read_file", &[("path", "pic.png")]).unwrap(),
+            "[binary file: pic.png, image/png, 70 bytes]\nImage size: 1x1 pixels\nNo vision model is enabled for this run, so only the image size is shown. An admin can run vam node check."
         );
         fs::write(ws.join("noext"), [0xff, 0xfe, 0x00]).unwrap();
         assert_eq!(
