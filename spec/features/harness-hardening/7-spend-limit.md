@@ -103,7 +103,7 @@ Status: met
 SHALL end the run `FAILED` with the error `Stopped: this run reached its token ceiling of <M> tokens.`
 (no `inference failed:` prefix), also when the refusal comes during a job step (it does not fall
 back to the main loop). An older guest still stops, with today's `inference failed:` text.
-Proves: a-run-stops-at-its-token-ceiling; unit test `agent::tests::a_run_ceiling_refusal_stops_the_run_with_its_own_text_even_in_a_job_step` (`vam-runtime`: the refusal is checked before the job branch, so it ends the run, not job mode)
+Proves: a-run-stops-at-its-token-ceiling; unit test `agent::prompt_tests::a_run_ceiling_refusal_stops_the_run_with_its_own_text_even_in_a_job_step` (`vam-runtime`, helpers `ends_the_run` and `inference_failed_outcome`); that the check sits before the job-mode branch in the stream loop is proven by code reading in the spec review
 Status: met
 
 ### Job step ceiling

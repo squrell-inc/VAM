@@ -836,14 +836,14 @@ impl InferenceBrokerServer {
         self
     }
 
-    /// Where the host plan note comes from (ledger views LV2). Set by `vamd` per session; the
-    /// note is added to main requests after the observer has seen them, so it is never recorded.
     /// Checks the run's token ceilings before each call (HH7, HH-R73..R77).
     pub fn with_spend_limit(mut self, host: Arc<dyn crate::spend_limit::SpendLimitHost>) -> Self {
         self.host_wire.spend = Some(crate::spend_limit::SpendLimit::new(host));
         self
     }
 
+    /// Where the host plan note comes from (ledger views LV2). Set by `vamd` per session; the
+    /// note is added to main requests after the observer has seen them, so it is never recorded.
     pub fn with_ledger_note_source(mut self, source: LedgerNoteSource) -> Self {
         self.host_wire.ledger_note = Some(source);
         self
