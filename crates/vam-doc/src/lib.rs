@@ -8,6 +8,7 @@
 pub mod cache;
 pub mod error;
 pub mod model;
+pub mod reason;
 pub mod render;
 pub mod select;
 

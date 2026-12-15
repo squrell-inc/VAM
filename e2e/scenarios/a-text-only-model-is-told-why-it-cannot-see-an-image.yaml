@@ -38,5 +38,4 @@ mock:
     reply: { text: read }
   - when: { step: read }
     reply: { toolCall: { name: read_file, args: { path: pic.png } } }
-status: pending
-expectFail: { step: then.1, class: product }
+status: active
