@@ -4,9 +4,10 @@ code: HH (HH5 uses HH-R50 to R59; HH6 uses R60 and up)
 lane: fix/harness-hardening
 phase: HH5
 title: Node check (`vam node check`)
-status: approved
+status: verified
 approved_by: Roshan (decision card, 2026-12-15 12:21Z: "Approve as recommended", answers 1 to 4 yes)
 approved_at: 2026-12-15
+verified_at: 2026-12-15 (VAM PR 487, merge 14db3cd; all of HH-R50 to R59 met, 4 scenarios active and green in CI)
 design: design/harness-hardening-part-2.md (sections 1, 2 logic 1 to 3, 3, 4 `vam node check` row, 5, 6, 7 `vam node` CLI, base manifest and node status rows, 8 row HH5, 9 answers 2 and 3)
 scope: https://claude.ai/artifact/PZcaSRXidVW2svVd5Zq9RE (Part 2)
 tracker: this file
