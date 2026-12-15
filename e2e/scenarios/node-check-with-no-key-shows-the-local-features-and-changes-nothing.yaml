@@ -1,0 +1,53 @@
+id: node-check-with-no-key-shows-the-local-features-and-changes-nothing
+title: The node check with no key shows the local features, says the rest need an admin key, and changes nothing
+description: >
+  `vam node check` (harness-hardening HH5) on a ready host tree whose base manifest has no `tools`
+  record, with no key. It prints one row per feature in a fixed order, each `<state> <name>
+  [needed|optional]: <reason>` with a `fix:` line under any row that is not working. The local rows
+  come from the tree: `kvm` and `guest kernel` are working; `folder sandbox` is unknown because the
+  fixture kernel is not the one this vam pins; `suspend` is off (no `/etc/vam/vamd.env`); the
+  document reader and page renderer are unknown (no `tools`). Every route row is `not checked` with
+  `needs an admin key`. A needed row is not working, so it exits 1 and ends with the list of
+  needed features not working. `--json` prints exactly one JSON document with the same rows and no
+  error document. The tree is unchanged.
+tags: [release]
+needs: process
+given: []
+when:
+  - cli:
+      args: [node, check, --root, "{{root}}"]
+      root: { from: node-init/ready }
+      exitCode: 1
+      unchanged: true
+      contains:
+        - "working kvm [needed]"
+        - "working guest kernel [needed]"
+        - "unknown folder sandbox [needed]: the guest kernel is not the one this vam pins, so its folder sandbox is not known"
+        - "off suspend [optional]"
+        - "fix: set VAMD_SUSPEND=1 in /etc/vam/vamd.env and restart vamd"
+        - "unknown document reader [needed]: the base manifest does not list its tools"
+        - "unknown page renderer [optional]: the base manifest does not list its tools"
+        - "not checked main model [needed]: needs an admin key"
+        - "not checked broker memory [optional]: needs an admin key"
+        - "needed features not working (3): folder sandbox, document reader, main model"
+      matches:
+        - "(?s)kvm.*guest kernel.*folder sandbox.*suspend.*document reader.*page renderer.*main model.*advisor.*helper.*judge.*vision.*embedding.*broker web.*broker schedule.*broker notify.*broker memory"
+then:
+  - cli:
+      args: [--json, node, check, --root, "{{root}}"]
+      root: { from: node-init/ready }
+      exitCode: 1
+      unchanged: true
+      contains:
+        - '{"features":[{"name":"kvm","state":"working","needed":true,'
+        - '"name":"folder sandbox","state":"unknown","needed":true,'
+        - '"name":"main model","state":"not_checked","needed":true,"reason":"needs an admin key",'
+        - '"name":"suspend","state":"off","needed":false,'
+      absent:
+        - '"error"'
+        - "needed features not working"
+guards:
+  - vam:crates/vam-cli/src/cmd/node.rs
+  - vam:scripts/build-rootfs.sh
+status: pending
+expectFail: { step: when.0, class: product }
