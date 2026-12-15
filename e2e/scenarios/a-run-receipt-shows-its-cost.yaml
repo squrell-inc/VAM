@@ -1,0 +1,31 @@
+# Proves: HH-R81, HH-R82
+id: a-run-receipt-shows-its-cost
+title: A run's receipt shows its cost per model and in total, and how many calls were unpriced
+description: >
+  The admin prices mock-model at one USD per million input tokens and nothing for output. A chat
+  whose reply reports 20,000 prompt tokens costs 20,000 micro-USD: the model row and the metering
+  both carry it, no call is unpriced, and the receipt still verifies offline.
+tags: [chat]
+needs: process
+given:
+  - { piece: org-admin, as: admin }
+  - agent-plain
+when:
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/models/mock-model, status: 200, body: { provider: mock, modelName: mock-model, inputModalities: [text], outputModalities: [text], contextWindow: 8000, prices: { inputMicro: 1000000, outputMicro: 0, cacheReadMicro: 0, cacheWriteMicro: 0 }, enabled: true } }
+  - chat: { text: "e2e-step:priced Say hi", model: mock-model, as: admin }
+  - expect: { run: succeeded }
+then:
+  - expect:
+      receipt:
+        fields:
+          receipt.model.0.costMicro: 20000
+          receipt.metering.costMicro: 20000
+          receipt.metering.unpricedCalls: 0
+  - verify-receipt: {}
+guards:
+  - vam:crates/vam-orchestrator/src/receipt.rs
+  - vam:crates/vam-orchestrator/src/run_facts.rs
+mock:
+  - when: { step: priced }
+    reply: { text: hi, usage: { promptTokens: 20000 } }
+status: active

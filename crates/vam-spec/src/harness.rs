@@ -57,10 +57,12 @@ pub const PROFILE_OPEN_STRONG: &str = "open-strong";
 /// Third default profile, for small open-weight models (Qwen).
 pub const PROFILE_OPEN_SMALL: &str = "open-small";
 /// Version of the `base` profile. 0.1.1 (HB1): output room is the model's cap. 0.1.2 (HH12):
-/// `calls.repairBudget` 3 and `loop.detect` on.
-pub const BASE_VERSION: &str = "0.1.2";
-/// Version of both open profiles. 0.1.1 (HB1): they start from the default sampling.
-pub const OPEN_VERSION: &str = "0.1.1";
+/// `calls.repairBudget` 3 and `loop.detect` on. 0.1.3 (HH7): token ceilings of 2M per run and
+/// 300k per job step.
+pub const BASE_VERSION: &str = "0.1.3";
+/// Version of both open profiles. 0.1.1 (HB1): they start from the default sampling. 0.1.2
+/// (HH7): token ceilings of 2M per run and 300k per job step.
+pub const OPEN_VERSION: &str = "0.1.2";
 /// The run-input key.
 pub const INPUT_KEY: &str = "harness";
 
@@ -296,6 +298,27 @@ pub struct Loop {
     /// How many open own steps start job mode (LV-R21). Left out of the record at its default.
     #[serde(skip_serializing_if = "is_default_job_min_steps")]
     pub job_min_steps: u32,
+    /// The run's token ceiling, enforced by vamd before each model call; 0 = none (HH-R70..R73).
+    /// Left out of the record at its default, so older guests still read a default record.
+    #[serde(skip_serializing_if = "is_default_max_run_tokens")]
+    pub max_run_tokens: u32,
+    /// A job step's token ceiling, enforced by vamd on the job lane; 0 = none (HH-R70, HH-R77).
+    /// Left out of the record at its default.
+    #[serde(skip_serializing_if = "is_default_max_step_tokens")]
+    pub max_step_tokens: u32,
+}
+
+/// `loop.maxRunTokens` in every built-in profile (HH-R71).
+pub const MAX_RUN_TOKENS_DEFAULT: u32 = 2_000_000;
+/// `loop.maxStepTokens` in every built-in profile (HH-R71).
+pub const MAX_STEP_TOKENS_DEFAULT: u32 = 300_000;
+
+fn is_default_max_run_tokens(v: &u32) -> bool {
+    *v == MAX_RUN_TOKENS_DEFAULT
+}
+
+fn is_default_max_step_tokens(v: &u32) -> bool {
+    *v == MAX_STEP_TOKENS_DEFAULT
 }
 
 /// `loop.jobMinSteps` when not set (LV-R20).
@@ -331,6 +354,8 @@ impl Default for Loop {
             triage: false,
             job_mode: "off".into(),
             job_min_steps: JOB_MIN_STEPS_DEFAULT,
+            max_run_tokens: MAX_RUN_TOKENS_DEFAULT,
+            max_step_tokens: MAX_STEP_TOKENS_DEFAULT,
         }
     }
 }
@@ -427,6 +452,8 @@ enum Rule {
     NotBuilt,
     /// An integer lever with inclusive bounds.
     Range(u32, u32),
+    /// An integer lever that is 0 (off) or within inclusive bounds (HH-R70).
+    ZeroOrRange(u32, u32),
     /// A string lever with a closed set of values (the text lists them).
     OneOf(&'static [&'static str], &'static str),
     /// A variant lever with a single value until H2 adds variants.
@@ -470,6 +497,9 @@ fn rule_for(path: &str) -> Rule {
         // Built in ledger views LV3: job mode for long plans (bench only, A2).
         "loop.jobMode" => Rule::OneOf(&["off", "long"], "off or long"),
         "loop.jobMinSteps" => Rule::Range(2, 20),
+        // Built in HH7: token ceilings vamd enforces; 0 turns one off.
+        "loop.maxRunTokens" => Rule::ZeroOrRange(100_000, 50_000_000),
+        "loop.maxStepTokens" => Rule::ZeroOrRange(20_000, 5_000_000),
         // Built in GN4: with it on, the agent is offered `note_gap`.
         "tools.noteGap" => Rule::Free,
         // Built in tool search TS1: with it on, 10+ MCP connection tools are held back and found with `find_tools`.
@@ -519,7 +549,7 @@ impl Profile {
     }
 }
 
-/// `base` 0.1.2: today's behaviour plus a repair budget of 3 and the loop detector (HH-R130,
+/// `base` 0.1.3: today's behaviour plus a repair budget of 3 and the loop detector (HH-R130,
 /// approved deviation from locked decisions 2 and 3: no benchmark row). `Harness::default()`
 /// stays as it was, so a stored run with no harness record keeps its switches. The digest of
 /// this profile is pinned by test.
@@ -530,7 +560,7 @@ fn profile_base() -> Harness {
     h
 }
 
-/// `open-strong` 0.1.1: `base` plus the open-model levers (Q4).
+/// `open-strong` 0.1.2: `base` plus the open-model levers (Q4).
 fn profile_open_strong() -> Harness {
     let mut h = Harness::default();
     h.adapter.thinking = "catalog".into();
@@ -542,7 +572,7 @@ fn profile_open_strong() -> Harness {
     h
 }
 
-/// `open-small` 0.1.1: `open-strong` with a smaller repair budget and an earlier compaction.
+/// `open-small` 0.1.2: `open-strong` with a smaller repair budget and an earlier compaction.
 fn profile_open_small() -> Harness {
     let mut h = profile_open_strong();
     h.calls.repair_budget = 2;
@@ -639,6 +669,12 @@ impl Harness {
             loop_
                 .entry("jobMinSteps")
                 .or_insert(Value::from(chosen_harness.loop_.job_min_steps));
+            loop_
+                .entry("maxRunTokens")
+                .or_insert(Value::from(chosen_harness.loop_.max_run_tokens));
+            loop_
+                .entry("maxStepTokens")
+                .or_insert(Value::from(chosen_harness.loop_.max_step_tokens));
         }
         let mut merged = base.clone();
         let mut changed = Map::new();
@@ -772,9 +808,10 @@ fn walk(
         match rule_for(&path) {
             Rule::Free => {}
             Rule::NotBuilt => return Err(HarnessError::NotBuilt(path)),
-            Rule::Range(lo, hi) => {
+            Rule::Range(lo, hi) | Rule::ZeroOrRange(lo, hi) => {
                 let n = value.as_u64().unwrap_or(0);
-                if n < u64::from(lo) || n > u64::from(hi) {
+                let off = matches!(rule_for(&path), Rule::ZeroOrRange(..)) && n == 0;
+                if !off && (n < u64::from(lo) || n > u64::from(hi)) {
                     return Err(HarnessError::OutOfRange {
                         switch: path,
                         lo,
@@ -920,7 +957,7 @@ mod tests {
 
     #[test]
     fn no_overrides_resolve_to_default_with_none_recorded() {
-        // `base` 0.1.2 is the default plus a repair budget of 3 and the loop detector (HH-R130).
+        // `base` 0.1.3 is the default plus a repair budget of 3 and the loop detector (HH-R130).
         let r = resolve(json!({})).unwrap();
         let mut want = Harness::default();
         want.calls.repair_budget = 3;
@@ -929,7 +966,7 @@ mod tests {
         assert!(r.overrides.is_empty());
         let rec = Harness::record(&r).unwrap();
         assert_eq!(rec["profile"], "base");
-        assert_eq!(rec["version"], "0.1.2");
+        assert_eq!(rec["version"], "0.1.3");
         assert!(rec.get("overrides").is_none());
         assert!(rec["digest"].as_str().unwrap().starts_with("sha256:"));
     }
@@ -1328,8 +1365,9 @@ mod tests {
         let rec = Harness::record(&resolve(json!({})).unwrap()).unwrap();
         assert_eq!(rec["switches"]["sampling"]["maxOutputTokens"], 0);
         assert_eq!(rec["version"], BASE_VERSION);
-        // `base` moved to 0.1.2 with HH12 (HH-R130); the open profiles did not change.
-        assert_eq!((BASE_VERSION, OPEN_VERSION), ("0.1.2", "0.1.1"));
+        // `base` moved to 0.1.2 with HH12 (HH-R130); every profile moved one step with HH7
+        // (HH-R71), so no two different profiles share a version.
+        assert_eq!((BASE_VERSION, OPEN_VERSION), ("0.1.3", "0.1.2"));
     }
 
     #[test]
@@ -1432,12 +1470,13 @@ mod tests {
         // when `human.proposeChange` was added (self-aware S3) and when `sampling.maxOutputTokens`
         // became 0, the model's cap (HB1); runs recorded before keep the digest they ran under.
         // `context.recallFromLog` (RC1) is left out of the record while on, so it does not move it.
-        // Changed again for `base` 0.1.2 (HH-R130): repair budget 3, loop detector on, new version.
+        // Changed again for `base` 0.1.2 (HH-R130): repair budget 3, loop detector on, new version,
+        // and for 0.1.3 (HH-R71): the token ceilings, left out of the record, move only the version.
         let r = resolve(json!({})).unwrap();
         let rec = Harness::record(&r).unwrap();
         assert_eq!(
             rec["digest"],
-            "sha256:dba62772c7c0bfea1bc5424f877264450ca597bf638a526bf1f07fb1e2f33ecf"
+            "sha256:5f306b66e0f3b47c3f6eeac4980eb425459fb590b3abd6228fcbdb0d5802328e"
         );
         let named = resolve(json!({"profile": "base"})).unwrap();
         assert_eq!(Harness::record(&named).unwrap()["digest"], rec["digest"]);
@@ -1452,7 +1491,7 @@ mod tests {
             assert!(r.overrides.is_empty(), "{name}");
             let rec = Harness::record(&r).unwrap();
             assert_eq!(rec["profile"], name);
-            assert_eq!(rec["version"], "0.1.1");
+            assert_eq!(rec["version"], "0.1.2");
             assert!(rec.get("overrides").is_none());
             digests.push(rec["digest"].to_string());
         }
@@ -1573,5 +1612,79 @@ mod tests {
                 HarnessError::NotBuilt(format!("adapter.{name}"))
             );
         }
+    }
+
+    #[test]
+    fn token_ceilings_take_zero_or_their_range() {
+        // HH-R70: 0 turns a ceiling off; any other value must sit in its range.
+        let cases: [(&str, &str, u32, u32); 2] = [
+            ("loop.maxRunTokens", "maxRunTokens", 100_000, 50_000_000),
+            ("loop.maxStepTokens", "maxStepTokens", 20_000, 5_000_000),
+        ];
+        for (name, key, lo, hi) in cases {
+            let build = |n: u32| json!({"loop": {key: n}});
+            for good in [0, lo, hi] {
+                let r = resolve(build(good)).unwrap_or_else(|e| panic!("{name} {good}: {e}"));
+                let rec = Harness::record(&r).unwrap();
+                assert_eq!(rec["switches"]["loop"][key], good, "{name}");
+                assert_eq!(rec["overrides"]["loop"][key], good, "{name}");
+            }
+            for bad in [lo - 1, hi + 1] {
+                assert_eq!(
+                    resolve(build(bad)).unwrap_err(),
+                    HarnessError::OutOfRange {
+                        switch: name.into(),
+                        lo,
+                        hi
+                    },
+                    "{name} {bad}"
+                );
+            }
+        }
+        let message = resolve(json!({"loop": {"maxRunTokens": 99_999}}))
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            message,
+            "harness switch 'loop.maxRunTokens' must be between 100000 and 50000000"
+        );
+    }
+
+    #[test]
+    fn every_profile_has_the_token_ceilings_and_keeps_them_out_of_the_record() {
+        // HH-R71: 2M per run and 300k per job step in every built-in profile, never 0, and left
+        // out of the record at those values so an older guest can still read it.
+        for p in PROFILES.iter() {
+            let r = resolve(json!({"profile": p.name})).unwrap();
+            assert_eq!(r.harness.loop_.max_run_tokens, 2_000_000, "{}", p.name);
+            assert_eq!(r.harness.loop_.max_step_tokens, 300_000, "{}", p.name);
+            let rec = Harness::record(&r).unwrap();
+            assert!(
+                rec["switches"]["loop"].get("maxRunTokens").is_none(),
+                "{}",
+                p.name
+            );
+            assert!(
+                rec["switches"]["loop"].get("maxStepTokens").is_none(),
+                "{}",
+                p.name
+            );
+        }
+        // A value equal to the default is not an override; another one is recorded.
+        let same = resolve(json!({"loop": {"maxRunTokens": 2_000_000, "maxStepTokens": 300_000}}))
+            .unwrap();
+        assert!(same.overrides.is_empty());
+        let other = resolve(json!({"loop": {"maxRunTokens": 1_000_000}})).unwrap();
+        assert_eq!(other.harness.loop_.max_run_tokens, 1_000_000);
+        let rec = Harness::record(&other).unwrap();
+        assert_eq!(
+            rec["overrides"],
+            json!({"loop": {"maxRunTokens": 1_000_000}})
+        );
+        assert_eq!(rec["switches"]["loop"]["maxRunTokens"], 1_000_000);
+        // A record without the keys (any older record) reads as the defaults.
+        let old: Harness = serde_json::from_value(json!({"loop": {"detect": true}})).unwrap();
+        assert_eq!(old.loop_.max_run_tokens, MAX_RUN_TOKENS_DEFAULT);
+        assert_eq!(old.loop_.max_step_tokens, MAX_STEP_TOKENS_DEFAULT);
     }
 }

@@ -130,7 +130,7 @@ ids, agent URNs, states and digests, never a message or a reply.
 `{"loop": {"detect": false}}`; absent when none). The digest is the SHA-256 of the
 canonical form of the profile, version and the full switch tree, which stays on
 the run record, so a changed switch changes the digest. `vam receipt show` prints
-`Harness: base v0.1.2 (overrides: loop.detect=false)`. The field is signed like the
+`Harness: base v0.1.3 (overrides: loop.detect=false)`. The field is signed like the
 rest of the host tier; a receipt issued before this field existed has no
 `harness` key and still verifies.
 
@@ -181,6 +181,28 @@ reported 0 from no report; rows written before this field read as not reported.
 rounded down and the counts with thousands separators:
 `Cache: 75% (read 15,120 / written 1,230)`. With no ratio there is no cache line. The fields are
 signed like the rest of the host tier and were added without changing any other field, so
+receipts issued before them still verify.
+
+## Run cost and token ceilings
+
+Each served model in `receipt.model[]` carries `costMicro`: what the run's calls to that model
+and role cost, in micro-USD, as the node priced them when they were served (`run_models`). A memory
+embedding row has role `embedding`. `metering.costMicro` is the sum of the rows, and
+`metering.unpricedCalls` counts the calls of rows no model record priced (no record id and cost 0,
+the same rule as `vam node usage`). Both are on every new receipt, 0 allowed.
+
+`metering.ceilingHit` is `run` when the run's token ceiling (`loop.maxRunTokens`) refused a model
+call, else `step` when a job step's ceiling (`loop.maxStepTokens`) did; it is absent when neither
+did. vamd reads it from the run's `QUOTA` denial events, so it holds across sessions
+([Agent loop](/runtime/agent/#harness-switches)).
+
+```json
+"metering": {"promptTokens": 120000, "completionTokens": 8, "approvals": 0, "turns": 1,
+             "cacheReadTokens": 0, "cacheWriteTokens": 0,
+             "costMicro": 120000, "unpricedCalls": 0, "ceilingHit": "run"}
+```
+
+The fields are signed like the rest of the host tier. Verification reads the emitted JSON, so
 receipts issued before them still verify.
 
 ## Show a receipt
