@@ -2293,7 +2293,6 @@ fn counts_toward_repair(tool_name: &str) -> bool {
     !crate::triage::is_tool(tool_name)
 }
 
-/// Counts one refused call into the streak of refused calls to the same tool.
 /// The note a model gets after its reply was cut off while writing a call to `tool` (HH-R126).
 fn output_truncated_note(tool: &str) -> String {
     format!(
@@ -2303,6 +2302,7 @@ fn output_truncated_note(tool: &str) -> String {
     )
 }
 
+/// Counts one refused call into the streak of refused calls to the same tool.
 fn note_invalid_call(streak: &mut (String, u32), tool_name: &str) {
     if streak.0 == tool_name {
         streak.1 += 1;
@@ -7798,8 +7798,10 @@ mod tests {
             "system_instructions",
             &format!("Work on the task. mock-script:{marker}"),
         );
+        // The loop detector stays off as before `base` 0.1.2 (HH-R130): these tests repeat a
+        // refused pick on purpose, and their subject is the route count, not loops.
         let resolved = vam_spec::harness::Harness::resolve(&serde_json::json!({
-            "loop": {"triage": true},
+            "loop": {"triage": true, "detect": false},
             "calls": {"repairBudget": 2},
             "adapter": {"resampleOnInvalid": 1}
         }))

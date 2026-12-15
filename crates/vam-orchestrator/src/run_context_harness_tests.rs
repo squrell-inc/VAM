@@ -57,13 +57,14 @@ fn a_run_without_harness_gets_the_base_record() {
 
 #[test]
 fn an_override_is_recorded_and_reaches_the_guest_inputs() {
-    let mut spec = spec_with(Some(json!({"loop": {"detect": true}})));
+    // `base` 0.1.2 has the loop detector on (HH-R130), so turning it off is the override.
+    let mut spec = spec_with(Some(json!({"loop": {"detect": false}})));
     resolve_harness(&mut spec).expect("resolve");
     let rec = stored(&spec);
-    assert_eq!(rec["overrides"], json!({"loop": {"detect": true}}));
-    assert_eq!(rec["switches"]["loop"]["detect"], true);
+    assert_eq!(rec["overrides"], json!({"loop": {"detect": false}}));
+    assert_eq!(rec["switches"]["loop"]["detect"], false);
     let read = vam_spec::harness::Harness::from_inputs(spec.inputs.as_ref()).expect("guest");
-    assert!(read.loop_.detect);
+    assert!(!read.loop_.detect);
 }
 
 #[test]
