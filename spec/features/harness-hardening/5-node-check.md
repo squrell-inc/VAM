@@ -79,47 +79,47 @@ States, the same in text and JSON:
 
 **HH-R50** WHEN `scripts/build-rootfs.sh` writes the base manifest (`<image>.base.json`) THE SYSTEM SHALL add `"tools": {"vamDoc": "<v>", "vamDocRender": "<v>", "pdfium": "<v>"}`, where each `<v>` is `sha256:<64 hex>` of the file put into the image (`vam-doc`, `vam-doc-render`, `libpdfium.so`, whether PDFium came from `VAM_PDFIUM_DIR` or was fetched), with `""` for each one the image does not hold (for example with `--no-doc`), and SHALL print the same object as a `TOOLS_JSON=` log line before its first Docker call; every other manifest field stays as it is.
 Proves: Unproven (script test: `scripts/release/test/rootfs-reader.test.sh` gains two sections, "tools line with the reader" and "tools line with --no-doc": with all reader inputs the `TOOLS_JSON=` line holds three sha256 values; with `--no-doc` three empty strings; both seen before the run stops at the `docker` stub, which both paths reach. vamd ignores the new field: unit test in `node_base.rs` `a_manifest_with_tools_still_reads`)
-Status: pending
+Status: met
 
 **HH-R51** WHEN an admin runs `vam node check` THE SYSTEM SHALL print one row per feature in the order of the feature rows table, each as `<state> <name> [needed|optional]: <reason>` followed, for any row not `working`, by `  fix: <command or setting name>`, SHALL change no file, setting or registration on the node, and SHALL never print a key or secret value; `--root DIR` looks every local path (`/dev/kvm`, the assets, the base manifest, `/etc/vam/vamd.env`) up under DIR, the same test seam as `vam node init --check`.
 Proves: node-check-with-no-key-shows-the-local-features-and-changes-nothing; Unproven (unit test: `node_check.rs` `no_fix_line_holds_the_key`)
-Status: pending
+Status: met
 
 **HH-R52** WHEN `vam node check --json` runs THE SYSTEM SHALL print exactly one JSON document on stdout, `{"features":[{"name","state","needed","reason","fix"}]}`, with the rows in the same order, `state` one of `working`, `off`, `not_checked`, `unknown`, `needed` a boolean and `fix` `""` for a working row, also when it exits 1 (no second error document).
 Proves: node-check-with-no-key-shows-the-local-features-and-changes-nothing
-Status: pending
+Status: met
 
 **HH-R53** WHEN every needed row is `working` THE SYSTEM SHALL exit 0, whatever the optional rows say; WHEN any needed row is `off`, `not checked` or `unknown` it SHALL exit 1 and end the text output with `needed features not working (<n>): <names>`; the JSON output has no such line.
 Proves: node-check-with-no-key-shows-the-local-features-and-changes-nothing, node-check-says-when-vamd-is-not-answering; Unproven (unit test: `node_check.rs` `only_optional_rows_off_exits_0`; the fixture kernels are never the pinned one, so no scenario reaches exit 0)
-Status: pending
+Status: met
 
 **HH-R54** WHEN the local rows are built THE SYSTEM SHALL set `kvm` and `guest kernel` from the existing `--check` rules (`ok` is `working`, `missing` or `wrong` is `off` with that line's detail and fix); `folder sandbox` to `working` when the kernel has a recorded pin equal to this vam's `KERNEL_SHA256` and the file's sha256 matches it, `off` when `guest kernel` is off, and otherwise (another pin, or no recorded pin) `unknown` with `the guest kernel is not the one this vam pins, so its folder sandbox is not known` and fix `vam node init`; and `suspend` to `working` when `/etc/vam/vamd.env` sets `VAMD_SUSPEND` on (`1`, `true`, `yes`, `on`, as vamd reads it), else `off` with fix `set VAMD_SUSPEND=1 in /etc/vam/vamd.env and restart vamd`.
 Proves: node-check-with-no-key-shows-the-local-features-and-changes-nothing, node-check-shows-models-and-brokers-to-an-admin; Unproven (unit test: `node_check.rs` `the_pinned_kernel_has_the_folder_sandbox`, since a fixture cannot hold the real kernel)
-Status: pending
+Status: met
 
 **HH-R55** WHEN the base manifest (`/var/lib/vam/assets/rootfs.base.json`) has `tools` THE SYSTEM SHALL set `document reader` to `working` when `vamDoc` is not empty and to `off` otherwise (reason `the base image has no document reader, so documents read as binary`), and `page renderer` to `working` when `vamDocRender` and `pdfium` are both not empty and to `off` otherwise, naming the missing one, each `off` with fix `rebuild the base with vam node init from a 0.1.0-rc.8 or later bundle`; WHEN the manifest is missing, unreadable or has no `tools` both rows SHALL be `unknown` with reason `the base manifest does not list its tools` and fix `rebuild the base with vam node init`.
 Proves: node-check-with-no-key-shows-the-local-features-and-changes-nothing (no `tools`: unknown), node-check-shows-models-and-brokers-to-an-admin (reader working, renderer off)
-Status: pending
+Status: met
 
 **HH-R56** WHEN the route rows are built THE SYSTEM SHALL read GET /v1/node first (only as the key and reachability probe; no row uses its body), then GET /v1/node/allowed-models and GET /v1/models, then GET /v1/hosted/brokers, with the host and key `vam` already resolves (`--host`, `--token`, `VAM_API_KEY`, the signed-in config) and a 3-second limit on each read; with no key every route row is `not checked` with `needs an admin key`; on a 401 or 403 from GET /v1/node the same; when vamd does not answer in time or refuses the connection every route row is `not checked` with `vamd is not answering` and fix `systemctl start vamd`.
 Proves: node-check-with-no-key-shows-the-local-features-and-changes-nothing, node-check-says-when-vamd-is-not-answering
 Contract: GET /v1/node, GET /v1/node/allowed-models, GET /v1/models, GET /v1/hosted/brokers, used as is
-Status: pending
+Status: met
 
 **HH-R57** WHEN the model routes answer THE SYSTEM SHALL read `effectiveDefaultModel` and `documentReaderModel` from GET /v1/node/allowed-models and each record's `allowed`, `inputModalities`, `outputModalities` and `supportsTools` from GET /v1/models (an empty allowed list means every enabled record is `allowed`, as that route already computes), and SHALL set `main model` to `working` when `effectiveDefaultModel` names a record in GET /v1/models that is `allowed` with `text` in `outputModalities` (reason `runs get <model>`), else `off` with fix `vam node models enable <id>, or set the node's defaultModel`; `advisor` to `working` when an allowed text record other than `effectiveDefaultModel` exists (reason lists them, at most five), `helper` the same with `supportsTools`, each else `off` with reason `no second model is allowed, so an agent's <role> is left out`; `judge` to the same state as `main model` (when working, reason `uses the run's advisor, else its model`); and `vision` to `working` when `documentReaderModel` is set or the main model's record has `image` in `inputModalities`, else `off` with reason `no allowed model reads images` and fix `set the node's documentReaderModel`.
 Proves: node-check-shows-models-and-brokers-to-an-admin (main model and judge working, advisor off), node-check-tells-a-member-it-cannot-see-the-brokers (model rows checked with a member key); Unproven (unit test: `node_check.rs` `model_rows_follow_the_records`)
 Contract: GET /v1/node/allowed-models, GET /v1/models, used as is
-Status: pending
+Status: met
 
 **HH-R58** WHEN GET /v1/hosted/brokers answers THE SYSTEM SHALL set each `broker <name>` row to `off` with `not registered` and fix `vam node init --broker <name>` when its id (`vam.<name>`) is not listed, to `working` when it is listed and its `unixPath` (an absolute path) accepts a Unix-socket connection within 3 seconds (the test `vam node init` already uses, nothing sent), to `not checked` with `the broker is on a TCP address, not probed` when its `unixPath` is not an absolute path, and else to `off` with `registered but not answering on its socket` and fix `systemctl restart vam-broker@<name>`; WHEN that read is refused (403: the key lacks `catalog:write`, as a member key does) every broker row and `embedding` SHALL be `not checked` with `needs an admin key`.
 Proves: node-check-shows-models-and-brokers-to-an-admin (schedule working, web off), node-check-tells-a-member-it-cannot-see-the-brokers; Unproven (unit test: `node_check.rs` `a_listed_broker_with_no_listener_is_not_answering`)
 Contract: GET /v1/hosted/brokers, used as is
-Status: pending
+Status: met
 
 **HH-R59** WHEN the broker list is read THE SYSTEM SHALL set `embedding` to `working` when `vam.memory` is listed with the manifest label `vam.embedding_model` naming a record that is `allowed` with `embedding` in `outputModalities`, and else to `off` with reason `memory recall uses keywords only` (or `the memory broker is not registered`) and fix `vam node init --broker memory --embedding-model <record id>`.
 Proves: node-check-shows-models-and-brokers-to-an-admin (embedding off); Unproven (unit test: `node_check.rs` `embedding_follows_the_memory_label`)
 Contract: GET /v1/hosted/brokers, GET /v1/models, used as is
-Status: pending
+Status: met
 
 ## Notes for the build
 

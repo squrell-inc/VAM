@@ -64,6 +64,24 @@ expect_fail "a filled VAM_PDFIUM_DIR gets past the reader steps to docker" "dock
 expect_nomatch "nothing is downloaded" "curl stub called|Downloading PDFium" "$T_OUT"
 expect_eq "VAM_PDFIUM_DIR is unchanged" "$before" "$([ -d "$pd" ] && cd "$pd" && find . -type f -exec sha256sum {} + | sort)"
 
+echo "tools line with the reader"
+# HH-R50: the base manifest's `tools` record, echoed as TOOLS_JSON= before the first docker call.
+expect_fail "a build with every reader input reaches docker" "docker stub called" \
+  run VAM_DOC_PATH="$elf" VAM_DOC_RENDER_PATH="$t_tmp/vam-doc-render" VAM_PDFIUM_DIR="$pd" -- --runtime "$elf"
+tools="$(grep '^TOOLS_JSON=' <<< "$T_OUT" || true)"
+want="TOOLS_JSON={\"vamDoc\": \"sha256:$(sha256sum "$elf" | cut -d' ' -f1)\", \"vamDocRender\": \"sha256:$(sha256sum "$t_tmp/vam-doc-render" | cut -d' ' -f1)\", \"pdfium\": \"sha256:$(sha256sum "$pd/libpdfium.so" | cut -d' ' -f1)\"}"
+expect_eq "the TOOLS_JSON line holds the three file hashes" "$want" "$tools"
+expect_eq "it comes before the docker call" "TOOLS_JSON" \
+  "$(grep -oE '^TOOLS_JSON|docker stub called' <<< "$T_OUT" | head -1)"
+expect_match "the manifest block writes the same record" '"tools": %s' "$(cat "$rootfs")"
+
+echo "tools line with --no-doc"
+expect_fail "--no-doc reaches docker" "docker stub called" run -- --runtime "$elf" --no-doc
+expect_eq "the TOOLS_JSON line holds three empty strings" \
+  'TOOLS_JSON={"vamDoc": "", "vamDocRender": "", "pdfium": ""}' "$(grep '^TOOLS_JSON=' <<< "$T_OUT" || true)"
+expect_eq "it comes before the docker call" "TOOLS_JSON" \
+  "$(grep -oE '^TOOLS_JSON|docker stub called' <<< "$T_OUT" | head -1)"
+
 echo "CI microVM assets"
 fc="$repo_root/scripts/e2e/firecracker-assets.sh"
 calls="$(grep -E 'build-rootfs\.sh --runtime' "$fc" | grep -v '^#' || true)"

@@ -4,6 +4,8 @@ description: Install a VAM node with one command, `vam node init`, and sign in. 
 status: shipped
 proves:
   - node-init-check-names-what-is-missing
+  - node-check-with-no-key-shows-the-local-features-and-changes-nothing
+  - node-check-shows-models-and-brokers-to-an-admin
   - node-init-run-twice-changes-nothing-and-shows-the-key-once
   - skill-needing-a-runtime-the-base-lacks-is-refused-at-install
   - skill-uses-python-pandas-and-git-on-the-standard-base
@@ -149,6 +151,10 @@ For this release only, the old busybox image (`vam/base:1`, Bun only) is still a
 Never work around a failed check with `--no-jailer` or `--insecure-dev` on a real node: they exist for local development only and remove the isolation this system is for.
 
 ---
+
+### Check what works: `vam node check`
+
+On a node that is installed, `sudo vam node check` prints one row per feature: `kvm`, `guest kernel`, `folder sandbox`, `suspend`, `document reader`, `page renderer`, `main model`, `advisor`, `helper`, `judge`, `vision`, `embedding` and the four brokers. Each row is `working`, `off`, `not checked` or `unknown`, says whether a default run needs it, gives the reason, and under any row that is not working a `fix:` line. It reads local files and the node's routes and changes nothing. The model and broker rows need an admin key (`--token`, `VAM_API_KEY` or `vam login`); without one they say `needs an admin key`, and a member key sees the model rows only. It exits 1 when a needed row is not working, so a setup script can use it as a gate; `--json` prints the same rows as one document. The document reader rows read the `tools` record that new base builds write into `rootfs.base.json`; a base built by an older release has none and shows `unknown`.
 
 ## Configuration & authentication
 

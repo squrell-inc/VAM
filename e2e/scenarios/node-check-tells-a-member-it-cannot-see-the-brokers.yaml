@@ -1,0 +1,39 @@
+id: node-check-tells-a-member-it-cannot-see-the-brokers
+title: The node check with a member key checks the models and says the brokers need an admin key
+description: >
+  `vam node check` (harness-hardening HH5) as an org member. The model routes need only
+  `node:read`, which a member has, so the main model row is checked. The broker list needs
+  `catalog:write`, which a member key lacks, so every broker row and the embedding row are
+  `not checked` with `needs an admin key`. Nothing changes.
+tags: [release, members]
+needs: process
+given: [org-member]
+when:
+  - cli:
+      as: org-member
+      args: [node, check, --root, "{{root}}"]
+      root: { from: node-init/ready }
+      exitCode: 1
+      unchanged: true
+      contains:
+        - "working main model [needed]"
+        - "not checked broker web [optional]: needs an admin key"
+        - "not checked broker schedule [optional]: needs an admin key"
+        - "not checked broker notify [optional]: needs an admin key"
+        - "not checked broker memory [optional]: needs an admin key"
+        - "not checked embedding [optional]: needs an admin key"
+      absent:
+        - "not checked main model"
+then:
+  - cli:
+      as: org-member
+      args: [--json, node, check, --root, "{{root}}"]
+      root: { from: node-init/ready }
+      exitCode: 1
+      unchanged: true
+      contains:
+        - '"name":"main model","state":"working",'
+        - '"name":"embedding","state":"not_checked","needed":false,"reason":"needs an admin key",'
+guards:
+  - vam:crates/vam-cli/src/cmd/node.rs
+status: active
