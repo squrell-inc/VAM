@@ -365,7 +365,17 @@ async fn stream_plan(
             tokio::time::sleep(pause).await;
         }
     }
-    if let Some(call) = plan.tool_call {
+    // A cut-off reply sends no call: the usage, then the error that names the last call (HH-R131).
+    let cut_off = plan
+        .truncated
+        .then(|| {
+            plan.also_tool_calls
+                .last()
+                .or(plan.tool_call.as_ref())
+                .map(|c| c.name.clone())
+        })
+        .flatten();
+    if let Some(call) = plan.tool_call.filter(|_| cut_off.is_none()) {
         let mut calls = vec![call];
         calls.extend(plan.also_tool_calls);
         let chunk = InferenceResponseChunk {
@@ -395,7 +405,26 @@ async fn stream_plan(
         error: None,
         ..Default::default()
     };
-    let _ = tx.send(Ok(final_chunk)).await;
+    if tx.send(Ok(final_chunk)).await.is_err() {
+        return;
+    }
+    if let Some(tool) = cut_off {
+        let _ = tx.send(Ok(output_truncated_chunk(&tool))).await;
+    }
+}
+
+/// The error chunk of a reply cut off at the output limit while writing a call to `tool`
+/// (HH-R122): code `OUT_OF_RANGE`, retryable, the shared `output_truncated:` text.
+pub(crate) fn output_truncated_chunk(tool: &str) -> InferenceResponseChunk {
+    InferenceResponseChunk {
+        error: Some(ErrorStatus {
+            code: VamErrorCode::OutOfRange as i32,
+            message: vam_spec::call_check::output_truncated_message(tool),
+            retryable: true,
+            details: vec![],
+        }),
+        ..Default::default()
+    }
 }
 
 #[async_trait]
@@ -2515,6 +2544,41 @@ mod tests {
         let final_chunk = rx.recv().await.unwrap().unwrap();
         // 54 message bytes / 4 for the prompt, 14 reply bytes / 4 for the completion.
         assert_eq!(final_chunk.usage.unwrap().total_tokens, 13 + 3);
+    }
+
+    #[tokio::test]
+    async fn a_cut_off_mock_reply_sends_usage_then_the_error_and_no_call() {
+        let script: crate::mock_script::MockScript = serde_json::from_str(
+            r#"{"id": "cut", "rules": [{"reply": {"text": "Writing.", "toolCall": {"name": "read_file", "args": {"path": "a"}}, "alsoToolCalls": [{"name": "write_file", "args": {"path": "b"}}], "stop": "length"}}]}"#,
+        )
+        .expect("script parses");
+        let scripts =
+            crate::mock_script::MockScripts::from_scripts(vec![script]).expect("scripts load");
+        let provider = MockProvider::with_scripts(Arc::new(scripts));
+        let mut request = mock_request(vec![
+            chat("system", "mock-script:cut"),
+            chat("user", "write it"),
+        ]);
+        request.tools = vec![named_tool("read_file"), named_tool("write_file")];
+        let mut rx = provider
+            .infer(request, mock_catalog_entry(), None, &CachePlan::implicit())
+            .await
+            .unwrap();
+        let mut chunks = Vec::new();
+        while let Some(chunk) = rx.recv().await {
+            chunks.push(chunk.unwrap());
+        }
+        assert!(chunks.iter().all(|c| c.tool_calls.is_empty()), "{chunks:?}");
+        assert_eq!(chunks[0].delta, "Writing.");
+        let n = chunks.len();
+        assert!(chunks[n - 2].usage.is_some_and(|u| u.completion_tokens > 0));
+        let error = chunks[n - 1].error.as_ref().expect("error chunk last");
+        assert_eq!(error.code, VamErrorCode::OutOfRange as i32);
+        assert!(error.retryable);
+        assert_eq!(
+            error.message,
+            "output_truncated: the reply stopped at the output limit while writing a call to write_file; nothing ran"
+        );
     }
 
     #[tokio::test]
