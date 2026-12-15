@@ -198,6 +198,12 @@ pub trait ExchangeObserver: Send + Sync {
 /// not fit the model's window. The guest compacts once and retries once.
 pub const CONTEXT_TOO_LONG: &str = "context_too_long";
 
+/// Prefix of the error a reply cut off at the output limit while writing a call gets
+/// (HH-R125). The providers send it as an error chunk after the usage; it is passed on as is,
+/// never moves the request to a fallback model (only an `Err` before the first byte does), and
+/// ends the exchange as an abort while the usage still counts.
+pub use vam_spec::call_check::OUTPUT_TRUNCATED;
+
 /// Most reasoning text the broker holds per reply: enough for `keep` to send back and for
 /// the markup count. The size recorded is the true size.
 const MAX_REASONING_BUFFER: usize = 1024 * 1024;
@@ -3461,6 +3467,16 @@ data: [DONE]\n\n";
         plan: Option<FallbackPlan>,
         requests: usize,
     ) -> Vec<Outcome> {
+        fallback_run_observed(first_reply, plan, requests, None).await
+    }
+
+    /// As [`fallback_run`], with an exchange observer.
+    async fn fallback_run_observed(
+        first_reply: &str,
+        plan: Option<FallbackPlan>,
+        requests: usize,
+        observer: Option<Arc<Recording>>,
+    ) -> Vec<Outcome> {
         let dir = tempdir().unwrap();
         let sock_path = dir.path().join("fb.sock");
         let listener = UnixListener::bind(&sock_path).unwrap();
@@ -3471,6 +3487,9 @@ data: [DONE]\n\n";
             Arc::new(SimpleSecretLookup::new()),
         )
         .with_mock_scripts(fallback_scripts(first_reply));
+        if let Some(observer) = observer {
+            server = server.with_exchange_observer(observer);
+        }
         if plan.is_some() {
             let seen = switches.clone();
             server = server.with_fallback(
@@ -3583,6 +3602,28 @@ data: [DONE]\n\n";
             );
             assert!(out[0].text.is_empty());
         }
+    }
+
+    /// HH-R125: a reply cut off at the output limit never moves to a fallback model, ends the
+    /// exchange as an abort, and its usage still reaches the guest before the error.
+    #[tokio::test]
+    async fn a_cut_off_reply_does_not_fall_back_and_aborts_the_exchange() {
+        let observer = Arc::new(Recording::default());
+        let out = fallback_run_observed(
+            r#"{"toolCall": {"name": "write_file", "args": {"path": "a"}, "unoffered": true}, "stop": "length"}"#,
+            Some(allowlist_plan()),
+            1,
+            Some(observer.clone()),
+        )
+        .await;
+        let error = out[0].error.as_ref().expect("the cut-off error");
+        assert!(error.message.starts_with("output_truncated: "), "{error:?}");
+        assert!(error.message.contains("write_file"));
+        assert_eq!(error.code, VamErrorCode::OutOfRange as i32);
+        assert!(out[0].switches.is_empty(), "no fallback");
+        assert!(!out[0].text.contains("from the second"));
+        let events = observer.events.lock().unwrap().clone();
+        assert_eq!(events, ["request", "abort"], "{events:?}");
     }
 
     #[tokio::test]
