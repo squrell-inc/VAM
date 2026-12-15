@@ -114,6 +114,8 @@ struct HostWire {
     replies: Arc<Mutex<ReplyStore>>,
     /// The host plan note (LV2).
     ledger_note: Option<LedgerNoteSource>,
+    /// Token ceilings (HH7).
+    spend: Option<crate::spend_limit::SpendLimit>,
 }
 
 /// A request as it goes to the provider: after the host's tool intersect, with
@@ -836,6 +838,12 @@ impl InferenceBrokerServer {
 
     /// Where the host plan note comes from (ledger views LV2). Set by `vamd` per session; the
     /// note is added to main requests after the observer has seen them, so it is never recorded.
+    /// Checks the run's token ceilings before each call (HH7, HH-R73..R77).
+    pub fn with_spend_limit(mut self, host: Arc<dyn crate::spend_limit::SpendLimitHost>) -> Self {
+        self.host_wire.spend = Some(crate::spend_limit::SpendLimit::new(host));
+        self
+    }
+
     pub fn with_ledger_note_source(mut self, source: LedgerNoteSource) -> Self {
         self.host_wire.ledger_note = Some(source);
         self
@@ -1077,6 +1085,25 @@ impl InferenceBrokerServer {
             )
             .await;
             return Ok(());
+        }
+
+        // 2a. The run's token ceiling (HH-R73): a run at or over it gets no more calls; nothing is
+        // resolved, sent or charged. A call already being served finishes.
+        let spend = host_wire.spend.clone();
+        let ceilings = spend.as_ref().and_then(|s| s.ceilings());
+        if let (Some(limit), Some(c)) = (&spend, &ceilings) {
+            if let Some(refusal) = limit.check_run(c) {
+                let details = limit.host().refused(&refusal);
+                Self::send_error_with_details(
+                    correlation_id,
+                    VamErrorCode::ResourceExhausted,
+                    &refusal.message(),
+                    details,
+                    &tx,
+                )
+                .await;
+                return Ok(());
+            }
         }
 
         // 2b. The run's model, decided by the host (judge-advisor JA1): a request naming another
@@ -1469,6 +1496,32 @@ impl InferenceBrokerServer {
             )
             .await;
             return Ok(());
+        }
+        // A job step the host recognised, by the step id in its hint (LV-R22): at or over the
+        // step's token ceiling it is refused before the provider is called (HH-R77), and the
+        // guest's failed-job path ends job mode.
+        let job_step: Option<String> = (host_lane == ExchangeLane::Job).then(|| {
+            req.context_hint
+                .as_ref()
+                .map(|h| h.reason.clone())
+                .unwrap_or_default()
+        });
+        if let (Some(limit), Some(c), Some(step)) = (&spend, &ceilings, &job_step) {
+            if let Some(refusal) = limit.check_step(c, step) {
+                let details = limit.host().refused(&refusal);
+                if let Some(observer) = &observer {
+                    observer.on_abort(exchange_id);
+                }
+                Self::send_error_with_details(
+                    correlation_id,
+                    VamErrorCode::ResourceExhausted,
+                    &refusal.message(),
+                    details,
+                    &tx,
+                )
+                .await;
+                return Ok(());
+            }
         }
         // An advisor or judge call is served only when the host itself recognised it (JA-R17,
         // JA-R24); with no observer nothing is recognised.
@@ -1918,6 +1971,17 @@ impl InferenceBrokerServer {
             }
         }
 
+        // The call was served: its tokens go to the run's kept count and its job step (HH-R75,
+        // HH-R77), before the guest can send the next request.
+        if let (Some(limit), Some(c), Some(usage)) = (&spend, &ceilings, last_usage.as_ref()) {
+            limit.served(
+                &c.run_id,
+                job_step.as_deref(),
+                u64::try_from(usage.prompt_tokens.max(0)).unwrap_or(0)
+                    + u64::try_from(usage.completion_tokens.max(0)).unwrap_or(0),
+            );
+        }
+
         // The observer has the complete response before the guest can see the
         // stream end (decide, persist, act). A stream that carried an error is
         // not a response.
@@ -2060,6 +2124,17 @@ impl InferenceBrokerServer {
         message: &str,
         tx: &mpsc::Sender<Frame>,
     ) {
+        Self::send_error_with_details(correlation_id, code, message, vec![], tx).await;
+    }
+
+    /// An error chunk that also carries details (a typed denial, HH-R73).
+    async fn send_error_with_details(
+        correlation_id: u32,
+        code: VamErrorCode,
+        message: &str,
+        details: Vec<prost_types::Any>,
+        tx: &mpsc::Sender<Frame>,
+    ) {
         let err_chunk = InferenceResponseChunk {
             delta: String::new(),
             tool_calls: vec![],
@@ -2068,7 +2143,7 @@ impl InferenceBrokerServer {
                 code: code as i32,
                 message: message.to_string(),
                 retryable: false,
-                details: vec![],
+                details,
             }),
             ..Default::default()
         };

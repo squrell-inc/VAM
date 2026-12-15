@@ -158,6 +158,7 @@ pub mod skill_package_resolve;
 pub mod skill_packages;
 pub mod space_upgrade;
 pub mod spaces;
+pub mod spend_limit;
 pub mod stored_refresh;
 pub mod stream;
 pub mod suspend;

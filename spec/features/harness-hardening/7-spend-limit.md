@@ -57,20 +57,20 @@ under each answer.
 SHALL accept 0 or a whole number from 100,000 to 50,000,000 (run) and 0 or 20,000 to 5,000,000
 (step), record it on the run like any other switch, and answer any other value with today's 400
 `harness switch '<name>' must be between <lo> and <hi>`.
-Proves: Unproven (unit tests in `vam-spec` `harness.rs` beside `present_levers_accept_their_range_and_refuse_outside_it`, with a range rule that also takes 0: 0, 99,999, 100,000, 50,000,000, 50,000,001 for the run; 0, 19,999, 20,000, 5,000,000, 5,000,001 for the step)
-Status: pending
+Proves: unit test `harness::tests::token_ceilings_take_zero_or_their_range` (`vam-spec`)
+Status: met
 
 **HH-R71** WHEN a run takes any built-in profile THE SYSTEM SHALL use `loop.maxRunTokens`
-2,000,000 and `loop.maxStepTokens` 300,000, raise each profile's version to 0.1.2 (so every
+2,000,000 and `loop.maxStepTokens` 300,000, raise each profile's version one step, `base` to 0.1.3 and the open profiles to 0.1.2 (so every
 profile digest changes), and leave the two switches out of the harness record while they hold
 these defaults, like `loop.jobMinSteps`, so an older guest can still read a default run's record.
 No profile ships with 0. App runs get these defaults (AS-R32 unchanged).
-Proves: Unproven (unit tests: resolved defaults per profile; `BASE_VERSION` and `OPEN_VERSION` 0.1.2 and the tests that pin 0.1.1 and the base digest updated; a default record has no `maxRunTokens` or `maxStepTokens` key; an override to another value is in the record and in `overrides`; an override equal to the default gives no `overrides` entry)
-Status: pending
+Proves: unit tests `harness::tests::every_profile_has_the_token_ceilings_and_keeps_them_out_of_the_record`, `sampling_default_is_the_models_cap` (versions 0.1.3 and 0.1.2), `base_digest_is_the_published_one`, `a_named_profile_is_recorded_with_its_own_digest` (`vam-spec`); `run_context::resolve_harness_tests` (`vam-orchestrator`)
+Status: met
 
 **HH-R72** WHEN either switch is 0 THE SYSTEM SHALL apply no ceiling of that kind.
-Proves: Unproven (unit test on the ceiling check: 0 never refuses)
-Status: pending
+Proves: unit test `spend_limit::tests::zero_never_refuses` (`vam-inference`)
+Status: met
 
 ### Run ceiling
 
@@ -81,30 +81,30 @@ charged, with error code `RESOURCE_EXHAUSTED`, a message that starts with the sh
 and a typed denial with reason `QUOTA` in the error details. The total is prompt plus completion
 tokens of every `run_models` row of the run except memory embedding rows (HH-R74). A call already
 being served when the total crosses the ceiling finishes.
-Proves: a-run-stops-at-its-token-ceiling; unit test at N = M (refused) and N = M - 1 (served)
-Status: pending
+Proves: a-run-stops-at-its-token-ceiling; unit test `spend_limit::tests::a_run_at_its_ceiling_is_refused_and_one_below_is_served` (`vam-inference`)
+Status: met
 
 **HH-R74** WHEN the memory layer records embedding usage on a run THE SYSTEM SHALL record it
 under role `embedding` (today `main`), so the run total can leave it out; the receipt shows it as
 its own `model` row with role `embedding`, and it still counts toward the receipt's cost and
 unpriced calls. (Question 3, approved.)
-Proves: Unproven (unit tests in `memory_embedding.rs`: both writes use role `embedding`; ceiling total test: an `embedding` row is not counted)
-Status: pending
+Proves: unit test `memory_embedding::tests::embedding_rows_have_their_own_role_and_never_count_toward_the_ceiling` (`vam-orchestrator`)
+Status: met
 
 **HH-R75** WHEN vamd cannot read a run's total THE SYSTEM SHALL check against its own count for
 that run, kept by the session's broker for the session's life (the last total it read plus the
 tokens it has served for the run since), log a warning, and serve the call only if that count is
 under the ceiling; it SHALL serve without a check only when it has no count for the run yet, so
 a run goes over its ceiling by at most one call.
-Proves: Unproven (unit test with a failing total read: refuses on the kept count; serves once with no count)
-Status: pending
+Proves: unit test `spend_limit::tests::a_failed_total_read_serves_once_then_checks_the_kept_count` (`vam-inference`)
+Status: met
 
 **HH-R76** WHEN the guest gets a refusal whose message starts with `run_token_ceiling:` THE SYSTEM
 SHALL end the run `FAILED` with the error `Stopped: this run reached its token ceiling of <M> tokens.`
 (no `inference failed:` prefix), also when the refusal comes during a job step (it does not fall
 back to the main loop). An older guest still stops, with today's `inference failed:` text.
-Proves: a-run-stops-at-its-token-ceiling; unit test in `vam-runtime`: the refusal while a job step is open ends the run, not job mode
-Status: pending
+Proves: a-run-stops-at-its-token-ceiling; unit test `agent::tests::a_run_ceiling_refusal_stops_the_run_with_its_own_text_even_in_a_job_step` (`vam-runtime`: the refusal is checked before the job branch, so it ends the run, not job mode)
+Status: met
 
 ### Job step ceiling
 
@@ -116,8 +116,8 @@ and a `QUOTA` typed denial, so the guest's existing LV-R24 path ends job mode wi
 `Job mode stopped at step <id>.` and the main loop goes on. The step's tokens are counted by the
 session's broker, in memory, per run and step id, from the usage of the step's served job-lane
 calls; main-lane calls never count; a new session starts the step counts again.
-Proves: a-job-step-over-its-token-ceiling-falls-back; unit test on the per-step count
-Status: pending
+Proves: a-job-step-over-its-token-ceiling-falls-back; unit test `spend_limit::tests::a_step_counts_only_its_own_served_job_calls` (`vam-inference`)
+Status: met
 
 ### Records
 
@@ -126,43 +126,43 @@ or step) THE SYSTEM SHALL write one `vam.v1.policy.decided` event for the run ca
 `QUOTA` denial, with subject `run token ceiling` or `job step token ceiling`; later refusals of
 the same kind add nothing. The run's gap notes then show it as a `denial` note (GN-R3).
 Proves: a-run-stops-at-its-token-ceiling
-Status: pending
+Status: met
 
 **HH-R79** WHEN a receipt is made for a run with an HH-R78 event THE SYSTEM SHALL put
 `metering.ceilingHit` on it: `run` when a run-ceiling event exists, else `step`, read from those
 events, so it holds across sessions with no new table or column. A run with no such event has no
 `ceilingHit`.
-Proves: a-run-stops-at-its-token-ceiling; a-job-step-over-its-token-ceiling-falls-back
-Status: pending
+Proves: a-run-stops-at-its-token-ceiling; a-job-step-over-its-token-ceiling-falls-back; unit test `spend_limit::tests::the_run_ceiling_wins_over_the_step_ceiling_on_the_receipt` (`vam-orchestrator`)
+Status: met
 
 **HH-R80** WHEN vamd first refuses a call of a run at the run
 ceiling THE SYSTEM SHALL record the run's `budget.hit` notification through its own refusal hook
 (not the money-budget hook) with a new budget point `tokens`; as today, a run has at most one
 `budget.hit`, whichever point came first.
 Proves: a-run-stops-at-its-token-ceiling
-Status: pending
+Status: met
 
 ### Cost on the receipt
 
 **HH-R81** WHEN a receipt is made THE SYSTEM SHALL put `costMicro` (micro-USD, integer) on each
 `model` row, equal to that row's `run_models.cost_micro`.
 Proves: a-run-receipt-shows-its-cost
-Status: pending
+Status: met
 
 **HH-R82** WHEN a receipt is made THE SYSTEM SHALL put `metering.costMicro`, the sum of the
 model rows' `costMicro`, and `metering.unpricedCalls`, the calls of the run's model rows whose
 `model_id` is empty and `cost_micro` 0 (the node usage rule); both are present, 0 allowed, on
 every new receipt, and the receipt still signs and verifies offline.
-Proves: a-run-receipt-shows-its-cost; unit test in `receipt.rs`: one priced and one unpriced row give the sum and the unpriced count
-Status: pending
+Proves: a-run-receipt-shows-its-cost; unit test `receipt::tests::the_receipt_carries_cost_per_model_and_in_total_with_unpriced_calls` (`vam-orchestrator`)
+Status: met
 
 **HH-R83** WHEN HH7 closes THE SYSTEM SHALL have the receipt page (`docs/.../security/run-receipt.md`)
 and the agent loop page (`docs/.../runtime/agent.md`) name the two switches, their defaults and
 ranges, the stop message and the receipt fields `costMicro`, `unpricedCalls` and `ceilingHit`;
 `receipt.proto` gains matching fields for documentation (`ReceiptSpend` 5 to 7, `ReceiptModel` 6),
 since verification reads the JSON.
-Proves: Unproven (documents; the wave's spec review checks them)
-Status: pending
+Proves: documents (`docs/src/content/docs/security/run-receipt.md` "Run cost and token ceilings", `docs/src/content/docs/runtime/agent.md` harness switches row, `proto/vam/v1/receipt.proto`); checked by the spec review
+Status: met
 
 ## New scenarios (W0)
 
@@ -205,3 +205,4 @@ the base digest and embedding rows change.
 | Date | Requirement | Class | Approved by | PR | Note |
 |---|---|---|---|---|---|
 | 2026-12-15 | HH-R76/R77, HH-R80, HH-R74 | B | Roshan | spec commit (no PR) | Design Part 3 changes approved with the spec: vamd counts job-step tokens; `budget.hit` on the run ceiling; embedding usage gets role `embedding`. |
+| 2026-12-15 | HH-R71 | A | Roshan (wave plan card, 18:41Z) | HH7 wave PR | HH12 had already moved `base` to 0.1.2, so each profile moves one step instead: `base` 0.1.3, open profiles 0.1.2. Same intent: every digest changes, no two profiles share a version. |

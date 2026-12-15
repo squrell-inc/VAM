@@ -28,4 +28,4 @@ guards:
 mock:
   - when: { step: priced }
     reply: { text: hi, usage: { promptTokens: 20000 } }
-status: pending
+status: active

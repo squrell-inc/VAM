@@ -809,6 +809,11 @@ async fn run_react_loop(
                 };
                 let chunk = chunk_res?;
                 if let Some(err) = chunk.error {
+                    // The run reached its token ceiling: the run stops, also inside a job step
+                    // (HH-R76).
+                    if ends_the_run(&err) {
+                        return Ok(inference_failed_outcome(lease, err));
+                    }
                     // A failed job request ends job mode; the main loop goes on (LV-R24).
                     if let Some(j) = job.take() {
                         tracing::warn!(
@@ -2846,6 +2851,13 @@ async fn run_compaction(
     CompactionResult::Skipped(last_problem)
 }
 
+/// A host refusal that stops the whole run, even inside a job step, where any other failed
+/// request only ends job mode (HH-R76, LV-R24).
+fn ends_the_run(err: &vam_spec::v1::ErrorStatus) -> bool {
+    err.message
+        .starts_with(vam_spec::spend_limit::RUN_TOKEN_CEILING)
+}
+
 fn inference_failed_outcome(
     lease: &ExecutionLease,
     mut err: vam_spec::v1::ErrorStatus,
@@ -2859,7 +2871,11 @@ fn inference_failed_outcome(
         .message
         .starts_with(crate::compaction::CONTEXT_TOO_LARGE)
         || err.message.starts_with(crate::compaction::CONTEXT_TOO_LONG);
-    err.message = if too_large {
+    // The run reached its token ceiling (HH-R76): the person reads why it stopped.
+    let ceiling = vam_spec::spend_limit::run_ceiling_of(&err.message);
+    err.message = if let Some(ceiling) = ceiling {
+        vam_spec::spend_limit::stop_text(ceiling)
+    } else if too_large {
         err.message
     } else if unrecorded {
         format!("{STORAGE_COMMIT_FAILED}: {}", err.message)
@@ -4744,6 +4760,30 @@ mod prompt_tests {
             .expect("an error")
             .message;
         assert_eq!(other, "inference failed: budget exhausted");
+    }
+
+    #[test]
+    fn a_run_ceiling_refusal_stops_the_run_with_its_own_text_even_in_a_job_step() {
+        // HH-R76: the run ceiling ends the run (not only job mode), with no `inference failed:`.
+        let lease = ExecutionLease::default();
+        let err = |message: String| vam_spec::v1::ErrorStatus {
+            code: 8,
+            message,
+            details: vec![],
+            retryable: false,
+        };
+        let run = err(vam_spec::spend_limit::run_ceiling_message(120_000, 100_000));
+        assert!(ends_the_run(&run));
+        let outcome = inference_failed_outcome(&lease, run);
+        assert_eq!(outcome.state, TaskOutcomeState::Failed as i32);
+        assert_eq!(
+            outcome.error.expect("an error").message,
+            "Stopped: this run reached its token ceiling of 100000 tokens."
+        );
+        // A job step ceiling is an ordinary failed job request: job mode ends, the run goes on.
+        let step = err(vam_spec::spend_limit::step_ceiling_message(25_000, 20_000));
+        assert!(!ends_the_run(&step));
+        assert!(!ends_the_run(&err("budget exhausted".into())));
     }
 
     #[test]

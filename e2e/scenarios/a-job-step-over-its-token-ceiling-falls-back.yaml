@@ -34,4 +34,4 @@ mock:
     reply: { toolCall: { name: write_file, args: { path: alpha.txt, content: "alpha" } }, usage: { promptTokens: 25000 } }
   - when: { step: go }
     reply: { toolCall: { name: todo_write, args: { todos: [ { id: "1", content: "alpha-chore", status: pending }, { id: "2", content: "beta-chore", status: pending } ] } } }
-status: pending
+status: active

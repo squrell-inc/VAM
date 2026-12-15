@@ -35,4 +35,4 @@ mock:
     reply: { text: "This answer must never be reached." }
   - when: { step: big }
     reply: { toolCall: { name: write_file, args: { path: report.txt, content: "draft" } }, usage: { promptTokens: 120000 } }
-status: pending
+status: active
