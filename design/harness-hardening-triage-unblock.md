@@ -24,14 +24,12 @@ Status: finding only, no code change. Lane `harness-hardening`, phase HH6. Read 
 - No profile turns either on: `base` is `Harness::default()` (`harness.rs:520-523`), and
   `open-strong`/`open-small` (`harness.rs:526-543`) set thinking, examples, repair budget, loop
   detection and todo recital only.
-- Squrell App sends no run harness at all (no `harness` field in its run requests on `main`), and
+- Squrell App sends no run harness at all (`git grep harness` on Squrell App `main` `src/` finds only
+  the page-frame dev harness, nothing in run requests), and
   the agent spec has no harness field, so every App run uses `base`.
 - So in a real run either `choose_route` is not offered (no triage at all), or, when a caller turns
   `loop.triage` on alone, `propose_change` is filtered out and `unblock` is not in the enum. The
   model cannot pick a route it is never shown.
-- Shared Apps also list `propose_change` among the tools an App run never gets
-  (`crates/vam-orchestrator/src/app_surface.rs:413`), so App runs cannot open `unblock` even with
-  both switches.
 - The only place `unblock` opens is the scenario
   `a-request-needing-a-missing-tool-proposes-the-change`, which sends both switches on its run
   (`loop.triage` and `human.proposeChange`). It proves the path works when both are on; nothing
@@ -41,7 +39,7 @@ Status: finding only, no code change. Lane `harness-hardening`, phase HH6. Read 
 
 | Option | What | Size |
 |---|---|---|
-| A. Pair the switches | When `loop.triage` is on, offer `propose_change` too (or turn on `human.proposeChange` in the profile that turns on triage, such as the coming `standard` profile in HH11). Needs approvals on, as the capability map already checks (`capability_map.rs:104`). | S |
+| A. Pair the switches | When `loop.triage` is on, offer `propose_change` too (or turn on `human.proposeChange` in the profile that turns on triage, such as the coming `standard` profile in HH11). Needs approvals on, as the capability map already checks (`crates/vam-orchestrator/src/capability_map.rs:104`). | S |
 | B. Let the App choose | Give the agent spec (or the App surface) a setting for triage and proposals, so a person can turn them on per agent. This is a new field on an existing record, so it is an owner decision. | M |
 
 Recommended: A inside HH11, once the `standard` profile has benchmark rows that show triage helps.
