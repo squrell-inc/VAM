@@ -4,7 +4,7 @@ code: HH (HH6 uses HH-R60 to R69)
 lane: harness-hardening (branch fix/harness-hardening)
 phase: HH6
 title: Honest tool answers
-status: approved
+status: verified
 approved_by: Roshan (owner), decision card in thread "Spec clearer tool answers (HH6)", 2026-12-15 12:12Z, including the RA-R15 text change
 approved_at: 2026-12-15
 design: design/harness-hardening-part-2.md (sections 1, 2 logic steps 4 and 5, 4 tool rows, 5, 7 RA-R15 and RA-R34 rows, 8 HH6, 9 question 1)
