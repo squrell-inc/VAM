@@ -56,14 +56,14 @@ folders when it does not exist) and answer `Appended <n> bytes to <path> (now <m
 The same jail, path checks, owner hand-over and 10 MiB decoded cap per call apply; a non-boolean
 `append` is an invalid argument.
 Proves: an-agent-is-told-its-write-was-cut-off-and-writes-in-parts; unit tests in `primitives.rs` (append to an existing file, append creates a missing file, append with `content_base64`, append outside the workspace refused, non-boolean `append` refused)
-Status: pending
+Status: met
 
 **HH-R121** WHEN the guest describes its built-in tools THE SYSTEM SHALL list `append` (boolean) in
 the `write_file` input schema, add to its description "For long files, write about 150 lines per
 call: the first call creates the file, later calls add parts with append: true.", and add to the
 `run` description "Don't write files with run (no heredocs or echo into files); use write_file."
 Proves: an-agent-is-told-its-write-was-cut-off-and-writes-in-parts (its mock matches on the offered `write_file` description holding `append: true`); unit test on the descriptions in `primitives.rs` (line 951)
-Status: pending
+Status: met
 
 ### Cut-off signal (host)
 
@@ -75,7 +75,7 @@ reply's tool calls, send the reply's usage chunk, and then send one error chunk 
 where `<tool>` is the last (unfinished) call's name. The usage chunk may come after
 `finish_reason`, so the error chunk goes out when the stream ends.
 Proves: Unproven (unit tests in `provider.rs` with a local SSE server: one cut-off call; two calls with the cut in the second, so neither is sent and the message names the second; usage chunk comes before the error chunk. The process lane only serves the scripted mock, so the real stream cannot be scenario-tested)
-Status: pending
+Status: met
 
 **HH-R123** WHEN a Claude (Anthropic) stream holds `tool_use` blocks THE SYSTEM SHALL send its tool
 calls only after `message_delta` gives the `stop_reason` (not at `content_block_stop`, `provider.rs:2046`);
@@ -83,13 +83,13 @@ WHEN that `stop_reason` is `max_tokens` THE SYSTEM SHALL drop every tool call of
 usage and the `output_truncated:` error chunk as in HH-R122. WHEN the stream ends with no
 `message_delta` THE SYSTEM SHALL send the held calls at stream end, as today's no-stop-reason case.
 Proves: Unproven (unit tests in `provider.rs`: a `tool_use` reply ending in `stop_reason` `tool_use` sends its calls as today; the same reply ending in `max_tokens` sends no call and the error chunk; a stream with no `message_delta` still sends its calls; reason as HH-R122)
-Status: pending
+Status: met
 
 **HH-R124** WHEN a stream ends with any other finish or stop reason, or with none, THE SYSTEM SHALL
 send its tool calls and text as today, and WHEN a cut-off reply holds no tool call THE SYSTEM SHALL
 keep its text as today (no error chunk).
 Proves: Unproven (unit tests in `provider.rs`: `finish_reason` `tool_calls`, `stop`, missing; `length` with text only); existing tool-loop scenarios stay green
-Status: pending
+Status: met
 
 **HH-R125** WHEN the broker passes on an `output_truncated:` error chunk THE SYSTEM SHALL not move the
 request to a fallback model (the fallback pick, `broker.rs` ~675-700, excludes it), end the exchange
@@ -97,7 +97,7 @@ the way any failed stream ends it (abort, not a finished exchange), and count th
 toward the run's spend and receipt as for any other reply. The prefix is one shared constant
 (`OUTPUT_TRUNCATED = "output_truncated"`) in `vam-spec`, read by both vamd and the guest.
 Proves: three-cut-off-writes-stop-the-run-with-a-clear-reason (the receipt shows the cut-off replies' tokens); unit tests in `broker.rs` (an `output_truncated` chunk with a fallback plan set does not try a candidate; the exchange observer sees an abort)
-Status: pending
+Status: met
 
 ### Guest
 
@@ -110,7 +110,7 @@ call, so 3 in a row stop the run with today's `repair_budget_exhausted:` text). 
 not fed (it needs the call's arguments, which were dropped). In job mode the chunk ends job mode as
 any failed job request does today (LV-R24) and the note goes to the main loop.
 Proves: an-agent-is-told-its-write-was-cut-off-and-writes-in-parts; three-cut-off-writes-stop-the-run-with-a-clear-reason; unit test in `agent.rs` (the request after a cut-off ends with the note as a `user` message and holds no orphan tool message)
-Status: pending
+Status: met
 
 ### Output limit (OpenAI-compatible path)
 
@@ -120,20 +120,20 @@ entry has no cap THE SYSTEM SHALL send the request's own cap when above 0, other
 at all, unless HH-R128 has marked that provider and model, in which case it SHALL send 16,000. The
 Claude path is unchanged (16,000 default, HB-R11).
 Proves: Unproven (unit tests in `provider.rs` replacing `openai_compatible_keeps_4096_without_a_cap` (line 3102): entry cap 32,000 sends 32,000; no entry cap sends no `max_tokens`; marked model sends 16,000; request cap 2,000 sends 2,000)
-Status: pending
+Status: met
 
 **HH-R128** WHEN an OpenAI-compatible request sent without `max_tokens` is answered 400 or 422 with a
 body that names `max_tokens` THE SYSTEM SHALL mark that provider and model in memory until vamd
 restarts and send the same request once more with `max_tokens` 16,000; WHEN that second request
 also fails THE SYSTEM SHALL pass the error on as today. Nothing is written to disk.
 Proves: Unproven (unit tests in `provider.rs` with a local server: first answer 400 naming `max_tokens`, second request carries 16,000 and the next request for that model starts at 16,000; a 400 not naming `max_tokens` is not retried; a second failure is returned)
-Status: pending
+Status: met
 
 **HH-R129** WHEN an OpenAI-compatible stream delivers a network piece that ends inside a multibyte
 character THE SYSTEM SHALL keep the raw bytes and decode only whole lines, so the character arrives
 whole and no piece is dropped (replacing the per-piece `from_utf8` at `provider.rs:936`).
 Proves: Unproven (unit test in `provider.rs`: a local server sends `₹` and an em dash split across writes inside a text delta and inside tool arguments; the text and the parsed arguments match the original)
-Status: pending
+Status: met
 
 ### Default profile
 
@@ -145,7 +145,7 @@ with no harness record (`from_inputs`, `harness.rs:714`) keeps today's switches.
 digest test (`harness.rs:1410`) and the tests that assert `base` equals `Harness::default()` or
 version 0.1.1 are updated and say why.
 Proves: three-cut-off-writes-stop-the-run-with-a-clear-reason (no harness override in the run); unit tests in `harness.rs` (base switches, version, digest; open profiles' digests unchanged; `from_inputs(None)` unchanged)
-Status: pending
+Status: met
 
 ### Test support
 
@@ -155,7 +155,7 @@ error chunk of HH-R122 instead of the calls; WHEN `stop` is set on a reply with 
 any other value, THE SYSTEM SHALL refuse the script when it loads. Mock scripts only; no real
 provider reads it.
 Proves: Unproven (unit tests in `mock_script.rs`: parsed; refused without a tool call; refused for another value; emits usage then the error chunk with code `OUT_OF_RANGE`); both new scenarios use it
-Status: pending
+Status: met
 
 ## Unchanged on purpose
 

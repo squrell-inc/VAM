@@ -1,0 +1,41 @@
+id: an-agent-is-told-its-write-was-cut-off-and-writes-in-parts
+title: An agent whose write is cut off at the output limit is told so and writes the file in parts
+description: >
+  The model's first reply is cut off at the output limit while writing a write_file call. Nothing
+  runs; the agent gets a note that its reply was cut off and to write long files in parts. It then
+  writes part 1 with write_file and part 2 with append true, and the file holds both parts in order.
+tags: [chat, workspace]
+needs: process
+given:
+  - org-admin
+  - agent-with-file-tools
+when:
+  - chat: "e2e-step:start Write report.md"
+then:
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "Appended" } }
+  - expect: { file: { path: report.md, equals: "part one\npart two" } }
+guards:
+  - vam:crates/vam-runtime/src/agent.rs
+  - vam:crates/vam-runtime/src/primitives.rs
+  - vam:crates/vam-inference/src/mock_script.rs
+mock:
+  - when: { contains: "Appended" }
+    reply: { text: done }
+  - when: { lastRole: tool, toolName: write_file }
+    reply:
+      toolCall:
+        name: write_file
+        args: { "path": "report.md", "content": "\npart two", "append": true }
+  - when: { contains: "cut off at the output limit", toolDescribed: { tool: write_file, contains: "append: true" } }
+    reply:
+      toolCall:
+        name: write_file
+        args: { "path": "report.md", "content": "part one" }
+  - when: { step: start, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args: { "path": "report.md", "content": "a very long report that never finished" }
+      stop: length
+status: active

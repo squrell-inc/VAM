@@ -2248,7 +2248,7 @@ mod tests {
         i.harness = harness_fact(&spec);
         let (r, _) = build(&i).unwrap();
         assert_eq!(r["harness"]["profile"], "base");
-        assert_eq!(r["harness"]["version"], "0.1.1");
+        assert_eq!(r["harness"]["version"], "0.1.2");
         assert!(r["harness"]["digest"]
             .as_str()
             .unwrap()
@@ -2261,14 +2261,15 @@ mod tests {
     #[test]
     fn an_override_is_printed_as_stored_integers_only() {
         let spec = spec_with_harness(Some(record_of(
-            json!({"loop": {"detect": true, "cycles": 4}}),
+            // `base` 0.1.2 has the detector on (HH-R130), so off is the override.
+            json!({"loop": {"detect": false, "cycles": 4}}),
         )));
         let mut i = input();
         i.harness = harness_fact(&spec);
         let (r, _) = build(&i).unwrap();
         assert_eq!(
             r["harness"]["overrides"],
-            json!({"loop": {"detect": true, "cycles": 4}})
+            json!({"loop": {"detect": false, "cycles": 4}})
         );
         // Numbers came through a prost Struct (f64); the canonical form needs integers.
         vam_spec::receipt::canonical_bytes(&r).expect("canonical, no float");
@@ -2316,7 +2317,7 @@ mod tests {
     fn the_harness_digest_binds_the_override() {
         let a = harness_fact(&spec_with_harness(Some(record_of(json!({}))))).unwrap();
         let b = harness_fact(&spec_with_harness(Some(record_of(
-            json!({"loop": {"detect": true}}),
+            json!({"loop": {"detect": false}}),
         ))))
         .unwrap();
         assert_ne!(a.digest, b.digest);

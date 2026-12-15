@@ -9,7 +9,8 @@ given:
   - org-admin
   - agent-with-builtins-and-memory
 when:
-  - chat: "e2e-step:ask Save the note and read it until the thread is summarized"
+  # base 0.1.2 turns the loop detector on (HH-R130); this scenario reads one file on purpose many times.
+  - chat: { text: "e2e-step:ask Save the note and read it until the thread is summarized", harness: { loop: { detect: false } } }
   - expect: { event: context.compacted }
 then:
   - expect: { thread: { role: tool, contains: "sapphire reading was copied" } }

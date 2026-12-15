@@ -56,8 +56,9 @@ pub const PROFILE_BASE: &str = "base";
 pub const PROFILE_OPEN_STRONG: &str = "open-strong";
 /// Third default profile, for small open-weight models (Qwen).
 pub const PROFILE_OPEN_SMALL: &str = "open-small";
-/// Version of the `base` profile. 0.1.1 (HB1): output room is the model's cap.
-pub const BASE_VERSION: &str = "0.1.1";
+/// Version of the `base` profile. 0.1.1 (HB1): output room is the model's cap. 0.1.2 (HH12):
+/// `calls.repairBudget` 3 and `loop.detect` on.
+pub const BASE_VERSION: &str = "0.1.2";
 /// Version of both open profiles. 0.1.1 (HB1): they start from the default sampling.
 pub const OPEN_VERSION: &str = "0.1.1";
 /// The run-input key.
@@ -518,9 +519,15 @@ impl Profile {
     }
 }
 
-/// `base` 0.1.1: today's behaviour. The digest of this profile is pinned by test.
+/// `base` 0.1.2: today's behaviour plus a repair budget of 3 and the loop detector (HH-R130,
+/// approved deviation from locked decisions 2 and 3: no benchmark row). `Harness::default()`
+/// stays as it was, so a stored run with no harness record keeps its switches. The digest of
+/// this profile is pinned by test.
 fn profile_base() -> Harness {
-    Harness::default()
+    let mut h = Harness::default();
+    h.calls.repair_budget = 3;
+    h.loop_.detect = true;
+    h
 }
 
 /// `open-strong` 0.1.1: `base` plus the open-model levers (Q4).
@@ -913,28 +920,37 @@ mod tests {
 
     #[test]
     fn no_overrides_resolve_to_default_with_none_recorded() {
+        // `base` 0.1.2 is the default plus a repair budget of 3 and the loop detector (HH-R130).
         let r = resolve(json!({})).unwrap();
-        assert_eq!(r.harness, Harness::default());
+        let mut want = Harness::default();
+        want.calls.repair_budget = 3;
+        want.loop_.detect = true;
+        assert_eq!(r.harness, want);
         assert!(r.overrides.is_empty());
         let rec = Harness::record(&r).unwrap();
         assert_eq!(rec["profile"], "base");
-        assert_eq!(rec["version"], "0.1.1");
+        assert_eq!(rec["version"], "0.1.2");
         assert!(rec.get("overrides").is_none());
         assert!(rec["digest"].as_str().unwrap().starts_with("sha256:"));
     }
 
     #[test]
     fn an_override_is_applied_and_recorded() {
-        let r = resolve(json!({"loop": {"detect": true}})).unwrap();
-        assert!(r.harness.loop_.detect);
+        // `base` turns the loop detector on (HH-R130), so turning it off is the override.
+        let r = resolve(json!({"loop": {"detect": false}})).unwrap();
+        assert!(!r.harness.loop_.detect);
         let rec = Harness::record(&r).unwrap();
-        assert_eq!(rec["overrides"], json!({"loop": {"detect": true}}));
-        assert_eq!(rec["switches"]["loop"]["detect"], true);
+        assert_eq!(rec["overrides"], json!({"loop": {"detect": false}}));
+        assert_eq!(rec["switches"]["loop"]["detect"], false);
     }
 
     #[test]
     fn a_default_value_is_not_an_override() {
-        let r = resolve(json!({"loop": {"detect": false}, "calls": {"validate": true}})).unwrap();
+        // Values equal to `base` 0.1.2 (HH-R130) are not overrides.
+        let r = resolve(
+            json!({"loop": {"detect": true}, "calls": {"validate": true, "repairBudget": 3}}),
+        )
+        .unwrap();
         assert!(r.overrides.is_empty());
     }
 
@@ -1087,7 +1103,9 @@ mod tests {
         let rec = Harness::record(&resolve(json!({})).unwrap()).unwrap();
         assert_eq!(
             rec["digest"],
-            Harness::default()
+            profile(PROFILE_BASE)
+                .unwrap()
+                .harness()
                 .digest(PROFILE_BASE, BASE_VERSION)
                 .unwrap()
         );
@@ -1310,7 +1328,8 @@ mod tests {
         let rec = Harness::record(&resolve(json!({})).unwrap()).unwrap();
         assert_eq!(rec["switches"]["sampling"]["maxOutputTokens"], 0);
         assert_eq!(rec["version"], BASE_VERSION);
-        assert_eq!((BASE_VERSION, OPEN_VERSION), ("0.1.1", "0.1.1"));
+        // `base` moved to 0.1.2 with HH12 (HH-R130); the open profiles did not change.
+        assert_eq!((BASE_VERSION, OPEN_VERSION), ("0.1.2", "0.1.1"));
     }
 
     #[test]
@@ -1413,11 +1432,12 @@ mod tests {
         // when `human.proposeChange` was added (self-aware S3) and when `sampling.maxOutputTokens`
         // became 0, the model's cap (HB1); runs recorded before keep the digest they ran under.
         // `context.recallFromLog` (RC1) is left out of the record while on, so it does not move it.
+        // Changed again for `base` 0.1.2 (HH-R130): repair budget 3, loop detector on, new version.
         let r = resolve(json!({})).unwrap();
         let rec = Harness::record(&r).unwrap();
         assert_eq!(
             rec["digest"],
-            "sha256:9fd05b9bf45d48562ca4415dce1955f3d9c39f1e65a992ebc800957bdbc76741"
+            "sha256:dba62772c7c0bfea1bc5424f877264450ca597bf638a526bf1f07fb1e2f33ecf"
         );
         let named = resolve(json!({"profile": "base"})).unwrap();
         assert_eq!(Harness::record(&named).unwrap()["digest"], rec["digest"]);
@@ -1480,7 +1500,15 @@ mod tests {
             let r = Harness::resolve(&tree).unwrap();
             assert_eq!(r.harness, p.harness(), "{}", p.name);
         }
-        assert_eq!(profile("base").unwrap().harness(), Harness::default());
+        // `base` is the default plus HH12's repair budget and loop detector (HH-R130); the
+        // default itself is unchanged, so a run with no harness record keeps its switches.
+        let base = profile("base").unwrap().harness();
+        assert_ne!(base, Harness::default());
+        let mut want = Harness::default();
+        want.calls.repair_budget = 3;
+        want.loop_.detect = true;
+        assert_eq!(base, want);
+        assert_eq!(Harness::from_inputs(None).unwrap(), Harness::default());
         let strong = profile("open-strong").unwrap().harness();
         assert_eq!(strong.adapter.thinking, "catalog");
         assert_eq!(strong.adapter.tool_choice, "auto");

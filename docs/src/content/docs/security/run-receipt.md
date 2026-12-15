@@ -127,10 +127,10 @@ ids, agent URNs, states and digests, never a message or a reply.
 
 `receipt.harness` names the harness the run used: `profile` (`base`), `version`,
 `digest`, and `overrides` when the caller changed a switch (for example
-`{"loop": {"detect": true}}`; absent when none). The digest is the SHA-256 of the
+`{"loop": {"detect": false}}`; absent when none). The digest is the SHA-256 of the
 canonical form of the profile, version and the full switch tree, which stays on
 the run record, so a changed switch changes the digest. `vam receipt show` prints
-`Harness: base v0.1.1 (overrides: loop.detect=true)`. The field is signed like the
+`Harness: base v0.1.2 (overrides: loop.detect=false)`. The field is signed like the
 rest of the host tier; a receipt issued before this field existed has no
 `harness` key and still verifies.
 
