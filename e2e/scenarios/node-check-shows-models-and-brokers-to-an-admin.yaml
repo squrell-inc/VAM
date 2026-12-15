@@ -46,5 +46,4 @@ then:
         - '"name":"broker web","state":"off","needed":false,"reason":"not registered","fix":"vam node init --broker web"'
 guards:
   - vam:crates/vam-cli/src/cmd/node.rs
-status: pending
-expectFail: { step: when.0, class: product }
+status: active

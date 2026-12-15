@@ -49,5 +49,4 @@ then:
 guards:
   - vam:crates/vam-cli/src/cmd/node.rs
   - vam:scripts/build-rootfs.sh
-status: pending
-expectFail: { step: when.0, class: product }
+status: active
