@@ -1,0 +1,37 @@
+# Proves: HH-R77, HH-R79
+id: a-job-step-over-its-token-ceiling-falls-back
+title: A job step that reaches its token ceiling ends job mode, and the main loop goes on
+description: >
+  The run turns job mode on with a two-step threshold and a job step ceiling of 20,000 tokens.
+  The model writes a two-step plan; step 1's first reply reports 25,000 prompt tokens, so vamd
+  refuses the step's next call. Job mode ends with the usual message naming the step, the model
+  finishes in the main loop, and the receipt says a step ceiling was hit after one job call.
+tags: [chat]
+needs: process
+given:
+  - org-admin
+  - agent-with-todo-list
+when:
+  - chat: { text: "e2e-step:go Do the two chores", harness: { loop: { jobMode: long, jobMinSteps: 2, maxStepTokens: 20000 } } }
+then:
+  - expect: { run: succeeded }
+  - expect: { thread: { role: user, contains: "Job mode stopped at step 1." } }
+  - expect: { thread: { role: assistant, contains: "Finished in the main loop." } }
+  - expect:
+      receipt:
+        fields:
+          receipt.metering.ceilingHit: step
+          receipt.review.jobCalls: 1
+guards:
+  - vam:crates/vam-inference/src/broker.rs
+  - vam:crates/vam-orchestrator/src/brokers.rs
+  - vam:crates/vam-orchestrator/src/receipt.rs
+  - vam:crates/vam-runtime/src/job_mode.rs
+mock:
+  - when: { step: go, contains: "Job mode stopped at step 1." }
+    reply: { text: "Finished in the main loop." }
+  - when: { step: go, contains: "Do step 1 only" }
+    reply: { toolCall: { name: write_file, args: { path: alpha.txt, content: "alpha" } }, usage: { promptTokens: 25000 } }
+  - when: { step: go }
+    reply: { toolCall: { name: todo_write, args: { todos: [ { id: "1", content: "alpha-chore", status: pending }, { id: "2", content: "beta-chore", status: pending } ] } } }
+status: pending
