@@ -47,11 +47,12 @@ fn a_run_without_harness_gets_the_base_record() {
     resolve_harness(&mut spec).expect("resolve");
     let rec = stored(&spec);
     assert_eq!(rec["profile"], "base");
-    assert_eq!(rec["version"], "0.1.1");
+    // `base` 0.1.2 (HH-R130): the default plus a repair budget of 3 and the loop detector.
+    assert_eq!(rec["version"], "0.1.2");
     assert!(rec["digest"].as_str().unwrap().starts_with("sha256:"));
     assert!(rec.get("overrides").is_none());
     let read = vam_spec::harness::Harness::from_inputs(spec.inputs.as_ref()).expect("guest");
-    assert_eq!(read, vam_spec::harness::Harness::default());
+    assert_eq!(read, vam_spec::harness::profile("base").unwrap().harness());
 }
 
 #[test]

@@ -63,7 +63,7 @@ These run in the guest, against the workspace (`crates/vam-runtime/src/primitive
 
 | Tool | Does |
 |---|---|
-| `read_file`, `write_file`, `edit_file`, `delete_file` | file access under the workspace; writes to protected paths are refused (`primitives.rs:139,220`) |
+| `read_file`, `write_file`, `edit_file`, `delete_file` | file access under the workspace; writes to protected paths are refused (`primitives.rs:139,220`). `write_file` with `append: true` adds to the end of the file (created if missing) and answers `Appended <n> bytes to <path> (now <m> bytes)`, so a long file is written in parts of about 150 lines |
 | `glob`, `grep` | search file names and file contents |
 | `run` | run a shell command through the process supervisor (below) |
 | `todo_write` | keep the todo list in `.vam/agent/todos.json`; vamd mirrors it onto the thread's task board ([below](#todo_write-and-the-task-board)) |

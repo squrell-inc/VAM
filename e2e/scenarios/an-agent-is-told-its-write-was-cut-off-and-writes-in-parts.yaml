@@ -38,5 +38,4 @@ mock:
         name: write_file
         args: { "path": "report.md", "content": "a very long report that never finished" }
       stop: length
-expectFail: { step: then.1, class: product }
-status: pending
+status: active

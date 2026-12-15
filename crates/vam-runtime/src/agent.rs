@@ -818,9 +818,53 @@ async fn run_react_loop(
                         );
                         let back = crate::job_mode::fallback_message(&j.results, &j.step.id);
                         leave_job(j, back, &mut messages, &system_prompt);
+                        // A cut-off job reply's note goes to the main loop (HH-R126).
+                        if let Some(tool) =
+                            vam_spec::call_check::output_truncated_tool(&err.message)
+                        {
+                            messages.push(ChatMessage {
+                                role: "user".to_string(),
+                                content: output_truncated_note(tool),
+                                tool_calls: vec![],
+                                tool_call_id: String::new(),
+                                images: Vec::new(),
+                                tool_references: Vec::new(),
+                            });
+                        }
                         job_left_at = Some(iteration);
                         clear_floor = messages.len();
                         usage_tracker.reset();
+                        continue 'rounds;
+                    }
+                    // The reply was cut off at the output limit while writing a call: nothing
+                    // ran. Tell the model, as a user note (the dropped call has no id), and
+                    // count one invalid call to that tool toward the repair budget (HH-R126).
+                    if let Some(tool) = vam_spec::call_check::output_truncated_tool(&err.message) {
+                        let tool = tool.to_string();
+                        messages.push(ChatMessage {
+                            role: "user".to_string(),
+                            content: output_truncated_note(&tool),
+                            tool_calls: vec![],
+                            tool_call_id: String::new(),
+                            images: Vec::new(),
+                            tool_references: Vec::new(),
+                        });
+                        note_invalid_call(&mut invalid_streak, &tool);
+                        let budget = harness.calls.repair_budget;
+                        review.on_invalid_call(invalid_streak.1, budget);
+                        if budget > 0 && invalid_streak.1 >= budget {
+                            return Ok(fail_task(
+                                lease,
+                                3,
+                                format!(
+                                    "{} {} invalid calls in a row to {}",
+                                    vam_spec::call_check::REPAIR_BUDGET_PREFIX,
+                                    invalid_streak.1,
+                                    tool
+                                ),
+                                Some(total_tokens),
+                            ));
+                        }
                         continue 'rounds;
                     }
                     // The provider says the prompt does not fit: compact once and
@@ -2250,6 +2294,15 @@ fn counts_toward_repair(tool_name: &str) -> bool {
 }
 
 /// Counts one refused call into the streak of refused calls to the same tool.
+/// The note a model gets after its reply was cut off while writing a call to `tool` (HH-R126).
+fn output_truncated_note(tool: &str) -> String {
+    format!(
+        "Your last reply was cut off at the output limit while writing the arguments for {tool}. \
+         Nothing ran and nothing was written. Write long files in parts of about 150 lines: \
+         write_file for the first part, then write_file with append: true for each next part."
+    )
+}
+
 fn note_invalid_call(streak: &mut (String, u32), tool_name: &str) {
     if streak.0 == tool_name {
         streak.1 += 1;
@@ -7778,6 +7831,108 @@ mod tests {
             intents: guard.intents_seen.clone(),
             posts: guard.posts_seen.clone(),
         }
+    }
+
+    /// Runs `script` with read_file and write_file offered and the given harness overrides.
+    async fn run_cut_off_script(
+        script: &str,
+        marker: &str,
+        harness: serde_json::Value,
+    ) -> TaskOutcome {
+        use vam_spec::v1::tool_intent_response::Disposition;
+
+        let host = crate::pep::test_support::shared_host(None);
+        {
+            let mut guard = host.lock().expect("host");
+            guard.intent_disposition = Disposition::Authorized as i32;
+            guard.capability_granted = true;
+            guard.advertised_tools = ["read_file", "write_file"]
+                .iter()
+                .map(|name| name.to_string())
+                .collect();
+        }
+        let serving_52 = spawn_checkpoint_host(bind_mock_port(52), host.clone());
+        let script: MockScript = serde_json::from_str(script).expect("the script parses");
+        let scripts = MockScripts::from_scripts(vec![script]).expect("the script loads");
+        let serving_53 = spawn_scripted_inference_broker(bind_mock_port(53), Arc::new(scripts));
+        let mut inputs = Struct::default();
+        string_input(
+            &mut inputs.fields,
+            "system_instructions",
+            &format!("Work on the task. mock-script:{marker}"),
+        );
+        let resolved = vam_spec::harness::Harness::resolve(&harness).expect("harness");
+        let record = vam_spec::harness::Harness::record(&resolved).expect("record");
+        inputs.fields.insert(
+            vam_spec::harness::INPUT_KEY.to_string(),
+            prost_types::Value {
+                kind: Some(prost_types::value::Kind::StructValue(
+                    vam_spec::harness::json_to_struct(&record).expect("struct"),
+                )),
+            },
+        );
+        let prompt = PromptAction {
+            instruction_template: "Write the report".to_string(),
+            inject_context_keys: vec![],
+        };
+        let outcome =
+            run_react_agent_loop_with_trace(&checkpoint_test_lease(), &prompt, Some(&inputs), None)
+                .await;
+        serving_52.abort();
+        serving_53.abort();
+        unbind_mock_port(52);
+        unbind_mock_port(53);
+        outcome.expect("the run finishes")
+    }
+
+    // The first reply is cut off while writing write_file. The next request must end with the
+    // note as a user message and hold no tool message for the dropped call (it has no id).
+    const CUT_OFF_ONCE_SCRIPT: &str = r#"{"id": "cut-once", "rules": [
+        {"when": {"lastRole": "tool"}, "reply": {"text": "ORPHAN TOOL MESSAGE"}},
+        {"when": {"lastRole": "user", "contains": "cut off at the output limit while writing the arguments for write_file"},
+         "reply": {"text": "NOTED"}},
+        {"when": {"lastRole": "user"},
+         "reply": {"toolCall": {"name": "write_file", "args": {"path": "r.md", "content": "long"}}, "stop": "length"}}]}"#;
+
+    /// HH-R126: the request after a cut-off ends with the note as a `user` message.
+    #[cfg(unix)]
+    #[test]
+    fn a_cut_off_reply_is_followed_by_a_user_note_and_no_tool_message() {
+        let _broker = mock_broker_lock();
+        run_socket_test(async {
+            let outcome =
+                run_cut_off_script(CUT_OFF_ONCE_SCRIPT, "cut-once", serde_json::json!({})).await;
+            assert_eq!(output_answer(&outcome), "NOTED", "{outcome:?}");
+            let usage = outcome.observed_usage.expect("usage");
+            assert!(
+                usage.completion_tokens > 0,
+                "the cut-off reply's tokens count"
+            );
+        });
+    }
+
+    const CUT_OFF_ALWAYS_SCRIPT: &str = r#"{"id": "cut-always", "rules": [
+        {"reply": {"toolCall": {"name": "write_file", "args": {"path": "r.md", "content": "long"}}, "stop": "length"}}]}"#;
+
+    /// HH-R126, HH-R130: on `base`, the third cut-off in a row ends the run on the repair budget.
+    #[cfg(unix)]
+    #[test]
+    fn three_cut_off_replies_end_the_run_on_the_base_repair_budget() {
+        let _broker = mock_broker_lock();
+        run_socket_test(async {
+            let outcome =
+                run_cut_off_script(CUT_OFF_ALWAYS_SCRIPT, "cut-always", serde_json::json!({}))
+                    .await;
+            assert_eq!(
+                outcome.state,
+                TaskOutcomeState::Failed as i32,
+                "{outcome:?}"
+            );
+            assert_eq!(
+                outcome.error.expect("error").message,
+                "repair_budget_exhausted: 3 invalid calls in a row to write_file"
+            );
+        });
     }
 
     // Three picks the guest refuses (a route that is not open, another one, then no `why`), each
