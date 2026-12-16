@@ -219,20 +219,7 @@ async fn get_page(
     let layout = crate::manager::drive9_layout();
     let (space, hash) = (page.space_id.clone(), row.manifest_hash.clone());
     // A page is drawn here from its stored sources, with the org theme and the clock.
-    let theme = state
-        .store
-        .node_theme()
-        .map(|(t, _)| {
-            vam_spec::blocks::Theme::new(
-                &t.locale,
-                &t.currency,
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_secs() as i64)
-                    .unwrap_or(0),
-            )
-        })
-        .unwrap_or_default();
+    let theme = crate::app_call_page::node_theme(&state.store);
     let is_app = page.kind == "app";
     // A page of kind app is the owner's: a viewer gets the missing-page 404.
     if is_app && viewer {
@@ -364,21 +351,7 @@ pub(crate) fn app_data(
     state: &AppState,
     page: &crate::pages::PageRow,
 ) -> Result<page_publish::AppData, OrchestratorError> {
-    let live = state
-        .store
-        .live_session_on_workspace(&page.space_id)?
-        .is_some();
-    // The call state is read only while a session is live: a page open then costs one query.
-    let call_state = if live {
-        state.store.newest_call_state(&page.page_id)?
-    } else {
-        None
-    };
-    Ok(page_publish::AppData::pick(
-        live,
-        call_state,
-        page.snapshot_manifest.as_deref(),
-    ))
+    crate::app_call_page::open_data(&state.store, page)
 }
 
 async fn list_versions(
