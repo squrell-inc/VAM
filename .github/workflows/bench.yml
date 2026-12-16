@@ -282,7 +282,7 @@ jobs:
           for f in "$RUNNER_TEMP/bench/vamd/vamd.log" "$RUNNER_TEMP/bench/vamd.log"; do
             [ -f "$f" ] && { echo "== tail $f"; tail -n 80 "$f"; }
           done
-          find "$RUNNER_TEMP/bench" -name 'result.json' -o -name '*.brief*' 2>/dev/null | head -n 3 | while read -r b; do echo "== $b"; head -c 3000 "$b"; echo; done
+          find "$RUNNER_TEMP/bench" -name 'result.json' -o -name '*.brief*' 2>/dev/null | head -n 3 | while read -r b; do echo "== $b"; head -c 3000 "$b"; echo; done || true
           grep -m 20 -iE 'error|refus|failed' "$RUNNER_TEMP/vmlogs/bench.log" || true
       - name: Job summary
         if: always()
