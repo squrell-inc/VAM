@@ -4,7 +4,7 @@ code: PL
 lane: feat/page-live-update
 phase: PL1
 title: Rendered page on the calls answer and bridge `render`
-status: verified
+status: shipped (2026-12-16, release page-live-update PL1-PL2, v0.1.0-rc.9)
 verified_at: 2026-12-16 (VAM PR 493 0c3bbde, Squrell-App PR 115 f36229c)
 approved_by: Roshan 2026-12-16 03:55Z ("approved", with the recommended answers on the owner page)
 approved_at: 2026-12-16T03:55Z
