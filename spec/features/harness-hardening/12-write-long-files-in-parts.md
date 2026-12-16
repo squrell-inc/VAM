@@ -4,7 +4,7 @@ code: HH (HH12 uses HH-R120 to R139)
 lane: harness-hardening (branch fix/harness-hardening)
 phase: HH12
 title: Write long files in parts
-status: verified
+status: shipped (2026-12-16, release harness-hardening HH5-HH9 + HH12, v0.1.0-rc.9)
 approved_by: Roshan (owner), decision card in thread "Spec section-by-section file writes (HH12)", 2026-12-15 13:06Z, all four recommended answers
 approved_at: 2026-12-15
 design: design/harness-hardening-hh12.md (all sections; phase list section 8)

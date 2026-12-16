@@ -4,7 +4,7 @@ code: HH (HH5 uses HH-R50 to R59; HH6 uses R60 and up)
 lane: fix/harness-hardening
 phase: HH5
 title: Node check (`vam node check`)
-status: verified
+status: shipped (2026-12-16, release harness-hardening HH5-HH9 + HH12, v0.1.0-rc.9)
 approved_by: Roshan (decision card, 2026-12-15 12:21Z: "Approve as recommended", answers 1 to 4 yes)
 approved_at: 2026-12-15
 verified_at: 2026-12-15 (VAM PR 487, merge 14db3cd; all of HH-R50 to R59 met, 4 scenarios active and green in CI)

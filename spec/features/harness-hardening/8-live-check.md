@@ -4,7 +4,7 @@ code: HH (HH8 uses HH-R140 to R159)
 lane: fix/harness-hardening
 phase: HH8
 title: Live check with a real model
-status: verified
+status: shipped (2026-12-16, release harness-hardening HH5-HH9 + HH12, v0.1.0-rc.9)
 approved_by: coordinator for Roshan (fast-track; Roshan asked to build Parts 4 and 5 for one release, 2026-12-16 03:21Z), 2026-12-16 03:29Z, recorded replies kept as reference only (question 1, option A); no default model (question 2)
 approved_at: 2026-12-16
 verified_at: 2026-12-16 (VAM PR 491 merged into fix/harness-hardening, 87cff73; all HH-R140 to R154 met)

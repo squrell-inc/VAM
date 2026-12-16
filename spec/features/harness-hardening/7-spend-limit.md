@@ -4,7 +4,7 @@ code: HH (HH7 uses HH-R70 to R89)
 lane: fix/harness-hardening
 phase: HH7
 title: Spend limit and run cost on the receipt
-status: verified
+status: shipped (2026-12-16, release harness-hardening HH5-HH9 + HH12, v0.1.0-rc.9)
 approved_by: Roshan (owner), decision card in thread "Spec the spend limit with run cost (HH7)", 2026-12-15 17:58Z, "Approve as recommended": yes to questions 1 to 3
 approved_at: 2026-12-15
 design: design/harness-hardening-part-3.md (all sections; question answers 1 to 3)
