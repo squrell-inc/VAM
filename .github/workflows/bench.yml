@@ -214,7 +214,8 @@ jobs:
           mapfile -t VENV < <(env | grep -E '^VAMD?_[A-Za-z0-9_]*=')
           VAMD_BIN="$PWD/target/e2e-bin-vm/vamd"
           TDIR="$PWD/target/debug"
-          args=(--firecracker --bench --profile "$PROFILE" -k "$K" --max-usd "$MAX_USD" --task-set-version "$TASK_SET" --scenarios "$BENCH_SCENARIOS" --out "$OUT")
+          # The whole invocation may use the job's time (the runner's default is 15 minutes).
+          args=(--budget 280m --firecracker --bench --profile "$PROFILE" -k "$K" --max-usd "$MAX_USD" --task-set-version "$TASK_SET" --scenarios "$BENCH_SCENARIOS" --out "$OUT")
           # The switch grid (HH-R97): the control, then one variant per name; --max-usd covers all of it.
           GRID="$(tr -d ' ' <<<"$GRID")"
           [ -z "$GRID" ] || args+=(--grid "$GRID")
