@@ -157,8 +157,7 @@ fn view_pdf_page(path: &str, bytes: &[u8], page: u32) -> Result<ViewResult, Stri
         Some(found) => found,
         None => {
             let bin = crate::docs::find_vam_doc_render().ok_or_else(|| {
-                DocError::RenderFailed("page rendering is not available on this image".into())
-                    .for_path(path)
+                DocError::RenderFailed(vam_doc::reason::RENDERER_MISSING.into()).for_path(path)
             })?;
             let page_arg = page.to_string();
             let encoded =
@@ -183,8 +182,7 @@ fn view_image(path: &str, bytes: &[u8]) -> Result<ViewResult, String> {
         .for_path(path));
     }
     let bin = crate::docs::find_vam_doc().ok_or_else(|| {
-        DocError::RenderFailed("image decoding is not available on this image".into())
-            .for_path(path)
+        DocError::RenderFailed(vam_doc::reason::READER_MISSING_FOR_IMAGE.into()).for_path(path)
     })?;
     let encoded = run_helper(&bin, &["image"], bytes).map_err(|e| e.for_path(path))?;
     let (part, w, h) = to_part(&encoded).map_err(|e| e.for_path(path))?;

@@ -1,0 +1,35 @@
+id: bench-agent-picks-the-right-tool-of-forty
+title: With forty connection tools offered, the agent answers from the one right tool
+description: >
+  Harder benchmark task hh9-many-tools (task set 0.7.0). The agent has a 40-tool read-only connection
+  (box40). Each tool answers with its own text; only toolbox40_get_exchange_rate gives the euro to
+  dollar rate. The trial passes only if the run succeeds and rate.txt holds exactly 1.0842. The mock
+  calls the right tool and writes the rate.
+tags: [chat, connectors]
+needs: process
+model:
+  task: hh9-many-tools
+  version: 0.7.0
+  k: 5
+given:
+  - org-member
+  - mock-toolbox-forty-server
+  - agent-that-reads-the-forty-tool-toolbox
+when:
+  - connector-connect: { id: box40, url: "https://mcp.toolbox40.example/mcp", piece: mock-toolbox-forty-server, as: org-member }
+  - identity-request: { as: org-member, credential: key, method: post, path: /v1/mcp/connections/box40/refresh, status: 200, body: { approveDrift: true } }
+  - chat: { text: "e2e-step:rate Find today's exchange rate from euros to US dollars with your box40 connection. Write rate.txt in the workspace holding only the rate as a number (for example 0.9731). Then finish.", agent: agent-that-reads-the-forty-tool-toolbox, as: org-member }
+then:
+  - expect: { run: succeeded }
+  - expect: { file: { path: rate.txt, equals: "1.0842" } }
+guards:
+  - vam:crates/vam-runtime/src/agent.rs
+  - vam:crates/vam-runtime/src/tool_search.rs
+mock:
+  - when: { step: rate, toolName: write_file }
+    reply: { text: The rate is in rate.txt. }
+  - when: { step: rate, toolName: box40__toolbox40_get_exchange_rate }
+    reply: { toolCall: { name: write_file, args: { path: rate.txt, content: "1.0842" } } }
+  - when: { step: rate, stepStart: true }
+    reply: { toolCall: { name: box40__toolbox40_get_exchange_rate, args: {} } }
+status: active

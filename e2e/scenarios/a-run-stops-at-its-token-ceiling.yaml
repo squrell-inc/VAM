@@ -1,0 +1,38 @@
+# Proves: HH-R73, HH-R76, HH-R78, HH-R79, HH-R80
+id: a-run-stops-at-its-token-ceiling
+title: A run that reaches its token ceiling is stopped before the next model call, with a clear reason
+description: >
+  The run sets a run token ceiling of 100,000. The first model reply reports 120,000 prompt
+  tokens, so vamd refuses the next call before the provider is called. The run fails with the
+  ceiling message, the receipt says the run ceiling was hit and counts one served call, the run
+  leaves one denial gap note and one budget.hit notification.
+tags: [chat]
+needs: process
+given:
+  - org-admin
+  - agent-plain
+when:
+  - chat: { text: "e2e-step:big Make the report", harness: { loop: { maxRunTokens: 100000 } } }
+then:
+  - expect: { run: failed }
+  - expect: { event: run.completed, fields: { error: { contains: "Stopped: this run reached its token ceiling of 100000 tokens." } } }
+  - expect:
+      receipt:
+        fields:
+          receipt.metering.ceilingHit: run
+          receipt.metering.promptTokens: 120000
+          receipt.model.0.calls: 1
+  - identity-request: { as: org-admin, credential: key, method: get, path: "/v1/node/gap-notes?agent={{urn:agent-plain}}", status: 200, fields: { rows.0.kind: denial, rows.0.reason: QUOTA, rows.0.subject: run token ceiling, rows.0.runs: "1" } }
+  - expect: { notifications: { kind: budget.hit, count: 1 } }
+guards:
+  - vam:crates/vam-inference/src/broker.rs
+  - vam:crates/vam-orchestrator/src/brokers.rs
+  - vam:crates/vam-orchestrator/src/receipt.rs
+  - vam:crates/vam-runtime/src/agent.rs
+  - vam:crates/vam-spec/src/harness.rs
+mock:
+  - when: { step: big, toolName: write_file }
+    reply: { text: "This answer must never be reached." }
+  - when: { step: big }
+    reply: { toolCall: { name: write_file, args: { path: report.txt, content: "draft" } }, usage: { promptTokens: 120000 } }
+status: active

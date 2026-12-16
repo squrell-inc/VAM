@@ -1038,6 +1038,26 @@ mod node_base_tests {
     }
 
     #[test]
+    fn a_manifest_with_tools_still_reads() {
+        // harness-hardening HH-R50: build-rootfs.sh adds `tools`; vamd ignores it.
+        let dir = tempfile::tempdir().expect("dir");
+        let rootfs = dir.path().join("rootfs.ext4");
+        std::fs::write(
+            dir.path().join("rootfs.base.json"),
+            format!(
+                r#"{{"name": "vam/base:2", "version": "2", "digest": "sha256:{HEX}",
+                "runtimes": {{"python": "3.13.5"}},
+                "tools": {{"vamDoc": "sha256:{HEX}", "vamDocRender": "", "pdfium": ""}}}}"#
+            ),
+        )
+        .expect("write");
+        let base = load(&rootfs, None, true, |_| Ok(HEX.to_string())).expect("base");
+        assert!(base.verified);
+        assert_eq!(base.name, "vam/base:2");
+        assert_eq!(base.runtimes["python"], "3.13.5");
+    }
+
+    #[test]
     fn override_variable_path_wins() {
         let dir = tempfile::tempdir().expect("dir");
         let rootfs = dir.path().join("rootfs.ext4");

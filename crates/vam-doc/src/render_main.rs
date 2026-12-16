@@ -47,7 +47,7 @@ struct Pdfium {
 }
 
 fn unavailable() -> DocError {
-    DocError::RenderFailed("page rendering is not available on this image".to_string())
+    DocError::RenderFailed(vam_doc::reason::RENDERER_MISSING.to_string())
 }
 
 fn library_path() -> Option<PathBuf> {
@@ -229,5 +229,22 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(_) => ExitCode::from(3),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// HH-R61: the renderer's own "missing" answer is the text the guest uses.
+    #[test]
+    fn unavailable_uses_the_shared_reason() {
+        let e = super::unavailable();
+        assert_eq!(e.code(), "render_failed");
+        assert_eq!(
+            e.for_path("a.pdf"),
+            format!(
+                "render_failed (a.pdf): {}",
+                vam_doc::reason::RENDERER_MISSING
+            )
+        );
     }
 }

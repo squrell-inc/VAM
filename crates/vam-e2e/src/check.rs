@@ -331,6 +331,8 @@ pub fn check(root: &Path) -> Vec<CheckError> {
             ));
         }
     }
+    // The live check list (HH-R140).
+    errors.extend(crate::live::check(root, &cat));
     errors
 }
 

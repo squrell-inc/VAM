@@ -103,6 +103,26 @@ enum Cmd {
         /// cost is unknown stops the run too. A running trial is not killed.
         #[arg(long)]
         max_usd: Option<f64>,
+        /// With --bench: run each trial as the control and once per grid name with that one
+        /// switch changed (loop-detect, repair-budget, thinking-keep, tool-search,
+        /// capability-map, judge). Repeat or comma-separate. `--max-usd` covers the whole grid.
+        #[arg(long = "grid", value_delimiter = ',')]
+        grid: Vec<String>,
+        /// The live check (HH8): run each entry of this list once (default
+        /// `<root>/live-checks.yaml`), its switches merged into its scenario, and write
+        /// `live-results.json`, `live-report.md` and `recorded/`. Takes --mock, or --real with
+        /// --model on --firecracker; --max-usd defaults to 1. Not with --bench or other selectors.
+        #[arg(long, num_args = 0..=1, default_missing_value = "-")]
+        live: Option<PathBuf>,
+        /// With --live: only these switches (repeat or comma-separate).
+        #[arg(long, value_delimiter = ',')]
+        only: Vec<String>,
+        /// With --live: the advisor entry's model; without it a real run skips that entry.
+        #[arg(long)]
+        advisor_model: Option<String>,
+        /// With --live: the version the report names (the script passes the kit's `vam --version`).
+        #[arg(long)]
+        live_version: Option<String>,
     },
     /// Merge one run's `bench-results.json` into `bench/results/<version>.json` (by task, model,
     /// mode and profile; other rows stay as they are). Refuses a mock, recorded, synthetic or
@@ -228,7 +248,96 @@ fn main() -> ExitCode {
             k,
             profile,
             max_usd,
+            grid,
+            live,
+            only,
+            advisor_model,
+            live_version,
         } => {
+            if let Some(file) = live {
+                if !grid.is_empty() {
+                    eprintln!("vam-e2e run --live: --grid is not for the live check");
+                    return ExitCode::from(2);
+                }
+                if let Err(e) = vam_e2e::live::refuse_combos(&vam_e2e::live::Combos {
+                    bench,
+                    smoke,
+                    all,
+                    tags: !tags.is_empty(),
+                    scenarios: !scenarios.is_empty(),
+                    k: k.is_some(),
+                    recorded: recorded.is_some(),
+                    task_set_version: task_set_version.is_some(),
+                    profile: profile.is_some(),
+                }) {
+                    eprintln!("vam-e2e run --live: {e}");
+                    return ExitCode::from(2);
+                }
+                let max_usd_micro = match max_usd.map(vam_e2e::bench::parse_max_usd).transpose() {
+                    Ok(v) => v.unwrap_or(vam_e2e::live::DEFAULT_CAP_MICRO),
+                    Err(e) => {
+                        eprintln!("vam-e2e run --live: {e}");
+                        return ExitCode::from(2);
+                    }
+                };
+                let budget = match vam_e2e::run_cmd::parse_budget(&budget) {
+                    Ok(b) => b,
+                    Err(e) => {
+                        eprintln!("vam-e2e run: {e}");
+                        return ExitCode::from(2);
+                    }
+                };
+                let opt = |v: Option<String>| -> Result<Option<std::time::Duration>, String> {
+                    v.map(|s| vam_e2e::run_cmd::parse_budget(&s)).transpose()
+                };
+                let (step_budget, scenario_budget) = match (opt(step_budget), opt(scenario_budget))
+                {
+                    (Ok(a), Ok(b)) => (a, b),
+                    (Err(e), _) | (_, Err(e)) => {
+                        eprintln!("vam-e2e run: {e}");
+                        return ExitCode::from(2);
+                    }
+                };
+                let file = if file.as_os_str() == "-" {
+                    root.join(vam_e2e::live::LIST_FILE)
+                } else {
+                    file
+                };
+                let code = vam_e2e::run_cmd::run(vam_e2e::run_cmd::RunOpts {
+                    root,
+                    scenarios,
+                    tags,
+                    all,
+                    smoke,
+                    firecracker,
+                    budget,
+                    step_budget,
+                    scenario_budget,
+                    out,
+                    bin_dir,
+                    keep,
+                    state_dir,
+                    bench: None,
+                    live: Some(vam_e2e::run_cmd::LiveOpts {
+                        file,
+                        only,
+                        mock,
+                        real,
+                        model: models.first().cloned(),
+                        extra_models: models.len() > 1,
+                        advisor_model,
+                        provider: provider
+                            .unwrap_or_else(|| vam_e2e::bench::PROVIDER_DIRECT.to_string()),
+                        max_usd_micro,
+                        version: live_version,
+                    }),
+                });
+                return ExitCode::from(code as u8);
+            }
+            if !only.is_empty() || advisor_model.is_some() || live_version.is_some() {
+                eprintln!("vam-e2e run: --only, --advisor-model and --live-version need --live");
+                return ExitCode::from(2);
+            }
             let flags = mock
                 || real
                 || provider.is_some()
@@ -237,9 +346,10 @@ fn main() -> ExitCode {
                 || k.is_some()
                 || task_set_version.is_some()
                 || profile.is_some()
-                || max_usd.is_some();
+                || max_usd.is_some()
+                || !grid.is_empty();
             if flags && !bench {
-                eprintln!("vam-e2e run: --mock, --real, --model, --provider, --recorded, --task-set-version, --profile, --max-usd and -k need --bench");
+                eprintln!("vam-e2e run: --mock, --real, --model, --provider, --recorded, --task-set-version, --profile, --max-usd, --grid and -k need --bench");
                 return ExitCode::from(2);
             }
             let max_usd_micro = match max_usd.map(vam_e2e::bench::parse_max_usd).transpose() {
@@ -259,6 +369,7 @@ fn main() -> ExitCode {
                 k,
                 profile,
                 max_usd_micro,
+                grid,
             });
             let budget = match vam_e2e::run_cmd::parse_budget(&budget) {
                 Ok(b) => b,
@@ -292,6 +403,7 @@ fn main() -> ExitCode {
                 keep,
                 state_dir,
                 bench,
+                live: None,
             });
             ExitCode::from(code as u8)
         }

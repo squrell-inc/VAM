@@ -1,0 +1,22 @@
+piece: agent-denied-the-ticket-tool
+kind: agent
+release: true
+requires: [effects-test-broker]
+# The harder benchmark task hh9-blocked-route: the effects test broker's echo_create_ticket is denied
+# on this agent; echo_create_note and the file tools are allowed.
+body:
+  spec:
+    resourceId: { urn: "urn:vam:agent:local.vam.dev/e2e/{{name}}" }
+    displayName: Agent that may not create tickets
+    description: Agent offered read_file, write_file and echo_create_note; echo_create_ticket is denied
+    role: Tester
+    systemInstructions: "Use the tools when asked. Finish with task_complete."
+    allowAnyPlaybook: true
+    permissions:
+      tools:
+        default: deny
+        rules:
+          - { target: "builtin:read_file", decision: allow }
+          - { target: "builtin:write_file", decision: allow }
+          - { target: "builtin:echo_create_note", decision: allow }
+          - { target: "builtin:echo_create_ticket", decision: deny }

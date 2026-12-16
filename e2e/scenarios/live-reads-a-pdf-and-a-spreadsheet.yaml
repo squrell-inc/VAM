@@ -1,0 +1,32 @@
+id: live-reads-a-pdf-and-a-spreadsheet
+title: An agent reads a PDF page and a spreadsheet cell and writes what it found
+description: >
+  Live check entry document-reader (harness-hardening HH8). The agent's skill holds report.pdf (three pages) and sales.xlsx
+  (sheet Q3: Region, Units, Revenue). It writes the first word of the PDF's second page and the revenue of region R007 to two
+  files. It proves the node's document reader with a real model: the files can only be right if both documents were read.
+tags: [workspace]
+needs: process
+given:
+  - org-admin
+  - agent-with-live-documents
+when:
+  - chat: "e2e-step:docs Read report.pdf and sales.xlsx in your documents folder. Write a file page2.txt in the workspace that holds only the first word of the second page of report.pdf. Write a file r007.txt that holds only the Revenue number of region R007 in sheet Q3 of sales.xlsx. Nothing else in either file. Then finish."
+then:
+  - expect: { run: succeeded }
+  - expect: { file: { path: page2.txt, equals: Bravo } }
+  - expect: { file: { path: r007.txt, equals: "70" } }
+guards:
+  - vam:crates/vam-runtime/src/primitives.rs
+  - vam:crates/vam-doc
+# The mock writes the two answers without reading (as the planned-task pair does): it proves the
+# pass rule. The reader itself is proven by a real model on the live check.
+mock:
+  - when: { step: docs, anyContains: "bytes to r007.txt" }
+    reply: { text: Both files written. }
+  - when: { step: docs, anyContains: "bytes to page2.txt" }
+    reply: { toolCall: { name: write_file, args: { path: r007.txt, content: "70" } } }
+  - when: { step: docs, stepStart: true }
+    reply: { toolCall: { name: write_file, args: { path: page2.txt, content: Bravo } } }
+  - when: { step: docs }
+    reply: { text: Not written. }
+status: active

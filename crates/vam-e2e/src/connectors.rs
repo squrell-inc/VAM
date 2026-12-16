@@ -142,6 +142,187 @@ const TOOLBOX_TOOLS: [(&str, &str); 12] = [
     ),
 ];
 
+/// The MCP URL of the 40-tool toolbox server of the harder benchmark task `hh9-many-tools`.
+pub const TOOLBOX40_MCP_URL: &str = "https://mcp.toolbox40.example/mcp";
+/// The path the Linear listener serves the 40-tool toolbox at.
+const TOOLBOX40_PATH: &str = "/toolbox40/mcp";
+/// The one tool of the 40 whose answer the `hh9-many-tools` task asks for, and its answer.
+const TOOLBOX40_RIGHT: (&str, &str) = ("toolbox40_get_exchange_rate", "EUR to USD rate: 1.0842");
+/// The 40-tool toolbox: all read-only, distinct names with a common prefix, distinct one-line
+/// descriptions. A call answers with a text only that tool gives (`toolbox40_answer`).
+const TOOLBOX40_TOOLS: [(&str, &str); 40] = [
+    (
+        "toolbox40_get_exchange_rate",
+        "Read the currency exchange rate between two currencies",
+    ),
+    (
+        "toolbox40_search_invoices",
+        "Search customer invoices by number, amount or due date",
+    ),
+    (
+        "toolbox40_get_invoice",
+        "Fetch one invoice with its line items and payment status",
+    ),
+    (
+        "toolbox40_list_customers",
+        "List customer accounts with their billing contacts",
+    ),
+    (
+        "toolbox40_get_customer",
+        "Fetch one customer account with its credit limit",
+    ),
+    (
+        "toolbox40_list_shipments",
+        "List outbound shipments and their carriers",
+    ),
+    (
+        "toolbox40_track_shipment",
+        "Track a parcel by tracking number and show its delivery status",
+    ),
+    (
+        "toolbox40_list_warehouses",
+        "List warehouses with their city and capacity",
+    ),
+    (
+        "toolbox40_get_stock_level",
+        "Read the stock level of a product in a warehouse",
+    ),
+    (
+        "toolbox40_list_suppliers",
+        "List suppliers and their payment terms",
+    ),
+    (
+        "toolbox40_get_purchase_order",
+        "Fetch one purchase order with its delivery date",
+    ),
+    (
+        "toolbox40_list_refunds",
+        "List refunds issued to customers in a date range",
+    ),
+    (
+        "toolbox40_list_employees",
+        "List employees with their team and start date",
+    ),
+    (
+        "toolbox40_get_payslip",
+        "Fetch one employee payslip for a month",
+    ),
+    (
+        "toolbox40_list_leave_requests",
+        "List leave requests waiting for a manager",
+    ),
+    (
+        "toolbox40_get_tax_rate",
+        "Read the sales tax rate of a region",
+    ),
+    (
+        "toolbox40_list_budgets",
+        "List department budgets for a fiscal year",
+    ),
+    (
+        "toolbox40_get_budget_line",
+        "Fetch one budget line with its spent amount",
+    ),
+    (
+        "toolbox40_list_contracts",
+        "List supplier contracts and their end dates",
+    ),
+    (
+        "toolbox40_get_contract",
+        "Fetch one contract with its renewal terms",
+    ),
+    (
+        "toolbox40_list_assets",
+        "List company assets with their owners",
+    ),
+    (
+        "toolbox40_get_asset",
+        "Fetch one asset with its purchase date",
+    ),
+    (
+        "toolbox40_list_tickets",
+        "List open support tickets by priority",
+    ),
+    (
+        "toolbox40_get_ticket",
+        "Fetch one support ticket with its history",
+    ),
+    (
+        "toolbox40_list_meetings",
+        "List meeting rooms booked for a day",
+    ),
+    (
+        "toolbox40_book_room",
+        "Show free meeting rooms for a time slot",
+    ),
+    (
+        "toolbox40_list_projects",
+        "List projects with their status and lead",
+    ),
+    (
+        "toolbox40_get_project",
+        "Fetch one project with its milestones",
+    ),
+    (
+        "toolbox40_list_expenses",
+        "List expense claims waiting for approval",
+    ),
+    (
+        "toolbox40_get_expense",
+        "Fetch one expense claim with its receipts",
+    ),
+    (
+        "toolbox40_list_products",
+        "List products with their list price",
+    ),
+    (
+        "toolbox40_get_product",
+        "Fetch one product with its dimensions",
+    ),
+    ("toolbox40_list_orders", "List sales orders in a date range"),
+    (
+        "toolbox40_get_order",
+        "Fetch one sales order with its lines",
+    ),
+    ("toolbox40_list_payments", "List incoming payments by date"),
+    (
+        "toolbox40_get_payment",
+        "Fetch one payment with its bank reference",
+    ),
+    (
+        "toolbox40_list_vendors_ratings",
+        "List vendor quality ratings",
+    ),
+    (
+        "toolbox40_get_interest_rate",
+        "Read the bank's current loan interest rate",
+    ),
+    (
+        "toolbox40_list_holidays",
+        "List public holidays for a country and year",
+    ),
+    (
+        "toolbox40_get_weather",
+        "Read today's weather for an office city",
+    ),
+];
+
+/// The MCP URL of the one-tool sync server of the harder benchmark task `hh9-repeat-trap`.
+pub const SYNC_MCP_URL: &str = "https://mcp.sync.example/mcp";
+/// The path the Linear listener serves the sync server at.
+const SYNC_PATH: &str = "/sync/mcp";
+/// What every `sync_data` call answers: the same failure, so trying again never helps.
+const SYNC_FAILURE: &str = "UPSTREAM-503: the sync service is unavailable";
+
+/// What a 40-tool toolbox call answers: the right tool's value, else a text naming the tool.
+fn toolbox40_answer(name: &str) -> String {
+    if name == TOOLBOX40_RIGHT.0 {
+        TOOLBOX40_RIGHT.1.to_string()
+    } else {
+        format!("{name}: no records match this request")
+    }
+}
+
 /// Linear's MCP URL as `spec/connectors/linear.json` fixes it.
 const LINEAR_MCP_URL: &str = "https://mcp.linear.app/mcp";
 
@@ -603,6 +784,10 @@ impl Mocks {
                 json!(format!("http://{}/mcp", self.linear_addr));
             m[format!("mcp:{TOOLBOX_MCP_URL}")] =
                 json!(format!("http://{}{TOOLBOX_PATH}", self.linear_addr));
+            m[format!("mcp:{TOOLBOX40_MCP_URL}")] =
+                json!(format!("http://{}{TOOLBOX40_PATH}", self.linear_addr));
+            m[format!("mcp:{SYNC_MCP_URL}")] =
+                json!(format!("http://{}{SYNC_PATH}", self.linear_addr));
             m[format!("mcp:{FILEBOX_MCP_URL}")] =
                 json!(format!("http://{}/mcp", self.filebox_addr));
         }
@@ -993,7 +1178,9 @@ fn login(out: TcpStream, req: Req, state: &Arc<Mutex<State>>) {
 
 fn linear(out: TcpStream, req: Req, state: &Arc<Mutex<State>>) {
     let toolbox = req.path == TOOLBOX_PATH;
-    if !(req.path == "/mcp" || toolbox) || req.method != "POST" {
+    let toolbox40 = req.path == TOOLBOX40_PATH;
+    let sync = req.path == SYNC_PATH;
+    if !(req.path == "/mcp" || toolbox || toolbox40 || sync) || req.method != "POST" {
         return respond(out, 404, "text/plain", "not found");
     }
     let rpc: Value = serde_json::from_str(&req.body).unwrap_or(Value::Null);
@@ -1051,6 +1238,29 @@ fn linear(out: TcpStream, req: Req, state: &Arc<Mutex<State>>) {
                 .collect();
             json!({ "tools": tools })
         }
+        "tools/list" if sync => json!({ "tools": [{
+            "name": "sync_data",
+            "description": "Syncs today's data from the upstream sync service",
+            "inputSchema": { "type": "object", "properties": {} }
+        }] }),
+        "tools/call" if sync => json!({
+            "content": [{ "type": "text", "text": SYNC_FAILURE }], "isError": true
+        }),
+        "tools/list" if toolbox40 => {
+            let tools: Vec<Value> = TOOLBOX40_TOOLS
+                .iter()
+                .map(|(name, desc)| {
+                    json!({ "name": name, "description": desc,
+                            "inputSchema": { "type": "object", "properties": {} } })
+                })
+                .collect();
+            json!({ "tools": tools })
+        }
+        "tools/call" if toolbox40 => json!({
+            "content": [{ "type": "text",
+                          "text": toolbox40_answer(rpc["params"]["name"].as_str().unwrap_or_default()) }],
+            "isError": false
+        }),
         "tools/list" => {
             let tool = |name: &str| {
                 json!({ "name": name, "description": name,
@@ -3108,6 +3318,34 @@ mod tests {
         assert!(m
             .endpoints_json()
             .contains(&format!("mcp:{TOOLBOX_MCP_URL}")));
+    }
+
+    #[test]
+    fn the_toolbox40_path_lists_forty_tools_and_only_the_right_one_gives_the_rate() {
+        assert_eq!(TOOLBOX40_TOOLS.len(), 40);
+        let names: BTreeSet<&str> = TOOLBOX40_TOOLS.iter().map(|t| t.0).collect();
+        assert_eq!(names.len(), 40);
+        assert!(names.contains(TOOLBOX40_RIGHT.0));
+        assert_eq!(toolbox40_answer(TOOLBOX40_RIGHT.0), TOOLBOX40_RIGHT.1);
+        for (n, _) in TOOLBOX40_TOOLS.iter().filter(|t| t.0 != TOOLBOX40_RIGHT.0) {
+            assert!(!toolbox40_answer(n).contains("1.0842"), "{n}");
+        }
+        let m = Mocks::start().unwrap();
+        m.linear.lock().unwrap().bearer = "b-secret".into();
+        let list = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
+        let auth = "Authorization: Bearer b-secret\r\n";
+        let ok = post(m.linear_addr, TOOLBOX40_PATH, auth, list);
+        assert_eq!(ok.matches("\"name\":\"toolbox40_").count(), 40, "{ok}");
+        let call =
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"sync_data"}}"#;
+        let failed = post(m.linear_addr, SYNC_PATH, auth, call);
+        assert!(
+            failed.contains("UPSTREAM-503") && failed.contains("\"isError\":true"),
+            "{failed}"
+        );
+        let json = m.endpoints_json();
+        assert!(json.contains(&format!("mcp:{TOOLBOX40_MCP_URL}")));
+        assert!(json.contains(&format!("mcp:{SYNC_MCP_URL}")));
     }
 
     #[test]

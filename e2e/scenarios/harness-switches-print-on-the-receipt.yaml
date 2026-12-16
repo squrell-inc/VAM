@@ -15,7 +15,8 @@ when:
           receipt.harness.version: { present: true }
           receipt.harness.digest: { present: true }
           receipt.harness.overrides: { absent: true }
-  - chat: { text: "e2e-step:tuned Say hi", harness: { loop: { detect: true } } }
+  # base 0.1.2 has the loop detector on (HH-R130), so turning it off is the override (Roshan, 2026-12-15).
+  - chat: { text: "e2e-step:tuned Say hi", harness: { loop: { detect: false } } }
 then:
   - expect:
       receipt:
@@ -23,7 +24,7 @@ then:
           receipt.harness.profile: base
           receipt.harness.version: { present: true }
           receipt.harness.digest: { present: true }
-          receipt.harness.overrides.loop.detect: true
+          receipt.harness.overrides.loop.detect: false
 guards:
   - vam:crates/vam-orchestrator/src/receipt.rs
 mock:

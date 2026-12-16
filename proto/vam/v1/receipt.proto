@@ -97,8 +97,12 @@ message ReceiptModel {
   // Host name only, never a path or query.
   string endpoint_host = 3;
   int64 calls = 4;
-  // `main` or `helper` (later `advisor`, `judge`, `reader`). One row per model and role.
+  // `main` or `helper` (later `advisor`, `judge`, `reader`, `job`, `embedding`). One row per model
+  // and role.
   string role = 5;
+  // What these calls cost in micro-USD, as the node priced them (HH-R81). Documentation only:
+  // verification reads the emitted JSON (`costMicro`).
+  int64 cost_micro = 6;
 }
 
 message ReceiptReview {
@@ -261,6 +265,10 @@ message ReceiptSpend {
   int64 completion_tokens = 2;
   int64 turns = 3;
   int64 approvals = 4;
+  // HH-R79, HH-R82. Documentation only: verification reads the emitted JSON `metering` block.
+  int64 cost_micro = 5;       // the sum of the model rows' cost
+  int64 unpriced_calls = 6;   // calls of rows no model record priced
+  string ceiling_hit = 7;     // `run`, `step`, or empty
 }
 
 // Model-written text. Not verified by the host.

@@ -2,7 +2,7 @@ id: model-task-runs-k-trials-on-the-mock
 title: A scenario with a model block is a benchmark task that --bench runs k times against the mock
 tags: [chat]
 needs: process
-description: The lane proof for the benchmark runner. The task is one chat with a scripted reply; a trial passes when every then holds. Under --bench --mock it runs k times and the results are marked mock and unscored.
+description: The lane proof for the benchmark runner. The task is one chat with a scripted reply; a trial passes when every then holds. Under --bench --mock it runs k times and the results are marked mock and unscored. Each main call's event notes its prompt size by part.
 model:
   task: mock-chat-reply
   version: 0.0.0-lane
@@ -15,9 +15,11 @@ when:
 then:
   - expect: { run: succeeded }
   - expect: { event: inference.completed, fields: { data.outcomePreview: "Hello from the task." } }
+  - expect: { event: inference.completed, fields: { data.adapterNotes.0: { contains: "prompt_bytes:" } } }
 guards:
   - vam:crates/vam-e2e/src/bench.rs
   - vam:crates/vam-e2e/src/usage.rs
+  - vam:crates/vam-inference/src/broker.rs
 mock:
   - when: { step: hello }
     reply:

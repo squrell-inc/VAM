@@ -144,7 +144,8 @@ Status: met
 `vam-doc` at `/usr/local/bin/vam-doc` after the image content, as `vam-runtime` is injected, so no
 image can replace it; the runtime finds it through `VAM_DOC_BIN`, then next to its own binary,
 then that path (process-mode guests use the first two). WHEN it is missing THE SYSTEM SHALL keep
-today's binary line for every type.
+today's binary line for every type, followed by the reason line of HH-R60
+(`spec/features/harness-hardening/6-honest-tool-answers.md`; changed 2026-12-15).
 Proves: an-agent-reads-an-attached-pdf-by-outline-and-pages (process lane); Unproven (CI rootfs build lists /usr/local/bin/vam-doc; unit test: missing binary falls back)
 Status: met
 
@@ -195,3 +196,4 @@ once and kept under `e2e/world/fixtures/read-anything/`), and `guards` on
 |---|---|---|---|---|---|
 | 2026-12-10 | RA-R18 | A | pending (coordinator) | W1 (feat/read-anything) | PDF crate: `lopdf` 0.48 with default features off. `pdf_oxide` 0.3.78 (tried first) and `pdf-extract` both read the fixtures but pull in `ttf-parser`, which `cargo deny check advisories` refuses (RUSTSEC-2026-0192, unmaintained); `lopdf` alone passes and reads the fixtures (a missing page or content object gives `parse_failed`). `vam-doc` release-guest binary: 2.4 MiB (2,495,336 bytes, host x86_64-linux-gnu build; the musl target was not installed where W1 ran). Peak RSS of `vam-doc card`: 12.7 MiB on a 48-page PDF, 12.9 MiB on a 5,000-row XLSX (both also run under `ulimit -v 262144`). |
 | 2026-12-10 | RA-R5, R10, R12, R15 | A | pending (coordinator) | W1 (feat/read-anything) | Build notes, no new behaviour: a single page larger than 16 KiB is returned whole (the general result cap and spill still apply); when `VAM_DOC_BIN` is set it is the only place looked; the parser child also drops to uid 1000, gets the file on stdin, has no environment and no core dumps; `write_file`, `edit_file` and `delete_file` refuse `.vam/docs/` (RA-R12's "agent cannot write it" for the root builtins). |
+| 2026-12-15 | RA-R15 | B | Roshan | spec commit (no PR) | Harness hardening HH6 (HH-R60): when `vam-doc` is missing, the binary line is followed by `The document reader is not installed on this node. An admin can run vam node check.` |

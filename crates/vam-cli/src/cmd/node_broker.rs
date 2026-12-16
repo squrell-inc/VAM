@@ -486,7 +486,7 @@ pub(crate) fn resolve_target(
 }
 
 /// The socket accepts a connection: the broker is up.
-fn socket_alive(sock: &Path) -> bool {
+pub(crate) fn socket_alive(sock: &Path) -> bool {
     UnixStream::connect(sock).is_ok()
 }
 

@@ -90,7 +90,7 @@ Status: met
 Unproven: guest wire detail; unit test `guest_asks_for_the_models_cap` (new).
 Status: met
 
-**HB-R11.** WHEN a request's `max_completion_tokens` is 0, THE SYSTEM SHALL use the entry's `max_output_tokens` when above 0; otherwise the Anthropic body SHALL carry today's default `max_tokens` 16,000 and the OpenAI-compatible body (gateway and open models) SHALL carry `max_tokens` 4,096 from a new named default (today the provider sends `max_tokens` only when the request value is above 0, `provider.rs:1182`, so this keeps today's 4,096 on the wire).
+**HB-R11.** WHEN a request's `max_completion_tokens` is 0, THE SYSTEM SHALL use the entry's `max_output_tokens` when above 0; otherwise the Anthropic body SHALL carry today's default `max_tokens` 16,000 and the OpenAI-compatible body (gateway and open models) SHALL carry no `max_tokens`, or 16,000 once that provider and model has refused a request without it (changed by HH-R127 and HH-R128, harness-hardening 12, approved by Roshan 2026-12-15).
 Unproven: provider wire; unit tests on recorded bodies `anthropic_max_tokens_comes_from_the_entry`, `openai_compatible_keeps_4096_without_a_cap` (new).
 Status: met
 
@@ -126,3 +126,4 @@ Deliverable for wave 0 (done): the mock model gains a reply `usage` option that 
 | 2026-12-09 | HB-R1, HB-R2 | A | coordinator for Roshan | (spec approval) | Third column `cache_reported_calls` beyond design §3: two summed columns can't tell "reported 0" from "not reported" (needed by HB-R5). |
 | 2026-12-09 | HB-R13 | A | coordinator for Roshan | (spec approval) | `OPEN_VERSION` bumps too: open profiles start from the default, so their digest changes. |
 | 2026-12-09 | HB-R11 | A | coordinator for Roshan | (spec approval) | Gateway and open models keep 4,096 when their entry has no cap, so no non-Claude request changes. |
+| 2026-12-15 | HB-R11 | B | Roshan | spec commit (no PR) | HH12: no default 4,096 on the OpenAI-compatible path; no `max_tokens`, or 16,000 once refused (HH-R127, R128). |
