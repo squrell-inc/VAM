@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://vam.dev/spec/page/bridge.schema.json",
   "title": "VAM page bridge v1",
-  "description": "Every message between the app and the page frame (design 4.4). `x-direction` is frame-to-app or app-to-frame; `x-rate` is the most messages per second the receiver accepts (`once` means one per load). Anything else is bridge v2.",
+  "description": "Every message between the app and the page frame (design 4.4). `x-direction` is frame-to-app or app-to-frame; `x-rate` is the most messages per second the receiver accepts (`once` means one per load). New app-to-frame messages may be added within v1; the frame ignores a message it does not know.",
   "oneOf": [
     { "$ref": "#/$defs/ready" },
     { "$ref": "#/$defs/size" },
@@ -12,7 +12,8 @@
     { "$ref": "#/$defs/init" },
     { "$ref": "#/$defs/print" },
     { "$ref": "#/$defs/result" },
-    { "$ref": "#/$defs/slide" }
+    { "$ref": "#/$defs/slide" },
+    { "$ref": "#/$defs/render" }
   ],
   "$defs": {
     "name": { "type": "string", "pattern": "^[a-z][a-z0-9_.-]{0,63}$" },
@@ -158,6 +159,22 @@
         "v": { "const": 1 },
         "type": { "const": "slide" },
         "n": { "type": "integer", "minimum": 1, "description": "1-based; decks only, other pages ignore it" }
+      }
+    },
+    "render": {
+      "x-direction": "app-to-frame",
+      "x-rate": 5,
+      "description": "Swap the page body in place, keeping the shown screen, the scroll position and focus (PL-R9 to PL-R16). The frame ignores a bad one and leaves the page unchanged.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["vam", "v", "type", "body"],
+      "properties": {
+        "vam": { "const": "bridge" },
+        "v": { "const": 1 },
+        "type": { "const": "render" },
+        "body": { "type": "string", "maxLength": 1048576, "description": "The new clean body HTML, at most 1 MiB of UTF-8 (the frame checks the byte length)." },
+        "clickId": { "type": "string", "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$", "description": "The press this render answers; frees it as an ok result does." },
+        "message": { "type": "string", "maxLength": 1024, "description": "Shown in the new body's message box of the pressed form, else the page's first one." }
       }
     }
   }
