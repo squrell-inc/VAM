@@ -626,6 +626,41 @@ pub async fn start_run(
         }
     }
 
+    let lifts = caller.app_id.is_none() && spec.app_id.is_empty();
+    let lift_urn = requested_urn
+        .clone()
+        .or_else(|| workspace_meta.as_ref().and_then(|m| m.agent_urn.clone()));
+    let lift = |pinned: &vam_spec::v1::Version| {
+        lift_urn.as_deref().and_then(|urn| {
+            crate::request_reply::request_thread_version(
+                &state.store,
+                caller.owner_user_id.as_str(),
+                &place.thread,
+                urn,
+                pinned,
+                caller.users_admin,
+            )
+        })
+    };
+    // A message queued to a lifted run carries the lifted version (AC-R303). In a request thread
+    // a version newer than the Space's pin goes back to the pin here, whether or not the request
+    // is still open, and is lifted again below only while the lift still holds.
+    if lifts && place.thread.origin_request_id.is_some() {
+        let bound = workspace_meta
+            .as_ref()
+            .and_then(|m| m.agent_version.as_ref());
+        let lifted_before = crate::request_reply::carries_a_lift(
+            bound,
+            spec.agent_ref.as_ref().and_then(|r| r.version.as_ref()),
+        );
+        if lifted_before {
+            if let Some(agent_ref) = spec.agent_ref.as_mut() {
+                agent_ref.version = None;
+                agent_ref.digest = None;
+            }
+        }
+    }
+
     // A shared App's pin is authoritative (`app_runs`): the workspace's older pin does not veto it.
     if caller.app_id.is_none() {
         crate::catalog_resolve::apply_workspace_version_pin(
@@ -633,6 +668,22 @@ pub async fn start_run(
             workspace_meta.as_ref(),
             &workspace_id,
         )?;
+    }
+
+    // A run in a request thread answers on a release that offers `request_reply` when the
+    // Space's pin has none (AC-R303). The Space row keeps its pin (AC-R305).
+    if lifts {
+        if let Some(version) = spec
+            .agent_ref
+            .as_ref()
+            .and_then(|r| r.version.as_ref())
+            .and_then(lift)
+        {
+            if let Some(agent_ref) = spec.agent_ref.as_mut() {
+                agent_ref.version = Some(version);
+                agent_ref.digest = None;
+            }
+        }
     }
 
     // A new run on a version its publisher withdrew is refused. A session that is already
