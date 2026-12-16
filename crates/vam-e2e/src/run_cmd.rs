@@ -1336,7 +1336,8 @@ fn live_rows(
         );
         rows.push(Row {
             result,
-            reason,
+            // A failure text can quote a request; the keys never reach the report (HH-R147).
+            reason: crate::live::redact(&reason, keys).0,
             tokens: m.tokens(),
             cost_micro: crate::bench::cap_cost_micro(&m),
             run_ids: ev.runs.iter().map(|r| r.run_id.clone()).collect(),

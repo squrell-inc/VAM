@@ -113,10 +113,12 @@ if [ "$(jq -r '(.mock == false) and (.stoppedAt == null)' "$res")" != true ]; th
 fi
 dest="${VAM_LIVE_DEST:-$repo/bench/live}"
 if mkdir -p "$dest/$version" 2>/dev/null && [ -w "$dest" ]; then
-  cp "$res" "$dest/$version.json"
-  cp "$out/live-report.md" "$dest/$version.md"
   rm -rf "$dest/$version/recorded"
-  cp -r "$out/recorded" "$dest/$version/recorded"
+  if ! { cp "$res" "$dest/$version.json" && cp "$out/live-report.md" "$dest/$version.md" \
+         && cp -r "$out/recorded" "$dest/$version/recorded"; }; then
+    echo "live-check: copying the report into $dest failed" >&2
+    exit 1
+  fi
   echo "live-check: copied to bench/live/$version.json, $version.md and $version/recorded/"
 else
   echo "live-check: the checkout is not writable; copy these on a writable one:"
