@@ -38,7 +38,7 @@ Do not re-litigate without editing this list.
 
 | Phase | Name | Spec | Status |
 |---|---|---|---|
-| VS1 | Neighbour safety | not drafted | [ ] |
+| VS1 | Neighbour safety | `spec/features/vam-slots/1-neighbour-safety.md` (approved 2026-12-16) | [ ] |
 | VS2 | Jailer containment | not drafted | [ ] |
 | VS3 | Capacity | not drafted | [ ] |
 | VS4 | Behind the edge | not drafted | [ ] |
