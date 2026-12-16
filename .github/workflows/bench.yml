@@ -278,6 +278,10 @@ jobs:
           # Each failed trial's step and what it saw (the key grep has passed over these files).
           s="$RUNNER_TEMP/bench/summary.json"
           [ -f "$s" ] && jq -r '.scenarios[]? | select(.report != "pass") | "FAILED \(.id): \(.failedStep // "-") [\(.class // "-")] expected: \((.expected // "")[0:300]) | observed: \((.observed // "")[0:600])"' "$s" | sort -u | head -n 40 || true
+          # A failed trial: the node's warnings and errors (vamd log, after the key grep).
+          if [ -f "$s" ] && jq -e '[.scenarios[]? | select(.report != "pass")] | length > 0' "$s" >/dev/null; then
+            grep -hiE 'error|warn|refus|denied|401|403|429' "$RUNNER_TEMP/bench/vamd/vamd.log" 2>/dev/null | tail -n 60 | cut -c1-600 || true
+          fi
           case "${BENCH_RC:-}" in 0|3) exit 0 ;; esac
           for f in "$RUNNER_TEMP/bench/vamd/vamd.log" "$RUNNER_TEMP/bench/vamd.log"; do
             [ -f "$f" ] && { echo "== tail $f"; tail -n 80 "$f"; }
