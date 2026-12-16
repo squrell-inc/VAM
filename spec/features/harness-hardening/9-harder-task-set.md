@@ -4,7 +4,8 @@ code: HH (HH9 uses HH-R90 to R99)
 lane: fix/harness-hardening
 phase: HH9
 title: Harder task set 0.7.0, the switch grid and prompt size
-status: approved
+status: verified
+verified_at: 2026-12-16 (VAM #492, merge d343774)
 approved_by: coordinator for Roshan under the fast-track (Roshan 2026-12-16 03:21Z: build Parts 4 and 5 for one release), thread "Spec the harness task set (HH9)", 2026-12-16 03:27Z, all four recommended answers
 approved_at: 2026-12-16
 design: design/harness-hardening-part-5.md (sections 2 to 8; phase HH9; question answers 1 to 3)
