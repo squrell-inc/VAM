@@ -635,6 +635,30 @@ pub async fn start_run(
         )?;
     }
 
+    // A run in a request thread answers on a release that offers `request_reply` when the
+    // Space's pin has none (AC-R303). The Space row keeps its pin (AC-R305).
+    if caller.app_id.is_none() && spec.app_id.is_empty() {
+        let urn = requested_urn
+            .clone()
+            .or_else(|| workspace_meta.as_ref().and_then(|m| m.agent_urn.clone()));
+        let pinned = spec.agent_ref.as_ref().and_then(|r| r.version.clone());
+        if let (Some(urn), Some(pinned)) = (urn, pinned) {
+            if let Some(version) = crate::request_reply::request_thread_version(
+                &state.store,
+                caller.owner_user_id.as_str(),
+                &place.thread,
+                &urn,
+                &pinned,
+                caller.users_admin,
+            ) {
+                if let Some(agent_ref) = spec.agent_ref.as_mut() {
+                    agent_ref.version = Some(version);
+                    agent_ref.digest = None;
+                }
+            }
+        }
+    }
+
     // A new run on a version its publisher withdrew is refused. A session that is already
     // running finishes on it: admitted reads do not come through here.
     if let (Some(urn), Some(version)) = (
