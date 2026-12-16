@@ -171,7 +171,9 @@ overlap (`concurrency: bench`, no cancel).
 - **Inputs.** `ref` (default the dispatched ref), `task_set` (default `0.1.0`), `models` (comma list of catalog ids),
   `profiles` (comma list, default `base`), `mode` (`on`; `off` and `both` are refused until the runner has a
   machine-off flag), `k` (default 5), `max_usd_per_job` (default 2), `scenarios` (comma list of scenario ids; default
-  the four 0.1.0 bench scenarios), `mock` (default false).
+  the four 0.1.0 bench scenarios), `grid` (comma list of grid switch names, default none; see `--grid` below), `mock`
+  (default false). With a grid, the job summary also shows `bench-grid.md`, and the job log carries the result rows
+  between `BENCH-RESULTS-JSON-BEGIN` and `BENCH-RESULTS-JSON-END` (after the key grep).
 - **Jobs.** One job per model and profile, one at a time (`max-parallel: 1`), 300 minutes each, so one model's rate
   limits or a runner failure does not take the others down. `--max-usd` applies per job: past the cap no further trial
   starts, the job ends with a warning, the result is partial (`stoppedAt: "max-usd"`) and `bench-merge` refuses it.
