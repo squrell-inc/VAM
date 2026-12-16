@@ -117,6 +117,9 @@ jobs:
       PROFILE: ${{ matrix.profile }}
       # The guest base the microVM lane builds and boots, as in rust.yml's firecracker job.
       VAM_BASE: standard
+      # The document reader in the image, as a release node has it (hh9-read-mixed-docs reads a PDF,
+      # a workbook and a deck).
+      VAM_ASSETS_DOC: "1"
     steps:
       - name: Start timer
         run: echo "LANE_START=$(date +%s)" >> "$GITHUB_ENV"
@@ -155,8 +158,8 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/vam-assets
-          key: fc-assets-v2-standard-${{ hashFiles('scripts/e2e/firecracker-assets.sh', 'scripts/assets.pins', 'scripts/build-rootfs.sh', 'scripts/release/build-guest.sh', 'scripts/base/**', 'scripts/images/**', 'Cargo.lock', 'crates/vam-runtime/**') }}
-          restore-keys: fc-assets-v2-standard-
+          key: fc-assets-v2-standard-doc-${{ hashFiles('scripts/e2e/firecracker-assets.sh', 'scripts/assets.pins', 'scripts/build-rootfs.sh', 'scripts/release/build-guest.sh', 'scripts/base/**', 'scripts/images/**', 'Cargo.lock', 'crates/vam-runtime/**') }}
+          restore-keys: fc-assets-v2-standard-doc-
       - name: Prepare assets
         env:
           VAM_ASSETS_DIR: ${{ runner.temp }}/vam-assets
@@ -270,8 +273,12 @@ jobs:
           echo "key grep: clean"
       # After the key grep: why a run that did not finish ended (vamd log tail, the runner's first failures).
       - name: Diagnostics
-        if: always() && env.BENCH_RC != '0' && env.BENCH_RC != '3'
+        if: always()
         run: |
+          # Each failed trial's step and what it saw (the key grep has passed over these files).
+          s="$RUNNER_TEMP/bench/summary.json"
+          [ -f "$s" ] && jq -r '.scenarios[]? | select(.report != "pass") | "FAILED \(.id): \(.failedStep // "-") [\(.class // "-")] expected: \((.expected // "")[0:300]) | observed: \((.observed // "")[0:600])"' "$s" | sort -u | head -n 40 || true
+          case "${BENCH_RC:-}" in 0|3) exit 0 ;; esac
           for f in "$RUNNER_TEMP/bench/vamd/vamd.log" "$RUNNER_TEMP/bench/vamd.log"; do
             [ -f "$f" ] && { echo "== tail $f"; tail -n 80 "$f"; }
           done
