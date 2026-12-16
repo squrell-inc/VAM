@@ -2,7 +2,7 @@
 id: an-app-call-answer-carries-the-new-page
 title: An app call answer carries the new page
 description: >
-  The counter app is published as kind app. The owner presses add: the call answers 200 with status ok and a page drawn again after the press, with the published version, every clean field, and a body that shows the new count. A page open made right after shows the same clean body and title. The same Idempotency-Key again gets the stored answer without a page, and the fail action answers 422 app_error without a page.
+  The counter app is published as kind app. The owner presses add: the call answers 200 with status ok and a page drawn again after the press, with the published version, every clean field, and a body that shows the new count. A page open made right after shows the same clean body and title, and after a second press the same clean css. The same Idempotency-Key again gets the stored answer without a page, and the fail action answers 422 app_error without a page.
 tags: [chat, apps]
 needs: process
 given:
@@ -22,6 +22,8 @@ then:
   - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: c1, body: {"action": "add", "input": {"by": "2"}}, fields: { status: ok, state.count: 2, page.version: 1, page.clean.format: { present: true }, page.clean.title: Counter, page.clean.lang: { present: true }, page.clean.css: { present: true }, page.clean.body: { contains: "Count is 2" }, page.clean.assets: { present: true }, page.clean.fonts: { present: true }, page.clean.actions: { present: true }, page.clean.warnings: { present: true } }, remember: { field: page.clean.body, as: body1 } }
   - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, fields: { version.version: 1, version.clean.title: Counter, version.clean.body: "{{body1}}" } }
   - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: c1, body: {"action": "add", "input": {"by": "2"}}, fields: { status: ok, state.count: 2, page: { absent: true } } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: c3, body: {"action": "add", "input": {"by": "2"}}, fields: { status: ok, state.count: 4, page.clean.body: { contains: "Count is 4" } }, remember: { field: page.clean.css, as: css3 } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, fields: { version.clean.css: "{{css3}}", version.clean.body: { contains: "Count is 4" } } }
   - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 422, idempotencyKey: f1, body: {"action": "fail", "input": {}}, fields: { errorCode: app_error, page: { absent: true } } }
 guards:
   - vam:crates/vam-orchestrator/src/page_publish.rs

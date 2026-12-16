@@ -27,6 +27,7 @@
     return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
   };
   const printWindow = W.print.bind(W);
+  const scrollWindow = W.scrollTo.bind(W);
 
   const uncurry = Function.prototype.bind.bind(Function.prototype.call);
   const get = (proto, name) => uncurry(Object.getOwnPropertyDescriptor(proto, name).get);
@@ -356,22 +357,28 @@
       return;
     }
     const p = freePress(m.clickId);
-    if (!(screen !== null && showScreen(screen))) {
-      const all = screens();
-      view.screen = null;
-      if (all.length > 0) showScreen(attr(all[0], 'data-vam-screen'));
-    }
-    setUp();
-    W.scrollTo(0, y);
-    refocus(focus);
+    // Each step after the swap stands alone: one failing must not skip the rest.
+    const step = (fn) => { try { fn(); } catch (e) { /* keep going */ } };
+    step(() => {
+      if (!(screen !== null && showScreen(screen))) {
+        const all = screens();
+        view.screen = null;
+        if (all.length > 0) showScreen(attr(all[0], 'data-vam-screen'));
+      }
+    });
+    step(setUp);
+    step(() => scrollWindow(0, y));
+    step(() => refocus(focus));
     if (typeof m.message === 'string') {
-      const form = p && p.formAction !== null
-        ? list(dQsa(D, 'form[data-vam-action]')).find((f) => attr(f, 'data-vam-action') === p.formAction)
-        : undefined;
-      const box = (form && qs(form, '[data-vam-message]')) || dQs(D, '[data-vam-message]');
-      if (box) setText(box, m.message);
+      step(() => {
+        const form = p && p.formAction !== null
+          ? list(dQsa(D, 'form[data-vam-action]')).find((f) => attr(f, 'data-vam-action') === p.formAction)
+          : undefined;
+        const box = (form && qs(form, '[data-vam-message]')) || dQs(D, '[data-vam-message]');
+        if (box) setText(box, m.message);
+      });
     }
-    if (view.mode === 'auto') sendSize();
+    if (view.mode === 'auto') step(sendSize);
   }
 
   /* Print (PP-R40): all screens, details open, print(); then put the page back */
