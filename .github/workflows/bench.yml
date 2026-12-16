@@ -281,6 +281,11 @@ jobs:
           # A failed trial: the node's warnings and errors (vamd log, after the key grep).
           if [ -f "$s" ] && jq -e '[.scenarios[]? | select(.report != "pass")] | length > 0' "$s" >/dev/null; then
             grep -hiE 'error|warn|refus|denied|401|403|429' "$RUNNER_TEMP/bench/vamd/vamd.log" 2>/dev/null | tail -n 60 | cut -c1-600 || true
+            # The first two failed trials' last run events, from their briefs.
+            jq -r '[.scenarios[]? | select(.report != "pass") | .brief // empty] | .[0:2][]' "$s" | while read -r b; do
+              f="$b"; [ -f "$f" ] || f="$RUNNER_TEMP/bench/$b"
+              [ -f "$f" ] && { echo "== $b"; sed -n '/^### Last events/,/^### Mock trace/p' "$f" | cut -c1-400; }
+            done || true
           fi
           case "${BENCH_RC:-}" in 0|3) exit 0 ;; esac
           for f in "$RUNNER_TEMP/bench/vamd/vamd.log" "$RUNNER_TEMP/bench/vamd.log"; do
