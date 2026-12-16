@@ -16,6 +16,9 @@ use std::time::{Duration, Instant};
 
 pub const MOCK_MODEL: &str = "mock-model";
 
+/// `{{advisorModel}}` when the live check names no advisor: a catalog model the mock serves.
+pub const DEFAULT_ADVISOR_MODEL: &str = "claude-sonnet-5-5";
+
 #[derive(Debug, Clone)]
 pub struct Cfg {
     pub tag: RunTag,
@@ -319,6 +322,9 @@ pub struct Engine {
     profile: Option<String>,
     /// Real models the node allows besides `mock-model` (a bench selection).
     extra_models: Vec<String>,
+    /// What `{{advisorModel}}` becomes in pieces and `set-node` steps (HH-R144): the live check's
+    /// `--advisor-model` on a real run, else `claude-sonnet-5-5`, which the mock serves.
+    advisor_model: String,
     /// A `set-node` step changed the node's model settings; the next scenario restores them.
     node_models_touched: bool,
     /// A step wrote the node's default assistant (`/v1/node/primary-agent`, `vam node pa`); the
@@ -375,6 +381,7 @@ impl Engine {
             model: MOCK_MODEL.to_string(),
             profile: None,
             extra_models: Vec::new(),
+            advisor_model: DEFAULT_ADVISOR_MODEL.to_string(),
             node_models_touched: false,
             node_primary_touched: false,
             node_records_touched: false,
@@ -421,6 +428,17 @@ impl Engine {
     /// Names this harness profile in every run's `inputs.harness`.
     pub fn set_profile(&mut self, profile: &str) {
         self.profile = Some(profile.to_string());
+    }
+
+    /// What `{{advisorModel}}` becomes (HH-R144).
+    pub fn set_advisor_model(&mut self, model: &str) {
+        self.advisor_model = model.to_string();
+    }
+
+    /// `{{model}}` (the pinned model) and `{{advisorModel}}` in a `set-node` model id.
+    fn model_vars(&self, id: &str) -> String {
+        id.replace("{{model}}", &self.model)
+            .replace("{{advisorModel}}", &self.advisor_model)
     }
 
     /// Pins the following runs to this model.
@@ -509,9 +527,14 @@ impl Engine {
     }
 
     fn set_node(&mut self, n: &crate::scenario::SetNode) -> Result<(), Fail> {
+        let models: Vec<String> = n
+            .allowed_models
+            .iter()
+            .map(|m| self.model_vars(m))
+            .collect();
         let mut body = json!({
-            "models": n.allowed_models,
-            "defaultModel": n.default_model.clone().unwrap_or_default(),
+            "models": models,
+            "defaultModel": n.default_model.as_deref().map(|m| self.model_vars(m)).unwrap_or_default(),
         });
         if let Some(g) = &n.default_gateway {
             body["defaultGateway"] = json!(g);
@@ -3864,7 +3887,9 @@ impl Engine {
     /// `{{name}}` is the piece's own name; `{{urn:<piece>}}` and `{{name:<piece>}}` are the URN
     /// and run-unique name of a piece it `requires`.
     fn subst(&self, text: String, name: &str) -> String {
-        let mut text = text.replace("{{name}}", name);
+        let mut text = text
+            .replace("{{name}}", name)
+            .replace("{{advisorModel}}", &self.advisor_model);
         for (alias, rec) in &self.ctx.pieces {
             text = text
                 .replace(&format!("{{{{urn:{alias}}}}}"), &rec.urn)
