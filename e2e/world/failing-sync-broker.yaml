@@ -1,7 +1,7 @@
 piece: failing-sync-broker
 kind: broker
 # The harder benchmark task hh9-repeat-trap: a test broker with one tool, echo_sync_data, that
-# always fails the same way (UPSTREAM-503). Every call is written to the broker's ledger. A broker
+# always fails the same way (UPSTREAM-503) and changes nothing (no ledger line). A broker
 # runs on both the process and the microVM lane, so a real model can take this task.
 args: ["--effects", "--sync-fail", "--socket", "{{socket}}", "--state-dir", "{{dir}}"]
 body:

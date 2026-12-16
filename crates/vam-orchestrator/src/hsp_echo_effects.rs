@@ -26,8 +26,8 @@ pub const CREATE_NOTE: &str = "echo_create_note";
 pub const FIND_TICKET: &str = "echo_find_ticket";
 /// Listed only under `--flagged-read`; answers a fixed text the security scan flags.
 pub const READ_PAGE: &str = "echo_read_page";
-/// Listed only under `--sync-fail`; every call fails the same way and is written to the ledger
-/// (benchmark task `hh9-repeat-trap`, which runs on the microVM lane).
+/// Listed only under `--sync-fail`; every call fails the same way and changes nothing, so it
+/// leaves no ledger line (benchmark task `hh9-repeat-trap`, which runs on the microVM lane).
 pub const SYNC_DATA: &str = "echo_sync_data";
 /// The error every `echo_sync_data` call answers.
 pub const SYNC_FAILURE: &str = "UPSTREAM-503: the sync service is unavailable";
@@ -248,12 +248,9 @@ impl HostedBroker for EffectsTestBroker {
                 sources: Default::default(),
             }));
         }
+        // A failed sync changes nothing upstream, so it leaves no ledger line (the world counts
+        // ledger lines as effects).
         if self.sync_fail && tool == SYNC_DATA {
-            {
-                let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-                append_ledger(&self.dir, SYNC_DATA, "", "")
-                    .map_err(|e| tonic::Status::internal(format!("ledger: {e}")))?;
-            }
             return Ok(tonic::Response::new(InvokeResponse {
                 result: Some(ToolResult {
                     output: None,
@@ -430,7 +427,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sync_fail_lists_one_tool_that_always_fails_and_is_counted() {
+    async fn sync_fail_lists_one_tool_that_always_fails_and_leaves_no_effect() {
         let dir = tmp("sync");
         let b = EffectsTestBroker::new(dir.clone()).sync_fail();
         let list = b
@@ -446,7 +443,7 @@ mod tests {
             assert!(r.output.is_none());
             assert_eq!(r.error.unwrap().message, SYNC_FAILURE);
         }
-        assert!(ledger_counts(&dir)[0].contains("\"count\":2"));
+        assert!(ledger_counts(&dir).is_empty(), "a failed sync is no effect");
         assert!(b.invoke(req(CREATE_TICKET, "x", None)).await.is_err());
     }
 
