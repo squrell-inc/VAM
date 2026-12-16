@@ -1,0 +1,29 @@
+id: live-triage-routes-a-plain-request
+title: With triage on, a plain request is routed and then done
+description: >
+  Live check entry triage (harness-hardening HH8). With the triage lever on, the model is offered choose_route. Asked for a
+  small, clear piece of work, it picks a route and does the work. The checks are the outcome; the live check's evidence reads
+  the route picks from the receipt.
+tags: [chat]
+needs: process
+given:
+  - org-admin
+  - agent-with-builtins
+when:
+  - chat: { text: "e2e-step:triage Write a file greeting.txt in the workspace that holds exactly the word hello. Nothing else in the file. Then finish.", harness: { loop: { triage: true } } }
+then:
+  - expect: { run: succeeded }
+  - expect: { file: { path: greeting.txt, equals: hello } }
+guards:
+  - vam:crates/vam-runtime/src/triage.rs
+  - vam:crates/vam-orchestrator/src/receipt.rs
+mock:
+  - when: { step: triage, toolName: write_file }
+    reply: { text: Done. }
+  - when: { step: triage, toolName: choose_route }
+    reply: { toolCall: { name: write_file, args: { path: greeting.txt, content: hello } } }
+  - when: { step: triage, stepStart: true, offersTool: choose_route }
+    reply: { toolCall: { name: choose_route, args: { route: do, why: a small clear task } } }
+  - when: { step: triage }
+    reply: { text: Triage missing. }
+status: active
