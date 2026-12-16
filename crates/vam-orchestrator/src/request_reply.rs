@@ -143,6 +143,54 @@ pub fn session_opted_in(store: &SqliteWorkflowStore, session_id: &str, tool: Too
         .is_some_and(|a| offers(tool, a.permissions.as_ref()))
 }
 
+/// The version a run in a request thread starts on, when it is not the Space's pin (AC-R303):
+/// the thread holds an `open` request to `owner`, the pinned version is a release with no `ask`
+/// rule on `builtin:request_reply`, and the latest release of the same agent has one. `None`
+/// keeps the pin (AC-R304). Only the run's own spec moves; the Space row does not (AC-R305).
+pub(crate) fn request_thread_version(
+    store: &SqliteWorkflowStore,
+    owner: &str,
+    thread: &crate::spaces::ThreadRow,
+    urn: &str,
+    pinned: &vam_spec::v1::Version,
+    include_foreign_drafts: bool,
+) -> Option<vam_spec::v1::Version> {
+    let request_id = thread
+        .origin_request_id
+        .as_deref()
+        .filter(|id| !id.trim().is_empty())?;
+    let request = {
+        let c = store.connection.lock().ok()?;
+        crate::requests::get_request_on(&c, request_id).ok()??
+    };
+    if request.state != "open"
+        || request.to_user_id != owner
+        || request.to_space_id != thread.space_id
+        || request.to_thread_id != thread.thread_id
+    {
+        return None;
+    }
+    if !pinned.prerelease.is_empty() {
+        return None;
+    }
+    let at = |version: &vam_spec::v1::Version| {
+        store
+            .get_agent_at_version_visible(urn, version, owner, include_foreign_drafts)
+            .ok()
+            .is_some_and(|agent| offers_reply(agent.permissions.as_ref()))
+    };
+    if at(pinned) {
+        return None;
+    }
+    let latest = store.latest_released_agent_version(urn).ok()??;
+    let pin = vam_storage::WorkspaceAgentVersion::from_spec(pinned);
+    if latest.matches(&pin) {
+        return None;
+    }
+    let latest = latest.to_spec();
+    at(&latest).then_some(latest)
+}
+
 /// Catalog entry: a host tool that ends another person's request (PA-R202 shape).
 pub fn catalog_entry(tool: Tool) -> ToolCatalogEntry {
     ToolCatalogEntry {
@@ -734,6 +782,136 @@ mod tests {
         let err = check(store, run, tool, a).unwrap_err();
         assert_eq!(snapshot(store), before, "a refusal wrote rows: {err}");
         err
+    }
+
+    const PA: &str = "urn:vam:agent:pa-test";
+
+    fn version(major: i32, minor: i32, patch: i32) -> vam_spec::v1::Version {
+        vam_spec::v1::Version {
+            major,
+            minor,
+            patch,
+            ..Default::default()
+        }
+    }
+
+    /// A released version of `PA`, with the reply rule or without it.
+    fn release(store: &SqliteWorkflowStore, (major, minor, patch): (i32, i32, i32), reply: bool) {
+        let agent = vam_spec::v1::AgentSpec {
+            resource_id: Some(vam_spec::v1::ResourceId { urn: PA.into() }),
+            display_name: format!("PA {major}.{minor}.{patch}"),
+            permissions: reply.then(|| perms(REPLY_TARGET, PermissionDecision::Ask)),
+            ..Default::default()
+        };
+        let mut bytes = Vec::new();
+        prost::Message::encode(&agent, &mut bytes).unwrap();
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO agents (urn, major, minor, patch, prerelease, channel, revision, \
+                 digest, spec_bytes, created_at, updated_at, owner_user_id) \
+                 VALUES (?1, ?2, ?3, ?4, '', 'released', 1, ?5, ?6, 1, 1, 'local')",
+                params![
+                    PA,
+                    major,
+                    minor,
+                    patch,
+                    format!("dig-{major}{minor}{patch}"),
+                    bytes
+                ],
+            )
+            .unwrap();
+    }
+
+    fn thread_of(
+        store: &SqliteWorkflowStore,
+        owner: &str,
+        space: &str,
+        thread: &str,
+    ) -> crate::spaces::ThreadRow {
+        store.get_thread(owner, space, thread).unwrap()
+    }
+
+    #[test]
+    fn a_request_thread_runs_on_the_release_that_can_reply() {
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        release(&store, (1, 2, 0), false);
+        release(&store, (1, 3, 0), true);
+        let (_, space, thread) = seed_request_to(&store, "bob", PA);
+        store
+            .backfill_space_agent_version("bob", &space, "1.2.0")
+            .unwrap();
+        let pin_before = store.get_space("bob", &space).unwrap().agent_version;
+        let row = thread_of(&store, "bob", &space, &thread);
+        let lifted = request_thread_version(&store, "bob", &row, PA, &version(1, 2, 0), false);
+        assert_eq!(lifted, Some(version(1, 3, 0)));
+        // The Space keeps its pin (AC-R305).
+        assert_eq!(
+            store.get_space("bob", &space).unwrap().agent_version,
+            pin_before
+        );
+    }
+
+    #[test]
+    fn other_runs_keep_the_space_pin() {
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        release(&store, (1, 2, 0), false);
+        release(&store, (1, 3, 0), true);
+        let (request_id, space, thread) = seed_request_to(&store, "bob", PA);
+        let row = thread_of(&store, "bob", &space, &thread);
+        let old = version(1, 2, 0);
+        // Someone else's run in the thread.
+        assert_eq!(
+            request_thread_version(&store, "eve", &row, PA, &old, false),
+            None
+        );
+        // A draft pin.
+        let mut draft = old.clone();
+        draft.prerelease = "draft".into();
+        assert_eq!(
+            request_thread_version(&store, "bob", &row, PA, &draft, false),
+            None
+        );
+        // A pin that already offers the reply.
+        assert_eq!(
+            request_thread_version(&store, "bob", &row, PA, &version(1, 3, 0), false),
+            None
+        );
+        // A thread that is not a request thread.
+        let plain = store.create_thread("bob", &space, "x", "api").unwrap();
+        assert_eq!(
+            request_thread_version(&store, "bob", &plain, PA, &old, false),
+            None
+        );
+        // An ended request.
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE requests SET state = 'declined' WHERE request_id = ?1",
+                params![request_id],
+            )
+            .unwrap();
+        assert_eq!(
+            request_thread_version(&store, "bob", &row, PA, &old, false),
+            None
+        );
+    }
+
+    #[test]
+    fn no_release_that_can_reply_keeps_the_pin() {
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        release(&store, (1, 2, 0), false);
+        release(&store, (1, 3, 0), false);
+        let (_, space, thread) = seed_request_to(&store, "bob", PA);
+        let row = thread_of(&store, "bob", &space, &thread);
+        assert_eq!(
+            request_thread_version(&store, "bob", &row, PA, &version(1, 2, 0), false),
+            None
+        );
     }
 
     fn perms(target: &str, decision: PermissionDecision) -> AgentPermissions {
