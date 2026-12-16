@@ -4,7 +4,8 @@ code: PL
 lane: feat/page-live-update
 phase: PL1
 title: Rendered page on the calls answer and bridge `render`
-status: approved
+status: verified
+verified_at: 2026-12-16 (VAM PR 493 0c3bbde, Squrell-App PR 115 f36229c)
 approved_by: Roshan 2026-12-16 03:55Z ("approved", with the recommended answers on the owner page)
 approved_at: 2026-12-16T03:55Z
 owner_page: https://claude.ai/artifact/BnA9KANbBF44JncXZNL7qv
@@ -54,94 +55,94 @@ the body in place and keeps the screen, scroll and focus. The app starts using b
 **PL-R1** WHEN `POST /v1/pages/{pageId}/calls` answers 200 `status: ok` to a first call (not a replay) THE SYSTEM SHALL add `page {version, clean}`, where `version` is the page version the call ran against and `clean` has the same shape as `version.clean` on the owner's `GET /v1/pages/{id}` (`format`, `title`, `lang`, `css`, `body`, `assets`, `fonts`, `actions`, `warnings`).
 Proves: an-app-call-answer-carries-the-new-page (version, body and every `clean` field present)
 Contract: openapi `AppCallResult.page`
-Status: met
+Status: met (VAM PR 493)
 
 **PL-R2** WHEN the handler returned `state` THE SYSTEM SHALL draw `page` with that state as the live call state (not the stored newest call state).
 Proves: an-app-call-answer-carries-the-new-page (the body shows the new count)
-Status: met
+Status: met (VAM PR 493)
 
 **PL-R17** WHEN the handler returned no `state` THE SYSTEM SHALL draw `page` with the data a page open would use at that moment (AP-R35).
 Proves: Unproven (unit test: vam-orchestrator page_calls draws with the page-open data when the call returned no state)
-Status: met
+Status: met (VAM PR 493)
 
 **PL-R3** WHEN `page` is drawn THE SYSTEM SHALL draw it only after the Space's turn is released.
 Proves: Unproven (unit test: vam-orchestrator page_calls, a second call takes the Space's turn while the first call's page is being drawn)
-Status: met
+Status: met (VAM PR 493)
 
 **PL-R18** WHEN `page` is drawn THE SYSTEM SHALL use the same drawing, cleaner and node theme as the owner's page open.
 Proves: an-app-call-answer-carries-the-new-page (`page.clean` equals the `version.clean` of a page open made right after the call)
-Status: met
+Status: met (VAM PR 493)
 
 **PL-R4** WHEN a call repeats an `Idempotency-Key` and gets the stored answer THE SYSTEM SHALL answer without `page` (the draw runs only on the first-call path of `app_call::handle`, never on its replay path).
 Proves: an-app-call-answer-carries-the-new-page
 Contract: openapi `AppCallResult.page`
-Status: met
+Status: met (VAM PR 493)
 
 **PL-R5** WHEN a call does not answer `status: ok` (any 4xx or 5xx, a handler error included) THE SYSTEM SHALL answer exactly as today, with no `page`.
 Proves: an-app-call-answer-carries-the-new-page (the `fail` step)
-Status: met
+Status: met (VAM PR 493)
 
 **PL-R6** WHEN drawing fails, takes over 5 s, finds the page deleted, or gives a `clean` page over 1 MiB (1,048,576 bytes of serialized JSON) THE SYSTEM SHALL answer the call 200 `status: ok` without `page` and write a warning to vamd's log.
 Proves: Unproven (unit tests: vam-orchestrator page_calls answers without page when the draw fails, times out, or is over 1 MiB)
-Status: met
+Status: met (VAM PR 493)
 
 **PL-R7** THE SYSTEM SHALL describe `page` in `docs/api/openapi.yaml` as an optional `AppCallResult` field with the absence cases of PL-R4 to PL-R6, and carry it in the regenerated SDK types (`sdk/typescript/src/generated/openapi.d.ts`).
 Note: the SDK regeneration is not named in the design; it follows from the SDK's `check:gen` rule.
 Proves: Unproven (CI: docs build and the SDK `check:gen` step)
 Contract: openapi `AppCallResult.page`
-Status: met
+Status: met (VAM PR 493)
 
 ### Bridge schema
 
 **PL-R8** THE SYSTEM SHALL list in `spec/page/bridge.schema.json` an app-to-frame `render` message, rate 5 a second, `v: 1`, no extra properties, with `body` (string, required, `maxLength` 1,048,576, and described as at most 1 MiB of UTF-8), `clickId` (uuid pattern, optional) and `message` (string, at most 1024, optional), and the top description SHALL say that new app-to-frame messages may be added within v1 and the frame ignores ones it does not know (in place of "Anything else is bridge v2").
 Proves: bridge.test.ts "render" (Squrell-App, validator accepts a good `render` and refuses a bad one, using the re-vendored schema)
-Status: pending
+Status: met (VAM PR 493, Squrell-App PR 115)
 
 ### Runtime `render`
 
 **PL-R9** WHEN the runtime receives a valid `render` from `window.parent` THE SYSTEM SHALL parse `body` with a `DOMParser` captured at boot, remove every body child except the runtime's own script, and insert the parsed nodes before that script, leaving its listeners working (a later press still sends `action`), using only natives captured at boot, never page-shadowable names.
 Proves: runtime.test.ts "runtime.js render swaps the body" (Squrell-App)
-Status: pending
+Status: met (VAM PR 493, Squrell-App PR 115)
 
 **PL-R10** WHEN a body is swapped THE SYSTEM SHALL show the screen that was shown if the new body still has it, else the first screen.
 Proves: runtime.test.ts "runtime.js render keeps the screen" (Squrell-App)
-Status: pending
+Status: met (VAM PR 493, Squrell-App PR 115)
 
 **PL-R19** WHEN a body is swapped THE SYSTEM SHALL put the window scroll position back.
 Proves: runtime.test.ts "runtime.js render keeps the scroll" (Squrell-App)
-Status: pending
+Status: met (VAM PR 493, Squrell-App PR 115)
 
 **PL-R20** WHEN a body is swapped THE SYSTEM SHALL move focus to the new element with the focused element's `id`, else its `name`, when the new body has one.
 Proves: runtime.test.ts "runtime.js render keeps focus" (Squrell-App)
-Status: pending
+Status: met (VAM PR 493, Squrell-App PR 115)
 
 **PL-R11** WHEN a body is swapped THE SYSTEM SHALL run the boot set-up on the new nodes: toggles synced and sortable headers made focusable, as on a page load.
 Proves: runtime.test.ts "runtime.js render swaps the body" (Squrell-App)
-Status: pending
+Status: met (VAM PR 493, Squrell-App PR 115)
 
 **PL-R12** WHEN `render` carries the `clickId` of a waiting press THE SYSTEM SHALL free that press as an ok `result` does (timer cleared, no roll-back); WHEN `clickId` is absent or names no waiting press THE SYSTEM SHALL still swap the body and free nothing.
 Proves: runtime.test.ts "runtime.js render frees the press" (Squrell-App)
-Status: pending
+Status: met (VAM PR 493, Squrell-App PR 115)
 
 **PL-R21** WHEN `render` carries `message` THE SYSTEM SHALL write it into the new body's `[data-vam-message]`: inside the new form with the pressed form's `data-vam-action` (the runtime keeps that name with the waiting press), else the page's first one.
 Proves: runtime.test.ts "runtime.js render shows the message" (Squrell-App)
-Status: pending
+Status: met (VAM PR 493, Squrell-App PR 115)
 
 **PL-R13** WHEN `render` is not from `window.parent`, or its `body` is not a string or is over 1 MiB of UTF-8, or its `clickId` is not a uuid string, or its `message` is not a string of at most 1024 THE SYSTEM SHALL ignore it and leave the frame unchanged.
 Proves: runtime.test.ts "runtime.js render ignores bad input" (Squrell-App)
-Status: pending
+Status: met (VAM PR 493, Squrell-App PR 115)
 
 **PL-R14** WHEN the swap throws THE SYSTEM SHALL keep the old body in place and free the press named by `clickId`.
 Proves: runtime.test.ts "runtime.js render keeps the old body on error" (Squrell-App)
-Status: pending
+Status: met (VAM PR 493, Squrell-App PR 115)
 
 **PL-R15** WHEN a swapped body holds a `<script>` element or an inline event attribute THE SYSTEM SHALL not run it (the parsed nodes are inert; the frame CSP is unchanged and allows only the runtime's hash).
 Proves: runtime.test.ts "runtime.js render runs no script from the body" (Squrell-App); cspHash.test.ts and specDigest.test.ts after the re-vendor (Squrell-App)
-Status: pending
+Status: met (VAM PR 493, Squrell-App PR 115)
 
 **PL-R16** WHEN a body is swapped in `auto` mode THE SYSTEM SHALL send `size` for the new height, as on any change today.
 Proves: runtime.test.ts "runtime.js render swaps the body" (Squrell-App)
-Status: pending
+Status: met (VAM PR 493, Squrell-App PR 115)
 
 ## Scenario to add
 
@@ -173,3 +174,5 @@ Status: pending
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
+| 2026-12-16 | PL-R8 (Squrell-App) | A | - | Squrell-App 115 | `validateAppMessage` added to bridge.ts as the validator the PL-R8 test uses; no caller yet (PL2 uses it before sending `render`). |
+| 2026-12-16 | PL-R15 | A | - | VAM 493 | Beyond inert parsing, the runtime also drops `<script>` elements and `on*` attributes from a rendered body (defence in depth). |
