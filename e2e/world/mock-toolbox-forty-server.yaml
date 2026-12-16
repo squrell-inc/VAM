@@ -1,0 +1,9 @@
+piece: mock-toolbox-forty-server
+kind: mock-provider
+# The runner-hosted loopback MCP server of the harder benchmark task hh9-many-tools: forty read-only
+# tools with distinct names (toolbox40_...) and distinct one-line descriptions, served at
+# https://mcp.toolbox40.example/mcp through the `mcp:` seam. Only toolbox40_get_exchange_rate answers
+# the rate; every other tool answers that no record matches. It shares the linear-server listener,
+# so it requires the same runner-made bearer; hand-add it as a connection with
+# `connector-connect: { id: box40, url: "https://mcp.toolbox40.example/mcp", piece: mock-toolbox-forty-server }`.
+provider: linear-server
