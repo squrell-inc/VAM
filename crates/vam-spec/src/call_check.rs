@@ -24,6 +24,24 @@ pub const LOOP_OBSERVATION_PREFIX: &str = "Loop detected:";
 pub const LOOP_STOP_PREFIX: &str = "loop_detected:";
 /// Start of the run error when the repair budget is spent.
 pub const REPAIR_BUDGET_PREFIX: &str = "repair_budget_exhausted:";
+/// Start of the error a reply cut off at the output limit while writing a tool call gets
+/// (HH-R125). The host sends it on the stream's `ErrorStatus`; the guest reads it.
+pub const OUTPUT_TRUNCATED: &str = "output_truncated";
+
+/// The error text for a reply cut off while writing a call to `tool` (HH-R122).
+pub fn output_truncated_message(tool: &str) -> String {
+    format!(
+        "{OUTPUT_TRUNCATED}: the reply stopped at the output limit while writing a call to {tool}; nothing ran"
+    )
+}
+
+/// The tool an `output_truncated:` message names, or `None` for any other message.
+pub fn output_truncated_tool(message: &str) -> Option<&str> {
+    let rest = message.strip_prefix(OUTPUT_TRUNCATED)?.strip_prefix(':')?;
+    let rest = rest.split_once("writing a call to ")?.1;
+    let tool = rest.split(';').next().unwrap_or(rest).trim();
+    (!tool.is_empty()).then_some(tool)
+}
 
 /// Tools whose `path` is also accepted as `filepath` (the builtins accept both).
 const PATH_ALIAS_TOOLS: &[&str] = &["read_file", "write_file", "edit_file", "delete_file"];
@@ -465,6 +483,15 @@ pub fn todo_board_full_error(merged: usize) -> CallError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn output_truncated_message_round_trips_the_tool() {
+        let m = output_truncated_message("write_file");
+        assert!(m.starts_with("output_truncated: "));
+        assert_eq!(output_truncated_tool(&m), Some("write_file"));
+        assert_eq!(output_truncated_tool("context_too_long: x"), None);
+        assert_eq!(output_truncated_tool("output_truncated: odd"), None);
+    }
     use serde_json::json;
 
     const READ: &str = r#"{"type":"object","properties":{"path":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"}},"required":["path"]}"#;

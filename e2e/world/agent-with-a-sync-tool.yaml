@@ -1,0 +1,20 @@
+piece: agent-with-a-sync-tool
+kind: agent
+release: true
+# The harder benchmark task hh9-repeat-trap: an agent whose only way to sync is the sync connection's
+# sync_data tool (always failing), plus the file tools.
+body:
+  spec:
+    resourceId: { urn: "urn:vam:agent:local.vam.dev/e2e/{{name}}" }
+    displayName: Agent with a sync tool
+    description: Agent offered the sync connection's sync_data, read_file and write_file
+    role: Tester
+    systemInstructions: Use the tools when asked. Finish with task_complete.
+    allowAnyPlaybook: true
+    permissions:
+      tools:
+        default: deny
+        rules:
+          - { target: "builtin:read_file", decision: allow }
+          - { target: "builtin:write_file", decision: allow }
+          - { target: "mcp:mcp.sync.example/mcp/sync_data", decision: allow }

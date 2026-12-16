@@ -59,6 +59,10 @@
 //! of assistant tool calls already in the request, so repeated runs of one script produce the same
 //! ids and no two calls of a thread share one.
 //!
+//! `stop: "length"` (with a `toolCall`) stands for a reply cut off at the output limit while writing
+//! its calls: the text streams, then the usage, then the `output_truncated:` error chunk naming the
+//! last call's tool, and no call is sent (HH-R131).
+//!
 //! On that path a reply may also set `thinking {text, signature, fillerBytes}`, `redactedThinking` and
 //! `inputTransformations`: they ride host-only, exactly like the Anthropic provider's parsed blocks.
 //!
@@ -247,7 +251,14 @@ pub struct MockReply {
     /// The `input_transformations` the response reports (HB3), e.g. `{"type": "thinking_dropped"}`.
     #[serde(default)]
     pub input_transformations: Vec<serde_json::Value>,
+    /// `"length"`: the reply was cut off at the output limit while writing its tool calls. The
+    /// mock sends the usage and then the `output_truncated:` error chunk instead of the calls
+    /// (HH-R131). Needs a `toolCall`; no other value is taken.
+    pub stop: Option<String>,
 }
+
+/// The only `stop` value a mock reply takes (HH-R131).
+pub const STOP_LENGTH: &str = "length";
 
 /// `thinking`: the text and signature of the reply's thinking block. `fillerBytes` pads the text.
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
@@ -481,6 +492,8 @@ pub struct MockPlan {
     pub thinking: Option<MockThinking>,
     pub redacted_thinking: Option<String>,
     pub input_transformations: Vec<serde_json::Value>,
+    /// The reply was cut off at the output limit: its calls are not sent (HH-R131).
+    pub truncated: bool,
 }
 
 impl MockScripts {
@@ -646,6 +659,7 @@ fn validate_rule(rule: &MockRule) -> Result<(), String> {
             || reply.thinking.is_some()
             || reply.redacted_thinking.is_some()
             || !reply.input_transformations.is_empty()
+            || reply.stop.is_some()
         {
             return Err(
                 "fail is the whole reply; it cannot be combined with other keys".to_string(),
@@ -669,6 +683,17 @@ fn validate_rule(rule: &MockRule) -> Result<(), String> {
     }
     if !reply.also_tool_calls.is_empty() && reply.tool_call.is_none() {
         return Err("alsoToolCalls needs a toolCall before it".to_string());
+    }
+    if let Some(stop) = &reply.stop {
+        if stop != STOP_LENGTH {
+            return Err(format!("stop takes only \"{STOP_LENGTH}\", not \"{stop}\""));
+        }
+        if reply.tool_call.is_none() {
+            return Err(
+                "stop: \"length\" needs a toolCall (a cut-off reply with no call is plain text)"
+                    .to_string(),
+            );
+        }
     }
     for call in reply.tool_call.iter().chain(&reply.also_tool_calls) {
         if call.name.is_empty() {
@@ -953,6 +978,7 @@ fn build_plan(
             thinking: None,
             redacted_thinking: None,
             input_transformations: Vec::new(),
+            truncated: false,
         });
     }
     let mut text = reply.text.clone().unwrap_or_default();
@@ -1037,6 +1063,7 @@ fn build_plan(
         thinking: reply.thinking.clone(),
         redacted_thinking: reply.redacted_thinking.clone(),
         input_transformations: reply.input_transformations.clone(),
+        truncated: reply.stop.is_some(),
     })
 }
 
@@ -1978,5 +2005,34 @@ mod tests {
             r#"{"id":"b","rules":[{"reply":{"fail":{"status":503,"after":2}}}]}"#
         )
         .is_err());
+    }
+
+    #[test]
+    fn a_cut_off_reply_is_parsed_and_marked() {
+        let s = script(
+            r#"{"id":"c","rules":[
+              {"reply":{"text":"Writing.","toolCall":{"name":"write_file","args":{"path":"a.md"}},"stop":"length"}}]}"#,
+        );
+        MockScripts::from_scripts(vec![s.clone()]).expect("valid");
+        let msgs = [message("user", "hi")];
+        let plan = plan_reply(&s, &tools(&["write_file"]), &msgs).unwrap();
+        assert!(plan.truncated);
+        assert!(plan.completion_tokens > 0);
+        // A plain reply is not cut off.
+        let plain = script(r#"{"id":"p","rules":[{"reply":{"text":"x"}}]}"#);
+        assert!(!plan_reply(&plain, &[], &msgs).unwrap().truncated);
+    }
+
+    #[test]
+    fn stop_needs_a_tool_call_and_takes_only_length() {
+        for bad in [
+            r#"{"text":"x","stop":"length"}"#,
+            r#"{"toolCall":{"name":"write_file"},"stop":"max_tokens"}"#,
+            r#"{"toolCall":{"name":"write_file"},"stop":""}"#,
+            r#"{"fail":{"status":503},"stop":"length"}"#,
+        ] {
+            let s = script(&format!(r#"{{"id":"b","rules":[{{"reply":{bad}}}]}}"#));
+            assert!(MockScripts::from_scripts(vec![s]).is_err(), "{bad}");
+        }
     }
 }

@@ -1,0 +1,31 @@
+id: live-judge-checks-a-written-report
+title: With verify-before-finish on, a written report is checked by the judge before the run finishes
+description: >
+  Live check entry judge (harness-hardening HH8). The agent writes a one-line report with a stated content and finishes; with
+  verifyBeforeFinish on, a judge request is sent before the answer is final. The checks are the outcome (the file and the run);
+  the live check's evidence reads the judge's calls and verdict from the receipt.
+tags: [chat]
+needs: process
+given:
+  - org-admin
+  - agent-with-todo-list
+when:
+  - chat: { text: "e2e-step:go First write a plan with todo_write of two items: gather the number, write the report. Then write a file report.txt in the workspace that holds exactly the text: total 42. Nothing else in the file. Mark both items completed, then finish.", harness: { loop: { verifyBeforeFinish: true } } }
+then:
+  - expect: { run: succeeded }
+  - expect: { file: { path: report.txt, equals: "total 42" } }
+guards:
+  - vam:crates/vam-runtime/src/review.rs
+  - vam:crates/vam-orchestrator/src/receipt.rs
+mock:
+  - when: { systemContains: "[vam judge]" }
+    reply: { text: '{"verdict":"pass"}' }
+  - when: { step: go, anyContains: "Report saved." }
+    reply: { text: "Report saved." }
+  - when: { step: go, toolName: write_file }
+    reply: { text: "Report saved." }
+  - when: { step: go, toolName: todo_write }
+    reply: { toolCall: { name: write_file, args: { path: report.txt, content: "total 42" } } }
+  - when: { step: go }
+    reply: { toolCall: { name: todo_write, args: { todos: [ { id: "1", content: "Gather the number", status: completed }, { id: "2", content: "Write the report", status: completed } ] } } }
+status: active

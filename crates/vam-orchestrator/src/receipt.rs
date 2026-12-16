@@ -427,6 +427,8 @@ pub struct Input {
     /// What suspend did for the run, one line each, oldest first: `resumed from suspend (...)`,
     /// `suspend fell back: <reason>`, `suspend skipped: <reason>` (SU-R5, R8, R9).
     pub suspend: Vec<String>,
+    /// `run` or `step` when a token ceiling refused a call of the run (HH-R79).
+    pub ceiling_hit: Option<&'static str>,
 }
 
 // ---- gather -------------------------------------------------------------------------------
@@ -591,6 +593,10 @@ pub fn gather(
         app_calls: crate::app_call::receipt_lines(store, run_id),
         task_hosts: task_host_lines(store, run_id)?,
         suspend: crate::suspend::notes(store, run_id).unwrap_or_default(),
+        ceiling_hit: store
+            .read_outbox_for_run(run_id, 0)
+            .ok()
+            .and_then(|events| crate::spend_limit::ceiling_hits(&events).receipt_value()),
     })
 }
 
@@ -1325,6 +1331,7 @@ pub fn build(input: &Input) -> Result<(Value, Value), OrchestratorError> {
                         "completionTokens": m.completion_tokens,
                         "cacheReadTokens": m.cache_read_tokens,
                         "cacheWriteTokens": m.cache_write_tokens,
+                        "costMicro": m.cost_micro,
                     })
                 })
                 .collect(),
@@ -1389,6 +1396,16 @@ pub fn build(input: &Input) -> Result<(Value, Value), OrchestratorError> {
         &mut metering,
         "cacheHitPermille",
         cache_hit_permille(reported, cache_read, prompt).map(Value::from),
+    );
+    // HH-R82: the run's cost and its unpriced calls (no record priced them), 0 allowed.
+    let (cost, unpriced) = cost_of(&input.facts.models);
+    metering.insert("costMicro".into(), Value::from(cost));
+    metering.insert("unpricedCalls".into(), Value::from(unpriced));
+    // HH-R79: which token ceiling refused a call, read from the run's events.
+    put(
+        &mut metering,
+        "ceilingHit",
+        input.ceiling_hit.map(|c| Value::String(c.to_string())),
     );
     r.insert("metering".into(), Value::Object(metering));
 
@@ -1626,6 +1643,18 @@ impl SqliteWorkflowStore {
 
 /// `floor(read x 1000 / prompt)` when at least one call reported cache fields and the prompt
 /// is above 0 (HB-R4); `None` otherwise (HB-R5). Prompt tokens already include cache reads.
+/// The run's cost in micro-USD (the sum of its model rows) and its unpriced calls: the calls of
+/// rows no record priced, `model_id` empty and `cost_micro` 0 (the node usage rule, HH-R82).
+fn cost_of(models: &[crate::run_facts::RunModelFact]) -> (i64, i64) {
+    let cost = models.iter().map(|m| m.cost_micro.max(0)).sum();
+    let unpriced = models
+        .iter()
+        .filter(|m| m.model_id.is_empty() && m.cost_micro == 0)
+        .map(|m| m.calls)
+        .sum();
+    (cost, unpriced)
+}
+
 fn cache_hit_permille(reported: bool, cache_read: i64, prompt: i64) -> Option<i64> {
     (reported && prompt > 0).then(|| cache_read.max(0).saturating_mul(1000) / prompt)
 }
@@ -1726,6 +1755,7 @@ mod tests {
             app_calls: vec![],
             task_hosts: vec![],
             suspend: vec![],
+            ceiling_hit: None,
         }
     }
 
@@ -1749,6 +1779,8 @@ mod tests {
             cache_reported_calls: reported,
             role: "main".into(),
             reviews: Vec::new(),
+            cost_micro: 0,
+            model_id: String::new(),
         }
     }
 
@@ -1803,6 +1835,40 @@ mod tests {
             ]
         );
         assert!(task_host_lines(&store, "run-2").unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_receipt_carries_cost_per_model_and_in_total_with_unpriced_calls() {
+        // HH-R81, HH-R82: one priced row and one unpriced row.
+        let mut i = input();
+        i.facts.models = vec![
+            crate::run_facts::RunModelFact {
+                cost_micro: 20_000,
+                model_id: "mock-model".into(),
+                ..model_fact(20_000, 0, 0, 0)
+            },
+            crate::run_facts::RunModelFact {
+                role: "embedding".into(),
+                calls: 3,
+                ..model_fact(500, 0, 0, 0)
+            },
+        ];
+        let (r, _) = build(&i).unwrap();
+        assert_eq!(r["model"][0]["costMicro"], 20_000);
+        assert_eq!(r["model"][1]["costMicro"], 0);
+        assert_eq!(r["model"][1]["role"], "embedding");
+        assert_eq!(r["metering"]["costMicro"], 20_000);
+        assert_eq!(r["metering"]["unpricedCalls"], 3);
+        assert!(r["metering"].get("ceilingHit").is_none());
+        // Both fields are on every receipt, 0 allowed.
+        let (plain, _) = build(&input()).unwrap();
+        assert_eq!(plain["metering"]["costMicro"], 0);
+        assert!(plain["metering"].get("unpricedCalls").is_some());
+        // HH-R79: the ceiling that refused a call.
+        let mut hit = input();
+        hit.ceiling_hit = Some("run");
+        let (r, _) = build(&hit).unwrap();
+        assert_eq!(r["metering"]["ceilingHit"], "run");
     }
 
     #[test]
@@ -2248,7 +2314,7 @@ mod tests {
         i.harness = harness_fact(&spec);
         let (r, _) = build(&i).unwrap();
         assert_eq!(r["harness"]["profile"], "base");
-        assert_eq!(r["harness"]["version"], "0.1.1");
+        assert_eq!(r["harness"]["version"], "0.1.3");
         assert!(r["harness"]["digest"]
             .as_str()
             .unwrap()
@@ -2261,14 +2327,15 @@ mod tests {
     #[test]
     fn an_override_is_printed_as_stored_integers_only() {
         let spec = spec_with_harness(Some(record_of(
-            json!({"loop": {"detect": true, "cycles": 4}}),
+            // `base` 0.1.2 has the detector on (HH-R130), so off is the override.
+            json!({"loop": {"detect": false, "cycles": 4}}),
         )));
         let mut i = input();
         i.harness = harness_fact(&spec);
         let (r, _) = build(&i).unwrap();
         assert_eq!(
             r["harness"]["overrides"],
-            json!({"loop": {"detect": true, "cycles": 4}})
+            json!({"loop": {"detect": false, "cycles": 4}})
         );
         // Numbers came through a prost Struct (f64); the canonical form needs integers.
         vam_spec::receipt::canonical_bytes(&r).expect("canonical, no float");
@@ -2316,7 +2383,7 @@ mod tests {
     fn the_harness_digest_binds_the_override() {
         let a = harness_fact(&spec_with_harness(Some(record_of(json!({}))))).unwrap();
         let b = harness_fact(&spec_with_harness(Some(record_of(
-            json!({"loop": {"detect": true}}),
+            json!({"loop": {"detect": false}}),
         ))))
         .unwrap();
         assert_ne!(a.digest, b.digest);

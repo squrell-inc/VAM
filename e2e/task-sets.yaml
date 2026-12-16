@@ -71,6 +71,32 @@ sets:
       - tr2-route-hand
       - tr2-route-unblock
       - tr2-route-decline
+  # 0.6.0 plus the six harder tasks of harness hardening HH9 (documents, a long job, a repeating
+  # failure, forty tools, an easy-to-miss detail, a denied tool).
+  - version: 0.7.0
+    tasks:
+      - first-try-tool-use
+      - playbook-match
+      - playbook-no-match
+      - playbook-injected
+      - u3-mid-run-correction
+      - u4-progress
+      - u5-kill-mid-task
+      - toolchain
+      - tb6-plan-off
+      - tb6-plan-on
+      - tr2-route-do
+      - tr2-route-make
+      - tr2-route-ask
+      - tr2-route-hand
+      - tr2-route-unblock
+      - tr2-route-decline
+      - hh9-read-mixed-docs
+      - hh9-long-plan-job
+      - hh9-repeat-trap
+      - hh9-many-tools
+      - hh9-finish-check
+      - hh9-blocked-route
   # Proves the runner lane on the mock. Not a benchmark, not publishable.
   - version: 0.0.0-lane
     tasks:

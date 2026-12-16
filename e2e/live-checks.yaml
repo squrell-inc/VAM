@@ -1,0 +1,42 @@
+# Live check list (harness-hardening HH8, spec/features/harness-hardening/8-live-check.md).
+# Each switch runs once with a real model before a release (`scripts/live-check.sh`). The entry's
+# `harness` is merged into every chat step of its scenario (the entry wins on the same switch).
+# `evidence`: receipt paths that must be present and not 0, false, "", [] or null, or `path != value`.
+# Switch names match the HH9 grid, so the paid comparison can join readiness to the grid.
+version: 1
+entries:
+  - switch: job-mode
+    scenario: planned-task-finishes-every-step
+    harness: { loop: { jobMode: long } }
+    evidence: [receipt.review.jobCalls]
+  - switch: loop-detect
+    scenario: tool-call-first-try-saves-a-draft
+    harness: { loop: { detect: true } }
+  - switch: repair-budget
+    scenario: tool-call-first-try-saves-a-draft
+    harness: { calls: { repairBudget: 3 } }
+  - switch: thinking-keep
+    scenario: claude-thinking-survives-a-real-tool-loop
+    harness: { adapter: { thinking: keep } }
+  - switch: tool-search
+    scenario: live-tool-search-finds-a-held-back-tool
+    harness: { tools: { deferred: true } }
+  - switch: capability-map
+    scenario: live-capability-map-says-what-is-not-here
+    harness: { context: { capabilityMap: true } }
+    evidence: [receipt.harness.overrides.context.capabilityMap]
+  - switch: judge
+    scenario: live-judge-checks-a-written-report
+    harness: { loop: { verifyBeforeFinish: true } }
+    evidence: [receipt.review.judgeCalls, "receipt.review.judgeVerdict != error"]
+  - switch: advisor
+    scenario: live-advisor-helps-after-a-repeated-error
+    harness: { loop: { escalate: true, detect: true } }
+    evidence: [receipt.review.advisorCalls]
+  - switch: triage
+    scenario: live-triage-routes-a-plain-request
+    harness: { loop: { triage: true } }
+    evidence: [receipt.triage.picks]
+  - switch: document-reader
+    scenario: live-reads-a-pdf-and-a-spreadsheet
+    harness: {}

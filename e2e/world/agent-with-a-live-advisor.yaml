@@ -1,0 +1,21 @@
+piece: agent-with-a-live-advisor
+kind: agent
+release: true
+# The live check's advisor agent (harness-hardening HH8). `{{advisorModel}}` is filled by the
+# runner: `--advisor-model` on a real `--live` run, else claude-sonnet-5-5 (the mock serves it).
+body:
+  spec:
+    resourceId: { urn: "urn:vam:agent:local.vam.dev/e2e/{{name}}" }
+    displayName: Agent with the live check's advisor, offered read_file and write_file
+    description: Agent that names the live check's advisor model and is offered read_file and write_file
+    role: Tester
+    systemInstructions: Use read_file and write_file when asked. Finish with task_complete.
+    allowAnyPlaybook: true
+    modelRoles:
+      advisor: "{{advisorModel}}"
+    permissions:
+      tools:
+        default: deny
+        rules:
+          - { target: "builtin:read_file", decision: allow }
+          - { target: "builtin:write_file", decision: allow }

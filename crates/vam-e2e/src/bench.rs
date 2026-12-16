@@ -19,6 +19,8 @@ use std::path::{Path, PathBuf};
 use vam_inference::ModelCatalog;
 
 pub const RESULTS_FILE: &str = "bench-results.json";
+/// The grid report a `--grid` run writes beside the results (HH-R98).
+pub const GRID_REPORT_FILE: &str = "bench-grid.md";
 pub const TASK_SETS_FILE: &str = "task-sets.yaml";
 /// Where a published (real, live) result goes, relative to the repository root.
 pub const PUBLISH_DIR: &str = "bench/results";
@@ -216,6 +218,10 @@ pub struct Trial {
     /// The task's right route (`model.route`); `None` for a task that is not a route task.
     pub route: Option<String>,
     pub measure: Measure,
+    /// A `--grid` run's variant (`control` or a grid name); `None` outside a grid.
+    pub variant: Option<String>,
+    /// A chat of the trial set the grid's switch itself, so its own value won.
+    pub grid_pinned: bool,
 }
 
 fn ratio(total: f64, successes: u64) -> Value {
@@ -229,7 +235,7 @@ fn ratio(total: f64, successes: u64) -> Value {
 /// One row per (task, model, mode). "Per success" divides the total over every trial, failed
 /// ones included, by the number of successes (decision 5), and is `null` with no success.
 pub fn rows(trials: &[Trial], catalog: &ModelCatalog) -> Vec<Value> {
-    rows_asked(trials, catalog, None)
+    rows_asked(trials, catalog, None, &BTreeMap::new())
 }
 
 /// The harness record a run asked for: the `--profile` name (else `base`) resolved the way the
@@ -245,17 +251,36 @@ pub fn asked_harness(profile: Option<&str>) -> Option<Value> {
 /// run asked for (`asked`), so the row key (task, model, mode, profile) never reads `unknown`.
 /// When a receipt and the request name different profiles the row says `mixed` and sets
 /// `harnessMismatch`.
-pub fn rows_asked(trials: &[Trial], catalog: &ModelCatalog, asked: Option<&Value>) -> Vec<Value> {
-    let mut groups: BTreeMap<(String, String, String), Vec<&Trial>> = BTreeMap::new();
+///
+/// In a `--grid` run each (task, model, mode) splits by variant: `control` and one row per grid
+/// name, keyed by `variant` too (HH-R98). A variant row with no receipt takes what that variant
+/// asked for (`asked_variants`).
+pub fn rows_asked(
+    trials: &[Trial],
+    catalog: &ModelCatalog,
+    asked: Option<&Value>,
+    asked_variants: &BTreeMap<String, Value>,
+) -> Vec<Value> {
+    type Group = (String, String, String, Option<String>);
+    let mut groups: BTreeMap<Group, Vec<&Trial>> = BTreeMap::new();
     for t in trials {
         groups
-            .entry((t.task.clone(), t.model.clone(), t.mode.clone()))
+            .entry((
+                t.task.clone(),
+                t.model.clone(),
+                t.mode.clone(),
+                t.variant.clone(),
+            ))
             .or_default()
             .push(t);
     }
     groups
         .into_iter()
-        .map(|((task, model, mode), ts)| {
+        .map(|((task, model, mode, variant), ts)| {
+            let asked = match variant.as_deref() {
+                Some(v) if v != crate::grid::CONTROL => asked_variants.get(v),
+                _ => asked,
+            };
             let n = ts.len() as u64;
             // A trial with a duplicate effect or a lost task is red, whatever its checks said.
             let clean = |t: &Trial| {
@@ -362,6 +387,14 @@ pub fn rows_asked(trials: &[Trial], catalog: &ModelCatalog, asked: Option<&Value
                 "receiptUnknownEffects": receipt_count(&|m| m.receipt_unknown),
                 "effectsMismatch": ts.iter().any(|t| t.measure.effects_mismatch()),
             });
+            // Prompt size per main call over the row's trials (HH-R99).
+            let mut prompt = crate::usage::PromptSize::default();
+            ts.iter().for_each(|t| prompt.merge(&t.measure.prompt));
+            row["promptPerCall"] = prompt.per_call();
+            if let Some(v) = &variant {
+                row["variant"] = json!(v);
+                row["gridPinned"] = json!(ts.iter().any(|t| t.grid_pinned));
+            }
             // The route score (TR-R20): only for a task whose `model.route` is set.
             if let Some(route) = ts.iter().find_map(|t| t.route.as_deref()) {
                 let facts = |t: &&Trial| t.measure.triage.clone().unwrap_or_default();
@@ -409,6 +442,8 @@ pub struct ResultsInput<'a> {
     pub scenario_budget_ms: u64,
     /// The harness record the run asked for (`asked_harness`), for rows with no receipt.
     pub asked: Option<Value>,
+    /// What each `--grid` variant asked for (`grid::asked`), by grid name.
+    pub asked_variants: BTreeMap<String, Value>,
 }
 
 /// The one harness record the receipts agree on, else `mixed`; `unknown` with no receipt.
@@ -462,7 +497,7 @@ pub fn results(trials: &[Trial], inp: &ResultsInput, catalog: &ModelCatalog) -> 
         "recorded": p.recorded,
         "synthetic": p.synthetic,
         "publishable": p.publishable(),
-        "rows": rows_asked(trials, catalog, inp.asked.as_ref()).into_iter().map(|mut r| {
+        "rows": rows_asked(trials, catalog, inp.asked.as_ref(), &inp.asked_variants).into_iter().map(|mut r| {
             r["runTag"] = json!(inp.run_tag);
             r["mock"] = json!(p.mock);
             r["recorded"] = json!(p.recorded);
@@ -509,8 +544,10 @@ fn run_of(file: &Value) -> Value {
     Value::Object(r)
 }
 
-type RowKey = (String, String, String, String);
+type RowKey = (String, String, String, String, String);
 
+/// (task, model, mode, harness profile, variant). A row with no `variant` (any run before the
+/// grid, or a run without one) is the `control` (HH-R98).
 fn row_key(row: &Value, fallback_profile: &Value) -> RowKey {
     let g = |k: &str| row[k].as_str().unwrap_or_default().to_string();
     let profile = if row["harnessProfile"].is_null() {
@@ -518,7 +555,11 @@ fn row_key(row: &Value, fallback_profile: &Value) -> RowKey {
     } else {
         g("harnessProfile")
     };
-    (g("task"), g("model"), g("mode"), profile)
+    let variant = row["variant"]
+        .as_str()
+        .unwrap_or(crate::grid::CONTROL)
+        .to_string();
+    (g("task"), g("model"), g("mode"), profile, variant)
 }
 
 /// Merges a new publishable result into the published file of the same task-set version
@@ -705,7 +746,7 @@ pub fn merge_file(file: &Path, into: Option<&Path>, repo: &Path) -> Result<Vec<S
                     } else {
                         "added"
                     };
-                    format!("{what} {} / {} / {} / {}", k.0, k.1, k.2, k.3)
+                    format!("{what} {} / {} / {} / {} / {}", k.0, k.1, k.2, k.3, k.4)
                 })
                 .collect::<Vec<_>>();
             (merge_results(old, &new), report)
@@ -717,7 +758,7 @@ pub fn merge_file(file: &Path, into: Option<&Path>, repo: &Path) -> Result<Vec<S
                 .flatten()
                 .map(|r| {
                     let k = row_key(r, &new["harnessProfile"]);
-                    format!("added {} / {} / {} / {}", k.0, k.1, k.2, k.3)
+                    format!("added {} / {} / {} / {} / {}", k.0, k.1, k.2, k.3, k.4)
                 })
                 .collect();
             (new.clone(), report)
@@ -731,6 +772,83 @@ pub fn merge_file(file: &Path, into: Option<&Path>, repo: &Path) -> Result<Vec<S
     Ok(report)
 }
 
+/// The grid report (`bench-grid.md`): per task and model, each variant's pass rate, tokens and
+/// cost per success next to its control's, with the difference; `no control` when the control
+/// row is missing. `None` when the result has no grid rows.
+pub fn grid_report(res: &Value) -> Option<String> {
+    let rows: Vec<&Value> = res["rows"].as_array()?.iter().collect();
+    if !rows.iter().any(|r| r["variant"].is_string()) {
+        return None;
+    }
+    let key = |r: &Value| {
+        (
+            r["task"].as_str().unwrap_or_default().to_string(),
+            r["model"].as_str().unwrap_or_default().to_string(),
+            r["mode"].as_str().unwrap_or_default().to_string(),
+        )
+    };
+    let num = |v: &Value| v.as_f64();
+    let cell = |v: Option<f64>, digits: usize| match v {
+        Some(x) => format!("{x:.digits$}"),
+        None => "-".to_string(),
+    };
+    let diff = |a: Option<f64>, b: Option<f64>, digits: usize| match (a, b) {
+        (Some(a), Some(b)) => format!("{:+.digits$}", a - b),
+        _ => "-".to_string(),
+    };
+    let profile = rows
+        .iter()
+        .find(|r| r["variant"] == crate::grid::CONTROL)
+        .and_then(|r| r["harnessProfile"].as_str())
+        .unwrap_or("base");
+    let mock = if res["mock"] == json!(true) {
+        " Mock run: not a measurement."
+    } else {
+        ""
+    };
+    let mut out = format!(
+        "# Grid: task set {}\n\nEach variant changes one switch from the control (profile `{profile}`).{mock}\n\n\
+         | Task | Model | Variant | Pass rate | Δ pass | Tokens | Δ tokens | Cost/success (µUSD) | Δ cost | Pinned |\n\
+         |---|---|---|---|---|---|---|---|---|---|\n",
+        res["taskSetVersion"].as_str().unwrap_or("?"),
+    );
+    for r in &rows {
+        let Some(v) = r["variant"].as_str() else {
+            continue;
+        };
+        let control = rows
+            .iter()
+            .find(|c| c["variant"] == crate::grid::CONTROL && key(c) == key(r));
+        let (dp, dt, dc) = match (v == crate::grid::CONTROL, control) {
+            (true, _) => (String::new(), String::new(), String::new()),
+            (false, None) => (
+                "no control".to_string(),
+                "no control".to_string(),
+                "no control".to_string(),
+            ),
+            (false, Some(c)) => (
+                diff(num(&r["passRate"]), num(&c["passRate"]), 2),
+                diff(num(&r["tokens"]), num(&c["tokens"]), 0),
+                diff(num(&r["costPerSuccess"]), num(&c["costPerSuccess"]), 0),
+            ),
+        };
+        out.push_str(&format!(
+            "| {} | {} | {v} | {} | {dp} | {} | {dt} | {} | {dc} | {} |\n",
+            r["task"].as_str().unwrap_or_default(),
+            r["model"].as_str().unwrap_or_default(),
+            cell(num(&r["passRate"]), 2),
+            cell(num(&r["tokens"]), 0),
+            cell(num(&r["costPerSuccess"]), 0),
+            if r["gridPinned"] == json!(true) {
+                "yes"
+            } else {
+                ""
+            },
+        ));
+    }
+    Some(out)
+}
+
 /// Writes `<out>/bench-results.json`, and the published copy when the result may be published
 /// (`repo` is the repository root). Returns the files written.
 pub fn write_results(res: &Value, out: &Path, repo: &Path) -> std::io::Result<Vec<PathBuf>> {
@@ -740,6 +858,11 @@ pub fn write_results(res: &Value, out: &Path, repo: &Path) -> std::io::Result<Ve
     let f = out.join(RESULTS_FILE);
     std::fs::write(&f, &body)?;
     written.push(f);
+    if let Some(md) = grid_report(res) {
+        let g = out.join(GRID_REPORT_FILE);
+        std::fs::write(&g, md)?;
+        written.push(g);
+    }
     if let Some(p) = publish_target(res, repo) {
         if let Some(d) = p.parent() {
             std::fs::create_dir_all(d)?;
@@ -842,6 +965,8 @@ pub fn replay(
                 timed_out: t.timed_out,
                 route: None,
                 measure: measure(&[run], t.wall_ms as u128, catalog),
+                variant: None,
+                grid_pinned: false,
             }
         })
         .collect();
@@ -860,6 +985,7 @@ pub fn replay(
             step_budget_ms: 0,
             scenario_budget_ms: 0,
             asked: None,
+            asked_variants: BTreeMap::new(),
         },
         catalog,
     ))
@@ -890,6 +1016,8 @@ mod tests {
             timed_out: false,
             route: None,
             measure: m,
+            variant: None,
+            grid_pinned: false,
         }
     }
 
@@ -924,6 +1052,138 @@ mod tests {
         let e = s.check("0.0.0-not-a-set", "a").unwrap_err();
         assert!(e.contains("task-set") && e.contains("0.1.0"), "{e}");
         assert!(s.check("0.1.0", "z").unwrap_err().contains("task-set"));
+    }
+
+    fn variant(mut t: Trial, v: &str, pinned: bool) -> Trial {
+        t.variant = Some(v.into());
+        t.grid_pinned = pinned;
+        t
+    }
+
+    #[test]
+    fn rows_carry_prompt_per_call() {
+        let mut t = trial("a", "m", true, Some(1), 1);
+        t.measure.prompt.add((10, 20, 30), 60);
+        let mut u = trial("a", "m", true, Some(1), 1);
+        u.measure.prompt.add((10, 20, 90), 120);
+        let r = &rows(&[t, u], &ModelCatalog::new())[0];
+        assert_eq!(r["promptPerCall"]["calls"], 2);
+        assert_eq!(r["promptPerCall"]["historyBytes"], 60.0);
+        assert_eq!(r["promptPerCall"]["promptTokens"], 90.0);
+        let plain = &rows(&[trial("a", "m", true, Some(1), 1)], &ModelCatalog::new())[0];
+        assert!(plain["promptPerCall"].is_null());
+    }
+
+    #[test]
+    fn grid_rows_are_keyed_by_variant() {
+        let ts = vec![
+            variant(trial("a", "m", true, Some(10), 1), "control", false),
+            variant(trial("a", "m", false, Some(30), 1), "judge", true),
+            variant(trial("a", "m", true, Some(10), 1), "control", false),
+        ];
+        let mut asked = BTreeMap::new();
+        let judge = crate::grid::parse(&["judge".into()], None).unwrap();
+        asked.insert(
+            "judge".to_string(),
+            crate::grid::asked(None, &judge[0]).unwrap(),
+        );
+        let r = rows_asked(
+            &ts,
+            &ModelCatalog::new(),
+            asked_harness(None).as_ref(),
+            &asked,
+        );
+        assert_eq!(r.len(), 2);
+        let c = r.iter().find(|x| x["variant"] == "control").unwrap();
+        let j = r.iter().find(|x| x["variant"] == "judge").unwrap();
+        assert_eq!(
+            (c["k"].clone(), c["gridPinned"].clone()),
+            (json!(2), json!(false))
+        );
+        assert_eq!(
+            (j["k"].clone(), j["gridPinned"].clone()),
+            (json!(1), json!(true))
+        );
+        assert_eq!(j["harnessProfile"], "base");
+        assert_eq!(
+            j["harnessOverrides"],
+            json!({"loop": {"verifyBeforeFinish": true}})
+        );
+        assert_ne!(row_key(c, &Value::Null), row_key(j, &Value::Null));
+        // Outside a grid a row carries no variant.
+        let plain = rows(&[trial("a", "m", true, Some(1), 1)], &ModelCatalog::new());
+        assert!(plain[0].get("variant").is_none());
+    }
+
+    #[test]
+    fn merge_reads_old_rows_as_control() {
+        let old = json!({"schema": 2, "taskSetVersion": "0.7.0", "harnessProfile": "base",
+            "runs": [{"runTag": "old"}],
+            "rows": [{"task": "a", "model": "m", "mode": "on", "harnessProfile": "base",
+                      "runTag": "old", "passRate": 0.5}]});
+        let new = json!({"schema": 1, "taskSetVersion": "0.7.0", "harnessProfile": "base",
+            "runTag": "new",
+            "rows": [
+                {"task": "a", "model": "m", "mode": "on", "harnessProfile": "base",
+                 "variant": "control", "runTag": "new", "passRate": 1.0},
+                {"task": "a", "model": "m", "mode": "on", "harnessProfile": "base",
+                 "variant": "judge", "runTag": "new", "passRate": 0.0}]});
+        let out = merge_results(&old, &new);
+        let rows = out["rows"].as_array().unwrap();
+        // The old unmarked row is the control and is replaced; the judge row is added.
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["passRate"], 1.0);
+        assert_eq!(rows[1]["variant"], "judge");
+    }
+
+    #[test]
+    fn grid_report_shows_difference_to_control() {
+        let res = json!({"taskSetVersion": "0.7.0", "mock": false, "rows": [
+            {"task": "a", "model": "m", "mode": "on", "harnessProfile": "base",
+             "variant": "control", "passRate": 0.4, "tokens": 1000.0, "costPerSuccess": 50.0},
+            {"task": "a", "model": "m", "mode": "on", "harnessProfile": "base",
+             "variant": "judge", "passRate": 0.8, "tokens": 1500.0, "costPerSuccess": 55.0,
+             "gridPinned": true},
+            {"task": "b", "model": "m", "mode": "on", "harnessProfile": "base",
+             "variant": "loop-detect", "passRate": 1.0, "tokens": 10.0, "costPerSuccess": 1.0}]});
+        let md = grid_report(&res).unwrap();
+        assert!(
+            md.contains("| a | m | judge | 0.80 | +0.40 | 1500 | +500 | 55 | +5 | yes |"),
+            "{md}"
+        );
+        assert!(
+            md.contains("| b | m | loop-detect | 1.00 | no control |"),
+            "{md}"
+        );
+        assert!(!md.contains("Mock run"));
+        assert!(grid_report(&json!({"rows": [{"task": "a"}]})).is_none());
+    }
+
+    #[test]
+    fn task_set_0_7_0_is_0_6_0_plus_six() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../e2e/task-sets.yaml");
+        let s = TaskSets::load(&path).unwrap();
+        let tasks = |v: &str| {
+            s.sets
+                .iter()
+                .find(|x| x.version == v)
+                .unwrap()
+                .tasks
+                .clone()
+        };
+        let (old, new) = (tasks("0.6.0"), tasks("0.7.0"));
+        assert_eq!(new[..old.len()], old[..]);
+        assert_eq!(
+            new[old.len()..],
+            [
+                "hh9-read-mixed-docs",
+                "hh9-long-plan-job",
+                "hh9-repeat-trap",
+                "hh9-many-tools",
+                "hh9-finish-check",
+                "hh9-blocked-route"
+            ]
+        );
     }
 
     #[test]
@@ -1006,6 +1266,7 @@ mod tests {
                     step_budget_ms: 30_000,
                     scenario_budget_ms: 120_000,
                     asked: None,
+                    asked_variants: BTreeMap::new(),
                 },
                 &cat,
             );
@@ -1027,6 +1288,7 @@ mod tests {
                 step_budget_ms: 30_000,
                 scenario_budget_ms: 120_000,
                 asked: None,
+                asked_variants: BTreeMap::new(),
             },
             &cat,
         );
@@ -1266,6 +1528,7 @@ mod tests {
                 step_budget_ms: 180_000,
                 scenario_budget_ms: 600_000,
                 asked: None,
+                asked_variants: BTreeMap::new(),
             },
             &cat,
         );
@@ -1345,6 +1608,7 @@ mod tests {
                 step_budget_ms: 1,
                 scenario_budget_ms: 2,
                 asked: None,
+                asked_variants: BTreeMap::new(),
             },
             &ModelCatalog::new(),
         )
@@ -1525,6 +1789,7 @@ mod tests {
                     step_budget_ms: 1,
                     scenario_budget_ms: 2,
                     asked: Some(asked(p)),
+                    asked_variants: BTreeMap::new(),
                 },
                 &ModelCatalog::new(),
             )
@@ -1552,6 +1817,7 @@ mod tests {
             &ts,
             &ModelCatalog::new(),
             asked_harness(Some("base")).as_ref(),
+            &BTreeMap::new(),
         );
         assert_eq!(r[0]["harnessProfile"], "mixed");
         assert_eq!(r[0]["harnessMismatch"], true);
@@ -1560,6 +1826,7 @@ mod tests {
             &ts,
             &ModelCatalog::new(),
             asked_harness(Some("open-small")).as_ref(),
+            &BTreeMap::new(),
         );
         assert_eq!(r[0]["harnessDigest"], "sha256:open-small");
         assert_eq!(r[0]["harnessMismatch"], false);

@@ -115,6 +115,83 @@ pub struct Measure {
     /// The route facts of the first run that has a receipt (`receipt.triage`); `None` when no
     /// run had a receipt.
     pub triage: Option<TriageFacts>,
+    /// Prompt size of the main calls that carried the `prompt_bytes:` note (HH-R99).
+    pub prompt: PromptSize,
+}
+
+/// Sums over the main calls whose `inference.completed` carried `prompt_bytes:<s>,<t>,<h>`: the
+/// bytes of each part, the calls' prompt tokens, and each part's estimated tokens (a call's
+/// prompt tokens split by the parts' byte shares).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PromptSize {
+    pub calls: u64,
+    pub system_bytes: u64,
+    pub tools_bytes: u64,
+    pub history_bytes: u64,
+    pub prompt_tokens: i64,
+    pub system_tokens: f64,
+    pub tools_tokens: f64,
+    pub history_tokens: f64,
+}
+
+impl PromptSize {
+    /// The note's three sizes, when `notes` holds one.
+    pub fn parse(notes: &Value) -> Option<(u64, u64, u64)> {
+        let note = notes
+            .as_array()?
+            .iter()
+            .filter_map(Value::as_str)
+            .find_map(|n| n.strip_prefix("prompt_bytes:"))?;
+        let mut it = note.split(',').map(|p| p.trim().parse::<u64>().ok());
+        Some((it.next()??, it.next()??, it.next()??))
+    }
+
+    /// Adds one noted call with `tokens` prompt tokens.
+    pub fn add(&mut self, (sys, tools, hist): (u64, u64, u64), tokens: i64) {
+        self.calls += 1;
+        self.system_bytes += sys;
+        self.tools_bytes += tools;
+        self.history_bytes += hist;
+        self.prompt_tokens += tokens;
+        let total = (sys + tools + hist) as f64;
+        if total > 0.0 {
+            let t = tokens.max(0) as f64;
+            self.system_tokens += t * sys as f64 / total;
+            self.tools_tokens += t * tools as f64 / total;
+            self.history_tokens += t * hist as f64 / total;
+        }
+    }
+
+    /// The row's `promptPerCall`: means per noted call; `null` with no noted call.
+    pub fn per_call(&self) -> Value {
+        if self.calls == 0 {
+            return Value::Null;
+        }
+        let n = self.calls as f64;
+        let r = |x: f64| (x / n).round();
+        json!({
+            "calls": self.calls,
+            "systemBytes": r(self.system_bytes as f64),
+            "toolsBytes": r(self.tools_bytes as f64),
+            "historyBytes": r(self.history_bytes as f64),
+            "promptTokens": r(self.prompt_tokens as f64),
+            "systemTokensEst": r(self.system_tokens),
+            "toolsTokensEst": r(self.tools_tokens),
+            "historyTokensEst": r(self.history_tokens),
+        })
+    }
+
+    /// Adds another sum (several trials of one row).
+    pub fn merge(&mut self, o: &PromptSize) {
+        self.calls += o.calls;
+        self.system_bytes += o.system_bytes;
+        self.tools_bytes += o.tools_bytes;
+        self.history_bytes += o.history_bytes;
+        self.prompt_tokens += o.prompt_tokens;
+        self.system_tokens += o.system_tokens;
+        self.tools_tokens += o.tools_tokens;
+        self.history_tokens += o.history_tokens;
+    }
 }
 
 /// What a receipt's `triage` says (TR-R15). `picks` is 0 when the receipt has no `triage`.
@@ -347,6 +424,9 @@ pub fn measure(runs: &[RunInput], wall_ms: u128, catalog: &ModelCatalog) -> Meas
             m.invalid += resamples;
             m.usage.prompt_tokens += pt;
             m.usage.completion_tokens += ct;
+            if let Some(parts) = PromptSize::parse(&p["adapterNotes"]) {
+                m.prompt.add(parts, pt);
+            }
             m.usage.cached_tokens += int(&p["cachedTokens"]);
             m.usage.cache_creation_tokens += int(&p["cacheCreationTokens"]);
             match opt_int(&p["gatewayCostMicro"]) {
@@ -503,6 +583,39 @@ mod tests {
 
     fn result(text: &str) -> Value {
         json!({"type": "tool_result", "content": [{"type": "text", "text": text}]})
+    }
+
+    #[test]
+    fn prompt_per_call_means_and_split() {
+        let cat = ModelCatalog::new();
+        let mut a = inf("m", 1000, 10, None, 0);
+        a["payload"]["data"]["adapterNotes"] =
+            json!(["thinking_dropped:1", "prompt_bytes:100,300,600"]);
+        let mut b = inf("m", 2000, 10, None, 0);
+        b["payload"]["data"]["adapterNotes"] = json!(["prompt_bytes:100,300,1600"]);
+        // A side-lane call carries no note and is not counted.
+        let c = inf("m", 500, 10, None, 0);
+        let ev = [a, b, c];
+        let m = measure(
+            &[RunInput {
+                events: &ev,
+                ..Default::default()
+            }],
+            10,
+            &cat,
+        );
+        assert_eq!(m.prompt.calls, 2);
+        let pc = m.prompt.per_call();
+        assert_eq!(pc["systemBytes"], 100.0);
+        assert_eq!(pc["toolsBytes"], 300.0);
+        assert_eq!(pc["historyBytes"], 1100.0);
+        assert_eq!(pc["promptTokens"], 1500.0);
+        // Call a: 100/300/600 of 1000 tokens; call b: 100/300/1600 of 2000 tokens.
+        assert_eq!(pc["systemTokensEst"], 100.0);
+        assert_eq!(pc["toolsTokensEst"], 300.0);
+        assert_eq!(pc["historyTokensEst"], 1100.0);
+        assert_eq!(PromptSize::default().per_call(), Value::Null);
+        assert_eq!(PromptSize::parse(&json!(["prompt_bytes:1,x,3"])), None);
     }
 
     #[test]

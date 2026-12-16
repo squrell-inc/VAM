@@ -2139,6 +2139,8 @@ pub enum BudgetPoint {
     Duration,
     /// The spend budget refused a model call.
     Spend,
+    /// The run's token ceiling refused a model call (HH-R80).
+    Tokens,
 }
 
 /// `budget.hit`: `warn`, action `open` on the run's receipt, to the run owner; one per run
@@ -2175,6 +2177,7 @@ pub fn record_budget_hit(
     let detail = match point {
         BudgetPoint::Duration => "The run was stopped: it used its active-time budget.",
         BudgetPoint::Spend => "A model call was refused: the run used its spend budget.",
+        BudgetPoint::Tokens => "A model call was refused: the run reached its token ceiling.",
     };
     let (title, body) = render(kind, &agent_label, detail, None);
     record(
@@ -2218,12 +2221,26 @@ impl SqliteWorkflowStore {
     /// The spend-budget point of `budget.hit`, from the callback `vamd` installs on the
     /// inference broker. A run that is unknown, or already has a record, adds nothing.
     pub fn record_spend_budget_hit(&self, run_id: &str) -> Result<bool, OrchestratorError> {
+        self.record_budget_point(run_id, BudgetPoint::Spend)
+    }
+
+    /// The token-ceiling point of `budget.hit` (HH-R80), from the broker's ceiling refusal. As
+    /// for the spend point, a run has at most one `budget.hit`, whichever point came first.
+    pub fn record_token_budget_hit(&self, run_id: &str) -> Result<bool, OrchestratorError> {
+        self.record_budget_point(run_id, BudgetPoint::Tokens)
+    }
+
+    fn record_budget_point(
+        &self,
+        run_id: &str,
+        point: BudgetPoint,
+    ) -> Result<bool, OrchestratorError> {
         let connection = self
             .connection
             .lock()
             .map_err(|_| OrchestratorError::StorageUnavailable)?;
         let tx = connection.unchecked_transaction()?;
-        let inserted = record_budget_hit(&tx, run_id, BudgetPoint::Spend)?;
+        let inserted = record_budget_hit(&tx, run_id, point)?;
         tx.commit()?;
         Ok(inserted)
     }

@@ -530,10 +530,10 @@ jobs:
           VAM_SNAPSHOT_RESTORE: "1"
         run: |
           mapfile -t VENV < <(env | grep -E '^VAMD?_[A-Za-z0-9_]*=')
-          bench() { # <out-dir> <scenario>
+          bench() { # <out-dir> <scenario> [extra flags]
             local rc=0
             sudo env "PATH=$PATH" "${VENV[@]}" VAM_E2E_SKIP_BUILD=1 VAM_E2E_VAMD="$PWD/target/e2e-bin-vm/vamd" \
-              scripts/e2e/run.sh --firecracker --bench --mock --scenarios "$2" -k 1 --out "$1" || rc=$?
+              scripts/e2e/run.sh --firecracker --bench --mock --scenarios "$2" -k 1 --out "$1" "${@:3}" || rc=$?
             case "$rc" in
               0) ;;
               2) echo "::error::bench $2: the runner refused the run (exit 2); nothing was benched"; return 2 ;;
@@ -542,6 +542,8 @@ jobs:
           }
           rc=0
           bench "$RUNNER_TEMP/e2e-fc-bench" greeting-starts-no-playbook || rc=$?
+          # The switch grid (HH-R97): the control and one variant, side by side.
+          bench "$RUNNER_TEMP/e2e-fc-bench-grid" greeting-starts-no-playbook --grid loop-detect || rc=$?
           # The toolchain task (task set 0.4.0) needs Python and git: only on the standard base.
           if [ "$VAM_BASE" != minimal ]; then
             bench "$RUNNER_TEMP/e2e-fc-bench-toolchain" skill-uses-python-pandas-and-git-on-the-standard-base || rc=$?
@@ -551,7 +553,7 @@ jobs:
       - name: Hand the run back to the runner user
         if: always()
         run: |
-          sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/e2e-fc" "$RUNNER_TEMP/e2e-fc-bench" "$RUNNER_TEMP/e2e-fc-bench-toolchain" "$RUNNER_TEMP/vmlogs" 2>/dev/null || true
+          sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/e2e-fc" "$RUNNER_TEMP/e2e-fc-bench" "$RUNNER_TEMP/e2e-fc-bench-grid" "$RUNNER_TEMP/e2e-fc-bench-toolchain" "$RUNNER_TEMP/vmlogs" 2>/dev/null || true
           find /srv/jailer/firecracker -mindepth 1 -maxdepth 1 -printf '%f\n' 2>/dev/null | sort | sed 's/^/jail left: /' || true
       # The artifact store is not always reachable from review tooling: print the evidence in the log too.
       - name: Scenario diagnostics

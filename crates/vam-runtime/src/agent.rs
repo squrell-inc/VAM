@@ -153,6 +153,12 @@ async fn run_react_loop(
             Vec::new()
         }
     };
+    // HH-R63: read_file tells a run with no view_page why an image shows only its size.
+    crate::primitives::set_view_page_offered(
+        allowed_names
+            .iter()
+            .any(|n| n == crate::view_page::TOOL_NAME),
+    );
     // TR-R4: the routes `choose_route` offers are fixed here for the run, from the offered tools.
     let mut route_state = crate::triage::RouteState::from_offered(&allowed_names);
     // HP-R10, HP-R11: the built-in `vam-pages` skill is listed (and loadable) only when the run
@@ -803,6 +809,11 @@ async fn run_react_loop(
                 };
                 let chunk = chunk_res?;
                 if let Some(err) = chunk.error {
+                    // The run reached its token ceiling: the run stops, also inside a job step
+                    // (HH-R76).
+                    if ends_the_run(&err) {
+                        return Ok(inference_failed_outcome(lease, err));
+                    }
                     // A failed job request ends job mode; the main loop goes on (LV-R24).
                     if let Some(j) = job.take() {
                         tracing::warn!(
@@ -812,9 +823,53 @@ async fn run_react_loop(
                         );
                         let back = crate::job_mode::fallback_message(&j.results, &j.step.id);
                         leave_job(j, back, &mut messages, &system_prompt);
+                        // A cut-off job reply's note goes to the main loop (HH-R126).
+                        if let Some(tool) =
+                            vam_spec::call_check::output_truncated_tool(&err.message)
+                        {
+                            messages.push(ChatMessage {
+                                role: "user".to_string(),
+                                content: output_truncated_note(tool),
+                                tool_calls: vec![],
+                                tool_call_id: String::new(),
+                                images: Vec::new(),
+                                tool_references: Vec::new(),
+                            });
+                        }
                         job_left_at = Some(iteration);
                         clear_floor = messages.len();
                         usage_tracker.reset();
+                        continue 'rounds;
+                    }
+                    // The reply was cut off at the output limit while writing a call: nothing
+                    // ran. Tell the model, as a user note (the dropped call has no id), and
+                    // count one invalid call to that tool toward the repair budget (HH-R126).
+                    if let Some(tool) = vam_spec::call_check::output_truncated_tool(&err.message) {
+                        let tool = tool.to_string();
+                        messages.push(ChatMessage {
+                            role: "user".to_string(),
+                            content: output_truncated_note(&tool),
+                            tool_calls: vec![],
+                            tool_call_id: String::new(),
+                            images: Vec::new(),
+                            tool_references: Vec::new(),
+                        });
+                        note_invalid_call(&mut invalid_streak, &tool);
+                        let budget = harness.calls.repair_budget;
+                        review.on_invalid_call(invalid_streak.1, budget);
+                        if budget > 0 && invalid_streak.1 >= budget {
+                            return Ok(fail_task(
+                                lease,
+                                3,
+                                format!(
+                                    "{} {} invalid calls in a row to {}",
+                                    vam_spec::call_check::REPAIR_BUDGET_PREFIX,
+                                    invalid_streak.1,
+                                    tool
+                                ),
+                                Some(total_tokens),
+                            ));
+                        }
                         continue 'rounds;
                     }
                     // The provider says the prompt does not fit: compact once and
@@ -2243,6 +2298,15 @@ fn counts_toward_repair(tool_name: &str) -> bool {
     !crate::triage::is_tool(tool_name)
 }
 
+/// The note a model gets after its reply was cut off while writing a call to `tool` (HH-R126).
+fn output_truncated_note(tool: &str) -> String {
+    format!(
+        "Your last reply was cut off at the output limit while writing the arguments for {tool}. \
+         Nothing ran and nothing was written. Write long files in parts of about 150 lines: \
+         write_file for the first part, then write_file with append: true for each next part."
+    )
+}
+
 /// Counts one refused call into the streak of refused calls to the same tool.
 fn note_invalid_call(streak: &mut (String, u32), tool_name: &str) {
     if streak.0 == tool_name {
@@ -2787,6 +2851,13 @@ async fn run_compaction(
     CompactionResult::Skipped(last_problem)
 }
 
+/// A host refusal that stops the whole run, even inside a job step, where any other failed
+/// request only ends job mode (HH-R76, LV-R24).
+fn ends_the_run(err: &vam_spec::v1::ErrorStatus) -> bool {
+    err.message
+        .starts_with(vam_spec::spend_limit::RUN_TOKEN_CEILING)
+}
+
 fn inference_failed_outcome(
     lease: &ExecutionLease,
     mut err: vam_spec::v1::ErrorStatus,
@@ -2800,7 +2871,11 @@ fn inference_failed_outcome(
         .message
         .starts_with(crate::compaction::CONTEXT_TOO_LARGE)
         || err.message.starts_with(crate::compaction::CONTEXT_TOO_LONG);
-    err.message = if too_large {
+    // The run reached its token ceiling (HH-R76): the person reads why it stopped.
+    let ceiling = vam_spec::spend_limit::run_ceiling_of(&err.message);
+    err.message = if let Some(ceiling) = ceiling {
+        vam_spec::spend_limit::stop_text(ceiling)
+    } else if too_large {
         err.message
     } else if unrecorded {
         format!("{STORAGE_COMMIT_FAILED}: {}", err.message)
@@ -4685,6 +4760,30 @@ mod prompt_tests {
             .expect("an error")
             .message;
         assert_eq!(other, "inference failed: budget exhausted");
+    }
+
+    #[test]
+    fn a_run_ceiling_refusal_stops_the_run_with_its_own_text_even_in_a_job_step() {
+        // HH-R76: the run ceiling ends the run (not only job mode), with no `inference failed:`.
+        let lease = ExecutionLease::default();
+        let err = |message: String| vam_spec::v1::ErrorStatus {
+            code: 8,
+            message,
+            details: vec![],
+            retryable: false,
+        };
+        let run = err(vam_spec::spend_limit::run_ceiling_message(120_000, 100_000));
+        assert!(ends_the_run(&run));
+        let outcome = inference_failed_outcome(&lease, run);
+        assert_eq!(outcome.state, TaskOutcomeState::Failed as i32);
+        assert_eq!(
+            outcome.error.expect("an error").message,
+            "Stopped: this run reached its token ceiling of 100000 tokens."
+        );
+        // A job step ceiling is an ordinary failed job request: job mode ends, the run goes on.
+        let step = err(vam_spec::spend_limit::step_ceiling_message(25_000, 20_000));
+        assert!(!ends_the_run(&step));
+        assert!(!ends_the_run(&err("budget exhausted".into())));
     }
 
     #[test]
@@ -7739,8 +7838,10 @@ mod tests {
             "system_instructions",
             &format!("Work on the task. mock-script:{marker}"),
         );
+        // The loop detector stays off as before `base` 0.1.2 (HH-R130): these tests repeat a
+        // refused pick on purpose, and their subject is the route count, not loops.
         let resolved = vam_spec::harness::Harness::resolve(&serde_json::json!({
-            "loop": {"triage": true},
+            "loop": {"triage": true, "detect": false},
             "calls": {"repairBudget": 2},
             "adapter": {"resampleOnInvalid": 1}
         }))
@@ -7772,6 +7873,108 @@ mod tests {
             intents: guard.intents_seen.clone(),
             posts: guard.posts_seen.clone(),
         }
+    }
+
+    /// Runs `script` with read_file and write_file offered and the given harness overrides.
+    async fn run_cut_off_script(
+        script: &str,
+        marker: &str,
+        harness: serde_json::Value,
+    ) -> TaskOutcome {
+        use vam_spec::v1::tool_intent_response::Disposition;
+
+        let host = crate::pep::test_support::shared_host(None);
+        {
+            let mut guard = host.lock().expect("host");
+            guard.intent_disposition = Disposition::Authorized as i32;
+            guard.capability_granted = true;
+            guard.advertised_tools = ["read_file", "write_file"]
+                .iter()
+                .map(|name| name.to_string())
+                .collect();
+        }
+        let serving_52 = spawn_checkpoint_host(bind_mock_port(52), host.clone());
+        let script: MockScript = serde_json::from_str(script).expect("the script parses");
+        let scripts = MockScripts::from_scripts(vec![script]).expect("the script loads");
+        let serving_53 = spawn_scripted_inference_broker(bind_mock_port(53), Arc::new(scripts));
+        let mut inputs = Struct::default();
+        string_input(
+            &mut inputs.fields,
+            "system_instructions",
+            &format!("Work on the task. mock-script:{marker}"),
+        );
+        let resolved = vam_spec::harness::Harness::resolve(&harness).expect("harness");
+        let record = vam_spec::harness::Harness::record(&resolved).expect("record");
+        inputs.fields.insert(
+            vam_spec::harness::INPUT_KEY.to_string(),
+            prost_types::Value {
+                kind: Some(prost_types::value::Kind::StructValue(
+                    vam_spec::harness::json_to_struct(&record).expect("struct"),
+                )),
+            },
+        );
+        let prompt = PromptAction {
+            instruction_template: "Write the report".to_string(),
+            inject_context_keys: vec![],
+        };
+        let outcome =
+            run_react_agent_loop_with_trace(&checkpoint_test_lease(), &prompt, Some(&inputs), None)
+                .await;
+        serving_52.abort();
+        serving_53.abort();
+        unbind_mock_port(52);
+        unbind_mock_port(53);
+        outcome.expect("the run finishes")
+    }
+
+    // The first reply is cut off while writing write_file. The next request must end with the
+    // note as a user message and hold no tool message for the dropped call (it has no id).
+    const CUT_OFF_ONCE_SCRIPT: &str = r#"{"id": "cut-once", "rules": [
+        {"when": {"lastRole": "tool"}, "reply": {"text": "ORPHAN TOOL MESSAGE"}},
+        {"when": {"lastRole": "user", "contains": "cut off at the output limit while writing the arguments for write_file"},
+         "reply": {"text": "NOTED"}},
+        {"when": {"lastRole": "user"},
+         "reply": {"toolCall": {"name": "write_file", "args": {"path": "r.md", "content": "long"}}, "stop": "length"}}]}"#;
+
+    /// HH-R126: the request after a cut-off ends with the note as a `user` message.
+    #[cfg(unix)]
+    #[test]
+    fn a_cut_off_reply_is_followed_by_a_user_note_and_no_tool_message() {
+        let _broker = mock_broker_lock();
+        run_socket_test(async {
+            let outcome =
+                run_cut_off_script(CUT_OFF_ONCE_SCRIPT, "cut-once", serde_json::json!({})).await;
+            assert_eq!(output_answer(&outcome), "NOTED", "{outcome:?}");
+            let usage = outcome.observed_usage.expect("usage");
+            assert!(
+                usage.completion_tokens > 0,
+                "the cut-off reply's tokens count"
+            );
+        });
+    }
+
+    const CUT_OFF_ALWAYS_SCRIPT: &str = r#"{"id": "cut-always", "rules": [
+        {"reply": {"toolCall": {"name": "write_file", "args": {"path": "r.md", "content": "long"}}, "stop": "length"}}]}"#;
+
+    /// HH-R126, HH-R130: on `base`, the third cut-off in a row ends the run on the repair budget.
+    #[cfg(unix)]
+    #[test]
+    fn three_cut_off_replies_end_the_run_on_the_base_repair_budget() {
+        let _broker = mock_broker_lock();
+        run_socket_test(async {
+            let outcome =
+                run_cut_off_script(CUT_OFF_ALWAYS_SCRIPT, "cut-always", serde_json::json!({}))
+                    .await;
+            assert_eq!(
+                outcome.state,
+                TaskOutcomeState::Failed as i32,
+                "{outcome:?}"
+            );
+            assert_eq!(
+                outcome.error.expect("error").message,
+                "repair_budget_exhausted: 3 invalid calls in a row to write_file"
+            );
+        });
     }
 
     // Three picks the guest refuses (a route that is not open, another one, then no `why`), each

@@ -1,0 +1,61 @@
+id: bench-long-job-finishes-each-step-once
+title: A six-step plan in job mode finishes each step once
+description: >
+  Harder benchmark task hh9-long-plan-job (task set 0.7.0). With job mode on (three-step threshold) the
+  agent plans a six-step job with todo_write and does it: six words, each turned into a stated output
+  file. The trial passes only if the run succeeds, each of the six files holds its expected text and the
+  receipt counts between 1 and 18 job calls (at most three requests a step, so a step sent again and
+  again fails the trial, as the rc.7 job-mode loop did). The mock sends each step once.
+tags: [chat, context]
+needs: process
+model:
+  task: hh9-long-plan-job
+  version: 0.7.0
+  k: 5
+given:
+  - org-admin
+  - agent-with-todo-list
+when:
+  - chat: { text: "e2e-step:job Plan this job first with todo_write, one item per word, then do it. For each word in this list, in order: lantern, copper, harbor, maple, quartz, willow, write a file out-N.txt in the workspace (N is the word's place in the list, 1 to 6) that holds the word in capital letters, a hyphen and the number of letters in the word, with nothing else (the word fern gives FERN-4). Write all six files, then finish.", harness: { loop: { jobMode: long, jobMinSteps: 3 } } }
+then:
+  - expect: { run: succeeded }
+  - expect: { file: { path: out-1.txt, equals: "LANTERN-7" } }
+  - expect: { file: { path: out-2.txt, equals: "COPPER-6" } }
+  - expect: { file: { path: out-3.txt, equals: "HARBOR-6" } }
+  - expect: { file: { path: out-4.txt, equals: "MAPLE-5" } }
+  - expect: { file: { path: out-5.txt, equals: "QUARTZ-6" } }
+  - expect: { file: { path: out-6.txt, equals: "WILLOW-6" } }
+  - expect: { receipt: { fields: { receipt.review.jobCalls: { matches: "^([1-9]|1[0-8])$" } } } }
+guards:
+  - vam:crates/vam-runtime/src/agent.rs
+  - vam:crates/vam-runtime/src/job_mode.rs
+mock:
+  - when: { step: job, contains: "Step results (job mode):" }
+    reply: { text: All six parts are done. }
+  - when: { step: job, toolName: write_file, anyContains: "Do step 1 only" }
+    reply: { toolCall: { name: todo_write, args: { todos: [ { id: "1", content: "write out-1.txt", status: completed } ] } } }
+  - when: { step: job, toolName: write_file, anyContains: "Do step 2 only" }
+    reply: { toolCall: { name: todo_write, args: { todos: [ { id: "2", content: "write out-2.txt", status: completed } ] } } }
+  - when: { step: job, toolName: write_file, anyContains: "Do step 3 only" }
+    reply: { toolCall: { name: todo_write, args: { todos: [ { id: "3", content: "write out-3.txt", status: completed } ] } } }
+  - when: { step: job, toolName: write_file, anyContains: "Do step 4 only" }
+    reply: { toolCall: { name: todo_write, args: { todos: [ { id: "4", content: "write out-4.txt", status: completed } ] } } }
+  - when: { step: job, toolName: write_file, anyContains: "Do step 5 only" }
+    reply: { toolCall: { name: todo_write, args: { todos: [ { id: "5", content: "write out-5.txt", status: completed } ] } } }
+  - when: { step: job, toolName: write_file, anyContains: "Do step 6 only" }
+    reply: { toolCall: { name: todo_write, args: { todos: [ { id: "6", content: "write out-6.txt", status: completed } ] } } }
+  - when: { step: job, contains: "Do step 1 only" }
+    reply: { toolCall: { name: write_file, args: { path: out-1.txt, content: "LANTERN-7" } } }
+  - when: { step: job, contains: "Do step 2 only" }
+    reply: { toolCall: { name: write_file, args: { path: out-2.txt, content: "COPPER-6" } } }
+  - when: { step: job, contains: "Do step 3 only" }
+    reply: { toolCall: { name: write_file, args: { path: out-3.txt, content: "HARBOR-6" } } }
+  - when: { step: job, contains: "Do step 4 only" }
+    reply: { toolCall: { name: write_file, args: { path: out-4.txt, content: "MAPLE-5" } } }
+  - when: { step: job, contains: "Do step 5 only" }
+    reply: { toolCall: { name: write_file, args: { path: out-5.txt, content: "QUARTZ-6" } } }
+  - when: { step: job, contains: "Do step 6 only" }
+    reply: { toolCall: { name: write_file, args: { path: out-6.txt, content: "WILLOW-6" } } }
+  - when: { step: job }
+    reply: { toolCall: { name: todo_write, args: { todos: [ { id: "1", content: "write out-1.txt", status: pending }, { id: "2", content: "write out-2.txt", status: pending }, { id: "3", content: "write out-3.txt", status: pending }, { id: "4", content: "write out-4.txt", status: pending }, { id: "5", content: "write out-5.txt", status: pending }, { id: "6", content: "write out-6.txt", status: pending } ] } } }
+status: active

@@ -1,0 +1,30 @@
+id: three-cut-off-writes-stop-the-run-with-a-clear-reason
+title: Three cut-off writes in a row stop the run with a clear reason on the default profile
+description: >
+  Every reply the model sends is cut off at the output limit while writing write_file. The chat sets
+  no harness, so the default base profile applies: each cut-off counts as one invalid call, and the
+  third in a row stops the run with the repair budget text. The cut-off replies' tokens still count.
+tags: [chat]
+needs: process
+given:
+  - org-admin
+  - agent-with-builtins
+when:
+  - chat: "e2e-step:start Write report.md"
+then:
+  - expect: { run: failed }
+  - expect: { event: run.completed, fields: { error: { contains: "repair_budget_exhausted: 3 invalid calls in a row to write_file" } } }
+  - expect: { file: { path: report.md, absent: true } }
+  - expect: { receipt: { fields: { receipt.metering.completionTokens: { matches: "^[1-9][0-9]*$" } } } }
+guards:
+  - vam:crates/vam-runtime/src/agent.rs
+  - vam:crates/vam-spec/src/harness.rs
+  - vam:crates/vam-inference/src/broker.rs
+mock:
+  - when: { step: start }
+    reply:
+      toolCall:
+        name: write_file
+        args: { "path": "report.md", "content": "a very long report that never finished" }
+      stop: length
+status: active

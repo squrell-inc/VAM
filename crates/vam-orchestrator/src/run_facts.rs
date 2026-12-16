@@ -111,6 +111,10 @@ pub struct RunImageFact {
     pub clamped: bool,
 }
 
+/// The role of memory embedding usage rows (HH-R74): shown on the receipt and priced, never
+/// counted toward the run's token ceiling.
+pub const ROLE_EMBEDDING: &str = "embedding";
+
 /// One served call's usage, as `record_model_usage` takes it.
 #[derive(Debug, Clone, Copy)]
 pub struct ModelUsage<'a> {
@@ -153,6 +157,10 @@ pub struct RunModelFact {
     pub role: String,
     /// Advisor triggers or judge verdicts of these calls, in call order (JA2, JA3).
     pub reviews: Vec<String>,
+    /// What these calls cost, in micro-USD (MR-R23); 0 when unpriced.
+    pub cost_micro: i64,
+    /// The model record that priced them; empty when none did (the node usage rule).
+    pub model_id: String,
 }
 
 /// Who asked for the run, when it started and ended, and what was recorded.
@@ -602,6 +610,22 @@ impl SqliteWorkflowStore {
         Ok(u32::try_from(calls.max(0)).unwrap_or(u32::MAX))
     }
 
+    /// The run's tokens for its token ceiling (HH-R73): prompt plus completion of every
+    /// `run_models` row of the run except memory embedding rows (HH-R74).
+    pub fn run_ceiling_tokens(&self, run_id: &str) -> Result<u64, OrchestratorError> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        let total: i64 = connection.query_row(
+            "SELECT COALESCE(SUM(prompt_tokens + completion_tokens), 0) FROM run_models
+             WHERE run_id = ?1 AND role <> ?2",
+            params![run_id, ROLE_EMBEDDING],
+            |row| row.get(0),
+        )?;
+        Ok(u64::try_from(total.max(0)).unwrap_or(0))
+    }
+
     pub fn record_model_usage(&self, usage: &ModelUsage<'_>) -> Result<(), OrchestratorError> {
         let now = crate::catalog::unix_timestamp();
         let connection = self
@@ -905,7 +929,7 @@ impl SqliteWorkflowStore {
         let mut models_stmt = connection.prepare(
             "SELECT model, provider, endpoint_host, calls, prompt_tokens, completion_tokens,
                     first_at, last_at, cache_read_tokens, cache_write_tokens,
-                    cache_reported_calls, role, reviews
+                    cache_reported_calls, role, reviews, cost_micro, model_id
              FROM run_models WHERE run_id = ?1
              ORDER BY CASE role WHEN 'main' THEN 0 ELSE 1 END, first_at, model, provider",
         )?;
@@ -930,6 +954,8 @@ impl SqliteWorkflowStore {
                         .filter(|r| !r.is_empty())
                         .map(str::to_string)
                         .collect(),
+                    cost_micro: row.get(13)?,
+                    model_id: row.get(14)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;

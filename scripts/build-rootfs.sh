@@ -174,6 +174,15 @@ if [ -n "$VAM_DOC_RENDER_BINARY" ]; then
   fi
 fi
 
+# The reader files this image will hold, for the base manifest's `tools` (harness-hardening
+# HH-R50): `sha256:<hex>` of each file put into the image, "" for one it does not hold.
+tool_sha() { if [ -n "$1" ] && [ -f "$1" ]; then printf 'sha256:%s' "$(sha256sum "$1" | cut -d' ' -f1)"; fi; }
+TOOL_PDFIUM=""
+if [ -n "$VAM_DOC_RENDER_BINARY" ]; then TOOL_PDFIUM="$PDFIUM_DIR/libpdfium.so"; fi
+TOOLS_JSON="$(printf '{"vamDoc": "%s", "vamDocRender": "%s", "pdfium": "%s"}' \
+  "$(tool_sha "$VAM_DOC_BINARY")" "$(tool_sha "$VAM_DOC_RENDER_BINARY")" "$(tool_sha "$TOOL_PDFIUM")")"
+echo "TOOLS_JSON=$TOOLS_JSON"
+
 echo "=== Creating staging directory ($VAM_BASE base) ==="
 STAGING_DIR="$(mktemp -d "${TMPDIR:-/tmp}/vam-rootfs-staging.XXXXXX")"
 trap '$SUDO rm -rf "$STAGING_DIR"' EXIT
@@ -497,7 +506,8 @@ USED_BYTES="$($SUDO dumpe2fs -h "$ROOTFS_OUT" 2>/dev/null | awk -F: '
   printf '  "runtimeSource": "%s",\n' "$RUNTIME_SOURCE"
   printf '  "imageBytes": %s,\n' "$IMAGE_SIZE"
   printf '  "usedBytes": %s,\n' "$USED_BYTES"
-  printf '  "runtimes": {%s}\n' "$RUNTIMES_JSON"
+  printf '  "runtimes": {%s},\n' "$RUNTIMES_JSON"
+  printf '  "tools": %s\n' "$TOOLS_JSON"
   printf '}\n'
 } > "$BASE_MANIFEST_OUT"
 cat "$BASE_MANIFEST_OUT"

@@ -47,22 +47,25 @@ fn a_run_without_harness_gets_the_base_record() {
     resolve_harness(&mut spec).expect("resolve");
     let rec = stored(&spec);
     assert_eq!(rec["profile"], "base");
-    assert_eq!(rec["version"], "0.1.1");
+    // `base` 0.1.3: the default plus a repair budget of 3 and the loop detector (HH-R130), and
+    // the token ceilings (HH-R71), left out of the record.
+    assert_eq!(rec["version"], "0.1.3");
     assert!(rec["digest"].as_str().unwrap().starts_with("sha256:"));
     assert!(rec.get("overrides").is_none());
     let read = vam_spec::harness::Harness::from_inputs(spec.inputs.as_ref()).expect("guest");
-    assert_eq!(read, vam_spec::harness::Harness::default());
+    assert_eq!(read, vam_spec::harness::profile("base").unwrap().harness());
 }
 
 #[test]
 fn an_override_is_recorded_and_reaches_the_guest_inputs() {
-    let mut spec = spec_with(Some(json!({"loop": {"detect": true}})));
+    // `base` 0.1.2 has the loop detector on (HH-R130), so turning it off is the override.
+    let mut spec = spec_with(Some(json!({"loop": {"detect": false}})));
     resolve_harness(&mut spec).expect("resolve");
     let rec = stored(&spec);
-    assert_eq!(rec["overrides"], json!({"loop": {"detect": true}}));
-    assert_eq!(rec["switches"]["loop"]["detect"], true);
+    assert_eq!(rec["overrides"], json!({"loop": {"detect": false}}));
+    assert_eq!(rec["switches"]["loop"]["detect"], false);
     let read = vam_spec::harness::Harness::from_inputs(spec.inputs.as_ref()).expect("guest");
-    assert!(read.loop_.detect);
+    assert!(!read.loop_.detect);
 }
 
 #[test]
@@ -149,7 +152,7 @@ fn a_named_profile_is_stored_with_its_values_and_its_own_digest() {
     resolve_harness(&mut spec).expect("resolve");
     let rec = stored(&spec);
     assert_eq!(rec["profile"], "open-small");
-    assert_eq!(rec["version"], "0.1.1");
+    assert_eq!(rec["version"], "0.1.2");
     assert!(rec.get("overrides").is_none());
     assert_ne!(rec["digest"], stored(&base)["digest"]);
     let read = vam_spec::harness::Harness::from_inputs(spec.inputs.as_ref()).expect("guest");

@@ -11,7 +11,11 @@ proves:
   - crates/vam-inference/src/catalog.rs::claude_5_5_entries_carry_a_64k_output_cap
   - crates/vam-inference/src/catalog.rs::operator_records_get_no_output_cap
   - crates/vam-inference/src/provider.rs::anthropic_max_tokens_comes_from_the_entry
-  - crates/vam-inference/src/provider.rs::openai_compatible_keeps_4096_without_a_cap
+  - crates/vam-inference/src/provider.rs::openai_compatible_sends_no_max_tokens_without_a_cap
+  - crates/vam-inference/src/provider.rs::a_max_tokens_refusal_resends_with_16000_and_is_remembered
+  - crates/vam-inference/src/provider.rs::openai_cut_off_call_sends_usage_then_the_error_and_no_call
+  - crates/vam-inference/src/provider.rs::anthropic_max_tokens_stop_drops_the_calls
+  - crates/vam-inference/src/provider.rs::openai_split_multibyte_characters_arrive_whole
   - crates/vam-inference/src/provider.rs::a_guest_value_never_exceeds_the_entry_cap
   - crates/vam-inference/src/provider.rs::anthropic_body_sends_each_system_message_as_a_marked_block
   - crates/vam-inference/src/provider.rs::moving_mark_sits_before_the_recitation_note
@@ -66,13 +70,26 @@ entry carries a code-only output cap, `max_output_tokens`: 64,000 for `claude-so
 
 | The guest asks for | Entry has a cap | Entry has none |
 |---|---|---|
-| 0 (the model's cap) | the entry's cap | Anthropic: `max_tokens` 16,000; OpenAI-compatible (gateway, open and OpenAI models): `max_tokens` 4,096 |
+| 0 (the model's cap) | the entry's cap | Anthropic: `max_tokens` 16,000; OpenAI-compatible (gateway, open and OpenAI models): no `max_tokens` (the provider's own limit), or 16,000 once that provider and model refused a body without it |
 | a number (an older guest image) | the smaller of the two | the number |
 
 The cap is harness-only. It is not stored in model records and not shown on `GET /v1/models`. A
 model record with a built-in id (exact match) gets that entry's cap; any other record, and every
 gateway entry, gets none. The harness records it as `sampling.maxOutputTokens` 0, fixed (profiles
-`base`, `open-strong` and `open-small` 0.1.1). Thinking tokens count inside the cap.
+`base` 0.1.2, `open-strong` and `open-small` 0.1.1). Thinking tokens count inside the cap.
+
+When an OpenAI-compatible provider answers 400 or 422 naming `max_tokens` to a body sent without it, the broker
+sends the same request once more with 16,000 and remembers that provider and model until vamd restarts (nothing
+is written to disk). The stream is decoded a whole line at a time, so a network piece that ends inside a
+multibyte character such as `₹` loses nothing.
+
+**A reply cut off at the output limit.** When a reply ends with `finish_reason` `length` (OpenAI-compatible) or
+`stop_reason` `max_tokens` (Claude) while it is writing tool calls, none of its calls are sent: the guest gets the
+usage, then one error chunk with code `OUT_OF_RANGE` and the text `output_truncated: the reply stopped at the output
+limit while writing a call to <tool>; nothing ran`. On the Claude path the calls are held until `message_delta`
+gives the stop reason. The broker never moves a cut-off reply to a fallback model, and its tokens count on the run
+as for any reply. The guest tells the model its reply was cut off and to write long files in parts with
+`write_file` `append: true` ([Agent loop](/runtime/agent/)). A cut-off reply with no tool call keeps its text.
 
 ## Cost
 
@@ -130,7 +147,8 @@ model is remembered for the life of the vamd process, and the note is `thinking_
 Notes on `inference.completed` (field `adapterNotes`): `reply_too_large` (the reply was over 64 KiB and not
 stored), `reasoning_missing:n` (n assistant messages were rebuilt because nothing was stored, for example after a
 vamd restart), `thinking_dropped:n`, `thinking_binding_downgraded`, `thinking_off_unsupported` and
-`effort_unsupported`. `reasoningMode` is `keep` on every such request, and `reasoningBytes` is the size of the stored
+`effort_unsupported`. Every main call (not an advisor, judge, summary, note or job step) also carries
+`prompt_bytes:<system>,<tools>,<history>`, last: the bytes of its system messages, tool definitions and other messages, for the benchmark's prompt size. `reasoningMode` is `keep` on every such request, and `reasoningBytes` is the size of the stored
 thinking blocks. `adapter.thinking: off` cannot be honoured on Claude 5.5 (the API refuses to disable thinking), so
 the request goes as normal and the note says so. `adapter.effort` `low`, `medium` and `high` go out as
 `output_config.effort`; `default` sends nothing and any other value is not sent (`effort_unsupported`). Gateway and

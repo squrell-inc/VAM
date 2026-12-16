@@ -365,7 +365,17 @@ async fn stream_plan(
             tokio::time::sleep(pause).await;
         }
     }
-    if let Some(call) = plan.tool_call {
+    // A cut-off reply sends no call: the usage, then the error that names the last call (HH-R131).
+    let cut_off = plan
+        .truncated
+        .then(|| {
+            plan.also_tool_calls
+                .last()
+                .or(plan.tool_call.as_ref())
+                .map(|c| c.name.clone())
+        })
+        .flatten();
+    if let Some(call) = plan.tool_call.filter(|_| cut_off.is_none()) {
         let mut calls = vec![call];
         calls.extend(plan.also_tool_calls);
         let chunk = InferenceResponseChunk {
@@ -395,7 +405,26 @@ async fn stream_plan(
         error: None,
         ..Default::default()
     };
-    let _ = tx.send(Ok(final_chunk)).await;
+    if tx.send(Ok(final_chunk)).await.is_err() {
+        return;
+    }
+    if let Some(tool) = cut_off {
+        let _ = tx.send(Ok(output_truncated_chunk(&tool))).await;
+    }
+}
+
+/// The error chunk of a reply cut off at the output limit while writing a call to `tool`
+/// (HH-R122): code `OUT_OF_RANGE`, retryable, the shared `output_truncated:` text.
+pub(crate) fn output_truncated_chunk(tool: &str) -> InferenceResponseChunk {
+    InferenceResponseChunk {
+        error: Some(ErrorStatus {
+            code: VamErrorCode::OutOfRange as i32,
+            message: vam_spec::call_check::output_truncated_message(tool),
+            retryable: true,
+            details: vec![],
+        }),
+        ..Default::default()
+    }
 }
 
 #[async_trait]
@@ -842,6 +871,13 @@ impl InferenceProvider for OpenAiProvider {
         let body = build_openai_body_with(&request, &catalog_entry, plan, wire);
         let fallback_body = (plan.mode != CacheMode::Implicit)
             .then(|| build_openai_body_with(&request, &catalog_entry, &plan.downgraded(), wire));
+        // Sent without `max_tokens`: the same body with 16,000, for one resend if the provider
+        // refuses the missing field (HH-R128).
+        let capped_body = body.get("max_tokens").is_none().then(|| {
+            let mut capped = body.clone();
+            capped["max_tokens"] = serde_json::json!(OPENAI_COMPATIBLE_REFUSED_MAX_TOKENS);
+            capped
+        });
         let reasoning_field = catalog_entry
             .adapter
             .as_ref()
@@ -879,35 +915,56 @@ impl InferenceProvider for OpenAiProvider {
                     .json(&body)
             })
             .await;
-            // A 400 that names a cache field: one retry without cache fields.
-            if let (Ok(resp), Some(fallback)) = (sent.as_ref(), fallback_body.as_ref()) {
-                if resp.status().as_u16() == 400 {
-                    let text = match sent {
-                        Ok(r) => r.text().await.unwrap_or_default(),
-                        Err(_) => String::new(),
-                    };
-                    if is_cache_related_error(&text) {
-                        sent = send_with_retry(retry, || {
-                            client_clone
-                                .post(&endpoint)
-                                .headers(headers.clone())
-                                .json(fallback)
-                        })
-                        .await;
-                        // Remembered only when the cache-free retry is accepted:
-                        // a 400 with another cause must not turn caching off.
-                        if sent.as_ref().is_ok_and(|r| r.status().is_success()) {
-                            note_downgrade(&cache_scope.0, &cache_scope.1, &text);
-                        }
-                    } else {
-                        let _ = tx
-                            .send(Err(VamInferenceError::ProviderError {
-                                provider: "openai".to_string(),
-                                details: format!("HTTP Status 400 Bad Request: {}", text),
-                            }))
-                            .await;
-                        return;
+            // A 400 or 422 that names `max_tokens` on a body sent without it: remember the
+            // model and send once more with 16,000 (HH-R128). A 400 that names a cache field:
+            // one retry without cache fields.
+            let status = sent.as_ref().map(|r| r.status().as_u16()).unwrap_or(0);
+            let capped_retry = capped_body
+                .as_ref()
+                .filter(|_| status == 400 || status == 422);
+            if capped_retry.is_some() || (status == 400 && fallback_body.is_some()) {
+                let text = match sent {
+                    Ok(r) => r.text().await.unwrap_or_default(),
+                    Err(_) => String::new(),
+                };
+                if let Some(capped) = capped_retry.filter(|_| names_max_tokens(&text)) {
+                    note_max_tokens_refused(&cache_scope.0, &cache_scope.1);
+                    sent = send_with_retry(retry, || {
+                        client_clone
+                            .post(&endpoint)
+                            .headers(headers.clone())
+                            .json(capped)
+                    })
+                    .await;
+                } else if let Some(fallback) = fallback_body
+                    .as_ref()
+                    .filter(|_| status == 400 && is_cache_related_error(&text))
+                {
+                    sent = send_with_retry(retry, || {
+                        client_clone
+                            .post(&endpoint)
+                            .headers(headers.clone())
+                            .json(fallback)
+                    })
+                    .await;
+                    // Remembered only when the cache-free retry is accepted:
+                    // a 400 with another cause must not turn caching off.
+                    if sent.as_ref().is_ok_and(|r| r.status().is_success()) {
+                        note_downgrade(&cache_scope.0, &cache_scope.1, &text);
                     }
+                } else {
+                    let reason = if status == 422 {
+                        "422 Unprocessable Entity"
+                    } else {
+                        "400 Bad Request"
+                    };
+                    let _ = tx
+                        .send(Err(VamInferenceError::ProviderError {
+                            provider: "openai".to_string(),
+                            details: format!("HTTP Status {reason}: {text}"),
+                        }))
+                        .await;
+                    return;
                 }
             }
             match sent {
@@ -925,142 +982,21 @@ impl InferenceProvider for OpenAiProvider {
                     }
 
                     let mut bytes_stream = resp.bytes_stream();
-                    let mut buffer = String::new();
-                    let mut accumulated_tool_calls =
-                        std::collections::BTreeMap::<u32, ToolCall>::new();
-                    let mut total_usage = None;
+                    // Raw bytes until a whole line is in: a network piece may end inside a
+                    // multibyte character (HH-R129).
+                    let mut buffer: Vec<u8> = Vec::new();
+                    let mut state = OpenAiStreamState::new(api_to_canonical, reasoning_field);
 
                     while let Some(chunk_res) = bytes_stream.next().await {
                         match chunk_res {
                             Ok(chunk_data) => {
-                                if let Ok(s) = std::str::from_utf8(&chunk_data) {
-                                    buffer.push_str(s);
-                                    while let Some(pos) = buffer.find('\n') {
-                                        let line = buffer.drain(..=pos).collect::<String>();
-                                        let line_trim = line.trim();
-                                        if let Some(rest) = line_trim.strip_prefix("data:") {
-                                            let data_part = rest.trim();
-                                            if data_part == "[DONE]" {
-                                                continue;
-                                            }
-                                            if let Ok(val) =
-                                                serde_json::from_str::<serde_json::Value>(data_part)
-                                            {
-                                                // Extract choices
-                                                if let Some(choices) =
-                                                    val.get("choices").and_then(|v| v.as_array())
-                                                {
-                                                    for choice in choices {
-                                                        // Extract delta
-                                                        if let Some(delta) = choice.get("delta") {
-                                                            // 0. Reasoning delta (host-only)
-                                                            if let Some(r) = reasoning_text(
-                                                                delta
-                                                                    .get("reasoning_content")
-                                                                    .and_then(|v| v.as_str()),
-                                                                delta
-                                                                    .get("reasoning")
-                                                                    .and_then(|v| v.as_str()),
-                                                                reasoning_field.as_deref(),
-                                                            ) {
-                                                                let _ = tx
-                                                                    .send(Ok(
-                                                                        InferenceResponseChunk {
-                                                                            reasoning: r
-                                                                                .to_string(),
-                                                                            ..Default::default()
-                                                                        },
-                                                                    ))
-                                                                    .await;
-                                                            }
-                                                            // 1. Text delta
-                                                            if let Some(content) = delta
-                                                                .get("content")
-                                                                .and_then(|v| v.as_str())
-                                                            {
-                                                                if !content.is_empty() {
-                                                                    let _ = tx.send(Ok(InferenceResponseChunk {
-                                                                        delta: content.to_string(),
-                                                                        tool_calls: vec![],
-                                                                        usage: None,
-                                                                        error: None,
-                                                                        ..Default::default()
-                                                                    })).await;
-                                                                }
-                                                            }
-                                                            // 2. Tool calls delta
-                                                            if let Some(tool_calls) = delta
-                                                                .get("tool_calls")
-                                                                .and_then(|v| v.as_array())
-                                                            {
-                                                                for tc_val in tool_calls {
-                                                                    let idx = tc_val
-                                                                        .get("index")
-                                                                        .and_then(|v| v.as_u64())
-                                                                        .unwrap_or(0)
-                                                                        as u32;
-                                                                    let id_opt = tc_val
-                                                                        .get("id")
-                                                                        .and_then(|v| v.as_str());
-                                                                    let func_opt =
-                                                                        tc_val.get("function");
-
-                                                                    let entry =
-                                                                        accumulated_tool_calls
-                                                                            .entry(idx)
-                                                                            .or_insert_with(|| {
-                                                                                ToolCall {
-                                                                                    id: String::new(
-                                                                                    ),
-                                                                                    name:
-                                                                                        String::new(
-                                                                                        ),
-                                                                                    arguments:
-                                                                                        String::new(
-                                                                                        ),
-                                                                                }
-                                                                            });
-
-                                                                    if let Some(id) = id_opt {
-                                                                        entry.id = id.to_string();
-                                                                    }
-
-                                                                    if let Some(func) = func_opt {
-                                                                        if let Some(name) = func
-                                                                            .get("name")
-                                                                            .and_then(|v| {
-                                                                                v.as_str()
-                                                                            })
-                                                                        {
-                                                                            entry.name = canonical_tool_name(
-                                                                                &api_to_canonical,
-                                                                                name,
-                                                                            );
-                                                                        }
-                                                                        if let Some(args) = func
-                                                                            .get("arguments")
-                                                                            .and_then(|v| {
-                                                                                v.as_str()
-                                                                            })
-                                                                        {
-                                                                            entry
-                                                                                .arguments
-                                                                                .push_str(args);
-                                                                        }
-                                                                    }
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                                // Extract usage
-                                                if let Some(usage_val) =
-                                                    val.get("usage").filter(|u| u.is_object())
-                                                {
-                                                    total_usage =
-                                                        Some(parse_openai_usage(usage_val));
-                                                }
-                                            }
+                                buffer.extend_from_slice(&chunk_data);
+                                while let Some(pos) = buffer.iter().position(|b| *b == b'\n') {
+                                    let raw: Vec<u8> = buffer.drain(..=pos).collect();
+                                    let line = String::from_utf8_lossy(&raw);
+                                    for chunk in state.line(&line) {
+                                        if tx.send(Ok(chunk)).await.is_err() {
+                                            return;
                                         }
                                     }
                                 }
@@ -1073,19 +1009,18 @@ impl InferenceProvider for OpenAiProvider {
                             }
                         }
                     }
-
-                    // After bytes_stream finishes, send any accumulated tool calls and final usage
-                    let tcs: Vec<ToolCall> = accumulated_tool_calls.into_values().collect();
-                    if !tcs.is_empty() || total_usage.is_some() {
-                        let _ = tx
-                            .send(Ok(InferenceResponseChunk {
-                                delta: String::new(),
-                                tool_calls: tcs,
-                                usage: total_usage,
-                                error: None,
-                                ..Default::default()
-                            }))
-                            .await;
+                    if !buffer.is_empty() {
+                        let line = String::from_utf8_lossy(&buffer).into_owned();
+                        for chunk in state.line(&line) {
+                            if tx.send(Ok(chunk)).await.is_err() {
+                                return;
+                            }
+                        }
+                    }
+                    for chunk in state.finish() {
+                        if tx.send(Ok(chunk)).await.is_err() {
+                            return;
+                        }
                     }
                 }
                 Err(e) => {
@@ -1097,6 +1032,140 @@ impl InferenceProvider for OpenAiProvider {
         });
 
         Ok(rx)
+    }
+}
+
+/// Assembles one streamed OpenAI-compatible reply: reasoning and text deltas pass through, tool
+/// call pieces are joined by index and sent once at the end with the usage. A reply whose
+/// `finish_reason` is `length` after a tool call piece sends no call: the usage, then the
+/// `output_truncated:` error chunk naming the last call (HH-R122). Other finish reasons, or
+/// none, send the calls as before (HH-R124).
+struct OpenAiStreamState {
+    api_to_canonical: HashMap<String, String>,
+    reasoning_field: Option<String>,
+    calls: std::collections::BTreeMap<u32, ToolCall>,
+    usage: Option<TokenUsage>,
+    cut_off: bool,
+}
+
+impl OpenAiStreamState {
+    fn new(api_to_canonical: HashMap<String, String>, reasoning_field: Option<String>) -> Self {
+        Self {
+            api_to_canonical,
+            reasoning_field,
+            calls: std::collections::BTreeMap::new(),
+            usage: None,
+            cut_off: false,
+        }
+    }
+
+    /// One line of the event stream; returns the chunks it sends now.
+    fn line(&mut self, line: &str) -> Vec<InferenceResponseChunk> {
+        let Some(data) = line.trim().strip_prefix("data:").map(str::trim) else {
+            return vec![];
+        };
+        if data == "[DONE]" {
+            return vec![];
+        }
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(data) else {
+            return vec![];
+        };
+        let mut out = Vec::new();
+        for choice in val
+            .get("choices")
+            .and_then(|v| v.as_array())
+            .into_iter()
+            .flatten()
+        {
+            if let Some(delta) = choice.get("delta") {
+                self.delta(delta, &mut out);
+            }
+            if choice.get("finish_reason").and_then(|v| v.as_str()) == Some("length")
+                && !self.calls.is_empty()
+            {
+                self.cut_off = true;
+            }
+        }
+        if let Some(usage_val) = val.get("usage").filter(|u| u.is_object()) {
+            self.usage = Some(parse_openai_usage(usage_val));
+        }
+        out
+    }
+
+    fn delta(&mut self, delta: &serde_json::Value, out: &mut Vec<InferenceResponseChunk>) {
+        // Reasoning delta (host-only).
+        if let Some(r) = reasoning_text(
+            delta.get("reasoning_content").and_then(|v| v.as_str()),
+            delta.get("reasoning").and_then(|v| v.as_str()),
+            self.reasoning_field.as_deref(),
+        ) {
+            out.push(InferenceResponseChunk {
+                reasoning: r.to_string(),
+                ..Default::default()
+            });
+        }
+        if let Some(content) = delta.get("content").and_then(|v| v.as_str()) {
+            if !content.is_empty() {
+                out.push(InferenceResponseChunk {
+                    delta: content.to_string(),
+                    ..Default::default()
+                });
+            }
+        }
+        for tc_val in delta
+            .get("tool_calls")
+            .and_then(|v| v.as_array())
+            .into_iter()
+            .flatten()
+        {
+            let idx = tc_val.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+            let entry = self.calls.entry(idx).or_insert_with(|| ToolCall {
+                id: String::new(),
+                name: String::new(),
+                arguments: String::new(),
+            });
+            if let Some(id) = tc_val.get("id").and_then(|v| v.as_str()) {
+                entry.id = id.to_string();
+            }
+            if let Some(func) = tc_val.get("function") {
+                if let Some(name) = func.get("name").and_then(|v| v.as_str()) {
+                    entry.name = canonical_tool_name(&self.api_to_canonical, name);
+                }
+                if let Some(args) = func.get("arguments").and_then(|v| v.as_str()) {
+                    entry.arguments.push_str(args);
+                }
+            }
+        }
+    }
+
+    /// At stream end: the calls and usage, or for a cut-off reply the usage and the error.
+    fn finish(self) -> Vec<InferenceResponseChunk> {
+        if self.cut_off {
+            let tool = self
+                .calls
+                .values()
+                .next_back()
+                .map(|c| c.name.clone())
+                .unwrap_or_default();
+            let mut out = Vec::new();
+            if self.usage.is_some() {
+                out.push(InferenceResponseChunk {
+                    usage: self.usage,
+                    ..Default::default()
+                });
+            }
+            out.push(output_truncated_chunk(&tool));
+            return out;
+        }
+        let tcs: Vec<ToolCall> = self.calls.into_values().collect();
+        if tcs.is_empty() && self.usage.is_none() {
+            return vec![];
+        }
+        vec![InferenceResponseChunk {
+            tool_calls: tcs,
+            usage: self.usage,
+            ..Default::default()
+        }]
     }
 }
 
@@ -1310,11 +1379,13 @@ pub(crate) fn build_openai_body_with(
             body["temperature"] = serde_json::json!(pref.temperature);
         }
     }
-    body["max_tokens"] = serde_json::json!(output_cap(
+    if let Some(cap) = openai_output_cap(
         requested_output_tokens(request),
         entry.max_output_tokens,
-        OPENAI_COMPATIBLE_DEFAULT_MAX_TOKENS,
-    ));
+        is_max_tokens_refused(&entry.provider, &entry.model_name),
+    ) {
+        body["max_tokens"] = serde_json::json!(cap);
+    }
 
     if !request.tools.is_empty() {
         let tools: Vec<serde_json::Value> = request
@@ -1368,9 +1439,48 @@ pub(crate) fn build_openai_body_with(
 /// used, so a large ceiling carries no timeout risk.
 const ANTHROPIC_DEFAULT_MAX_TOKENS: i64 = 16_000;
 
-/// `max_tokens` on an OpenAI-compatible body (gateway, open and OpenAI models) when the guest
-/// asks for the model's cap and the entry has none: the 4,096 guests sent before HB1 (HB-R11).
-const OPENAI_COMPATIBLE_DEFAULT_MAX_TOKENS: i64 = 4_096;
+/// `max_tokens` on an OpenAI-compatible body (gateway, open and OpenAI models) with no entry cap
+/// and no request cap, once the provider has refused a body without it (HH-R127, HH-R128).
+const OPENAI_COMPATIBLE_REFUSED_MAX_TOKENS: i64 = 16_000;
+
+/// Providers and models that refused a body with no `max_tokens`, until vamd restarts
+/// (HH-R128). Nothing is written to disk.
+static MAX_TOKENS_REFUSED: std::sync::Mutex<Vec<(String, String)>> =
+    std::sync::Mutex::new(Vec::new());
+
+fn note_max_tokens_refused(provider: &str, model: &str) {
+    if let Ok(mut seen) = MAX_TOKENS_REFUSED.lock() {
+        let key = (provider.to_string(), model.to_string());
+        if !seen.contains(&key) {
+            eprintln!(
+                "[inference-broker] {provider}/{model} refused a request with no max_tokens; sending 16,000 from now on"
+            );
+            seen.push(key);
+        }
+    }
+}
+
+fn is_max_tokens_refused(provider: &str, model: &str) -> bool {
+    MAX_TOKENS_REFUSED
+        .lock()
+        .map(|seen| seen.iter().any(|(p, m)| p == provider && m == model))
+        .unwrap_or(false)
+}
+
+/// True when a refusal body names the `max_tokens` field (HH-R128).
+fn names_max_tokens(body: &str) -> bool {
+    body.to_ascii_lowercase().contains("max_tokens")
+}
+
+/// `max_tokens` for an OpenAI-compatible body (HH-R127): the entry's cap (or the request's when
+/// smaller); with no entry cap the request's own cap when above 0, else none at all, or 16,000
+/// once this provider and model refused a body without it.
+fn openai_output_cap(requested: i64, entry_cap: u32, refused: bool) -> Option<i64> {
+    if entry_cap > 0 || requested > 0 {
+        return Some(output_cap(requested, entry_cap, 0));
+    }
+    refused.then_some(OPENAI_COMPATIBLE_REFUSED_MAX_TOKENS)
+}
 
 /// The guest's `max_completion_tokens`; 0 (or no preference) means "the model's cap".
 fn requested_output_tokens(request: &InferenceRequest) -> i64 {
@@ -1849,6 +1959,12 @@ struct AnthropicStreamState {
     blocks: std::collections::BTreeMap<u64, serde_json::Value>,
     /// `thinking_dropped` entries reported on `message_delta` (HB-R33).
     dropped: usize,
+    /// Finished calls held until `message_delta` gives the stop reason (HH-R123).
+    done: Vec<PendingToolUse>,
+    /// The wire name of the last call of a reply that stopped at `max_tokens` (HH-R123).
+    cut_off: Option<String>,
+    /// Wire name to guest name, for the tool the cut-off error names.
+    names: HashMap<String, String>,
 }
 
 /// The `tool_use` block of a finished call, as the request rebuild writes it.
@@ -2043,19 +2159,35 @@ impl AnthropicStreamState {
                     _ => vec![],
                 }
             }
-            "content_block_stop" => match self.pending.remove(&index) {
-                Some(call) => {
+            // A finished call is held until the stop reason is known (HH-R123).
+            "content_block_stop" => {
+                if let Some(call) = self.pending.remove(&index) {
                     self.blocks.insert(index, tool_use_block(&call));
-                    vec![Ok(Self::tool_chunk(call))]
+                    self.done.push(call);
                 }
-                None => vec![],
-            },
+                vec![]
+            }
             "message_delta" => {
                 if let Some(usage) = value.get("usage") {
                     self.usage.absorb(usage);
                 }
                 self.dropped += count_thinking_dropped(&value);
-                vec![]
+                match value.pointer("/delta/stop_reason").and_then(|v| v.as_str()) {
+                    Some("max_tokens") if !self.done.is_empty() || !self.pending.is_empty() => {
+                        // The last call in reply order is the unfinished one.
+                        let last_open = self.pending.values().next_back().map(|c| c.name.clone());
+                        let last_done = self.done.last().map(|c| c.name.clone());
+                        self.cut_off = last_open.or(last_done);
+                        self.done.clear();
+                        self.pending.clear();
+                        vec![]
+                    }
+                    Some(_) => std::mem::take(&mut self.done)
+                        .into_iter()
+                        .map(|call| Ok(Self::tool_chunk(call)))
+                        .collect(),
+                    None => vec![],
+                }
             }
             "error" => {
                 let message = value
@@ -2072,14 +2204,35 @@ impl AnthropicStreamState {
         }
     }
 
-    /// Calls still open at the end of the stream, then the usage chunk.
+    /// Held and still-open calls at the end of the stream, then the usage chunk. A reply that
+    /// stopped at `max_tokens` while writing calls sends none of them: the usage, then the
+    /// `output_truncated:` error chunk (HH-R123).
     fn finish(&mut self) -> Vec<InferenceResponseChunk> {
+        if let Some(name) = self.cut_off.clone() {
+            self.blocks
+                .retain(|_, b| b["type"].as_str() != Some("tool_use"));
+            let mut out = Vec::new();
+            if self.usage.seen {
+                out.push(InferenceResponseChunk {
+                    usage: Some(self.usage.to_usage()),
+                    ..Default::default()
+                });
+            }
+            out.push(output_truncated_chunk(&canonical_tool_name(
+                &self.names,
+                &name,
+            )));
+            return out;
+        }
         let open = std::mem::take(&mut self.pending);
         for (index, call) in &open {
             self.blocks.insert(*index, tool_use_block(call));
         }
-        let mut out: Vec<InferenceResponseChunk> =
-            open.into_values().map(Self::tool_chunk).collect();
+        let mut out: Vec<InferenceResponseChunk> = std::mem::take(&mut self.done)
+            .into_iter()
+            .map(Self::tool_chunk)
+            .collect();
+        out.extend(open.into_values().map(Self::tool_chunk));
         if self.usage.seen {
             out.push(InferenceResponseChunk {
                 delta: String::new(),
@@ -2358,7 +2511,10 @@ impl InferenceProvider for AnthropicProvider {
             let mut bytes_stream = resp.bytes_stream();
             let mut buffer: Vec<u8> = Vec::new();
             let mut current_event = String::new();
-            let mut state = AnthropicStreamState::default();
+            let mut state = AnthropicStreamState {
+                names: wire_to_canonical.clone(),
+                ..Default::default()
+            };
 
             let canonical = |mut chunk: InferenceResponseChunk| {
                 for call in &mut chunk.tool_calls {
@@ -2515,6 +2671,41 @@ mod tests {
         let final_chunk = rx.recv().await.unwrap().unwrap();
         // 54 message bytes / 4 for the prompt, 14 reply bytes / 4 for the completion.
         assert_eq!(final_chunk.usage.unwrap().total_tokens, 13 + 3);
+    }
+
+    #[tokio::test]
+    async fn a_cut_off_mock_reply_sends_usage_then_the_error_and_no_call() {
+        let script: crate::mock_script::MockScript = serde_json::from_str(
+            r#"{"id": "cut", "rules": [{"reply": {"text": "Writing.", "toolCall": {"name": "read_file", "args": {"path": "a"}}, "alsoToolCalls": [{"name": "write_file", "args": {"path": "b"}}], "stop": "length"}}]}"#,
+        )
+        .expect("script parses");
+        let scripts =
+            crate::mock_script::MockScripts::from_scripts(vec![script]).expect("scripts load");
+        let provider = MockProvider::with_scripts(Arc::new(scripts));
+        let mut request = mock_request(vec![
+            chat("system", "mock-script:cut"),
+            chat("user", "write it"),
+        ]);
+        request.tools = vec![named_tool("read_file"), named_tool("write_file")];
+        let mut rx = provider
+            .infer(request, mock_catalog_entry(), None, &CachePlan::implicit())
+            .await
+            .unwrap();
+        let mut chunks = Vec::new();
+        while let Some(chunk) = rx.recv().await {
+            chunks.push(chunk.unwrap());
+        }
+        assert!(chunks.iter().all(|c| c.tool_calls.is_empty()), "{chunks:?}");
+        assert_eq!(chunks[0].delta, "Writing.");
+        let n = chunks.len();
+        assert!(chunks[n - 2].usage.is_some_and(|u| u.completion_tokens > 0));
+        let error = chunks[n - 1].error.as_ref().expect("error chunk last");
+        assert_eq!(error.code, VamErrorCode::OutOfRange as i32);
+        assert!(error.retryable);
+        assert_eq!(
+            error.message,
+            "output_truncated: the reply stopped at the output limit while writing a call to write_file; nothing ran"
+        );
     }
 
     #[tokio::test]
@@ -3096,26 +3287,6 @@ mod tests {
         // An entry with no cap keeps today's 16,000.
         let body = build_anthropic_body_capped(&asking_for(0), "m", &plan, 0);
         assert_eq!(body["max_tokens"], 16_000);
-    }
-
-    #[test]
-    fn openai_compatible_keeps_4096_without_a_cap() {
-        for provider in ["vercel", "openrouter", "zai", "openai"] {
-            let entry = entry_with(provider, CacheMode::Implicit, CacheRetention::Short);
-            assert_eq!(entry.max_output_tokens, 0);
-            let body = build_openai_body(&asking_for(0), &entry, &plan_for(&entry));
-            assert_eq!(body["max_tokens"], 4096, "{provider}");
-            // No preference at all reads as "the model's cap" too.
-            let body = build_openai_body(&two_turn_request(), &entry, &plan_for(&entry));
-            assert_eq!(body["max_tokens"], 4096, "{provider}");
-        }
-        // A gateway entry for a Claude model carries no cap (HB-R9).
-        let gateway = crate::catalog::ModelCatalog::new()
-            .gateway_entry("anthropic/claude-haiku-5.5")
-            .unwrap();
-        assert_eq!(gateway.max_output_tokens, 0);
-        let body = build_openai_body(&asking_for(0), &gateway, &plan_for(&gateway));
-        assert_eq!(body["max_tokens"], 4096);
     }
 
     #[test]
@@ -5240,5 +5411,366 @@ data: [DONE]\n\n"
             }
             assert_eq!(text, want);
         }
+    }
+
+    // ---- HH12: cut-off replies, the output cap and whole-line decoding ----
+
+    /// Serves one SSE response written in `pieces`, one write each with a pause between them, so
+    /// the client gets them as separate network reads. Sends the request body on the channel.
+    async fn serve_pieces(
+        pieces: Vec<Vec<u8>>,
+    ) -> (u16, tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>) {
+        let (body_tx, body_rx) = tokio::sync::mpsc::unbounded_channel();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            use tokio::io::AsyncWriteExt;
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            let body = read_http_body(&mut socket).await;
+            let _ = body_tx.send(body);
+            let head =
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+            let _ = socket.write_all(head.as_bytes()).await;
+            for piece in pieces {
+                let _ = socket.write_all(&piece).await;
+                let _ = socket.flush().await;
+                tokio::time::sleep(Duration::from_millis(30)).await;
+            }
+            let _ = socket.shutdown().await;
+        });
+        (port, body_rx)
+    }
+
+    fn openai_entry(port: u16, model: &str) -> ModelCatalogEntry {
+        ModelCatalogEntry {
+            model_name: model.to_string(),
+            ..catalog("openai", &format!("http://127.0.0.1:{port}"))
+        }
+    }
+
+    async fn openai_chunks(entry: ModelCatalogEntry) -> Vec<InferenceResponseChunk> {
+        let provider = OpenAiProvider::new().with_retry_policy(fast_retry());
+        let mut request = asking_for(0);
+        request.tools = vec![named_tool("read_file"), named_tool("write_file")];
+        let mut rx = provider
+            .infer(
+                request,
+                entry,
+                Some(SecretString::new("key".to_string())),
+                &CachePlan::implicit(),
+            )
+            .await
+            .unwrap();
+        let mut chunks = Vec::new();
+        while let Some(res) = rx.recv().await {
+            chunks.push(res.unwrap());
+        }
+        chunks
+    }
+
+    fn openai_call_piece(index: u32, id: &str, name: &str, args: &str) -> String {
+        let call = serde_json::json!({"choices":[{"index":0,"delta":{"tool_calls":[
+            {"index":index,"id":id,"function":{"name":name,"arguments":args}}]}}]});
+        format!("data: {call}\n\n")
+    }
+
+    fn openai_finish(reason: Option<&str>) -> String {
+        let finish = serde_json::json!({"choices":[{"index":0,"delta":{},"finish_reason":reason}]});
+        format!("data: {finish}\n\n")
+    }
+
+    const OPENAI_USAGE: &str =
+        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":7,\"total_tokens\":17}}\n\ndata: [DONE]\n\n";
+
+    /// HH-R122: a `length` finish after a call sends no call, then the usage, then the error.
+    #[tokio::test]
+    async fn openai_cut_off_call_sends_usage_then_the_error_and_no_call() {
+        let stream = [
+            openai_call_piece(
+                0,
+                "call_1",
+                "write_file",
+                "{\"path\":\"a.md\",\"content\":\"lo",
+            ),
+            openai_finish(Some("length")),
+            OPENAI_USAGE.to_string(),
+        ]
+        .concat();
+        let (port, _) = serve_pieces(vec![stream.into_bytes()]).await;
+        let chunks = openai_chunks(openai_entry(port, "cut-one")).await;
+        assert!(chunks.iter().all(|c| c.tool_calls.is_empty()), "{chunks:?}");
+        let n = chunks.len();
+        assert_eq!(chunks[n - 2].usage.unwrap().completion_tokens, 7);
+        let error = chunks[n - 1].error.as_ref().expect("error chunk last");
+        assert_eq!(error.code, VamErrorCode::OutOfRange as i32);
+        assert!(error.retryable);
+        assert_eq!(
+            error.message,
+            "output_truncated: the reply stopped at the output limit while writing a call to write_file; nothing ran"
+        );
+    }
+
+    /// HH-R122: two calls with the cut in the second: neither is sent, the error names the second.
+    #[tokio::test]
+    async fn openai_cut_in_the_second_call_drops_both_and_names_the_second() {
+        let stream = [
+            openai_call_piece(0, "call_1", "read_file", "{\"path\":\"a\"}"),
+            openai_call_piece(1, "call_2", "write_file", "{\"path\":\"b\",\"con"),
+            openai_finish(Some("length")),
+            OPENAI_USAGE.to_string(),
+        ]
+        .concat();
+        let (port, _) = serve_pieces(vec![stream.into_bytes()]).await;
+        let chunks = openai_chunks(openai_entry(port, "cut-two")).await;
+        assert!(chunks.iter().all(|c| c.tool_calls.is_empty()), "{chunks:?}");
+        let error = chunks.last().unwrap().error.as_ref().expect("error");
+        assert!(error
+            .message
+            .ends_with("writing a call to write_file; nothing ran"));
+    }
+
+    /// HH-R124: other finish reasons, or none, send the calls; a `length` text reply keeps its text.
+    #[tokio::test]
+    async fn openai_other_finish_reasons_send_calls_as_before() {
+        for reason in [Some("tool_calls"), Some("stop"), None] {
+            let stream = [
+                openai_call_piece(0, "call_1", "read_file", "{\"path\":\"a\"}"),
+                openai_finish(reason),
+                OPENAI_USAGE.to_string(),
+            ]
+            .concat();
+            let (port, _) = serve_pieces(vec![stream.into_bytes()]).await;
+            let chunks = openai_chunks(openai_entry(port, "finish-other")).await;
+            let last = chunks.last().unwrap();
+            assert!(last.error.is_none(), "{reason:?}");
+            assert_eq!(last.tool_calls.len(), 1, "{reason:?}");
+            assert_eq!(last.tool_calls[0].arguments, "{\"path\":\"a\"}");
+        }
+        let text = serde_json::json!({"choices":[{"index":0,"delta":{"content":"half an ans"}}]});
+        let stream = [
+            format!("data: {text}\n\n"),
+            openai_finish(Some("length")),
+            OPENAI_USAGE.to_string(),
+        ]
+        .concat();
+        let (port, _) = serve_pieces(vec![stream.into_bytes()]).await;
+        let chunks = openai_chunks(openai_entry(port, "finish-text")).await;
+        assert!(chunks.iter().all(|c| c.error.is_none()), "{chunks:?}");
+        assert_eq!(chunks[0].delta, "half an ans");
+    }
+
+    /// HH-R129: a network piece that ends inside a multibyte character loses nothing.
+    #[tokio::test]
+    async fn openai_split_multibyte_characters_arrive_whole() {
+        let text =
+            serde_json::json!({"choices":[{"index":0,"delta":{"content":"Total ₹500 — paid"}}]});
+        let call = openai_call_piece(
+            0,
+            "call_1",
+            "write_file",
+            "{\"path\":\"a\",\"content\":\"₹ — x\"}",
+        );
+        let stream = [
+            format!("data: {text}\n\n"),
+            call,
+            openai_finish(Some("tool_calls")),
+            OPENAI_USAGE.to_string(),
+        ]
+        .concat()
+        .into_bytes();
+        // Cut inside every multibyte character: each piece ends mid-character.
+        let mut pieces = Vec::new();
+        let mut start = 0;
+        for (i, b) in stream.iter().enumerate() {
+            if *b >= 0xC0 {
+                pieces.push(stream[start..=i].to_vec());
+                start = i + 1;
+            }
+        }
+        pieces.push(stream[start..].to_vec());
+        assert!(pieces.len() > 4);
+        let (port, _) = serve_pieces(pieces).await;
+        let chunks = openai_chunks(openai_entry(port, "split")).await;
+        let joined: String = chunks.iter().map(|c| c.delta.as_str()).collect();
+        assert_eq!(joined, "Total ₹500 — paid");
+        let call = &chunks.last().unwrap().tool_calls[0];
+        let args: serde_json::Value = serde_json::from_str(&call.arguments).unwrap();
+        assert_eq!(args["content"], "₹ — x");
+    }
+
+    /// HH-R127: the output cap on an OpenAI-compatible body.
+    #[test]
+    fn openai_compatible_sends_no_max_tokens_without_a_cap() {
+        for provider in ["vercel", "openrouter", "zai", "openai"] {
+            let entry = entry_with(provider, CacheMode::Implicit, CacheRetention::Short);
+            assert_eq!(entry.max_output_tokens, 0);
+            let body = build_openai_body(&asking_for(0), &entry, &plan_for(&entry));
+            assert!(body.get("max_tokens").is_none(), "{provider}");
+            // No preference at all reads as "the model's cap" too.
+            let body = build_openai_body(&two_turn_request(), &entry, &plan_for(&entry));
+            assert!(body.get("max_tokens").is_none(), "{provider}");
+            // The request's own cap is sent.
+            let body = build_openai_body(&asking_for(2_000), &entry, &plan_for(&entry));
+            assert_eq!(body["max_tokens"], 2_000, "{provider}");
+        }
+        // An entry cap of 32,000 is sent.
+        let mut entry = entry_with("vercel", CacheMode::Implicit, CacheRetention::Short);
+        entry.max_output_tokens = 32_000;
+        let body = build_openai_body(&asking_for(0), &entry, &plan_for(&entry));
+        assert_eq!(body["max_tokens"], 32_000);
+        // A model that refused a body without it gets 16,000.
+        let mut marked = entry_with("vercel", CacheMode::Implicit, CacheRetention::Short);
+        marked.model_name = "marked-for-cap-test".to_string();
+        note_max_tokens_refused(&marked.provider, &marked.model_name);
+        let body = build_openai_body(&asking_for(0), &marked, &plan_for(&marked));
+        assert_eq!(body["max_tokens"], 16_000);
+        // A gateway entry for a Claude model carries no cap (HB-R9), so none is sent.
+        let gateway = crate::catalog::ModelCatalog::new()
+            .gateway_entry("anthropic/claude-haiku-5.5")
+            .unwrap();
+        let body = build_openai_body(&asking_for(0), &gateway, &plan_for(&gateway));
+        assert!(body.get("max_tokens").is_none());
+    }
+
+    async fn openai_once(
+        port: u16,
+        model: &str,
+    ) -> Vec<Result<InferenceResponseChunk, VamInferenceError>> {
+        let provider = OpenAiProvider::new().with_retry_policy(fast_retry());
+        let mut rx = provider
+            .infer(
+                asking_for(0),
+                openai_entry(port, model),
+                Some(SecretString::new("key".to_string())),
+                &CachePlan::implicit(),
+            )
+            .await
+            .unwrap();
+        let mut out = Vec::new();
+        while let Some(res) = rx.recv().await {
+            out.push(res);
+        }
+        out
+    }
+
+    /// HH-R128: a refusal naming max_tokens is sent once more with 16,000, and remembered.
+    #[tokio::test]
+    async fn a_max_tokens_refusal_resends_with_16000_and_is_remembered() {
+        let refused = http_response(
+            "400 Bad Request",
+            "application/json",
+            r#"{"error":{"message":"max_tokens is required"}}"#,
+        );
+        let (port, mut bodies) = serve_sequence(vec![refused, sse_ok(), sse_ok()]).await;
+        let out = openai_once(port, "needs-cap").await;
+        assert!(out.iter().all(|r| r.is_ok()), "{out:?}");
+        let first: serde_json::Value =
+            serde_json::from_slice(&bodies.recv().await.unwrap()).unwrap();
+        assert!(first.get("max_tokens").is_none());
+        let second: serde_json::Value =
+            serde_json::from_slice(&bodies.recv().await.unwrap()).unwrap();
+        assert_eq!(second["max_tokens"], 16_000);
+        // The next request for that model starts at 16,000.
+        openai_once(port, "needs-cap").await;
+        let third: serde_json::Value =
+            serde_json::from_slice(&bodies.recv().await.unwrap()).unwrap();
+        assert_eq!(third["max_tokens"], 16_000);
+    }
+
+    /// HH-R128: a 400 not naming max_tokens is not retried; a second failure is returned.
+    #[tokio::test]
+    async fn other_refusals_and_a_second_failure_are_passed_on() {
+        let other = http_response(
+            "400 Bad Request",
+            "application/json",
+            r#"{"error":"bad model"}"#,
+        );
+        let (port, mut bodies) = serve_sequence(vec![other, sse_ok()]).await;
+        let out = openai_once(port, "other-400").await;
+        let err = out[0].as_ref().unwrap_err().to_string();
+        assert!(err.contains("bad model"), "{err}");
+        bodies.recv().await.unwrap();
+        assert!(bodies.try_recv().is_err(), "no second request");
+        assert!(!is_max_tokens_refused("openai", "other-400"));
+
+        let refused = http_response(
+            "422 Unprocessable Entity",
+            "application/json",
+            r#"{"detail":"max_tokens missing"}"#,
+        );
+        let again = http_response(
+            "400 Bad Request",
+            "application/json",
+            r#"{"error":"still no"}"#,
+        );
+        let (port, _) = serve_sequence(vec![refused, again]).await;
+        let out = openai_once(port, "twice-refused").await;
+        let err = out[0].as_ref().unwrap_err().to_string();
+        assert!(err.contains("still no"), "{err}");
+    }
+
+    fn anthropic_tool_reply(stop_reason: Option<&str>) -> Vec<(String, String)> {
+        let mut events = vec![ev(
+            "message_start",
+            serde_json::json!({"type":"message_start","message":{"usage":{"input_tokens":5,"output_tokens":1}}}),
+        )];
+        events.extend(tool_events(0, "toolu_1", "read_file", "{\"path\":\"a\"}"));
+        events.extend(tool_events(
+            1,
+            "toolu_2",
+            "write_file",
+            "{\"path\":\"b\",\"content\":\"lo",
+        ));
+        if let Some(reason) = stop_reason {
+            events.push(ev(
+                "message_delta",
+                serde_json::json!({"type":"message_delta","delta":{"stop_reason":reason},"usage":{"output_tokens":9}}),
+            ));
+        }
+        events
+    }
+
+    /// HH-R123: calls go out once the stop reason is known; `tool_use` sends them as before.
+    #[test]
+    fn anthropic_tool_use_stop_sends_the_calls() {
+        let (chunks, capture) = run_stream(anthropic_tool_reply(Some("tool_use")));
+        let calls: Vec<_> = chunks.iter().flat_map(|c| c.tool_calls.iter()).collect();
+        assert_eq!(calls.len(), 2);
+        assert!(chunks.iter().all(|c| c.error.is_none()));
+        assert_eq!(
+            capture
+                .blocks
+                .iter()
+                .filter(|b| b["type"] == "tool_use")
+                .count(),
+            2
+        );
+    }
+
+    /// HH-R123: `max_tokens` drops every call of the reply: usage, then the error.
+    #[test]
+    fn anthropic_max_tokens_stop_drops_the_calls() {
+        let (chunks, capture) = run_stream(anthropic_tool_reply(Some("max_tokens")));
+        assert!(chunks.iter().all(|c| c.tool_calls.is_empty()), "{chunks:?}");
+        let n = chunks.len();
+        assert_eq!(chunks[n - 2].usage.unwrap().completion_tokens, 9);
+        let error = chunks[n - 1].error.as_ref().expect("error");
+        assert_eq!(error.code, VamErrorCode::OutOfRange as i32);
+        assert!(error.message.starts_with("output_truncated: "));
+        assert!(error
+            .message
+            .ends_with("writing a call to write_file; nothing ran"));
+        assert!(capture.blocks.iter().all(|b| b["type"] != "tool_use"));
+    }
+
+    /// HH-R123: a stream with no `message_delta` still sends its calls at the end.
+    #[test]
+    fn anthropic_stream_without_a_stop_reason_sends_its_calls() {
+        let (chunks, _) = run_stream(anthropic_tool_reply(None));
+        let calls: Vec<_> = chunks.iter().flat_map(|c| c.tool_calls.iter()).collect();
+        assert_eq!(calls.len(), 2);
+        assert!(chunks.iter().all(|c| c.error.is_none()));
     }
 }

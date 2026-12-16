@@ -1257,6 +1257,11 @@ pub async fn spawn_session_brokers(
         .with_ledger_note_source(ledger_note_source)
         .with_completion_callback(inf_cb)
         .with_budget_refusal_callback(budget_refusal_cb)
+        // HH7: the run's token ceilings, checked before each call.
+        .with_spend_limit(Arc::new(crate::spend_limit::SessionSpendLimit::new(
+            store_clone_53.clone(),
+            session_id_clone_53.clone(),
+        )))
         .with_mock_trace_callback(mock_trace_cb)
         .with_exchange_observer(recorder_53);
         if let Some(scripts) = installed_mock_scripts() {

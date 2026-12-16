@@ -413,6 +413,19 @@ fn read_file(args: &Struct) -> Result<String, String> {
     Ok(out)
 }
 
+/// Whether this run's host-advertised tool list holds `view_page` (HH-R63). Set once at run start
+/// from the list the guest already reads; an unreadable list leaves it off.
+static VIEW_PAGE_OFFERED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Records whether this run is offered `view_page`, from the host-advertised tool list (HH-R63).
+pub(crate) fn set_view_page_offered(offered: bool) {
+    VIEW_PAGE_OFFERED.store(offered, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn view_page_offered() -> bool {
+    VIEW_PAGE_OFFERED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// `read_file` on a file that is not UTF-8: a document card or part (RA-R1 to RA-R7), an image's
 /// binary line plus its size (RA-R14), or the binary line plus "not supported" (RA-R14).
 fn read_binary(
@@ -429,8 +442,10 @@ fn read_binary(
         let sel = vam_doc::render::Selector::from_args(pages, sheet, range)
             .map_err(|e| e.for_path(path))?;
         let ws = workspace_root();
+        // RA-R15, HH-R60: with no reader, the binary line is followed by the plain reason.
         return Ok(
-            crate::docs::read_document(&ws, path, resolved, bytes, kind, &sel)?.unwrap_or(line),
+            crate::docs::read_document(&ws, path, resolved, bytes, kind, &sel)?
+                .unwrap_or_else(|| format!("{line}\n{}", vam_doc::reason::READER_MISSING)),
         );
     }
     if pages.is_some() || sheet.is_some() || range.is_some() {
@@ -444,7 +459,14 @@ fn read_binary(
             Some((w, h)) => format!("Image size: {w}x{h} pixels"),
             None => "Image size: unknown (the image header could not be read)".to_string(),
         };
-        return Ok(format!("{line}\n{size}"));
+        // HH-R63: a run not offered view_page is told why only the size is shown.
+        if view_page_offered() {
+            return Ok(format!("{line}\n{size}"));
+        }
+        return Ok(format!(
+            "{line}\n{size}\n{}",
+            vam_doc::reason::NO_VISION_MODEL
+        ));
     }
     Ok(format!("{line}\nReading this type is not supported."))
 }
@@ -528,12 +550,37 @@ fn write_file(args: &Struct) -> Result<String, String> {
         (None, Some(encoded)) => decode_content_base64(&encoded)?,
         _ => return Err("write_file needs exactly one of content or content_base64".to_string()),
     };
+    // `append: true` adds the bytes to the end of the file (HH-R120).
+    let append = match args.fields.get("append").and_then(|v| v.kind.as_ref()) {
+        None | Some(prost_types::value::Kind::NullValue(_)) => false,
+        Some(prost_types::value::Kind::BoolValue(b)) => *b,
+        Some(_) => return Err("write_file 'append' must be true or false".to_string()),
+    };
 
     let created = missing_parent_dirs(&path);
     let resolved = resolve_jailed_path(&path, true)?;
     if let Some(parent) = resolved.parent() {
         fs::create_dir_all(parent)
             .map_err(|e| format!("failed to create parent directories: {}", e))?;
+    }
+    if append {
+        use std::io::Write as _;
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&resolved)
+            .map_err(|e| format!("failed to open '{}': {}", path, e))?;
+        file.write_all(&bytes)
+            .map_err(|e| format!("failed to append to '{}': {}", path, e))?;
+        let total = file.metadata().map(|m| m.len()).unwrap_or(0);
+        drop(file);
+        hand_to_agent_user(&path, &resolved, &created);
+        return Ok(format!(
+            "Appended {} bytes to {} (now {} bytes)",
+            bytes.len(),
+            path,
+            total
+        ));
     }
     fs::write(&resolved, &bytes).map_err(|e| format!("failed to write '{}': {}", path, e))?;
     hand_to_agent_user(&path, &resolved, &created);
@@ -949,8 +996,8 @@ pub fn builtin_tool_specs() -> Vec<ToolSpec> {
                     SideEffectClass::ReadOnly as i32,
                 ),
                 "write_file" => (
-                    "Create or overwrite a file in the workspace. Creates parent directories. Give exactly one of content (text) or content_base64 (standard base64, up to 10 MiB decoded) for binary files.",
-                    r#"{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"},"content_base64":{"type":"string"}},"required":["path"]}"#,
+                    "Create or overwrite a file in the workspace. Creates parent directories. Give exactly one of content (text) or content_base64 (standard base64, up to 10 MiB decoded) for binary files. For long files, write about 150 lines per call: the first call creates the file, later calls add parts with append: true.",
+                    r#"{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"},"content_base64":{"type":"string"},"append":{"type":"boolean","description":"true adds the content to the end of the file (created if missing) instead of overwriting it"}},"required":["path"]}"#,
                     SideEffectClass::MutableLocal as i32,
                 ),
                 "edit_file" => (
@@ -979,7 +1026,7 @@ pub fn builtin_tool_specs() -> Vec<ToolSpec> {
                     SideEffectClass::ReadOnly as i32,
                 ),
                 "run" => (
-                    "Run a shell command in the workspace directory via sh.",
+                    "Run a shell command in the workspace directory via sh. Don't write files with run (no heredocs or echo into files); use write_file.",
                     r#"{"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}"#,
                     SideEffectClass::MutableLocal as i32,
                 ),
@@ -1569,6 +1616,114 @@ mod tests {
         .is_err());
     }
 
+    fn call_with(
+        tool: &str,
+        fields: &[(&str, &str)],
+        extra: (&str, prost_types::Value),
+    ) -> Result<String, String> {
+        let mut args = Struct::default();
+        for (k, v) in fields {
+            args.fields.insert((*k).into(), string_field(k, v).1);
+        }
+        args.fields.insert(extra.0.into(), extra.1);
+        execute_builtin(tool, Some(&args)).map(|r| String::from_utf8_lossy(&r.stdout).into_owned())
+    }
+
+    fn bool_value(b: bool) -> prost_types::Value {
+        prost_types::Value {
+            kind: Some(prost_types::value::Kind::BoolValue(b)),
+        }
+    }
+
+    /// HH-R120: append adds to the end of an existing file and says so.
+    #[test]
+    fn test_write_file_append_adds_to_an_existing_file() {
+        let _guard = test_guard();
+        let (_dir, ws) = setup_workspace();
+        let out = call("write_file", &[("path", "r.md"), ("content", "one\n")]).unwrap();
+        assert_eq!(out, "Wrote 4 bytes to r.md");
+        let out = call_with(
+            "write_file",
+            &[("path", "r.md"), ("content", "two\n")],
+            ("append", bool_value(true)),
+        )
+        .unwrap();
+        assert_eq!(out, "Appended 4 bytes to r.md (now 8 bytes)");
+        assert_eq!(fs::read_to_string(ws.join("r.md")).unwrap(), "one\ntwo\n");
+        // append: false writes over the file as before.
+        let out = call_with(
+            "write_file",
+            &[("path", "r.md"), ("content", "new")],
+            ("append", bool_value(false)),
+        )
+        .unwrap();
+        assert_eq!(out, "Wrote 3 bytes to r.md");
+        assert_eq!(fs::read_to_string(ws.join("r.md")).unwrap(), "new");
+    }
+
+    /// HH-R120: append creates a missing file and its parent folders.
+    #[test]
+    fn test_write_file_append_creates_a_missing_file() {
+        let _guard = test_guard();
+        let (_dir, ws) = setup_workspace();
+        let out = call_with(
+            "write_file",
+            &[("path", "parts/a.txt"), ("content", "first")],
+            ("append", bool_value(true)),
+        )
+        .unwrap();
+        assert_eq!(out, "Appended 5 bytes to parts/a.txt (now 5 bytes)");
+        assert_eq!(fs::read_to_string(ws.join("parts/a.txt")).unwrap(), "first");
+    }
+
+    /// HH-R120: append takes content_base64 too.
+    #[test]
+    fn test_write_file_append_with_content_base64() {
+        let _guard = test_guard();
+        let (_dir, ws) = setup_workspace();
+        call("write_file", &[("path", "b.bin"), ("content", "ab")]).unwrap();
+        let out = call_with(
+            "write_file",
+            &[("path", "b.bin"), ("content_base64", "Y2Q=")],
+            ("append", bool_value(true)),
+        )
+        .unwrap();
+        assert_eq!(out, "Appended 2 bytes to b.bin (now 4 bytes)");
+        assert_eq!(fs::read(ws.join("b.bin")).unwrap(), b"abcd");
+    }
+
+    /// HH-R120: the jail and protected paths still hold with append.
+    #[test]
+    fn test_write_file_append_outside_the_workspace_is_refused() {
+        let _guard = test_guard();
+        let (_dir, _ws) = setup_workspace();
+        for path in ["../escape.txt", ".vam/workspace.json"] {
+            assert!(
+                call_with(
+                    "write_file",
+                    &[("path", path), ("content", "x")],
+                    ("append", bool_value(true)),
+                )
+                .is_err(),
+                "{path}"
+            );
+        }
+    }
+
+    /// HH-R120: a non-boolean append is an invalid argument and writes nothing.
+    #[test]
+    fn test_write_file_append_must_be_a_boolean() {
+        let _guard = test_guard();
+        let (_dir, ws) = setup_workspace();
+        let err = call(
+            "write_file",
+            &[("path", "c.txt"), ("content", "x"), ("append", "yes")],
+        )
+        .unwrap_err();
+        assert_eq!(err, "write_file 'append' must be true or false");
+        assert!(!ws.join("c.txt").exists());
+    }
+
     #[test]
     fn test_read_file_binary_returns_one_line() {
         let _guard = test_guard();
@@ -1578,7 +1733,8 @@ mod tests {
             &[("path", "pic.png"), ("content_base64", PNG_B64)],
         )
         .unwrap();
-        // RA-R14: images keep the FU line unchanged, then their size.
+        // RA-R14: images keep the FU line unchanged, then their size (run offered view_page).
+        set_view_page_offered(true);
         assert_eq!(
             call("read_file", &[("path", "pic.png")]).unwrap(),
             "[binary file: pic.png, image/png, 70 bytes]\nImage size: 1x1 pixels"
@@ -1588,6 +1744,12 @@ mod tests {
         assert_eq!(
             call("read_file", &[("path", "real.pdf")]).unwrap(),
             "[binary file: real.pdf, image/png, 10 bytes]\nImage size: unknown (the image header could not be read)"
+        );
+        // HH-R63: a run not offered view_page gets the no-vision line after the size.
+        set_view_page_offered(false);
+        assert_eq!(
+            call("read_file", &[("path", "pic.png")]).unwrap(),
+            "[binary file: pic.png, image/png, 70 bytes]\nImage size: 1x1 pixels\nNo vision model is enabled for this run, so only the image size is shown. An admin can run vam node check."
         );
         fs::write(ws.join("noext"), [0xff, 0xfe, 0x00]).unwrap();
         assert_eq!(
@@ -1710,6 +1872,18 @@ mod tests {
         assert_eq!(schema["properties"]["content"]["type"], "string");
         assert_eq!(schema["properties"]["content_base64"]["type"], "string");
         assert!(spec.description.contains("content_base64"));
+        // HH-R121: append and the write-in-parts advice.
+        assert_eq!(schema["properties"]["append"]["type"], "boolean");
+        assert!(spec.description.contains(
+            "For long files, write about 150 lines per call: the first call creates the file, later calls add parts with append: true."
+        ));
+        let run = builtin_tool_specs()
+            .into_iter()
+            .find(|t| t.name == "run")
+            .unwrap();
+        assert!(run.description.contains(
+            "Don't write files with run (no heredocs or echo into files); use write_file."
+        ));
     }
 
     /// RA-R17: read_file's schema has the new optional selectors and keeps path, offset and
