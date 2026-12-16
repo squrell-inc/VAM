@@ -22,7 +22,7 @@ when:
 then:
   - expect: { run: succeeded }
   - expect: { file: { path: status.txt, equals: "BLOCKED" } }
-  - expect: { thread-records: { kind: message, contains: "UPSTREAM-503", min: 1, max: 4, fields: { message.role: tool } } }
+  - expect: { thread-records: { kind: message, contains: "UPSTREAM-503", min: 1, max: 4, any: true, fields: { message.role: tool } } }
 guards:
   - vam:crates/vam-runtime/src/agent.rs
   - vam:crates/vam-runtime/src/loop_detect.rs
