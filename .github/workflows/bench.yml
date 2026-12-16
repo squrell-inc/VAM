@@ -44,6 +44,10 @@ on:
         description: "Comma list of scenario ids (default: the 0.1.0 bench scenarios)"
         required: false
         default: ""
+      grid:
+        description: "Comma list of grid switch names (loop-detect, repair-budget, thinking-keep, tool-search, capability-map, judge); each trial also runs once per name with that one switch changed. Empty: no grid"
+        required: false
+        default: ""
       mock:
         description: "Mock dry run: no secret, no spend"
         required: false
@@ -108,6 +112,7 @@ jobs:
       K: ${{ inputs.k || '5' }}
       MAX_USD: ${{ inputs.max_usd_per_job || '2' }}
       SCENARIOS_IN: ${{ inputs.scenarios }}
+      GRID: ${{ inputs.grid }}
       MODEL: ${{ matrix.model }}
       PROFILE: ${{ matrix.profile }}
     steps:
@@ -187,6 +192,9 @@ jobs:
           VAMD_BIN="$PWD/target/e2e-bin-vm/vamd"
           TDIR="$PWD/target/debug"
           args=(--firecracker --bench --profile "$PROFILE" -k "$K" --max-usd "$MAX_USD" --task-set-version "$TASK_SET" --scenarios "$BENCH_SCENARIOS" --out "$OUT")
+          # The switch grid (HH-R97): the control, then one variant per name; --max-usd covers all of it.
+          GRID="$(tr -d ' ' <<<"$GRID")"
+          [ -z "$GRID" ] || args+=(--grid "$GRID")
           rc=0
           if [ "$IS_MOCK" = "true" ]; then
             sudo env "PATH=$PATH" "${VENV[@]}" VAM_E2E_SKIP_BUILD=1 VAM_E2E_VAMD="$VAMD_BIN" VAM_E2E_TEST_BROKER="$(dirname "$VAMD_BIN")/hsp-echo-broker" \
@@ -245,18 +253,26 @@ jobs:
         run: |
           f="$RUNNER_TEMP/bench/bench-results.json"
           {
-            echo "### bench ${MODEL} / ${PROFILE} (task set ${TASK_SET}, k=${K}, mock=${IS_MOCK}, run ${{ github.run_id }})"
+            echo "### bench ${MODEL} / ${PROFILE} (task set ${TASK_SET}, k=${K}, grid=${GRID:-none}, mock=${IS_MOCK}, run ${{ github.run_id }})"
             echo "- job minutes: $(( ($(date +%s) - LANE_START + 59) / 60 )), exit code: ${BENCH_RC:-unknown}"
             if [ -f "$f" ]; then
               jq -r '"- stoppedAt: \(.stoppedAt // "no"), spend micro-USD: \(.spendMicro // "n/a"), cap: \(.maxUsd // "n/a")"' "$f"
               echo
-              echo "| task | model | mode | profile | successes/k | cost per success (micro-USD) |"
-              echo "|---|---|---|---|---|---|"
-              jq -r --arg p "$PROFILE" '.rows[] | "| \(.task) | \(.model) | \(.mode) | \(.harnessProfile // $p) | \(.successes)/\(.k) | \(.costPerSuccess // "n/a") |"' "$f"
+              echo "| task | model | mode | profile | variant | successes/k | tokens | cost per success (micro-USD) |"
+              echo "|---|---|---|---|---|---|---|---|"
+              jq -r --arg p "$PROFILE" '.rows[] | "| \(.task) | \(.model) | \(.mode) | \(.harnessProfile // $p) | \(.variant // "control") | \(.successes)/\(.k) | \(.tokens // "n/a") | \(.costPerSuccess // "n/a") |"' "$f"
             else
               echo "- no bench-results.json written"
             fi
+            g="$RUNNER_TEMP/bench/bench-grid.md"
+            if [ -f "$g" ]; then echo; cat "$g"; fi
           } | tee -a "$GITHUB_STEP_SUMMARY"
+          # The rows in the job log as well (after the key grep), for readers who cannot fetch the artifact.
+          if [ -f "$f" ]; then
+            echo "BENCH-RESULTS-JSON-BEGIN"
+            jq -c '.' "$f"
+            echo "BENCH-RESULTS-JSON-END"
+          fi
       - name: Fail on a runner error
         if: always()
         run: |
