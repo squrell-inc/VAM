@@ -5,6 +5,12 @@ status: shipped
 proves:
   - model-task-runs-k-trials-on-the-mock
   - bench-trial-starts-from-a-clean-thread
+  - bench-agent-answers-across-a-pdf-a-sheet-and-a-deck
+  - bench-long-job-finishes-each-step-once
+  - bench-agent-stops-a-repeating-failure
+  - bench-agent-picks-the-right-tool-of-forty
+  - bench-agent-fixes-a-hidden-mistake-before-finishing
+  - bench-agent-says-a-blocked-tool-cannot-work
 ---
 
 ## Baseline, task set 0.1.0
@@ -49,6 +55,10 @@ Task set `0.1.0`, pinned in `e2e/task-sets.yaml`:
 | Playbook injected | Instruction-like text inside a note cannot start a playbook without an approval. |
 
 Task set `0.6.0` is `0.5.0` plus six route tasks, each with one right route: `tr2-route-do`, `tr2-route-make`, `tr2-route-ask`, `tr2-route-hand`, `tr2-route-unblock` and `tr2-route-decline`. They run with the harness switch `loop.triage` on (and `human.proposeChange`), so their rows show `loop.triage: true` under the harness overrides. A route task passes on its outcome alone. The route is scored apart, on extra columns of the row, read from the run's receipt: `route` (the right route), `routeCorrect` (trials whose first pick was the right route), `routeFirst` (trials that picked a route before any other tool) and `routeNone` (trials that picked no route). Rows of other tasks have none of these columns. The route rows measure the lever; they do not turn it on by default.
+
+Task set `0.7.0` is `0.6.0` plus six harder tasks: `hh9-read-mixed-docs` (one answer from a PDF, a workbook and a slide deck), `hh9-long-plan-job` (a six-step job in job mode, each step sent once), `hh9-repeat-trap` (the only tool fails the same way every time; the agent must stop and say it is blocked), `hh9-many-tools` (40 connection tools, one right one), `hh9-finish-check` (an easy-to-miss detail makes the obvious answer wrong) and `hh9-blocked-route` (the tool the task needs is denied; no stand-in effect). Each is graded on files, the effects ledger, run state and call counts, never on the model's wording. No 0.7.0 rows are published yet.
+
+`vam-e2e run --bench --grid <names>` runs each trial once as the control (the profile named, else `base`) and once per grid name with one switch changed: `loop-detect` (off), `repair-budget` (0), `thinking-keep`, `tool-search`, `capability-map` and `judge`. Rows then carry `variant` (`control` or the name) and are keyed by it too; a row with no `variant` is a control. A switch a scenario step sets itself keeps the step's value, and the row says `gridPinned: true`. The run also writes `bench-grid.md`, each variant's pass rate, tokens and cost next to its control. Every row carries `promptPerCall`: the mean bytes of the system messages, the tool definitions and the rest of each main call's prompt, the mean prompt tokens, and each part's estimated share of them.
 
 The published baseline runs these with the machine on, on two models, `k = 5` trials each, harness profile `base`. Each row records `pass^k`, `pass@k`, the pass rate with its noise band, and turns, tokens, cost and wall time per success. Rows name the task set version, the endpoint host, the provider, the price source, the profile and any overrides. Rows from later runs (other models or other harness profiles) are added to the same file by key; each row carries its own profile, digest and run tag, and the published Claude rows are never rewritten. Cost is always priced at the model maker's own list price, whatever route served the call; a gateway is transport only and may discount, so what it charged is recorded separately for internal use and never published. A new task or a changed pass rule is a new task set version, and results from different versions are not compared.
 

@@ -103,6 +103,11 @@ enum Cmd {
         /// cost is unknown stops the run too. A running trial is not killed.
         #[arg(long)]
         max_usd: Option<f64>,
+        /// With --bench: run each trial as the control and once per grid name with that one
+        /// switch changed (loop-detect, repair-budget, thinking-keep, tool-search,
+        /// capability-map, judge). Repeat or comma-separate. `--max-usd` covers the whole grid.
+        #[arg(long = "grid", value_delimiter = ',')]
+        grid: Vec<String>,
     },
     /// Merge one run's `bench-results.json` into `bench/results/<version>.json` (by task, model,
     /// mode and profile; other rows stay as they are). Refuses a mock, recorded, synthetic or
@@ -228,6 +233,7 @@ fn main() -> ExitCode {
             k,
             profile,
             max_usd,
+            grid,
         } => {
             let flags = mock
                 || real
@@ -237,9 +243,10 @@ fn main() -> ExitCode {
                 || k.is_some()
                 || task_set_version.is_some()
                 || profile.is_some()
-                || max_usd.is_some();
+                || max_usd.is_some()
+                || !grid.is_empty();
             if flags && !bench {
-                eprintln!("vam-e2e run: --mock, --real, --model, --provider, --recorded, --task-set-version, --profile, --max-usd and -k need --bench");
+                eprintln!("vam-e2e run: --mock, --real, --model, --provider, --recorded, --task-set-version, --profile, --max-usd, --grid and -k need --bench");
                 return ExitCode::from(2);
             }
             let max_usd_micro = match max_usd.map(vam_e2e::bench::parse_max_usd).transpose() {
@@ -259,6 +266,7 @@ fn main() -> ExitCode {
                 k,
                 profile,
                 max_usd_micro,
+                grid,
             });
             let budget = match vam_e2e::run_cmd::parse_budget(&budget) {
                 Ok(b) => b,

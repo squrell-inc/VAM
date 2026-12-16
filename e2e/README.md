@@ -200,8 +200,14 @@ not killed), writes `bench-results.json` with `stoppedAt: "max-usd"`, `maxUsd` a
 whose cost is unknown stops the run too (`stoppedAt: "cost-missing"`). A stopped result is never copied to `bench/results`.
 Under `--mock` the cap counts 1 micro-USD per token, so it can be tried for free.
 
+`--grid <names>` (with `--bench`) runs each trial as the control and then once per name with one switch changed
+(`loop-detect`, `repair-budget`, `thinking-keep`, `tool-search`, `capability-map`, `judge`; see
+`crates/vam-e2e/src/grid.rs`). An unknown name, or one whose change the profile already has, is refused before any
+trial. Rows get `variant` and the run writes `bench-grid.md`; `--max-usd` covers the whole grid, and a variant never
+runs before its control.
+
 Rows carry `harnessProfile`, `harnessVersion`, `harnessDigest`, `harnessOverrides` and `runTag`. A publishable run is
-merged into `bench/results/<version>.json` by key (task, model, mode, profile): other rows stay byte-identical, the same key
+merged into `bench/results/<version>.json` by key (task, model, mode, profile, variant; no variant is `control`): other rows stay byte-identical, the same key
 replaces only its row, and the file becomes schema 2 with a `runs` list (a schema 1 file is read as one run). The
 per-run top-level fields read `mixed` once rows from several runs coexist; read the rows and `runs`. Run these from a
 checkout where `bench/results` is writable (Lima mounts the repository read-only, so merge on the Mac, step 13). The
