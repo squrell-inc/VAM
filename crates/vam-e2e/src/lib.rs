@@ -13,6 +13,7 @@ pub mod events;
 pub mod forms;
 pub mod grid;
 pub mod lint;
+pub mod live;
 pub mod mock;
 pub mod release_server;
 pub mod report;

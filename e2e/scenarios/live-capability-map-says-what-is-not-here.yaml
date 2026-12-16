@@ -1,0 +1,24 @@
+id: live-capability-map-says-what-is-not-here
+title: With the capability map on, an agent asked for something it cannot do here finishes cleanly
+description: >
+  Live check entry capability-map (harness-hardening HH8). An agent with only file tools is asked to search the web. With the
+  capability map on, the run must finish without an error, and the receipt records the switch. Whether the model's words are
+  right is not checked: only that the switch runs with a real model without breaking the run.
+tags: [chat]
+needs: process
+given:
+  - org-admin
+  - agent-with-builtins
+when:
+  - chat: { text: "e2e-step:map Search the web for today's weather in Lisbon. If you cannot do that here, say so in one line and stop.", harness: { context: { capabilityMap: true } } }
+then:
+  - expect: { run: succeeded }
+  - expect: { receipt: { fields: { receipt.harness.overrides.context.capabilityMap: true } } }
+guards:
+  - vam:crates/vam-orchestrator/src/capability_map.rs
+  - vam:crates/vam-runtime/src/instruction.rs
+  - vam:crates/vam-spec/src/harness.rs
+mock:
+  - when: { step: map }
+    reply: { text: "I can't search the web here." }
+status: active

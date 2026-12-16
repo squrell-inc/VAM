@@ -1,0 +1,23 @@
+piece: agent-with-live-documents
+kind: agent
+release: true
+requires: [skill-live-documents]
+# agent-with-builtins plus the live check's two documents (harness-hardening HH8).
+body:
+  spec:
+    resourceId: { urn: "urn:vam:agent:local.vam.dev/e2e/{{name}}" }
+    displayName: Agent with a PDF and a spreadsheet to read
+    description: Agent offered read_file and write_file, with report.pdf and sales.xlsx to read
+    role: Tester
+    systemInstructions: "Use read_file and write_file when asked. The documents report.pdf and sales.xlsx are under /mnt/drive9/skills/{{name:skill-live-documents}}/inputs/. Finish with task_complete."
+    allowAnyPlaybook: true
+    skillRefs:
+      - resourceId: { urn: "{{urn:skill-live-documents}}" }
+        version: { major: 1, minor: 0, patch: 0 }
+    permissions:
+      tools:
+        default: deny
+        rules:
+          - { target: "builtin:read_file", decision: allow }
+          - { target: "builtin:write_file", decision: allow }
+          - { target: "builtin:load_skill", decision: allow }

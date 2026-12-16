@@ -638,6 +638,7 @@ fn selection_rules() {
             keep: false,
             state_dir: None,
             bench: None,
+            live: None,
         };
         f(&mut o);
         o

@@ -1,0 +1,14 @@
+piece: skill-live-documents
+kind: skill
+# A PDF and a spreadsheet for the live check's document-reader entry (harness-hardening HH8), from
+# the read-anything fixtures. The skill has no tool: the agent reads the files with read_file under
+# /mnt/drive9/skills/<skill name>/inputs/.
+files:
+  inputs/report.pdf: read-anything/report.pdf
+  inputs/sales.xlsx: read-anything/sales.xlsx
+body:
+  spec:
+    resourceId: { urn: "urn:vam:skill:local.vam.dev/e2e/{{name}}" }
+    version: { major: 1, minor: 0, patch: 0 }
+    description: A three-page PDF and a two-sheet spreadsheet to read (test nodes only)
+    tools: []

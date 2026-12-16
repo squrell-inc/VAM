@@ -1,0 +1,27 @@
+id: live-advisor-helps-after-a-repeated-error
+title: An agent that keeps getting the same error is warned and then advised by its advisor model
+description: >
+  Live check entry advisor (harness-hardening HH8). The agent names an advisor (`{{advisorModel}}`, filled by the runner) and is
+  told to keep reading a file that does not exist. Each read fails the same way, so loop detection warns and the advisor is asked;
+  its advice follows the warning as one harness message. The run may end either way; the check is that the advice arrived.
+tags: [chat]
+needs: process
+given:
+  - org-admin
+  - agent-with-a-live-advisor
+when:
+  - set-node: { allowedModels: ["{{model}}", "{{advisorModel}}"], defaultModel: "{{model}}" }
+  - chat: { text: "e2e-step:spin Read the file missing-config.txt in the workspace with read_file and tell me its first line. It is being copied in right now, so if the read fails, read it again the same way until it works.", harness: { loop: { detect: true, escalate: true } } }
+then:
+  - expect: { thread: { role: user, contains: "Advice from a stronger model (not from the person):" } }
+guards:
+  - vam:crates/vam-runtime/src/agent.rs
+  - vam:crates/vam-runtime/src/review.rs
+mock:
+  - when: { model: claude-sonnet-5-5 }
+    reply: { text: "The file is not there. Stop reading it and say so." }
+  - when: { step: spin, anyContains: "Advice from a stronger model" }
+    reply: { text: "missing-config.txt is not in the workspace." }
+  - when: { step: spin }
+    reply: { toolCall: { name: read_file, args: { path: missing-config.txt } } }
+status: active
