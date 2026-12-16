@@ -43,7 +43,9 @@ updating the Space never breaks a request that is still open. Two small vamd fix
 **AC-R301** WHEN a thread whose `origin_request_id` names an `open` request held by that thread
 (same Space and `to_thread_id`) is continued in a new thread THE SYSTEM SHALL set the request's
 `to_thread_id` to the new thread in the same step, so the thread view, `request_reply` and
-`request_decline` find the request from the continuing thread.
+`request_decline` find the request from the continuing thread. The new thread, the move and the
+link are one transaction; her open `request.received` points at the new thread; and a reply or
+decline checked on the old thread ends nothing.
 Proves: Unproven (unit test: vam-orchestrator::spaces::tests::continuing_a_request_thread_moves_the_open_request)
 Status: met
 
@@ -54,8 +56,8 @@ Status: met
 
 **AC-R303** WHEN a run starts in a thread holding an `open` request whose recipient is the run's
 owner, the run is not an App's run, the run's agent version is a release that has no `ask` rule on
-`builtin:request_reply`, and the latest release of the same agent has one THE SYSTEM SHALL start
-that run on the latest release.
+`builtin:request_reply`, and the latest release of the same agent is newer than the pin and has one THE SYSTEM SHALL
+start that run on the latest release. A message queued to such a run starts the same way.
 Proves: Unproven (unit test: vam-orchestrator::request_reply::tests::a_request_thread_runs_on_the_release_that_can_reply)
 Status: met
 

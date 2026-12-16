@@ -184,7 +184,8 @@ pub(crate) fn request_thread_version(
     }
     let latest = store.latest_released_agent_version(urn).ok()??;
     let pin = vam_storage::WorkspaceAgentVersion::from_spec(pinned);
-    if latest.matches(&pin) {
+    // Only forward: a release older than the pin is never taken (a withdrawn pin stays refused).
+    if !crate::space_upgrade::is_newer(&latest, &pin) {
         return None;
     }
     let latest = latest.to_spec();
@@ -523,7 +524,13 @@ pub fn run(
     if checked.replay {
         return Ok(answer(&checked.request.request_id, &checked.request.state));
     }
-    match crate::requests::end_request(store, &checked.request.request_id, checked.end()) {
+    // The end holds only while the thread it was checked in still holds the request.
+    match crate::requests::end_request_in(
+        store,
+        &checked.request.request_id,
+        checked.end(),
+        Some(&checked.request.to_thread_id),
+    ) {
         Ok(Ended::Now(row)) => Ok(answer(&row.request_id, &row.state)),
         Ok(Ended::Already(_)) => Err(closed()),
         Err(_) => Err(unchecked("the store")),
@@ -879,6 +886,11 @@ mod tests {
             request_thread_version(&store, "bob", &row, PA, &version(1, 3, 0), false),
             None
         );
+        // Never backwards: a newer pin without the rule keeps its pin.
+        assert_eq!(
+            request_thread_version(&store, "bob", &row, PA, &version(1, 4, 0), false),
+            None
+        );
         // A thread that is not a request thread.
         let plain = store.create_thread("bob", &space, "x", "api").unwrap();
         assert_eq!(
@@ -899,6 +911,24 @@ mod tests {
             request_thread_version(&store, "bob", &row, PA, &old, false),
             None
         );
+    }
+
+    #[test]
+    fn an_end_checked_on_a_continued_thread_ends_nothing() {
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        let (request_id, space, thread) = seed_request_to(&store, "bob", PA);
+        let next = store.continue_thread_fresh("bob", &space, &thread).unwrap();
+        let end = || crate::requests::End::Closed;
+        // Checked on the old thread: the request has moved, so nothing ends.
+        let old =
+            crate::requests::end_request_in(&store, &request_id, end(), Some(&thread)).unwrap();
+        assert!(matches!(old, crate::requests::Ended::Already(_)));
+        assert_eq!(request_row(&store, &request_id).state, "open");
+        // The thread that holds it ends it.
+        let now =
+            crate::requests::end_request_in(&store, &request_id, end(), Some(&next.thread_id))
+                .unwrap();
+        assert!(matches!(now, crate::requests::Ended::Now(_)));
     }
 
     #[test]
