@@ -16301,6 +16301,15 @@ export interface components {
             durationMs: number;
             /** @description True only when the app's data folder was checkpointed after this call, so a stop, a guest crash or a node restart keeps what the call wrote there. False when the checkpoint failed (the folder is over its size limit, the read took too long) and when the app declares no data folder. The result is returned either way. vamd decides this itself; the app's machine never does. */
             durable: boolean;
+            /** @description The app page drawn again after this call, so the app can swap the frame's content without a second read (PL-R1). Drawn after the Space's turn is released, with the same drawing, cleaner and node theme as the owner's `GET /v1/pages/{pageId}`, from the handler's `state` when it returned one, else the data a page open uses. Absent on a replay of the same `Idempotency-Key` (the stored answer), on every non-ok answer, and when the draw fails, takes over 5 s, finds the page deleted, or gives a `clean` over 1 MiB of JSON; then read the page with `GET /v1/pages/{pageId}`. */
+            page?: {
+                /** @description The page version the call ran against. */
+                version: number;
+                /** @description Same shape as `version.clean` on the owner's page open: the lane 1 `CleanPage` (format, title, lang, css, body, assets, fonts, actions, warnings). */
+                clean: {
+                    [key: string]: unknown;
+                };
+            };
         };
         OutsideActionStartRequest: {
             /** @description The values the manifest entry declares. Nothing else from the page reaches the tool. */

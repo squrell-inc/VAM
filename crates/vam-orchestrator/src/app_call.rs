@@ -122,7 +122,9 @@ pub async fn handle(job: CallJob) -> Reply {
                     tokio::spawn(async move { run_new(&job, &call_id).await })
                 };
                 return match task.await {
-                    Ok(reply) => reply,
+                    // The task took and dropped the Space's turn: the page is drawn after it
+                    // (PL-R3), and only here, never on the replay path (PL-R4).
+                    Ok(reply) => crate::app_call_page::attach_page(&job, reply).await,
                     Err(_) => {
                         let reply = Reply::error(
                             500,

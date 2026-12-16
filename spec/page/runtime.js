@@ -12,7 +12,7 @@
   const W = window;
   const D = W.document;
   const { Element, Node, Document, Event, EventTarget, FormData, TextEncoder, ResizeObserver, JSON, Math, Array, Object, Map, WeakMap, Number, Date,
-    HTMLTableCellElement, HTMLInputElement, HTMLTextAreaElement, HTMLSelectElement, DOMTokenList } = W;
+    HTMLTableCellElement, HTMLInputElement, HTMLTextAreaElement, HTMLSelectElement, HTMLElement, DOMTokenList, DOMParser } = W;
   const PARENT = W.parent;
   const setTimer = W.setTimeout.bind(W);
   const clearTimer = W.clearTimeout.bind(W);
@@ -27,6 +27,7 @@
     return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
   };
   const printWindow = W.print.bind(W);
+  const scrollWindow = W.scrollTo.bind(W);
 
   const uncurry = Function.prototype.bind.bind(Function.prototype.call);
   const get = (proto, name) => uncurry(Object.getOwnPropertyDescriptor(proto, name).get);
@@ -41,6 +42,18 @@
   const rect = uncurry(Element.prototype.getBoundingClientRect);
   const scrollTo = uncurry(Element.prototype.scrollIntoView);
   const append = uncurry(Node.prototype.appendChild);
+  const insertBefore = uncurry(Node.prototype.insertBefore);
+  const removeChild = uncurry(Node.prototype.removeChild);
+  const childNodes = get(Node.prototype, 'childNodes');
+  const parentOf = get(Node.prototype, 'parentNode');
+  const adopt = uncurry(Document.prototype.adoptNode);
+  const bodyOf = get(Document.prototype, 'body');
+  const activeOf = get(Document.prototype, 'activeElement');
+  const attributes = get(Element.prototype, 'attributes');
+  const attrName = get(W.Attr.prototype, 'name');
+  const focusEl = uncurry(HTMLElement.prototype.focus);
+  const parser = new DOMParser();
+  const parseHtml = uncurry(DOMParser.prototype.parseFromString);
   const dQsa = uncurry(Document.prototype.querySelectorAll);
   const dQs = uncurry(Document.prototype.querySelector);
   const byId = uncurry(Document.prototype.getElementById);
@@ -75,6 +88,8 @@
   const MAX_VALUES_BYTES = 16384;
   const MAX_URL = 2048;
   const MAX_MESSAGE = 1024;
+  const MAX_BODY = 1048576; // render: 1 MiB of UTF-8
+  const CLICK_ID = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
   const SIZE_INTERVAL = 34; // 30 per second
   const SCROLL_INTERVAL = 100; // 10 per second
   const OPEN_DEDUPE = 400; // a double click on the same url sends one open
@@ -259,7 +274,10 @@
     const clickId = uuid();
     disabled.forEach((c) => setAttr(c, 'disabled', ''));
     const timer = setTimer(() => expireAction(clickId), ACTION_TIMEOUT);
-    pending.set(clickId, { scope, snapshot, disabled, msg, timer });
+    // The pressed form's action name finds the message box again after a `render` (PL-R21).
+    const pressedForm = form || closest(el, 'form');
+    const formAction = pressedForm ? attr(pressedForm, 'data-vam-action') : null;
+    pending.set(clickId, { scope, snapshot, disabled, msg, timer, formAction });
     send('action', { name, values, clickId, state: { screen: view.screen, scrollY: scrollY() } });
   }
   /* The design names no state or message for a missing result: clear the entry and re-enable. */
@@ -277,6 +295,90 @@
     p.disabled.forEach((c) => rmAttr(c, 'disabled'));
     if (!m.ok) p.snapshot.forEach((s) => writeControl(s[0], s[1]));
     if (p.msg) setText(p.msg, typeof m.message === 'string' ? m.message : '');
+  }
+
+  /* Render (PL-R9 to PL-R16, PL-R19 to PL-R21): swap the body in place, keep screen, scroll, focus */
+  function freePress(clickId) {
+    const p = clickId === undefined ? undefined : pending.get(clickId);
+    if (!p) return undefined;
+    pending.delete(clickId);
+    clearTimer(p.timer);
+    p.disabled.forEach((c) => rmAttr(c, 'disabled'));
+    return p;
+  }
+  /* The parsed body is inert; script elements and inline handlers are dropped as well (PL-R15). */
+  function parseBody(html) {
+    const doc = parseHtml(parser, html, 'text/html');
+    const body = bodyOf(doc);
+    list(qsa(body, 'script')).forEach((el) => removeChild(parentOf(el), el));
+    list(qsa(body, '*')).forEach((el) => {
+      list(attributes(el)).map(attrName).forEach((n) => { if (n.slice(0, 2).toLowerCase() === 'on') rmAttr(el, n); });
+    });
+    return list(childNodes(body)).map((n) => adopt(D, n));
+  }
+  function focusKey() {
+    const el = activeOf(D);
+    if (!isEl(el) || el === bodyOf(D)) return null;
+    const id = attr(el, 'id');
+    const name = attr(el, 'name');
+    return id || name ? { id, name } : null;
+  }
+  function refocus(key) {
+    if (!key) return;
+    let el = key.id ? byId(D, key.id) : null;
+    if (!el && key.name) el = list(dQsa(D, '[name]')).find((n) => attr(n, 'name') === key.name) || null;
+    if (el) { try { focusEl(el); } catch (e) { /* focus is a courtesy */ } }
+  }
+  function swapBody(nodes) {
+    const body = bodyOf(D);
+    const anchor = parentOf(script) === body ? script : null;
+    const old = list(childNodes(body)).filter((n) => n !== script);
+    const put = (n) => (anchor ? insertBefore(body, n, anchor) : append(body, n));
+    old.forEach((n) => removeChild(body, n));
+    try {
+      nodes.forEach(put);
+    } catch (e) {
+      nodes.forEach((n) => { if (parentOf(n) === body) removeChild(body, n); });
+      old.forEach(put);
+      throw e;
+    }
+  }
+  function render(m) {
+    if (typeof m.body !== 'string' || m.body.length > MAX_BODY || new TextEncoder().encode(m.body).length > MAX_BODY) return;
+    if (m.clickId !== undefined && (typeof m.clickId !== 'string' || !CLICK_ID.test(m.clickId))) return;
+    if (m.message !== undefined && (typeof m.message !== 'string' || m.message.length > MAX_MESSAGE)) return;
+    const screen = view.screen;
+    const y = scrollY();
+    const focus = focusKey();
+    try {
+      swapBody(parseBody(m.body));
+    } catch (e) {
+      freePress(m.clickId);
+      return;
+    }
+    const p = freePress(m.clickId);
+    // Each step after the swap stands alone: one failing must not skip the rest.
+    const step = (fn) => { try { fn(); } catch (e) { /* keep going */ } };
+    step(() => {
+      if (!(screen !== null && showScreen(screen))) {
+        const all = screens();
+        view.screen = null;
+        if (all.length > 0) showScreen(attr(all[0], 'data-vam-screen'));
+      }
+    });
+    step(setUp);
+    step(() => scrollWindow(0, y));
+    step(() => refocus(focus));
+    if (typeof m.message === 'string') {
+      step(() => {
+        const form = p && p.formAction !== null
+          ? list(dQsa(D, 'form[data-vam-action]')).find((f) => attr(f, 'data-vam-action') === p.formAction)
+          : undefined;
+        const box = (form && qs(form, '[data-vam-message]')) || dQs(D, '[data-vam-message]');
+        if (box) setText(box, m.message);
+      });
+    }
+    if (view.mode === 'auto') step(sendSize);
   }
 
   /* Print (PP-R40): all screens, details open, print(); then put the page back */
@@ -336,6 +438,7 @@
     if (m.type === 'init') init(m);
     else if (m.type === 'print') print();
     else if (m.type === 'slide') slide(m);
+    else if (m.type === 'render') render(m);
     else if (m.type === 'result' && typeof m.clickId === 'string' && typeof m.ok === 'boolean'
       && (m.message === undefined || (typeof m.message === 'string' && m.message.length <= MAX_MESSAGE))) finishAction(m);
   }
@@ -401,6 +504,12 @@
     return meta ? attr(meta, 'content') || '' : '';
   }
 
+  /* Boot set-up of the body's nodes, run again after a `render` (PL-R11) */
+  function setUp() {
+    list(dQsa(D, '[data-vam-toggle]')).forEach(syncToggle);
+    list(dQsa(D, '[data-vam-sort] th')).forEach((th) => { if (!closest(th, 'tbody')) setAttr(th, 'tabindex', '0'); });
+  }
+
   listen(W, 'message', onMessage, false);
   listen(D, 'click', onClick, true);
   listen(D, 'submit', onSubmit, true);
@@ -408,7 +517,6 @@
   listen(D, 'keydown', onKey, true);
   const all = screens();
   if (all.length > 0) showScreen(attr(all[0], 'data-vam-screen'));
-  list(dQsa(D, '[data-vam-toggle]')).forEach(syncToggle);
-  list(dQsa(D, '[data-vam-sort] th')).forEach((th) => { if (!closest(th, 'tbody')) setAttr(th, 'tabindex', '0'); });
+  setUp();
   ownHash().then((runtime) => { if (typeof runtime === 'string' && HASH.test(runtime)) send('ready', { runtime }); }, () => {});
 })();
