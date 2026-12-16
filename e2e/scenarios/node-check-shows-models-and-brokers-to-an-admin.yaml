@@ -1,0 +1,49 @@
+id: node-check-shows-models-and-brokers-to-an-admin
+title: The node check with an admin key shows the model and broker rows, each working or off with its fix
+description: >
+  `vam node check` (harness-hardening HH5) as an org admin, on a host tree whose base manifest's
+  `tools` has the document reader but not the page renderer, and whose `/etc/vam/vamd.env` turns
+  suspend on. The schedule broker is registered and listening. The check reads GET /v1/node, the
+  model routes and the broker list: the main model and the judge are working, the advisor is off
+  (the test node allows one text model), the schedule broker is working, the web broker is off
+  (not registered) with its install command, and embedding is off (no memory broker with an
+  embedding model). Only the brokers this scenario gives are asserted, since other scenarios may
+  register brokers on the shared node. The fixture kernel is not the pinned one, so it still exits 1.
+  The key is never printed and the tree is unchanged.
+tags: [release]
+needs: process
+given: [org-admin, schedule-broker]
+when:
+  - cli:
+      as: org-admin
+      args: [node, check, --root, "{{root}}"]
+      root: { from: node-check/reader-only }
+      exitCode: 1
+      unchanged: true
+      contains:
+        - "working suspend [optional]"
+        - "working document reader [needed]"
+        - "off page renderer [optional]"
+        - "fix: rebuild the base with vam node init from a 0.1.0-rc.8 or later bundle"
+        - "working main model [needed]: runs get "
+        - "off advisor [optional]: no second model is allowed, so an agent's advisor is left out"
+        - "working judge [optional]: uses the run's advisor, else its model"
+        - "working broker schedule [optional]"
+        - "off broker web [optional]: not registered"
+        - "fix: vam node init --broker web"
+        - "off embedding [optional]"
+        - "needed features not working (1): folder sandbox"
+then:
+  - cli:
+      as: org-admin
+      args: [--json, node, check, --root, "{{root}}"]
+      root: { from: node-check/reader-only }
+      exitCode: 1
+      unchanged: true
+      contains:
+        - '"name":"main model","state":"working","needed":true,'
+        - '"name":"broker schedule","state":"working","needed":false,'
+        - '"name":"broker web","state":"off","needed":false,"reason":"not registered","fix":"vam node init --broker web"'
+guards:
+  - vam:crates/vam-cli/src/cmd/node.rs
+status: active

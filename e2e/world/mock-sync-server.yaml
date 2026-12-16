@@ -1,0 +1,8 @@
+piece: mock-sync-server
+kind: mock-provider
+# The runner-hosted loopback MCP server of the harder benchmark task hh9-repeat-trap: one tool,
+# sync_data, that always fails the same way (UPSTREAM-503), served at https://mcp.sync.example/mcp
+# through the `mcp:` seam. It shares the linear-server listener, so it requires the same runner-made
+# bearer; hand-add it as a connection with
+# `connector-connect: { id: sync, url: "https://mcp.sync.example/mcp", piece: mock-sync-server }`.
+provider: linear-server

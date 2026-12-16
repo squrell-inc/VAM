@@ -86,6 +86,10 @@ pub enum Text {
     VersionStale,
     /// The run's inbox holds as many undelivered messages as it may.
     InboxFull,
+    /// The run reached its token ceiling (`loop.maxRunTokens`, HH-R73).
+    RunTokenCeiling,
+    /// A job step reached its token ceiling (`loop.maxStepTokens`, HH-R77).
+    StepTokenCeiling,
     /// A task holds the Space, so its version cannot move now.
     SpaceBusy,
     /// The Space's version was withdrawn and a newer one exists.
@@ -143,6 +147,14 @@ pub fn host_text(text: Text, subject: &str, publisher: &str) -> String {
         ),
         Text::VersionYankedNoRelease => {
             "This version was withdrawn by its publisher and no other release exists. Its publisher must release a new version."
+                .into()
+        }
+        Text::RunTokenCeiling => {
+            "This run reached its token ceiling, so no more model calls were made. The run's owner can set a higher loop.maxRunTokens on a new run."
+                .into()
+        }
+        Text::StepTokenCeiling => {
+            "This job step reached its token ceiling, so it went back to the main loop. The run's owner can set a higher loop.maxStepTokens on a new run."
                 .into()
         }
         Text::InboxFull => {
@@ -1006,6 +1018,26 @@ pub fn version_stale_denial(bound: &str) -> Denial {
         }),
         subject,
         decision_ref: String::new(),
+    }
+}
+
+/// The denial for a model call refused at a token ceiling (HH-R73, HH-R77): a quota with no fix,
+/// its subject `run token ceiling` or `job step token ceiling` (HH-R78).
+pub fn token_ceiling_denial(step: bool) -> Denial {
+    if step {
+        no_fix(
+            DenialReason::Quota,
+            vam_spec::spend_limit::STEP_CEILING_SUBJECT,
+            Text::StepTokenCeiling,
+            "",
+        )
+    } else {
+        no_fix(
+            DenialReason::Quota,
+            vam_spec::spend_limit::RUN_CEILING_SUBJECT,
+            Text::RunTokenCeiling,
+            "",
+        )
     }
 }
 

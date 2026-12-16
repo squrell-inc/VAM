@@ -995,7 +995,8 @@ mod tests {
         std::env::remove_var("VAM_DOC_BIN");
     }
 
-    /// RA-R15: with no vam-doc, documents keep today's binary line.
+    /// RA-R15, HH-R60: with no vam-doc, documents keep today's binary line, then the reason line,
+    /// with or without `pages` or `sheet`.
     #[test]
     fn missing_binary_falls_back_to_the_binary_line() {
         let _g = guard();
@@ -1003,15 +1004,74 @@ mod tests {
         std::env::set_var("VAM_DOC_BIN", dir.path().join("no-such-vam-doc"));
         assert!(find_vam_doc().is_none());
         fs::write(ws.join("doc.pdf"), PDF_BYTES).unwrap();
+        let want = format!(
+            "[binary file: doc.pdf, application/pdf, {} bytes]\nThe document reader is not installed on this node. An admin can run vam node check.",
+            PDF_BYTES.len()
+        );
+        assert_eq!(call("read_file", &[("path", "doc.pdf")]).unwrap(), want);
         assert_eq!(
-            call("read_file", &[("path", "doc.pdf")]).unwrap(),
-            format!(
-                "[binary file: doc.pdf, application/pdf, {} bytes]",
-                PDF_BYTES.len()
-            )
+            call("read_file", &[("path", "doc.pdf"), ("pages", "1")]).unwrap(),
+            want
+        );
+        fs::write(
+            ws.join("book.xlsx"),
+            b"PK\x03\x04\xff\xfe not a real workbook",
+        )
+        .unwrap();
+        let out = call("read_file", &[("path", "book.xlsx"), ("sheet", "Sheet1")]).unwrap();
+        assert!(
+            out.ends_with("\nThe document reader is not installed on this node. An admin can run vam node check."),
+            "{out}"
         );
         assert!(!ws.join(DOCS_DIR).exists());
         std::env::remove_var("VAM_DOC_BIN");
+    }
+
+    fn view(path: &str) -> Result<crate::view_page::ViewResult, String> {
+        let mut args = Struct::default();
+        args.fields.insert(
+            "path".into(),
+            Value {
+                kind: Some(V::StringValue(path.into())),
+            },
+        );
+        crate::view_page::run(&args, 0)
+    }
+
+    /// HH-R61: a PDF page with no renderer names the missing renderer, with no image part.
+    #[test]
+    fn view_page_with_no_renderer_names_it() {
+        let _g = guard();
+        let (_dir, ws) = workspace();
+        if find_vam_doc_render().is_some() {
+            eprintln!("skipped: this host has vam-doc-render installed");
+            return;
+        }
+        fs::write(ws.join("doc.pdf"), PDF_BYTES).unwrap();
+        let Err(err) = view("doc.pdf") else {
+            panic!("no image part expected");
+        };
+        assert_eq!(
+            err,
+            "render_failed (doc.pdf): the page renderer is not installed on this node. An admin can run vam node check."
+        );
+    }
+
+    /// HH-R62: an image with no vam-doc names the missing reader, with no image part.
+    #[test]
+    fn view_page_image_with_no_reader_names_it() {
+        let _g = guard();
+        let (dir, ws) = workspace();
+        std::env::set_var("VAM_DOC_BIN", dir.path().join("no-such-vam-doc"));
+        fs::write(ws.join("pic.png"), b"\x89PNG\r\n\x1a\n\xff\xfe").unwrap();
+        let Err(err) = view("pic.png") else {
+            panic!("no image part expected");
+        };
+        std::env::remove_var("VAM_DOC_BIN");
+        assert_eq!(
+            err,
+            "render_failed (pic.png): the document reader is not installed on this node. An admin can run vam node check."
+        );
     }
 
     /// RA-R6: selectors on a text file name offset and limit; a range without a sheet is refused.

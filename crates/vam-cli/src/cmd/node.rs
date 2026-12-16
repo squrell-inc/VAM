@@ -10,6 +10,14 @@ pub enum NodeCmd {
     Status,
     /// The node's receipt-signing public keys as JSON (`vam receipt verify --trusted-keys` reads it)
     Keys,
+    /// On the node host: one row per feature (working, off, not checked or unknown) with its
+    /// reason and fix. Reads local files and the node's routes, changes nothing, and exits 1 when
+    /// a feature a default run needs is not working. Without an admin key the route rows say so.
+    Check {
+        /// Look every local path up under this directory instead of `/` (tests and packaging).
+        #[arg(long, value_name = "DIR")]
+        root: Option<std::path::PathBuf>,
+    },
     /// Prepare this host to run a node. `--check` lists what the host lacks, each with its fix,
     /// and changes nothing; it needs no host and no key.
     Init {
@@ -207,6 +215,10 @@ pub enum NotifyCmd {
 }
 
 pub async fn run(host: Option<String>, token: Option<String>, cmd: NodeCmd) -> Result<()> {
+    // `check` prints its local rows even with no key or no vamd (HH-R51, HH-R56).
+    if let NodeCmd::Check { root } = cmd {
+        return super::node_check::run_check(root, host, token).await;
+    }
     // `init` runs on a host that has no node yet: no host, no key, no config.
     if let NodeCmd::Init {
         check,
@@ -276,7 +288,9 @@ pub async fn run(host: Option<String>, token: Option<String>, cmd: NodeCmd) -> R
             let body = c.get("/v1/node").await?;
             println!("{}", keys_document(&body)?);
         }
-        NodeCmd::Init { .. } => anyhow::bail!("node init is handled before the config is resolved"),
+        NodeCmd::Init { .. } | NodeCmd::Check { .. } => {
+            anyhow::bail!("node init and node check are handled before the config is resolved")
+        }
         NodeCmd::Pa { command } => super::pa::run_node(&c, command).await?,
         NodeCmd::Usage { by, from, to } => {
             let mut query = Vec::new();

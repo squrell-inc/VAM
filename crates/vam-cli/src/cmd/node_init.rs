@@ -24,7 +24,7 @@ use crate::output::{self, ExitCode};
 const PINS: &str = include_str!("../../../../scripts/assets.pins");
 
 /// Where the node's assets live, under the root.
-const ASSETS: &str = "var/lib/vam/assets";
+pub(crate) const ASSETS: &str = "var/lib/vam/assets";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -110,7 +110,7 @@ fn is_sha256_hex(s: &str) -> bool {
     s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit())
 }
 
-fn sha256_file(path: &Path) -> std::io::Result<String> {
+pub(crate) fn sha256_file(path: &Path) -> std::io::Result<String> {
     let mut f = File::open(path)?;
     let mut h = Sha256::new();
     let mut buf = vec![0u8; 1 << 20];
@@ -126,7 +126,7 @@ fn sha256_file(path: &Path) -> std::io::Result<String> {
 
 /// The asset directory's own `assets.pins` (written at install): `name=sha256` per asset. A
 /// value that is not a sha256 cannot be compared; the line says so instead of passing quietly.
-fn recorded_pin(assets: &Path, name: &str) -> Option<String> {
+pub(crate) fn recorded_pin(assets: &Path, name: &str) -> Option<String> {
     let text = std::fs::read_to_string(assets.join("assets.pins")).ok()?;
     text.lines().find_map(|l| {
         let v = l.strip_prefix(name)?.strip_prefix('=')?;
@@ -207,7 +207,7 @@ fn asset(root: &Path, check: &str, file: &str, executable: bool, fix: &str) -> L
     }
 }
 
-fn check_kvm(root: &Path) -> Line {
+pub(crate) fn check_kvm(root: &Path) -> Line {
     let path = under(root, "/dev/kvm");
     if !path.exists() {
         return bad(
@@ -443,18 +443,23 @@ fn run_checks_base(root: &Path) -> Vec<Line> {
                 pin("FC_VERSION")
             ),
         ),
-        asset(
-            root,
-            "kernel",
-            "vmlinux",
-            false,
-            &format!(
-                "run `vam node init` to fetch the guest kernel {} (sha256-verified)",
-                pin("KERNEL_NAME")
-            ),
-        ),
+        kernel_line(root),
         check_base(root),
     ]
+}
+
+/// The `kernel` line of `--check` (also read by `vam node check`, HH-R54).
+pub(crate) fn kernel_line(root: &Path) -> Line {
+    asset(
+        root,
+        "kernel",
+        "vmlinux",
+        false,
+        &format!(
+            "run `vam node init` to fetch the guest kernel {} (sha256-verified)",
+            pin("KERNEL_NAME")
+        ),
+    )
 }
 
 /// The asset checks alone (firecracker, jailer, kernel), for the installer to decide what to fetch.

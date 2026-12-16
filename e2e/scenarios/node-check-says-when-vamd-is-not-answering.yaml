@@ -1,0 +1,40 @@
+id: node-check-says-when-vamd-is-not-answering
+title: The node check says vamd is not answering when nothing listens at the host, and still shows the local rows
+description: >
+  `vam node check` (harness-hardening HH5) pointed at an address where nothing listens
+  (`--host https://127.0.0.1:9`) with a key. GET /v1/node is refused, so every route row is
+  `not checked` with `vamd is not answering` and the fix `systemctl start vamd`. The local rows
+  still print. The main model is needed and not working, so it exits 1 and names it. The key is
+  never printed. The shared node is never asked.
+tags: [release]
+needs: process
+given: []
+when:
+  - cli:
+      args: [--host, "https://127.0.0.1:9", --token, unused-node-check-key, node, check, --root, "{{root}}"]
+      root: { from: node-init/ready }
+      exitCode: 1
+      unchanged: true
+      timeout: 20
+      contains:
+        - "working kvm [needed]"
+        - "not checked main model [needed]: vamd is not answering"
+        - "fix: systemctl start vamd"
+        - "not checked broker web [optional]: vamd is not answering"
+        - "needed features not working (3): folder sandbox, document reader, main model"
+      absent:
+        - "unused-node-check-key"
+then:
+  - cli:
+      args: [--json, --host, "https://127.0.0.1:9", --token, unused-node-check-key, node, check, --root, "{{root}}"]
+      root: { from: node-init/ready }
+      exitCode: 1
+      unchanged: true
+      timeout: 20
+      contains:
+        - '"name":"main model","state":"not_checked","needed":true,"reason":"vamd is not answering","fix":"systemctl start vamd"'
+      absent:
+        - "unused-node-check-key"
+guards:
+  - vam:crates/vam-cli/src/cmd/node.rs
+status: active

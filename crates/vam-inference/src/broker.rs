@@ -86,6 +86,37 @@ pub struct CompletionExtras {
     pub review: Option<String>,
 }
 
+/// The adapter note of a main call's prompt size (HH-R99): `prompt_bytes:<system>,<tools>,<history>`,
+/// the bytes of the system messages, of the tool definitions (name, description and input
+/// schema) and of every other message (text and tool-call names and arguments), as the request
+/// reaches the provider adapter.
+pub fn prompt_bytes_note(
+    messages: &[vam_spec::v1::ChatMessage],
+    tools: &[vam_spec::v1::ToolSpec],
+) -> String {
+    let (mut system, mut history) = (0usize, 0usize);
+    for m in messages {
+        let calls: usize = m
+            .tool_calls
+            .iter()
+            .map(|c| c.name.len() + c.arguments.len())
+            .sum();
+        if m.role == "system" {
+            system += m.content.len() + calls;
+        } else {
+            history += m.content.len() + calls;
+        }
+    }
+    let tools: usize = tools
+        .iter()
+        .map(|t| t.name.len() + t.description.len() + t.input_schema_json.len())
+        .sum();
+    format!("{PROMPT_BYTES_NOTE}{system},{tools},{history}")
+}
+
+/// The prefix of the prompt size note on `inference.completed` (HH-R99).
+pub const PROMPT_BYTES_NOTE: &str = "prompt_bytes:";
+
 /// Called on a session's first spend-budget refusal (`check_preflight`); the host records
 /// `budget.hit` for the run bound to the session. Called again on later refusals: the host
 /// keeps it idempotent.
@@ -114,6 +145,8 @@ struct HostWire {
     replies: Arc<Mutex<ReplyStore>>,
     /// The host plan note (LV2).
     ledger_note: Option<LedgerNoteSource>,
+    /// Token ceilings (HH7).
+    spend: Option<crate::spend_limit::SpendLimit>,
 }
 
 /// A request as it goes to the provider: after the host's tool intersect, with
@@ -197,6 +230,12 @@ pub trait ExchangeObserver: Send + Sync {
 /// Prefix of the message the guest sees when the provider says the prompt does
 /// not fit the model's window. The guest compacts once and retries once.
 pub const CONTEXT_TOO_LONG: &str = "context_too_long";
+
+/// Prefix of the error a reply cut off at the output limit while writing a call gets
+/// (HH-R125). The providers send it as an error chunk after the usage; it is passed on as is,
+/// never moves the request to a fallback model (only an `Err` before the first byte does), and
+/// ends the exchange as an abort while the usage still counts.
+pub use vam_spec::call_check::OUTPUT_TRUNCATED;
 
 /// Most reasoning text the broker holds per reply: enough for `keep` to send back and for
 /// the markup count. The size recorded is the true size.
@@ -828,6 +867,12 @@ impl InferenceBrokerServer {
         self
     }
 
+    /// Checks the run's token ceilings before each call (HH7, HH-R73..R77).
+    pub fn with_spend_limit(mut self, host: Arc<dyn crate::spend_limit::SpendLimitHost>) -> Self {
+        self.host_wire.spend = Some(crate::spend_limit::SpendLimit::new(host));
+        self
+    }
+
     /// Where the host plan note comes from (ledger views LV2). Set by `vamd` per session; the
     /// note is added to main requests after the observer has seen them, so it is never recorded.
     pub fn with_ledger_note_source(mut self, source: LedgerNoteSource) -> Self {
@@ -1071,6 +1116,25 @@ impl InferenceBrokerServer {
             )
             .await;
             return Ok(());
+        }
+
+        // 2a. The run's token ceiling (HH-R73): a run at or over it gets no more calls; nothing is
+        // resolved, sent or charged. A call already being served finishes.
+        let spend = host_wire.spend.clone();
+        let ceilings = spend.as_ref().and_then(|s| s.ceilings());
+        if let (Some(limit), Some(c)) = (&spend, &ceilings) {
+            if let Some(refusal) = limit.check_run(c) {
+                let details = limit.host().refused(&refusal);
+                Self::send_error_with_details(
+                    correlation_id,
+                    VamErrorCode::ResourceExhausted,
+                    &refusal.message(),
+                    details,
+                    &tx,
+                )
+                .await;
+                return Ok(());
+            }
         }
 
         // 2b. The run's model, decided by the host (judge-advisor JA1): a request naming another
@@ -1464,6 +1528,32 @@ impl InferenceBrokerServer {
             .await;
             return Ok(());
         }
+        // A job step the host recognised, by the step id in its hint (LV-R22): at or over the
+        // step's token ceiling it is refused before the provider is called (HH-R77), and the
+        // guest's failed-job path ends job mode.
+        let job_step: Option<String> = (host_lane == ExchangeLane::Job).then(|| {
+            req.context_hint
+                .as_ref()
+                .map(|h| h.reason.clone())
+                .unwrap_or_default()
+        });
+        if let (Some(limit), Some(c), Some(step)) = (&spend, &ceilings, &job_step) {
+            if let Some(refusal) = limit.check_step(c, step) {
+                let details = limit.host().refused(&refusal);
+                if let Some(observer) = &observer {
+                    observer.on_abort(exchange_id);
+                }
+                Self::send_error_with_details(
+                    correlation_id,
+                    VamErrorCode::ResourceExhausted,
+                    &refusal.message(),
+                    details,
+                    &tx,
+                )
+                .await;
+                return Ok(());
+            }
+        }
         // An advisor or judge call is served only when the host itself recognised it (JA-R17,
         // JA-R24); with no observer nothing is recognised.
         if let Some(lane) = side_lane {
@@ -1692,6 +1782,7 @@ impl InferenceBrokerServer {
 
         let mut wire = build_wire(&entry, &req);
         let mut rx;
+        let mut prompt_note: Option<String> = None;
         let mut pending;
         if let Some((h_entry, h_wire, h_rx, first)) = helper_stream {
             entry = h_entry;
@@ -1709,6 +1800,11 @@ impl InferenceBrokerServer {
                 .filter(|hook| side_entry.is_none() && hook.current().is_none())
                 .and_then(|hook| (hook.source)());
             let retry_req = fallback_plan.as_ref().map(|_| req.clone());
+            // Prompt size by part, on main calls only (HH-R99): side lanes, summaries, notes
+            // and job steps are not the prompt the trim target is about.
+            if side_lane.is_none() && host_lane == ExchangeLane::Main {
+                prompt_note = Some(prompt_bytes_note(&req.messages, &req.tools));
+            }
             rx = match provider
                 .infer_with(req, entry.clone(), api_key, &plan, &wire)
                 .await
@@ -1912,6 +2008,17 @@ impl InferenceBrokerServer {
             }
         }
 
+        // The call was served: its tokens go to the run's kept count and its job step (HH-R75,
+        // HH-R77), before the guest can send the next request.
+        if let (Some(limit), Some(c), Some(usage)) = (&spend, &ceilings, last_usage.as_ref()) {
+            limit.served(
+                &c.run_id,
+                job_step.as_deref(),
+                u64::try_from(usage.prompt_tokens.max(0)).unwrap_or(0)
+                    + u64::try_from(usage.completion_tokens.max(0)).unwrap_or(0),
+            );
+        }
+
         // The observer has the complete response before the guest can see the
         // stream end (decide, persist, act). A stream that carried an error is
         // not a response.
@@ -1998,6 +2105,8 @@ impl InferenceBrokerServer {
                 store.remember(&accumulated_assistant, &calls, &reasoning_text);
             }
         }
+        // Last, so the adapter's own notes keep their places (HH-R99).
+        notes.extend(prompt_note);
         let extras = CompletionExtras {
             // Set only when the model returned reasoning; events of non-thinking
             // runs stay as they were.
@@ -2054,6 +2163,17 @@ impl InferenceBrokerServer {
         message: &str,
         tx: &mpsc::Sender<Frame>,
     ) {
+        Self::send_error_with_details(correlation_id, code, message, vec![], tx).await;
+    }
+
+    /// An error chunk that also carries details (a typed denial, HH-R73).
+    async fn send_error_with_details(
+        correlation_id: u32,
+        code: VamErrorCode,
+        message: &str,
+        details: Vec<prost_types::Any>,
+        tx: &mpsc::Sender<Frame>,
+    ) {
         let err_chunk = InferenceResponseChunk {
             delta: String::new(),
             tool_calls: vec![],
@@ -2062,7 +2182,7 @@ impl InferenceBrokerServer {
                 code: code as i32,
                 message: message.to_string(),
                 retryable: false,
-                details: vec![],
+                details,
             }),
             ..Default::default()
         };
@@ -3205,12 +3325,64 @@ data: [DONE]\n\n";
         );
     }
 
+    /// The extras without the prompt size note every main call carries (HH-R99).
+    fn without_prompt_note(mut e: CompletionExtras) -> CompletionExtras {
+        e.adapter_notes
+            .retain(|n| !n.starts_with(PROMPT_BYTES_NOTE));
+        e
+    }
+
+    #[test]
+    fn prompt_bytes_note_splits_system_tools_and_history() {
+        let mut sys = user("You are a tester.");
+        sys.role = "system".into();
+        let mut call = user("");
+        call.role = "assistant".into();
+        call.tool_calls = vec![vam_spec::v1::ToolCall {
+            id: "c1".into(),
+            name: "read_file".into(),
+            arguments: "{\"path\":\"a\"}".into(),
+        }];
+        let tool = vam_spec::v1::ToolSpec {
+            name: "read_file".into(),
+            description: "Reads".into(),
+            input_schema_json: "{}".into(),
+            ..Default::default()
+        };
+        let note = prompt_bytes_note(&[sys, user("hi"), call], &[tool]);
+        // system 17; tools 9 + 5 + 2; history 2 + (9 + 12).
+        assert_eq!(note, "prompt_bytes:17,16,23");
+    }
+
+    #[tokio::test]
+    async fn main_call_notes_prompt_bytes_by_part() {
+        let (port, _bodies) = serve_replies(vec![sse("", "ok", None)]).await;
+        let mut rig = rig(think_entry(port, true), "drop").await;
+        rig.ask(vec![user("hello")], &["read_file"]).await;
+        let notes = rig.extras.lock().unwrap()[0].adapter_notes.clone();
+        let prompt: Vec<&String> = notes
+            .iter()
+            .filter(|n| n.starts_with(PROMPT_BYTES_NOTE))
+            .collect();
+        assert_eq!(prompt.len(), 1, "{notes:?}");
+        let parts: Vec<u64> = prompt[0][PROMPT_BYTES_NOTE.len()..]
+            .split(',')
+            .map(|p| p.parse().unwrap())
+            .collect();
+        assert_eq!(parts.len(), 3);
+        assert!(parts[1] > 0, "the offered tool counts: {notes:?}");
+        assert_eq!(parts[2], 5, "history is the user's hello: {notes:?}");
+    }
+
     #[tokio::test]
     async fn a_reply_without_reasoning_and_default_options_adds_nothing() {
         let (port, mut bodies) = serve_replies(vec![sse("", "ok", None)]).await;
         let mut rig = rig(think_entry(port, true), "drop").await;
         rig.ask(vec![user("hi")], &[]).await;
-        assert_eq!(rig.extras.lock().unwrap()[0], CompletionExtras::default());
+        let got = rig.extras.lock().unwrap()[0].clone();
+        // The one note every main call carries is its prompt size (HH-R99).
+        assert_eq!(got.adapter_notes, vec!["prompt_bytes:0,0,2".to_string()]);
+        assert_eq!(without_prompt_note(got), CompletionExtras::default());
         let body = bodies.recv().await.unwrap();
         for key in ["tool_choice", "enable_thinking", "reasoning_effort"] {
             assert!(body.get(key).is_none(), "{key}");
@@ -3273,7 +3445,7 @@ data: [DONE]\n\n";
         let body = bodies.recv().await.unwrap();
         assert!(body["messages"][1].get("reasoning_content").is_none());
         assert_eq!(
-            rig.extras.lock().unwrap()[2].adapter_notes,
+            without_prompt_note(rig.extras.lock().unwrap()[2].clone()).adapter_notes,
             vec!["reasoning_missing:1".to_string()]
         );
     }
@@ -3316,7 +3488,7 @@ data: [DONE]\n\n";
             rig.ask(vec![user("hi")], &["read_file"]).await;
             let body = bodies.recv().await.unwrap();
             assert_eq!(body.get("tool_choice").is_some(), want_sent);
-            let notes = rig.extras.lock().unwrap()[0].adapter_notes.clone();
+            let notes = without_prompt_note(rig.extras.lock().unwrap()[0].clone()).adapter_notes;
             assert_eq!(notes.is_empty(), want_sent, "{notes:?}");
         }
     }
@@ -3461,6 +3633,16 @@ data: [DONE]\n\n";
         plan: Option<FallbackPlan>,
         requests: usize,
     ) -> Vec<Outcome> {
+        fallback_run_observed(first_reply, plan, requests, None).await
+    }
+
+    /// As [`fallback_run`], with an exchange observer.
+    async fn fallback_run_observed(
+        first_reply: &str,
+        plan: Option<FallbackPlan>,
+        requests: usize,
+        observer: Option<Arc<Recording>>,
+    ) -> Vec<Outcome> {
         let dir = tempdir().unwrap();
         let sock_path = dir.path().join("fb.sock");
         let listener = UnixListener::bind(&sock_path).unwrap();
@@ -3471,6 +3653,9 @@ data: [DONE]\n\n";
             Arc::new(SimpleSecretLookup::new()),
         )
         .with_mock_scripts(fallback_scripts(first_reply));
+        if let Some(observer) = observer {
+            server = server.with_exchange_observer(observer);
+        }
         if plan.is_some() {
             let seen = switches.clone();
             server = server.with_fallback(
@@ -3583,6 +3768,28 @@ data: [DONE]\n\n";
             );
             assert!(out[0].text.is_empty());
         }
+    }
+
+    /// HH-R125: a reply cut off at the output limit never moves to a fallback model, ends the
+    /// exchange as an abort, and its usage still reaches the guest before the error.
+    #[tokio::test]
+    async fn a_cut_off_reply_does_not_fall_back_and_aborts_the_exchange() {
+        let observer = Arc::new(Recording::default());
+        let out = fallback_run_observed(
+            r#"{"toolCall": {"name": "write_file", "args": {"path": "a"}, "unoffered": true}, "stop": "length"}"#,
+            Some(allowlist_plan()),
+            1,
+            Some(observer.clone()),
+        )
+        .await;
+        let error = out[0].error.as_ref().expect("the cut-off error");
+        assert!(error.message.starts_with("output_truncated: "), "{error:?}");
+        assert!(error.message.contains("write_file"));
+        assert_eq!(error.code, VamErrorCode::OutOfRange as i32);
+        assert!(out[0].switches.is_empty(), "no fallback");
+        assert!(!out[0].text.contains("from the second"));
+        let events = observer.events.lock().unwrap().clone();
+        assert_eq!(events, ["request", "abort"], "{events:?}");
     }
 
     #[tokio::test]

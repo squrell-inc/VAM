@@ -196,7 +196,7 @@ pub fn record_usage(
                 cost_micro: cost_micro(n, record.price_input_micro),
                 cache_read_tokens: 0,
                 cache_write_tokens: 0,
-                role: "main",
+                role: crate::run_facts::ROLE_EMBEDDING,
                 review: None,
                 cache_reported: false,
             },
@@ -211,7 +211,7 @@ pub fn record_usage(
                 cost_micro: 0,
                 cache_read_tokens: 0,
                 cache_write_tokens: 0,
-                role: "main",
+                role: crate::run_facts::ROLE_EMBEDDING,
                 review: None,
                 cache_reported: false,
             },
@@ -547,6 +547,51 @@ mod tests {
         absorb_usage(&store, &manifest(Some("emb")), "run-4", &mut out);
         assert_eq!(rows(&store, "run-4")[0].3, 0);
         assert_eq!(rows(&store, "run-4")[0].4, "");
+    }
+
+    #[test]
+    fn embedding_rows_have_their_own_role_and_never_count_toward_the_ceiling() {
+        // HH-R74: priced and unpriced embedding usage alike is role `embedding`; the run's
+        // ceiling total counts only the other rows.
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        put(&store, record("emb", "openai", true, 20_000));
+        let mut out = Some(output_with(vec![entry(num(1500.0))]));
+        absorb_usage(&store, &manifest(Some("emb")), "run-5", &mut out);
+        let mut out = Some(output_with(vec![entry(num(700.0))]));
+        absorb_usage(&store, &manifest(Some("gone")), "run-5", &mut out);
+        let roles: Vec<String> = {
+            let connection = store.connection.lock().unwrap();
+            let mut stmt = connection
+                .prepare("SELECT role FROM run_models WHERE run_id = 'run-5'")
+                .unwrap();
+            stmt.query_map([], |r| r.get(0))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect()
+        };
+        assert_eq!(
+            roles,
+            vec!["embedding".to_string(), "embedding".to_string()]
+        );
+        assert_eq!(store.run_ceiling_tokens("run-5").unwrap(), 0);
+        store
+            .record_model_usage(&ModelUsage {
+                run_id: "run-5",
+                model_id: "",
+                model: "main-model",
+                provider: "mock",
+                endpoint_host: "",
+                prompt_tokens: 900,
+                completion_tokens: 100,
+                cost_micro: 0,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+                role: "main",
+                review: None,
+                cache_reported: false,
+            })
+            .unwrap();
+        assert_eq!(store.run_ceiling_tokens("run-5").unwrap(), 1000);
     }
 
     #[test]
