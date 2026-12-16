@@ -192,6 +192,22 @@ pub(crate) fn request_thread_version(
     at(&latest).then_some(latest)
 }
 
+/// True when a run in a request thread names a released version newer than the Space's pin: a
+/// message queued to a lifted run carries that version. It goes back to the pin before the pin
+/// check, so the queued start never fails on it, and is lifted again only while AC-R303 holds.
+pub(crate) fn carries_a_lift(
+    bound: Option<&vam_storage::WorkspaceAgentVersion>,
+    requested: Option<&vam_spec::v1::Version>,
+) -> bool {
+    match (bound, requested) {
+        (Some(bound), Some(v)) => {
+            let v = vam_storage::WorkspaceAgentVersion::from_spec(v);
+            !v.is_draft() && crate::space_upgrade::is_newer(&v, bound)
+        }
+        _ => false,
+    }
+}
+
 /// Catalog entry: a host tool that ends another person's request (PA-R202 shape).
 pub fn catalog_entry(tool: Tool) -> ToolCatalogEntry {
     ToolCatalogEntry {
@@ -929,6 +945,53 @@ mod tests {
             crate::requests::end_request_in(&store, &request_id, end(), Some(&next.thread_id))
                 .unwrap();
         assert!(matches!(now, crate::requests::Ended::Now(_)));
+    }
+
+    #[test]
+    fn a_queued_message_after_the_request_ends_starts_on_the_space_pin() {
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        release(&store, (1, 2, 0), false);
+        release(&store, (1, 3, 0), true);
+        let (request_id, space, thread) = seed_request_to(&store, "bob", PA);
+        let row = thread_of(&store, "bob", &space, &thread);
+        let pin = vam_storage::WorkspaceAgentVersion::from_spec(&version(1, 2, 0));
+        // The first run is lifted; a message queued to it carries 1.3.0.
+        let queued =
+            request_thread_version(&store, "bob", &row, PA, &version(1, 2, 0), false).unwrap();
+        // The request ends before the queued start.
+        crate::requests::end_request(&store, &request_id, crate::requests::End::Closed).unwrap();
+        // The carried version goes back to the pin, and no lift applies any more.
+        assert!(carries_a_lift(Some(&pin), Some(&queued)));
+        let mut spec = vam_spec::v1::RunSpec {
+            agent_ref: Some(vam_spec::v1::ResourceRef {
+                version: None,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let meta = vam_storage::WorkspaceMeta {
+            workspace_id: space.clone(),
+            spec_version: String::new(),
+            created_at: 0,
+            agent_urn: Some(PA.into()),
+            agent_digest: None,
+            agent_version: Some(pin.clone()),
+        };
+        crate::catalog_resolve::apply_workspace_version_pin(&mut spec, Some(&meta), &space)
+            .unwrap();
+        let started = spec.agent_ref.unwrap().version.unwrap();
+        assert_eq!(started, version(1, 2, 0));
+        assert_eq!(
+            request_thread_version(&store, "bob", &row, PA, &started, false),
+            None
+        );
+        // Not a lift: the pin itself, an older release, a draft, or no pin.
+        assert!(!carries_a_lift(Some(&pin), Some(&version(1, 2, 0))));
+        assert!(!carries_a_lift(Some(&pin), Some(&version(1, 1, 0))));
+        let mut draft = version(1, 3, 0);
+        draft.prerelease = "draft".into();
+        assert!(!carries_a_lift(Some(&pin), Some(&draft)));
+        assert!(!carries_a_lift(None, Some(&queued)));
     }
 
     #[test]

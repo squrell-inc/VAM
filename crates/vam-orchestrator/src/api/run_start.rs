@@ -642,20 +642,18 @@ pub async fn start_run(
             )
         })
     };
-    // A queued message keeps the version its run was lifted to (AC-R303): while that lift still
-    // holds, the version goes back to the Space's pin here and is lifted again below.
-    if lifts {
+    // A message queued to a lifted run carries the lifted version (AC-R303). In a request thread
+    // a version newer than the Space's pin goes back to the pin here, whether or not the request
+    // is still open, and is lifted again below only while the lift still holds.
+    if lifts && place.thread.origin_request_id.is_some() {
         let bound = workspace_meta
             .as_ref()
             .and_then(|m| m.agent_version.as_ref());
-        let lifted_again = match (bound, spec.agent_ref.as_ref()) {
-            (Some(bound), Some(agent_ref)) => agent_ref.version.as_ref().is_some_and(|v| {
-                !bound.matches(&vam_storage::WorkspaceAgentVersion::from_spec(v))
-                    && lift(&bound.to_spec()).as_ref() == Some(v)
-            }),
-            _ => false,
-        };
-        if lifted_again {
+        let lifted_before = crate::request_reply::carries_a_lift(
+            bound,
+            spec.agent_ref.as_ref().and_then(|r| r.version.as_ref()),
+        );
+        if lifted_before {
             if let Some(agent_ref) = spec.agent_ref.as_mut() {
                 agent_ref.version = None;
                 agent_ref.digest = None;
