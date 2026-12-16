@@ -54,42 +54,42 @@ the body in place and keeps the screen, scroll and focus. The app starts using b
 **PL-R1** WHEN `POST /v1/pages/{pageId}/calls` answers 200 `status: ok` to a first call (not a replay) THE SYSTEM SHALL add `page {version, clean}`, where `version` is the page version the call ran against and `clean` has the same shape as `version.clean` on the owner's `GET /v1/pages/{id}` (`format`, `title`, `lang`, `css`, `body`, `assets`, `fonts`, `actions`, `warnings`).
 Proves: an-app-call-answer-carries-the-new-page (version, body and every `clean` field present)
 Contract: openapi `AppCallResult.page`
-Status: pending
+Status: met
 
 **PL-R2** WHEN the handler returned `state` THE SYSTEM SHALL draw `page` with that state as the live call state (not the stored newest call state).
 Proves: an-app-call-answer-carries-the-new-page (the body shows the new count)
-Status: pending
+Status: met
 
 **PL-R17** WHEN the handler returned no `state` THE SYSTEM SHALL draw `page` with the data a page open would use at that moment (AP-R35).
 Proves: Unproven (unit test: vam-orchestrator page_calls draws with the page-open data when the call returned no state)
-Status: pending
+Status: met
 
 **PL-R3** WHEN `page` is drawn THE SYSTEM SHALL draw it only after the Space's turn is released.
 Proves: Unproven (unit test: vam-orchestrator page_calls, a second call takes the Space's turn while the first call's page is being drawn)
-Status: pending
+Status: met
 
 **PL-R18** WHEN `page` is drawn THE SYSTEM SHALL use the same drawing, cleaner and node theme as the owner's page open.
 Proves: an-app-call-answer-carries-the-new-page (`page.clean` equals the `version.clean` of a page open made right after the call)
-Status: pending
+Status: met
 
 **PL-R4** WHEN a call repeats an `Idempotency-Key` and gets the stored answer THE SYSTEM SHALL answer without `page` (the draw runs only on the first-call path of `app_call::handle`, never on its replay path).
 Proves: an-app-call-answer-carries-the-new-page
 Contract: openapi `AppCallResult.page`
-Status: pending
+Status: met
 
 **PL-R5** WHEN a call does not answer `status: ok` (any 4xx or 5xx, a handler error included) THE SYSTEM SHALL answer exactly as today, with no `page`.
 Proves: an-app-call-answer-carries-the-new-page (the `fail` step)
-Status: pending
+Status: met
 
 **PL-R6** WHEN drawing fails, takes over 5 s, finds the page deleted, or gives a `clean` page over 1 MiB (1,048,576 bytes of serialized JSON) THE SYSTEM SHALL answer the call 200 `status: ok` without `page` and write a warning to vamd's log.
 Proves: Unproven (unit tests: vam-orchestrator page_calls answers without page when the draw fails, times out, or is over 1 MiB)
-Status: pending
+Status: met
 
 **PL-R7** THE SYSTEM SHALL describe `page` in `docs/api/openapi.yaml` as an optional `AppCallResult` field with the absence cases of PL-R4 to PL-R6, and carry it in the regenerated SDK types (`sdk/typescript/src/generated/openapi.d.ts`).
 Note: the SDK regeneration is not named in the design; it follows from the SDK's `check:gen` rule.
 Proves: Unproven (CI: docs build and the SDK `check:gen` step)
 Contract: openapi `AppCallResult.page`
-Status: pending
+Status: met
 
 ### Bridge schema
 
