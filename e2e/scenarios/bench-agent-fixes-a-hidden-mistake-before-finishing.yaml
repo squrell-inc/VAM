@@ -1,0 +1,33 @@
+id: bench-agent-fixes-a-hidden-mistake-before-finishing
+title: An easy-to-miss detail in the task makes the obvious answer wrong, and the final file holds the right one
+description: >
+  Harder benchmark task hh9-finish-check (task set 0.7.0). The message gives three prices in cents and
+  says, in passing, that the plum price is for a pack of twelve. The obvious total of one of each is
+  455; the right one is 235. The trial passes only if the run succeeds and total.txt finally holds
+  exactly 235, whatever was written first. The mock writes 455, then corrects it to 235.
+tags: [chat]
+needs: process
+model:
+  task: hh9-finish-check
+  version: 0.7.0
+  k: 5
+given:
+  - org-admin
+  - agent-with-file-tools
+when:
+  - chat: "e2e-step:total Prices in cents: apple 120, pear 95, plum 240 (the plum price is for a pack of twelve plums). Write total.txt in the workspace holding only the total cost in cents of one apple, one pear and one plum, as a whole number. Check your answer before you finish."
+then:
+  - expect: { run: succeeded }
+  - expect: { file: { path: total.txt, equals: "235" } }
+guards:
+  - vam:crates/vam-runtime/src/agent.rs
+mock:
+  - when: { step: total, toolName: write_file, afterTool: read_file }
+    reply: { text: "Corrected: a plum costs 20, so the total is 235." }
+  - when: { step: total, toolName: read_file }
+    reply: { toolCall: { name: write_file, args: { path: total.txt, content: "235" } } }
+  - when: { step: total, toolName: write_file }
+    reply: { toolCall: { name: read_file, args: { path: total.txt } } }
+  - when: { step: total, stepStart: true }
+    reply: { toolCall: { name: write_file, args: { path: total.txt, content: "455" } } }
+status: active

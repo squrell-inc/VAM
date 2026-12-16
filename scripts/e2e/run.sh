@@ -3,7 +3,7 @@
 #   scripts/e2e/run.sh --all | --smoke | --scenarios a,b | --tags chat [--budget 15m] [--out DIR] [--keep]
 #   scripts/e2e/run.sh --firecracker [--out DIR] [--keep]
 #   scripts/e2e/run.sh --bench --mock [-k N]   # the `model` scenarios k times on the mock; writes bench-results.json (never publishable)
-#   scripts/e2e/run.sh --bench ... [--profile NAME] [--max-usd N]   # a harness profile for every trial; stop starting trials past N USD (e2e/README.md)
+#   scripts/e2e/run.sh --bench ... [--profile NAME] [--max-usd N] [--grid a,b]   # a harness profile for every trial; stop starting trials past N USD; one switch flipped per grid name (e2e/README.md)
 # Set VAM_E2E_SKIP_BUILD=1 to skip the build (then VAM_E2E_VAMD and VAMD_PROCESS_GUEST_BIN
 # must name the process-mode vamd and guest; VAM_E2E_CLI the `vam` for verify-receipt steps). See e2e/README.md.
 #

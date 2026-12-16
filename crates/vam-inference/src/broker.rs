@@ -86,6 +86,37 @@ pub struct CompletionExtras {
     pub review: Option<String>,
 }
 
+/// The adapter note of a main call's prompt size (HH-R99): `prompt_bytes:<system>,<tools>,<history>`,
+/// the bytes of the system messages, of the tool definitions (name, description and input
+/// schema) and of every other message (text and tool-call names and arguments), as the request
+/// reaches the provider adapter.
+pub fn prompt_bytes_note(
+    messages: &[vam_spec::v1::ChatMessage],
+    tools: &[vam_spec::v1::ToolSpec],
+) -> String {
+    let (mut system, mut history) = (0usize, 0usize);
+    for m in messages {
+        let calls: usize = m
+            .tool_calls
+            .iter()
+            .map(|c| c.name.len() + c.arguments.len())
+            .sum();
+        if m.role == "system" {
+            system += m.content.len() + calls;
+        } else {
+            history += m.content.len() + calls;
+        }
+    }
+    let tools: usize = tools
+        .iter()
+        .map(|t| t.name.len() + t.description.len() + t.input_schema_json.len())
+        .sum();
+    format!("{PROMPT_BYTES_NOTE}{system},{tools},{history}")
+}
+
+/// The prefix of the prompt size note on `inference.completed` (HH-R99).
+pub const PROMPT_BYTES_NOTE: &str = "prompt_bytes:";
+
 /// Called on a session's first spend-budget refusal (`check_preflight`); the host records
 /// `budget.hit` for the run bound to the session. Called again on later refusals: the host
 /// keeps it idempotent.
@@ -1751,6 +1782,7 @@ impl InferenceBrokerServer {
 
         let mut wire = build_wire(&entry, &req);
         let mut rx;
+        let mut prompt_note: Option<String> = None;
         let mut pending;
         if let Some((h_entry, h_wire, h_rx, first)) = helper_stream {
             entry = h_entry;
@@ -1768,6 +1800,11 @@ impl InferenceBrokerServer {
                 .filter(|hook| side_entry.is_none() && hook.current().is_none())
                 .and_then(|hook| (hook.source)());
             let retry_req = fallback_plan.as_ref().map(|_| req.clone());
+            // Prompt size by part, on main calls only (HH-R99): side lanes, summaries, notes
+            // and job steps are not the prompt the trim target is about.
+            if side_lane.is_none() && host_lane == ExchangeLane::Main {
+                prompt_note = Some(prompt_bytes_note(&req.messages, &req.tools));
+            }
             rx = match provider
                 .infer_with(req, entry.clone(), api_key, &plan, &wire)
                 .await
@@ -2068,6 +2105,8 @@ impl InferenceBrokerServer {
                 store.remember(&accumulated_assistant, &calls, &reasoning_text);
             }
         }
+        // Last, so the adapter's own notes keep their places (HH-R99).
+        notes.extend(prompt_note);
         let extras = CompletionExtras {
             // Set only when the model returned reasoning; events of non-thinking
             // runs stay as they were.
@@ -3286,12 +3325,64 @@ data: [DONE]\n\n";
         );
     }
 
+    /// The extras without the prompt size note every main call carries (HH-R99).
+    fn without_prompt_note(mut e: CompletionExtras) -> CompletionExtras {
+        e.adapter_notes
+            .retain(|n| !n.starts_with(PROMPT_BYTES_NOTE));
+        e
+    }
+
+    #[test]
+    fn prompt_bytes_note_splits_system_tools_and_history() {
+        let mut sys = user("You are a tester.");
+        sys.role = "system".into();
+        let mut call = user("");
+        call.role = "assistant".into();
+        call.tool_calls = vec![vam_spec::v1::ToolCall {
+            id: "c1".into(),
+            name: "read_file".into(),
+            arguments: "{\"path\":\"a\"}".into(),
+        }];
+        let tool = vam_spec::v1::ToolSpec {
+            name: "read_file".into(),
+            description: "Reads".into(),
+            input_schema_json: "{}".into(),
+            ..Default::default()
+        };
+        let note = prompt_bytes_note(&[sys, user("hi"), call], &[tool]);
+        // system 17; tools 9 + 5 + 2; history 2 + (9 + 12).
+        assert_eq!(note, "prompt_bytes:17,16,23");
+    }
+
+    #[tokio::test]
+    async fn main_call_notes_prompt_bytes_by_part() {
+        let (port, _bodies) = serve_replies(vec![sse("", "ok", None)]).await;
+        let mut rig = rig(think_entry(port, true), "drop").await;
+        rig.ask(vec![user("hello")], &["read_file"]).await;
+        let notes = rig.extras.lock().unwrap()[0].adapter_notes.clone();
+        let prompt: Vec<&String> = notes
+            .iter()
+            .filter(|n| n.starts_with(PROMPT_BYTES_NOTE))
+            .collect();
+        assert_eq!(prompt.len(), 1, "{notes:?}");
+        let parts: Vec<u64> = prompt[0][PROMPT_BYTES_NOTE.len()..]
+            .split(',')
+            .map(|p| p.parse().unwrap())
+            .collect();
+        assert_eq!(parts.len(), 3);
+        assert!(parts[1] > 0, "the offered tool counts: {notes:?}");
+        assert_eq!(parts[2], 5, "history is the user's hello: {notes:?}");
+    }
+
     #[tokio::test]
     async fn a_reply_without_reasoning_and_default_options_adds_nothing() {
         let (port, mut bodies) = serve_replies(vec![sse("", "ok", None)]).await;
         let mut rig = rig(think_entry(port, true), "drop").await;
         rig.ask(vec![user("hi")], &[]).await;
-        assert_eq!(rig.extras.lock().unwrap()[0], CompletionExtras::default());
+        let got = rig.extras.lock().unwrap()[0].clone();
+        // The one note every main call carries is its prompt size (HH-R99).
+        assert_eq!(got.adapter_notes, vec!["prompt_bytes:0,0,2".to_string()]);
+        assert_eq!(without_prompt_note(got), CompletionExtras::default());
         let body = bodies.recv().await.unwrap();
         for key in ["tool_choice", "enable_thinking", "reasoning_effort"] {
             assert!(body.get(key).is_none(), "{key}");
@@ -3354,7 +3445,7 @@ data: [DONE]\n\n";
         let body = bodies.recv().await.unwrap();
         assert!(body["messages"][1].get("reasoning_content").is_none());
         assert_eq!(
-            rig.extras.lock().unwrap()[2].adapter_notes,
+            without_prompt_note(rig.extras.lock().unwrap()[2].clone()).adapter_notes,
             vec!["reasoning_missing:1".to_string()]
         );
     }
@@ -3397,7 +3488,7 @@ data: [DONE]\n\n";
             rig.ask(vec![user("hi")], &["read_file"]).await;
             let body = bodies.recv().await.unwrap();
             assert_eq!(body.get("tool_choice").is_some(), want_sent);
-            let notes = rig.extras.lock().unwrap()[0].adapter_notes.clone();
+            let notes = without_prompt_note(rig.extras.lock().unwrap()[0].clone()).adapter_notes;
             assert_eq!(notes.is_empty(), want_sent, "{notes:?}");
         }
     }

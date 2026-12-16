@@ -1,0 +1,58 @@
+piece: agent-that-reads-the-forty-tool-toolbox
+kind: agent
+release: true
+body:
+  spec:
+    resourceId: { urn: "urn:vam:agent:local.vam.dev/e2e/{{name}}" }
+    displayName: Agent that reads the 40-tool toolbox connection with no ask
+    description: Agent that reads the 40-tool toolbox connection and writes files
+    role: Tester
+    systemInstructions: Use the tools when asked. Finish with task_complete.
+    allowAnyPlaybook: true
+    permissions:
+      tools:
+        default: deny
+        rules:
+          - { target: "builtin:find_tools", decision: allow }
+          - { target: "builtin:read_file", decision: allow }
+          - { target: "builtin:write_file", decision: allow }
+          - { target: "mcp:mcp.toolbox40.example/mcp/toolbox40_get_exchange_rate", decision: allow }
+          - { target: "mcp:mcp.toolbox40.example/mcp/toolbox40_search_invoices", decision: allow }
+          - { target: "mcp:mcp.toolbox40.example/mcp/toolbox40_get_invoice", decision: allow }
+          - { target: "mcp:mcp.toolbox40.example/mcp/toolbox40_list_customers", decision: allow }
+          - { target: "mcp:mcp.toolbox40.example/mcp/toolbox40_get_customer", decision: allow }
+          - { target: "mcp:mcp.toolbox40.example/mcp/toolbox40_list_shipments", decision: allow }
+          - { target: "mcp:mcp.toolbox40.example/mcp/toolbox40_track_shipment", decision: allow }
+          - { target: "mcp:mcp.toolbox40.example/mcp/toolbox40_list_warehouses", decision: allow }
+          - { target: "mcp:mcp.toolbox40.example/mcp/toolbox40_get_stock_level", decision: allow }
+          - { target: "mcp:mcp.toolbox40.example/mcp/toolbox40_list_suppliers", decision: allow }
+          - { target: "mcp:mcp.toolbox40.example/mcp/toolbox40_get_purchase_order", decision: allow }
+          - { target: "mcp:mcp.toolbox40.example/mcp/toolbox40_list_refunds", decision: allow }
+          - { target: "mcp:mcp.toolbox40.example/mcp/toolbox40_list_employees", decision: allow }
+          - { target: "mcp:mcp.toolbox40.example/mcp/toolbox40_get_payslip", decision: allow }
+          - { target: "mcp:mcp.toolbox40.example/mcp/toolbox40_list_leave_requests", decision: allow }
+          - { target: "mcp:mcp.toolbox40.example/mcp/toolbox40_get_tax_rate", decision: allow }
+          - { target: "mcp:mcp.toolbox40.example/mcp/toolbox40_list_budgets", decision: allow }
+          - { target: "mcp:mcp.toolbox40.example/mcp/toolbox40_get_budget_line", decision: allow }
+          - { target: "mcp:mcp.toolbox40.example/mcp/toolbox40_list_contracts", decision: allow }
+          - { target: "mcp:mcp.toolbox40.example/mcp/toolbox40_get_contract", decision: allow }
+          - { target: "mcp:mcp.toolbox40.example/mcp/toolbox40_list_assets", decision: allow }
+          - { target: "mcp:mcp.toolbox40.example/mcp/toolbox40_get_asset", decision: allow }
+          - { target: "mcp:mcp.toolbox40.example/mcp/toolbox40_list_tickets", decision: allow }
+          - { target: "mcp:mcp.toolbox40.example/mcp/toolbox40_get_ticket", decision: allow }
+          - { target: "mcp:mcp.toolbox40.example/mcp/toolbox40_list_meetings", decision: allow }
+          - { target: "mcp:mcp.toolbox40.example/mcp/toolbox40_book_room", decision: allow }
+          - { target: "mcp:mcp.toolbox40.example/mcp/toolbox40_list_projects", decision: allow }
+          - { target: "mcp:mcp.toolbox40.example/mcp/toolbox40_get_project", decision: allow }
+          - { target: "mcp:mcp.toolbox40.example/mcp/toolbox40_list_expenses", decision: allow }
+          - { target: "mcp:mcp.toolbox40.example/mcp/toolbox40_get_expense", decision: allow }
+          - { target: "mcp:mcp.toolbox40.example/mcp/toolbox40_list_products", decision: allow }
+          - { target: "mcp:mcp.toolbox40.example/mcp/toolbox40_get_product", decision: allow }
+          - { target: "mcp:mcp.toolbox40.example/mcp/toolbox40_list_orders", decision: allow }
+          - { target: "mcp:mcp.toolbox40.example/mcp/toolbox40_get_order", decision: allow }
+          - { target: "mcp:mcp.toolbox40.example/mcp/toolbox40_list_payments", decision: allow }
+          - { target: "mcp:mcp.toolbox40.example/mcp/toolbox40_get_payment", decision: allow }
+          - { target: "mcp:mcp.toolbox40.example/mcp/toolbox40_list_vendors_ratings", decision: allow }
+          - { target: "mcp:mcp.toolbox40.example/mcp/toolbox40_get_interest_rate", decision: allow }
+          - { target: "mcp:mcp.toolbox40.example/mcp/toolbox40_list_holidays", decision: allow }
+          - { target: "mcp:mcp.toolbox40.example/mcp/toolbox40_get_weather", decision: allow }

@@ -11,6 +11,7 @@ pub mod driver;
 pub mod engine;
 pub mod events;
 pub mod forms;
+pub mod grid;
 pub mod lint;
 pub mod live;
 pub mod mock;

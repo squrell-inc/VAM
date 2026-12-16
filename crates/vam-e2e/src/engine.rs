@@ -320,6 +320,11 @@ pub struct Engine {
     model: String,
     /// The harness profile every chat names (`inputs.harness.profile`); none means `base`.
     profile: Option<String>,
+    /// A `--grid` variant's one switch change (dotted switch, value), added to every chat's
+    /// harness unless the chat sets that switch itself (HH-R97).
+    grid: Option<(String, Value)>,
+    /// A chat of this scenario set the grid's switch itself, so its value won.
+    grid_pinned: bool,
     /// Real models the node allows besides `mock-model` (a bench selection).
     extra_models: Vec<String>,
     /// What `{{advisorModel}}` becomes in pieces and `set-node` steps (HH-R144): the live check's
@@ -380,6 +385,8 @@ impl Engine {
             node_mode: None,
             model: MOCK_MODEL.to_string(),
             profile: None,
+            grid: None,
+            grid_pinned: false,
             extra_models: Vec::new(),
             advisor_model: DEFAULT_ADVISOR_MODEL.to_string(),
             node_models_touched: false,
@@ -428,6 +435,17 @@ impl Engine {
     /// Names this harness profile in every run's `inputs.harness`.
     pub fn set_profile(&mut self, profile: &str) {
         self.profile = Some(profile.to_string());
+    }
+
+    /// Adds this grid change (dotted switch, value) to every chat's harness from the next
+    /// scenario on; `None` runs the control.
+    pub fn set_grid(&mut self, grid: Option<(String, Value)>) {
+        self.grid = grid;
+    }
+
+    /// Did a chat of the last scenario set the grid's switch itself (its own value won)?
+    pub fn grid_pinned(&self) -> bool {
+        self.grid_pinned
     }
 
     /// What `{{advisorModel}}` becomes (HH-R144).
@@ -617,6 +635,7 @@ impl Engine {
     }
 
     fn begin_inner(&mut self) {
+        self.grid_pinned = false;
         if self.node_models_touched {
             // A failure here shows at the scenario's first step as an env failure.
             let gateway = self.node_gateway_touched.then_some("vercel");
@@ -1812,7 +1831,12 @@ impl Engine {
             // A `create-space` step made a Space: a new thread goes into it.
             body["spec"]["spaceId"] = json!(space);
         }
-        put_harness(&mut body, c.harness(), self.profile.as_deref());
+        self.grid_pinned |= put_harness(
+            &mut body,
+            c.harness(),
+            self.profile.as_deref(),
+            self.grid.as_ref(),
+        );
         put_model(&mut body, c.model());
         self.start_and_wait(
             &alias,
@@ -1884,7 +1908,7 @@ impl Engine {
         // An App key may not send `inputs.harness` (AS-R32): only a step that names one sends
         // it, never the bench profile.
         if c.harness().is_some() {
-            put_harness(&mut body, c.harness(), None);
+            put_harness(&mut body, c.harness(), None, None);
         }
         put_model(&mut body, c.model());
         let budget = self.cfg.step_budget;
@@ -1958,7 +1982,12 @@ impl Engine {
             Some((&pb, &inputs)),
             sp.draft,
         );
-        put_harness(&mut body, sp.harness.as_ref(), self.profile.as_deref());
+        self.grid_pinned |= put_harness(
+            &mut body,
+            sp.harness.as_ref(),
+            self.profile.as_deref(),
+            self.grid.as_ref(),
+        );
         self.start_and_wait(
             &alias,
             sp.as_.as_deref(),
@@ -3307,19 +3336,35 @@ fn put_model(body: &mut Value, model: Option<&str>) {
     }
 }
 
-fn put_harness(body: &mut Value, harness: Option<&serde_yaml::Value>, profile: Option<&str>) {
+/// Writes the run's `inputs.harness`: the step's own harness, the run's profile and a grid
+/// variant's change. Returns `true` when the step sets the grid's switch itself (its value wins).
+fn put_harness(
+    body: &mut Value,
+    harness: Option<&serde_yaml::Value>,
+    profile: Option<&str>,
+    grid: Option<&(String, Value)>,
+) -> bool {
     let mut value = match harness {
         Some(h) => serde_json::to_value(h).unwrap_or(Value::Null),
-        None if profile.is_some() => json!({}),
-        None => return,
+        None if profile.is_some() || grid.is_some() => json!({}),
+        None => return false,
     };
     // The run's profile; a step that names its own keeps it.
     if let (Some(p), Some(o)) = (profile, value.as_object_mut()) {
         o.entry("profile").or_insert_with(|| json!(p));
     }
+    let mut pinned = false;
+    if let Some((path, v)) = grid {
+        if crate::grid::sets(&value, path) {
+            pinned = true;
+        } else {
+            crate::grid::put(&mut value, path, v);
+        }
+    }
     if let Some(inputs) = body["spec"]["inputs"].as_object_mut() {
         inputs.insert("harness".into(), value);
     }
+    pinned
 }
 
 /// The text a message part carries: text, tool-call arguments, and a tool
@@ -5211,11 +5256,11 @@ mod tests {
     fn harness_goes_into_the_run_inputs_and_is_absent_when_unset() {
         let base = json!({ "spec": { "inputs": { "prompt": "p", "model": "m" } } });
         let mut unset = base.clone();
-        put_harness(&mut unset, None, None);
+        put_harness(&mut unset, None, None, None);
         assert_eq!(unset, base);
         let h: serde_yaml::Value = serde_yaml::from_str("{ loop: { detect: true } }").unwrap();
         let mut set = base.clone();
-        put_harness(&mut set, Some(&h), None);
+        put_harness(&mut set, Some(&h), None, None);
         assert_eq!(
             set["spec"]["inputs"]["harness"],
             json!({ "loop": { "detect": true } })
@@ -5227,22 +5272,48 @@ mod tests {
     fn the_profile_is_sent_on_every_chat_beside_step_switches() {
         let base = json!({ "spec": { "inputs": { "prompt": "p" } } });
         let mut b = base.clone();
-        put_harness(&mut b, None, Some("open-small"));
+        put_harness(&mut b, None, Some("open-small"), None);
         assert_eq!(
             b["spec"]["inputs"]["harness"],
             json!({ "profile": "open-small" })
         );
         let h: serde_yaml::Value = serde_yaml::from_str("{ loop: { detect: true } }").unwrap();
         let mut b = base.clone();
-        put_harness(&mut b, Some(&h), Some("open-small"));
+        put_harness(&mut b, Some(&h), Some("open-small"), None);
         assert_eq!(
             b["spec"]["inputs"]["harness"],
             json!({ "loop": { "detect": true }, "profile": "open-small" })
         );
         let own: serde_yaml::Value = serde_yaml::from_str("{ profile: base }").unwrap();
         let mut b = base;
-        put_harness(&mut b, Some(&own), Some("open-small"));
+        put_harness(&mut b, Some(&own), Some("open-small"), None);
         assert_eq!(b["spec"]["inputs"]["harness"], json!({ "profile": "base" }));
+    }
+
+    #[test]
+    fn grid_scenario_switch_wins_and_marks_the_row() {
+        let base = json!({ "spec": { "inputs": {} } });
+        let g = ("loop.detect".to_string(), json!(false));
+        let mut b = base.clone();
+        assert!(!put_harness(&mut b, None, None, Some(&g)));
+        assert_eq!(
+            b["spec"]["inputs"]["harness"],
+            json!({ "loop": { "detect": false } })
+        );
+        let h: serde_yaml::Value = serde_yaml::from_str("{ loop: { jobMode: long } }").unwrap();
+        let mut b = base.clone();
+        assert!(!put_harness(&mut b, Some(&h), Some("base"), Some(&g)));
+        assert_eq!(
+            b["spec"]["inputs"]["harness"],
+            json!({ "loop": { "jobMode": "long", "detect": false }, "profile": "base" })
+        );
+        let own: serde_yaml::Value = serde_yaml::from_str("{ loop: { detect: true } }").unwrap();
+        let mut b = base;
+        assert!(put_harness(&mut b, Some(&own), None, Some(&g)));
+        assert_eq!(
+            b["spec"]["inputs"]["harness"],
+            json!({ "loop": { "detect": true } })
+        );
     }
 
     #[test]

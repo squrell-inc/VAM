@@ -179,6 +179,8 @@ pub struct BenchOpts {
     pub profile: Option<String>,
     /// Stop starting trials once the run's cost passes this many micro-USD.
     pub max_usd_micro: Option<i64>,
+    /// `--grid` names: each trial also runs once per name with that one switch changed.
+    pub grid: Vec<String>,
 }
 
 /// A profile name must be one `vam-spec` knows; refused before any trial (nothing is spent).
@@ -750,6 +752,9 @@ pub fn run(o: RunOpts) -> i32 {
                     if let Some(p) = &b.profile {
                         check_profile(p)?;
                     }
+                    if !b.grid.is_empty() {
+                        crate::grid::parse(&b.grid, b.profile.as_deref())?;
+                    }
                     let models = bench_models(b, o.firecracker)?;
                     let sets =
                         crate::bench::TaskSets::load(&o.root.join(crate::bench::TASK_SETS_FILE))?;
@@ -999,18 +1004,18 @@ pub fn run(o: RunOpts) -> i32 {
     let started = Instant::now();
     let started_at = format!("{:?}", std::time::SystemTime::now());
     let mut results: Vec<(&Scenario, ScenarioResult, Option<String>)> = Vec::new();
-    // One entry per run: each scenario once, or k trials per model under `--bench`.
-    let work: Vec<(&Scenario, Option<(String, u32)>)> = match (&o.bench, &bench_plan) {
-        (Some(b), Some((models, _))) => run_list
-            .iter()
-            .flat_map(|s| {
-                let k = b.k.or(s.model.as_ref().map(|m| m.k)).unwrap_or(1).max(1);
-                models
-                    .iter()
-                    .flat_map(move |m| (1..=k).map(move |n| (*s, Some((m.clone(), n)))))
-            })
-            .collect(),
-        _ => run_list.iter().map(|s| (*s, None)).collect(),
+    // One entry per run: each scenario once, or k trials per model under `--bench`. With
+    // `--grid`, each trial runs as the control and then once per grid name, so a cap stop leaves
+    // whole sets (HH-R97).
+    let grid: Vec<crate::grid::GridSwitch> = o
+        .bench
+        .as_ref()
+        .filter(|b| !b.grid.is_empty())
+        .and_then(|b| crate::grid::parse(&b.grid, b.profile.as_deref()).ok())
+        .unwrap_or_default();
+    let work: Vec<GridWork> = match (&o.bench, &bench_plan) {
+        (Some(b), Some((models, _))) => grid_work(&run_list, models, b.k, &grid),
+        _ => run_list.iter().map(|s| (*s, None, None)).collect(),
     };
     let cap = o.bench.as_ref().and_then(|b| b.max_usd_micro);
     let cap_catalog = vam_inference::ModelCatalog::new();
@@ -1018,12 +1023,19 @@ pub fn run(o: RunOpts) -> i32 {
     let mut stopped: Option<crate::bench::CapStop> = None;
     let mut trial_models: Vec<Option<String>> = Vec::new();
     let mut trial_ids: Vec<Option<(String, u32)>> = Vec::new();
-    for (s, trial) in &work {
+    let mut trial_variants: Vec<(Option<String>, bool)> = Vec::new();
+    for (s, trial, variant) in &work {
         let s: &&Scenario = s;
         let trial_model = trial.as_ref().map(|(m, _)| m.clone());
         trial_models.push(trial_model.clone());
         trial_ids.push(trial.clone());
-        engine.set_trial(&s.id, trial.as_ref().map(|(m, n)| (m.as_str(), *n)));
+        // A variant's trials get their own folder, brief and resource names.
+        let trial_id = match variant {
+            Some(g) => format!("{}--{}", s.id, g.name),
+            None => s.id.clone(),
+        };
+        engine.set_trial(&trial_id, trial.as_ref().map(|(m, n)| (m.as_str(), *n)));
+        engine.set_grid(variant.map(|g| (g.path.to_string(), g.value.clone())));
         engine.set_model(
             trial_model
                 .as_deref()
@@ -1055,7 +1067,7 @@ pub fn run(o: RunOpts) -> i32 {
             });
             let rel = match (trial, live_switch) {
                 (Some((m, n)), _) => {
-                    format!("briefs/{}.md", crate::report::trial_stem(&s.id, m, *n))
+                    format!("briefs/{}.md", crate::report::trial_stem(&trial_id, m, *n))
                 }
                 (None, Some(sw)) => format!("briefs/live-{sw}.md"),
                 (None, None) => format!("briefs/{}.md", s.id),
@@ -1069,7 +1081,7 @@ pub fn run(o: RunOpts) -> i32 {
             None
         };
         if let Some((m, n)) = trial {
-            let stem = crate::report::trial_stem(&s.id, m, *n);
+            let stem = crate::report::trial_stem(&trial_id, m, *n);
             if let Err(e) = crate::report::write_trial(&out, &stem, m, *n, &res) {
                 eprintln!("vam-e2e run --bench: trial folder {stem}: {e}");
             }
@@ -1096,6 +1108,9 @@ pub fn run(o: RunOpts) -> i32 {
                 }
             }
         }
+        let variant_name = (!grid.is_empty())
+            .then(|| variant.map_or(crate::grid::CONTROL, |g| g.name).to_string());
+        trial_variants.push((variant_name, engine.grid_pinned()));
         results.push((s, res, brief));
         if stopped.is_some() {
             break;
@@ -1177,7 +1192,8 @@ pub fn run(o: RunOpts) -> i32 {
         let trials: Vec<crate::bench::Trial> = results
             .iter()
             .zip(&trial_models)
-            .filter_map(|((s, r, _), model)| {
+            .zip(&trial_variants)
+            .filter_map(|(((s, r, _), model), (variant, pinned))| {
                 let m = s.model.as_ref()?;
                 Some(crate::bench::Trial {
                     task: m.task.clone(),
@@ -1187,6 +1203,8 @@ pub fn run(o: RunOpts) -> i32 {
                     timed_out: r.timed_out,
                     route: m.route.clone(),
                     measure: r.measure(&catalog),
+                    variant: variant.clone(),
+                    grid_pinned: *pinned,
                 })
             })
             .collect();
@@ -1212,6 +1230,13 @@ pub fn run(o: RunOpts) -> i32 {
                 asked: crate::bench::asked_harness(
                     o.bench.as_ref().and_then(|b| b.profile.as_deref()),
                 ),
+                asked_variants: grid
+                    .iter()
+                    .filter_map(|g| {
+                        let p = o.bench.as_ref().and_then(|b| b.profile.as_deref());
+                        Some((g.name.to_string(), crate::grid::asked(p, g)?))
+                    })
+                    .collect(),
             },
             &catalog,
         );
@@ -1268,6 +1293,35 @@ pub fn run(o: RunOpts) -> i32 {
         results.len(), t["pass"], t["fail"], t["redRightReason"], t["redWrongReason"], t["skipped"], out.display()
     );
     exit
+}
+
+/// One run of the work list: the scenario, its bench trial (model, n) and its grid variant.
+type GridWork<'a, 'g> = (
+    &'a Scenario,
+    Option<(String, u32)>,
+    Option<&'g crate::grid::GridSwitch>,
+);
+
+/// The bench work list: per scenario, model and trial, the control and then each grid variant.
+fn grid_work<'a, 'g>(
+    run_list: &[&'a Scenario],
+    models: &[String],
+    k_flag: Option<u32>,
+    grid: &'g [crate::grid::GridSwitch],
+) -> Vec<GridWork<'a, 'g>> {
+    let mut out = Vec::new();
+    for s in run_list {
+        let k = k_flag.or(s.model.as_ref().map(|m| m.k)).unwrap_or(1).max(1);
+        for m in models {
+            for n in 1..=k {
+                out.push((*s, Some((m.clone(), n)), None));
+                for g in grid {
+                    out.push((*s, Some((m.clone(), n)), Some(g)));
+                }
+            }
+        }
+    }
+    out
 }
 
 /// The live report rows, in list order: each run entry's result, with its recording written to
@@ -1397,6 +1451,62 @@ pub fn parse_budget(s: &str) -> Result<Duration, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn bench_scenario() -> Scenario {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../e2e/scenarios/bench-agent-stops-a-repeating-failure.yaml");
+        serde_yaml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn grid_runs_control_then_one_variant_per_name() {
+        let s = bench_scenario();
+        let grid = crate::grid::parse(&["loop-detect".into(), "judge".into()], None).unwrap();
+        let work = grid_work(&[&s], &["m".to_string()], Some(2), &grid);
+        let got: Vec<(u32, &str)> = work
+            .iter()
+            .map(|(_, t, v)| (t.as_ref().unwrap().1, v.map_or("control", |g| g.name)))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (1, "control"),
+                (1, "loop-detect"),
+                (1, "judge"),
+                (2, "control"),
+                (2, "loop-detect"),
+                (2, "judge")
+            ]
+        );
+        // No grid: one entry per trial, as before.
+        assert_eq!(grid_work(&[&s], &["m".to_string()], Some(2), &[]).len(), 2);
+    }
+
+    #[test]
+    fn grid_cost_cap_covers_every_variant() {
+        // Synthetic priced trials of 10 micro-USD under a 35 micro-USD cap: the run stops after
+        // the fourth trial, whatever its variant, and no variant ran without its control.
+        let s = bench_scenario();
+        let grid = crate::grid::parse(&["loop-detect".into(), "judge".into()], None).unwrap();
+        let work = grid_work(&[&s], &["m".to_string()], Some(2), &grid);
+        let (mut spent, mut ran) = (0i64, Vec::new());
+        for w in &work {
+            ran.push(w);
+            match crate::bench::cap_check(spent, Some(10), 35) {
+                Ok(t) => spent = t,
+                Err(stop) => {
+                    assert_eq!(stop.reason, "max-usd");
+                    break;
+                }
+            }
+        }
+        assert_eq!(ran.len(), 4);
+        for (i, (_, t, v)) in ran.iter().enumerate() {
+            if v.is_some() {
+                assert!(ran[..i].iter().any(|(_, ct, cv)| cv.is_none() && ct == t));
+            }
+        }
+    }
 
     #[test]
     fn budget_defaults_and_overrides() {

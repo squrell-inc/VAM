@@ -147,7 +147,8 @@ model is remembered for the life of the vamd process, and the note is `thinking_
 Notes on `inference.completed` (field `adapterNotes`): `reply_too_large` (the reply was over 64 KiB and not
 stored), `reasoning_missing:n` (n assistant messages were rebuilt because nothing was stored, for example after a
 vamd restart), `thinking_dropped:n`, `thinking_binding_downgraded`, `thinking_off_unsupported` and
-`effort_unsupported`. `reasoningMode` is `keep` on every such request, and `reasoningBytes` is the size of the stored
+`effort_unsupported`. Every main call (not an advisor, judge, summary, note or job step) also carries
+`prompt_bytes:<system>,<tools>,<history>`, last: the bytes of its system messages, tool definitions and other messages, for the benchmark's prompt size. `reasoningMode` is `keep` on every such request, and `reasoningBytes` is the size of the stored
 thinking blocks. `adapter.thinking: off` cannot be honoured on Claude 5.5 (the API refuses to disable thinking), so
 the request goes as normal and the note says so. `adapter.effort` `low`, `medium` and `high` go out as
 `output_config.effort`; `default` sends nothing and any other value is not sent (`effort_unsupported`). Gateway and

@@ -103,6 +103,11 @@ enum Cmd {
         /// cost is unknown stops the run too. A running trial is not killed.
         #[arg(long)]
         max_usd: Option<f64>,
+        /// With --bench: run each trial as the control and once per grid name with that one
+        /// switch changed (loop-detect, repair-budget, thinking-keep, tool-search,
+        /// capability-map, judge). Repeat or comma-separate. `--max-usd` covers the whole grid.
+        #[arg(long = "grid", value_delimiter = ',')]
+        grid: Vec<String>,
         /// The live check (HH8): run each entry of this list once (default
         /// `<root>/live-checks.yaml`), its switches merged into its scenario, and write
         /// `live-results.json`, `live-report.md` and `recorded/`. Takes --mock, or --real with
@@ -243,12 +248,17 @@ fn main() -> ExitCode {
             k,
             profile,
             max_usd,
+            grid,
             live,
             only,
             advisor_model,
             live_version,
         } => {
             if let Some(file) = live {
+                if !grid.is_empty() {
+                    eprintln!("vam-e2e run --live: --grid is not for the live check");
+                    return ExitCode::from(2);
+                }
                 if let Err(e) = vam_e2e::live::refuse_combos(&vam_e2e::live::Combos {
                     bench,
                     smoke,
@@ -336,9 +346,10 @@ fn main() -> ExitCode {
                 || k.is_some()
                 || task_set_version.is_some()
                 || profile.is_some()
-                || max_usd.is_some();
+                || max_usd.is_some()
+                || !grid.is_empty();
             if flags && !bench {
-                eprintln!("vam-e2e run: --mock, --real, --model, --provider, --recorded, --task-set-version, --profile, --max-usd and -k need --bench");
+                eprintln!("vam-e2e run: --mock, --real, --model, --provider, --recorded, --task-set-version, --profile, --max-usd, --grid and -k need --bench");
                 return ExitCode::from(2);
             }
             let max_usd_micro = match max_usd.map(vam_e2e::bench::parse_max_usd).transpose() {
@@ -358,6 +369,7 @@ fn main() -> ExitCode {
                 k,
                 profile,
                 max_usd_micro,
+                grid,
             });
             let budget = match vam_e2e::run_cmd::parse_budget(&budget) {
                 Ok(b) => b,
