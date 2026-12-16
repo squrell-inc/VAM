@@ -795,6 +795,24 @@ pub(crate) fn record_request_received(
     )
 }
 
+/// Points her unresolved `request.received` for `request_id` at `thread_id`, the thread that now
+/// holds the request after an upgrade continued the old one (AC-R301).
+pub(crate) fn move_request_received(
+    tx: &Connection,
+    request_id: &str,
+    thread_id: &str,
+) -> Result<usize, OrchestratorError> {
+    let action = json!({
+        "verb": Kind::RequestReceived.action_verb(),
+        "target": { "kind": "thread", "id": thread_id },
+    });
+    Ok(tx.execute(
+        "UPDATE notifications SET thread_id = ?2, action = ?3
+         WHERE kind = 'request.received' AND subject_key = ?1 AND resolved_at IS NULL",
+        params![request_id, thread_id, action.to_string()],
+    )?)
+}
+
 /// `request.replied` or `request.declined` for the asker of a request that just ended: `info`,
 /// verb `open`, subject the request id, `run_id` the asking run, target the asker's thread. The
 /// stored title and body are host text with the recipient's label read now; her reply and reason

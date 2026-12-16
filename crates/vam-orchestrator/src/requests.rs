@@ -398,6 +398,18 @@ pub fn end_on(
     end: &End,
     at: i64,
 ) -> Result<Option<RequestRow>, OrchestratorError> {
+    end_on_in(tx, request_id, end, at, None)
+}
+
+/// [`end_on`], ending the request only while `thread` (when given) still holds it: a reply
+/// checked on a thread an upgrade has since continued ends nothing.
+pub fn end_on_in(
+    tx: &Connection,
+    request_id: &str,
+    end: &End,
+    at: i64,
+    thread: Option<&str>,
+) -> Result<Option<RequestRow>, OrchestratorError> {
     let (reply, digest, reason, run) = match end {
         End::Replied { text, run } => (
             Some(text.clone()),
@@ -410,8 +422,18 @@ pub fn end_on(
     };
     let changed = tx.execute(
         "UPDATE requests SET state = ?2, reply = ?3, reply_digest = ?4, reason = ?5, \
-         replied_run_id = ?6, ended_at = ?7 WHERE request_id = ?1 AND state = 'open'",
-        params![request_id, end.state(), reply, digest, reason, run, at],
+         replied_run_id = ?6, ended_at = ?7 WHERE request_id = ?1 AND state = 'open' \
+         AND (?8 IS NULL OR to_thread_id = ?8)",
+        params![
+            request_id,
+            end.state(),
+            reply,
+            digest,
+            reason,
+            run,
+            at,
+            thread
+        ],
     )?;
     if changed == 0 {
         return Ok(None);
@@ -433,13 +455,23 @@ pub fn end_request(
     request_id: &str,
     end: End,
 ) -> Result<Ended, OrchestratorError> {
+    end_request_in(store, request_id, end, None)
+}
+
+/// [`end_request`] bound to the thread the end was checked in (see [`end_on_in`]).
+pub fn end_request_in(
+    store: &crate::workflow::SqliteWorkflowStore,
+    request_id: &str,
+    end: End,
+    thread: Option<&str>,
+) -> Result<Ended, OrchestratorError> {
     let ended = {
         let c = store
             .connection
             .lock()
             .map_err(|_| OrchestratorError::StorageUnavailable)?;
         let tx = c.unchecked_transaction()?;
-        let ended = end_on(&tx, request_id, &end, now())?;
+        let ended = end_on_in(&tx, request_id, &end, now(), thread)?;
         match &ended {
             Some(_) => tx.commit()?,
             None => drop(tx),

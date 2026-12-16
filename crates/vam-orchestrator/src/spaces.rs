@@ -773,7 +773,10 @@ impl SqliteWorkflowStore {
         // The continuation keeps the origin of the thread it continues (its stored columns, or
         // the `created_via` reading when they are NULL).
         let kind = OriginKind::parse_strict(old.origin_kind().as_str())?.as_str();
-        conn.execute(
+        // The new thread, the request it takes over and the link are one step (AC-R301): a stop
+        // in between leaves none of them, so a retry never strands an open request.
+        let tx = conn.unchecked_transaction()?;
+        tx.execute(
             "INSERT INTO threads (space_id, thread_id, label, state, created_via, created_at, \
              parent_thread, origin_kind, origin_space_id, origin_thread_id, origin_run_id, \
              started_by_agent_urn, origin_request_id) \
@@ -792,10 +795,24 @@ impl SqliteWorkflowStore {
                 old.origin_request_id
             ],
         )?;
-        conn.execute(
+        // An open request this thread holds moves with it, so the reply check and the thread
+        // view find it from the continuing thread (AC-R301). An ended one stays put (AC-R302).
+        if let Some(request_id) = old.origin_request_id.as_deref() {
+            let moved = tx.execute(
+                "UPDATE requests SET to_thread_id = ?3 WHERE request_id = ?1 \
+                 AND to_space_id = ?2 AND to_thread_id = ?4 AND state = 'open'",
+                params![request_id, space_id, new_id, thread_id],
+            )?;
+            // Her open `request.received` follows the request to the thread that holds it.
+            if moved > 0 {
+                crate::notifications::move_request_received(&tx, request_id, &new_id)?;
+            }
+        }
+        tx.execute(
             "UPDATE threads SET continued_by = ?3 WHERE space_id = ?1 AND thread_id = ?2",
             params![space_id, thread_id, new_id],
         )?;
+        tx.commit()?;
         get_thread_in(&conn, owner, space_id, &new_id)
     }
 
@@ -1682,6 +1699,58 @@ mod tests {
             .unwrap();
         assert_eq!(next.origin_kind(), OriginKind::Request);
         assert_eq!(next.origin_request_id.as_deref(), Some("rq_1"));
+    }
+
+    #[test]
+    fn continuing_a_request_thread_moves_the_open_request() {
+        let s = SqliteWorkflowStore::in_memory().unwrap();
+        let (request_id, space, thread) =
+            crate::request_reply::test_support::seed_request_to(&s, "bob", "urn:agent:a");
+        let next = s.continue_thread_fresh("bob", &space, &thread).unwrap();
+        let row = crate::request_reply::test_support::request_row(&s, &request_id);
+        assert_eq!(row.to_thread_id, next.thread_id);
+        // Her request.received now opens the continuing thread.
+        let (target, action): (String, String) = s
+            .connection
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT thread_id, action FROM notifications \
+                 WHERE kind = 'request.received' AND subject_key = ?1",
+                params![request_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(target, next.thread_id);
+        assert!(action.contains(&next.thread_id), "{action}");
+        // The continuing thread's view finds the request.
+        assert!(crate::requests::origin_from_user(&s, &next).is_some());
+        // Continuing again returns the same thread and leaves the request there.
+        let again = s.continue_thread_fresh("bob", &space, &thread).unwrap();
+        assert_eq!(again.thread_id, next.thread_id);
+        let row = crate::request_reply::test_support::request_row(&s, &request_id);
+        assert_eq!(row.to_thread_id, next.thread_id);
+    }
+
+    #[test]
+    fn continuing_a_request_thread_leaves_an_ended_request() {
+        let s = SqliteWorkflowStore::in_memory().unwrap();
+        let (request_id, space, thread) =
+            crate::request_reply::test_support::seed_request_to(&s, "bob", "urn:agent:a");
+        s.connection
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE requests SET state = 'replied' WHERE request_id = ?1",
+                params![request_id],
+            )
+            .unwrap();
+        s.continue_thread_fresh("bob", &space, &thread).unwrap();
+        let row = crate::request_reply::test_support::request_row(&s, &request_id);
+        assert_eq!(
+            row.to_thread_id, thread,
+            "an ended request stays on its thread"
+        );
     }
 
     #[test]
