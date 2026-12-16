@@ -249,6 +249,61 @@ Total budget for this section: 10 USD. `$TASKS` and `vamlima` are from step 3.
     ```
 
 
+### Live check (before a release)
+
+The live check (harness-hardening HH8, `spec/features/harness-hardening/8-live-check.md`) runs each
+harness switch once with a real model, on a node built from the release kit, before a release. A
+switch whose entry passes is **ready** for that version; one that fails stays **experimental** and
+the release can still go ahead. Nothing reads the result automatically: no default or profile
+changes because of it. It spends money (about 1 USD), so it runs only on the owner's word.
+
+- **The list.** `e2e/live-checks.yaml`: `{switch, scenario, harness, evidence}` per entry. The
+  entry's `harness` is merged into every chat step of its scenario (the entry wins on the same
+  switch), and each entry gets `loop.maxRunTokens: 200000` unless it sets its own. `evidence` items
+  are receipt paths that must be present and not 0, false, `""`, `[]` or null, or `path != value`.
+  `vam-e2e check` lints the list. Switch names match the Part 5 grid.
+- **Results.** `pass` (every `then` step and every evidence item), `fail`, `error` (no model call
+  completed: the endpoint is down), `not_run` (after a stop) and `skipped` (the `advisor` entry
+  without `--advisor-model`).
+- **The cap.** `--max-usd` (default 1) is checked between entries only, from each run's own receipt
+  and events (the bench cost rule; no operator key, no `GET /v1/node/model-usage`). A running entry
+  is never killed, so a run can pass the cap by at most one entry, which its 200,000-token run
+  ceiling bounds. An entry with calls and no known cost stops the run too. A stop exits 3.
+- **Output** (`--out`): `live-results.json`, `live-report.md` (Ready, Experimental and Not run lists
+  to paste into the release notes) and `recorded/<switch>.json` (the model's replies, the runner's
+  key replaced by `[redacted]`).
+- **Free proof anywhere:** `cargo run -q -p vam-e2e -- run --live --mock` (process lane, the
+  scenarios' `mock` blocks; the cap counts 1 micro-USD per token; never copied anywhere).
+
+**Runbook (the Mac, Lima), on the owner's word.** Steps 1 to 6 of the bench runbook above set up
+`vamlima`, the master key and a bench node with the provider key in its vault; do those first.
+
+1. Install the release candidate's node kit inside Lima the way a customer does: unpack
+   `vam-node-<version>-<target>.tar.gz` and run its `vam node init` (it builds the base image from
+   the kit, with the document reader).
+2. Start that node and check it with an admin key: `vamlima <kit>/vam node check` must end with no
+   `needed features not working` line. `scripts/live-check.sh` runs the same check first and stops
+   before any paid call when it fails.
+3. Build the runner inside Lima as your user: `limactl shell vam -- bash -lc 'export CARGO_TARGET_DIR=/tmp/vam-target && cargo build -p vam-e2e'`.
+4. Run the check (model: `vmc/squrl-beast` once its record exists on the node, else the node's
+   main model; there is no default):
+   ```
+   vamlima env VAM_E2E_BIN=/tmp/vam-target/debug/vam-e2e VAM_API_KEY=<the installed node's admin key> scripts/live-check.sh --kit <kit> --model vmc/squrl-beast \
+     --advisor-model <a second catalog model> --state-dir /root/vam-bench-node --out /root/live-<version>
+   ```
+   It uses the kit's `vamd` and the node's installed Firecracker, jailer, kernel and rootfs
+   (`/var/lib/vam/assets`). Then it scans everything it wrote with gitleaks and the repo's
+   `.gitleaks.toml`, the minted-key pattern and the provider key patterns. Any finding, or no
+   gitleaks, copies nothing and exits 1.
+5. A clean, real, not-stopped report goes to `bench/live/<version>.json`, `<version>.md` and
+   `<version>/recorded/` when the checkout is writable; in Lima it is read-only, so the script prints
+   the paths: copy them on the Mac and commit them in the release PR.
+
+**Recorded replies are reference only** (design/scenarios.md section 15: no record and replay).
+When a switch passed on the mock and failed live, open its `recorded/<switch>.json`, see what the
+real model did, and write content-matched `mock` rules by hand (`when: { step, anyContains,
+toolName ... }`) that reproduce that behaviour; never paste a reply sequence as a replay.
+
 `cargo run -p vam-e2e -- check` lints the catalog without running anything. It also lints the docs
 (`--docs`, default `docs/src/content/docs`, and `--readme`, default `<root>/../README.md`; a default
 that is absent is skipped, an explicit path that is absent exits 2): every page needs `status:

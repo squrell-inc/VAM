@@ -33,6 +33,129 @@ pub struct RunOpts {
     pub state_dir: Option<PathBuf>,
     /// `--bench`: run the `model` scenarios k times each and write `bench-results.json`.
     pub bench: Option<BenchOpts>,
+    /// `--live`: the live check (HH8), each listed switch once.
+    pub live: Option<LiveOpts>,
+}
+
+/// The `--live` flags (harness-hardening HH8).
+#[derive(Debug, Clone, Default)]
+pub struct LiveOpts {
+    /// The live list (`e2e/live-checks.yaml`).
+    pub file: PathBuf,
+    /// `--only`: these switches only.
+    pub only: Vec<String>,
+    pub mock: bool,
+    pub real: bool,
+    /// `--model` (one model).
+    pub model: Option<String>,
+    /// More than one `--model` was given (refused).
+    pub extra_models: bool,
+    pub advisor_model: Option<String>,
+    pub provider: String,
+    /// The cap, micro-USD (default 1 USD).
+    pub max_usd_micro: i64,
+    /// `--live-version`.
+    pub version: Option<String>,
+}
+
+/// A live run, ready to start: the entries in list order, each with its merged scenario (`None`
+/// for an entry that is skipped), the models the node must allow, and the advisor.
+pub struct LivePlan {
+    pub entries: Vec<(crate::live::LiveEntry, Option<Scenario>)>,
+    pub model: String,
+    pub advisor: Option<String>,
+    pub mock: bool,
+}
+
+impl LivePlan {
+    /// Every model the run uses (the gates check them all).
+    pub fn models(&self) -> Vec<String> {
+        let mut m = vec![self.model.clone()];
+        m.extend(self.advisor.iter().cloned());
+        m
+    }
+}
+
+/// The gates that need no node, then the list (HH-R142 to R144). Nothing is started.
+pub fn prepare_live(cat: &Catalog, l: &LiveOpts, firecracker: bool) -> Result<LivePlan, String> {
+    if l.extra_models {
+        return Err("--live takes one --model".into());
+    }
+    let (model, mock) = match (&l.model, l.mock) {
+        (Some(_), true) => return Err("--live takes --mock or --model, not both".into()),
+        (None, true) => (crate::usage::MOCK_MODEL.to_string(), true),
+        (Some(m), false) if m == crate::usage::MOCK_MODEL => (m.clone(), true),
+        (Some(m), false) => (m.clone(), false),
+        (None, false) => return Err("--live needs --mock or --model <catalog model>".into()),
+    };
+    let advisor = if mock { None } else { l.advisor_model.clone() };
+    if let Some(a) = &advisor {
+        if a == &model {
+            return Err(format!("--advisor-model `{a}` must differ from --model"));
+        }
+    }
+    if !mock {
+        let mut models = vec![model.clone()];
+        models.extend(advisor.iter().cloned());
+        crate::bench::check_models(
+            &models,
+            l.real,
+            &vam_inference::ModelCatalog::new(),
+            firecracker,
+            &l.provider,
+        )?;
+    }
+    let list = crate::live::load(&l.file)?;
+    let problems = crate::live::lint(&list, cat, &l.file.display().to_string());
+    if let Some(p) = problems.first() {
+        return Err(format!("{}: {}", p.path, p.message));
+    }
+    let mut entries = Vec::new();
+    for e in crate::live::select(&list, &l.only)? {
+        if e.switch == crate::live::ADVISOR_SWITCH && !mock && advisor.is_none() {
+            entries.push((e.clone(), None));
+            continue;
+        }
+        let (path, _) = cat
+            .scenarios
+            .iter()
+            .find(|(_, s)| s.id == e.scenario)
+            .ok_or_else(|| format!("scenario `{}` is not in the catalog", e.scenario))?;
+        let yaml =
+            std::fs::read_to_string(path).map_err(|err| format!("{}: {err}", path.display()))?;
+        entries.push((e.clone(), Some(crate::live::live_scenario(&yaml, e)?)));
+    }
+    Ok(LivePlan {
+        entries,
+        model,
+        advisor,
+        mock,
+    })
+}
+
+/// Whether a selected scenario runs on this lane's node. Bench tasks are written for a process
+/// node; on the microVM lane they run on the vm node (the mock and the real model are served by
+/// vamd either way). A live entry runs on the lane's node whatever its `needs` (HH-R143).
+pub fn lane_ok(s: &Scenario, firecracker: bool, bench: bool, live: bool) -> bool {
+    s.needs == node_needs(firecracker) || (bench && firecracker && s.model.is_some()) || live
+}
+
+/// The first failing step of a result, for the live report.
+fn live_failure(r: &ScenarioResult) -> String {
+    let pos = match &r.outcome {
+        crate::runner::Outcome::Failed { position, .. } => position.clone(),
+        _ => String::new(),
+    };
+    let mut t = format!("{pos}: expected {}; saw {}", r.expected, r.observed);
+    if t.len() > 300 {
+        let mut cut = 300;
+        while !t.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        t.truncate(cut);
+        t.push_str("...");
+    }
+    t
 }
 
 /// The `--bench` flags.
@@ -609,33 +732,46 @@ pub fn run(o: RunOpts) -> i32 {
         return 2;
     }
     let mut bench_plan: Option<(Vec<String>, String)> = None;
-    let selected = match &o.bench {
-        Some(b) => {
-            let r = select_bench(&cat, &o).and_then(|sel| {
-                if let Some(p) = &b.profile {
-                    check_profile(p)?;
-                }
-                let models = bench_models(b, o.firecracker)?;
-                let sets =
-                    crate::bench::TaskSets::load(&o.root.join(crate::bench::TASK_SETS_FILE))?;
-                let version = bench_version(&sets, &sel, b.task_set_version.as_deref())?;
-                bench_plan = Some((models, version));
-                Ok(sel)
-            });
-            match r {
-                Ok(v) => v,
-                Err(e) => {
-                    eprintln!("vam-e2e run --bench: {e}");
-                    return 2;
-                }
-            }
-        }
-        None => match select(&cat, &o) {
-            Ok(v) => v,
+    let live_plan = match &o.live {
+        Some(l) => match prepare_live(&cat, l, o.firecracker) {
+            Ok(p) => Some(p),
             Err(e) => {
-                eprintln!("vam-e2e run: {e}");
+                eprintln!("vam-e2e run --live: {e}");
                 return 2;
             }
+        },
+        None => None,
+    };
+    let selected = match (&live_plan, &o.bench) {
+        (Some(p), _) => p.entries.iter().filter_map(|(_, s)| s.as_ref()).collect(),
+        (None, b) => match b {
+            Some(b) => {
+                let r = select_bench(&cat, &o).and_then(|sel| {
+                    if let Some(p) = &b.profile {
+                        check_profile(p)?;
+                    }
+                    let models = bench_models(b, o.firecracker)?;
+                    let sets =
+                        crate::bench::TaskSets::load(&o.root.join(crate::bench::TASK_SETS_FILE))?;
+                    let version = bench_version(&sets, &sel, b.task_set_version.as_deref())?;
+                    bench_plan = Some((models, version));
+                    Ok(sel)
+                });
+                match r {
+                    Ok(v) => v,
+                    Err(e) => {
+                        eprintln!("vam-e2e run --bench: {e}");
+                        return 2;
+                    }
+                }
+            }
+            None => match select(&cat, &o) {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("vam-e2e run: {e}");
+                    return 2;
+                }
+            },
         },
     };
     let tag = rand_hex(6);
@@ -662,9 +798,8 @@ pub fn run(o: RunOpts) -> i32 {
         selected.into_iter().partition(|s| {
             // Bench tasks are written for a process node; on the microVM lane they run on the
             // vm node (the mock and the real model are served by vamd either way).
-            let lane_ok = s.needs == node_needs(o.firecracker)
-                || (o.bench.is_some() && o.firecracker && s.model.is_some());
-            lane_ok && s.status != Status::Retired
+            lane_ok(s, o.firecracker, o.bench.is_some(), live_plan.is_some())
+                && s.status != Status::Retired
         });
     let skipped: Vec<(String, String)> = skipped
         .iter()
@@ -773,7 +908,8 @@ pub fn run(o: RunOpts) -> i32 {
     let ca_path = vamd.ca_path();
     let port = base.rsplit(':').next().unwrap_or("").to_string();
     let mut cfg = Cfg::new(RunTag(tag.clone()));
-    let bench_real = o.bench.as_ref().is_some_and(|b| b.real);
+    let bench_real =
+        o.bench.as_ref().is_some_and(|b| b.real) || live_plan.as_ref().is_some_and(|p| !p.mock);
     (cfg.step_budget, cfg.scenario_budget) =
         resolve_budgets(bench_real, o.step_budget, o.scenario_budget);
     let cfg_scenario_budget = cfg.scenario_budget;
@@ -806,6 +942,14 @@ pub fn run(o: RunOpts) -> i32 {
             engine.set_node_mode("vm");
         }
     }
+    if let Some(p) = &live_plan {
+        engine.allow_models(&p.models());
+        // A live entry runs on this lane's node whatever its `needs` says (HH-R143).
+        engine.set_node_mode(if o.firecracker { "vm" } else { "process" });
+        if let Some(a) = &p.advisor {
+            engine.set_advisor_model(a);
+        }
+    }
     match spawn_err {
         Some(e) => {
             // The engine reports the failed start as class `env` in each scenario.
@@ -823,11 +967,17 @@ pub fn run(o: RunOpts) -> i32 {
         .bench
         .as_ref()
         .map(|b| b.provider.as_str())
+        .or(o.live.as_ref().map(|l| l.provider.as_str()))
         .unwrap_or(crate::bench::PROVIDER_DIRECT);
     if bench_provider == crate::bench::PROVIDER_VERCEL {
         engine.set_model_provider("vercel");
     }
-    if let Some((models, _)) = &bench_plan {
+    let gate_models: Option<Vec<String>> = match (&bench_plan, &live_plan) {
+        (Some((models, _)), _) => Some(models.clone()),
+        (None, Some(p)) if !p.mock => Some(p.models()),
+        _ => None,
+    };
+    if let Some(models) = &gate_models {
         if engine.prepare_failure().is_none() {
             let gate = engine.node_facts().and_then(|(mode, ids)| {
                 crate::bench::check_node(
@@ -874,7 +1024,12 @@ pub fn run(o: RunOpts) -> i32 {
         trial_models.push(trial_model.clone());
         trial_ids.push(trial.clone());
         engine.set_trial(&s.id, trial.as_ref().map(|(m, n)| (m.as_str(), *n)));
-        engine.set_model(trial_model.as_deref().unwrap_or(crate::usage::MOCK_MODEL));
+        engine.set_model(
+            trial_model
+                .as_deref()
+                .or(live_plan.as_ref().map(|p| p.model.as_str()))
+                .unwrap_or(crate::usage::MOCK_MODEL),
+        );
         // A scenario tagged `slow` waits for an image build on the node: minutes, not
         // the usual 120 s. An explicit `--scenario-budget` still wins.
         engine.set_scenario_budget(match o.scenario_budget {
@@ -891,9 +1046,19 @@ pub fn run(o: RunOpts) -> i32 {
         };
         println!("{}", crate::report::line(s, &res));
         let brief = if res.report != crate::runner::Report::Pass {
-            let rel = match trial {
-                Some((m, n)) => format!("briefs/{}.md", crate::report::trial_stem(&s.id, m, *n)),
-                None => format!("briefs/{}.md", s.id),
+            let live_switch = live_plan.as_ref().and_then(|p| {
+                p.entries
+                    .iter()
+                    .filter(|(_, sc)| sc.is_some())
+                    .nth(results.len())
+                    .map(|(e, _)| e.switch.clone())
+            });
+            let rel = match (trial, live_switch) {
+                (Some((m, n)), _) => {
+                    format!("briefs/{}.md", crate::report::trial_stem(&s.id, m, *n))
+                }
+                (None, Some(sw)) => format!("briefs/live-{sw}.md"),
+                (None, None) => format!("briefs/{}.md", s.id),
             };
             let _ = std::fs::write(
                 out.join(&rel),
@@ -917,6 +1082,20 @@ pub fn run(o: RunOpts) -> i32 {
                 Err(stop) => stopped = Some(stop),
             }
         }
+        // The live cap: checked between entries only (HH-R146).
+        if let (Some(l), Some(_)) = (&o.live, &live_plan) {
+            let c = crate::bench::cap_cost_micro(&res.measure(&cap_catalog));
+            spent = spent.saturating_add(c.unwrap_or(0));
+            let more = results.len() + 1 < work.len();
+            if let Some(reason) = crate::live::cap_stop(spent, l.max_usd_micro, Some(c)) {
+                if reason == "cost-missing" || more {
+                    stopped = Some(crate::bench::CapStop {
+                        reason,
+                        spend_micro: spent,
+                    });
+                }
+            }
+        }
         results.push((s, res, brief));
         if stopped.is_some() {
             break;
@@ -925,16 +1104,29 @@ pub fn run(o: RunOpts) -> i32 {
     engine.vamd.stop();
     if let Some(stop) = &stopped {
         eprintln!(
-            "vam-e2e run --bench: stopped at the cost cap ({}): {} micro-USD spent, {} of {} trial(s) run",
+            "vam-e2e run {}: stopped at the cost cap ({}): {} micro-USD spent, {} of {} {} run",
+            if live_plan.is_some() {
+                "--live"
+            } else {
+                "--bench"
+            },
             stop.reason,
             stop.spend_micro,
             results.len(),
-            work.len()
+            work.len(),
+            if live_plan.is_some() {
+                "entries"
+            } else {
+                "trial(s)"
+            }
         );
     }
 
     let exit = if stopped.is_some() {
         3
+    } else if live_plan.is_some() {
+        // A switch that does not pass live is a finding, not a failed invocation (HH-R148).
+        0
     } else if o.bench.is_some() {
         // A trial that does not pass is a measurement. Only a trial the harness could not run
         // (class harness or env) fails the invocation.
@@ -1034,12 +1226,126 @@ pub fn run(o: RunOpts) -> i32 {
             Err(e) => eprintln!("vam-e2e run --bench: results: {e}"),
         }
     }
+    if let (Some(p), Some(l)) = (&live_plan, &o.live) {
+        let rows = live_rows(p, &results, &out, &[key.as_str()]);
+        let header = crate::live::Header {
+            version: l.version.clone(),
+            model: p.model.clone(),
+            advisor_model: p.advisor.clone(),
+            provider: bench_provider.to_string(),
+            mock: p.mock,
+            max_usd_micro: l.max_usd_micro,
+            spend_micro: spent,
+            stopped_at: stopped.as_ref().map(|s| s.reason),
+            run_tag: tag.clone(),
+        };
+        let json = crate::live::results_json(&header, &rows);
+        let wrote = std::fs::write(
+            out.join("live-results.json"),
+            serde_json::to_vec_pretty(&json).unwrap_or_default(),
+        )
+        .and_then(|_| {
+            std::fs::write(
+                out.join("live-report.md"),
+                crate::live::report_md(&header, &rows),
+            )
+        });
+        match wrote {
+            Ok(()) => println!(
+                "wrote {} and {}",
+                out.join("live-results.json").display(),
+                out.join("live-report.md").display()
+            ),
+            Err(e) => eprintln!("vam-e2e run --live: report: {e}"),
+        }
+        for r in &rows {
+            println!("live {:<16} {}", r.switch, r.result.as_str());
+        }
+    }
     let t = &summary["totals"];
     println!(
         "{} scenario(s): {} pass, {} fail, {} red (right reason), {} red (wrong reason), {} skipped. Output: {}",
         results.len(), t["pass"], t["fail"], t["redRightReason"], t["redWrongReason"], t["skipped"], out.display()
     );
     exit
+}
+
+/// The live report rows, in list order: each run entry's result, with its recording written to
+/// `<out>/recorded/<switch>.json`; skipped and not-run entries after them (HH-R145, R147).
+fn live_rows(
+    p: &LivePlan,
+    results: &[(&Scenario, ScenarioResult, Option<String>)],
+    out: &std::path::Path,
+    keys: &[&str],
+) -> Vec<crate::live::Row> {
+    use crate::live::{LiveResult, Row};
+    let catalog = vam_inference::ModelCatalog::new();
+    let _ = std::fs::create_dir_all(out.join("recorded"));
+    let mut ran = results.iter();
+    let mut rows = Vec::new();
+    for (e, sc) in &p.entries {
+        let base = Row {
+            switch: e.switch.clone(),
+            scenario: e.scenario.clone(),
+            result: LiveResult::NotRun,
+            reason: String::new(),
+            tokens: 0,
+            cost_micro: None,
+            run_ids: Vec::new(),
+            redactions: 0,
+        };
+        if sc.is_none() {
+            rows.push(Row {
+                result: LiveResult::Skipped,
+                reason: "needs --advisor-model".into(),
+                ..base
+            });
+            continue;
+        }
+        let Some((_, r, _)) = ran.next() else {
+            rows.push(base);
+            continue;
+        };
+        let m = r.measure(&catalog);
+        let ev = &r.evidence;
+        let receipt = ev.extras.last().and_then(|x| x.receipt.as_ref());
+        let (result, reason) = crate::live::classify(
+            r.report == crate::runner::Report::Pass,
+            &live_failure(r),
+            m.usage.calls,
+            receipt,
+            &e.evidence,
+        );
+        let threads: Vec<(String, Option<&serde_json::Value>)> = ev
+            .runs
+            .iter()
+            .zip(&ev.extras)
+            .map(|(run, x)| {
+                let k = if run.workspace_id.is_empty() || run.thread_id.is_empty() {
+                    String::new()
+                } else {
+                    format!("{}/{}", run.workspace_id, run.thread_id)
+                };
+                (k, x.thread.as_ref())
+            })
+            .collect();
+        let (rec, redactions) = crate::live::recording(&e.switch, &e.scenario, &threads, keys);
+        let _ = std::fs::write(
+            out.join("recorded").join(format!("{}.json", e.switch)),
+            serde_json::to_vec_pretty(&rec).unwrap_or_default(),
+        );
+        rows.push(Row {
+            result,
+            // A failure text can quote a request; the keys never reach the report (HH-R147).
+            reason: crate::live::redact(&reason, keys).0,
+            tokens: m.tokens(),
+            cost_micro: crate::bench::cap_cost_micro(&m),
+            run_ids: ev.runs.iter().map(|r| r.run_id.clone()).collect(),
+            redactions,
+            ..base
+        });
+    }
+    rows
 }
 
 fn run_scenario_overbudget(s: &Scenario) -> ScenarioResult {

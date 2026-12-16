@@ -90,12 +90,12 @@ hyphens; a `scenario` that is not in the catalog or is retired; a `harness` the 
 refuse (the same message vamd gives); and an `evidence` item that does not start with `receipt.`
 or is not `path` or `path != value`. A listed scenario needs no `model` block.
 Proves: Unproven (unit tests in `vam-e2e` `live.rs`: `a_bad_live_list_names_each_problem`, `the_shipped_live_list_is_clean`)
-Status: pending
+Status: met
 
 **HH-R141** WHEN the repository ships THE SYSTEM SHALL hold the ten entries of the Entries table,
 in that order, and each new scenario SHALL be active and pass on the mock.
 Proves: live-tool-search-finds-a-held-back-tool, live-capability-map-says-what-is-not-here, live-judge-checks-a-written-report, live-advisor-helps-after-a-repeated-error, live-triage-routes-a-plain-request, live-reads-a-pdf-and-a-spreadsheet; Unproven (unit test `the_live_list_has_the_ten_switches`)
-Status: pending
+Status: met
 
 ### The runner
 
@@ -106,7 +106,7 @@ switch) and `loop.maxRunTokens: 200000` added when neither sets it; it SHALL ref
 before any node starts, `--live` together with `--bench`, `--smoke`, `--tags`, `--all`,
 `--scenarios` or `-k`, and an `--only` name that is not in the list.
 Proves: Unproven (unit tests `live.rs`: `entry_harness_wins_and_the_ceiling_is_added`, `live_refuses_other_selectors`, `an_unknown_only_name_is_refused`)
-Status: pending
+Status: met
 
 **HH-R143** WHEN `--live` names a model other than `mock-model` THE SYSTEM SHALL apply the bench
 gates in the bench order (catalog, `--real`, `--firecracker`, guestMode vm, org secret present)
@@ -117,7 +117,7 @@ the process node otherwise, extending today's bench-task exemption in `run_cmd.r
 `--mock` SHALL use the scenarios' `mock` blocks. `--out` defaults to `target/e2e/<run tag>` as
 today.
 Proves: Unproven (unit tests `live.rs`: `live_real_takes_the_bench_gates`, `live_runs_listed_scenarios_on_the_vm_node`)
-Status: pending
+Status: met
 
 **HH-R144** WHEN a world piece names `{{advisorModel}}` THE SYSTEM SHALL fill it with
 `--advisor-model` on a real `--live` run and with `claude-sonnet-5-5` otherwise (the mock serves
@@ -127,7 +127,7 @@ model, and refuse with exit 2 an
 run has no `--advisor-model` THE SYSTEM SHALL mark the `advisor` entry `skipped` with reason
 `needs --advisor-model` and start nothing for it.
 Proves: live-advisor-helps-after-a-repeated-error (mock fill); Unproven (unit tests `live.rs`: `advisor_entry_is_skipped_without_the_flag`, `advisor_model_must_differ`)
-Status: pending
+Status: met
 
 **HH-R145** WHEN an entry ends THE SYSTEM SHALL give it one result: `pass` when every `then`
 step passed and every `evidence` item holds on the scenario's last run receipt; `error` when the
@@ -137,7 +137,7 @@ purpose); else `fail`, with the first failing step or evidence item as its reaso
 started after a stop are `not_run`; the advisor entry without `--advisor-model` is `skipped`
 (HH-R144). Two entries on the same scenario are two runs, each with its own `runIds` and cost.
 Proves: Unproven (unit tests `live.rs`: `results_follow_then_and_evidence`, `no_completed_call_is_error_not_fail`)
-Status: pending
+Status: met
 
 **HH-R146** WHEN an entry is about to start THE SYSTEM SHALL compare the sum of the earlier
 entries' cost (the bench cost rule: each run's receipt and events, read with the runner's own key)
@@ -149,7 +149,7 @@ ceiling (HH-R142) bounds. Under `--mock` cost is 1 micro-USD per token and the s
 of 1 applies. The runner SHALL NOT call
 `GET /v1/node/model-usage`.
 Proves: Unproven (unit tests `live.rs`: `cap_is_checked_before_each_entry`, `unknown_cost_stops_the_run`, `mock_cap_counts_tokens`)
-Status: pending
+Status: met
 
 **HH-R147** WHEN an entry has run THE SYSTEM SHALL write `<out>/recorded/<switch>.json`: the
 entry's model replies in order (assistant text, and tool calls with name and arguments), from the
@@ -157,7 +157,7 @@ thread it already reads (`view=all`), with every occurrence of the runner's API 
 node's admin key replaced by `[redacted]`, and the number of replaced occurrences in that
 entry's `redactions`.
 Proves: Unproven (unit test `live.rs`: `recording_keeps_replies_in_order_and_redacts_the_keys`)
-Status: pending
+Status: met
 
 **HH-R148** WHEN the run stops or ends THE SYSTEM SHALL write `<out>/live-results.json`
 (`schema: 1`, `version` from `--live-version` else `unknown`, `model`, `advisorModel`,
@@ -167,15 +167,15 @@ lists: Ready (result `pass`), Experimental (`fail` or `error`) and Not run (`not
 `skipped`), written to paste into release notes; it SHALL exit 0 when no stop happened, whatever
 the entries' results.
 Proves: Unproven (unit tests `live.rs`: `report_has_every_entry_and_three_lists`, `failing_entries_still_exit_0`)
-Status: pending
+Status: met
 
 ### The script
 
 **HH-R149** WHEN `scripts/live-check.sh --kit DIR --model ID` runs THE SYSTEM SHALL first run
 `DIR/vam node check --json` and, unless it exits 0, print the rows that are not working and exit 2
 without starting `vam-e2e`; a `DIR` without `vamd` and `vam` is refused the same way.
-Proves: Unproven (script test `scripts/test/live-check.test.sh`, sections "node check fails, nothing starts" and "kit without vamd")
-Status: pending
+Proves: Unproven (script test `scripts/release/test/live-check.test.sh`, sections "node check fails, nothing starts" and "kit without vamd")
+Status: met
 
 **HH-R150** WHEN the node check passes THE SYSTEM SHALL run `vam-e2e run --firecracker --live
 --real --model ID --max-usd <--cap-usd, default 1> --live-version <DIR/vam --version>` with
@@ -184,7 +184,7 @@ paths from `/var/lib/vam/assets` (the files `vam node init` installed from the k
 caller's environment sets them, passing `--only`, `--provider`, `--advisor-model`, `--state-dir`
 and `--out` through, and exit with its exit code unless HH-R151 fails.
 Proves: Unproven (script test, section "the runner gets the kit's vamd and the node's assets", with a stub `vam-e2e` that prints its arguments and environment)
-Status: pending
+Status: met
 
 **HH-R151** WHEN the runner has finished THE SYSTEM SHALL scan the whole `--out` directory with
 gitleaks and the repo's `.gitleaks.toml` (command from `GITLEAKS`, default `gitleaks`, as
@@ -193,19 +193,19 @@ and two added patterns: the runner's own key form (`vam_sk_e2e_` and 64 hex) and
 patterns of `bench.yml` (`sk-` or `vck_` followed by 10 key characters); on any finding, or when gitleaks is missing, it SHALL copy nothing into the
 repository, name each finding's file (never its value) and exit 1.
 Proves: Unproven (script test, sections "a planted key is refused" and "no gitleaks, nothing copied")
-Status: pending
+Status: met
 
 **HH-R152** WHEN the scan is clean and the report is from a real model (`mock: false`) and not
 stopped THE SYSTEM SHALL copy it to `bench/live/<version>.json` and `bench/live/<version>.md`
 and the recordings to `bench/live/<version>/recorded/`, when the checkout is writable, else print
 those paths; a mock or stopped report is never copied.
 Proves: Unproven (script test, sections "a real report is copied" and "a mock report is not copied")
-Status: pending
+Status: met
 
 **HH-R153** WHEN an entry fails live THE SYSTEM SHALL change nothing else: no code reads
 `bench/live`, no default or profile changes, and the release can go ahead (design answer 3).
 Proves: Unproven (review: no Rust or script outside `live-check.sh` and `vam-e2e` reads `bench/live`, checked by `grep -rn "bench/live" crates scripts` in the wave review)
-Status: pending
+Status: met
 
 **HH-R154** WHEN the phase ships THE SYSTEM SHALL document in `e2e/README.md` a "Live check"
 section: the Mac Lima runbook (install the kit with `vam node init`, node check, the script, the
@@ -213,7 +213,7 @@ key prompts as in the bench runbook), the cap and its one-entry overshoot, what 
 how a developer turns a recording into content-matched `mock` rules by hand for a scenario that
 passed on the mock and failed live.
 Proves: Unproven (docs; `vam-e2e check --docs` stays clean)
-Status: pending
+Status: met
 
 ## Spec changes
 
@@ -224,4 +224,7 @@ Status: pending
 | 2026-12-16 | design 2.3, section 4 | A | coordinator for Roshan | | The cap is enforced in `vam-e2e` (as bench `--max-usd`), not in the script; the script passes `--cap-usd` through. Flags added beyond the design: `--advisor-model`, `--provider`, `--state-dir`, `--out` (script), `--live-version`; result `skipped`; `live-report.md`; exit 3 on a stop. |
 | 2026-12-16 | design section 5 | A | coordinator for Roshan | | Secret scan is gitleaks plus key patterns, not the refused-names list (that list is file names only; CodeRabbit note). |
 | 2026-12-16 | design section 4, release row | A | coordinator for Roshan | | The release step lives in the `/release` skill, outside the repo: offered as a skill edit card at phase close, not a requirement here. |
+| 2026-12-16 | HH-R149 to R152 | A | orchestrator | wave PR | The script test lives at `scripts/release/test/live-check.test.sh`, so the existing CI step (`scripts/release/test/run.sh`) runs it; `VAM_LIVE_DEST` is a test seam for the copy target. |
+| 2026-12-16 | HH-R144 | A | orchestrator | wave PR | `set-node` model ids also take `{{model}}` (the pinned model) and `{{advisorModel}}`, so the advisor scenario allows the real models on a live run. |
+| 2026-12-16 | judge entry | A | orchestrator | wave PR | The judge scenario asks for a two-item plan: the judge only checks a task with a plan of two or more items (JA-R23). |
 | 2026-12-16 | design 2.2 | A | coordinator for Roshan | | Two entries added (repair-budget, thinking-keep) so the HH9 grid candidates can become ready; switch names match HH9. |
