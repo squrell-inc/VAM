@@ -44,6 +44,10 @@ on:
         description: "Comma list of scenario ids (default: the 0.1.0 bench scenarios)"
         required: false
         default: ""
+      grid:
+        description: "Comma list of grid switch names (loop-detect, repair-budget, thinking-keep, tool-search, capability-map, judge); each trial also runs once per name with that one switch changed. Empty: no grid"
+        required: false
+        default: ""
       mock:
         description: "Mock dry run: no secret, no spend"
         required: false
@@ -108,8 +112,14 @@ jobs:
       K: ${{ inputs.k || '5' }}
       MAX_USD: ${{ inputs.max_usd_per_job || '2' }}
       SCENARIOS_IN: ${{ inputs.scenarios }}
+      GRID: ${{ inputs.grid }}
       MODEL: ${{ matrix.model }}
       PROFILE: ${{ matrix.profile }}
+      # The guest base the microVM lane builds and boots, as in rust.yml's firecracker job.
+      VAM_BASE: standard
+      # The document reader in the image, as a release node has it (hh9-read-mixed-docs reads a PDF,
+      # a workbook and a deck).
+      VAM_ASSETS_DOC: "1"
     steps:
       - name: Start timer
         run: echo "LANE_START=$(date +%s)" >> "$GITHUB_ENV"
@@ -148,16 +158,34 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/vam-assets
-          key: fc-assets-${{ hashFiles('scripts/e2e/firecracker-assets.sh', 'scripts/assets.pins', 'scripts/build-rootfs.sh', 'Cargo.lock', 'crates/vam-runtime/**') }}
-          restore-keys: fc-assets-
+          key: fc-assets-v2-standard-doc-${{ hashFiles('scripts/e2e/firecracker-assets.sh', 'scripts/assets.pins', 'scripts/build-rootfs.sh', 'scripts/release/build-guest.sh', 'scripts/base/**', 'scripts/images/**', 'Cargo.lock', 'crates/vam-runtime/**') }}
+          restore-keys: fc-assets-v2-standard-doc-
       - name: Prepare assets
         env:
           VAM_ASSETS_DIR: ${{ runner.temp }}/vam-assets
         run: |
           pull() { for i in 1 2 3; do docker pull "$1" && return 0; echo "docker pull $1 failed (try $i)"; sleep $((i * 10)); done; return 1; }
-          pull busybox:musl
-          pull alpine:latest
+          # The standard base, as rust.yml's firecracker job builds it.
+          if grep -q '^[A-Z_]*=UNRESOLVED' scripts/base/pins; then
+            scripts/base/resolve-pins.sh --write
+          fi
+          scripts/base/resolve-pins.sh --check 2>&1 | tee "$RUNNER_TEMP/pins-check.log"
+          . scripts/base/pins
+          pull "debian:${DEBIAN_TAG}@${DEBIAN_DIGEST}"
           scripts/e2e/firecracker-assets.sh --env-file "$GITHUB_ENV" 2>&1 | tee "$RUNNER_TEMP/assets.log"
+          docker images -q 'vam-base-build' 2>/dev/null | xargs -r docker rmi -f 2>/dev/null || true
+          docker image prune -af >/dev/null 2>&1 || true
+          docker builder prune -af >/dev/null 2>&1 || true
+          sudo rm -rf target/rootfs-staging
+          df -h / | tail -n 1
+      # Images a scenario builds go to a run folder, never the cached assets folder.
+      - name: Keep the run's images out of the cache
+        if: ${{ env.VAMD_IMAGES_DIR != '' }}
+        run: |
+          run_images="$RUNNER_TEMP/vam-run-images"
+          rm -rf "$run_images"
+          cp -a "$VAMD_IMAGES_DIR" "$run_images"
+          echo "VAMD_IMAGES_DIR=$run_images" >> "$GITHUB_ENV"
       # Built as the runner; the bench itself runs as root (the jailer needs it). `vam` is for the vault bind.
       - name: Build (microVM node, runner, vam CLI)
         run: |
@@ -186,10 +214,14 @@ jobs:
           mapfile -t VENV < <(env | grep -E '^VAMD?_[A-Za-z0-9_]*=')
           VAMD_BIN="$PWD/target/e2e-bin-vm/vamd"
           TDIR="$PWD/target/debug"
-          args=(--firecracker --bench --profile "$PROFILE" -k "$K" --max-usd "$MAX_USD" --task-set-version "$TASK_SET" --scenarios "$BENCH_SCENARIOS" --out "$OUT")
+          # The whole invocation may use the job's time (the runner's default is 15 minutes).
+          args=(--budget 280m --firecracker --bench --profile "$PROFILE" -k "$K" --max-usd "$MAX_USD" --task-set-version "$TASK_SET" --scenarios "$BENCH_SCENARIOS" --out "$OUT")
+          # The switch grid (HH-R97): the control, then one variant per name; --max-usd covers all of it.
+          GRID="$(tr -d ' ' <<<"$GRID")"
+          [ -z "$GRID" ] || args+=(--grid "$GRID")
           rc=0
           if [ "$IS_MOCK" = "true" ]; then
-            sudo env "PATH=$PATH" "${VENV[@]}" VAM_E2E_SKIP_BUILD=1 VAM_E2E_VAMD="$VAMD_BIN" VAM_E2E_TEST_BROKER="$(dirname "$VAMD_BIN")/hsp-echo-broker" \
+            sudo env "PATH=$PATH" "${VENV[@]}" VAM_E2E_SKIP_BUILD=1 VAM_E2E_VAMD="$VAMD_BIN" VAM_E2E_TEST_BROKER="$(dirname "$VAMD_BIN")/hsp-echo-broker" VAM_E2E_CLI="$(dirname "$VAMD_BIN")/vam" \
               scripts/e2e/run.sh "${args[@]}" --mock 2>&1 | tee "$RUNNER_TEMP/vmlogs/bench.log" || rc=${PIPESTATUS[0]}
           else
             # A throwaway vault: fresh master key for this job, masked, never written to a file.
@@ -218,7 +250,7 @@ jobs:
             exec 3>&-
             wait "$NODE_PID" || true
             # 4. The bench on that state dir.
-            sudo env "PATH=$PATH" "${VENV[@]}" "VAMD_SECRETS_MASTER_KEY=$MASTER" VAM_E2E_SKIP_BUILD=1 VAM_E2E_VAMD="$VAMD_BIN" VAM_E2E_TEST_BROKER="$(dirname "$VAMD_BIN")/hsp-echo-broker" \
+            sudo env "PATH=$PATH" "${VENV[@]}" "VAMD_SECRETS_MASTER_KEY=$MASTER" VAM_E2E_SKIP_BUILD=1 VAM_E2E_VAMD="$VAMD_BIN" VAM_E2E_TEST_BROKER="$(dirname "$VAMD_BIN")/hsp-echo-broker" VAM_E2E_CLI="$(dirname "$VAMD_BIN")/vam" \
               scripts/e2e/run.sh "${args[@]}" --real --provider vercel --model "$MODEL" --state-dir "$STATE" 2>&1 | tee "$RUNNER_TEMP/vmlogs/bench.log" || rc=${PIPESTATUS[0]}
             # The vault is the only place the key lives: never leave it for upload or the cache.
             sudo rm -rf "$STATE"
@@ -240,23 +272,53 @@ jobs:
             exit 1
           fi
           echo "key grep: clean"
+      # After the key grep: why a run that did not finish ended (vamd log tail, the runner's first failures).
+      - name: Diagnostics
+        if: always()
+        run: |
+          # Each failed trial's step and what it saw (the key grep has passed over these files).
+          s="$RUNNER_TEMP/bench/summary.json"
+          [ -f "$s" ] && jq -r '.scenarios[]? | select(.report != "pass") | "FAILED \(.id): \(.failedStep // "-") [\(.class // "-")] expected: \((.expected // "")[0:300]) | observed: \((.observed // "")[0:600])"' "$s" | sort -u | head -n 40 || true
+          # A failed trial: the node's warnings and errors (vamd log, after the key grep).
+          if [ -f "$s" ] && jq -e '[.scenarios[]? | select(.report != "pass")] | length > 0' "$s" >/dev/null; then
+            grep -hiE 'error|warn|refus|denied|401|403|429' "$RUNNER_TEMP/bench/vamd/vamd.log" 2>/dev/null | tail -n 60 | cut -c1-600 || true
+            # The first two failed trials' last run events, from their briefs.
+            jq -r '[.scenarios[]? | select(.report != "pass") | .brief // empty] | .[0:2][]' "$s" | while read -r b; do
+              f="$b"; [ -f "$f" ] || f="$RUNNER_TEMP/bench/$b"
+              [ -f "$f" ] && { echo "== $b"; sed -n '/^### Last events/,/^### Mock trace/p' "$f" | cut -c1-400; }
+            done || true
+          fi
+          case "${BENCH_RC:-}" in 0|3) exit 0 ;; esac
+          for f in "$RUNNER_TEMP/bench/vamd/vamd.log" "$RUNNER_TEMP/bench/vamd.log"; do
+            [ -f "$f" ] && { echo "== tail $f"; tail -n 80 "$f"; }
+          done
+          find "$RUNNER_TEMP/bench" -name 'result.json' -o -name '*.brief*' 2>/dev/null | head -n 3 | while read -r b; do echo "== $b"; head -c 3000 "$b"; echo; done || true
+          grep -m 20 -iE 'error|refus|failed' "$RUNNER_TEMP/vmlogs/bench.log" || true
       - name: Job summary
         if: always()
         run: |
           f="$RUNNER_TEMP/bench/bench-results.json"
           {
-            echo "### bench ${MODEL} / ${PROFILE} (task set ${TASK_SET}, k=${K}, mock=${IS_MOCK}, run ${{ github.run_id }})"
+            echo "### bench ${MODEL} / ${PROFILE} (task set ${TASK_SET}, k=${K}, grid=${GRID:-none}, mock=${IS_MOCK}, run ${{ github.run_id }})"
             echo "- job minutes: $(( ($(date +%s) - LANE_START + 59) / 60 )), exit code: ${BENCH_RC:-unknown}"
             if [ -f "$f" ]; then
               jq -r '"- stoppedAt: \(.stoppedAt // "no"), spend micro-USD: \(.spendMicro // "n/a"), cap: \(.maxUsd // "n/a")"' "$f"
               echo
-              echo "| task | model | mode | profile | successes/k | cost per success (micro-USD) |"
-              echo "|---|---|---|---|---|---|"
-              jq -r --arg p "$PROFILE" '.rows[] | "| \(.task) | \(.model) | \(.mode) | \(.harnessProfile // $p) | \(.successes)/\(.k) | \(.costPerSuccess // "n/a") |"' "$f"
+              echo "| task | model | mode | profile | variant | successes/k | tokens | cost per success (micro-USD) |"
+              echo "|---|---|---|---|---|---|---|---|"
+              jq -r --arg p "$PROFILE" '.rows[] | "| \(.task) | \(.model) | \(.mode) | \(.harnessProfile // $p) | \(.variant // "control") | \(.successes)/\(.k) | \(.tokens // "n/a") | \(.costPerSuccess // "n/a") |"' "$f"
             else
               echo "- no bench-results.json written"
             fi
+            g="$RUNNER_TEMP/bench/bench-grid.md"
+            if [ -f "$g" ]; then echo; cat "$g"; fi
           } | tee -a "$GITHUB_STEP_SUMMARY"
+          # The rows in the job log as well (after the key grep), for readers who cannot fetch the artifact.
+          if [ -f "$f" ]; then
+            echo "BENCH-RESULTS-JSON-BEGIN"
+            jq -c '.' "$f"
+            echo "BENCH-RESULTS-JSON-END"
+          fi
       - name: Fail on a runner error
         if: always()
         run: |

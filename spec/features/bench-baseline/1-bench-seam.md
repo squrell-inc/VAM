@@ -4,7 +4,7 @@ code: BB (BB1 uses BB-R1 to BB-R16; BB2 starts at BB-R20)
 lane: feat/bench-baseline
 phase: BB1
 title: Bench seam (test-only `bench-bridge` build feature)
-status: approved
+status: verified
 approved_by: Roshan (thread "Spec the benchmark bench seam (BB1)", 2026-12-18 18:31Z: "OK", questions 1 to 3 as recommended)
 approved_at: 2026-12-18
 design: design/bench-baseline-part-1.md (sections 3 issues 1 and 3, 6 "New test-only build feature", 7 "Normal nodes", 12, 13 row BB1, 15 answer 1)
@@ -59,18 +59,18 @@ checks that keep it out of releases. It also brings the HH10 `bench.yml` fixes i
 `crates/vam-orchestrator/Cargo.toml`, never in a `default` list and never enabled by another
 crate's dependency or feature list, and `scripts/e2e/check-manifests.sh` SHALL fail with
 `file:line` on anything else.
-Proves: Unproven (script test: new `scripts/e2e/test-check-manifests.sh`, run in the `checks` job
+Proves: (script test: new `scripts/e2e/test-check-manifests.sh`, run in the `checks` job
 next to `check-manifests.sh`; fixture manifests show that `default = ["bench-bridge"]` and a
 dependency with `features = ["bench-bridge"]` both fail, and the real tree passes)
-Status: pending
+Status: met
 
 **BB-R2** WHEN the release gate checks the default workspace dependency tree THE SYSTEM SHALL fail
 if any crate enables `bench-bridge` (`check-release-gate.sh` `tree_check` names it beside
 `process-guest`, `uds-transport` and `upgrade-seam`), and `check-vamd-build.sh` SHALL fail if
 `cargo tree -p vam-orchestrator -e normal,features` for the default build shows `bench-bridge`.
-Proves: Unproven (script check: run by the release gate on PRs into main; the wave PR runs
+Proves: (script check: run by the release gate on PRs into main; the wave PR runs
 `check-vamd-build.sh` once and pastes its summary)
-Status: pending
+Status: met
 
 ### Startup
 
@@ -79,24 +79,24 @@ value, including an empty one, THE SYSTEM SHALL exit 1 right after the flag chec
 `--preflight`, `--init`, its database or its listener, printing exactly one line
 `vamd: VAMD_BENCH_MCP_URL is set, but the bench bridge is not compiled into this vamd (a test-only build option)`;
 `--version` stays as it is (it opens nothing).
-Proves: Unproven (integration test: `crates/vam-orchestrator/tests/bench_bridge_bin.rs`
+Proves: (integration test: `crates/vam-orchestrator/tests/bench_bridge_bin.rs`
 `a_default_vamd_refuses_the_bench_setting`, also with `--preflight`, the pattern of `process_mode_bin.rs`)
-Status: pending
+Status: met
 
 **BB-R4** WHEN a vamd built with `bench-bridge` starts with `VAMD_BENCH_MCP_URL` set THE SYSTEM SHALL
 accept it only as an `http` URL whose host is `127.0.0.1` or `[::1]`, with an explicit port from
 1 to 65535, a path, and no user info, query or fragment; for any other value (including empty,
 `https`, `localhost`, another address or a missing port) it SHALL exit 1 at the same point as BB-R3,
 printing `vamd: VAMD_BENCH_MCP_URL must be a loopback http URL such as http://127.0.0.1:PORT/mcp`.
-Proves: Unproven (unit test: `bench_bridge.rs` `only_a_loopback_http_url_is_accepted`, one case per
+Proves: (unit test: `bench_bridge.rs` `only_a_loopback_http_url_is_accepted`, one case per
 refused form; integration test: `bench_bridge_bin.rs` `a_bench_vamd_refuses_a_non_loopback_url`)
-Status: pending
+Status: met
 
 **BB-R5** WHEN a vamd built with `bench-bridge` accepts `VAMD_BENCH_MCP_URL` THE SYSTEM SHALL log one
 warning at startup, `BENCH BRIDGE MODE: https://bench-bridge.invalid/mcp is served by <value>; test node only`;
 WHEN the setting is not set it SHALL log nothing about the bench bridge (and map nothing, BB-R8).
-Proves: Unproven (integration test: `bench_bridge_bin.rs` `a_bench_vamd_says_it_is_a_bench_node`)
-Status: pending
+Proves: (integration test: `bench_bridge_bin.rs` `a_bench_vamd_says_it_is_a_bench_node`)
+Status: met
 
 ### Mapping
 
@@ -106,42 +106,42 @@ every tool call all go through `McpClient::connect`) THE SYSTEM SHALL send the r
 loopback URL instead, with the connection's own headers and no DNS lookup or pin for
 `bench-bridge.invalid`; a build with both `bench-bridge` and `process-guest` SHALL fail to compile
 (`compile_error!`), so the two seams never meet.
-Proves: Unproven (unit test: `mcp_client.rs` `the_bench_url_reaches_the_loopback_bridge`, a loopback
+Proves: (unit test: `mcp_client.rs` `the_bench_url_reaches_the_loopback_bridge`, a loopback
 MCP mock answers `initialize` and `tools/list` and records one `tools/call`; the compile guard is
 seen by both clippy feature steps staying separate, BB-R12)
-Status: pending
+Status: met
 
 **BB-R7** WHEN the bench mapping is on and a URL is not exactly `https://bench-bridge.invalid/mcp`
 THE SYSTEM SHALL apply the normal rules unchanged: `http://bench-bridge.invalid/mcp` fails with
 `remote MCP url must use https`; another path, a port, a trailing slash or a query on
 `bench-bridge.invalid` fails at the pin as an unresolvable host; any other host behaves as today.
-Proves: Unproven (unit test: `mcp_client.rs` `only_the_exact_bench_url_is_mapped`, one case per form
+Proves: (unit test: `mcp_client.rs` `only_the_exact_bench_url_is_mapped`, one case per form
 with its expected error)
-Status: pending
+Status: met
 
 **BB-R8** WHEN a vamd built with `bench-bridge` runs without `VAMD_BENCH_MCP_URL` THE SYSTEM SHALL map
 no URL, so `https://bench-bridge.invalid/mcp` fails at the pin like on a normal vamd.
-Proves: Unproven (unit test: `mcp_client.rs` `no_setting_no_mapping`)
-Status: pending
+Proves: (unit test: `mcp_client.rs` `no_setting_no_mapping`)
+Status: met
 
 **BB-R9** WHEN the bench mapping is on THE SYSTEM SHALL use it only in `McpClient::connect`, never for
 OAuth discovery, token exchange or refresh, marketplace fetches, the guest egress gate or web
 fetches (the bench connection has no auth).
-Proves: Unproven (script check: `check-vamd-build.sh` fails unless `bench_bridge::map` has exactly one
+Proves: (script check: `check-vamd-build.sh` fails unless `bench_bridge::map` has exactly one
 caller, in `mcp_client.rs`; unit test `connector_discovery.rs` `discovery_on_the_bench_host_still_pins`
 with the feature on and the setting set)
-Status: pending
+Status: met
 
 **BB-R10** WHEN a vamd with an accepted `VAMD_BENCH_MCP_URL` receives POST `/v1/mcp/connections` for
 `https://bench-bridge.invalid/mcp` with no auth, and later POST `/v1/mcp/connections/{id}/refresh`
 with `approveDrift: true` after the loopback server changed its tool list THE SYSTEM SHALL store the
 connection (its allowlist the one host `bench-bridge.invalid`, as today) with the loopback server's
 tools and then with the new list, through the existing routes with no change to their shapes.
-Proves: Unproven (in-process API test: `crates/vam-orchestrator/tests/bench_bridge_api.rs`
+Proves: (in-process API test: `crates/vam-orchestrator/tests/bench_bridge_api.rs`
 `a_bench_connection_lists_and_refreshes_loopback_tools`, whole file behind
 `#![cfg(feature = "bench-bridge")]`; the end-to-end microVM run is BB2's mock run)
 Contract: POST /v1/mcp/connections, POST /v1/mcp/connections/{id}/refresh, used as is
-Status: pending
+Status: met
 
 ### Build check and CI
 
@@ -150,17 +150,17 @@ Status: pending
 place), inspecting each right after its build, and SHALL fail if the default vamd contains
 `bench-bridge.invalid` or `BENCH BRIDGE MODE` or lacks the BB-R3 refusal text, or if the bench vamd
 lacks either string; the release gate runs it as today.
-Proves: Unproven (script check: the wave PR runs it once and pastes the summary; the release gate
+Proves: (script check: the wave PR runs it once and pastes the summary; the release gate
 runs it on PRs into main)
-Status: pending
+Status: met
 
 **BB-R12** WHEN `rust.yml` runs its clippy job THE SYSTEM SHALL run a third step,
 `clippy (bench-bridge)`, with `--features vam-orchestrator/bench-bridge` and `-D warnings`; and WHEN the
 test job's scope includes `vam-orchestrator` it SHALL run, as a step of its own (so features are not
 unified), `cargo test -p vam-orchestrator --features bench-bridge --lib bench_bridge --test bench_bridge_bin --test bench_bridge_api`
 plus the BB-R6 to BB-R9 unit tests by name.
-Proves: Unproven (CI: the new steps are green on the wave PR)
-Status: pending
+Proves: (CI: the new steps are green on the wave PR)
+Status: met
 
 ### Building the bench node
 
@@ -170,16 +170,16 @@ with `--features vam-orchestrator/bench-bridge` and no `process-guest`, copy it 
 `hsp-echo-broker` to `$CARGO_TARGET_DIR/e2e-bin-bench/`, and use that vamd for the run;
 `VAM_E2E_BUILD_ONLY=1` stops after the build and names the path; with `VAM_E2E_SKIP_BUILD=1` it needs
 `VAM_E2E_VAMD` as today; `e2e-bin-vm/vamd` stays the default build.
-Proves: Unproven (script: the wave PR shows `VAM_E2E_BUILD_ONLY=1 scripts/e2e/run.sh --firecracker --bench-bridge`
+Proves: (script: the wave PR shows `VAM_E2E_BUILD_ONLY=1 scripts/e2e/run.sh --firecracker --bench-bridge`
 output and `strings` on both binaries; BB2's mock run uses it in CI)
-Status: pending
+Status: met
 
 **BB-R14** WHEN `scripts/e2e/run.sh` gets `--bench-bridge` without `--firecracker` THE SYSTEM SHALL exit 2
 before any build, with `run.sh: --bench-bridge needs --firecracker (the bench runs real models in microVMs)`;
 WHEN `--bench-bridge` is absent it SHALL build and run exactly as before.
-Proves: Unproven (script: the wave PR shows the exit 2 line; every existing microVM scenario run in
+Proves: (script: the wave PR shows the exit 2 line; every existing microVM scenario run in
 CI is the "absent" case)
-Status: pending
+Status: met
 
 ### HH10 bench fixes
 
@@ -190,17 +190,17 @@ the `failing-sync-broker` world, document reader in the bench image, failed-tria
 `ecacbda` (a failed sync writes no ledger line), `58ee047`, `2ca9d60`, `94cff13` (diagnostics), `c746ccb`
 (280-minute run budget, a mock-pinned setup chat never reaches the gateway, a real-model file check
 reads past one trailing newline); and SHALL not carry `4001aac` (draft specs).
-Proves: bench-agent-stops-a-repeating-failure (the carried scenario, microVM lane); Unproven (unit test
+Proves: bench-agent-stops-a-repeating-failure (the carried scenario, microVM lane); unit test
 carried from HH10: `engine.rs` `a_step_pinned_to_the_mock_drops_the_bench_provider`; CI: a free
 `bench.yml` dispatch with `mock=true` on the lane branch is green and its log shows the rows between
 the markers)
-Status: pending
+Status: met
 
 **BB-R16** WHEN BB1 is done THE SYSTEM SHALL leave a release vamd, a normal node's MCP rules, the process
 lane, prompts, tools and profiles unchanged.
-Proves: Unproven (BB-R2 and BB-R11 checks; the existing default and process-lane scenario runs stay
+Proves: (BB-R2 and BB-R11 checks; the existing default and process-lane scenario runs stay
 green on the wave PR)
-Status: pending
+Status: met
 
 ## Notes for the build
 
@@ -223,4 +223,7 @@ Status: pending
 |---|---|---|---|---|---|
 | 2026-12-18 | BB-R11 | A | Roshan, with this spec (2026-12-18) | — | Design §6 names `VAMD_BENCH_MCP_URL` as the build-check marker; the default vamd must contain that name in its refusal, so the marker is `bench-bridge.invalid` and the banner. Same intent. |
 | 2026-12-18 | BB-R15 | A | Roshan, with this spec (2026-12-18) | — | Design §3 issue 3 says "the HH10 `bench.yml` fixes"; those commits also touch `engine.rs`, the test broker, one scenario and two world files. All test-only; carried unchanged. |
+| 2026-12-18 | BB-R10 | A | Roshan's standing wave approval (2026-12-02); no behaviour change | BB1 wave PR | The connect route is `PUT /v1/mcp/connections` (the spec said POST); the test uses the route as it is. |
+| 2026-12-18 | BB-R12 | A | Roshan's standing wave approval (2026-12-02); no behaviour change | BB1 wave PR | The spec's one `cargo test` line filters the integration tests away (`bench_bridge` matches no test name in them), so CI runs two lines: `--lib -- bench_bridge connector_discovery::tests::discovery_on_the_bench_host_still_pins`, then `--test bench_bridge_bin --test bench_bridge_api`. Same tests. |
+| 2026-12-18 | BB-R15 | A | Roshan's standing wave approval (2026-12-02); no behaviour change | BB1 wave PR | The eight commits are carried unchanged; one extra commit only runs rustfmt over two of their files, which the `checks` job needs. |
 | 2026-12-18 | BB-R6 | A | Roshan, with this spec (2026-12-18) | — | Not in the design: a compile guard so `bench-bridge` and `process-guest` are never built together. Narrows, adds no behaviour on any node. |

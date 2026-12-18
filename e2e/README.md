@@ -29,6 +29,12 @@ scenarios with the same mock model. The node runs the jailer, which needs **root
 user with `VAM_E2E_BUILD_ONLY=1 scripts/e2e/run.sh --firecracker`, then run
 `sudo env "PATH=$PATH" <the asset variables> VAM_E2E_SKIP_BUILD=1
 VAM_E2E_VAMD=$PWD/target/e2e-bin-vm/vamd scripts/e2e/run.sh --firecracker` (`sudo -E` is ignored on hosted runners) (an unprivileged run stops with that hint, class `env`).
+For the baseline bench, `--firecracker --bench-bridge` builds instead a vamd with the test-only
+`bench-bridge` feature into `target/e2e-bin-bench/` (with `vam` and `hsp-echo-broker`); with
+`VAMD_BENCH_MCP_URL=http://127.0.0.1:PORT/mcp` that node sends MCP calls for exactly
+`https://bench-bridge.invalid/mcp` to the runner's loopback bridge. A default vamd refuses that
+setting, and the release checks keep the feature out of every release build
+(`spec/features/bench-baseline/1-bench-seam.md`).
 Needs `/dev/kvm` and the assets
 `scripts/e2e/firecracker-assets.sh --env-file FILE` exports (`VAMD_FIRECRACKER_BIN`,
 `VAMD_JAILER_BIN`, `VAM_KERNEL_PATH`, `VAM_ROOTFS_PATH`). A node that does not report
@@ -171,7 +177,9 @@ overlap (`concurrency: bench`, no cancel).
 - **Inputs.** `ref` (default the dispatched ref), `task_set` (default `0.1.0`), `models` (comma list of catalog ids),
   `profiles` (comma list, default `base`), `mode` (`on`; `off` and `both` are refused until the runner has a
   machine-off flag), `k` (default 5), `max_usd_per_job` (default 2), `scenarios` (comma list of scenario ids; default
-  the four 0.1.0 bench scenarios), `mock` (default false).
+  the four 0.1.0 bench scenarios), `grid` (comma list of grid switch names, default none; see `--grid` below), `mock`
+  (default false). With a grid, the job summary also shows `bench-grid.md`, and the job log carries the result rows
+  between `BENCH-RESULTS-JSON-BEGIN` and `BENCH-RESULTS-JSON-END` (after the key grep).
 - **Jobs.** One job per model and profile, one at a time (`max-parallel: 1`), 300 minutes each, so one model's rate
   limits or a runner failure does not take the others down. `--max-usd` applies per job: past the cap no further trial
   starts, the job ends with a warning, the result is partial (`stoppedAt: "max-usd"`) and `bench-merge` refuses it.

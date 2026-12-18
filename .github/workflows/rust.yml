@@ -139,6 +139,8 @@ jobs:
       # into main and on pushes to main.
       - name: Manifests
         run: scripts/e2e/check-manifests.sh
+      - name: Manifest check tests (bench-bridge)
+        run: scripts/e2e/test-check-manifests.sh
       # The tier planner: CI: line parser, affected crates, plan (offline, fixture metadata).
       - name: CI tier script tests
         run: scripts/ci/test/run.sh
@@ -175,6 +177,9 @@ jobs:
         run: cargo +1.97.0 clippy --workspace --all-targets -- -D warnings
       - name: clippy (process-guest)
         run: cargo +1.97.0 clippy --workspace --all-targets --features vam-runtime/process-guest,vam-orchestrator/process-guest -- -D warnings
+      # The bench seam (BB1). Never with process-guest: the two features refuse to build together.
+      - name: clippy (bench-bridge)
+        run: cargo +1.97.0 clippy --workspace --all-targets --features vam-orchestrator/bench-bridge -- -D warnings
 
   # Runs the workspace suite as the non-root runner user, with no exclusions; in the fast tier only
   # the affected crates (`changes` job). The name stays `cargo test (workspace)` for required checks.
@@ -231,6 +236,12 @@ jobs:
           else
             cargo test --workspace --no-fail-fast
           fi
+      - name: cargo test vam-orchestrator with the bench-bridge feature
+        # Its own step, so features are not unified with the default test build (BB-R12).
+        if: ${{ needs.changes.outputs.tests_scope != 'affected' || contains(format(' {0} ', needs.changes.outputs.affected), ' vam-orchestrator ') }}
+        run: |
+          cargo test -p vam-orchestrator --features bench-bridge --lib -- bench_bridge connector_discovery::tests::discovery_on_the_bench_host_still_pins
+          cargo test -p vam-orchestrator --features bench-bridge --test bench_bridge_bin --test bench_bridge_api
       - name: cargo test vam-memory without the bench feature
         # Run alone so features are not unified with the bench crate (MBM-R1, M7 OQ2).
         run: "cargo test -p vam-memory --lib cli::"

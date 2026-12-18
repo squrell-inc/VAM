@@ -297,6 +297,15 @@ impl McpClient {
         if let Some(mapped) = crate::process_mode::map_connector_url(url) {
             return Self::from_builder(base_builder(timeout_ms), mapped.to_string(), headers);
         }
+        // Bench-node seam (BB1): the one bench URL reaches the runner's loopback bridge, nothing else.
+        #[cfg(feature = "bench-bridge")]
+        if let Some(mapped) = crate::bench_bridge::map(url) {
+            return Self::from_builder(
+                base_builder(timeout_ms).no_proxy(),
+                mapped.to_string(),
+                headers,
+            );
+        }
         // Unit-test seam: a host a test registered reaches that test's loopback server.
         #[cfg(test)]
         if let Some(mapped) = crate::mcp_oauth_refresh::test_seam::map(url) {
@@ -1055,5 +1064,105 @@ mod tests {
             .map(|t| t.name)
             .collect();
         assert_eq!(names, ["a", "b"]);
+    }
+
+    /// BB-R6..R8: the bench seam, on a `bench-bridge` build only.
+    #[cfg(feature = "bench-bridge")]
+    mod bench_bridge {
+        use super::*;
+        use crate::bench_bridge::{self as bb, BENCH_URL};
+
+        const HOST: &str = "bench-bridge.invalid";
+
+        fn bridge_on(loopback: &str) {
+            bb::test_seam::set(Some(bb::parse(loopback).expect("loopback url")));
+        }
+
+        fn unresolvable(url: &str) {
+            let Err(McpClientError::UrlRejected(msg)) =
+                McpClient::connect(url, &[HOST.to_string()], vec![], 1_000)
+            else {
+                panic!("{url} was not refused at the pin");
+            };
+            assert!(
+                msg.contains("resolve") && msg.contains(HOST),
+                "{url}: {msg}"
+            );
+        }
+
+        #[test]
+        fn the_bench_url_reaches_the_loopback_bridge() {
+            let (loopback, seen) = mock::spawn(mock::standard);
+            bridge_on(&loopback);
+            let headers = vec![("X-Bench".to_string(), SecretString::new("run-1".into()))];
+            let mut client = McpClient::connect(BENCH_URL, &[HOST.to_string()], headers, 5_000)
+                .expect("bench url connects");
+            let tools = client.list_tools().unwrap();
+            assert_eq!(
+                tools.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
+                ["create_issue", "list_issues"]
+            );
+            client.call_tool("create_issue", json!({})).unwrap();
+            let s = seen.lock().unwrap();
+            assert_eq!(
+                s.methods,
+                [
+                    "initialize",
+                    "notifications/initialized",
+                    "tools/list",
+                    "tools/call"
+                ]
+            );
+            assert_eq!(s.methods.iter().filter(|m| *m == "tools/call").count(), 1);
+            assert!(s
+                .headers
+                .iter()
+                .all(|h| h.get("x-bench").map(String::as_str) == Some("run-1")));
+            assert!(s
+                .headers
+                .iter()
+                .all(|h| h.get("host").is_some_and(|v| v.starts_with("127.0.0.1:"))));
+        }
+
+        #[test]
+        fn only_the_exact_bench_url_is_mapped() {
+            bridge_on("http://127.0.0.1:9/mcp");
+            let Err(McpClientError::UrlRejected(msg)) = McpClient::connect(
+                "http://bench-bridge.invalid/mcp",
+                &[HOST.to_string()],
+                vec![],
+                1_000,
+            ) else {
+                panic!("http bench url was not refused");
+            };
+            assert_eq!(msg, "remote MCP url must use https");
+            for url in [
+                "https://bench-bridge.invalid/other",
+                "https://bench-bridge.invalid:8443/mcp",
+                "https://bench-bridge.invalid/mcp/",
+                "https://bench-bridge.invalid/mcp?x=1",
+            ] {
+                unresolvable(url);
+            }
+            // Any other host keeps today's rules.
+            let Err(McpClientError::UrlRejected(msg)) = McpClient::connect(
+                "https://127.0.0.1:9/mcp",
+                &["127.0.0.1".into()],
+                vec![],
+                1_000,
+            ) else {
+                panic!("loopback https was accepted");
+            };
+            assert!(
+                msg.contains("Restricted") || msg.contains("restricted") || msg.contains("SSRF"),
+                "{msg}"
+            );
+        }
+
+        #[test]
+        fn no_setting_no_mapping() {
+            bb::test_seam::set(None);
+            unresolvable(BENCH_URL);
+        }
     }
 }

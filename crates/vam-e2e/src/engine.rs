@@ -3209,7 +3209,15 @@ impl Engine {
                     Probe::Pending
                 }
             } else if let Some(eq) = &equals {
-                if present && r.body == *eq {
+                // A real model's file may end with one newline the task never asked about;
+                // a bench trial on a real model reads past it (HH10). The mock stays exact.
+                let lenient = en.model != MOCK_MODEL && !eq.ends_with('\n');
+                let body = if lenient {
+                    r.body.strip_suffix('\n').unwrap_or(&r.body)
+                } else {
+                    r.body.as_str()
+                };
+                if present && body == eq.as_str() {
                     Probe::Met
                 } else {
                     Probe::Pending
@@ -3332,6 +3340,11 @@ fn put_model(body: &mut Value, model: Option<&str>) {
             inputs.remove("model");
         } else {
             inputs.insert("model".into(), json!(m));
+        }
+        // A step pinned to the mock (a bench task's free setup chat) is never sent to the real
+        // model's provider (HH10: the setup chat of hh9-read-mixed-docs went to the gateway).
+        if m == MOCK_MODEL {
+            inputs.remove("model_provider");
         }
     }
 }
@@ -4853,6 +4866,19 @@ fn ledger_verdict(text: &str, check: &crate::scenario::LedgerCheck) -> Result<()
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_step_pinned_to_the_mock_drops_the_bench_provider() {
+        let mut body =
+            json!({"spec": {"inputs": {"model": "zai/glm-5", "model_provider": "vercel"}}});
+        put_model(&mut body, Some(MOCK_MODEL));
+        assert_eq!(body["spec"]["inputs"]["model"], MOCK_MODEL);
+        assert!(body["spec"]["inputs"].get("model_provider").is_none());
+        let mut real =
+            json!({"spec": {"inputs": {"model": "zai/glm-5", "model_provider": "vercel"}}});
+        put_model(&mut real, Some("anthropic/claude-haiku-5.5"));
+        assert_eq!(real["spec"]["inputs"]["model_provider"], "vercel");
+    }
+
     #[test]
     fn a_tool_result_is_seen_through_the_matched_mock_rule() {
         let rules = vec![
