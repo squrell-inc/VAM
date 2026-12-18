@@ -29,6 +29,12 @@ scenarios with the same mock model. The node runs the jailer, which needs **root
 user with `VAM_E2E_BUILD_ONLY=1 scripts/e2e/run.sh --firecracker`, then run
 `sudo env "PATH=$PATH" <the asset variables> VAM_E2E_SKIP_BUILD=1
 VAM_E2E_VAMD=$PWD/target/e2e-bin-vm/vamd scripts/e2e/run.sh --firecracker` (`sudo -E` is ignored on hosted runners) (an unprivileged run stops with that hint, class `env`).
+For the baseline bench, `--firecracker --bench-bridge` builds instead a vamd with the test-only
+`bench-bridge` feature into `target/e2e-bin-bench/` (with `vam` and `hsp-echo-broker`); with
+`VAMD_BENCH_MCP_URL=http://127.0.0.1:PORT/mcp` that node sends MCP calls for exactly
+`https://bench-bridge.invalid/mcp` to the runner's loopback bridge. A default vamd refuses that
+setting, and the release checks keep the feature out of every release build
+(`spec/features/bench-baseline/1-bench-seam.md`).
 Needs `/dev/kvm` and the assets
 `scripts/e2e/firecracker-assets.sh --env-file FILE` exports (`VAMD_FIRECRACKER_BIN`,
 `VAMD_JAILER_BIN`, `VAM_KERNEL_PATH`, `VAM_ROOTFS_PATH`). A node that does not report

@@ -1294,4 +1294,28 @@ mod tests {
         let _ = register_client(MCP, REDIRECT, "n", &[], &f);
         assert!(f.posted.borrow().is_empty());
     }
+
+    /// BB-R9: the bench mapping is only for `McpClient::connect`; discovery still pins.
+    #[cfg(feature = "bench-bridge")]
+    #[test]
+    fn discovery_on_the_bench_host_still_pins() {
+        use crate::bench_bridge::{self as bb, BENCH_URL};
+        // The setting is on for this thread: `McpClient::connect` would map BENCH_URL here.
+        bb::test_seam::set(Some(bb::parse("http://127.0.0.1:9/mcp").unwrap()));
+        let fetcher = GuardedFetcher;
+        let well_known =
+            Url::parse("https://bench-bridge.invalid/.well-known/oauth-protected-resource/mcp")
+                .unwrap();
+        let unresolved = |e: DiscoveryError| {
+            let text = e.to_string();
+            assert!(
+                text.contains("bench-bridge.invalid could not be resolved"),
+                "{text}"
+            );
+        };
+        unresolved(fetcher.get_json(&well_known).unwrap_err());
+        unresolved(fetcher.check_public_host(&well_known).unwrap_err());
+        unresolved(fetcher.post_json(&well_known, &json!({})).unwrap_err());
+        unresolved(discover(BENCH_URL, false, &fetcher).unwrap_err());
+    }
 }
