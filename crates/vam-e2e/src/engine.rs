@@ -4868,11 +4868,13 @@ fn ledger_verdict(text: &str, check: &crate::scenario::LedgerCheck) -> Result<()
 mod tests {
     #[test]
     fn a_step_pinned_to_the_mock_drops_the_bench_provider() {
-        let mut body = json!({"spec": {"inputs": {"model": "zai/glm-5", "model_provider": "vercel"}}});
+        let mut body =
+            json!({"spec": {"inputs": {"model": "zai/glm-5", "model_provider": "vercel"}}});
         put_model(&mut body, Some(MOCK_MODEL));
         assert_eq!(body["spec"]["inputs"]["model"], MOCK_MODEL);
         assert!(body["spec"]["inputs"].get("model_provider").is_none());
-        let mut real = json!({"spec": {"inputs": {"model": "zai/glm-5", "model_provider": "vercel"}}});
+        let mut real =
+            json!({"spec": {"inputs": {"model": "zai/glm-5", "model_provider": "vercel"}}});
         put_model(&mut real, Some("anthropic/claude-haiku-5.5"));
         assert_eq!(real["spec"]["inputs"]["model_provider"], "vercel");
     }

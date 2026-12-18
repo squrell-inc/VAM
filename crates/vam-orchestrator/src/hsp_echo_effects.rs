@@ -266,7 +266,10 @@ impl HostedBroker for EffectsTestBroker {
                 sources: Default::default(),
             }));
         }
-        if self.flagged_read || self.sync_fail || ![CREATE_TICKET, CREATE_NOTE, FIND_TICKET].contains(&tool) {
+        if self.flagged_read
+            || self.sync_fail
+            || ![CREATE_TICKET, CREATE_NOTE, FIND_TICKET].contains(&tool)
+        {
             return Err(tonic::Status::not_found(format!(
                 "tool {tool} is not served"
             )));
@@ -438,7 +441,11 @@ mod tests {
         assert_eq!(list.tools.len(), 1);
         assert_eq!(list.tools[0].name, SYNC_DATA);
         for _ in 0..2 {
-            let out = b.invoke(req(SYNC_DATA, "", None)).await.unwrap().into_inner();
+            let out = b
+                .invoke(req(SYNC_DATA, "", None))
+                .await
+                .unwrap()
+                .into_inner();
             let r = out.result.unwrap();
             assert!(r.output.is_none());
             assert_eq!(r.error.unwrap().message, SYNC_FAILURE);
