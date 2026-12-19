@@ -141,6 +141,24 @@ enum Cmd {
         #[arg(long)]
         into: Option<PathBuf>,
     },
+    /// Make a dated, read-only bench card from one round's GitHub job logs (bench/baselines/README.md):
+    /// `<name>.md`, `<name>.json` and `<name>-cases.jsonl` in --out. Writes nothing and exits 2 on a
+    /// broken or cut log, mixed commits, a repeated model, a mock log, a key-shaped string or an
+    /// existing card.
+    BenchCard {
+        /// The card's name, `YYYY-MM-DD-<label>` (e.g. 2026-12-19-rc9-check1).
+        #[arg(long)]
+        name: String,
+        /// A slice job's log (`gh api .../actions/jobs/<id>/logs`); once per job, in card order.
+        #[arg(long, required = true)]
+        log: Vec<PathBuf>,
+        /// Where the card goes (default bench/baselines).
+        #[arg(long, default_value = "bench/baselines")]
+        out: PathBuf,
+        /// Accept a mock run's log (the card says MOCK - not a baseline; never commit it).
+        #[arg(long)]
+        allow_mock: bool,
+    },
     /// Start the bench node on a persistent state dir and leave it running, so the provider key
     /// can be added to its vault (`vam secrets set`). Needs VAMD_SECRETS_MASTER_KEY.
     Node {
@@ -226,6 +244,12 @@ fn main() -> ExitCode {
                 }
             }
         }
+        Cmd::BenchCard {
+            name,
+            log,
+            out,
+            allow_mock,
+        } => ExitCode::from(vam_e2e::bench_card::run(&name, &log, &out, allow_mock) as u8),
         Cmd::Node {
             state_dir,
             firecracker,

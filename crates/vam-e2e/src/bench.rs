@@ -703,7 +703,7 @@ pub fn check_mergeable(res: &Value) -> Result<(), String> {
 /// and writes it. Returns one line per row added or replaced. A missing target is created.
 /// `bench-merge`'s answer to a slice run's results (BB-R36): never merged into `bench/results`.
 pub const SLICE_MERGE_REFUSAL: &str =
-    "bench-merge: slice results are not merged into bench/results (cards come in BB3)";
+    "bench-merge: slice results are not merged into bench/results (make a card with vam-e2e bench-card)";
 
 /// A slice run's results carry `slice` (BB-R35).
 pub fn is_slice_results(v: &Value) -> bool {
@@ -1019,7 +1019,7 @@ mod tests {
         let err = merge_file(&f, Some(&dir.path().join("into.json")), dir.path()).unwrap_err();
         assert_eq!(
             err,
-            "bench-merge: slice results are not merged into bench/results (cards come in BB3)"
+            "bench-merge: slice results are not merged into bench/results (make a card with vam-e2e bench-card)"
         );
         assert!(!dir.path().join("into.json").exists());
     }

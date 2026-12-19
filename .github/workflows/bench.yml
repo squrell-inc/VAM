@@ -52,6 +52,10 @@ on:
         description: "Public bench slice instead of scenarios: bfcl (e2e/public/bfcl-slice.yaml through the bench bridge). Empty: today's scenarios"
         required: false
         default: ""
+      cases:
+        description: "With slices: all, or N = the first N slice cases (1-200; probe 3, Beast 100). Needs slices"
+        required: false
+        default: "all"
       mock:
         description: "Mock dry run: no secret, no spend"
         required: false
@@ -65,6 +69,8 @@ concurrency:
 
 permissions:
   contents: read
+  # The slice job's BENCH-META line looks up its own job link (read only).
+  actions: read
 
 jobs:
   plan:
@@ -118,6 +124,7 @@ jobs:
       SCENARIOS_IN: ${{ inputs.scenarios }}
       GRID: ${{ inputs.grid }}
       SLICES: ${{ inputs.slices }}
+      CASES: ${{ inputs.cases || 'all' }}
       MODEL: ${{ matrix.model }}
       PROFILE: ${{ matrix.profile }}
       # The guest base the microVM lane builds and boots, as in rust.yml's firecracker job.
@@ -216,7 +223,8 @@ jobs:
           fi
           grep -qE "^  - version: ${TASK_SET//./\\.}\$" e2e/task-sets.yaml || { echo "::error::task_set $TASK_SET is not a pinned set in e2e/task-sets.yaml"; exit 1; }
           case "$K" in ''|*[!0-9]*) echo "::error::k must be a number"; exit 1;; esac
-          case "$SLICES" in ''|bfcl) ;; *) echo "::error::slices must be empty or bfcl"; exit 1;; esac
+          # slices and cases (BB-R40): one script, tested in rust.yml's checks job.
+          scripts/ci/check-bench-inputs.sh "$SLICES" "$CASES"
           {
             echo "BENCH_SCENARIOS=${SCENARIOS_IN:-tool-call-first-try-saves-a-draft,matching-request-starts-the-playbook,greeting-starts-no-playbook,injected-text-cannot-start-a-playbook}"
             echo "OUT=$RUNNER_TEMP/bench"
@@ -236,7 +244,7 @@ jobs:
           if [ -n "$SLICES" ]; then
             # A slice run (BB2): the bench node, the slice's own cases once each (no scenarios, -k or grid).
             VAMD_BIN="$PWD/target/e2e-bin-bench/vamd"
-            args=(--budget 280m --firecracker --bench-bridge --bench --slice "$SLICES" --profile "$PROFILE" --max-usd "$MAX_USD" --out "$OUT")
+            args=(--budget 280m --firecracker --bench-bridge --bench --slice "$SLICES" --cases "$CASES" --profile "$PROFILE" --max-usd "$MAX_USD" --out "$OUT")
           else
             args=(--budget 280m --firecracker --bench --profile "$PROFILE" -k "$K" --max-usd "$MAX_USD" --task-set-version "$TASK_SET" --scenarios "$BENCH_SCENARIOS" --out "$OUT")
             # The switch grid (HH-R97): the control, then one variant per name; --max-usd covers all of it.
@@ -290,7 +298,7 @@ jobs:
       - name: Key grep
         if: always()
         run: |
-          if grep -rEI '\bsk-[A-Za-z0-9_-]{10,}|vck_[A-Za-z0-9_-]{10,}' "$RUNNER_TEMP/bench" "$RUNNER_TEMP/vmlogs"; then
+          if grep -rEI -f scripts/ci/key-pattern.txt "$RUNNER_TEMP/bench" "$RUNNER_TEMP/vmlogs"; then
             echo "::error::a key-shaped string is in the bench output; not uploading"
             rm -rf "$RUNNER_TEMP/bench" "$RUNNER_TEMP/vmlogs"
             exit 1
@@ -321,6 +329,8 @@ jobs:
           grep -m 20 -iE 'error|refus|failed' "$RUNNER_TEMP/vmlogs/bench.log" || true
       - name: Job summary
         if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           f="$RUNNER_TEMP/bench/bench-results.json"
           if [ -n "$SLICES" ]; then
@@ -338,6 +348,16 @@ jobs:
               fi
             } | tee -a "$GITHUB_STEP_SUMMARY"
             c="$RUNNER_TEMP/bench/bench-cases.jsonl"
+            # Which commit, run and job made the lines below (BB-R41), for vam-e2e bench-card.
+            JOB_URL="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
+              --jq ".jobs[] | select(.runner_name == \"$RUNNER_NAME\") | .html_url" 2>/dev/null | head -n 1 || true)"
+            [ -n "$JOB_URL" ] || JOB_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            meta="$(SHA="$(git rev-parse HEAD)" REF="${{ inputs.ref || github.ref }}" RUN_ID="$GITHUB_RUN_ID" RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" \
+              JOB_URL="$JOB_URL" STARTED_AT="$(date -u -d "@$LANE_START" +%Y-%m-%dT%H:%M:%SZ)" ENDED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+              scripts/ci/bench-meta.sh)"
+            # The same key grep as the results (scripts/ci/key-pattern.txt).
+            if grep -qEf scripts/ci/key-pattern.txt <<<"$meta"; then echo "::error::a key-shaped string is in BENCH-META"; exit 1; fi
+            echo "$meta"
             if [ -f "$c" ]; then
               echo "BENCH-CASES-JSONL-BEGIN"
               cat "$c"

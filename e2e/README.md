@@ -172,6 +172,12 @@ overlap (`concurrency: bench`, no cancel).
   publishable; `bench-merge` refuses them). `--cases N` takes the first N; `--mock` runs one scripted case per category.
   Exit 3 at the cap, 4 after three bench or three infra faults in a row. The job prints the case lines between
   `BENCH-CASES-JSONL-BEGIN`/`-END`. Free dry run: `gh workflow run bench.yml --ref <branch> -f mock=true -f slices=bfcl`.
+- **Slice inputs and cards (BB3).** `cases` (default `all`; or 1-200, the first N slice cases; only with `slices`)
+  passes `--cases`: the probe is `cases=3`, Beast `cases=100`. Before the case lines each slice job prints one
+  `BENCH-META {...}` line (commit, ref, run, job link, model, profile, cap, cases, mock, slice versions, times).
+  Slice runs say `stoppedAt: "cap"` at the spend cap and `"faults"` after three faults in a row (scenario runs say
+  `"max-usd"`). A round's job logs become a dated, read-only card with `vam-e2e bench-card`; how to run a round and
+  make one: [`bench/baselines/README.md`](../bench/baselines/README.md).
 - **Kill-mid-task row (task set `0.3.0`).** `u5-kill-mid-task` is the scenario `task-killed-mid-effect-finishes-once` (process lane) and its microVM copy `vm-task-killed-mid-effect-finishes-once` (`kill-guest` kills the session's Firecracker; needs root and the test broker `run.sh --firecracker` exports): the
   guest is killed while a ticket create is in flight and the task must finish with one create in the test broker's
   ledger. Its row (and every row) carries `duplicateEffects` (creates in the world's ledger beyond one per intended

@@ -147,6 +147,18 @@ jobs:
       - name: release gate
         if: github.event_name == 'push' || github.base_ref == 'main'
         run: scripts/e2e/check-release-gate.sh
+      # Bench cards and findings notes are add-only; bench.yml's slice inputs and meta line (BB3).
+      - name: Bench card checks
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          scripts/ci/test-bench-inputs.sh
+          scripts/ci/test-check-bench-cards.sh
+          base=""
+          if [ -n "$BASE_SHA" ] && [ "$BASE_SHA" != "0000000000000000000000000000000000000000" ]; then
+            git fetch -q --depth=1 origin "$BASE_SHA" && base="$BASE_SHA"
+          fi
+          scripts/ci/check-bench-cards.sh $base
       # The BFCL bench bridge and slice (BB2), in a venv holding only the hashed bfcl-eval wheel.
       - name: BFCL bridge tests
         run: |
