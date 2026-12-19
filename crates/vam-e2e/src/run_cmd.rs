@@ -263,10 +263,10 @@ pub fn slice_flags(f: &SliceFlags) -> Result<SliceOpts, String> {
     let cases = match f.cases.as_deref() {
         None | Some("all") => None,
         Some(n) => match n.parse::<usize>() {
-            Ok(n) if n > 0 => Some(n),
+            Ok(n) if (1..=200).contains(&n) => Some(n),
             _ => {
                 return Err(format!(
-                    "--cases must be `all` or a number above 0, not `{n}`"
+                    "--cases must be `all` or a number from 1 to 200, not `{n}`"
                 ))
             }
         },
@@ -1573,6 +1573,12 @@ mod tests {
         })
         .unwrap();
         assert_eq!(real.cases, Some(100));
+        let edge = slice_flags(&SliceFlags {
+            cases: Some("200".into()),
+            ..slice_ok()
+        })
+        .unwrap();
+        assert_eq!(edge.cases, Some(200));
         assert_eq!(real.model, "anthropic/claude-haiku-5.5");
         let refused: Vec<(SliceFlags, &str)> = vec![
             (
@@ -1620,6 +1626,13 @@ mod tests {
             (
                 SliceFlags {
                     cases: Some("0".into()),
+                    ..slice_ok()
+                },
+                "--cases",
+            ),
+            (
+                SliceFlags {
+                    cases: Some("201".into()),
                     ..slice_ok()
                 },
                 "--cases",

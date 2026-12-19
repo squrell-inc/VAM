@@ -230,6 +230,16 @@ class McpTests(unittest.TestCase):
         bad = b.call("cd", {"folder": "no_such_dir_here"})
         self.assertIn("No such", bad)
 
+    def test_only_listed_functions_with_plain_names_run(self):
+        multi = first_case("multi_turn_base", lambda e: e["involved_classes"] == ["GorillaFileSystem"])
+        b = bridge_for((multi, "multi_turn_base"))
+        b.load_case(multi, 0)
+        out = b.call("__import__('os').getcwd", {})
+        self.assertIn("is not a function of this case", out)
+        out = b.call("ls", {"a=1, b": 2})
+        self.assertIn("are not valid", out)
+        self.assertEqual([c["name"] for c in b.case["calls"]][-2:], ["__import__('os').getcwd", "ls"])
+
     def test_reserved_names_get_a_suffix(self):
         multi = first_case("multi_turn_base", lambda e: e["involved_classes"] == ["GorillaFileSystem"])
         b = bridge_for((multi, "multi_turn_base"))

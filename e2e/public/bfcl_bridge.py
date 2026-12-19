@@ -19,6 +19,7 @@ import copy
 import decimal
 import importlib.util
 import json
+import keyword
 import os
 import re
 import sys
@@ -348,6 +349,13 @@ class Bridge:
         c["calls"].append({"name": name, "arguments": args, "turn": c["turn"]})
         if not is_multi_turn(c["category"]):
             return json.dumps({"ok": True})
+        # Only a listed function, with plain keyword names, is ever turned into Python call text
+        # (vamd only offers listed tools, but the bridge does not rely on that).
+        if doc is None or not isinstance(args, dict):
+            return f"Error during execution: {name} is not a function of this case"
+        bad = [k for k in args if not (isinstance(k, str) and k.isidentifier() and not keyword.iskeyword(k))]
+        if bad:
+            return f"Error during execution: argument names {bad!r} are not valid"
         e = c["entry"]
         call = f"{name}(" + ", ".join(f"{k}={v!r}" for k, v in args.items()) + ")"
         results, _ = multi_turn_utils.execute_multi_turn_func_call(

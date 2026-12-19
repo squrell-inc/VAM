@@ -298,8 +298,14 @@ jobs:
       - name: Key grep
         if: always()
         run: |
-          if grep -rEI -f scripts/ci/key-pattern.txt "$RUNNER_TEMP/bench" "$RUNNER_TEMP/vmlogs"; then
-            echo "::error::a key-shaped string is in the bench output; not uploading"
+          # File names only, never the matching text; a scan that fails counts as a match.
+          dirs=(); for d in "$RUNNER_TEMP/bench" "$RUNNER_TEMP/vmlogs"; do [ -d "$d" ] && dirs+=("$d"); done
+          [ "${#dirs[@]}" -gt 0 ] || { echo "key grep: nothing to scan"; exit 0; }
+          rc=0
+          grep -rlEI -f scripts/ci/key-pattern.txt "${dirs[@]}" || rc=$?
+          if [ "$rc" != 1 ]; then
+            if [ "$rc" = 0 ]; then echo "::error::a key-shaped string is in the bench output; not uploading"
+            else echo "::error::the key scan failed (grep exit $rc); not uploading"; fi
             rm -rf "$RUNNER_TEMP/bench" "$RUNNER_TEMP/vmlogs"
             exit 1
           fi
@@ -331,6 +337,7 @@ jobs:
         if: always()
         env:
           GH_TOKEN: ${{ github.token }}
+          BENCH_REF: ${{ inputs.ref || github.ref }}
         run: |
           f="$RUNNER_TEMP/bench/bench-results.json"
           if [ -n "$SLICES" ]; then
@@ -352,11 +359,12 @@ jobs:
             JOB_URL="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
               --jq ".jobs[] | select(.runner_name == \"$RUNNER_NAME\") | .html_url" 2>/dev/null | head -n 1 || true)"
             [ -n "$JOB_URL" ] || JOB_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-            meta="$(SHA="$(git rev-parse HEAD)" REF="${{ inputs.ref || github.ref }}" RUN_ID="$GITHUB_RUN_ID" RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" \
+            meta="$(SHA="$(git rev-parse HEAD)" REF="$BENCH_REF" RUN_ID="$GITHUB_RUN_ID" RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" \
               JOB_URL="$JOB_URL" STARTED_AT="$(date -u -d "@$LANE_START" +%Y-%m-%dT%H:%M:%SZ)" ENDED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
               scripts/ci/bench-meta.sh)"
             # The same key grep as the results (scripts/ci/key-pattern.txt).
-            if grep -qEf scripts/ci/key-pattern.txt <<<"$meta"; then echo "::error::a key-shaped string is in BENCH-META"; exit 1; fi
+            krc=0; grep -qEf scripts/ci/key-pattern.txt <<<"$meta" || krc=$?
+            [ "$krc" = 1 ] || { echo "::error::BENCH-META failed the key scan (grep exit $krc)"; exit 1; }
             echo "$meta"
             if [ -f "$c" ]; then
               echo "BENCH-CASES-JSONL-BEGIN"

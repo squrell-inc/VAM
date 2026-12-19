@@ -143,6 +143,9 @@ pub fn is_mock(j: &JobLog) -> bool {
     j.meta["mock"] == json!(true)
         || is_mock_model(&j.meta["model"])
         || j.cases.iter().any(|c| is_mock_model(&c["model"]))
+        || j.results["rows"]
+            .as_array()
+            .is_some_and(|r| r.iter().any(|r| is_mock_model(&r["model"])))
 }
 
 /// The card's name: `YYYY-MM-DD-<label>` (BB-R42).
@@ -907,6 +910,15 @@ mod tests {
         )
         .unwrap();
         j.cases[1]["model"] = json!("mock");
+        assert!(is_mock(&j));
+        // So is a mock row.
+        let mut j = parse_log(
+            "a",
+            &log_text(&meta("x", "abc", false), &lite_cases(), None, false, true),
+        )
+        .unwrap();
+        assert!(!is_mock(&j));
+        j.results["rows"][0]["model"] = json!("mock-model");
         assert!(is_mock(&j));
     }
 

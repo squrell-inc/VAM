@@ -156,7 +156,8 @@ jobs:
           scripts/ci/test-check-bench-cards.sh
           base=""
           if [ -n "$BASE_SHA" ] && [ "$BASE_SHA" != "0000000000000000000000000000000000000000" ]; then
-            git fetch -q --depth=1 origin "$BASE_SHA" && base="$BASE_SHA"
+            git fetch -q --depth=1 origin "$BASE_SHA" || { echo "::error::cannot fetch the base $BASE_SHA for the card check"; exit 1; }
+            base="$BASE_SHA"
           fi
           scripts/ci/check-bench-cards.sh $base
       # The BFCL bench bridge and slice (BB2), in a venv holding only the hashed bfcl-eval wheel.

@@ -1148,7 +1148,11 @@ pub fn run_slice(o: RunOpts, so: SliceOpts) -> i32 {
         }
         let res = results(&head, &lines, stopped, cap.spent, cap.cap_micro);
         if let Err(e) = write_case(&out, &line, &lines, &res) {
+            // Case lines and rows must agree: stop rather than run on with a lost line.
             fail_line(&format!("{}: {e}", out.display()));
+            engine.vamd.stop();
+            bridge.stop();
+            return EXIT_ERROR;
         }
         if stopped.is_some() {
             break;
@@ -1157,10 +1161,13 @@ pub fn run_slice(o: RunOpts, so: SliceOpts) -> i32 {
     engine.vamd.stop();
     bridge.stop();
     let res = results(&head, &lines, stopped, cap.spent, cap.cap_micro);
-    let _ = std::fs::write(
+    if let Err(e) = std::fs::write(
         out.join(crate::bench::RESULTS_FILE),
         serde_json::to_vec_pretty(&res).unwrap_or_default(),
-    );
+    ) {
+        fail_line(&format!("{}: {e}", out.display()));
+        return EXIT_ERROR;
+    }
     println!(
         "wrote {} and {}",
         out.join(CASES_FILE).display(),

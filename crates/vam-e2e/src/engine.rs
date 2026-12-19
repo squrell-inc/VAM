@@ -3885,11 +3885,15 @@ impl Engine {
                     extra.receipt = r.ok().filter(|r| r.ok()).map(|r| r.json());
                 }
                 if !ws.is_empty() && !th.is_empty() {
-                    let r = self.api.get(&format!(
-                        "/v1/workspaces/{}/threads/{}/messages?view=all&limit=500",
-                        seg(&ws),
-                        seg(&th)
-                    ));
+                    // As the run's own identity: a member's space is not the bootstrap key's.
+                    let r = self.api.get_as(
+                        key.as_deref(),
+                        &format!(
+                            "/v1/workspaces/{}/threads/{}/messages?view=all&limit=500",
+                            seg(&ws),
+                            seg(&th)
+                        ),
+                    );
                     extra.thread = r.ok().filter(|r| r.ok()).map(|r| r.json());
                 }
             }
