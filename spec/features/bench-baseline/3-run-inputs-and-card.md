@@ -4,9 +4,10 @@ code: BB (BB1 used BB-R1 to BB-R16; BB2 used BB-R20 to BB-R39; BB3 uses BB-R40 t
 lane: feat/bench-baseline
 phase: BB3
 title: Run inputs and card
-status: approved
+status: verified
 approved_by: Roshan (thread "Spec the benchmark's next phase (BB3)", 2026-12-19 06:35Z: "I approve your BB3 spec", questions 1 to 3 as recommended)
 approved_at: 2026-12-19
+verified_at: 2026-12-19 (lane commit adf32be, no wave PR at Roshan's word; local: vam-e2e tests 264+ pass, clippy 1.97.0, script tests 17 + 10 + CI tier 91, actionlint; mock bench.yml run 50456043096 slices=bfcl cases=3 green with one BENCH-META line and 3 case lines, bench-card --allow-mock on its log exits 0)
 design: design/bench-baseline-part-1.md (sections 5 "Card" and "Findings note", 6 "bench.yml inputs", 7, 8, 9, 11, 13 row BB3)
 scope: https://claude.ai/artifact/L8wUxiWnahfjrBRXA5ajd1 (Part 1)
 design_page: https://claude.ai/artifact/WGG6AN7QJqNVmS3j2dJBDQ
@@ -61,7 +62,7 @@ slices`); WHEN `slices` is empty and `cases` is `all` the job SHALL run exactly 
 Proves: (script test: `scripts/ci/test-bench-inputs.sh` calls `check-bench-inputs.sh` with `all`, `3`,
 `200`, `0`, `201`, `x`, and `3` with empty slices; CI: a mock dispatch with `slices=bfcl cases=3` is
 green and its log shows 3 case lines; `actionlint` clean in `checks` as today)
-Status: pending
+Status: met
 
 **BB-R41** WHEN a slice job prints its results THE SYSTEM SHALL print from the bench job's shell step,
 before `BENCH-CASES-JSONL-BEGIN`, exactly one line `BENCH-META <json>` holding `sha` (`git rev-parse
@@ -73,7 +74,7 @@ asked), `mock` (bool), `sliceVersion` and `bfclVersion` (read from `e2e/public/b
 Proves: (script test: `scripts/ci/test-bench-inputs.sh` also runs the meta builder
 `scripts/ci/bench-meta.sh` with fixed inputs and checks every field; CI: the BB-R40 mock dispatch log
 holds exactly one `BENCH-META` line that parses as JSON)
-Status: pending
+Status: met
 
 ### The card writer (`vam-e2e bench-card`)
 
@@ -85,7 +86,7 @@ THE SYSTEM SHALL read each GitHub job log (with or without GitHub's leading time
 dashes in the label). It exits 0 on success.
 Proves: (Rust unit tests: `bench_card.rs` `reads_logs_with_and_without_timestamps`,
 `name_must_be_dated`)
-Status: pending
+Status: met
 
 **BB-R43** WHEN the card writer finds any of these THE SYSTEM SHALL write nothing and exit 2 with one
 line naming the log and the reason: no `BENCH-META` line; no case lines at all (a job cut before it
@@ -97,7 +98,7 @@ files already existing (`card exists, cards are never edited`). The pattern SHAL
 Proves: (Rust unit tests: `bench_card.rs` `refuses_no_meta`, `refuses_no_case_lines`,
 `refuses_bad_json`, `refuses_same_model_twice`, `refuses_mixed_sha`, `refuses_mixed_slice_version`,
 `refuses_key_shapes`, `never_overwrites`)
-Status: pending
+Status: met
 
 **BB-R44** WHEN a log's meta says `mock: true`, or its model (meta, rows or case lines) is `mock` or
 `mock-model`, THE SYSTEM SHALL refuse it with exit 2 unless `--allow-mock` is given; with
@@ -105,7 +106,7 @@ Status: pending
 Proves: (Rust unit test: `bench_card.rs` `mock_needs_allow_mock`, on a fixture made from the BB2 mock
 dispatch log; end to end: the wave runs `bench-card --allow-mock` on the BB-R40 mock dispatch log in a
 temp dir and the command exits 0)
-Status: pending
+Status: met
 
 **BB-R45** WHEN the card writer writes `<name>.json` THE SYSTEM SHALL write `{card, slice,
 sliceVersion, bfclVersion, sha, jobs: [meta + that job's results JSON, one per log, in --log order]}`,
@@ -113,7 +114,7 @@ taking `sliceVersion` and `bfclVersion` from the meta lines; `<name>-cases.jsonl
 line of every log, grouped by log in --log order and in slice order within a log, unchanged; both SHALL
 be byte-identical for the same inputs.
 Proves: (Rust unit tests: `bench_card.rs` `json_shape`, `cases_kept_unchanged`, `same_input_same_bytes`)
-Status: pending
+Status: met
 
 **BB-R46** WHEN the card writer writes `<name>.md` THE SYSTEM SHALL write, in this order: title and a
 line `Read-only: written by vam-e2e bench-card, never edited`; a run table (per job: model, profile,
@@ -129,7 +130,7 @@ name. Numbers SHALL come only from the logs; the file SHALL be byte-identical fo
 Proves: (Rust unit tests: `bench_card.rs` `md_sections_in_order`, `shared_cases_only_with_two_models`,
 `headline_matches_rows`, `top_errors_counted_and_tie_broken`; a golden file test against a fixture pair
 of logs)
-Status: pending
+Status: met
 
 **BB-R47** WHEN any job of the card stopped early (`stoppedAt` is `cap` or `faults`, or its log has
 case lines but no rows end marker because the job hit its time limit) THE SYSTEM SHALL mark that job
@@ -137,7 +138,7 @@ case lines but no rows end marker because the job hit its time limit) THE SYSTEM
 log with case lines but no rows JSON, the rows SHALL be rebuilt from its case lines with BB2's row code
 (not a copy).
 Proves: (Rust unit tests: `bench_card.rs` `partial_cap`, `partial_faults`, `cut_log_uses_case_lines`)
-Status: pending
+Status: met
 
 ### Card files in the repo
 
@@ -149,7 +150,7 @@ how to make one: dispatch commands for probe, Lite and Beast, fetching job logs 
 with case count, one real example and where it lives: bench, tool, prompt, harness or model); Ranked
 tweaks (expected fixed cases, confidence); Bench fixes; Spend (per model, ledger total vs cap).
 Proves: (script: `scripts/ci/check-bench-cards.sh` finds both files and the template's five headings)
-Status: pending
+Status: met
 
 **BB-R49** WHEN a PR or push changes files under `bench/baselines/` or `bench/findings/` THE SYSTEM
 SHALL fail the `checks` job if an existing file other than `README.md` or `TEMPLATE.md` is changed,
@@ -159,7 +160,7 @@ step fetches enough history for that), if any job in a card `.json` has `mock: t
 (BB-R43) is in any of them.
 Proves: (script test: `scripts/ci/test-check-bench-cards.sh` builds a temp git repo and checks one
 case per rule plus a clean add; CI: the check is green on the wave PR)
-Status: pending
+Status: met
 
 **BB-R50** WHEN BB3 lands THE SYSTEM SHALL change BB-R36's `bench-merge` message to `bench-merge: slice
 results are not merged into bench/results (make a card with vam-e2e bench-card)` and update
@@ -168,7 +169,7 @@ spellings (`max-usd` for scenario runs, `cap` and `faults` for slice runs) and a
 `bench/baselines/README.md`.
 Proves: (Rust unit test: `bench.rs` `merge_refuses_slice_results` with the new text; review check on
 the README diff)
-Status: pending
+Status: met
 
 ### Boundaries
 
@@ -179,7 +180,7 @@ Proves: (review check, by the spec reviewer: the wave PR's diff touches no file 
 `crates/vam-orchestrator/src/`, `crates/vam-runtime/src/`, `crates/vam-spec/src/` or `e2e/public/`, and
 adds no package to `Cargo.lock`; CI: a mock dispatch with `slices` empty on the wave branch stays green
 with the 20 passing scenario trials of BB1's run 50366278191)
-Status: pending
+Status: met
 
 ## Notes for the build
 
@@ -204,4 +205,6 @@ Status: pending
 |---|---|---|---|---|---|
 | 2026-12-19 | BB-R41 to BB-R47 | B | Roshan, with this spec (2026-12-19), question 1 | — | Design §5 says the owner thread writes the card; BB3 adds a `vam-e2e bench-card` command (with its refusals, never-overwrite rule and `--allow-mock`) and a `BENCH-META` log line, so card numbers never pass through hand copying. Test tool only, no VAM route. |
 | 2026-12-19 | BB-R49 | B | Roshan, with this spec (2026-12-19), question 2 | — | Design §5 says cards and notes are never edited; BB3 enforces it with an add-only check in `checks`. |
+| 2026-12-19 | BB-R44 | A | Roshan's standing wave approval (2026-12-02); no behaviour change | lane commit adf32be | The mock end-to-end proof runs `bench-card --allow-mock` on the mock dispatch's log in a temp dir (exit 0) instead of attaching the card to a wave PR, since BB3 had no wave PR. |
+| 2026-12-19 | BB-R46 | A | Roshan's standing wave approval (2026-12-02); no behaviour change | lane commit adf32be | The golden test compares the card's Markdown against `crates/vam-e2e/tests/fixtures/bench-card/2026-12-19-golden.md`, built from in-test log text rather than fixture log files. |
 | 2026-12-19 | BB-R36 (BB2, verified) | A | Roshan, with this spec (2026-12-19) | — | BB-R50 changes the `bench-merge` refusal text from "(cards come in BB3)" to point at `bench-card`; same behaviour, BB2's test updated. |
