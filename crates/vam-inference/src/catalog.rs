@@ -209,6 +209,31 @@ impl ModelCatalog {
                 input_image: true,
             },
         );
+        // Opus 5.5 (Squrell Beast): $4 input, $20 output, cache reads $0.20,
+        // writes $5 (5 min) and $8 (1 h), per million tokens.
+        entries.insert(
+            "claude-opus-5-5".to_string(),
+            ModelCatalogEntry {
+                provider: "anthropic".to_string(),
+                model_name: "claude-opus-5-5".to_string(),
+                endpoint: "https://api.anthropic.com/v1/messages".to_string(),
+                secret_ref: "anthropic/api-key".to_string(),
+                price_prompt_micro: 4_000_000,
+                price_completion_micro: 20_000_000,
+                context_window: 200_000,
+                supports_tools: true,
+                supports_structured_output: true,
+                price_cache_read_micro: 200000,
+                price_cache_write_micro: 5000000,
+                price_cache_write_long_micro: 8000000,
+                cache_mode: CacheMode::ExplicitBreakpoints,
+                cache_retention: CacheRetention::Long,
+                adapter: None,
+                profile: None,
+                max_output_tokens: CLAUDE_5_5_MAX_OUTPUT_TOKENS,
+                input_image: true,
+            },
+        );
         entries.insert(
             "claude-haiku-5-5".to_string(),
             ModelCatalogEntry {
@@ -811,11 +836,21 @@ mod tests {
     }
 
     #[test]
+    fn opus_5_5_gateway_id_prices_at_the_opus_list_price() {
+        let e = ModelCatalog::new()
+            .gateway_entry("anthropic/claude-opus-5.5")
+            .expect("opus 5.5 gateway entry");
+        assert_eq!(e.price_prompt_micro, 4_000_000);
+        assert_eq!(e.price_completion_micro, 20_000_000);
+        assert_eq!(e.price_cache_read_micro, 200_000);
+    }
+
+    #[test]
     fn claude_5_5_entries_carry_a_64k_output_cap() {
         let catalog = ModelCatalog::new();
         for e in catalog.entries() {
             let want = match e.model_name.as_str() {
-                "claude-sonnet-5-5" | "claude-haiku-5-5" => 64_000,
+                "claude-opus-5-5" | "claude-sonnet-5-5" | "claude-haiku-5-5" => 64_000,
                 _ => 0,
             };
             assert_eq!(e.max_output_tokens, want, "{}", e.model_name);
