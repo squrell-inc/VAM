@@ -230,6 +230,30 @@ class McpTests(unittest.TestCase):
         bad = b.call("cd", {"folder": "no_such_dir_here"})
         self.assertIn("No such", bad)
 
+    def test_reserved_names_get_a_suffix(self):
+        multi = first_case("multi_turn_base", lambda e: e["involved_classes"] == ["GorillaFileSystem"])
+        b = bridge_for((multi, "multi_turn_base"))
+        b.load_case(multi, 0)
+        names = [t["name"] for t in b.tools()]
+        self.assertIn("grep_tool", names)
+        self.assertNotIn("grep", names)
+        for n in names:
+            self.assertNotIn(br.vam_name(n), br.RESERVED_BUILTINS)
+        b.call("grep_tool", {"file_name": "none.txt", "pattern": "x"})
+        self.assertEqual(b.case["calls"][-1]["name"], "grep")
+
+    def test_integral_floats_are_ints_where_the_doc_says_integer(self):
+        b = bridge_for(("simple_python_1", "simple_python"))
+        b.load_case("simple_python_1", 0)
+        b.call("math_factorial", {"number": 5.0})
+        self.assertEqual(b.case["calls"][-1]["arguments"], {"number": 5})
+        self.assertIsInstance(b.case["calls"][-1]["arguments"]["number"], int)
+        schema = {"type": "dict", "properties": {
+            "n": {"type": "integer"}, "f": {"type": "float"},
+            "xs": {"type": "array", "items": {"type": "integer"}}}}
+        got = br.int_args({"n": 2.0, "f": 2.0, "xs": [1.0, 2.5]}, schema)
+        self.assertEqual(repr(got), repr({"n": 2, "f": 2.0, "xs": [1, 2.5]}))
+
     def test_no_case_mcp_error(self):
         b = bridge_for(("simple_python_1", "simple_python"))
         r = b.mcp({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
@@ -401,6 +425,7 @@ class MockScriptTests(unittest.TestCase):
                 for tc in [r["reply"].get("toolCall")] + r["reply"].get("alsoToolCalls", []):
                     if tc:
                         self.assertTrue(tc["name"].startswith("bench__"))
+                        self.assertEqual(tc["name"], br.vam_name(tc["name"]), "vamd lowercases tool names")
             if cat in br.IRRELEVANCE:
                 self.assertEqual(s["rules"], [{"when": {"step": "t0"}, "reply": {"text": "No tool fits that request."}}])
             elif not cat.startswith("multi_turn"):

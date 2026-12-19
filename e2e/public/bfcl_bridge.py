@@ -31,6 +31,51 @@ BFCL_VERSION = "2026.3.23"
 MODEL = "vam-bench"
 LIVE_MODEL = "vam-bench-live"
 TOOL_PREFIX = "bench__"
+# VAM refuses an MCP tool that shadows a runtime builtin (vam-spec validation.rs
+# reserved_builtin_tool_names). BFCL's GorillaFileSystem has `grep`, so a reserved name is
+# listed as `<name>_tool` and recorded under its BFCL name again (class A, BB-R23).
+RESERVED_BUILTINS = {
+    "read_file", "write_file", "edit_file", "delete_file", "glob", "grep", "run",
+    "todo_write", "load_skill", "view_page", "find_tools",
+}
+RESERVED_SUFFIX = "_tool"
+
+
+def listed_name(bfcl_name):
+    """The name the bridge lists a BFCL function under (dots become underscores)."""
+    name = re.sub(r"\.", "_", bfcl_name)
+    if vam_name(name) in RESERVED_BUILTINS:
+        name += RESERVED_SUFFIX
+    return name
+
+
+def vam_name(name):
+    """The tool segment vamd makes of a listed name: lowercase, other chars become `_`."""
+    return re.sub(r"[^a-z0-9_]", "_", name.lower())
+
+
+def bfcl_name(name):
+    """A listed name back to the name BFCL's checker reads (dots stay underscores)."""
+    if name.endswith(RESERVED_SUFFIX) and vam_name(name[: -len(RESERVED_SUFFIX)]) in RESERVED_BUILTINS:
+        return name[: -len(RESERVED_SUFFIX)]
+    return name
+
+
+def int_args(value, schema):
+    """JSON numbers reach the bridge as doubles (VAM carries tool arguments in a protobuf
+    Struct), so 5 arrives as 5.0. Where the BFCL doc says integer, an integral float is
+    given back as an int; nothing else changes (class A, BB-R23)."""
+    if not isinstance(schema, dict):
+        return value
+    t = schema.get("type")
+    if t == "integer" and isinstance(value, float) and value.is_integer():
+        return int(value)
+    if t in ("array", "tuple") and isinstance(value, list):
+        return [int_args(v, schema.get("items")) for v in value]
+    if t in ("dict", "object") and isinstance(value, dict):
+        props = schema.get("properties") or {}
+        return {k: int_args(v, props.get(k)) for k, v in value.items()}
+    return value
 SELF_CHECK_SECONDS = 60
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_SLICE = os.path.join(HERE, "bfcl-slice.yaml")
@@ -151,7 +196,7 @@ def mcp_tool(func_doc):
     params["type"] = "object"
     params["properties"] = _cast_to_openai_type(params.get("properties", {}), GORILLA_TO_OPENAPI)
     return {
-        "name": re.sub(r"\.", "_", item["name"]),
+        "name": listed_name(item["name"]),
         "description": item.get("description", ""),
         "inputSchema": params,
     }
@@ -296,6 +341,10 @@ class Bridge:
 
     def call(self, name, args):
         c = self.case
+        name = bfcl_name(name)
+        doc = next((d for d in c["docs"] if re.sub(r"\.", "_", d["name"]) == name), None)
+        if doc is not None and isinstance(args, dict):
+            args = int_args(args, dict(doc.get("parameters") or {}, type="dict"))
         c["calls"].append({"name": name, "arguments": args, "turn": c["turn"]})
         if not is_multi_turn(c["category"]):
             return json.dumps({"ok": True})
@@ -492,7 +541,7 @@ def self_check(data, bridge=None):
         for turn, calls in enumerate(plan):
             bridge.load_case(case_id, turn)
             for name, args in calls:
-                bridge.call(name, args)
+                bridge.call(listed_name(name), args)
         g = bridge.grade("")
         if not g["pass"]:
             failures.append((case_id, g["bfclError"]))
@@ -508,11 +557,11 @@ def mock_script(data, case_id):
     rules = []
     for turn, calls in enumerate(plan):
         step = f"t{turn}"
-        names = [TOOL_PREFIX + n for n, _ in calls]
+        names = [TOOL_PREFIX + vam_name(listed_name(n)) for n, _ in calls]
         if not calls:
             rules.append({"when": {"step": step}, "reply": {"text": "No tool fits that request."}})
             continue
-        tc = [{"name": TOOL_PREFIX + n, "args": a} for n, a in calls]
+        tc = [{"name": TOOL_PREFIX + vam_name(listed_name(n)), "args": a} for n, a in calls]
         if not is_multi_turn(cat):
             first = {"toolCall": tc[0]}
             if len(tc) > 1:
