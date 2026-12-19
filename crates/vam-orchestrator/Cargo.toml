@@ -77,6 +77,10 @@ process-guest = ["vam-core/process-guest", "vam-network/process-guest"]
 # No production path writes a released row through them; integration tests seed with them.
 # Never in `default`; enabled only by this package's own dev-dependency below.
 test-support = []
+# TEST ONLY (BB1 bench seam): with `VAMD_BENCH_MCP_URL` set, MCP traffic for exactly
+# `https://bench-bridge.invalid/mcp` goes to that loopback http URL (the bench runner's bridge).
+# Never in `default` and never enabled by another crate; cannot be built with `process-guest`.
+bench-bridge = []
 
 [[bin]]
 name = "vamd"

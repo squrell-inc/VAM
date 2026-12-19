@@ -42,6 +42,11 @@ struct Args {
     #[arg(long)]
     flagged_read: bool,
 
+    /// With --effects: list and serve only `echo_sync_data`, which always fails with
+    /// UPSTREAM-503 (test only; benchmark task hh9-repeat-trap).
+    #[arg(long)]
+    sync_fail: bool,
+
     /// Where the grant token is kept (default: the socket's directory).
     #[arg(long)]
     state_dir: Option<PathBuf>,
@@ -126,6 +131,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             let mut broker = vam_orchestrator::hsp_echo_effects::EffectsTestBroker::new(dir);
             if args.flagged_read {
                 broker = broker.flagged_read();
+            }
+            if args.sync_fail {
+                broker = broker.sync_fail();
             }
             vam_orchestrator::hsp_echo_effects::serve_unix_effects(listener, broker).await?;
             return Ok(());

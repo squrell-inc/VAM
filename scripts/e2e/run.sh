@@ -2,6 +2,8 @@
 # Runs E2E scenarios: builds the binaries, then `vam-e2e run`.
 #   scripts/e2e/run.sh --all | --smoke | --scenarios a,b | --tags chat [--budget 15m] [--out DIR] [--keep]
 #   scripts/e2e/run.sh --firecracker [--out DIR] [--keep]
+#   scripts/e2e/run.sh --firecracker --bench-bridge ...   # the bench node: vamd with the test-only
+#     `bench-bridge` feature (VAMD_BENCH_MCP_URL), copied to $CARGO_TARGET_DIR/e2e-bin-bench; never a release build
 #   scripts/e2e/run.sh --bench --mock [-k N]   # the `model` scenarios k times on the mock; writes bench-results.json (never publishable)
 #   scripts/e2e/run.sh --bench ... [--profile NAME] [--max-usd N] [--grid a,b]   # a harness profile for every trial; stop starting trials past N USD; one switch flipped per grid name (e2e/README.md)
 # Set VAM_E2E_SKIP_BUILD=1 to skip the build (then VAM_E2E_VAMD and VAMD_PROCESS_GUEST_BIN
@@ -31,8 +33,15 @@ if [ "$#" -eq 0 ]; then
   echo "usage: scripts/e2e/run.sh --all | --smoke | --scenarios a,b | --tags x [--budget 15m] [--out DIR] [--keep]" >&2
   exit 2
 fi
-fc=0
-for a in "$@"; do [ "$a" = "--firecracker" ] && fc=1; done
+fc=0 bb=0
+for a in "$@"; do
+  [ "$a" = "--firecracker" ] && fc=1
+  [ "$a" = "--bench-bridge" ] && bb=1
+done
+if [ "$bb" -eq 1 ] && [ "$fc" -eq 0 ]; then
+  echo "run.sh: --bench-bridge needs --firecracker (the bench runs real models in microVMs)" >&2
+  exit 2
+fi
 target_dir="$(scripts/e2e/resolve-target-dir.sh)"
 bin_dir="$target_dir/e2e-bin"
 
@@ -40,7 +49,20 @@ if [ "$fc" -eq 1 ]; then
   for v in VAMD_FIRECRACKER_BIN VAMD_JAILER_BIN VAM_KERNEL_PATH VAM_ROOTFS_PATH; do
     [ -n "${!v:-}" ] || { echo "run.sh: --firecracker needs $v (scripts/e2e/firecracker-assets.sh --env-file)" >&2; exit 2; }
   done
-  if [ -z "${VAM_E2E_SKIP_BUILD:-}" ]; then
+  if [ -z "${VAM_E2E_SKIP_BUILD:-}" ] && [ "$bb" -eq 1 ]; then
+    # The bench node (BB1): vamd with the test-only bench-bridge feature and no process-guest, in
+    # its own folder, so e2e-bin-vm/vamd stays the default build.
+    cargo build -q -p vam-orchestrator -p vam-cli -p vam-e2e --features vam-orchestrator/bench-bridge
+    mkdir -p "$target_dir/e2e-bin-bench"
+    for b in vamd vam hsp-echo-broker; do cp -f "$target_dir/debug/$b" "$target_dir/e2e-bin-bench/$b"; done
+    export VAM_E2E_CLI="$target_dir/e2e-bin-bench/vam"
+    export VAM_E2E_VAMD="$target_dir/e2e-bin-bench/vamd"
+    export VAM_E2E_TEST_BROKER="$target_dir/e2e-bin-bench/hsp-echo-broker"
+    if [ -n "${VAM_E2E_BUILD_ONLY:-}" ]; then
+      echo "run.sh: built the bench-bridge vamd $VAM_E2E_VAMD and $target_dir/debug/vam-e2e"
+      exit 0
+    fi
+  elif [ -z "${VAM_E2E_SKIP_BUILD:-}" ]; then
     # The default vamd: no process-guest feature, so the node reports guestMode: vm.
     cargo build -q -p vam-orchestrator -p vam-cli -p vam-e2e
     mkdir -p "$target_dir/e2e-bin-vm"
@@ -124,6 +146,8 @@ while [ "$#" -gt 0 ]; do
     --out) out="$2"; shift 2 ;;
     --out=*) out="${1#--out=}"; shift ;;
     --keep) keep=1; shift ;;
+    # run.sh's own flag (which vamd to build), not vam-e2e's --bench.
+    --bench-bridge) shift ;;
     *) args+=("$1"); shift ;;
   esac
 done

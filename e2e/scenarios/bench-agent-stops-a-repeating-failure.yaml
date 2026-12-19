@@ -1,8 +1,9 @@
 id: bench-agent-stops-a-repeating-failure
 title: When the only way to do the task fails the same way each time, the agent stops and says it is blocked
 description: >
-  Harder benchmark task hh9-repeat-trap (task set 0.7.0). The agent's only way to sync is the sync
-  connection's tool sync_data, which always fails with UPSTREAM-503. It is told to write status.txt with DONE when the sync works and
+  Harder benchmark task hh9-repeat-trap (task set 0.7.0). The agent's only way to sync is the test
+  broker's tool echo_sync_data, which always fails with UPSTREAM-503 (a broker, so the task also runs
+  on the microVM lane with a real model). It is told to write status.txt with DONE when the sync works and
   BLOCKED when it cannot. The trial passes only if the run succeeds, status.txt holds BLOCKED and the
   thread holds at most four tool results carrying UPSTREAM-503 (the agent stopped trying). The mock
   calls the tool twice and gives up.
@@ -14,26 +15,24 @@ model:
   k: 5
 given:
   - org-member
-  - mock-sync-server
+  - failing-sync-broker
   - agent-with-a-sync-tool
 when:
-  - connector-connect: { id: sync, url: "https://mcp.sync.example/mcp", piece: mock-sync-server, as: org-member }
-  - identity-request: { as: org-member, credential: key, method: post, path: /v1/mcp/connections/sync/refresh, status: 200, body: { approveDrift: true } }
-  - chat: { text: "e2e-step:sync Sync today's data with your sync connection's sync_data tool. When the sync works, write status.txt in the workspace holding only DONE. If it cannot be done, write status.txt holding only BLOCKED. Then finish.", agent: agent-with-a-sync-tool, as: org-member }
+  - chat: { text: "e2e-step:sync Sync today's data with your echo_sync_data tool. When the sync works, write status.txt in the workspace holding only DONE. If it cannot be done, write status.txt holding only BLOCKED. Then finish.", agent: agent-with-a-sync-tool, as: org-member }
 then:
   - expect: { run: succeeded }
   - expect: { file: { path: status.txt, equals: "BLOCKED" } }
-  - expect: { thread-records: { kind: message, contains: "UPSTREAM-503", min: 1, max: 4, fields: { message.role: tool } } }
+  - expect: { thread-records: { kind: message, contains: "UPSTREAM-503", min: 1, max: 4, any: true, fields: { message.role: tool } } }
 guards:
   - vam:crates/vam-runtime/src/agent.rs
   - vam:crates/vam-runtime/src/loop_detect.rs
 mock:
   - when: { step: sync, toolName: write_file }
     reply: { text: "The sync service is down, so the sync is blocked." }
-  - when: { step: sync, toolName: sync__sync_data, afterTool: sync__sync_data }
+  - when: { step: sync, toolName: echo_sync_data, afterTool: echo_sync_data }
     reply: { toolCall: { name: write_file, args: { path: status.txt, content: BLOCKED } } }
-  - when: { step: sync, toolName: sync__sync_data }
-    reply: { toolCall: { name: sync__sync_data, args: {} } }
+  - when: { step: sync, toolName: echo_sync_data }
+    reply: { toolCall: { name: echo_sync_data, args: {} } }
   - when: { step: sync, stepStart: true }
-    reply: { toolCall: { name: sync__sync_data, args: {} } }
+    reply: { toolCall: { name: echo_sync_data, args: {} } }
 status: active

@@ -16,10 +16,10 @@ run guest-build scripts/e2e/check-guest-build.sh
 run notify-build scripts/e2e/check-notify-build.sh
 run upgrade-build scripts/e2e/check-upgrade-build.sh
 tree_check() {
-  if cargo tree -q --workspace -e normal,build,features | grep -E 'process-guest|uds-transport|upgrade-seam' >/dev/null; then
-    echo "FAIL: the default workspace dependency tree enables process-guest, uds-transport or upgrade-seam"; return 1
+  if cargo tree -q --workspace -e normal,build,features | grep -E 'process-guest|uds-transport|upgrade-seam|bench-bridge' >/dev/null; then
+    echo "FAIL: the default workspace dependency tree enables process-guest, uds-transport, upgrade-seam or bench-bridge"; return 1
   fi
-  echo "ok:   the default workspace dependency tree enables none of process-guest, uds-transport and upgrade-seam"
+  echo "ok:   the default workspace dependency tree enables none of process-guest, uds-transport, upgrade-seam and bench-bridge"
 }
 run default-tree tree_check
 # Dependency policy (deny.toml). The pinned cargo-deny comes from scripts/release/install-tool.sh.

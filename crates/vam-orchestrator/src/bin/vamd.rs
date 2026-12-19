@@ -37,6 +37,18 @@ fn reject_process_env() {
     }
 }
 
+/// A vamd built without `bench-bridge` has no bench bridge. `VAMD_BENCH_MCP_URL` set to anything
+/// (an empty value included) means someone expects one, so refuse before anything is opened.
+#[cfg(not(feature = "bench-bridge"))]
+fn reject_bench_env() {
+    if std::env::var_os("VAMD_BENCH_MCP_URL").is_some() {
+        eprintln!(
+            "vamd: VAMD_BENCH_MCP_URL is set, but the bench bridge is not compiled into this vamd (a test-only build option)"
+        );
+        std::process::exit(1);
+    }
+}
+
 /// Startup failure: print one line naming what failed and exit 1, instead of a panic backtrace.
 trait OrExit<T> {
     fn or_exit(self, what: &str) -> T;
@@ -172,6 +184,21 @@ async fn main() {
         eprintln!("vamd: {msg}");
         std::process::exit(2);
     }
+    // Bench bridge (bench test nodes only): checked before preflight, init, state or listener.
+    #[cfg(not(feature = "bench-bridge"))]
+    reject_bench_env();
+    #[cfg(feature = "bench-bridge")]
+    let bench_bridge = match vam_orchestrator::bench_bridge::from_env() {
+        Ok(target) => target,
+        Err(refusal) => {
+            eprintln!("{refusal}");
+            std::process::exit(1);
+        }
+    };
+    #[cfg(feature = "bench-bridge")]
+    if let Some(target) = &bench_bridge {
+        vam_orchestrator::bench_bridge::install(target.clone());
+    }
     let config = DaemonConfig::parse();
     if config.preflight_oneshot {
         run_preflight(&config);
@@ -287,6 +314,10 @@ async fn main() {
     if let Some(mode) = &process_mode {
         tracing::warn!("{}", vam_orchestrator::process_mode::banner(mode));
         vam_orchestrator::process_mode::install(mode.clone());
+    }
+    #[cfg(feature = "bench-bridge")]
+    if let Some(target) = &bench_bridge {
+        tracing::warn!("{}", vam_orchestrator::bench_bridge::banner(target));
     }
     vam_orchestrator::brokers::install_egress_passthrough_hosts(
         config.egress_passthrough_hosts.clone(),

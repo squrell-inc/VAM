@@ -366,6 +366,9 @@ pub struct Engine {
     connector_mocks: Option<std::sync::Arc<connectors::Mocks>>,
     /// Where marketplace pieces make their repositories.
     marketplace_root: Option<std::path::PathBuf>,
+    /// A bench slice run (BB2): chat text goes out as written, with no expansion and no
+    /// whitespace change (`crate::bench_slice::slice_prompt`).
+    verbatim_chat: bool,
 }
 
 /// The step id vamd gives an app-page outside action's attempt (`outside_action_confirm.rs`).
@@ -405,7 +408,13 @@ impl Engine {
             next_trial: None,
             connector_mocks: None,
             marketplace_root: None,
+            verbatim_chat: false,
         }
+    }
+
+    /// Chat text is sent as written (a bench slice run, BB2).
+    pub fn set_verbatim_chat(&mut self, on: bool) {
+        self.verbatim_chat = on;
     }
 
     /// The mock providers `mock-provider` pieces use (started by the runner before vamd).
@@ -1922,6 +1931,13 @@ impl Engine {
     /// The user text of a chat step. The mock reads the `e2e-step:<label>` marker and the
     /// `mock-script:<id>` suffix; a real model gets the text without either.
     fn chat_prompt(&self, text: &str, s: &Scenario) -> Result<String, Fail> {
+        if self.verbatim_chat {
+            return Ok(crate::bench_slice::slice_prompt(
+                text,
+                self.model == MOCK_MODEL,
+                &s.id,
+            ));
+        }
         let text =
             &self.expand_chat_text(&self.expand_piece_words(&self.expand_schedule_id(text)))?;
         Ok(if self.model == MOCK_MODEL {
@@ -3209,7 +3225,15 @@ impl Engine {
                     Probe::Pending
                 }
             } else if let Some(eq) = &equals {
-                if present && r.body == *eq {
+                // A real model's file may end with one newline the task never asked about;
+                // a bench trial on a real model reads past it (HH10). The mock stays exact.
+                let lenient = en.model != MOCK_MODEL && !eq.ends_with('\n');
+                let body = if lenient {
+                    r.body.strip_suffix('\n').unwrap_or(&r.body)
+                } else {
+                    r.body.as_str()
+                };
+                if present && body == eq.as_str() {
                     Probe::Met
                 } else {
                     Probe::Pending
@@ -3332,6 +3356,11 @@ fn put_model(body: &mut Value, model: Option<&str>) {
             inputs.remove("model");
         } else {
             inputs.insert("model".into(), json!(m));
+        }
+        // A step pinned to the mock (a bench task's free setup chat) is never sent to the real
+        // model's provider (HH10: the setup chat of hh9-read-mixed-docs went to the gateway).
+        if m == MOCK_MODEL {
+            inputs.remove("model_provider");
         }
     }
 }
@@ -3856,11 +3885,15 @@ impl Engine {
                     extra.receipt = r.ok().filter(|r| r.ok()).map(|r| r.json());
                 }
                 if !ws.is_empty() && !th.is_empty() {
-                    let r = self.api.get(&format!(
-                        "/v1/workspaces/{}/threads/{}/messages?view=all&limit=500",
-                        seg(&ws),
-                        seg(&th)
-                    ));
+                    // As the run's own identity: a member's space is not the bootstrap key's.
+                    let r = self.api.get_as(
+                        key.as_deref(),
+                        &format!(
+                            "/v1/workspaces/{}/threads/{}/messages?view=all&limit=500",
+                            seg(&ws),
+                            seg(&th)
+                        ),
+                    );
                     extra.thread = r.ok().filter(|r| r.ok()).map(|r| r.json());
                 }
             }
@@ -4853,6 +4886,19 @@ fn ledger_verdict(text: &str, check: &crate::scenario::LedgerCheck) -> Result<()
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_step_pinned_to_the_mock_drops_the_bench_provider() {
+        let mut body =
+            json!({"spec": {"inputs": {"model": "zai/glm-5", "model_provider": "vercel"}}});
+        put_model(&mut body, Some(MOCK_MODEL));
+        assert_eq!(body["spec"]["inputs"]["model"], MOCK_MODEL);
+        assert!(body["spec"]["inputs"].get("model_provider").is_none());
+        let mut real =
+            json!({"spec": {"inputs": {"model": "zai/glm-5", "model_provider": "vercel"}}});
+        put_model(&mut real, Some("anthropic/claude-haiku-5.5"));
+        assert_eq!(real["spec"]["inputs"]["model_provider"], "vercel");
+    }
+
     #[test]
     fn a_tool_result_is_seen_through_the_matched_mock_rule() {
         let rules = vec![

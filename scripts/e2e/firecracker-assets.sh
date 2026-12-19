@@ -13,6 +13,11 @@
 # images into $VAM_ASSETS_DIR/images/<name>/ and exports that directory as VAMD_IMAGES_DIR, so the node
 # holds them beside its default.
 #
+# VAM_ASSETS_DOC=1 (standard base only) puts the document reader vam-doc (static musl, built by
+# scripts/release/build-reader.sh) into the default image, as a release node has it, so read_file
+# reads PDF, XLSX and PPTX (the bench workflow sets it). The page renderer stays out (view_page
+# answers render_failed for PDF pages). Without it the image has no reader (--no-doc), as before.
+#
 # VAM_BASE=standard (default) builds the standard base (Debian slim, Python, git, Bun: what
 # users get). VAM_BASE=minimal builds the deprecated busybox image without Bun, the "before"
 # of the cost comparison. The base manifest is written beside the rootfs and exported as
@@ -112,7 +117,7 @@ if [ "$check" -eq 1 ]; then
   exit 0
 fi
 
-want="$(cat scripts/build-rootfs.sh scripts/release/build-guest.sh | sha256sum | cut -d' ' -f1)-$(git ls-files crates/vam-runtime Cargo.lock | xargs cat | sha256sum | cut -d' ' -f1)-$(git ls-files scripts/base scripts/images | xargs cat | sha256sum | cut -d' ' -f1)-${VAM_BASE}-${VAM_EXTRA_IMAGES}"
+want="$(cat scripts/build-rootfs.sh scripts/release/build-guest.sh | sha256sum | cut -d' ' -f1)-$(git ls-files crates/vam-runtime Cargo.lock | xargs cat | sha256sum | cut -d' ' -f1)-$(git ls-files scripts/base scripts/images | xargs cat | sha256sum | cut -d' ' -f1)-${VAM_BASE}-${VAM_EXTRA_IMAGES}-doc${VAM_ASSETS_DOC:-0}"
 if [ -f "$ROOTFS" ] && [ -f "$BASE_MANIFEST" ] && [ "$(cat "$STAMP" 2>/dev/null)" = "$want" ]; then
   echo "rootfs up to date"
   # A cached assets folder also holds images that earlier lane runs built (`vam image build`
@@ -135,7 +140,11 @@ else
   skip_bun=0; [ "$VAM_BASE" = minimal ] && skip_bun=1
   guest_bin="$(scripts/release/build-guest.sh)"
   case "$VAM_BASE" in python|node) std_base=standard ;; *) std_base="$VAM_BASE" ;; esac
-  VAM_ROOTFS_OUT="$ROOTFS" VAM_BASE="$std_base" VAM_IMAGE="$VAM_DEFAULT_IMAGE" VAM_ROOTFS_SKIP_BUN="$skip_bun" scripts/build-rootfs.sh --runtime "$guest_bin" --no-doc
+  doc_env=()
+  if [ "${VAM_ASSETS_DOC:-0}" = 1 ] && [ "$std_base" = standard ]; then
+    doc_env=("VAM_DOC_PATH=$(scripts/release/build-reader.sh doc --out "$assets/reader" | tail -n 1)")
+  fi
+  env "${doc_env[@]}" VAM_ROOTFS_OUT="$ROOTFS" VAM_BASE="$std_base" VAM_IMAGE="$VAM_DEFAULT_IMAGE" VAM_ROOTFS_SKIP_BUN="$skip_bun" scripts/build-rootfs.sh --runtime "$guest_bin" --no-doc
   # Extra images: one folder each (rootfs.ext4 and rootfs.base.json), the layout `vam node init
   # --image` writes and vamd reads from VAMD_IMAGES_DIR.
   if [ -n "$VAM_EXTRA_IMAGES" ]; then

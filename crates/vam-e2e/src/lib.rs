@@ -4,6 +4,8 @@
 
 pub mod api;
 pub mod bench;
+pub mod bench_card;
+pub mod bench_slice;
 pub mod catalog;
 pub mod check;
 pub mod docs;

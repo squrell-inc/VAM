@@ -184,6 +184,14 @@ pub mod workflow;
 #[cfg(feature = "process-guest")]
 pub mod process_mode;
 
+#[cfg(feature = "bench-bridge")]
+pub mod bench_bridge;
+
+// The two test seams never meet: a bench node runs real models in microVMs, a process node runs
+// the mock model only.
+#[cfg(all(feature = "bench-bridge", feature = "process-guest"))]
+compile_error!("the bench-bridge and process-guest test features cannot be built together");
+
 /// `GET /v1/node` `guestMode`: `"vm"` on every normal node, `"process"` only on
 /// a node started in process-guest mode (feature build plus `VAMD_PROCESS_GUEST_BIN`).
 pub fn guest_mode() -> &'static str {

@@ -31,6 +31,23 @@ pub struct ScenarioResult {
 }
 
 pub fn run_scenario(e: &mut Engine, s: &Scenario) -> ScenarioResult {
+    run_scenario_with(e, s, |_, _, _| StepGate::Run)
+}
+
+/// What a step hook decides before a step runs (the bench slice driver, BB2).
+pub enum StepGate {
+    Run,
+    Skip,
+    Fail(Fail),
+}
+
+/// `run_scenario`, with `gate(engine, index, position)` asked before each step: run it, skip it,
+/// or end the scenario with a failure there.
+pub fn run_scenario_with(
+    e: &mut Engine,
+    s: &Scenario,
+    mut gate: impl FnMut(&mut Engine, usize, &str) -> StepGate,
+) -> ScenarioResult {
     e.begin();
     let t = Instant::now();
     let mut failure: Option<(String, Fail)> = None;
@@ -38,7 +55,15 @@ pub fn run_scenario(e: &mut Engine, s: &Scenario) -> ScenarioResult {
         Err(f) => failure = Some(("given".into(), f)),
         Ok(_) => {
             e.quiesce_notifications();
-            for (pos, _) in s.steps() {
+            for (i, (pos, _)) in s.steps().enumerate() {
+                match gate(e, i, &pos) {
+                    StepGate::Run => {}
+                    StepGate::Skip => continue,
+                    StepGate::Fail(f) => {
+                        failure = Some((pos, f));
+                        break;
+                    }
+                }
                 if let StepOutcome::Failed {
                     class,
                     expected,
