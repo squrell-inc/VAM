@@ -123,6 +123,13 @@ enum Cmd {
         /// With --live: the version the report names (the script passes the kit's `vam --version`).
         #[arg(long)]
         live_version: Option<String>,
+        /// With --bench: run a public bench slice instead of scenarios (`bfcl`: the pinned BFCL
+        /// slice, `e2e/public/bfcl-slice.yaml`, through the bench bridge). Needs --firecracker.
+        #[arg(long)]
+        slice: Option<String>,
+        /// With --slice: `all` (default) or N, the first N slice cases.
+        #[arg(long)]
+        cases: Option<String>,
     },
     /// Merge one run's `bench-results.json` into `bench/results/<version>.json` (by task, model,
     /// mode and profile; other rows stay as they are). Refuses a mock, recorded, synthetic or
@@ -209,6 +216,10 @@ fn main() -> ExitCode {
                     println!("{} row(s) merged", lines.len());
                     ExitCode::SUCCESS
                 }
+                Err(e) if e == vam_e2e::bench::SLICE_MERGE_REFUSAL => {
+                    eprintln!("{e}");
+                    ExitCode::from(1)
+                }
                 Err(e) => {
                     eprintln!("vam-e2e bench-merge: {e}");
                     ExitCode::from(2)
@@ -253,7 +264,84 @@ fn main() -> ExitCode {
             only,
             advisor_model,
             live_version,
+            slice,
+            cases,
         } => {
+            if slice.is_some() || cases.is_some() {
+                let flags = vam_e2e::run_cmd::SliceFlags {
+                    bench,
+                    slice: slice.clone(),
+                    cases: cases.clone(),
+                    firecracker,
+                    mock,
+                    real,
+                    models: models.clone(),
+                    scenarios: !scenarios.is_empty() || !tags.is_empty() || all || smoke,
+                    grid: !grid.is_empty(),
+                    k: k.is_some(),
+                    task_set_version: task_set_version.is_some(),
+                    recorded: recorded.is_some(),
+                    live: live.is_some(),
+                };
+                let so = match vam_e2e::run_cmd::slice_flags(&flags) {
+                    Ok(so) => so,
+                    Err(e) => {
+                        eprintln!("vam-e2e run --slice: {e}");
+                        return ExitCode::from(2);
+                    }
+                };
+                let max_usd_micro = match max_usd.map(vam_e2e::bench::parse_max_usd).transpose() {
+                    Ok(v) => v,
+                    Err(e) => {
+                        eprintln!("vam-e2e run --slice: {e}");
+                        return ExitCode::from(2);
+                    }
+                };
+                let opt = |v: Option<String>| -> Result<Option<std::time::Duration>, String> {
+                    v.map(|s| vam_e2e::run_cmd::parse_budget(&s)).transpose()
+                };
+                let (budget, step_budget, scenario_budget) = match (
+                    vam_e2e::run_cmd::parse_budget(&budget),
+                    opt(step_budget),
+                    opt(scenario_budget),
+                ) {
+                    (Ok(a), Ok(b), Ok(c)) => (a, b, c),
+                    (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => {
+                        eprintln!("vam-e2e run: {e}");
+                        return ExitCode::from(2);
+                    }
+                };
+                let code = vam_e2e::bench_slice::run_slice(
+                    vam_e2e::run_cmd::RunOpts {
+                        root,
+                        scenarios,
+                        tags,
+                        all,
+                        smoke,
+                        firecracker,
+                        budget,
+                        step_budget,
+                        scenario_budget,
+                        out,
+                        bin_dir,
+                        keep,
+                        state_dir,
+                        bench: Some(vam_e2e::run_cmd::BenchOpts {
+                            mock,
+                            real,
+                            models,
+                            provider: provider
+                                .unwrap_or_else(|| vam_e2e::bench::PROVIDER_DIRECT.to_string()),
+                            profile,
+                            max_usd_micro,
+                            ..Default::default()
+                        }),
+                        live: None,
+                    },
+                    so,
+                );
+                return ExitCode::from(code as u8);
+            }
             if let Some(file) = live {
                 if !grid.is_empty() {
                     eprintln!("vam-e2e run --live: --grid is not for the live check");

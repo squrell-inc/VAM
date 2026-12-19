@@ -366,6 +366,9 @@ pub struct Engine {
     connector_mocks: Option<std::sync::Arc<connectors::Mocks>>,
     /// Where marketplace pieces make their repositories.
     marketplace_root: Option<std::path::PathBuf>,
+    /// A bench slice run (BB2): chat text goes out as written, with no expansion and no
+    /// whitespace change (`crate::bench_slice::slice_prompt`).
+    verbatim_chat: bool,
 }
 
 /// The step id vamd gives an app-page outside action's attempt (`outside_action_confirm.rs`).
@@ -405,7 +408,13 @@ impl Engine {
             next_trial: None,
             connector_mocks: None,
             marketplace_root: None,
+            verbatim_chat: false,
         }
+    }
+
+    /// Chat text is sent as written (a bench slice run, BB2).
+    pub fn set_verbatim_chat(&mut self, on: bool) {
+        self.verbatim_chat = on;
     }
 
     /// The mock providers `mock-provider` pieces use (started by the runner before vamd).
@@ -1922,6 +1931,13 @@ impl Engine {
     /// The user text of a chat step. The mock reads the `e2e-step:<label>` marker and the
     /// `mock-script:<id>` suffix; a real model gets the text without either.
     fn chat_prompt(&self, text: &str, s: &Scenario) -> Result<String, Fail> {
+        if self.verbatim_chat {
+            return Ok(crate::bench_slice::slice_prompt(
+                text,
+                self.model == MOCK_MODEL,
+                &s.id,
+            ));
+        }
         let text =
             &self.expand_chat_text(&self.expand_piece_words(&self.expand_schedule_id(text)))?;
         Ok(if self.model == MOCK_MODEL {

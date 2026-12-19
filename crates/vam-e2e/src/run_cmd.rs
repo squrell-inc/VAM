@@ -183,6 +183,102 @@ pub struct BenchOpts {
     pub grid: Vec<String>,
 }
 
+/// The flags a `--slice` run was given, before any build or node start (BB-R29).
+#[derive(Debug, Clone, Default)]
+pub struct SliceFlags {
+    pub bench: bool,
+    pub slice: Option<String>,
+    pub cases: Option<String>,
+    pub firecracker: bool,
+    pub mock: bool,
+    pub real: bool,
+    pub models: Vec<String>,
+    /// `--scenarios`, `--tags`, `--all` or `--smoke`.
+    pub scenarios: bool,
+    pub grid: bool,
+    pub k: bool,
+    pub task_set_version: bool,
+    pub recorded: bool,
+    pub live: bool,
+}
+
+/// A checked `--slice` run.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SliceOpts {
+    /// `bfcl`.
+    pub slice: String,
+    /// `None` = all; `Some(n)` = the first n slice cases.
+    pub cases: Option<usize>,
+    pub mock: bool,
+    /// The one model (`mock-model` with `--mock`).
+    pub model: String,
+}
+
+/// The slices `--slice` knows.
+pub const SLICES: &[&str] = &["bfcl"];
+
+/// Checks a `--slice` run's flags; `Err` is the one-line reason (exit 2, nothing built or started).
+pub fn slice_flags(f: &SliceFlags) -> Result<SliceOpts, String> {
+    let Some(slice) = f.slice.clone() else {
+        return Err("--cases needs --slice".into());
+    };
+    if !SLICES.contains(&slice.as_str()) {
+        return Err(format!(
+            "unknown slice `{slice}` (slices: {})",
+            SLICES.join(", ")
+        ));
+    }
+    if !f.bench {
+        return Err("--slice needs --bench".into());
+    }
+    if f.live {
+        return Err("--slice is not for the live check".into());
+    }
+    for (given, flag) in [
+        (f.scenarios, "--scenarios, --tags, --all or --smoke"),
+        (f.grid, "--grid"),
+        (f.k, "-k"),
+        (f.task_set_version, "--task-set-version"),
+        (f.recorded, "--recorded"),
+    ] {
+        if given {
+            return Err(format!(
+                "{flag} is not for a slice run (the slice picks its own cases, once each)"
+            ));
+        }
+    }
+    if !f.firecracker {
+        return Err(
+            "--slice needs --firecracker (the bench node runs real models in microVMs)".into(),
+        );
+    }
+    let model = match (f.mock, f.real, f.models.as_slice()) {
+        (true, false, _) => crate::usage::MOCK_MODEL.to_string(),
+        (false, true, [m]) => m.clone(),
+        (false, true, []) => return Err("--real needs --model <catalog model>".into()),
+        (false, true, _) => return Err("a slice run takes one --model".into()),
+        (true, true, _) => return Err("--mock and --real together".into()),
+        (false, false, _) => return Err("--slice needs --mock, or --real with --model".into()),
+    };
+    let cases = match f.cases.as_deref() {
+        None | Some("all") => None,
+        Some(n) => match n.parse::<usize>() {
+            Ok(n) if n > 0 => Some(n),
+            _ => {
+                return Err(format!(
+                    "--cases must be `all` or a number above 0, not `{n}`"
+                ))
+            }
+        },
+    };
+    Ok(SliceOpts {
+        slice,
+        cases,
+        mock: f.mock,
+        model,
+    })
+}
+
 /// A profile name must be one `vam-spec` knows; refused before any trial (nothing is spent).
 pub fn check_profile(name: &str) -> Result<(), String> {
     if vam_spec::harness::profile(name).is_some() {
@@ -1450,6 +1546,151 @@ pub fn parse_budget(s: &str) -> Result<Duration, String> {
 
 #[cfg(test)]
 mod tests {
+
+    fn slice_ok() -> SliceFlags {
+        SliceFlags {
+            bench: true,
+            slice: Some("bfcl".into()),
+            firecracker: true,
+            mock: true,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn slice_flags_are_checked() {
+        let ok = slice_flags(&slice_ok()).unwrap();
+        assert_eq!(
+            (ok.cases, ok.mock, ok.model.as_str()),
+            (None, true, crate::usage::MOCK_MODEL)
+        );
+        let real = slice_flags(&SliceFlags {
+            mock: false,
+            real: true,
+            models: vec!["anthropic/claude-haiku-5.5".into()],
+            cases: Some("100".into()),
+            ..slice_ok()
+        })
+        .unwrap();
+        assert_eq!(real.cases, Some(100));
+        assert_eq!(real.model, "anthropic/claude-haiku-5.5");
+        let refused: Vec<(SliceFlags, &str)> = vec![
+            (
+                SliceFlags {
+                    scenarios: true,
+                    ..slice_ok()
+                },
+                "--scenarios",
+            ),
+            (
+                SliceFlags {
+                    grid: true,
+                    ..slice_ok()
+                },
+                "--grid",
+            ),
+            (
+                SliceFlags {
+                    k: true,
+                    ..slice_ok()
+                },
+                "-k",
+            ),
+            (
+                SliceFlags {
+                    task_set_version: true,
+                    ..slice_ok()
+                },
+                "--task-set-version",
+            ),
+            (
+                SliceFlags {
+                    recorded: true,
+                    ..slice_ok()
+                },
+                "--recorded",
+            ),
+            (
+                SliceFlags {
+                    slice: Some("tau2".into()),
+                    ..slice_ok()
+                },
+                "unknown slice",
+            ),
+            (
+                SliceFlags {
+                    cases: Some("0".into()),
+                    ..slice_ok()
+                },
+                "--cases",
+            ),
+            (
+                SliceFlags {
+                    cases: Some("ten".into()),
+                    ..slice_ok()
+                },
+                "--cases",
+            ),
+            (
+                SliceFlags {
+                    firecracker: false,
+                    ..slice_ok()
+                },
+                "--firecracker",
+            ),
+            (
+                SliceFlags {
+                    bench: false,
+                    ..slice_ok()
+                },
+                "--bench",
+            ),
+            (
+                SliceFlags {
+                    mock: false,
+                    ..slice_ok()
+                },
+                "--mock",
+            ),
+            (
+                SliceFlags {
+                    mock: false,
+                    real: true,
+                    ..slice_ok()
+                },
+                "--model",
+            ),
+            (
+                SliceFlags {
+                    slice: None,
+                    cases: Some("5".into()),
+                    ..slice_ok()
+                },
+                "--slice",
+            ),
+        ];
+        for (f, word) in refused {
+            let e = slice_flags(&f).unwrap_err();
+            assert!(e.contains(word), "{f:?}: {e}");
+            assert!(!e.contains('\n'), "one line: {e}");
+        }
+    }
+
+    #[test]
+    fn no_slice_keeps_today() {
+        // Today's flag sets never reach the slice check: it runs only with --slice or --cases.
+        let today = BenchOpts {
+            mock: true,
+            k: Some(2),
+            grid: vec!["judge".into()],
+            provider: crate::bench::PROVIDER_DIRECT.into(),
+            ..Default::default()
+        };
+        assert!(bench_models(&today, true).is_ok());
+        assert!(grid_work(&[&bench_scenario()], &["m".to_string()], Some(2), &[]).len() == 2);
+        // A slice run's exit codes stay apart from today's 0, 1, 2 and 3.
+        assert_eq!(crate::bench_slice::EXIT_FAULTS, 4);
+    }
     use super::*;
 
     fn bench_scenario() -> Scenario {

@@ -163,6 +163,15 @@ overlap (`concurrency: bench`, no cancel).
     -f scenarios=tool-call-first-try-saves-a-draft                              # one real trial
   gh workflow run bench.yml --ref main -f models=anthropic/claude-sonnet-5.5,zai/glm-5 -f profiles=base -f k=5 -f max_usd_per_job=2
   ```
+- **The BFCL slice (`slices: bfcl`, BB2).** `vam-e2e run --bench --slice bfcl --firecracker` runs the pinned BFCL slice
+  (`e2e/public/bfcl-slice.yaml`, 200 cases, made by `make_bfcl_slice.py`) instead of scenarios, on the bench node
+  (`run.sh --firecracker --bench-bridge`). The runner starts the bench bridge (`e2e/public/bfcl_bridge.py`, on the Python
+  in `VAM_E2E_BFCL_PYTHON`, a venv holding only the hashed `bfcl-eval` wheel from `requirements-bfcl.txt`), which serves
+  one case's tools over MCP at `https://bench-bridge.invalid/mcp` and grades it with BFCL's own checker. Each case is one
+  trial, once: one line in `bench-cases.jsonl`, rows per (slice, category, model) in `bench-results.json` (never
+  publishable; `bench-merge` refuses them). `--cases N` takes the first N; `--mock` runs one scripted case per category.
+  Exit 3 at the cap, 4 after three bench or three infra faults in a row. The job prints the case lines between
+  `BENCH-CASES-JSONL-BEGIN`/`-END`. Free dry run: `gh workflow run bench.yml --ref <branch> -f mock=true -f slices=bfcl`.
 - **Kill-mid-task row (task set `0.3.0`).** `u5-kill-mid-task` is the scenario `task-killed-mid-effect-finishes-once` (process lane) and its microVM copy `vm-task-killed-mid-effect-finishes-once` (`kill-guest` kills the session's Firecracker; needs root and the test broker `run.sh --firecracker` exports): the
   guest is killed while a ticket create is in flight and the task must finish with one create in the test broker's
   ledger. Its row (and every row) carries `duplicateEffects` (creates in the world's ledger beyond one per intended

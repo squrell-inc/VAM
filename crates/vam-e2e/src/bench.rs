@@ -701,10 +701,23 @@ pub fn check_mergeable(res: &Value) -> Result<(), String> {
 
 /// Merges the result file `file` into `into` (default `<repo>/bench/results/<version>.json`)
 /// and writes it. Returns one line per row added or replaced. A missing target is created.
+/// `bench-merge`'s answer to a slice run's results (BB-R36): never merged into `bench/results`.
+pub const SLICE_MERGE_REFUSAL: &str =
+    "bench-merge: slice results are not merged into bench/results (cards come in BB3)";
+
+/// A slice run's results carry `slice` (BB-R35).
+pub fn is_slice_results(v: &Value) -> bool {
+    v.get("slice").is_some_and(|s| !s.is_null())
+}
+
 pub fn merge_file(file: &Path, into: Option<&Path>, repo: &Path) -> Result<Vec<String>, String> {
     let text = std::fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
     let new: Value =
         serde_json::from_slice(&text).map_err(|e| format!("{}: not JSON ({e})", file.display()))?;
+    // Before the generic publishable check: slice results get their own answer.
+    if is_slice_results(&new) {
+        return Err(SLICE_MERGE_REFUSAL.to_string());
+    }
     check_mergeable(&new)?;
     let version = new["taskSetVersion"].as_str().unwrap_or_default();
     let target = match into {
@@ -993,6 +1006,24 @@ pub fn replay(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn merge_refuses_slice_results() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("bench-results.json");
+        std::fs::write(
+            &f,
+            r#"{"slice":"bfcl","sliceVersion":"bfcl-2026.3.23-s1","publishable":false,"rows":[]}"#,
+        )
+        .unwrap();
+        let err = merge_file(&f, Some(&dir.path().join("into.json")), dir.path()).unwrap_err();
+        assert_eq!(
+            err,
+            "bench-merge: slice results are not merged into bench/results (cards come in BB3)"
+        );
+        assert!(!dir.path().join("into.json").exists());
+    }
+
     use super::*;
 
     fn sets() -> TaskSets {
