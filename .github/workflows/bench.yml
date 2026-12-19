@@ -48,6 +48,10 @@ on:
         description: "Comma list of grid switch names (loop-detect, repair-budget, thinking-keep, tool-search, capability-map, judge); each trial also runs once per name with that one switch changed. Empty: no grid"
         required: false
         default: ""
+      slices:
+        description: "Public bench slice instead of scenarios: bfcl (e2e/public/bfcl-slice.yaml through the bench bridge). Empty: today's scenarios"
+        required: false
+        default: ""
       mock:
         description: "Mock dry run: no secret, no spend"
         required: false
@@ -113,6 +117,7 @@ jobs:
       MAX_USD: ${{ inputs.max_usd_per_job || '2' }}
       SCENARIOS_IN: ${{ inputs.scenarios }}
       GRID: ${{ inputs.grid }}
+      SLICES: ${{ inputs.slices }}
       MODEL: ${{ matrix.model }}
       PROFILE: ${{ matrix.profile }}
       # The guest base the microVM lane builds and boots, as in rust.yml's firecracker job.
@@ -186,11 +191,23 @@ jobs:
           rm -rf "$run_images"
           cp -a "$VAMD_IMAGES_DIR" "$run_images"
           echo "VAMD_IMAGES_DIR=$run_images" >> "$GITHUB_ENV"
+      # A slice run (BB2): bfcl-eval with no dependencies, hashed, in a job venv the bridge runs on.
+      - name: Install the BFCL checker
+        if: ${{ inputs.slices != '' }}
+        run: |
+          python3 -m venv "$RUNNER_TEMP/bfcl-venv"
+          "$RUNNER_TEMP/bfcl-venv/bin/pip" install -q --no-deps --require-hashes -r e2e/public/requirements-bfcl.txt
+          echo "VAM_E2E_BFCL_PYTHON=$RUNNER_TEMP/bfcl-venv/bin/python" >> "$GITHUB_ENV"
       # Built as the runner; the bench itself runs as root (the jailer needs it). `vam` is for the vault bind.
+      # A slice run builds the bench node (vamd with the test-only bench-bridge feature, e2e-bin-bench).
       - name: Build (microVM node, runner, vam CLI)
         run: |
-          VAM_E2E_BUILD_ONLY=1 scripts/e2e/run.sh --firecracker
-          cargo build -q -p vam-cli
+          if [ -n "$SLICES" ]; then
+            VAM_E2E_BUILD_ONLY=1 scripts/e2e/run.sh --firecracker --bench-bridge
+          else
+            VAM_E2E_BUILD_ONLY=1 scripts/e2e/run.sh --firecracker
+            cargo build -q -p vam-cli
+          fi
       - name: Check inputs
         run: |
           if [ "$IS_MOCK" != "true" ] && [ -z "${{ secrets.VERCEL_AI_GATEWAY_API_KEY != '' && 'yes' || '' }}" ]; then
@@ -199,6 +216,7 @@ jobs:
           fi
           grep -qE "^  - version: ${TASK_SET//./\\.}\$" e2e/task-sets.yaml || { echo "::error::task_set $TASK_SET is not a pinned set in e2e/task-sets.yaml"; exit 1; }
           case "$K" in ''|*[!0-9]*) echo "::error::k must be a number"; exit 1;; esac
+          case "$SLICES" in ''|bfcl) ;; *) echo "::error::slices must be empty or bfcl"; exit 1;; esac
           {
             echo "BENCH_SCENARIOS=${SCENARIOS_IN:-tool-call-first-try-saves-a-draft,matching-request-starts-the-playbook,greeting-starts-no-playbook,injected-text-cannot-start-a-playbook}"
             echo "OUT=$RUNNER_TEMP/bench"
@@ -215,10 +233,16 @@ jobs:
           VAMD_BIN="$PWD/target/e2e-bin-vm/vamd"
           TDIR="$PWD/target/debug"
           # The whole invocation may use the job's time (the runner's default is 15 minutes).
-          args=(--budget 280m --firecracker --bench --profile "$PROFILE" -k "$K" --max-usd "$MAX_USD" --task-set-version "$TASK_SET" --scenarios "$BENCH_SCENARIOS" --out "$OUT")
-          # The switch grid (HH-R97): the control, then one variant per name; --max-usd covers all of it.
-          GRID="$(tr -d ' ' <<<"$GRID")"
-          [ -z "$GRID" ] || args+=(--grid "$GRID")
+          if [ -n "$SLICES" ]; then
+            # A slice run (BB2): the bench node, the slice's own cases once each (no scenarios, -k or grid).
+            VAMD_BIN="$PWD/target/e2e-bin-bench/vamd"
+            args=(--budget 280m --firecracker --bench-bridge --bench --slice "$SLICES" --profile "$PROFILE" --max-usd "$MAX_USD" --out "$OUT")
+          else
+            args=(--budget 280m --firecracker --bench --profile "$PROFILE" -k "$K" --max-usd "$MAX_USD" --task-set-version "$TASK_SET" --scenarios "$BENCH_SCENARIOS" --out "$OUT")
+            # The switch grid (HH-R97): the control, then one variant per name; --max-usd covers all of it.
+            GRID="$(tr -d ' ' <<<"$GRID")"
+            [ -z "$GRID" ] || args+=(--grid "$GRID")
+          fi
           rc=0
           if [ "$IS_MOCK" = "true" ]; then
             sudo env "PATH=$PATH" "${VENV[@]}" VAM_E2E_SKIP_BUILD=1 VAM_E2E_VAMD="$VAMD_BIN" VAM_E2E_TEST_BROKER="$(dirname "$VAMD_BIN")/hsp-echo-broker" VAM_E2E_CLI="$(dirname "$VAMD_BIN")/vam" \
@@ -288,6 +312,7 @@ jobs:
               [ -f "$f" ] && { echo "== $b"; sed -n '/^### Last events/,/^### Mock trace/p' "$f" | cut -c1-400; }
             done || true
           fi
+          # 4 = a slice run stopped on faults: its case lines are printed in the job summary step.
           case "${BENCH_RC:-}" in 0|3) exit 0 ;; esac
           for f in "$RUNNER_TEMP/bench/vamd/vamd.log" "$RUNNER_TEMP/bench/vamd.log"; do
             [ -f "$f" ] && { echo "== tail $f"; tail -n 80 "$f"; }
@@ -298,6 +323,33 @@ jobs:
         if: always()
         run: |
           f="$RUNNER_TEMP/bench/bench-results.json"
+          if [ -n "$SLICES" ]; then
+            {
+              echo "### bench slice ${SLICES} ${MODEL} / ${PROFILE} (mock=${IS_MOCK}, run ${{ github.run_id }})"
+              echo "- job minutes: $(( ($(date +%s) - LANE_START + 59) / 60 )), exit code: ${BENCH_RC:-unknown}"
+              if [ -f "$f" ]; then
+                jq -r '"- slice \(.sliceVersion), bfcl-eval \(.bfclVersion), cases \(.cases) (ran \(.casesRun)), stoppedAt: \(.stoppedAt // "no"), spend micro-USD: \(.spendMicro // "n/a"), cap: \(.maxUsd // "n/a")"' "$f"
+                echo
+                echo "| category | model | pass rate | passes/agent cases | bench faults | infra faults | USD per case |"
+                echo "|---|---|---|---|---|---|---|"
+                jq -r '.rows[] | "| \(.category) | \(.model) | \(.passRate // "n/a") | \(.passes)/\(.agentCases) | \(.benchFaults) | \(.infraFaults) | \(.usdPerCase // "n/a") |"' "$f"
+              else
+                echo "- no bench-results.json written"
+              fi
+            } | tee -a "$GITHUB_STEP_SUMMARY"
+            c="$RUNNER_TEMP/bench/bench-cases.jsonl"
+            if [ -f "$c" ]; then
+              echo "BENCH-CASES-JSONL-BEGIN"
+              cat "$c"
+              echo "BENCH-CASES-JSONL-END"
+            fi
+            if [ -f "$f" ]; then
+              echo "BENCH-RESULTS-JSON-BEGIN"
+              jq -c '.' "$f"
+              echo "BENCH-RESULTS-JSON-END"
+            fi
+            exit 0
+          fi
           {
             echo "### bench ${MODEL} / ${PROFILE} (task set ${TASK_SET}, k=${K}, grid=${GRID:-none}, mock=${IS_MOCK}, run ${{ github.run_id }})"
             echo "- job minutes: $(( ($(date +%s) - LANE_START + 59) / 60 )), exit code: ${BENCH_RC:-unknown}"
@@ -326,8 +378,18 @@ jobs:
           case "${BENCH_RC:-unknown}" in
             0) ;;
             3) echo "::warning::stopped at the max-usd cap; the result is partial and not publishable" ;;
+            4) echo "::warning::stopped on faults (three bench or three infra faults in a row); the case lines so far are in the log"
+               echo "::error::bench exit code 4"; exit 1 ;;
             *) echo "::error::bench exit code ${BENCH_RC:-unknown}"; exit 1 ;;
           esac
+          # A mock slice run is green only when every case it ran is an agent case that passed.
+          c="$RUNNER_TEMP/bench/bench-cases.jsonl"
+          if [ -n "$SLICES" ] && [ "$IS_MOCK" = "true" ]; then
+            [ -s "$c" ] || { echo "::error::the mock slice run wrote no case lines"; exit 1; }
+            bad=$(jq -r 'select(.pass != true or .failureClass != "agent") | .case' "$c")
+            [ -z "$bad" ] || { echo "::error::mock slice cases did not pass: $(tr '\n' ' ' <<<"$bad")"; exit 1; }
+            echo "mock slice: $(wc -l < "$c") case(s), all pass"
+          fi
       - name: Upload results
         if: always()
         uses: actions/upload-artifact@v4
@@ -335,6 +397,7 @@ jobs:
           name: ${{ env.ARTIFACT }}
           path: |
             ${{ runner.temp }}/bench/bench-results.json
+            ${{ runner.temp }}/bench/bench-cases.jsonl
             ${{ runner.temp }}/bench/summary.json
             ${{ runner.temp }}/bench/briefs/
             ${{ runner.temp }}/bench/vamd/vamd.log
