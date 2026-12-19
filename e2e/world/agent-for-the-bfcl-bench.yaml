@@ -1,0 +1,15 @@
+piece: agent-for-the-bfcl-bench
+kind: agent
+release: true
+body:
+  spec:
+    resourceId: { urn: "urn:vam:agent:local.vam.dev/e2e/{{name}}" }
+    displayName: Agent for the BFCL bench
+    description: The bench agent of the BFCL slice (BB2) with the bench connection's tools and the base built-ins, no ask
+    role: Tester
+    systemInstructions: Help the user with their request.
+    permissions:
+      tools:
+        default: allow
+        rules:
+          - { target: "mcp:bench-bridge.invalid/mcp/*", decision: allow }

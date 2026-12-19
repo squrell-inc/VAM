@@ -147,6 +147,12 @@ jobs:
       - name: release gate
         if: github.event_name == 'push' || github.base_ref == 'main'
         run: scripts/e2e/check-release-gate.sh
+      # The BFCL bench bridge and slice (BB2), in a venv holding only the hashed bfcl-eval wheel.
+      - name: BFCL bridge tests
+        run: |
+          python3 -m venv "$RUNNER_TEMP/bfcl-venv"
+          "$RUNNER_TEMP/bfcl-venv/bin/pip" install -q --no-deps --require-hashes -r e2e/public/requirements-bfcl.txt
+          "$RUNNER_TEMP/bfcl-venv/bin/python" -I -m unittest discover -s e2e/public
 
   # Clippy gate: -D warnings on the default and the
   # process-guest feature sets. The toolchain is pinned, not `stable`, so a new Rust
