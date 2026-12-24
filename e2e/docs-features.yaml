@@ -299,6 +299,15 @@ features:
     proves:
       - crates/vam-orchestrator/tests/allowed_models_tests.rs
     pending_page: true
+  - id: a-recording-becomes-text
+    area: "Agents and specs"
+    surface: "API /v1/node/voice, /v1/voice/transcribe; unitPrices on model records; vam node models --price-audio-minute"
+    dev: []
+    arch: [runtime/inference, orchestrator/api]
+    proves:
+      - an-admin-turns-voice-on-and-a-member-is-heard
+      - an-eleventh-recording-in-a-minute-is-told-to-wait
+      - crates/vam-orchestrator/tests/voice_tests.rs
   - id: a-workspace-pins-its-agent-version
     area: "Agents and specs"
     surface: "behaviour"

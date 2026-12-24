@@ -10,6 +10,9 @@ proves:
   - generated-id-and-email-login-survive-a-restart
   - vamd-refuses-plain-http-by-default
   - api-rate-limits-a-flood
+  - an-admin-turns-voice-on-and-a-member-is-heard
+  - an-eleventh-recording-in-a-minute-is-told-to-wait
+  - an-app-key-cannot-use-voice
   - member-asks-an-org-admin-from-the-fix-card
   - missing-secret-refusal-names-the-secret-to-set
   - node-reports-the-isolation-it-runs
@@ -65,6 +68,7 @@ request and response shapes, is the OpenAPI file the node serves.
 | Approvals | `/v1/approvals`, `/v1/approvals/{id}/decide`. A background job's review gate takes APPROVED (Apply), REJECTED (Discard) or SUBMITTED with `response` `{choice: "changes", message}` (Ask for changes; message up to 8 KiB, response up to 16 KiB); see [Workflow](/runtime/workflow/) |
 | Secrets | `/v1/secrets`, `/v1/org/secrets` |
 | Node | `/v1/health`, `/v1/node` |
+| Voice | `/v1/node/voice`, `/v1/voice/transcribe` (see [Voice](#voice)) |
 
 The run routes sit behind one wildcard, `/v1/runs/*rest` (`api/mod.rs:221-224`), and are told apart
 by their last segment (`api/mod.rs:1396-1416`).
@@ -237,6 +241,29 @@ run gets, in micro-USD: `"5000000"` (5 USD) until one is set, `"0"` for no limit
 0 or 10,000 to 10,000,000,000 ($0.01 to $10,000) and saves it together with the rest of the request; left out, it
 stays. Any other value is a 400 that names `runCostLimitMicro` and saves nothing. What the limit does, and how a
 run's own `maxFinancialBudget` replaces it: [Money limit per run](/runtime/inference/#money-limit-per-run).
+
+## Voice
+
+`GET /v1/node/voice` (`node:read`) answers the voice setting: `enabled`, `hearModel`, `hearAs`, `fixModel`,
+`maxSeconds`, and for this caller `ready` and `problem`, a sentence that says why voice is not ready. A caller with
+`users:admin` or `brokers:admin` also gets `last30Days` and may replace the setting with `PUT` and an
+`Idempotency-Key`. The models are record ids. `hearAs` is `recording`; `fixModel` is stored and not used yet. Voice is
+off until it is set. A change writes the audit event `vam.v1.voice.put`.
+
+`POST /v1/voice/transcribe` (`runs:write`) takes a WAV file as its body (PCM, one channel, 16 kHz, 16 bit) and answers
+`{"text", "seconds"}`. An App key is refused with 403 on all three routes, and a run grant is a 401.
+
+| Limit | Value | Refusal |
+|---|---|---|
+| Length | 300 seconds of sound, 10,000,000 bytes of body | 413 `recording_too_long` |
+| Per person, any 60 seconds | 10 recordings | 429 `voice_minute_limit` |
+| Per person, UTC day | 60 minutes of sound | 429 `voice_day_limit` |
+
+`VAMD_RATE_LIMIT=off` does not turn these off. Other refusals carry an `errorCode` too: 412 `voice_not_ready`, 400
+`bad_recording` or `empty_recording`, 502 `voice_provider_failed`, 504 `voice_too_slow`. A recording is sent to the
+provider once, and 502 and 504 say `retryable: false`: a client must not send it again by itself, because the first
+may have been paid for. A failed call counts for the minute, and for the day unless the provider was not reached or
+answered with an error. What a call costs: [Voice](/runtime/inference/#voice).
 
 ## Outcomes per agent version
 

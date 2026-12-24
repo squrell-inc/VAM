@@ -396,7 +396,7 @@ paths:
         Every effective model record, sorted by `id`: the built-in list plus operator
         records, an operator record winning over the built-in one with the same id.
         Requires `node:read` (members have it). `allowed` is true when the record is
-        enabled and the allowlist is empty or names its `modelName`. The endpoint and
+        enabled, reads text, and the allowlist is empty or names its `modelName`. The endpoint and
         secret name of a record are never returned. `?output=<modality>` keeps only
         records whose `outputModalities` include it.
       parameters:
@@ -455,7 +455,7 @@ paths:
           description: >-
             Bad id, unknown provider or modality, input listing `embedding`, empty output,
             a price below 0 or above 10,000,000,000, `embeddingDimensions` not above 0 for a
-            record that makes `embedding` (or not 0 for one that doesn't), an empty
+            record that makes `embedding` (or not 0 for one that doesn't), a bad `unitPrices`, an empty
             `modelName`, text over 256 characters, a `modelName` used by another record, more
             than 500 records, or a missing Idempotency-Key. The message names the reason.
         "401":
@@ -502,9 +502,11 @@ paths:
         Calls, tokens and cost (micro-USD, the broker's per-call estimate) of the runs'
         served model calls, summed by provider or by model. A row counts on the UTC day of
         its run's first call to that model, `from` to `to` inclusive. Rows are sorted by
-        cost, highest first. Calls not bound to a run are left out. `unpricedCalls` counts
+        cost, highest first. Model calls not bound to a run are left out. `unpricedCalls` counts
         calls on rows with no cost and no record id (rows from before the upgrade, or a
-        model no record prices). Requires `brokers:admin` (operator only).
+        model no record prices). Voice calls that were answered are counted too, on the UTC day
+        they started, with their seconds of sound in `audioSeconds`. Requires `brokers:admin`
+        (operator only).
       parameters:
         - name: from
           in: query
@@ -542,6 +544,123 @@ paths:
           description: Missing or invalid bearer token.
         "403":
           description: Authenticated caller is missing `brokers:admin`.
+
+  /v1/node/voice:
+    get:
+      summary: Read the voice setting
+      description: |
+        The setting, and in `ready` and `problem` whether the caller can use voice now. `last30Days`
+        is there only for a caller with `users:admin` or `brokers:admin`. Requires `node:read`; an
+        App key is refused (403).
+      responses:
+        "200":
+          description: The setting. Voice is off until it is set.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/NodeVoice" }
+        "401": { description: Missing or invalid bearer token. }
+        "403": { description: "Missing `node:read`, or an App key." }
+    put:
+      summary: Set the voice setting
+      description: |
+        Replaces the whole setting and answers as GET does. A model that is left out is empty. With
+        `enabled` false the models are not checked, so voice can always be turned off. A missing
+        provider key does not stop the save, because keys differ per person; GET shows it in
+        `problem`. Requires `users:admin` (org admin) or `brokers:admin` (operator). An App key is
+        refused (403).
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PutNodeVoiceRequest" }
+      responses:
+        "200":
+          description: The setting as stored.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/NodeVoice" }
+        "400":
+          description: >-
+            The Idempotency-Key, `enabled` or `hearAs` is missing, a field is unknown, a model is not
+            in the form of a record id, `hearAs` is not `recording`, or voice would be on with a
+            `hearModel` that can't hear or a `fixModel` that is not an enabled model that reads and
+            makes text. The message names the field or the model. Nothing is changed.
+        "401": { description: Missing or invalid bearer token. }
+        "403": { description: "Missing `users:admin` and `brokers:admin`, or an App key." }
+
+  /v1/voice/transcribe:
+    post:
+      summary: Turn a recording into text
+      description: |
+        The body is the WAV file itself: plain PCM, one channel, 16,000 Hz, 16 bit, at most 300
+        seconds of sound. The `Content-Type` is not checked. The recording is sent once to the
+        `hearModel` of `/v1/node/voice` with the caller's own provider key, else the organization's.
+        The sound and the words are not stored or logged. The checks run in this order: draining
+        (503), scope (403), voice ready (412), size of the body (413), WAV (400), length (413),
+        limits (429).
+
+        A person may send 10 recordings in 60 seconds and 60 minutes of sound in a UTC day;
+        `VAMD_RATE_LIMIT=off` does not turn these two limits off. A failed call counts for the
+        minute, and for the day unless the provider surely did not charge. `Idempotency-Key` is not
+        needed and does nothing: each call is a new one. Voice is outside the money limit per run.
+        Requires `runs:write`; an App key is refused (403) and a run grant is a 401.
+      requestBody:
+        required: true
+        content:
+          audio/wav:
+            schema: { type: string, format: binary, maxLength: 10000000 }
+      responses:
+        "200":
+          description: The words.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/VoiceTranscript" }
+        "400":
+          description: >-
+            `bad_recording`: not a WAV with one channel of 16 kHz, 16-bit sound. `empty_recording`: no sound in it.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/VoiceError" }
+        "401": { description: Missing or invalid bearer token, or a run grant. }
+        "403": { description: "Missing `runs:write`, or an App key." }
+        "412":
+          description: >-
+            `voice_not_ready`; the message is `problem` of `GET /v1/node/voice`.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/VoiceError" }
+        "413":
+          description: >-
+            `recording_too_long`: over 300 seconds, or a body over 10,000,000 bytes.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/VoiceError" }
+        "429":
+          description: >-
+            `voice_minute_limit` or `voice_day_limit`. The key's own rate limit is also a 429, in
+            the usual error shape without `errorCode`.
+          headers:
+            Retry-After:
+              description: Whole seconds until there is room again.
+              schema: { type: integer }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/VoiceError" }
+        "502":
+          description: >-
+            `voice_provider_failed`: the provider refused, failed or could not be reached. A client must not send the recording again by itself.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/VoiceError" }
+        "503": { description: The node is draining, or its storage is unavailable. No provider was called. }
+        "504":
+          description: >-
+            `voice_too_slow`: no whole answer within 50 seconds. A client must not send the recording again by itself.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/VoiceError" }
 
   /v1/node/gap-notes:
     get:
@@ -5989,7 +6108,9 @@ paths:
         "400":
           description: |
             A refused request. With `mentions`: `mention_invalid:` names why (an unknown,
-            deactivated, own, seeded or `marketplace:` id, or more than 4 entries).
+            deactivated, own, seeded or `marketplace:` id, or more than 4 entries). A model that
+            does not both read and make text, named or as the default: `model '<name>' can't be
+            used for chat`.
           content:
             application/json:
               schema:
@@ -7966,7 +8087,7 @@ components:
           type: string
           description: >-
             Node document reader. Omitted leaves it as stored; an empty string clears
-            it. Must name an enabled model record that reads images and makes text and
+            it. Must name an enabled model record that reads images and text, makes text, and
             is on a non-empty list (otherwise 400). A list that drops the stored reader
             is refused.
           example: "claude-haiku-5-5"
@@ -8041,6 +8162,21 @@ components:
           maximum: 10000000000
           description: Cache write price for the one-hour cache; 0 means "use cacheWriteMicro".
 
+    UnitPrice:
+      type: object
+      required: [unit, micro]
+      description: A price that is not per token. The only unit is `audio_minute`, a minute of sound.
+      properties:
+        unit:
+          type: string
+          enum: [audio_minute]
+        micro:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 10000000000
+          description: Micro-USD per unit.
+
     ModelRecord:
       type: object
       properties:
@@ -8080,10 +8216,17 @@ components:
           type: boolean
         allowed:
           type: boolean
-          description: Enabled, and the allowlist is empty or names `modelName`.
+          description: |
+            Enabled, reads text (an empty `inputModalities` counts as text), and the allowlist is
+            empty or names `modelName`. False for a voice model, which only reads sound.
         source:
           type: string
           enum: [builtin, operator]
+        unitPrices:
+          type: array
+          description: Left out when the record has none.
+          items:
+            $ref: "#/components/schemas/UnitPrice"
 
     ListModelsResponse:
       type: object
@@ -8116,6 +8259,10 @@ components:
           type: integer
           format: int64
           description: Micro-USD.
+        audioSeconds:
+          type: integer
+          format: int64
+          description: Seconds of sound sent to a voice model; left out when 0.
 
     ModelUsageTotals:
       type: object
@@ -8132,6 +8279,10 @@ components:
         costMicro:
           type: integer
           format: int64
+        audioSeconds:
+          type: integer
+          format: int64
+          description: Left out when 0.
 
     GetNodeModelUsageResponse:
       type: object
@@ -8218,6 +8369,67 @@ components:
         totals:
           $ref: "#/components/schemas/GapNoteTotals"
 
+    NodeVoice:
+      type: object
+      required: [enabled, hearModel, hearAs, fixModel, ready, problem, maxSeconds]
+      properties:
+        enabled: { type: boolean }
+        hearModel: { type: string, description: Record id of the model that hears; empty for none. }
+        hearAs: { type: string, enum: [recording], description: How it listens. }
+        fixModel: { type: string, description: Record id of the model that fixes the words; empty for no fixing. Stored only in this version. }
+        ready: { type: boolean, description: The caller can send a recording now. }
+        problem:
+          type: string
+          description: >-
+            Why voice is not ready for this caller, as a sentence to show as it is; empty when it
+            is. The first that holds: `Voice is off.`, `No voice model is chosen.`, `The voice model
+            '<id>' is no longer in the model list.`, `The voice model '<id>' is turned off.`, `The
+            model '<id>' can't turn sound into text.`, `Voice does not work with <provider> yet.`,
+            `There is no key for <provider>.`
+        maxSeconds: { type: integer, format: int32, description: Longest recording. }
+        last30Days:
+          type: object
+          description: Answered calls on the last 30 UTC days, today included. Only for a caller who may change the setting.
+          properties:
+            seconds: { type: string, format: int64 }
+            costMicro: { type: string, format: int64, description: Micro-USD. }
+
+    PutNodeVoiceRequest:
+      type: object
+      required: [enabled, hearAs]
+      additionalProperties: false
+      properties:
+        enabled: { type: boolean }
+        hearModel: { type: string, description: Record id, not a model name. }
+        hearAs: { type: string, enum: [recording] }
+        fixModel: { type: string, description: Record id, not a model name. }
+
+    VoiceTranscript:
+      type: object
+      required: [text, seconds]
+      properties:
+        text: { type: string, description: Empty when nothing was said. }
+        seconds: { type: integer, format: int32, description: Seconds of sound, rounded up. }
+
+    VoiceError:
+      type: object
+      required: [code, message, retryable, errorCode]
+      properties:
+        code: { type: string }
+        message: { type: string, description: A sentence a person can read. }
+        retryable: { type: boolean, description: True for the two limits only. }
+        errorCode:
+          type: string
+          enum:
+            - voice_not_ready
+            - bad_recording
+            - empty_recording
+            - recording_too_long
+            - voice_minute_limit
+            - voice_day_limit
+            - voice_provider_failed
+            - voice_too_slow
+
     PutNodeModelRequest:
       type: object
       description: The whole record. `id` is the path; `source` and `allowed` are not sent.
@@ -8258,6 +8470,14 @@ components:
         enabled:
           type: boolean
           description: Omitted means true.
+        unitPrices:
+          type: array
+          maxItems: 1
+          description: |
+            Prices that are not per token; `audio_minute` at most once. `micro` may be a number or a
+            string. PUT replaces the record, so leaving the list out clears it.
+          items:
+            $ref: "#/components/schemas/UnitPrice"
 
     ApiKeyRecord:
       type: object

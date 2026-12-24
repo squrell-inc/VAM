@@ -817,6 +817,7 @@ mod tests {
             enabled,
             input_modalities: vec!["text".into()],
             output_modalities: vec!["embedding".into()],
+            unit_prices: Vec::new(),
         }
     }
 

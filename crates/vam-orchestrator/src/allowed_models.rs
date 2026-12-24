@@ -509,14 +509,11 @@ pub struct OperatorModelSettings {
     pub run_cost_limit_micro: i64,
 }
 
-/// The record a document reader may use (JA-R29): enabled, reads `image`, makes text. Matched
+/// The record a document reader may use (JA-R29): enabled, reads `image` and text, makes text. Matched
 /// by model name or record id.
 pub fn reader_record<'a>(records: &'a [ModelRow], wanted: &str) -> Option<&'a ModelRow> {
     records.iter().find(|r| {
-        (r.model_name == wanted || r.id == wanted)
-            && r.enabled
-            && r.input_modalities.iter().any(|m| m == "image")
-            && r.makes("text")
+        (r.model_name == wanted || r.id == wanted) && r.enabled && r.reads("image") && r.can_chat()
     })
 }
 
@@ -534,7 +531,7 @@ pub fn validate_document_reader(
     }
     let Some(record) = reader_record(records, wanted) else {
         return Err(OrchestratorError::InvalidContract(format!(
-            "documentReaderModel '{wanted}' must name an enabled model record that reads images and makes text"
+            "documentReaderModel '{wanted}' must name an enabled model record that reads images and text and makes text"
         )));
     };
     if !allowlist.contains(&record.model_name) {
@@ -799,7 +796,8 @@ pub const INPUT_MODEL_SOURCE: &str = "model_source";
 /// `reliability.fallback` is off, the caller pinned the model, or the operator has not published
 /// an allowlist (nothing to move to). The candidates are the allowlist in its order; the broker
 /// skips the failing model and any without a credential. The agent has no way to exclude a model
-/// yet, so none is left out here. `serve_as_mock` is for a process-guest test node.
+/// yet, so none is left out for that. One whose record a run could not name is left out
+/// ([`usable_candidates`]). `serve_as_mock` is for a process-guest test node.
 pub fn fallback_plan_for(
     spec: &RunSpec,
     allowlist: &[String],
@@ -820,6 +818,14 @@ pub fn fallback_plan_for(
     })
 }
 
+/// The allowlist without the models a run could not name: disabled, or not for chat (VI-R4).
+fn usable_candidates(records: &[ModelRow], allowlist: Vec<String>) -> Vec<String> {
+    allowlist
+        .into_iter()
+        .filter(|model| record_refusal(records, model).is_none())
+        .collect()
+}
+
 impl SqliteWorkflowStore {
     /// [`fallback_plan_for`] for the run now bound to `session_id`, read for every request from
     /// the stored spec and the current allowlist. `None` on any failure to read them.
@@ -831,6 +837,7 @@ impl SqliteWorkflowStore {
         let (json, _, _) = self.get_run_spec_context(&run_id).ok()?;
         let spec = vam_spec::encoding::json_to_proto::<RunSpec>("vam.v1.RunSpec", &json?).ok()?;
         let (allowlist, _) = self.node_model_settings().ok()?;
+        let allowlist = usable_candidates(&self.effective_models().ok()?, allowlist);
         #[cfg(feature = "process-guest")]
         let as_mock = crate::process_mode::is_active();
         #[cfg(not(feature = "process-guest"))]
@@ -864,7 +871,7 @@ fn set_input_string(spec: &mut RunSpec, key: &str, value: &str) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RecordRefusal {
     Disabled,
-    NoText,
+    NotChat,
 }
 
 impl RecordRefusal {
@@ -874,13 +881,14 @@ impl RecordRefusal {
             (RecordRefusal::Disabled, true) => {
                 format!("the node's default model '{model}' is disabled")
             }
-            (RecordRefusal::NoText, _) => format!("model '{model}' can't be used for chat"),
+            (RecordRefusal::NotChat, _) => format!("model '{model}' can't be used for chat"),
         }
     }
 }
 
 /// The one rule every run's model passes: the records named `model` (by model name or id)
-/// are all disabled, or none of the enabled ones makes `text`. No record, no refusal.
+/// are all disabled, or none of the enabled ones both reads and makes `text` (VI-R4). No record,
+/// no refusal.
 fn record_refusal(records: &[ModelRow], model: &str) -> Option<RecordRefusal> {
     let mut matching = records
         .iter()
@@ -890,8 +898,8 @@ fn record_refusal(records: &[ModelRow], model: &str) -> Option<RecordRefusal> {
     let enabled: Vec<&ModelRow> = matching.filter(|r| r.enabled).collect();
     if enabled.is_empty() {
         Some(RecordRefusal::Disabled)
-    } else if enabled.iter().all(|r| !r.makes("text")) {
-        Some(RecordRefusal::NoText)
+    } else if enabled.iter().all(|r| !r.can_chat()) {
+        Some(RecordRefusal::NotChat)
     } else {
         None
     }
@@ -907,7 +915,7 @@ fn first_allowed_preferred(
         if name.is_empty() {
             return None;
         }
-        // A preference the node would refuse (disabled, or it can't make text) is skipped,
+        // A preference the node would refuse (disabled, or it can't read and make text) is skipped,
         // like an off-allowlist one.
         if record_refusal(records, name).is_some() {
             return None;
@@ -1017,7 +1025,7 @@ pub struct ResolvedRoles {
 
 /// Resolves the agent's `model_roles` against the node (JA-R4, JA-R5) and writes the host-only
 /// inputs: `model_roles` (absent when no role is left) and `model_roles_notes`. Each role takes a
-/// model name or record id, must match a record that is enabled and makes text, must be on a
+/// model name or record id, must match a record that is enabled and can chat, must be on a
 /// published allowlist by exact model name, and the helper's record must support tools (its
 /// request carries the run's tool definitions). A role equal to the run's model is left out. It
 /// never refuses the run.
@@ -1144,7 +1152,7 @@ fn resolve_one_role(
         .collect();
     let usable = enabled
         .iter()
-        .find(|r| r.makes("text") && (role != "helper" || r.supports_tools));
+        .find(|r| r.can_chat() && (role != "helper" || r.supports_tools));
     let Some(record) = usable else {
         return Err(not_allowed());
     };
@@ -1325,6 +1333,29 @@ mod tests {
     }
 
     #[test]
+    fn the_fallback_plan_of_a_run_leaves_a_voice_model_out() {
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        let mut voice = ModelRow::from_builtin(&vam_inference::ModelCatalogEntry::default());
+        voice.id = "ears".into();
+        voice.model_name = "ears".into();
+        voice.display_name = "Ears".into();
+        voice.provider = "openai".into();
+        voice.input_modalities = vec!["audio".into()];
+        voice.output_modalities = vec!["text".into()];
+        store.put_operator_model("alice", voice, false).unwrap();
+        store
+            .replace_operator_models(&["ears".to_string(), "a/one".to_string()], None)
+            .unwrap();
+        let spec = run_with(Some("node-default"), true);
+        let json = vam_spec::encoding::proto_to_json("vam.v1.RunSpec", &spec).unwrap();
+        store
+            .persist_run_spec("run-1", &json, Some("s1"), "agent", None, "User::\"t\"")
+            .unwrap();
+        let plan = store.fallback_plan_for_session("s1").expect("a plan");
+        assert_eq!(plan.candidates, ["a/one"]);
+    }
+
+    #[test]
     fn fallback_plan_lists_the_allowlist_in_order_for_a_chosen_model() {
         for source in ["preference", "node-default", "allowlist", "catalog-default"] {
             let plan = fallback_plan_for(&run_with(Some(source), true), &two(), true)
@@ -1470,6 +1501,86 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(run("", &agent, &node).unwrap().model, "ok");
+    }
+
+    /// Reads only sound, makes text: a voice model.
+    fn ears(id: &str) -> ModelRow {
+        let mut row = rec(id, true, &["text"]);
+        row.input_modalities = vec!["audio".into()];
+        row.supports_tools = true;
+        row
+    }
+
+    #[test]
+    fn a_model_that_reads_no_text_is_never_chosen() {
+        let mut no_input = rec("bare", true, &["text"]);
+        no_input.input_modalities.clear();
+        let mut both = ears("both");
+        both.input_modalities.push("text".into());
+        let mut eyes = ears("eyes");
+        eyes.input_modalities = vec!["image".into()];
+        let records = vec![
+            ears("ears"),
+            no_input,
+            both,
+            eyes,
+            rec("ok", true, &["text"]),
+        ];
+        let allowlist = list(&["ears", "bare", "both", "eyes", "ok"]);
+        let node = |default| NodeModels {
+            allowlist: &allowlist,
+            default,
+            catalog_default: "ok",
+            records: &records,
+        };
+        // Named by the caller, and as the default.
+        for (asked, default) in [(Some("ears"), None), (None, Some("ears")), (None, None)] {
+            let error = resolve_run_model(
+                &mut spec_with_model(asked),
+                &AgentSpec::default(),
+                &node(default),
+            )
+            .unwrap_err();
+            assert!(
+                matches!(&error, OrchestratorError::InvalidContract(m)
+                    if m == "model 'ears' can't be used for chat"),
+                "{error:?}"
+            );
+        }
+        // No list of what it reads counts as text; a chat model that also hears stays usable.
+        for model in ["bare", "both"] {
+            let mut spec = spec_with_model(Some(model));
+            resolve_run_model(&mut spec, &AgentSpec::default(), &node(None)).unwrap();
+        }
+        // A preference is passed over.
+        let agent = agent_with_preferred(&["ears", "ok"]);
+        let picked = resolve_run_model(&mut spec_with_model(None), &agent, &node(None)).unwrap();
+        assert_eq!(picked.model, "ok");
+        // Neither a helper, an advisor nor a document reader.
+        let roles = vam_spec::v1::ModelRoles {
+            helper: "ears".into(),
+            advisor: "ears".into(),
+        };
+        let resolved =
+            resolve_model_roles(&mut RunSpec::default(), Some(&roles), "ok", &node(None));
+        assert_eq!((resolved.helper, resolved.advisor), (None, None));
+        assert_eq!(resolved.notes.len(), 2);
+        assert!(reader_record(&records, "eyes").is_none());
+    }
+
+    #[test]
+    fn a_fallback_skips_a_model_a_run_could_not_name() {
+        let records = vec![
+            ears("ears"),
+            rec("off", false, &["text"]),
+            rec("emb", true, &["embedding"]),
+            rec("ok", true, &["text"]),
+        ];
+        let allowlist = list(&["ears", "off", "gateway/unrecorded", "emb", "ok"]);
+        assert_eq!(
+            usable_candidates(&records, allowlist),
+            ["gateway/unrecorded", "ok"]
+        );
     }
 
     fn list(models: &[&str]) -> Vec<String> {

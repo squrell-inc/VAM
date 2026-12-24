@@ -4,7 +4,8 @@ code: VI
 lane: feat/voice-input
 phase: VI1
 title: VAM hears a recording
-status: approved
+status: verified
+verified_at: 2026-12-24 (tests run in the build thread, no CI; the real providers are not tried yet)
 approved_by: the project coordinator, under Roshan's delegation of 2026-12-24 19:31Z (all seven choices as recommended)
 approved_at: 2026-12-24
 spec_page: https://claude.ai/artifact/JuBxwDmEoawbnxgv3Sv29a
@@ -99,21 +100,21 @@ of a dollar per minute). Anything else is a 400 that names `unitPrices` and save
 Proves: an-operator-adds-a-model-and-members-see-it-in-the-list,
 a-bad-model-record-is-refused-and-nothing-is-saved (both existing, extended)
 Contract: openapi and proto `ModelRecord` (field 15), `PutNodeModelRequest` (field 12), `UnitPrice` (new)
-Status: pending
+Status: met
 
 **VI-R2** WHEN `unitPrices` is left out of a PUT THE SYSTEM SHALL save an empty list, because PUT replaces the
 whole record (as MS-R16). The audit event names a change to it. Rows from before and new built-in rows get an
 empty list, and a restart never changes a stored list.
 Proves: (Rust unit tests: `model_records.rs` `left_out_unit_prices_are_cleared_and_audited`,
 `rows_from_before_get_no_unit_prices`, `a_restart_keeps_unit_prices`)
-Status: pending
+Status: met
 
 **VI-R3** WHEN an operator runs `vam node models add` or `set` with `--price-audio-minute <dollars>` THE SYSTEM
 SHALL send it as `audio_minute`; 0 removes the price. Without the flag, `set`, `disable` and `enable` SHALL keep
 the stored list.
 Proves: an-operator-manages-models-from-the-cli (existing, extended); (Rust unit test: `vam-cli` `node.rs`
 `the_audio_price_is_sent_kept_and_removed`)
-Status: pending
+Status: met
 
 **VI-R4** WHEN a run's model is chosen THE SYSTEM SHALL use a record only if it makes text and reads text; an empty
 `inputModalities` counts as text. A model the caller names, or a default, is refused with today's 400 `model
@@ -123,7 +124,7 @@ any name, but `allowed` in `GET /v1/models` SHALL be false for a model that does
 Proves: a-voice-model-is-refused-for-chat (new); (Rust unit tests: `allowed_models.rs`
 `a_model_that_reads_no_text_is_never_chosen`, `a_fallback_skips_a_model_a_run_could_not_name`)
 Contract: openapi `POST /v1/runs` (400), `ModelRecord.allowed`; proto comment
-Status: pending
+Status: met
 
 ### Voice setting
 
@@ -135,7 +136,7 @@ caller with `users:admin` or `brokers:admin` gets `last30Days`: seconds and cost
 the last 30 UTC days with today.
 Proves: an-admin-turns-voice-on-and-a-member-is-heard (new)
 Contract: openapi and proto `NodeVoice` (new)
-Status: pending
+Status: met
 
 **VI-R6** WHEN a caller with `users:admin` (an organization admin) or `brokers:admin` (the operator) sends `PUT
 /v1/node/voice` THE SYSTEM SHALL replace the whole setting, write the audit event `vam.v1.voice.put` with the
@@ -152,7 +153,7 @@ Proves: an-admin-turns-voice-on-and-a-member-is-heard,
 a-bad-voice-setting-is-refused-and-nothing-is-saved (both new); (Rust test: `voice_tests.rs`
 `a_voice_change_is_audited`)
 Contract: openapi and proto `PutNodeVoiceRequest` (new; `optional bool enabled`, so a missing one can be told apart)
-Status: pending
+Status: met
 
 **VI-R7** WHEN the setting is read or used THE SYSTEM SHALL work out `problem` at that moment for that caller: the
 sentence of the first line below that holds, or empty. `ready` is true when none does. The app shows it as it is,
@@ -170,7 +171,7 @@ and the 412 of `transcribe` uses the same sentence as its message.
 
 Proves: voice-says-why-it-is-not-ready (new); (Rust unit test: `node_voice.rs` `the_first_problem_wins`)
 Contract: openapi `NodeVoice.problem` (text)
-Status: pending
+Status: met
 
 ### Recording to words
 
@@ -179,7 +180,7 @@ agent's machine holds no other key. `transcribe` needs `runs:write`; a person's 
 Proves: an-app-key-cannot-use-voice (new); (Rust tests: `apps_api.rs`
 `an_app_key_reads_its_own_app_and_is_refused_everywhere_else`, existing, extended; `voice_tests.rs`
 `a_run_grant_cannot_use_voice`)
-Status: pending
+Status: met
 
 **VI-R9** WHEN a recording arrives THE SYSTEM SHALL check in this order and stop at the first failure: draining
 (503), scope (403), `ready` (412), body size (413), WAV (400), length (413), minute limit, day limit (429). No
@@ -189,7 +190,7 @@ be replayed, and each call is a new one.
 Proves: voice-says-why-it-is-not-ready, a-bad-recording-is-refused (both new); (Rust test: `voice_tests.rs`
 `checks_run_in_order_and_before_any_provider_call`)
 Contract: openapi `POST /v1/voice/transcribe`, `VoiceTranscript`, `VoiceError` (new)
-Status: pending
+Status: met
 
 **VI-R10** WHEN the WAV is read THE SYSTEM SHALL need `RIFF`, `WAVE`, and before `data` a `fmt ` part that says
 plain PCM (format 1), one channel, 16,000 Hz, 16 bit; else `bad_recording`. Other parts are skipped with their
@@ -200,7 +201,7 @@ Seconds are the sound's bytes / 32,000, rounded up. A body over 10,000,000 bytes
 seconds), is a 413. Exactly 9,600,000 passes, so the app must cut there.
 Proves: a-bad-recording-is-refused (new); (Rust unit test: `voice/wav.rs` `the_sound_is_what_the_body_holds`,
 a table with extra parts, false and streaming sizes, cut-off files and the exact bounds)
-Status: pending
+Status: met
 
 **VI-R11** WHEN a person already has 10 recordings in the last 60 seconds THE SYSTEM SHALL refuse the next with
 `voice_minute_limit`; `Retry-After` is the wait until one leaves that window. WHEN this recording and the person's
@@ -211,7 +212,7 @@ these off.
 Proves: an-eleventh-recording-in-a-minute-is-told-to-wait (new); (Rust unit test: `voice_use.rs`
 `the_day_limit_counts_seconds_and_starts_again_at_midnight_utc`; `voice_tests.rs`
 `the_day_limit_is_a_429_even_with_the_rate_limit_off`, with rows put in first)
-Status: pending
+Status: met
 
 **VI-R12** WHEN the limits are checked THE SYSTEM SHALL count and insert the `voice_use` row (its seconds, `ok` 0) in
 one step under the database lock, before the provider call. So two calls at once cannot share the last place, and
@@ -220,7 +221,7 @@ counts for the minute, and for the day too, unless no connection was made or the
 status: then its seconds become 0. A connection lost after that keeps them.
 Proves: (Rust unit tests: `voice_use.rs` `two_calls_at_once_cannot_share_the_last_place`,
 `the_count_survives_a_restart`, `a_refused_provider_call_gives_the_seconds_back`)
-Status: pending
+Status: met
 
 **VI-R13** WHEN VAM calls the provider THE SYSTEM SHALL send a new WAV: a plain 44-byte header and only the counted
 sound. The model is the record's `modelName`. The key is the caller's own, else the organization's, under the
@@ -235,7 +236,7 @@ record's key name as in chat, sent as `Authorization: Bearer`. Redirects are not
 Proves: (Rust tests with a local stand-in server: `voice.rs` `each_provider_gets_its_own_request` (also reads its
 tokens), `a_redirect_is_not_followed`; `voice_tests.rs` `the_callers_key_comes_before_the_organizations`)
 Unproven: that the real providers take these requests; only the voice test can show it.
-Status: pending
+Status: met
 
 **VI-R14** WHEN the provider answers 200 with a `text` THE SYSTEM SHALL answer 200 with it, blanks at both ends
 removed. Empty text is `"text":""`, still counted. WHEN 50 seconds pass from the start of the provider call without
@@ -247,14 +248,14 @@ never again after any failure. WHEN the caller leaves early THE SYSTEM SHALL sti
 Proves: an-admin-turns-voice-on-and-a-member-is-heard, a-failing-voice-model-gives-a-plain-error (both new);
 (Rust tests: `voice.rs` `a_failure_is_sent_once_and_mapped_to_a_fixed_text`, `a_slow_provider_is_dropped`;
 `voice_tests.rs` `silence_is_an_empty_text_and_still_counted`, `a_call_is_counted_when_the_caller_leaves`)
-Status: pending
+Status: met
 
 **VI-R15** WHEN a recording is handled THE SYSTEM SHALL keep the sound and the words in memory only for the call: not
 in the database, files, logs, traces, events or audit. A failure logs the model id, provider, kind of failure and
 HTTP status, nothing else.
 Proves: (Rust test: `voice_tests.rs` `the_sound_words_and_key_are_in_no_log_and_no_table`, which reads every table
 and all captured log lines after a good and a failed call)
-Status: pending
+Status: met
 
 ### Counting
 
@@ -266,7 +267,7 @@ the other numbers there, `audioSeconds` is left out when 0.
 Proves: voice-calls-are-in-the-usage-report (new); an-operator-sees-cost-by-model-after-a-run (existing,
 unchanged); (Rust unit test: `model_usage.rs` `voice_rows_add_to_rows_totals_and_unpriced_calls`)
 Contract: openapi and proto `ModelUsageRow` (field 8), `ModelUsageTotals` (field 5)
-Status: pending
+Status: met
 
 **VI-R17** WHEN a call succeeds THE SYSTEM SHALL price it from the record as it was when the call started:
 1. With an `audio_minute` price: seconds x `micro` / 60, rounded down.
@@ -277,16 +278,16 @@ Status: pending
 
 A cost the provider names is ignored. If saving this fails, it is logged and the caller still gets the words.
 Proves: (Rust unit test: `voice_use.rs` `cost_is_by_the_minute_else_by_token_else_unpriced`)
-Status: pending
+Status: met
 
 **VI-R18** WHEN VAM starts on an older database THE SYSTEM SHALL add the column and the two tables, with voice off.
 Proves: (Rust unit test: `voice_use.rs` `an_older_database_starts_with_voice_off`)
-Status: pending
+Status: met
 
 **VI-R19** WHEN someone reads the docs on the API, inference and the CLI THE SYSTEM SHALL describe the routes, limits,
 errors, `unitPrices` and cost rule, and say that voice is outside the money limit per run.
 Proves: documents; checked in the wave PR review and by the docs lint
-Status: pending
+Status: met
 
 ## New scenarios
 

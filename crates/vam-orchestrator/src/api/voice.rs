@@ -1,0 +1,324 @@
+//! Voice HTTP: `GET` and `PUT /v1/node/voice`, and `POST /v1/voice/transcribe`
+//! (`spec/features/voice-input/1-hear-a-recording.md`).
+//!
+//! The sound and the words live in memory for the call only: nothing here logs, stores or traces
+//! them (VI-R15).
+
+use axum::body::Bytes;
+use axum::extract::rejection::BytesRejection;
+use axum::extract::{DefaultBodyLimit, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::Response;
+use axum::routing::{get, post};
+use vam_inference::voice::{self, wav, HearFailure, Heard};
+use vam_spec::v1::{NodeVoice, PutNodeVoiceRequest, VoiceTotals, VoiceTranscript};
+
+use super::page_calls::reply_response;
+use crate::api::auth::{require_idempotency_key, AuthContext};
+use crate::api::error::{parse_json_body, ApiError};
+use crate::api::{ensure_ready, json_http_response, AppState};
+use crate::catalog::unix_timestamp;
+use crate::error::OrchestratorError;
+use crate::model_records::ModelRow;
+use crate::node_voice::{is_mock, missing_key, VoiceSetting};
+use crate::page_calls::Reply;
+use crate::voice_use::{HearingStart, RECORDINGS_PER_MINUTE, SECONDS_PER_DAY};
+
+pub fn node_voice_route() -> axum::routing::MethodRouter<AppState> {
+    get(get_node_voice).put(put_node_voice)
+}
+
+pub fn transcribe_route() -> axum::routing::MethodRouter<AppState> {
+    post(transcribe).layer(DefaultBodyLimit::max(wav::MAX_BODY_BYTES))
+}
+
+/// The setting as it is for this caller now.
+struct Voice {
+    setting: VoiceSetting,
+    record: Option<ModelRow>,
+    problem: Option<String>,
+}
+
+fn voice_for(state: &AppState, auth: &AuthContext) -> Result<Voice, OrchestratorError> {
+    let setting = state.store.node_voice()?;
+    let record = state.store.effective_model(&setting.hear_model)?;
+    let has_key = match &record {
+        Some(r) => state
+            .vault
+            .has_secret_for_caller(auth.owner_user_id(), &r.secret_ref)?,
+        None => false,
+    };
+    let problem = setting.problem(record.as_ref(), state.e2e_mock_scripts, has_key);
+    Ok(Voice {
+        setting,
+        record,
+        problem,
+    })
+}
+
+/// Every field is written, a false and an empty one too; `last30Days` only for a caller who may
+/// change the setting.
+fn answer_node_voice(state: &AppState, auth: &AuthContext) -> Result<Response, ApiError> {
+    let voice = voice_for(state, auth)?;
+    let may_change = state
+        .pdp
+        .authorize_model_change(auth, "PutNodeVoice")
+        .is_ok();
+    let last_30_days = match may_change {
+        true => {
+            let (seconds, cost_micro) = state.store.voice_last_30_days(unix_timestamp())?;
+            Some(VoiceTotals {
+                seconds,
+                cost_micro,
+            })
+        }
+        false => None,
+    };
+    let body = NodeVoice {
+        enabled: voice.setting.enabled,
+        hear_model: voice.setting.hear_model,
+        hear_as: voice.setting.hear_as,
+        fix_model: voice.setting.fix_model,
+        ready: voice.problem.is_none(),
+        problem: voice.problem.unwrap_or_default(),
+        max_seconds: wav::MAX_SECONDS,
+        last_30_days,
+    };
+    answer_whole("vam.v1.NodeVoice", &body)
+}
+
+fn answer_whole<T: prost::Message>(name: &str, body: &T) -> Result<Response, ApiError> {
+    let json = vam_spec::encoding::proto_to_json_with_defaults(name, body)
+        .map_err(OrchestratorError::Core)?;
+    Ok(json_http_response(StatusCode::OK, json))
+}
+
+async fn get_node_voice(
+    State(state): State<AppState>,
+    auth: AuthContext,
+) -> Result<Response, ApiError> {
+    state.pdp.authorize(&auth, "GetNodeVoice", "node:read")?;
+    answer_node_voice(&state, &auth)
+}
+
+/// The parser does not say which field has the wrong type, so the 400 is made to (VI-R6).
+fn parse_put_voice(body: &str) -> Result<PutNodeVoiceRequest, ApiError> {
+    parse_json_body("vam.v1.PutNodeVoiceRequest", body).map_err(|mut error: ApiError| {
+        let body: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+        let wrong = ["enabled", "hearModel", "hearAs", "fixModel"]
+            .into_iter()
+            .find(|field| match &body[*field] {
+                serde_json::Value::Null => false,
+                value if *field == "enabled" => !value.is_boolean(),
+                value => !value.is_string(),
+            });
+        if let Some(field) = wrong {
+            error.message = format!("{field}: {}", error.message);
+        }
+        error
+    })
+}
+
+async fn put_node_voice(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    headers: HeaderMap,
+    body: String,
+) -> Result<Response, ApiError> {
+    ensure_ready(&state, true)?;
+    state.pdp.authorize_model_change(&auth, "PutNodeVoice")?;
+    let _idempotency = require_idempotency_key(&headers).map_err(ApiError::from)?;
+    let request = parse_put_voice(&body)?;
+    let required = |field: &str| OrchestratorError::InvalidContract(format!("{field} is required"));
+    if request.hear_as.is_empty() {
+        return Err(required("hearAs").into());
+    }
+    let setting = VoiceSetting {
+        enabled: request.enabled.ok_or_else(|| required("enabled"))?,
+        hear_model: request.hear_model,
+        hear_as: request.hear_as,
+        fix_model: request.fix_model,
+    };
+    setting.validate(&state.store.effective_models()?, state.e2e_mock_scripts)?;
+    state
+        .store
+        .put_node_voice(auth.owner_user_id(), &setting, unix_timestamp())?;
+    answer_node_voice(&state, &auth)
+}
+
+fn refuse(status: u16, code: &str, error_code: &str, message: impl Into<String>) -> Response {
+    reply_response(Reply::error(status, code, error_code, message))
+}
+
+fn not_ready(problem: String) -> Response {
+    refuse(412, "FailedPrecondition", "voice_not_ready", problem)
+}
+
+fn too_long() -> Response {
+    refuse(
+        413,
+        "ResourceExhausted",
+        "recording_too_long",
+        "The recording is longer than 5 minutes.",
+    )
+}
+
+fn over_limit(error_code: &str, message: String, retry_after: u64) -> Response {
+    reply_response(
+        Reply::error(429, "ResourceExhausted", error_code, message).retry_after(retry_after),
+    )
+}
+
+/// 502, or 504 when the provider was too slow. Neither is `retryable`: a client must not send a
+/// recording again by itself, because the first may have been paid for.
+fn provider_failed(failure: HearFailure, provider: &str) -> Response {
+    let message = failure.message(provider);
+    let reply = match failure {
+        HearFailure::TooSlow => Reply::error(504, "DeadlineExceeded", "voice_too_slow", message),
+        _ => Reply::error(502, "Unavailable", "voice_provider_failed", message),
+    };
+    reply_response(reply.with("retryable", false.into()))
+}
+
+/// The checks run in the order of VI-R9 and the provider is called only after the last.
+async fn transcribe(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Response, ApiError> {
+    ensure_ready(&state, true)?;
+    state
+        .pdp
+        .authorize(&auth, "TranscribeVoice", "runs:write")?;
+    let user = auth.owner_user_id();
+    let voice = voice_for(&state, &auth)?;
+    let record = match (voice.problem, voice.record) {
+        (Some(problem), _) => return Ok(not_ready(problem)),
+        (None, Some(record)) => record,
+        // `problem` is never empty without a record.
+        (None, None) => return Err(OrchestratorError::StorageUnavailable.into()),
+    };
+    let bad = "This is not a WAV recording with one channel of 16 kHz, 16-bit sound.";
+    let body = match body {
+        Ok(body) => body,
+        Err(e) if e.status() == StatusCode::PAYLOAD_TOO_LARGE => return Ok(too_long()),
+        Err(_) => return Ok(refuse(400, "InvalidArgument", "bad_recording", bad)),
+    };
+    let sound = match wav::sound(&body) {
+        // A view of the same bytes, so the call below can own it.
+        Ok(sound) => body.slice_ref(sound),
+        Err(wav::WavProblem::TooLong) => return Ok(too_long()),
+        Err(wav::WavProblem::Bad) => {
+            return Ok(refuse(400, "InvalidArgument", "bad_recording", bad))
+        }
+        Err(wav::WavProblem::Empty) => {
+            return Ok(refuse(
+                400,
+                "InvalidArgument",
+                "empty_recording",
+                "There is no sound in this recording.",
+            ))
+        }
+    };
+    let seconds = wav::seconds(&sound);
+    let key = if is_mock(&record) {
+        None
+    } else {
+        match state
+            .vault
+            .decrypt_secret_for_caller(user, &record.secret_ref)
+        {
+            Ok(key) => Some(key),
+            // Removed since the check above.
+            Err(OrchestratorError::NotFound(_)) => {
+                return Ok(not_ready(missing_key(&record.provider)))
+            }
+            Err(e) => return Err(e.into()),
+        }
+    };
+    let start = state
+        .store
+        .begin_hearing(user, &record, seconds.into(), unix_timestamp())
+        .map_err(|error| {
+            tracing::error!(%error, "a voice call was not counted, so it was not made");
+            OrchestratorError::StorageUnavailable
+        })?;
+    let row = match start {
+        HearingStart::Counted(row) => row,
+        HearingStart::MinuteLimit { retry_after } => {
+            return Ok(over_limit(
+                "voice_minute_limit",
+                format!(
+                    "You can send {RECORDINGS_PER_MINUTE} recordings a minute. Try again in \
+                     {retry_after} seconds."
+                ),
+                retry_after,
+            ))
+        }
+        HearingStart::DayLimit { left, retry_after } => {
+            let message = if left > 0 {
+                format!("This recording is longer than the {left} seconds you have left today.")
+            } else {
+                format!(
+                    "You have used your {} minutes of voice for today.",
+                    SECONDS_PER_DAY / 60
+                )
+            };
+            return Ok(over_limit("voice_day_limit", message, retry_after));
+        }
+    };
+    let provider = record.provider.clone();
+    // On its own task: when the caller leaves, the call is still finished and counted (VI-R14).
+    let call = tokio::spawn(hear_and_count(state, row, record, key, sound, seconds));
+    let heard = call.await.unwrap_or(Err(HearFailure::Lost));
+    match heard {
+        Ok(heard) => answer_whole(
+            "vam.v1.VoiceTranscript",
+            &VoiceTranscript {
+                text: heard.text,
+                seconds,
+            },
+        ),
+        Err(failure) => Ok(provider_failed(failure, &provider)),
+    }
+}
+
+async fn hear_and_count(
+    state: AppState,
+    row: i64,
+    record: ModelRow,
+    key: Option<secrecy::SecretString>,
+    sound: Bytes,
+    seconds: i32,
+) -> Result<Heard, HearFailure> {
+    let store = &state.store;
+    let heard = voice::hear(
+        &store.voice_target(),
+        &record.provider,
+        &record.model_name,
+        key.as_ref(),
+        &sound,
+    )
+    .await;
+    let saved = match &heard {
+        Ok(heard) => store.finish_hearing(row, &record, seconds.into(), heard.tokens),
+        Err(failure) => {
+            tracing::warn!(
+                model_id = %record.id,
+                provider = %record.provider,
+                kind = failure.kind(),
+                status = failure.status(),
+                "a voice call failed"
+            );
+            if failure.surely_free() {
+                store.free_hearing(row)
+            } else {
+                Ok(())
+            }
+        }
+    };
+    if let Err(error) = saved {
+        tracing::error!(model_id = %record.id, %error, "the count of a voice call was not saved");
+    }
+    heard
+}
