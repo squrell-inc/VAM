@@ -4,7 +4,7 @@ code: ET
 lane: read-threads (branch feat/read-threads)
 phase: ET2
 title: Read earlier threads
-status: approved
+status: verified
 approved_by: Roshan (decision card, option "Approve with both additions")
 approved_at: 2026-12-24
 design: design/read-threads.md (sections 2 to 6 and 9, section 8 row ET2)
@@ -274,3 +274,4 @@ The owner chose P1 and P2 with this spec. The other rows fill in details inside 
 | Date | Requirement | Class | Approved by | PR | Note |
 |---|---|---|---|---|---|
 | 2026-12-24 | ET-R15 | B | Roshan (decision card, "Build, keep a fingerprint") | none, committed to the lane before the build | Messages typed during a run are matched by a fingerprint kept on delivery, because the inbox text is cleared then. No schema change |
+| 2026-12-24 | ET-R15 | A | none needed, reported to Roshan | ET2 wave PR | Found in review. A line inside a message that looks like a speaker label or a marker is shown with "> " in front, so old text can't pass as the person. A report or reply shows only the sender's own words, as "From <name>", and is left out when there are none |
