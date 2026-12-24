@@ -53,7 +53,7 @@ sessions, and sessions the owner starts by hand):
    branch uses that branch for its PRs' head, never as their base.
 2. **Every PR targets that branch, never `main`.** Waves, review and
    CodeRabbit fixes, follow-ups, tracker and backlog updates, docs. Each one
-   merges into the branch on green with a merge commit (the orchestrator
+   merges into the branch once its local checks pass, with a merge commit (the orchestrator
    merges wave PRs; a fix session may merge its own PRs into its own branch).
 3. **`main` takes the work once.** When the phase, or the session's whole
    job, is done, one release PR goes from the integration branch into
@@ -78,8 +78,9 @@ sessions, and sessions the owner starts by hand):
 7. **Hands off other sessions' work.** Never push to, merge, retarget or
    resolve conflicts in another session's branch or PR. A conflict with
    another session's work goes to the orchestrator.
-8. **Spend CI on purpose.** Push when a PR is ready, not on every commit
-   (each push re-runs the suite); keep a PR a draft while still pushing; put
+8. **CI runs only on a release into `main`** (owner, 2026-12-24). PRs into any
+   other branch run none. On a release PR, push when it is ready, not on every
+   commit (each push re-runs the suite); keep it a draft while still pushing; put
    small fixes in one PR; let tracker and docs commits ride with a code PR.
    No empty commits, no re-runs "to see", at most one re-run for an
    infrastructure failure.
@@ -130,7 +131,7 @@ owner asks, or ahead of a tag.
    orchestrator verifies (re-runs, reads security code), merges, cleans up,
    ticks the tracker and logs the scoreboard (scenarios green, red, fix cycles,
    wall time).
-4. Phase close: the phase's scenarios are `active` and green in CI; the team
+4. Phase close: the phase's scenarios are `active` and green in a local run; the team
    checklist is written from them. Failures become a fix wave; two fix cycles at
    most.
 5. The owner decides the release to `main` and the next phase.
@@ -139,8 +140,8 @@ owner asks, or ahead of a tag.
 
 - Each wave ships tests for what it changes, at the cheapest layer (contract or
   unit test in vam before a UI test).
-- Scenarios run in CI (the smoke set on PRs into `main`, a wave's named scenarios
-  through its `CI:` line) and anywhere with `scripts/e2e/run.sh`
+- Scenarios run in CI on PRs into `main` (the smoke set), and anywhere, a wave's
+  own included, with `scripts/e2e/run.sh`
   (`--smoke`, `--scenarios a,b`, `--all`). A KVM host is only for scenarios marked
   `needs: firecracker`, run once at a phase close if the phase touched them.
 - Test-first guardrails: scenarios assert behaviour, not implementation; a new
@@ -152,7 +153,7 @@ owner asks, or ahead of a tag.
   movement, stop and report; no rerun without a change; mock model only.
 - Other live Lima or journey runs only when the owner asks, capped at 15 minutes
   and two fix cycles.
-- Agents' "tests pass" claims are re-run, not trusted. vam has CI (including the scenarios).
+- Agents' "tests pass" claims are re-run, not trusted. CI (including the scenarios) covers only PRs into `main`.
 
 ## Running Rust tests with low disk
 
@@ -168,11 +169,12 @@ Never delete build caches to free disk (`target/`, `src-tauri/target`); trim
 
 - Merge a verified PR into its base without asking again (playbook §4). Never
   into `main` without the owner's word.
-- A PR whose code already passed CI in another PR (a release PR, or only docs
-  commits since) merges without waiting for CI again (owner, 2026-10-16).
-- A wave PR's merge gate is the fast tier plus its named scenarios green on
-  Actions, and the session's local `--fast` (owner, 2026-11-19). The full suite
-  runs where code enters `main`.
+- A release PR waits for its own CI: its waves ran none. Only docs commits added
+  since a green run on that PR need no new wait.
+- A wave PR's merge gate is a local `scripts/ci/local.sh --fast`, its named
+  scenarios green, and the spec review (owner, 2026-12-24; replaces the
+  2026-11-19 rule that waited for Actions). The PR says what was not run. The
+  full suite runs where code enters `main`.
 - Releases merge with a merge commit, never squash.
 - CI: check once; never wait past 10 minutes.
 - Cleanup after every merge (playbook §5).
@@ -232,7 +234,7 @@ Never delete build caches to free disk (`target/`, `src-tauri/target`); trim
     every wave and every worktree hits the same cached artifacts instead of
     adding a feature variant. `--fast` before pushing; `--full` (the whole
     workspace suite) only to reproduce a CI failure (GitHub Actions runs it
-    on every PR). Ad-hoc `cargo test`
+    on a PR into `main`). Ad-hoc `cargo test`
     with other flags is what multiplies `target/`; avoid it.
   - **Worktrees share the one target dir and are removed after merge.** A
     wave agent's worktree (`isolation: worktree`, under `.claude/worktrees/`)
@@ -256,49 +258,41 @@ Never delete build caches to free disk (`target/`, `src-tauri/target`); trim
 - CI (2026-10-25): a job-level `env` cannot read the `runner` context. GitHub then
   rejects the whole workflow: the PR shows no checks at all and the branch gets a
   zero-job failed push run. Set runner paths in a step (`>> "$GITHUB_ENV"`).
-- **GitHub Actions is the CI gate (owner, 2026-11-17; replaces the
-  2026-10-30 "CI runs in the session" rule).** The repository is public, and
+- **CI runs only on releases into `main` (owner, 2026-12-24; replaces the
+  2026-11-17 and 2026-11-19 rules that also ran it on wave PRs).** Fix lanes,
+  working branches and build waves start no workflow in any repo. GitHub Actions
+  is the gate for `main`. The repository is public, and
   Actions on standard GitHub-hosted runners (`ubuntu-latest`, every job in
   `rust.yml`, the microVM lane included) is free for public repositories.
-  Running the full suite in a cloud session costs session time and disk for
-  nothing. So:
-  - **CI tiers (owner, 2026-11-19).** `rust.yml`'s `changes` job plans each
+  So:
+  - **CI tiers.** `rust.yml`'s `changes` job plans each
     run (`scripts/ci/plan.sh`) and writes the plan into the job summary:
     - **Full** for a PR into `main`, a push to `main`, `workflow_dispatch` on
       any ref and fork PRs: checks, clippy, workspace tests, smoke and the
       release gate, the microVM lane when VM paths change (always on a release
       PR) plus `release-lane`, `release-build.yml` when the release path
       changes, docs and DCO.
-    - **Fast** for a PR into any other branch: checks, clippy, and
-      `cargo test` for the affected crates only (changed crates plus their
-      workspace dependents, `scripts/ci/affected-crates.sh`). A change to
-      `Cargo.toml`, `Cargo.lock`, the toolchain files, `proto/`,
-      `third_party/`, `.github/workflows/` or a core crate (`vam-spec`,
-      `vam-security`) forces the workspace tests.
-    - A fast-tier PR asks for more with one line at the start of a line in
-      its body: `CI: scenarios=a,b tests=workspace lane=yes release-build=yes`
-      or `CI: full` (every key optional; ids must exist in `e2e/scenarios/`,
-      at most 20). Anything else is ignored and listed in the summary. The
-      line is read when a run starts: push a commit after changing it. A PR
-      into `main` ignores it.
-  - Before pushing, the wave session runs `scripts/ci/local.sh --fast --base
+    - **None** for a PR into any other branch: the workflows' `branches: [main]`
+      filter starts no run. The filter is read from the PR's merge with its base,
+      so a lane cut before this rule needs `main` merged in once. A PR retargeted
+      to `main` starts CI at its next push.
+  - Before merging into a lane, the wave session runs `scripts/ci/local.sh --fast --base
     origin/<its base>` (fmt, protos, manifests, `cargo check`, the affected
     crates' tests, smoke) or `--scenarios a,b` for the wave's own scenarios.
-  - The wave PR opens **ready for review** (not a draft) once those pass,
-    with its scenarios in its `CI:` line, so Actions runs the fast tier and
-    those scenarios. A draft is only for work still in progress (drafts run
-    no CI). The orchestrator starts one `workflow_dispatch` run on the
-    integration branch before a risky release.
-  - The orchestrator subscribes to the PR and waits for the CI event instead
-    of polling or re-running `--full` itself. It merges (merge commit into
-    the base) only when every required check on the PR head is green and it
-    has reviewed the diff. "Local CI" in a PR body is optional and is a claim,
-    not evidence; the Actions run is the evidence.
+    A docs change runs `cargo run -p vam-e2e -- check`.
+  - The wave PR opens once those pass, with a "Local checks" part in its body:
+    what passed and what was not run (for example `needs: firecracker` scenarios).
+    Every commit carries its sign-off; DCO is first checked on the release PR.
+  - The orchestrator re-runs the wave's scenarios at the PR head, reviews the diff
+    and merges (merge commit into the base). It does not wait for CI, and starts
+    no `workflow_dispatch` run on a lane unless the owner asks.
+  - The microVM lane, clippy and the whole workspace suite first run on the
+    release PR. Fix what they find in the lane, batched into one push.
   - `scripts/ci/local.sh --full` is for reproducing a CI failure locally, not
     a routine step. No `[skip ci]` commits; the `skip-vm-lane` label is only
     a time saver when a VM-path change cannot affect the lane.
   - The release PR into `main` runs the full suite plus the release gate and
-    the lane, as before.
+    the lane, and merges only when every required check is green.
   - A red result on `main` after a release is fixed forward at once. After
     a release, the next phase starts from a branch level with `main`
     (fast-forward the released base to `main`); other open integration

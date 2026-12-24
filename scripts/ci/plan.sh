@@ -22,6 +22,8 @@
 #   (scripts/release/lib.sh version_only_diff, the     2026-12-03): the code is its parent's, which
 #   change prepare.sh makes; not a release PR)         the full tier tested; release guard 3 checks
 #                                                      that parent's run
+# rust.yml starts no run for a PR into another branch since 2026-12-24 (CI runs on releases only), so
+# the fast tier and the `CI:` line are unused unless its branches filter is widened again.
 # VERSION_BASE is the commit the change is measured from (rust.yml passes the branch tip before a
 # push, or HEAD^1, the base side of a PR's merge ref); an unknown base means not version-only.
 # VERSION_ONLY=true|false overrides the check (tests).
