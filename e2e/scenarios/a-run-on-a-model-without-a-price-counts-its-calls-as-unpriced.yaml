@@ -26,5 +26,4 @@ guards:
 mock:
   - when: { step: free }
     reply: { text: hi, usage: { promptTokens: 20000 } }
-status: pending
-expectFail: { step: then.0, class: product }
+status: active

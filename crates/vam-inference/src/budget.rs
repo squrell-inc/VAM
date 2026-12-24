@@ -323,10 +323,23 @@ mod tests {
         assert_eq!(budget.get_accumulated_tokens(), 6);
     }
 
+    /// The built-in entry with test prices: the list itself holds none.
+    fn priced_sonnet() -> crate::catalog::ModelCatalogEntry {
+        let catalog = crate::catalog::ModelCatalog::new();
+        let mut entry = catalog
+            .get("claude-sonnet-5-5")
+            .cloned()
+            .unwrap_or_default();
+        entry.price_prompt_micro = 2_000_000;
+        entry.price_completion_micro = 10_000_000;
+        entry.price_cache_read_micro = 200_000;
+        entry.price_cache_write_micro = 2_500_000;
+        entry
+    }
+
     #[test]
     fn record_exchange_uses_the_same_cost_as_the_broker() {
-        let catalog = crate::catalog::ModelCatalog::new();
-        let entry = catalog.get("claude-sonnet-5-5").unwrap();
+        let entry = &priced_sonnet();
         let usage = vam_spec::v1::TokenUsage {
             prompt_tokens: 100_000,
             completion_tokens: 1_000,
@@ -352,8 +365,7 @@ mod tests {
 
     #[test]
     fn cached_tokens_do_not_trip_a_budget_that_full_price_would() {
-        let catalog = crate::catalog::ModelCatalog::new();
-        let entry = catalog.get("claude-sonnet-5-5").unwrap();
+        let entry = &priced_sonnet();
         let usage = |cached: i32, unknown: bool| vam_spec::v1::TokenUsage {
             prompt_tokens: 100_000,
             completion_tokens: 0,

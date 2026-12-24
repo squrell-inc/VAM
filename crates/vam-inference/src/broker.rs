@@ -4415,6 +4415,16 @@ data: [DONE]\n\n";
 
     const READER: &str = "claude-haiku-5-5";
 
+    /// The built-in list with a test price on the reader's record.
+    fn priced_reader_catalog() -> ModelCatalog {
+        let mut catalog = ModelCatalog::new();
+        let mut entry = catalog.get(READER).cloned().unwrap_or_default();
+        entry.price_prompt_micro = 1_000_000;
+        entry.price_completion_micro = 5_000_000;
+        catalog.add_entry(entry);
+        catalog
+    }
+
     /// A small PNG part with its sha256, as the guest's `view_page` sends it.
     fn page_part(shade: u8) -> vam_spec::v1::ImagePart {
         use sha2::{Digest, Sha256};
@@ -4505,7 +4515,7 @@ data: [DONE]\n\n";
         let switches: Arc<Mutex<Vec<ModelFallback>>> = Arc::default();
         let seen = usages.clone();
         let mut server = InferenceBrokerServer::new(
-            Arc::new(ModelCatalog::new()),
+            Arc::new(priced_reader_catalog()),
             Arc::new(SessionBudget::new(None)),
             Arc::new(SimpleSecretLookup::new()),
         )

@@ -8105,7 +8105,8 @@ export interface paths {
          *     excluded `cancelled`, `expired`, `rejected`; `successRate`; `passK {k, value}` (the
          *     unbiased estimator C(successes, k) / C(runs, k); `value` absent with `note` when runs
          *     are fewer than k); `tokensPerSuccess`, `turnsPerSuccess`; `costPerSuccessMicroUsd` with
-         *     `priceSource` and `catalogVersion`, or `costMissing` naming unpriced models;
+         *     `priceSource` (`model records`) and `catalogVersion`, or `costMissing` naming unpriced
+         *     models. The cost is worked out on each read with the prices the model records hold then;
          *     `approvalsPerRun`; `effects` summed over journaled receipts. Same auth as `versions`:
          *     the draft is for its owner or a `users:admin` caller (a 404 for anyone else). No run or
          *     user ids. The wire shape is documented in `proto/vam/v1/outcomes.proto`.
@@ -13906,7 +13907,11 @@ export interface components {
             /** @description The stored node document reader. Empty when none is set. */
             documentReaderModel?: string;
         };
-        /** @description Micro-USD per million tokens. A cache price of 0 means "use the input price". */
+        /** @description Micro-USD per million tokens, as the model record holds them: VAM's code has no price. A
+         *     cache price of 0 means "use the input price". A call is priced from the record with exactly
+         *     its model name, else from the maker's record for a gateway id, else it is unpriced. A
+         *     record whose input and output prices are both 0 is unpriced, whatever its cache prices.
+         *      */
         ModelPrices: {
             /** Format: int64 */
             inputMicro?: number;
@@ -13916,6 +13921,11 @@ export interface components {
             cacheReadMicro?: number;
             /** Format: int64 */
             cacheWriteMicro?: number;
+            /**
+             * Format: int64
+             * @description Cache write price for the one-hour cache; 0 means "use cacheWriteMicro".
+             */
+            cacheWriteLongMicro?: number;
         };
         ModelRecord: {
             /** @example team-haiku */

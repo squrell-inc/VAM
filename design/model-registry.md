@@ -20,6 +20,8 @@ just not saved per model. About eight places build their own copy of the list wi
 
 ## 2. How it works
 
+Changed by models-screen MS2 (`spec/features/models-screen/2-prices-only-from-records.md`), MS-R10 to MS-R18: the built-in list holds no price, and a record's own price comes before the maker's.
+
 ```mermaid
 flowchart TD
   S[vamd starts] --> T[Write built-in list into models table as source builtin, leave operator rows alone]
@@ -55,6 +57,8 @@ stateDiagram-v2
 disabled.
 
 ## 3. Data
+
+Changed by models-screen MS2 (`spec/features/models-screen/2-prices-only-from-records.md`), MS-R10 to MS-R18: records also hold a long cache write price, and the seed never writes prices.
 
 New table `models`, written by vamd at start (source `builtin`) and by the operator routes
 (source `operator`):
@@ -94,6 +98,8 @@ the call). Rows from before the upgrade read as unpriced.
 
 ## 4. Interfaces
 
+Changed by models-screen MS2 (`spec/features/models-screen/2-prices-only-from-records.md`), MS-R10 to MS-R18: `prices.cacheWriteLongMicro` is a new field.
+
 Shapes in `docs/api/openapi.yaml`, messages in `proto/vam/v1/orchestrator.proto`, like every
 route. No guest or broker protocol change.
 
@@ -129,6 +135,8 @@ naming models by name.
   the model. The receipt keeps the model name as today.
 
 ## 6. Failure paths
+
+Changed by models-screen MS2 (`spec/features/models-screen/2-prices-only-from-records.md`), MS-R10 to MS-R18: a record with input and output price 0 is unpriced, and a gateway name uses its own record first.
 
 - vamd crashes mid-seed: the seed is one transaction and runs again on start.
 - An operator row becomes invalid after an upgrade: it is skipped with a warning in the log

@@ -163,6 +163,9 @@ pub struct ModelFlags {
     price_cache_read: Option<f64>,
     #[arg(long)]
     price_cache_write: Option<f64>,
+    /// Cache write price for the one-hour cache.
+    #[arg(long)]
+    price_cache_write_long: Option<f64>,
 }
 
 #[derive(Subcommand)]
@@ -681,13 +684,14 @@ pub fn merge_model(
                     "outputMicro": get("outputMicro"),
                     "cacheReadMicro": get("cacheReadMicro"),
                     "cacheWriteMicro": get("cacheWriteMicro"),
+                    "cacheWriteLongMicro": get("cacheWriteLongMicro"),
                 }),
             );
             Value::Object(o)
         }
         None => json!({
             "inputModalities": ["text"],
-            "prices": {"inputMicro": 0, "outputMicro": 0, "cacheReadMicro": 0, "cacheWriteMicro": 0},
+            "prices": {"inputMicro": 0, "outputMicro": 0, "cacheReadMicro": 0, "cacheWriteMicro": 0, "cacheWriteLongMicro": 0},
             "enabled": true,
         }),
     };
@@ -724,6 +728,7 @@ pub fn merge_model(
         (f.price_output, "outputMicro"),
         (f.price_cache_read, "cacheReadMicro"),
         (f.price_cache_write, "cacheWriteMicro"),
+        (f.price_cache_write_long, "cacheWriteLongMicro"),
     ] {
         if let Some(d) = value {
             if !(d.is_finite() && d >= 0.0) {
@@ -1093,6 +1098,40 @@ mod tests {
         let body = merge_model(None, &ok).unwrap();
         assert_eq!(body["enabled"], true);
         assert_eq!(body["inputModalities"], serde_json::json!(["text"]));
+    }
+
+    #[test]
+    fn the_long_cache_price_is_sent_and_kept() {
+        use super::ModelsCmd;
+        #[derive(clap::Parser)]
+        struct Cli {
+            #[command(subcommand)]
+            cmd: ModelsCmd,
+        }
+        let cli = <Cli as clap::Parser>::parse_from([
+            "models",
+            "add",
+            "team-haiku",
+            "--price-cache-write-long",
+            "1.6",
+        ]);
+        let ModelsCmd::Add { flags, .. } = cli.cmd else {
+            panic!("add");
+        };
+        let body = merge_model(None, &flags).unwrap();
+        assert_eq!(body["prices"]["cacheWriteLongMicro"], 1_600_000);
+        // `set`, `disable` and `enable` lay their flags over the stored record.
+        let stored =
+            r#"{"models":[{"id":"team-haiku","prices":{"cacheWriteLongMicro":"1600000"}}]}"#;
+        let cur = find_model(stored, "team-haiku").unwrap();
+        let body = merge_model(Some(&cur), &ModelFlags::default()).unwrap();
+        assert_eq!(body["prices"]["cacheWriteLongMicro"], 1_600_000);
+        let change = ModelFlags {
+            price_input: Some(1.0),
+            ..Default::default()
+        };
+        let body = merge_model(Some(&cur), &change).unwrap();
+        assert_eq!(body["prices"]["cacheWriteLongMicro"], 1_600_000);
     }
 
     #[test]

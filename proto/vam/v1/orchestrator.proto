@@ -231,12 +231,15 @@ message PutOperatorAllowedModelsResponse {
 }
 
 // Model records: GET /v1/models, PUT and DELETE /v1/node/models/{id}.
-// Micro-USD per million tokens; 0 on a cache price means "use the input price".
+// Micro-USD per million tokens; 0 on a cache price means "use the input price" (the long cache
+// write price first uses the cache write price). Input and output both 0 means unpriced.
 message ModelPrices {
   int64 input_micro = 1;
   int64 output_micro = 2;
   int64 cache_read_micro = 3;
   int64 cache_write_micro = 4;
+  // Cache write price for the one-hour cache.
+  int64 cache_write_long_micro = 5;
 }
 
 // One effective model record. No endpoint or secret name: those never leave the host.

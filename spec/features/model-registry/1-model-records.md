@@ -53,6 +53,9 @@ of vamd reads one shared list built from the table. Members and the app read the
 
 ## Requirements
 
+Prices changed by models-screen MS2 (`spec/features/models-screen/2-prices-only-from-records.md`): MR-R1 to MR-R4, MR-R7, MR-R11, MR-R12, MR-R15, MR-R21 and MR-R22
+read with MS-R10 to MS-R18.
+
 ### Table and seed
 
 **MR-R1.** WHEN vamd starts, THE SYSTEM SHALL create the `models` table if missing and, in one transaction, write every built-in catalog entry as a `source: builtin` row (insert or refresh its values, and remove built-in rows the release no longer ships) without reading or changing any `source: operator` row.

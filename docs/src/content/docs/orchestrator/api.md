@@ -236,9 +236,10 @@ only the flag is tested.
 returns one aggregate: `runs` (succeeded, failed and timed out), `successes`, `failed`,
 `timedOut`, the excluded `cancelled`, `expired` and `rejected`, `successRate`, `passK {k, value}`
 (`C(successes, k) / C(runs, k)`, default k 5, `value` absent with a `note` when runs are fewer
-than k), `tokensPerSuccess`, `turnsPerSuccess`, `approvalsPerRun`, the cost at the model maker's
-list price (`costPerSuccessMicroUsd`, `priceSource`, `catalogVersion`, or `costMissing` naming
-unpriced models) and `effects` summed over journaled receipts (the sums are absent, never 0,
+than k), `tokensPerSuccess`, `turnsPerSuccess`, `approvalsPerRun`, the cost
+(`costPerSuccessMicroUsd`, `priceSource` `model records`, `catalogVersion`, or `costMissing` naming
+unpriced models; worked out on each read with the prices the model records hold then,
+[Prices](/runtime/inference/#prices)) and `effects` summed over journaled receipts (the sums are absent, never 0,
 when none is journaled). It reads the stored receipts as they are; nothing is rebuilt. Auth is the
 `versions` route's: the draft is for its owner or a `users:admin` caller, a 404 for anyone else.
 The answer holds no run or user id. The wire shape is in `proto/vam/v1/outcomes.proto`.
