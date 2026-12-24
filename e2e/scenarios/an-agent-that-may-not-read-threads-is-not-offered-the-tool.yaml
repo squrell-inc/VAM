@@ -35,5 +35,4 @@ mock:
     reply: { text: "Offered the tool." }
   - when: { step: may }
     reply: { text: "No tool to read threads." }
-status: pending
-expectFail: { step: then.0, class: product }
+status: active

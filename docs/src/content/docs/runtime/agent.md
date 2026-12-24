@@ -28,6 +28,8 @@ proves:
   - crates/vam-runtime/src/skill_index.rs::generate_is_sorted_unique_and_escaped
   - a-loaded-skill-comes-back-in-the-tool-result-not-the-system-prompt
   - a-new-thread-is-told-it-cannot-read-other-threads
+  - a-new-thread-continues-an-earlier-one
+  - a-scheduled-run-cannot-read-other-threads-but-its-thread-can-be-read
 ---
 
 The loop runs inside the guest for each prompt task (`run_react_loop`, `crates/vam-runtime/src/agent.rs:36`).
@@ -49,8 +51,11 @@ The system text is built from layers:
 Layers 1-4 and the playbook offer form the static system message. The pinned context and the memory map form a
 second, per-run system message (see [Inference](/runtime/inference/), Prompt caching).
 
-Every agent is told, in the static message, that it cannot read other threads: it says so at once, asks for a
-short recap and does not search the disk. What it saved in files or memory stays usable.
+The static message ends with one of two texts under `## Other threads`, chosen by the run's tool list. With
+[`read_threads`](/runtime/tools/#earlier-threads) in the list, the agent is told to use it, to ask which thread when
+more than one fits and to say which one it used. Without it (an older `vamd` included), the agent is told that it cannot
+read other threads: it says so at once, asks for a short recap and does not search the disk. What it saved in files or
+memory stays usable.
 A workspace whose own `.vam/SYSTEM.md` has no `{{environment.guidance}}` slot does not get this text.
 
 ## Skills

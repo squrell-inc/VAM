@@ -65,5 +65,4 @@ mock:
     reply: { toolCall: { name: read_threads, args: {} } }
   - when: { step: find }
     reply: { text: "No tool to read threads." }
-status: pending
-expectFail: { step: then.0, class: product }
+status: active

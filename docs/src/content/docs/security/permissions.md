@@ -6,6 +6,7 @@ proves:
   - always-allow-and-always-deny-are-remembered
   - released-agent-approvals-are-once-only
   - injected-text-cannot-start-a-playbook
+  - an-agent-that-may-not-read-threads-is-not-offered-the-tool
   - crates/vam-orchestrator/tests/permissions_api_tests.rs
   - crates/vam-orchestrator/tests/member_draft_agents_tests.rs
   - crates/vam-orchestrator/tests/legacy_permissions_tests.rs
@@ -36,6 +37,10 @@ and per outbound host, and enforces that decision. The guest cannot change them.
 
 * Read-only tools are allowed. Mutable-external tools, including MCP tools with no stored class, ask
   (`permissions.rs:1-13`; test `j1_defaults_allow_read_only_ask_mutable_external_and_open_internet`).
+* [`read_threads`](/runtime/tools/#earlier-threads), which reads the person's own earlier threads, is kept without a
+  card under `default: deny`, `default: ask` and an old-format policy. To turn it off, add a rule
+  `{ target: "builtin:read_threads", decision: deny }` to the agent (`ask` shows the approval card instead); an
+  organisation or source block on it applies too. It takes effect from the next run.
 * **An agent with no `internet` setting resolves to allow** (`permissions.rs:277-279`). Private,
   loopback and metadata addresses are still refused by the IP floor, whatever the rules say.
 * Setting the internet default to deny allows only the listed hosts (test

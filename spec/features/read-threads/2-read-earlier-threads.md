@@ -66,14 +66,14 @@ whose policy is `default: deny`, `default: ask` or an old-format policy, and run
 Proves: a-new-thread-continues-an-earlier-one; Unproven for `default: ask` (unit test:
 vam-orchestrator::session_targets::read_threads_is_kept_by_default_and_a_naming_rule_wins) and the old format (unit
 test: vam-orchestrator::security::an_old_format_policy_permits_read_threads)
-Status: pending
+Status: met
 
 **ET-R8** WHEN any condition of ET-R7 does not hold (a schedule, any other trigger, another agent, a report, a
 colleague's request, a card refresh or a background job started the run, or it has no Space, is a shared App's, or is
 in a request, sub-agent or background thread) THE SYSTEM SHALL leave `read_threads` out of the run's tool list.
 Proves: a-scheduled-run-cannot-read-other-threads-but-its-thread-can-be-read; Unproven for the other cases (unit test:
 vam-orchestrator::read_threads::only_a_persons_run_in_a_plain_thread_is_offered_the_tool)
-Status: pending
+Status: met
 
 **ET-R9** WHEN an agent has a rule that names `builtin:read_threads`, or an organisation or source block covers it,
 THE SYSTEM SHALL follow that rule or block instead of ET-R7 from the next run on: `deny` leaves the tool out and `ask`
@@ -81,7 +81,7 @@ shows the normal approval card.
 Proves: an-agent-that-may-not-read-threads-is-not-offered-the-tool; Unproven for `ask` and the blocks, because vamd
 passes no organisation rules yet (unit test:
 vam-orchestrator::session_targets::read_threads_is_kept_by_default_and_a_naming_rule_wins)
-Status: pending
+Status: met
 
 **ET-R10** WHEN the runtime builds the system text THE SYSTEM SHALL include under `## Other threads`, once and in the
 static system message, exactly "Earlier threads in this Space: use read_threads. If more than one fits, ask which. Say
@@ -90,7 +90,7 @@ reason (an old vamd included), and never both.
 Proves: a-new-thread-continues-an-earlier-one, a-new-thread-is-told-it-cannot-read-other-threads,
 a-scheduled-run-cannot-read-other-threads-but-its-thread-can-be-read; Unproven for "once" and an old vamd, because the
 e2e runner can't mix versions (unit test: vam-runtime::instruction::the_other_threads_line_follows_the_tool_list)
-Status: pending
+Status: met
 
 ### Which threads
 
@@ -98,7 +98,7 @@ Status: pending
 never from the arguments, and answer `threads_unavailable_here:` when one no longer holds.
 Proves: Unproven (the tool isn't offered to such a run, so the mock can't reach it; unit test:
 vam-orchestrator::read_threads::a_run_that_may_not_read_is_refused_on_each_call)
-Status: pending
+Status: met
 
 **ET-R12** WHEN vamd answers a call THE SYSTEM SHALL read only threads that have the run's owner and Space, were
 started by a person or by a run whose `source` is exactly `broker:vam.schedule`, are not the current thread and hold
@@ -107,7 +107,7 @@ missing, foreign or excluded, and for a deleted Space.
 Proves: only-your-own-threads-in-this-space-are-found,
 a-scheduled-run-cannot-read-other-threads-but-its-thread-can-be-read; Unproven for the excluded kinds, other triggers
 and the same words (unit test: vam-orchestrator::read_threads::every_unreadable_thread_gets_the_same_words)
-Status: pending
+Status: met
 
 ### List, search and open
 
@@ -119,13 +119,13 @@ match in a message, or from the start of the newest message when only the title 
 Proves: a-new-thread-continues-an-earlier-one; Unproven for order, limit and the word rule (unit tests:
 vam-orchestrator::read_threads::the_list_is_newest_first_and_keeps_to_the_limit,
 vam-orchestrator::read_threads::a_search_needs_every_word_in_shown_text)
-Status: pending
+Status: met
 
 **ET-R14** WHEN the call has `open` THE SYSTEM SHALL answer with the title, the dates and one page of the shown text,
 cut by the paging rules below.
 Proves: a-long-earlier-thread-opens-at-its-newest-page; Unproven for joining pages without a gap (unit test:
 vam-orchestrator::read_threads::the_pages_join_to_the_whole_thread)
-Status: pending
+Status: met
 
 Paging rules (part of ET-R14):
 
@@ -150,7 +150,7 @@ and never tool arguments or results, cards, form answers, images, reasoning, aut
 messages that VAM itself wrote to the model.
 Proves: a-new-thread-continues-an-earlier-one (words, the tools line, no tool result); Unproven for the rest (unit
 test: vam-orchestrator::read_threads::a_thread_shows_only_what_people_and_agents_wrote)
-Status: pending
+Status: met
 
 Who wrote a record with the role `user`:
 
@@ -166,7 +166,7 @@ Who wrote a record with the role `user`:
 first place, still show a turn that was set aside and never saved again, and never show a discarded retry.
 Proves: Unproven (the e2e format can't count a text inside one tool result; unit test:
 vam-orchestrator::read_threads::a_turn_saved_again_is_shown_once_at_its_first_place)
-Status: pending
+Status: met
 
 A turn is a copy when it follows a set-aside point (a rollback, or a `compaction` record with the reason `rebase`) and
 matches the set-aside turns side by side: same content, or same tool call id. Matching stops at the first difference.
@@ -178,7 +178,7 @@ timeline's messages and answers, or the part that checks out followed by the lin
 read]".
 Proves: Unproven (needs hand-made files; unit test:
 vam-orchestrator::read_threads::an_old_timeline_and_a_broken_log_show_what_can_be_read)
-Status: pending
+Status: met
 
 ### Limits and errors
 
@@ -187,20 +187,20 @@ read the newest threads and the newest part of each first, and answer with what 
 or search also says when more threads fit than `limit` allows or one thread could not be read.
 Proves: Unproven (64 MB and 15 s are too large for a scenario; unit test:
 vam-orchestrator::read_threads::a_call_stops_at_its_limits_and_says_more)
-Status: pending
+Status: met
 
 **ET-R19** WHEN the arguments have an unknown field, a wrong type, an empty `query` or `open`, a `limit` outside 1 to
 10, an `open` together with `query` or `limit`, an `offset` without `open`, or an `offset` past the end, THE SYSTEM
 SHALL answer `threads_bad_request:` with what is wrong, and vamd SHALL repeat the check that the guest makes.
 Proves: Unproven (unit tests: vam-runtime::read_threads::wrong_fields_are_refused_before_the_host_call,
 vam-orchestrator::read_threads::wrong_fields_and_an_offset_past_the_end_are_refused)
-Status: pending
+Status: met
 
 **ET-R20** WHEN the guest has no answer within 20 seconds, vamd restarts during the call, or nothing of the thread to
 open can be read THE SYSTEM SHALL answer `threads_unavailable:` and let the run go on.
 Proves: Unproven (needs a slow or stopped vamd; unit test:
 vam-runtime::read_threads::a_failed_or_late_host_call_reads_as_unavailable)
-Status: pending
+Status: met
 
 ### Safety and record
 
@@ -211,18 +211,18 @@ as other outside text is scanned, so that a hit writes the existing `vam.v1.vend
 Proves: a-new-thread-continues-an-earlier-one (the fence); Unproven for the rest (unit tests:
 vam-runtime::read_threads::a_full_page_stays_whole_inside_its_fence,
 vam-orchestrator::read_threads::a_trap_in_an_old_thread_flags_the_run)
-Status: pending
+Status: met
 
 **ET-R22** WHEN a `read_threads` call ends THE SYSTEM SHALL keep the call and the opened thread's id in the run's log,
 and no words from the answer in the receipt or the effect journal.
 Proves: a-new-thread-continues-an-earlier-one; Unproven for the journal (unit test:
 vam-orchestrator::effect_path::read_threads_is_never_journaled)
-Status: pending
+Status: met
 
 **ET-R23** WHEN a skill or connector tool is also named `read_threads` and the run is offered the built-in THE SYSTEM
 SHALL refuse the session with the existing name collision error.
 Proves: Unproven (existing behaviour; unit test: vam-orchestrator::session::a_skill_named_read_threads_is_refused)
-Status: pending
+Status: met
 
 ## Scenarios
 

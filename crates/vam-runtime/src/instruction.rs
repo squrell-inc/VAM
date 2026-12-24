@@ -236,7 +236,12 @@ pub fn environment_guidance_with(tools: &[ToolSpec], reminders: bool) -> String 
     if let Some(section) = choosing_how_to_help_section(tools) {
         out = format!("{out}\n\n{section}");
     }
-    format!("{out}\n\n{OTHER_THREADS_GUIDANCE}")
+    let other_threads = if tool_present(tools, crate::read_threads::TOOL_NAME) {
+        READ_THREADS_GUIDANCE
+    } else {
+        OTHER_THREADS_GUIDANCE
+    };
+    format!("{out}\n\n{other_threads}")
 }
 
 /// TR-R7: only when `choose_route` is in the tool list. The open routes, one fixed line each in
@@ -259,7 +264,10 @@ fn choosing_how_to_help_section(tools: &[ToolSpec]) -> Option<String> {
 /// One line, only when `post_message` is in the tool list.
 const PROGRESS_GUIDANCE: &str = "## Progress\n\nPost a short `post_message` when something surprising turns up. vamd shows your step changes itself, so you do not need to post each one.";
 
-/// ET-R1, ET-R2: every tool list gets this, last.
+/// ET-R10: the last section of a tool list that holds `read_threads`.
+const READ_THREADS_GUIDANCE: &str = "## Other threads\n\nEarlier threads in this Space: use read_threads. If more than one fits, ask which. Say which thread you used.";
+
+/// ET-R1, ET-R2: the last section of every other tool list.
 const OTHER_THREADS_GUIDANCE: &str = "## Other threads\n\nYou can't read other threads. Say so at once and ask for a short recap. Don't search the disk for them. What you saved in files or memory is still yours to use.";
 
 fn environment_guidance_base(tools: &[ToolSpec], reminders: bool) -> String {
@@ -1170,6 +1178,29 @@ mod tests {
             assert!(!parts.per_run.contains("read other threads"));
             assert!(environment_guidance(&tools).ends_with(OTHER_THREADS_GUIDANCE));
         }
+    }
+
+    #[test]
+    fn the_other_threads_line_follows_the_tool_list() {
+        let dir = std::env::temp_dir();
+        let with = "## Other threads\n\nEarlier threads in this Space: use read_threads. If more than one fits, ask which. Say which thread you used.";
+        let without = "You can't read other threads.";
+        for names in [
+            &["read_threads"][..],
+            &["read_file", "run", "read_threads", "post_message"][..],
+            &["web_search", "read_threads"][..],
+        ] {
+            let tools: Vec<_> = names.iter().map(|n| named_tool(n)).collect();
+            let parts = build_system_parts_with(&dir, None, &tools, "", "", true);
+            assert_eq!(parts.fixed.matches(with).count(), 1, "{names:?}");
+            assert!(!parts.fixed.contains(without), "{names:?}");
+            assert!(!parts.per_run.contains("read_threads"), "{names:?}");
+            assert!(environment_guidance(&tools).ends_with(with), "{names:?}");
+        }
+        // No `read_threads` in the list: an older vamd, or a run that may not read.
+        let parts = build_system_parts_with(&dir, None, &[named_tool("read_file")], "", "", true);
+        assert_eq!(parts.fixed.matches(without).count(), 1);
+        assert!(!parts.fixed.contains("read_threads"));
     }
 
     #[test]
