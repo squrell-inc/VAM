@@ -4390,6 +4390,52 @@ mod tests {
         .collect()
     }
 
+    /// The rows the real hand-off and report write read as clean work of the owner's.
+    #[test]
+    fn a_hand_off_and_its_report_from_clean_runs_are_not_paused() {
+        use crate::whose_words::{check_session, screen_run, Verdict};
+
+        let store = world();
+        let person = person_run(&store);
+        let parent_space = assistant_space(&store);
+        let sql = |text: &str, args: &[&str]| {
+            let c = store.connection.lock().unwrap();
+            c.execute(text, rusqlite::params_from_iter(args)).unwrap();
+        };
+        sql(
+            "INSERT INTO threads (space_id, thread_id, label, state, created_via, created_at) \
+             VALUES (?1, 'th_asking', 't', 'live', 'api', 1)",
+            &[&parent_space],
+        );
+        let start = |run_id: &str, session: &str, seen: &[String]| {
+            sql(
+                "UPDATE runs SET session_id = ?2 WHERE run_id = ?1",
+                &[run_id, session],
+            );
+            screen_run(&store, run_id, seen, true);
+            let verdict = check_session(&store, session);
+            assert!(
+                matches!(verdict, Verdict::Clear(_)),
+                "{run_id}: {verdict:?}"
+            );
+        };
+        start(&person, "sess-p", &[]);
+        let child = started_child(&store, &person, "call-1");
+        start(&child, "sess-c", &[]);
+        end_child(&store, &child, "SUCCEEDED", "done");
+        age_end(&store, &child);
+        assert!(queue_report_if_due(&store, &child));
+        let report = report_runs(&store, &child)[0].0.clone();
+        start(&report, "sess-r", std::slice::from_ref(&person));
+        sql(
+            "INSERT INTO runs (run_id, state, revision, spec_json, agent_urn, owner_user_id) \
+             SELECT 'run-next', 'RUNNING', 1, spec_json, agent_urn, owner_user_id \
+             FROM runs WHERE run_id = ?1",
+            &[&person],
+        );
+        start("run-next", "sess-n", &[person.clone(), report]);
+    }
+
     #[test]
     fn failed_child_reports_failed() {
         let store = world();
