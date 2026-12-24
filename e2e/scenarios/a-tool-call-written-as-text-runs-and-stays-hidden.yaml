@@ -1,0 +1,34 @@
+id: a-tool-call-written-as-text-runs-and-stays-hidden
+title: A tool call written as JSON text runs and never arrives live
+tags: [chat, workspace]
+needs: process
+status: pending
+expectFail: { step: then.1, class: product }
+description: >
+  The model writes a sentence and then a write_file call as JSON in its answer text, cut inside the
+  JSON. The file is written, the sentence and the final answer are live, and no live piece holds the
+  JSON. Red today: no reply.delta exists.
+given:
+  - { piece: org-member, as: member }
+  - agent-with-write-file
+when:
+  - stream-open: { name: live, as: member }
+  - chat: { text: "e2e-step:save Save the gecko note", as: member }
+  - expect: { run: succeeded }
+then:
+  - expect: { file: { path: gecko.txt, equals: hidden-gecko-body } }
+  - stream-text: { name: live, run: "{{run:0}}", reply: 0, startsWith: "Saving the gecko note now.", minPieces: 2, spread: 1s, before: { event: tool.invoked, fields: { data.runId: "{{run:0}}" } } }
+  - stream-text: { name: live, run: "{{run:0}}", reply: 1, equals: "The gecko is filed.", before: { event: run.completed, fields: { data.runId: "{{run:0}}" } } }
+  - stream-text: { name: live, absent: ['{', write_file, gecko.txt, hidden-gecko-body] }
+  - stream-close: { name: live }
+guards:
+  - vam:crates/vam-orchestrator/src/stream.rs
+  - vam:crates/vam-orchestrator/src/thread_recorder.rs
+  - vam:crates/vam-inference/src/broker.rs
+mock:
+  - when: { step: save, lastRole: tool }
+    reply: { pieces: ["The gecko ", "is filed."], delayMs: 2000 }
+  - when: { step: save }
+    reply:
+      pieces: ["Saving the ", "gecko note now. ", '{"name": "write_file", "argu', 'ments": {"path": "gecko.txt", "content": "hidden-gecko-body"}}']
+      delayMs: 6000
