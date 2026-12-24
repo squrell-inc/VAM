@@ -55,7 +55,7 @@ async fn answer(store: &SqliteWorkflowStore, call: &Call<'_>) -> Result<Answer, 
         .use_app
         .take(call.session_id, call.call_id, call.args_digest);
     match cleared {
-        Some(Cleared::Fault(fault)) => Err(fault),
+        Some(Cleared::Fault(fault)) => Ok(fault),
         Some(Cleared::List) => Ok(answer::list(&super::apps(store, &place)?)),
         Some(Cleared::Read(app)) => read(store, *app).await,
         Some(Cleared::Press(press)) => Ok(run_press(store, call, &place, *press).await),

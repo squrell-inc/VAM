@@ -1,0 +1,178 @@
+//! `vam-doc app-page`: checks an app page and draws it, for `try_app` (agent-apps UA-R51).
+//!
+//! The runtime hands over the program, `page.json` and the data as one JSON value on stdin, with
+//! the path of the copy and the names of the files a publish would pin. The answer is one JSON
+//! value on stdout. The check and the drawing are the ones a page open uses
+//! (`vam_spec::blocks::{check_app_page, draw_app_page}`); the runtime never runs them itself.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// What the runtime asks to have drawn.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppPageRequest {
+    /// The app's copy, an absolute path.
+    pub dir: String,
+    /// The files a publish would pin, relative to `dir`. Nothing else is read.
+    pub files: Vec<String>,
+    /// The Blocks program.
+    pub program: String,
+    /// `page.json`, already checked by the caller.
+    pub manifest: Value,
+    /// The data the page shows; `None` is the empty state.
+    pub data: Option<Value>,
+}
+
+/// Whether the page opens.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AppPageExport {
+    Ok,
+    /// The fault's text, as a page open words it.
+    Fault(String),
+}
+
+#[cfg(feature = "app-page")]
+pub use draw::{draw, STACK_BYTES};
+
+#[cfg(feature = "app-page")]
+mod draw {
+    use std::collections::HashSet;
+    use std::io::Read;
+    use std::path::{Path, PathBuf};
+
+    use vam_page::{FileSource, ReadError};
+    use vam_spec::blocks::{check_app_page, draw_app_page, Theme};
+
+    use super::{AppPageExport, AppPageRequest};
+
+    /// The stack the check needs, the same as `vamd`'s page check thread: the page may nest deeply.
+    pub const STACK_BYTES: usize = 8 * 1024 * 1024;
+
+    /// The copy's pinned files, by their exact names. Never through a link: a press can plant one.
+    struct Pinned {
+        dir: PathBuf,
+        names: HashSet<String>,
+    }
+
+    impl FileSource for Pinned {
+        fn read(&self, path: &str, max_bytes: usize) -> Result<Vec<u8>, ReadError> {
+            if !self.names.contains(path) {
+                return Err(ReadError::Missing);
+            }
+            let mut full = self.dir.clone();
+            let parts: Vec<&str> = path.split('/').collect();
+            for (i, part) in parts.iter().enumerate() {
+                if matches!(*part, "" | "." | "..") {
+                    return Err(ReadError::Missing);
+                }
+                full.push(part);
+                let kind = std::fs::symlink_metadata(&full)
+                    .map_err(|_| ReadError::Missing)?
+                    .file_type();
+                let last = i + 1 == parts.len();
+                if (last && !kind.is_file()) || (!last && !kind.is_dir()) {
+                    return Err(ReadError::Missing);
+                }
+            }
+            read_capped(&full, max_bytes)
+        }
+    }
+
+    fn read_capped(path: &Path, max_bytes: usize) -> Result<Vec<u8>, ReadError> {
+        let file = std::fs::File::open(path).map_err(|_| ReadError::Missing)?;
+        let bytes = file.metadata().map_err(|_| ReadError::Missing)?.len();
+        if bytes > max_bytes as u64 {
+            return Err(ReadError::TooLarge { bytes });
+        }
+        let mut out = Vec::with_capacity(bytes as usize);
+        file.take(max_bytes as u64)
+            .read_to_end(&mut out)
+            .map_err(|_| ReadError::Missing)?;
+        Ok(out)
+    }
+
+    /// Checks the page and draws it once. The drawing itself is thrown away.
+    pub fn draw(req: &AppPageRequest) -> AppPageExport {
+        let files = Pinned {
+            dir: PathBuf::from(&req.dir),
+            names: req.files.iter().cloned().collect(),
+        };
+        let data = req.data.as_ref();
+        let drawn = check_app_page(&req.program, &req.manifest, data, &files)
+            .and_then(|checked| draw_app_page(&checked, data, &Theme::default(), &files, None));
+        match drawn {
+            Ok(_) => AppPageExport::Ok,
+            Err(text) => AppPageExport::Fault(text),
+        }
+    }
+}
+
+#[cfg(all(test, feature = "app-page"))]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const PNG: &[u8] = &[
+        0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d, b'I', b'H', b'D', b'R', 0,
+        0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 0x1f, 0x15, 0xc4, 0x89, 0, 0, 0, 0x0d, b'I', b'D',
+        b'A', b'T', 0x78, 0x9c, 0x63, 0, 1, 0, 0, 5, 0, 1, 0x0d, 0x0a, 0x2d, 0xb4, 0, 0, 0, 0,
+        b'I', b'E', b'N', b'D', 0xae, 0x42, 0x60, 0x82,
+    ];
+
+    fn request(dir: &std::path::Path, program: &str, data: Value) -> AppPageRequest {
+        AppPageRequest {
+            dir: dir.to_string_lossy().into_owned(),
+            files: vec!["page.json".into(), "page.blocks".into(), "logo.png".into()],
+            program: program.into(),
+            manifest: json!({
+                "v": 1, "format": "blocks/1", "page": "page.blocks",
+                "handler": {"command": ["python3", "handler.py"]},
+                "actions": {"add": {"input": {}}},
+                "snapshot": "data/snapshot.json", "dataFolder": "data"
+            }),
+            data: Some(data),
+        }
+    }
+
+    const PAGE: &str =
+        r#"root = Page("Counter", [Stat("Count", number(data.count)), Button("Add", "add")])"#;
+
+    #[test]
+    fn a_good_page_is_ok_and_a_missing_field_is_a_fault() {
+        let dir = tempfile::tempdir().unwrap();
+        let good = request(dir.path(), PAGE, json!({"count": 1}));
+        assert_eq!(draw(&good), AppPageExport::Ok);
+        let bad = request(dir.path(), PAGE, json!({"other": 1}));
+        let AppPageExport::Fault(text) = draw(&bad) else {
+            panic!("the missing field was drawn");
+        };
+        assert!(text.contains("count"), "{text}");
+    }
+
+    #[test]
+    fn an_image_is_read_only_when_a_publish_would_pin_it() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("data")).unwrap();
+        std::fs::write(dir.path().join("logo.png"), PNG).unwrap();
+        std::fs::write(dir.path().join("data/logo.png"), PNG).unwrap();
+        let page = |src: &str| {
+            format!(r#"root = Page("Logo", [Image("{src}", "The logo"), Button("Add", "add")])"#)
+        };
+        let good = request(dir.path(), &page("logo.png"), json!({}));
+        assert_eq!(draw(&good), AppPageExport::Ok);
+        let in_data = request(dir.path(), &page("data/logo.png"), json!({}));
+        assert!(matches!(draw(&in_data), AppPageExport::Fault(_)));
+        // A press swapped the picture for a link out of the copy, then for text.
+        std::fs::remove_file(dir.path().join("logo.png")).unwrap();
+        std::os::unix::fs::symlink(
+            dir.path().join("data/logo.png"),
+            dir.path().join("logo.png"),
+        )
+        .unwrap();
+        assert!(matches!(draw(&good), AppPageExport::Fault(_)));
+        std::fs::remove_file(dir.path().join("logo.png")).unwrap();
+        std::fs::write(dir.path().join("logo.png"), b"not a picture").unwrap();
+        assert!(matches!(draw(&good), AppPageExport::Fault(_)));
+    }
+}

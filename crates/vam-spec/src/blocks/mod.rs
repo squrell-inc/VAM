@@ -7,6 +7,7 @@
 //! `spec/page/blocks/reference.md`. Behind the cargo feature `blocks`, because `Html` blocks go
 //! through `vam_page::clean`.
 
+mod app;
 mod catalog;
 mod check;
 mod format;
@@ -24,6 +25,7 @@ mod template;
 #[cfg(test)]
 mod tests;
 
+pub use app::{check_app_page, draw_app_page};
 pub use catalog::{
     catalog, catalog_digest, parse_catalog, Catalog, Component, PropSpec, PropType, CATALOG_JSON,
 };

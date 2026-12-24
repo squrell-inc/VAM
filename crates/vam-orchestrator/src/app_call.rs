@@ -30,9 +30,9 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Map, Value};
+use vam_spec::app_output::{read_answer, HandlerAnswer};
 use vam_spec::app_press::{handler_stdin, PressedBy};
 use vam_spec::v1::{RunAppHandlerRequest, RunAppHandlerResponse};
-
 
 use crate::api::rate_limit::PerUserLimiter;
 use crate::app_manifest::{self, AppManifest};
@@ -41,8 +41,8 @@ use crate::driver::{self, AppHandlerCallError};
 use crate::error::OrchestratorError;
 use crate::manager::SessionManager;
 use crate::page_calls::{
-    check_input, clip_chars, input_hash, status, tail_text, Begun, CallRow, Finish, NewCall, Reply,
-    MAX_APP_MESSAGE_CHARS, MAX_MESSAGE_CHARS, STDERR_TAIL_BYTES,
+    check_input, input_hash, status, tail_text, Begun, CallRow, Finish, NewCall, Reply,
+    STDERR_TAIL_BYTES,
 };
 use crate::pages::PageRow;
 use crate::session::{AppSessionError, LiveSession, ObservedState};
@@ -1106,120 +1106,39 @@ fn interpret(ctx: &CallContext, cold_start: bool, resp: &RunAppHandlerResponse) 
         stderr_tail: stderr_tail.clone(),
         release_key: false,
     };
-    if resp.timed_out {
-        return verdict(
-            status::TIMEOUT,
-            Reply::error(
-                504,
-                "DeadlineExceeded",
-                "handler_timeout",
-                format!(
-                    "the handler ran longer than {} seconds and was stopped",
-                    ctx.manifest.timeout_secs
-                ),
-            ),
-            None,
-        );
-    }
-    if resp.stdout_truncated {
-        return verdict(
-            status::FAILED,
-            Reply::error(
-                413,
-                "InvalidArgument",
-                "output_too_large",
-                "the handler wrote more output than a call may return",
-            ),
-            None,
-        );
-    }
+    let answer = read_answer(resp);
+    let code = answer.error_code().unwrap_or_default();
+    let text = answer
+        .error_text(ctx.manifest.timeout_secs)
+        .unwrap_or_default();
     let with_tail = |reply: Reply| reply.with("stderrTail", Value::String(tail.clone()));
-    if resp.exit_code != 0 {
-        return verdict(
-            status::FAILED,
-            with_tail(Reply::error(
-                422,
-                "InvalidArgument",
-                "handler_exit",
-                format!("the handler exited with code {}", resp.exit_code),
-            )),
+    match answer {
+        HandlerAnswer::TimedOut => verdict(
+            status::TIMEOUT,
+            Reply::error(504, "DeadlineExceeded", code, text),
             None,
-        );
-    }
-    let bad_output = |why: &str| {
-        with_tail(Reply::error(
-            422,
-            "InvalidArgument",
-            "handler_bad_output",
-            format!("the handler's output is not the contract JSON: {why}"),
-        ))
-    };
-    let parsed: Option<Map<String, Value>> = serde_json::from_slice::<Value>(&resp.stdout)
-        .ok()
-        .and_then(|v| match v {
-            Value::Object(m) => Some(m),
-            _ => None,
-        });
-    let Some(out) = parsed else {
-        return verdict(
+        ),
+        HandlerAnswer::OutputTooLarge => verdict(
             status::FAILED,
-            bad_output("stdout is not one JSON object"),
+            Reply::error(413, "InvalidArgument", code, text),
             None,
-        );
-    };
-    match out.get("ok").and_then(Value::as_bool) {
-        Some(false) => {
-            let err = out.get("error").and_then(Value::as_object);
-            let text = |k: &str| err.and_then(|e| e.get(k)).and_then(Value::as_str);
-            let (Some(code), Some(message)) = (text("code"), text("message")) else {
-                return verdict(
-                    status::FAILED,
-                    bad_output("`error` needs a `code` and a `message`"),
-                    None,
-                );
-            };
-            verdict(
-                status::APP_ERROR,
-                Reply::error(
-                    422,
-                    "InvalidArgument",
-                    "app_error",
-                    "the app refused the call",
-                )
-                .with("appCode", Value::String(clip_chars(code, 100)))
-                .with(
-                    "appMessage",
-                    Value::String(clip_chars(message, MAX_APP_MESSAGE_CHARS)),
-                ),
-                None,
-            )
-        }
-        Some(true) => {
-            let mut result = match out.get("result") {
-                None | Some(Value::Null) => Value::Object(Map::new()),
-                Some(v @ Value::Object(_)) => v.clone(),
-                Some(_) => {
-                    return verdict(
-                        status::FAILED,
-                        bad_output("`result` is not an object"),
-                        None,
-                    )
-                }
-            };
-            if let Some(Value::String(m)) = result.get("message") {
-                let clipped = clip_chars(m, MAX_MESSAGE_CHARS);
-                result["message"] = Value::String(clipped);
-            }
-            let state = match out.get("state") {
-                None | Some(Value::Null) => None,
-                Some(v @ Value::Object(_)) => Some(v.clone()),
-                Some(_) => {
-                    return verdict(status::FAILED, bad_output("`state` is not an object"), None)
-                }
-            };
-            if !resp.snapshot_error.is_empty() {
-                return verdict(status::FAILED, bad_output(&resp.snapshot_error), None);
-            }
+        ),
+        HandlerAnswer::Exited { .. } | HandlerAnswer::BadOutput { .. } => verdict(
+            status::FAILED,
+            with_tail(Reply::error(422, "InvalidArgument", code, text)),
+            None,
+        ),
+        HandlerAnswer::Refused {
+            code: app_code,
+            message,
+        } => verdict(
+            status::APP_ERROR,
+            Reply::error(422, "InvalidArgument", code, text)
+                .with("appCode", Value::String(app_code))
+                .with("appMessage", Value::String(message)),
+            None,
+        ),
+        HandlerAnswer::Worked { result, state } => {
             let duration_ms = ctx.started.elapsed().as_millis() as u64;
             let mut body = json!({
                 "callId": ctx.call_id,
@@ -1233,11 +1152,6 @@ fn interpret(ctx: &CallContext, cold_start: bool, resp: &RunAppHandlerResponse) 
             }
             verdict(status::OK, Reply::ok(body), Some(CallOk { result, state }))
         }
-        None => verdict(
-            status::FAILED,
-            bad_output("`ok` is not true or false"),
-            None,
-        ),
     }
 }
 

@@ -32,6 +32,12 @@ pub(crate) struct Answer {
     pub failed: bool,
 }
 
+impl From<String> for Answer {
+    fn from(ours: String) -> Self {
+        Answer::refusal(ours)
+    }
+}
+
 impl Answer {
     fn of(ours: impl Into<String>, app: impl Into<String>) -> Self {
         Answer {
@@ -176,10 +182,11 @@ pub(crate) fn read(app: &Published, data: Value) -> Answer {
     if list.to_string().len() <= MAX_BUTTONS_BYTES {
         body.insert("buttons".into(), list);
     } else {
-        ours.push_str(&format!(
-            " The button list is too long, so only the names are here: read {} for their values.",
-            super::card::one_line(&app.page.path, 300)
-        ));
+        ours.push_str(
+            " The button list is too long, so only the names are here: read the file under \
+             `buttonsIn` for their values.",
+        );
+        body.insert("buttonsIn".into(), Value::from(app.page.path.as_str()));
         body.insert("buttons".into(), json!(app.manifest.actions));
     }
     if !app.manifest.effects.is_empty() {
@@ -251,11 +258,16 @@ pub(crate) fn pressed(row: &CallRow, snapshot: Option<&str>) -> Answer {
         );
     }
     let code = reply.error_code().unwrap_or("machine_unavailable");
+    let printed = row.stderr_tail.as_deref().unwrap_or_default();
+    let printed = Some(printed).filter(|p| !p.trim().is_empty());
     if row.status == status::APP_ERROR {
         let said = json!({ "code": text("appCode"), "message": text("appMessage") });
         return Answer {
             ours: refused(code, "the app refused the press and said why:"),
-            app: said.to_string(),
+            app: match printed {
+                Some(printed) => format!("{said}\nprinted as error, the end of it:\n{printed}"),
+                None => said.to_string(),
+            },
             failed: true,
         };
     }
@@ -268,17 +280,12 @@ pub(crate) fn pressed(row: &CallRow, snapshot: Option<&str>) -> Answer {
     if let (Some(secs), false) = (reply.retry_after, sent) {
         ours.push_str(&format!("; wait {secs} seconds"));
     }
-    let printed = row.stderr_tail.clone().unwrap_or_default();
-    if !printed.trim().is_empty() {
+    if printed.is_some() {
         ours.push_str(". The end of what the app's logic printed as error:");
     }
     Answer {
         ours,
-        app: if printed.trim().is_empty() {
-            String::new()
-        } else {
-            printed
-        },
+        app: printed.unwrap_or_default().to_string(),
         failed: true,
     }
 }

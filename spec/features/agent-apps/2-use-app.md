@@ -117,7 +117,7 @@ Status: met
 Proves: an-agent-press-asks-where-the-app-is-marked; Unproven (unit test: vam-orchestrator an expired card leaves no row)
 Status: met
 
-**UA-R29** WHEN the app that the call leads to was published after the card was made THE SYSTEM SHALL not use that yes, and show a new card. VAM compares the two times it already stores, so this needs no new column; the same second counts as after. (Beyond the design, approved: question 2.)
+**UA-R29** WHEN the app that the call leads to was published after the card was made THE SYSTEM SHALL not use that yes, and show a new card, also when the button in that version does not ask first; the card then says "this is not the version that you were asked about". VAM compares the two times it already stores, so this needs no new column; the same second counts as after. (Beyond the design, approved: question 2.)
 Proves: Unproven (unit test: vam-orchestrator published again while the card waits, and a second app that took the title)
 Status: met
 

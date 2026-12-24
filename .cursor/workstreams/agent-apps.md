@@ -3,9 +3,9 @@
 ```yaml
 status: active
 slug: agent-apps
-current_phase: UA2 and UA3, side by side
+current_phase: UA2
 design: design/agent-apps.md
-spec: spec/features/agent-apps/1-button-settings.md, spec/features/agent-apps/2-use-app.md
+spec: spec/features/agent-apps/
 ```
 
 ## Goal
@@ -81,6 +81,35 @@ CI: none on lanes; each wave runs its tests in the thread.
 - [x] `UA-2.5` `apps.md`, `runtime/tools.md`, `security/run-receipt.md` (UA-R40)
 - [x] `UA-2.6` Squrell PA's rule and sentence in vam-marketplace (UA-R40)
 
+### Phase UA3: Agents test apps on a copy
+
+**Depends on:** UA1 (the shared `page.json` and value checks)
+**Plan:** approved 2026-12-24 by the coordinator, under Roshan's delegation
+**Exit:** UA-R41 to UA-R57 `met`, the five scenarios active and green. UA-R58 waits for the nodes.
+
+**Scenario delta**
+
+| Scenario | Change | Layer | Why |
+|---|---|---|---|
+| `an-agent-tests-an-app-it-has-just-written` | new | process | UA-R45, UA-R53 |
+| `an-app-test-leaves-the-real-data-alone` | new | process | UA-R45, UA-R50, UA-R55 |
+| `a-broken-button-shows-its-error-in-the-app-test` | new | process | UA-R49, UA-R51, UA-R53 |
+| `an-agent-that-may-not-publish-is-not-offered-the-app-test` | new | process | UA-R41 |
+| `an-agent-that-may-not-run-commands-is-not-offered-the-app-test` | new | process | UA-R41 |
+
+**Items**
+
+- [x] `UA-3.1` `vam_spec::app_output`: one reading of the logic's answer, for a real press and a test. (UA-R49)
+- [x] `UA-3.2` `vam_spec::blocks::app` and `vam-doc app-page`: one check and drawing of an app page. (UA-R51)
+- [x] `UA-3.3` who gets the tool: `advertise.rs`, `security.rs`, `app_surface.rs`. (UA-R41 to UA-R43)
+- [x] `UA-3.4` `vam-runtime` `try_app/`: the copy, the presses, the answer; folder rules and a start hook for
+  `app_handler.rs`. (UA-R44 to UA-R55, UA-R57)
+- [x] `UA-3.5` the app guide, step 2. (UA-R56)
+- [ ] `UA-3.6` vam-marketplace #41, held until every node runs this VAM. (UA-R58)
+
+**Verified** 2026-12-24: VAM #531 (merge 729ceed4). The 5 new and 36 neighbouring app scenarios pass as host
+processes. Not run: a microVM, a linked musl build, the full workspace tests, a real model.
+
 ### Phase UA4: "Fix this" and the app tag
 
 Squrell App only; spec `4-fix-this.md` in the Squrell-App repository, `verified`, UA-R61 to UA-R77 met.
@@ -91,6 +120,9 @@ Squrell App only; spec `4-fix-this.md` in the Squrell-App repository, `verified`
 
 - [ ] UA1: run the three scenarios that need a microVM (`an-app-call-in-a-live-run-cannot-dial-the-guest-proxy`, `an-app-handler-cannot-reach-the-network-or-secrets`, `app-data-survives-a-guest-crash-from-its-last-checkpoint`)
 - [ ] UA1: with a real model, ask for an app that deletes rows, and check that the agent marks each button sensibly and says in its reply which buttons ask first
+- [ ] UA3: rebuild the machine image (`vam-runtime`, `vam-doc`) and test an app in a real microVM: it was built and tested as host processes only. Look at the read-only workspace of a test there, and at the page check (`page` must not be `not_checked`)
+- [ ] UA3: with a real model, ask for an app and check that the agent tests every button with `try_app` before it publishes
+- [ ] UA3: merge vam-marketplace #41 only when every node runs this VAM
 - [ ] UA4: phone size, the desktop app, and a real node (break a button, press Fix this, send, check that the agent sees the app line)
 - [ ] Already broken on the lane, not from UA4: chat-steer-stop "keyboard enter submission", citations-sources "playbook activation", and `spaces-threads-schedule.spec.ts` cannot load
 - [ ] UA2: on a node with a rebuilt machine image and a real model, ask Squrell PA to use an app: it reads first, presses a free button with no card, and asks on a card for a marked one

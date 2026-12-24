@@ -69,6 +69,7 @@ These run in the guest, against the workspace (`crates/vam-runtime/src/primitive
 | `todo_write` | keep the todo list in `.vam/agent/todos.json`; vamd mirrors it onto the thread's task board ([below](#todo_write-and-the-task-board)) |
 | `load_skill` | read a skill ([Agent loop](/runtime/agent/)) |
 | `find_tools` | find tools that are held back from the request ([below](#finding-tools-on-demand)); offered only when the run's `tools.deferred` switch is on |
+| `try_app` | press an app's buttons on a throwaway copy before publishing it ([below](#testing-an-app)); offered only beside `page_publish` and `run` |
 | `choose_route` | pick how to help, with a one-line why ([below](#choose_route)); offered only when the run's `loop.triage` switch is on |
 
 The loop adds `task_complete` when a run asks for an explicit claim (`agent.rs:748`) and `start_playbook` while a
@@ -183,6 +184,26 @@ Proved by `an-agent-finds-a-held-back-connection-tool`, `with-tool-search-off-ev
 `a-small-connection-is-not-held-back`, `an-agent-loads-held-back-tools-by-name`,
 `a-search-that-finds-nothing-names-the-connections`, `an-agent-calls-a-held-back-tool-without-searching` and
 `tool-search-never-finds-a-denied-tool`. Resume order, clearing, the fixed tool list and the references are proved by unit tests only (`held_back_tools_are_sent_deferred`, `tool_list_is_stable_across_loads`, `compacted_references_undefer_their_tools`, `tool_references_round_trip_the_thread_log`, `resume_keeps_tool_references`, `unknown_tool_reference_is_refused`, `filtered_out_reference_is_refused`); the seven scenarios also guard what the other providers are offered.
+
+## Testing an app
+
+`try_app {path, data, presses}` tests a page app that an agent wrote, before `page_publish`. `path` is the app's
+`page.json`, `data` is `copy` (today's data, the default) or `empty`, and `presses` holds up to 40
+`{button, values}`. The guest copies the app folder out of the workspace, checks `page.json` with the rules of
+publishing, draws the page in the limited `vam-doc` child, and runs `handler.py` for each press as a real press does:
+no internet, no secrets, the same limits. The copy is the only place the handler can write to, and it is deleted when
+the call ends. Links are not copied. A test writes no app call, no receipt line of its own and no workspace file.
+
+The answer is one JSON object:
+
+- `page`: `ok`, the text of the fault, or `not_checked`.
+- `presses`: each with `result` (`worked`, `value_refused`, `app_refused`, `failed`, `timed_out`, `no_such_button`,
+  `connected_tool`, `not_run`), and with `error`, `field`, `message`, `errorOutput` and `page` where they say more.
+- `notPressed`: the buttons whose handler did not run.
+- `state`: the data at the end, or its first 16 KiB in `stateStart` with the full size in `stateBytes`.
+
+A test ends after 120 seconds, or 10 seconds before the step's own time does. The rule `builtin:try_app` decides the
+tool, and it doesn't ask because `run` asks. An agent that may not use `run` or `page_publish` never gets it.
 
 ## `todo_write` and the task board
 
@@ -348,8 +369,8 @@ does not count, and an app published again while the card waits asks again. Unde
 
 The press runs only on the machine of the agent's own run, in the workspace's one-at-a-time line, and the app's logic is
 told `by: {"kind": "agent", "name": "<agent>"}`. Agents may press one app 30 times a minute (10 at once), counted apart
-from the person's presses. A failed press starts with its code and says either that nothing was pressed or that it may
-have saved something. The same call sent twice gets the first answer. Text from an app is marked as data and scanned,
+from the person's presses. A failed press starts with its code and says that nothing was pressed, that it may
+have saved something, or what the app itself answered. The same call sent twice gets the first answer. Text from an app is marked as data and scanned,
 with the source `vam:app`; data is cut at 16 KiB and a result at 4 KiB. The press is on the
 [Run Receipt](/security/run-receipt/) with `by` `agent`.
 

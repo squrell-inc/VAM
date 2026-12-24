@@ -26,10 +26,11 @@ use crate::session::ToolCatalogEntry;
 use crate::whose_words::Verdict;
 use crate::workflow::SqliteWorkflowStore;
 
-mod answer;
-mod card;
+pub(crate) mod answer;
+pub(crate) mod card;
 pub(crate) mod press;
 
+use answer::Answer;
 pub use card::Card;
 
 /// The host tool's name, and its adapter id.
@@ -254,7 +255,7 @@ fn plain_path(name: &str) -> &str {
 }
 
 /// Finds an app by its folder, the path of its `page.json`, its page id or its title.
-fn find(apps: Vec<PageRow>, name: &str) -> Result<PageRow, String> {
+fn find(apps: Vec<PageRow>, name: &str) -> Result<PageRow, Answer> {
     let path = plain_path(name);
     let title = name.to_lowercase();
     let by = |rule: &dyn Fn(&PageRow) -> bool| apps.iter().position(rule);
@@ -273,24 +274,27 @@ fn find(apps: Vec<PageRow>, name: &str) -> Result<PageRow, String> {
                     return Err(refused(
                         "app_not_found",
                         "this workspace has no app of that name; call use_app with nothing to list them",
-                    ))
+                    )
+                    .into())
                 }
                 _ => {
                     let folders: Vec<&str> = same.iter().map(|&i| folder(&apps[i])).collect();
-                    return Err(refused(
-                        "app_unclear",
-                        format!(
-                            "more than one app has that title, name one by its folder: {}",
-                            card::one_line(&folders.join(", "), 1000)
+                    // Whoever wrote the apps named the folders.
+                    return Err(Answer {
+                        ours: refused(
+                            "app_unclear",
+                            "more than one app has that title, name one by its folder",
                         ),
-                    ));
+                        app: card::one_line(&folders.join(", "), 1000),
+                        failed: true,
+                    });
                 }
             }
         }
     };
     apps.into_iter()
         .nth(found)
-        .ok_or_else(|| refused("app_not_found", "this workspace has no app of that name"))
+        .ok_or_else(|| refused("app_not_found", "this workspace has no app of that name").into())
 }
 
 /// An app with its published version.
@@ -332,7 +336,7 @@ pub(crate) struct CheckedPress {
 #[derive(Debug, Clone)]
 pub(crate) enum Cleared {
     /// The answer is this text.
-    Fault(String),
+    Fault(Answer),
     List,
     Read(Box<Published>),
     Press(Box<CheckedPress>),
@@ -356,8 +360,8 @@ impl From<Cleared> for Plan {
     }
 }
 
-impl From<String> for Plan {
-    fn from(fault: String) -> Self {
+impl From<Answer> for Plan {
+    fn from(fault: Answer) -> Self {
         Cleared::Fault(fault).into()
     }
 }
@@ -376,12 +380,16 @@ pub(crate) fn plan(
     match earlier_press(store, &place.run_id, call_id) {
         Ok(Some(_)) => return Cleared::Repeat.into(),
         Ok(None) => {}
-        Err(fault) => return not_pressed(fault).into(),
+        Err(fault) => return Answer::refusal(not_pressed(fault)).into(),
     }
     let pressing = args.fields.contains_key("button");
     match plan_new(store, place, call_id, args, rule_asks, words) {
         Ok(plan) => plan,
-        Err(fault) if pressing => not_pressed(fault).into(),
+        Err(fault) if pressing => Answer {
+            ours: not_pressed(fault.ours),
+            ..fault
+        }
+        .into(),
         Err(fault) => fault.into(),
     }
 }
@@ -393,7 +401,7 @@ fn plan_new(
     args: &Struct,
     rule_asks: bool,
     words: impl FnOnce() -> Verdict,
-) -> Result<Plan, String> {
+) -> Result<Plan, Answer> {
     Ok(match parse(args)? {
         Request::List => Plan {
             cleared: Cleared::List,
@@ -421,7 +429,8 @@ fn plan_new(
                 return Err(refused(
                     "input_too_large",
                     "the values are too big for one approval, send fewer rows",
-                ));
+                )
+                .into());
             }
             Plan {
                 cleared: Cleared::Press(Box::new(press)),
@@ -439,9 +448,9 @@ fn check_press(
     app: &str,
     button: &str,
     values: &Map<String, Value>,
-) -> Result<CheckedPress, String> {
+) -> Result<CheckedPress, Answer> {
     if call_id.trim().is_empty() {
-        return Err(bad_request("the call has no id, make it again"));
+        return Err(bad_request("the call has no id, make it again").into());
     }
     let app_name = app;
     let app = published(store, find(apps(store, place)?, app)?)?;
@@ -450,13 +459,15 @@ fn check_press(
         return Err(refused(
             "button_needs_tool",
             "that button calls a connected tool; call that tool yourself",
-        ));
+        )
+        .into());
     }
     if !app.manifest.actions.iter().any(|a| a == button) {
         return Err(refused(
             "button_not_found",
             "the app has no button of that name; read the app to see its buttons",
-        ));
+        )
+        .into());
     }
     let sent = Value::Object(values.clone());
     let (_, input_bytes) = input_hash(button, &sent);
@@ -540,10 +551,7 @@ pub(crate) fn yes_stands(
     let Some((message, asked_at)) = approved else {
         return false;
     };
-    let same_card = plan
-        .card
-        .as_ref()
-        .is_none_or(|card| message.lines().next() == card.message.lines().next());
+    let same_card = card::first_line(&plan.cleared).as_deref() == message.lines().next();
     let published_at = match &plan.cleared {
         Cleared::Press(press) => press.app.version.created_at,
         Cleared::Read(app) => app.version.created_at,

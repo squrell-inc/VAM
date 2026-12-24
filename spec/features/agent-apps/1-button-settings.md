@@ -185,6 +185,7 @@ VAM `e2e/scenarios/` (process):
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
+| 2026-12-24 | UA-R13 | A | coordinator 2026-12-24 19:53Z | | `by` with kind `agent` is also sent by a test (UA-R50 (`agent-apps/3-try-app.md`)), so by UA2 or UA3, whichever comes first. |
 | 2026-12-24 | AP-R1, AP-R2 (page-apps) | B | coordinator 2026-12-24 19:42Z | #526 | `actions` entries gain `description`, `askFirst` (needed at publish) and the value type `list` (UA-R1 to UA-R4, UA-R7). |
 | 2026-12-24 | AP-R10, AP-R11 (page-apps) | B | coordinator 2026-12-24 19:42Z | #526 | Whole numbers such as `5.0` pass, and a bad row is named in `message` (UA-R9 to UA-R11). |
 | 2026-12-24 | AP-R27 (page-apps) | B | coordinator 2026-12-24 19:42Z | #526 | The handler's input gains `by` (UA-R12, UA-R13). |

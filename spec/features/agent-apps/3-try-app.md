@@ -4,7 +4,7 @@ code: UA
 lane: feat/agent-apps
 phase: UA3
 title: Agents test apps on a copy
-status: approved
+status: verified   # 2026-12-24; UA-R58 waits for the nodes (vam-marketplace #41)
 approved_by: coordinator, under Roshan's delegation of 2026-12-24 19:31Z
 approved_at: 2026-12-24T19:53Z
 spec_page: https://claude.ai/artifact/Q3MsQ78ktzFkeojpqvRJkc
@@ -65,79 +65,79 @@ None. No new route, API field, vsock method or message between VAM and the machi
 
 **UA-R41** WHEN a run's tools are put together THE SYSTEM SHALL offer the built-in tool `try_app` only if the agent's permissions allow it (`builtin:try_app`, decided like any built-in, class "changes only local files") and the run is also offered `page_publish` and `run`. So an agent for which `run` is denied, by a rule or by its default, never gets `try_app`, even with a rule that allows it, and VAM refuses such a call. Where `run` asks, `try_app` still follows its own rule and shows no card.
 Proves: an-agent-that-may-not-publish-is-not-offered-the-app-test; an-agent-that-may-not-run-commands-is-not-offered-the-app-test; Unproven (unit tests: vam-runtime offered with and without page_publish; vam-orchestrator allow, ask and deny of its own rule; `run` denied by a rule and by default, offer and call; `run` asks and `try_app` runs with no card)
-Status: pending
+Status: met
 
 **UA-R42** WHEN a shared App has the switch `make` off, which today is always, THE SYSTEM SHALL refuse `try_app` with the answer `page_publish` gets (HH-R45).
 Proves: Unproven (unit test: vam-orchestrator the `make` gate names both tools)
-Status: pending
+Status: met
 
 **UA-R43** WHEN `try_app` is called THE SYSTEM SHALL check its `path` against the agent's file rules as a file read, as for `view_page`.
 Proves: Unproven (unit test: vam-orchestrator a path rule that denies the read denies the test)
-Status: pending
+Status: met
 
 ### Input and the copy
 
 **UA-R44** WHEN `try_app` is called THE SYSTEM SHALL take `path` (a `page.json` in a folder of the workspace, the same path rule as `page_publish` with kind `app`), `data` (`copy` or `empty`; left out means `copy`) and `presses` (0 to 40 of `{button, values}`; left out means none). A bad argument is a tool error that names it, and nothing runs.
 Proves: Unproven (unit test: vam-runtime one case per argument)
-Status: pending
+Status: met
 
 **UA-R45** WHEN the arguments are good THE SYSTEM SHALL copy the app folder as it is now in the machine, with files written in the same turn, to a new folder outside the workspace, and run everything there. With `data` `copy` the app's data folder and snapshot are copied too. With `empty` both are left out, as in a fresh copy of a template (AP-R43).
 Proves: an-agent-tests-an-app-it-has-just-written; an-app-test-leaves-the-real-data-alone
-Status: pending
+Status: met
 
 **UA-R46** WHEN VAM makes the copy THE SYSTEM SHALL copy only plain files and folders and never follow a link; the answer names up to 5 things it left out. It SHALL refuse before any press with `app_too_large` when the files without data are over 20 MiB, with `data_too_large` when the data is over 64 MiB (the text says to test with `empty`), and with `app_too_large` over 10,000 files.
 Proves: Unproven (unit tests: vam-runtime a link to a file outside is not copied; each limit)
-Status: pending
+Status: met
 
 **UA-R47** WHEN the logic of any app is running for a real press in the same machine THE SYSTEM SHALL wait for it before it copies, for at most 35 seconds, then answer `app_busy`. A real press that arrives during the copying waits for the copying only, never for the test. Copying takes at most 2 seconds, else it stops with `app_too_large`, so that the press stays inside the time VAM waits for it.
 Proves: Unproven (unit tests: vam-runtime copy waits for a handler, a handler waits for a copy and not for the presses, both limits)
-Status: pending
+Status: met
 
 ### Each press
 
 **UA-R48** WHEN `page.json` breaks a rule of the manifest check THE SYSTEM SHALL answer the same `manifest_invalid` text as `page_publish` and run nothing. One rule differs: the check and the drawing in a test accept a `timeoutSecs` up to 120, and the node's own limit is left to `page_publish`.
 Proves: Unproven (unit test: vam-runtime same text as publish for a broken manifest; a `timeoutSecs` of 60 is checked and drawn)
-Status: pending
+Status: met
 
 **UA-R49** WHEN a press is tested THE SYSTEM SHALL check and convert its values with the code a real press uses, and give one of these results: `worked` with the app's message; `value_refused` with the field and the message; `app_refused` with the app's code and message; `failed` with `handler_not_started` and the system's text (the command can't start), `handler_exit`, `handler_bad_output`, `output_too_large` or `input_too_large`; `timed_out`; `no_such_button` with the names that exist; `connected_tool` for a button in `effects`, which is not run. The next press always runs, on the data the last one left.
 Proves: a-broken-button-shows-its-error-in-the-app-test; Unproven (unit test: vam-runtime one case per result, compared with `interpret`)
-Status: pending
+Status: met
 
 **UA-R50** WHEN the logic runs in a test THE SYSTEM SHALL start it as for a real press (same command, input, user, limits, no internet, no secrets, and a snapshot written after a press that worked), with three differences: of the folders that a real press may write to, only `/dev` stays, and the workspace, `/work` and `/tmp` are replaced by the copy and a temp folder beside it, which `TMPDIR` names; `by` is `{"kind": "agent", "name": "<agent name>"}`; `callId` starts with `try_`. If the machine can't enforce the no-internet rule, the answer is `machine_unavailable` and nothing runs.
 Proves: an-app-test-leaves-the-real-data-alone; Unproven (unit tests: vam-runtime a write by absolute path to the real data file, to the workspace and to /work is refused; no socket; the input's `by` and `callId`)
-Status: pending
+Status: met
 
 **UA-R51** WHEN a test starts, and again after each press that worked and gave new data, THE SYSTEM SHALL check and draw the page with the data at that point, with the code VAM uses to open an app, and report `page` as `ok` or with the fault's text. A page fault doesn't stop the presses. The work runs in the limited `vam-doc` child, never inside the runtime. The child gets the program, the manifest and the data on its input and the copy's path, and may read from the copy only the files a publish would pin. A drawing over 5 seconds is a page fault. If the machine has no `vam-doc`, `page` is `not_checked`.
 Proves: a-broken-button-shows-its-error-in-the-app-test; Unproven (unit tests: vam-doc the subcommand gives the same result as `read_app_rendered` for a good page, a missing field, a bad image and an image inside the data folder; vam-runtime no `vam-doc`)
-Status: pending
+Status: met
 
 **UA-R52** WHEN 120 seconds have passed since the call started, or 10 seconds before the round's remaining step time ends if that is sooner, THE SYSTEM SHALL stop, whatever it is doing (waiting, copying, pressing or drawing), and still answer: the running press is `timed_out`, presses left over are `not_run` and drawings left over are `not_checked`. With less than 15 seconds left in the round it answers `no_time_left` and copies nothing. A press also keeps the app's own `timeoutSecs`.
 Proves: Unproven (unit tests: vam-runtime total limit, step limit with earlier tools in the round, limit during a drawing, `timeoutSecs`)
-Status: pending
+Status: met
 
 ### The answer and what is left behind
 
 **UA-R53** WHEN a test ends THE SYSTEM SHALL answer one JSON object: `page` for the first drawing; `presses` in order with button, result, message or error, and `page`; `notPressed`, the buttons in `actions` whose logic did not run in this call; and `state`, the data after the last press that worked, else the starting snapshot. A failed or timed-out press carries the last 1 KiB of the logic's error output.
 Proves: a-broken-button-shows-its-error-in-the-app-test; an-agent-tests-an-app-it-has-just-written
-Status: pending
+Status: met
 
 **UA-R54** WHEN the data is over 16 KiB as JSON THE SYSTEM SHALL give its first 16 KiB as text in `stateStart` with its full size, in place of `state`, and say that the copy is gone. The rest of the answer is at most 16 KiB: each app message is cut to 200 characters and each page fault to 1,000, a press repeats no `page` that equals the one before, and if that isn't enough, error output and then texts are dropped, from the last press back, and the answer says so.
 Proves: Unproven (unit test: vam-runtime both limits; the answer stays valid JSON)
-Status: pending
+Status: met
 
 **UA-R55** WHEN a test ends in any way, with an error, a stopped run or a timeout included, THE SYSTEM SHALL kill the process group of each press and delete the copy; the next test deletes what a crash left. A process that left its group keeps the limits of UA-R50. A test SHALL NOT write a `page_app_calls` row, an `appCalls` line on the receipt, a data checkpoint or a workspace file. The receipt lists the tool call like any other.
 Proves: an-app-test-leaves-the-real-data-alone; Unproven (unit tests: vam-runtime copy gone after success, error, timeout and cancel; a left-over folder is removed; no checkpoint asked)
-Status: pending
+Status: met
 
 ### The guide
 
 **UA-R56** WHEN an agent reads `apps.md` THE SYSTEM SHALL give, as step 2, testing with `try_app`: press every button with `data` `copy` (the starting data of a new app, today's data of an app in use), and with `empty` too if the app may start with no data; fix what failed or is in `notPressed`, and test again before publishing. If the agent has no `try_app`, it copies the app folder to `/tmp` and tests the handler there with `run`; with neither tool, it tells the person that the app is untested. The text that deletes `data/app.db` goes away, and no step deletes or rewrites data in the app folder. The new step takes no more bytes than the one it replaces.
 Proves: Unproven (unit tests: `vam_pages_app_example_passes_the_checks`, extended: names `try_app`, holds no `rm`, step 2 is no longer than before; `vam_pages_stays_within_its_size` (existing))
-Status: pending
+Status: met
 
 **UA-R57** WHEN `try_app` is offered THE SYSTEM SHALL describe it in at most 600 characters, with what it does, that real data is safe, and when to use it, and give it a worked example like the other built-ins.
 Proves: Unproven (unit test: vam-runtime description length; `tool_examples` covers every built-in)
-Status: pending
+Status: met
 
 ### Squrell PA (only if question 3 is a yes)
 

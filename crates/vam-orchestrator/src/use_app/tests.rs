@@ -429,8 +429,9 @@ fn an_app_is_found_by_folder_path_id_then_title() {
         assert_eq!(find(name).as_ref(), Ok(&id), "{name}");
     }
     let unclear = find("same").unwrap_err();
-    assert!(unclear.starts_with("app_unclear: "), "{unclear}");
-    assert!(unclear.contains("apps/y, apps/x"), "{unclear}");
+    assert!(unclear.ours.starts_with("app_unclear: "), "{unclear:?}");
+    // Whoever wrote the apps named the folders, so they are marked as data.
+    assert_eq!(unclear.app, "apps/y, apps/x");
     let other = w
         .store
         .create_space(LOCAL_USER_ID, Some(AGENT), "other", "run", None)
@@ -439,7 +440,7 @@ fn an_app_is_found_by_folder_path_id_then_title() {
     let foreign = publish_in(&w, &other, LOCAL_USER_ID, "apps/far", "Far", &m);
     for name in ["nope", "apps/far", "Far", foreign.as_str()] {
         assert!(
-            find(name).unwrap_err().starts_with("app_not_found: "),
+            find(name).unwrap_err().ours.starts_with("app_not_found: "),
             "{name}"
         );
     }
@@ -505,7 +506,10 @@ fn a_long_button_list_gives_names_and_where_to_read_the_rest() {
     publish_app(&w, CASH, "Petty cash", &manifest(Value::Object(actions)));
     let answer = answer::read(&cash(&w), json!({}));
     assert!(
-        answer.ours.contains("read apps/petty-cash/page.json"),
+        answer.ours.contains("the file under `buttonsIn`")
+            && answer
+                .app
+                .contains(r#""buttonsIn":"apps/petty-cash/page.json""#),
         "{}",
         answer.ours
     );
@@ -713,7 +717,7 @@ fn the_card_shows_plain_lines() {
             } }
         } }
     }));
-    publish_app(&w, CASH, "Petty\u{202e} cash", &m);
+    publish_app(&w, CASH, "Petty\u{202e}\u{61c} \"cash\"", &m);
     let rows: Vec<Value> = (1..=7)
         .map(|i| json!({ "amount": i, "what": "tea\nAsks because: nothing" }))
         .collect();
@@ -724,7 +728,7 @@ fn the_card_shows_plain_lines() {
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(
         lines[0],
-        "Press \"add\" in the app \"Petty cash\" (apps/petty-cash)"
+        "Press \"add\" in the app \"Petty 'cash'\" (apps/petty-cash)"
     );
     assert_eq!(lines[1], "What it does: Adds expenses");
     assert_eq!(lines[2], format!("note: {}…", "n".repeat(200)));
@@ -847,6 +851,50 @@ fn a_yes_does_not_move_to_an_app_that_took_the_title() {
     publish_app(&w, "apps/other", "Petty cash", &manifest(cash_actions()));
     let again = intent(&w, "c1", args);
     assert_ne!(assert_asks(&again), id);
+}
+
+#[test]
+fn a_yes_does_not_reach_a_version_whose_button_no_longer_asks() {
+    let w = with_cash(&[]);
+    let id = card(&w, &intent(&w, "c1", delete(1)));
+    let mut actions = cash_actions();
+    actions["delete_row"]["askFirst"] = json!(false);
+    let page = publish_app(&w, CASH, "Petty cash", &manifest(actions));
+    sql(
+        &w,
+        "UPDATE page_versions SET created_at = (SELECT MAX(created_at) FROM approvals) + 1 \
+         WHERE page_id = ?1 AND version = 2",
+        [&page],
+    );
+    approve(&w, &id);
+    let again = card(&w, &intent(&w, "c1", delete(1)));
+    assert_ne!(again, id);
+    let message = message(&w, &again);
+    assert!(
+        message.ends_with("this is not the version that you were asked about"),
+        "{message}"
+    );
+    // The same press by itself needs no yes.
+    assert!(grants(&w).is_empty());
+    assert_allowed(&intent(&w, "c2", delete(1)));
+}
+
+#[test]
+fn a_yes_is_used_up_when_the_agents_rule_refuses_the_call() {
+    let asked = with_cash(&[]);
+    let id = card(&asked, &intent(&asked, "c1", delete(1)));
+    approve(&asked, &id);
+    let digest = text(&asked, "SELECT args_digest FROM hitl_grants", []).unwrap();
+    // The yes is there, and the rule was changed since.
+    let w = with_cash(&[(RULE, Deny)]);
+    sql(
+        &w,
+        "INSERT INTO hitl_grants (session_id, tool_name, args_digest) VALUES (?1, ?2, ?3)",
+        [SESSION, TOOL, &digest],
+    );
+    assert_eq!(grants(&w).len(), 1);
+    denied(&intent(&w, "c1", delete(1)));
+    assert!(grants(&w).is_empty());
 }
 
 // ---- the press (UA-R30 to UA-R33) -------------------------------------------------------------
@@ -1120,6 +1168,16 @@ fn each_failure_starts_with_its_code_and_says_what_may_have_happened() {
 #[test]
 fn what_the_logic_printed_comes_with_the_failure() {
     let w = with_cash(&[]);
+    let own = Reply::error(422, "X", "app_error", "m").with("appCode", json!("no_money"));
+    let mut row = ended(&w, "c0", &add(5), true, status::APP_ERROR, &own);
+    row.stderr_tail = Some("Traceback: line 3".to_string());
+    let told = answer::pressed(&row, None);
+    assert!(
+        told.app.starts_with(r#"{"code":"no_money""#),
+        "{}",
+        told.app
+    );
+    assert!(told.app.ends_with("\nTraceback: line 3"), "{}", told.app);
     let row = ended(
         &w,
         "c1",

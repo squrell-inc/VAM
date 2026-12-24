@@ -24,10 +24,6 @@ pub const KIND_STORED_REFRESH: &str = "stored_refresh";
 /// Prefix of a confirm id (`oc_...`).
 pub const CONFIRM_PREFIX: &str = "oc_";
 pub const CALL_PREFIX: &str = "pc_";
-/// Longest `message` of a handler's `result` shown as text (design 4.5).
-pub const MAX_MESSAGE_CHARS: usize = 200;
-/// Longest `appMessage` the answer carries.
-pub const MAX_APP_MESSAGE_CHARS: usize = 1000;
 /// The last bytes of stderr kept on a row (AP-R32).
 pub const STDERR_TAIL_BYTES: usize = 4096;
 
@@ -798,10 +794,7 @@ pub fn tail_text(bytes: &[u8], max: usize) -> String {
     String::from_utf8_lossy(&bytes[start..]).into_owned()
 }
 
-/// `text` cut to `max` characters.
-pub fn clip_chars(text: &str, max: usize) -> String {
-    text.chars().take(max).collect()
-}
+pub use vam_spec::app_output::clip_chars;
 
 #[cfg(test)]
 mod tests {
