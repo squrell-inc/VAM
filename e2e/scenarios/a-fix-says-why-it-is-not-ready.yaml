@@ -1,0 +1,30 @@
+# Proves: VI-R201
+id: a-fix-says-why-it-is-not-ready
+title: A fix says why it is not ready
+description: >
+  With voice off, with no fixing model, with one that was turned off after it was chosen, and without the key of its provider, a fix is refused with a sentence that says so. Voice itself stays ready.
+tags: [permissions]
+needs: process
+given:
+  - { piece: org-admin, as: operator }
+  - { piece: org-administrator, as: admin }
+  - { piece: org-member, as: member }
+when:
+  - identity-request: { as: member, credential: key, method: post, path: /v1/voice/fix, status: 412, body: { text: "Please check the deploy for Seraphs today." }, fields: { code: FailedPrecondition, errorCode: voice_not_ready, retryable: false, message: "Voice is off." } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/models/mock-voice, status: 200, body: { provider: mock, modelName: mock-voice, inputModalities: [audio], outputModalities: [text], unitPrices: [{ unit: audio_minute, micro: 6402 }], enabled: true } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/voice, status: 200, body: { enabled: true, hearModel: mock-voice, hearAs: recording } }
+  - identity-request: { as: member, credential: key, method: post, path: /v1/voice/fix, status: 412, body: { text: "Please check the deploy for Seraphs today." }, fields: { code: FailedPrecondition, errorCode: voice_not_ready, retryable: false, message: "No fixing model is chosen." } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/models/mock-fix, status: 200, body: { provider: mock, modelName: mock-fix, inputModalities: [text], outputModalities: [text], enabled: true } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/voice, status: 200, body: { enabled: true, hearModel: mock-voice, hearAs: recording, fixModel: mock-fix } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/models/mock-fix, status: 200, body: { provider: mock, modelName: mock-fix, inputModalities: [text], outputModalities: [text], enabled: false } }
+then:
+  - identity-request: { as: member, credential: key, method: post, path: /v1/voice/fix, status: 412, body: { text: "Please check the deploy for Seraphs today." }, fields: { code: FailedPrecondition, errorCode: voice_not_ready, retryable: false, message: "The fixing model 'mock-fix' is turned off." } }
+  - identity-request: { as: member, credential: key, method: get, path: /v1/node/voice, status: 200, fields: { ready: true, problem: "", fixModel: mock-fix } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/models/openai-fix, status: 200, body: { provider: openai, modelName: openai-fix, inputModalities: [text], outputModalities: [text], enabled: true } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/voice, status: 200, body: { enabled: true, hearModel: mock-voice, hearAs: recording, fixModel: openai-fix } }
+  - identity-request: { as: member, credential: key, method: post, path: /v1/voice/fix, status: 412, body: { text: "Please check the deploy for Seraphs today." }, fields: { code: FailedPrecondition, errorCode: voice_not_ready, retryable: false, message: "There is no key for openai." } }
+guards:
+  - vam:crates/vam-orchestrator/src/api/voice.rs
+  - vam:crates/vam-orchestrator/src/node_voice.rs
+status: pending
+expectFail: { class: product, step: when.0 }

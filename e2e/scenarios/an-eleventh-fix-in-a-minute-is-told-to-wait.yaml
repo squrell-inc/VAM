@@ -1,0 +1,35 @@
+# Proves: VI-R202
+id: an-eleventh-fix-in-a-minute-is-told-to-wait
+title: An eleventh fix in a minute is told to wait
+description: >
+  A member sends ten fixes, and the eleventh in the same minute is a 429 that says how long to wait. A recording by the same member still passes, and so does a fix by another member.
+tags: [permissions]
+needs: process
+given:
+  - { piece: org-admin, as: operator }
+  - { piece: org-administrator, as: admin }
+  - { piece: org-member, as: member }
+  - { piece: org-member, as: other }
+when:
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/models/mock-voice, status: 200, body: { provider: mock, modelName: mock-voice, inputModalities: [audio], outputModalities: [text], unitPrices: [{ unit: audio_minute, micro: 6402 }], enabled: true } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/models/mock-fix, status: 200, body: { provider: mock, modelName: mock-fix, inputModalities: [text], outputModalities: [text], enabled: true } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/voice, status: 200, body: { enabled: true, hearModel: mock-voice, hearAs: recording, fixModel: mock-fix } }
+  - identity-request: { as: member, credential: key, method: post, path: /v1/voice/fix, status: 200, body: { text: "Please check the deploy for Seraphs today." }, fields: { outcome: same } }
+  - identity-request: { as: member, credential: key, method: post, path: /v1/voice/fix, status: 200, body: { text: "Please check the deploy for Seraphs today." }, fields: { outcome: same } }
+  - identity-request: { as: member, credential: key, method: post, path: /v1/voice/fix, status: 200, body: { text: "Please check the deploy for Seraphs today." }, fields: { outcome: same } }
+  - identity-request: { as: member, credential: key, method: post, path: /v1/voice/fix, status: 200, body: { text: "Please check the deploy for Seraphs today." }, fields: { outcome: same } }
+  - identity-request: { as: member, credential: key, method: post, path: /v1/voice/fix, status: 200, body: { text: "Please check the deploy for Seraphs today." }, fields: { outcome: same } }
+  - identity-request: { as: member, credential: key, method: post, path: /v1/voice/fix, status: 200, body: { text: "Please check the deploy for Seraphs today." }, fields: { outcome: same } }
+  - identity-request: { as: member, credential: key, method: post, path: /v1/voice/fix, status: 200, body: { text: "Please check the deploy for Seraphs today." }, fields: { outcome: same } }
+  - identity-request: { as: member, credential: key, method: post, path: /v1/voice/fix, status: 200, body: { text: "Please check the deploy for Seraphs today." }, fields: { outcome: same } }
+  - identity-request: { as: member, credential: key, method: post, path: /v1/voice/fix, status: 200, body: { text: "Please check the deploy for Seraphs today." }, fields: { outcome: same } }
+  - identity-request: { as: member, credential: key, method: post, path: /v1/voice/fix, status: 200, body: { text: "Please check the deploy for Seraphs today." }, fields: { outcome: same } }
+then:
+  - identity-request: { as: member, credential: key, method: post, path: /v1/voice/fix, status: 429, body: { text: "Please check the deploy for Seraphs today." }, headers: { retry-after: { matches: "^([1-9]|[1-5][0-9]|60)$" } }, fields: { code: ResourceExhausted, errorCode: fix_minute_limit, retryable: true, message: "Too many messages to fix. Try again in a moment." } }
+  - identity-request: { as: member, credential: key, method: post, path: /v1/voice/transcribe, status: 200, bodyFile: voice/one-second.wav, contentType: audio/wav }
+  - identity-request: { as: other, credential: key, method: post, path: /v1/voice/fix, status: 200, body: { text: "Please check the deploy for Seraphs today." }, fields: { outcome: same } }
+guards:
+  - vam:crates/vam-orchestrator/src/api/voice.rs
+  - vam:crates/vam-orchestrator/src/voice_use.rs
+status: pending
+expectFail: { class: product, step: when.3 }

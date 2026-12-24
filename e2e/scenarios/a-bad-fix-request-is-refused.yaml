@@ -1,0 +1,27 @@
+# Proves: VI-R200
+id: a-bad-fix-request-is-refused
+title: A bad fix request is refused
+description: >
+  Over 8,000 characters, no word at all, an unknown field, or a Space without its thread is a 400 with a code. Exactly 8,000 characters pass.
+tags: [permissions]
+needs: process
+given:
+  - { piece: org-admin, as: operator }
+  - { piece: org-administrator, as: admin }
+  - { piece: org-member, as: member }
+when:
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/models/mock-voice, status: 200, body: { provider: mock, modelName: mock-voice, inputModalities: [audio], outputModalities: [text], unitPrices: [{ unit: audio_minute, micro: 6402 }], enabled: true } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/models/mock-fix, status: 200, body: { provider: mock, modelName: mock-fix, inputModalities: [text], outputModalities: [text], enabled: true } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/voice, status: 200, body: { enabled: true, hearModel: mock-voice, hearAs: recording, fixModel: mock-fix } }
+then:
+  - identity-request: { as: member, credential: key, method: post, path: /v1/voice/fix, status: 400, bodyFile: voice/text-8001.json, contentType: application/json, fields: { code: InvalidArgument, errorCode: bad_text, retryable: false } }
+  - identity-request: { as: member, credential: key, method: post, path: /v1/voice/fix, status: 400, body: { text: "... !?" }, fields: { code: InvalidArgument, errorCode: bad_text, retryable: false } }
+  - identity-request: { as: member, credential: key, method: post, path: /v1/voice/fix, status: 400, body: { text: "Please check the deploy for Seraphs today.", tone: polite }, fields: { code: InvalidArgument, errorCode: bad_text, retryable: false } }
+  - identity-request: { as: member, credential: key, method: post, path: /v1/voice/fix, status: 400, body: { text: "Please check the deploy for Seraphs today.", spaceId: sp_0000 }, fields: { code: InvalidArgument, errorCode: bad_thread, retryable: false } }
+  - identity-request: { as: member, credential: key, method: post, path: /v1/voice/fix, status: 400, body: { text: "Please check the deploy for Seraphs today.", threadId: th_0000 }, fields: { code: InvalidArgument, errorCode: bad_thread, retryable: false } }
+  - identity-request: { as: member, credential: key, method: post, path: /v1/voice/fix, status: 200, bodyFile: voice/text-8000.json, contentType: application/json, fields: { outcome: same } }
+guards:
+  - vam:crates/vam-orchestrator/src/api/voice.rs
+  - vam:crates/vam-orchestrator/src/voice_fix.rs
+status: pending
+expectFail: { class: product, step: then.0 }

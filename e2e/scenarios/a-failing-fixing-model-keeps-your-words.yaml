@@ -1,0 +1,23 @@
+# Proves: VI-R205
+id: a-failing-fixing-model-keeps-your-words
+title: A failing fixing model keeps your words
+description: >
+  When the provider answers with a server error, the member still gets a 200 with the words as sent, and never the text of the provider.
+tags: [permissions]
+needs: process
+given:
+  - { piece: org-admin, as: operator }
+  - { piece: org-administrator, as: admin }
+  - { piece: org-member, as: member }
+when:
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/models/mock-voice, status: 200, body: { provider: mock, modelName: mock-voice, inputModalities: [audio], outputModalities: [text], unitPrices: [{ unit: audio_minute, micro: 6402 }], enabled: true } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/models/mock-fix-down, status: 200, body: { provider: mock, modelName: mock-fix-down, inputModalities: [text], outputModalities: [text], enabled: true } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/voice, status: 200, body: { enabled: true, hearModel: mock-voice, hearAs: recording, fixModel: mock-fix-down } }
+then:
+  - identity-request: { as: member, credential: key, method: post, path: /v1/voice/fix, status: 200, body: { text: "Please check the deploy for Seraphs today." }, lacks: MARKER-FROM-THE-PROVIDER, fields: { text: "Please check the deploy for Seraphs today.", outcome: kept, reason: failed } }
+guards:
+  - vam:crates/vam-orchestrator/src/api/voice.rs
+  - vam:crates/vam-orchestrator/src/voice_fix.rs
+  - vam:crates/vam-inference/src/voice/fix.rs
+status: pending
+expectFail: { class: product, step: then.0 }
