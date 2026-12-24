@@ -2893,6 +2893,9 @@ impl SqliteWorkflowStore {
             });
         }
         transaction.commit()?;
+        for run in &expired {
+            self.live.end_run(&run.run_id);
+        }
         Ok(expired)
     }
 

@@ -5,6 +5,11 @@
 //! call ([`json_gate`]). The model's text is only appended under a short lock
 //! ([`LiveReply::push`]); masking happens in [`LiveReply::advance`], under no lock that the
 //! model path or a reader takes. Per run only the newest reply and the one before it are kept.
+//!
+//! The thread recorder starts a reply when it has recorded a request as the main conversation
+//! of a run a person started ([`SqliteWorkflowStore::live_run_of_session`]) and finishes it
+//! with the model's answer. Each open stream masks what is new before it looks (`advance`
+//! takes the text once, whoever asks); without a stream the end of the reply does it all.
 
 pub(crate) mod json_gate;
 
@@ -142,6 +147,11 @@ impl LiveReply {
 
     pub(crate) fn state(&self) -> ReplyState {
         lock(&self.shown).state
+    }
+
+    /// Whether text arrived that [`Self::advance`] has not taken.
+    pub(crate) fn has_new_text(&self) -> bool {
+        !lock(&self.incoming).raw.is_empty()
     }
 
     /// Takes the model's next text: one short lock and one append, safe on the model path.
@@ -417,6 +427,32 @@ fn hash_rows(rows: &[MaskingRow]) -> [u8; 32] {
     hash.finalize().into()
 }
 
+/// A run whose live text may be shown, and to whom.
+pub(crate) struct LiveRun {
+    pub(crate) run_id: String,
+    pub(crate) owner: String,
+}
+
+/// The columns [`live_run`] judges.
+const RUN_COLUMNS: &str = "SELECT r.run_id, r.owner_user_id, r.state,
+        r.source IS NULL AND r.ended_at IS NULL
+        AND (r.app_id IS NULL
+             OR EXISTS (SELECT 1 FROM apps a WHERE a.app_id = r.app_id AND a.kind <> 'shared'))
+     FROM runs r";
+
+/// The run of one [`RUN_COLUMNS`] row when a person started it for themselves and it has not
+/// ended; anything else, a value that cannot be read included, is no run to show.
+fn live_run(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<LiveRun>> {
+    let run_id: String = row.get(0)?;
+    let owner: Option<String> = row.get(1)?;
+    let state: String = row.get(2)?;
+    let own: bool = row.get(3)?;
+    let system = run_id.starts_with(crate::outside_action_confirm::SYSTEM_RUN_PREFIX);
+    Ok(owner
+        .filter(|o| own && !system && !o.is_empty() && !crate::receipt::is_terminal(&state))
+        .map(|owner| LiveRun { run_id, owner }))
+}
+
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -440,6 +476,60 @@ impl SqliteWorkflowStore {
             }
         };
         self.live.start(run_id, owner, now_ms(), floor)
+    }
+
+    fn read_live_run(&self, filter: &str, value: &str) -> Option<LiveRun> {
+        let connection = self.connection.lock().ok()?;
+        connection
+            .query_row(&format!("{RUN_COLUMNS} WHERE {filter}"), [value], live_run)
+            .ok()
+            .flatten()
+    }
+
+    /// The newest run of a session, when its live text may be shown.
+    pub(crate) fn live_run_of_session(&self, session_id: &str) -> Option<LiveRun> {
+        self.read_live_run(
+            "r.session_id = ?1 ORDER BY r.rowid DESC LIMIT 1",
+            session_id,
+        )
+    }
+
+    /// Whether `run_id` is still a run whose live text `owner` may get.
+    pub(crate) fn live_run_is_of(&self, run_id: &str, owner: &str) -> bool {
+        self.read_live_run("r.run_id = ?1", run_id)
+            .is_some_and(|run| run.owner == owner)
+    }
+
+    /// Forgets the live text of every run that has ended or is gone, however it ended.
+    pub(crate) fn sweep_live_runs(&self) {
+        let held = self.live.run_ids();
+        if held.is_empty() {
+            return;
+        }
+        match self.ended_among(&held) {
+            Ok(ended) => ended.iter().for_each(|run_id| self.live.end_run(run_id)),
+            Err(e) => tracing::warn!("ended runs not swept from live text: {e}"),
+        }
+    }
+
+    fn ended_among(&self, run_ids: &[String]) -> Result<Vec<String>, OrchestratorError> {
+        let held = serde_json::to_string(run_ids)
+            .map_err(|e| OrchestratorError::InvalidContract(e.to_string()))?;
+        let terminal = serde_json::to_string(&crate::receipt::TERMINAL_STATES)
+            .map_err(|e| OrchestratorError::InvalidContract(e.to_string()))?;
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        let mut statement = connection.prepare(
+            "SELECT h.value FROM json_each(?1) h WHERE NOT EXISTS (
+                 SELECT 1 FROM runs r WHERE r.run_id = h.value
+                   AND r.state NOT IN (SELECT value FROM json_each(?2)))",
+        )?;
+        let ended = statement
+            .query_map([held, terminal], |row| row.get(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(ended)
     }
 
     /// One second after the run's newest stored event, in milliseconds: above every number
