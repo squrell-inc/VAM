@@ -367,18 +367,27 @@
     return was[at] !== '' && places.length > nth ? places[nth] : -1;
   }
   const allDetails = () => list(dQsa(D, 'details')).map((el) => ({ el, text: textIn(qs(el, 'summary')) }));
-  function openParts() {
+  const openTabs = () => tabSets().map((set) => ({ labels: set.map((t) => t.label), at: set.findIndex((t) => checked(t.radio)) }));
+  const openDetails = () => allDetails().map((d) => ({ text: d.text, open: hasAttr(d.el, 'open') }));
+  function hiddenToggles() {
     const hidden = new Map();
     list(dQsa(D, '[data-vam-toggle]')).forEach((b) => {
       const id = attr(b, 'data-vam-toggle');
       const target = byId(D, id);
       if (target) hidden.set(id, isHidden(target));
     });
-    return {
-      tabs: tabSets().map((set) => ({ labels: set.map((t) => t.label), at: set.findIndex((t) => checked(t.radio)) })),
-      details: allDetails().map((d) => ({ text: d.text, open: hasAttr(d.el, 'open') })),
-      hidden,
-    };
+    return hidden;
+  }
+  /* How to put back what the person has open. Each part stands alone: one that cannot be read starts as drawn. */
+  function openParts() {
+    const back = [];
+    [[openTabs, reopenTabs], [openDetails, reopenDetails], [hiddenToggles, reopenToggles]].forEach(([read, reopen]) => {
+      try {
+        const was = read();
+        back.push(() => reopen(was));
+      } catch (e) { /* keep going */ }
+    });
+    return back;
   }
   function reopenTabs(was) {
     tabSets().forEach((set, i) => {
@@ -416,8 +425,7 @@
     const screen = view.screen;
     const y = scrollY();
     const focus = focusKey();
-    let open = null;
-    try { open = openParts(); } catch (e) { /* the page then starts as it is drawn */ }
+    const reopen = openParts();
     try {
       swapBody(parseBody(m.body));
     } catch (e) {
@@ -434,11 +442,7 @@
         if (all.length > 0) showScreen(attr(all[0], 'data-vam-screen'));
       }
     });
-    if (open) {
-      step(() => reopenTabs(open.tabs));
-      step(() => reopenDetails(open.details));
-      step(() => reopenToggles(open.hidden));
-    }
+    reopen.forEach(step);
     step(setUp);
     step(() => scrollWindow(0, y));
     step(() => refocus(focus));
