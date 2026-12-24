@@ -5,7 +5,7 @@ lane: run-names (branch fix/run-names)
 phase: RN1
 title: Keep the origin of saved-again turns
 status: approved
-approved_by: Roshan, 2026-12-24, with all five recommended answers
+approved_by: Roshan, 2026-12-24, with all five recommended answers; RN-R21 added by Roshan, 2026-12-24
 design: design/run-names.md (sections 2 to 7, phase line 1 in section 9)
 depends_on: none
 tracker: .cursor/workstreams/run-names.md (made at /build)
@@ -62,7 +62,7 @@ Roshan approved all five recommended answers on 2026-12-24.
 
 A "turn" is one saved message in the main conversation. A "copy" is a turn that VAM saved again. Its
 "first copy" is the record where that turn was saved for the first time. "Identical" means the same
-message digest (`wire_sha256`). RN-R11 to RN-R18 can only recognise a copy by its `origin`: a record
+message digest (`wire_sha256`). RN-R11 to RN-R18 and RN-R21 can only recognise a copy by its `origin`: a record
 without one is read as today (RN-R19).
 
 ### Writing the origin
@@ -174,6 +174,12 @@ SHALL name those runs by `origin`, so it takes the same links as if nothing had 
 Proves: unit test `copies_name_their_first_runs_in_the_context`
 Status: pending
 
+**RN-R21** WHEN VAM saves a tool result again and the copy has an `origin` THE SYSTEM SHALL not treat it as a new
+result for skill cards, so a card an earlier run already showed does not show again. A copy without an
+`origin` is handled as today.
+Proves: unit test `a_result_saved_again_shows_no_second_card`
+Status: pending
+
 ### Older threads and docs
 
 **RN-R19** WHEN a thread has copies from before this change, or from an older VAM, THE SYSTEM SHALL read
@@ -201,6 +207,7 @@ Status: pending
 | `thread_log/read.rs:360` the runs in the context, used by `api/mod.rs:3995` (not in the design) | RN-R18 |
 | `memory_tool.rs:1188` `originals`, `pins.rs:747` `tool_arguments` | Nothing: they go by call id, newest first, and must still see copies |
 | `task_board.rs:655` `fold_log_steps`, `api/threads.rs:378` `plan_from_records` | Nothing: they merge by step id |
+| `thread_recorder.rs:949` `attach_guest_tool_cards` (found at /build) | RN-R21 |
 | `thread_context.rs:264` `latest_suspend`, `thread_recorder.rs:829` `first_task_start_seq` | Nothing: they read records that are never copied |
 
 On `feat/read-threads`, `read_threads/view.rs` `named_copy` looks for `origin` in the record's body. When the two
@@ -246,3 +253,4 @@ copy cannot be timed in a scenario, so those cases are unit tests.
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
+| 2026-12-24 | RN-R21 (new) | B | Roshan, 2026-12-24 (decision card "Approve, add the card fix") | the RN1 PR | Old skill cards could show again in a later run |

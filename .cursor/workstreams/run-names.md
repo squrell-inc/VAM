@@ -3,12 +3,12 @@
 ```yaml
 status: active
 slug: run-names
-current_phase: RN1 (breakdown waits for the owner's OK); RN3 verified on local runs, not released
+current_phase: RN1 (being built); RN3 verified on local runs, not released
 branch: fix/run-names
 design_docs:
   - design/run-names.md                                         # approved 2026-12-24
 specs:
-  - spec/features/run-names/1-keep-the-origin.md                # RN1, approved 2026-12-24 (RN-R1 to RN-R20)
+  - spec/features/run-names/1-keep-the-origin.md                # RN1, approved 2026-12-24 (RN-R1 to RN-R21)
   - spec/features/run-names/3-stop-when-the-past-cannot-load.md # RN3, approved 2026-12-24 (RN-R51 to RN-R60)
 ```
 
@@ -30,14 +30,14 @@ thread's past (RN3). Done means the phases are released to `main` with their sce
 
 | Phase | Outcome | Size | Depends on | Plan |
 |---|---|---|---|---|
-| RN1 | Saved-again turns keep their first run, and VAM's own counts use it | S | none | drafted 2026-12-24, waves W0 to W2 |
+| RN1 | Saved-again turns keep their first run, and VAM's own counts use it | S | none | approved 2026-12-24, waves W0 to W2 |
 | RN2 | Squrell App uses it | S | RN1 | not planned |
 | RN3 | A run stops when its past can't load; a gate decision keeps the past | S | none | merged into the lane, verified on local runs |
 
 ### Phase RN1: Keep the origin of saved-again turns
 
 **Spec:** `spec/features/run-names/1-keep-the-origin.md`.
-**Exit:** four scenarios `active` and green, the named unit tests and `npm run check:gen` green, RN-R1 to RN-R20
+**Exit:** four scenarios `active` and green, the named unit tests and `npm run check:gen` green, RN-R1 to RN-R21
 `Status: met`. Decide: NOW. Proof 2 (the wrong run name is a confirmed defect), cost 2 (one new field on one route).
 The rubric says SLICE for that; it is planned whole because the owner approved the whole spec.
 
@@ -138,6 +138,7 @@ Guards: the 16 existing scenarios listed in the spec.
 | RN-1.3 | Recorder: the richer context entry, the match function, both save-again paths, `load` | R1 to R6, R9 | `a_shortened_result_and_the_turns_after_it_keep_their_origin`, `a_shortened_result_matches_by_call_id`, `a_reused_call_id_with_other_arguments_is_a_new_turn`, `two_different_answers_never_match`, `turns_hidden_by_a_stop_are_never_matched`, `matching_stops_at_the_first_turn_that_does_not_match`, `an_unreadable_origin_never_stops_the_save`, `a_copy_of_a_copy_keeps_the_first_origin`, `an_old_copy_without_origin_becomes_the_origin`, `a_restarted_recorder_writes_the_same_origins`, `after_a_stop_hides_copies_the_first_run_is_kept`, `turns_saved_again_after_a_summary_keep_their_origin`, `a_changed_summary_gives_no_origins`, `an_origin_in_a_message_is_only_text`, `the_agents_context_is_the_same_with_and_without_origins` |
 | RN-1.4 | Route: `origin` in `record_json` only. OpenAPI, generated SDK types, `turn-commits.md` | R10, R20 | `the_context_view_has_no_origin`; `npm ci && npm run check:gen` (it compares with git, so run it after the commit) |
 | RN-1.5 | Stop and crash: the `after` list placed at the first copy, the run's own prompt, origins on actions written again (the result takes its origin from the hidden result with that call id, if the log had one) | R7, R16, R17 | `an_action_written_again_keeps_its_origin`, `an_answer_the_log_never_held_has_no_origin`, `copied_old_writes_do_not_roll_back_a_stop`, `a_copied_write_from_the_unfinished_step_still_rolls_back`, `an_old_copied_action_is_not_written_again`, `a_picked_up_run_keeps_its_own_prompt_after_copies` |
+| RN-1.5b | Skill cards: `attach_guest_tool_cards` skips results that got an origin | R21 | `a_result_saved_again_shows_no_second_card` |
 | RN-1.6 | Whole-log readers skip copies: steers, used steps, loop warnings. The gap check in `log_facts` stays by `run` | R12, R13, R14 | `an_old_message_with_the_same_words_is_not_a_delivery`, `a_steer_delivered_before_it_was_copied_still_counts`, `copies_are_not_steps`, `an_action_written_again_is_not_a_step`, `a_copied_loop_warning_counts_once` |
 | RN-1.7 | Readers of what is visible: the receipt counts by first run, first place and call id; the context's runs by first run | R11, R18, R19 | `a_copied_lookup_counts_for_its_first_run`, `a_turn_and_its_copy_count_once`, `two_lookups_with_one_id_count_twice`, `copies_name_their_first_runs_in_the_context`, `copies_without_origin_read_as_before` (all readers) |
 | RN-1.8 | Senders and tags: authors are worked out on first copies, then given to each copy by `origin.seq`; tags are checked against the first run | R15 | `a_copied_message_keeps_its_tags`, `the_first_copy_may_be_on_another_page`, `a_copy_does_not_take_its_runs_sender` |
@@ -165,11 +166,9 @@ Whoever merges second takes in the lane and also runs the other phase's tests an
 
 #### Open questions (each with its default)
 
-1. **[Would change approved behaviour: needs a new requirement]** The spec's list misses one thing that takes copies for new
-   work. `attach_guest_tool_cards` (`thread_recorder.rs:1318`) treats every result saved again as first seen, and the
-   "already has a card" check is per run (`outbox.rs:403`). So a long run can show an earlier run's skill card a second
-   time, if that result was not shortened. Read in the code, not seen. Recommended to the owner: **add it** as RN-R21
-   with one unit test in RN-1.5 (skip results that got an origin). Not built unless the owner picks it.
+1. **Answered by the owner 2026-12-24: add the card fix** (RN-R21, item RN-1.5b, W2). `attach_guest_tool_cards` treated every
+   result saved again as first seen, and the "already has a card" check is per run (`outbox.rs:403`), so an earlier run's
+   skill card could show a second time.
 2. A run cut off before its first answer starts over with its prompt twice in the conversation: once from the log, once as
    the new task (`agent.rs:556`). Threads without copies do this today; RN-R13 and RN-R17 make threads with copies do the
    same. Default: **leave it**, as removing it needs a guest change. This is the same choice as RN3's question 1.
