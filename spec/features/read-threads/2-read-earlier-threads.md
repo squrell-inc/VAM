@@ -155,8 +155,10 @@ Status: pending
 Who wrote a record with the role `user`:
 
 - The first one of a run belongs to whoever started the run: "You", "Schedule", or the agent or colleague by name.
-- A later one is the person's only when it matches a delivered message of that run in `run_inbox` (as
-  `steers_in_log` matches them).
+- A later one is the person's only when it matches a delivered message of that run in `run_inbox`. vamd clears the
+  text there on delivery, so from this phase it keeps the length and sha256 of the delivered text in the row's
+  existing, unused `log_record_id` column, and matches on that (messages joined as `steers_in_log` joins them).
+  Messages delivered before this phase have no such mark and are left out.
 - Every other one is VAM's own (nudges, loop warnings, review and resume notes) and is left out.
 - The person's messages are shown as typed, without the lines VAM adds.
 
@@ -271,3 +273,4 @@ The owner chose P1 and P2 with this spec. The other rows fill in details inside 
 
 | Date | Requirement | Class | Approved by | PR | Note |
 |---|---|---|---|---|---|
+| 2026-12-24 | ET-R15 | B | Roshan (decision card, "Build, keep a fingerprint") | none, committed to the lane before the build | Messages typed during a run are matched by a fingerprint kept on delivery, because the inbox text is cleared then. No schema change |

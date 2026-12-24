@@ -3,7 +3,7 @@
 ```yaml
 status: active
 slug: read-threads
-current_phase: ET1 verified, not released; ET2 planned, awaiting the owner's OK
+current_phase: ET1 verified, not released; ET2 plan approved, building
 branch: feat/read-threads
 design_docs:
   - design/read-threads.md                          # approved 2026-12-24
@@ -36,7 +36,7 @@ a short recap (ET1). Done means both phases are released to `main` with their sc
 | Phase | Outcome | Size | Depends on | Plan |
 |---|---|---|---|---|
 | ET1 | The agent says at once that it can't read other threads | S | none | merged into the lane (PR 502, f162eb5) |
-| ET2 | Every agent has `read_threads`: list, search and open | M | ET1 | planned, awaiting owner's OK |
+| ET2 | Every agent has `read_threads`: list, search and open | M | ET1 | plan approved 2026-12-24, building |
 
 ### Phase ET1: Honest instructions
 
@@ -140,7 +140,8 @@ scenarios. The release PR must be green in CI.
 **Exit:** the five new scenarios and the moved ET1 scenario `active` and green in a local run; every unit test the
 spec names is green; ET-R7 to ET-R23 `Status: met`. No CI runs before the release PR (owner, 2026-12-24).
 Decide: NOW. Proof 2 (a confirmed defect), cost 2 (one new tool, two crates, no route, table or event).
-**Blocked on question 1**: ET-R15 can't be built as written. The other questions have safe defaults.
+**Plan approved** (Roshan, 2026-12-24, decision card). Question 1: keep the fingerprint, ET-R15 reworded in the spec. The
+other questions take their defaults.
 
 #### Code map (lane at `d4c6b69`)
 
@@ -226,8 +227,8 @@ All `needs: process`, mock model, `pending` first. Every step can be written in 
 
 | Wave | Items | Files | Turns green | Model | Budget | Depends on | Local checks | Status |
 |---|---|---|---|---|---|---|---|---|
-| W0 | ET-2.1 | `e2e/scenarios/*`, `e2e/world/*` | none (5 red); ET1 scenario stays green | Sonnet low | 45 min | approval | A, D | [ ] |
-| W1 | ET-2.2 | vamd: new `read_threads/view.rs`, `read_threads.rs` (module only), `lib.rs`, `inbox_store.rs` (question 1), `api/threads.rs` and `memory_tool.rs` (visibility only) | none (unit tests) | Sonnet high | 90 min | question 1 | A, B `read_threads` and `inbox` | [ ] |
+| W0 | ET-2.1 | `e2e/scenarios/*`, `e2e/world/*` | none (5 red); ET1 scenario stays green | Sonnet low | 45 min | none | A, D | [ ] |
+| W1 | ET-2.2 | vamd: new `read_threads/view.rs`, `read_threads.rs` (module only), `lib.rs`, `inbox_store.rs` (question 1), `api/threads.rs` and `memory_tool.rs` (visibility only) | none (unit tests) | Sonnet high | 90 min | W0 | A, B `read_threads` and `inbox` | [ ] |
 | W2 | ET-2.3 to 2.5 | vamd: `read_threads.rs` and the other vamd files in the code map | none (guest lacks the tool) | Sonnet high | 90 min | W1 | A, B all filters, ET1 scenario with D | [ ] |
 | W3 | ET-2.6 to 2.8 | `crates/vam-runtime/src/*`, docs, `e2e/docs-features.yaml`, statuses in `e2e/scenarios/*` and the spec | all five | Sonnet medium | 75 min | W0, W2 | A, C, D | [ ] |
 
@@ -307,3 +308,4 @@ CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_TARGET_DIR=<repo>/tar
 | 2026-12-24 | W0 and W1 built: ET-R1 to ET-R6 met; vam-runtime tests and clippy green, control scenario green | 2/2 scenarios |
 | 2026-12-24 | Spec review 6/6 met. PR 502 merged into the lane on Roshan's word with CI not run (billing lock); ET1 verified on local runs | 2/2 scenarios (local), 0 fix cycles |
 | 2026-12-24 | ET2 breakdown drafted (ET-2.1 to ET-2.8, four waves, no CI before the release PR); question 1 needs the owner | 0/5 scenarios |
+| 2026-12-24 | ET2 breakdown approved by Roshan (decision card); ET-R15 reworded for the fingerprint | 0/5 scenarios |
