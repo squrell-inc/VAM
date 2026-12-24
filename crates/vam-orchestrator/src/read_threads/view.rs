@@ -49,8 +49,9 @@ impl Who {
             Who::You => Some("You".into()),
             Who::Schedule => Some("Schedule".into()),
             Who::Agent => Some("Agent".into()),
-            // A name never starts a line of its own.
-            Who::Named(name) => Some(name.replace(char::is_control, " ")),
+            // "From" so that a name like "You" never reads as the person or the agent; and a
+            // name never starts a line of its own.
+            Who::Named(name) => Some(format!("From {}", name.replace(char::is_control, " "))),
             Who::Tools | Who::Broken => None,
         }
     }

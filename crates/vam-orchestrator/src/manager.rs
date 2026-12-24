@@ -2450,6 +2450,9 @@ async fn handle_create_session(
             crate::session::gate_image_tools(&mut builtins, &store_catalog, &session_id_catalog);
             crate::session::gate_find_tools(&mut builtins, &store_catalog, &session_id_catalog);
             crate::session::gate_triage(&mut builtins, &store_catalog, &session_id_catalog);
+            // `read_threads`: only for a person's run in a thread a person or a schedule
+            // started; kept like the outbox tools unless a rule names it.
+            crate::session::gate_read_threads(&mut builtins, &store_catalog, &session_id_catalog);
             builtins.extend(crate::outbox::catalog_entries());
             // In the catalog only for an agent with an explicit allow rule (a same-name skill tool fails closed); a permission
             // rule on `builtin:notifications_list` decides whether it is offered.
