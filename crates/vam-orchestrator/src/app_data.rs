@@ -14,6 +14,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use vam_spec::app_manifest::DataFolderError;
 use vam_spec::v1::CommitTurnResponse;
 use vam_storage::app_data_state::{write_app_data_state, AppDataCheckpoint, AppDataState};
 use vam_storage::{
@@ -28,8 +29,6 @@ use crate::workflow::SqliteWorkflowStore;
 
 /// The longest `page.json` read from HEAD (1 MiB).
 pub const MAX_PAGE_JSON_BYTES: u64 = 1 << 20;
-/// Most workspace names in a `dataFolder`.
-const MAX_SEGMENTS: usize = 4;
 /// Longest value echoed into an event, in characters.
 const MAX_ECHO_CHARS: usize = 200;
 /// Mode bits of a file type, and the symlink type, in a manifest's `mode_permissions`.
@@ -57,34 +56,19 @@ impl Refusal {
     }
 }
 
-/// A folder name: ASCII letters, digits, `-`, `_`, `.`; not `.`, `..` or `.vam`.
-fn valid_name(name: &str) -> bool {
-    !name.is_empty()
-        && name != "."
-        && name != ".."
-        && !name.eq_ignore_ascii_case(".vam")
-        && name.len() <= 255
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+impl From<DataFolderError> for Refusal {
+    fn from(e: DataFolderError) -> Self {
+        match e {
+            DataFolderError::Invalid => Refusal::Invalid,
+            DataFolderError::OutsideAppFolder => Refusal::OutsideAppFolder,
+        }
+    }
 }
 
-/// DF-R1 rule part and DF-R28: a relative folder path of 1 to 4 valid workspace names, no `..`,
-/// no leading `/`, no `.vam`. One trailing slash is dropped, so `data/` and `data` are the same
-/// folder. Returns the normalised value.
+/// The `dataFolder` rule (DF-R1, DF-R28), [`vam_spec::app_manifest::data_folder`], with the
+/// refusal the session start records.
 pub fn validate_data_folder(value: &str) -> Result<String, Refusal> {
-    if value.starts_with('/') {
-        return Err(Refusal::OutsideAppFolder);
-    }
-    let trimmed = value.strip_suffix('/').unwrap_or(value);
-    if trimmed.split('/').any(|s| s == "..") {
-        return Err(Refusal::OutsideAppFolder);
-    }
-    let segments: Vec<&str> = trimmed.split('/').collect();
-    if segments.len() > MAX_SEGMENTS || !segments.iter().all(|s| valid_name(s)) {
-        return Err(Refusal::Invalid);
-    }
-    Ok(trimmed.to_string())
+    Ok(vam_spec::app_manifest::data_folder(value)?)
 }
 
 /// A `dataFolder` left out of the session's data folders.
