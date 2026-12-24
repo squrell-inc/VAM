@@ -1252,6 +1252,21 @@ async fn run_react_loop(
                     }
                 }
 
+                // So are `read_threads` ones; vamd answers it and checks them again.
+                if crate::read_threads::is_call(tool_name, skills_runtime.loaded_tools()) {
+                    if let Err(refusal) = crate::read_threads::check_args(&args_struct) {
+                        messages.push(ChatMessage {
+                            role: "tool".to_string(),
+                            content: refusal,
+                            tool_calls: vec![],
+                            tool_call_id: tc.id.clone(),
+                            images: Vec::new(),
+                            tool_references: Vec::new(),
+                        });
+                        continue;
+                    }
+                }
+
                 let script_digest_opt = resolve_script_digest(
                     tool_name,
                     &args_struct,
@@ -1587,6 +1602,26 @@ async fn run_react_loop(
                         &answer,
                     );
                     answer
+                } else if crate::read_threads::is_call(tool_name, skills_runtime.loaded_tools()) {
+                    // Ahead of the general host tool path, which would cut a full page.
+                    let started = std::time::Instant::now();
+                    let answer = forward_read_threads(
+                        lease,
+                        &args_struct,
+                        capability_token.as_ref(),
+                        &tc.id,
+                    )
+                    .await;
+                    let lease_urn = lease.lease_id.as_ref().map(|id| id.urn.as_str());
+                    crate::exec::record_local_tool_exec(
+                        tool_name,
+                        lease_urn,
+                        answer.starts_with("threads_"),
+                        started.elapsed(),
+                        trace_context,
+                        &crate::read_threads::record_line(&answer),
+                    );
+                    answer
                 } else if tool_name == crate::view_page::TOOL_NAME {
                     // At most 5 parts live in the context (RA-R29); the child helpers run off
                     // the async workers and are charged to the round.
@@ -1753,7 +1788,7 @@ async fn run_react_loop(
                 if tool_name == skills::PAGE_PUBLISH_TOOL_NAME {
                     review.note_page(args_json);
                 }
-                if !tool_output.trim().is_empty() {
+                if !tool_output.trim().is_empty() && !crate::read_threads::is_answer(&tool_output) {
                     last_answer_candidate = tool_output;
                 }
                 if skills_runtime
@@ -3215,12 +3250,14 @@ fn apply_hitl_checkpoint_restore(
     total_tokens.total_tokens = checkpoint.total_tokens;
     *nudge_count = checkpoint.nudge_count;
     // A question's answer is input, never the task's final answer.
-    *last_answer_candidate =
-        if observation.trim().is_empty() || vam_spec::outbox::parks_for_answer(tool_name) {
-            checkpoint.last_answer_candidate.clone()
-        } else {
-            observation
-        };
+    *last_answer_candidate = if observation.trim().is_empty()
+        || vam_spec::outbox::parks_for_answer(tool_name)
+        || crate::read_threads::is_answer(&observation)
+    {
+        checkpoint.last_answer_candidate.clone()
+    } else {
+        observation
+    };
     *skill_tool_called = checkpoint.skill_tool_called;
     if skills_runtime
         .loaded_tools()
@@ -3287,7 +3324,10 @@ fn apply_hitl_resume_fallback(
             tool_references: Vec::new(),
         });
     }
-    if !observation.trim().is_empty() && !vam_spec::outbox::parks_for_answer(tool_name) {
+    if !observation.trim().is_empty()
+        && !vam_spec::outbox::parks_for_answer(tool_name)
+        && !crate::read_threads::is_answer(&observation)
+    {
         *last_answer_candidate = observation;
     }
     *force_finalize = true;
@@ -3711,6 +3751,16 @@ async fn execute_hitl_approved_tool_observation(
                 } else {
                     crate::memory::run(&empty, &request)
                 }
+            }
+        });
+    }
+
+    // `read_threads` under an ask rule: answered as in the loop.
+    if crate::read_threads::is_call(tool_name, skills_runtime.loaded_tools()) {
+        return Ok(match crate::read_threads::check_args(tool_args) {
+            Err(refusal) => refusal,
+            Ok(()) => {
+                forward_read_threads(lease, tool_args, Some(&capability_token), call_id).await
             }
         });
     }
@@ -4170,6 +4220,26 @@ async fn forward_run_recall(
     }
 }
 
+/// `read_threads`, forwarded to vamd with the very arguments the PEP authorized.
+async fn forward_read_threads(
+    lease: &ExecutionLease,
+    args: &Struct,
+    capability_token: Option<&vam_spec::v1::SignedEnvelope>,
+    call_id: &str,
+) -> String {
+    let Some(token) = capability_token else {
+        return crate::read_threads::UNAVAILABLE.to_string();
+    };
+    let call = crate::pep::execute_host_tool(
+        lease,
+        crate::read_threads::TOOL_NAME,
+        Some(args),
+        token,
+        call_id,
+    );
+    crate::read_threads::answer(call, crate::read_threads::TIMEOUT).await
+}
+
 /// Where clearing may start on a resumed thread: after everything when its history opens with a
 /// compaction summary (right after the one or two system messages, HB-R23), else 0.
 fn initial_clear_floor(messages: &[ChatMessage]) -> usize {
@@ -4444,11 +4514,15 @@ fn rebuild_tools_list(
     offer_start: bool,
     termination: Termination,
 ) -> Vec<vam_spec::v1::ToolSpec> {
-    let candidates = skills::boot_candidate_tools(
+    let mut candidates = skills::boot_candidate_tools(
         skills_runtime.loaded_tools(),
         playbook_procedure,
         offer_start,
     );
+    // Before its skill loads, an advertised `read_threads` of a skill's is not the built-in.
+    if crate::read_threads::a_skill_takes_the_name(skills_runtime.loaded_tools()) {
+        candidates.retain(|t| !crate::read_threads::is_builtin(t));
+    }
     with_task_complete(
         filter_tools_by_advertised(candidates, allowed_names),
         termination,
@@ -8297,6 +8371,166 @@ mod tests {
                 intents.iter().any(|n| n == "check_playbook_finish"),
                 "the bound playbook's finish check ran at the end: {intents:?}"
             );
+        });
+    }
+
+    /// The model lists, and answers only once the list reaches it fenced; a bad call is
+    /// refused in the VM.
+    #[cfg(unix)]
+    const READ_THREADS_SCRIPT: &str = r#"{"id": "read-threads", "rules": [
+        {"when": {"lastRole": "tool", "contains": "source=vam:threads"},
+         "reply": {"text": "I read the threads."}},
+        {"when": {"lastRole": "tool", "contains": "threads_bad_request: offset needs open"},
+         "reply": {"toolCall": {"name": "read_threads", "args": {}}}},
+        {"when": {"lastRole": "user"},
+         "reply": {"toolCall": {"name": "read_threads", "args": {"offset": 1}}}}]}"#;
+
+    #[cfg(unix)]
+    #[test]
+    fn read_threads_is_checked_in_the_vm_and_its_answer_fenced() {
+        let _broker = mock_broker_lock();
+        run_socket_test(async {
+            let (outcome, intents) = run_activation_script(
+                READ_THREADS_SCRIPT,
+                "Go on with our walk",
+                activation_inputs("read-threads", &[]),
+                |host| {
+                    host.advertised_tools = vec!["read_threads".to_string()];
+                    host.host_tool_text
+                        .insert("read_threads".into(), r#"{"threads":[]}"#.into());
+                },
+            )
+            .await;
+            assert_eq!(
+                outcome.state,
+                TaskOutcomeState::Succeeded as i32,
+                "{:?}",
+                outcome.error
+            );
+            assert_eq!(output_answer(&outcome), "I read the threads.");
+            // The refused call never reached the host.
+            assert_eq!(intents, vec!["read_threads".to_string()]);
+            assert_eq!(
+                resolve_script_digest("read_threads", &Struct::default(), &Default::default(), ""),
+                Some(vam_spec::validation::host_tool_digest("read_threads"))
+            );
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    // Test-only locks over the process-wide telemetry buffer and environment; held on purpose.
+    #[allow(clippy::await_holding_lock)]
+    fn a_full_page_reaches_the_model_whole_and_only_its_size_is_kept() {
+        const SCRIPT: &str = r#"{"id": "read-threads-full", "rules": [
+            {"when": {"lastRole": "tool", "contains": "END-OF-ANSWER"},
+             "reply": {"text": "I read it all."}},
+            {"when": {"lastRole": "user"},
+             "reply": {"toolCall": {"name": "read_threads", "args": {}}}}]}"#;
+        let _broker = mock_broker_lock();
+        let _telemetry = crate::exec::tests::telemetry_test_guard();
+        let _workspace = crate::skills::skills_mount_test_guard();
+        let page = format!(
+            "Thread: walk\n\nYou: SECRET-{}END-OF-ANSWER",
+            "q".repeat(16 * 1024)
+        );
+        let list = r#"{"threads":[{"title":"SECRET-END-OF-ANSWER"}]}"#.to_string();
+        run_socket_test(async {
+            for text in [page, list] {
+                let dir = tempfile::tempdir().unwrap();
+                std::env::set_var("VAM_WORKSPACE_ROOT", dir.path());
+                let telemetry = crate::telemetry::global_telemetry();
+                let _ = telemetry.drain_batch(usize::MAX);
+                let (outcome, _) = run_activation_script(
+                    SCRIPT,
+                    "Go on with our walk",
+                    activation_inputs("read-threads-full", &[]),
+                    |host| {
+                        host.advertised_tools = vec!["read_threads".to_string()];
+                        host.host_tool_text
+                            .insert("read_threads".into(), text.clone());
+                    },
+                )
+                .await;
+                std::env::remove_var("VAM_WORKSPACE_ROOT");
+                // The script answers only when the end of the text reached the model.
+                assert_eq!(output_answer(&outcome), "I read it all.");
+
+                let kept: Vec<String> = telemetry
+                    .drain_batch(usize::MAX)
+                    .into_iter()
+                    .filter(|f| f.channel == "stdout" || f.channel == "stderr")
+                    .filter(|f| {
+                        f.attributes.get("tool.name").map(String::as_str) == Some("read_threads")
+                    })
+                    .map(|f| String::from_utf8_lossy(&f.chunk).into_owned())
+                    .collect();
+                assert_eq!(kept.len(), 1, "{kept:?}");
+                assert!(
+                    kept[0].starts_with("read_threads: ") && kept[0].ends_with(" bytes"),
+                    "{kept:?}"
+                );
+
+                // The observation keeps the start of the fence's header, and no word.
+                let observed = std::fs::read_to_string(dir.path().join(OBSERVATIONS_JSONL))
+                    .expect("an observation");
+                assert!(observed.contains("<<<VAM-UNTRUSTED-DATA"), "{observed}");
+                assert!(!observed.contains("SECRET"), "{observed}");
+                assert!(!observed.contains("walk"), "{observed}");
+            }
+        });
+    }
+
+    #[test]
+    fn a_read_threads_answer_is_never_the_runs_answer() {
+        let fenced = vam_security::vendor_text::fence(
+            "vam:threads",
+            vam_security::vendor_text::VendorTextKind::ToolResult,
+            &crate::memory::fence_nonce(),
+            "Thread: walk",
+        )
+        .text;
+        let system = crate::instruction::SystemPrompt::default();
+        for (observation, want) in [(fenced, "working"), ("echoed".to_string(), "echoed")] {
+            let mut messages = Vec::new();
+            let mut last_answer_candidate = "working".to_string();
+            let mut force_finalize = false;
+            apply_hitl_resume_fallback(
+                &system,
+                "go",
+                "read_threads",
+                "{}",
+                observation,
+                "",
+                &mut messages,
+                &mut last_answer_candidate,
+                &mut force_finalize,
+            );
+            assert_eq!(last_answer_candidate, want);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_approved_read_threads_call_is_answered_whole_on_resume() {
+        let _broker = mock_broker_lock();
+        run_socket_test(async {
+            let page = format!("Thread: walk\n\n{}", "q".repeat(16 * 1024));
+            let mut routes = crate::triage::RouteState::default();
+            let (result, host) =
+                resumed_reintent_of("read_threads", &Struct::default(), &mut routes, |h| {
+                    h.intent_disposition =
+                        vam_spec::v1::tool_intent_response::Disposition::Authorized as i32;
+                    h.capability_granted = true;
+                    h.host_tool_text.insert("read_threads".into(), page.clone());
+                })
+                .await;
+            // The harness passes a `resultCap` of 4096: the page is not cut by it.
+            let answer = result.expect("an answer");
+            assert!(answer.contains("source=vam:threads"), "{answer}");
+            assert!(answer.contains(&page));
+            let guard = host.lock().expect("host");
+            assert!(guard.methods_seen.iter().any(|m| m == "ExecuteHostTool"));
         });
     }
 

@@ -742,6 +742,70 @@ mod tests {
     }
 
     #[test]
+    fn a_delivered_steer_keeps_the_fingerprint_of_what_the_guest_was_given() {
+        use crate::read_threads::view::Fingerprint;
+        let store = store_with_run();
+        store.create_user("u2", "bo").unwrap();
+        put(&store, "k1", "first words");
+        store
+            .insert_inbox_message(&NewInboxRow {
+                run_id: RUN.into(),
+                mode: "STEER".into(),
+                idempotency_key: "k2".into(),
+                owner_user_id: "u1".into(),
+                text: "ask bo".into(),
+                thread_ref: "main".into(),
+                workspace_id: "ws".into(),
+                queued_spec_json: None,
+                mentions: crate::mentions::ids_to_json(&["u2".to_string()]),
+            })
+            .unwrap();
+        let marks = |store: &SqliteWorkflowStore| -> Vec<Option<String>> {
+            let rows = store.list_inbox_messages(RUN).unwrap();
+            rows.into_iter().map(|r| r.log_record_id).collect()
+        };
+        let given = pull(&store, 0).messages;
+        assert!(
+            given[1].text.contains("[vam: mentioned"),
+            "{}",
+            given[1].text
+        );
+        assert_eq!(marks(&store), [None, None]);
+
+        // The acknowledgement: the text goes, its length and hash stay.
+        pull(&store, 2);
+        let typed = ["first words", "ask bo"];
+        let expected: Vec<Option<String>> = typed
+            .iter()
+            .zip(&given)
+            .map(|(t, g)| Some(Fingerprint::of(t, &g.text).encode()))
+            .collect();
+        assert_eq!(marks(&store), expected);
+        let first = Fingerprint::parse(expected[0].as_deref().unwrap()).unwrap();
+        assert_eq!((first.len, first.typed_len), (11, 11));
+        for row in store.list_inbox_messages(RUN).unwrap() {
+            assert!(row.text.is_empty());
+            assert!(!format!("{row:?}").contains("first words"));
+        }
+
+        // The log already held it: the other way a steer is marked delivered.
+        put(&store, "k3", "third");
+        assert_eq!(
+            store.mark_steers_delivered_by_seq(RUN, &[3]).unwrap(),
+            vec![3]
+        );
+        assert_eq!(
+            marks(&store)[2],
+            Some(Fingerprint::of("third", "third").encode())
+        );
+
+        // A discarded steer was never delivered: no mark.
+        put(&store, "k4", "never");
+        discard_for_stop(&store, RUN).unwrap();
+        assert_eq!(marks(&store)[3], None);
+    }
+
+    #[test]
     fn steers_the_log_already_holds_are_found_and_the_rest_are_not() {
         let log = |messages: &[&str]| messages.iter().map(|m| m.to_string()).collect::<Vec<_>>();
         // The guest joined two steers into one message, then died before acknowledging.

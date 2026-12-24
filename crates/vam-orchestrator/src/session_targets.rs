@@ -54,6 +54,8 @@ const PLAYBOOK_CONTROL_TOOLS: &[&str] = &[
     // `builtin:request_decline` (each offered on its own exact `ask` rule).
     crate::request_reply::REPLY_TOOL,
     crate::request_reply::DECLINE_TOOL,
+    // Read-only, kept by default like the outbox tools (ET-R7): `builtin:read_threads`.
+    crate::read_threads::TOOL,
 ];
 
 /// Where a session tool comes from.
@@ -300,7 +302,8 @@ pub fn targets_for_agent(
                 if classified.kind == SourceKind::Builtin
                     && (vam_spec::outbox::is_outbox_tool(&entry.tool_name)
                         || entry.tool_name == vam_spec::triage::CHOOSE_ROUTE_TOOL
-                        || entry.tool_name == crate::gap_notes::NOTE_GAP_TOOL)
+                        || entry.tool_name == crate::gap_notes::NOTE_GAP_TOOL
+                        || entry.tool_name == crate::read_threads::TOOL)
                     && classified.target.to_string() == format!("builtin:{}", entry.tool_name)
                 {
                     keep_outbox_tool(&mut scoped, permissions, &classified.target, provenance);
@@ -383,7 +386,8 @@ const DELEGATE_OPT_IN_RULE: &str = "opt-in tool (needs an explicit allow or ask 
 const ASK_PERSON_OPT_IN_RULE: &str = "opt-in tool (needs an explicit ask rule)";
 const OUTBOX_DEFAULT_RULE: &str = "conversation tool (host default)";
 
-/// `choose_route` (triage TR1) is kept the same way. `post_message` and `show` stay with an agent that never named them (AR-3.9, Q10),
+/// `choose_route` (triage TR1), `note_gap` and `read_threads` (ET-R7) are kept the same way.
+/// `post_message` and `show` stay with an agent that never named them (AR-3.9, Q10),
 /// as `start_playbook` does through its overlay. The platform policy forbids any tool
 /// whose agent decision is `deny`, and a default deny sets that, so the overlay alone
 /// cannot keep them: the agent decision becomes `allow` here unless the agent has a
@@ -1095,6 +1099,66 @@ mod tests {
         }];
         let (rows, _) = targets_for_agent(Some(&permissions), &draft(), &cat, &[]);
         assert_eq!(by_name(&rows, "note_gap").agent_rule, ScopeRule::Deny);
+    }
+
+    #[test]
+    fn read_threads_is_kept_by_default_and_a_naming_rule_wins() {
+        let cat = [crate::read_threads::catalog_entry()];
+        let ask_by_default = AgentPermissions {
+            tools: Some(ToolPermissions {
+                default: ToolDefault::Ask as i32,
+                rules: vec![],
+            }),
+            ..Default::default()
+        };
+        let with_rule = |target: &str, decision: PermissionDecision| {
+            let mut permissions = deny_by_default();
+            permissions.tools.as_mut().unwrap().rules = vec![PermissionRule {
+                target: target.to_string(),
+                decision: decision as i32,
+            }];
+            permissions
+        };
+        // No rule names it: allowed, so it asks no card.
+        for permissions in [deny_by_default(), ask_by_default, defaults()] {
+            let (rows, skipped) = targets_for_agent(Some(&permissions), &draft(), &cat, &[]);
+            assert!(skipped.is_empty(), "{skipped:?}");
+            let row = by_name(&rows, "read_threads");
+            assert_eq!(row.target, "builtin:read_threads");
+            assert_eq!(row.source_kind, SourceKind::Builtin);
+            assert_eq!(row.agent_rule, ScopeRule::Allow);
+        }
+        // A rule that names it wins.
+        for (decision, want) in [
+            (PermissionDecision::Deny, ScopeRule::Deny),
+            (PermissionDecision::Ask, ScopeRule::Ask),
+            (PermissionDecision::Allow, ScopeRule::Allow),
+        ] {
+            let permissions = with_rule("builtin:read_threads", decision);
+            let (rows, _) = targets_for_agent(Some(&permissions), &draft(), &cat, &[]);
+            assert_eq!(by_name(&rows, "read_threads").agent_rule, want);
+        }
+        // So does a block of the organisation or of the source: the default stays out of both.
+        let target = Target::parse("builtin:read_threads").unwrap();
+        let org = vam_security::OrgRule::deny("no thread reading", "org");
+        let source = SourceRule::ask("askTools", "a source");
+        let query = ToolQuery {
+            name: "read_threads",
+            target: &target,
+            side_effect: Some(SideEffectClass::ReadOnly),
+            source: Some(&source),
+            org: Some(&org),
+        };
+        let permissions = deny_by_default();
+        let mut scoped = resolve_tool(&permissions, "agent draft", query).unwrap();
+        keep_outbox_tool(&mut scoped, &permissions, &target, &draft());
+        assert_eq!(scoped.agent.decision, ScopeRule::Allow);
+        assert_eq!(scoped.org.decision, ScopeRule::Deny);
+        assert_eq!(scoped.source.decision, ScopeRule::Ask);
+        // A skill's tool of that name gets no default.
+        let skill = [entry("read_threads", "bun", "notes", 1, false)];
+        let (rows, _) = targets_for_agent(Some(&deny_by_default()), &draft(), &skill, &[]);
+        assert_eq!(by_name(&rows, "read_threads").agent_rule, ScopeRule::Deny);
     }
 
     #[test]

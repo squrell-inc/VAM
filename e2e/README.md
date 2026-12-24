@@ -429,6 +429,8 @@ are in `e2e/world/`. Copy `agent-workspaces-are-isolated.yaml`.
 - Mock rules also read what the request offers: `offersTool: <name>` holds when the request's tool
   list has a tool of that name, and `systemContains: <text>` when a system message contains the text.
   Use both to show that a tool and its prompt section are present for one agent and absent for another.
+- `systemAt: { index, contains, lacks }` holds when the system message at that position (from 0) holds every
+  `contains` text and none of the `lacks` texts.
 - An `agent` piece with `copies: n` (1 to 50, no `fixedUrn`) makes `n` agents from its body, named
   `<name>-1` to `<name>-<n>` and released like the piece. `{{urn:<piece>}}` is the first copy's URN. Use
   it to fill the catalog with usable agents beside the ones a scenario names.

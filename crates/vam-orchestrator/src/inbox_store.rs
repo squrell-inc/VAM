@@ -110,6 +110,8 @@ pub struct InboxRow {
     pub state: String,
     pub created_at: i64,
     pub delivered_at: Option<i64>,
+    /// Of a delivered steer: the fingerprint of the delivered text
+    /// ([`crate::read_threads::view::Fingerprint`]), never the text.
     pub log_record_id: Option<String>,
     pub started_run_id: Option<String>,
     /// The tagged user ids as a JSON array, None for none.
@@ -685,17 +687,23 @@ impl SqliteWorkflowStore {
             .connection
             .lock()
             .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        let transaction = connection.unchecked_transaction()?;
         let mut done = Vec::new();
         for seq in seqs {
-            let changed = connection.execute(
-                "UPDATE run_inbox SET state = 'delivered', text = '', delivered_at = ?3
-                 WHERE run_id = ?1 AND seq = ?2 AND mode = 'STEER' AND state = 'pending'",
-                params![run_id, seq, crate::catalog::unix_timestamp()],
-            )?;
-            if changed > 0 {
+            let row: Option<(String, Option<String>)> = transaction
+                .query_row(
+                    "SELECT text, mentions FROM run_inbox
+                     WHERE run_id = ?1 AND seq = ?2 AND mode = 'STEER' AND state = 'pending'",
+                    params![run_id, seq],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            if let Some((text, mentions)) = row {
+                mark_delivered_on(&transaction, run_id, *seq, &text, mentions.as_deref())?;
                 done.push(*seq);
             }
         }
+        transaction.commit()?;
         Ok(done)
     }
 
@@ -904,28 +912,37 @@ impl SqliteWorkflowStore {
             .connection
             .lock()
             .map_err(|_| OrchestratorError::StorageUnavailable)?;
-        let mut statement = connection.prepare(
-            "SELECT seq, text, owner_user_id, created_at FROM run_inbox
+        // All of them or none: a steer is never left half handed over.
+        let transaction = connection.unchecked_transaction()?;
+        let mut statement = transaction.prepare(
+            "SELECT seq, text, owner_user_id, created_at, mentions FROM run_inbox
              WHERE run_id = ?1 AND mode = 'STEER' AND state = 'pending' AND seq <= ?2
              ORDER BY seq",
         )?;
-        let steers = statement
+        let rows = statement
             .query_map(params![run_id, up_to_seq], |r| {
-                Ok(DeliveredSteer {
+                let steer = DeliveredSteer {
                     seq: r.get(0)?,
                     text: r.get(1)?,
                     owner_user_id: r.get(2)?,
                     received_at: r.get(3)?,
-                })
+                };
+                Ok((steer, r.get::<_, Option<String>>(4)?))
             })?
             .collect::<Result<Vec<_>, _>>()?;
-        if !steers.is_empty() {
-            connection.execute(
-                "UPDATE run_inbox SET state = 'delivered', text = '', delivered_at = ?3
-                 WHERE run_id = ?1 AND mode = 'STEER' AND state = 'pending' AND seq <= ?2",
-                params![run_id, up_to_seq, crate::catalog::unix_timestamp()],
+        let mut steers = Vec::new();
+        for (steer, mentions) in rows {
+            mark_delivered_on(
+                &transaction,
+                run_id,
+                steer.seq,
+                &steer.text,
+                mentions.as_deref(),
             )?;
+            steers.push(steer);
         }
+        drop(statement);
+        transaction.commit()?;
         Ok(steers)
     }
 
@@ -958,6 +975,28 @@ impl SqliteWorkflowStore {
         let rows = statement.query_map(params![workspace_id], read_row)?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
+}
+
+/// Marks one pending steer delivered: clears its text (decision 23) and keeps the fingerprint
+/// of what the guest was given in `log_record_id`, by which `read_threads` later knows the
+/// person's own message in the thread log (ET-R15).
+fn mark_delivered_on(
+    connection: &Connection,
+    run_id: &str,
+    seq: i64,
+    text: &str,
+    mentions: Option<&str>,
+) -> Result<(), OrchestratorError> {
+    let ids = crate::mentions::ids_from_json(mentions);
+    let delivered = crate::mentions::delivered_text_on(connection, text, &ids);
+    let fingerprint = crate::read_threads::view::Fingerprint::of(text, &delivered).encode();
+    connection.execute(
+        "UPDATE run_inbox SET state = 'delivered', text = '', delivered_at = ?3,
+             log_record_id = ?4
+         WHERE run_id = ?1 AND seq = ?2 AND mode = 'STEER' AND state = 'pending'",
+        params![run_id, seq, crate::catalog::unix_timestamp(), fingerprint],
+    )?;
+    Ok(())
 }
 
 /// [`SqliteWorkflowStore::fail_queued_run`] inside the caller's transaction.
@@ -1185,6 +1224,31 @@ mod tests {
         assert!(rows[0].text.is_empty() && rows[0].delivered_at.is_some());
         assert_eq!(rows[2].state, STATE_PENDING);
         assert_eq!(rows[2].text, "hello");
+    }
+
+    #[test]
+    fn a_delivery_that_fails_partway_marks_nothing() {
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        for k in ["a", "b"] {
+            store
+                .insert_inbox_message(&new("r1", k, "STEER", "main"))
+                .unwrap();
+        }
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER fail_second BEFORE UPDATE ON run_inbox WHEN OLD.seq = 2
+                 BEGIN SELECT RAISE(ABORT, 'no'); END;",
+            )
+            .unwrap();
+        assert!(store.mark_steers_delivered_with_text("r1", 2).is_err());
+        assert!(store.mark_steers_delivered_by_seq("r1", &[1, 2]).is_err());
+        let rows = store.list_inbox_messages("r1").unwrap();
+        assert!(rows
+            .iter()
+            .all(|r| r.state == STATE_PENDING && r.text == "hello"));
     }
 
     fn live_run(store: &SqliteWorkflowStore, run: &str) {

@@ -1318,7 +1318,7 @@ fn nproc_limit(max_procs: u64) -> Option<libc::rlimit> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #[test]
     fn a_vm_guest_without_landlock_refuses_the_command() {
         // Default build, uid 0, no Landlock: refuse. A kernel with Landlock runs it.
@@ -1357,7 +1357,7 @@ mod tests {
 
     /// Serializes the tests that drain the process-wide telemetry buffer, so
     /// one test's drain cannot take another test's frames mid-check.
-    fn telemetry_test_guard() -> std::sync::MutexGuard<'static, ()> {
+    pub(crate) fn telemetry_test_guard() -> std::sync::MutexGuard<'static, ()> {
         static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
         LOCK.get_or_init(|| std::sync::Mutex::new(()))
             .lock()

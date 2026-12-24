@@ -3485,9 +3485,9 @@ async fn finalize_run_session(
         let answer = if outcome.succeeded || !outcome.answer.is_empty() {
             outcome.answer.as_str()
         } else if stopped {
-            "(the task was stopped)"
+            TURN_STOPPED_ANSWER
         } else {
-            "(the task did not finish)"
+            TURN_UNFINISHED_ANSWER
         };
         let turn_workspace = end_summary
             .as_ref()
@@ -3842,6 +3842,10 @@ fn prepare_thread_context(
         runs,
     })
 }
+
+/// The saved timeline's answer of a task that gave none: vamd's words, not the agent's.
+pub(crate) const TURN_STOPPED_ANSWER: &str = "(the task was stopped)";
+pub(crate) const TURN_UNFINISHED_ANSWER: &str = "(the task did not finish)";
 
 /// Input keys only the host may set; a caller's copy is removed.
 const RESERVED_CONTEXT_INPUTS: [&str; 2] = [
