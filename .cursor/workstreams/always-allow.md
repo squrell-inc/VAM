@@ -419,7 +419,7 @@ Paths are under `crates/vam-orchestrator/src/` unless they say otherwise. Lines 
   Accept: `always-allow-and-always-deny-are-remembered` stays green with no edit.
   `Decide: NOW — proof 3, cost 2, line security floor`
 
-- [ ] **AA-2.5 The press** (R200 R201 R202 R203 R206 R208 R209 R212). `proto/vam/v1/hitl.proto:59` gets `REMEMBER_THIS_RUN = 3`;
+- [x] **AA-2.5 The press** (R200 R201 R202 R203 R206 R208 R209 R212). `proto/vam/v1/hitl.proto:59` gets `REMEMBER_THIS_RUN = 3`;
   `api/mod.rs:2038-2070`; `api/decide.rs:125-215` (a draft run also goes this way and never calls `plan_remember`);
   `workflow.rs:1577-2001`: row, decision and button in one transaction, the button stored as the word `this_run`. The
   call's older grants are deleted as for "Always". No session grant is written; a one-call pass only in the two
@@ -434,7 +434,7 @@ Paths are under `crates/vam-orchestrator/src/` unless they say otherwise. Lines 
   `this_run_press_leaves_the_draft_unchanged`.
   `Decide: NOW — proof 3, cost 3, line security floor`
 
-- [ ] **AA-2.6 Receipt of the press** (R222). `receipt.rs:640-654` (`approved-for-run`) and the match of the waiting call
+- [x] **AA-2.6 Receipt of the press** (R222). `receipt.rs:640-654` (`approved-for-run`) and the match of the waiting call
   (`:733-757`), which today knows only "Always". Turn the four this-run scenarios to `active`.
   Tests: `this_run_receipt_survives_the_cleanup`.
   `Decide: NOW — proof 2, cost 1, line launch proof`
@@ -514,7 +514,7 @@ One after another, each on the lane tip. A wave that fails twice stops and comes
 |---|---|---|---|---|---|---|---|
 | 0 | 2.1 | none (pending, red for the right reason) | Sonnet 5.5 low | 50 min | | L0 | [x] |
 | 1 | 2.2 2.3 2.4 | unit tests only | Sonnet 5.5 high: security boundary | 100 min | 0, questions 1 5 6 | L1 | [x] |
-| 2 | 2.5 2.6 | the four this-run scenarios | Sonnet 5.5 high: security boundary, one-step save under races | 95 min | 1, questions 3 4 7 | L2 | [ ] |
+| 2 | 2.5 2.6 | the four this-run scenarios | Sonnet 5.5 high: security boundary, one-step save under races | 95 min | 1, questions 3 4 7 | L2 | [x] |
 | 3 | 2.7 2.8 2.9 | unit tests only | Sonnet 5.5 high: security boundary, one pass under concurrency | 110 min | 2, questions 2 8 | L3 | [ ] |
 | 4 | 2.10 2.11 2.12 | `an-ask-every-time-tool-asks-for-each-call`, stay-green list | Sonnet 5.5 medium: opens the value, API docs and SDK | 80 min | 3 | L4 | [ ] |
 
@@ -572,6 +572,11 @@ must be rebuilt at release (the lane needs that already, for AA4).
 6. A draft run in a place that cannot hold a choice? Default: once only, with the reason "could not check", as on released runs.
 7. "Allow once" on another card while a this-run choice stands? Default: a one-call pass, so nothing outlives a pause (R209).
 8. The node stops after the pass is taken but before the call is recorded as sent? Default: it asks again. Safe; a known limit.
+
+**Known from the wave 2 review (low, left as they are):**
+- Two cards open in one run; an answer to the first moves the run to a new session; then the second is answered. Its
+  one-call pass stays with the old session, so the call asks or is refused again. "Allow once" does the same today.
+- If the waiting call never runs, a later identical call joins its receipt line, as with "Always allow".
 
 **Team checklist, AA2**
 
