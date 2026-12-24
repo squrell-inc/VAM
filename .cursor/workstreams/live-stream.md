@@ -81,7 +81,7 @@ Rules: ids, files and fixtures hold no plan numbers. Build waves only remove `pe
 
 **W0: scenarios and test tools**
 
-- [ ] `LS-1.0` **Scenarios, `stream-text`, mock pieces** (test side of R1-R3, R5-R7, R9, R12, R15, R16).
+- [x] `LS-1.0` **Scenarios, `stream-text`, mock pieces** (test side of R1-R3, R5-R7, R9, R12, R15, R16).
   - Mock: `crates/vam-inference/src/mock_script.rs` (`stream_pieces` ~:1163, `validate_rule` ~:592) and
     `provider.rs:337 stream_plan`. Today `delayMs` cuts the text in 4 equal pieces [V], so a cut inside a secret cannot be
     chosen. Add `pieces: [..]`: replaces `text` (not with `text` or `fillerBytes`), pause = `delayMs` / count after each piece,
@@ -178,7 +178,7 @@ Rules: ids, files and fixtures hold no plan numbers. Build waves only remove `pe
 
 | Wave | Items | Turns green | Repo | Model | Budget | Depends on | CI: (none; local checks) | Status | PR |
 |---|---|---|---|---|---|---|---|---|---|
-| W0 | LS-1.0 | none (seven pending, red for the right reason) | VAM | Sonnet low | 75 min | none | A; B with the seven; C with `-p vam-inference -p vam-e2e` | [ ] | |
+| W0 | LS-1.0 | none (seven pending, red for the right reason) | VAM | Sonnet low | 75 min | none | A; B with the seven; C with `-p vam-inference -p vam-e2e` | [x] | #521 |
 | W1 | LS-1.1 to 1.4 | none (unit tests) | VAM | Sonnet **high**: secret boundary, exact equality under any cut | 120 min | W0 | A; B with the four guards; C with `-p vam-security -p vam-orchestrator` | [ ] | |
 | W2 | LS-1.5 to 1.8 | all seven | VAM | Sonnet **high**: decides whose text may be sent; ordering and concurrency | 120 min | W1 | A; B with the seven and the four guards; C with `-p vam-inference -p vam-orchestrator`; D | [ ] | |
 
@@ -262,3 +262,4 @@ wave PRs stay drafts until #504; docs and SDK types in W2.
 ## Progress log
 
 - 2026-12-24: LS1 plan drafted against `02f5007` and approved; nothing built.
+- 2026-12-24: W0 merged (#521): seven scenarios red at `stream-text`, 0 green, 0 fix cycles; three review fixes (order scenario pieces, `absent` across a reset, a panic in a report).
