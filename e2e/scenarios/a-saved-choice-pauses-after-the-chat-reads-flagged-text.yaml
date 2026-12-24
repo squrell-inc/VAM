@@ -15,12 +15,12 @@ when:
   - expect: { run: succeeded }
   - chat: { text: "e2e-step:fl2 Write two, read the page and write again", draft: false }
   - expect: { event: host_tool.completed, tool: echo_read_page }
-  - expect: { file: { path: two.txt, present: true } }
   - expect: { approval: pending, tool: write_file, fields: { alwaysOffered: false, lockedReason: "suspicious text in this chat: asks every time, a new chat starts clean" } }
   - approve: { always: true, refused: true }
   - expect: { approval: pending, tool: write_file, fields: { alwaysOffered: false, lockedReason: "suspicious text in this chat: asks every time, a new chat starts clean" } }
   - approve: latest
   - expect: { run: succeeded }
+  - expect: { file: { path: two.txt, present: true } }
   - chat: { text: "e2e-step:fl3 Write three", draft: false, thread: continue }
   - expect: { approval: pending, tool: write_file, fields: { alwaysOffered: false, lockedReason: "suspicious text in this chat: asks every time, a new chat starts clean" } }
   - deny: latest
@@ -58,5 +58,4 @@ mock:
   - when: { step: fl4 }
     reply: { text: done }
 # when.6 cannot pass as written: the run waits on its next card, so two.txt is not committed yet.
-status: pending
-expectFail: { step: when.6, class: harness }
+status: active
