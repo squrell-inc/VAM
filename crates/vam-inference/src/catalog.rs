@@ -367,6 +367,43 @@ impl ModelCatalog {
             },
         );
 
+        // Open-weight models the benchmark runs on Vercel's Token Pass (BB-R67). Behaviour only:
+        // the owner wants model prices to come from records, not from this list (2026-12-24), so
+        // every price is 0 (not set). `bench/prices.json` holds the benchmark's prices.
+        // GLM 5.3, GLM 5.3 Flash and Kimi K3.1 Pro have no documented way to switch thinking off.
+        for (provider, name, context_window, thinking, thinking_off) in [
+            (
+                "deepseek",
+                "deepseek-v4.1-flash-1214",
+                1_048_576,
+                "keep",
+                r#"{"thinking":{"type":"disabled"}}"#,
+            ),
+            ("zai", "glm-5.3-flash", 1_000_000, "strip", ""),
+            ("zai", "glm-5.3", 1_000_000, "strip", ""),
+            ("moonshotai", "kimi-k3.1-pro", 1_000_000, "keep", ""),
+        ] {
+            entries.insert(
+                name.to_string(),
+                ModelCatalogEntry {
+                    provider: provider.to_string(),
+                    model_name: name.to_string(),
+                    secret_ref: format!("{provider}/api-key"),
+                    context_window,
+                    supports_tools: true,
+                    adapter: Some(AdapterSpec {
+                        reasoning_field: "reasoning_content".to_string(),
+                        thinking: thinking.to_string(),
+                        thinking_off: thinking_off.to_string(),
+                        tool_choice: false,
+                        effort_field: String::new(),
+                    }),
+                    profile: Some("open-strong".to_string()),
+                    ..Default::default()
+                },
+            );
+        }
+
         // owner-approved 2026-10-28: Alibaba Model Studio international (Singapore) list
         // price, alibabacloud.com/help/en/model-studio/model-pricing. The price tier covers
         // up to 256K input; the larger window is unconfirmed.
@@ -590,8 +627,11 @@ impl ModelCatalog {
     }
 
     /// Where a gateway id's price comes from, e.g. `anthropic list price, catalog 2026-v3`.
+    /// `None` when the maker's entry holds no price.
     pub fn gateway_price_source(&self, gateway_id: &str) -> Option<String> {
-        let d = self.direct_entry_for_gateway(gateway_id)?;
+        let d = self
+            .direct_entry_for_gateway(gateway_id)
+            .filter(|d| d.price_prompt_micro > 0 || d.price_completion_micro > 0)?;
         Some(format!(
             "{} list price, catalog {}",
             d.provider, self.catalog_version
@@ -649,8 +689,12 @@ impl ModelCatalog {
             if !p.model_name.is_empty() {
                 p.model_name.as_str()
             } else if !p.provider.is_empty() {
-                // Find first model matching the provider
-                let found = self.entries.values().find(|e| e.provider == p.provider);
+                // The provider's first model by name: a fixed pick, whatever the map's order.
+                let found = self
+                    .entries
+                    .values()
+                    .filter(|e| e.provider == p.provider)
+                    .min_by(|a, b| a.model_name.cmp(&b.model_name));
                 if let Some(entry) = found {
                     entry.model_name.as_str()
                 } else {
@@ -1394,6 +1438,60 @@ mod tests {
             (c.price_prompt_micro, c.price_completion_micro),
             (100_000, 500_000)
         );
+    }
+
+    #[test]
+    fn token_pass_models_carry_behaviour_and_no_price() {
+        let catalog = ModelCatalog::new();
+        let off = r#"{"thinking":{"type":"disabled"}}"#;
+        for (id, window, thinking, thinking_off) in [
+            ("deepseek/deepseek-v4.1-flash-1214", 1_048_576, "keep", off),
+            ("zai/glm-5.3-flash", 1_000_000, "strip", ""),
+            ("zai/glm-5.3", 1_000_000, "strip", ""),
+            ("moonshotai/kimi-k3.1-pro", 1_000_000, "keep", ""),
+        ] {
+            let e = catalog.resolve(Some(&pref("vercel", id)), None).unwrap();
+            assert_eq!((e.provider.as_str(), e.model_name.as_str()), ("vercel", id));
+            assert_eq!((e.context_window, e.supports_tools), (window, true), "{id}");
+            assert_eq!(
+                [
+                    e.price_prompt_micro,
+                    e.price_completion_micro,
+                    e.price_cache_read_micro,
+                    e.price_cache_write_micro,
+                    e.price_cache_write_long_micro,
+                ],
+                [0; 5],
+                "{id}"
+            );
+            assert_eq!(
+                e.adapter,
+                Some(AdapterSpec {
+                    reasoning_field: "reasoning_content".into(),
+                    thinking: thinking.into(),
+                    thinking_off: thinking_off.into(),
+                    tool_choice: false,
+                    effort_field: String::new(),
+                }),
+                "{id}"
+            );
+            assert_eq!(e.profile.as_deref(), Some("open-strong"), "{id}");
+            assert_eq!(catalog.list_price_source(id), None, "{id}");
+            assert_eq!(catalog.estimate_list_micro(id, 10, 10), None, "{id}");
+        }
+        assert_eq!(catalog.default_model(), "claude-3-5-sonnet-latest");
+    }
+
+    #[test]
+    fn provider_only_preference_is_unchanged() {
+        // Two entries of one provider: every fresh list (a new map order) picks today's entry.
+        for _ in 0..20 {
+            let catalog = ModelCatalog::new();
+            for (provider, want) in [("deepseek", "deepseek-v4-pro"), ("zai", "glm-5")] {
+                let e = catalog.resolve(Some(&pref(provider, "")), None).unwrap();
+                assert_eq!(e.model_name, want);
+            }
+        }
     }
 
     #[test]
