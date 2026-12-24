@@ -1169,6 +1169,48 @@ fn long_slack_text_keeps_every_option_name() {
     }
 }
 
+/// One letter per kind of text, used nowhere else in the block, so its count says how much is left.
+#[test]
+fn slack_text_is_cut_in_order() {
+    let order = [
+        ('\u{e7}', 800),  // background
+        ('\u{fe}', 1000), // points
+        ('\u{f0}', 240),  // good and bad points
+        ('\u{f8}', 400),  // details
+        ('\u{e6}', 200),  // the reason
+    ];
+    let fill = |i: usize, n: usize| order[i].0.to_string().repeat(n);
+    let mut cut_somewhere = [false; 5];
+    for question in (1..=2000).step_by(25) {
+        let r = question_rendering(json!({
+            "question": "\u{df}".repeat(question),
+            "context": fill(0, 800),
+            "points": vec![fill(1, 200); 5],
+            "options": [
+                {"label": "1", "detail": fill(3, 200), "good": fill(2, 120)},
+                {"label": "2", "detail": fill(3, 200), "bad": fill(2, 120)}
+            ],
+            "recommended": "1",
+            "recommendedReason": fill(4, 200)
+        }));
+        let text = r.agent_text.unwrap().text;
+        let left: Vec<usize> = order
+            .iter()
+            .map(|(c, _)| text.matches(*c).count())
+            .collect();
+        for i in 0..order.len() {
+            if left[i] < order[i].1 {
+                cut_somewhere[i] = true;
+                assert!(left[..i].iter().all(|n| *n == 0), "{question}: {left:?}");
+            }
+        }
+        if text.matches('\u{df}').count() < question {
+            assert!(left.iter().all(|n| *n == 0), "{question}: {left:?}");
+        }
+    }
+    assert_eq!(cut_somewhere, [true; 5]);
+}
+
 #[test]
 fn native_means_every_primitive_in_the_set_and_only_submit_actions() {
     let ok = json!({"nodes": {"a": {"type": "Stack"}, "b": {"type": "Button", "props": {"action": {"event": "submit"}}}}});

@@ -442,8 +442,8 @@ Must stay green in every wave: `question-waits-for-an-answer-and-resumes`,
 
 | Wave | Items | Turns green | Repo | Model | Budget | Depends on | Local checks (no CI) | Status | PR |
 |---|---|---|---|---|---|---|---|---|---|
-| W0 | AA-4.0 | none (six pending, red for the right reason) | VAM | Sonnet 5.5 low | 45 min | none | A; `scripts/e2e/run.sh --scenarios <the six>`; the four guards | [x] | the PR titled "AA-4 W0" |
-| W1 | AA-4.1 to 4.3 | the two options scenarios | VAM | Sonnet 5.5 medium | 90 min | W0 | A; B; C with `-p vam-spec -p vam-runtime -p vam-orchestrator -p vam-notify` | [ ] | |
+| W0 | AA-4.0 | none (six pending, red for the right reason) | VAM | Sonnet 5.5 low | 45 min | none | A; `scripts/e2e/run.sh --scenarios <the six>`; the four guards | [x] | #505 |
+| W1 | AA-4.1 to 4.3 | the two options scenarios | VAM | Sonnet 5.5 medium | 90 min | W0 | A; B; C with `-p vam-spec -p vam-runtime -p vam-orchestrator -p vam-notify` | [x] | "AA-4 W1" |
 | W2 | AA-4.4 to 4.8 | the four skip scenarios | VAM | Sonnet 5.5 medium | 90 min | W1 | A; B; C with `-p vam-runtime -p vam-orchestrator -p vam-cli`; D | [ ] | |
 | W3 | AA-4.9 to 4.12 | none (vitest) | app | Sonnet 5.5 low | 90 min | W1 merged | E | [ ] | |
 
@@ -548,3 +548,4 @@ Default in each case: build as written here; no spec edit unless the owner wants
 |---|---|---|
 | 2026-12-24 | AA1 | Tracker opened, plan drafted and approved |
 | 2026-12-24 | AA4 | Plan approved; W0: 0 green, 6 red as expected (4 new, 2 changed), 4 guards green; 0 fix cycles; 11 min |
+| 2026-12-24 | AA4 | W1: card fields, agent text, Slack; 2 scenarios green, 4 still red for W2; 8,025 workspace tests pass; review: all met, one cut-order test added; 57 min |
