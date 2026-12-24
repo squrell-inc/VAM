@@ -21,4 +21,4 @@ guards:
   - vam:crates/vam-orchestrator/src/api/voice.rs
   - vam:crates/vam-orchestrator/src/voice_use.rs
   - vam:crates/vam-orchestrator/src/model_usage.rs
-status: pending
+status: active

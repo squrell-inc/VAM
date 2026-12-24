@@ -300,6 +300,8 @@ message ModelUsageRow {
   int64 completion_tokens = 6;
   // Micro-USD: the broker's per-call estimate.
   int64 cost_micro = 7;
+  // Seconds of sound sent to a voice model.
+  int64 audio_seconds = 8;
 }
 
 message ModelUsageTotals {
@@ -307,6 +309,7 @@ message ModelUsageTotals {
   int64 prompt_tokens = 2;
   int64 completion_tokens = 3;
   int64 cost_micro = 4;
+  int64 audio_seconds = 5;
 }
 
 // Usage by the UTC day each run first called the model, `from` to `to` inclusive.
@@ -375,6 +378,48 @@ message PutNodeModelRequest {
   optional bool enabled = 11;
   // PUT replaces the record: left out means none.
   repeated UnitPrice unit_prices = 12;
+}
+
+// `GET /v1/node/voice`: the voice setting and whether the caller can use it now.
+message NodeVoice {
+  bool enabled = 1;
+  // Record id of the model that hears; empty for none.
+  string hear_model = 2;
+  // `recording`.
+  string hear_as = 3;
+  // Record id of the model that fixes the words; empty for no fixing.
+  string fix_model = 4;
+  bool ready = 5;
+  // Why voice is not ready, as a sentence a person can read; empty when it is.
+  string problem = 6;
+  int32 max_seconds = 7;
+  // Only for a caller who may change the setting.
+  VoiceTotals last_30_days = 8;
+}
+
+// Voice calls that were answered.
+message VoiceTotals {
+  int64 seconds = 1;
+  // Micro-USD.
+  int64 cost_micro = 2;
+}
+
+// `PUT /v1/node/voice` replaces the whole setting. A model left out is empty.
+message PutNodeVoiceRequest {
+  // Required.
+  optional bool enabled = 1;
+  string hear_model = 2;
+  // Required.
+  string hear_as = 3;
+  string fix_model = 4;
+}
+
+// The answer of `POST /v1/voice/transcribe`.
+message VoiceTranscript {
+  // Empty when nothing was said.
+  string text = 1;
+  // Seconds of sound, rounded up.
+  int32 seconds = 2;
 }
 
 message HealthResponse {

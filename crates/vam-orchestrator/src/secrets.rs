@@ -571,6 +571,20 @@ impl SecretsVault {
         }
     }
 
+    /// Whether [`Self::decrypt_secret_for_caller`] would find a row: the caller's own, else the
+    /// organization's. Nothing is decrypted and the row does not count as used.
+    pub fn has_secret_for_caller(
+        &self,
+        caller_user_id: &str,
+        binding_id: &str,
+    ) -> Result<bool, OrchestratorError> {
+        match self.locate_for_caller(caller_user_id, binding_id) {
+            Ok(_) => Ok(true),
+            Err(OrchestratorError::NotFound(_)) => Ok(false),
+            Err(err) => Err(err),
+        }
+    }
+
     /// Decrypt `binding_id` for an HSP broker call made by `caller_user_id`
     /// (user row first, then org, like [`Self::decrypt_secret_for_caller`]),
     /// but only when the broker may hold it:

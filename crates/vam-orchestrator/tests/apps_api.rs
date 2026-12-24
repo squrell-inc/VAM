@@ -618,6 +618,10 @@ async fn an_app_key_reads_its_own_app_and_is_refused_everywhere_else() {
         // SL-R26: nor are the node's sharing routes.
         ("GET", "/v1/node/sharing".into()),
         ("PUT", "/v1/node/sharing".into()),
+        // VI-R8: nor are the voice routes.
+        ("GET", "/v1/node/voice".into()),
+        ("PUT", "/v1/node/voice".into()),
+        ("POST", "/v1/voice/transcribe".into()),
         // DB-R2 to DB-R14: no allowlist row, so every pin route is refused by default.
         ("GET", "/v1/pins".into()),
         ("POST", "/v1/pins".into()),

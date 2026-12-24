@@ -1,0 +1,562 @@
+//! A recording to a voice model, and its words back (`design/voice-input.md`, VI-R13, VI-R14).
+//!
+//! A recording is sent **once**: nothing here retries, follows a redirect or reuses a connection,
+//! because a second send is a second bill. What the provider writes in an error never leaves this
+//! file; a failure is one of a few kinds with a fixed sentence.
+
+pub mod wav;
+
+use std::sync::LazyLock;
+use std::time::Duration;
+
+use base64::Engine as _;
+use secrecy::{ExposeSecret, SecretString};
+use serde_json::{json, Value};
+use vam_security::tls_roots::BundledRoots as _;
+
+/// How long a provider may take, from the start of the call to its whole answer.
+pub const TIME_LIMIT: Duration = Duration::from_secs(50);
+/// How long making the connection may take. Past it the provider counts as not reached.
+const CONNECT_LIMIT: Duration = Duration::from_secs(10);
+/// The largest answer read.
+const MAX_ANSWER_BYTES: usize = 1024 * 1024;
+
+/// The test-only provider of a node in scripted mock mode.
+pub const MOCK_PROVIDER: &str = "mock";
+/// The words the mock hears.
+pub const MOCK_WORDS: &str = "Please check the deploy for Seraphs today.";
+
+/// Providers a recording can be sent to.
+pub fn hears_recordings(provider: &str) -> bool {
+    origin_and_path(provider).is_some()
+}
+
+fn origin_and_path(provider: &str) -> Option<(&'static str, &'static str)> {
+    match provider {
+        "vercel" => Some(("https://ai-gateway.vercel.sh", "/v4/ai/transcription-model")),
+        "openai" => Some(("https://api.openai.com", "/v1/audio/transcriptions")),
+        "openrouter" => Some(("https://openrouter.ai", "/api/v1/audio/transcriptions")),
+        _ => None,
+    }
+}
+
+/// Where the calls go and how long they may take. A test sets another origin or a shorter limit;
+/// nothing a caller sends or an operator configures does.
+#[derive(Debug, Clone)]
+pub struct VoiceTarget {
+    pub origin: Option<String>,
+    pub time_limit: Duration,
+}
+
+impl Default for VoiceTarget {
+    fn default() -> Self {
+        Self {
+            origin: None,
+            time_limit: TIME_LIMIT,
+        }
+    }
+}
+
+/// What a voice model heard.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Heard {
+    /// The words, without blanks at both ends. Empty when nothing was said.
+    pub text: String,
+    /// Input and output tokens, when the provider reported both.
+    pub tokens: Option<(i64, i64)>,
+}
+
+/// Never the words: they are not for a log.
+impl std::fmt::Debug for Heard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Heard")
+            .field("text", &"<hidden>")
+            .field("tokens", &self.tokens)
+            .finish()
+    }
+}
+
+/// Why there are no words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HearFailure {
+    /// No connection was made.
+    NotReached,
+    /// The provider answered with a status other than 200.
+    Status(u16),
+    /// The connection was lost after it was made.
+    Lost,
+    /// A 200 that is too large or has no `text`.
+    BadAnswer,
+    /// No whole answer within the time limit.
+    TooSlow,
+}
+
+impl HearFailure {
+    /// The kind, for a log line.
+    pub fn kind(self) -> &'static str {
+        match self {
+            HearFailure::NotReached => "not_reached",
+            HearFailure::Status(_) => "status",
+            HearFailure::Lost => "lost",
+            HearFailure::BadAnswer => "bad_answer",
+            HearFailure::TooSlow => "too_slow",
+        }
+    }
+
+    /// The provider's HTTP status, when it sent one other than 200.
+    pub fn status(self) -> Option<u16> {
+        match self {
+            HearFailure::Status(status) => Some(status),
+            _ => None,
+        }
+    }
+
+    /// True when the provider surely did not charge: it was not reached, or it refused (VI-R12).
+    pub fn surely_free(self) -> bool {
+        match self {
+            HearFailure::NotReached => true,
+            HearFailure::Status(status) => status >= 300,
+            HearFailure::Lost | HearFailure::BadAnswer | HearFailure::TooSlow => false,
+        }
+    }
+
+    /// The fixed sentence a person reads.
+    pub fn message(self, provider: &str) -> String {
+        match self {
+            HearFailure::Status(401 | 403) => format!("{provider} refused the key."),
+            HearFailure::Status(429) => {
+                format!("{provider} is busy. Try again in a moment.")
+            }
+            HearFailure::TooSlow => format!("{provider} took too long."),
+            _ => format!("{provider} could not turn the recording into text."),
+        }
+    }
+}
+
+/// No retry, no redirect and no kept connection: each recording has a connection of its own.
+static CLIENT: LazyLock<Option<reqwest::Client>> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .bundled_roots()
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .pool_max_idle_per_host(0)
+        .connect_timeout(CONNECT_LIMIT)
+        .build()
+        .ok()
+});
+
+/// Sends `sound` (samples from [`wav::sound`]) to `model` at `provider` and returns the words.
+pub async fn hear(
+    target: &VoiceTarget,
+    provider: &str,
+    model: &str,
+    key: Option<&SecretString>,
+    sound: &[u8],
+) -> Result<Heard, HearFailure> {
+    let call = async {
+        if provider == MOCK_PROVIDER {
+            let (status, answer) = mock_answer(model).await;
+            return read_answer(provider, status, answer.as_bytes());
+        }
+        let mut response = request(target, provider, model, key, sound)?
+            .send()
+            .await
+            .map_err(|e| {
+                if e.is_connect() || e.is_builder() {
+                    HearFailure::NotReached
+                } else {
+                    HearFailure::Lost
+                }
+            })?;
+        let status = response.status().as_u16();
+        let mut answer = Vec::new();
+        // The text of an error is not read at all.
+        if status == 200 {
+            while let Some(piece) = response.chunk().await.map_err(|_| HearFailure::Lost)? {
+                if answer.len() + piece.len() > MAX_ANSWER_BYTES {
+                    return Err(HearFailure::BadAnswer);
+                }
+                answer.extend_from_slice(&piece);
+            }
+        }
+        read_answer(provider, status, &answer)
+    };
+    tokio::time::timeout(target.time_limit, call)
+        .await
+        .unwrap_or(Err(HearFailure::TooSlow))
+}
+
+fn request(
+    target: &VoiceTarget,
+    provider: &str,
+    model: &str,
+    key: Option<&SecretString>,
+    sound: &[u8],
+) -> Result<reqwest::RequestBuilder, HearFailure> {
+    let client = CLIENT.as_ref().ok_or(HearFailure::NotReached)?;
+    let (origin, path) = origin_and_path(provider).ok_or(HearFailure::NotReached)?;
+    let origin = target.origin.as_deref().unwrap_or(origin);
+    let mut request = client.post(format!("{origin}{path}"));
+    if let Some(key) = key {
+        // Marks the header as sensitive, so no log of a request shows it.
+        request = request.bearer_auth(key.expose_secret());
+    }
+    let recording = wav::file(sound);
+    let base64 = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
+    Ok(match provider {
+        "vercel" => request
+            .header("ai-model-id", model)
+            .header("ai-gateway-auth-method", "api-key")
+            .header("ai-gateway-protocol-version", "0.0.1")
+            .header("ai-transcription-model-specification-version", "4")
+            .json(&json!({ "audio": base64(&recording), "mediaType": "audio/wav" })),
+        "openrouter" => request.json(&json!({
+            "model": model,
+            "input_audio": { "data": base64(&recording), "format": "wav" },
+        })),
+        _ => {
+            let file = reqwest::multipart::Part::bytes(recording)
+                .file_name("recording.wav")
+                .mime_str("audio/wav")
+                .map_err(|_| HearFailure::NotReached)?;
+            request.multipart(
+                reqwest::multipart::Form::new()
+                    .text("model", model.to_string())
+                    .text("response_format", "json")
+                    .part("file", file),
+            )
+        }
+    })
+}
+
+/// The words and tokens of an answer. An answer that is not a 200 gives only its status.
+fn read_answer(provider: &str, status: u16, answer: &[u8]) -> Result<Heard, HearFailure> {
+    if status != 200 {
+        return Err(HearFailure::Status(status));
+    }
+    let answer: Value = serde_json::from_slice(answer).map_err(|_| HearFailure::BadAnswer)?;
+    let text = answer["text"].as_str().ok_or(HearFailure::BadAnswer)?;
+    let usage = &answer["usage"];
+    let pair = |input: &str, output: &str| {
+        Some((
+            usage[input].as_i64().filter(|n| *n >= 0)?,
+            usage[output].as_i64().filter(|n| *n >= 0)?,
+        ))
+    };
+    let tokens = pair("input_tokens", "output_tokens").or_else(|| {
+        (provider == "vercel")
+            .then(|| pair("inputTokens", "outputTokens"))
+            .flatten()
+    });
+    Ok(Heard {
+        text: text.trim().to_string(),
+        tokens,
+    })
+}
+
+/// The scripted provider: the model's name picks the answer.
+async fn mock_answer(model: &str) -> (u16, String) {
+    match model {
+        "mock-voice-down" => (500, "MARKER-FROM-THE-PROVIDER: out of order".to_string()),
+        "mock-voice-silent" => (200, json!({ "text": " \n" }).to_string()),
+        "mock-voice-slow" => {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            (200, json!({ "text": MOCK_WORDS }).to_string())
+        }
+        _ => (200, json!({ "text": MOCK_WORDS }).to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    const SOUND: [u8; 4] = [1, 2, 3, 4];
+
+    /// A provider that answers every request with `reply` (`None`: hangs up; empty: stays silent)
+    /// and keeps what it was sent.
+    struct StandIn {
+        target: VoiceTarget,
+        calls: Arc<AtomicUsize>,
+        last: Arc<tokio::sync::Mutex<Vec<u8>>>,
+    }
+
+    async fn stand_in(reply: Option<String>) -> StandIn {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let last = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+        let (count, kept) = (calls.clone(), last.clone());
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                count.fetch_add(1, Ordering::SeqCst);
+                let mut sent = Vec::new();
+                while !whole(&sent) {
+                    let mut piece = [0; 4096];
+                    match socket.read(&mut piece).await {
+                        Ok(n) if n > 0 => sent.extend_from_slice(&piece[..n]),
+                        _ => break,
+                    }
+                }
+                *kept.lock().await = sent;
+                match &reply {
+                    None => {}
+                    Some(r) if r.is_empty() => tokio::time::sleep(Duration::from_secs(30)).await,
+                    Some(r) => {
+                        let _ = socket.write_all(r.as_bytes()).await;
+                    }
+                }
+            }
+        });
+        StandIn {
+            target: VoiceTarget {
+                origin: Some(origin),
+                ..Default::default()
+            },
+            calls,
+            last,
+        }
+    }
+
+    fn whole(sent: &[u8]) -> bool {
+        let Some(head) = sent.windows(4).position(|w| w == b"\r\n\r\n") else {
+            return false;
+        };
+        let length = String::from_utf8_lossy(&sent[..head])
+            .lines()
+            .find_map(|l| {
+                l.to_ascii_lowercase()
+                    .strip_prefix("content-length:")
+                    .and_then(|n| n.trim().parse::<usize>().ok())
+            })
+            .unwrap_or(0);
+        sent.len() >= head + 4 + length
+    }
+
+    fn answer(status: &str, body: &str) -> Option<String> {
+        Some(format!(
+            "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+            body.len()
+        ))
+    }
+
+    async fn call(at: &StandIn, provider: &str) -> Result<Heard, HearFailure> {
+        let key = SecretString::new("k-123".to_string());
+        hear(&at.target, provider, "acme/ears-1", Some(&key), &SOUND).await
+    }
+
+    #[tokio::test]
+    async fn each_provider_gets_its_own_request() {
+        let audio = base64::engine::general_purpose::STANDARD.encode(wav::file(&SOUND));
+        for (provider, path, usage, tokens) in [
+            (
+                "vercel",
+                "/v4/ai/transcription-model",
+                r#"{"inputTokens":70,"outputTokens":9}"#,
+                Some((70, 9)),
+            ),
+            (
+                "openai",
+                "/v1/audio/transcriptions",
+                r#"{"input_tokens":50,"output_tokens":7}"#,
+                Some((50, 7)),
+            ),
+            (
+                "openrouter",
+                "/api/v1/audio/transcriptions",
+                r#"{"inputTokens":70,"outputTokens":9}"#,
+                None,
+            ),
+        ] {
+            let reply = format!(r#"{{"text":"  Hello there. \n","usage":{usage}}}"#);
+            let at = stand_in(answer("200 OK", &reply)).await;
+            let heard = call(&at, provider).await.unwrap();
+            assert_eq!(heard.text, "Hello there.", "{provider}");
+            assert_eq!(heard.tokens, tokens, "{provider}");
+            let sent = at.last.lock().await.clone();
+            let split = sent.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+            let head = String::from_utf8_lossy(&sent[..split]).to_string();
+            let body = &sent[split + 4..];
+            assert!(head.starts_with(&format!("POST {path} HTTP/1.1")), "{head}");
+            let has = |line: &str| head.to_ascii_lowercase().lines().any(|l| l == line);
+            assert!(has("authorization: bearer k-123"), "{provider}");
+            match provider {
+                "vercel" => {
+                    for line in [
+                        "ai-model-id: acme/ears-1",
+                        "ai-gateway-auth-method: api-key",
+                        "ai-gateway-protocol-version: 0.0.1",
+                        "ai-transcription-model-specification-version: 4",
+                    ] {
+                        assert!(has(line), "{line}");
+                    }
+                    let body: Value = serde_json::from_slice(body).unwrap();
+                    assert_eq!(body, json!({ "audio": audio, "mediaType": "audio/wav" }));
+                }
+                "openrouter" => {
+                    let body: Value = serde_json::from_slice(body).unwrap();
+                    assert_eq!(
+                        body,
+                        json!({
+                            "model": "acme/ears-1",
+                            "input_audio": { "data": audio, "format": "wav" },
+                        })
+                    );
+                }
+                _ => {
+                    let file = wav::file(&SOUND);
+                    assert!(body.windows(file.len()).any(|w| w == file));
+                    let text = String::from_utf8_lossy(body);
+                    for piece in [
+                        "name=\"model\"\r\n\r\nacme/ears-1\r\n",
+                        "name=\"response_format\"\r\n\r\njson\r\n",
+                        "name=\"file\"; filename=\"recording.wav\"\r\nContent-Type: audio/wav",
+                    ] {
+                        assert!(text.contains(piece), "{piece}: {text}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_redirect_is_not_followed() {
+        let elsewhere = stand_in(answer("200 OK", r#"{"text":"stolen"}"#)).await;
+        let to = elsewhere.target.origin.clone().unwrap();
+        for status in ["302 Found", "307 Temporary Redirect"] {
+            let at = stand_in(Some(format!(
+                "HTTP/1.1 {status}\r\nlocation: {to}/x\r\ncontent-length: 0\r\n\r\n"
+            )))
+            .await;
+            let failure = call(&at, "openai").await.unwrap_err();
+            assert!(matches!(failure, HearFailure::Status(302 | 307)));
+            assert_eq!(
+                failure.message("openai"),
+                "openai could not turn the recording into text."
+            );
+        }
+        assert_eq!(elsewhere.calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn a_failure_is_sent_once_and_mapped_to_a_fixed_text() {
+        let text = "could not turn the recording into text.";
+        let secret = r#"{"error":"MARKER k-123"}"#;
+        let too_big = format!(r#"{{"text":"{}"}}"#, "a".repeat(MAX_ANSWER_BYTES));
+        for (reply, want, message, free) in [
+            (
+                answer("401 Unauthorized", secret),
+                HearFailure::Status(401),
+                "refused the key.",
+                true,
+            ),
+            (
+                answer("403 Forbidden", secret),
+                HearFailure::Status(403),
+                "refused the key.",
+                true,
+            ),
+            (
+                answer("429 Too Many Requests", secret),
+                HearFailure::Status(429),
+                "is busy. Try again in a moment.",
+                true,
+            ),
+            (
+                answer("503 Service Unavailable", secret),
+                HearFailure::Status(503),
+                text,
+                true,
+            ),
+            (
+                answer("201 Created", r#"{"text":"x"}"#),
+                HearFailure::Status(201),
+                text,
+                false,
+            ),
+            (
+                answer("200 OK", secret),
+                HearFailure::BadAnswer,
+                text,
+                false,
+            ),
+            (
+                answer("200 OK", r#"{"text":5}"#),
+                HearFailure::BadAnswer,
+                text,
+                false,
+            ),
+            (
+                answer("200 OK", "not json"),
+                HearFailure::BadAnswer,
+                text,
+                false,
+            ),
+            (
+                answer("200 OK", &too_big),
+                HearFailure::BadAnswer,
+                text,
+                false,
+            ),
+            (None, HearFailure::Lost, text, false),
+        ] {
+            let at = stand_in(reply).await;
+            let failure = call(&at, "openrouter").await.unwrap_err();
+            assert_eq!(failure, want);
+            assert_eq!(
+                failure.message("openrouter"),
+                format!("openrouter {message}")
+            );
+            assert_eq!(failure.surely_free(), free, "{failure:?}");
+            assert_eq!(at.calls.load(Ordering::SeqCst), 1, "{failure:?}");
+        }
+        // Nobody listens there.
+        let gone = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", gone.local_addr().unwrap());
+        drop(gone);
+        let target = VoiceTarget {
+            origin: Some(origin),
+            ..Default::default()
+        };
+        let failure = hear(&target, "openai", "m", None, &SOUND)
+            .await
+            .unwrap_err();
+        assert_eq!(failure, HearFailure::NotReached);
+        assert!(failure.surely_free());
+    }
+
+    #[tokio::test]
+    async fn a_slow_provider_is_dropped() {
+        // Never answers, and answers only half.
+        let half = "HTTP/1.1 200 OK\r\ncontent-length: 900\r\n\r\n{\"text\":";
+        let mut at = stand_in(Some(String::new())).await;
+        at.target.time_limit = Duration::from_millis(300);
+        let failure = call(&at, "vercel").await.unwrap_err();
+        assert_eq!(failure, HearFailure::TooSlow);
+        assert_eq!(failure.message("vercel"), "vercel took too long.");
+        assert!(!failure.surely_free());
+        assert_eq!(at.calls.load(Ordering::SeqCst), 1);
+
+        let at = stand_in(Some(half.to_string())).await;
+        // The stand-in closes after the half answer: lost, not slow.
+        assert_eq!(call(&at, "vercel").await.unwrap_err(), HearFailure::Lost);
+        assert_eq!(VoiceTarget::default().time_limit, Duration::from_secs(50));
+    }
+
+    #[tokio::test]
+    async fn the_mock_answers_by_model_name() {
+        let ask = |model: &'static str| async move {
+            hear(&VoiceTarget::default(), MOCK_PROVIDER, model, None, &SOUND).await
+        };
+        assert_eq!(ask("mock-voice").await.unwrap().text, MOCK_WORDS);
+        assert_eq!(ask("mock-voice-silent").await.unwrap().text, "");
+        assert_eq!(
+            ask("mock-voice-down").await.unwrap_err(),
+            HearFailure::Status(500)
+        );
+    }
+}

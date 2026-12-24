@@ -17,4 +17,4 @@ then:
 guards:
   - vam:crates/vam-orchestrator/src/api/voice.rs
   - vam:crates/vam-inference/src/voice.rs
-status: pending
+status: active

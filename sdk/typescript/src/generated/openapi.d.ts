@@ -740,7 +740,7 @@ export interface paths {
          * @description Every effective model record, sorted by `id`: the built-in list plus operator
          *     records, an operator record winning over the built-in one with the same id.
          *     Requires `node:read` (members have it). `allowed` is true when the record is
-         *     enabled and the allowlist is empty or names its `modelName`. The endpoint and
+         *     enabled, reads text, and the allowlist is empty or names its `modelName`. The endpoint and
          *     secret name of a record are never returned. `?output=<modality>` keeps only
          *     records whose `outputModalities` include it.
          *
@@ -844,7 +844,7 @@ export interface paths {
                         "application/json": components["schemas"]["ModelRecord"];
                     };
                 };
-                /** @description Bad id, unknown provider or modality, input listing `embedding`, empty output, a price below 0 or above 10,000,000,000, `embeddingDimensions` not above 0 for a record that makes `embedding` (or not 0 for one that doesn't), an empty `modelName`, text over 256 characters, a `modelName` used by another record, more than 500 records, or a missing Idempotency-Key. The message names the reason. */
+                /** @description Bad id, unknown provider or modality, input listing `embedding`, empty output, a price below 0 or above 10,000,000,000, `embeddingDimensions` not above 0 for a record that makes `embedding` (or not 0 for one that doesn't), a bad `unitPrices`, an empty `modelName`, text over 256 characters, a `modelName` used by another record, more than 500 records, or a missing Idempotency-Key. The message names the reason. */
                 400: {
                     headers: {
                         [name: string]: unknown;
@@ -959,7 +959,9 @@ export interface paths {
          *     its run's first call to that model, `from` to `to` inclusive. Rows are sorted by
          *     cost, highest first. Calls not bound to a run are left out. `unpricedCalls` counts
          *     calls on rows with no cost and no record id (rows from before the upgrade, or a
-         *     model no record prices). Requires `brokers:admin` (operator only).
+         *     model no record prices). Voice calls that were answered are counted too, on the UTC day
+         *     they started, with their seconds of sound in `audioSeconds`. Requires `brokers:admin`
+         *     (operator only).
          *
          */
         get: {
@@ -1011,6 +1013,253 @@ export interface paths {
         };
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/node/voice": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the voice setting
+         * @description The setting, and in `ready` and `problem` whether the caller can use voice now. `last30Days`
+         *     is there only for a caller with `users:admin` or `brokers:admin`. Requires `node:read`; an
+         *     App key is refused (403).
+         *
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The setting. Voice is off until it is set. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["NodeVoice"];
+                    };
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `node:read`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        /**
+         * Set the voice setting
+         * @description Replaces the whole setting and answers as GET does. A model that is left out is empty. With
+         *     `enabled` false the models are not checked, so voice can always be turned off. A missing
+         *     provider key does not stop the save, because keys differ per person; GET shows it in
+         *     `problem`. Requires `users:admin` (org admin) or `brokers:admin` (operator). An App key is
+         *     refused (403).
+         *
+         */
+        put: {
+            parameters: {
+                query?: never;
+                header: {
+                    /**
+                     * @description Unique UUID for safe request retries.
+                     * @example 9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d
+                     */
+                    "Idempotency-Key": components["parameters"]["IdempotencyKeyHeader"];
+                };
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["PutNodeVoiceRequest"];
+                };
+            };
+            responses: {
+                /** @description The setting as stored. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["NodeVoice"];
+                    };
+                };
+                /** @description The Idempotency-Key, `enabled` or `hearAs` is missing, a field is unknown, a model is not in the form of a record id, `hearAs` is not `recording`, or voice would be on with a `hearModel` that can't hear or a `fixModel` that is not an enabled model that reads and makes text. The message names the field or the model. Nothing is changed. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `users:admin` and `brokers:admin`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/voice/transcribe": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Turn a recording into text
+         * @description The body is the WAV file itself: plain PCM, one channel, 16,000 Hz, 16 bit, at most 300
+         *     seconds of sound. The `Content-Type` is not checked. The recording is sent once to the
+         *     `hearModel` of `/v1/node/voice` with the caller's own provider key, else the organization's.
+         *     The sound and the words are not stored or logged. The checks run in this order: draining
+         *     (503), scope (403), voice ready (412), size of the body (413), WAV (400), length (413),
+         *     limits (429).
+         *
+         *     A person may send 10 recordings in 60 seconds and 60 minutes of sound in a UTC day;
+         *     `VAMD_RATE_LIMIT=off` does not turn these two limits off. A failed call counts for the
+         *     minute, and for the day unless the provider surely did not charge. `Idempotency-Key` is not
+         *     needed and does nothing: each call is a new one. Voice is outside the money limit per run.
+         *     Requires `runs:write`; an App key is refused (403) and a run grant is a 401.
+         *
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "audio/wav": string;
+                };
+            };
+            responses: {
+                /** @description The words. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["VoiceTranscript"];
+                    };
+                };
+                /** @description `bad_recording`: not a WAV with one channel of 16 kHz, 16-bit sound. `empty_recording`: no sound in it. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["VoiceError"];
+                    };
+                };
+                /** @description Missing or invalid bearer token */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `runs:write`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description `voice_not_ready`; the message is `problem` of `GET /v1/node/voice`. */
+                412: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["VoiceError"];
+                    };
+                };
+                /** @description `recording_too_long`: over 300 seconds, or a body over 10,000,000 bytes. */
+                413: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["VoiceError"];
+                    };
+                };
+                /** @description `voice_minute_limit` or `voice_day_limit`. The key's own rate limit is also a 429, in the usual error shape without `errorCode`. */
+                429: {
+                    headers: {
+                        /** @description Whole seconds until there is room again. */
+                        "Retry-After"?: number;
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["VoiceError"];
+                    };
+                };
+                /** @description `voice_provider_failed`: the provider refused, failed or could not be reached. A client must not send the recording again by itself. */
+                502: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["VoiceError"];
+                    };
+                };
+                /** @description The node is draining */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description `voice_too_slow`: no whole answer within 50 seconds. A client must not send the recording again by itself. */
+                504: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["VoiceError"];
+                    };
+                };
+            };
+        };
         delete?: never;
         options?: never;
         head?: never;
@@ -11375,7 +11624,9 @@ export interface paths {
                     };
                 };
                 /** @description A refused request. With `mentions`: `mention_invalid:` names why (an unknown,
-                 *     deactivated, own, seeded or `marketplace:` id, or more than 4 entries).
+                 *     deactivated, own, seeded or `marketplace:` id, or more than 4 entries). A model that
+                 *     does not both read and make text, named or as the default: `model '<name>' can't be
+                 *     used for chat`.
                  *      */
                 400: {
                     headers: {
@@ -13947,6 +14198,16 @@ export interface components {
              */
             cacheWriteLongMicro?: number;
         };
+        /** @description A price that is not per token. The only unit is `audio_minute`, a minute of sound. */
+        UnitPrice: {
+            /** @enum {string} */
+            unit: "audio_minute";
+            /**
+             * Format: int64
+             * @description Micro-USD per unit.
+             */
+            micro: number;
+        };
         ModelRecord: {
             /** @example team-haiku */
             id?: string;
@@ -13964,10 +14225,14 @@ export interface components {
             supportsStructuredOutput?: boolean;
             prices?: components["schemas"]["ModelPrices"];
             enabled?: boolean;
-            /** @description Enabled, and the allowlist is empty or names `modelName`. */
+            /** @description Enabled, reads text (an empty `inputModalities` counts as text), and the allowlist is
+             *     empty or names `modelName`. False for a voice model, which only reads sound.
+             *      */
             allowed?: boolean;
             /** @enum {string} */
             source?: "builtin" | "operator";
+            /** @description Left out when the record has none. */
+            unitPrices?: components["schemas"]["UnitPrice"][];
         };
         ListModelsResponse: {
             models?: components["schemas"]["ModelRecord"][];
@@ -13988,6 +14253,11 @@ export interface components {
              * @description Micro-USD.
              */
             costMicro?: number;
+            /**
+             * Format: int64
+             * @description Seconds of sound sent to a voice model; left out when 0.
+             */
+            audioSeconds?: number;
         };
         ModelUsageTotals: {
             /** Format: int64 */
@@ -13998,6 +14268,11 @@ export interface components {
             completionTokens?: number;
             /** Format: int64 */
             costMicro?: number;
+            /**
+             * Format: int64
+             * @description Left out when 0.
+             */
+            audioSeconds?: number;
         };
         GetNodeModelUsageResponse: {
             /** Format: date */
@@ -14055,6 +14330,64 @@ export interface components {
             rows?: components["schemas"]["GapNoteRow"][];
             totals?: components["schemas"]["GapNoteTotals"];
         };
+        NodeVoice: {
+            enabled: boolean;
+            /** @description Record id of the model that hears; empty for none. */
+            hearModel: string;
+            /**
+             * @description How it listens.
+             * @enum {string}
+             */
+            hearAs: "recording";
+            /** @description Record id of the model that fixes the words; empty for no fixing. Stored only in this version. */
+            fixModel: string;
+            /** @description The caller can send a recording now. */
+            ready: boolean;
+            /** @description Why voice is not ready for this caller, as a sentence to show as it is; empty when it is. The first that holds: `Voice is off.`, `No voice model is chosen.`, `The voice model '<id>' is no longer in the model list.`, `The voice model '<id>' is turned off.`, `The model '<id>' can't turn sound into text.`, `Voice does not work with <provider> yet.`, `There is no key for <provider>.` */
+            problem: string;
+            /**
+             * Format: int32
+             * @description Longest recording.
+             */
+            maxSeconds: number;
+            /** @description Answered calls on the last 30 UTC days, today included. Only for a caller who may change the setting. */
+            last30Days?: {
+                /** Format: int64 */
+                seconds?: string;
+                /**
+                 * Format: int64
+                 * @description Micro-USD.
+                 */
+                costMicro?: string;
+            };
+        };
+        PutNodeVoiceRequest: {
+            enabled: boolean;
+            /** @description Record id */
+            hearModel?: string;
+            /** @enum {string} */
+            hearAs: "recording";
+            /** @description Record id */
+            fixModel?: string;
+        };
+        VoiceTranscript: {
+            /** @description Empty when nothing was said. */
+            text: string;
+            /**
+             * Format: int32
+             * @description Seconds of sound
+             */
+            seconds: number;
+        };
+        VoiceError: {
+            code: string;
+            /** @description A sentence a person can read. */
+            message: string;
+            /** @description True for the two limits only. */
+            retryable: boolean;
+            /** @enum {string} */
+            errorCode: "voice_not_ready" | "bad_recording" | "empty_recording" | "recording_too_long" | "voice_minute_limit" | "voice_day_limit" | "voice_provider_failed" | "voice_too_slow";
+        };
         /** @description The whole record. `id` is the path; `source` and `allowed` are not sent. */
         PutNodeModelRequest: {
             /**
@@ -14074,6 +14407,10 @@ export interface components {
             prices?: components["schemas"]["ModelPrices"];
             /** @description Omitted means true. */
             enabled?: boolean;
+            /** @description Prices that are not per token; `audio_minute` at most once. `micro` may be a number or a
+             *     string. PUT replaces the record, so leaving the list out clears it.
+             *      */
+            unitPrices?: components["schemas"]["UnitPrice"][];
         };
         ApiKeyRecord: {
             keyId?: components["schemas"]["ResourceId"];

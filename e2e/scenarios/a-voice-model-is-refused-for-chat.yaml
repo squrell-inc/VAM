@@ -25,4 +25,4 @@ guards:
 mock:
   - when: { step: hi }
     reply: { text: hi }
-status: pending
+status: active

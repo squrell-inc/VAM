@@ -29,4 +29,4 @@ then:
 guards:
   - vam:crates/vam-orchestrator/src/api/voice.rs
   - vam:crates/vam-orchestrator/src/voice_use.rs
-status: pending
+status: active

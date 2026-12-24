@@ -513,10 +513,7 @@ pub struct OperatorModelSettings {
 /// by model name or record id.
 pub fn reader_record<'a>(records: &'a [ModelRow], wanted: &str) -> Option<&'a ModelRow> {
     records.iter().find(|r| {
-        (r.model_name == wanted || r.id == wanted)
-            && r.enabled
-            && r.reads("image")
-            && r.can_chat()
+        (r.model_name == wanted || r.id == wanted) && r.enabled && r.reads("image") && r.can_chat()
     })
 }
 

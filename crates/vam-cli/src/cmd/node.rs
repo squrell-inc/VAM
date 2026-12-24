@@ -1167,7 +1167,8 @@ mod tests {
         let body = merge_model(None, &flags(0.006402)).unwrap();
         assert_eq!(body["unitPrices"], price);
         // `set`, `disable` and `enable` lay their flags over the stored record.
-        let stored = r#"{"models":[{"id":"ears","unitPrices":[{"unit":"audio_minute","micro":"6402"}]}]}"#;
+        let stored =
+            r#"{"models":[{"id":"ears","unitPrices":[{"unit":"audio_minute","micro":"6402"}]}]}"#;
         let cur = find_model(stored, "ears").unwrap();
         let body = merge_model(Some(&cur), &ModelFlags::default()).unwrap();
         assert_eq!(body["unitPrices"], cur["unitPrices"]);

@@ -79,6 +79,7 @@ fn usage_row(row: &UsageRow) -> ModelUsageRow {
         prompt_tokens: row.prompt_tokens,
         completion_tokens: row.completion_tokens,
         cost_micro: row.cost_micro,
+        audio_seconds: row.audio_seconds,
     }
 }
 
@@ -109,6 +110,7 @@ pub async fn get_model_usage(
             prompt_tokens: report.totals.prompt_tokens,
             completion_tokens: report.totals.completion_tokens,
             cost_micro: report.totals.cost_micro,
+            audio_seconds: report.totals.audio_seconds,
         }),
         unpriced_calls: report.unpriced_calls,
     };

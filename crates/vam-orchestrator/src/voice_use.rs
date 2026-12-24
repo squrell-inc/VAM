@@ -1,0 +1,463 @@
+//! What voice cost: one row per call to a voice model, and the two limits per person that are
+//! counted from the rows (VI-R11, VI-R12, VI-R17). The sound and the words are never here.
+
+use rusqlite::{params, Connection};
+
+use crate::error::OrchestratorError;
+use crate::model_records::{ModelRow, UNIT_AUDIO_MINUTE};
+use crate::workflow::SqliteWorkflowStore;
+
+/// Recordings a person may send in [`MINUTE_SECONDS`].
+pub const RECORDINGS_PER_MINUTE: i64 = 10;
+/// Seconds of sound a person may send in one UTC day: 60 minutes.
+pub const SECONDS_PER_DAY: i64 = 3_600;
+const MINUTE_SECONDS: i64 = 60;
+const DAY_SECONDS: i64 = 86_400;
+
+/// Tables of the voice setting (`node_voice.rs`) and of the calls. A database from before gets
+/// both on its next start, with no setting: voice is off (VI-R18).
+pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), OrchestratorError> {
+    connection.execute_batch(
+        "
+        CREATE TABLE IF NOT EXISTS node_voice (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            enabled INTEGER NOT NULL,
+            hear_model TEXT NOT NULL,
+            hear_as TEXT NOT NULL,
+            fix_model TEXT NOT NULL,
+            updated_at INTEGER NOT NULL,
+            updated_by TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS voice_use (
+            id INTEGER PRIMARY KEY,
+            user_id TEXT NOT NULL,
+            at INTEGER NOT NULL,
+            step TEXT NOT NULL CHECK (step IN ('hear', 'fix')),
+            model_id TEXT NOT NULL,
+            model TEXT NOT NULL,
+            provider TEXT NOT NULL,
+            seconds INTEGER NOT NULL DEFAULT 0,
+            prompt_tokens INTEGER NOT NULL DEFAULT 0,
+            completion_tokens INTEGER NOT NULL DEFAULT 0,
+            cost_micro INTEGER NOT NULL DEFAULT 0,
+            ok INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS idx_voice_use_user_at ON voice_use(user_id, at);
+        CREATE INDEX IF NOT EXISTS idx_voice_use_at ON voice_use(at);
+        ",
+    )?;
+    Ok(())
+}
+
+/// What [`SqliteWorkflowStore::begin_hearing`] answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HearingStart {
+    /// The call is counted; its row.
+    Counted(i64),
+    /// Ten recordings in the last minute.
+    MinuteLimit { retry_after: u64 },
+    /// Over the day's seconds with this one; `left` are the seconds still open today.
+    DayLimit { left: i64, retry_after: u64 },
+}
+
+/// The cost in micro-USD and whether the record priced the call: by the minute of sound, else by
+/// the tokens the provider reported, else not at all (VI-R17). Rounded down.
+pub fn cost_of(record: &ModelRow, seconds: i64, tokens: Option<(i64, i64)>) -> Option<i64> {
+    let whole = |n: i128| i64::try_from(n).unwrap_or(i64::MAX);
+    if let Some(micro) = record.unit_price(UNIT_AUDIO_MINUTE) {
+        return Some(whole(i128::from(seconds) * i128::from(micro) / 60));
+    }
+    let (input, output) = tokens?;
+    if record.price_input_micro == 0 && record.price_output_micro == 0 {
+        return None;
+    }
+    Some(whole(
+        (i128::from(input) * i128::from(record.price_input_micro)
+            + i128::from(output) * i128::from(record.price_output_micro))
+            / 1_000_000,
+    ))
+}
+
+fn wait(until: i64, now: i64, longest: i64) -> u64 {
+    // At least a second, and never past the window when the clock was set back.
+    (until - now).clamp(1, longest) as u64
+}
+
+impl SqliteWorkflowStore {
+    /// Checks both limits and counts the call, in one step under the database lock, before the
+    /// provider is called: two calls at once can't share the last place, and a restart keeps the
+    /// count (VI-R12). A refused call leaves no row.
+    pub fn begin_hearing(
+        &self,
+        user_id: &str,
+        record: &ModelRow,
+        seconds: i64,
+        now: i64,
+    ) -> Result<HearingStart, OrchestratorError> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        // The tenth newest recording of the window: when it leaves, there is room again.
+        let tenth: Option<i64> = {
+            let mut statement = connection.prepare(
+                "SELECT at FROM voice_use WHERE user_id = ?1 AND step = 'hear' AND at > ?2
+                 ORDER BY at DESC LIMIT 1 OFFSET ?3",
+            )?;
+            let mut rows = statement.query(params![
+                user_id,
+                now - MINUTE_SECONDS,
+                RECORDINGS_PER_MINUTE - 1
+            ])?;
+            rows.next()?.map(|row| row.get(0)).transpose()?
+        };
+        if let Some(at) = tenth {
+            return Ok(HearingStart::MinuteLimit {
+                retry_after: wait(at + MINUTE_SECONDS, now, MINUTE_SECONDS),
+            });
+        }
+        let today = now - now.rem_euclid(DAY_SECONDS);
+        let used: i64 = connection.query_row(
+            "SELECT IFNULL(SUM(seconds), 0) FROM voice_use
+             WHERE user_id = ?1 AND step = 'hear' AND at >= ?2",
+            params![user_id, today],
+            |row| row.get(0),
+        )?;
+        if used + seconds > SECONDS_PER_DAY {
+            return Ok(HearingStart::DayLimit {
+                left: (SECONDS_PER_DAY - used).max(0),
+                retry_after: wait(today + DAY_SECONDS, now, DAY_SECONDS),
+            });
+        }
+        connection.execute(
+            "INSERT INTO voice_use (user_id, at, step, model_id, model, provider, seconds)
+             VALUES (?1, ?2, 'hear', ?3, ?4, ?5, ?6)",
+            params![
+                user_id,
+                now,
+                record.id,
+                record.model_name,
+                record.provider,
+                seconds
+            ],
+        )?;
+        Ok(HearingStart::Counted(connection.last_insert_rowid()))
+    }
+
+    /// Marks a call as answered, with its tokens and its cost. A call the record can't price has
+    /// cost 0 and an empty record id.
+    pub fn finish_hearing(
+        &self,
+        row: i64,
+        record: &ModelRow,
+        seconds: i64,
+        tokens: Option<(i64, i64)>,
+    ) -> Result<(), OrchestratorError> {
+        let cost = cost_of(record, seconds, tokens);
+        let (input, output) = tokens.unwrap_or_default();
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        connection.execute(
+            "UPDATE voice_use SET ok = 1, prompt_tokens = ?2, completion_tokens = ?3,
+                    cost_micro = ?4, model_id = ?5 WHERE id = ?1",
+            params![
+                row,
+                input,
+                output,
+                cost.unwrap_or(0),
+                if cost.is_some() { &record.id } else { "" },
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Gives the seconds of a failed call back to the day, when the provider surely did not
+    /// charge. The call still counts for the minute.
+    pub fn free_hearing(&self, row: i64) -> Result<(), OrchestratorError> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        connection.execute(
+            "UPDATE voice_use SET seconds = 0 WHERE id = ?1",
+            params![row],
+        )?;
+        Ok(())
+    }
+
+    /// Seconds and cost of the answered calls on the last 30 UTC days, today included.
+    pub fn voice_last_30_days(&self, now: i64) -> Result<(i64, i64), OrchestratorError> {
+        let from = now - now.rem_euclid(DAY_SECONDS) - 29 * DAY_SECONDS;
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        Ok(connection.query_row(
+            "SELECT IFNULL(SUM(CASE step WHEN 'hear' THEN seconds ELSE 0 END), 0),
+                    IFNULL(SUM(cost_micro), 0)
+             FROM voice_use WHERE ok = 1 AND at >= ?1",
+            params![from],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model_records::UnitPrice;
+    use std::sync::Arc;
+
+    /// 2026-12-24 00:00 UTC.
+    const DAY: i64 = 1_798_070_400;
+
+    fn ears(minute: Option<i64>, input: i64, output: i64) -> ModelRow {
+        let mut row = ModelRow::from_builtin(&vam_inference::ModelCatalogEntry::default());
+        row.id = "ears".into();
+        row.model_name = "acme/ears".into();
+        row.provider = "openai".into();
+        row.price_input_micro = input;
+        row.price_output_micro = output;
+        row.unit_prices = minute
+            .map(|micro| UnitPrice {
+                unit: UNIT_AUDIO_MINUTE.into(),
+                micro,
+            })
+            .into_iter()
+            .collect();
+        row
+    }
+
+    fn store() -> SqliteWorkflowStore {
+        SqliteWorkflowStore::in_memory().unwrap()
+    }
+
+    fn begin(store: &SqliteWorkflowStore, user: &str, seconds: i64, now: i64) -> HearingStart {
+        store
+            .begin_hearing(user, &ears(None, 0, 0), seconds, now)
+            .unwrap()
+    }
+
+    fn counted(start: HearingStart) -> i64 {
+        match start {
+            HearingStart::Counted(row) => row,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_eleventh_recording_waits_for_the_first_to_leave_the_window() {
+        let store = store();
+        let noon = DAY + 43_200;
+        for i in 0..10 {
+            counted(begin(&store, "ada", 1, noon + i));
+        }
+        assert_eq!(
+            begin(&store, "ada", 1, noon + 20),
+            HearingStart::MinuteLimit { retry_after: 40 }
+        );
+        // The first is exactly 60 seconds old: one place, and only one.
+        counted(begin(&store, "ada", 1, noon + 60));
+        assert_eq!(
+            begin(&store, "ada", 1, noon + 60),
+            HearingStart::MinuteLimit { retry_after: 1 }
+        );
+        counted(begin(&store, "bob", 1, noon + 60));
+    }
+
+    #[test]
+    fn the_day_limit_counts_seconds_and_starts_again_at_midnight_utc() {
+        let store = store();
+        for i in 0..11 {
+            counted(begin(&store, "ada", 300, DAY + i * 100));
+        }
+        // 3,300 used. 301 is over, 300 is exactly the rest.
+        let late = DAY + 80_000;
+        assert_eq!(
+            begin(&store, "ada", 301, late),
+            HearingStart::DayLimit {
+                left: 300,
+                retry_after: 6_400
+            }
+        );
+        counted(begin(&store, "ada", 300, late));
+        assert_eq!(
+            begin(&store, "ada", 1, DAY + DAY_SECONDS - 1),
+            HearingStart::DayLimit {
+                left: 0,
+                retry_after: 1
+            }
+        );
+        counted(begin(&store, "bob", 300, late));
+        counted(begin(&store, "ada", 300, DAY + DAY_SECONDS));
+    }
+
+    #[test]
+    fn two_calls_at_once_cannot_share_the_last_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(SqliteWorkflowStore::open(dir.path().join("vam.db")).unwrap());
+        for _ in 0..9 {
+            counted(begin(&store, "ada", 1, DAY));
+        }
+        let gate = Arc::new(std::sync::Barrier::new(8));
+        let starts: Vec<HearingStart> = (0..8)
+            .map(|_| {
+                let (store, gate) = (store.clone(), gate.clone());
+                std::thread::spawn(move || {
+                    gate.wait();
+                    begin(&store, "ada", 1, DAY)
+                })
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|t| t.join().unwrap())
+            .collect();
+        let passed = starts
+            .iter()
+            .filter(|s| matches!(s, HearingStart::Counted(_)))
+            .count();
+        assert_eq!(passed, 1, "{starts:?}");
+    }
+
+    #[test]
+    fn the_count_survives_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vam.db");
+        {
+            let store = SqliteWorkflowStore::open(&path).unwrap();
+            for _ in 0..10 {
+                counted(begin(&store, "ada", 300, DAY));
+            }
+        }
+        let store = SqliteWorkflowStore::open(&path).unwrap();
+        assert!(matches!(
+            begin(&store, "ada", 1, DAY + 1),
+            HearingStart::MinuteLimit { .. }
+        ));
+        counted(begin(&store, "ada", 300, DAY + 100));
+        counted(begin(&store, "ada", 300, DAY + 100));
+        assert!(matches!(
+            begin(&store, "ada", 1, DAY + 100),
+            HearingStart::DayLimit { left: 0, .. }
+        ));
+    }
+
+    #[test]
+    fn a_refused_provider_call_gives_the_seconds_back() {
+        let store = store();
+        for i in 0..12 {
+            let row = counted(begin(&store, "ada", 300, DAY + i * 100));
+            if i == 0 {
+                store.free_hearing(row).unwrap();
+            }
+        }
+        // 11 x 300 are kept, the freed ones can be used again.
+        let now = DAY + 5_000;
+        counted(begin(&store, "ada", 300, now));
+        assert!(matches!(
+            begin(&store, "ada", 1, now),
+            HearingStart::DayLimit { left: 0, .. }
+        ));
+        // A freed call keeps its place in the minute.
+        for _ in 0..10 {
+            let row = counted(begin(&store, "bob", 1, now));
+            store.free_hearing(row).unwrap();
+        }
+        assert!(matches!(
+            begin(&store, "bob", 1, now),
+            HearingStart::MinuteLimit { .. }
+        ));
+        assert_eq!(store.voice_last_30_days(now).unwrap(), (0, 0));
+    }
+
+    #[test]
+    fn cost_is_by_the_minute_else_by_token_else_unpriced() {
+        let tokens = Some((1_500_000, 10));
+        for (record, seconds, tokens, want) in [
+            // 12 s x 6,402 / 60 = 1,280.4
+            (ears(Some(6_402), 9, 9), 12, tokens, Some(1_280)),
+            (ears(Some(6_402), 0, 0), 60, None, Some(6_402)),
+            (ears(Some(1), 0, 0), 1, None, Some(0)),
+            // 1.5 M x 3 / 1 M + 10 x 50,000 / 1 M = 4.5 + 0.5
+            (ears(None, 3, 50_000), 12, tokens, Some(5)),
+            (ears(None, 3, 0), 12, tokens, Some(4)),
+            (ears(None, 0, 50_000), 12, tokens, Some(0)),
+            (ears(None, 3, 50_000), 12, None, None),
+            (ears(None, 0, 0), 12, tokens, None),
+            (
+                ears(None, 10_000_000_000, 0),
+                1,
+                Some((i64::MAX, 0)),
+                Some(i64::MAX),
+            ),
+        ] {
+            assert_eq!(cost_of(&record, seconds, tokens), want, "{record:?}");
+        }
+        // The row: a priced call keeps the record id, an unpriced one has none.
+        let store = store();
+        for record in [ears(Some(6_402), 0, 0), ears(None, 0, 0)] {
+            let row = counted(store.begin_hearing("ada", &record, 12, DAY).unwrap());
+            store
+                .finish_hearing(row, &record, 12, Some((7, 8)))
+                .unwrap();
+        }
+        let connection = store.connection.lock().unwrap();
+        let rows: Vec<(String, i64, i64, i64, i64)> = connection
+            .prepare(
+                "SELECT model_id, prompt_tokens, completion_tokens, cost_micro, ok
+                 FROM voice_use ORDER BY id",
+            )
+            .unwrap()
+            .query_map([], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(
+            rows,
+            [("ears".into(), 7, 8, 1_280, 1), (String::new(), 7, 8, 0, 1)]
+        );
+    }
+
+    #[test]
+    fn the_last_30_days_include_today() {
+        let store = store();
+        let record = ears(Some(60), 0, 0);
+        for at in [DAY - 29 * DAY_SECONDS - 1, DAY - 29 * DAY_SECONDS, DAY] {
+            let row = counted(store.begin_hearing("ada", &record, 10, at).unwrap());
+            store.finish_hearing(row, &record, 10, None).unwrap();
+        }
+        assert_eq!(store.voice_last_30_days(DAY + 50).unwrap(), (20, 20));
+    }
+
+    #[test]
+    fn an_older_database_starts_with_voice_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vam.db");
+        {
+            let store = SqliteWorkflowStore::open(&path).unwrap();
+            let connection = store.connection.lock().unwrap();
+            connection
+                .execute_batch(
+                    "DROP TABLE node_voice; DROP TABLE voice_use;
+                     ALTER TABLE models DROP COLUMN unit_prices;",
+                )
+                .unwrap();
+        }
+        let store = SqliteWorkflowStore::open(&path).unwrap();
+        assert_eq!(
+            store.node_voice().unwrap(),
+            crate::node_voice::VoiceSetting::default()
+        );
+        assert!(!store.node_voice().unwrap().enabled);
+        counted(begin(&store, "ada", 1, DAY));
+        assert!(store
+            .effective_models()
+            .unwrap()
+            .iter()
+            .all(|r| r.unit_prices.is_empty()));
+    }
+}

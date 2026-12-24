@@ -304,7 +304,10 @@ pub fn validate_row(row: &ModelRow, scripted_mocks: bool) -> Result<(), Orchestr
                  micro-USD per minute"
             ));
         }
-        if row.unit_prices[..index].iter().any(|p| p.unit == price.unit) {
+        if row.unit_prices[..index]
+            .iter()
+            .any(|p| p.unit == price.unit)
+        {
             return refuse(format!("unitPrices names {} twice", price.unit));
         }
     }
