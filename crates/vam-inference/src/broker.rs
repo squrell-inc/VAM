@@ -686,7 +686,7 @@ async fn read_page(part: &vam_spec::v1::ImagePart, call: &ReaderCall<'_>) -> Opt
         Some(usage) => {
             // Charged like any other exchange; an over-budget answer is still used, and the
             // next pre-flight refuses.
-            let _ = call.budget.record_exchange(&usage, &entry);
+            call.budget.record_exchange(&usage, &entry);
             if let Some(cb) = call.hook.on_usage.as_ref() {
                 cb(&RoleUsage {
                     model: entry.model_name.clone(),
@@ -1954,20 +1954,9 @@ impl InferenceBrokerServer {
                             unknown: usage.cached_tokens_unknown,
                         };
                         total_spend_micro = Some(entry.cost_micro(usage));
-                        if let Err(e) = budget.record_exchange(usage, &entry) {
-                            // The call reached the provider, so a side or job call still
-                            // counts on the receipt (JA-R20, LV-R27).
-                            side_failed(&entry);
-                            abort(&observer);
-                            Self::send_error(
-                                correlation_id,
-                                VamErrorCode::ResourceExhausted,
-                                &e.to_string(),
-                                &tx,
-                            )
-                            .await;
-                            return Ok(());
-                        }
+                        // An answer that crosses the money limit is kept: only the next
+                        // call's pre-flight refuses.
+                        budget.record_exchange(usage, &entry);
                     }
 
                     let mut chunk_payload = Vec::new();

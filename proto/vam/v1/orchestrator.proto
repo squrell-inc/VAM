@@ -208,6 +208,9 @@ message GetOperatorAllowedModelsResponse {
   // The node's document reader: a vision model that turns page images into text for runs whose
   // model reads text only. Always present; empty when none is set.
   optional string document_reader_model = 5;
+  // The money limit a new session's run gets, in micro-USD; 0 is no limit. Always present;
+  // 5000000 (5 USD) until the operator sets one. A run's own maxFinancialBudget replaces it.
+  optional int64 run_cost_limit_micro = 6;
 }
 
 message PutOperatorAllowedModelsRequest {
@@ -220,6 +223,9 @@ message PutOperatorAllowedModelsRequest {
   // Absent leaves the stored document reader as is; an empty string clears it. Must name an
   // enabled model record that reads images and makes text, on a non-empty list.
   optional string document_reader_model = 4;
+  // Absent leaves the stored money limit per run as is. 0 (no limit) or 10000 to 10000000000
+  // micro-USD ($0.01 to $10,000).
+  optional int64 run_cost_limit_micro = 5;
 }
 
 message PutOperatorAllowedModelsResponse {
@@ -228,6 +234,8 @@ message PutOperatorAllowedModelsResponse {
   string default_gateway = 3;
   // Always present; empty when none is set.
   optional string document_reader_model = 4;
+  // Always present: the money limit a new session's run gets, in micro-USD; 0 is no limit.
+  optional int64 run_cost_limit_micro = 5;
 }
 
 // Model records: GET /v1/models, PUT and DELETE /v1/node/models/{id}.

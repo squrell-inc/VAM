@@ -809,8 +809,8 @@ async fn run_react_loop(
                 };
                 let chunk = chunk_res?;
                 if let Some(err) = chunk.error {
-                    // The run reached its token ceiling: the run stops, also inside a job step
-                    // (HH-R76).
+                    // The run reached its token ceiling or money limit: the run stops, also
+                    // inside a job step (HH-R76).
                     if ends_the_run(&err) {
                         return Ok(inference_failed_outcome(lease, err));
                     }
@@ -2856,6 +2856,9 @@ async fn run_compaction(
 fn ends_the_run(err: &vam_spec::v1::ErrorStatus) -> bool {
     err.message
         .starts_with(vam_spec::spend_limit::RUN_TOKEN_CEILING)
+        || err
+            .message
+            .starts_with(vam_spec::spend_limit::RUN_MONEY_LIMIT)
 }
 
 fn inference_failed_outcome(
@@ -2871,10 +2874,13 @@ fn inference_failed_outcome(
         .message
         .starts_with(crate::compaction::CONTEXT_TOO_LARGE)
         || err.message.starts_with(crate::compaction::CONTEXT_TOO_LONG);
-    // The run reached its token ceiling (HH-R76): the person reads why it stopped.
+    // The run reached its token ceiling (HH-R76) or money limit: the person reads why it stopped.
     let ceiling = vam_spec::spend_limit::run_ceiling_of(&err.message);
+    let money_stop = vam_spec::spend_limit::money_stop_text(&err.message).map(str::to_string);
     err.message = if let Some(ceiling) = ceiling {
         vam_spec::spend_limit::stop_text(ceiling)
+    } else if let Some(stop) = money_stop {
+        stop
     } else if too_large {
         err.message
     } else if unrecorded {
@@ -4784,6 +4790,25 @@ mod prompt_tests {
         let step = err(vam_spec::spend_limit::step_ceiling_message(25_000, 20_000));
         assert!(!ends_the_run(&step));
         assert!(!ends_the_run(&err("budget exhausted".into())));
+    }
+
+    #[test]
+    fn a_money_limit_refusal_stops_the_run_with_its_own_text_even_in_a_job_step() {
+        // `ends_the_run` is what the job step path asks before it falls back to the main loop.
+        let lease = ExecutionLease::default();
+        let err = vam_spec::v1::ErrorStatus {
+            code: 8,
+            message: vam_spec::spend_limit::money_limit_message("USD", 5_000_000),
+            details: vec![],
+            retryable: false,
+        };
+        assert!(ends_the_run(&err));
+        let outcome = inference_failed_outcome(&lease, err);
+        assert_eq!(outcome.state, TaskOutcomeState::Failed as i32);
+        assert_eq!(
+            outcome.error.expect("an error").message,
+            "Stopped: this run reached its money limit of $5.00."
+        );
     }
 
     #[test]

@@ -38,5 +38,4 @@ mock:
     reply: { text: "This answer must never be reached." }
   - when: { step: ask }
     reply: { toolCall: { name: write_file, args: { path: note.txt, content: e2e } }, usage: { promptTokens: 20000 } }
-status: pending
-expectFail: { step: when.5, class: product }
+status: active

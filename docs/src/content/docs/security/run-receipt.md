@@ -206,6 +206,10 @@ did. vamd reads it from the run's `QUOTA` denial events, so it holds across sess
 The fields are signed like the rest of the host tier. Verification reads the emitted JSON, so
 receipts issued before them still verify.
 
+A run that stopped at its [money limit](/runtime/inference/#money-limit-per-run) (the node's, or its own
+`maxFinancialBudget`) ends failed. The answer that crossed the limit is in `receipt.model[]` and
+`metering.costMicro`; the refused call is not.
+
 ## Show a receipt
 
 ```bash

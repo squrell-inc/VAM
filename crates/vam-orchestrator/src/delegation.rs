@@ -2087,7 +2087,7 @@ pub fn origin_json(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::api::run_start::RunSource;
     use vam_spec::v1::{AgentSpec, ResourceId};
@@ -2406,7 +2406,7 @@ mod tests {
     const VISIBLE: &str = "urn:vam:agent:local.vam.dev/acme/visible";
     const MISSING: &str = "urn:vam:agent:local.vam.dev/acme/no-such-agent";
 
-    fn world() -> SqliteWorkflowStore {
+    pub(crate) fn world() -> SqliteWorkflowStore {
         world_on(SqliteWorkflowStore::in_memory().unwrap())
     }
 
@@ -2503,7 +2503,7 @@ mod tests {
             .space_id
     }
 
-    fn person_run(store: &SqliteWorkflowStore) -> String {
+    pub(crate) fn person_run(store: &SqliteWorkflowStore) -> String {
         let space = assistant_space(store);
         add_run(store, "run-person", None, &space);
         "run-person".to_string()
@@ -3672,7 +3672,7 @@ mod tests {
     }
 
     /// The person's own live task holds `KID`'s default Space (a run and its reservation).
-    fn busy_kid_space(store: &SqliteWorkflowStore) -> String {
+    pub(crate) fn busy_kid_space(store: &SqliteWorkflowStore) -> String {
         let space = store
             .default_space("u1", Some(KID), crate::spaces::DefaultKind::Released, "Kid")
             .unwrap()
@@ -3722,7 +3722,7 @@ mod tests {
     }
 
     /// A delegation from the person's asking run to `KID` whose Space is busy: the child id.
-    fn queued_child(store: &SqliteWorkflowStore, person: &str, call: &str) -> String {
+    pub(crate) fn queued_child(store: &SqliteWorkflowStore, person: &str, call: &str) -> String {
         let answer: serde_json::Value =
             serde_json::from_str(&run(store, person, &good(KID), call).unwrap()).unwrap();
         assert_eq!(answer["state"], "queued", "{answer}");

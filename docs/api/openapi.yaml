@@ -360,7 +360,8 @@ paths:
         and must be on a non-empty list. `defaultGateway` (`vercel` or
         `openrouter`, omitted leaves it) sets where a `provider/model` id the
         catalog does not know is sent; the host decides the provider at run
-        creation and a bare unknown id is 400.
+        creation and a bare unknown id is 400. `runCostLimitMicro` sets the money
+        limit per run (0 is none; omitted leaves it), saved with the models.
       parameters:
         - $ref: "#/components/parameters/IdempotencyKeyHeader"
       requestBody:
@@ -381,7 +382,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/PutOperatorAllowedModelsResponse"
         "400":
-          description: Empty model ids, a default model off the list, or missing Idempotency-Key.
+          description: Empty model ids, a default model off the list, a `runCostLimitMicro` out of range, or missing Idempotency-Key.
         "401":
           description: Missing or invalid bearer token.
         "403":
@@ -7933,6 +7934,14 @@ components:
             The node's document reader, a vision model that turns page images into
             text for runs whose model reads text only. Empty when none is set.
           example: "claude-haiku-5-5"
+        runCostLimitMicro:
+          type: integer
+          format: int64
+          description: >-
+            The money limit per run a new session gets, in micro-USD. Always present: 5000000
+            (5 USD) until the operator sets one, 0 for no limit. A run's own
+            `maxFinancialBudget` replaces it.
+          example: 5000000
 
     PutOperatorAllowedModelsRequest:
       type: object
@@ -7960,6 +7969,15 @@ components:
             is on a non-empty list (otherwise 400). A list that drops the stored reader
             is refused.
           example: "claude-haiku-5-5"
+        runCostLimitMicro:
+          type: integer
+          format: int64
+          description: >-
+            Money limit per run in micro-USD. Omitted leaves it as stored. 0 (no limit) or
+            10000 to 10000000000 ($0.01 to $10,000); anything else is a 400 that saves nothing.
+            A run whose cost has reached it gets no further model call; the answer that crossed
+            it is kept.
+          example: 5000000
 
     PutOperatorAllowedModelsResponse:
       type: object
@@ -7979,6 +7997,13 @@ components:
         documentReaderModel:
           type: string
           description: The stored node document reader. Empty when none is set.
+        runCostLimitMicro:
+          type: integer
+          format: int64
+          description: >-
+            The money limit per run a new session gets, in micro-USD; 0 is no limit. Always
+            present.
+          example: 5000000
 
     ModelPrices:
       type: object

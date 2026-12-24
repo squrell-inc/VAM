@@ -659,7 +659,8 @@ export interface paths {
          *     and must be on a non-empty list. `defaultGateway` (`vercel` or
          *     `openrouter`, omitted leaves it) sets where a `provider/model` id the
          *     catalog does not know is sent; the host decides the provider at run
-         *     creation and a bare unknown id is 400.
+         *     creation and a bare unknown id is 400. `runCostLimitMicro` sets the money
+         *     limit per run (0 is none; omitted leaves it), saved with the models.
          *
          */
         put: {
@@ -696,7 +697,7 @@ export interface paths {
                         "application/json": components["schemas"]["PutOperatorAllowedModelsResponse"];
                     };
                 };
-                /** @description Empty model ids, a default model off the list, or missing Idempotency-Key. */
+                /** @description Empty model ids, a default model off the list, a `runCostLimitMicro` out of range, or missing Idempotency-Key. */
                 400: {
                     headers: {
                         [name: string]: unknown;
@@ -13868,6 +13869,12 @@ export interface components {
              * @example claude-haiku-5-5
              */
             documentReaderModel?: string;
+            /**
+             * Format: int64
+             * @description The money limit per run a new session gets, in micro-USD. Always present: 5000000 (5 USD) until the operator sets one, 0 for no limit. A run's own `maxFinancialBudget` replaces it.
+             * @example 5000000
+             */
+            runCostLimitMicro?: number;
         };
         PutOperatorAllowedModelsRequest: {
             /**
@@ -13893,6 +13900,12 @@ export interface components {
              * @example claude-haiku-5-5
              */
             documentReaderModel?: string;
+            /**
+             * Format: int64
+             * @description Money limit per run in micro-USD. Omitted leaves it as stored. 0 (no limit) or 10000 to 10000000000 ($0.01 to $10,000); anything else is a 400 that saves nothing. A run whose cost has reached it gets no further model call; the answer that crossed it is kept.
+             * @example 5000000
+             */
+            runCostLimitMicro?: number;
         };
         PutOperatorAllowedModelsResponse: {
             /** @description Stored allowlist after normalize (trim + dedup). */
@@ -13906,6 +13919,12 @@ export interface components {
             defaultGateway?: "vercel" | "openrouter";
             /** @description The stored node document reader. Empty when none is set. */
             documentReaderModel?: string;
+            /**
+             * Format: int64
+             * @description The money limit per run a new session gets, in micro-USD; 0 is no limit. Always present.
+             * @example 5000000
+             */
+            runCostLimitMicro?: number;
         };
         /** @description Micro-USD per million tokens, as the model record holds them: VAM's code has no price. A
          *     cache price of 0 means "use the input price". A call is priced from the record with exactly

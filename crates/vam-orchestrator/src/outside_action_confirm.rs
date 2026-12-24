@@ -679,10 +679,7 @@ pub(crate) fn security_context(
         crate::security::resolve_session_policy(store, session_id, identity.as_resolved())
             .map_err(fail)?;
     let budget = store.get_session_budget(session_id).unwrap_or_else(|| {
-        let mut budget = vam_inference::SessionBudget::new(Some(vam_spec::v1::Cost {
-            currency: "USD".to_string(),
-            micro_amount: 500_000,
-        }));
+        let mut budget = vam_inference::SessionBudget::new(store.session_money_limit(session_id));
         if let Ok(owner) = store.session_owner_user_id(session_id) {
             budget = budget.with_user_id(owner);
         }
