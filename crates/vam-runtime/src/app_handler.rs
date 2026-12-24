@@ -120,11 +120,37 @@ pub fn network_deny_available() -> bool {
         && crate::seccomp::supported()
 }
 
-/// Runs one handler for the workspace this guest is configured with.
+/// Runs one handler for the workspace this guest is configured with. A test that is copying an
+/// app is waited for first (`try_app`, UA-R47).
 pub async fn run_app_handler(
     req: &RunAppHandlerRequest,
 ) -> Result<RunAppHandlerResponse, AppHandlerError> {
+    let _press = crate::try_app::APP_FILES.press().await;
     run_app_handler_in(req, &crate::primitives::workspace_root()).await
+}
+
+/// What differs between a real press and a press in a test (`try_app`, UA-R50).
+pub(crate) struct HandlerSetup<'a> {
+    /// The folders the handler may write to; `None` is the rules of a real press.
+    pub policy: Option<crate::landlock::LandlockPolicy>,
+    pub tmpdir: &'a Path,
+    /// A folder the handler sees read-only. Landlock stops writes but not a change of a file's
+    /// mode or times; a read-only mount of the handler's own does. Best effort: it needs root and
+    /// a kernel with mount namespaces.
+    pub read_only: Option<&'a Path>,
+    /// Told the handler's process group once it runs; `false` stops it at once.
+    pub started: &'a (dyn Fn(u32) -> bool + Send + Sync),
+}
+
+impl HandlerSetup<'_> {
+    fn real_press() -> HandlerSetup<'static> {
+        HandlerSetup {
+            policy: None,
+            tmpdir: Path::new(HANDLER_TMPDIR),
+            read_only: None,
+            started: &|_| true,
+        }
+    }
 }
 
 /// The lease a data checkpoint after an app call is sent under (DF-R30): the lease of the run's
@@ -190,6 +216,15 @@ pub async fn run_app_handler_in(
     req: &RunAppHandlerRequest,
     workspace_root: &Path,
 ) -> Result<RunAppHandlerResponse, AppHandlerError> {
+    run_app_handler_with(req, workspace_root, HandlerSetup::real_press()).await
+}
+
+/// [`run_app_handler_in`] with its folder rules, temp folder and start hook given.
+pub(crate) async fn run_app_handler_with(
+    req: &RunAppHandlerRequest,
+    workspace_root: &Path,
+    setup: HandlerSetup<'_>,
+) -> Result<RunAppHandlerResponse, AppHandlerError> {
     // 1. Validate before anything runs.
     if req.argv.is_empty() || req.argv[0].is_empty() {
         return Err(AppHandlerError::InvalidArgument(
@@ -228,7 +263,7 @@ pub async fn run_app_handler_in(
         n => (n as usize).min(MAX_STDOUT_BYTES),
     };
 
-    let run = spawn_and_capture(req, &app_dir, wall, cap).await?;
+    let run = spawn_and_capture(req, &app_dir, wall, cap, setup).await?;
 
     // 3. The snapshot: only after a clean exit 0, complete output, and `ok: true` with a state
     //    object.
@@ -554,11 +589,50 @@ fn kill_group_if_alive(pgid: u32) {
     }
 }
 
+/// Gives the calling process a mount namespace of its own in which `folder` is read-only. Only
+/// system calls on prepared strings, for a `pre_exec` closure; Landlock refuses mounts, so before it.
+#[cfg(target_os = "linux")]
+fn see_read_only(folder: &CString) {
+    let none = std::ptr::null();
+    // SAFETY: valid C strings and null pointers where mount(2) takes them. A failure changes
+    // nothing outside this process.
+    unsafe {
+        let private = libc::MS_REC | libc::MS_PRIVATE;
+        if libc::unshare(libc::CLONE_NEWNS) != 0
+            || libc::mount(none, c"/".as_ptr(), none, private, none.cast()) != 0
+            || libc::mount(
+                folder.as_ptr(),
+                folder.as_ptr(),
+                none,
+                libc::MS_BIND,
+                none.cast(),
+            ) != 0
+        {
+            return;
+        }
+        let read_only = libc::MS_BIND | libc::MS_REMOUNT | libc::MS_RDONLY;
+        libc::mount(none, folder.as_ptr(), none, read_only, none.cast());
+    }
+}
+
+/// Kills the handler's whole group when its call is dropped half way; `kill_on_drop` reaches the
+/// handler alone.
+struct GroupGuard(Option<u32>);
+
+impl Drop for GroupGuard {
+    fn drop(&mut self) {
+        if let Some(pgid) = self.0 {
+            kill_group_if_alive(pgid);
+        }
+    }
+}
+
 async fn spawn_and_capture(
     req: &RunAppHandlerRequest,
     app: &AppDir,
     wall: Duration,
     cap: usize,
+    setup: HandlerSetup<'_>,
 ) -> Result<Captured, AppHandlerError> {
     let mut cmd = Command::new(&req.argv[0]);
     cmd.args(&req.argv[1..]);
@@ -568,7 +642,7 @@ async fn spawn_and_capture(
     cmd.env("PATH", HANDLER_PATH);
     cmd.env("HOME", HANDLER_HOME);
     cmd.env("LANG", HANDLER_LANG);
-    cmd.env("TMPDIR", HANDLER_TMPDIR);
+    cmd.env("TMPDIR", setup.tmpdir);
     cmd.current_dir(&app.path);
     cmd.stdin(Stdio::piped());
     cmd.stdout(Stdio::piped());
@@ -585,7 +659,9 @@ async fn spawn_and_capture(
 
     #[cfg(target_os = "linux")]
     {
-        let policy = crate::landlock::LandlockPolicy::from_configured_roots();
+        let policy = setup
+            .policy
+            .unwrap_or_else(crate::landlock::LandlockPolicy::from_configured_roots);
         fn running_as_root() -> bool {
             // SAFETY: geteuid has no preconditions and cannot fail.
             unsafe { libc::geteuid() == 0 }
@@ -602,6 +678,8 @@ async fn spawn_and_capture(
             max_files: 256,
             max_fsize: 100 * 1024 * 1024,
         };
+        let read_only = setup.read_only.map(|p| cstring(p.as_os_str().as_bytes()));
+        let read_only = read_only.transpose()?;
         // Built before the fork: the closure must not allocate.
         let socket_filter = crate::seccomp::SocketFilter::new();
         // SAFETY: the closure allocates nothing and reads no env: the policy and the filter
@@ -619,6 +697,9 @@ async fn spawn_and_capture(
                     u32::MAX,
                     4u32, /* CLOEXEC */
                 );
+                if let Some(folder) = &read_only {
+                    see_read_only(folder);
+                }
                 crate::exec::apply_rlimits(&limits)?;
                 // Fail closed: no network, or no handler. A failure here reaches the parent
                 // as `ENOSYS` (`NO_CONFINEMENT_ERRNO`), which it reports as machine_unavailable.
@@ -663,6 +744,11 @@ async fn spawn_and_capture(
         }
     })?;
     let pgid = child.id().unwrap_or(0);
+    // Declared after `child`, so it drops first: the group's leader is not reaped yet.
+    let mut group = GroupGuard(Some(pgid));
+    if !(setup.started)(pgid) {
+        kill_group_if_alive(pgid);
+    }
 
     // stdin: written from its own task so a handler that never reads cannot stall the guest;
     // the pipe closes (EOF) once written. Aborted when the call ends.
@@ -755,6 +841,7 @@ async fn spawn_and_capture(
         // Anything the handler left in its group dies with the call.
         kill_group_if_alive(pgid);
     }
+    group.0 = None;
 
     let (exit_code, exit_signal) = if timed_out {
         (124, 9)

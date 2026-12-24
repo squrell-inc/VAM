@@ -38,6 +38,22 @@ pub fn unregister_active_lease(lease_id: &str) {
     }
 }
 
+/// Puts another process group on a lease that is still registered. `false` when it is not, so
+/// the task was cancelled. Group 0 stands for a tool that has no process at the moment: a cancel
+/// then kills nothing, and the tool sees it at its next call here.
+pub(crate) fn swap_active_lease(lease_id: &str, pgid: u32) -> bool {
+    let Ok(mut lock) = ACTIVE_PROCESS_GROUPS.lock() else {
+        return false;
+    };
+    match lock.get_mut(lease_id) {
+        Some(slot) => {
+            *slot = pgid;
+            true
+        }
+        None => false,
+    }
+}
+
 /// Cancel a task by sending SIGKILL to its process group.
 pub fn cancel_active_lease(lease_id: &str) -> bool {
     if let Ok(mut lock) = ACTIVE_PROCESS_GROUPS.lock() {

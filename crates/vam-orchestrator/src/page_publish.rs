@@ -249,11 +249,7 @@ fn normalize_entry_path(raw: &str) -> Result<String, PublishError> {
             "page_not_found_in_workspace: `{raw}` is not a file in the workspace"
         ))
     };
-    let trimmed = raw.trim().trim_start_matches("./");
-    let rel = trimmed
-        .strip_prefix("/workspace/")
-        .or_else(|| trimmed.strip_prefix("workspace/"))
-        .unwrap_or(trimmed);
+    let rel = vam_spec::validation::entry_path(raw);
     if rel.is_empty() || rel.starts_with('/') {
         return Err(not_found());
     }
@@ -1930,7 +1926,7 @@ pub fn read_app_rendered(
     data: &AppData,
     theme: &vam_spec::blocks::Theme,
 ) -> Result<StoredVersion, DrawError> {
-    use vam_spec::blocks::{check, render_with_print, CheckOptions, Kind};
+    use vam_spec::blocks::{check_app_page, draw_app_page};
     let manifest = load_manifest(layout, space_id, manifest_hash)?;
     let chunks = ChunkStore::new(layout.clone());
     let files = PinnedFiles(Listed::new(&chunks, &manifest));
@@ -1949,20 +1945,14 @@ pub fn read_app_rendered(
             None => None,
         },
     };
-    let opts = CheckOptions {
-        kind: Kind::App,
-        files: Some(&files),
-    };
     // The print style reads through its own source, so a fault in it never counts against the page.
     let print_files = PinnedFiles(Listed::new(&chunks, &manifest));
     let draw = || {
-        let checked = check(&program, Some(&value), snapshot.as_ref(), &opts)
-            .map_err(|f| DrawError::Page(f.to_text()))?;
-        let empty = Value::Object(Default::default());
-        let data = snapshot.as_ref().unwrap_or(&empty);
+        let checked =
+            check_app_page(&program, &value, snapshot.as_ref(), &files).map_err(DrawError::Page)?;
         let render = |source: &PinnedFiles<'_>, print: Option<&str>| {
-            render_with_print(&checked, data, theme, source, print)
-                .map_err(|issues| DrawError::Page(issues_text(&issues)))
+            draw_app_page(&checked, snapshot.as_ref(), theme, source, print)
+                .map_err(DrawError::Page)
         };
         // A print style that no longer fits (with this data the page is over a cap, say) never
         // stops the page from opening (CO-R210).
@@ -3080,6 +3070,25 @@ mod tests {
         (f, v.manifest_hash)
     }
 
+    /// Pins `files` as an app version, unchecked. The hash of its manifest.
+    fn store_version(f: &Fixture, files: &[(&str, &[u8])]) -> String {
+        let chunks = ChunkStore::new(f.layout.clone());
+        let mut version = MerkleManifest::new(f.space.clone(), None);
+        for (path, bytes) in files {
+            let hashes = chunk_bytes(bytes)
+                .into_iter()
+                .map(|c| chunks.put_chunk(&c).unwrap())
+                .collect();
+            version.files.push(ManifestFile {
+                path: path.to_string(),
+                size_bytes: bytes.len() as u64,
+                mode_permissions: 0o100644,
+                chunks: hashes,
+            });
+        }
+        write_page_manifest(&f.layout, &f.space, &version).unwrap()
+    }
+
     /// Writes the Space's workspace HEAD holding `files` (paths relative to the workspace).
     fn write_head(f: &Fixture, files: &[(&str, &[u8])]) {
         let chunks = ChunkStore::new(f.layout.clone());
@@ -3110,6 +3119,63 @@ mod tests {
             data,
             &vam_spec::blocks::Theme::default(),
         )
+    }
+
+    /// UA-R51: the page check of a test (`vam-doc app-page`) and opening the app give one result.
+    #[tokio::test]
+    async fn the_page_check_of_a_test_gives_what_opening_the_app_gives() {
+        use vam_doc::app_page::{draw as check, AppPageExport, AppPageRequest};
+        let page = |image: &str| {
+            format!(
+                r#"root = Page("C", [Stat("Count", number(data.count)), Image("{image}", "Logo"), Button("Add", "add")])"#
+            )
+        };
+        let manifest = json!({
+            "v": 1, "format": "blocks/1", "page": "page.blocks",
+            "handler": { "command": ["python3", "handler.py"] },
+            "actions": { "add": { "input": {} } },
+            "snapshot": "data/snapshot.json", "dataFolder": "data"
+        });
+        let good = json!({ "count": 1 });
+        // A page, its data when opened, and whether it opens.
+        for (image, bad_image, data, opens) in [
+            ("logo.png", false, good.clone(), true),
+            ("logo.png", false, json!({ "total": 1 }), false),
+            ("logo.png", true, good.clone(), false),
+            ("data/logo.png", false, good.clone(), false),
+        ] {
+            let f = fixture();
+            let (program, manifest_text) = (page(image), manifest.to_string());
+            let logo: &[u8] = if bad_image { b"not a picture" } else { PNG };
+            let files: Vec<(&str, &[u8])> = vec![
+                ("page.json", manifest_text.as_bytes()),
+                ("page.blocks", program.as_bytes()),
+                ("handler.py", b"print('{}')"),
+                ("logo.png", logo),
+            ];
+            // Stored as a version directly: publishing would refuse the bad pages itself.
+            let hash = store_version(&f, &files);
+            let opened = draw(&f, &hash, &AppData::Call(data.clone()));
+
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::create_dir(dir.path().join("data")).unwrap();
+            std::fs::write(dir.path().join("data/logo.png"), PNG).unwrap();
+            for (name, bytes) in &files {
+                std::fs::write(dir.path().join(name), bytes).unwrap();
+            }
+            let tested = check(&AppPageRequest {
+                dir: dir.path().to_string_lossy().into_owned(),
+                files: files.iter().map(|(name, _)| name.to_string()).collect(),
+                program: program.clone(),
+                manifest: manifest.clone(),
+                data: Some(data),
+            });
+            match opened {
+                Ok(_) => assert_eq!(tested, AppPageExport::Ok),
+                Err(e) => assert_eq!(tested, AppPageExport::Fault(e.to_string())),
+            }
+            assert_eq!(tested == AppPageExport::Ok, opens, "{image}: {tested:?}");
+        }
     }
 
     #[tokio::test]

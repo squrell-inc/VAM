@@ -327,6 +327,8 @@ pub fn execute_builtin(
         // The text line only: the agent loop runs `view_page` itself to attach the image part
         // and apply the live-image limit (`crate::view_page`).
         "view_page" => crate::view_page::run(&args, 0)?.text,
+        // It needs the round's remaining time and the run's lease (`crate::try_app`).
+        crate::try_app::TOOL_NAME => return Err("try_app runs in the agent loop only".to_string()),
         other => return Err(format!("unknown builtin tool '{}'", other)),
     };
 
@@ -1044,6 +1046,11 @@ pub fn builtin_tool_specs() -> Vec<ToolSpec> {
                     crate::tool_search::DESCRIPTION,
                     crate::tool_search::INPUT_SCHEMA,
                     SideEffectClass::ReadOnly as i32,
+                ),
+                crate::try_app::TOOL_NAME => (
+                    crate::try_app::DESCRIPTION,
+                    crate::try_app::INPUT_SCHEMA,
+                    SideEffectClass::MutableLocal as i32,
                 ),
                 _ => unreachable!(),
             };

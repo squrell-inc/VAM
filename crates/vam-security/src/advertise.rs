@@ -32,7 +32,8 @@ when {
         Tool::"todo_write",
         Tool::"load_skill",
         Tool::"view_page",
-        Tool::"find_tools"
+        Tool::"find_tools",
+        Tool::"try_app"
     ].contains(resource)
 };
 
@@ -83,6 +84,7 @@ pub const BUILTIN_TOOL_NAMES: &[&str] = &[
     "load_skill",
     "view_page",
     "find_tools",
+    "try_app",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
