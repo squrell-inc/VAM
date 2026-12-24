@@ -64,6 +64,8 @@ pub mod threads;
 pub mod users_admin;
 pub mod users_keys_admin;
 mod voice;
+pub(crate) use voice::log_failure as log_voice_failure;
+mod voice_live;
 pub mod workspace_files;
 mod yank;
 
@@ -202,6 +204,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/node/model-usage", get(models::get_model_usage))
         .route("/v1/node/voice", voice::node_voice_route())
         .route("/v1/voice/transcribe", voice::transcribe_route())
+        .route(voice_live::PATH, get(voice_live::live))
         .route("/v1/node/gap-notes", get(gap_notes::get_gap_notes))
         .route(
             "/v1/node/primary-agent",
@@ -339,6 +342,8 @@ pub fn router(state: AppState) -> Router {
         }))
         .layer(middleware::from_fn_with_state(limits, rate_limit::ip_layer))
         .layer(TraceLayer::new_for_http())
+        // Outside of everything that logs, counts or checks a sign-in.
+        .layer(middleware::from_fn(voice_live::protocol_sign_in))
         .with_state(state)
 }
 

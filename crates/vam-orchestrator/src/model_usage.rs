@@ -261,7 +261,9 @@ mod tests {
                 micro: minute,
             }];
         }
-        let start = store.begin_hearing("ada", &record, seconds, at).unwrap();
+        let start = store
+            .begin_hearing("ada", &record, seconds, at, [None; 2])
+            .unwrap();
         let crate::voice_use::HearingStart::Counted(row) = start else {
             panic!("{start:?}");
         };

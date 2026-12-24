@@ -4,6 +4,7 @@
 //! because a second send is a second bill. What the provider writes in an error never leaves this
 //! file; a failure is one of a few kinds with a fixed sentence.
 
+pub mod live;
 pub mod wav;
 
 use std::sync::LazyLock;
@@ -96,6 +97,10 @@ pub enum HearFailure {
     BadAnswer,
     /// No whole answer within the time limit.
     TooSlow,
+    /// A live provider said on the open connection that the key is not good.
+    KeyRefused,
+    /// A live provider said on the open connection that it has too much to do.
+    Busy,
 }
 
 impl HearFailure {
@@ -107,6 +112,8 @@ impl HearFailure {
             HearFailure::Lost => "lost",
             HearFailure::BadAnswer => "bad_answer",
             HearFailure::TooSlow => "too_slow",
+            HearFailure::KeyRefused => "key_refused",
+            HearFailure::Busy => "busy",
         }
     }
 
@@ -123,15 +130,21 @@ impl HearFailure {
         match self {
             HearFailure::NotReached => true,
             HearFailure::Status(status) => status >= 300,
-            HearFailure::Lost | HearFailure::BadAnswer | HearFailure::TooSlow => false,
+            HearFailure::Lost
+            | HearFailure::BadAnswer
+            | HearFailure::TooSlow
+            | HearFailure::KeyRefused
+            | HearFailure::Busy => false,
         }
     }
 
     /// The fixed sentence a person reads.
     pub fn message(self, provider: &str) -> String {
         match self {
-            HearFailure::Status(401 | 403) => format!("{provider} refused the key."),
-            HearFailure::Status(429) => {
+            HearFailure::Status(401 | 403) | HearFailure::KeyRefused => {
+                format!("{provider} refused the key.")
+            }
+            HearFailure::Status(429) | HearFailure::Busy => {
                 format!("{provider} is busy. Try again in a moment.")
             }
             HearFailure::TooSlow => format!("{provider} took too long."),
@@ -211,11 +224,7 @@ fn request(
     let recording = wav::file(sound);
     let base64 = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
     Ok(match provider {
-        "vercel" => request
-            .header("ai-model-id", model)
-            .header("ai-gateway-auth-method", "api-key")
-            .header("ai-gateway-protocol-version", "0.0.1")
-            .header("ai-transcription-model-specification-version", "4")
+        "vercel" => vercel_headers(request, model)
             .json(&json!({ "audio": base64(&recording), "mediaType": "audio/wav" })),
         "openrouter" => request.json(&json!({
             "model": model,
@@ -236,6 +245,15 @@ fn request(
     })
 }
 
+/// What Vercel wants to know beside the key, for a recording and for live alike.
+fn vercel_headers(request: reqwest::RequestBuilder, model: &str) -> reqwest::RequestBuilder {
+    request
+        .header("ai-model-id", model)
+        .header("ai-gateway-auth-method", "api-key")
+        .header("ai-gateway-protocol-version", "0.0.1")
+        .header("ai-transcription-model-specification-version", "4")
+}
+
 /// The words and tokens of an answer. An answer that is not a 200 gives only its status.
 fn read_answer(provider: &str, status: u16, answer: &[u8]) -> Result<Heard, HearFailure> {
     if status != 200 {
@@ -243,21 +261,24 @@ fn read_answer(provider: &str, status: u16, answer: &[u8]) -> Result<Heard, Hear
     }
     let answer: Value = serde_json::from_slice(answer).map_err(|_| HearFailure::BadAnswer)?;
     let text = answer["text"].as_str().ok_or(HearFailure::BadAnswer)?;
-    let usage = &answer["usage"];
+    Ok(Heard {
+        text: text.trim().to_string(),
+        tokens: tokens_of(provider, &answer["usage"]),
+    })
+}
+
+/// Input and output tokens of a `usage` part, when both are there and believable.
+fn tokens_of(provider: &str, usage: &Value) -> Option<(i64, i64)> {
     let pair = |input: &str, output: &str| {
         Some((
             usage[input].as_i64().filter(|n| TOKENS.contains(n))?,
             usage[output].as_i64().filter(|n| TOKENS.contains(n))?,
         ))
     };
-    let tokens = pair("input_tokens", "output_tokens").or_else(|| {
+    pair("input_tokens", "output_tokens").or_else(|| {
         (provider == "vercel")
             .then(|| pair("inputTokens", "outputTokens"))
             .flatten()
-    });
-    Ok(Heard {
-        text: text.trim().to_string(),
-        tokens,
     })
 }
 

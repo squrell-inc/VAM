@@ -1409,6 +1409,7 @@ async fn main() {
 
     draining.store(true, Ordering::SeqCst);
     ready.store(false, Ordering::SeqCst);
+    app_shutdown_store.live_calls.end_all().await;
     // App sessions outlive their calls (they end after VAMD_APP_IDLE_SECS idle), so a graceful
     // stop ends them here: each is committed and its machine, state and sockets go. The server
     // stays up until then so a running call can finish; no new call starts (draining).

@@ -88,14 +88,14 @@ Desktop may leave the protocols out; then the reply names none.
 VI-R6. This replaces VI-R6's refusal of `live`. (`chat` is VI2's.)
 Proves: a-person-sees-words-while-speaking (new)
 Contract: openapi and proto `NodeVoice.hearAs`, `PutNodeVoiceRequest.hearAs` (value `live`)
-Status: pending
+Status: met
 
 **VI-R401** WHEN `hearAs` is `live` and the voice model's provider is not `vercel` (or `mock` on a scripted test
 server) THE SYSTEM SHALL give the `problem` `Live words do not work with <provider> yet.` It takes the place of the
 provider line in VI-R7. So `enabled` true with such a model is a 400 with that sentence.
 Proves: live-refusals-say-why (new); (Rust unit test: `node_voice.rs` `live_works_with_vercel_only`)
 Contract: openapi `NodeVoice.problem` (text)
-Status: pending
+Status: met
 
 **VI-R402** WHEN the live route is called while `hearAs` is not `live` THE SYSTEM SHALL refuse with `voice_not_ready`; a
 `problem` comes first. WHILE `hearAs` is `live` THE SYSTEM SHALL serve `transcribe` as in VI1, with the model of
@@ -104,7 +104,7 @@ When that model refuses recordings, the answer is VI-R14's 502 and VI-R15's log 
 status, so an admin can find the cause.
 Proves: live-refusals-say-why, a-recording-is-taken-while-live (both new)
 Contract: openapi `POST /v1/voice/transcribe` (description)
-Status: pending
+Status: met
 
 **VI-R419** WHEN `PUT /v1/node/voice` carries `recordModel`, a model record id, THE SYSTEM SHALL save it when `hearAs` is
 `live`, and save it as empty otherwise. A left-out one is empty. With `enabled` true and `hearAs` `live` it is a 400, and
@@ -122,7 +122,7 @@ without `done` in the last 10 minutes. (b) counts for one recording only, and is
 stay, so the usage report shows everything. Without this rule a dropped live call could use up the day and block the
 recording of the same words. The minute limit has no exception, because it only makes the person wait.
 Proves: (Rust test: `voice_live_tests.rs` `a_dropped_live_call_never_blocks_its_recording`)
-Status: pending
+Status: met
 
 ### Opening
 
@@ -135,7 +135,7 @@ A token in the address is never read.
 Proves: a-browser-signs-in-to-live-and-nothing-repeats-the-token (new); (Rust test: `voice_live_tests.rs`
 `the_protocol_sign_in_works_on_the_live_path_only`)
 Contract: openapi `GET /v1/voice/live` (description, security)
-Status: pending
+Status: met
 
 **VI-R404** WHEN VAM answers or logs anything about such a request THE SYSTEM SHALL never include the token. Every
 `vam-auth.` entry is taken out of the request before any log, trace, limit or sign-in code sees it. The reply names
@@ -143,7 +143,7 @@ Status: pending
 level.
 Proves: a-browser-signs-in-to-live-and-nothing-repeats-the-token (new); (Rust test: `voice_live_tests.rs`
 `the_token_is_in_no_log_and_no_reply_at_trace_level`, for an accepted, a refused and an unknown sign-in)
-Status: pending
+Status: met
 
 **VI-R405** WHEN the route is called THE SYSTEM SHALL answer in plain HTTP, before any connection, the first of these that
 holds: 401 without a working sign-in or with a run grant; 429 for the limit per key or address; 403 for an App key; 400 when
@@ -152,14 +152,14 @@ message, because a browser can't read the status or body of a refused WebSocket.
 Proves: live-refusals-say-why (new); an-app-key-cannot-use-voice (VI1's, extended to this route);
 (Rust test: `voice_live_tests.rs` `a_run_grant_and_a_plain_get_are_refused_before_the_connection`)
 Contract: openapi `GET /v1/voice/live` (101, 400, 401, 403, 429, 503)
-Status: pending
+Status: met
 
 **VI-R406** WHEN the connection is accepted THE SYSTEM SHALL check in this order and stop at the first failure:
 ready and fitting (VI-R401, VI-R402), one live connection per person, 20 on this server, minute limit, day limit. The
 two counts are in memory, taken in one step, and given back however the connection ends.
 Proves: live-refusals-say-why, a-second-live-connection-is-refused (both new);
 (Rust unit test: `voice_live.rs` `places_are_taken_once_and_always_given_back`, with the 21st)
-Status: pending
+Status: met
 
 **VI-R407** WHEN the limits are checked THE SYSTEM SHALL use those of VI-R11, counting live and recordings together,
 and insert the `voice_use` row (step `hear`, `ok` 0) in the same step as in VI-R12. The length is not known yet, so the
@@ -168,13 +168,13 @@ With nothing left: `voice_day_limit`. At the end the row gets the real seconds (
 held seconds stay counted for that day and the call is missing from the usage report. If the write fails: `voice_unavailable`, and no provider is called.
 Proves: live-and-recordings-share-the-minute-limit (new); (Rust unit tests: `voice_use.rs`
 `a_live_connection_holds_its_most_seconds_and_gives_back_the_rest`, `the_last_40_seconds_of_the_day_are_the_limit`)
-Status: pending
+Status: met
 
 **VI-R408** WHEN all checks pass THE SYSTEM SHALL connect to the provider and send `ready` once that connection is open
 and its start message is sent, within 10 seconds, else `voice_too_slow`. Sound that arrives before `ready` is kept,
 up to 1 MiB, and passed on after it; VAM reads no further until then. So an app that closes in this time is noticed at once.
 Proves: a-person-sees-words-while-speaking (new); (Rust test: `voice_live_tests.rs` `early_sound_is_kept`)
-Status: pending
+Status: met
 
 ### While speaking
 
@@ -183,7 +183,7 @@ WHEN a message is not a sound piece as in Shapes and not `stop` THE SYSTEM SHALL
 Sound and messages after `stop` are ignored. Sound may come faster than speech, so the app can catch up after `ready`.
 Proves: a-person-sees-words-while-speaking, live-refusals-say-why (both new); (Rust test: `voice_live_tests.rs`
 `pieces_arrive_whole_and_in_order`; a table of bad messages)
-Status: pending
+Status: met
 
 **VI-R410** WHEN the sound reaches `maxSeconds`, or 330 seconds have passed since `ready`, THE SYSTEM SHALL drop any
 sound past that and go on as if `stop` had come. WHEN no sound arrives for 10 seconds, counted from `ready` and before
@@ -191,7 +191,7 @@ sound past that and go on as if `stop` had come. WHEN no sound arrives for 10 se
 in that time, THE SYSTEM SHALL drop the connection as in VI-R414.
 Proves: (Rust tests with a short clock: `voice_live_tests.rs` `the_longest_recording_ends_with_done`,
 `silence_from_the_app_ends_the_connection`, `an_app_that_stops_reading_is_dropped`)
-Status: pending
+Status: met
 
 **VI-R411** WHILE a connection is open THE SYSTEM SHALL check every 15 seconds that the sign-in that opened it still
 works, belongs to the same person, and still has `runs:write`, as `GET /v1/stream` does. If not, or if this can't be
@@ -200,7 +200,7 @@ renewed ends it too: the app must open with a login that has at least 6 minutes 
 THE SYSTEM SHALL end every open connection with `voice_unavailable` within 1 second and save its seconds.
 Proves: (Rust tests with a short clock: `voice_live_tests.rs` `a_removed_sign_in_ends_the_connection`, for a revoked
 key, a deactivated person and a renewed login; `a_shutdown_ends_and_counts_open_connections`)
-Status: pending
+Status: met
 
 **VI-R412** WHEN the provider sends words THE SYSTEM SHALL send a `text` message with all words so far, not only
 new ones, at most 10 a second, always including the latest state, and none when nothing changed. The app replaces what
@@ -218,7 +218,7 @@ is already one, and `tail` starts with that space itself, so the app shows `text
 there and may be empty. Unknown parts, binary messages, and parts that are not readable or have a wrong type are ignored.
 Proves: a-person-sees-words-while-speaking (new); (Rust unit test: `voice/live.rs`
 `parts_become_text_and_tail`, a table with the orders Google, AssemblyAI and OpenAI models give)
-Status: pending
+Status: met
 
 ### The end
 
@@ -228,12 +228,12 @@ text, or with all words so far (`text` and `tail`) when it is empty, blanks at b
 Silence is `"text":""`. With `stop` and no sound at all, VAM sends `done` with empty text and 0 seconds and does not wait.
 Proves: a-person-sees-words-while-speaking (new); (Rust test: `voice_live_tests.rs` `an_empty_finish_uses_the_words_so_far`,
 `stop_without_sound_is_done`)
-Status: pending
+Status: met
 
 **VI-R414** WHEN the app closes or drops the connection before `done`, also before `ready` or after `stop`, THE SYSTEM SHALL close the provider's connection
 at once, without the end-of-sound message, throw the words away, and count the call (VI-R416).
 Proves: a-cancelled-live-call-is-still-counted (new)
-Status: pending
+Status: met
 
 **VI-R415** WHEN VAM connects to Vercel THE SYSTEM SHALL use the protocol of Vercel's own SDK (`@ai-sdk/gateway`
 4.0.180):
@@ -253,7 +253,7 @@ Proves: a-failing-live-model-gives-a-plain-error (new); (Rust tests with a local
 `vercel_gets_its_own_protocol`, `each_live_failure_has_a_fixed_text`)
 Unproven: that the real gateway takes this; a wrong key gives the expected 401 (24 December 2026), and the rest needs
 the voice test.
-Status: pending
+Status: met
 
 ### Counting and privacy
 
@@ -265,19 +265,19 @@ charges for them; `voice_provider_failed` and
 with tokens from `finish` when it has them. If saving fails, it is logged and the app still gets `done`.
 Proves: a-cancelled-live-call-is-still-counted (new), voice-calls-are-in-the-usage-report (VI1's, extended);
 (Rust unit test: `voice_use.rs` `each_live_ending_is_counted_right`)
-Status: pending
+Status: met
 
 **VI-R417** WHEN live sound is handled THE SYSTEM SHALL keep VI-R15 as it is: sound and words only in memory, only
 while the connection is open, and in no log at any level, also not in the logs of the WebSocket library. The provider
 key is held to the same rule.
 Proves: (Rust test: `voice_live_tests.rs` `sound_words_and_keys_are_in_no_log_and_no_table_at_trace_level`, after a good
 and a failed call)
-Status: pending
+Status: met
 
 **VI-R418** WHEN someone reads the docs on the API THE SYSTEM SHALL describe the route, the messages, codes and limits, the
 browser sign-in, and what a proxy in front must do (pass on the upgrade, and not log the protocol header).
 Proves: documents; checked in the wave PR review and by the docs lint
-Status: pending
+Status: met
 
 ## New scenarios
 

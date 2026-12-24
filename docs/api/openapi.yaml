@@ -666,6 +666,63 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/VoiceError" }
 
+  /v1/voice/live:
+    get:
+      summary: Turn speech into text while the person speaks (a WebSocket)
+      description: |
+        Opens a WebSocket that takes sound and gives the words back as they come. It needs `hearAs`
+        `live` in `/v1/node/voice`. The sound goes to the `hearModel` of that setting with the
+        caller's own provider key, else the organization's. Sound and words are not stored or logged.
+
+        **Sign-in.** Send `Authorization` as on every route. A browser can't do that, so on this path
+        only VAM also takes the token as an offered protocol:
+        `Sec-WebSocket-Protocol: vam-voice.v1, vam-auth.<token>`. The answer names `vam-voice.v1` when
+        it was offered, and nothing else. A token in the address is never read. Requires `runs:write`.
+        VAM looks at the sign-in every 15 seconds, and a login that ends or is renewed ends the
+        connection: open with one that has at least 6 minutes left.
+
+        **Sound** is binary: pieces of 2 to 65,536 bytes, an even number, of raw 16-bit little-endian
+        sound, 16,000 Hz, one channel, without a WAV header. A tenth of a second (3,200 bytes) a piece
+        is good. Sound may be sent before `ready`; up to 1 MiB is kept.
+
+        **Messages** are JSON text. The app sends `{"type":"stop"}` when the person is done. VAM sends:
+
+        - `{"type":"ready","maxSeconds":300}`: the model is listening. Fewer seconds when less is left today.
+        - `{"type":"text","text":"Please check the deploy","tail":" for ser"}`: all words so far, at most
+          10 times a second. Show `text` and `tail` one after the other in place of the last ones; the
+          `tail` may still change.
+        - `{"type":"done","text":"Please check the deploy for Seraphs today.","seconds":12}`: all words,
+          empty after silence. Then VAM closes with 1000.
+        - `{"type":"error","code":"voice_minute_limit","message":"…","retryAfterSeconds":40}`: VAM then closes
+          with 1011. `retryAfterSeconds` is there only for the two time limits.
+
+        | `code` | Why |
+        |---|---|
+        | `voice_not_ready` | `problem` of `GET /v1/node/voice`, or voice is set to recordings |
+        | `live_already_open` | The person has a live connection already |
+        | `live_server_full` | 20 people are speaking on this server |
+        | `voice_minute_limit` | 10 recordings and live calls in 60 seconds |
+        | `voice_day_limit` | No second is left of the 60 minutes of the UTC day |
+        | `bad_message` | A message that is no piece of sound and not `stop` |
+        | `no_sound` | No sound for 10 seconds |
+        | `signed_out` | The sign-in works no more |
+        | `voice_provider_failed` | The provider refused, failed or was lost |
+        | `voice_too_slow` | The provider did not open in 10 seconds, or gave no last words in 15 |
+        | `voice_unavailable` | VAM can't count the call, or is shutting down |
+
+        **Limits** are those of `POST /v1/voice/transcribe`, counted together. Up to 300 seconds of the
+        day are held while the connection is open; its real length counts after it. At `maxSeconds`,
+        and 330 seconds after `ready`, VAM takes no more sound and gives the last words. A connection
+        that the app leaves is counted and in the usage report, because the provider charges for it.
+        VAM never connects to the provider a second time by itself.
+      responses:
+        "101": { description: "The WebSocket is open. Every later refusal is an `error` message on it, because a browser can't read a refused WebSocket." }
+        "400": { description: "Not a WebSocket request, or `vam-auth.` was offered without `vam-voice.v1`." }
+        "401": { description: "No working sign-in, more than one `vam-auth.` protocol, or a run grant." }
+        "403": { description: "Missing `runs:write`, or an App key." }
+        "429": { description: The rate limit of the key or the address. }
+        "503": { description: "The node is draining, or its storage is unavailable." }
+
   /v1/node/gap-notes:
     get:
       summary: Read what held agents back

@@ -152,7 +152,11 @@ in `audioSeconds`.
 
 Voice is outside the money limit per run, because it belongs to no run. The two limits per person hold it instead.
 
-The requests to the three providers are checked against a stand-in server only, not yet against the real ones.
+With `hearAs` `live`, `GET /v1/voice/live` sends the sound to Vercel's live gateway while the person speaks (`voice/live.rs`,
+`voice_live.rs`) and the words come back as they are heard. A live call is counted by the sound that was sent, also when
+the person cancels it. The log filter keeps the WebSocket library quiet at every `RUST_LOG`, because it would write keys and words.
+
+The requests to the three providers, live ones included, are checked against a stand-in server only, not yet against the real ones.
 
 ## Money limit per run
 

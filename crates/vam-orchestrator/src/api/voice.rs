@@ -10,6 +10,7 @@ use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::routing::{get, post};
+use secrecy::SecretString;
 use vam_inference::voice::{self, wav, HearFailure, Heard};
 use vam_spec::v1::{NodeVoice, PutNodeVoiceRequest, VoiceTotals, VoiceTranscript};
 
@@ -33,22 +34,22 @@ pub fn transcribe_route() -> axum::routing::MethodRouter<AppState> {
 }
 
 /// The setting as it is for this caller now.
-struct Voice {
-    setting: VoiceSetting,
-    hears: ModelForCaller,
+pub(super) struct Voice {
+    pub(super) setting: VoiceSetting,
+    pub(super) hears: ModelForCaller,
     /// The model that takes recordings, when it is not the one that hears: while `hearAs` is
     /// `live` (VI-R419).
     records: Option<ModelForCaller>,
 }
 
-struct ModelForCaller {
-    record: Option<ModelRow>,
+pub(super) struct ModelForCaller {
+    pub(super) record: Option<ModelRow>,
     problem: Option<String>,
 }
 
 impl Voice {
     /// Why voice is not ready; `None` means that every chosen model can be used.
-    fn problem(&self) -> Option<&String> {
+    pub(super) fn problem(&self) -> Option<&String> {
         let records = self.records.as_ref();
         (self.hears.problem.as_ref()).or_else(|| records.and_then(|m| m.problem.as_ref()))
     }
@@ -59,7 +60,7 @@ impl Voice {
     }
 }
 
-fn voice_for(state: &AppState, auth: &AuthContext) -> Result<Voice, OrchestratorError> {
+pub(super) fn voice_for(state: &AppState, auth: &AuthContext) -> Result<Voice, OrchestratorError> {
     let setting = state.store.node_voice()?;
     let find = |id: &str| -> Result<(Option<ModelRow>, bool), OrchestratorError> {
         let record = state.store.effective_model(id)?;
@@ -208,6 +209,11 @@ fn too_long() -> Response {
     )
 }
 
+pub(super) fn day_is_used_up() -> String {
+    let minutes = SECONDS_PER_DAY / 60;
+    format!("You have used your {minutes} minutes of voice for today.")
+}
+
 fn over_limit(error_code: &str, message: String, retry_after: u64) -> Response {
     reply_response(
         Reply::error(429, "ResourceExhausted", error_code, message).retry_after(retry_after),
@@ -225,6 +231,26 @@ fn provider_failed(failure: HearFailure, provider: &str) -> Response {
     reply_response(reply.with("retryable", false.into()))
 }
 
+/// The key for a call to the model of `record`, none for a scripted one, or why there is none.
+pub(super) fn key_for(
+    state: &AppState,
+    user: &str,
+    record: &ModelRow,
+) -> Result<Result<Option<SecretString>, String>, OrchestratorError> {
+    if is_mock(record) {
+        return Ok(Ok(None));
+    }
+    let key = state
+        .vault
+        .decrypt_secret_for_caller(user, &record.secret_ref);
+    match key {
+        Ok(key) => Ok(Ok(Some(key))),
+        // Removed since `voice_for` looked.
+        Err(OrchestratorError::NotFound(_)) => Ok(Err(missing_key(&record.provider))),
+        Err(e) => Err(e),
+    }
+}
+
 /// The checks run in the order of VI-R9 and the provider is called only after the last.
 async fn transcribe(
     State(state): State<AppState>,
@@ -236,7 +262,9 @@ async fn transcribe(
         .pdp
         .authorize(&auth, "TranscribeVoice", "runs:write")?;
     let user = auth.owner_user_id();
-    let model = voice_for(&state, &auth)?.for_recordings();
+    let voice = voice_for(&state, &auth)?;
+    let live = voice.setting.is_live();
+    let model = voice.for_recordings();
     let record = match (model.problem, model.record) {
         (Some(problem), _) => return Ok(not_ready(problem)),
         (None, Some(record)) => record,
@@ -266,28 +294,23 @@ async fn transcribe(
         }
     };
     let seconds = wav::seconds(&sound);
-    let key = if is_mock(&record) {
-        None
-    } else {
-        match state
-            .vault
-            .decrypt_secret_for_caller(user, &record.secret_ref)
-        {
-            Ok(key) => Some(key),
-            // Removed since the check above.
-            Err(OrchestratorError::NotFound(_)) => {
-                return Ok(not_ready(missing_key(&record.provider)))
-            }
-            Err(e) => return Err(e.into()),
-        }
+    let key = match key_for(&state, user, &record)? {
+        Ok(key) => key,
+        Err(problem) => return Ok(not_ready(problem)),
     };
-    let start = state
-        .store
-        .begin_hearing(user, &record, seconds.into(), unix_timestamp())
-        .map_err(|error| {
-            tracing::error!(%error, "a voice call was not counted, so it was not made");
-            OrchestratorError::StorageUnavailable
-        })?;
+    let now = unix_timestamp();
+    let begin = |uncounted| {
+        let store = &state.store;
+        store.begin_hearing(user, &record, seconds.into(), now, uncounted)
+    };
+    let start = match live {
+        true => state.store.live_calls.excusing(user, now, begin),
+        false => begin([None; 2]),
+    }
+    .map_err(|error| {
+        tracing::error!(%error, "a voice call was not counted, so it was not made");
+        OrchestratorError::StorageUnavailable
+    })?;
     let row = match start {
         HearingStart::Counted(row) => row,
         HearingStart::MinuteLimit { retry_after } => {
@@ -304,10 +327,7 @@ async fn transcribe(
             let message = if left > 0 {
                 format!("This recording is longer than the {left} seconds you have left today.")
             } else {
-                format!(
-                    "You have used your {} minutes of voice for today.",
-                    SECONDS_PER_DAY / 60
-                )
+                day_is_used_up()
             };
             return Ok(over_limit("voice_day_limit", message, retry_after));
         }
@@ -328,11 +348,22 @@ async fn transcribe(
     }
 }
 
+/// The only thing the log learns about a failed call (VI-R15).
+pub(crate) fn log_failure(record: &ModelRow, failure: &HearFailure) {
+    tracing::warn!(
+        model_id = %record.id,
+        provider = %record.provider,
+        kind = failure.kind(),
+        status = failure.status(),
+        "a voice call failed"
+    );
+}
+
 async fn hear_and_count(
     state: AppState,
     row: i64,
     record: ModelRow,
-    key: Option<secrecy::SecretString>,
+    key: Option<SecretString>,
     sound: Bytes,
     seconds: i32,
 ) -> Result<Heard, HearFailure> {
@@ -348,13 +379,7 @@ async fn hear_and_count(
     let saved = match &heard {
         Ok(heard) => store.finish_hearing(row, &record, seconds.into(), heard.tokens),
         Err(failure) => {
-            tracing::warn!(
-                model_id = %record.id,
-                provider = %record.provider,
-                kind = failure.kind(),
-                status = failure.status(),
-                "a voice call failed"
-            );
+            log_failure(&record, failure);
             if failure.surely_free() {
                 store.free_hearing(row)
             } else {

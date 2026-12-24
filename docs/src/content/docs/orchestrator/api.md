@@ -253,7 +253,7 @@ recordings too: `POST /v1/voice/transcribe` uses that one while `hearAs` is `liv
 off until it is set. A change writes the audit event `vam.v1.voice.put`.
 
 `POST /v1/voice/transcribe` (`runs:write`) takes a WAV file as its body (PCM, one channel, 16 kHz, 16 bit) and answers
-`{"text", "seconds"}`. An App key is refused with 403 on all three routes, and a run grant is a 401.
+`{"text", "seconds"}`. An App key is refused with 403 on all four routes, and a run grant is a 401.
 
 | Limit | Value | Refusal |
 |---|---|---|
@@ -266,6 +266,23 @@ off until it is set. A change writes the audit event `vam.v1.voice.put`.
 provider once, and 502 and 504 say `retryable: false`: a client must not send it again by itself, because the first
 may have been paid for. A failed call counts for the minute, and for the day unless the provider was not reached or
 answered with an error. What a call costs: [Voice](/runtime/inference/#voice).
+
+### Live
+
+`GET /v1/voice/live` (`runs:write`) is a WebSocket for `hearAs` `live`: raw sound goes in, and `ready`, `text`, `done` or
+`error` messages come out while the person speaks. All messages, codes and time limits are in the
+[API reference](#openapi-and-docs). The limits per person are the same as above and counted together,
+with one live connection per person and 20 per node. Refusals after the sign-in are `error` messages on
+the open connection, because a browser can't read a refused WebSocket.
+
+**Browser sign-in.** A browser can't send `Authorization` with a WebSocket, so on this path only the token may come as
+a protocol: `Sec-WebSocket-Protocol: vam-voice.v1, vam-auth.<token>`. VAM takes it out before anything logs or counts
+the request, and answers with `vam-voice.v1` only. The connection ends within 30 seconds after the sign-in was removed
+or renewed.
+
+**A proxy in front of VAM** must pass the WebSocket upgrade on this path (`Upgrade` and `Connection` headers, HTTP/1.1
+to VAM), and must not log the `Sec-WebSocket-Protocol` header, because it holds the token. It should allow at least
+60 seconds without traffic.
 
 ## Outcomes per agent version
 

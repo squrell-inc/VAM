@@ -441,6 +441,8 @@ pub struct SqliteWorkflowStore {
     pub(crate) model_catalog: std::sync::RwLock<std::sync::Arc<vam_inference::ModelCatalog>>,
     /// Where recordings go; the real providers unless a test says otherwise (`node_voice.rs`).
     pub(crate) voice_target: std::sync::RwLock<vam_inference::voice::VoiceTarget>,
+    /// Who is speaking on `GET /v1/voice/live` now (`voice_live.rs`).
+    pub live_calls: crate::voice_live::LiveCalls,
     /// The open `GET /v1/stream` connections of each person (TB-R45).
     pub streams: std::sync::Arc<crate::stream::Streams>,
     /// The suspend settings and the node's master key, set by `vamd` at start (SU1). A resume
@@ -671,6 +673,7 @@ impl SqliteWorkflowStore {
                 vam_inference::ModelCatalog::from_records(Vec::new()),
             )),
             voice_target: std::sync::RwLock::default(),
+            live_calls: crate::voice_live::LiveCalls::default(),
             streams: std::sync::Arc::default(),
             suspend_config: std::sync::RwLock::new(None),
             dirty_tracked: std::sync::Mutex::default(),

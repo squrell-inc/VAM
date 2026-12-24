@@ -369,7 +369,10 @@ async fn checks_run_in_order_and_before_any_provider_call() {
     let record = w.state.store.effective_model("ears").unwrap().unwrap();
     let now = unix_now();
     for _ in 0..10 {
-        w.state.store.begin_hearing("ada", &record, 1, now).unwrap();
+        w.state
+            .store
+            .begin_hearing("ada", &record, 1, now, [None; 2])
+            .unwrap();
     }
     let too_long = refused(413, "ResourceExhausted", "recording_too_long");
     let a = w.hear(&w.ada, too_big).await;
@@ -413,7 +416,7 @@ async fn the_day_limit_is_a_429_even_with_the_rate_limit_off() {
     let earlier = (now - 61).max(start_of_day);
     w.state
         .store
-        .begin_hearing("ada", &record, 3_598, earlier)
+        .begin_hearing("ada", &record, 3_598, earlier, [None; 2])
         .unwrap();
     let a = w.hear(&w.ada, recording(3)).await;
     assert_eq!(a.status, StatusCode::TOO_MANY_REQUESTS, "{}", a.body);

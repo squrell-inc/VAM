@@ -309,6 +309,20 @@ features:
       - an-eleventh-recording-in-a-minute-is-told-to-wait
       - a-recording-is-taken-while-live
       - crates/vam-orchestrator/tests/voice_tests.rs
+  - id: words-come-while-a-person-speaks
+    area: "Agents and specs"
+    surface: "API GET /v1/voice/live (WebSocket)"
+    dev: []
+    arch: [orchestrator/api, runtime/inference]
+    proves:
+      - a-person-sees-words-while-speaking
+      - live-refusals-say-why
+      - a-browser-signs-in-to-live-and-nothing-repeats-the-token
+      - a-second-live-connection-is-refused
+      - live-and-recordings-share-the-minute-limit
+      - a-cancelled-live-call-is-still-counted
+      - a-failing-live-model-gives-a-plain-error
+      - crates/vam-orchestrator/tests/voice_live_tests.rs
   - id: a-workspace-pins-its-agent-version
     area: "Agents and specs"
     surface: "behaviour"

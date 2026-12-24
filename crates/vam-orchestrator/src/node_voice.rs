@@ -109,15 +109,6 @@ impl VoiceSetting {
         self.hear_as == HEAR_AS_LIVE
     }
 
-    /// Record id of the model a recording goes to (VI-R402).
-    pub fn recordings_model(&self) -> &str {
-        if self.is_live() {
-            &self.record_model
-        } else {
-            &self.hear_model
-        }
-    }
-
     /// Why `hear_model` does not work now, in a sentence a person can read: the first that holds,
     /// `None` when it is ready. `record` is its effective record; `has_key` says that the caller
     /// or the organization has the provider's key.
@@ -449,7 +440,5 @@ mod tests {
         quiet.enabled = false;
         quiet.validate(&records, false).unwrap();
         // Which model a recording goes to.
-        assert_eq!(live("ears", "tape").recordings_model(), "tape");
-        assert_eq!(on("ears").recordings_model(), "ears");
     }
 }
