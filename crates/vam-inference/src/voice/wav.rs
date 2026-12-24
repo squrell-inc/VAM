@@ -156,7 +156,8 @@ mod tests {
             f.extend_from_slice(&[0, 0]);
             f
         };
-        let cases: Vec<(&str, Vec<u8>, Result<&[u8], WavProblem>)> = vec![
+        type Case<'a> = (&'a str, Vec<u8>, Result<&'a [u8], WavProblem>);
+        let cases: Vec<Case> = vec![
             ("plain", wav(&[ours(), part(b"data", 4, &s)]), Ok(&s)),
             (
                 "parts before, one of odd size",

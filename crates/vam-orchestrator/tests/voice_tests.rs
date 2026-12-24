@@ -398,8 +398,12 @@ async fn checks_run_in_order_and_before_any_provider_call() {
 
 #[tokio::test]
 async fn the_day_limit_is_a_429_even_with_the_rate_limit_off() {
-    // No other test of this file reads the variable.
-    std::env::set_var("VAMD_RATE_LIMIT", "off");
+    // What `vamd` does with `VAMD_RATE_LIMIT=off`. It holds for every test of this file.
+    api::rate_limit::install(api::rate_limit::RateLimitConfig {
+        enabled: false,
+        ..Default::default()
+    });
+    assert!(!api::rate_limit::current().enabled);
     let provider = heard(WORDS);
     let w = world(&provider).await;
     let record = w.state.store.effective_model("ears").unwrap().unwrap();
@@ -465,6 +469,56 @@ async fn silence_is_an_empty_text_and_still_counted() {
     assert_eq!(a.status, StatusCode::OK, "{}", a.body);
     assert_eq!(a.body, json!({ "text": "", "seconds": 2 }));
     assert_eq!(w.rows(), [(2, 200, 1)]);
+}
+
+#[tokio::test]
+async fn a_slow_provider_is_a_504_that_no_client_repeats() {
+    let mut provider = heard(WORDS);
+    provider.wait = Duration::from_secs(5);
+    let w = world(&provider).await;
+    let mut target = w.state.store.voice_target();
+    target.time_limit = Duration::from_millis(300);
+    w.state.store.set_voice_target_for_tests(target);
+    let a = w.hear(&w.ada, recording(1)).await;
+    assert_eq!(a.status, StatusCode::GATEWAY_TIMEOUT, "{}", a.body);
+    assert_eq!(
+        a.body,
+        json!({
+            "code": "DeadlineExceeded", "errorCode": "voice_too_slow", "retryable": false,
+            "message": "openai took too long.",
+        })
+    );
+    assert_eq!(provider.keys().len(), 1);
+    // It may have been paid for, so the second stays counted.
+    assert_eq!(w.rows(), [(1, 0, 0)]);
+}
+
+#[tokio::test]
+async fn a_call_that_can_not_be_counted_is_not_made() {
+    let provider = heard(WORDS);
+    let w = world(&provider).await;
+    let connection = rusqlite::Connection::open(&w.db).unwrap();
+    connection
+        .execute_batch(
+            "CREATE TRIGGER no_room BEFORE INSERT ON voice_use
+             BEGIN SELECT RAISE(FAIL, 'full'); END;",
+        )
+        .unwrap();
+    let a = w.hear(&w.ada, recording(1)).await;
+    assert_eq!(a.status, StatusCode::SERVICE_UNAVAILABLE, "{}", a.body);
+    assert!(provider.keys().is_empty());
+
+    // The count of an answered call that can't be saved does not cost the caller the words.
+    connection
+        .execute_batch(
+            "DROP TRIGGER no_room;
+             CREATE TRIGGER no_end BEFORE UPDATE ON voice_use
+             BEGIN SELECT RAISE(FAIL, 'full'); END;",
+        )
+        .unwrap();
+    let a = w.hear(&w.ada, recording(1)).await;
+    assert_eq!(a.status, StatusCode::OK, "{}", a.body);
+    assert_eq!(a.body["text"], WORDS);
 }
 
 #[tokio::test]

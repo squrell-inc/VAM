@@ -101,6 +101,24 @@ async fn get_node_voice(
     answer_node_voice(&state, &auth)
 }
 
+/// The parser does not say which field has the wrong type, so the 400 is made to (VI-R6).
+fn parse_put_voice(body: &str) -> Result<PutNodeVoiceRequest, ApiError> {
+    parse_json_body("vam.v1.PutNodeVoiceRequest", body).map_err(|mut error: ApiError| {
+        let body: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+        let wrong = ["enabled", "hearModel", "hearAs", "fixModel"]
+            .into_iter()
+            .find(|field| match &body[*field] {
+                serde_json::Value::Null => false,
+                value if *field == "enabled" => !value.is_boolean(),
+                value => !value.is_string(),
+            });
+        if let Some(field) = wrong {
+            error.message = format!("{field}: {}", error.message);
+        }
+        error
+    })
+}
+
 async fn put_node_voice(
     State(state): State<AppState>,
     auth: AuthContext,
@@ -110,7 +128,7 @@ async fn put_node_voice(
     ensure_ready(&state, true)?;
     state.pdp.authorize_model_change(&auth, "PutNodeVoice")?;
     let _idempotency = require_idempotency_key(&headers).map_err(ApiError::from)?;
-    let request: PutNodeVoiceRequest = parse_json_body("vam.v1.PutNodeVoiceRequest", &body)?;
+    let request = parse_put_voice(&body)?;
     let required = |field: &str| OrchestratorError::InvalidContract(format!("{field} is required"));
     if request.hear_as.is_empty() {
         return Err(required("hearAs").into());

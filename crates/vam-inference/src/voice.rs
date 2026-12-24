@@ -18,6 +18,8 @@ use vam_security::tls_roots::BundledRoots as _;
 pub const TIME_LIMIT: Duration = Duration::from_secs(50);
 /// How long making the connection may take. Past it the provider counts as not reached.
 const CONNECT_LIMIT: Duration = Duration::from_secs(10);
+/// Token counts that are believed; any other is as if the provider reported none.
+const TOKENS: std::ops::RangeInclusive<i64> = 0..=1_000_000_000;
 /// The largest answer read.
 const MAX_ANSWER_BYTES: usize = 1024 * 1024;
 
@@ -239,8 +241,8 @@ fn read_answer(provider: &str, status: u16, answer: &[u8]) -> Result<Heard, Hear
     let usage = &answer["usage"];
     let pair = |input: &str, output: &str| {
         Some((
-            usage[input].as_i64().filter(|n| *n >= 0)?,
-            usage[output].as_i64().filter(|n| *n >= 0)?,
+            usage[input].as_i64().filter(|n| TOKENS.contains(n))?,
+            usage[output].as_i64().filter(|n| TOKENS.contains(n))?,
         ))
     };
     let tokens = pair("input_tokens", "output_tokens").or_else(|| {

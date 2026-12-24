@@ -31,6 +31,8 @@ then:
   - identity-request: { as: admin, credential: key, method: put, path: /v1/node/voice, status: 400, body: { enabled: true, hearModel: claude-voice, hearAs: recording }, contains: "Voice does not work with anthropic yet.", fields: { code: InvalidArgument, errorCode: { absent: true } } }
   - identity-request: { as: admin, credential: key, method: put, path: /v1/node/voice, status: 400, body: { enabled: true, hearModel: mock-voice, hearAs: recording, fixModel: nope }, contains: "fixModel", fields: { code: InvalidArgument, errorCode: { absent: true } } }
   - identity-request: { as: admin, credential: key, method: put, path: /v1/node/voice, status: 400, body: { enabled: true, hearModel: mock-voice, hearAs: recording, fixModel: mock-voice }, contains: "fixModel", fields: { code: InvalidArgument, errorCode: { absent: true } } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/voice, status: 400, body: { enabled: "yes", hearAs: recording }, contains: "enabled", fields: { code: InvalidArgument, errorCode: { absent: true } } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/voice, status: 400, body: { enabled: true, hearModel: 5, hearAs: recording }, contains: "hearModel", fields: { code: InvalidArgument, errorCode: { absent: true } } }
   - identity-request: { as: member, credential: key, method: get, path: /v1/node/voice, status: 200, fields: { enabled: true, hearModel: mock-voice, fixModel: "", ready: true } }
   - identity-request: { as: admin, credential: key, method: put, path: /v1/node/voice, status: 200, body: { enabled: false, hearModel: nope, hearAs: recording }, fields: { enabled: false, hearModel: nope, problem: Voice is off. } }
 guards:

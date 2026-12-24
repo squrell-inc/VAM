@@ -312,7 +312,8 @@ message ModelUsageTotals {
   int64 audio_seconds = 5;
 }
 
-// Usage by the UTC day each run first called the model, `from` to `to` inclusive.
+// Usage by the UTC day each run first called the model, or a voice call started, `from` to `to`
+// inclusive.
 message GetNodeModelUsageResponse {
   string from = 1;
   string to = 2;

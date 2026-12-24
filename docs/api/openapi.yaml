@@ -502,7 +502,7 @@ paths:
         Calls, tokens and cost (micro-USD, the broker's per-call estimate) of the runs'
         served model calls, summed by provider or by model. A row counts on the UTC day of
         its run's first call to that model, `from` to `to` inclusive. Rows are sorted by
-        cost, highest first. Calls not bound to a run are left out. `unpricedCalls` counts
+        cost, highest first. Model calls not bound to a run are left out. `unpricedCalls` counts
         calls on rows with no cost and no record id (rows from before the upgrade, or a
         model no record prices). Voice calls that were answered are counted too, on the UTC day
         they started, with their seconds of sound in `audioSeconds`. Requires `brokers:admin`
@@ -8087,7 +8087,7 @@ components:
           type: string
           description: >-
             Node document reader. Omitted leaves it as stored; an empty string clears
-            it. Must name an enabled model record that reads images and makes text and
+            it. Must name an enabled model record that reads images and text, makes text, and
             is on a non-empty list (otherwise 400). A list that drops the stored reader
             is refused.
           example: "claude-haiku-5-5"

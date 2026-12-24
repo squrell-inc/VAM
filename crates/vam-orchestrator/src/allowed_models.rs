@@ -531,7 +531,7 @@ pub fn validate_document_reader(
     }
     let Some(record) = reader_record(records, wanted) else {
         return Err(OrchestratorError::InvalidContract(format!(
-            "documentReaderModel '{wanted}' must name an enabled model record that reads images and makes text"
+            "documentReaderModel '{wanted}' must name an enabled model record that reads images and text and makes text"
         )));
     };
     if !allowlist.contains(&record.model_name) {
@@ -1330,6 +1330,29 @@ mod tests {
         assert!(fallback_plan_for(&run_with(None, true), &two(), false).is_none());
         // No allowlist, no candidates.
         assert!(fallback_plan_for(&run_with(Some("node-default"), true), &[], false).is_none());
+    }
+
+    #[test]
+    fn the_fallback_plan_of_a_run_leaves_a_voice_model_out() {
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        let mut voice = ModelRow::from_builtin(&vam_inference::ModelCatalogEntry::default());
+        voice.id = "ears".into();
+        voice.model_name = "ears".into();
+        voice.display_name = "Ears".into();
+        voice.provider = "openai".into();
+        voice.input_modalities = vec!["audio".into()];
+        voice.output_modalities = vec!["text".into()];
+        store.put_operator_model("alice", voice, false).unwrap();
+        store
+            .replace_operator_models(&["ears".to_string(), "a/one".to_string()], None)
+            .unwrap();
+        let spec = run_with(Some("node-default"), true);
+        let json = vam_spec::encoding::proto_to_json("vam.v1.RunSpec", &spec).unwrap();
+        store
+            .persist_run_spec("run-1", &json, Some("s1"), "agent", None, "User::\"t\"")
+            .unwrap();
+        let plan = store.fallback_plan_for_session("s1").expect("a plan");
+        assert_eq!(plan.candidates, ["a/one"]);
     }
 
     #[test]
