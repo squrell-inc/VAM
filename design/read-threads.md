@@ -82,7 +82,7 @@ One new built-in tool. No new route and no protocol change. It is read-only and 
 **Instruction text (Part A).** The two wrong lines go. In their place, depending on what the run has:
 
 - With the tool: "Earlier threads in this Space: use read_threads. If more than one fits, ask which. Say which thread you used."
-- Without it: "You can't read other threads. Say so at once and ask for a short recap. Don't search the disk for them."
+- Without it: "You can't read other threads. Say so at once and ask for a short recap. Don't search the disk for them. What you saved in files or memory is still yours to use." (Last sentence added with the ET1 spec, Roshan, 24 Dec.)
 
 An empty `memory` search of the current thread also says that it covers this conversation only.
 
