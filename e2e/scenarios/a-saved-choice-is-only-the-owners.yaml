@@ -1,0 +1,46 @@
+id: a-saved-choice-is-only-the-owners
+title: Only the owner of the workspace can save, see or reset a choice
+description: >
+  On a member's card, another member and an org admin get 404 for Always allow and an App key gets 403. After the member presses it, the others do not see the choice and cannot reset it.
+tags: [members, permissions, apps]
+needs: process
+given:
+  - { piece: org-admin, as: admin }
+  - { piece: org-member, as: member }
+  - { piece: org-member-email, as: other }
+  - org-publisher
+  - agent-plain
+  - shared-app
+  - agent-with-guarded-write
+when:
+  - chat: { text: "e2e-step:ow1 Write one", agent: agent-with-guarded-write, as: member }
+  - expect: { approval: pending, tool: write_file, fields: { alwaysOffered: true, lockedReason: { absent: true }, target: "builtin:write_file" } }
+  - identity-request: { as: member, credential: key, path: /v1/approvals, status: 200, remember: { field: approvals.0.requestId.urn, as: card } }
+  - identity-request: { as: other, credential: key, method: post, path: "/v1/approvals/{{card}}/decide", status: 404, body: { requestId: { urn: "{{card}}" }, decision: HITL_DECISION_APPROVED, remember: REMEMBER_ALWAYS_ALLOW } }
+  - identity-request: { as: admin, credential: key, method: post, path: "/v1/approvals/{{card}}/decide", status: 404, body: { requestId: { urn: "{{card}}" }, decision: HITL_DECISION_APPROVED, remember: REMEMBER_ALWAYS_ALLOW } }
+  - identity-request: { as: shared-app, credential: app-key, method: post, path: "/v1/approvals/{{card}}/decide", status: 403, body: { requestId: { urn: "{{card}}" }, decision: HITL_DECISION_APPROVED, remember: REMEMBER_ALWAYS_ALLOW } }
+  - expect: { approval: pending, tool: write_file, fields: { alwaysOffered: true, lockedReason: { absent: true }, target: "builtin:write_file" } }
+  - identity-request: { as: member, credential: key, path: "/v1/agents/{{urn:agent-with-guarded-write}}/permissions/effective?version=1.0.0", status: 200, fields: { savedChoices: [] } }
+  - approve: { always: true, as: member }
+  - expect: { run: succeeded }
+  - identity-request: { as: member, credential: key, path: "/v1/agents/{{urn:agent-with-guarded-write}}/permissions/effective?version=1.0.0", status: 200, remember: { field: savedChoices.0.choiceId, as: choice } }
+then:
+  - identity-request: { as: other, credential: key, path: "/v1/agents/{{urn:agent-with-guarded-write}}/permissions/effective?version=1.0.0", status: 200, fields: { savedChoices: [] } }
+  - identity-request: { as: admin, credential: key, path: "/v1/agents/{{urn:agent-with-guarded-write}}/permissions/effective?version=1.0.0", status: 200, fields: { savedChoices: [] } }
+  - identity-request: { as: other, credential: key, method: delete, path: "/v1/agents/{{urn:agent-with-guarded-write}}/permissions/choices/{{choice}}", status: 404 }
+  - identity-request: { as: admin, credential: key, method: delete, path: "/v1/agents/{{urn:agent-with-guarded-write}}/permissions/choices/{{choice}}", status: 404 }
+  - identity-request: { as: shared-app, credential: app-key, method: delete, path: "/v1/agents/{{urn:agent-with-guarded-write}}/permissions/choices/{{choice}}", status: 403 }
+  - identity-request: { as: member, credential: key, method: delete, path: "/v1/agents/{{urn:agent-plain}}/permissions/choices/{{choice}}", status: 404 }
+  - identity-request: { as: member, credential: key, path: "/v1/agents/{{urn:agent-with-guarded-write}}/permissions/effective?version=1.0.0", status: 200, fields: { savedChoices.0.choiceId: "{{choice}}", savedChoices.0.decision: allow } }
+guards:
+  - vam:crates/vam-orchestrator/src/api/decide.rs
+  - vam:crates/vam-orchestrator/src/api/mod.rs
+  - vam:crates/vam-orchestrator/src/api/permissions.rs
+  - vam:crates/vam-orchestrator/src/workflow.rs
+mock:
+  - when: { step: ow1, stepStart: true }
+    reply: { toolCall: { name: write_file, args: { path: one.txt, content: e2e } } }
+  - when: { step: ow1 }
+    reply: { text: done }
+status: pending
+expectFail: { step: when.1, class: product }

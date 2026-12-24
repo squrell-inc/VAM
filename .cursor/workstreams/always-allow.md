@@ -101,7 +101,7 @@ Must stay green ("the stay-green list"): the 17 scenarios listed in the spec und
 
 Paths are under `crates/vam-orchestrator/src/` unless they say otherwise. Lines are as of `89f8f5ce`.
 
-- [ ] **AA-1.1 Scenarios and world pieces** (all rows above). Files: `e2e/scenarios/`, `e2e/world/`.
+- [x] **AA-1.1 Scenarios and world pieces** (all rows above). Files: `e2e/scenarios/`, `e2e/world/`.
   Accept: 11 new ones are `pending` and each fails at the step AA1 adds (Always press answers 409, the
   shared App reason text differs, or `savedChoices` is missing), not in setup. The two changed scenarios and the
   retirement wait for AA-1.13, so today's suite stays green.
@@ -235,7 +235,7 @@ One after another, each on the lane tip. A wave that fails twice stops and comes
 
 | Wave | Items | Turns green | Model | Budget | Needs | Local tests | Status |
 |---|---|---|---|---|---|---|---|
-| 0 | 1.1 | none (pending, red for the right reason) | Sonnet 5.5 low | 60 min | | L0 | [ ] |
+| 0 | 1.1 | none (pending, red for the right reason) | Sonnet 5.5 low | 60 min | | L0 | [x] |
 | 1 | 1.2 1.3 1.4 | `a-shared-app-run-never-offers-always` | Sonnet 5.5 high: security boundary | 120 min | 0 | L1 | [ ] |
 | 2 | 1.5 1.6 | unit tests only | Sonnet 5.5 high: security boundary across runs | 90 min | 1 | L2 | [ ] |
 | 3 | 1.7 1.8 1.9 | unit tests only | Sonnet 5.5 medium: adds a route and API field | 75 min | 2 | L3 | [ ] |
@@ -548,3 +548,4 @@ Default in each case: build as written here; no spec edit unless the owner wants
 |---|---|---|
 | 2026-12-24 | AA1 | Tracker opened, plan drafted and approved |
 | 2026-12-24 | AA4 | Plan approved; W0: 0 green, 6 red as expected (4 new, 2 changed), 4 guards green; 0 fix cycles; 11 min |
+| 2026-12-24 | AA1 | W0: 11 scenarios pending, all red for the right reason; review found 5 gaps, all closed; 0 fix cycles |

@@ -1,0 +1,52 @@
+id: a-saved-choice-is-listed-and-can-be-reset
+title: A saved choice is listed with its workspace and can be reset, and then the tool asks again
+description: >
+  A member's list of saved choices starts empty. After Always allow it names the workspace and the tool, and the next call runs with no card. Reset answers 204, a second reset 404, the list is empty again and the next call asks.
+tags: [members, permissions]
+needs: process
+given:
+  - org-admin
+  - { piece: org-member, as: member }
+  - agent-with-guarded-write
+when:
+  - identity-request: { as: member, credential: key, path: "/v1/agents/{{urn:agent-with-guarded-write}}/permissions/effective?version=1.0.0", status: 200, fields: { savedChoices: [] } }
+  - chat: { text: "e2e-step:ls1 Write one", as: member }
+  - expect: { approval: pending, tool: write_file, fields: { alwaysOffered: true, lockedReason: { absent: true }, target: "builtin:write_file" } }
+  - approve: { always: true, as: member }
+  - expect: { run: succeeded }
+  - identity-request: { as: member, credential: key, path: /v1/spaces, status: 200, remember: { field: spaces.0.spaceId, as: sp } }
+  - identity-request: { as: member, credential: key, path: /v1/spaces, status: 200, remember: { field: spaces.0.name, as: spname } }
+  - identity-request: { as: member, credential: key, path: "/v1/agents/{{urn:agent-with-guarded-write}}/permissions/effective?version=1.0.0", status: 200, fields: { savedChoices.0.choiceId: { present: true }, savedChoices.0.spaceId: "{{sp}}", savedChoices.0.spaceLabel: "{{spname}}", savedChoices.0.target: "builtin:write_file", savedChoices.0.decision: allow, savedChoices.0.createdAt: { matches: "^[0-9]{4}-[0-9]{2}-[0-9]{2}T" }, savedChoices.1: { absent: true } } }
+  - identity-request: { as: member, credential: key, path: "/v1/agents/{{urn:agent-with-guarded-write}}/permissions/effective?version=1.0.0", status: 200, remember: { field: savedChoices.0.choiceId, as: choice } }
+  - chat: { text: "e2e-step:ls3 Write three", as: member }
+  - expect: { run: succeeded }
+  - expect: { file: { path: three.txt, present: true } }
+  - identity-request: { as: member, credential: key, method: delete, path: "/v1/agents/{{urn:agent-with-guarded-write}}/permissions/choices/{{choice}}", status: 204 }
+  - identity-request: { as: member, credential: key, method: delete, path: "/v1/agents/{{urn:agent-with-guarded-write}}/permissions/choices/{{choice}}", status: 404 }
+  - identity-request: { as: member, credential: key, path: "/v1/agents/{{urn:agent-with-guarded-write}}/permissions/effective?version=1.0.0", status: 200, fields: { savedChoices: [] } }
+  - chat: { text: "e2e-step:ls2 Write two", as: member }
+then:
+  - expect: { approval: pending, tool: write_file, fields: { alwaysOffered: true, lockedReason: { absent: true }, target: "builtin:write_file" } }
+  - deny: { as: member }
+  - expect: { run: succeeded }
+  - expect: { file: { path: two.txt, absent: true } }
+guards:
+  - vam:crates/vam-orchestrator/src/permissions_view.rs
+  - vam:crates/vam-orchestrator/src/api/permissions.rs
+  - vam:crates/vam-orchestrator/src/api/mod.rs
+  - vam:crates/vam-orchestrator/src/security.rs
+mock:
+  - when: { step: ls3, stepStart: true }
+    reply: { toolCall: { name: write_file, args: { path: three.txt, content: e2e } } }
+  - when: { step: ls3 }
+    reply: { text: done }
+  - when: { step: ls1, stepStart: true }
+    reply: { toolCall: { name: write_file, args: { path: one.txt, content: e2e } } }
+  - when: { step: ls1 }
+    reply: { text: done }
+  - when: { step: ls2, stepStart: true }
+    reply: { toolCall: { name: write_file, args: { path: two.txt, content: e2e } } }
+  - when: { step: ls2 }
+    reply: { text: done }
+status: pending
+expectFail: { step: when.0, class: product }
