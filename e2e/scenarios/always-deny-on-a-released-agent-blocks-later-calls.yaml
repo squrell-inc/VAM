@@ -1,0 +1,40 @@
+id: always-deny-on-a-released-agent-blocks-later-calls
+title: Always deny on a released agent refuses later calls with no card and says why
+description: >
+  The owner presses Always deny on a card. A second chat is refused with no card, the agent is told the person chose Always deny, and the receipts tell the press from the saved choice.
+tags: [approval, permissions]
+needs: process
+given:
+  - org-admin
+  - agent-with-guarded-write
+when:
+  - chat: { text: "e2e-step:ad1 Write one", draft: false }
+  - expect: { approval: pending, tool: write_file, fields: { alwaysOffered: true, lockedReason: { absent: true }, target: "builtin:write_file" } }
+  - deny: { always: true }
+  - expect: { run: succeeded }
+  - expect: { file: { path: one.txt, absent: true } }
+  - expect: { receipt: { fields: { receipt.toolCalls.lines.0.resolution: rejected-always } } }
+  - chat: { text: "e2e-step:ad2 Write two", draft: false }
+then:
+  - expect: { run: succeeded }
+  - expect: { file: { path: two.txt, absent: true } }
+  - expect: { thread: { role: tool, contains: "The person chose Always deny for this tool in this workspace. They can reset it in the agent's Permissions." } }
+  - expect: { receipt: { fields: { receipt.toolCalls.lines.0.decidedBy: saved_choice } } }
+guards:
+  - vam:crates/vam-orchestrator/src/session_targets.rs
+  - vam:crates/vam-orchestrator/src/security.rs
+  - vam:crates/vam-orchestrator/src/workflow.rs
+  - vam:crates/vam-orchestrator/src/api/decide.rs
+  - vam:crates/vam-orchestrator/src/denials.rs
+  - vam:crates/vam-orchestrator/src/receipt.rs
+mock:
+  - when: { step: ad1, stepStart: true }
+    reply: { toolCall: { name: write_file, args: { path: one.txt, content: e2e } } }
+  - when: { step: ad1 }
+    reply: { text: done }
+  - when: { step: ad2, stepStart: true }
+    reply: { toolCall: { name: write_file, args: { path: two.txt, content: e2e } } }
+  - when: { step: ad2 }
+    reply: { text: done }
+status: pending
+expectFail: { step: when.1, class: product }
