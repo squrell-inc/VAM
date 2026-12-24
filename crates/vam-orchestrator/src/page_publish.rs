@@ -470,6 +470,22 @@ impl FileSource for AppFolder<'_> {
     }
 }
 
+/// The files a version is about to pin, as a print style may use them: a file that is not pinned
+/// (in the data folder, say) would be gone when the page is opened (CO-R209).
+struct PinnedNow<'a>(&'a [(String, Result<Vec<u8>, ReadError>)]);
+
+impl FileSource for PinnedNow<'_> {
+    fn read(&self, path: &str, max_bytes: usize) -> Result<Vec<u8>, ReadError> {
+        match self.0.iter().find(|(rel, _)| rel == path) {
+            Some((_, Ok(b))) if b.len() > max_bytes => Err(ReadError::TooLarge {
+                bytes: b.len() as u64,
+            }),
+            Some((_, read)) => read.clone(),
+            None => Err(ReadError::Missing),
+        }
+    }
+}
+
 /// What a checked app folder hands the store.
 struct AppOut {
     /// Paths relative to the app folder, bytes.
@@ -510,6 +526,7 @@ fn app_job(entry: &str) -> Job<AppOut> {
 /// `snapshot` file.
 fn check_app(entry: &str, files: &dyn PageFiles) -> Result<AppOut, PublishError> {
     use crate::app_manifest as am;
+    use vam_spec::blocks::PrintCssError;
     let root = root_of(entry);
     let folder = AppFolder {
         files,
@@ -521,6 +538,7 @@ fn check_app(entry: &str, files: &dyn PageFiles) -> Result<AppOut, PublishError>
     let value: Value = serde_json::from_slice(&raw)
         .map_err(|e| invalid_at("", format!("page.json is not valid JSON ({e})")))?;
     let manifest = am::validate(&value).map_err(manifest_error)?;
+    let print_file = manifest.print_css.clone().map_err(manifest_error)?;
 
     // The files to pin (AP-R6); every one counts against the version caps.
     let skip_dir = manifest.data_folder.as_ref().map(|d| format!("{d}/"));
@@ -554,6 +572,10 @@ fn check_app(entry: &str, files: &dyn PageFiles) -> Result<AppOut, PublishError>
         .snapshot
         .as_ref()
         .map(|name| (name, folder.read(name, am::MAX_SNAPSHOT_BYTES)));
+
+    let print_check = print_file
+        .as_deref()
+        .map(|name| (name, vam_spec::blocks::print_css(name, &PinnedNow(&pinned))));
 
     let program = program.map_err(|e| {
         invalid_at(
@@ -614,6 +636,17 @@ fn check_app(entry: &str, files: &dyn PageFiles) -> Result<AppOut, PublishError>
         .iter()
         .map(|w| json!({ "path": w.path, "message": w.message }))
         .collect();
+
+    // The print style is checked here, because publishing does not draw the page (CO-R206).
+    match print_check {
+        Some((name, Err(e @ PrintCssError::Missing))) => {
+            return Err(invalid_at("/printCss", format!("{name}: {e}")))
+        }
+        Some((_, Err(PrintCssError::Refused(why)))) => {
+            return Err(typed(format!("page_refused: {why}")))
+        }
+        None | Some((_, Ok(_))) => {}
+    }
 
     let mut out = Vec::with_capacity(pinned.len());
     for (rel, read) in pinned {
@@ -1871,7 +1904,7 @@ pub fn read_app_rendered(
     data: &AppData,
     theme: &vam_spec::blocks::Theme,
 ) -> Result<StoredVersion, DrawError> {
-    use vam_spec::blocks::{check, render, CheckOptions, Kind};
+    use vam_spec::blocks::{check, render_with_print, CheckOptions, Kind};
     let manifest = load_manifest(layout, space_id, manifest_hash)?;
     let chunks = ChunkStore::new(layout.clone());
     let files = PinnedFiles(Listed::new(&chunks, &manifest));
@@ -1894,12 +1927,28 @@ pub fn read_app_rendered(
         kind: Kind::App,
         files: Some(&files),
     };
+    // The print style reads through its own source, so a fault in it never counts against the page.
+    let print_files = PinnedFiles(Listed::new(&chunks, &manifest));
     let draw = || {
         let checked = check(&program, Some(&value), snapshot.as_ref(), &opts)
             .map_err(|f| DrawError::Page(f.to_text()))?;
         let empty = Value::Object(Default::default());
-        render(&checked, snapshot.as_ref().unwrap_or(&empty), theme, &files)
-            .map_err(|issues| DrawError::Page(issues_text(&issues)))
+        let data = snapshot.as_ref().unwrap_or(&empty);
+        let render = |source: &PinnedFiles<'_>, print: Option<&str>| {
+            render_with_print(&checked, data, theme, source, print)
+                .map_err(|issues| DrawError::Page(issues_text(&issues)))
+        };
+        // A print style that no longer fits (with this data the page is over a cap, say) never
+        // stops the page from opening (CO-R210).
+        if let Some(css) = app_print_css(&app, &print_files) {
+            match print_files.0.settle(render(&print_files, Some(&css))) {
+                Ok(page) => return Ok(page),
+                Err(with_style) => {
+                    tracing::warn!("{page_path}: drawn without its print style: {with_style}");
+                }
+            }
+        }
+        render(&files, None)
     };
     let outcome = draw();
     let page = files.0.settle(outcome)?;
@@ -1909,6 +1958,23 @@ pub fn read_app_rendered(
         assets: assets_of(&clean),
         clean,
     })
+}
+
+/// The app's own print style, ready for the page. One that is wrong is left out with a warning.
+fn app_print_css(
+    app: &crate::app_manifest::AppManifest,
+    files: &PinnedFiles<'_>,
+) -> Option<String> {
+    let name = match &app.print_css {
+        Ok(name) => name.as_deref()?,
+        Err(e) => {
+            tracing::warn!("app print style ignored: {}", e.text());
+            return None;
+        }
+    };
+    vam_spec::blocks::print_css(name, files)
+        .map_err(|e| tracing::warn!("app print style {name} ignored: {e}"))
+        .ok()
 }
 
 /// [`read_app_rendered`] on the guarded thread (big stack, time budget).
@@ -2950,6 +3016,174 @@ mod tests {
         assert!(!page.html.contains("Count is 2"));
     }
 
+    const PRINT: &str = "@page { size: A4 landscape }\n.vam-b-tablist { display: flex }";
+
+    fn hash_of(f: &Fixture, out: &str) -> String {
+        let out: Value = serde_json::from_str(out).unwrap();
+        f.store
+            .get_page_version(out["pageId"].as_str().unwrap(), 1)
+            .unwrap()
+            .unwrap()
+            .manifest_hash
+    }
+
+    fn css_of(v: &StoredVersion) -> String {
+        v.clean["css"].as_str().unwrap().to_string()
+    }
+
+    #[tokio::test]
+    async fn print_css_of_an_app_is_pinned_and_drawn_after_the_default() {
+        let mut m = app_manifest();
+        m["printCss"] = json!("./style/print.css");
+        let (f, out) = publish_app(
+            &m,
+            APP_PAGE,
+            &[("apps/c/style/print.css", PRINT.as_bytes())],
+        )
+        .await;
+        let hash = hash_of(&f, &out.unwrap());
+        let css = css_of(&draw(&f, &hash, &AppData::Head).unwrap());
+        assert!(css.contains("landscape"), "{css}");
+        assert_eq!(css.matches("@media print").count(), 2);
+
+        // Without the field the app has the default only.
+        let (f, out) =
+            publish_app(&app_manifest(), APP_PAGE, &[("apps/c/print.css", b"p {")]).await;
+        let hash = hash_of(&f, &out.unwrap());
+        let css = css_of(&draw(&f, &hash, &AppData::Head).unwrap());
+        assert_eq!(css.matches("@media print").count(), 1);
+    }
+
+    #[tokio::test]
+    async fn print_css_that_breaks_a_rule_is_refused_and_stores_nothing() {
+        for (name, file, want) in [
+            (
+                json!("print.css"),
+                None,
+                "manifest_invalid: /printCss: print.css",
+            ),
+            (
+                json!("print.txt"),
+                Some("p {}"),
+                "manifest_invalid: /printCss",
+            ),
+            (
+                json!("../print.css"),
+                Some("p {}"),
+                "manifest_invalid: /printCss",
+            ),
+            (
+                json!("data/print.css"),
+                Some("p {}"),
+                "manifest_invalid: /printCss",
+            ),
+            (json!(7), Some("p {}"), "manifest_invalid: /printCss"),
+            (
+                json!("./ print.css"),
+                Some("p {}"),
+                "manifest_invalid: /printCss",
+            ),
+            (
+                json!("print.css?.css"),
+                Some("p {}"),
+                "manifest_invalid: /printCss",
+            ),
+            (
+                json!("print.css"),
+                Some("p { background: url(data/logo.png) }"),
+                "page_refused: print.css:1:",
+            ),
+            (
+                json!("print.css"),
+                Some("p {}\n}"),
+                "page_refused: print.css:2:",
+            ),
+            (
+                json!("print.css"),
+                Some("p { background: url(https://example.com/x.png) }"),
+                "page_refused: print.css:1:",
+            ),
+        ] {
+            let mut m = app_manifest();
+            m["printCss"] = name.clone();
+            let mut files: Vec<(&str, &[u8])> = file
+                .iter()
+                .map(|css| ("apps/c/print.css", css.as_bytes()))
+                .collect();
+            // There, but in the data folder, which a version does not pin.
+            files.push(("apps/c/data/logo.png", b"\x89PNG\r\n\x1a\n"));
+            let (f, out) = publish_app(&m, APP_PAGE, &files).await;
+            let text = text_of(out);
+            assert!(text.starts_with(want), "{name} gave {text}");
+            assert!(f.store.page_versions_for_run(&f.run).unwrap().is_empty());
+        }
+    }
+
+    /// Stores the version `hash` again with `files` put in or replaced, past the publish check.
+    fn repin(f: &Fixture, hash: &str, files: &[(String, Vec<u8>)]) -> String {
+        let chunks = ChunkStore::new(f.layout.clone());
+        let mut manifest = load_manifest(&f.layout, &f.space, hash).unwrap();
+        for (path, bytes) in files {
+            manifest.files.retain(|m| m.path != *path);
+            manifest.files.push(ManifestFile {
+                path: path.clone(),
+                size_bytes: bytes.len() as u64,
+                mode_permissions: 0o100644,
+                chunks: chunk_bytes(bytes)
+                    .into_iter()
+                    .map(|c| chunks.put_chunk(&c).unwrap())
+                    .collect(),
+            });
+        }
+        write_page_manifest(&f.layout, &f.space, &manifest).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_print_style_never_stops_a_page_from_opening() {
+        let mut m = app_manifest();
+        m["printCss"] = json!("print.css");
+        let (f, out) = publish_app(&m, APP_PAGE, &[("apps/c/print.css", PRINT.as_bytes())]).await;
+        let good = hash_of(&f, &out.unwrap());
+        let defaults_only = |hash: &str| {
+            let drawn = draw(&f, hash, &AppData::Head).unwrap();
+            assert_eq!(css_of(&drawn).matches("@media print").count(), 1);
+            drawn
+        };
+
+        // The file itself is wrong.
+        defaults_only(&repin(&f, &good, &[("print.css".into(), b"p {".to_vec())]));
+
+        // The file is fine and so is the page, but together they name 50 images; the cap is 40.
+        let mut files: Vec<(String, Vec<u8>)> = (0..50u8)
+            .map(|n| {
+                let png = [b"\x89PNG\r\n\x1a\n".as_slice(), &[n]].concat();
+                (format!("i{n}.png"), png)
+            })
+            .collect();
+        let images: Vec<String> = (0..25)
+            .map(|n| format!(r#"Image("i{n}.png", "x")"#))
+            .collect();
+        let css: String = (25..50)
+            .map(|n| format!(".a{n} {{ background: url(i{n}.png) }}\n"))
+            .collect();
+        files.push((
+            "page.blocks".into(),
+            format!(r#"root = Page("Counter", [{}])"#, images.join(", ")).into_bytes(),
+        ));
+        files.push(("print.css".into(), css.into_bytes()));
+        let hash = repin(&f, &good, &files);
+        assert_eq!(defaults_only(&hash).assets.len(), 25);
+    }
+
+    #[test]
+    fn a_wrong_print_css_field_of_an_old_version_does_not_break_the_manifest() {
+        // The field had no meaning before: a version pinned then may hold anything there.
+        let mut m = app_manifest();
+        m["printCss"] = json!(["old"]);
+        let parsed = crate::app_manifest::validate(&m).unwrap();
+        assert!(parsed.print_css.is_err());
+    }
+
     #[test]
     fn a_live_session_picks_the_call_state_else_the_head() {
         let state = json!({ "count": 3 });
@@ -3316,6 +3550,28 @@ mod tests {
         let row = f.store.get_page_any_owner(&copy.page_id).unwrap().unwrap();
         assert_eq!(row.snapshot_manifest, None);
         assert_eq!(row.snapshot_at, None);
+    }
+
+    #[tokio::test]
+    async fn a_template_copy_keeps_the_print_style() {
+        let mut m = app_manifest();
+        m["printCss"] = json!("print.css");
+        let (f, out) = publish_app(&m, APP_PAGE, &[("apps/c/print.css", PRINT.as_bytes())]).await;
+        let hash = hash_of(&f, &out.unwrap());
+        let copy = publish_copy(
+            &f.store,
+            &f.layout,
+            &CopyRequest {
+                template: &page_of(&f).await,
+                manifest_hash: &hash,
+                owner: "",
+                space_id: "sp_copy",
+            },
+        )
+        .unwrap();
+        let row = f.store.get_page_version(&copy.page_id, 1).unwrap().unwrap();
+        let file = read_app_file(&f.layout, "sp_copy", &row.manifest_hash, "print.css").unwrap();
+        assert_eq!(file.as_deref(), Some(PRINT.as_bytes()));
     }
 
     #[tokio::test]

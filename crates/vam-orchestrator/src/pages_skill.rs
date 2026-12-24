@@ -215,6 +215,29 @@ mod tests {
     }
 
     #[test]
+    fn vam_pages_print_example_passes_the_print_css_check() {
+        struct One(&'static str);
+        impl vam_spec::blocks::FileSource for One {
+            fn read(&self, path: &str, _: usize) -> Result<Vec<u8>, vam_page::ReadError> {
+                match path {
+                    "print.css" => Ok(self.0.as_bytes().to_vec()),
+                    _ => Err(vam_page::ReadError::Missing),
+                }
+            }
+        }
+        assert!(APPS_MD.contains(r#""printCss": "print.css""#));
+        let css = vam_spec::blocks::print_css(
+            "print.css",
+            &One(fence_after(APPS_MD, "`apps/todo/print.css`")),
+        )
+        .expect("example print.css passes the check");
+        assert!(
+            css.contains("landscape") && css.contains(".vam-b-tabpanel"),
+            "{css}"
+        );
+    }
+
+    #[test]
     fn vam_pages_stays_within_its_size() {
         assert!(
             SKILLS_MD.len() <= 16 * 1024,
