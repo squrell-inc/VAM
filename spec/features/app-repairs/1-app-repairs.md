@@ -80,31 +80,31 @@ Status: pending
 **AR-R4** WHEN the owner opens a page that is drawn on open (an app or a Blocks card, any version) and the page itself is the cause THE SYSTEM SHALL answer today's 503 with the same status, `code`, `message` and `retryable`, plus a string field `reason`. The page itself is the cause when the Blocks check or the drawing refuses it, when its `page.json` or a card's stored snapshot is not valid, or when `page.blocks` is not UTF-8. `reason` is the text of that refusal, one problem per line, as `page_publish` words it.
 Proves: an-app-page-that-cannot-open-tells-its-owner-why; Unproven (unit test: vam-orchestrator each page fault gives a reason, app and card)
 Contract: GET /v1/pages/{id}, 503
-Status: pending
+Status: met
 
 **AR-R5** WHEN the drawing goes over its 5 second limit or crashes THE SYSTEM SHALL give the owner the fixed `reason` "Drawing this page took more than 5 seconds or failed.", with no crash text.
 Proves: Unproven (unit test: vam-orchestrator a drawing over the limit gives the fixed reason)
 Contract: GET /v1/pages/{id}, 503
-Status: pending
+Status: met
 
 **AR-R6** WHEN the cause is anything else (a stored file, image or manifest that is missing or cannot be read, the database, a node that is not ready) THE SYSTEM SHALL answer exactly as today, with no `reason`. An unreadable stored image SHALL NOT be reported as an image the agent forgot to write. A HEAD, manifest or snapshot chunk that exists but cannot be read counts here too, and SHALL NOT be passed off as empty data that then fails the check; a snapshot file that is absent, or in an app not valid JSON, still counts as empty data. A file the version's manifest does not list is a storage fault, not a page fault. `reason` SHALL hold only the text of the Blocks check, the drawing or the parse, never a storage error, a server path or a content hash.
 Proves: Unproven (unit test: vam-orchestrator a missing manifest, chunk, image or HEAD snapshot chunk gives no reason and no path)
 Contract: GET /v1/pages/{id}, 503
-Status: pending
+Status: met
 
 **AR-R7** WHEN `reason` is longer than 2,000 characters THE SYSTEM SHALL cut it on the node to 1,999 characters and "…". The log line is not cut.
 Proves: Unproven (unit test: vam-orchestrator a long reason is cut)
-Status: pending
+Status: met
 
 **AR-R8** WHEN a viewer opens a shared card that cannot be drawn THE SYSTEM SHALL answer today's 503 byte for byte, with no `reason`. A viewer of an app still gets the missing-page 404.
 Proves: Unproven (unit test: vam-orchestrator a viewer gets no reason)
 Contract: GET /v1/pages/{id}, 404, 503
-Status: pending
+Status: met
 
 **AR-R9** THE SYSTEM SHALL keep writing today's log warnings, and describe the 503 of `GET /v1/pages/{id}` with the optional `reason` in `docs/api/openapi.yaml` (the 503 is not listed there today) and in the regenerated SDK types.
 Proves: Unproven (review: the 503 with `reason` is in `openapi.yaml` and the SDK types, and the log calls are unchanged; the SDK `check:gen` step)
 Contract: GET /v1/pages/{id}, 503
-Status: pending
+Status: met
 
 ### The reason, in the app
 
@@ -124,7 +124,7 @@ Status: pending
 
 **AR-R13** THE SYSTEM SHALL give the to-do example's `page.json` in `apps.md` a `schema` that describes all of its data (`open_count`, and `todos` rows with `id`, `title`, `status`), and one line that says why: without it VAM guesses the fields from the data that is there when the page opens, and a missing field stops the page from opening.
 Proves: Unproven (unit test: `vam_pages_app_example_passes_the_checks`, extended: the example passes `validate`, and passes the Blocks check and draws with its schema for the starting data, for `{}`, for data with no `todos`, and for a row with only an `id`)
-Status: pending
+Status: met
 
 **AR-R14** THE SYSTEM SHALL add a short section on `effects` (buttons that call a connected tool) to `apps.md`, with one example and these rules:
 - An entry has `label` (1 to 80 characters), `tool` as `{connection, name}` or `{broker, name}`, `args`, and `values` (written like an action's `input`). A `"{value}"` slot in `args` is the whole string and names an entry in `values`.
@@ -133,11 +133,11 @@ Status: pending
 - Where to find the exact names: `host_exec.adapter_id` of the tool in `/mnt/drive9/skills/mcp-<connection>/manifest.json` is `mcp:<connection>:<name>`; for a broker it is `hosted:<broker>:<name>` in `hosted-<broker>/manifest.json`. The name the agent calls (`linear__save_issue`) is not always exact: capitals become small letters, and any character other than a letter, a digit or `_` becomes `_`. If the tool is not there, do not make the button.
 
 Proves: Unproven (unit test: vam-orchestrator the effects example passes `validate` and a button that uses it passes the Blocks check)
-Status: pending
+Status: met
 
 **AR-R15** THE SYSTEM SHALL correct "Every action the page uses must be in `page.json` `actions`" to say `actions` or `effects`, with each field sent listed in `input` or `values`, and keep `apps.md` at or under 8 KiB (HP-R7).
 Proves: Unproven (unit tests: `vam_pages_stays_within_its_size` (existing); `vam_pages_app_example_passes_the_checks` looks for the sentence)
-Status: pending
+Status: met
 
 ## Scenarios to add (pending)
 

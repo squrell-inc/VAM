@@ -1237,6 +1237,22 @@ export interface paths {
                     };
                     content?: never;
                 };
+                /** @description The page cannot be opened now (`code` `Unavailable`, `message` "workflow storage is
+                 *     unavailable", `retryable` true). When the page itself is the cause, the owner's body
+                 *     also has `reason`; a viewer's never does. A storage fault has no `reason`.
+                 *      */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ApiError"] & {
+                            /** @description Owner only, on a page drawn on open (an app or a Blocks card): what the Blocks check, the drawing or the parse refused, one problem per line, cut to 1,999 characters and "…". For a drawing that took more than 5 seconds or failed, a fixed text.
+                             *      */
+                            reason?: string;
+                        };
+                    };
+                };
             };
         };
         put?: never;

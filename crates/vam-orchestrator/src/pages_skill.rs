@@ -168,8 +168,50 @@ mod tests {
             APPS_MD.contains(r#"`apps/todo/data/snapshot.json`: `{"todos": [], "open_count": 0}`"#)
         );
         let opts = vam_spec::blocks::CheckOptions::new(vam_spec::blocks::Kind::App);
-        vam_spec::blocks::check(program, Some(&manifest), Some(&snapshot), &opts)
-            .expect("example page.blocks passes the Blocks check");
+        // With its schema the example draws for the starting data and for data that lacks fields.
+        assert!(manifest["schema"].is_object());
+        for data in [
+            snapshot,
+            serde_json::json!({}),
+            serde_json::json!({ "open_count": 1 }),
+            serde_json::json!({ "open_count": 1, "todos": [{ "id": 1 }] }),
+        ] {
+            let checked = vam_spec::blocks::check(program, Some(&manifest), Some(&data), &opts)
+                .expect("example page.blocks passes the Blocks check");
+            vam_spec::blocks::render(&checked, &data, &Default::default(), &NoFiles)
+                .unwrap_or_else(|issues| panic!("{data} is not drawn: {issues:?}"));
+        }
+        assert!(APPS_MD.contains("`page.json` `actions` or `effects`"));
+    }
+
+    struct NoFiles;
+
+    impl vam_spec::blocks::FileSource for NoFiles {
+        fn read(&self, _: &str, _: usize) -> Result<Vec<u8>, vam_page::ReadError> {
+            Err(vam_page::ReadError::Missing)
+        }
+    }
+
+    #[test]
+    fn the_effects_example_passes_validate_and_the_blocks_check() {
+        let mut manifest: serde_json::Value =
+            serde_json::from_str(fence_after(APPS_MD, "`apps/todo/page.json`")).unwrap();
+        let example: serde_json::Value = serde_json::from_str(fence_after(
+            APPS_MD,
+            "## Buttons that call a connected tool",
+        ))
+        .unwrap();
+        manifest["effects"] = example["effects"].clone();
+        let parsed = crate::app_manifest::validate(&manifest).expect("effects example is valid");
+        assert_eq!(parsed.effects, ["file_issue"]);
+        let button = r#"Button("File issue", "file_issue", values: {title: item.title})"#;
+        assert!(APPS_MD.contains(button));
+        let program = fence_after(APPS_MD, "`apps/todo/page.blocks`")
+            .replace("actions: [Button(", &format!("actions: [{button}, Button("));
+        assert!(program.contains(button));
+        let opts = vam_spec::blocks::CheckOptions::new(vam_spec::blocks::Kind::App);
+        vam_spec::blocks::check(&program, Some(&manifest), None, &opts)
+            .expect("a button that uses the effect passes the Blocks check");
     }
 
     #[test]
