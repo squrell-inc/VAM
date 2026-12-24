@@ -16,6 +16,9 @@ use std::time::{Duration, Instant};
 
 pub const MOCK_MODEL: &str = "mock-model";
 
+/// The node's money limit per run when no operator set one (5 USD).
+const DEFAULT_RUN_COST_LIMIT_MICRO: i64 = 5_000_000;
+
 /// `{{advisorModel}}` when the live check names no advisor: a catalog model the mock serves.
 pub const DEFAULT_ADVISOR_MODEL: &str = "claude-sonnet-5-5";
 
@@ -332,6 +335,8 @@ pub struct Engine {
     advisor_model: String,
     /// A `set-node` step changed the node's model settings; the next scenario restores them.
     node_models_touched: bool,
+    /// A step changed the node's money limit per run; the next scenario puts 5 USD back.
+    node_limit_touched: bool,
     /// A step wrote the node's default assistant (`/v1/node/primary-agent`, `vam node pa`); the
     /// teardown clears it with the bootstrap key.
     node_primary_touched: bool,
@@ -393,6 +398,7 @@ impl Engine {
             extra_models: Vec::new(),
             advisor_model: DEFAULT_ADVISOR_MODEL.to_string(),
             node_models_touched: false,
+            node_limit_touched: false,
             node_primary_touched: false,
             node_records_touched: false,
             node_theme_touched: false,
@@ -510,7 +516,7 @@ impl Engine {
 
     fn prepare_inner(&mut self) -> Result<(), Fail> {
         self.wait_healthy()?;
-        self.put_node_models(&self.base_models(), None, None, false)
+        self.put_node_models(&self.base_models(), None, None, false, false)
     }
 
     /// The models the runner allows on the node: the mock model and any real ones it was given.
@@ -522,12 +528,15 @@ impl Engine {
 
     /// `PUT /v1/node/allowed-models`; `default` is sent only when set (`""` clears it).
     /// `clear_reader` also clears the document reader, which the shorter base list would drop.
+    /// `reset_limit` puts the money limit per run back to its default. Send it only after a node
+    /// accepted the field: a node that does not know it refuses the whole request.
     fn put_node_models(
         &self,
         models: &[String],
         default: Option<&str>,
         gateway: Option<&str>,
         clear_reader: bool,
+        reset_limit: bool,
     ) -> Result<(), Fail> {
         let mut body = json!({ "models": models });
         if let Some(d) = default {
@@ -538,6 +547,9 @@ impl Engine {
         }
         if let Some(g) = gateway {
             body["defaultGateway"] = json!(g);
+        }
+        if reset_limit {
+            body["runCostLimitMicro"] = json!(DEFAULT_RUN_COST_LIMIT_MICRO);
         }
         let r = self
             .api
@@ -654,9 +666,11 @@ impl Engine {
                     Some(""),
                     gateway,
                     self.node_reader_touched,
+                    self.node_limit_touched,
                 )
                 .err();
             self.node_models_touched = false;
+            self.node_limit_touched = false;
             self.node_reader_touched = false;
             self.node_gateway_touched = false;
         }

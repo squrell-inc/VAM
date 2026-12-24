@@ -1020,6 +1020,15 @@ impl Engine {
             .call_keyed(method, &path, body.as_ref(), Some(&bearer), idem.as_deref())
             .map_err(conn)?;
         if path.starts_with("/v1/node/allowed-models")
+            && write
+            && r.ok()
+            && body
+                .as_ref()
+                .is_some_and(|b| b.get("runCostLimitMicro").is_some())
+        {
+            self.node_limit_touched = true;
+        }
+        if path.starts_with("/v1/node/allowed-models")
             && r.ok()
             && r.body.contains("\"documentReaderModel\":\"")
             && !r.body.contains("\"documentReaderModel\":\"\"")
