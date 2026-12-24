@@ -5110,6 +5110,7 @@ async fn resume_run_after_hitl_decision(
         &mut resume_inputs,
     ) {
         let result_json = report_thread_load_failure(store.as_ref(), &record.run_id, &e);
+        store.remove_thread_recorder(&session_id);
         fail_parked_resume_with(
             &manager,
             store.as_ref(),
