@@ -17,7 +17,7 @@ deleted is gone. Branch `feat/data-sets`; one release PR to `main` when DS1 to D
 
 | Phase | Name | Spec | State |
 |---|---|---|---|
-| DS1 | The history file | `spec/features/data-sets/1-history-file.md` | built |
+| DS1 | The history file | `spec/features/data-sets/1-history-file.md` | verified, on the lane (#524) |
 | DS2 | Data moves in | `spec/features/data-sets/` | spec |
 | DS3 | Routes and going back | - | after DS2 |
 | DS4 | Clean-up | - | after DS2 |

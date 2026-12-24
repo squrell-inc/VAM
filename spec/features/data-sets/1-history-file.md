@@ -4,7 +4,7 @@ code: DS (DS1 uses DS-R1 to DS-R99)
 lane: feat/data-sets
 phase: DS1
 title: The history file
-status: approved
+status: verified
 approved_by: the coordinator on 2026-12-24 19:49Z, with the recommended answers, under Roshan's delegation of 2026-12-24 19:31Z
 approved_at: 2026-12-24T19:49:00Z
 design: https://claude.ai/artifact/GaqZKrjPmamacFXwAtWtUy (sections 2, 3, 4 node setting, 5, 6, 8 phase DS1); repo copy design/data-sets.md
@@ -81,8 +81,9 @@ Proves: history_file::tests::create_makes_the_file_with_version_1; history_file:
 Status: met
 
 **DS-R2** WHEN creating a history fails or is killed THE SYSTEM SHALL leave no file at `data-sets/<id>.db`, and the next create for that id SHALL remove what a dead create left beside it, never the work of one that is still running.
+Two exceptions, in which a complete and sound version 1 that was never reported may stay: a kill in the moment after the finished file got its name, and a disk that fails the last sync and then also the removal.
 Proves: history_file::tests::a_failed_create_leaves_no_history; history_file::tests::the_next_create_clears_an_unfinished_one; history_file::tests::clearing_never_touches_a_running_create; a_killed_create_leaves_no_history (tests/history_file_kill.rs)
-Status: pending
+Status: met
 
 **DS-R3** WHEN an id is not 1 to 64 ASCII letters, digits, `-` or `_` THE SYSTEM SHALL answer `BadId` without touching the disk.
 Proves: history_file::tests::an_id_can_never_leave_the_folder
@@ -237,5 +238,5 @@ A sixth cause, "new app"; a missing data folder refuses the save; the size cap m
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
-| 2026-12-24 | DS-R24 | A | - | W1 | No change to the requirement. How it is met: 512-byte pages, the columns `lead` and `pad` in `block`, and small rows written anew by a thinning, because `secure_delete=ON` leaves stale copies of moved rows. Two proofs added (DS-R22, DS-R24). |
-| 2026-12-24 | DS-R2 | B | awaiting the coordinator | W1 | Proposed: "leave no file" gets two exceptions that no code can rule out. A kill just after the finished file got its name leaves a complete, sound version 1 that was never reported, as DS-R26 allows for a save. A disk that fails the last sync and then also the removal can leave that same file. In both cases the next create answers `AlreadyExists`. |
+| 2026-12-24 | DS-R24 | A | the coordinator, 2026-12-24 20:22Z | #524 | No change to the requirement. How it is met: 512-byte pages, the columns `lead` and `pad` in `block`, and small rows written anew by a thinning, because `secure_delete=ON` leaves stale copies of moved rows. Two proofs added (DS-R22, DS-R24). |
+| 2026-12-24 | DS-R2 | B | the coordinator, 2026-12-24 20:22Z, under Roshan's delegation of 19:31Z | #524 | "Leave no file" gets two exceptions that no code can rule out. A kill just after the finished file got its name leaves a complete, sound version 1 that was never reported, as DS-R26 allows for a save. A disk that fails the last sync and then also the removal can leave that same file. In both cases the next create answers `AlreadyExists`. |
