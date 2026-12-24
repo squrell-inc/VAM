@@ -317,6 +317,9 @@ Squrell-App `e2e/page-apps.spec.ts`, Desktop Web, vamd mocked:
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
+| 2026-12-24 | AP-R1, AP-R2 | B | coordinator 2026-12-24 19:42Z (UA1 spec) | feat/agent-apps (UA1) | `actions` entries gain `description`, `askFirst` (needed at publish) and the value type `list` (UA-R1 to UA-R4, UA-R7). |
+| 2026-12-24 | AP-R10, AP-R11 | B | coordinator 2026-12-24 19:42Z (UA1 spec) | feat/agent-apps (UA1) | Whole numbers such as `5.0` pass, and a bad row is named in `message` (UA-R9 to UA-R11). A date is a real day written as YYYY-MM-DD, nothing looser. |
+| 2026-12-24 | AP-R27 | B | coordinator 2026-12-24 19:42Z (UA1 spec) | feat/agent-apps (UA1) | The handler's input gains `by`, who pressed (UA-R12, UA-R13). |
 | 2026-12-24 | AP-R1 | B | Roshan 2026-12-24 03:37Z (chat-order design, question 1) | fix/chat-order (CO3) | `page.json` gains the optional `printCss`, a `.css` file in the app folder applied only on paper (CO-R205 to CO-R212). |
 | 2026-12-08 | AP-R35 | A | coordinator 21:08Z | W0 | Live-session render uses the newest successful call's `state`, not a guest file read (no new vsock method; G5 dropped). Known gap, follow-up: a live agent run that edits the snapshot file shows older data until it commits. |
 | 2026-12-08 | AP-R32, AP-R38 | B | coordinator 21:07Z (extra field on an approved route) | W0 | The 422 `handler_exit` / `handler_bad_output` body adds `stderrTail` so the app can show "Details" (G3). |

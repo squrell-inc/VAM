@@ -121,6 +121,7 @@ Both scenarios need new world pieces: an agent allowed `read_file`, `write_file`
 
 | Date | Requirement | Class | Approved by | PR | Note |
 |---|---|---|---|---|---|
+| 2026-12-24 | HP-R6 | A | coordinator 2026-12-24 19:42Z (UA1 spec) | feat/agent-apps (UA1) | The guide teaches the marks, `by` and one list (UA-R14, UA-R15). |
 | 2026-12-10 | HP-R10, HP-R11 | A | coordinator, 2026-12-10 | none | Design said "listed when `page_publish` is offered"; the spec also requires `load_skill`, since a listed skill that cannot be loaded is a false promise. Same rule (follow the advertised list), no permission change. |
 | 2026-12-10 | HP-R7 | A | coordinator, 2026-12-10 | none | Size caps are a spec choice: the reference is about 7 KB, the rest of `SKILLS.md` about 6 KB, the PA's 1.5.0 skill 15.5 KB; caps keep load cost known. |
 | 2026-12-10 | HP-R5a | A | coordinator, 2026-12-10 | none | Coordinator note on the design: fold squrell-pa 1.5.0's app guidance (marketplace PR 37) into the built-in skill. |

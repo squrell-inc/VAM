@@ -102,12 +102,15 @@ pub fn check_input(
     check_fields(defs, input, check_value)
 }
 
-/// Checks one map of values. `check` gives the value the handler gets, `None` for one that was
-/// left out, or what is wrong with it.
+/// Checks one value against its type and definition: the value the handler gets, `None` for one
+/// that was left out, or what is wrong with it.
+type CheckOne = fn(&str, &Value, Option<&Value>) -> Result<Option<Value>, String>;
+
+/// Checks one map of values, each with `check`.
 fn check_fields(
     defs: Option<&Value>,
     input: &Map<String, Value>,
-    check: fn(&str, &Value, Option<&Value>) -> Result<Option<Value>, String>,
+    check: CheckOne,
 ) -> Result<Map<String, Value>, InputError> {
     let empty = Map::new();
     let defs = defs.and_then(Value::as_object).unwrap_or(&empty);

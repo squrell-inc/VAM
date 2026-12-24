@@ -225,6 +225,7 @@ Squrell-App `e2e/outside-actions.spec.ts`, Desktop Web, vamd mocked:
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
+| 2026-12-24 | OA-R7 | B | coordinator 2026-12-24 19:42Z (UA1 spec) | feat/agent-apps (UA1) | `effects` `values` also take `5.0` (UA-R11). |
 | 2026-12-09 | OA-R11, OA-R12, OA-R13, OA-R18, OA-R24, OA-R33 (`Proves:` lines) | A | coordinator, under Roshan's standing approval | | 11 scenarios merged into 8, proof only |
 | 2026-12-09 | `GET /v1/pages/{id}` `version.effects` | B | Roshan 2026-12-09 03:45Z (via coordinator) | | App pages return `version.effects: [name]` (names only), so the app knows which action names are outside effects (OA-R6) |
 | 2026-12-09 | playbook step id `outside-action` reserved | A | release review (CodeRabbit on VAM #385) | | A playbook step may not be named `outside-action`, so an approval with that step id is always an outside action's (OA-R21) |

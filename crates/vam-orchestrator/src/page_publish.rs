@@ -108,6 +108,9 @@ fn publish_rate() -> &'static PublishRate {
     RATE.get_or_init(PublishRate::default)
 }
 
+/// Most warnings the answer for an app carries (UA-R5). The stored report keeps all of them.
+const MAX_ANSWER_WARNINGS: usize = 10;
+
 /// The content types the asset route serves (lane 1's allow-list).
 pub const ASSET_TYPES: &[&str] = &[
     "image/png",
@@ -490,7 +493,8 @@ impl FileSource for PinnedNow<'_> {
 struct AppOut {
     /// Paths relative to the app folder, bytes.
     pinned: Vec<(String, Vec<u8>)>,
-    warnings: Vec<Value>,
+    /// `(path, message)`: the settings' warnings, then the Blocks check's (UA-R5).
+    warnings: Vec<(String, String)>,
 }
 
 fn manifest_error(e: crate::app_manifest::ManifestError) -> PublishError {
@@ -631,11 +635,13 @@ fn check_app(entry: &str, files: &dyn PageFiles) -> Result<AppOut, PublishError>
                     .join("\n");
                 typed(format!("page_refused: {list}"))
             })?;
-    let warnings = checked
-        .warnings
-        .iter()
-        .map(|w| json!({ "path": w.path, "message": w.message }))
-        .collect();
+    let mut warnings = am::risky_name_warnings(&manifest);
+    warnings.extend(
+        checked
+            .warnings
+            .iter()
+            .map(|w| (w.path.clone(), w.message.clone())),
+    );
 
     // The print style is checked here, because publishing does not draw the page (CO-R206).
     match print_check {
@@ -654,6 +660,8 @@ fn check_app(entry: &str, files: &dyn PageFiles) -> Result<AppOut, PublishError>
             read.map_err(|e| typed(format!("page_not_saved: `{rel}`: {}", read_error_text(&e))))?;
         out.push((rel, bytes));
     }
+    // Last, so every other refusal reads as it did before the settings existed (UA-R4).
+    am::check_publish_rules(&manifest, &checked.asking_actions).map_err(manifest_error)?;
     Ok(AppOut {
         pinned: out,
         warnings,
@@ -664,11 +672,20 @@ fn check_app(entry: &str, files: &dyn PageFiles) -> Result<AppOut, PublishError>
 /// against lane 2's caps (PG-R12).
 fn prepare_app(read: Read<AppOut>) -> Prepared {
     let AppOut { pinned, warnings } = read.value;
+    let report: Vec<Value> = warnings
+        .iter()
+        .map(|(path, message)| json!({ "path": path, "message": message }))
+        .collect();
     Prepared {
         asset_count: pinned.len(),
         asset_bytes: pinned.iter().map(|(_, b)| b.len()).sum(),
-        clean_report: serde_json::to_string(&warnings).unwrap_or_else(|_| "[]".into()),
+        clean_report: serde_json::to_string(&report).unwrap_or_else(|_| "[]".into()),
         files: pinned,
+        answer_warnings: warnings
+            .into_iter()
+            .map(|(_, message)| message)
+            .take(MAX_ANSWER_WARNINGS)
+            .collect(),
     }
 }
 
@@ -872,7 +889,8 @@ fn run_context(
     })
 }
 
-/// Runs one call: `Ok` is the tool result text (`{"pageId","version","kind","title"}`).
+/// Runs one call: `Ok` is the tool result text (`{"pageId","version","kind","title"}`, and
+/// `"warnings"` for an app that has any).
 pub async fn run(
     store: &SqliteWorkflowStore,
     layout: Drive9Layout,
@@ -956,6 +974,7 @@ pub async fn run(
     };
 
     let clean_report = prepared.clean_report;
+    let warnings = prepared.answer_warnings;
     let size = (args.kind == "card").then(|| args.size.clone().unwrap_or_else(|| "s".into()));
     let published = store
         .publish_page_version(&NewVersion {
@@ -1004,13 +1023,16 @@ pub async fn run(
             &page_card_offers(&args.kind, schedule_offered),
         );
     }
-    Ok(json!({
+    let mut answer = json!({
         "pageId": published.page_id,
         "version": published.version,
         "kind": args.kind,
         "title": args.title,
-    })
-    .to_string())
+    });
+    if !warnings.is_empty() {
+        answer["warnings"] = json!(warnings);
+    }
+    Ok(answer.to_string())
 }
 
 /// Where a page's files come from.
@@ -1464,6 +1486,8 @@ struct Prepared {
     asset_count: usize,
     asset_bytes: usize,
     clean_report: String,
+    /// The warnings the tool answer carries (UA-R5). Only an app has them.
+    answer_warnings: Vec<String>,
 }
 
 fn file_of(read: &HashMap<String, Vec<u8>>, path: &str) -> Result<Vec<u8>, PublishError> {
@@ -1491,6 +1515,7 @@ fn prepare_blocks(read: Read<BlocksOut>) -> Result<Prepared, PublishError> {
         asset_count: out.assets.len(),
         asset_bytes,
         clean_report: out.report.to_string(),
+        answer_warnings: Vec::new(),
     })
 }
 
@@ -1522,6 +1547,7 @@ fn prepare_document(read: Read<CleanPage>, entry: &str) -> Result<Prepared, Publ
         asset_bytes,
         clean_report: serde_json::to_string(&page.warnings).unwrap_or_else(|_| "[]".into()),
         files: stored,
+        answer_warnings: Vec::new(),
     })
 }
 
@@ -2699,8 +2725,8 @@ mod tests {
             "v": 1, "format": "blocks/1", "page": "page.blocks",
             "handler": { "command": ["python3", "handler.py"], "timeoutSecs": 10 },
             "actions": {
-                "add": { "input": { "by": { "type": "integer", "required": true } } },
-                "fail": { "input": {} }
+                "add": { "askFirst": false, "input": { "by": { "type": "integer", "required": true } } },
+                "fail": { "askFirst": false, "input": {} }
             },
             "snapshot": "data/snapshot.json", "dataFolder": "data/",
             "schema": { "type": "object", "properties": {
@@ -2840,6 +2866,105 @@ mod tests {
         assert!(text.starts_with("manifest_invalid:"), "{text}");
         assert!(text.contains("remove"), "{text}");
         assert!(f.store.page_versions_for_run(&f.run).unwrap().is_empty());
+    }
+
+    /// UA-R1 to UA-R4: the settings are checked at publish, after every other fault.
+    #[tokio::test]
+    async fn button_settings_are_checked_last_and_store_nothing() {
+        let mut m = app_manifest();
+        m["actions"]["add"]
+            .as_object_mut()
+            .unwrap()
+            .remove("askFirst");
+        m["actions"]["fail"]["description"] = json!("two\nlines");
+        let page = r#"root = Page("Counter", [Text(data.headline), Form("add", [Number("by", "By", required: true)]), Button("Fail", "fail", confirm: "Sure?")])"#;
+        let (f, out) = publish_app(&m, page, &[]).await;
+        let text = text_of(out);
+        assert!(
+            text.starts_with(
+                "manifest_invalid: /actions/add/askFirst: set askFirst to true or false on: add."
+            ),
+            "{text}"
+        );
+        assert_eq!(text.lines().count(), 3, "{text}");
+        assert!(text.contains("set askFirst to true on: fail"), "{text}");
+        assert!(text.contains("the description of fail"), "{text}");
+        assert!(f.store.page_versions_for_run(&f.run).unwrap().is_empty());
+
+        // The page's own fault, the schema and the print style are named before the settings.
+        let (_, out) = publish_app(&m, r#"root = Page("T", [Text(data.nope)])"#, &[]).await;
+        assert!(text_of(out).starts_with("page_refused:"));
+        let mut print = m.clone();
+        print["printCss"] = json!("gone.css");
+        let (_, out) = publish_app(&print, page, &[]).await;
+        assert!(text_of(out).starts_with("manifest_invalid: /printCss"));
+        m.as_object_mut().unwrap().remove("schema");
+        let (_, out) = publish_app(&m, page, &[]).await;
+        assert!(text_of(out).starts_with("manifest_invalid: /schema"));
+    }
+
+    /// UA-R5: the names' warnings first, then the Blocks check's; at most 10 in the answer, all
+    /// of them in the stored report, and no field when there are none.
+    #[tokio::test]
+    async fn an_apps_warnings_are_in_the_answer_and_the_report() {
+        let (_, out) = publish_app(&app_manifest(), APP_PAGE, &[]).await;
+        let answer: Value = serde_json::from_str(&out.unwrap()).unwrap();
+        assert!(answer.get("warnings").is_none(), "{answer}");
+
+        let mut m = app_manifest();
+        for i in 0..9 {
+            m["actions"][format!("extra{i}")] = json!({ "askFirst": false });
+        }
+        m["actions"]["delete_row"] = json!({ "askFirst": false });
+        m["actions"]["pay"] = json!({ "askFirst": false });
+        let (f, out) = publish_app(&m, APP_PAGE, &[]).await;
+        let answer: Value = serde_json::from_str(&out.unwrap()).unwrap();
+        let shown = answer["warnings"].as_array().unwrap();
+        assert_eq!(shown.len(), 10);
+        assert!(shown[0]
+            .as_str()
+            .unwrap()
+            .starts_with("action delete_row has askFirst false"));
+        assert!(shown[1]
+            .as_str()
+            .unwrap()
+            .starts_with("action pay has askFirst false"));
+        assert!(shown[2..].iter().all(|w| w
+            .as_str()
+            .unwrap()
+            .contains("is not used by any Form or Button")));
+        let v = f
+            .store
+            .page_versions_for_run(&f.run)
+            .unwrap()
+            .pop()
+            .unwrap();
+        let report: Vec<Value> = serde_json::from_str(&v.clean_report).unwrap();
+        // Two names, and eleven actions no button uses.
+        assert_eq!(report.len(), 13);
+        assert_eq!(report[0]["path"], "/actions/delete_row/askFirst");
+        assert_eq!(report[0]["message"], shown[0]);
+        assert_eq!(report[12].as_object().unwrap().len(), 2);
+    }
+
+    /// UA-R6: a version published before the settings existed opens, and a copy keeps its marks.
+    #[tokio::test]
+    async fn an_unmarked_version_still_opens() {
+        let (f, hash) = published_app().await;
+        let mut old = app_manifest();
+        old["actions"]["add"]
+            .as_object_mut()
+            .unwrap()
+            .remove("askFirst");
+        old["actions"]["fail"]["description"] = json!(3);
+        let files = [("page.json".to_string(), old.to_string().into_bytes())];
+        let hash = repin(&f, &hash, &files);
+        assert!(draw(&f, &hash, &AppData::Head).is_ok());
+        let pinned = read_app_file(&f.layout, "sp_one", &hash, "page.json")
+            .unwrap()
+            .unwrap();
+        let app = crate::app_manifest::validate(&serde_json::from_slice(&pinned).unwrap()).unwrap();
+        assert!(app.asks_first("add") && !app.asks_first("fail"));
     }
 
     #[tokio::test]
