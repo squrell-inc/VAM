@@ -3,7 +3,7 @@
 ```yaml
 status: active
 slug: read-threads
-current_phase: ET1 (breakdown drafted, awaiting approval)
+current_phase: ET1 (building)
 branch: feat/read-threads
 design_docs:
   - design/read-threads.md                          # approved 2026-12-24
@@ -103,15 +103,15 @@ Both new, `needs: process`, mock model, `pending` first. Today's format can expr
 
 | Wave | Items | Turns green | Model | Budget | Depends on | CI | Lane | Status |
 |---|---|---|---|---|---|---|---|---|
-| W0 (first commit) | ET-1.1 | none (red, right reason; paste the local run in the PR) | Sonnet low | 30 min | approval | in the W1 PR | no | [ ] |
-| W1 (same PR) | ET-1.2 to ET-1.5 | both scenarios | Sonnet low | 60 min | W0 | `CI: scenarios=a-new-thread-is-told-it-cannot-read-other-threads,an-empty-memory-search-says-it-covers-this-conversation-only,a-cleared-result-is-found-by-query-after-compaction` | no | [ ] |
+| W0 (first commit) | ET-1.1 | none (red, right reason; paste the local run in the PR) | Sonnet low | 30 min | approval | in the W1 PR | no | [x] |
+| W1 (same PR) | ET-1.2 to ET-1.5 | both scenarios | Sonnet low | 60 min | W0 | `CI: scenarios=a-new-thread-is-told-it-cannot-read-other-threads,an-empty-memory-search-says-it-covers-this-conversation-only,a-cleared-result-is-found-by-query-after-compaction` | no | [x] |
 
 One PR, because a separate scenario PR pays for a CI run that proves nothing more. The third scenario guards a
 query that does find something. No `lane=yes`: no VM code changes, the process guest runs the same code, and the
 release PR runs the lane anyway. At most two fix cycles; one read-only spec reviewer, Sonnet low. The text reaches
 agents only with a rebuilt guest image; vamd needs no change.
 
-#### Open questions (defaults)
+#### Open questions (answered: Roshan approved the plan with the heading, 2026-12-24; 2 and 3 take their defaults)
 
 1. Heading: a bare paragraph would read as part of the section above it. Default: **put `## Other threads`
    above the ET-R1 text**, which itself stays exact. The alternative is no heading.
@@ -123,3 +123,5 @@ agents only with a rebuilt guest image; vamd needs no change.
 | Date | What | Scoreboard |
 |---|---|---|
 | 2026-12-24 | Design and ET1 spec approved (Roshan); ET1 breakdown drafted | 0/2 scenarios |
+| 2026-12-24 | Breakdown approved by Roshan (decision card, with the `## Other threads` heading) | 0/2 scenarios |
+| 2026-12-24 | W0 and W1 built: ET-R1 to ET-R6 met; vam-runtime tests and clippy green, control scenario green | 2/2 scenarios |

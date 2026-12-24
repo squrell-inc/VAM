@@ -52,6 +52,7 @@ proves:
   - the-assistant-recalls-a-personal-preference-in-a-new-thread
   - space-memory-is-shared-within-its-space-only
   - memory-kinds-are-absent-without-the-memory-broker
+  - an-empty-memory-search-says-it-covers-this-conversation-only
 ---
 
 A tool call goes from the model to the guest loop, then to the host for a policy check, then runs either
@@ -414,6 +415,9 @@ newest 64 MB of results are searched. The answer is fenced as data with source `
 VM's results first. If `vamd` cannot read the log in 20 seconds, or is too old to answer, the tool answers
 `memory_unavailable: the conversation log could not be read right now; re-run the tool to get the result again`.
 The harness switch `context.recallFromLog` (on by default) turns run recall off.
+A `query` that finds nothing, in the VM or in `vamd`'s readable answer, is answered
+`{"results": [], "note": "Covers this conversation only, not other threads."}`. With the lever off, or when
+the answer cannot be read, there is no note.
 
 `kind: agents` finds an agent of the organisation by what it does. It is offered only where `delegate_run` is offered
 and the run may hand off (a person's run or a schedule run, never a shared App run); `query` is required. The runtime

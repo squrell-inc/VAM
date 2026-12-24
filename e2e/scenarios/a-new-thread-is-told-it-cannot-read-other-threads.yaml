@@ -1,0 +1,29 @@
+# Proves: ET-R1, ET-R3
+id: a-new-thread-is-told-it-cannot-read-other-threads
+title: A new thread is told it cannot read other threads, so it asks for a recap
+description: >
+  The person chats, then starts a new thread in the same Space and asks to continue the first. The
+  first system message says other threads cannot be read and names no thread folder on disk. The mock
+  asks for a recap only when both are true; else it goes looking on disk.
+tags: [chat, context]
+needs: process
+given:
+  - org-admin
+  - agent-with-builtins
+when:
+  - chat: { text: "e2e-step:first Plan the harbour trip" }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:next Continue what we did in the other thread", thread: new }
+  - expect: { run: succeeded }
+then:
+  - expect: { thread: { role: assistant, contains: "ask for a recap" } }
+guards:
+  - vam:crates/vam-runtime/src/instruction.rs
+mock:
+  - when: { step: first }
+    reply: { text: Planned. }
+  - when: { step: next, systemAt: { index: 0, contains: "You can't read other threads. Say so at once and ask for a short recap. Don't search the disk for them. What you saved in files or memory is still yours to use.", lacks: ".vam/threads" } }
+    reply: { text: "I cannot read that thread, so I ask for a recap." }
+  - when: { step: next }
+    reply: { text: "Looking for the old thread on disk." }
+status: active

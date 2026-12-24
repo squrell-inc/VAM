@@ -49,35 +49,35 @@ None. No route, proto field, table, event or permission is added or changed.
 system message, exactly: "You can't read other threads. Say so at once and ask for a short recap. Don't search
 the disk for them. What you saved in files or memory is still yours to use."
 Proves: a-new-thread-is-told-it-cannot-read-other-threads; Unproven for "once" (the ET-R2 unit test counts it)
-Status: pending
+Status: met
 
 **ET-R2** WHEN the run's tool list has no file, shell or todo tool (web tools only, playbook control tools only,
 or no tools) THE SYSTEM SHALL still include the ET-R1 text.
 Proves: Unproven (unit test: vam-runtime::instruction::every_tool_list_gets_the_other_threads_line)
-Status: pending
+Status: met
 
 **ET-R3** WHEN the runtime builds the system text THE SYSTEM SHALL NOT name `.vam/threads/` or say that
 conversation history can be found on disk; it SHALL still say not to modify files under `/mnt/drive9/skills/`
 where it says so today.
 Proves: a-new-thread-is-told-it-cannot-read-other-threads; Unproven for the skills line (unit test:
 vam-runtime::instruction::the_guidance_names_no_thread_folder)
-Status: pending
+Status: met
 
 **ET-R4** WHEN a file tool tries to write under `.vam/threads/` THE SYSTEM SHALL refuse it as today, although the
 system text no longer mentions the folder.
 Proves: Unproven (existing unit test: vam-runtime::primitives::test_path_jail_rejects_thread_writes)
-Status: pending
+Status: met
 
 **ET-R5** WHEN a `memory` call with `kind: run` and `query` ends with no results from the VM or vamd, vamd's
 answer (if asked) was a readable list, and the lever `context.recallFromLog` is on, THE SYSTEM SHALL answer
 `{"results": [], "note": "Covers this conversation only, not other threads."}`, unfenced as an empty list is today.
 Proves: an-empty-memory-search-says-it-covers-this-conversation-only
-Status: pending
+Status: met
 
 **ET-R6** WHEN a `kind: run` call returns at least one result, opens a call, is refused, fails or gets an
 unreadable answer from vamd, or the lever is off (RC-R12) THE SYSTEM SHALL answer as today, with no `note`.
 Proves: Unproven (unit test: vam-runtime::memory::only_an_empty_search_gets_the_note)
-Status: pending
+Status: met
 
 ## Scenarios
 
