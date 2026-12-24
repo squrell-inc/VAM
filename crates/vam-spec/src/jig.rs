@@ -1481,6 +1481,9 @@ pub fn check_data(jig: &str, data: &Value) -> Result<(), Vec<JigError>> {
             }
         }
     }
+    if errs.is_empty() && jig == "vam.question" {
+        question_rules(data, &mut errs);
+    }
     if errs.is_empty() {
         Ok(())
     } else {
@@ -1488,10 +1491,124 @@ pub fn check_data(jig: &str, data: &Value) -> Result<(), Vec<JigError>> {
     }
 }
 
+/// White space, for [`is_blank`] and [`text_key`]: U+0009 to U+000D, U+0020,
+/// U+0085, U+00A0, U+1680, U+2000 to U+200A, U+2028, U+2029, U+202F, U+205F,
+/// U+3000 and U+FEFF, and nothing else. A fixed list, because `str::trim` and
+/// JavaScript's `trim` differ (U+0085, U+FEFF).
+fn is_space(c: char) -> bool {
+    matches!(
+        c,
+        '\u{9}'..='\u{d}'
+            | ' '
+            | '\u{85}'
+            | '\u{a0}'
+            | '\u{1680}'
+            | '\u{2000}'..='\u{200a}'
+            | '\u{2028}'
+            | '\u{2029}'
+            | '\u{202f}'
+            | '\u{205f}'
+            | '\u{3000}'
+            | '\u{feff}'
+    )
+}
+
+/// Blank text: every code point is white space ([`is_space`]); empty is blank.
+pub fn is_blank(text: &str) -> bool {
+    text.chars().all(is_space)
+}
+
+/// What two texts are compared by "ignoring case and outer spaces": white space
+/// ([`is_space`]) is removed from both ends, then each code point is mapped on
+/// its own to its Unicode lower case (never the whole string, so a Greek final
+/// sigma does not depend on its neighbours). No other normalisation. In
+/// JavaScript: `[...trimmed].map((c) => c.toLowerCase()).join("")`.
+pub fn text_key(text: &str) -> String {
+    text.trim_matches(is_space)
+        .chars()
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// The rules of a question that a schema cannot say. Run after the schema check.
+///
+/// - Not both `choices` and `options`.
+/// - No two options with the same label, by [`text_key`].
+/// - `recommended` and `recommendedReason` come together, and `recommended` is
+///   exactly (byte for byte) one option's label.
+/// - `context`, each point, each option text and `recommendedReason` are not
+///   blank ([`is_blank`]).
+fn question_rules(data: &Value, errs: &mut Vec<JigError>) {
+    let mut err = |path: String, message: &str| {
+        errs.push(JigError::new(path, JigErrorKind::InvalidData, message));
+    };
+    let options = data.get("options").and_then(Value::as_array);
+    if options.is_some() && data.get("choices").is_some() {
+        err("/choices".into(), "give `options` or `choices`, not both");
+    }
+    let mut texts: Vec<(String, &Value)> = Vec::new();
+    for name in ["context", "recommendedReason"] {
+        if let Some(v) = data.get(name) {
+            texts.push((format!("/{name}"), v));
+        }
+    }
+    for (i, v) in data
+        .get("points")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .enumerate()
+    {
+        texts.push((format!("/points/{i}"), v));
+    }
+    let mut labels: Vec<&str> = Vec::new();
+    let mut keys: Vec<String> = Vec::new();
+    for (i, option) in options.into_iter().flatten().enumerate() {
+        for name in ["label", "detail", "good", "bad"] {
+            if let Some(v) = option.get(name) {
+                texts.push((format!("/options/{i}/{name}"), v));
+            }
+        }
+        if let Some(label) = option.get("label").and_then(Value::as_str) {
+            let key = text_key(label);
+            if keys.contains(&key) {
+                err(
+                    format!("/options/{i}/label"),
+                    "the same label as an earlier option",
+                );
+            }
+            keys.push(key);
+            labels.push(label);
+        }
+    }
+    for (path, v) in texts {
+        if v.as_str().is_some_and(is_blank) {
+            err(path, "only white space");
+        }
+    }
+    let recommended = data.get("recommended").and_then(Value::as_str);
+    let reason = data.get("recommendedReason").is_some();
+    match recommended {
+        Some(label) => {
+            if !labels.contains(&label) {
+                err("/recommended".into(), "not exactly one option's label");
+            }
+            if !reason {
+                err("/recommendedReason".into(), "required with `recommended`");
+            }
+        }
+        None if reason => err("/recommended".into(), "required with `recommendedReason`"),
+        None => {}
+    }
+}
+
 /// Check a submitted answer for `jig`. `data` is what the card was shown with:
 /// the offered items live there (a question's `choices`, a gate's schema).
 ///
 /// - `vam.question`: `answer` is a string; with `choices` it is one of them.
+///   With `options` it is any text of 1 to 4,000 characters (code points) that
+///   is not blank ([`is_blank`]): an option's label or the person's own words,
+///   passed on unchanged.
 /// - `vam.gate_default`, `vam.playbook_start`: the result is checked against
 ///   the schema in the data, so a selection holds only offered items.
 /// - `vam.approve`: `decision` is `approve`, `deny`, `always` or `always_deny`.
@@ -1534,6 +1651,18 @@ pub fn check_result(jig: &str, data: &Value, result: &Value) -> Result<(), Vec<J
                     ));
                 }
             }
+        }
+        if data.get("options").is_some()
+            && result
+                .get("answer")
+                .and_then(Value::as_str)
+                .is_some_and(is_blank)
+        {
+            errs.push(JigError::new(
+                "/answer",
+                JigErrorKind::InvalidResult,
+                "the answer is blank",
+            ));
         }
     }
     if errs.is_empty() {

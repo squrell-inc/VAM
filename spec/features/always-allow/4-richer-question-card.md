@@ -76,7 +76,7 @@ Contract: `data` = `question` (as today, 1 to 2,000 characters) and optional `co
 `points` (1 to 5 strings of 1 to 200), `options` (2 to 4 of `{label 1 to 75, detail 1 to 200, good? 1 to
 120, bad? 1 to 120}`), `recommended` (an option's label), `recommendedReason` (1 to 200). No other
 fields. The whole `data` stays at most 16 KB, as today. Slack can't send back an option over 75.
-Status: pending
+Status: met
 
 **AA-R401** WHEN the data has both `choices` and `options`, two options with the same label (ignoring
 case and outer spaces), a `recommended` that is not exactly one option's label, only one of `recommended` and
@@ -84,26 +84,26 @@ case and outer spaces), a `recommended` that is not exactly one option's label, 
 open no question and tell the agent which field to fix.
 Proves: a-question-card-with-a-wrong-shape-is-not-shown (new); unit test `question_data_rules` (one case per rule)
 Contract: tool result `invalid data for vam.question: <path>: <reason>...`, as today
-Status: pending
+Status: met
 
 **AA-R402** WHEN a person answers an options card THE SYSTEM SHALL accept any text of 1 to 4,000
 characters that is not only white space, an option's label or their own words, and give it to the agent
 unchanged.
 Proves: a-question-with-options-takes-an-option-or-own-words (new); unit test `options_take_a_label_or_own_words` (blank and too long are refused, the question stays open)
 Contract: decide body `{"decision": 4, "response": {"answer": "<text>"}}`; tool result `{"answer": "<text>"}`
-Status: pending
+Status: met
 
 **AA-R403** WHEN a plain card is asked or answered THE SYSTEM SHALL work as today: with `choices` only a
 listed choice is accepted, without them any text.
 Proves: question-waits-for-an-answer-and-resumes, decision-on-a-warm-session-resumes-once (both existing); unit test `question_data_and_result_rules` (existing)
-Status: pending
+Status: met
 
 **AA-R404** WHEN a client that does not know the new fields reads an options card THE SYSTEM SHALL still
 give it the question and a list it can offer, with nothing it read before moved or renamed.
 Proves: unit test `an_options_card_keeps_the_old_shape`. An older app itself is not run in CI
 Contract: `kind`, `approvalMessage` (the question) and `requestedArgs {jig, data}` as today; option
 names at `data.options[].label`; `data.choices` is absent
-Status: pending
+Status: met
 
 ### What the agent is told (VAM)
 
@@ -112,7 +112,7 @@ to fill the card: short plain words; enough background to decide without reading
 four `options` for a decision, each with what happens; recommend one, with the reason, when it has a
 view; follow the person's own words; and expect a skip.
 Proves: unit test `ask_user_says_how_to_fill_the_card`. How well models follow it is Unproven here (AA5 brings the test set)
-Status: pending
+Status: met
 
 ### Skip (VAM)
 
@@ -178,7 +178,7 @@ Status: pending
 **AA-R414** WHEN an options card goes to Slack THE SYSTEM SHALL offer the option names as the pick list
 that `choices` use today, with Send and the link to the app. (Decision 4)
 Proves: unit test `an_options_card_is_a_pick_list_in_slack`
-Status: pending
+Status: met
 
 **AA-R415** WHEN a question with new fields goes to Slack THE SYSTEM SHALL write under the agent's label,
 as plain text, the question, background, points, and each option with its letter, detail, good and bad
@@ -187,7 +187,7 @@ background, points, good and bad points, details, reason, then the end of the qu
 "Recommended" always stay, and the text says that the rest is in the app.
 Proves: unit tests `slack_text_has_background_and_options`, `long_slack_text_keeps_every_option_name` (every field at its limit, and text full of `&`)
 Contract: at most 2,500 bytes for a question (other agent text stays at 1,024), and the message section within Slack's 3,000 characters, counted after `&`, `<` and `>` are escaped
-Status: pending
+Status: met
 
 ### The card in the app
 

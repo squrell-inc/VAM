@@ -52,5 +52,4 @@ mock:
               - { label: "Keep it", detail: "I leave it as it is." }
             recommended: "Delete it"
             recommendedReason: "It is out of date."
-status: pending
-expectFail: { step: when.1, class: product }
+status: active

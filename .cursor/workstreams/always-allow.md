@@ -364,7 +364,7 @@ Must stay green in every wave: `question-waits-for-an-answer-and-resumes`,
 
 **W1: the card's data and Slack (VAM)**
 
-- [ ] `AA-4.1` **Fields and rules** (AA-R400, R401, R402, R403, R404; R423 VAM half).
+- [x] `AA-4.1` **Fields and rules** (AA-R400, R401, R402, R403, R404; R423 VAM half).
   - `spec/jig/builtins/question.json`: add `context`, `points`, `options`, `recommended`, `recommendedReason` with
     the spec's limits; the `ir` part does not change.
   - `crates/vam-spec/src/jig.rs`: `check_data` :1461 gets the cross-field rules of R401 after the schema check, each
@@ -378,9 +378,9 @@ Must stay green in every wave: `question-waits-for-an-answer-and-resumes`,
     `an_options_card_keeps_the_old_shape`; existing `question_data_and_result_rules`
     (`crates/vam-spec/src/jig/tests.rs:305`) stays; the digest test (:412) takes the new value.
   - Accept: a card without new fields gives the same bytes and results as before.
-- [ ] `AA-4.2` **What the agent is told** (AA-R405). `crates/vam-runtime/src/outbox.rs:88` (`ask_user` description; it
+- [x] `AA-4.2` **What the agent is told** (AA-R405). `crates/vam-runtime/src/outbox.rs:88` (`ask_user` description; it
   already embeds the schema). Test `ask_user_says_how_to_fill_the_card` beside :493. Short: it is paid on every turn.
-- [ ] `AA-4.3` **Slack** (AA-R414, R415). `crates/vam-orchestrator/src/notify_delivery.rs`: question arm of
+- [x] `AA-4.3` **Slack** (AA-R414, R415). `crates/vam-orchestrator/src/notify_delivery.rs`: question arm of
   `build_rendering` :1540-1562, `question_ir` :1481 (labels from `options`), a new text builder with the spec's cut
   order, 2,500 bytes for a question with new fields; `agent_text` :1343 and the 1,024 limit :61 stay for the rest.
   Count the size after escaping `&`, `<`, `>`: the broker cuts the finished block at 3,000 characters
@@ -445,8 +445,8 @@ Must stay green in every wave: `question-waits-for-an-answer-and-resumes`,
 
 | Wave | Items | Turns green | Repo | Model | Budget | Depends on | Local checks (no CI) | Status | PR |
 |---|---|---|---|---|---|---|---|---|---|
-| W0 | AA-4.0 | none (six pending, red for the right reason) | VAM | Sonnet 5.5 low | 45 min | none | A; `scripts/e2e/run.sh --scenarios <the six>`; the four guards | [x] | the PR titled "AA-4 W0" |
-| W1 | AA-4.1 to 4.3 | the two options scenarios | VAM | Sonnet 5.5 medium | 90 min | W0 | A; B; C with `-p vam-spec -p vam-runtime -p vam-orchestrator -p vam-notify` | [ ] | |
+| W0 | AA-4.0 | none (six pending, red for the right reason) | VAM | Sonnet 5.5 low | 45 min | none | A; `scripts/e2e/run.sh --scenarios <the six>`; the four guards | [x] | #505 |
+| W1 | AA-4.1 to 4.3 | the two options scenarios | VAM | Sonnet 5.5 medium | 90 min | W0 | A; B; C with `-p vam-spec -p vam-runtime -p vam-orchestrator -p vam-notify` | [x] | #509 |
 | W2 | AA-4.4 to 4.8 | the four skip scenarios | VAM | Sonnet 5.5 medium | 90 min | W1 | A; B; C with `-p vam-runtime -p vam-orchestrator -p vam-cli`; D | [ ] | |
 | W3 | AA-4.9 to 4.12 | none (vitest) | app | Sonnet 5.5 low | 90 min | W1 merged | E | [ ] | |
 
@@ -551,5 +551,6 @@ Default in each case: build as written here; no spec edit unless the owner wants
 |---|---|---|
 | 2026-12-24 | AA1 | Tracker opened, plan drafted and approved |
 | 2026-12-24 | AA4 | Plan approved; W0: 0 green, 6 red as expected (4 new, 2 changed), 4 guards green; 0 fix cycles; 11 min |
+| 2026-12-24 | AA4 | W1: card fields, agent text, Slack; 2 scenarios green, 4 still red for W2; 8,025 workspace tests pass; review: all met, one cut-order test added; 57 min |
 | 2026-12-24 | AA1 | W0: 11 scenarios pending, all red for the right reason; review found 5 gaps, all closed; 0 fix cycles |
 | 2026-12-24 | AA1 | W1: tables, firm rule for one chat, card reasons; 1 scenario green; 361 unit tests; spec review passed, 5 follow-ups go to W2; 1 fix cycle; 43 min |
