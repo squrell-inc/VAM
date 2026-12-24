@@ -51,6 +51,7 @@ second, per-run system message (see [Inference](/runtime/inference/), Prompt cac
 
 Every agent is told, in the static message, that it cannot read other threads: it says so at once, asks for a
 short recap and does not search the disk. What it saved in files or memory stays usable.
+A workspace whose own `.vam/SYSTEM.md` has no `{{environment.guidance}}` slot does not get this text.
 
 ## Skills
 
