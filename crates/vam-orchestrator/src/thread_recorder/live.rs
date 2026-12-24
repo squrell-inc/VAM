@@ -89,3 +89,6 @@ impl ThreadRecorder {
         self.live.lock().ok()?.remove(&exchange_id)
     }
 }
+
+#[cfg(test)]
+mod tests;
