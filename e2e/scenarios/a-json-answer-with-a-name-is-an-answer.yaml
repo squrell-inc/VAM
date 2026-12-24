@@ -24,5 +24,4 @@ mock:
     reply: { text: That was taken for a tool call. }
   - when: { step: json, stepStart: true }
     reply: { text: '{"name": "Asha", "age": 30}' }
-status: pending
-expectFail: { step: then.1, class: product }
+status: active

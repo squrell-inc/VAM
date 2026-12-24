@@ -22,5 +22,4 @@ mock:
     reply: { text: I have no tool for invoices. }
   - when: { step: ask, stepStart: true }
     reply: { text: '{"tool":"create_invoice","arguments":{"customer":"Asha"}}' }
-status: pending
-expectFail: { step: then.1, class: product }
+status: active

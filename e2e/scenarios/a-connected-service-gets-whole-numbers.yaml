@@ -24,5 +24,4 @@ mock:
     reply: { text: Read. }
   - when: { step: read, stepStart: true }
     reply: { toolCall: { name: linear__list_issues, args: { first: 5, share: 0.5, filter: { page: 2, ids: [7] } } } }
-status: pending
-expectFail: { step: then.0, class: product }
+status: active

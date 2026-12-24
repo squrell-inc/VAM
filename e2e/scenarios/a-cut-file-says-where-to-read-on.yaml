@@ -33,5 +33,4 @@ mock:
     reply: { toolCall: { name: read_file, args: { path: long.txt } } }
   - when: { step: long, stepStart: true }
     reply: { toolCall: { name: run, args: { command: "seq 1 60000 > long.txt" } } }
-status: pending
-expectFail: { step: when.2, class: product }
+status: active
