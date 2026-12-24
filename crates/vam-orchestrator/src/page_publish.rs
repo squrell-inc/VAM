@@ -19,6 +19,7 @@
 //! the files the cleaner names). Limits: 10 publishes a minute per run, 40 assets and 20 MiB a
 //! version, 200 pages a Space, 20 versions a page.
 
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -1563,6 +1564,38 @@ pub struct AssetMeta {
     pub sha256: String,
 }
 
+/// Why a stored page could not be read or drawn. Only the text of a [`DrawError::Page`] may
+/// reach the page's owner (AR-R4, AR-R6). `Display` is the text alone, as the log lines write it.
+/// Anything not known to be the page's own fault is [`DrawError::Storage`], so a plain `?` on a
+/// `String` makes that kind.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum DrawError {
+    /// The Blocks check or the drawing refuses the page, or its own files are not valid.
+    #[error("{0}")]
+    Page(String),
+    /// A stored file that is missing or cannot be read, or anything else on the node's side.
+    #[error("{0}")]
+    Storage(String),
+}
+
+impl From<String> for DrawError {
+    fn from(text: String) -> Self {
+        DrawError::Storage(text)
+    }
+}
+
+impl From<&str> for DrawError {
+    fn from(text: &str) -> Self {
+        DrawError::Storage(text.to_string())
+    }
+}
+
+impl From<DrawError> for String {
+    fn from(e: DrawError) -> Self {
+        e.to_string()
+    }
+}
+
 /// A stored version read back from its page manifest.
 #[derive(Debug, Clone)]
 pub struct StoredVersion {
@@ -1596,29 +1629,73 @@ fn read_file(
     Ok(Some(data))
 }
 
-/// The files of a stored Blocks version as the renderer asks for them: an asset path is read
-/// from `assets/<path>` of the page manifest (PG-R46).
-struct StoredAssets<'a> {
+/// The files a version's manifest lists, read for the checker and the renderer. Both only hear
+/// "missing" from a file source, so what went wrong in storage is remembered here and
+/// [`Listed::settle`] reports it (AR-R6).
+struct Listed<'a> {
     chunks: &'a ChunkStore,
     manifest: &'a MerkleManifest,
+    /// A listed file that could not be read.
+    unreadable: RefCell<Option<String>>,
+    /// A file asked for that the manifest does not list.
+    unlisted: Cell<bool>,
 }
+
+impl<'a> Listed<'a> {
+    fn new(chunks: &'a ChunkStore, manifest: &'a MerkleManifest) -> Self {
+        Listed {
+            chunks,
+            manifest,
+            unreadable: RefCell::new(None),
+            unlisted: Cell::new(false),
+        }
+    }
+
+    fn read_listed(&self, name: &str, max_bytes: usize) -> Result<Vec<u8>, ReadError> {
+        match self.manifest.files.iter().find(|f| f.path == name) {
+            Some(f) if f.size_bytes > max_bytes as u64 => Err(ReadError::TooLarge {
+                bytes: f.size_bytes,
+            }),
+            Some(_) => match read_file(self.chunks, self.manifest, name) {
+                Ok(Some(bytes)) => Ok(bytes),
+                Ok(None) => Err(ReadError::Missing),
+                Err(e) => {
+                    self.unreadable.borrow_mut().get_or_insert(e);
+                    Err(ReadError::Missing)
+                }
+            },
+            None => {
+                self.unlisted.set(true);
+                Err(ReadError::Missing)
+            }
+        }
+    }
+
+    /// The outcome of a check and render over these files. A file that could not be read makes it
+    /// a storage fault whatever they said, a success included; a file that is not listed makes a
+    /// failure a storage fault. A failure keeps its own text for the log.
+    fn settle<T>(&self, outcome: Result<T, DrawError>) -> Result<T, DrawError> {
+        match (outcome, self.unreadable.borrow().as_ref()) {
+            (Err(e), Some(_)) => Err(DrawError::Storage(e.to_string())),
+            (Ok(_), Some(read)) => Err(DrawError::Storage(read.clone())),
+            (Err(DrawError::Page(text)), None) if self.unlisted.get() => {
+                Err(DrawError::Storage(text))
+            }
+            (outcome, None) => outcome,
+        }
+    }
+}
+
+/// The files of a stored Blocks version as the renderer asks for them: an asset path is read
+/// from `assets/<path>` of the page manifest (PG-R46).
+struct StoredAssets<'a>(Listed<'a>);
 
 impl FileSource for StoredAssets<'_> {
     fn read(&self, path: &str, max_bytes: usize) -> Result<Vec<u8>, ReadError> {
         let Some(rel) = join_path("", path) else {
             return Err(ReadError::Missing);
         };
-        let name = format!("{ASSET_DIR}{rel}");
-        match self.manifest.files.iter().find(|f| f.path == name) {
-            Some(f) if f.size_bytes > max_bytes as u64 => Err(ReadError::TooLarge {
-                bytes: f.size_bytes,
-            }),
-            Some(_) => match read_file(self.chunks, self.manifest, &name) {
-                Ok(Some(bytes)) => Ok(bytes),
-                _ => Err(ReadError::Missing),
-            },
-            None => Err(ReadError::Missing),
-        }
+        self.0.read_listed(&format!("{ASSET_DIR}{rel}"), max_bytes)
     }
 }
 
@@ -1628,27 +1705,33 @@ fn render_blocks(
     chunks: &ChunkStore,
     manifest: &MerkleManifest,
     theme: &vam_spec::blocks::Theme,
-) -> Result<CleanPage, String> {
+) -> Result<CleanPage, DrawError> {
     use vam_spec::blocks::{check, render, CheckOptions, Kind};
     let program = read_file(chunks, manifest, BLOCKS_FILE)?.ok_or("page.blocks missing")?;
-    let program = String::from_utf8(program).map_err(|e| e.to_string())?;
-    let json_of = |name: &str| -> Result<Option<Value>, String> {
+    let program = String::from_utf8(program).map_err(|e| DrawError::Page(e.to_string()))?;
+    let json_of = |name: &str| -> Result<Option<Value>, DrawError> {
         read_file(chunks, manifest, name)?
-            .map(|b| serde_json::from_slice(&b).map_err(|e| format!("{name}: {e}")))
+            .map(|b| {
+                serde_json::from_slice(&b).map_err(|e| DrawError::Page(format!("{name}: {e}")))
+            })
             .transpose()
     };
     let page_json = json_of(BLOCKS_JSON)?;
     let snapshot = json_of(BLOCKS_SNAPSHOT)?;
-    let files = StoredAssets { chunks, manifest };
+    let files = StoredAssets(Listed::new(chunks, manifest));
     let opts = CheckOptions {
         kind: Kind::Card,
         files: Some(&files),
     };
-    let checked =
-        check(&program, page_json.as_ref(), snapshot.as_ref(), &opts).map_err(|f| f.to_text())?;
-    let empty = Value::Object(Default::default());
-    render(&checked, snapshot.as_ref().unwrap_or(&empty), theme, &files)
-        .map_err(|issues| issues_text(&issues))
+    let draw = || {
+        let checked = check(&program, page_json.as_ref(), snapshot.as_ref(), &opts)
+            .map_err(|f| DrawError::Page(f.to_text()))?;
+        let empty = Value::Object(Default::default());
+        render(&checked, snapshot.as_ref().unwrap_or(&empty), theme, &files)
+            .map_err(|issues| DrawError::Page(issues_text(&issues)))
+    };
+    let outcome = draw();
+    files.0.settle(outcome)
 }
 
 /// Where an app page's data comes from when it is opened (AP-R35).
@@ -1687,46 +1770,43 @@ impl AppData {
 
 /// The pinned files of an app version as the renderer asks for them: a path relative to the app
 /// folder, read from the version's own manifest.
-struct PinnedFiles<'a> {
-    chunks: &'a ChunkStore,
-    manifest: &'a MerkleManifest,
-}
+struct PinnedFiles<'a>(Listed<'a>);
 
 impl FileSource for PinnedFiles<'_> {
     fn read(&self, path: &str, max_bytes: usize) -> Result<Vec<u8>, ReadError> {
-        match self.manifest.files.iter().find(|f| f.path == path) {
-            Some(f) if f.size_bytes > max_bytes as u64 => Err(ReadError::TooLarge {
-                bytes: f.size_bytes,
-            }),
-            Some(_) => match read_file(self.chunks, self.manifest, path) {
-                Ok(Some(bytes)) => Ok(bytes),
-                _ => Err(ReadError::Missing),
-            },
-            None => Err(ReadError::Missing),
-        }
+        self.0.read_listed(path, max_bytes)
     }
 }
 
 /// The snapshot file of an app in the Space's workspace HEAD, or `None` when there is no HEAD, no
-/// file or the file is not JSON (the empty state). `page_path` is the page's `page.json` path.
+/// file, the file is not JSON or it is over the size limit (the empty state). A HEAD, manifest or
+/// chunk that is there and cannot be read is a storage fault (AR-R6). `page_path` is the page's
+/// `page.json` path.
 fn head_snapshot(
     layout: &Drive9Layout,
     space_id: &str,
     page_path: &str,
     snapshot: &str,
-) -> Option<Value> {
+) -> Result<Option<Value>, DrawError> {
     let chunks = ChunkStore::new(layout.clone());
     let manager = ManifestManager::new(layout.clone(), chunks.clone());
-    let head = manager.read_head(space_id).ok().flatten()?;
-    let manifest = manager.get_manifest(space_id, &head).ok()?;
-    let rel = join_path(&root_of(page_path), snapshot)?;
+    let Some(head) = manager.read_head(space_id).map_err(|e| e.to_string())? else {
+        return Ok(None);
+    };
+    let manifest = manager
+        .get_manifest(space_id, &head)
+        .map_err(|e| e.to_string())?;
+    let Some(rel) = join_path(&root_of(page_path), snapshot) else {
+        return Ok(None);
+    };
     let full = format!("workspace/{rel}");
-    let file = manifest.files.iter().find(|f| f.path == full)?;
+    let Some(file) = manifest.files.iter().find(|f| f.path == full) else {
+        return Ok(None);
+    };
     if file.size_bytes > crate::app_manifest::MAX_SNAPSHOT_BYTES as u64 {
-        return None;
+        return Ok(None);
     }
-    let bytes = read_file(&chunks, &manifest, &full).ok()??;
-    serde_json::from_slice(&bytes).ok()
+    Ok(read_file(&chunks, &manifest, &full)?.and_then(|bytes| serde_json::from_slice(&bytes).ok()))
 }
 
 /// The snapshot of the app whose `page.json` is `page_path`, read from the manifest `head_hash`:
@@ -1790,37 +1870,39 @@ pub fn read_app_rendered(
     page_path: &str,
     data: &AppData,
     theme: &vam_spec::blocks::Theme,
-) -> Result<StoredVersion, String> {
+) -> Result<StoredVersion, DrawError> {
     use vam_spec::blocks::{check, render, CheckOptions, Kind};
     let manifest = load_manifest(layout, space_id, manifest_hash)?;
     let chunks = ChunkStore::new(layout.clone());
-    let files = PinnedFiles {
-        chunks: &chunks,
-        manifest: &manifest,
-    };
+    let files = PinnedFiles(Listed::new(&chunks, &manifest));
     let raw = read_file(&chunks, &manifest, crate::app_manifest::MANIFEST_FILE)?
         .ok_or("the version pins no page.json")?;
-    let value: Value = serde_json::from_slice(&raw).map_err(|e| format!("page.json: {e}"))?;
-    let app = crate::app_manifest::validate(&value).map_err(|e| e.text())?;
+    let value: Value =
+        serde_json::from_slice(&raw).map_err(|e| DrawError::Page(format!("page.json: {e}")))?;
+    let app = crate::app_manifest::validate(&value).map_err(|e| DrawError::Page(e.text()))?;
     let program =
         read_file(&chunks, &manifest, &app.page)?.ok_or_else(|| format!("{} missing", app.page))?;
-    let program = String::from_utf8(program).map_err(|e| e.to_string())?;
+    let program = String::from_utf8(program).map_err(|e| DrawError::Page(e.to_string()))?;
     let snapshot = match data {
         AppData::Call(state) | AppData::Stored(state) => Some(state.clone()),
-        AppData::Head => app
-            .snapshot
-            .as_deref()
-            .and_then(|name| head_snapshot(layout, space_id, page_path, name)),
+        AppData::Head => match app.snapshot.as_deref() {
+            Some(name) => head_snapshot(layout, space_id, page_path, name)?,
+            None => None,
+        },
     };
     let opts = CheckOptions {
         kind: Kind::App,
         files: Some(&files),
     };
-    let checked =
-        check(&program, Some(&value), snapshot.as_ref(), &opts).map_err(|f| f.to_text())?;
-    let empty = Value::Object(Default::default());
-    let page = render(&checked, snapshot.as_ref().unwrap_or(&empty), theme, &files)
-        .map_err(|issues| issues_text(&issues))?;
+    let draw = || {
+        let checked = check(&program, Some(&value), snapshot.as_ref(), &opts)
+            .map_err(|f| DrawError::Page(f.to_text()))?;
+        let empty = Value::Object(Default::default());
+        render(&checked, snapshot.as_ref().unwrap_or(&empty), theme, &files)
+            .map_err(|issues| DrawError::Page(issues_text(&issues)))
+    };
+    let outcome = draw();
+    let page = files.0.settle(outcome)?;
     let clean = serde_json::to_value(&page).map_err(|e| e.to_string())?;
     Ok(StoredVersion {
         html: index_html(&page),
@@ -1837,7 +1919,7 @@ pub async fn read_app_rendered_guarded(
     page_path: String,
     data: AppData,
     theme: vam_spec::blocks::Theme,
-) -> Result<Result<StoredVersion, String>, ()> {
+) -> Result<Result<StoredVersion, DrawError>, ()> {
     guarded(Duration::from_secs(5), move || {
         read_app_rendered(
             &layout,
@@ -1877,7 +1959,7 @@ pub fn read_version(
     layout: &Drive9Layout,
     space_id: &str,
     manifest_hash: &str,
-) -> Result<StoredVersion, String> {
+) -> Result<StoredVersion, DrawError> {
     read_version_themed(
         layout,
         space_id,
@@ -1893,7 +1975,7 @@ pub fn read_version_themed(
     space_id: &str,
     manifest_hash: &str,
     theme: &vam_spec::blocks::Theme,
-) -> Result<StoredVersion, String> {
+) -> Result<StoredVersion, DrawError> {
     let manifest = load_manifest(layout, space_id, manifest_hash)?;
     let chunks = ChunkStore::new(layout.clone());
     let (html, clean) = if manifest.files.iter().any(|f| f.path == BLOCKS_FILE) {
@@ -1925,7 +2007,7 @@ pub async fn read_version_guarded(
     space_id: String,
     manifest_hash: String,
     theme: vam_spec::blocks::Theme,
-) -> Result<Result<StoredVersion, String>, ()> {
+) -> Result<Result<StoredVersion, DrawError>, ()> {
     guarded(Duration::from_secs(5), move || {
         read_version_themed(&layout, &space_id, &manifest_hash, &theme)
     })
@@ -2814,7 +2896,7 @@ mod tests {
         manager.write_head(&f.space, &hash).unwrap();
     }
 
-    fn draw(f: &Fixture, hash: &str, data: &AppData) -> Result<StoredVersion, String> {
+    fn draw(f: &Fixture, hash: &str, data: &AppData) -> Result<StoredVersion, DrawError> {
         read_app_rendered(
             &f.layout,
             &f.space,
@@ -2877,6 +2959,205 @@ mod tests {
         );
         assert_eq!(AppData::pick(false, Some(state), None), AppData::Head);
         assert_eq!(AppData::pick(true, None, None), AppData::Head);
+    }
+
+    // ---- why a page cannot open (AR-R4, AR-R6) ----
+
+    fn stored_version(files: &[(&str, &[u8])]) -> (tempfile::TempDir, Drive9Layout, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = Drive9Config::new(dir.path()).layout();
+        let files: Vec<(String, Vec<u8>)> = files
+            .iter()
+            .map(|(p, b)| (p.to_string(), b.to_vec()))
+            .collect();
+        let stored = store_files(&layout, "sp_r", &files, 0).unwrap();
+        (dir, layout, stored.manifest_hash)
+    }
+
+    fn drop_chunk(layout: &Drive9Layout, space: &str, hash: &str, path: &str) {
+        let manifest = load_manifest(layout, space, hash).unwrap();
+        let file = manifest.files.iter().find(|f| f.path == path).unwrap();
+        std::fs::remove_file(layout.chunk_path(&file.chunks[0])).unwrap();
+    }
+
+    const LINK_PAGE: &[u8] = br#"root = Page("P", [Link("Open", data.url)])"#;
+    const BAD_URL: &[u8] = br#"{"url":"javascript:alert(1)"}"#;
+    const IMAGE_PAGE: &[u8] = br#"root = Page("P", [Image("logo.png", "Logo")])"#;
+
+    #[test]
+    fn each_page_fault_gives_a_reason_app_and_card() {
+        let manifest = app_manifest().to_string();
+        let mut open = app_manifest();
+        open["schema"] = json!({ "type": "object", "properties": { "url": { "type": "string" } } });
+        let open = open.to_string();
+        let app = |json: &[u8], page: &[u8], data: AppData| {
+            let (_dir, layout, hash) =
+                stored_version(&[("page.json", json), ("page.blocks", page)]);
+            read_app_rendered(
+                &layout,
+                "sp_r",
+                &hash,
+                "apps/c/page.json",
+                &data,
+                &vam_spec::blocks::Theme::default(),
+            )
+        };
+        let url: Value = serde_json::from_slice(BAD_URL).unwrap();
+        let cases = [
+            (app(b"nope", b"x", AppData::Head), "page.json: "),
+            (app(b"{}", b"x", AppData::Head), "manifest_invalid: "),
+            (app(manifest.as_bytes(), b"\xff", AppData::Head), "utf-8"),
+            (
+                app(
+                    manifest.as_bytes(),
+                    br#"root = Page("P", [Text(data.nope)])"#,
+                    AppData::Head,
+                ),
+                "data has no field 'nope'",
+            ),
+            (
+                app(open.as_bytes(), LINK_PAGE, AppData::Call(url)),
+                "bad_url",
+            ),
+        ];
+        for (got, want) in cases {
+            match got {
+                Err(DrawError::Page(reason)) => assert!(reason.contains(want), "{reason}"),
+                other => panic!("{want}: {other:?}"),
+            }
+        }
+
+        let card = |files: &[(&str, &[u8])]| {
+            let (_dir, layout, hash) = stored_version(files);
+            read_version(&layout, "sp_r", &hash)
+        };
+        let ok: &[u8] = br#"root = Page("P", [Text("Hi")])"#;
+        let cases = [
+            (card(&[("blocks/page.blocks", b"\xff")]), "utf-8"),
+            (
+                card(&[("blocks/page.blocks", br#"root = Nope("x")"#)]),
+                "page.blocks:",
+            ),
+            (
+                card(&[("blocks/page.blocks", ok), ("blocks/page.json", b"nope")]),
+                "page.json: ",
+            ),
+            (
+                card(&[
+                    ("blocks/page.blocks", ok),
+                    ("blocks/snapshot.json", b"nope"),
+                ]),
+                "snapshot.json: ",
+            ),
+            (
+                card(&[
+                    ("blocks/page.blocks", LINK_PAGE),
+                    ("blocks/snapshot.json", BAD_URL),
+                ]),
+                "bad_url",
+            ),
+        ];
+        for (got, want) in cases {
+            match got {
+                Err(DrawError::Page(reason)) => assert!(reason.contains(want), "{reason}"),
+                other => panic!("{want}: {other:?}"),
+            }
+        }
+    }
+
+    fn is_storage(got: Result<StoredVersion, DrawError>) {
+        assert!(matches!(got, Err(DrawError::Storage(_))), "{got:?}");
+    }
+
+    #[tokio::test]
+    async fn a_missing_manifest_chunk_image_or_head_snapshot_chunk_gives_no_reason_and_no_path() {
+        let theme = vam_spec::blocks::Theme::default();
+        // A version manifest that is not there.
+        let (_dir, layout, _) = stored_version(&[("blocks/page.blocks", IMAGE_PAGE)]);
+        is_storage(read_version(&layout, "sp_r", &"0".repeat(64)));
+
+        // A card: a stored file's chunk, a stored image's chunk, and an image that is not listed.
+        let card: &[(&str, &[u8])] =
+            &[("blocks/page.blocks", IMAGE_PAGE), ("assets/logo.png", PNG)];
+        let (_dir, layout, hash) = stored_version(card);
+        read_version(&layout, "sp_r", &hash).unwrap();
+        drop_chunk(&layout, "sp_r", &hash, "assets/logo.png");
+        is_storage(read_version(&layout, "sp_r", &hash));
+        drop_chunk(&layout, "sp_r", &hash, "blocks/page.blocks");
+        is_storage(read_version(&layout, "sp_r", &hash));
+        let (_dir, layout, hash) = stored_version(&card[..1]);
+        is_storage(read_version(&layout, "sp_r", &hash));
+
+        // The same for an app.
+        let manifest = app_manifest().to_string();
+        let app: &[(&str, &[u8])] = &[
+            ("page.json", manifest.as_bytes()),
+            ("page.blocks", IMAGE_PAGE),
+            ("logo.png", PNG),
+        ];
+        let draw_app = |layout: &Drive9Layout, hash: &str| {
+            read_app_rendered(
+                layout,
+                "sp_r",
+                hash,
+                "apps/c/page.json",
+                &AppData::Call(json!({})),
+                &theme,
+            )
+        };
+        let (_dir, layout, hash) = stored_version(app);
+        draw_app(&layout, &hash).unwrap();
+        drop_chunk(&layout, "sp_r", &hash, "logo.png");
+        is_storage(draw_app(&layout, &hash));
+        drop_chunk(&layout, "sp_r", &hash, "page.blocks");
+        is_storage(draw_app(&layout, &hash));
+        for files in [&app[..2], &app[..1], &app[1..]] {
+            let (_dir, layout, hash) = stored_version(files);
+            is_storage(draw_app(&layout, &hash));
+        }
+
+        // The workspace HEAD: a snapshot chunk, the manifest, and HEAD itself.
+        let snapshot: &[u8] = br#"{"count":2,"headline":"Count is 2"}"#;
+        let files: &[(&str, &[u8])] = &[("apps/c/data/snapshot.json", snapshot)];
+        let head_of = |f: &Fixture| {
+            ManifestManager::new(f.layout.clone(), ChunkStore::new(f.layout.clone()))
+                .read_head(&f.space)
+                .unwrap()
+                .unwrap()
+        };
+        let (f, hash) = published_app().await;
+        write_head(&f, files);
+        let head = ManifestManager::new(f.layout.clone(), ChunkStore::new(f.layout.clone()))
+            .get_manifest(&f.space, &head_of(&f))
+            .unwrap();
+        std::fs::remove_file(f.layout.chunk_path(&head.files[0].chunks[0])).unwrap();
+        is_storage(draw(&f, &hash, &AppData::Head));
+        write_head(&f, files);
+        std::fs::remove_file(f.layout.manifest_path(&f.space, &head_of(&f))).unwrap();
+        is_storage(draw(&f, &hash, &AppData::Head));
+        std::fs::remove_file(f.layout.head_path(&f.space)).unwrap();
+        std::fs::create_dir(f.layout.head_path(&f.space)).unwrap();
+        is_storage(draw(&f, &hash, &AppData::Head));
+    }
+
+    /// AR-R6: absent or not JSON is still the empty state, which may then fail the check.
+    #[tokio::test]
+    async fn an_absent_or_not_json_head_snapshot_is_still_empty_data() {
+        let (f, hash) = published_app().await;
+        let empty = draw(&f, &hash, &AppData::Head).unwrap().html;
+        write_head(&f, &[("apps/c/data/snapshot.json", b"nope")]);
+        assert_eq!(draw(&f, &hash, &AppData::Head).unwrap().html, empty);
+    }
+
+    #[test]
+    fn a_file_that_could_not_be_read_wins_over_a_good_drawing() {
+        let (_dir, layout, hash) = stored_version(&[("logo.png", PNG)]);
+        drop_chunk(&layout, "sp_r", &hash, "logo.png");
+        let manifest = load_manifest(&layout, "sp_r", &hash).unwrap();
+        let chunks = ChunkStore::new(layout.clone());
+        let files = Listed::new(&chunks, &manifest);
+        assert_eq!(files.read_listed("logo.png", 1024), Err(ReadError::Missing));
+        assert!(matches!(files.settle(Ok(())), Err(DrawError::Storage(_))));
     }
 
     // ---- the snapshot kept at a session end (DF-R23 to DF-R25) ----

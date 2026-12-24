@@ -26,7 +26,7 @@ use crate::api::error::ApiError;
 use crate::api::paging::{self, PageQuery};
 use crate::api::{ensure_ready, json_http_response, AppState};
 use crate::error::OrchestratorError;
-use crate::page_publish;
+use crate::page_publish::{self, DrawError};
 use crate::page_share::{self, Access, Caller};
 use crate::pages::{PageFilter, PageRow, VersionRow};
 
@@ -243,7 +243,7 @@ async fn get_page(
                 OrchestratorError::StorageUnavailable
             })?
         };
-        let stored = page_publish::read_app_rendered_guarded(
+        let drawn = page_publish::read_app_rendered_guarded(
             layout,
             space,
             hash,
@@ -251,12 +251,12 @@ async fn get_page(
             data,
             theme,
         )
-        .await
-        .map_err(|_| OrchestratorError::StorageUnavailable)?
-        .map_err(|e| {
-            tracing::warn!("page {id} version {version} not drawn: {e}");
-            OrchestratorError::StorageUnavailable
-        })?;
+        .await;
+        let stored = match opened(&id, version, "drawn", true, drawn) {
+            Ok(stored) => stored,
+            // A viewer never gets here for an app (404 above).
+            Err(reason) => return Ok(unopened(reason)),
+        };
         // OA-R6: the names of the outside actions this version declares (names only).
         let effects = {
             let (layout, space, hash) = (layout_for_effects, space_for_effects, hash_for_effects);
@@ -266,13 +266,12 @@ async fn get_page(
         };
         (stored, Some(files), Some(effects))
     } else {
-        let stored = page_publish::read_version_guarded(layout, space, hash, theme)
-            .await
-            .map_err(|_| OrchestratorError::StorageUnavailable)?
-            .map_err(|e| {
-                tracing::warn!("page {id} version {version} not readable: {e}");
-                OrchestratorError::StorageUnavailable
-            })?;
+        let read = page_publish::read_version_guarded(layout, space, hash, theme).await;
+        // A card is drawn on open; a document or a deck is only read.
+        let stored = match opened(&id, version, "readable", page.kind == "card", read) {
+            Ok(stored) => stored,
+            Err(reason) => return Ok(unopened(reason.filter(|_| !viewer))),
+        };
         (stored, None, None)
     };
     let assets = asset_list(&stored);
@@ -314,6 +313,38 @@ async fn get_page(
             .into();
     }
     Ok(json_http_response(StatusCode::OK, body.to_string()))
+}
+
+/// The `reason` for a drawing that went over its time limit or crashed (AR-R5).
+const DRAWING_FAILED: &str = "Drawing this page took more than 5 seconds or failed.";
+
+/// What the guarded read or drawing of a page gave: the version, or why the page cannot open. The
+/// error holds the text its owner may read, only when the page itself is the cause (AR-R4 to
+/// AR-R6). `drawn` says the page is drawn on open, so that a timeout or crash is the drawing's.
+fn opened(
+    id: &str,
+    version: i64,
+    what: &str,
+    drawn: bool,
+    outcome: Result<Result<page_publish::StoredVersion, DrawError>, ()>,
+) -> Result<page_publish::StoredVersion, Option<String>> {
+    match outcome {
+        Ok(Ok(stored)) => Ok(stored),
+        Ok(Err(e)) => {
+            tracing::warn!("page {id} version {version} not {what}: {e}");
+            match e {
+                DrawError::Page(reason) => Err(Some(reason)),
+                DrawError::Storage(_) => Err(None),
+            }
+        }
+        // The guard has already logged it.
+        Err(()) => Err(drawn.then(|| DRAWING_FAILED.to_string())),
+    }
+}
+
+/// Today's 503 for a page that cannot open, with the owner's `reason` when there is one.
+fn unopened(reason: Option<String>) -> Response {
+    ApiError::from(OrchestratorError::StorageUnavailable).into_response_with_reason(reason)
 }
 
 /// The `effects` names of the `page.json` a version pins; empty when it has none or cannot be read.
@@ -659,4 +690,35 @@ async fn put_audience(
         StatusCode::OK,
         audience_body(&state, &page)?.to_string(),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::page_clean::guarded;
+
+    async fn late() -> Result<Result<page_publish::StoredVersion, DrawError>, ()> {
+        guarded(Duration::from_millis(20), || {
+            std::thread::sleep(Duration::from_millis(300));
+            Err(DrawError::Storage("late".into()))
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn a_drawing_over_the_limit_gives_the_fixed_reason() {
+        let fixed = Some("Drawing this page took more than 5 seconds or failed.".to_string());
+        let over = opened("pg_1", 1, "drawn", true, late().await);
+        assert_eq!(over.unwrap_err(), fixed);
+        let crashed = guarded(Duration::from_secs(5), || panic!("/srv/secret crash text")).await;
+        assert_eq!(
+            opened("pg_1", 1, "drawn", true, crashed).unwrap_err(),
+            fixed
+        );
+        // A document or a deck is only read: no drawing, so no reason.
+        let read = opened("pg_1", 1, "readable", false, late().await);
+        assert_eq!(read.unwrap_err(), None);
+    }
 }
