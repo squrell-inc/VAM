@@ -120,7 +120,7 @@ holds no page picture, so the page shows its empty state although there is data.
 **A delete** counts from step 4. A cut after it is finished at the next start of VAM, before the app can be used (DS-R340).
 
 **The mark** is a row in the table `data_removals`, agreed with DS4: workspace id, page id, data folder, kind (`data` or `app`), state (`started` or `done`),
-who, as admin or not, time, and `older_folders`: earlier data folder names from the page's versions, read before those versions go. DS4 uses them only to find
+who, as admin or not, time, the number of failed tries, the time of the last notice, and `older_folders`: earlier data folder names from the page's versions, read before those versions go. DS4 uses them only to find
 old copies; they block nothing. DS4 adds kinds of its own, `workspace` and `emptied`; DS-R334 and DS-R340 look only at `data` and `app`. Whichever of DS3 and DS4 is built first makes the table. DS3 writes it and finishes `started` ones. DS4 cleans up after `done` ones and removes the row when nothing is left.
 
 ## Requirements
@@ -310,8 +310,8 @@ Proves: page_data::tests::a_waiting_outside_action_is_cancelled_by_a_delete
 Contract: DELETE /v1/pages/{id}/data, 204
 Status: pending
 
-**DS-R340** WHEN VAM finds a mark in state `started` at its start THE SYSTEM SHALL finish that delete from step 5 before the workspace starts a machine, and until it is done refuse the app's presses, list, look and going back with 503 `app_data_unavailable`, reason `deleting`; if finishing fails it SHALL try again in the daily job and at the next request to delete. When a delete fails without a crash and nothing was emptied, it SHALL take the mark back and answer 503.
-Proves: a_killed_restore_or_delete_is_whole (tests/data_change_kill.rs); page_data::tests::a_cut_off_delete_never_touches_newer_data; page_data::tests::a_failed_delete_takes_its_mark_back
+**DS-R340** WHEN VAM finds a mark in state `started` at its start THE SYSTEM SHALL finish that delete from step 5 before the workspace starts a machine, and until it is done refuse the app's presses, list, look and going back with 503 `app_data_unavailable`, reason `deleting`; if finishing fails it SHALL raise the mark's number of failed tries and try again at least once an hour (as DS-R445) and at the next request to delete. After three, DS4 tells the owner and the admins (DS-R445); this phase sends nothing itself. When a delete fails without a crash and nothing was emptied, it SHALL take the mark back and answer 503.
+Proves: a_killed_restore_or_delete_is_whole (tests/data_change_kill.rs); page_data::tests::a_cut_off_delete_never_touches_newer_data; page_data::tests::a_failed_delete_takes_its_mark_back; page_data::tests::each_failed_finish_is_counted
 Contract: POST /v1/pages/{pageId}/calls, 503; GET /v1/pages/{id}/data, 503
 Status: pending
 
@@ -449,6 +449,7 @@ Docs in the same phase: `orchestrator/notifications.md`, `orchestrator/api.md`, 
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
+| 2026-12-24 | The mark, DS-R340 | internal fields; the notice is DS4's | the DS3 and DS4 threads, as the coordinator allowed at 20:19Z | none | Two fields for DS4's notice about a stuck delete (DS-R445): failed tries and time of the last notice. Tries at least hourly instead of daily, to match it |
 | 2026-12-24 | The mark, DS-R331, DS-R334 | B (a field), rest A | the coordinator, 20:19Z, under Roshan's delegation | none | Asked by DS4: `older_folders` in the mark, one delete function that can run under the caller's locks, and DS4's own mark kinds are ignored here |
 | 2026-12-24 | DS-R344, measuring `secure_delete` | added with the approval | the coordinator, for Roshan | none | Plain words when a delete is refused; the cost of a normal write is measured in the build |
 | 2026-12-24 | DS-R332 | approved with the spec | chosen by the coordinator, for Roshan to confirm | none | Deleting an app with data is refused while an agent works there or its run is paused. Today it never is. |
