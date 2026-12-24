@@ -120,7 +120,8 @@ holds no page picture, so the page shows its empty state although there is data.
 **A delete** counts from step 4. A cut after it is finished at the next start of VAM, before the app can be used (DS-R340).
 
 **The mark** is a row in the table `data_removals`, agreed with DS4: workspace id, page id, data folder, kind (`data` or `app`), state (`started` or `done`),
-who, as admin or not, and time. Whichever of DS3 and DS4 is built first makes the table. DS3 writes it and finishes `started` ones. DS4 cleans up after `done` ones and removes the row when nothing is left.
+who, as admin or not, time, and `older_folders`: earlier data folder names from the page's versions, read before those versions go. DS4 uses them only to find
+old copies; they block nothing. DS4 adds kinds of its own, `workspace` and `emptied`; DS-R334 and DS-R340 look only at `data` and `app`. Whichever of DS3 and DS4 is built first makes the table. DS3 writes it and finishes `started` ones. DS4 cleans up after `done` ones and removes the row when nothing is left.
 
 ## Requirements
 
@@ -316,8 +317,8 @@ Status: pending
 
 ### Delete the app
 
-**DS-R331** WHEN the owner deletes an app that has a row, or a data folder in HEAD, THE SYSTEM SHALL empty its data first (DS-R323 to R327) and then remove page, register row and history file, and answer 204 only when all of it is done. The work SHALL be one function that takes a page id and who asked and can run twice, so DS4 can call it without the route.
-Proves: page_data::tests::an_app_goes_after_its_data; page_data::tests::deleting_an_app_twice_is_fine; deleting-an-app-deletes-its-data
+**DS-R331** WHEN the owner deletes an app that has a row, or a data folder in HEAD, THE SYSTEM SHALL empty its data first (DS-R323 to R327) and then remove page, register row and history file, and answer 204 only when all of it is done. The work SHALL be one function that takes a page id and who asked and can run twice, so DS4 can call it without the route, also when the caller already holds the workspace's turn and write lock and has checked that it isn't in use: then the function SHALL use those and take and release none itself.
+Proves: page_data::tests::an_app_goes_after_its_data; page_data::tests::an_app_is_deleted_under_the_callers_locks; page_data::tests::the_mark_names_older_folders; page_data::tests::deleting_an_app_twice_is_fine; deleting-an-app-deletes-its-data
 Contract: DELETE /v1/pages/{id}, 204
 Status: pending
 
@@ -331,7 +332,7 @@ Proves: page_data::tests::a_page_without_data_is_deleted_as_before; deleting-a-p
 Contract: DELETE /v1/pages/{id}, 204 and 503
 Status: pending
 
-**DS-R334** WHEN an app was deleted THE SYSTEM SHALL keep its data folder out of HEAD and turn manifests wherever DS-R235 and R251 do so by the register, now by the mark too, also in a review or apply of a background copy made before; the mark counts until DS4 removes it or an app is published with that folder again, and that app SHALL start only from files written after the delete.
+**DS-R334** WHEN an app was deleted THE SYSTEM SHALL keep its data folder out of HEAD and turn manifests wherever DS-R235 and R251 do so by the register, now by the mark's data folder too (never by its `older_folders`), also in a review or apply of a background copy made before; the mark counts until DS4 removes it or an app is published with that folder again, and that app SHALL start only from files written after the delete.
 Proves: page_data::tests::no_head_writer_brings_back_a_deleted_apps_data (one case per writer); background::apply::tests::apply_never_brings_back_a_deleted_apps_data; deleting-an-app-deletes-its-data
 Status: pending
 
@@ -448,5 +449,6 @@ Docs in the same phase: `orchestrator/notifications.md`, `orchestrator/api.md`, 
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
+| 2026-12-24 | The mark, DS-R331, DS-R334 | B (a field), rest A | the coordinator, 20:19Z, under Roshan's delegation | none | Asked by DS4: `older_folders` in the mark, one delete function that can run under the caller's locks, and DS4's own mark kinds are ignored here |
 | 2026-12-24 | DS-R344, measuring `secure_delete` | added with the approval | the coordinator, for Roshan | none | Plain words when a delete is refused; the cost of a normal write is measured in the build |
 | 2026-12-24 | DS-R332 | approved with the spec | chosen by the coordinator, for Roshan to confirm | none | Deleting an app with data is refused while an agent works there or its run is paused. Today it never is. |
