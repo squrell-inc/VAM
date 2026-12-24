@@ -900,8 +900,10 @@ async fn a_fix_checks_in_order_and_before_any_provider_call() {
     }
     let a = w.fix(&w.ada, "?", foreign).await;
     assert_eq!(code(&a), refused(400, "bad_text"));
-    let a = w.fix(&w.ada, HEARD, Some((&space, "../x"))).await;
-    assert_eq!(code(&a), refused(400, "bad_thread"));
+    for malformed in ["../x", " "] {
+        let a = w.fix(&w.ada, HEARD, Some((&space, malformed))).await;
+        assert_eq!(code(&a), refused(400, "bad_thread"), "{malformed:?}");
+    }
     for ids in [foreign, Some(("nowhere", "main")), Some((&space, "none"))] {
         let a = w.fix(&w.ada, HEARD, ids).await;
         assert_eq!(code(&a), refused(404, "thread_not_found"), "{ids:?}");

@@ -417,6 +417,8 @@ fn thread_ids(space_id: &str, thread_id: &str) -> Result<Option<(String, String)
     let bad = |why| Err(bad_request("bad_thread", why));
     match (space_id.is_empty(), thread_id.is_empty()) {
         (true, true) => Ok(None),
+        // Blanks would come out as the id of the main thread.
+        (false, false) if thread_id.trim().is_empty() => bad("threadId is not the id of a thread."),
         (false, false) => match vam_storage::sanitize_thread_id(thread_id) {
             Ok(thread_id) => Ok(Some((space_id.to_string(), thread_id))),
             Err(_) => bad("threadId is not the id of a thread."),
@@ -495,16 +497,16 @@ async fn fix(
         // `problem` is never empty without a record.
         (None, None) => return Err(OrchestratorError::StorageUnavailable.into()),
     };
-    let key = match provider_key(&state, &auth, &record)? {
-        Ok(key) => key,
-        Err(refusal) => return Ok(refusal),
-    };
     let (text, ids) = match parse_fix(body) {
         Ok(request) => request,
         Err(refusal) => return Ok(refusal),
     };
     let place = match readable_thread(&state, &auth, ids).await? {
         Ok(place) => place,
+        Err(refusal) => return Ok(refusal),
+    };
+    let key = match provider_key(&state, &auth, &record)? {
+        Ok(key) => key,
         Err(refusal) => return Ok(refusal),
     };
     let user = auth.owner_user_id();

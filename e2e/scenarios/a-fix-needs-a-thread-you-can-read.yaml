@@ -34,4 +34,4 @@ mock:
   - when: { step: talk, stepStart: true }
     reply: { text: "Done." }
 status: pending
-expectFail: { class: product, step: then.0 }
+expectFail: { class: product, step: then.3 }

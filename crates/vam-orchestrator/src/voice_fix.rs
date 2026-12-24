@@ -207,7 +207,10 @@ pub fn still_your_words(said: &str, fixed: &str) -> bool {
 fn same_word(a: &[char], b: &[char]) -> bool {
     let longer = a.len().max(b.len());
     a == b
-        || (2 * a.len().min(b.len()) >= longer && 2 * longest_common(a, b, |x, y| x == y) >= longer)
+        // Two single characters, as in Japanese, are equal or have nothing in common.
+        || (longer > 1
+            && 2 * a.len().min(b.len()) >= longer
+            && 2 * longest_common(a, b, |x, y| x == y) >= longer)
 }
 
 /// The most pairs that match, with both sides in order.
@@ -441,8 +444,10 @@ mod tests {
     #[test]
     fn the_longest_texts_are_checked_in_time() {
         let said = "計".repeat(MAX_TEXT_CHARS);
+        let other = "算".repeat(MAX_TEXT_CHARS);
         let started = std::time::Instant::now();
         assert!(super::still_your_words(&said, &said));
+        assert!(!super::still_your_words(&said, &other));
         // A debug build; a release build is many times faster.
         assert!(started.elapsed().as_secs() < 60);
     }
