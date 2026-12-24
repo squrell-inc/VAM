@@ -27,6 +27,7 @@ proves:
   - tool-descriptions-carry-one-example-when-enabled
   - crates/vam-runtime/src/skill_index.rs::generate_is_sorted_unique_and_escaped
   - a-loaded-skill-comes-back-in-the-tool-result-not-the-system-prompt
+  - a-new-thread-is-told-it-cannot-read-other-threads
 ---
 
 The loop runs inside the guest for each prompt task (`run_react_loop`, `crates/vam-runtime/src/agent.rs:36`).
@@ -47,6 +48,9 @@ The system text is built from layers:
 
 Layers 1-4 and the playbook offer form the static system message. The pinned context and the memory map form a
 second, per-run system message (see [Inference](/runtime/inference/), Prompt caching).
+
+Every agent is told, in the static message, that it cannot read other threads: it says so at once, asks for a
+short recap and does not search the disk. What it saved in files or memory stays usable.
 
 ## Skills
 

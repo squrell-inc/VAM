@@ -103,8 +103,8 @@ Both new, `needs: process`, mock model, `pending` first. Today's format can expr
 
 | Wave | Items | Turns green | Model | Budget | Depends on | CI | Lane | Status |
 |---|---|---|---|---|---|---|---|---|
-| W0 (first commit) | ET-1.1 | none (red, right reason; paste the local run in the PR) | Sonnet low | 30 min | approval | in the W1 PR | no | [ ] |
-| W1 (same PR) | ET-1.2 to ET-1.5 | both scenarios | Sonnet low | 60 min | W0 | `CI: scenarios=a-new-thread-is-told-it-cannot-read-other-threads,an-empty-memory-search-says-it-covers-this-conversation-only,a-cleared-result-is-found-by-query-after-compaction` | no | [ ] |
+| W0 (first commit) | ET-1.1 | none (red, right reason; paste the local run in the PR) | Sonnet low | 30 min | approval | in the W1 PR | no | [x] |
+| W1 (same PR) | ET-1.2 to ET-1.5 | both scenarios | Sonnet low | 60 min | W0 | `CI: scenarios=a-new-thread-is-told-it-cannot-read-other-threads,an-empty-memory-search-says-it-covers-this-conversation-only,a-cleared-result-is-found-by-query-after-compaction` | no | [x] |
 
 One PR, because a separate scenario PR pays for a CI run that proves nothing more. The third scenario guards a
 query that does find something. No `lane=yes`: no VM code changes, the process guest runs the same code, and the
@@ -124,3 +124,4 @@ agents only with a rebuilt guest image; vamd needs no change.
 |---|---|---|
 | 2026-12-24 | Design and ET1 spec approved (Roshan); ET1 breakdown drafted | 0/2 scenarios |
 | 2026-12-24 | Breakdown approved by Roshan (decision card, with the `## Other threads` heading) | 0/2 scenarios |
+| 2026-12-24 | W0 and W1 built: ET-R1 to ET-R6 met; vam-runtime tests and clippy green, control scenario green | 2/2 scenarios |

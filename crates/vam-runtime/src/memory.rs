@@ -452,6 +452,9 @@ pub fn check_args(args: &Value, offered: &[Kind]) -> Result<Request, String> {
 
 /// The run kind's `memory_unavailable:` text (RC-R10, RC-R11): never the agents text.
 pub const RUN_UNAVAILABLE: &str = "memory_unavailable: the conversation log could not be read right now; re-run the tool to get the result again";
+/// ET-R5: an empty run search says what it covered. A literal, so the key order is fixed.
+const EMPTY_SEARCH: &str =
+    r#"{"results":[],"note":"Covers this conversation only, not other threads."}"#;
 
 /// RC-R1, RC-R4: whether a checked run-kind call needs vamd, with recall on. An `open` the VM has
 /// no copy of does; a `query` does when the VM's copies give fewer than `limit` results.
@@ -474,7 +477,8 @@ fn wants_host_with(store: &CopyStore, request: &Request, recall: bool) -> bool {
 /// RC-R14). `memory_not_found:` and `memory_bad_request:` pass through; any other refusal or a
 /// failure is the run kind's own unavailable text. An opened page is fenced as data; a query's
 /// results follow the VM's own, repeats by call id dropped, at most `limit`, and the list is
-/// fenced when vamd added to it.
+/// fenced when vamd added to it. A query with no hit in the VM or in vamd's readable list is
+/// `EMPTY_SEARCH`.
 pub fn recall_answer(store: &CopyStore, request: &Request, host: Result<String, String>) -> String {
     let text = match host {
         Err(_) => return RUN_UNAVAILABLE.to_string(),
@@ -489,12 +493,16 @@ pub fn recall_answer(store: &CopyStore, request: &Request, host: Result<String, 
     match request {
         Request::Query { query, limit } => {
             let mut results = local_matches(store, query, *limit);
-            let host_results: Vec<Value> = serde_json::from_str::<Value>(&text)
+            let listed: Option<Vec<Value>> = serde_json::from_str::<Value>(&text)
                 .ok()
-                .and_then(|v| v.get("results").and_then(Value::as_array).cloned())
-                .unwrap_or_default();
+                .and_then(|v| v.get("results").and_then(Value::as_array).cloned());
+            // vamd answered with a readable empty list and the VM had no hit. Lever on:
+            // only `wants_host` leads here. An unreadable answer keeps today's bytes.
+            if results.is_empty() && listed.as_ref().is_some_and(Vec::is_empty) {
+                return EMPTY_SEARCH.to_string();
+            }
             let mut added = false;
-            for item in host_results {
+            for item in listed.unwrap_or_default() {
                 if results.len() >= *limit {
                     break;
                 }
@@ -1043,6 +1051,47 @@ mod tests {
         // Nothing added by vamd: the VM's list, unfenced, as today.
         let only = recall_answer(&s, &q, Ok(json!({"results": []}).to_string()));
         assert!(only.starts_with("{\"results\""), "{only}");
+    }
+
+    #[test]
+    fn only_an_empty_search_gets_the_note() {
+        // ET-R5, ET-R6.
+        let empty = CopyStore::default();
+        let q = check(json!({"kind":"run","query":"alpha"})).unwrap();
+        let none = json!({"results": []}).to_string();
+        let out = recall_answer(&empty, &q, Ok(none.clone()));
+        assert_eq!(
+            out,
+            r#"{"results":[],"note":"Covers this conversation only, not other threads."}"#
+        );
+        let s = store_with(&[("c1", "grep", "alpha")]);
+        let vm = recall_answer(&s, &q, Ok(none));
+        assert!(vm.contains("\"c1\"") && !vm.contains("note"), "{vm}");
+        let hit = json!({"results": [{"call": "c2", "snippet": "alpha"}]}).to_string();
+        let out = recall_answer(&empty, &q, Ok(hit));
+        assert!(out.contains("\"c2\"") && !out.contains("note"), "{out}");
+        let no_call = json!({"results": [{"snippet": "alpha"}]}).to_string();
+        assert_eq!(recall_answer(&empty, &q, Ok(no_call)), r#"{"results":[]}"#);
+        let open = check(json!({"kind":"run","open":"c1"})).unwrap();
+        let out = recall_answer(&empty, &open, Ok("original".into()));
+        assert!(!out.contains("note"), "{out}");
+        for refusal in ["memory_not_found: x", "memory_unavailable: x"] {
+            let out = recall_answer(&empty, &q, Ok(refusal.into()));
+            assert!(!out.contains("note"), "{out}");
+        }
+        assert_eq!(
+            recall_answer(&empty, &q, Err("timed out".into())),
+            RUN_UNAVAILABLE
+        );
+        for unreadable in ["not json", "{}"] {
+            assert_eq!(
+                recall_answer(&empty, &q, Ok(unreadable.into())),
+                r#"{"results":[]}"#
+            );
+        }
+        // Lever off: vamd is not asked and the VM answers as today.
+        assert!(!wants_host_with(&empty, &q, false));
+        assert_eq!(run(&empty, &q), r#"{"results":[]}"#);
     }
 
     #[test]

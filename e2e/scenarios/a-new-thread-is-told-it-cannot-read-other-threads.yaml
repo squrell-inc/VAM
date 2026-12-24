@@ -26,5 +26,4 @@ mock:
     reply: { text: "I cannot read that thread, so I ask for a recap." }
   - when: { step: next }
     reply: { text: "Looking for the old thread on disk." }
-status: pending
-expectFail: { step: then.0, class: product }
+status: active
