@@ -4,8 +4,9 @@
 # --fast is their merge gate; GitHub Actions gates the release PR into main. Use --full
 # to reproduce a CI failure locally.
 #
-#   scripts/ci/local.sh --fast            fmt, example protos, manifests, release script tests, CI tier
-#                                         script tests, cargo check, the tests of the affected crates
+#   scripts/ci/local.sh --fast            fmt, example protos, manifests, release script tests (when a
+#                                         release path changed), bench cards, CI tier script tests,
+#                                         cargo check, the tests of the affected crates
 #                                         (CI's fast tier, scripts/ci/affected-crates.sh), the smoke
 #                                         scenarios                      (a wave's own check)
 #   --base REF (default origin/main)      what --fast diffs against for the affected crates: the PR's
@@ -37,7 +38,7 @@ while [ $# -gt 0 ]; do
     --release) release=1 ;;
     --scenarios) shift; scenarios="${1:-}" ;;
     --base) shift; base="${1:?--base needs a ref}" ;;
-    -h|--help) sed -n '2,23p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,24p' "$0"; exit 0 ;;
     *) echo "unknown flag: $1" >&2; exit 2 ;;
   esac
   shift
@@ -140,7 +141,16 @@ step "rustfmt";               cargo fmt --all --check;                         r
 step "example JSON protos";   cargo test -p vam-spec --test examples_json -q;  record protos ok
 step "manifests";             scripts/e2e/check-manifests.sh;                 record manifests ok
 # prepare.sh, the release guards, the workflow lint (and actionlint when installed: CI requires it).
-step "release scripts";       scripts/release/test/run.sh;                    record release-tests ok
+# In fast mode only when the change touches what they test: a guard test has a 20 s limit that slower
+# cloud sessions miss, and the release PR's CI always runs them.
+if [ "$mode" = fast ] && ! grep -qE '^(scripts/release/|\.github/workflows/|Cargo\.toml$|deny\.toml$)' <<< "$(git diff --name-only "$base...HEAD")"; then
+  record release-tests "not run (no release path changed)"
+else
+  step "release scripts";     scripts/release/test/run.sh;                    record release-tests ok
+fi
+# Bench cards are add-only against the PR's own base; a release PR cannot see a card that one wave
+# added and a later wave changed.
+step "bench cards";           scripts/ci/check-bench-cards.sh "$(git merge-base "$base" HEAD)"; record bench-cards ok
 step "marketplace fixture";    scripts/marketplace/check-snapshot.sh;           record marketplace-snapshot ok
 step "bun tests (m365-mail)"; ensure_bun; (cd e2e/world/fixtures/marketplace-squrell && bun test tests); record bun-tests ok
 step "CI tier scripts";       scripts/ci/test/run.sh;                          record ci-tier-tests ok

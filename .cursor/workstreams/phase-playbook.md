@@ -173,7 +173,9 @@ in the tracker. Never a third cycle at the same model.
 - **Tests.** Wave PRs run no CI in any repo (owner, 2026-12-24). vam: in a
   worktree detached at the PR head, run `scripts/ci/local.sh --scenarios a,b`
   with the wave's scenarios. A build wave is done when every scenario it names
-  passes in that run and the session's `--fast` was green. "Local checks" in a
+  passes in that run and the session's `--fast` was green. A `SKIP` is not a
+  pass: a skipped scenario (for example `needs: firecracker`) is listed as not
+  run and stays open until the release PR's microVM lane. "Local checks" in a
   PR body is a claim, not evidence. The app repo: in a
   worktree detached at the PR head, `CI=1 pnpm test`, `pnpm exec tsc --noEmit`,
   `cargo test --manifest-path src-tauri/Cargo.toml`, and `pnpm e2e:typecheck`
