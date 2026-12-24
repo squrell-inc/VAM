@@ -90,7 +90,7 @@ Proves: a-free-button-with-a-risky-name-is-published-with-a-warning; Unproven (u
 Status: met
 
 **UA-R6** WHEN an app version published before this change is opened, pressed or copied from a template THE SYSTEM SHALL refuse nothing because of `askFirst` or `description`: UA-R1 to UA-R3 run only at publish. A press changes only by UA-R11 and UA-R12. A copy keeps the marks as they are. Wherever VAM reads a mark, only `askFirst` false means free; anything else means ask.
-Proves: Unproven (unit tests: vam-orchestrator an unmarked pinned app opens, passes the press gate and is copied; every value of askFirst is read as free or ask)
+Proves: Unproven (unit tests: vam-orchestrator an unmarked pinned app opens and is copied, `page_calls_api_tests` presses one; every value of askFirst is read as free or ask)
 Contract: GET /v1/pages/{id}, 200; POST /v1/pages/{pageId}/calls, 200; POST /v1/page-templates/{pageId}/copy, 200
 Status: met
 

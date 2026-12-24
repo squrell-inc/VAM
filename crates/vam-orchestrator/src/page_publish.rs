@@ -2965,6 +2965,20 @@ mod tests {
             .unwrap();
         let app = crate::app_manifest::validate(&serde_json::from_slice(&pinned).unwrap()).unwrap();
         assert!(app.asks_first("add") && !app.asks_first("fail"));
+        let copy = publish_copy(
+            &f.store,
+            &f.layout,
+            &CopyRequest {
+                template: &page_of(&f).await,
+                manifest_hash: &hash,
+                owner: "",
+                space_id: "sp_copy",
+            },
+        )
+        .unwrap();
+        let row = f.store.get_page_version(&copy.page_id, 1).unwrap().unwrap();
+        let copied = read_app_file(&f.layout, "sp_copy", &row.manifest_hash, "page.json").unwrap();
+        assert_eq!(copied, Some(pinned));
     }
 
     #[tokio::test]
