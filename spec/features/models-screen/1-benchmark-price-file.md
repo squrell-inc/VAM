@@ -66,21 +66,21 @@ against `catalog.rs`: Sonnet 5.5 cached input 0.20 to 0.10, GPT-4o 5 / 2.50 / 15
 (input / cached / output), and GPT-4o mini gains a cached price. `claude-3-5-sonnet-latest` is left out
 (no scenario or workflow runs it, not on Vercel's list), so the bench refuses it.
 Proves: (Rust unit test: `bench.rs` `the_file_holds_the_twelve_models`)
-Status: pending
+Status: met
 
 **MS-R2** WHEN an entry has the new optional field `cacheWrite` THE SYSTEM SHALL require it to be above 0
 and charge tokens written to the cache at it; WHEN it is absent THE SYSTEM SHALL charge written tokens at
 the input price.
 Proves: (Rust unit tests: `bench.rs` `cache_write_must_be_above_zero`,
 `written_tokens_without_a_write_price_cost_input`)
-Status: pending
+Status: met
 
 **MS-R3** WHEN a model name is looked up THE SYSTEM SHALL take the entry with exactly that id; else, for a
 name without a slash, the entry whose part after the slash is the same name, reading `.` as `-` on both
 sides (`claude-haiku-5-5` is `anthropic/claude-haiku-5.5`). WHEN two entries would match one name THE
 SYSTEM SHALL refuse the file as invalid.
 Proves: (Rust unit tests: `bench.rs` `direct_names_find_their_entry`, `two_entries_for_one_name_are_refused`)
-Status: pending
+Status: met
 
 **MS-R4** WHEN a trial, slice case, live entry or `--recorded` trial is costed THE SYSTEM SHALL price each
 call by its own event's `modelName` at the file's prices: uncached input, cached input, written and
@@ -91,7 +91,7 @@ used. The result SHALL be the one cost behind rows, case lines, reports and the 
 Proves: (Rust unit tests: `usage.rs` `each_call_is_priced_by_its_own_model`, `written_tokens_are_priced`,
 `event_spend_is_ignored`, `unreported_cache_pays_full_input`; `bench_slice.rs`
 `case_cost_is_the_measured_cost`; `bench_publish.rs` `recorded_numbers_follow_the_fixture`, updated)
-Status: pending
+Status: met
 
 **MS-R5** WHEN a call on a real model reports no prompt tokens, or its model is not in the file, THE SYSTEM
 SHALL mark the whole cost missing, never count it as 0; a capped run then stops, as today. The mock SHALL
@@ -100,7 +100,7 @@ both, a `mock-model` call SHALL add 0 and not make the cost missing.
 Proves: (Rust unit tests: `usage.rs` `a_call_without_tokens_has_no_cost`, `an_unlisted_model_has_no_cost`,
 `a_mock_call_beside_real_ones_adds_nothing`;
 existing: `bench.rs` `a_missing_cost_stops_the_run_and_the_mock_counts_tokens`)
-Status: pending
+Status: met
 
 **MS-R6** WHEN a scenario bench, slice or `--live` run names a real model, the advisor model included, that
 is not in the file THE SYSTEM SHALL refuse the run before a node starts, with a message that names the
@@ -111,23 +111,23 @@ live benches too; the key rules of `bench.yml` (BB-R69) SHALL not change.
 Proves: (Rust unit tests: `bench.rs` `a_model_outside_the_file_is_refused`,
 `a_listed_model_outside_the_catalog_is_refused`, `pass_models_run_in_scenario_benches`; `live.rs`
 `live_refuses_an_unpriced_advisor`; `bench_slice.rs` `slice_takes_the_same_gate`; script test: `scripts/ci/test-bench-inputs.sh`, unchanged)
-Status: pending
+Status: met
 
 **MS-R7** WHEN a row is written for a real model THE SYSTEM SHALL set `priceSource` to
 `list price, bench/prices.json, read <date>` with the entry's date; for the mock it SHALL be null.
 Proves: (Rust unit test: `bench.rs` `price_source_names_the_file_and_date`)
-Status: pending
+Status: met
 
 **MS-R8** WHEN every price in a `ModelCatalog` is 0 THE SYSTEM SHALL give the same gate answers, costs and
 `priceSource` as with today's catalog. This is what lets MS2 go ahead.
 Proves: (Rust unit test: `bench.rs` `zero_catalog_prices_change_nothing`, over all twelve models and both
 providers)
-Status: pending
+Status: met
 
 **MS-R9** WHEN someone reads `e2e/README.md`, `bench/baselines/README.md` or `vam-e2e run --help` THE SYSTEM
 SHALL say that bench costs come from `bench/prices.json`, and that a new model needs an entry there first.
 Proves: documents; checked in the wave PR review
-Status: pending
+Status: met
 
 ## Notes for the build
 
