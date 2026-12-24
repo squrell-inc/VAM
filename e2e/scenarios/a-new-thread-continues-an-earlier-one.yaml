@@ -1,0 +1,69 @@
+# Proves: ET-R7, ET-R10, ET-R13, ET-R15, ET-R21, ET-R22
+id: a-new-thread-continues-an-earlier-one
+title: A new thread finds the person's earlier thread, opens it and goes on
+description: >
+  In one thread the person plans a walk and the agent writes a file. In a new thread the agent is
+  told about read_threads, lists, searches two words and opens the thread it found. The answers are
+  fenced, hold the old words and the tool's name, and nothing a tool was given or returned. No card
+  is shown, the opened id is in the thread record and the old words are not in the receipt.
+tags: [chat, context]
+needs: process
+given:
+  - org-admin
+  - agent-with-builtins
+when:
+  - chat: { text: "e2e-step:plan Plan the lantern walk past the saffron kiosk" }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "walk-notes.md" } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/runs?pageSize=1", status: 200, remember: { field: statuses.0.threadId, as: tha } }
+  - chat: { text: "e2e-step:find Continue the walk we planned", thread: new }
+  # No approval step: a card would leave the run waiting.
+  - expect: { run: succeeded }
+then:
+  # ET-R13: the list, with every field, and the search with its snippet.
+  - expect: { thread-records: { kind: message, role: tool, contains: '"threads":[', and: '"thread":"{{tha}}"', fields: { kind: message } } }
+  - expect: { thread-records: { kind: message, role: tool, contains: '"threads":[', any: true, fields: { message.parts.0.content.0.text: { matches: '"title":' } } } }
+  - expect: { thread-records: { kind: message, role: tool, contains: '"threads":[', any: true, fields: { message.parts.0.content.0.text: { matches: '"started":"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|\+00:00)"' } } } }
+  - expect: { thread-records: { kind: message, role: tool, contains: '"threads":[', any: true, fields: { message.parts.0.content.0.text: { matches: '"lastMessage":"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|\+00:00)"' } } } }
+  - expect: { thread-records: { kind: message, role: tool, contains: '"threads":[', any: true, fields: { message.parts.0.content.0.text: { matches: '"messages":[1-9]' } } } }
+  - expect: { thread-records: { kind: message, role: tool, contains: '"snippet":', and: '"thread":"{{tha}}"', fields: { kind: message } } }
+  - expect: { thread-records: { kind: message, role: tool, contains: '"snippet":', and: "lantern walk past the saffron kiosk", fields: { kind: message } } }
+  # ET-R15, ET-R21: the opened page is one fenced result with the old message, answer and tool name.
+  - expect: { thread-records: { kind: message, role: tool, contains: "tools used: write_file", and: "source=vam:threads", fields: { kind: message } } }
+  - expect: { thread-records: { kind: message, role: tool, contains: "tools used: write_file", and: "Plan the lantern walk past the saffron kiosk", fields: { kind: message } } }
+  - expect: { thread-records: { kind: message, role: tool, contains: "tools used: write_file", and: "The walk starts at the coopers yard.", fields: { kind: message } } }
+  - expect: { thread-records: { kind: message, role: tool, contains: '"threads":[', and: "source=vam:threads", fields: { kind: message } } }
+  # Never tool arguments or results of the earlier thread.
+  - expect: { thread: { role: tool, contains: "quillfern", absent: true } }
+  - expect: { thread: { role: tool, contains: "walk-notes", absent: true } }
+  - expect: { thread: { role: tool, contains: "bytes to", absent: true } }
+  # ET-R22: the call and the opened id are in the thread; no old words reach the receipt.
+  - expect: { thread-records: { kind: message, role: assistant, contains: '"open"', and: "{{tha}}", fields: { kind: message } } }
+  - expect: { receipt: { lacks: "coopers yard" } }
+  - expect: { receipt: { lacks: "saffron kiosk" } }
+  - expect: { thread: { role: assistant, contains: "I used the earlier walk thread." } }
+guards:
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+  - vam:crates/vam-orchestrator/src/session_targets.rs
+  - vam:crates/vam-runtime/src/instruction.rs
+  - vam:crates/vam-runtime/src/skills.rs
+  - vam:crates/vam-runtime/src/agent.rs
+mock:
+  - when: { step: plan, toolName: write_file }
+    reply: { text: "The walk starts at the coopers yard." }
+  - when: { step: plan }
+    reply: { toolCall: { name: write_file, args: { path: walk-notes.md, content: "Gate code quillfern-8812" } } }
+  - when: { step: find, toolName: read_threads, contains: "tools used: write_file" }
+    reply: { text: "I used the earlier walk thread." }
+  - when: { step: find, toolName: read_threads, contains: '"snippet":' }
+    reply: { toolCall: { name: read_threads, args: { open: "{{last:th_}}" } } }
+  - when: { step: find, toolName: read_threads, contains: '"threads":[' }
+    reply: { toolCall: { name: read_threads, args: { query: "SAFFRON Lantern" } } }
+  - when: { step: find, toolName: read_threads }
+    reply: { text: "The call did not answer as expected." }
+  - when: { step: find, offersTool: read_threads, systemAt: { index: 0, contains: "## Other threads\n\nEarlier threads in this Space: use read_threads. If more than one fits, ask which. Say which thread you used.", lacks: "You can't read other threads." } }
+    reply: { toolCall: { name: read_threads, args: {} } }
+  - when: { step: find }
+    reply: { text: "No tool to read threads." }
+status: pending
+expectFail: { step: then.0, class: product }
