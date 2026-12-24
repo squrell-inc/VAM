@@ -535,6 +535,7 @@ pub(super) async fn answer_in(
     // ET-R21: old words are outside text to this run; a hit makes `remember` ask first.
     crate::host_tools::scan_and_flag(
         store,
+        call.asker.session.as_deref().unwrap_or_default(),
         run_id,
         "vam:threads",
         TOOL,
