@@ -935,6 +935,7 @@ impl SqliteWorkflowStore {
             expires_at,
             None,
             card,
+            crate::choice_use::Ask::Other,
         )
     }
 
@@ -963,6 +964,36 @@ impl SqliteWorkflowStore {
             expires_at,
             custom,
             None,
+            crate::choice_use::Ask::Other,
+        )
+    }
+
+    /// [`Self::register_hitl_suspend_card`] for the policy's own ask, which says what kind of ask
+    /// it is, so that a released card can say why it asks every time.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn register_hitl_suspend_asked(
+        &self,
+        key: &AttemptKey,
+        session_id: &str,
+        request_id: &ResourceId,
+        tool_name: &str,
+        requested_args_json: &str,
+        args_digest: &str,
+        expires_at: Option<i64>,
+        card: Option<&crate::hitl::AskApprovalCard>,
+        ask: crate::choice_use::Ask,
+    ) -> Result<(), OrchestratorError> {
+        self.register_hitl_suspend_inner(
+            key,
+            session_id,
+            request_id,
+            tool_name,
+            requested_args_json,
+            args_digest,
+            expires_at,
+            None,
+            card,
+            ask,
         )
     }
 
@@ -978,6 +1009,7 @@ impl SqliteWorkflowStore {
         expires_at: Option<i64>,
         custom: Option<&crate::hitl::StartPlaybookApproval>,
         card: Option<&crate::hitl::AskApprovalCard>,
+        ask: crate::choice_use::Ask,
     ) -> Result<(), OrchestratorError> {
         validate_requested_args_size(requested_args_json)?;
         request_id
@@ -1018,8 +1050,9 @@ impl SqliteWorkflowStore {
             }
         };
         let created_at = unix_timestamp();
-        // Before the lock: the check reads and writes through the same connection.
+        // Before the lock: the checks read and write through the same connection.
         let whose = crate::whose_words::check_session(self, session_id);
+        let homeless = crate::choice_use::has_no_choice_workspace(self, &whose);
 
         let connection = self
             .connection
@@ -1042,12 +1075,11 @@ impl SqliteWorkflowStore {
                 "a playbook step with values from tool output is confirmed each time".to_string()
             };
         }
-        // A released card says when the words may not be the owner's. A page button is not
-        // judged by the run it sits in.
-        if stamp.locked_reason == crate::session_targets::RELEASED_LOCKED_REASON
-            && key.step_id != crate::outside_action_confirm::OUTSIDE_ACTION_STEP
-        {
-            if let Some(reason) = whose.card_reason() {
+        // A released card says why it asks every time, when there is more to say than that.
+        if stamp.locked_reason == crate::session_targets::RELEASED_LOCKED_REASON {
+            if let Some(reason) =
+                crate::choice_use::locked_reason(ask, &key.step_id, &whose, homeless)
+            {
                 stamp.locked_reason = reason.to_string();
             }
         }
@@ -1688,6 +1720,11 @@ impl SqliteWorkflowStore {
             None
         };
 
+        // What an approval leaves behind. Read before the lock: it reads through the same
+        // connection.
+        let leaves = (!is_gate && matches!(decision, "APPROVED" | "AMENDED"))
+            .then(|| crate::choice_use::Grant::of(self, &stored));
+
         let connection = self
             .connection
             .lock()
@@ -1830,10 +1867,15 @@ impl SqliteWorkflowStore {
             // A reconnect is not a permission: it resumes the call but never mints a grant.
             if decision != crate::hitl::DECISION_RECONNECTED {
                 let digest = amended_digest.as_deref().unwrap_or(&record.9);
+                let pass_over = leaves
+                    .as_ref()
+                    .and_then(|grant| grant.pass_over(&transaction));
                 transaction.execute(
-                    "INSERT OR IGNORE INTO hitl_grants (session_id, tool_name, args_digest)
-                     VALUES (?1, ?2, ?3)",
-                    params![record.7, record.8, digest],
+                    "INSERT INTO hitl_grants (session_id, tool_name, args_digest, pass_over)
+                     VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT (session_id, tool_name, args_digest)
+                     DO UPDATE SET pass_over = excluded.pass_over",
+                    params![record.7, record.8, digest, pass_over],
                 )?;
             }
             transaction.execute(
@@ -1891,7 +1933,22 @@ impl SqliteWorkflowStore {
             .connection
             .lock()
             .map_err(|_| OrchestratorError::StorageUnavailable)?;
-        connection.execute(
+        let transaction = connection.unchecked_transaction()?;
+        // A single-use pass moves, so it is never in two sessions. Where the new session holds
+        // the same grant already, that one becomes single-use too.
+        transaction.execute(
+            "INSERT INTO hitl_grants (session_id, tool_name, args_digest, pass_over)
+             SELECT ?1, tool_name, args_digest, pass_over FROM hitl_grants
+             WHERE session_id = ?2 AND pass_over IS NOT NULL
+             ON CONFLICT (session_id, tool_name, args_digest)
+             DO UPDATE SET pass_over = excluded.pass_over",
+            params![to_session, from_session],
+        )?;
+        transaction.execute(
+            "DELETE FROM hitl_grants WHERE session_id = ?1 AND pass_over IS NOT NULL",
+            params![from_session],
+        )?;
+        transaction.execute(
             "INSERT OR IGNORE INTO hitl_grants (session_id, tool_name, args_digest)
              SELECT ?1, tool_name, args_digest FROM hitl_grants WHERE session_id = ?2",
             params![to_session, from_session],
@@ -1899,7 +1956,7 @@ impl SqliteWorkflowStore {
         // An `ask_person`, `request_reply` or `request_decline` grant is a one-time approval of
         // one send or one end: it moves to the resumed session and never lives in two, so a
         // second resume of the same parked session cannot hand the same approval out again.
-        connection.execute(
+        transaction.execute(
             "DELETE FROM hitl_grants WHERE session_id = ?1 AND tool_name IN (?2, ?3, ?4)",
             params![
                 from_session,
@@ -1908,6 +1965,7 @@ impl SqliteWorkflowStore {
                 crate::request_reply::DECLINE_TOOL
             ],
         )?;
+        transaction.commit()?;
         Ok(())
     }
 
@@ -1921,6 +1979,28 @@ impl SqliteWorkflowStore {
         }
     }
 
+    /// Uses up the single-use pass for this call, if there is one, and returns the saved choice
+    /// it was made over. One statement, so two calls never share a pass. An error is "no pass".
+    pub(crate) fn take_pass(
+        &self,
+        session_id: &str,
+        tool_name: &str,
+        args_digest: &str,
+    ) -> Option<String> {
+        let connection = self.connection.lock().ok()?;
+        connection
+            .query_row(
+                "DELETE FROM hitl_grants WHERE session_id = ?1 AND tool_name = ?2 \
+                 AND args_digest = ?3 AND pass_over IS NOT NULL RETURNING pass_over",
+                params![session_id, tool_name, args_digest],
+                |row| row.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+    }
+
+    /// The session grant. A single-use pass is not one: only [`Self::take_pass`] sees it.
     pub fn has_hitl_grant(&self, session_id: &str, tool_name: &str, args_digest: &str) -> bool {
         let connection = match self.connection.lock() {
             Ok(c) => c,
@@ -1928,7 +2008,8 @@ impl SqliteWorkflowStore {
         };
         connection
             .query_row(
-                "SELECT 1 FROM hitl_grants WHERE session_id = ?1 AND tool_name = ?2 AND args_digest = ?3",
+                "SELECT 1 FROM hitl_grants WHERE session_id = ?1 AND tool_name = ?2 AND args_digest = ?3 \
+                 AND pass_over IS NULL",
                 params![session_id, tool_name, args_digest],
                 |_| Ok(()),
             )
@@ -6015,6 +6096,7 @@ mod tests {
                     None,
                     custom.as_ref(),
                     None,
+                    crate::choice_use::Ask::Other,
                 )
                 .expect("register");
             let connection = store.connection.lock().expect("lock");
@@ -6067,7 +6149,7 @@ mod tests {
                 false,
                 None
             ),
-            RELEASED_LOCKED_REASON
+            "a page button asks every time"
         );
         assert_eq!(
             card(trigger, "step-1", "legacy policy", true, false, None),
