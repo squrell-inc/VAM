@@ -388,11 +388,11 @@ Must stay green ("the AA2 stay-green list"): the 22 scenarios in the spec under 
 
 Paths are under `crates/vam-orchestrator/src/` unless they say otherwise. Lines are as of `c3d48aa`.
 
-- [ ] **AA-2.1 Scenarios and world piece** (all rows above). Files: `e2e/scenarios/`, `e2e/world/`.
+- [x] **AA-2.1 Scenarios and world piece** (all rows above). Files: `e2e/scenarios/`, `e2e/world/`.
   Accept: 5 `pending` scenarios, each red at the step in the table and not in setup.
   `Decide: NOW — proof 3, cost 1, line launch proof: test first`
 
-- [ ] **AA-2.2 This-run rows and their end** (R204 R205 R210 R211). `saved_choices.rs`: write one row with a run id
+- [x] **AA-2.2 This-run rows and their end** (R204 R205 R210 R211). `saved_choices.rs`: write one row with a run id
   (tests only until AA-2.5); read by run id, only through AA1's `Clear` value and only when that run has not ended;
   a reset also deletes that tool's this-run rows in that workspace, in the same transaction. A run's end deletes
   its rows in the same transaction as the state change (question 1). The erase in `app_retention.rs:360` already
@@ -403,14 +403,14 @@ Paths are under `crates/vam-orchestrator/src/` unless they say otherwise. Lines 
   `this_run_row_is_not_listed_and_not_resettable`. AA1's `a_row_with_a_run_is_ignored` stays, for another run's row.
   `Decide: NOW — proof 3, cost 2, line security floor`
 
-- [ ] **AA-2.3 This-run choice in a call** (R207). `choice_use.rs:126` (`consult`): saved deny first, then saved allow,
+- [x] **AA-2.3 This-run choice in a call** (R207). `choice_use.rs:126` (`consult`): saved deny first, then saved allow,
   then this run's row. The same plain ask, firm rule, safety checks and "cannot read" path as a saved allow. The
   receipt line of such a call says `decidedBy: saved_choice`.
   Tests: `this_run_choice_answers_only_a_plain_ask`, `this_run_choice_still_meets_the_safety_checks`,
   `unreadable_this_run_choice_asks`, `saved_deny_beats_a_this_run_allow` (R208, first half).
   `Decide: NOW — proof 3, cost 2, line security floor`
 
-- [ ] **AA-2.4 Draft cards follow the firm rule** (R213; R212 card part). `choice_use.rs:44` (`ask_kind`) answers `Other`
+- [x] **AA-2.4 Draft cards follow the firm rule** (R213; R212 card part). `choice_use.rs:44` (`ask_kind`) answers `Other`
   for every draft today, and `workflow.rs:1078-1095` narrows only released cards. The owner's own draft gets a real
   answer; a card that is paused or not a plain ask becomes once only, with the AA1 reason. In drafts `consult`
   reads this-run rows only, never "Always" rows. The draft's own allow and deny rules do not change.
@@ -512,8 +512,8 @@ One after another, each on the lane tip. A wave that fails twice stops and comes
 
 | Wave | Items | Turns green | Model | Budget | Needs | Local tests | Status |
 |---|---|---|---|---|---|---|---|
-| 0 | 2.1 | none (pending, red for the right reason) | Sonnet 5.5 low | 50 min | | L0 | [ ] |
-| 1 | 2.2 2.3 2.4 | unit tests only | Sonnet 5.5 high: security boundary | 100 min | 0, questions 1 5 6 | L1 | [ ] |
+| 0 | 2.1 | none (pending, red for the right reason) | Sonnet 5.5 low | 50 min | | L0 | [x] |
+| 1 | 2.2 2.3 2.4 | unit tests only | Sonnet 5.5 high: security boundary | 100 min | 0, questions 1 5 6 | L1 | [x] |
 | 2 | 2.5 2.6 | the four this-run scenarios | Sonnet 5.5 high: security boundary, one-step save under races | 95 min | 1, questions 3 4 7 | L2 | [ ] |
 | 3 | 2.7 2.8 2.9 | unit tests only | Sonnet 5.5 high: security boundary, one pass under concurrency | 110 min | 2, questions 2 8 | L3 | [ ] |
 | 4 | 2.10 2.11 2.12 | `an-ask-every-time-tool-asks-for-each-call`, stay-green list | Sonnet 5.5 medium: opens the value, API docs and SDK | 80 min | 3 | L4 | [ ] |

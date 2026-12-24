@@ -457,15 +457,17 @@ fn agent_allow_rule_ignores_a_saved_deny() {
     assert_eq!(last_record(&w), recorded("denied", "cedar_rule", false));
 }
 
+/// An attached policy that asks for `write_file` where the agent's rule is `rule`.
+fn attached(rule: &str) -> String {
+    format!(
+        "forbid (principal, action == Action::\"ExecuteTool\", resource == Tool::\"write_file\") \
+         when {{ resource.agent_rule == \"{rule}\" }} \
+         unless {{ context has hitl_approved && context.hitl_approved == true }};"
+    )
+}
+
 #[test]
 fn attached_policy_ask_beats_a_saved_allow() {
-    let attached = |rule: &str| {
-        format!(
-            "forbid (principal, action == Action::\"ExecuteTool\", resource == Tool::\"write_file\") \
-             when {{ resource.agent_rule == \"{rule}\" }} \
-             unless {{ context has hitl_approved && context.hitl_approved == true }};"
-        )
-    };
     // `ask`: passes the what-if, and is seen among the policies that asked.
     // `allow`: not among them, and only the what-if sees that it would still ask.
     // Both ways a saved allow, and a saved deny, give way to the card.
@@ -549,15 +551,20 @@ fn card_refresh_ignores_saved_choices() {
     }
 }
 
-#[test]
-fn draft_run_ignores_saved_choices() {
-    let store = setup(Some(permissions(&[(WRITE, AskRule)])), draft_ver());
+/// The owner's own draft run in their own chat, of an agent with `rules`.
+fn draft_world(rules: &[(&str, PermissionDecision)]) -> World {
+    let store = setup(Some(permissions(rules)), draft_ver());
     screen_in_own_chat(&store);
     let ctx = context(&store);
-    let w = World {
+    World {
         store: Arc::new(store),
         ctx,
-    };
+    }
+}
+
+#[test]
+fn draft_run_ignores_saved_choices() {
+    let w = draft_world(&[(WRITE, AskRule)]);
 
     save(&w, WRITE, "allow");
     let asked = card(&w, &write(&w, FILE_A));
@@ -586,6 +593,14 @@ fn draft_run_ignores_saved_choices() {
     approve(&w, &asked);
     assert_eq!(count(&w, "SELECT COUNT(*) FROM tool_choices"), choices);
     assert_eq!(grants(&w), vec![None, None]);
+
+    // Paused, a saved deny still does not stand between an earlier Allow once and its call.
+    let w = draft_world(&[(WRITE, AskRule)]);
+    let asked = card(&w, &write(&w, FILE_A));
+    approve(&w, &asked);
+    save(&w, WRITE, "deny");
+    flag(&w);
+    assert_runs(&write(&w, FILE_A));
 }
 
 #[test]
@@ -1210,6 +1225,18 @@ fn each_condition_of_a_plain_ask_refuses_on_its_own() {
         let kind = kind_of("write_file", true, |row| row.agent_rule = rule);
         assert_eq!(kind, Ask::Other, "agent {rule:?}");
     }
+    // The owner's own draft run is plain too, and no other draft-shaped row is.
+    let draft = |offered: bool, reason: &str| {
+        kind_of("write_file", true, |row| {
+            row.always_offered = offered;
+            row.locked_reason = reason.to_string();
+        })
+    };
+    assert_eq!(draft(true, ""), Ask::Plain);
+    assert_eq!(draft(false, ""), Ask::Other);
+    let not_owner = crate::session_targets::NOT_OWNER_DRAFT_LOCKED_REASON;
+    assert_eq!(draft(false, not_owner), Ask::Other);
+    assert_eq!(draft(true, not_owner), Ask::Other);
     for rule in [ScopeRule::Ask, ScopeRule::Deny] {
         let kind = kind_of("write_file", true, |row| row.source_rule = rule);
         assert_eq!(kind, Ask::Other, "source {rule:?}");
@@ -1361,4 +1388,308 @@ fn each_condition_of_the_offer_refuses_on_its_own() {
             "{whose:?}"
         );
     }
+}
+
+/// "Allow for this run" of `target`, for the run and its workspace.
+fn save_run(w: &World, target: &str) {
+    let space = space(w);
+    let connection = w.store.connection.lock().unwrap();
+    crate::saved_choices::save_run_choice_tx(&connection, LOCAL_USER_ID, &space, RUN, target, "a")
+        .expect("this-run choice");
+}
+
+/// A this-run row written past the checks of [`save_run`].
+fn raw_run_row(w: &World, space: &str, run_id: &str, target: &str, decision: &str) {
+    sql(w, "PRAGMA ignore_check_constraints = ON", []);
+    sql(
+        w,
+        "INSERT INTO tool_choices \
+         (choice_id, space_id, run_id, target, decision, created_at, approval_id) \
+         VALUES ('raw', ?1, ?2, ?3, ?4, 0, 'a')",
+        params![space, run_id, target, decision],
+    );
+}
+
+fn write_row(w: &World) -> SessionToolTarget {
+    w.store
+        .list_session_tool_targets(SESSION)
+        .expect("targets")
+        .into_iter()
+        .find(|row| row.tool_name == "write_file")
+        .expect("row")
+}
+
+#[test]
+fn this_run_choice_survives_a_new_session() {
+    let w = asking();
+    save_run(&w, WRITE);
+    w.store
+        .create_session("sess-resumed", None, "vm-2", "ws-2", "storage-default")
+        .expect("session");
+    w.store
+        .set_run_session_id(RUN, "sess-resumed")
+        .expect("resume");
+    let row = write_row(&w);
+    let chosen = consult(
+        &w.store,
+        "sess-resumed",
+        Some(&lease()),
+        Some(&row),
+        Ask::Plain,
+    )
+    .expect("read")
+    .expect("the run's choice");
+    assert_eq!(chosen.decision, Decision::Allow);
+}
+
+#[test]
+fn this_run_choice_answers_only_a_plain_ask() {
+    let w = asking();
+    save_run(&w, WRITE);
+    assert_runs(&write(&w, FILE_A));
+    assert_eq!(count(&w, "SELECT COUNT(*) FROM hitl_pending"), 0);
+    assert_eq!(last_record(&w), recorded("allowed", "saved_choice", false));
+    assert_eq!(grants(&w), Vec::<Option<String>>::new());
+
+    // Neither another kind of ask nor a lease of another run takes it.
+    let row = write_row(&w);
+    let consulted =
+        |lease: &ExecutionLease, ask: Ask| consult(&w.store, SESSION, Some(lease), Some(&row), ask);
+    assert!(matches!(consulted(&lease(), Ask::Plain), Ok(Some(_))));
+    assert_eq!(consulted(&lease(), Ask::Other), Ok(None));
+    let mut other_run = lease();
+    other_run.run_id = Some(ResourceId {
+        urn: "urn:vam:run:local.vam.dev/acme/other".to_string(),
+    });
+    assert_eq!(consulted(&other_run, Ask::Plain), Ok(None));
+    // Nor does a row that says neither kind of run.
+    let mut not_offered = row.clone();
+    not_offered.locked_reason = "legacy policy".to_string();
+    assert_eq!(
+        consult(
+            &w.store,
+            SESSION,
+            Some(&lease()),
+            Some(&not_offered),
+            Ask::Plain
+        ),
+        Ok(None)
+    );
+
+    // An attached policy asks every time.
+    let w = asking();
+    let w = World {
+        ctx: context_with(&w.store, &attached("ask")),
+        store: w.store,
+    };
+    save_run(&w, WRITE);
+    assert_asks(&write(&w, FILE_A));
+
+    // So does a question.
+    let target = "builtin:ask_user";
+    let w = with_each_time_tools(&[(target, AskRule)]);
+    save_run(&w, target);
+    assert_asks(&call(&w.ctx, &w.store, "ask_user"));
+
+    // And a skill's own demand.
+    let target = "skill:jira/jira_create_issue";
+    let w = world(&[(target, AskRule)]);
+    save_run(&w, target);
+    assert_asks(&call(&w.ctx, &w.store, "jira_create_issue"));
+
+    // The agent's own deny comes first.
+    let w = world(&[(WRITE, Deny)]);
+    save_run(&w, WRITE);
+    let denied = write(&w, FILE_A);
+    assert!(is(&denied, Disposition::Denied), "{denied:?}");
+    assert_eq!(last_record(&w), recorded("denied", "cedar_rule", false));
+
+    // Another run's choice, and another workspace's.
+    let w = asking();
+    let own = space(&w);
+    sql(
+        &w,
+        "INSERT INTO runs (run_id, state, revision) VALUES ('run-x', 'RUNNING', 0)",
+        [],
+    );
+    raw_run_row(&w, &own, "run-x", WRITE, "allow");
+    assert_asks(&write(&w, FILE_A));
+    let w = asking();
+    raw_run_row(&w, "another workspace", RUN, WRITE, "allow");
+    assert_asks(&write(&w, FILE_A));
+}
+
+#[test]
+fn this_run_choice_still_meets_the_safety_checks() {
+    // The file path limit.
+    let w = asking();
+    save_run(&w, WRITE);
+    let outside = write(&w, "/etc/passwd");
+    assert!(is(&outside, Disposition::Denied), "{outside:?}");
+    assert_eq!(last_record(&w).1, "path_limb");
+
+    // A playbook guard, which only ever refuses.
+    let w = asking();
+    w.store
+        .init_playbook_run(
+            RUN,
+            &PlaybookRunPin {
+                urn: "urn:vam:playbook:local.vam.dev/acme/guards".to_string(),
+                version: "1.0.0".to_string(),
+                digest: "d".repeat(64),
+            },
+            &vam_spec::v1::PlaybookSpec {
+                steps: vec![vam_spec::v1::PlaybookStep {
+                    id: "query".to_string(),
+                    instruction: "query".to_string(),
+                    ..Default::default()
+                }],
+                guards: vec![vam_spec::v1::PlaybookGuard {
+                    tools: vec!["write_file".to_string()],
+                    allowed_when: vec!["query:done".to_string()],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        )
+        .expect("playbook");
+    let w = World {
+        ctx: context(&w.store),
+        store: w.store,
+    };
+    save_run(&w, WRITE);
+    assert_refused(&write(&w, FILE_A), "blocked until step `query` is `done`");
+    assert_eq!(last_record(&w).1, "playbook_guard");
+
+    // A call that may already have taken effect is confirmed by the person.
+    let w = world(&[]);
+    save_run(&w, "mcp:mcp.atlassian.com/create_issue");
+    assert_runs(&create_issue(&w, "c1"));
+    w.store.effect_mark_sent(RUN, "c1", 1).expect("sent");
+    w.store.effect_mark_unknown(RUN, "c1").expect("unknown");
+    assert_asks(&create_issue(&w, "c2"));
+    assert_eq!(last_record(&w), recorded("asked", "gate", false));
+}
+
+#[test]
+fn unreadable_this_run_choice_asks() {
+    for decision in ["maybe", "deny"] {
+        let w = allowed_once_earlier();
+        let own = space(&w);
+        raw_run_row(&w, &own, RUN, WRITE, decision);
+        assert_asks(&write(&w, FILE_A));
+    }
+}
+
+#[test]
+fn saved_deny_beats_a_this_run_allow() {
+    for deny_first in [true, false] {
+        let w = asking();
+        if deny_first {
+            save(&w, WRITE, "deny");
+            save_run(&w, WRITE);
+        } else {
+            save_run(&w, WRITE);
+            save(&w, WRITE, "deny");
+        }
+        assert_refused(&write(&w, FILE_A), DENIED_BY_CHOICE);
+        assert_eq!(last_record(&w), recorded("denied", "saved_choice", false));
+    }
+}
+
+const SUSPICIOUS: &str = "suspicious text in this chat: asks every time, a new chat starts clean";
+const NOT_CHECKED: &str = "could not check whose words are in this chat: asks every time";
+
+#[test]
+fn paused_draft_card_is_once_only() {
+    let w = draft_world(&[(WRITE, AskRule)]);
+    let asked = assert_asks(&write(&w, FILE_A));
+    assert_eq!(card_reason(&w, &asked), "", "control");
+
+    let paused: [(Option<Pause>, &str); 4] = [
+        (Some(flag), SUSPICIOUS),
+        (Some(unknown_source), NOT_CHECKED),
+        (Some(unknown_main_workspace), NOT_CHECKED),
+        // A draft run that was never screened.
+        (None, NOT_CHECKED),
+    ];
+    for (pause, reason) in paused {
+        let w = match pause {
+            Some(pause) => {
+                let w = draft_world(&[(WRITE, AskRule)]);
+                pause(&w);
+                w
+            }
+            None => {
+                let store = setup(Some(permissions(&[(WRITE, AskRule)])), draft_ver());
+                let ctx = context(&store);
+                World {
+                    store: Arc::new(store),
+                    ctx,
+                }
+            }
+        };
+        let asked = card(&w, &write(&w, FILE_A));
+        assert_eq!(card_reason(&w, &asked), reason);
+        let approval = w.store.get_approval(&asked).expect("approval");
+        let plan = w
+            .store
+            .plan_remember(&approval, LOCAL_USER_ID, ScopeRule::Allow);
+        let Err(refused) = plan else {
+            panic!("no Always: {reason}");
+        };
+        let refused = refused.to_string();
+        assert!(refused.contains(reason), "{refused}");
+    }
+}
+
+#[test]
+fn paused_draft_ignores_a_this_run_choice() {
+    let w = draft_world(&[(WRITE, AskRule)]);
+    save_run(&w, WRITE);
+    assert_runs(&write(&w, FILE_A));
+    flag(&w);
+    let asked = assert_asks(&write(&w, FILE_A));
+    assert_eq!(card_reason(&w, &asked), SUSPICIOUS);
+}
+
+#[test]
+fn paused_draft_keeps_its_own_allow_rule() {
+    let w = draft_world(&[(WRITE, Allow)]);
+    flag(&w);
+    assert_runs(&write(&w, FILE_A));
+
+    let w = draft_world(&[(WRITE, Deny)]);
+    flag(&w);
+    let denied = write(&w, FILE_A);
+    assert!(is(&denied, Disposition::Denied), "{denied:?}");
+}
+
+#[test]
+fn draft_card_for_an_attached_policy_ask_is_once_only() {
+    let w = draft_world(&[(WRITE, AskRule)]);
+    let w = World {
+        ctx: context_with(&w.store, &attached("ask")),
+        store: w.store,
+    };
+    save_run(&w, WRITE);
+    let asked = assert_asks(&write(&w, FILE_A));
+    assert_eq!(
+        card_reason(&w, &asked),
+        "an attached policy asks every time"
+    );
+}
+
+#[test]
+fn a_draft_card_with_no_other_reason_still_says_why() {
+    // An ask that is not plain, in a clear chat: once only, and never with an empty reason.
+    let w = draft_world(&[(WRITE, AskRule)]);
+    let key = crate::security::lease_attempt_key(Some(&lease())).expect("key");
+    let request = ResourceId {
+        urn: "urn:vam:hitl:local.vam.dev/acme/other-ask".to_string(),
+    };
+    w.store
+        .register_hitl_suspend(&key, SESSION, &request, "write_file", "{}", "abc123", None)
+        .expect("register");
+    assert_eq!(card_reason(&w, &request.urn), DRAFT_ONCE_ONLY_REASON);
 }

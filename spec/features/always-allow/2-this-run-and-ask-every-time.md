@@ -135,7 +135,7 @@ Status: pending
 AA-R9, AA-R10, AA-R12 and AA-R16: it answers only a plain ask, the agent's own allow or deny rule comes
 first, every safety check still applies, and VAM asks when it cannot read the choices.
 Proves: unit tests `this_run_choice_answers_only_a_plain_ask`, `this_run_choice_still_meets_the_safety_checks`, `unreadable_this_run_choice_asks`
-Status: pending
+Status: met
 
 **AA-R208** WHEN a tool has both a saved "Always deny" and a this-run choice THE SYSTEM SHALL refuse
 later calls with the text of AA-R11, whichever was pressed last, and let only the call that waits on a
@@ -153,7 +153,7 @@ Status: pending
 **AA-R210** WHEN a saved choice is reset THE SYSTEM SHALL also delete every this-run choice for that
 tool in that workspace, so that AA-R23 holds in every run that is going. (Answer 3)
 Proves: unit tests `reset_also_ends_this_run_choices`, `reset_leaves_other_tools_and_workspaces_alone`
-Status: pending
+Status: met
 
 **AA-R211** WHEN a person reads the effective permissions or resets by id THE SYSTEM SHALL leave
 this-run choices out of `savedChoices` and answer 404 for their ids. (Answer 4)
@@ -176,7 +176,7 @@ THE SYSTEM SHALL show once only cards with the AA1 reasons and not use a this-ru
 already written in the draft keep working. (Answer 1)
 Proves: unit tests `paused_draft_card_is_once_only`, `paused_draft_ignores_a_this_run_choice`, `paused_draft_keeps_its_own_allow_rule`
 Contract: existing approval fields `alwaysOffered`, `lockedReason`
-Status: pending
+Status: met
 
 ### The rule "ask every time"
 
@@ -331,3 +331,4 @@ Known limits:
 | 2026-12-24 | AA-R219 | A | Roshan, 2026-12-24 19:13Z | | `run_step` with filled-in arguments keeps its two cards, one for the rule and one for the arguments |
 | 2026-12-24 | AA-R216 | A | Roshan, 2026-12-24 19:13Z | | the order of reasons applies to ask-every-time tools only |
 | 2026-12-24 | AA-R200, AA-R209 | A | Roshan, 2026-12-24 19:13Z | | "Allow once" on another card while a this-run choice stands is a pass for that one call |
+| 2026-12-24 | AA-R212, AA-R213 | A | Roshan, 2026-12-24 19:13Z | | a draft run in a place that can't hold a choice (for example a workspace with no agent, or no chat of its own) is once only, with "could not check" |
