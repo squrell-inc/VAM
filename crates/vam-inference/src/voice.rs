@@ -3,7 +3,10 @@
 //! A recording is sent **once**: nothing here retries, follows a redirect or reuses a connection,
 //! because a second send is a second bill. What the provider writes in an error never leaves this
 //! file; a failure is one of a few kinds with a fixed sentence.
+//!
+//! [`fix`] asks a chat model to correct the words, by the same rules.
 
+pub mod fix;
 pub mod wav;
 
 use std::sync::LazyLock;
@@ -16,6 +19,8 @@ use vam_security::tls_roots::BundledRoots as _;
 
 /// How long a provider may take, from the start of the call to its whole answer.
 pub const TIME_LIMIT: Duration = Duration::from_secs(50);
+/// How long a fix may take, from the moment vamd has the whole request (VI-R205).
+pub const FIX_TIME_LIMIT: Duration = Duration::from_secs(5);
 /// How long making the connection may take. Past it the provider counts as not reached.
 const CONNECT_LIMIT: Duration = Duration::from_secs(10);
 /// Token counts that are believed; any other is as if the provider reported none.
@@ -48,6 +53,7 @@ fn origin_and_path(provider: &str) -> Option<(&'static str, &'static str)> {
 pub struct VoiceTarget {
     pub origin: Option<String>,
     pub time_limit: Duration,
+    pub fix_time_limit: Duration,
 }
 
 impl Default for VoiceTarget {
@@ -55,6 +61,7 @@ impl Default for VoiceTarget {
         Self {
             origin: None,
             time_limit: TIME_LIMIT,
+            fix_time_limit: FIX_TIME_LIMIT,
         }
     }
 }
@@ -160,32 +167,35 @@ pub async fn hear(
             let (status, answer) = mock_answer(model).await;
             return read_answer(provider, status, answer.as_bytes());
         }
-        let mut response = request(target, provider, model, key, sound)?
-            .send()
-            .await
-            .map_err(|e| {
-                if e.is_connect() || e.is_builder() {
-                    HearFailure::NotReached
-                } else {
-                    HearFailure::Lost
-                }
-            })?;
-        let status = response.status().as_u16();
-        let mut answer = Vec::new();
-        // The text of an error is not read at all.
-        if status == 200 {
-            while let Some(piece) = response.chunk().await.map_err(|_| HearFailure::Lost)? {
-                if answer.len() + piece.len() > MAX_ANSWER_BYTES {
-                    return Err(HearFailure::BadAnswer);
-                }
-                answer.extend_from_slice(&piece);
-            }
-        }
+        let (status, answer) = send(request(target, provider, model, key, sound)?).await?;
         read_answer(provider, status, &answer)
     };
     tokio::time::timeout(target.time_limit, call)
         .await
         .unwrap_or(Err(HearFailure::TooSlow))
+}
+
+/// Sends a request once and reads its whole answer: the status, and the bytes of a 200. The text
+/// of an error is not read at all.
+async fn send(request: reqwest::RequestBuilder) -> Result<(u16, Vec<u8>), HearFailure> {
+    let mut response = request.send().await.map_err(|e| {
+        if e.is_connect() || e.is_builder() {
+            HearFailure::NotReached
+        } else {
+            HearFailure::Lost
+        }
+    })?;
+    let status = response.status().as_u16();
+    let mut answer = Vec::new();
+    if status == 200 {
+        while let Some(piece) = response.chunk().await.map_err(|_| HearFailure::Lost)? {
+            if answer.len() + piece.len() > MAX_ANSWER_BYTES {
+                return Err(HearFailure::BadAnswer);
+            }
+            answer.extend_from_slice(&piece);
+        }
+    }
+    Ok((status, answer))
 }
 
 fn request(
@@ -238,22 +248,30 @@ fn read_answer(provider: &str, status: u16, answer: &[u8]) -> Result<Heard, Hear
     }
     let answer: Value = serde_json::from_slice(answer).map_err(|_| HearFailure::BadAnswer)?;
     let text = answer["text"].as_str().ok_or(HearFailure::BadAnswer)?;
-    let usage = &answer["usage"];
-    let pair = |input: &str, output: &str| {
-        Some((
-            usage[input].as_i64().filter(|n| TOKENS.contains(n))?,
-            usage[output].as_i64().filter(|n| TOKENS.contains(n))?,
-        ))
-    };
-    let tokens = pair("input_tokens", "output_tokens").or_else(|| {
+    let tokens = reported_tokens(&answer).or_else(|| {
         (provider == "vercel")
-            .then(|| pair("inputTokens", "outputTokens"))
+            .then(|| token_pair(&answer, "inputTokens", "outputTokens"))
             .flatten()
     });
     Ok(Heard {
         text: text.trim().to_string(),
         tokens,
     })
+}
+
+/// Input and output tokens, under either pair of names the providers use (VI-R17, VI-R211).
+fn reported_tokens(answer: &Value) -> Option<(i64, i64)> {
+    token_pair(answer, "input_tokens", "output_tokens")
+        .or_else(|| token_pair(answer, "prompt_tokens", "completion_tokens"))
+}
+
+fn token_pair(answer: &Value, input: &str, output: &str) -> Option<(i64, i64)> {
+    let count = |name: &str| {
+        answer["usage"][name]
+            .as_i64()
+            .filter(|n| TOKENS.contains(n))
+    };
+    Some((count(input)?, count(output)?))
 }
 
 /// The scripted provider: the model's name picks the answer.
@@ -423,6 +441,187 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The head of the last request in lower case, and its JSON body.
+    async fn sent_json(at: &StandIn) -> (String, Value) {
+        let sent = at.last.lock().await.clone();
+        let split = sent.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+        (
+            String::from_utf8_lossy(&sent[..split]).to_ascii_lowercase(),
+            serde_json::from_slice(&sent[split + 4..]).unwrap(),
+        )
+    }
+
+    fn chat_entry(provider: &str, address: &str, model: &str) -> crate::ModelCatalogEntry {
+        crate::ModelCatalogEntry {
+            provider: provider.into(),
+            model_name: model.into(),
+            endpoint: address.into(),
+            ..Default::default()
+        }
+    }
+
+    async fn call_fix(
+        at: &StandIn,
+        entry: &crate::ModelCatalogEntry,
+        thread: &str,
+        text: &str,
+    ) -> Result<fix::Answer, HearFailure> {
+        let key = SecretString::new("k-123".to_string());
+        let call = fix::ChatCall {
+            entry,
+            key: Some(&key),
+            nonce: "n0",
+            thread,
+        };
+        fix::fix(&at.target, &call, text).await
+    }
+
+    const GATEWAY: &str = "https://ai-gateway.vercel.sh/v1/chat/completions";
+    const OPENAI: &str = "https://api.openai.com/v1/chat/completions";
+    const CHAT_ANSWER: &str = r#"{"choices":[{"message":{"content":" Hi Ada. \n"},"finish_reason":"stop"}],"usage":{"prompt_tokens":70,"completion_tokens":9}}"#;
+
+    #[tokio::test]
+    async fn each_provider_gets_its_own_fix_request() {
+        let claude = r#"{"content":[{"type":"thinking","thinking":"x"},{"type":"text","text":"Hi Ada."}],"stop_reason":"end_turn","usage":{"input_tokens":70,"output_tokens":9}}"#;
+        let user =
+            "<thread-n0>\nPerson: I am Ada.\n</thread-n0>\n<message-n0>\nHi Ida.\n</message-n0>";
+        let low = json!({ "reasoning": { "effort": "low" }, "max_tokens": 1_007 });
+        let catalog = crate::ModelCatalog::new();
+        // Vercel serves GLM 5 and the catalog knows how to switch its thinking off.
+        let glm = catalog.gateway_entry("zai/glm-5").unwrap();
+        let router = "https://openrouter.ai/api/v1/chat/completions";
+        let anthropic = "https://api.anthropic.com/v1/messages";
+        for (entry, path, reply, own) in [
+            (
+                chat_entry("vercel", GATEWAY, "acme/pen"),
+                "/v1/chat/completions",
+                CHAT_ANSWER,
+                low.clone(),
+            ),
+            (
+                glm,
+                "/v1/chat/completions",
+                CHAT_ANSWER,
+                json!({ "thinking": { "type": "disabled" }, "max_tokens": 1_007 }),
+            ),
+            (
+                chat_entry("openrouter", router, "acme/pen"),
+                "/api/v1/chat/completions",
+                CHAT_ANSWER,
+                low,
+            ),
+            (
+                chat_entry("openai", OPENAI, "pen"),
+                "/v1/chat/completions",
+                CHAT_ANSWER,
+                json!({ "max_completion_tokens": 1_007 }),
+            ),
+            (
+                chat_entry("anthropic", anthropic, "claude-pen"),
+                "/v1/messages",
+                claude,
+                json!({ "output_config": { "effort": "low" }, "max_tokens": 1_007 }),
+            ),
+        ] {
+            let at = stand_in(answer("200 OK", reply)).await;
+            let fixed = call_fix(&at, &entry, "Person: I am Ada.", "Hi Ida.")
+                .await
+                .unwrap();
+            assert_eq!(fixed.text.as_deref(), Some("Hi Ada."), "{entry:?}");
+            assert_eq!(fixed.tokens, Some((70, 9)));
+            let (head, mut body) = sent_json(&at).await;
+            assert!(head.starts_with(&format!("post {path} http/1.1")), "{head}");
+            let has = |line: &str| head.lines().any(|l| l == line);
+            let messages = body["messages"].take();
+            let system = if entry.provider == "anthropic" {
+                assert!(has("x-api-key: k-123") && has("anthropic-version: 2023-06-01"));
+                assert_eq!(messages, json!([{ "role": "user", "content": user }]));
+                body["system"].take()
+            } else {
+                assert!(has("authorization: bearer k-123"), "{head}");
+                assert_eq!(messages[1], json!({ "role": "user", "content": user }));
+                assert_eq!(messages[0]["role"], "system");
+                messages[0]["content"].clone()
+            };
+            assert!(system.as_str().unwrap().starts_with("You correct speech"));
+            // Nothing else is in the body: no tools, no temperature, no streaming.
+            let mut want = own;
+            want["model"] = json!(entry.model_name);
+            want["messages"] = Value::Null;
+            if entry.provider == "anthropic" {
+                want["system"] = Value::Null;
+            }
+            assert_eq!(body, want, "{}", entry.provider);
+        }
+
+        // Without a thread its part is left out. The cap ends at 8,000 tokens.
+        let at = stand_in(answer("200 OK", CHAT_ANSWER)).await;
+        let entry = chat_entry("openai", OPENAI, "pen");
+        let long = "a".repeat(8_000);
+        call_fix(&at, &entry, "", &long).await.unwrap();
+        let (_, body) = sent_json(&at).await;
+        assert_eq!(body["max_completion_tokens"], 8_000);
+        assert_eq!(
+            body["messages"][1]["content"],
+            format!("<message-n0>\n{long}\n</message-n0>")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_fix_is_sent_once() {
+        let chat = |text: &str, stop: &str| {
+            let usage = json!({ "prompt_tokens": 5, "completion_tokens": 6 });
+            let choice = json!({ "message": { "content": text }, "finish_reason": stop });
+            json!({ "choices": [choice], "usage": usage }).to_string()
+        };
+        let entry = chat_entry("vercel", GATEWAY, "acme/pen");
+        let too_big = chat(&"a".repeat(MAX_ANSWER_BYTES), "stop");
+        let elsewhere = stand_in(answer("200 OK", CHAT_ANSWER)).await;
+        let away = format!(
+            "HTTP/1.1 307 Temporary Redirect\r\nlocation: {}\r\ncontent-length: 0\r\n\r\n",
+            elsewhere.target.origin.clone().unwrap()
+        );
+        for (reply, want) in [
+            (
+                answer("429 Too Many Requests", ""),
+                HearFailure::Status(429),
+            ),
+            (
+                answer("503 Service Unavailable", ""),
+                HearFailure::Status(503),
+            ),
+            (Some(away), HearFailure::Status(307)),
+            (answer("200 OK", &too_big), HearFailure::BadAnswer),
+            (None, HearFailure::Lost),
+        ] {
+            let at = stand_in(reply).await;
+            assert_eq!(call_fix(&at, &entry, "", "Hi").await.unwrap_err(), want);
+            assert_eq!(at.calls.load(Ordering::SeqCst), 1, "{want:?}");
+        }
+        assert_eq!(elsewhere.calls.load(Ordering::SeqCst), 0);
+
+        // Whole answers with no text to use; the provider charged for them.
+        for (reply, tokens) in [
+            (chat("Hi Ad", "length"), Some((5, 6))),
+            (chat(" \n", "stop"), Some((5, 6))),
+            (r#"{"choices":[]}"#.to_string(), None),
+            ("not json".to_string(), None),
+        ] {
+            let at = stand_in(answer("200 OK", &reply)).await;
+            let got = call_fix(&at, &entry, "", "Hi").await.unwrap();
+            assert_eq!(got, fix::Answer { text: None, tokens }, "{reply}");
+            assert_eq!(at.calls.load(Ordering::SeqCst), 1);
+        }
+        let entry = chat_entry("anthropic", "https://api.anthropic.com/v1/messages", "c");
+        let cut = r#"{"content":[{"type":"text","text":"Hi Ad"}],"stop_reason":"max_tokens"}"#;
+        let at = stand_in(answer("200 OK", cut)).await;
+        assert_eq!(call_fix(&at, &entry, "", "Hi").await.unwrap().text, None);
+        assert_eq!(
+            VoiceTarget::default().fix_time_limit,
+            Duration::from_secs(5)
+        );
     }
 
     #[tokio::test]

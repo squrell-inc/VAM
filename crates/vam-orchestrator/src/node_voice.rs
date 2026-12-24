@@ -13,6 +13,8 @@ pub const HEAR_AS_RECORDING: &str = "recording";
 /// Ways of listening that later versions add.
 const HEAR_AS_LATER: [&str; 2] = ["live", "chat"];
 
+const VOICE_OFF: &str = "Voice is off.";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VoiceSetting {
     pub enabled: bool,
@@ -80,15 +82,50 @@ impl VoiceSetting {
         if let Some(problem) = self.problem(find(&self.hear_model), scripted_mocks, true) {
             return refuse(problem);
         }
-        if !self.fix_model.is_empty()
-            && !find(&self.fix_model).is_some_and(|r| r.enabled && r.can_chat())
-        {
-            return refuse(format!(
-                "fixModel '{}' must be an enabled model that reads and makes text",
-                self.fix_model
-            ));
+        if !self.fix_model.is_empty() {
+            if let Some(problem) = self.fix_problem(find(&self.fix_model), scripted_mocks, true) {
+                return refuse(problem);
+            }
         }
         Ok(())
+    }
+
+    /// Why words can't be fixed now, as [`Self::problem`] says it for hearing: the first that
+    /// holds, `None` when they can (VI-R201). `record` is the effective record of `fix_model`. The
+    /// model that hears plays no part.
+    pub fn fix_problem(
+        &self,
+        record: Option<&ModelRow>,
+        scripted_mocks: bool,
+        has_key: bool,
+    ) -> Option<String> {
+        let id = &self.fix_model;
+        if !self.enabled {
+            return Some(VOICE_OFF.to_string());
+        }
+        if id.is_empty() {
+            return Some("No fixing model is chosen.".to_string());
+        }
+        let Some(record) = record else {
+            return Some(format!(
+                "The fixing model '{id}' is no longer in the model list."
+            ));
+        };
+        if !record.enabled {
+            return Some(format!("The fixing model '{id}' is turned off."));
+        }
+        if !record.can_chat() {
+            return Some(format!("The model '{id}' can't fix text."));
+        }
+        let provider = record.provider.as_str();
+        let mock = is_mock(record) && scripted_mocks;
+        if !mock && !vam_inference::voice::fix::fixes_words(provider) {
+            return Some(format!("Fixing does not work with {provider} yet."));
+        }
+        if !mock && !has_key {
+            return Some(missing_key(provider));
+        }
+        None
     }
 
     /// Why voice does not work now, in a sentence a person can read: the first that holds, `None`
@@ -102,7 +139,7 @@ impl VoiceSetting {
     ) -> Option<String> {
         let id = &self.hear_model;
         if !self.enabled {
-            return Some("Voice is off.".to_string());
+            return Some(VOICE_OFF.to_string());
         }
         if id.is_empty() {
             return Some("No voice model is chosen.".to_string());
@@ -293,6 +330,54 @@ mod tests {
             "Voice does not work with mock yet."
         );
         assert_eq!(setting.problem(Some(&record), true, false), None);
+    }
+
+    #[test]
+    fn the_first_reason_not_to_fix_wins() {
+        let mut setting = VoiceSetting::default();
+        let mut record = ears("zai");
+        record.id = "pen".into();
+        record.enabled = false;
+        let say = |s: &VoiceSetting, r: Option<&ModelRow>, key| {
+            s.fix_problem(r, false, key).unwrap_or_default()
+        };
+        assert_eq!(say(&setting, None, false), "Voice is off.");
+        setting.enabled = true;
+        assert_eq!(say(&setting, None, false), "No fixing model is chosen.");
+        setting.fix_model = "pen".into();
+        assert_eq!(
+            say(&setting, None, false),
+            "The fixing model 'pen' is no longer in the model list."
+        );
+        assert_eq!(
+            say(&setting, Some(&record), false),
+            "The fixing model 'pen' is turned off."
+        );
+        record.enabled = true;
+        // It only reads sound.
+        assert_eq!(
+            say(&setting, Some(&record), false),
+            "The model 'pen' can't fix text."
+        );
+        record.input_modalities = vec!["text".into()];
+        assert_eq!(
+            say(&setting, Some(&record), false),
+            "Fixing does not work with zai yet."
+        );
+        for provider in ["vercel", "openai", "openrouter", "anthropic"] {
+            record.provider = provider.into();
+            assert_eq!(
+                say(&setting, Some(&record), false),
+                format!("There is no key for {provider}.")
+            );
+            assert_eq!(setting.fix_problem(Some(&record), false, true), None);
+        }
+        record.provider = "mock".into();
+        assert_eq!(
+            say(&setting, Some(&record), true),
+            "Fixing does not work with mock yet."
+        );
+        assert_eq!(setting.fix_problem(Some(&record), true, false), None);
     }
 
     #[test]

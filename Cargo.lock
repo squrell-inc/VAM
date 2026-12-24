@@ -5327,6 +5327,7 @@ dependencies = [
  "prost-types",
  "rand 0.8.7",
  "rcgen",
+ "regex",
  "reqwest",
  "ring",
  "rusqlite",

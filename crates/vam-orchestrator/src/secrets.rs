@@ -585,6 +585,22 @@ impl SecretsVault {
         }
     }
 
+    /// Every value of the organization and of `caller_user_id`, for masking a text. No row counts
+    /// as used, and a value that can't be decrypted is skipped.
+    pub(crate) fn known_values(
+        &self,
+        caller_user_id: &str,
+    ) -> Result<Vec<SecretString>, OrchestratorError> {
+        let rows = self.store.load_visible_ciphertexts(caller_user_id)?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|(nonce, ciphertext)| {
+                decrypt_value(&self.master_key, &nonce, &ciphertext).ok()
+            })
+            .map(SecretString::new)
+            .collect())
+    }
+
     /// Decrypt `binding_id` for an HSP broker call made by `caller_user_id`
     /// (user row first, then org, like [`Self::decrypt_secret_for_caller`]),
     /// but only when the broker may hold it:
@@ -1231,6 +1247,31 @@ impl SqliteWorkflowStore {
             .lock()
             .map_err(|_| OrchestratorError::StorageUnavailable)?;
         delete_connection_secret_in(&connection, scope, owner_user_id, binding_id)
+    }
+
+    /// Nonce and ciphertext of every org-scope row and of the user-scope rows of `owner_user_id`.
+    fn load_visible_ciphertexts(
+        &self,
+        owner_user_id: &str,
+    ) -> Result<Vec<(Vec<u8>, Vec<u8>)>, OrchestratorError> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        let mut statement = connection.prepare(
+            "SELECT nonce, ciphertext FROM host_secrets
+             WHERE (scope = ?1 AND owner_user_id = ?2) OR (scope = ?3 AND owner_user_id = ?4)",
+        )?;
+        let rows = statement.query_map(
+            params![
+                SecretScope::Org.as_str(),
+                ORG_OWNER_USER_ID,
+                SecretScope::User.as_str(),
+                vault_owner_user_id(SecretScope::User, owner_user_id),
+            ],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     pub fn load_host_secret_ciphertext(

@@ -1,8 +1,8 @@
-//! Voice HTTP: `GET` and `PUT /v1/node/voice`, and `POST /v1/voice/transcribe`
-//! (`spec/features/voice-input/1-hear-a-recording.md`).
+//! Voice HTTP: `GET` and `PUT /v1/node/voice`, `POST /v1/voice/transcribe` and
+//! `POST /v1/voice/fix` (`spec/features/voice-input/`, VI1 and VI2).
 //!
-//! The sound and the words live in memory for the call only: nothing here logs, stores or traces
-//! them (VI-R15).
+//! The sound, the words and what is read from a thread live in memory for the call only: nothing
+//! here logs, stores or traces them (VI-R15, VI-R212).
 
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
@@ -10,8 +10,13 @@ use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::routing::{get, post};
+use secrecy::SecretString;
+use tokio::time::{timeout_at, Instant};
+use vam_inference::voice::fix::{Answer, ChatCall};
 use vam_inference::voice::{self, wav, HearFailure, Heard};
-use vam_spec::v1::{NodeVoice, PutNodeVoiceRequest, VoiceTotals, VoiceTranscript};
+use vam_spec::v1::{
+    NodeVoice, PutNodeVoiceRequest, VoiceFixRequest, VoiceFixed, VoiceTotals, VoiceTranscript,
+};
 
 use super::page_calls::reply_response;
 use crate::api::auth::{require_idempotency_key, AuthContext};
@@ -22,7 +27,10 @@ use crate::error::OrchestratorError;
 use crate::model_records::ModelRow;
 use crate::node_voice::{is_mock, missing_key, VoiceSetting};
 use crate::page_calls::Reply;
-use crate::voice_use::{HearingStart, RECORDINGS_PER_MINUTE, SECONDS_PER_DAY};
+use crate::voice_fix::{self, KnownSecrets, ThreadPlace};
+use crate::voice_use::{
+    FixStart, HearingStart, FIXES_PER_DAY, RECORDINGS_PER_MINUTE, SECONDS_PER_DAY,
+};
 
 pub fn node_voice_route() -> axum::routing::MethodRouter<AppState> {
     get(get_node_voice).put(put_node_voice)
@@ -30,6 +38,10 @@ pub fn node_voice_route() -> axum::routing::MethodRouter<AppState> {
 
 pub fn transcribe_route() -> axum::routing::MethodRouter<AppState> {
     post(transcribe).layer(DefaultBodyLimit::max(wav::MAX_BODY_BYTES))
+}
+
+pub fn fix_route() -> axum::routing::MethodRouter<AppState> {
+    post(fix)
 }
 
 /// The setting as it is for this caller now.
@@ -42,18 +54,46 @@ struct Voice {
 fn voice_for(state: &AppState, auth: &AuthContext) -> Result<Voice, OrchestratorError> {
     let setting = state.store.node_voice()?;
     let record = state.store.effective_model(&setting.hear_model)?;
-    let has_key = match &record {
-        Some(r) => state
-            .vault
-            .has_secret_for_caller(auth.owner_user_id(), &r.secret_ref)?,
-        None => false,
-    };
+    let has_key = has_key(state, auth, record.as_ref())?;
     let problem = setting.problem(record.as_ref(), state.e2e_mock_scripts, has_key);
     Ok(Voice {
         setting,
         record,
         problem,
     })
+}
+
+fn has_key(
+    state: &AppState,
+    auth: &AuthContext,
+    record: Option<&ModelRow>,
+) -> Result<bool, OrchestratorError> {
+    match record {
+        Some(r) => state
+            .vault
+            .has_secret_for_caller(auth.owner_user_id(), &r.secret_ref),
+        None => Ok(false),
+    }
+}
+
+/// The provider's key for this caller; `Err` holds the 412 of a key that was removed since the
+/// setting was checked.
+fn provider_key(
+    state: &AppState,
+    auth: &AuthContext,
+    record: &ModelRow,
+) -> Result<Result<Option<SecretString>, Response>, OrchestratorError> {
+    if is_mock(record) {
+        return Ok(Ok(None));
+    }
+    match state
+        .vault
+        .decrypt_secret_for_caller(auth.owner_user_id(), &record.secret_ref)
+    {
+        Ok(key) => Ok(Ok(Some(key))),
+        Err(OrchestratorError::NotFound(_)) => Ok(Err(not_ready(missing_key(&record.provider)))),
+        Err(e) => Err(e),
+    }
 }
 
 /// Every field is written, a false and an empty one too; `last30Days` only for a caller who may
@@ -221,20 +261,9 @@ async fn transcribe(
         }
     };
     let seconds = wav::seconds(&sound);
-    let key = if is_mock(&record) {
-        None
-    } else {
-        match state
-            .vault
-            .decrypt_secret_for_caller(user, &record.secret_ref)
-        {
-            Ok(key) => Some(key),
-            // Removed since the check above.
-            Err(OrchestratorError::NotFound(_)) => {
-                return Ok(not_ready(missing_key(&record.provider)))
-            }
-            Err(e) => return Err(e.into()),
-        }
+    let key = match provider_key(&state, &auth, &record)? {
+        Ok(key) => key,
+        Err(refusal) => return Ok(refusal),
     };
     let start = state
         .store
@@ -287,7 +316,7 @@ async fn hear_and_count(
     state: AppState,
     row: i64,
     record: ModelRow,
-    key: Option<secrecy::SecretString>,
+    key: Option<SecretString>,
     sound: Bytes,
     seconds: i32,
 ) -> Result<Heard, HearFailure> {
@@ -321,4 +350,268 @@ async fn hear_and_count(
         tracing::error!(model_id = %record.id, %error, "the count of a voice call was not saved");
     }
     heard
+}
+
+/// What a fix came to. None of these is an error for the person (VI-R205).
+enum FixOutcome {
+    Fixed(String),
+    Same,
+    Kept(&'static str),
+}
+
+const NOT_YOUR_WORDS: FixOutcome = FixOutcome::Kept("not_your_words");
+const FAILED: FixOutcome = FixOutcome::Kept("failed");
+const SECRET: FixOutcome = FixOutcome::Kept("secret");
+
+fn bad_request(error_code: &str, message: impl Into<String>) -> Response {
+    refuse(400, "InvalidArgument", error_code, message)
+}
+
+/// The two ids of a thread, both or neither; an empty id counts as left out.
+fn thread_ids(space_id: &str, thread_id: &str) -> Result<Option<(String, String)>, Response> {
+    let bad = |why| Err(bad_request("bad_thread", why));
+    match (space_id.is_empty(), thread_id.is_empty()) {
+        (true, true) => Ok(None),
+        (false, false) => match vam_storage::sanitize_thread_id(thread_id) {
+            Ok(thread_id) => Ok(Some((space_id.to_string(), thread_id))),
+            Err(_) => bad("threadId is not the id of a thread."),
+        },
+        _ => bad("spaceId and threadId go together."),
+    }
+}
+
+/// The text and the thread of a request to fix, or its 400.
+fn parse_fix(
+    body: Result<Bytes, BytesRejection>,
+) -> Result<(String, Option<(String, String)>), Response> {
+    let bad = |why: String| bad_request("bad_text", why);
+    let unreadable = || bad("This is not a request to fix a text.".to_string());
+    let body = body.map_err(|_| unreadable())?;
+    let body = std::str::from_utf8(&body).map_err(|_| unreadable())?;
+    let request: VoiceFixRequest =
+        parse_json_body("vam.v1.VoiceFixRequest", body).map_err(|_: ApiError| unreadable())?;
+    if request.text.chars().count() > voice_fix::MAX_TEXT_CHARS {
+        return Err(bad(format!(
+            "The text is longer than {} characters.",
+            voice_fix::MAX_TEXT_CHARS
+        )));
+    }
+    if !voice_fix::has_a_word(&request.text) {
+        return Err(bad("There is no word in this text.".to_string()));
+    }
+    let thread = thread_ids(&request.space_id, &request.thread_id)?;
+    Ok((request.text, thread))
+}
+
+/// The thread when this caller may read it, or the 404.
+async fn readable_thread(
+    state: &AppState,
+    auth: &AuthContext,
+    ids: Option<(String, String)>,
+) -> Result<Result<Option<ThreadPlace>, Response>, ApiError> {
+    let Some((space_id, thread_id)) = ids else {
+        return Ok(Ok(None));
+    };
+    let (store, owner) = (state.store.clone(), auth.owner_user_id().to_string());
+    let place = tokio::task::spawn_blocking(move || {
+        voice_fix::readable_thread(&store, &owner, &space_id, &thread_id)
+    })
+    .await
+    .map_err(|e| OrchestratorError::Core(format!("thread read task: {e}")))?;
+    match place {
+        Ok(place) => Ok(Ok(Some(place))),
+        Err(OrchestratorError::NotFound(_)) => Ok(Err(refuse(
+            404,
+            "NotFound",
+            "thread_not_found",
+            "This thread was not found.",
+        ))),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// The checks run in the order of VI-R200 and the provider is called only after the last.
+async fn fix(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Response, ApiError> {
+    // The whole request is here, so the time starts now (VI-R205).
+    let deadline = Instant::now() + state.store.voice_target().fix_time_limit;
+    ensure_ready(&state, true)?;
+    state.pdp.authorize(&auth, "FixVoice", "runs:write")?;
+    let setting = state.store.node_voice()?;
+    let record = state.store.effective_model(&setting.fix_model)?;
+    let has_key = has_key(&state, &auth, record.as_ref())?;
+    let problem = setting.fix_problem(record.as_ref(), state.e2e_mock_scripts, has_key);
+    let record = match (problem, record) {
+        (Some(problem), _) => return Ok(not_ready(problem)),
+        (None, Some(record)) => record,
+        // `problem` is never empty without a record.
+        (None, None) => return Err(OrchestratorError::StorageUnavailable.into()),
+    };
+    let key = match provider_key(&state, &auth, &record)? {
+        Ok(key) => key,
+        Err(refusal) => return Ok(refusal),
+    };
+    let (text, ids) = match parse_fix(body) {
+        Ok(request) => request,
+        Err(refusal) => return Ok(refusal),
+    };
+    let place = match readable_thread(&state, &auth, ids).await? {
+        Ok(place) => place,
+        Err(refusal) => return Ok(refusal),
+    };
+    let user = auth.owner_user_id();
+    let start = state
+        .store
+        .begin_fix(user, &record, unix_timestamp())
+        .map_err(|error| {
+            tracing::error!(%error, "a fix was not counted, so it was not made");
+            OrchestratorError::StorageUnavailable
+        })?;
+    let row = match start {
+        FixStart::Counted(row) => row,
+        FixStart::MinuteLimit { retry_after } => {
+            return Ok(over_limit(
+                "fix_minute_limit",
+                "Too many messages to fix. Try again in a moment.".to_string(),
+                retry_after,
+            ))
+        }
+        FixStart::DayLimit { retry_after } => {
+            return Ok(over_limit(
+                "fix_day_limit",
+                format!("You have used your {FIXES_PER_DAY} fixes for today."),
+                retry_after,
+            ))
+        }
+    };
+    let work = FixWork {
+        row,
+        record,
+        key,
+        owner: user.to_string(),
+        place,
+        text: text.clone(),
+        deadline,
+    };
+    // On its own task: when the caller leaves, the call is still finished and counted (VI-R205).
+    let outcome = tokio::spawn(work.run(state)).await.unwrap_or(FAILED);
+    let (text, outcome, reason) = match outcome {
+        FixOutcome::Fixed(fixed) => (fixed, "fixed", None),
+        FixOutcome::Same => (text, "same", None),
+        FixOutcome::Kept(reason) => (text, "kept", Some(reason.to_string())),
+    };
+    answer_whole(
+        "vam.v1.VoiceFixed",
+        &VoiceFixed {
+            text,
+            outcome: outcome.to_string(),
+            reason,
+        },
+    )
+}
+
+/// One counted fix.
+struct FixWork {
+    row: i64,
+    record: ModelRow,
+    key: Option<SecretString>,
+    owner: String,
+    place: Option<ThreadPlace>,
+    text: String,
+    deadline: Instant,
+}
+
+impl FixWork {
+    async fn run(self, state: AppState) -> FixOutcome {
+        let nonce = crate::host_tools::new_fence_nonce();
+        let thread = match self.thread(&state).await {
+            Ok(thread) => thread,
+            Err(outcome) => return outcome,
+        };
+        if Instant::now() >= self.deadline {
+            return self.failed("too_slow", None);
+        }
+        let entry = shared_entry(&state, &self.record);
+        let call = ChatCall {
+            entry: &entry,
+            key: self.key.as_ref(),
+            nonce: nonce.as_str(),
+            thread: &thread,
+        };
+        let target = state.store.voice_target();
+        let Answer { text, tokens } =
+            match timeout_at(self.deadline, voice::fix::fix(&target, &call, &self.text)).await {
+                Ok(Ok(answer)) => answer,
+                Ok(Err(failure)) => return self.failed("failed", failure.status()),
+                Err(_) => return self.failed("too_slow", None),
+            };
+        // The provider charges for a whole answer, whatever it says (VI-R211).
+        if let Err(error) = state.store.finish_fix(self.row, &self.record, tokens) {
+            tracing::error!(model_id = %self.record.id, %error, "the count of a fix was not saved");
+        }
+        let Some(fixed) = text else {
+            return self.failed("failed", None);
+        };
+        if fixed == self.text.trim() {
+            return FixOutcome::Same;
+        }
+        if fixed.contains(nonce.as_str()) {
+            return NOT_YOUR_WORDS;
+        }
+        let (said, answer) = (self.text.clone(), fixed.clone());
+        let check =
+            tokio::task::spawn_blocking(move || voice_fix::still_your_words(&said, &answer));
+        match timeout_at(self.deadline, check).await {
+            Ok(Ok(true)) => FixOutcome::Fixed(fixed),
+            Ok(Ok(false)) => NOT_YOUR_WORDS,
+            Ok(Err(_)) => self.failed("failed", None),
+            Err(_) => self.failed("too_slow", None),
+        }
+    }
+
+    /// What the model gets from the thread. Without the secrets of the vault nothing may be sent,
+    /// because the text or the thread could hold one.
+    async fn thread(&self, state: &AppState) -> Result<String, FixOutcome> {
+        let (state, owner) = (state.clone(), self.owner.clone());
+        let (text, place) = (self.text.clone(), self.place.clone());
+        let read = tokio::task::spawn_blocking(move || {
+            let secrets = KnownSecrets::of(&state.vault, &owner).map_err(|_| FAILED)?;
+            if secrets.stop(&text) {
+                return Err(SECRET);
+            }
+            Ok(place.map_or_else(String::new, |place| {
+                voice_fix::thread_material(&state.store, &place, &secrets)
+            }))
+        });
+        match timeout_at(self.deadline, read).await {
+            Ok(Ok(thread)) => thread,
+            Ok(Err(_)) => Err(self.failed("failed", None)),
+            Err(_) => Err(self.failed("too_slow", None)),
+        }
+    }
+
+    /// Logs a failure, without a word of the message or the provider.
+    fn failed(&self, reason: &'static str, status: Option<u16>) -> FixOutcome {
+        tracing::warn!(
+            model_id = %self.record.id,
+            provider = %self.record.provider,
+            reason,
+            status,
+            "a fix failed"
+        );
+        FixOutcome::Kept(reason)
+    }
+}
+
+/// The record as the shared model list has it, with what the code knows of its model's reasoning.
+fn shared_entry(state: &AppState, record: &ModelRow) -> vam_inference::ModelCatalogEntry {
+    state
+        .store
+        .model_catalog()
+        .callable_entry(&record.model_name)
+        .filter(|entry| entry.provider == record.provider)
+        .unwrap_or_else(|| record.to_entry())
 }

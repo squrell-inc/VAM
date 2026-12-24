@@ -132,7 +132,7 @@ impl ModelRow {
 
     /// The catalog entry the shared list carries for this row. Harness-only fields are filled
     /// by `ModelCatalog::from_records`.
-    fn to_entry(&self) -> ModelCatalogEntry {
+    pub(crate) fn to_entry(&self) -> ModelCatalogEntry {
         ModelCatalogEntry {
             provider: self.provider.clone(),
             model_name: self.model_name.clone(),

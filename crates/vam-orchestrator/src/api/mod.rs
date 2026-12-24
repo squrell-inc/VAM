@@ -202,6 +202,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/node/model-usage", get(models::get_model_usage))
         .route("/v1/node/voice", voice::node_voice_route())
         .route("/v1/voice/transcribe", voice::transcribe_route())
+        .route("/v1/voice/fix", voice::fix_route())
         .route("/v1/node/gap-notes", get(gap_notes::get_gap_notes))
         .route(
             "/v1/node/primary-agent",
