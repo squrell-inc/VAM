@@ -1,6 +1,6 @@
 # Keep the original run name in history: design
 
-Status: APPROVED by Roshan, 24 Dec 2026, with both answers in section 10. Lane `fix/run-names`. The build starts after the app fix `fix/chat-order`. Background: [brainstorm, approach B](https://claude.ai/artifact/RAKtQ3oyPbgzzNGMDX2qMV). Read against VAM `main` at `51058d0`. No code on this page.
+Status: APPROVED by Roshan, 24 Dec 2026, with both answers in section 10. Lane `fix/run-names`. The app fix `fix/chat-order` it waited for reached Squrell App `main` on 24 Dec, so the spec can start. Background: [brainstorm, approach B](https://claude.ai/artifact/RAKtQ3oyPbgzzNGMDX2qMV). Read against VAM `main` at `51058d0`. No code on this page.
 
 ## 1. What it solves
 
@@ -108,8 +108,8 @@ Two rules cover all of them:
 
 ## 9. Phases
 
-1. **RN1, keep the origin (VAM):** the field, the route, and the five fixes in section 5. Size S. Starts after the app fix.
-2. **RN2, use it in the app (Squrell App):** show the original run and time from `origin` first. Size S. Needs RN1 and the app fix.
+1. **RN1, keep the origin (VAM):** the field, the route, and the five fixes in section 5. Size S. Nothing blocks it.
+2. **RN2, use it in the app (Squrell App):** show the original run and time from `origin` first. Size S. Needs RN1.
 3. **RN3, when the past can't be loaded (VAM):** stop the run before it starts, say so, and hide nothing. Size S. Independent.
 
 Lane `fix/run-names` in both repos. RN1 needs a node rollout.
@@ -140,7 +140,7 @@ Not included: rewriting old logs, or changing when tool results are shortened.
 
 ## 12. Next
 
-The spec for RN1, once the app fix is done.
+The spec for RN1.
 
 ## Appendix: code the RN1 and RN3 specs start from
 
