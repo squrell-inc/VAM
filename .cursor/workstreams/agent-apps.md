@@ -3,9 +3,9 @@
 ```yaml
 status: active
 slug: agent-apps
-current_phase: UA1
+current_phase: UA2 and UA3, side by side
 design: design/agent-apps.md
-spec: spec/features/agent-apps/1-button-settings.md
+spec: spec/features/agent-apps/1-button-settings.md, spec/features/agent-apps/2-use-app.md
 ```
 
 ## Goal
@@ -68,6 +68,19 @@ not check an action or `values` that comes from a named statement against `page.
 
 CI: none on lanes; each wave runs its tests in the thread.
 
+### Phase UA2: `use_app`
+
+**Depends on:** UA1
+**Plan:** inside the approved spec `2-use-app.md`; approved with it by the coordinator under Roshan's delegation, 2026-12-24
+**Exit:** UA-R18 to UA-R40 `met`, the six scenarios active and green.
+
+- [x] `UA-2.1` six scenarios, red first: `an-agent-finds-reads-and-presses-an-app`, `an-agent-press-asks-where-the-app-is-marked`, `an-agent-press-with-bad-values-shows-no-card`, `an-agent-press-asks-after-the-chat-reads-flagged-text`, `an-agent-sees-why-a-press-failed`, `a-shared-app-and-a-background-job-get-no-use-app`
+- [x] `UA-2.2` the host tool: `use_app.rs` (who gets it, arguments, finding, checks, the kept check), `use_app/card.rs`, `use_app/answer.rs`, `use_app/press.rs`, the gate in `security.rs` (UA-R18 to UA-R37)
+- [x] `UA-2.3` the record: `page_app_calls.pressed_by` and `run_id`, the receipt line (UA-R38, UA-R39)
+- [x] `UA-2.4` the machine's side: the tool's text, the size check, no second cut (UA-R36, UA-R37, UA-R40)
+- [x] `UA-2.5` `apps.md`, `runtime/tools.md`, `security/run-receipt.md` (UA-R40)
+- [x] `UA-2.6` Squrell PA's rule and sentence in vam-marketplace (UA-R40)
+
 ### Phase UA4: "Fix this" and the app tag
 
 Squrell App only; spec `4-fix-this.md` in the Squrell-App repository, `verified`, UA-R61 to UA-R77 met.
@@ -80,3 +93,4 @@ Squrell App only; spec `4-fix-this.md` in the Squrell-App repository, `verified`
 - [ ] UA1: with a real model, ask for an app that deletes rows, and check that the agent marks each button sensibly and says in its reply which buttons ask first
 - [ ] UA4: phone size, the desktop app, and a real node (break a button, press Fix this, send, check that the agent sees the app line)
 - [ ] Already broken on the lane, not from UA4: chat-steer-stop "keyboard enter submission", citations-sources "playbook activation", and `spaces-threads-schedule.spec.ts` cannot load
+- [ ] UA2: on a node with a rebuilt machine image and a real model, ask Squrell PA to use an app: it reads first, presses a free button with no card, and asks on a card for a marked one

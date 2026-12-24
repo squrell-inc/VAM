@@ -70,109 +70,109 @@ None new or changed. A press by the agent does not go through an API route.
 
 **UA-R18** WHEN a run works in a workspace of its own owner that is neither a shared App's nor a background job's copy THE SYSTEM SHALL offer `use_app`, decided like any built-in by the agent's rule on `builtin:use_app` or its default. Any other run is not offered it, and a call from one is refused with `app_not_here`. A run started by a schedule, a trigger, a colleague's request or another agent gets it too; UA-R25 decides if its presses ask.
 Proves: a-shared-app-and-a-background-job-get-no-use-app; Unproven (unit test: vam-orchestrator each kind of run, and allow, ask, deny and the default)
-Status: pending
+Status: met
 
 **UA-R19** WHEN the agent calls `use_app` THE SYSTEM SHALL take only `app`, `button` and `values`, and refuse with `app_bad_request`, naming the fault, an unknown argument, `button` or `values` without `app`, and `values` without `button`. No `values` counts as empty. Owner, workspace and run come from the run. A skill cannot take the tool's name or its adapter.
 Proves: Unproven (unit tests: vam-orchestrator arguments; vam-spec the adapter belongs to the tool)
-Status: pending
+Status: met
 
 ### Looking
 
 **UA-R20** WHEN no `app` is given THE SYSTEM SHALL list the workspace's apps, newest first, at most 50, each with `app` (its folder, such as `apps/petty-cash`) and `title`, and say when there are more or none.
 Proves: an-agent-finds-reads-and-presses-an-app; Unproven (unit test: vam-orchestrator none, over 50, another workspace's and another owner's apps left out)
-Status: pending
+Status: met
 
 **UA-R21** WHEN `app` is given THE SYSTEM SHALL find the app by its folder, the path of its `page.json`, its page id, or its exact title in any letter case, in that order. No match answers `app_not_found`; two apps with that title answer `app_unclear` with their folders. An app of another workspace or person reads as not found.
 Proves: Unproven (unit test: vam-orchestrator each way to name an app, two with one title, one of another workspace)
-Status: pending
+Status: met
 
 **UA-R22** WHEN `app` is given without `button` THE SYSTEM SHALL answer with the title, each button (`button`, `description`, `values` as in `page.json`, `asksFirst`) and `data`, the data the page would open with at that moment (AP-R35). It starts no app logic and writes no row. Buttons that call a connected tool are listed apart, with a line that says to call that tool itself. If the button list is over 24 KiB, only the names are given, with the path of `page.json`.
 Proves: an-agent-finds-reads-and-presses-an-app; Unproven (unit test: vam-orchestrator unmarked reads as asks first, effects listed apart, an oversized list, no row written)
-Status: pending
+Status: met
 
 **UA-R23** WHEN the data in an answer is over 16 KiB of JSON THE SYSTEM SHALL give its first 16 KiB as text, say that it is cut, and name the snapshot file that holds the rest, or say that there is none.
 Proves: Unproven (unit test: vam-orchestrator at the limit, over it, with and without a snapshot file, a cut inside a character)
-Status: pending
+Status: met
 
 ### When you must decide
 
 **UA-R24** WHEN the agent presses THE SYSTEM SHALL first check, against the published version, that the app and the button exist, the values fit (UA-R9 to UA-R11) and they are within the 64 KiB cap (AP-R15). A fault is refused at once, with no card, no row and nothing run, and names the value or row. A button that calls a connected tool is refused with `button_needs_tool`.
 Proves: an-agent-press-with-bad-values-shows-no-card; Unproven (unit test: vam-orchestrator each fault gives its text and no card)
-Status: pending
+Status: met
 
 **UA-R25** WHEN a press passes UA-R24 THE SYSTEM SHALL show a card if any of these is true, and otherwise let it run with no card: the button asks first; the "whose words" check of the run does not come back clear (someone else's words, flagged text, or it could not be checked); or the rule for `use_app` is "ask". If the rule is "ask", listing and reading show a card too, which names the app or says "list the apps", with no "Always", and one yes is for one call.
 Proves: an-agent-press-asks-where-the-app-is-marked, an-agent-press-asks-after-the-chat-reads-flagged-text; Unproven (unit test: vam-orchestrator each cause alone, and every outcome of the check)
-Status: pending
+Status: met
 
 **UA-R26** WHEN the card is shown THE SYSTEM SHALL name the app, the button, its description and the values, and say every reason that applies: the app asks before this button; this app was published before its buttons were marked; the reason the "whose words" check gives, or, when it gives none, "could not check whose words are in this chat"; the agent's rule asks. Names and values are shown as plain text on one line each, a value cut to 200 characters. A list shows its number of rows and the first 5. The full values are in the card's details. Nothing on the card can be edited, and it says why "Always" is not offered.
 Proves: an-agent-press-asks-where-the-app-is-marked; Unproven (unit test: vam-orchestrator the text for each reason, long values, line breaks, a list)
 Contract: the approval's existing fields `message`, `requestedArgs`, `alwaysOffered` (false), `lockedReason`
-Status: pending
+Status: met
 
 **UA-R27** WHEN you press "Allow once" THE SYSTEM SHALL let exactly that call through and use up the yes, whether the press then works or not. The same button with the same values asks again. No saved choice, "Allow for this run" or earlier yes stands in for it.
 Proves: an-agent-press-asks-where-the-app-is-marked; Unproven (unit test: vam-orchestrator the yes is gone after a success, a failure and a refusal; a saved choice for the tool changes nothing)
-Status: pending
+Status: met
 
 **UA-R28** WHEN you deny the card THE SYSTEM SHALL press nothing and tell the agent so. WHEN nobody answers THE SYSTEM SHALL let the card expire like any approval, with nothing pressed.
 Proves: an-agent-press-asks-where-the-app-is-marked; Unproven (unit test: vam-orchestrator an expired card leaves no row)
-Status: pending
+Status: met
 
 **UA-R29** WHEN the app that the call leads to was published after the card was made THE SYSTEM SHALL not use that yes, and show a new card. VAM compares the two times it already stores, so this needs no new column; the same second counts as after. (Beyond the design, approved: question 2.)
 Proves: Unproven (unit test: vam-orchestrator published again while the card waits, and a second app that took the title)
-Status: pending
+Status: met
 
 ### The press
 
 **UA-R30** WHEN a press goes ahead THE SYSTEM SHALL run it as a press by you: same published version, checks, one-at-a-time line per workspace, time limit and saving of data. The logic gets `by: {"kind": "agent", "name": "<name>"}` (UA-R13) with the name of the run's agent, or "" when it cannot be read.
 The version that runs is the one that UA-R24 and UA-R25 looked at, which VAM keeps in memory from the check to the press. If the app was published again in between, or VAM no longer has it, nothing is pressed and the agent is told to call again (`app_changed`).
 Proves: an-agent-finds-reads-and-presses-an-app; Unproven (unit test: vam-orchestrator the name of a handed-off run's agent; published again while the press waits in line)
-Status: pending
+Status: met
 
 **UA-R31** WHEN a press goes ahead THE SYSTEM SHALL run it only on the machine of the agent's own run. If that run was stopped or has ended before the logic starts, it is refused with `run_ended`, and no other machine is started for it. (Beyond the design, approved: question 3.)
 Proves: Unproven (unit test: vam-orchestrator a stop while the press waits in line presses nothing and starts no session)
-Status: pending
+Status: met
 
 **UA-R32** WHEN the agent has pressed one app 30 times within a minute (10 at once) THE SYSTEM SHALL refuse the next with `rate_limited`, the seconds to wait and the advice to send many rows in one press if the button takes a list. This count is per owner and app, for all of the owner's agents together, and apart from your own presses.
 Proves: Unproven (unit test: vam-orchestrator the agent's count and the person's do not touch each other)
-Status: pending
+Status: met
 
 **UA-R33** WHEN the same call arrives twice (same run and same call id) THE SYSTEM SHALL return the first answer, with no second card and no second press, also after the machine or VAM restarted. It looks for the earlier press by run and call id before any other check, whichever app the name leads to now. If that answer is no longer kept (24 hours), it says that the press was already made. The same call id with other values, and a call with no id, are refused.
 Proves: Unproven (unit tests: vam-orchestrator a repeat after a used-up yes, a repeat while the first still runs, an answer no longer kept, a name that now leads to another app, other values, no id)
-Status: pending
+Status: met
 
 ### The answer
 
 **UA-R34** WHEN a press works THE SYSTEM SHALL answer with the button, the app's `result` with its message, and the new `data` when the app returned it. `result` is cut at 4 KiB and `data` as in UA-R23. The page is not drawn for the agent.
 Proves: an-agent-finds-reads-and-presses-an-app; Unproven (unit test: vam-orchestrator no data returned, a long result)
-Status: pending
+Status: met
 
 **UA-R35** WHEN a press does not work THE SYSTEM SHALL answer as a tool result that starts with the code a person's press gives (`app_error` with the app's own code and message, `handler_exit`, `handler_bad_output`, `output_too_large`, `handler_timeout`, `app_busy`, `machine_unavailable`, `storage_unavailable`, `agent_not_runnable`), or `rate_limited`, `run_ended` or `app_changed` from above, and then the reason, with the end of what the logic printed as error when there is any. It says "nothing was pressed" when VAM had not yet sent the press to the machine. When it had, except for `app_error`, it says "it may have saved something: read the app before you press again". VAM never tries again by itself.
 Proves: an-agent-sees-why-a-press-failed; Unproven (unit test: vam-orchestrator each code with its line, and a row cut short by a restart)
-Status: pending
+Status: met
 
 **UA-R36** WHEN an answer holds text from an app (titles, descriptions, data, results, errors) THE SYSTEM SHALL mark it as data and scan it as it does text from connected apps, with the source `vam:app`. A match pauses saved choices for the chat (always-allow), so later presses in it ask. The answer is not cut again by the agent's result limit (`calls.resultCap`), also when it is returned a second time (question 4).
 Proves: an-agent-press-asks-after-the-chat-reads-flagged-text; Unproven (unit test: vam-orchestrator the marker, the match and the pause; vam-runtime the full answer reaches the model)
-Status: pending
+Status: met
 
 **UA-R37** WHEN a press waits behind four others at the default limits THE SYSTEM SHALL still give the agent VAM's answer, not a timeout. WHEN a call is too big for one message from the machine to VAM (64 KiB with its wrapping, so the values must stay a little under that) THE SYSTEM SHALL tell the agent to send fewer rows, before it asks VAM for anything, with nothing pressed.
 Proves: Unproven (unit tests: vam-orchestrator the longest wait against the guest's limit; vam-runtime an oversized call)
-Status: pending
+Status: met
 
 ### The record
 
 **UA-R38** WHEN a press by the agent reaches the press path THE SYSTEM SHALL write its row in `page_app_calls` with `pressed_by` `agent` and the run's id in `run_id`. A press by a person writes `person` and no run id. Rows from before the change read as `person`. Only VAM writes both, and no route shows or takes them.
 Proves: Unproven (unit tests: vam-orchestrator an old table is upgraded twice without loss; both kinds of row)
-Status: pending
+Status: met
 
 **UA-R39** WHEN a run's receipt is made THE SYSTEM SHALL list every press by its agent that VAM handed to the run's machine, also one made on an earlier machine of the same run, with the button and the status, `by` `agent` and `note` "pressed by the agent, reported by the guest". Your own presses keep today's line. The values are never listed.
 Proves: an-agent-finds-reads-and-presses-an-app; Unproven (unit test: vam-orchestrator a run that moved to a second machine, and both kinds of press in one run)
-Status: pending
+Status: met
 
 ### Guide
 
 **UA-R40** WHEN an agent has `use_app` THE SYSTEM SHALL tell it, in the tool's description (at most 700 characters): to use this tool when the person asks for something an app in this workspace does, to read the app first, that a press is real, and to send many rows in one press if the button takes a list. `apps.md` gets at most 400 bytes: never change an app's data by running its handler or editing its files when a button does it. `docs/src/content/docs/runtime/tools.md` and `security/run-receipt.md` describe the tool and the receipt line. Squrell PA's listing gets the rule `builtin:use_app: allow`, and its pages guide one sentence that starts with "If you have `use_app`". The rule only offers the tool: every card of UA-R25 still shows.
 Proves: Unproven (unit tests: vam-runtime the description and its size; `vam_pages_stays_within_its_size` (existing); vam-marketplace `tests/squrell-pa/listing.test.ts`)
-Status: pending
+Status: met
 
 ## Scenarios to add (pending)
 
