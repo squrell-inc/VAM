@@ -482,11 +482,6 @@ impl Record {
         serde_json::from_value(msg.clone()).ok()
     }
 
-    /// The run the turn first came from: `origin`'s, else the record's own.
-    pub fn first_run(&self) -> &str {
-        self.origin.as_ref().map_or(&self.run, |o| &o.run)
-    }
-
     /// Where the turn was first saved: `origin`, else the record itself. `None` when
     /// the run or the time cannot be read.
     pub fn first_place(&self) -> Option<Origin> {

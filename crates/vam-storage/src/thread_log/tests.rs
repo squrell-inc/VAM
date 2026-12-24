@@ -1351,7 +1351,6 @@ fn an_origin_of_a_wrong_shape_reads_as_unreadable() {
         .unwrap();
     let record = &page.records[0];
     assert_eq!(record.origin, Some(Origin::default()));
-    assert_eq!(record.first_run(), "");
     assert_eq!(record.first_place(), None);
 }
 

@@ -3,7 +3,7 @@
 ```yaml
 status: active
 slug: run-names
-current_phase: RN1 (being built); RN3 verified on local runs, not released
+current_phase: RN1 and RN3 verified on local runs, not released; RN2 (Squrell App) is next
 branch: fix/run-names
 design_docs:
   - design/run-names.md                                         # approved 2026-12-24
@@ -30,7 +30,7 @@ thread's past (RN3). Done means the phases are released to `main` with their sce
 
 | Phase | Outcome | Size | Depends on | Plan |
 |---|---|---|---|---|
-| RN1 | Saved-again turns keep their first run, and VAM's own counts use it | S | none | approved 2026-12-24, waves W0 to W2 |
+| RN1 | Saved-again turns keep their first run, and VAM's own counts use it | S | none | merged into the lane, verified on local runs |
 | RN2 | Squrell App uses it | S | RN1 | not planned |
 | RN3 | A run stops when its past can't load; a gate decision keeps the past | S | none | merged into the lane, verified on local runs |
 
@@ -151,9 +151,9 @@ Coverage check: R1 to R6 and R9 in 1.3, R7 in 1.5, R8 in 1.2, R10 and R20 in 1.4
 
 | Wave | Items | Turns green | Model | Budget | Depends on | Status |
 |---|---|---|---|---|---|---|
-| W0 | RN-1.1 | none (red, right reason) | Sonnet low | 45 min | the owner's OK | [ ] |
-| W1 | RN-1.2 to RN-1.4 | the first two | Sonnet medium: two crates, the saved log format and a route | 100 min | W0 | [ ] |
-| W2 | RN-1.5 to RN-1.9 | the last two | Sonnet medium: changes stop and crash recovery | 90 min | W1 | [ ] |
+| W0 | RN-1.1 | none (red, right reason) | Sonnet low | 45 min | the owner's OK | [x] |
+| W1 | RN-1.2 to RN-1.4 | the first two | Sonnet medium: two crates, the saved log format and a route | 100 min | W0 | [x] |
+| W2 | RN-1.5 to RN-1.9 | the last two | Sonnet medium: changes stop and crash recovery | 90 min | W1 | [x] |
 
 W1 and W2 ship together: `origin` alone is safe, but the readers need it. Then a read-only spec review, Sonnet medium. At
 most two fix cycles. No CI (locked decision 5): the session runs `cargo fmt`, clippy for both feature sets, the
@@ -173,6 +173,21 @@ Whoever merges second takes in the lane and also runs the other phase's tests an
    the new task (`agent.rs:556`). Threads without copies do this today; RN-R13 and RN-R17 make threads with copies do the
    same. Default: **leave it**, as removing it needs a guest change. This is the same choice as RN3's question 1.
 3. One PR for all three waves? Default: **yes**, as for RN3.
+
+#### Known limits
+
+- A run whose very first request stops matching early (for example, an old image's bytes are gone) saves old turns again
+  without an origin. If it then crashes before its first finished step, an old message can be taken for its own prompt,
+  as before RN1 (RN-R19 keeps such records as they are).
+- `workspace-matches-conversation-after-vm-stop` needs a microVM and first runs on the release PR.
+
+#### Team checklist (manual)
+
+1. In one chat, ask an agent to read a large file several times and answer. Ask it again until it has read about ten times.
+2. Open the second run's receipt. It shows no memory lookups that only the first run made.
+3. Send a message while the agent works. It reaches the agent, also when an older message had the same words.
+4. Stop a long run, then ask what it did last. It still knows its latest turns.
+- Report: pass, or the step number with a screenshot.
 
 ### Phase RN3: Stop when the thread's past can't be loaded
 
@@ -275,3 +290,4 @@ in memory is fixed.
 | 2026-12-24 | RN3 | W0 (`3855369`) and W1: a run stops when its past cannot be loaded, and a gate decision keeps it; three scenarios `active`, RN-R51 to R60 `met` |
 | 2026-12-24 | RN3 | Spec review 10/10 met, recorder clean-up, lane taken in. Scenarios: 14 green, 0 red; fix cycles: 0 |
 | 2026-12-24 | RN1 | Breakdown drafted: four scenarios, nine items, three waves. No runner step and no guest change needed |
+| 2026-12-24 | RN1 | W0 to W2: saved-again turns keep their origin, and receipts, steers, steps, senders, stops and skill cards use it. Four scenarios `active`, RN-R1 to R21 `met`, spec review 21/21. Scenarios: 22 green, 0 red, 1 waits for a microVM; fix cycles: 0 |
