@@ -89,14 +89,14 @@ Both answer 200 with this body. Times are RFC 3339 in UTC.
 | Field | Meaning |
 |---|---|
 | `state` | `off`, `working`, `failing`, `stopped` (an hour without success, DS-R640), `taken_over`. Right after a `PUT` that turns copies on: `working`, with everything in `appsWaiting` |
-| `lastCopyAt` | End of the last round after which nothing waited, else null. It moves every 5 minutes, also when nothing changed |
+| `lastCopyAt` | End of the last round after which nothing waited, else null, and null again when a new set starts. It moves every 5 minutes, also when nothing changed |
 | `appsCopied` | Apps with a complete list in today's set |
 | `appsWaiting` | Published apps with a data folder that aren't there yet or have a change that isn't |
 | `deletionsWaiting` | Apps deleted, or emptied, by a person and still in today's set or in one that is being replaced, also while the delete itself isn't finished |
 | `lastError` | Null, or `{ "code", "at", "storageCode" }`. `storageCode` is the storage's own short code, like `AccessDenied`, or null |
-| `problems` | At most 20 of `{ "pageId", "code", "versionsNotCopied" }`: single apps that can't be copied while others can. `versionsNotCopied` counts the versions here that are newer than the copy, or is null if the history can't be read. `pageId` is null for a folder nobody knows (DS-R645) |
+| `problems` | At most 20 of `{ "pageId", "code", "versionsNotCopied" }`: single apps that can't be copied while others can. `versionsNotCopied` counts the versions here that are newer than the copy, or is null if the history can't be read. `pageId` is null for a folder nobody knows (DS-R645). After a restore also `newer_in_old_copy` (DS7, DS-R712): the old set has changes that this machine doesn't |
 | `storageKeepsOldFiles` | True when VAM saw that the storage keeps old files (DS-R605) |
-| `olderCopies` | Other sets. `why`: `new_key` (VAM is removing it), `moved`, `started_over`, `taken_over`, or `unknown` (found in the folder; it may be another VAM's, `since` is null). `deletedInside`: apps that a person deleted, or emptied, and that are still in there, also when that was before the set was left |
+| `olderCopies` | Other sets. `why`: `new_key` (VAM is removing it), `moved`, `started_over`, `taken_over`, `restored` (this machine was brought back from it, DS7), or `unknown` (found in the folder; it may be another VAM's, `since` is null). `deletedInside`: apps that a person deleted, or emptied, and that are still in there, also when that was before the set was left |
 | `storage`, `key`, `olderCopies`, `storageCode` | **Operator only.** For an org admin these fields are left out |
 
 Before any settings: `enabled` false, `state` `off`, counts 0, lists empty, and all else null.
@@ -109,11 +109,11 @@ Before any settings: `enabled` false, `state` `off`, counts 0, lists empty, and 
 ```
 
 `enabled` and `basedOn` are required. `basedOn` is the `updatedAt` you read, or null for the first time. `storage` and `key` may be null while `enabled` is false.
-`startOver` and `forgetOlder` (paths out of `olderCopies`, only `moved`, `started_over` and `taken_over`) are orders and aren't stored.
+`startOver` and `forgetOlder` (paths out of `olderCopies`, only `moved`, `started_over`, `taken_over` and `restored`) are orders and aren't stored.
 
 | Status | `errorCode` | When |
 |---|---|---|
-| 400 | `input_invalid` with `field` | An unknown field; the address isn't plain `https://host[:port]`; a bad bucket, region or folder; a key that isn't an `age1...` key; `secretKeyRef` doesn't start with `copies/`, is missing in org scope, or its allowed destinations don't name the host; the key has no stored check code, or one of another key |
+| 400 | `input_invalid` with `field`, the path as in the body, like `storage.region` | An unknown field; the address isn't plain `https://host[:port]`; a bad bucket, region or folder; a key that isn't an `age1...` key; `secretKeyRef` doesn't start with `copies/`, is missing in org scope, or its allowed destinations don't name the host; the key has no stored check code, or one of another key. Whether password and check code are there and fit is checked only while `enabled` is true, so copies can always be turned off |
 | 403 | as today | Not allowed. App keys too |
 | 409 | `copies_key_missing` | `enabled` without a key |
 | 409 | `copies_settings_changed` | `basedOn` isn't today's `updatedAt` |
@@ -122,7 +122,7 @@ Before any settings: `enabled` false, `state` `off`, counts 0, lists empty, and 
 
 **Codes** of `reason`, `lastError` and `problems`: `unreachable`, `not_trusted` (certificate), `redirected`, `refused`, `bucket_missing`, `wrong_region`,
 `clock_wrong`, `cant_delete`, `no_safe_replace` (DS-R602), `storage_error`; `password_missing`, `check_code_changed` (DS-R610), `disk_full`, `list_changed` (DS-R631),
-`data_went_back` (DS-R632), `data_unreadable` (DS-R633), `records_missing` (DS-R634, R645), `too_large` (DS-R622). A client treats an unknown code as "no reason given".
+`data_went_back` (DS-R632), `data_unreadable` (DS-R633), `records_missing` (DS-R634, R645), `too_large` (DS-R622), `newer_in_old_copy` (DS-R712). A client treats an unknown code as "no reason given".
 
 **What a `PUT` does to the copies**
 
@@ -166,7 +166,7 @@ one line feed, and the JSON as it is stored. **The check code** is 32 bytes. As 
 
 ```json
 { "format": 1, "vamVersion": "0.1.0", "set": "…", "listId": "…", "writtenAt": "…", "seq": 41,
-  "apps": ["<app>"], "removedApps": ["<app>"],
+  "apps": ["<app>"], "removedApps": ["<app>"], "orgSharing": true,
   "people": [ { "userId": "", "username": "", "displayName": "", "namespace": "", "tenantId": "", "role": "",
                 "passwordHash": "", "passwordUpdatedAt": 0, "createdAt": 0, "deactivatedAt": null } ] }
 ```
@@ -177,7 +177,8 @@ one line feed, and the JSON as it is stored. **The check code** is 32 bytes. As 
 { "format": 1, "vamVersion": "0.1.0", "set": "…", "app": "…", "listId": "…", "writtenAt": "…", "setSeq": 41,
   "page": { "pageId": "", "ownerUserId": "", "path": "", "title": "", "size": null, "refreshNote": null, "version": 7, "versionCreatedAt": 0,
             "createdAt": 0, "updatedAt": 0, "templateScope": null, "audience": "users", "audienceUserIds": [] },
-  "workspace": { "spaceId": "", "label": "", "ownerUserId": "", "app": { "appId": "", "name": "", "kind": "shared", "stage": "" } },
+  "workspace": { "spaceId": "", "label": "", "ownerUserId": "", "app": { "appId": "", "name": "", "kind": "shared", "stage": "",
+                 "ownerUserId": "", "createdAt": 0, "deactivatedAt": null, "retention": null }, "refKey": null },
   "agent": { "urn": "", "displayName": "", "version": "", "ownerUserId": "", "imageRef": "", "vmSize": {}, "visibility": "org",
              "accessMode": "everyone", "userIds": [], "needs": { "passwords": [], "connections": [] } },
   "dataSet": { "folder": "", "createdAt": 0 },
@@ -186,19 +187,19 @@ one line feed, and the JSON as it is stored. **The check code** is 32 bytes. As 
   "files": { "pageVersion": 7, "piece": { "name": "<piece>", "bytes": 0, "sha256": "" } } }
 ```
 
-Numbers for times are VAM's own, as in its tables. `workspace.app` may be null. `needs` holds names only. `bytes` and `sha256` are of the locked file.
+Numbers for times are VAM's own, as in its tables. `workspace.app` may be null. `refKey` is the stored key of `space_create_keys` (already a checksum) or null, `retention` is `apps.retention_json`, `orgSharing` the node's setting for sharing with the whole company. `needs` holds names only. `bytes` and `sha256` are of the locked file.
 
 **The take-over note** is JSON: `format`, `set`, `by` (the new set), `at`, `mac`: hex HMAC-SHA256 with the check code over `vam-taken-over-1`, set, by and at, joined by single line feeds, with none at the end.
 
-One fixed example of each (key, check code, both lists, a piece, a note) is kept in `crates/vam-storage/tests/copy-format-1/`, and DS7 has to read it.
+One fixed example of each (key, check code, both lists, a piece, a note) is kept in `crates/vam-storage/tests/copy-format-1/`, and DS7 has to read it. The example has every field shown above.
 
 ## New tables (VAM's database, only VAM writes them)
 
 | Table | Holds |
 |---|---|
 | `node_copies_settings` | One row: the settings, as `node_notify_settings`, and the name of today's set |
-| `data_copy_sets` | One row per set: name, address, bucket, folder, key, a checksum of its check code, made when, state `current`, `replaced` (VAM is removing it) or `left` (VAM never touches it again) and why. For its list: `seq`, and per confirmed and intended write the id, size, ETag, user ids and app folders |
-| `data_copies` | One row per set and app: page id, folder name; the confirmed list (id, size, ETag, `to`, versions with checksums, pieces, a checksum of the facts) and every intended one with the same, and the number of the `removal` it was built after; names of pieces sent but not named yet; time of the last full copy, last success, last try, first failure; the last error; `seen` (DS-R632); and `removal` (`data` or `app`) with a number that goes up at each delete |
+| `data_copy_sets` | One row per set: name, address, bucket, folder, key, a checksum of its check code, made when, state `current`, `replaced` (VAM is removing it) or `left` (VAM never touches it again) and why; `restored` is a why of `replaced` (DS7). For its list: `seq`, and per confirmed and intended write the id, size, ETag, user ids and app folders |
+| `data_copies` | One row per set and app: page id, folder name; the confirmed list (id, size, ETag, `to`, versions with checksums, pieces, a checksum of the facts) and every intended one with the same, and the number of the `removal` it was built after; names of pieces sent but not named yet; time of the last full copy, last success, last try, first failure; the last error; `seen` (DS-R632); and `removal` (`data` or `app`) with a number that goes up at each delete; and for a restored set whether the app came back whole (DS-R725) |
 
 Every write that a later step on the storage relies on is forced to disk first, as DS2's step 6. An intended write is forgotten 24 hours after a later one was confirmed.
 
@@ -237,7 +238,7 @@ Status: pending
 Proves: copies::storage::tests::a_redirect_is_never_followed; copies::storage::tests::plain_http_and_bad_certificates_are_refused; copies::storage::tests::a_storage_error_leaves_only_a_code
 Status: pending
 
-**DS-R604** WHEN anything but the sender and the checks and test of a `PUT` (DS-R600, R602, R609) asks for a secret whose name starts with `copies/` THE SYSTEM SHALL refuse it, whatever its kind and scope: in both functions that decrypt (`decrypt_secret_at`, `decrypt_secret_at_checked`) and in both that build egress bindings, with one separate function for the sender, which reads org scope only, each time. For the storage password it checks the allowed destinations in the same read; a check code has none, so it is read only by the name of DS-R609, and its public key SHALL be the one in the set's row, or for a `PUT` the one in the request. Only a caller with `brokers:admin` SHALL write, see, resolve or delete such a name; lists leave them out for others. The refusal to write SHALL sit in `put_host_secret_in` and `delete_host_secret`, `copies` SHALL be refused as the id of a connection, and a repeated request key SHALL never answer with another secret's row.
+**DS-R604** WHEN anything but the sender and the checks and test of a `PUT` (DS-R600, R602, R609) asks for a secret whose name starts with `copies/` THE SYSTEM SHALL refuse it, whatever its kind and scope: in both functions that decrypt (`decrypt_secret_at`, `decrypt_secret_at_checked`) and in both that build egress bindings, with one separate function for the sender, which reads org scope only, each time. For the storage password it checks the allowed destinations in the same read; a check code has none, so it is read only by the name of DS-R609, and its public key SHALL be the one in the set's row, or for a `PUT` the one in the request. Only a caller with `brokers:admin` SHALL write, see, resolve or delete such a name; lists leave them out for others. The restore (DS-R721) may write the storage password and the check code. The refusal to write SHALL sit in `put_host_secret_in` and `delete_host_secret`, `copies` SHALL be refused as the id of a connection, and a repeated request key SHALL never answer with another secret's row.
 Proves: secrets::tests::copies_names_are_refused_on_every_way_out (agents, tools, models, egress, brokers, connections, and a Slack token setting that names one); api::tests::copies_names_are_the_operators_on_every_secrets_route (one case per route in `changed_routes`, for an org admin and for an operator's narrower key); the-storage-password-never-reaches-an-agent
 Contract: the secrets routes in `changed_routes`, 403
 Status: pending
@@ -258,13 +259,13 @@ Status: pending
 Proves: vam-cli copies_key::tests::the_key_is_in_no_request_and_no_file (every request and every file the command wrote); vam-cli cli_tests::new_key_needs_a_terminal; vam-cli cli_tests::new_key_refuses_on_the_vam_machine
 Status: pending
 
-**DS-R608** WHEN the key is shown THE SYSTEM SHALL say in plain words that this key together with the storage opens every app's data, that without it nobody can open the copies, Squrell included, and that two trusted people should keep it; then ask for its last 6 characters and 6 from its middle, and after three wrong answers stop with nothing sent and nothing changed. If there is a key already, it SHALL first say what a new one does (DS-R635) and ask for a yes. At the end it SHALL read the settings back and say that VAM uses this key, or that it doesn't.
+**DS-R608** WHEN the key is shown THE SYSTEM SHALL say in plain words that this key together with the storage opens every app's data, that without it nobody can open the copies, Squrell included, and that two trusted people should keep it, together with the storage's address, region, bucket, folder and a way to a new storage password, because nothing else knows them when the machine is gone; then ask for its last 6 characters and 6 from its middle, and after three wrong answers stop with nothing sent and nothing changed. If there is a key already, it SHALL first say what a new one does (DS-R635) and ask for a yes. At the end it SHALL read the settings back and say that VAM uses this key, or that it doesn't.
 Proves: vam-cli cli_tests::new_key_asks_for_two_parts_of_the_key; vam-cli cli_tests::a_second_key_asks_first; vam-cli cli_tests::new_key_reads_the_settings_back
 Status: pending
 
 **DS-R609** WHEN the key is confirmed THE SYSTEM SHALL send VAM only the public key and the check code: HMAC-SHA256 with the text of the recovery key (as `age` prints it, upper case, no spaces) as key, over `vam-copies-check-1`. The check code is stored as the secret `copies/check-<first 16 hex of the SHA-256 of the public key>` with the value `<public key>:<hex>`; VAM works this name out itself, and a `PUT` SHALL refuse a key without that secret or with one that names another public key.
 Proves: vam-cli copies_key::tests::the_check_code_has_a_fixed_example (the same example as in vam-storage); node_copies::tests::a_check_code_of_another_key_is_refused; copies-open-with-the-recovery-key-alone
-Unproven: that the hex itself is right. VAM can't check it without the recovery key. Only `new-key` writes it, and DS7's `restore --check` proves it.
+Unproven: that the hex itself is right. VAM can't check it without the recovery key. Only `new-key` and the restore write it, and DS7's `restore --check` proves it.
 Contract: PUT /v1/node/copies, 400
 Status: pending
 
@@ -302,7 +303,7 @@ Status: pending
 Proves: copies::tests::taking_a_reader_away_reaches_the_copy; copies::tests::a_new_publish_replaces_the_files_piece; copies-open-with-the-recovery-key-alone
 Status: pending
 
-**DS-R617** WHEN a person is added, renamed, switched off, or gets another role or password, or an app gets a folder, THE SYSTEM SHALL send a new set list in the next round, with every user except VAM's built-in ones and `seq` one higher; no app list SHALL be stored in a set before a set list that names its folder is confirmed, and each app list names the `seq` of the set list confirmed then.
+**DS-R617** WHEN a person is added, renamed, switched off, or gets another role or password, or an app gets a folder, or `orgSharing` changes, THE SYSTEM SHALL send a new set list in the next round, with every user except VAM's built-in ones (also the rows `marketplace:<id>`) and `seq` one higher; no app list SHALL be stored in a set before a set list that names its folder is confirmed, and each app list names the `seq` of the set list confirmed then.
 Proves: copies::tests::a_new_password_replaces_the_old_one_in_the_copy; copies::tests::people_come_before_apps; copies::tests::a_folder_is_in_the_set_list_before_it_is_used
 Status: pending
 
@@ -341,7 +342,7 @@ Status: pending
 
 ### What is deleted
 
-**DS-R626** WHEN a list is confirmed THE SYSTEM SHALL delete, by name, the pieces it sent for that app, leftovers of cut-off tries included, that neither this list nor an intended one that could still arrive names, old published files too. Once a day, and at a start of vamd, it SHALL list its sets and, in a folder whose list is VAM's last one, delete every file older than 24 hours that no list names, so a piece that a cut-off request stored late goes too.
+**DS-R626** WHEN a list is confirmed THE SYSTEM SHALL delete, by name, the pieces it sent for that app, leftovers of cut-off tries included, that neither this list nor an intended one that could still arrive names, old published files too. Once a day, and at a start of vamd, it SHALL list its sets and, in a folder whose list is VAM's last one, delete every file older than 24 hours that no list names, so a piece that a cut-off request stored late goes too. It SHALL leave the folders of apps that weren't brought back whole alone (DS-R725).
 Proves: copies::tests::only_named_pieces_stay; copies::tests::files_of_an_older_publish_leave_a_quiet_app; copies::tests::a_piece_that_arrives_late_is_removed
 Status: pending
 
@@ -367,9 +368,11 @@ Status: pending
 |---|---|
 | An app's list, replaced | It is the list VAM wrote last (DS-R631), its records are there (DS-R634), and the history went forward (DS-R632) and is whole (DS-R633), or a person deleted the data |
 | An app's pieces | A confirmed list doesn't name them any more (DS-R626), or a person deleted the data or the app |
-| An app's folder | A person deleted the app (or its data, in a set being replaced), or the operator made a new key and the new set has the app (DS-R635) |
+| An app's folder | A person deleted the app (or its data, in a set being replaced), or the operator made a new key and the new set has the app (DS-R635), or the set was restored here, the app came back whole and the new set is complete (DS-R724) |
 | The set's list, replaced | It is the list VAM wrote last, and no person or app is missing without a reason (DS-R634) |
-| The set's list, deleted | The set is being replaced and its last app folder is gone (DS-R635) |
+| The set's list, deleted | The set is being replaced and its last app folder is gone (DS-R635, R724) |
+| The take-over note, written or replaced | This machine was restored from that set (`node_restores`), after the switch, and it is still the note that the restore read, one whose signature doesn't fit, or none (DS-R722) |
+| The take-over note, deleted | Never |
 | The test file | At the end of its test |
 | Anything else in the bucket | Never |
 
@@ -393,17 +396,17 @@ Proves: copies::tests::a_missing_row_never_removes_a_copy; copies::tests::people
 Contract: GET /v1/node/copies, 200
 Status: pending
 
-**DS-R635** WHEN the key was changed in the same place THE SYSTEM SHALL send everything into a new set, and delete an app's folder in the old set only once the new set has a confirmed list for that app that reaches at least the old one's `to`, and the old set list after the last folder. The new rows SHALL take over `seen`, a waiting `removal`, the user ids and any stored problem of the old ones: what DS-R631 to R634 leave alone in the old set isn't written to the new one either, and its old copy stays, which only the old key opens. While the old set has a folder that no row names, or a folder in `apps` of its set list has no row (DS-R645), an app without a row in the old set SHALL get no folder in the new one either, with `records_missing`; `startOver` is the way out, which makes the old set `left`. `olderCopies` SHALL show that set until it is gone. If the place changes or `startOver` is used meanwhile, it becomes `left`.
+**DS-R635** WHEN the key was changed in the same place THE SYSTEM SHALL send everything into a new set, and delete an app's folder in the old set only once the new set has a confirmed list for that app that reaches at least the old one's `to`, and the old set list after the last folder. The new rows SHALL take over `seen`, a waiting `removal`, the user ids and any stored problem of the old ones: what DS-R631 to R634 leave alone in the old set isn't written to the new one either, and its old copy stays, which only the old key opens. While the old set has a folder that no row names, or a folder in `apps` of its set list has no row (DS-R645), an app without a row in the old set SHALL get no folder in the new one either, with `records_missing`; `startOver` is the way out, which makes the old set `left`. `olderCopies` SHALL show that set until it is gone. If the place changes or `startOver` is used meanwhile, it becomes `left`. A set with why `restored` follows DS-R724 and R725 instead, but it becomes `left` in the same way, and also with any new set after a take-over.
 Proves: a-new-recovery-key-replaces-the-copies; copies::tests::a_new_key_never_costs_a_copy (went back, unreadable, lost user rows, `list_changed`); copies::tests::a_new_key_never_hides_a_lost_row
 Contract: GET /v1/node/copies, 200
 Status: pending
 
-**DS-R636** WHEN the place was changed, or `startOver` was used, THE SYSTEM SHALL never touch an older set again, name it in `olderCopies` with how many deleted apps are still in it, those whose `removal` was waiting when it was left included, and have the CLI say, at that `PUT` and in `show`, that it still holds app data, how many deleted apps are among it, and that later deletes don't reach it, so the operator should delete that folder there. The entry SHALL go only when the operator says so (`forgetOlder`), never by time, and these sets SHALL not count in `deletionsWaiting`, `lastCopyAt` or the notice.
+**DS-R636** WHEN the place was changed, or `startOver` was used, THE SYSTEM SHALL never touch an older set again, name it in `olderCopies` with how many deleted apps are still in it, those whose `removal` was waiting when it was left included, and have the CLI say, at that `PUT` and in `show`, that it still holds app data, how many deleted apps are among it, and that later deletes don't reach it, so the operator should delete that folder there. The entry SHALL go only when the operator says so (`forgetOlder`, also for `restored`, which makes that set `left`), never by time, and these sets SHALL not count in `deletionsWaiting`, `lastCopyAt` or the notice.
 Proves: copies::tests::an_old_place_is_left_alone_and_named; copies::tests::a_waiting_delete_is_still_counted_after_a_move; vam-cli cli_tests::copies_show_names_older_copies
 Contract: GET /v1/node/copies, 200; PUT /v1/node/copies, 200
 Status: pending
 
-**DS-R637** WHEN a round starts, and right before each list is replaced and each group of deletes in a set, THE SYSTEM SHALL read the take-over note of that set, and if the signature of any fits, send and delete nothing more in any set, set state `taken_over`, and send the notice of DS-R640 at once with its own text. Only a `PUT` that makes a new set or turns copies off ends this. A note whose signature doesn't fit SHALL be ignored and logged. A note that can't be looked up is a failed round.
+**DS-R637** WHEN a round starts, and right before each list is replaced and each group of deletes in a set, THE SYSTEM SHALL read the take-over note of that set, and if the signature of any fits and its `by` isn't a set in this machine's own `data_copy_sets`, send and delete nothing more in any set, set state `taken_over`, and send the notice of DS-R640 at once with its own text. Only a `PUT` that makes a new set or turns copies off ends this. A note whose signature doesn't fit SHALL be ignored and logged. A note that can't be looked up is a failed round.
 Proves: an-old-machine-stops-copying-after-a-takeover; copies::tests::a_note_that_comes_during_a_round_stops_it; copies::tests::a_note_in_the_set_being_replaced_counts; copies::tests::a_forged_takeover_note_is_ignored
 Contract: GET /v1/node/copies, 200
 Status: pending
@@ -506,9 +509,9 @@ Docs in the same phase: a new page "Copies elsewhere" (setting up, the key, turn
 
 - **DS7 (bringing back)** builds on "On the storage" and the reading half.
   - A restored machine uses a new set. It writes the take-over note into the old one with the check code it makes from the recovery key.
-  - **It must also remove the old set** once its own is complete, app by app as DS-R635, and keep the note as the last file. Otherwise later deletes never reach the old copies.
+  - **It must also remove the old set** once its own is complete, only as DS-R724 and R725 say, and keep the note as the last file. Otherwise later deletes never reach the old copies.
   - Listing `*/list` finds the apps. A folder in `apps` that has no list is reported as missing. One in neither `apps` nor `removedApps` is new and comes back. One in `removedApps` never does.
-  - Several sets can lie in one folder. The newest `writtenAt` whose list opens is the default, and the command shows the others.
+  - Several sets can lie in one folder. The one stored last by the storage's own time whose list opens is the default, and the command shows the others (exceptions in DS-R705).
   - **What the signature can't show:** someone who can write to the storage can put back an older state that fits together, with people who were switched off since. So the restore shows the time of the people list and of each app's newest change, and names every operator and org admin, before it goes on.
   - "Signed" means "by a machine that had the check code". A thief of the machine has it. After a theft or break-in the admin changes the storage password and makes a new recovery key; the docs of this phase say so too.
   - The agent entry has no permissions. Until the agent is installed again, an app's outside actions must be refused.
@@ -540,3 +543,4 @@ Docs in the same phase: a new page "Copies elsewhere" (setting up, the key, turn
 |---|---|---|---|---|---|
 | 2026-12-24 | DS-R635 | approved with the spec | the coordinator, 23:17Z, for Roshan | none | Found in review: a new key must not hide an app whose record was lost |
 | 2026-12-24 | DS-R622, R639, R644, R646 | approved with the spec | asked for by the coordinator, 23:14Z, for Roshan | none | Admins see what isn't in the copies: `versionsNotCopied`, and a plain list in the command and the docs |
+| 2026-12-24 | DS-R600, R604, R608, R609, R617, R626, R630, R635, R636, R637, the route, both lists, two tables | approved with DS7's spec | the coordinator, 23:35Z, for Roshan | none | Found while DS7 and DS8 were specced: a restore needs six more facts and its own rules for the old set, and copies must be able to be turned off without a password. Text in 7-bringing-back.md, "Changes to earlier specs" |

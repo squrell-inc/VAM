@@ -151,7 +151,7 @@ Status: pending
 Proves: data_sets::tests::a_failed_move_leaves_head_and_no_row; app_call::tests::a_press_on_an_app_that_could_not_move_is_refused
 Status: pending
 
-**DS-R214** WHEN vamd runs without its database (`degraded_store`, `bin/vamd.rs`) THE SYSTEM SHALL move nothing, make, change or delete no history, and, if `data-sets/` holds any history, start no machine and say why, because an empty register there does not mean "no data sets".
+**DS-R214** WHEN vamd runs without its database (`degraded_store`, `bin/vamd.rs`) THE SYSTEM SHALL move nothing, make, change or delete no history, and, if `data-sets/` holds any history, start no machine and say why, because an empty register there does not mean "no data sets". With the marker of an unfinished restore, vamd SHALL not run without its database either, but exit (DS7, DS-R703).
 Proves: data_sets::tests::the_fallback_store_moves_and_deletes_nothing; data_sets::tests::the_fallback_store_starts_no_machine_over_moved_data
 Status: pending
 
@@ -465,3 +465,4 @@ Docs in the same phase: `storage/turn-commits.md`, `telemetry/event-catalog.md` 
 |---|---|---|---|---|---|
 | 2026-12-24 | DS-R232, ends table | approved with the spec | chosen by the coordinator, for Roshan to confirm | none | A press that never said "saved" is lost when the app's machine dies, also the app's first one. Today that one is kept. |
 | 2026-12-24 | DS-R214 | approved with the spec | chosen by the coordinator, for Roshan to confirm | none | VAM starts no machines when its database can't be opened and app data was moved. Today it runs on an empty database. |
+| 2026-12-24 | DS-R214 | approved with DS7's spec | the coordinator, for Roshan | none | With an unfinished restore, vamd exits instead of using the stand-in database |
