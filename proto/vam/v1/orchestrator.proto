@@ -252,6 +252,13 @@ message ModelPrices {
   int64 cache_write_long_micro = 5;
 }
 
+// One price that is not per token. The only unit today is `audio_minute`.
+message UnitPrice {
+  string unit = 1;
+  // Micro-USD per unit, above 0.
+  int64 micro = 2;
+}
+
 // One effective model record. No endpoint or secret name: those never leave the host.
 // The bools are `optional` so a false value is printed, not left out.
 message ModelRecord {
@@ -270,10 +277,12 @@ message ModelRecord {
   optional bool supports_structured_output = 10;
   ModelPrices prices = 11;
   optional bool enabled = 12;
-  // True when the record is enabled and the allowlist is empty or names `model_name`.
+  // True when the record is enabled, reads text (a record that lists no input counts as text) and
+  // the allowlist is empty or names `model_name`.
   optional bool allowed = 13;
   // `builtin` or `operator`.
   string source = 14;
+  repeated UnitPrice unit_prices = 15;
 }
 
 message ListModelsResponse {
@@ -364,6 +373,8 @@ message PutNodeModelRequest {
   ModelPrices prices = 10;
   // Absent means enabled.
   optional bool enabled = 11;
+  // PUT replaces the record: left out means none.
+  repeated UnitPrice unit_prices = 12;
 }
 
 message HealthResponse {

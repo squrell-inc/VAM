@@ -13,7 +13,9 @@ use crate::api::error::{json_response, parse_json_body, ApiError};
 use crate::api::{ensure_ready, json_http_response, AppState};
 use crate::error::OrchestratorError;
 use crate::keys::BROKERS_ADMIN_SCOPE;
-use crate::model_records::{DeleteOutcome, ModelRow, OUTPUT_MODALITIES, SOURCE_OPERATOR};
+use crate::model_records::{
+    DeleteOutcome, ModelRow, UnitPrice, OUTPUT_MODALITIES, SOURCE_OPERATOR,
+};
 use crate::model_usage::{parse_query, utc_today, UsageRow};
 use vam_spec::v1::{
     GetNodeModelUsageResponse, ListModelsResponse, ModelPrices, ModelRecord, ModelUsageRow,
@@ -24,10 +26,12 @@ pub fn node_model_route() -> axum::routing::MethodRouter<AppState> {
     put(put_model).delete(delete_model)
 }
 
-/// The record as `GET /v1/models` shows it. `allowed` is true when the record is enabled and
-/// the allowlist is empty or names its `modelName`.
+/// The record as `GET /v1/models` shows it. `allowed` is true when the record is enabled, reads
+/// text (VI-R4) and the allowlist is empty or names its `modelName`.
 fn to_record(row: &ModelRow, allowlist: &[String]) -> ModelRecord {
-    let allowed = row.enabled && (allowlist.is_empty() || allowlist.contains(&row.model_name));
+    let allowed = row.enabled
+        && row.reads("text")
+        && (allowlist.is_empty() || allowlist.contains(&row.model_name));
     ModelRecord {
         id: row.id.clone(),
         provider: row.provider.clone(),
@@ -49,6 +53,14 @@ fn to_record(row: &ModelRow, allowlist: &[String]) -> ModelRecord {
         enabled: Some(row.enabled),
         allowed: Some(allowed),
         source: row.source.clone(),
+        unit_prices: row
+            .unit_prices
+            .iter()
+            .map(|p| vam_spec::v1::UnitPrice {
+                unit: p.unit.clone(),
+                micro: p.micro,
+            })
+            .collect(),
     }
 }
 
@@ -135,6 +147,27 @@ pub async fn list_models(
     Ok(json_http_response(code, json))
 }
 
+/// The PUT body. A `unitPrices` that is not a list of `{unit, micro}` is named in the refusal: the
+/// parser's own message gives only the inner field (VI-R1).
+fn parse_put_model(body: &str) -> Result<PutNodeModelRequest, ApiError> {
+    const PROTO: &str = "vam.v1.PutNodeModelRequest";
+    parse_json_body(PROTO, body).map_err(|mut error: ApiError| {
+        let without = serde_json::from_str::<serde_json::Value>(body)
+            .ok()
+            .and_then(|mut v| {
+                let object = v.as_object_mut()?;
+                object
+                    .remove("unitPrices")
+                    .or_else(|| object.remove("unit_prices"))?;
+                Some(v.to_string())
+            });
+        if without.is_some_and(|b| parse_json_body::<PutNodeModelRequest>(PROTO, &b).is_ok()) {
+            error.message = format!("unitPrices: {}", error.message);
+        }
+        error
+    })
+}
+
 async fn put_model(
     State(state): State<AppState>,
     auth: AuthContext,
@@ -145,7 +178,7 @@ async fn put_model(
     ensure_ready(&state, true)?;
     state.pdp.authorize_model_change(&auth, "PutNodeModel")?;
     let _idempotency = require_idempotency_key(&headers).map_err(ApiError::from)?;
-    let req: PutNodeModelRequest = parse_json_body("vam.v1.PutNodeModelRequest", &body)?;
+    let req = parse_put_model(&body)?;
     let prices = req.prices.unwrap_or_default();
     let row = ModelRow {
         id,
@@ -167,6 +200,14 @@ async fn put_model(
         enabled: req.enabled.unwrap_or(true),
         input_modalities: req.input_modalities,
         output_modalities: req.output_modalities,
+        unit_prices: req
+            .unit_prices
+            .into_iter()
+            .map(|p| UnitPrice {
+                unit: p.unit,
+                micro: p.micro,
+            })
+            .collect(),
     };
     let saved =
         state

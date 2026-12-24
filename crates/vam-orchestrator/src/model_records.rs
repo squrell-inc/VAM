@@ -37,7 +37,16 @@ pub const OUTPUT_MODALITIES: [&str; 5] = ["text", "image", "audio", "video", "em
 pub const MAX_PRICE_MICRO: i64 = 10_000_000_000;
 pub const MAX_RECORDS: usize = 500;
 pub const MAX_TEXT_LEN: usize = 256;
+/// The one unit a [`UnitPrice`] may name: a minute of sound (VI-R1).
+pub const UNIT_AUDIO_MINUTE: &str = "audio_minute";
 const SEED_UPDATED_BY: &str = "vamd";
+
+/// A price that is not per token: micro-USD per `unit` (VI-R1).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct UnitPrice {
+    pub unit: String,
+    pub micro: i64,
+}
 
 /// One stored model record.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,6 +70,7 @@ pub struct ModelRow {
     pub enabled: bool,
     pub input_modalities: Vec<String>,
     pub output_modalities: Vec<String>,
+    pub unit_prices: Vec<UnitPrice>,
 }
 
 impl ModelRow {
@@ -91,11 +101,33 @@ impl ModelRow {
                 vec!["text".to_string()]
             },
             output_modalities: vec!["text".to_string()],
+            unit_prices: Vec::new(),
         }
     }
 
     pub fn makes(&self, modality: &str) -> bool {
         self.output_modalities.iter().any(|m| m == modality)
+    }
+
+    /// True when the record reads `modality`. A record that lists no input reads text.
+    pub fn reads(&self, modality: &str) -> bool {
+        if self.input_modalities.is_empty() {
+            return modality == "text";
+        }
+        self.input_modalities.iter().any(|m| m == modality)
+    }
+
+    /// A chat model reads text and makes text (VI-R4).
+    pub fn can_chat(&self) -> bool {
+        self.reads("text") && self.makes("text")
+    }
+
+    /// The price of `unit` in micro-USD, if the record has one.
+    pub fn unit_price(&self, unit: &str) -> Option<i64> {
+        self.unit_prices
+            .iter()
+            .find(|p| p.unit == unit)
+            .map(|p| p.micro)
     }
 
     /// The catalog entry the shared list carries for this row. Harness-only fields are filled
@@ -169,6 +201,7 @@ impl ModelRow {
             "prices.cacheWriteLongMicro",
             self.price_cache_write_long_micro != other.price_cache_write_long_micro,
         );
+        check("unitPrices", self.unit_prices != other.unit_prices);
         check("enabled", self.enabled != other.enabled);
         changed
     }
@@ -258,6 +291,23 @@ pub fn validate_row(row: &ModelRow, scripted_mocks: bool) -> Result<(), Orchestr
             ));
         }
     }
+    for (index, price) in row.unit_prices.iter().enumerate() {
+        if price.unit != UNIT_AUDIO_MINUTE {
+            return refuse(format!(
+                "unitPrices has unknown unit '{}': use {UNIT_AUDIO_MINUTE}",
+                price.unit
+            ));
+        }
+        if !(1..=MAX_PRICE_MICRO).contains(&price.micro) {
+            return refuse(format!(
+                "unitPrices micro for {UNIT_AUDIO_MINUTE} must be between 1 and {MAX_PRICE_MICRO} \
+                 micro-USD per minute"
+            ));
+        }
+        if row.unit_prices[..index].iter().any(|p| p.unit == price.unit) {
+            return refuse(format!("unitPrices names {} twice", price.unit));
+        }
+    }
     if row.context_window < 0 {
         return refuse("contextWindow must not be negative".into());
     }
@@ -344,7 +394,7 @@ fn provider_defaults(provider: &str) -> Option<(String, String)> {
 const COLUMNS: &str = "id, source, provider, model_name, display_name, endpoint, secret_ref, \
     price_input_micro, price_output_micro, price_cache_read_micro, price_cache_write_micro, \
     context_window, embedding_dimensions, supports_tools, supports_structured_output, enabled, \
-    input_modalities, output_modalities, price_cache_write_long_micro";
+    input_modalities, output_modalities, price_cache_write_long_micro, unit_prices";
 
 fn row_from_sql(row: &rusqlite::Row<'_>) -> rusqlite::Result<ModelRow> {
     let modalities = |idx: usize| -> rusqlite::Result<Vec<String>> {
@@ -371,6 +421,7 @@ fn row_from_sql(row: &rusqlite::Row<'_>) -> rusqlite::Result<ModelRow> {
         input_modalities: modalities(16)?,
         output_modalities: modalities(17)?,
         price_cache_write_long_micro: row.get(18)?,
+        unit_prices: serde_json::from_str(&row.get::<_, String>(19)?).unwrap_or_default(),
     })
 }
 
@@ -409,13 +460,14 @@ fn write_row(
              price_output_micro = excluded.price_output_micro,
              price_cache_read_micro = excluded.price_cache_read_micro,
              price_cache_write_micro = excluded.price_cache_write_micro,
-             price_cache_write_long_micro = excluded.price_cache_write_long_micro,"
+             price_cache_write_long_micro = excluded.price_cache_write_long_micro,
+             unit_prices = excluded.unit_prices,"
         }
     };
     connection.execute(
         &format!(
             "INSERT INTO models ({COLUMNS}, updated_at, updated_by)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)
              ON CONFLICT(id, source) DO UPDATE SET
                 provider = excluded.provider, model_name = excluded.model_name,
                 display_name = excluded.display_name, endpoint = excluded.endpoint,
@@ -449,6 +501,7 @@ fn write_row(
             serde_json::to_string(&row.input_modalities).unwrap_or_else(|_| "[]".into()),
             serde_json::to_string(&row.output_modalities).unwrap_or_else(|_| "[]".into()),
             row.price_cache_write_long_micro,
+            serde_json::to_string(&row.unit_prices).unwrap_or_else(|_| "[]".into()),
             unix_now_secs(),
             updated_by,
         ],
@@ -506,6 +559,12 @@ impl SqliteWorkflowStore {
                 "models",
                 "price_cache_write_long_micro",
                 "INTEGER NOT NULL DEFAULT 0",
+            )?;
+            add_column_if_missing(
+                &connection,
+                "models",
+                "unit_prices",
+                "TEXT NOT NULL DEFAULT '[]'",
             )?;
         }
         self.seed_builtin_models()
@@ -787,6 +846,7 @@ mod tests {
             enabled: true,
             input_modalities: vec!["text".into()],
             output_modalities: vec!["text".into()],
+            unit_prices: Vec::new(),
         }
     }
 
@@ -938,6 +998,126 @@ mod tests {
         assert!(held.iter().all(|r| r.price_cache_write_long_micro == 0));
         let team = store.effective_model("team-haiku").unwrap().unwrap();
         assert_eq!(team.price_input_micro, 800_000);
+    }
+
+    fn minute(micro: i64) -> Vec<UnitPrice> {
+        vec![UnitPrice {
+            unit: UNIT_AUDIO_MINUTE.into(),
+            micro,
+        }]
+    }
+
+    #[test]
+    fn rows_from_before_get_no_unit_prices() {
+        let store = store();
+        store
+            .put_operator_model("operator", operator_row("team-haiku", "team-haiku"), false)
+            .unwrap();
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute("ALTER TABLE models DROP COLUMN unit_prices", [])
+            .unwrap();
+        // The upgrade, and a second start.
+        store.initialize_models().unwrap();
+        store.initialize_models().unwrap();
+        assert!(rows(&store).iter().all(|r| r.unit_prices.is_empty()));
+        let team = store.effective_model("team-haiku").unwrap().unwrap();
+        assert_eq!(team.price_input_micro, 800_000);
+    }
+
+    #[test]
+    fn a_restart_keeps_unit_prices() {
+        let store = store();
+        let mut row = operator_row("team-ears", "team-ears");
+        row.unit_prices = minute(6_402);
+        store.put_operator_model("operator", row, false).unwrap();
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE models SET unit_prices = '[{\"unit\":\"audio_minute\",\"micro\":7}]' \
+                 WHERE source = 'builtin' AND id = 'gpt-4o'",
+                [],
+            )
+            .unwrap();
+        store.initialize_models().unwrap();
+        assert_eq!(builtin_row(&store, "gpt-4o").unit_prices, minute(7));
+        let team = store.effective_model("team-ears").unwrap().unwrap();
+        assert_eq!(team.unit_price(UNIT_AUDIO_MINUTE), Some(6_402));
+    }
+
+    #[test]
+    fn left_out_unit_prices_are_cleared_and_audited() {
+        let mut row = operator_row("team-ears", "team-ears");
+        row.unit_prices = minute(6_402);
+        let request: vam_spec::v1::PutNodeModelRequest = crate::api::error::parse_json_body(
+            "vam.v1.PutNodeModelRequest",
+            r#"{"provider":"anthropic","modelName":"team-ears"}"#,
+        )
+        .unwrap();
+        assert!(request.unit_prices.is_empty());
+        let store = store();
+        let ledger = Arc::new(vam_telemetry::PartitionedAuditLedger::new());
+        store.set_audit_ledger(ledger.clone());
+        store
+            .put_operator_model("alice", row.clone(), false)
+            .unwrap();
+        row.unit_prices.clear();
+        store.put_operator_model("alice", row, false).unwrap();
+        let saved = store.effective_model("team-ears").unwrap().unwrap();
+        assert!(saved.unit_prices.is_empty());
+        let key = vam_telemetry::tenant::TenantContext::partition_key(
+            vam_telemetry::current_tenant_id().as_str(),
+            crate::workflow::IDENTITY_AUDIT_PARTITION,
+        );
+        use sha2::{Digest, Sha256};
+        let expected = serde_json::json!({
+            "action": "put",
+            "id": "team-ears",
+            "source": SOURCE_OPERATOR,
+            "created": false,
+            "overrides": false,
+            "changedFields": ["unitPrices"],
+        });
+        assert_eq!(
+            ledger.read_partition(&key)[1].payload_digest,
+            format!("{:x}", Sha256::digest(expected.to_string().as_bytes()))
+        );
+    }
+
+    #[test]
+    fn a_bad_unit_price_is_refused_by_name() {
+        let refused = |prices: Vec<UnitPrice>| {
+            let mut row = operator_row("team-ears", "team-ears");
+            row.unit_prices = prices;
+            validate_row(&row, false).unwrap_err().to_string()
+        };
+        let unit = |unit: &str| {
+            vec![UnitPrice {
+                unit: unit.into(),
+                micro: 1,
+            }]
+        };
+        let twice = [minute(1), minute(2)].concat();
+        for prices in [
+            unit("image"),
+            unit(""),
+            minute(0),
+            minute(-1),
+            minute(MAX_PRICE_MICRO + 1),
+            twice,
+        ] {
+            let message = refused(prices.clone());
+            assert!(message.contains("unitPrices"), "{prices:?}: {message}");
+        }
+        for micro in [1, MAX_PRICE_MICRO] {
+            let mut row = operator_row("team-ears", "team-ears");
+            row.unit_prices = minute(micro);
+            validate_row(&row, false).unwrap();
+        }
     }
 
     #[test]

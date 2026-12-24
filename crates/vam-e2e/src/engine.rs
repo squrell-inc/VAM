@@ -351,6 +351,8 @@ pub struct Engine {
     pages_published: bool,
     /// A step wrote `/v1/node/sharing`; the teardown puts org sharing back on.
     node_sharing_touched: bool,
+    /// A step wrote `/v1/node/voice`; the teardown turns voice off and clears its models.
+    node_voice_touched: bool,
     /// A scenario named a default gateway; the next scenario puts `vercel` back.
     node_gateway_touched: bool,
     /// The node's document reader was set; the reset clears it with the models.
@@ -404,6 +406,7 @@ impl Engine {
             node_theme_touched: false,
             pages_published: false,
             node_sharing_touched: false,
+            node_voice_touched: false,
             node_gateway_touched: false,
             node_reader_touched: false,
             node_env_applied: std::collections::BTreeMap::new(),
@@ -1150,6 +1153,15 @@ impl Engine {
         }
     }
 
+    /// Puts the voice setting back to never set. Best effort, like the default assistant.
+    fn cleanup_node_voice(&mut self) {
+        if std::mem::take(&mut self.node_voice_touched) {
+            let off =
+                json!({ "enabled": false, "hearModel": "", "hearAs": "recording", "fixModel": "" });
+            let _ = self.api.put("/v1/node/voice", &off);
+        }
+    }
+
     /// Cancels the scenario's runs and ends their sessions. Catalog entries stay: their names are
     /// run-unique and the vamd is throwaway.
     fn cleanup_inner(&mut self) {
@@ -1161,6 +1173,7 @@ impl Engine {
         // be cleared while the connector is installed, and removing its marketplace uninstalls it.
         self.cleanup_connectors();
         self.cleanup_node_primary();
+        self.cleanup_node_voice();
         self.cleanup_node_records();
         self.cleanup_node_theme();
         self.cleanup_pages();
