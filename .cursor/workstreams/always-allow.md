@@ -392,7 +392,7 @@ Must stay green in every wave: `question-waits-for-an-answer-and-resumes`,
 
 **W2: Skip (VAM)**
 
-- [ ] `AA-4.4` **A skip resumes like an answer** (AA-R406, R407, R408, R409, R413). One switch decides it:
+- [x] `AA-4.4` **A skip resumes like an answer** (AA-R406, R407, R408, R409, R413). One switch decides it:
   `hitl_resume_kind`, `crates/vam-orchestrator/src/api/mod.rs:4607`. Kind `question` with `REJECTED` goes the answer
   way; `change_proposal` with `REJECTED` stays a refusal, so do not reuse `is_answer_kind` (it covers both).
   `api/question.rs:46` `answer_resume_inputs` builds the R406 result instead of reading a stored answer. The guest needs
@@ -401,17 +401,17 @@ Must stay green in every wave: `question-waits-for-an-answer-and-resumes`,
   Tests: `a_skip_resumes_like_an_answer` (both ask cards), `every_client_skips_the_same_way`, `only_a_press_is_a_skip`,
   `a_skip_needs_nothing_new_in_the_guest`; existing `declining_answers_the_user_declined_to_answer` and
   `a_denied_resume_keeps_the_conversation_and_answers_the_real_call` stay.
-- [ ] `AA-4.5` **A gate and a skip together** (AA-R412). `crates/vam-orchestrator/src/api/resume_decisions.rs`:
+- [x] `AA-4.5` **A gate and a skip together** (AA-R412). `crates/vam-orchestrator/src/api/resume_decisions.rs`:
   `describe` question arm :226-236 says "skipped"; `attach_note` :~255 must send a skipped question to
   `hitl_decisions_note`, not `hitl_denied_note` (that key would bring the stop message back). Test
   `a_skip_and_a_gate_are_one_resume`; pattern in `workflow.rs:7942`.
-- [ ] `AA-4.6` **Not asked again** (AA-R410). `gate_ask_user`, `crates/vam-orchestrator/src/security.rs:2787`: after
+- [x] `AA-4.6` **Not asked again** (AA-R410). `gate_ask_user`, `crates/vam-orchestrator/src/security.rs:2787`: after
   `plan_ask_user`, before parking. Read the run's `question` rows in a new small module (for example
   `question_skips.rs`), not in `workflow.rs`. Rows in order of decision: `REJECTED` adds one, `SUBMITTED` resets, `EXPIRED`
   and `CANCELLED` do not count. Compare `data.question`, never the approval message (mismatch 3).
   The refusal reaches the agent without "denied by security policy" in front (mismatch 1; `denied_observation`,
   `crates/vam-runtime/src/agent.rs:3428`). Test `three_skips_in_a_row_end_the_questions`.
-- [ ] `AA-4.7` **One more try at a playbook finish** (AA-R411). `crates/vam-runtime/src/agent.rs`: finish checks at
+- [x] `AA-4.7` **One more try at a playbook finish** (AA-R411). `crates/vam-runtime/src/agent.rs`: finish checks at
   :1176-1230 (`task_complete`) and :2008-2060 (text reply), `FinishReport` :~2497, `decide_playbook_finish` :~2520,
   `parse_finish_report` :~2663. The host already returns `missing_steps` (`host_tools.rs:1885`) [V]; the guest must read
   it. State comes from the messages, so it survives a pause: a skip result, then a later "Playbook finish is incomplete"
@@ -419,7 +419,7 @@ Must stay green in every wave: `question-waits-for-an-answer-and-resumes`,
   missing steps count; an open gate or a schema error stays as today [I]. Move
   `a_denied_call_ends_a_playbook_run_at_the_first_incomplete_finish` (:8972) to a denied tool.
   Test `a_skip_gets_one_more_try_at_the_playbook`, also with a gate pause in between.
-- [ ] `AA-4.8` **Docs and help** (AA-R424). `docs/api/openapi.yaml` :6338, :10074, :10147, :10152;
+- [x] `AA-4.8` **Docs and help** (AA-R424). `docs/api/openapi.yaml` :6338, :10074, :10147, :10152;
   `docs/src/content/docs/runtime/jig.md` :83, :129-151; `runtime/inbox-outbox.md` :74-98; `orchestrator/notifications.md`;
   `hosted/notify.md:76`; `sdk/typescript/README.md` :18, :40; `crates/vam-cli/src/cmd/run.rs` :149-161. Regenerate
   `sdk/typescript/src/generated/openapi.d.ts` with `npm run gen`.

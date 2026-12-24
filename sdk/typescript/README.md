@@ -38,6 +38,8 @@ await quiet.startRun({ spaceId, prompt, surface: { show: ["markdown"] } });
 ```
 
 Approvals go to the App owner. An App key cannot answer one, so `decide` takes the owner's token.
+On a question the agent asked, `decide` with "reject" skips it: the run goes on without an answer.
+`decide` only approves or rejects, so it cannot pick an option or send your own words.
 
 The types come from `docs/api/openapi.yaml` (`npm run gen`); CI fails when they are stale.
 Needs Node 22.18 or later. Develop with `npm ci && npm test`.

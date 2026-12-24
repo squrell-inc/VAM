@@ -126,24 +126,24 @@ Contract: tool result `{"skipped": true, "note": "The person skipped this questi
 Do not ask it again. Carry on with the parts that do not need it. If a step can't be undone or needed
 their OK, do not do it. For a small detail, use a sensible default. In your final answer, say what you
 left out or assumed."}`
-Status: pending
+Status: met
 
 **AA-R407** WHEN any client sends decision 2 on a question (the app, an older app's "Decline to answer",
 `vam run answer --decline`, the SDK's `decide` with "reject") THE SYSTEM SHALL treat it as a Skip, record
 it as today (decision `REJECTED` on the approval and the receipt, with who and where) and not pass the
 automatic reason to the agent. The record can't tell a Skip from an older "Decline to answer"; that is accepted.
 Proves: unit tests `every_client_skips_the_same_way`, `declining_answers_the_user_declined_to_answer` (existing)
-Status: pending
+Status: met
 
 **AA-R408** WHEN a question expires, or the person stops the run, THE SYSTEM SHALL end the run as today
 and never treat it as a Skip; a Skip sent after that is refused.
 Proves: unit test `only_a_press_is_a_skip` (expired: decision `EXPIRED`, run failed; stopped: run cancelled; both: no resume)
-Status: pending
+Status: met
 
 **AA-R409** WHEN a tool call is denied or an agent's proposed change is turned down THE SYSTEM SHALL
 tell the agent to wrap up, as today.
 Proves: a-denied-delegation-starts-nothing, a-request-needing-a-missing-tool-proposes-the-change (both existing); unit test `a_denied_resume_keeps_the_conversation_and_answers_the_real_call` (existing)
-Status: pending
+Status: met
 
 **AA-R410** WHEN an agent asks a question the person already skipped in that run (same `question` text,
 ignoring case and outer spaces), or asks any question after three skips in a row, THE SYSTEM SHALL open
@@ -152,7 +152,7 @@ from the run's saved questions, so a pause or restart changes nothing.
 (Decision 2)
 Proves: a-skipped-question-is-not-asked-again (new); unit test `three_skips_in_a_row_end_the_questions`
 Contract: refused tool result `The person skipped this. Do not ask again in this run; carry on without it.`
-Status: pending
+Status: met
 
 **AA-R411** WHEN a playbook run whose question was skipped tries to finish with steps missing THE SYSTEM
 SHALL send it back once, naming the steps, and at the next finish end the run as failed and name them,
@@ -160,18 +160,18 @@ unless fewer steps are missing than the last time. (Decision 3)
 Proves: rejected-question-ends-the-run-within-three-turns (changed); unit test `a_skip_gets_one_more_try_at_the_playbook`
 (also with a gate pause between the skip and the finish)
 Contract: the earlier try is read from the conversation saved with the run; the turn limit still holds
-Status: pending
+Status: met
 
 **AA-R412** WHEN a gate and a question are decided together and the question is skipped THE SYSTEM SHALL
 resume the run once and tell the agent both; every note about a skipped question says "skipped", never
 "turned down" or "denied", and none tells the agent to stop.
 Proves: unit test `a_skip_and_a_gate_are_one_resume` (either one first, and a late Skip)
-Status: pending
+Status: met
 
 **AA-R413** WHEN a run that paused on a question before the upgrade is skipped after it THE SYSTEM SHALL
 carry on as in AA-R406, also when the run keeps its older guest image.
 Proves: unit test `a_skip_needs_nothing_new_in_the_guest` (the resume uses only `hitl_resume` and `hitl_answer`, never `hitl_denied`). No scenario: the test node has one image only
-Status: pending
+Status: met
 
 ### Slack (VAM)
 
@@ -244,7 +244,7 @@ Status: pending
 decision 2 on a question in `docs/api/openapi.yaml`, the Jig, inbox/outbox and notifications pages, the
 SDK README and the help of `vam run answer --decline`.
 Proves: Unproven (docs text; the docs CI check covers the build and links)
-Status: pending
+Status: met
 
 ## Scenarios
 

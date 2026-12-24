@@ -73,7 +73,7 @@ What each kind shows:
 | Record | In Slack |
 |---|---|
 | Tool approval | Approve and Deny, plus the tool name. |
-| Question | The question as agent text and a form with Send; choices become a select. |
+| Question | The question as agent text and a form with Send; `choices` and `options` become a select. Own words and Skip are in the app. |
 | Gate with options | One button per option. |
 | Gate with a response schema that renders natively | The generated form and Submit. |
 | Gate that asks for a file, or any jig that does not render natively | Title, body and "Open in VAM" only. No fields and no buttons. A form submit is offered only when its form is drawn. |

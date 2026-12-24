@@ -74,6 +74,10 @@ Two trust tiers apply, as in the [run receipt](/security/run-receipt/). The row 
 
 `approval.pending`, `question.asked`, `gate.opened`, `access.requested` and `change.requested` are the **decision kinds**. A `reauth` park (a run waiting for a connection, not for a decision) writes none; it gets `connection.needs_reauth` instead. Its JSON carries a `denial` (`CONNECTOR_NOT_CONNECTED`, fix `CONNECT_CONNECTOR`, who `SELF`); see [Denials and fixes](/orchestrator/denials/).
 
+A `question.asked` row ends when the question is answered or skipped. To answer, send decision
+`SUBMITTED`; a question with options also takes your own words. To skip, send `REJECTED`: the run
+goes on without the answer (see [Skip](/runtime/jig/#skip)).
+
 A fix asked from a refusal's card is a `change.requested` row with `source: "denial"`; the recipient decides it in the change-requests queue like any proposal. The title and body come from host templates and hold no text from the agent.
 
 `run.finished` is not written for every run. A chat turn that succeeds without waiting leaves none. A run gets one when any of these holds:
