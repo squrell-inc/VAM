@@ -1,0 +1,44 @@
+# Proves: ET-R5
+id: an-empty-memory-search-says-it-covers-this-conversation-only
+title: An empty memory search says it covers this conversation only
+description: >
+  One thread saves a note with a rare word and reads it back; a memory search in the same thread finds
+  it. A new thread then searches for the same word: the result is empty and says it covers this
+  conversation only, not other threads.
+tags: [chat, context]
+needs: process
+given:
+  - org-admin
+  - agent-with-builtins-and-memory
+when:
+  - chat: { text: "e2e-step:save Save the note and read it" }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:find Search for the reading", thread: continue }
+  - expect: { run: succeeded }
+  # Control: without a hit here, a broken recall would give the empty answer below too.
+  - expect: { thread: { role: tool, contains: '"call":' } }
+  - chat: { text: "e2e-step:other Search for the reading", thread: new }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: '"results":[]' } }
+then:
+  - expect: { thread: { role: tool, contains: '{"results":[],"note":"Covers this conversation only, not other threads."}' } }
+guards:
+  - vam:crates/vam-runtime/src/memory.rs
+  - vam:crates/vam-orchestrator/src/memory_tool.rs
+mock:
+  - when: { step: save, toolName: read_file }
+    reply: { text: Saved. }
+  - when: { step: save, toolName: write_file }
+    reply: { toolCall: { name: read_file, args: { path: note.txt } } }
+  - when: { step: save }
+    reply: { toolCall: { name: write_file, args: { path: note.txt, content: "The vermilionquay reading is 4471." } } }
+  - when: { step: find, toolName: memory }
+    reply: { text: Searched. }
+  - when: { step: find }
+    reply: { toolCall: { name: memory, args: { kind: run, query: vermilionquay } } }
+  - when: { step: other, toolName: memory }
+    reply: { text: Searched. }
+  - when: { step: other }
+    reply: { toolCall: { name: memory, args: { kind: run, query: vermilionquay } } }
+status: pending
+expectFail: { step: then.0, class: product }

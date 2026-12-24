@@ -3,7 +3,7 @@
 ```yaml
 status: active
 slug: read-threads
-current_phase: ET1 (breakdown drafted, awaiting approval)
+current_phase: ET1 (building)
 branch: feat/read-threads
 design_docs:
   - design/read-threads.md                          # approved 2026-12-24
@@ -111,7 +111,7 @@ query that does find something. No `lane=yes`: no VM code changes, the process g
 release PR runs the lane anyway. At most two fix cycles; one read-only spec reviewer, Sonnet low. The text reaches
 agents only with a rebuilt guest image; vamd needs no change.
 
-#### Open questions (defaults)
+#### Open questions (answered: Roshan approved the plan with the heading, 2026-12-24; 2 and 3 take their defaults)
 
 1. Heading: a bare paragraph would read as part of the section above it. Default: **put `## Other threads`
    above the ET-R1 text**, which itself stays exact. The alternative is no heading.
@@ -123,3 +123,4 @@ agents only with a rebuilt guest image; vamd needs no change.
 | Date | What | Scoreboard |
 |---|---|---|
 | 2026-12-24 | Design and ET1 spec approved (Roshan); ET1 breakdown drafted | 0/2 scenarios |
+| 2026-12-24 | Breakdown approved by Roshan (decision card, with the `## Other threads` heading) | 0/2 scenarios |
