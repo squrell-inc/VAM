@@ -251,6 +251,75 @@ mod action_names {
     }
 }
 
+/// UA-R8 (agent-apps): rows come from an agent, never from the page.
+mod list_inputs {
+    use super::*;
+
+    fn manifest(required: bool) -> Value {
+        json!({ "format": "blocks/1", "actions": {
+            "add_many": { "input": {
+                "note": { "type": "string" },
+                "rows": { "type": "list", "required": required,
+                    "fields": { "item": { "type": "string" } } }
+            } },
+            "add": { "input": { "item": { "type": "string" } } }
+        } })
+    }
+
+    fn page(action: &str) -> String {
+        format!(
+            "root = Page(\"T\", [Button(\"Add\", \"add\", values: {{item: \"a\"}}), {action}])\n"
+        )
+    }
+
+    #[test]
+    fn a_field_or_value_for_a_list_is_refused() {
+        for action in [
+            r#"Form("add_many", [Input("rows", "Rows")])"#,
+            r#"Button("Go", "add_many", values: {rows: "a"})"#,
+            r#"Button("Go", "add_many", values: {rows: data.items})"#,
+            r#"Form("add_many", [Input("note", "Note")], values: {rows: "a"})"#,
+        ] {
+            let r = app(&page(action), &manifest(false));
+            assert_code(&r, "field_type");
+            let i = issue(&r, "field_type");
+            assert!(
+                i.message.contains("only an agent can send rows"),
+                "{}",
+                i.message
+            );
+        }
+    }
+
+    #[test]
+    fn a_page_cannot_use_an_action_whose_list_is_required() {
+        let action = r#"Button("Go", "add_many", values: {note: "a"})"#;
+        let r = app(&page(action), &manifest(true));
+        assert_code(&r, "missing_field");
+        let i = issue(&r, "missing_field");
+        assert!(
+            i.message.contains("only an agent can send rows"),
+            "{}",
+            i.message
+        );
+        assert_ok(&app(&page(action), &manifest(false)));
+    }
+
+    #[test]
+    fn an_action_with_a_list_gets_no_unused_warning() {
+        for required in [true, false] {
+            let r = app(&page(r#"Text("x")"#), &manifest(required));
+            assert_ok(&r);
+            assert!(!warning_codes(&r).contains(&"unused_action"));
+        }
+        // One without a list still does.
+        let mut m = manifest(false);
+        m["actions"]["other"] = json!({ "input": {} });
+        let r = app(&page(r#"Text("x")"#), &m);
+        assert!(warning_codes(&r).contains(&"unused_action"));
+    }
+}
+
 /// BK-R56
 mod action_fields {
     use super::*;

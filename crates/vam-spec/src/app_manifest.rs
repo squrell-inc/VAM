@@ -9,6 +9,8 @@
 
 use serde_json::{Map, Value};
 
+use crate::app_input::MAX_LIST_ROWS;
+
 pub const MANIFEST_FILE: &str = "page.json";
 pub const FORMAT: &str = "blocks/1";
 pub const MAX_ACTIONS: usize = 32;
@@ -84,6 +86,22 @@ pub struct AppManifest {
     pub print_css: Result<Option<String>, ManifestError>,
     pub has_schema: bool,
     pub value: Value,
+}
+
+impl AppManifest {
+    /// Whether an agent must ask the person before it presses `action` (UA-R6).
+    pub fn asks_first(&self, action: &str) -> bool {
+        self.value
+            .get("actions")
+            .and_then(|a| a.get(action))
+            .is_none_or(asks_first)
+    }
+}
+
+/// Whether an entry of `actions` asks the person first: only `askFirst` false means free, and
+/// anything else, a missing mark of an older app included, means ask (UA-R6).
+pub fn asks_first(action: &Value) -> bool {
+    action.get("askFirst") != Some(&Value::Bool(false))
 }
 
 /// A relative path inside the app folder, normalised (`a/./b` to `a/b`, no `..`, no leading `/`,
@@ -185,12 +203,26 @@ fn check_input(action: &str, input: &Value) -> Result<(), ManifestError> {
     check_fields(
         format!("/actions/{}/input", pointer_segment(action)),
         input,
-        "input",
+        FieldsOf::Input,
     )
 }
 
-/// One field map (an action's `input`, an effect's `values`) at JSON pointer `base`.
-fn check_fields(base: String, input: &Value, what: &str) -> Result<(), ManifestError> {
+/// Whose field map is checked. Only an action's `input` may hold a `list` (UA-R7).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FieldsOf {
+    Input,
+    Row,
+    EffectValues,
+}
+
+/// One field map (an action's `input`, a list's `fields`, an effect's `values`) at JSON pointer
+/// `base`.
+fn check_fields(base: String, input: &Value, of: FieldsOf) -> Result<(), ManifestError> {
+    let what = match of {
+        FieldsOf::Input => "input",
+        FieldsOf::Row => "fields",
+        FieldsOf::EffectValues => "values",
+    };
     let Some(fields) = input.as_object() else {
         return Err(invalid(base, format!("{what} must be a map of fields")));
     };
@@ -205,8 +237,21 @@ fn check_fields(base: String, input: &Value, what: &str) -> Result<(), ManifestE
         let Some(def) = def.as_object() else {
             return Err(invalid(at, "a field is a map with a type"));
         };
-        let ty = match def.get("type").and_then(Value::as_str) {
-            Some(t @ ("string" | "number" | "integer" | "boolean" | "date")) => t,
+        let ty = match (def.get("type").and_then(Value::as_str), of) {
+            (Some(t @ ("string" | "number" | "integer" | "boolean" | "date")), _) => t,
+            (Some("list"), FieldsOf::Input) => "list",
+            (Some("list"), FieldsOf::Row) => {
+                return Err(invalid(
+                    format!("{at}/type"),
+                    "a list cannot hold another list",
+                ))
+            }
+            (_, FieldsOf::Input) => {
+                return Err(invalid(
+                    format!("{at}/type"),
+                    "type must be string, number, integer, boolean, date or list",
+                ))
+            }
             _ => {
                 return Err(invalid(
                     format!("{at}/type"),
@@ -221,6 +266,10 @@ fn check_fields(base: String, input: &Value, what: &str) -> Result<(), ManifestE
                     "required must be true or false",
                 ));
             }
+        }
+        if ty == "list" {
+            check_list(&at, def)?;
+            continue;
         }
         if let Some(m) = def.get("maxLength") {
             match m.as_u64() {
@@ -276,6 +325,39 @@ fn check_fields(base: String, input: &Value, what: &str) -> Result<(), ManifestE
         }
     }
     Ok(())
+}
+
+/// The rules of a `list` value (UA-R7): its rows' `fields`, and `maxItems` rows at most.
+fn check_list(at: &str, def: &Map<String, Value>) -> Result<(), ManifestError> {
+    for key in ["min", "max", "enum", "maxLength"] {
+        if def.contains_key(key) {
+            return Err(invalid(
+                format!("{at}/{key}"),
+                format!("{key} is not for type list; set it on a value in fields"),
+            ));
+        }
+    }
+    if let Some(n) = def.get("maxItems") {
+        if !n
+            .as_u64()
+            .is_some_and(|n| (1..=MAX_LIST_ROWS as u64).contains(&n))
+        {
+            return Err(invalid(
+                format!("{at}/maxItems"),
+                format!("maxItems must be an integer from 1 to {MAX_LIST_ROWS}"),
+            ));
+        }
+    }
+    let base = format!("{at}/fields");
+    match def.get("fields") {
+        Some(fields) if fields.as_object().is_some_and(|f| !f.is_empty()) => {
+            check_fields(base, fields, FieldsOf::Row)
+        }
+        _ => Err(invalid(
+            base,
+            format!("a list needs fields, a map of 1 to {MAX_FIELDS} fields for one row"),
+        )),
+    }
 }
 
 /// `printCss` (CO-R205): a `.css` file of the app folder, outside the data folder.
@@ -479,7 +561,7 @@ fn check_effects(
             None | Some(Value::Null) => Value::Object(Map::new()),
             Some(v) => v.clone(),
         };
-        check_fields(format!("{at}/values"), &values, "values")?;
+        check_fields(format!("{at}/values"), &values, FieldsOf::EffectValues)?;
         let declared = values.as_object().cloned().unwrap_or_default();
         match def.get("args") {
             None | Some(Value::Null) => {}
@@ -810,5 +892,110 @@ mod tests {
         assert_eq!(pointer_of(&m), "/effects/add");
         m["effects"] = json!([]);
         assert_eq!(pointer_of(&m), "/effects");
+    }
+
+    fn with_list(list: Value) -> Value {
+        let mut m = good();
+        m["actions"]["add"]["input"]["rows"] = list;
+        m
+    }
+
+    /// UA-R7.
+    #[test]
+    fn each_list_rule_names_its_json_pointer() {
+        let fields = json!({ "item": { "type": "string", "required": true, "maxLength": 80 },
+            "amount": { "type": "number", "min": 0, "max": 9 },
+            "kind": { "type": "string", "enum": ["a", "b"] } });
+        let list = |edit: &dyn Fn(&mut Value)| {
+            let mut l = json!({ "type": "list", "fields": fields });
+            edit(&mut l);
+            with_list(l)
+        };
+        assert!(validate(&list(&|_| {})).is_ok());
+        assert!(validate(&list(&|l| l["required"] = json!(true))).is_ok());
+        for n in [1, 200] {
+            assert!(validate(&list(&|l| l["maxItems"] = json!(n))).is_ok());
+        }
+        let at = "/actions/add/input/rows";
+        for n in [
+            json!(0),
+            json!(201),
+            json!(-1),
+            json!(1.5),
+            json!("5"),
+            json!(null),
+        ] {
+            let m = list(&|l| l["maxItems"] = n.clone());
+            assert_eq!(pointer_of(&m), format!("{at}/maxItems"), "{n}");
+        }
+        for f in [json!(null), json!({}), json!([]), json!("x")] {
+            let m = list(&|l| l["fields"] = f.clone());
+            assert_eq!(pointer_of(&m), format!("{at}/fields"), "{f}");
+        }
+        assert_eq!(
+            pointer_of(&with_list(json!({ "type": "list" }))),
+            format!("{at}/fields")
+        );
+        let wide = |n: usize| {
+            let f: Map<String, Value> = (0..n)
+                .map(|i| (format!("f{i}"), json!({ "type": "string" })))
+                .collect();
+            list(&|l| l["fields"] = Value::Object(f.clone()))
+        };
+        assert!(validate(&wide(32)).is_ok());
+        assert_eq!(pointer_of(&wide(33)), format!("{at}/fields"));
+        for (key, v) in [
+            ("min", json!(1)),
+            ("max", json!(1)),
+            ("enum", json!(["a"])),
+            ("maxLength", json!(5)),
+        ] {
+            let m = list(&|l| l[key] = v.clone());
+            assert_eq!(pointer_of(&m), format!("{at}/{key}"));
+        }
+        assert_eq!(
+            pointer_of(&list(&|l| l["required"] = json!("yes"))),
+            format!("{at}/required")
+        );
+        // A list inside a list, and the plain rules inside a row.
+        assert_eq!(
+            pointer_of(&list(&|l| l["fields"]["sub"] =
+                json!({ "type": "list", "fields": { "a": { "type": "string" } } }))),
+            format!("{at}/fields/sub/type")
+        );
+        assert_eq!(
+            pointer_of(&list(&|l| l["fields"]["item"]["min"] = json!(1))),
+            format!("{at}/fields/item/min")
+        );
+        // Not in `effects`.
+        let mut e = good_effect();
+        e["values"]["rows"] = json!({ "type": "list", "fields": fields });
+        assert_eq!(
+            pointer_of(&with_effect(e)),
+            "/effects/mark_done/values/rows/type"
+        );
+    }
+
+    /// UA-R6: an app published before the marks existed is still a valid manifest, and only
+    /// `askFirst` false is free.
+    #[test]
+    fn a_mark_is_read_as_free_or_ask_and_never_breaks_the_manifest() {
+        for (mark, asks) in [
+            (Some(json!(false)), false),
+            (Some(json!(true)), true),
+            (Some(json!(null)), true),
+            (Some(json!("false")), true),
+            (Some(json!(0)), true),
+            (None, true),
+        ] {
+            let mut m = good();
+            m["actions"]["add"]["description"] = json!("two\nlines");
+            if let Some(mark) = &mark {
+                m["actions"]["add"]["askFirst"] = mark.clone();
+            }
+            let parsed = validate(&m).unwrap();
+            assert_eq!(parsed.asks_first("add"), asks, "{mark:?}");
+        }
+        assert!(validate(&good()).unwrap().asks_first("no_such_action"));
     }
 }
