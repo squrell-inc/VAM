@@ -57,5 +57,6 @@ mock:
     reply: { toolCall: { name: write_file, args: { path: four.txt, content: e2e } } }
   - when: { step: fl4 }
     reply: { text: done }
+# when.6 cannot pass as written: the run waits on its next card, so two.txt is not committed yet.
 status: pending
-expectFail: { step: when.1, class: product }
+expectFail: { step: when.6, class: harness }

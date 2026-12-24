@@ -42,5 +42,6 @@ mock:
     reply: { toolCall: { name: write_file, args: { path: one.txt, content: e2e } } }
   - when: { step: ow1 }
     reply: { text: done }
+# when.2 cannot pass as written: a listed approval holds its id at `approvals.0.claims.requestId.urn`.
 status: pending
-expectFail: { step: when.1, class: product }
+expectFail: { step: when.2, class: product }

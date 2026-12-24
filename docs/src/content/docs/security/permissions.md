@@ -4,7 +4,7 @@ description: How tool and internet rules are stored, resolved and enforced, and 
 status: shipped
 proves:
   - always-allow-and-always-deny-are-remembered
-  - released-agent-approvals-are-once-only
+  - always-allow-on-a-released-agent-stops-the-asking
   - injected-text-cannot-start-a-playbook
   - crates/vam-orchestrator/tests/permissions_api_tests.rs
   - crates/vam-orchestrator/tests/member_draft_agents_tests.rs
@@ -57,8 +57,8 @@ and per outbound host, and enforces that decision. The guest cannot change them.
 ## Approvals
 
 When a tool asks, the run waits for a person. "Always allow" and "always deny" are remembered
-(`always-allow-and-always-deny-are-remembered`). A released agent's approvals are once only
-(`released-agent-approvals-are-once-only`).
+(`always-allow-and-always-deny-are-remembered`). On a released agent the choice is kept for the
+workspace (`always-allow-on-a-released-agent-stops-the-asking`).
 
 ## Cedar and the legacy path
 

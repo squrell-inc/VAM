@@ -8,7 +8,7 @@ given:
   - agent-with-guarded-write-and-delete
 when:
   - chat: { text: "e2e-step:mw Write note", as: member }
-  - expect: { approval: pending, tool: write_file, fields: { lockedReason: { contains: "once only" } } }
+  - expect: { approval: pending, tool: write_file, fields: { alwaysOffered: true, lockedReason: { absent: true } } }
   - approve: latest
   - expect: { run: succeeded }
   - expect: { file: { path: note.txt, present: true } }

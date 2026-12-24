@@ -43,5 +43,4 @@ mock:
     reply: { toolCall: { name: write_file, args: { path: three.txt, content: e2e } } }
   - when: { step: aa3 }
     reply: { text: done }
-status: pending
-expectFail: { step: when.1, class: product }
+status: active

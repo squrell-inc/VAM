@@ -3,7 +3,7 @@
 //! This is a security boundary: a wrong "allow" runs a tool without asking. A saved choice answers
 //! only a plain ask, one that comes from the agent's own rule or default and nothing else, in a run
 //! whose words were checked. It skips none of the checks that follow the policy, and whatever
-//! cannot be told asks.
+//! cannot be told asks. A card offers "Always" under the same conditions.
 
 use rusqlite::{params, Connection, OptionalExtension};
 use vam_security::{
@@ -222,12 +222,38 @@ pub(crate) fn saved_deny_text() -> String {
     crate::denials::host_text(crate::denials::Text::SavedDeny, "", "")
 }
 
-/// Whether a run that is clear has nowhere to keep a choice.
-pub(crate) fn has_no_choice_workspace(store: &SqliteWorkflowStore, whose: &Verdict) -> bool {
+/// Whether a run that is clear has nowhere to keep a choice for a card of `run_id`: a press
+/// must save it in the workspace that the run reads choices from.
+pub(crate) fn has_no_choice_workspace(
+    store: &SqliteWorkflowStore,
+    whose: &Verdict,
+    run_id: &str,
+) -> bool {
     match whose {
-        Verdict::Clear(clear) => !matches!(choice_workspace(store, clear.run_id()), Ok(Some(_))),
+        Verdict::Clear(clear) => [clear.run_id(), run_id].into_iter().any(|run| {
+            !matches!(choice_workspace(store, run), Ok(Some(home)) if home == clear.workspace())
+        }),
         _ => false,
     }
+}
+
+/// Whether the card of an ask offers "Always". Each condition refuses on its own. The caller
+/// asks only for a card that still has the released text.
+pub(crate) fn offers_always(ask: Ask, step_id: &str, whose: &Verdict, no_workspace: bool) -> bool {
+    // Only the agent's own rule or default asks.
+    if ask != Ask::Plain {
+        return false;
+    }
+    // A page button's call is not judged by the run it sits in.
+    if step_id == OUTSIDE_ACTION_STEP {
+        return false;
+    }
+    // The words driving the run are the owner's.
+    if !matches!(whose, Verdict::Clear(_)) {
+        return false;
+    }
+    // There is somewhere the owner can list and reset the choice.
+    !no_workspace
 }
 
 /// Why a released card asks every time; `None` keeps the released text. A lasting cause is said
@@ -317,7 +343,6 @@ impl Grant {
 
 /// An "Always deny" that keeps the choice already saved is newer than any unused pass made over
 /// it, so those passes no longer override it.
-#[allow(dead_code, reason = "the Always deny press calls this")]
 pub(crate) fn revoke_passes(
     connection: &Connection,
     choice_id: &str,
@@ -330,4 +355,4 @@ pub(crate) fn revoke_passes(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

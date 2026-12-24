@@ -12,7 +12,7 @@ proves:
   - gate-offers-its-options-and-stop-ends-the-run
   - approval-suspends-and-resumes
   - always-allow-and-always-deny-are-remembered
-  - released-agent-approvals-are-once-only
+  - always-allow-on-a-released-agent-stops-the-asking
   - parked-approval-survives-a-restart
   - a-parked-run-resumes-on-its-own-machine
   - a-parked-run-falls-back-when-its-snapshot-is-gone
@@ -114,7 +114,7 @@ disagrees with `remember` is refused. The commands and the two-pass model are on
 |---|---|
 | The call waits, then runs once approved | `approval-suspends-and-resumes` |
 | Always allow and always deny are remembered | `always-allow-and-always-deny-are-remembered` |
-| A released agent's approvals are once-only | `released-agent-approvals-are-once-only` |
+| On a released agent, always allow holds for the workspace | `always-allow-on-a-released-agent-stops-the-asking` |
 | A question waits for an answer and refuses one that breaks its schema | `question-waits-for-an-answer-and-resumes` |
 
 ## Timeout

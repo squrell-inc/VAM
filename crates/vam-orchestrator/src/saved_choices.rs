@@ -76,6 +76,62 @@ macro_rules! own_choices {
 /// The audit event of one reset.
 const RESET_EVENT: &str = "vam.v1.permission.choice_reset";
 
+/// Saves what the person chose, in the deciding transaction. The same choice again changes
+/// nothing. The other one replaces it under a new id, so passes made over the old one no longer
+/// count. An "Always deny" also takes over any unused pass made over the deny it keeps.
+///
+/// Writes only where `owner` can list and reset the choice: a main workspace of their own that
+/// belongs to an agent. Anywhere else is [`OrchestratorError::NotFound`] and nothing changes.
+pub(crate) fn save_choice_tx(
+    connection: &Connection,
+    owner: &str,
+    workspace: &str,
+    target: &str,
+    decision: Decision,
+    approval_id: &str,
+) -> Result<(), OrchestratorError> {
+    let listable = connection
+        .query_row(
+            "SELECT 1 FROM spaces WHERE space_id = ?1 AND owner_user_id = ?2 \
+             AND agent_urn IS NOT NULL AND hidden_for_job IS NULL",
+            params![workspace, owner],
+            |_| Ok(()),
+        )
+        .optional()?;
+    if listable.is_none() {
+        return Err(OrchestratorError::NotFound(
+            "no workspace of yours to keep this choice in".into(),
+        ));
+    }
+    connection.execute(
+        "INSERT INTO tool_choices \
+         (choice_id, space_id, run_id, target, decision, created_at, approval_id) \
+         VALUES (?1, ?2, '', ?3, ?4, ?5, ?6) \
+         ON CONFLICT (space_id, run_id, target) DO UPDATE SET \
+             choice_id = excluded.choice_id, decision = excluded.decision, \
+             created_at = excluded.created_at, approval_id = excluded.approval_id \
+         WHERE tool_choices.decision IS NOT excluded.decision",
+        params![
+            crate::spaces::mint_id("chc_"),
+            workspace,
+            target,
+            decision.as_str(),
+            crate::catalog::unix_timestamp(),
+            approval_id
+        ],
+    )?;
+    if decision == Decision::Deny {
+        let choice_id: String = connection.query_row(
+            "SELECT choice_id FROM tool_choices \
+             WHERE space_id = ?1 AND run_id = '' AND target = ?2",
+            params![workspace, target],
+            |row| row.get(0),
+        )?;
+        crate::choice_use::revoke_passes(connection, &choice_id)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), OrchestratorError> {
     // `space_id` is always the main workspace. `run_id` is for choices that last one run; a row
     // that has one is not a workspace choice and is never read as one.
