@@ -6320,6 +6320,29 @@ pub(crate) mod permissions_mode_tests {
         store
     }
 
+    /// Puts the run in the owner's chat and screens it, as a start does.
+    fn screen_in_own_chat(store: &SqliteWorkflowStore) {
+        let space = store
+            .create_space(LOCAL_USER_ID, Some(AGENT), "s", "run", None)
+            .expect("space")
+            .space_id;
+        let thread = store
+            .create_thread(LOCAL_USER_ID, &space, "t", "run")
+            .expect("thread")
+            .thread_id;
+        store
+            .connection
+            .lock()
+            .expect("lock")
+            .execute(
+                "UPDATE runs SET spec_json = \
+                 json_set(spec_json, '$.spaceId', ?1, '$.threadId', ?2) WHERE run_id = ?3",
+                rusqlite::params![space, thread, RUN],
+            )
+            .expect("spec");
+        crate::whose_words::screen_run(store, RUN, &[], true);
+    }
+
     fn context(store: &SqliteWorkflowStore) -> SessionSecurityContext {
         let resolved = resolve_session_policy(store, SESSION, Some(AGENT)).expect("resolve");
         CedarPolicyEngine::from_default_schema(&resolved.cedar, PolicyMode::Enforce, 1)
@@ -7271,6 +7294,7 @@ pub(crate) mod permissions_mode_tests {
     #[test]
     fn released_run_stamps_always_off_with_the_released_reason() {
         let store = setup(Some(permissions(&[])), release_ver());
+        screen_in_own_chat(&store);
         let ctx = context(&store);
         assert_eq!(
             call(&ctx, &store, MCP_TOOL).disposition,
