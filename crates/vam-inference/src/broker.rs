@@ -1412,6 +1412,7 @@ impl InferenceBrokerServer {
             let is_tool_error = last_msg.role == "tool"
                 && (last_msg.content.contains("tool_error:")
                     || last_msg.content.contains("denied by security policy")
+                    || last_msg.content.starts_with("Error:")
                     || last_msg.content.starts_with("error"));
             if is_tool_error {
                 let preview: String = if content_cleaned.chars().count() > 500 {

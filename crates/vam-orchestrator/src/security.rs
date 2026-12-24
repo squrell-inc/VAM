@@ -2740,15 +2740,12 @@ impl SessionSecurityContext {
             .map(|r| r.urn.as_str())
             .unwrap_or("");
         let args = request.arguments.clone().unwrap_or_default();
-        let plan = match crate::playbook_activation::plan_start_playbook(
+        let plan = crate::playbook_activation::plan_start_playbook(
             store,
             &self.session_id,
             run_id,
             &args,
-        ) {
-            Ok(plan) => plan,
-            Err(message) => return Err(message),
-        };
+        )?;
         if !plan.ask
             || held
             || self.store_has_grant(
@@ -2911,10 +2908,7 @@ impl SessionSecurityContext {
             .map(|r| r.urn.as_str())
             .unwrap_or("");
         let args = request.arguments.clone().unwrap_or_default();
-        let (jig, data) = match crate::outbox::plan_ask_user(store, run_id, &args) {
-            Ok(planned) => planned,
-            Err(message) => return Err(message.into()),
-        };
+        let (jig, data) = crate::outbox::plan_ask_user(store, run_id, &args)?;
         if let Some(message) = crate::question_skips::refusal(store, run_id, &data) {
             return Err(message.into());
         }
@@ -2988,10 +2982,7 @@ impl SessionSecurityContext {
         if granted {
             store.delete_hitl_grant(&self.session_id, crate::ask_person::TOOL, args_digest);
         }
-        let checked = match crate::ask_person::check(store, run_id, &args) {
-            Ok(checked) => checked,
-            Err(message) => return Err(message),
-        };
+        let checked = crate::ask_person::check(store, run_id, &args)?;
         if checked.duplicate.is_some() || granted {
             return Ok(allowed);
         }
@@ -3081,10 +3072,7 @@ impl SessionSecurityContext {
         if granted {
             store.delete_hitl_grant(&self.session_id, crate::background::TOOL, args_digest);
         }
-        let checked = match crate::background::check(store, run_id, &args) {
-            Ok(checked) => checked,
-            Err(message) => return Err(message),
-        };
+        let checked = crate::background::check(store, run_id, &args)?;
         if granted {
             return Ok(allowed);
         }
@@ -3164,10 +3152,7 @@ impl SessionSecurityContext {
         if granted {
             store.delete_hitl_grant(&self.session_id, tool.name(), args_digest);
         }
-        let checked = match crate::request_reply::check(store, run_id, tool, &args) {
-            Ok(checked) => checked,
-            Err(message) => return Err(message),
-        };
+        let checked = crate::request_reply::check(store, run_id, tool, &args)?;
         if checked.replay || granted {
             return Ok(allowed);
         }
@@ -3236,17 +3221,14 @@ impl SessionSecurityContext {
             .unwrap_or("");
         let args = request.arguments.clone().unwrap_or_default();
         let now = unix_timestamp();
-        let checked = match crate::change_proposal::plan(
+        let checked = crate::change_proposal::plan(
             store,
             &self.session_id,
             run_id,
             &args,
             now,
             self.permissions_mode,
-        ) {
-            Ok(checked) => checked,
-            Err(message) => return Err(message),
-        };
+        )?;
         let planned = checked.planned.clone();
         let Some(approval) = crate::hitl::change_proposal_approval(&planned.card) else {
             return Err(ToolFailure::fault(

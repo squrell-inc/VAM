@@ -386,7 +386,7 @@ pub(crate) fn check_with_limits(
 ) -> Result<Checked, ToolFailure> {
     // 1. Run source (BG-R3): only a person's own task, as `delegate_run`'s rule reads it.
     if let Some(refusal) = not_here_refusal(store, run_id) {
-        return Err(refusal.into());
+        return Err(refusal);
     }
     let owner = store
         .run_owner_user_id(run_id)

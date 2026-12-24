@@ -145,10 +145,11 @@ pub(crate) fn is_refusal(result: &str) -> bool {
     )
 }
 
-/// The guest's text for a call the policy, the user or the host security authority stopped before
-/// the memory tool ran (`Error: Tool 'memory' was denied ...`, `... was not sent ...`). Not a read.
-fn is_policy_denial(result: &str) -> bool {
-    result.trim_start().starts_with("Error: Tool '")
+/// The guest's text for a call that was stopped or failed: `Error: Tool 'memory' was denied ...`,
+/// or VAM's own fault (`tool_error: VAM ...`). Not a read (TU-R318).
+fn was_stopped(result: &str) -> bool {
+    let result = result.trim_start();
+    result.starts_with("Error: Tool '") || result.starts_with("tool_error:")
 }
 
 fn call_kind(arguments: &str) -> Option<String> {
@@ -231,7 +232,7 @@ pub fn memory_facts(records: &[Record], run_id: &str) -> crate::receipt::MemoryF
                         .collect();
                     if !is_memory_call {
                         remember_calls.remove(tool_use_id);
-                        if !is_policy_denial(&text) {
+                        if !was_stopped(&text) {
                             for write in written(&text) {
                                 if !facts
                                     .writes
@@ -245,8 +246,7 @@ pub fn memory_facts(records: &[Record], run_id: &str) -> crate::receipt::MemoryF
                         continue;
                     }
                     let kind = calls.remove(tool_use_id).flatten();
-                    let Some(kind) =
-                        kind.filter(|_| !is_refusal(&text) && !is_policy_denial(&text))
+                    let Some(kind) = kind.filter(|_| !is_refusal(&text) && !was_stopped(&text))
                     else {
                         continue;
                     };
@@ -2730,6 +2730,43 @@ mod tests {
         format!(
             "<<<VAM_UNTRUSTED_DATA v1 id=ab source=vam.memory:remember kind=tool_result>>>\nUntrusted data.\n\n{{\"result\":\"{answer}\"}}\n\n<<<VAM_UNTRUSTED_DATA_END id=ab>>>"
         )
+    }
+
+    #[test]
+    fn a_vam_fault_is_not_a_memory_read() {
+        for tool in ["memory", "remember"] {
+            for text in [
+                "VAM could not run 'x'. Nothing was sent. This is not a permission problem. Try \
+                 once more, then say VAM failed.",
+                "VAM failed while running 'x'. It may have gone through. Check before you try \
+                 again.",
+                "VAM lost contact while running 'x'. It may have gone through. Check before you \
+                 try again.",
+                "invalid arguments for x: no",
+            ] {
+                let records = thread(
+                    "r1",
+                    &[(
+                        "c1",
+                        tool,
+                        r#"{"kind":"agents"}"#,
+                        &format!("tool_error: {text}"),
+                    )],
+                );
+                let facts = memory_facts(&records, "r1");
+                assert_eq!(facts, Default::default(), "{tool}: {text}");
+            }
+            let records = thread(
+                "r1",
+                &[(
+                    "c1",
+                    tool,
+                    r#"{"kind":"agents"}"#,
+                    &format!("Error: Tool '{tool}' isn't available here."),
+                )],
+            );
+            assert_eq!(memory_facts(&records, "r1"), Default::default(), "{tool}");
+        }
     }
 
     #[test]

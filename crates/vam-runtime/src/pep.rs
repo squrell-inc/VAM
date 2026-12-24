@@ -72,7 +72,7 @@ where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     let args_digest = vam_spec::canonical_args_digest(arguments)
-        .map_err(|e| RuntimeError::Handler(format!("arguments digest: {e}")))?;
+        .map_err(|e| RuntimeError::InvalidArguments(e.to_string()))?;
 
     let script_digest_spec = script_digest.map(|d| SpecDigest {
         algorithm: 1, // ALGORITHM_SHA256
@@ -418,12 +418,14 @@ where
 }
 
 /// What the host answered to `PostOutbox`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum PostOutboxOutcome {
     /// The host recorded the post.
     Posted,
     /// The host refused it; the text is the typed tool result for the model.
     Refused(String),
+    /// The host failed: the post may be recorded.
+    Failed(vam_spec::v1::ErrorStatus),
     /// The host has no outbox (an older vamd).
     Unavailable,
 }
@@ -471,6 +473,8 @@ where
     Ok(match error {
         None => PostOutboxOutcome::Posted,
         Some(err) if err.code == 12 => PostOutboxOutcome::Unavailable,
+        // The codes of a host fault; every other one is a refusal or a bad input.
+        Some(err) if matches!(err.code, 9 | 13 | 14) => PostOutboxOutcome::Failed(err),
         Some(err) => PostOutboxOutcome::Refused(err.message),
     })
 }
@@ -1113,6 +1117,8 @@ pub(crate) mod test_support {
         pub denied_tools: std::collections::HashMap<String, String>,
         /// `ErrorStatus.details` the host attaches to those refusals (a typed denial).
         pub denied_details: Vec<prost_types::Any>,
+        /// The code of those refusals; `None` is a policy refusal (7).
+        pub denied_code: Option<i32>,
         /// Text the host returns for `ExecuteHostTool`, by tool name.
         pub host_tool_text: std::collections::HashMap<String, String>,
         /// Tool names asked about in `RequestToolAuthorization`, in order.
@@ -1228,7 +1234,7 @@ pub(crate) mod test_support {
                         disposition: vam_spec::v1::tool_intent_response::Disposition::Denied as i32,
                         approval_request_id: None,
                         error: Some(ErrorStatus {
-                            code: 7,
+                            code: host.denied_code.unwrap_or(7),
                             message: reason.clone(),
                             details: host.denied_details.clone(),
                             retryable: false,

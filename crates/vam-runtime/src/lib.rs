@@ -13,6 +13,7 @@ compile_error!(
 
 pub mod agent;
 pub mod app_handler;
+mod call_failure;
 pub mod compaction;
 pub mod context_window;
 pub mod denial_line;
@@ -95,6 +96,8 @@ pub enum RuntimeError {
     Serialization(String),
     #[error("task handler failed: {0}")]
     Handler(String),
+    #[error("task handler failed: arguments digest: {0}")]
+    InvalidArguments(String),
 }
 
 /// A local task implementation. Implementations must run subprocesses
