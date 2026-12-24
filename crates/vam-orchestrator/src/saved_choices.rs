@@ -51,6 +51,28 @@ impl Decision {
     }
 }
 
+/// The word of "Allow for this run" in `approvals.remember`.
+const THIS_RUN: &str = "this_run";
+
+/// The button pressed on a card that keeps a choice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Button {
+    /// "Always allow" or "Always deny".
+    Always(Decision),
+    /// "Allow for this run".
+    ThisRun,
+}
+
+impl Button {
+    /// The stored word, in `approvals.remember`.
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Button::Always(decision) => decision.as_str(),
+            Button::ThisRun => THIS_RUN,
+        }
+    }
+}
+
 /// One of a person's saved choices, as an agent's effective permissions list it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -155,8 +177,7 @@ fn require_listable(
 
 /// Saves "Allow for this run", in the deciding transaction. The same choice again changes
 /// nothing. No run, or one that has ended, is [`OrchestratorError::NotFound`]: without a run the
-/// row would be an "Always allow". Only tests write one until the press does.
-#[cfg(test)]
+/// row would be an "Always allow".
 pub(crate) fn save_run_choice_tx(
     connection: &Connection,
     owner: &str,
@@ -889,6 +910,14 @@ mod tests {
     }
 
     /// A trigger's or a run's credential is a grant, which is no HTTP credential at all.
+    #[tokio::test]
+    async fn a_key_without_the_approvals_scope_cannot_press() {
+        let store = people();
+        key(&store, OWNER, "app-key", &["runs:write"]);
+        let status = send(&app(&store), "POST", "/v1/approvals/any/decide", "app-key").await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+
     #[tokio::test]
     async fn trigger_credential_cannot_save_or_reset() {
         let store = people();

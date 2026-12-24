@@ -1512,24 +1512,27 @@ impl SqliteWorkflowStore {
         )
     }
 
-    /// An "Always allow" or "Always deny" press on a card of a released run: the choice, the
-    /// decision and the button are written in one transaction, or nothing is. The waiting call
-    /// gets no grant and no pass, so it goes by the choices and pauses in force when it resumes.
+    /// A press that keeps a choice: "Allow for this run", or "Always" on a released run. The
+    /// choice, the decision and the button are written in one transaction, or nothing is. The
+    /// waiting call gets no lasting grant, so it goes by the choices and pauses in force when it
+    /// resumes. Only "Allow for this run" leaves it a one-call pass, in two cases: a released run
+    /// that is clear and holds an "Always deny", and a draft run that is not clear.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn decide_approval_remembering(
         &self,
         request_id: &ResourceId,
         token_id: &ResourceId,
-        choice: crate::saved_choices::Decision,
+        button: crate::saved_choices::Button,
         reviewer_principal: &str,
         caller_user_id: &str,
         rejection_reason: Option<&str>,
         expected_revision: Option<i64>,
         surface: &str,
     ) -> Result<ApprovalRecord, OrchestratorError> {
-        let decision = match choice {
-            crate::saved_choices::Decision::Allow => "APPROVED",
-            crate::saved_choices::Decision::Deny => "REJECTED",
+        use crate::saved_choices::{Button, Decision};
+        let decision = match button {
+            Button::Always(Decision::Deny) => "REJECTED",
+            Button::Always(Decision::Allow) | Button::ThisRun => "APPROVED",
         };
         self.decide_approval_inner(
             request_id,
@@ -1543,7 +1546,7 @@ impl SqliteWorkflowStore {
             expected_revision,
             None,
             surface,
-            Some(choice),
+            Some(button),
         )
     }
 
@@ -1594,8 +1597,8 @@ impl SqliteWorkflowStore {
         expected_revision: Option<i64>,
         response_json: Option<&str>,
         surface: &str,
-        // The "Always" button pressed on a released run's card, saved with the decision.
-        remember: Option<crate::saved_choices::Decision>,
+        // The button that keeps a choice, saved with the decision.
+        remember: Option<crate::saved_choices::Button>,
     ) -> Result<ApprovalRecord, OrchestratorError> {
         if !matches!(
             decision,
@@ -1780,9 +1783,32 @@ impl SqliteWorkflowStore {
         };
 
         // What an approval leaves behind. Read before the lock: it reads through the same
-        // connection. An "Always" press leaves nothing: the saved choice answers for it.
+        // connection. A press that keeps a choice leaves no session grant; the choice answers for
+        // it, and the two cases that need a one-call pass are below.
         let leaves = (remember.is_none() && !is_gate && matches!(decision, "APPROVED" | "AMENDED"))
             .then(|| crate::choice_use::Grant::of(self, &stored));
+
+        // "Allow for this run": whether the run pins a draft, and whose words drive its current
+        // session. Read before the lock, which `check_session` takes itself; a pause that lands
+        // after this counts as after the press.
+        let this_run = if remember == Some(crate::saved_choices::Button::ThisRun) {
+            let draft = crate::policy_legacy::run_pins_a_draft(self, &stored.run_id)?;
+            let session: Option<String> = self
+                .connection
+                .lock()
+                .map_err(|_| OrchestratorError::StorageUnavailable)?
+                .query_row(
+                    "SELECT session_id FROM runs WHERE run_id = ?1",
+                    [&stored.run_id],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .flatten();
+            let whose = crate::whose_words::check_session(self, &session.unwrap_or_default());
+            Some((draft, whose))
+        } else {
+            None
+        };
 
         let connection = self
             .connection
@@ -1867,11 +1893,11 @@ impl SqliteWorkflowStore {
             }
         }
 
-        // Where an "Always" press keeps the choice. The card must have offered it, by the stamp
-        // made when it was opened: a chat paused since then is found when the call resumes.
+        // Where a press keeps the choice. The card must have offered it, by the stamp made when
+        // it was opened: a chat paused since then is found when the call resumes.
         let keep_in = match remember {
             None => None,
-            Some(choice) => {
+            Some(button) => {
                 let (offered, locked_reason, target) = &record.13;
                 if !offered || target.is_empty() {
                     let why = if locked_reason.is_empty() {
@@ -1883,16 +1909,34 @@ impl SqliteWorkflowStore {
                         "cannot save a rule for this tool: {why}. Only Allow once is possible."
                     )));
                 }
-                let Ok(Some(workspace)) =
-                    crate::whose_words::choice_workspace_on(&transaction, &record.0)
-                else {
-                    return Err(OrchestratorError::Conflict(
+                let unchecked = || {
+                    OrchestratorError::Conflict(
                         "cannot save a rule for this tool: could not check whose words are in \
                          this chat. Only Allow once is possible."
                             .into(),
-                    ));
+                    )
                 };
-                Some((choice, workspace, target.as_str()))
+                let Ok(Some(workspace)) =
+                    crate::whose_words::choice_workspace_on(&transaction, &record.0)
+                else {
+                    return Err(unchecked());
+                };
+                // A this-run row is written for the approval's run, which is the lease's run as
+                // the guest echoed it: a card from another run's session must not open it.
+                if button == crate::saved_choices::Button::ThisRun {
+                    let bound: Option<String> = transaction
+                        .query_row(
+                            "SELECT run_id FROM runs WHERE session_id = ?1 \
+                             ORDER BY rowid DESC LIMIT 1",
+                            [&record.7],
+                            |row| row.get(0),
+                        )
+                        .optional()?;
+                    if bound.is_some_and(|run| run != record.0) {
+                        return Err(unchecked());
+                    }
+                }
+                Some((button, workspace, target.as_str()))
             }
         };
 
@@ -1931,24 +1975,37 @@ impl SqliteWorkflowStore {
                 unix_timestamp(),
                 surface,
                 caller_user_id,
-                remember.map(crate::saved_choices::Decision::as_str),
+                remember.map(crate::saved_choices::Button::as_str),
             ],
         )?;
 
-        if let Some((choice, workspace, target)) = keep_in.as_ref() {
+        if let Some((button, workspace, target)) = keep_in.as_ref() {
             if decided != 1 {
                 return Err(OrchestratorError::ApprovalAlreadyDecided(
                     request_id.urn.clone(),
                 ));
             }
-            crate::saved_choices::save_choice_tx(
-                &transaction,
-                crate::owner::resolved_owner(lookup_user_id),
-                workspace,
-                target,
-                *choice,
-                &request_id.urn,
-            )?;
+            let owner = crate::owner::resolved_owner(lookup_user_id);
+            match button {
+                crate::saved_choices::Button::Always(choice) => {
+                    crate::saved_choices::save_choice_tx(
+                        &transaction,
+                        owner,
+                        workspace,
+                        target,
+                        *choice,
+                        &request_id.urn,
+                    )?
+                }
+                crate::saved_choices::Button::ThisRun => crate::saved_choices::save_run_choice_tx(
+                    &transaction,
+                    owner,
+                    workspace,
+                    &record.0,
+                    target,
+                    &request_id.urn,
+                )?,
+            }
             // No grant outlives a reset: an earlier "Allow once" of this same call goes too, in
             // every session of the run. A resume that is in flight copies grants from an earlier
             // session after this, so a grant left there would be carried forward. A resumed
@@ -1966,6 +2023,39 @@ impl SqliteWorkflowStore {
                  AND session_id IN (SELECT session_id FROM of_run)",
                 params![record.7, record.8, record.9, record.0],
             )?;
+            // "Allow for this run" leaves the waiting call one pass in two cases. A released run
+            // that is clear and holds an "Always deny": the pass is made over that deny. A draft
+            // run that is not clear reads no this-run row, so the person's answer is the pass.
+            if let Some((draft, whose)) = this_run.as_ref() {
+                let clear = matches!(
+                    whose,
+                    crate::whose_words::Verdict::Clear(clear)
+                        if clear.run_id() == record.0 && clear.workspace() == workspace
+                );
+                let pass_over: Option<String> = if *draft {
+                    (!clear).then(String::new)
+                } else if clear {
+                    transaction
+                        .query_row(
+                            "SELECT choice_id FROM tool_choices WHERE space_id = ?1 \
+                             AND run_id = '' AND target = ?2 AND decision = 'deny'",
+                            params![workspace, target],
+                            |row| row.get(0),
+                        )
+                        .optional()?
+                } else {
+                    None
+                };
+                if let Some(pass_over) = pass_over {
+                    transaction.execute(
+                        "INSERT INTO hitl_grants (session_id, tool_name, args_digest, pass_over)
+                         VALUES (?1, ?2, ?3, ?4)
+                         ON CONFLICT (session_id, tool_name, args_digest)
+                         DO UPDATE SET pass_over = excluded.pass_over",
+                        params![record.7, record.8, record.9, pass_over],
+                    )?;
+                }
+            }
         }
 
         crate::notifications::resolve(

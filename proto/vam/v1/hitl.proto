@@ -60,6 +60,7 @@ enum Remember {
   REMEMBER_UNSPECIFIED = 0;
   REMEMBER_ALWAYS_ALLOW = 1;
   REMEMBER_ALWAYS_DENY = 2;
+  REMEMBER_THIS_RUN = 3;                  // Allow this tool until the run ends.
 }
 
 // What a pending approval is waiting on.

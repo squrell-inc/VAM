@@ -18,7 +18,7 @@ use crate::effect_class::EffectClass;
 use crate::effect_store::{EffectRow, EffectState};
 use crate::error::OrchestratorError;
 use crate::run_facts::{decided_by, ApprovalProvenance, RunDecision, RunFacts, RunIsolationFact};
-use crate::saved_choices::Decision;
+use crate::saved_choices::{Button, Decision};
 use crate::workflow::SqliteWorkflowStore;
 
 pub const APPENDIX_LABEL: &str = "written by the model, not verified by the host";
@@ -637,7 +637,9 @@ fn pin_json(p: &Pin) -> Value {
 fn resolution_of(decision: Option<&str>, remember: Option<&str>, granted: bool) -> String {
     let allow = Some(Decision::Allow.as_str());
     let deny = Some(Decision::Deny.as_str());
+    let this_run = Some(Button::ThisRun.as_str());
     match decision.map(str::to_ascii_uppercase).as_deref() {
+        Some("APPROVED") if remember == this_run => "approved-for-run".into(),
         // An "Always" press reads so with or without a pass: the waiting call runs on the choice.
         Some("APPROVED") if remember == allow => "approved-always".into(),
         Some("REJECTED") if remember == deny => "rejected-always".into(),
@@ -735,8 +737,8 @@ fn tool_calls(input: &Input) -> Value {
                 }
             }
             _ if d.decided_by == decided_by::SAVED_CHOICE => {
-                // The call that waited on an "Always allow" press is the line of its ask. Every
-                // other call a choice let through is a line of its own.
+                // The call that waited on an "Always allow" or "Allow for this run" press is the
+                // line of its ask. Every other call a choice let through is a line of its own.
                 let waited = lines.iter_mut().find(|l| {
                     !l.granted
                         && l.tool == d.tool_name
@@ -745,7 +747,9 @@ fn tool_calls(input: &Input) -> Value {
                         && l.request.as_ref().is_some_and(|id| {
                             input.approvals.iter().any(|a| {
                                 &a.request_id == id
-                                    && a.remember.as_deref() == Some(Decision::Allow.as_str())
+                                    && [Button::Always(Decision::Allow), Button::ThisRun]
+                                        .iter()
+                                        .any(|b| a.remember.as_deref() == Some(b.as_str()))
                             })
                         })
                 });
@@ -2928,6 +2932,30 @@ mod tests {
         let calls = tool_calls(&i);
         assert_eq!(calls["lines"][0]["resolution"], "approved");
         assert_eq!(calls["lines"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn this_run_press_reads_approved_for_run() {
+        // The waiting call runs on a one-call pass, which joins the pressed line. It reads the
+        // same where no pass was used.
+        let pressed = ApprovalProvenance {
+            remember: Some("this_run".into()),
+            ..approval("r1", "tool_call", "", "APPROVED")
+        };
+        for granted in [true, false] {
+            let mut i = input();
+            i.decisions = vec![decision(1, "write_file", "asked", false, Some("r1"))];
+            if granted {
+                i.decisions
+                    .push(decision(2, "write_file", "allowed", true, Some("r1")));
+            }
+            i.approvals = vec![pressed.clone()];
+            let calls = tool_calls(&i);
+            let lines = calls["lines"].as_array().unwrap();
+            assert_eq!(lines.len(), 1, "{lines:?}");
+            assert_eq!(lines[0]["resolution"], "approved-for-run");
+            assert_eq!(lines[0]["approvedBy"], "user-1");
+        }
     }
 
     #[test]
