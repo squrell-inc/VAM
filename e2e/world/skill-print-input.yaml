@@ -1,0 +1,15 @@
+piece: skill-print-input
+kind: skill
+files:
+  print_input.py: print-input/print_input.py
+body:
+  spec:
+    resourceId: { urn: "urn:vam:skill:local.vam.dev/e2e/{{name}}" }
+    version: { major: 1, minor: 0, patch: 0 }
+    description: A script that prints its arguments as they arrived on stdin (test nodes only)
+    tools:
+      - name: print_input
+        description: Prints its arguments as they arrived
+        inputSchemaJson: "{\"type\":\"object\"}"
+        sideEffect: SIDE_EFFECT_CLASS_READ_ONLY
+        localExec: { command: python3, entrypoint: ./print_input.py }

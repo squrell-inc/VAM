@@ -1,0 +1,26 @@
+id: a-tool-that-is-not-here-is-not-called-a-refusal
+title: A call to a tool the run does not have says the tool isn't available, not that a policy denied it
+description: >
+  The model writes a call to `create_invoice`, a tool no one offered this run, as JSON in its reply.
+  The host does not know the tool. The model reads "isn't available here", so it does not tell the
+  person that their security settings are in the way.
+tags: [chat, permissions]
+needs: process
+given:
+  - org-admin
+  - agent-plain
+when:
+  - chat: { text: "e2e-step:ask Make an invoice" }
+then:
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "Error: Tool 'create_invoice' isn't available here." } }
+guards:
+  - vam:crates/vam-orchestrator/src/security.rs
+  - vam:crates/vam-runtime/src/agent.rs
+mock:
+  - when: { step: ask, lastRole: tool }
+    reply: { text: I have no tool for invoices. }
+  - when: { step: ask, stepStart: true }
+    reply: { text: '{"tool":"create_invoice","arguments":{"customer":"Asha"}}' }
+status: pending
+expectFail: { step: then.1, class: product }

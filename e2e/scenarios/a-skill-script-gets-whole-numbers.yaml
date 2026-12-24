@@ -1,0 +1,26 @@
+id: a-skill-script-gets-whole-numbers
+title: A skill's script gets 5 on stdin, not 5.0
+description: >
+  The agent loads a skill whose script prints its arguments exactly as they arrived, and calls it with a
+  whole number and a fraction. The whole number has no ".0"; the fraction is unchanged.
+tags: [skills]
+needs: process
+given:
+  - org-admin
+  - agent-with-print-input
+when:
+  - chat: { text: "e2e-step:go Print your input" }
+then:
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: 'input: {"count":5,"share":0.5}' } }
+guards:
+  - vam:crates/vam-runtime/src/exec.rs
+mock:
+  - when: { step: go, toolName: print_input }
+    reply: { text: Printed. }
+  - when: { step: go, toolName: load_skill }
+    reply: { toolCall: { name: print_input, args: { count: 5, share: 0.5 } } }
+  - when: { step: go, stepStart: true }
+    reply: { toolCall: { name: load_skill, args: { skill: skill-print-input-a-skill-script-gets-whole-numbers } } }
+status: pending
+expectFail: { step: then.1, class: product }

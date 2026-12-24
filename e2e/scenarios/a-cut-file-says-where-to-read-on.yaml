@@ -1,0 +1,37 @@
+id: a-cut-file-says-where-to-read-on
+title: A file that is not shown whole says which lines were shown and where to read on
+description: >
+  The agent reads a five-line file with a limit of two: the answer names lines 1 to 2 of 5 and the next
+  offset. Then it reads a file of 60,000 lines whole. The 256 KB cut ends at a whole line and names the
+  next offset too, so the agent can go on without a gap.
+tags: [chat]
+needs: process
+given:
+  - org-admin
+  - agent-with-shell
+when:
+  - chat: { text: "e2e-step:short Read the first two lines" }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "[Truncated: showing lines 1-2 of 5 total. Read on with offset 3.]" } }
+  - chat: { text: "e2e-step:long Read the long file" }
+then:
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "of 60000 total. Read on with offset " } }
+guards:
+  - vam:crates/vam-runtime/src/primitives.rs
+  - vam:crates/vam-runtime/src/compaction.rs
+mock:
+  - when: { step: short, toolName: read_file }
+    reply: { text: Read. }
+  - when: { step: short, toolName: write_file }
+    reply: { toolCall: { name: read_file, args: { path: five.txt, limit: 2 } } }
+  - when: { step: short, stepStart: true }
+    reply: { toolCall: { name: write_file, args: { path: five.txt, content: "one\ntwo\nthree\nfour\nfive\n" } } }
+  - when: { step: long, toolName: read_file }
+    reply: { text: Read. }
+  - when: { step: long, toolName: run }
+    reply: { toolCall: { name: read_file, args: { path: long.txt } } }
+  - when: { step: long, stepStart: true }
+    reply: { toolCall: { name: run, args: { command: "seq 1 60000 > long.txt" } } }
+status: pending
+expectFail: { step: when.2, class: product }

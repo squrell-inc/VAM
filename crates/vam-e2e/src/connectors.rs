@@ -1176,6 +1176,27 @@ fn login(out: TcpStream, req: Req, state: &Arc<Mutex<State>>) {
     }
 }
 
+/// Logs every number under `value` as `<path>=<the JSON text it arrived as>`, so `5` and `5.0`
+/// differ (TU-R327). Only numbers: a text argument could hold a secret.
+fn number_fields(path: &str, value: &Value, fields: &mut BTreeSet<String>) {
+    match value {
+        Value::Number(n) => {
+            fields.insert(format!("{path}={n}"));
+        }
+        Value::Object(map) => {
+            for (key, item) in map {
+                number_fields(&format!("{path}.{key}"), item, fields);
+            }
+        }
+        Value::Array(items) => {
+            for (i, item) in items.iter().enumerate() {
+                number_fields(&format!("{path}.{i}"), item, fields);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn linear(out: TcpStream, req: Req, state: &Arc<Mutex<State>>) {
     let toolbox = req.path == TOOLBOX_PATH;
     let toolbox40 = req.path == TOOLBOX40_PATH;
@@ -1209,6 +1230,7 @@ fn linear(out: TcpStream, req: Req, state: &Arc<Mutex<State>>) {
             "tool={}",
             rpc["params"]["name"].as_str().unwrap_or_default()
         ));
+        number_fields("arg", &rpc["params"]["arguments"], &mut fields);
     }
     state
         .lock()
@@ -3367,6 +3389,20 @@ mod tests {
             .log
             .iter()
             .any(|l| l.fields.iter().any(|f| f.contains("b-secret"))));
+    }
+
+    #[test]
+    fn linear_logs_the_numbers_it_was_sent_and_no_text() {
+        let m = Mocks::start().unwrap();
+        let rpc = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_issues",
+            "arguments":{"first":5.0,"query":"private","in":{"pages":[2,0.5]}}}}"#;
+        post(m.linear_addr, "/mcp", "", rpc);
+        let st = m.linear.lock().unwrap();
+        let fields = &st.log[0].fields;
+        for want in ["arg.first=5.0", "arg.in.pages.0=2", "arg.in.pages.1=0.5"] {
+            assert!(fields.contains(want), "{want}: {fields:?}");
+        }
+        assert!(!fields.iter().any(|f| f.contains("private")));
     }
 
     fn filebox_ready(m: &Mocks) {
