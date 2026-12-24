@@ -31,6 +31,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Map, Value};
 use vam_spec::v1::{RunAppHandlerRequest, RunAppHandlerResponse};
+use vam_storage::app_data_state::{read_session_data, SessionData};
 
 use crate::api::rate_limit::PerUserLimiter;
 use crate::app_manifest::{self, AppManifest};
@@ -825,7 +826,14 @@ async fn forward(job: &CallJob, ctx: &CallContext, target: &Target) -> Reply {
     // The guest checkpoints the data folders after the handler, before it answers (DF-R7,
     // DF-R30). vamd allows that one checkpoint now, and forgets the previous call's outcome, so
     // the outcome read after the answer is this call's (DF-R10, DF-R13).
-    store.app_data.mark_handler_ran(&target.session_id);
+    store.app_data.mark_handler_ran(
+        &target.session_id,
+        crate::app_data::Press {
+            page_id: ctx.page.page_id.clone(),
+            caller: ctx.owner.clone(),
+            call_id: ctx.call_id.clone(),
+        },
+    );
     let vsock = vam_core::jail::vsock_uds_path(&target.vm_id);
     let wait = Duration::from_secs(ctx.manifest.timeout_secs) + GUEST_GRACE;
     // A dial that fails sent nothing, so it may be tried again while the guest settles.
@@ -954,16 +962,9 @@ fn write_failed_event_without_a_run(
     target: &Target,
     reason: crate::app_data::NotDurable,
 ) {
-    use crate::app_data::NotDurable;
-    if !matches!(
-        reason,
-        NotDurable::OverBytes
-            | NotDurable::OverEntries
-            | NotDurable::Timeout
-            | NotDurable::ReadFailed
-    ) {
+    let crate::app_data::NotDurable::Failed(reason) = reason else {
         return;
-    }
+    };
     if !matches!(store.find_run_id_for_session(&target.session_id), Ok(None)) {
         return;
     }
@@ -971,13 +972,12 @@ fn write_failed_event_without_a_run(
     else {
         return;
     };
-    let dirs = vam_storage::app_data_state::read_app_data_state(
-        &crate::manager::drive9_layout(),
-        &target.session_id,
-    )
-    .map(|state| state.dirs)
-    .unwrap_or_default();
-    crate::app_data::emit_checkpoint_failed(store, &version.run_id, reason, &dirs);
+    let layout = crate::manager::drive9_layout();
+    if let Ok(SessionData::Held(held)) = read_session_data(&layout, &target.session_id) {
+        if let Some(set) = held.get(&ctx.page.page_id) {
+            crate::app_data::emit_checkpoint_failed(store, &version.run_id, reason, set);
+        }
+    }
 }
 
 // ---- the handler's answer -------------------------------------------------------------------

@@ -15,7 +15,7 @@ use crate::image_read::{
     normalised_file_mode, refuse_name, valid_component, ImageEntry, ImageEntryKind, ImageLimits,
     ImageVisitor, RESERVED_TOP_LEVEL,
 };
-use crate::manifest::DataLimits;
+use crate::manifest::{DataLimits, DataUsage};
 
 /// Where an app's data is read from. `folder` is the data folder's path inside the workspace,
 /// such as `apps/bills/data`; stored paths are relative to it.
@@ -62,10 +62,10 @@ impl DataInput<'_> {
         &self,
         limits: &DataLimits,
         on_file: &mut OnFile<'_>,
-    ) -> Result<LeftOut, Kind> {
+    ) -> Result<(LeftOut, DataUsage), Kind> {
         let folder = match self {
             DataInput::Image { folder, .. } | DataInput::Folder { folder, .. } => folder,
-            DataInput::Empty => return Ok(LeftOut::default()),
+            DataInput::Empty => return Ok(Default::default()),
         };
         let mut parts = folder.split('/');
         let reserved = parts
@@ -115,7 +115,11 @@ impl DataInput<'_> {
                 .walk(&dir, "", depth)?;
             }
         }
-        Ok(meter.left_out)
+        let read = DataUsage {
+            bytes: meter.bytes,
+            entries: meter.entries,
+        };
+        Ok((meter.left_out, read))
     }
 }
 

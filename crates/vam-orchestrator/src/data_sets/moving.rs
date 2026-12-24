@@ -121,18 +121,11 @@ fn mode(file: &ManifestFile) -> u32 {
     }
 }
 
-/// Takes every file under one of `folders` (as the register names them) out of the manifest.
-/// Answers whether there was one.
+/// Takes everything at or under one of `folders` (as the register names them) out of the manifest.
+/// Answers whether there was something.
 pub fn leave_out(manifest: &mut MerkleManifest, folders: &[String]) -> bool {
-    let prefixes: Vec<String> = folders
-        .iter()
-        .map(|f| format!("{}/", saved_folder(f)))
-        .collect();
-    let before = manifest.files.len();
-    manifest
-        .files
-        .retain(|f| !prefixes.iter().any(|p| f.path.starts_with(p.as_str())));
-    manifest.files.len() != before
+    let folders: Vec<String> = folders.iter().map(|f| saved_folder(f)).collect();
+    manifest.leave_out(&folders)
 }
 
 impl<'a> Mover<'a> {

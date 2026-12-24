@@ -45,7 +45,7 @@ use sha2::{Digest as _, Sha256};
 
 use crate::config::Drive9Layout;
 use crate::image_read::valid_component;
-use crate::manifest::DataLimits;
+use crate::manifest::{DataLimits, DataUsage};
 
 use disk::{Step, Unfinished};
 use error::{At, Kind};
@@ -167,6 +167,8 @@ pub enum SaveOutcome {
 pub struct SaveReport {
     pub outcome: SaveOutcome,
     pub left_out: LeftOut,
+    /// What the data folder held, against the caller's limits.
+    pub read: DataUsage,
 }
 
 /// What a caller asks of a save besides the data itself.
@@ -361,7 +363,7 @@ impl HistoryStore {
         let unfinished = disk::begin_create(&dir, id, &path, &patience)?;
         let new = unfinished.path().join("history.db");
         disk::make_private_file(&new)?;
-        let left_out = {
+        let (left_out, read) = {
             let mut conn = connect(&new, &patience)?;
             let result = write_first_version(&mut conn, input, limits, facts);
             let result = result.map_err(|kind| error::refine(&conn, kind));
@@ -385,6 +387,7 @@ impl HistoryStore {
         Ok(SaveReport {
             outcome: SaveOutcome::Added(1),
             left_out,
+            read,
         })
     }
 
@@ -526,7 +529,7 @@ fn write_first_version(
     input: &DataInput<'_>,
     limits: &DataLimits,
     facts: &VersionFacts,
-) -> Result<LeftOut, Kind> {
+) -> Result<(LeftOut, DataUsage), Kind> {
     const STEP: &str = "make the history";
     conn.execute_batch(&format!(
         "PRAGMA page_size={PAGE_BYTES}; PRAGMA auto_vacuum=FULL;"
@@ -540,9 +543,9 @@ fn write_first_version(
         "PRAGMA application_id={APPLICATION_ID}; PRAGMA user_version={FORMAT}; {SCHEMA}"
     ))
     .at(STEP)?;
-    let (_, left_out) = add_version(&tx, 1, &Content::new(), input, limits, facts)?;
+    let (_, left_out, read) = add_version(&tx, 1, &Content::new(), input, limits, facts)?;
     tx.commit().at(STEP)?;
-    Ok(left_out)
+    Ok((left_out, read))
 }
 
 /// Reads the input into version `number`, storing what differs from `base`. Answers whether
@@ -554,7 +557,7 @@ fn add_version(
     input: &DataInput<'_>,
     limits: &DataLimits,
     facts: &VersionFacts,
-) -> Result<(bool, LeftOut), Kind> {
+) -> Result<(bool, LeftOut, DataUsage), Kind> {
     const STEP: &str = "save";
     let n = to_sql(number)?;
     let mut new = Content::new();
@@ -570,7 +573,7 @@ fn add_version(
         .prepare("INSERT INTO file(path, from_n, size, mode, gone) VALUES (?1, ?2, ?3, ?4, ?5)")
         .at(STEP)?;
 
-    let left_out = input.read(limits, &mut |file, content| {
+    let (left_out, read) = input.read(limits, &mut |file, content| {
         if new.contains_key(file.path) {
             return Err(Kind::unreadable("read the data", None));
         }
@@ -641,7 +644,7 @@ fn add_version(
         };
         put_version(tx, &version, &VersionDigest::of(&version, &new))?;
     }
-    Ok((changed, left_out))
+    Ok((changed, left_out, read))
 }
 
 fn put_version(tx: &Transaction<'_>, version: &Version, checksum: &Sha) -> Result<(), Kind> {
@@ -905,7 +908,7 @@ impl HistoryFile {
             }
             let (newest, base) = load_newest(&tx)?;
             let number = newest.number + 1;
-            let (changed, left_out) = add_version(&tx, number, &base, input, limits, facts)?;
+            let (changed, left_out, read) = add_version(&tx, number, &base, input, limits, facts)?;
             let outcome = if changed {
                 // Dropping the transaction takes the version back.
                 if !rules.last_question.map_or(true, |ask| ask(number)) {
@@ -919,7 +922,11 @@ impl HistoryFile {
                 disk::sync(&h.dir, Step::SyncFolder)?;
                 SaveOutcome::Unchanged(newest.number)
             };
-            Ok(SaveReport { outcome, left_out })
+            Ok(SaveReport {
+                outcome,
+                left_out,
+                read,
+            })
         })
     }
 

@@ -322,6 +322,17 @@ impl WorkspaceManager {
             .join(format!("{round}.data"))
     }
 
+    /// Whether the app data of a turn commit can be read ([`DataFrom::Turn`]).
+    pub fn has_turn_copy(&self, session_id: &str, round: u32) -> bool {
+        match self.backend {
+            Drive9Backend::Ext4Image => self
+                .layout
+                .session_turn_image_path(session_id, round)
+                .is_file(),
+            Drive9Backend::Directory => self.turn_data_dir(session_id, round).is_dir(),
+        }
+    }
+
     /// Keeps a copy of the data folders beside turn commit `round` of the directory backend
     /// (DS-R234). A folder that is missing or a link is missing in the copy too.
     pub fn snapshot_turn_data(

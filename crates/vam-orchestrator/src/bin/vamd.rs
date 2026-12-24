@@ -882,6 +882,7 @@ async fn main() {
     // Sessions that died holding their workspace: commit what they did (or keep
     // it) before anything else can take the workspace. Process guests were
     // swept above, so nothing is still writing.
+    vam_orchestrator::data_sets::starting::bind(&store, &workspace_manager);
     let settled = vam_orchestrator::session_end::settle_dead_trees(
         &store,
         &workspace_manager,

@@ -1971,6 +1971,7 @@ pub async fn run_manager_loop(
     mut rx: mpsc::Receiver<ManagerCommand>,
     telemetry_capture: vam_telemetry::TelemetryCapture,
 ) {
+    crate::data_sets::starting::bind(&store, &workspace_manager);
     while let Some(cmd) = rx.recv().await {
         match cmd {
             ManagerCommand::CreateSession {
@@ -2357,6 +2358,20 @@ async fn handle_create_session(
                 vam_storage::StorageProfile::new(storage_profile_id_clone2.clone(), quota);
             let seed_dir = resolve_seed_dir(&seed_label);
 
+            let app_data = crate::data_sets::saving::DataSession {
+                store: &store_app_data,
+                wm: &workspace_manager_materialize,
+                space_id: &workspace_id_clone2,
+                session_id: &session_id_clone2,
+            };
+            // From here to the end of the session the workspace is this session's.
+            workspace_manager_materialize
+                .acquire_lock(&workspace_id_clone2, &session_id_clone2)
+                .map_err(|e| {
+                    OrchestratorError::Core(format!("Workspace materialization failed: {e}"))
+                })?;
+            app_data.move_before_start()?;
+
             let mut materialize_steps = Vec::new();
             let timing_sink = Some(&mut materialize_steps as &mut Vec<(&'static str, u128)>);
             let _session_dir = workspace_manager_materialize
@@ -2375,21 +2390,17 @@ async fn handle_create_session(
 
             merge_shared(&timer_materialize, materialize_steps);
 
-            // The data folders HEAD's page.json files name, read once, under the workspace
-            // lease `materialize` took (DF-R3, DF-R5). Later code reads `app-data.json`.
-            // A failed read keeps no data folder (normal rollback, as before 5c) and
-            // does not fail the session start.
-            match crate::app_data::start_app_data(
+            app_data.put_in(quota)?;
+            match crate::app_data::refused_folders(
                 &workspace_manager_materialize,
                 &workspace_id_clone2,
-                &session_id_clone2,
             ) {
                 Ok(refused) => {
                     crate::app_data::emit_refused(&store_app_data, &session_id_clone2, &refused)
                 }
                 Err(e) => tracing::warn!(
                     session = %session_id_clone2,
-                    "app data folders not read at session start: {e}"
+                    "refused app data folders not looked for at session start: {e}"
                 ),
             }
 
@@ -3569,6 +3580,9 @@ pub(crate) fn settle_and_report_as(
     } else {
         crate::session_end::Disposition::Live
     };
+    if guest_gone {
+        store.session_ends.mark_guest_gone(session_id);
+    }
     let dead_app_plan = (guest_gone && disposition == crate::session_end::Disposition::Live)
         .then(|| {
             crate::session_end::plan_dead_app_session(
@@ -3754,6 +3768,11 @@ async fn terminate_session_inner(
                 session_id
             );
         }
+    }
+
+    if guest_gone {
+        // A run's end is planned after this call, by its finalizer.
+        store.session_ends.mark_guest_gone(&session_id);
     }
 
     let store_clone = store.clone();

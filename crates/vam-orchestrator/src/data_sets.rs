@@ -11,6 +11,8 @@
 //! Spec: `spec/features/data-sets/2-data-moves-in.md`.
 
 pub mod moving;
+pub mod saving;
+pub mod starting;
 
 #[cfg(test)]
 mod tests;
@@ -211,10 +213,7 @@ impl DataSet {
     }
 }
 
-/// `apps/bills/data` as manifests and disk images name it.
-pub fn saved_folder(folder: &str) -> String {
-    format!("workspace/{folder}")
-}
+pub use vam_storage::app_data_state::saved_folder;
 
 /// An app page and the version it shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -307,6 +306,16 @@ impl SqliteWorkflowStore {
              WHERE d.page_id = ?1"
         );
         Ok(conn.query_row(&sql, [page_id], data_set_row).optional()?)
+    }
+
+    /// The version of a page that is shown now.
+    pub(crate) fn current_page_version(
+        &self,
+        page_id: &str,
+    ) -> Result<Option<i64>, OrchestratorError> {
+        let conn = self.pages_conn()?;
+        let sql = "SELECT current_version FROM pages WHERE page_id = ?1";
+        Ok(conn.query_row(sql, [page_id], |r| r.get(0)).optional()?)
     }
 
     /// Adds a row and answers only when it is forced to disk (DS-R208).
