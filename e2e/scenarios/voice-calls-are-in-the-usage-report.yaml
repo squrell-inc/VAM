@@ -1,0 +1,24 @@
+# Proves: VI-R16
+id: voice-calls-are-in-the-usage-report
+title: Voice calls are in the usage report
+description: >
+  After two recordings, usage by model shows the voice model with two calls, two seconds of sound and the cost by the minute, and the totals count the sound too.
+tags: [permissions]
+needs: process
+given:
+  - { piece: org-admin, as: operator }
+  - { piece: org-administrator, as: admin }
+  - { piece: org-member, as: member }
+when:
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/models/mock-voice-counted, status: 200, body: { provider: mock, modelName: mock-voice-counted, inputModalities: [audio], outputModalities: [text], unitPrices: [{ unit: audio_minute, micro: 6402 }], enabled: true } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/voice, status: 200, body: { enabled: true, hearModel: mock-voice-counted, hearAs: recording } }
+  - identity-request: { as: member, credential: key, method: post, path: /v1/voice/transcribe, status: 200, bodyFile: voice/one-second.wav, contentType: audio/wav }
+  - identity-request: { as: member, credential: key, method: post, path: /v1/voice/transcribe, status: 200, bodyFile: voice/one-second.wav, contentType: audio/wav }
+then:
+  - identity-request: { as: operator, credential: key, method: get, path: "/v1/node/model-usage?by=model", status: 200, fields: { rows.modelId=mock-voice-counted.calls: "2", rows.modelId=mock-voice-counted.audioSeconds: "2", rows.modelId=mock-voice-counted.costMicro: "212", rows.modelId=mock-voice-counted.provider: mock, totals.audioSeconds: { matches: "^[1-9][0-9]*$" }, totals.calls: { matches: "^[1-9][0-9]*$" } } }
+  - identity-request: { as: operator, credential: key, method: get, path: /v1/node/model-usage, status: 200, fields: { rows.provider=mock.audioSeconds: { matches: "^[1-9][0-9]*$" } } }
+guards:
+  - vam:crates/vam-orchestrator/src/api/voice.rs
+  - vam:crates/vam-orchestrator/src/voice_use.rs
+  - vam:crates/vam-orchestrator/src/model_usage.rs
+status: pending
