@@ -279,6 +279,9 @@ mod list_inputs {
             r#"Button("Go", "add_many", values: {rows: "a"})"#,
             r#"Button("Go", "add_many", values: {rows: data.items})"#,
             r#"Form("add_many", [Input("note", "Note")], values: {rows: "a"})"#,
+            // Through named statements, as the page is drawn.
+            "b])\nn = \"add_many\"\nv = {rows: \"a\"}\nb = Button(\"Go\", n, values: v)\nx = Row([b",
+            "f])\ni = Input(\"rows\", \"Rows\")\nl = [i]\nf = Form(\"add_many\", l)\nx = Row([f",
         ] {
             let r = app(&page(action), &manifest(false));
             assert_code(&r, "field_type");
@@ -303,6 +306,8 @@ mod list_inputs {
             i.message
         );
         assert_ok(&app(&page(action), &manifest(false)));
+        let named = "b])\nn = \"add_many\"\nb = Button(\"Go\", n)\nx = Row([b";
+        assert_code(&app(&page(named), &manifest(true)), "missing_field");
     }
 
     #[test]
@@ -344,6 +349,17 @@ mod asking_actions {
             assert_eq!(asking(&row(&button)), ["go"], "{extra}");
             let form = format!(r#"Form("fill", [Input("name", "Name")], {extra})"#);
             assert_eq!(asking(&page(&form)), ["fill"], "{extra}");
+        }
+        // Through named statements, as the page is drawn.
+        for button in [
+            r#"Button("Go", n, confirm: "Sure?")"#,
+            r#"Button("Go", n, confirm: c)"#,
+            r#"Button("Go", n, tone: t)"#,
+        ] {
+            let src = format!(
+                "root = Page(\"T\", [b])\nb = {button}\nn = \"go\"\nc = \"Sure?\"\nt = \"danger\"\n"
+            );
+            assert_eq!(asking(&src), ["go"], "{button}");
         }
         // One of two buttons is enough.
         let two = r#"Button("Go", "go"), Button("Sure", "go", confirm: "Sure?")"#;

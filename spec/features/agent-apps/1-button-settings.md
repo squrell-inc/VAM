@@ -4,7 +4,7 @@ code: UA
 lane: feat/agent-apps
 phase: UA1
 title: Button settings
-status: approved
+status: verified
 approved_by: the coordinator, under Roshan's delegation of 2026-12-24 19:31Z (yes to questions 1 to 3); Roshan can still change it
 approved_at: 2026-12-24T19:42Z
 design: "https://claude.ai/artifact/QRVjNdymJnxpnSAWfaNnDo and design/agent-apps.md (sections 3, 4, 5 'If a mark is missed', 6, 8)"
@@ -90,7 +90,7 @@ Proves: a-free-button-with-a-risky-name-is-published-with-a-warning; Unproven (u
 Status: met
 
 **UA-R6** WHEN an app version published before this change is opened, pressed or copied from a template THE SYSTEM SHALL refuse nothing because of `askFirst` or `description`: UA-R1 to UA-R3 run only at publish. A press changes only by UA-R11 and UA-R12. A copy keeps the marks as they are. Wherever VAM reads a mark, only `askFirst` false means free; anything else means ask.
-Proves: Unproven (unit tests: vam-orchestrator an unmarked pinned app opens, passes the press gate and is copied; every value of askFirst is read as free or ask)
+Proves: Unproven (unit tests: vam-orchestrator an unmarked pinned app opens and is copied, `page_calls_api_tests` presses one; every value of askFirst is read as free or ask)
 Contract: GET /v1/pages/{id}, 200; POST /v1/pages/{pageId}/calls, 200; POST /v1/page-templates/{pageId}/copy, 200
 Status: met
 
@@ -185,14 +185,14 @@ VAM `e2e/scenarios/` (process):
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
-| 2026-12-24 | AP-R1, AP-R2 (page-apps) | B | coordinator 2026-12-24 19:42Z | | `actions` entries gain `description`, `askFirst` (needed at publish) and the value type `list` (UA-R1 to UA-R4, UA-R7). |
-| 2026-12-24 | AP-R10, AP-R11 (page-apps) | B | coordinator 2026-12-24 19:42Z | | Whole numbers such as `5.0` pass, and a bad row is named in `message` (UA-R9 to UA-R11). |
-| 2026-12-24 | AP-R27 (page-apps) | B | coordinator 2026-12-24 19:42Z | | The handler's input gains `by` (UA-R12, UA-R13). |
-| 2026-12-24 | BK-R56, BK-R57, BK-R58 (page-protocol) | B | coordinator 2026-12-24 19:42Z | | A page cannot send a list, and an action with a list gets no unused warning (UA-R8). |
-| 2026-12-24 | OA-R7 (page-actions) | B | coordinator 2026-12-24 19:42Z | | `effects` `values` also take `5.0` (UA-R11). |
-| 2026-12-24 | PG-R20 (artifacts-dashboard) | B | coordinator 2026-12-24 19:42Z (question 1) | | The publish answer for an app gains the optional `warnings` (UA-R5). |
+| 2026-12-24 | AP-R1, AP-R2 (page-apps) | B | coordinator 2026-12-24 19:42Z | #526 | `actions` entries gain `description`, `askFirst` (needed at publish) and the value type `list` (UA-R1 to UA-R4, UA-R7). |
+| 2026-12-24 | AP-R10, AP-R11 (page-apps) | B | coordinator 2026-12-24 19:42Z | #526 | Whole numbers such as `5.0` pass, and a bad row is named in `message` (UA-R9 to UA-R11). |
+| 2026-12-24 | AP-R27 (page-apps) | B | coordinator 2026-12-24 19:42Z | #526 | The handler's input gains `by` (UA-R12, UA-R13). |
+| 2026-12-24 | BK-R56, BK-R57, BK-R58 (page-protocol) | B | coordinator 2026-12-24 19:42Z | #526 | A page cannot send a list, and an action with a list gets no unused warning (UA-R8). |
+| 2026-12-24 | OA-R7 (page-actions) | B | coordinator 2026-12-24 19:42Z | #526 | `effects` `values` also take `5.0` (UA-R11). |
+| 2026-12-24 | PG-R20 (artifacts-dashboard) | B | coordinator 2026-12-24 19:42Z (question 1) | #526 | The publish answer for an app gains the optional `warnings` (UA-R5). |
 | 2026-12-24 | AP-R11 (page-apps) | A | build thread (wording) | #523 | The date check lost `chrono`: only a real day written as YYYY-MM-DD passes. Forms such as `+2026-1-01`, which the parser let through, are refused. When two values are bad, the first by name is named on every machine. |
-| 2026-12-24 | HP-R6 (harness-pages) | A | coordinator 2026-12-24 19:42Z | | The guide teaches the marks, `by` and one list (UA-R14, UA-R15). |
+| 2026-12-24 | HP-R6 (harness-pages) | A | coordinator 2026-12-24 19:42Z | #526 | The guide teaches the marks, `by` and one list (UA-R14, UA-R15). |
 
 ## Questions to the owner
 

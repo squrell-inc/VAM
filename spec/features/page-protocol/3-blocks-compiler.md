@@ -393,7 +393,7 @@ card with a snapshot; the card contains a chart:
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
-| 2026-12-24 | BK-R56, BK-R57, BK-R58 | B | coordinator 2026-12-24 19:42Z (UA1 spec) | feat/agent-apps (UA1) | A page cannot send a list, and an action with a list gets no unused warning (UA-R8). |
+| 2026-12-24 | BK-R56, BK-R57, BK-R58 | B | coordinator 2026-12-24 19:42Z (UA1 spec) | #526 | A page cannot send a list, and an action with a list gets no unused warning (UA-R8). |
 | 2026-12-08 | BK-R32, BK-R26, BK-R43 | A | coordinator, under Roshan's standing approval of 2026-12-08 07:23Z (1c plan approved in advance, 18:32Z) | (none, docs) | `render` takes a caller file source (Image assets, cleaner) and a `blocks::Theme { locale, currency, now }` (vam-spec cannot use the orchestrator's Theme); no I/O of its own; dates and `ago` in UTC from `theme.now`. |
 | 2026-12-08 | BK-R15 | A | coordinator, under Roshan's standing approval of 2026-12-08 07:23Z (1c plan approved in advance, 18:32Z) | (none, docs) | Host CSS from `spec/page/blocks/` allowed alongside base.css (BK-R70 needs it). |
 | 2026-12-08 | BK-R29, BK-R30 | A | coordinator, under Roshan's standing approval of 2026-12-08 07:23Z (1c plan approved in advance, 18:32Z) | (none, docs) | The 8 Dec trial run stays as history; the rerun after its fixes is the one the lock reads. Screenshots come with the renderer (W3); HTML token counts from one Sonnet HTML answer per task. |
