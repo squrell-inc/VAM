@@ -562,3 +562,4 @@ Default in each case: build as written here; no spec edit unless the owner wants
 | 2026-12-24 | AA1 | W0: 11 scenarios pending, all red for the right reason; review found 5 gaps, all closed; 0 fix cycles |
 | 2026-12-24 | AA1 | W1: tables, firm rule for one chat, card reasons; 1 scenario green; 361 unit tests; spec review passed, 5 follow-ups go to W2; 1 fix cycle; 43 min |
 | 2026-12-24 | AA1 | W2: hand-offs, reports, jobs, schedules, main workspace, erase, skill web scan; no scenario due, 5 checked green; 458 unit tests; review found 7 points, all fixed; accepted: a mark that fails to save is lost if the node restarts before the next check |
+| 2026-12-24 | AA1 | W3: list, reset with audit record, receipt words; no scenario due, 1 checked green; 141 tests; spec review: no defect, 3 test gaps go to W4; 0 fix cycles; 16 min |
