@@ -19,6 +19,8 @@ pub const SOURCE_STAMP_PREFIX: &str = "Source: ";
 const MAX_READ_BYTES: usize = 256 * 1024;
 const MAX_GLOB_RESULTS: usize = 200;
 const MAX_GREP_RESULTS: usize = 200;
+/// Added to the note of a search that left matches out (TU-R323).
+const NARROW: &str = "Narrow the pattern, or set path.";
 const TODO_FILE: &str = ".vam/agent/todos.json";
 
 pub fn is_builtin(tool_name: &str) -> bool {
@@ -347,6 +349,99 @@ fn get_selector(args: &Struct, key: &str) -> Option<String> {
         .filter(|s| !s.trim().is_empty())
 }
 
+/// The lines of `content` from `offset` (from 1), at most `limit` of them and at most
+/// [`MAX_READ_BYTES`] of whole lines, then a note that names the next offset when any are left
+/// (TU-R320, TU-R321). A first line over the size limit is cut between two letters (TU-R322).
+fn read_lines(content: &str, offset: usize, limit: Option<usize>) -> String {
+    let lines: Vec<&str> = content.lines().collect();
+    let start = offset.saturating_sub(1);
+    let Some(first) = lines.get(start) else {
+        return String::new();
+    };
+    if first.len() > MAX_READ_BYTES {
+        return format!(
+            "{}\n\n[Truncated: line {offset} is longer than 256 KB. Use run to read part of it, \
+             such as cut -c.]",
+            vam_spec::compaction::cap_str(first, MAX_READ_BYTES)
+        );
+    }
+    let last = limit.map_or(lines.len(), |l| start.saturating_add(l).min(lines.len()));
+    let mut end = start + 1;
+    let mut size = first.len();
+    while end < last && size + 1 + lines[end].len() <= MAX_READ_BYTES {
+        size += 1 + lines[end].len();
+        end += 1;
+    }
+    let mut body = lines[start..end].join("\n");
+    if end < lines.len() {
+        if !body.is_empty() {
+            body.push('\n');
+        }
+        body.push('\n');
+        body.push_str(&read_on_note(start + 1, end, lines.len()));
+    }
+    body
+}
+
+const READ_ON_PREFIX: &str = "[Truncated: showing lines ";
+
+/// The note under a file that is not shown whole.
+fn read_on_note(from: usize, to: usize, total: usize) -> String {
+    format!(
+        "{READ_ON_PREFIX}{from}-{to} of {total} total. Read on with offset {}.]",
+        to + 1
+    )
+}
+
+/// [`read_on_note`] read back: the first and last line shown and the file's total.
+fn parse_read_on_note(note: &str) -> Option<(usize, usize, usize)> {
+    let (range, rest) = note.strip_prefix(READ_ON_PREFIX)?.split_once(" of ")?;
+    let (from, to) = range.split_once('-')?;
+    let total = rest.split_once(' ')?.0;
+    let parsed = (from.parse().ok()?, to.parse().ok()?, total.parse().ok()?);
+    (read_on_note(parsed.0, parsed.1, parsed.2) == note).then_some(parsed)
+}
+
+/// Cuts a `read_file` result again, to at most `room` bytes of whole lines, and corrects its
+/// [`read_on_note`] to the lines still shown. `None` when the result does not end in that note.
+/// The returned note belongs after everything else in the message.
+pub(crate) fn recut_read(text: &str, room: usize) -> Option<(String, String)> {
+    let (body, note) = text.rsplit_once('\n')?;
+    let (from, _, total) = parse_read_on_note(note)?;
+    let body = body.strip_suffix('\n').unwrap_or(body);
+    // The `Source:` line of a skill file is not one of the file's lines.
+    let (stamp, lines) = match body.split_once('\n') {
+        Some((stamp, rest)) if stamp.starts_with(SOURCE_STAMP_PREFIX) => (Some(stamp), rest),
+        _ => (None, body),
+    };
+    let room = room.saturating_sub(stamp.map_or(0, |s| s.len() + 1));
+    let kept = vam_spec::compaction::cap_str(lines, room);
+    let whole = if kept.len() == lines.len() || lines.as_bytes().get(kept.len()) == Some(&b'\n') {
+        Some(kept.as_str())
+    } else {
+        kept.rfind('\n').map(|end| &kept[..end])
+    };
+    let (kept, note) = match whole {
+        Some(whole) => (
+            whole,
+            read_on_note(from, from + whole.matches('\n').count(), total),
+        ),
+        // Not even the first line fits: an offset would not move the reader on.
+        None => (
+            kept.as_str(),
+            format!(
+                "[Truncated: line {from} is too long to show whole here. Use run to read part of \
+                 it, such as cut -c.]"
+            ),
+        ),
+    };
+    let kept = match stamp {
+        Some(stamp) => format!("{stamp}\n{kept}"),
+        None => kept.to_string(),
+    };
+    Some((kept, note))
+}
+
 fn read_file(args: &Struct) -> Result<String, String> {
     let path = get_string(args, "path")
         .or_else(|| get_string(args, "filepath"))
@@ -377,34 +472,7 @@ fn read_file(args: &Struct) -> Result<String, String> {
         }
     };
 
-    let lines: Vec<&str> = content.lines().collect();
-    let start_idx = offset.saturating_sub(1);
-    let mut out = if start_idx >= lines.len() {
-        String::new()
-    } else {
-        let end_idx = limit
-            .map(|l| (start_idx + l).min(lines.len()))
-            .unwrap_or(lines.len());
-
-        let mut body = lines[start_idx..end_idx].join("\n");
-        if end_idx < lines.len() {
-            if !body.is_empty() {
-                body.push('\n');
-            }
-            body.push_str(&format!(
-                "\n[Truncated: showing lines {}-{} of {} total]",
-                start_idx + 1,
-                end_idx,
-                lines.len()
-            ));
-        }
-        body
-    };
-
-    if out.len() > MAX_READ_BYTES {
-        out.truncate(MAX_READ_BYTES);
-        out.push_str("\n[Truncated: file content exceeded size limit]");
-    }
+    let mut out = read_lines(&content, offset, limit);
 
     if let Some(guest) = guest_source {
         out = stamp_source(out, &guest);
@@ -819,6 +887,7 @@ fn glob_search(args: &Struct) -> Result<String, String> {
     }
 
     matches.sort_by_key(|m| std::cmp::Reverse(m.0));
+    let more = matches.len() > MAX_GLOB_RESULTS;
     matches.truncate(MAX_GLOB_RESULTS);
 
     let lines: Vec<String> = matches
@@ -832,9 +901,9 @@ fn glob_search(args: &Struct) -> Result<String, String> {
         .collect();
 
     let mut out = lines.join("\n");
-    if matches.len() >= MAX_GLOB_RESULTS {
+    if more {
         out.push_str(&format!(
-            "\n[Truncated: showing newest {} matches]",
+            "\n[Truncated: showing newest {} matches. {NARROW}]",
             MAX_GLOB_RESULTS
         ));
     }
@@ -879,17 +948,19 @@ fn grep_search(args: &Struct) -> Result<String, String> {
         for (line_no, line) in content.lines().enumerate() {
             if re.is_match(line) {
                 results.push(format!("{}:{}:{}", display, line_no + 1, line));
-                if results.len() >= MAX_GREP_RESULTS {
+                if results.len() > MAX_GREP_RESULTS {
                     break 'walk;
                 }
             }
         }
     }
 
+    let more = results.len() > MAX_GREP_RESULTS;
+    results.truncate(MAX_GREP_RESULTS);
     let mut out = results.join("\n");
-    if results.len() >= MAX_GREP_RESULTS {
+    if more {
         out.push_str(&format!(
-            "\n[Truncated: showing first {} matches]",
+            "\n[Truncated: showing first {} matches. {NARROW}]",
             MAX_GREP_RESULTS
         ));
     }
@@ -1311,7 +1382,7 @@ mod tests {
                 .into_owned();
         assert!(out.starts_with("Source: /mnt/drive9/skills/db-tools/SCHEMA.md"));
         assert!(out.contains("l1"));
-        assert!(out.contains("[Truncated: showing lines 1-2 of 4 total]"));
+        assert!(out.contains("[Truncated: showing lines 1-2 of 4 total. Read on with offset 3.]"));
         assert!(!out.contains("l3"));
     }
 
@@ -1334,7 +1405,7 @@ mod tests {
             String::from_utf8_lossy(&execute_builtin("read_file", Some(&args)).unwrap().stdout)
                 .into_owned();
         assert!(out.starts_with("Source: /mnt/drive9/skills/db-tools/BIG.md"));
-        assert!(out.contains("[Truncated: file content exceeded size limit]"));
+        assert!(out.ends_with("[Truncated: line 1 is longer than 256 KB. Use run to read part of it, such as cut -c.]"));
         assert!(!out.contains(skills_dir.path().to_str().unwrap()));
     }
 
@@ -1374,9 +1445,99 @@ mod tests {
                     note,
                     "[Truncated: line 1 is longer than 256 KB. Use run to read part of it, such as cut -c.]"
                 );
-                assert!(kept.len() <= MAX_READ_BYTES && line.starts_with(kept.trim_end()));
+                let kept = kept.trim_end();
+                assert!(kept.len() <= MAX_READ_BYTES && line.starts_with(kept));
                 assert!(kept.len() > MAX_READ_BYTES - 8);
             }
+        }
+    }
+
+    /// TU-R320, TU-R321: following the notes reads every line once, whatever stops each read.
+    #[test]
+    fn the_next_offset_is_right_with_offset_limit_and_cap() {
+        let _guard = test_guard();
+        let (_dir, ws) = setup_workspace();
+        // Lines of 0 to 999 bytes with letters of two bytes, about 1.2 MB in all, none at the end.
+        let lines: Vec<String> = (0..2400)
+            .map(|i| format!("{i}:{}", "é".repeat((i * 7) % 500)))
+            .chain([String::new(), String::new(), "last".to_string()])
+            .collect();
+        std::fs::write(ws.join("big.txt"), lines.join("\n")).unwrap();
+        for limit in [None, Some(1), Some(700), Some(100_000)] {
+            let (mut offset, mut seen, mut reads) = (3, Vec::new(), 0);
+            loop {
+                let mut args = vec![("path", text("big.txt")), ("offset", number(offset))];
+                if let Some(limit) = limit {
+                    args.push(("limit", number(limit)));
+                }
+                let out = read_text(&args);
+                reads += 1;
+                let Some((body, note)) = out
+                    .rsplit_once('\n')
+                    .filter(|(_, note)| note.starts_with("[Truncated"))
+                else {
+                    seen.extend(out.split('\n').map(str::to_string));
+                    break;
+                };
+                let (from, to, total) = parse_read_on_note(note).expect(note);
+                assert_eq!((from, total), (offset, lines.len()), "{note}");
+                assert!(body.len() <= MAX_READ_BYTES + 1);
+                // An empty first line leaves no blank line above the note.
+                let body = body.strip_suffix('\n').unwrap_or(body);
+                let shown: Vec<String> = body.split('\n').map(str::to_string).collect();
+                assert_eq!(shown.len(), to + 1 - from, "{note}");
+                assert!(note.ends_with(&format!("Read on with offset {}.]", to + 1)));
+                seen.extend(shown);
+                offset = to + 1;
+            }
+            assert_eq!(seen, lines[2..], "limit {limit:?}");
+            assert!(reads > 3 || limit.is_none());
+        }
+        // The size cap is never passed by a line that would just fit without its line break.
+        std::fs::write(
+            ws.join("edge.txt"),
+            format!("{}\n{}\n", "a".repeat(MAX_READ_BYTES), "b"),
+        )
+        .unwrap();
+        let out = read_text(&[("path", text("edge.txt"))]);
+        assert!(out.ends_with("[Truncated: showing lines 1-1 of 2 total. Read on with offset 2.]"));
+    }
+
+    /// TU-R323: at 200 matches nothing was left out, so there is no note.
+    #[test]
+    fn two_hundred_and_one_matches_say_how_to_narrow() {
+        let _guard = test_guard();
+        let (_dir, ws) = setup_workspace();
+        for i in 0..200 {
+            std::fs::write(ws.join(format!("f{i}.txt")), "needle\n").unwrap();
+        }
+        let search = |tool: &str, pattern: &str| {
+            let mut args = Struct::default();
+            let (key, value) = string_field("pattern", pattern);
+            args.fields.insert(key, value);
+            String::from_utf8(execute_builtin(tool, Some(&args)).unwrap().stdout).unwrap()
+        };
+        for (tool, pattern) in [("glob", "*.txt"), ("grep", "needle")] {
+            let out = search(tool, pattern);
+            assert_eq!(out.lines().count(), 200, "{tool}");
+            assert!(!out.contains("[Truncated"), "{tool}");
+        }
+        std::fs::write(ws.join("one-more.txt"), "needle\n").unwrap();
+        for (tool, pattern, note) in [
+            (
+                "glob",
+                "*.txt",
+                "[Truncated: showing newest 200 matches. Narrow the pattern, or set path.]",
+            ),
+            (
+                "grep",
+                "needle",
+                "[Truncated: showing first 200 matches. Narrow the pattern, or set path.]",
+            ),
+        ] {
+            let out = search(tool, pattern);
+            assert_eq!(out.lines().count(), 201, "{tool}");
+            assert_eq!(out.lines().last(), Some(note));
         }
     }
 

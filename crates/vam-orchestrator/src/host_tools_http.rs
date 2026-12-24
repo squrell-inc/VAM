@@ -232,15 +232,7 @@ fn invoke_with_thread_boundary(
     }
     let body_str = get_string_field(ctx.args, "body");
 
-    // Extract JSON if present as a Struct
-    let json_val = ctx.args.fields.get("json").and_then(|v| {
-        if let Some(prost_types::value::Kind::StructValue(ref sv)) = v.kind {
-            // Convert prost struct to serde_json
-            Some(prost_struct_to_json(sv))
-        } else {
-            None
-        }
-    });
+    let json_val = json_body(ctx.args);
 
     let config_allowlist = ctx.config.get("allowlist").cloned().unwrap_or_default();
     let allowlist: Vec<String> = config_allowlist
@@ -279,6 +271,16 @@ fn invoke_with_thread_boundary(
     match rx.recv_timeout(select_timeout) {
         Ok(res) => res,
         Err(_) => Err("SSRF/HTTP Execution Thread Timed Out".to_string()),
+    }
+}
+
+/// The JSON body of the request, with whole numbers written as the model wrote them (TU-R327).
+fn json_body(args: &Struct) -> Option<serde_json::Value> {
+    match args.fields.get("json")?.kind.as_ref()? {
+        prost_types::value::Kind::StructValue(body) => Some(vam_spec::whole_numbers::restored(
+            prost_struct_to_json(body),
+        )),
+        _ => None,
     }
 }
 
@@ -397,6 +399,22 @@ mod tests {
     use crate::host_tools::HostToolContext;
     use prost_types::{value::Kind, Value};
     use std::collections::BTreeMap;
+
+    /// TU-R327: 5 leaves VAM as 5, at any depth.
+    #[test]
+    fn a_web_call_sends_whole_numbers() {
+        let json = serde_json::json!({
+            "json": { "limit": 5.0, "ratio": 0.5, "zero": -0.0, "deep": [{ "page": 2.0 }] }
+        });
+        let args = vam_spec::harness::json_to_struct(&json).unwrap();
+        assert_eq!(
+            json_body(&args).unwrap().to_string(),
+            serde_json::json!({ "limit": 5, "ratio": 0.5, "zero": 0, "deep": [{ "page": 2 }] })
+                .to_string()
+        );
+        let args = vam_spec::harness::json_to_struct(&serde_json::json!({ "json": "x" })).unwrap();
+        assert!(json_body(&args).is_none());
+    }
 
     #[test]
     fn test_prost_struct_to_json() {

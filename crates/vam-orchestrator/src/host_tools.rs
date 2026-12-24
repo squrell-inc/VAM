@@ -242,18 +242,30 @@ pub fn cap_output(text: &str, max_bytes: u64) -> String {
 /// Room kept for the "[truncated: kept N of M bytes]" note.
 const TRUNCATION_NOTE_RESERVE: u64 = 64;
 
+/// Added to the note under a cut result when no file holds the rest (TU-R325).
+const ASK_FOR_LESS: &str = ". Ask for less, such as a filter or a smaller page.";
+
 /// [`cap_output`] that says so when it cut: the result ends with
 /// "[truncated: kept N of M bytes]" and is never longer than `max_bytes`.
 pub fn cap_output_noted(text: &str, max_bytes: u64) -> String {
+    cap_output_advised(text, max_bytes, "")
+}
+
+/// [`cap_output_noted`] with `advice` at the end of its note.
+fn cap_output_advised(text: &str, max_bytes: u64, advice: &str) -> String {
     if max_bytes == 0 {
         return String::new();
     }
     if text.len() as u64 <= max_bytes {
         return text.to_string();
     }
-    let room = max_bytes.saturating_sub(TRUNCATION_NOTE_RESERVE);
+    let room = max_bytes.saturating_sub(TRUNCATION_NOTE_RESERVE + advice.len() as u64);
     let kept = cap_output(text, room);
-    let note = format!("\n[truncated: kept {} of {} bytes]", kept.len(), text.len());
+    let note = format!(
+        "\n[truncated: kept {} of {} bytes{advice}]",
+        kept.len(),
+        text.len()
+    );
     if note.len() as u64 > max_bytes {
         return cap_output(text, max_bytes);
     }
@@ -290,7 +302,8 @@ fn fit_text_and_file(
         return (text, file.unwrap_or_default());
     }
     let Some(mut file) = file else {
-        return (cap_output_noted(&text, budget as u64), Vec::new());
+        let text = cap_output_advised(&text, budget as u64, ASK_FOR_LESS);
+        return (text, Vec::new());
     };
     let total = file.len();
     let text_floor = text.len().min(budget / 2);
@@ -380,7 +393,9 @@ pub(crate) fn fit_response_to_frame(
     }
     let used = response_size(&response) - response.text_result.len() + notes.len();
     let text_room = budget.saturating_sub(used);
-    let mut text = cap_output_noted(&response.text_result, text_room as u64);
+    let saved = !response.artifact_relpath.is_empty() || !response.extra_artifacts.is_empty();
+    let advice = if saved { "" } else { ASK_FOR_LESS };
+    let mut text = cap_output_advised(&response.text_result, text_room as u64, advice);
     text.push_str(&notes);
     response.text_result = text;
     response
@@ -2781,13 +2796,14 @@ pub(crate) fn scan_and_flag(
 /// Fence `body` so the whole block is at most `max_bytes`, closing marker
 /// included. The body is cut first and the fence added after; neutralising
 /// marker-like text can grow the body, so the size is checked and the body
-/// shrunk again until it fits.
+/// shrunk again until it fits. `advice` ends the note of a cut.
 fn fit_fenced(
     source: &str,
     kind: vam_security::vendor_text::VendorTextKind,
     findings: &[vam_security::vendor_text::Finding],
     body: &str,
     max_bytes: usize,
+    advice: &str,
 ) -> String {
     use vam_security::vendor_text::{fence_with_findings, MAX_FENCE_OVERHEAD};
 
@@ -2795,15 +2811,15 @@ fn fit_fenced(
         let mut text = kept.to_string();
         if kept.len() < body.len() {
             text.push_str(&format!(
-                "\n[truncated: kept {} of {} bytes]",
+                "\n[truncated: kept {} of {} bytes{advice}]",
                 kept.len(),
                 body.len()
             ));
         }
         fence_with_findings(source, kind, &new_fence_nonce(), &text, findings.to_vec()).text
     };
-    let mut room =
-        max_bytes.saturating_sub(MAX_FENCE_OVERHEAD + FENCE_TRUNCATION_NOTE_RESERVE as usize);
+    let mut room = max_bytes
+        .saturating_sub(MAX_FENCE_OVERHEAD + FENCE_TRUNCATION_NOTE_RESERVE as usize + advice.len());
     for _ in 0..8 {
         let kept = cap_output(body, room as u64);
         let fenced = build(&kept);
@@ -2838,7 +2854,7 @@ fn fence_vendor_text(
         return String::new();
     }
     let findings = scan_and_flag(store, session_id, run_id, source, tool_name, kind, text);
-    fit_fenced(source, kind, &findings, text, max_output_bytes as usize)
+    fit_fenced(source, kind, &findings, text, max_output_bytes as usize, "")
 }
 
 fn file_name_part(raw: &str, max: usize) -> String {
@@ -2955,6 +2971,7 @@ fn package_mcp_result(
                     &findings,
                     &text,
                     budget as usize,
+                    "",
                 )
                 .into_bytes(),
             ),
@@ -3031,7 +3048,15 @@ fn package_mcp_result(
     let room = (max_output_bytes as usize)
         .min((HOST_TOOL_FRAME_BUDGET_BYTES as usize).saturating_sub(file_bytes))
         .saturating_sub(host_notes.len());
-    let mut out = fit_fenced(&source, VendorTextKind::ToolResult, &findings, &body, room);
+    let advice = if files.is_empty() { ASK_FOR_LESS } else { "" };
+    let mut out = fit_fenced(
+        &source,
+        VendorTextKind::ToolResult,
+        &findings,
+        &body,
+        room,
+        advice,
+    );
     out.push_str(&host_notes);
     (out, files)
 }
@@ -3503,11 +3528,13 @@ async fn invoke_mcp_tool_inner(
             format!("mcp denied: '{export_tool_name}' is not in the pinned tool snapshot").into(),
         );
     };
-    let arguments = value_kind_to_json(&prost_types::Value {
+    let mut arguments = value_kind_to_json(&prost_types::Value {
         kind: Some(prost_types::value::Kind::StructValue(args.clone())),
     });
     // A bad argument is the model's mistake to repair, not a vendor call.
     check_mcp_arguments(tool, &arguments)?;
+    // This copy goes to the service; the digest was made from the call's own numbers.
+    vam_spec::whole_numbers::restore(&mut arguments);
     let read_class = crate::mcp_registry::mcp_tool_side_effect(conn, export_tool_name) == 1;
     let oauth = conn.auth_mode == McpAuthMode::Oauth;
     if oauth && mcp_connection_needs_reauth(conn) {
@@ -4681,6 +4708,7 @@ fn package_hsp_result(
                     &findings,
                     &text,
                     artifact_budget as usize,
+                    "",
                 )
                 .into_bytes()
             } else {
@@ -4708,7 +4736,19 @@ fn package_hsp_result(
         .max_output_bytes
         .min(HOST_TOOL_FRAME_BUDGET_BYTES.saturating_sub(artifact_bytes.len() as u64));
     let room = (text_budget as usize).saturating_sub(host_notes.len());
-    let mut text = fit_fenced(source, VendorTextKind::ToolResult, &findings, &body, room);
+    let advice = if artifact_name.is_empty() {
+        ASK_FOR_LESS
+    } else {
+        ""
+    };
+    let mut text = fit_fenced(
+        source,
+        VendorTextKind::ToolResult,
+        &findings,
+        &body,
+        room,
+        advice,
+    );
     text.push_str(&host_notes);
 
     PackagedHsp {
@@ -5468,7 +5508,8 @@ permit (
             .next()
             .expect("note");
         assert!(
-            resp.text_result.ends_with(']') && note.contains(" of 300000 bytes]"),
+            resp.text_result.ends_with(&format!("{ASK_FOR_LESS}]"))
+                && note.contains(" of 300000 bytes"),
             "the reply must end with the host's note naming the original size"
         );
     }
@@ -8525,6 +8566,62 @@ mod mcp_call_tests {
         assert_eq!(cap_output_noted("anything", 0), "");
     }
 
+    /// TU-R325: how to get less is said only where no file holds the rest.
+    #[test]
+    fn a_cut_without_a_file_says_ask_for_less() {
+        let long = "é".repeat(4_000);
+        let (text, _) = fit_text_and_file(long.clone(), None, 0, 500);
+        assert!(
+            text.len() <= 500 && text.ends_with(&format!("{ASK_FOR_LESS}]")),
+            "{text}"
+        );
+        let (text, _) = fit_text_and_file(long.clone(), Some(vec![0; 400]), 5, 1_000);
+        assert!(
+            text.contains("[truncated: kept ") && !text.contains(ASK_FOR_LESS),
+            "{text}"
+        );
+
+        let kind = vam_security::vendor_text::VendorTextKind::ToolResult;
+        let fenced = fit_fenced("mcp:x", kind, &[], &long, 2_000, ASK_FOR_LESS);
+        assert!(fenced.len() <= 2_000 && fenced.contains(ASK_FOR_LESS));
+
+        let mut response = ExecuteHostToolResponse {
+            text_result: long.clone(),
+            ..Default::default()
+        };
+        let cut = fit_response_to_frame(response.clone(), 1_000).text_result;
+        assert!(cut.contains(ASK_FOR_LESS), "{cut}");
+        response.artifact_relpath = "a.bin".to_string();
+        response.artifact_bytes = vec![0; 100];
+        let cut = fit_response_to_frame(response, 1_000).text_result;
+        assert!(
+            cut.contains("[truncated: kept ") && !cut.contains(ASK_FOR_LESS),
+            "{cut}"
+        );
+    }
+
+    /// TU-R329: the digests of these arguments as they were before whole numbers were restored.
+    #[test]
+    fn the_args_digest_is_unchanged() {
+        for (args, digest) in [
+            (
+                serde_json::json!({ "limit": 5.0 }),
+                "2dce2b5285991d956a0b70056bb6dca494b06d02f398cc22f352920ea4ed4673",
+            ),
+            (
+                serde_json::json!({ "limit": 5.0, "zero": -0.0, "deep": [{ "page": 2.0 }] }),
+                "a5c47eb61bd1227ff9a71935dc41ba351f96136a6000faa545826c447050b3a1",
+            ),
+        ] {
+            let args = vam_spec::harness::json_to_struct(&args).unwrap();
+            assert_eq!(compute_args_digest(Some(&args)), digest);
+            assert_eq!(
+                vam_spec::canonical_args_digest(Some(&args)).unwrap(),
+                digest
+            );
+        }
+    }
+
     #[tokio::test]
     async fn mcp_fence_marker_in_vendor_text_cannot_close_the_fence() {
         let evil =
@@ -8597,6 +8694,7 @@ mod mcp_call_tests {
             &[],
             page,
             MCP_ARTIFACT_MAX_BYTES as usize,
+            "",
         );
         assert!(
             fenced.len() <= MCP_ARTIFACT_MAX_BYTES as usize,

@@ -638,6 +638,9 @@ async fn run_react_loop(
             });
         }
 
+        // The names of the tools this round's request carried, held-back ones included: vamd reads a
+        // JSON reply against the same list (TU-R332).
+        let mut sent_tools: Vec<String> = Vec::new();
         let (text_response, tool_calls) = if let Some(decided) = resumed_round.take() {
             // The model had decided this round before the guest died (E10 Phase 4): act on it.
             // No steer, no compaction and no request come before its calls.
@@ -778,6 +781,7 @@ async fn run_react_loop(
             if let Some(j) = job.as_ref() {
                 inf_req.context_hint = Some(crate::job_mode::hint(&j.step.id));
             }
+            sent_tools = inf_req.tools.iter().map(|t| t.name.clone()).collect();
             // A resample carries its own hint, which would lose the job step id: no resample in a
             // job step.
             let resample_req =
@@ -935,12 +939,13 @@ async fn run_react_loop(
             }
 
             if tool_calls.is_empty() && !force_finalize {
-                tool_calls = extract_tool_calls_from_text(&text_response);
+                tool_calls = extract_tool_calls_from_text(&text_response, &sent_tools);
                 if !tool_calls.is_empty() {
                     text_response.clear();
                 }
             } else if force_finalize {
-                let text_has_calls = !extract_tool_calls_from_text(&text_response).is_empty();
+                let text_has_calls =
+                    !extract_tool_calls_from_text(&text_response, &sent_tools).is_empty();
                 if !tool_calls.is_empty() && (text_response.trim().is_empty() || text_has_calls) {
                     // Keep the model's message as it wrote it, close its calls, and
                     // ask again: the log then sees an extension, not an edit.
@@ -1008,7 +1013,7 @@ async fn run_react_loop(
                     }
                     (text_response, tool_calls) = (again.text, again.tool_calls);
                     if tool_calls.is_empty() {
-                        tool_calls = extract_tool_calls_from_text(&text_response);
+                        tool_calls = extract_tool_calls_from_text(&text_response, &sent_tools);
                         if !tool_calls.is_empty() {
                             text_response.clear();
                         }
@@ -1818,7 +1823,7 @@ async fn run_react_loop(
                     }
                 }
             }
-            crate::compaction::cap_round_results(&mut messages[results_from..], context_window);
+            crate::compaction::cap_round_results(&mut messages, results_from, context_window);
             let mut loop_warned = false;
             if let Some(detector) = loop_detector.as_mut() {
                 match detector.end_round() {
@@ -1973,7 +1978,7 @@ async fn run_react_loop(
         } else {
             if force_finalize
                 && (text_response.trim().is_empty()
-                    || !extract_tool_calls_from_text(&text_response).is_empty())
+                    || !extract_tool_calls_from_text(&text_response, &sent_tools).is_empty())
             {
                 if !text_response.trim().is_empty() {
                     // Text that only looks like a call: keep it as written.
@@ -3111,8 +3116,8 @@ fn succeed_with_answer(
     }
 }
 
-fn extract_tool_calls_from_text(text: &str) -> Vec<ToolCall> {
-    vam_spec::text_tool_calls::extract_tool_calls_from_text(text)
+fn extract_tool_calls_from_text(text: &str, sent_tools: &[String]) -> Vec<ToolCall> {
+    vam_spec::text_tool_calls::extract_tool_calls_from_text(text, sent_tools)
         .into_iter()
         .map(|c| ToolCall {
             id: c.id,
@@ -4087,7 +4092,7 @@ fn format_host_tool_response(text_result: &str, artifact_paths: &[String], cap: 
 fn cap_text_result(text: &str, cap: usize) -> String {
     cap_text_result_with(
         text,
-        "no file saved; re-run or write results to notes/",
+        "no file saved. Ask for less, such as a filter or a smaller page.",
         cap,
     )
 }
@@ -4818,7 +4823,8 @@ mod prompt_tests {
             ),
             serde_json::json!({"input": "key = CGA-1"}).to_string()
         );
-        let calls = extract_tool_calls_from_text(r#"{"tool":"jira_get_issue","arguments":{}}"#);
+        let calls =
+            extract_tool_calls_from_text(r#"{"tool":"jira_get_issue","arguments":{}}"#, &[]);
         assert_eq!(calls[0].name, "jira_get_issue");
     }
 
@@ -4911,7 +4917,7 @@ mod prompt_tests {
     #[test]
     fn extract_tool_json_from_prose() {
         let text = r#"We need load_skill.{"tool":"load_skill","arguments":{"catalog_id":"jira-integration"}}{"tool":"jira_search_issues","arguments":{"jql":"key = CGA-1298"}}"#;
-        let calls = extract_tool_calls_from_text(text);
+        let calls = extract_tool_calls_from_text(text, &[]);
         assert_eq!(calls.len(), 2);
         assert_eq!(calls[0].name, "load_skill");
         assert!(calls[0].arguments.contains("jira-integration"));
@@ -4921,7 +4927,7 @@ mod prompt_tests {
     #[test]
     fn extract_cmd_array_tool_from_text() {
         let text = r#"{"cmd":["load_skill","jira-integration"]}"#;
-        let calls = extract_tool_calls_from_text(text);
+        let calls = extract_tool_calls_from_text(text, &[]);
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].name, "load_skill");
         assert!(calls[0].arguments.contains("jira-integration"));
@@ -4930,7 +4936,7 @@ mod prompt_tests {
     #[test]
     fn extract_tool_input_string_from_text() {
         let text = r#"{"tool":"load_skill","tool_input":"jira-integration"}{"tool":"jira_search_issues","tool_input":"key = CGA-1298"}"#;
-        let calls = extract_tool_calls_from_text(text);
+        let calls = extract_tool_calls_from_text(text, &[]);
         assert_eq!(calls.len(), 2);
         assert_eq!(calls[0].name, "load_skill");
         assert!(calls[0].arguments.contains("jira-integration"));
@@ -5688,11 +5694,16 @@ mod prompt_tests {
     }
 
     #[test]
-    fn cap_text_result_truncates_without_artifact() {
-        let big = "z".repeat(MAX_TEXT_RESULT_NO_ARTIFACT + 100);
+    fn a_cut_result_without_a_file_says_ask_for_less() {
+        let big = "z".repeat(MAX_TEXT_RESULT_NO_ARTIFACT + 1_000);
         let capped = cap_text_result(&big, MAX_TEXT_RESULT_NO_ARTIFACT);
         assert!(capped.len() < big.len());
-        assert!(capped.contains("write results to notes/"));
+        assert!(
+            capped.ends_with("no file saved. Ask for less, such as a filter or a smaller page.]")
+        );
+        let path = ".vam/host-artifacts/a.md".to_string();
+        let saved = format_host_tool_response(&big, &[path], MAX_TEXT_RESULT_NO_ARTIFACT);
+        assert!(saved.contains("files saved]") && !saved.contains("Ask for less"));
     }
 }
 

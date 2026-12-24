@@ -25,4 +25,4 @@ mock:
   - when: { step: json, stepStart: true }
     reply: { text: '{"name": "Asha", "age": 30}' }
 status: pending
-expectFail: { step: then.0, class: product }
+expectFail: { step: then.1, class: product }

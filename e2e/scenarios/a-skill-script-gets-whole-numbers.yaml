@@ -3,7 +3,7 @@ title: A skill's script gets 5 on stdin, not 5.0
 description: >
   The agent loads a skill whose script prints its arguments exactly as they arrived, and calls it with a
   whole number and a fraction. The whole number has no ".0"; the fraction is unchanged.
-tags: [skills]
+tags: [workspace]
 needs: process
 given:
   - org-admin

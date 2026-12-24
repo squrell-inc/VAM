@@ -43,6 +43,7 @@ pub mod tool_defer;
 pub mod triage;
 pub mod validation;
 pub mod vamfile_lite;
+pub mod whole_numbers;
 
 pub use extends::{merge_agent_chain, AgentMergeError, MergedAgent, MAX_EXTENDS_DEPTH};
 pub use playbook::required_skill_refs;

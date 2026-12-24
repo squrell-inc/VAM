@@ -176,6 +176,9 @@ pub struct ExchangeResponse {
     pub reasoning: Option<String>,
     /// True size of the reasoning in bytes (0 when none).
     pub reasoning_bytes: usize,
+    /// The names of the tools the guest sent with the request, before the host removed any: a
+    /// reply that holds JSON is read against the list the guest itself uses (TU-R332).
+    pub sent_tools: Vec<String>,
 }
 
 /// An observer's refusal of a request: the host could not record it, so the
@@ -1069,6 +1072,8 @@ impl InferenceBrokerServer {
         // 1. Decode InferenceRequest
         let mut req = InferenceRequest::decode(payload.as_ref())
             .map_err(|e| VamInferenceError::Serialization(e.to_string()))?;
+
+        let sent_tools: Vec<String> = req.tools.iter().map(|t| t.name.clone()).collect();
 
         // 1a. Defense-in-depth: intersect guest tools with host-advertised names. A deferred
         // tool is filtered exactly like the others (TS-R16).
@@ -2039,6 +2044,7 @@ impl InferenceBrokerServer {
                         usage: last_usage,
                         reasoning: kept,
                         reasoning_bytes,
+                        sent_tools: sent_tools.clone(),
                     })
                     .await;
             }
@@ -2113,8 +2119,11 @@ impl InferenceBrokerServer {
             reasoning_bytes: (reasoning_bytes > 0).then_some(reasoning_bytes as i64),
             reasoning_tool_markup: (reasoning_bytes > 0)
                 .then(|| {
-                    vam_spec::text_tool_calls::extract_tool_calls_from_text(&reasoning_text).len()
-                        as i64
+                    vam_spec::text_tool_calls::extract_tool_calls_from_text(
+                        &reasoning_text,
+                        &sent_tools,
+                    )
+                    .len() as i64
                 })
                 .filter(|n| *n > 0),
             reasoning_mode: (reasoning_bytes > 0 || wire.plan.thinking != ThinkingMode::Drop)
@@ -2706,6 +2715,8 @@ mod tests {
         let responses = observer.responses.lock().unwrap();
         assert_eq!(responses[0].exchange_id, requests[0].exchange_id);
         assert_eq!(responses[0].tool_calls[0].name, "echo");
+        // The reply is read against the list the guest sent, not the filtered one (TU-R332).
+        assert_eq!(responses[0].sent_tools, ["echo", "secret_tool"]);
     }
 
     #[tokio::test]

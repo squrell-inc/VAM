@@ -269,6 +269,7 @@ mod tests {
             }),
             reasoning: None,
             reasoning_bytes: 0,
+            sent_tools: vec![],
         }
     }
 
