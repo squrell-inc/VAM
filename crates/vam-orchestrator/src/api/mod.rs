@@ -7658,6 +7658,43 @@ mod thread_start_tests {
     }
 
     #[test]
+    fn a_history_that_cannot_all_be_read_is_not_clear() {
+        use crate::whose_words::{check_session, testing::Chat, Unchecked, Verdict};
+
+        let dir = tempfile::tempdir().unwrap();
+        TreeThreadStore::new(dir.path())
+            .append(
+                "main",
+                vec![
+                    user_record("run-old", "earlier"),
+                    user_record("run-old", "later"),
+                ],
+            )
+            .unwrap();
+        let segment = dir.path().join(".vam/threads/main/log/00000001.jsonl");
+        let text = std::fs::read_to_string(&segment).unwrap();
+        std::fs::write(&segment, text.replace("later", "LATER")).unwrap();
+
+        let chat = Chat::new();
+        chat.run("run-old", "sess-old", None);
+        chat.run(RUN, "sess-next", None);
+        let root = tempfile::tempdir().unwrap();
+        apply_thread_start(
+            &chat.store,
+            &vam_storage::Drive9Layout::new(root.path()),
+            RUN,
+            "sess-next",
+            "next",
+            prepare(dir.path()),
+            &mut None,
+        );
+        assert_eq!(
+            check_session(&chat.store, "sess-next"),
+            Verdict::CouldNotCheck(Unchecked::History)
+        );
+    }
+
+    #[test]
     fn a_thread_with_a_log_starts_from_the_granted_context_and_inherits_urls() {
         let dir = tempfile::tempdir().unwrap();
         TreeThreadStore::new(dir.path())

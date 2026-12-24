@@ -103,6 +103,8 @@ pub struct CallFacts<'a> {
     pub calling_agent: &'a str,
     /// The calling session's workspace (= Space id), used when the run's spec has none.
     pub calling_space_fallback: &'a str,
+    /// The calling session: its bound run says whose words make the grant.
+    pub session_id: &'a str,
 }
 
 // A plan is short-lived and held once; boxing the row would only add a deref.
@@ -662,6 +664,8 @@ pub fn mint<'a>(
         })
         .map_err(fail)?;
     guard.grant_id = Some(record.key_id.clone());
+    // Every run this grant fires reads this mark; without it the grant is not made.
+    crate::whose_words::note_grant(store, &record.key_id, facts.session_id).map_err(fail)?;
     store
         .set_grant_created_rows(
             owner,
@@ -967,6 +971,7 @@ mod tests {
             owner: "local",
             calling_agent: "urn:vam:agent:local/acme/bot",
             calling_space_fallback: "",
+            session_id: "",
         };
         for (id, source) in [
             ("child", "delegate:urn:vam:run:local.vam.dev/acme/parent"),
@@ -986,5 +991,152 @@ mod tests {
             .is_none());
         // A missing run fails closed.
         assert!(check_call(&s, &manifest, &facts("missing"), None).is_err());
+    }
+
+    /// Mints a schedule's grant from the run bound to `session` in `chat`.
+    fn mint_from(
+        chat: &crate::whose_words::testing::Chat,
+        run_id: &str,
+        session: &str,
+    ) -> Result<String, String> {
+        let owner = crate::whose_words::testing::OWNER;
+        let manifest = vam_spec::v1::CapabilityManifest {
+            broker_id: "vam.schedule".into(),
+            run_request_permission: Some(vam_spec::v1::RunRequestPermission {
+                grant_tools: vec!["schedule_create".into()],
+                surface: "schedule".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let facts = CallFacts {
+            broker_id: "vam.schedule",
+            tool: "schedule_create",
+            run_id,
+            owner,
+            calling_agent: "urn:agent:a",
+            calling_space_fallback: "",
+            session_id: session,
+        };
+        let run_arg = serde_json::json!({ "message": "water the plants" });
+        let plan = check_call(&chat.store, &manifest, &facts, Some(run_arg))?.expect("a plan");
+        let (grant, guard) = mint(&chat.store, plan, &facts)?;
+        guard.disarm();
+        Ok(grant.grant_id)
+    }
+
+    /// The run the grant fires, recorded as a trigger's start records it, then screened.
+    fn fire(
+        chat: &crate::whose_words::testing::Chat,
+        run_id: &str,
+        session: &str,
+        grant_id: &str,
+    ) -> crate::whose_words::Verdict {
+        chat.run(run_id, session, Some(SCHEDULE_RUN_SOURCE));
+        chat.store.record_run_request(run_id, "u", "api").unwrap();
+        chat.sql(
+            "UPDATE run_requests SET broker_id = 'vam.schedule', grant_id = ?2 WHERE run_id = ?1",
+            [run_id, grant_id],
+        );
+        crate::whose_words::screen_run(&chat.store, run_id, &[], true);
+        crate::whose_words::check_session(&chat.store, session)
+    }
+
+    #[test]
+    fn schedule_from_a_paused_run_is_paused() {
+        use crate::whose_words::{note_flagged, testing::Chat, Cause, Verdict};
+
+        for flagged in [false, true] {
+            let chat = Chat::new();
+            chat.clear_run("run-1", "sess-1");
+            if flagged {
+                note_flagged(&chat.store, "sess-1", "run-1");
+            }
+            let grant = mint_from(&chat, "run-1", "sess-1").unwrap();
+            let cause: String = chat
+                .store
+                .connection
+                .lock()
+                .unwrap()
+                .query_row(
+                    "SELECT cause FROM paused_marks WHERE kind = 'grant' AND key1 = ?1",
+                    [&grant],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(cause, if flagged { "suspicious" } else { "" });
+            // It runs in a thread with nothing against it: only the grant says.
+            let fired = fire(&chat.new_thread(), "run-2", "sess-2", &grant);
+            if flagged {
+                assert_eq!(fired, Verdict::Paused(Cause::SuspiciousText));
+            } else {
+                assert!(matches!(fired, Verdict::Clear(_)), "{fired:?}");
+                // Its state is fixed when it is made: a later pause there does not reach it.
+                note_flagged(&chat.store, "sess-1", "run-1");
+                let again = fire(&chat.new_thread(), "run-3", "sess-3", &grant);
+                assert!(matches!(again, Verdict::Clear(_)), "{again:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_grant_that_cannot_be_marked_is_not_made() {
+        use crate::whose_words::testing::{Chat, OWNER};
+
+        let chat = Chat::new();
+        chat.clear_run("run-1", "sess-1");
+        chat.sql(
+            "CREATE TRIGGER no_grant_marks BEFORE INSERT ON paused_marks \
+             WHEN NEW.kind = 'grant' BEGIN SELECT RAISE(ABORT, 'no'); END",
+            [],
+        );
+        assert!(mint_from(&chat, "run-1", "sess-1").is_err());
+        assert_eq!(
+            chat.store.live_grant_count(OWNER, "vam.schedule").unwrap(),
+            0
+        );
+        chat.sql("DROP TRIGGER no_grant_marks", []);
+        mint_from(&chat, "run-1", "sess-1").unwrap();
+        assert_eq!(
+            chat.store.live_grant_count(OWNER, "vam.schedule").unwrap(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_grant_from_before_the_update_reads_its_creating_run() {
+        use crate::whose_words::{testing::Chat, Cause, Verdict};
+
+        // The grant as it was made before marks were kept.
+        let old_grant = |creator_flagged: bool, creator: Option<&str>| {
+            let chat = Chat::new();
+            chat.run("run-1", "sess-1", None);
+            if creator_flagged {
+                chat.store
+                    .append_outbox_event(
+                        "run-1",
+                        crate::host_tools::EVENT_VENDOR_TEXT_FLAGGED,
+                        "{}",
+                    )
+                    .unwrap();
+            }
+            chat.sql(
+                "INSERT INTO api_keys (key_id, name, sha256_secret, principal, scopes, \
+                 created_at, owner_user_id, source_run_id) \
+                 VALUES ('rg_old', 'g', 'h', 'p', '[]', 0, 'alice', ?1)",
+                [creator],
+            );
+            fire(&chat.new_thread(), "run-2", "sess-2", "rg_old")
+        };
+        let clean = old_grant(false, Some("run-1"));
+        assert!(matches!(clean, Verdict::Clear(_)), "{clean:?}");
+        assert_eq!(
+            old_grant(true, Some("run-1")),
+            Verdict::Paused(Cause::SuspiciousText)
+        );
+        for creator in [None, Some("run-gone")] {
+            let lost = old_grant(false, creator);
+            assert!(matches!(lost, Verdict::CouldNotCheck(_)), "{lost:?}");
+        }
     }
 }

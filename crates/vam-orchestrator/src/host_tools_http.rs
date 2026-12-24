@@ -349,6 +349,10 @@ impl HostToolAdapter for HttpGetAdapter {
         "http_get"
     }
 
+    fn returns_web_text(&self) -> bool {
+        true
+    }
+
     fn invoke(&self, ctx: &HostToolContext<'_>) -> Result<HostToolOutput, String> {
         invoke_with_thread_boundary("GET", ctx, "GET")
     }
@@ -372,6 +376,10 @@ pub struct HttpWriteAdapter;
 impl HostToolAdapter for HttpWriteAdapter {
     fn adapter_id(&self) -> &str {
         "http_write"
+    }
+
+    fn returns_web_text(&self) -> bool {
+        true
     }
 
     fn invoke(&self, ctx: &HostToolContext<'_>) -> Result<HostToolOutput, String> {
