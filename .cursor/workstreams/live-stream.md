@@ -95,7 +95,7 @@ Rules: ids, files and fixtures hold no plan numbers. Build waves only remove `pe
 
 **W1: the text engine (no wiring, nothing reaches a stream yet)**
 
-- [ ] `LS-1.1` **Masking a text that arrives in pieces** (R9). New type `RedactStream` beside `SecretRedactor` in
+- [x] `LS-1.1` **Masking a text that arrives in pieces** (R9). New type `RedactStream` beside `SecretRedactor` in
   `crates/vam-security/src/secret_forms.rs`, feature `secret-forms`; the guest is not built with it [V].
   - Buffer everything since the last release. Release up to the start of the longest tail that could still begin a match,
     moved back to a character boundary; do this for the exact view and the whitespace-free view.
@@ -109,7 +109,7 @@ Rules: ids, files and fixtures hold no plan numbers. Build waves only remove `pe
     12-byte part, whitespace-split), touching secrets, multi-byte neighbours, one-character cuts, fixed random seeds, compared
     with `redact_str` of the whole.
   - Accept: a release build with 40 secrets of 2 KB prepares in at most 250 ms; report time and memory in the PR.
-- [ ] `LS-1.2` **Reading secrets for masking** (R10, R11). `crates/vam-orchestrator/src/secrets.rs`.
+- [x] `LS-1.2` **Reading secrets for masking** (R10, R11). `crates/vam-orchestrator/src/secrets.rs`.
   - Every public decrypt path calls `touch_host_secret_used` :1269 [V]. Add one function that reads binding, nonce and ciphertext of
     the organisation's and the owner's secrets, all kinds, in one statement (scope as in `list_host_secrets_visible` :1116) and
     decrypts with the private `decrypt_value` :1617. No touch, no `secret.accessed` event.
@@ -118,7 +118,7 @@ Rules: ids, files and fixtures hold no plan numbers. Build waves only remove `pe
   - Any failure (no vault, list, decrypt, build) is one error value, never a partial list.
   - Tests: `a_rotated_secret_is_masked_in_the_next_reply`, `reading_for_masking_leaves_no_trace`,
     `unreadable_secret_means_no_live_text` (the read half).
-- [ ] `LS-1.3` **The JSON gate** (R12, R13; R14 by not touching the parser). New module under
+- [x] `LS-1.3` **The JSON gate** (R12, R13; R14 by not touching the parser). New module under
   `crates/vam-orchestrator/src/live_reply/`.
   - Judge outermost objects only: `{`, optional whitespace, `"`. A brace in prose is no object. Hold while the first key can still
     become one of the seven; send the object when it cannot.
@@ -129,7 +129,7 @@ Rules: ids, files and fixtures hold no plan numbers. Build waves only remove `pe
   - Mask first, then hide: masking sees the whole raw reply and the gate says up to which raw offset text may go.
   - Tests: `json_is_held_only_when_it_starts_like_a_call`, `held_json_that_is_no_call_is_sent_in_place`; also `{"cmd": "ls"}`, which
     the parser does not read as a call [V].
-- [ ] `LS-1.4` **Live replies in memory** (R2, R3, R4, R8, R18; the store side of R16, R17, R19, R20).
+- [x] `LS-1.4` **Live replies in memory** (R2, R3, R4, R8, R18; the store side of R16, R17, R19, R20).
   `crates/vam-orchestrator/src/live_reply.rs`, one field `live` on the store beside `streams` (`workflow.rs:443, :671`).
   - Per run: owner, last number, previous reply, current reply, "off" flag. Per reply: raw text not yet clear, masked text, done
     or dropped. After the end only masked text stays. `Debug` never prints text.
@@ -263,3 +263,5 @@ wave PRs stay drafts until #504; docs and SDK types in W2.
 
 - 2026-12-24: LS1 plan drafted against `02f5007` and approved; nothing built.
 - 2026-12-24: W0 merged (#521): seven scenarios red at `stream-text`, 0 green, 0 fix cycles; three review fixes (order scenario pieces, `absent` across a reset, a panic in a report).
+- 2026-12-24: LS-1.1 to 1.4 built, unit tests only; nothing is wired, so no requirement is met yet. Release build, 40
+  secrets of 2 KB: prepared in about 90 to 150 ms, about 22 MB peak.

@@ -83,6 +83,10 @@ pub mod isolation;
 pub mod keys;
 pub mod ledger;
 pub mod ledger_note;
+// The text engine of live answers. Only its tests call it until the model broker and the
+// stream are connected to it.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) mod live_reply;
 pub mod manager;
 pub mod marketplace;
 pub mod mcp_client;

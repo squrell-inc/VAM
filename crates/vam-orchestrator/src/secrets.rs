@@ -340,6 +340,12 @@ pub(crate) struct SealedSecret {
     pub(crate) fingerprint: String,
 }
 
+/// The stored form of one secret that live text must mask.
+pub(crate) struct MaskingRow {
+    pub(crate) nonce: Vec<u8>,
+    pub(crate) ciphertext: Vec<u8>,
+}
+
 #[derive(Clone)]
 pub struct SecretsVault {
     master_key: [u8; 32],
@@ -545,6 +551,30 @@ impl SecretsVault {
     ) -> Result<HostSecretMetadata, OrchestratorError> {
         self.store
             .delete_host_secret(scope, vault_owner_user_id(scope, owner_user_id), binding_id)
+    }
+
+    /// Every secret of the organisation and of `owner_user_id`, of every kind, as stored:
+    /// the scope of [`Self::list_visible_metadata`], read in one statement.
+    pub(crate) fn masking_rows(
+        &self,
+        owner_user_id: &str,
+    ) -> Result<Vec<MaskingRow>, OrchestratorError> {
+        self.store
+            .load_masking_rows(crate::owner::resolved_owner(owner_user_id))
+    }
+
+    /// The values of `rows`, all of them or an error: masking with a part of the secrets
+    /// would let the others through. It is not a use of a secret: no "last used" time, no
+    /// access event.
+    pub(crate) fn masking_values(
+        &self,
+        rows: &[MaskingRow],
+    ) -> Result<Vec<SecretString>, OrchestratorError> {
+        rows.iter()
+            .map(|row| {
+                decrypt_value(&self.master_key, &row.nonce, &row.ciphertext).map(SecretString::new)
+            })
+            .collect()
     }
 
     /// Broker / host-tool decrypt. Org-scope only (in-process adapters and
@@ -1131,6 +1161,32 @@ impl SqliteWorkflowStore {
              ORDER BY scope ASC, owner_user_id ASC, binding_id ASC",
         )?;
         let rows = stmt.query_map([owner], parse_metadata_row)?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(OrchestratorError::Database)
+    }
+
+    pub(crate) fn load_masking_rows(
+        &self,
+        owner_user_id: &str,
+    ) -> Result<Vec<MaskingRow>, OrchestratorError> {
+        let owner = crate::owner::resolved_owner(owner_user_id);
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        let mut stmt = connection.prepare(
+            "SELECT nonce, ciphertext
+             FROM host_secrets
+             WHERE scope = 'org'
+                OR (scope = 'user' AND owner_user_id = ?1)
+             ORDER BY scope ASC, owner_user_id ASC, binding_id ASC",
+        )?;
+        let rows = stmt.query_map([owner], |row| {
+            Ok(MaskingRow {
+                nonce: row.get(0)?,
+                ciphertext: row.get(1)?,
+            })
+        })?;
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(OrchestratorError::Database)
     }
