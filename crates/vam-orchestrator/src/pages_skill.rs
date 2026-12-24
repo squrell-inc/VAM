@@ -159,10 +159,20 @@ mod tests {
         // UA-R56: the test step works on a copy, and no step deletes an app's data.
         let from = APPS_MD.find("\n2. ").expect("step 2");
         let step = &APPS_MD[from..from + APPS_MD[from..].find("\n3. ").expect("step 3")];
-        for part in ["`try_app`", "`data: \"copy\"`", "`notPressed`", "`/tmp`", "`run`"] {
+        for part in [
+            "`try_app`",
+            "`data: \"copy\"`",
+            "`notPressed`",
+            "`/tmp`",
+            "`run`",
+        ] {
             assert!(step.contains(part), "step 2 lacks {part}");
         }
-        assert!(step.len() <= OLD_TEST_STEP_BYTES, "step 2: {} bytes", step.len());
+        assert!(
+            step.len() <= OLD_TEST_STEP_BYTES,
+            "step 2: {} bytes",
+            step.len()
+        );
         assert!(!APPS_MD.contains("rm -"), "apps.md deletes files");
         assert!(!APPS_MD.contains("remove the test data"));
         let manifest: serde_json::Value =

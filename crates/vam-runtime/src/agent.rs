@@ -153,6 +153,7 @@ async fn run_react_loop(
             Vec::new()
         }
     };
+    let allowed_names = crate::try_app::allowed_for(allowed_names);
     // HH-R63: read_file tells a run with no view_page why an image shows only its size.
     crate::primitives::set_view_page_offered(
         allowed_names
@@ -1633,6 +1634,35 @@ async fn run_react_loop(
                         &answer,
                     );
                     answer
+                } else if tool_name == crate::try_app::TOOL_NAME {
+                    // It ends by itself before the round's time does (UA-R52).
+                    let started = std::time::Instant::now();
+                    let remaining = budget.remaining();
+                    let lease_urn = lease.lease_id.as_ref().map(|id| id.urn.as_str());
+                    let agent_name = crate::instruction::agent_name(inputs);
+                    let test = crate::try_app::run(&args_struct, &agent_name, lease_urn, remaining);
+                    let tested = match budget.guest_step(test).await {
+                        Ok(tested) => tested,
+                        Err(_) => {
+                            return Ok(step_timeout_outcome(
+                                lease,
+                                step_timeout_secs,
+                                round,
+                                &total_tokens,
+                            ));
+                        }
+                    };
+                    let refused = tested.is_err();
+                    let answer = tested.unwrap_or_else(|e| format!("tool_error: {e}"));
+                    crate::exec::record_local_tool_exec(
+                        tool_name,
+                        lease_urn,
+                        refused,
+                        started.elapsed(),
+                        trace_context,
+                        &answer,
+                    );
+                    answer
                 } else if crate::triage::is_tool(tool_name) {
                     // The pick passed the guest check and the PEP allowed it; it is answered here,
                     // in the same loop, and only now counted: a pick the host refused does not use
@@ -2481,6 +2511,11 @@ impl RoundBudget {
         }
     }
 
+    /// What is left of the round's time.
+    fn remaining(&self) -> Duration {
+        self.limit.saturating_sub(self.spent)
+    }
+
     /// Await one guest-side step with the round's remaining time. The elapsed
     /// time is charged even when the step runs out of time.
     async fn guest_step<F: std::future::Future>(
@@ -2488,7 +2523,7 @@ impl RoundBudget {
         step: F,
     ) -> Result<F::Output, tokio::time::error::Elapsed> {
         let started = std::time::Instant::now();
-        let remaining = self.limit.saturating_sub(self.spent);
+        let remaining = self.remaining();
         let outcome = tokio::time::timeout(remaining, step).await;
         self.spent += started.elapsed();
         outcome

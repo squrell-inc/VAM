@@ -192,6 +192,7 @@ VAM `e2e/scenarios/` (process):
 | 2026-12-24 | OA-R7 (page-actions) | B | coordinator 2026-12-24 19:42Z | | `effects` `values` also take `5.0` (UA-R11). Same row to add there. |
 | 2026-12-24 | PG-R20 (artifacts-dashboard) | B | coordinator 2026-12-24 19:42Z (question 1) | | The publish answer for an app gains the optional `warnings` (UA-R5). Same row to add there. |
 | 2026-12-24 | HP-R6 (harness-pages) | A | coordinator 2026-12-24 19:42Z | | The guide teaches the marks, `by` and one list (UA-R14, UA-R15). Same row to add there. |
+| 2026-12-24 | UA-R13 | A | coordinator 2026-12-24 19:53Z | | `by` with kind `agent` is also sent by a test (UA-R50 (`agent-apps/3-try-app.md`)), so by UA2 or UA3, whichever comes first. |
 
 ## Questions to the owner
 

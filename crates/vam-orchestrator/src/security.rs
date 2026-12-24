@@ -7952,7 +7952,7 @@ pub(crate) mod permissions_mode_tests {
         use PermissionDecision::{Allow, Ask, Deny};
         let (publish, run) = (("builtin:page_publish", Allow), ("builtin:run", Allow));
         for (rule, offered, disposition) in [
-            (Allow, true, Disposition::Allowed),
+            (Allow, true, Disposition::Authorized),
             (Ask, true, Disposition::Suspended),
             (Deny, false, Disposition::Denied),
         ] {
@@ -7984,7 +7984,7 @@ pub(crate) mod permissions_mode_tests {
             .advertised_tool_names(&store)
             .contains(&TRY_APP_TOOL.to_string()));
         let answer = try_app_call(&ctx, &store, APP_PATH);
-        assert_eq!(answer.disposition, Disposition::Allowed as i32);
+        assert_eq!(answer.disposition, Disposition::Authorized as i32);
     }
 
     #[test]
@@ -8027,12 +8027,14 @@ pub(crate) mod permissions_mode_tests {
             resolve_fs_path_for_tool(TRY_APP_TOOL, &args),
             resolve_fs_path_for_tool("read_file", &args)
         );
-        let store = setup(
-            Some(with_default(ToolDefault::Allow, &[])),
-            draft_ver(),
-        );
+        let rules = ["page_publish", "run", "try_app"]
+            .map(|tool| (format!("builtin:{tool}"), PermissionDecision::Allow));
+        let rules: Vec<_> = rules.iter().map(|(t, d)| (t.as_str(), *d)).collect();
+        let store = setup(Some(deny_default(&rules)), draft_ver());
         // The read is refused outside the workspace, though the tool itself is allowed.
         let ctx = context(&store);
+        let allowed = try_app_call(&ctx, &store, APP_PATH);
+        assert_eq!(allowed.disposition, Disposition::Authorized as i32);
         for path in ["../secret/page.json", "/etc/page.json"] {
             let answer = try_app_call(&ctx, &store, path);
             assert_eq!(answer.disposition, Disposition::Denied as i32, "{path}");
@@ -8054,11 +8056,16 @@ pub(crate) mod permissions_mode_tests {
             None,
             Arc::new(SessionBudget::new(None)),
         )
-        .expect("context");
+        .expect("context")
+        .with_policy_mode(resolved.mode);
         let denied = try_app_call(&ctx, &store, "apps/private/page.json");
         assert_eq!(denied.disposition, Disposition::Denied as i32);
         let allowed = try_app_call(&ctx, &store, APP_PATH);
-        assert_eq!(allowed.disposition, Disposition::Allowed as i32, "{allowed:?}");
+        assert_eq!(
+            allowed.disposition,
+            Disposition::Authorized as i32,
+            "{allowed:?}"
+        );
     }
 
     #[test]

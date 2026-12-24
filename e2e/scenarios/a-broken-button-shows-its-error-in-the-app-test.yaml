@@ -15,11 +15,11 @@ then:
   - expect: { thread: { role: tool, contains: "{\"button\":\"crash\",\"result\":\"failed\",\"error\":\"handler_exit\"" } }
   - expect: { thread: { role: tool, contains: "boom: the handler crashed" } }
   - expect: { thread: { role: tool, contains: "{\"button\":\"add\",\"result\":\"value_refused\",\"field\":\"by\",\"message\":\"must be a whole number\"}" } }
-  - expect: { thread: { role: tool, contains: "{\"button\":\"drop\",\"result\":\"worked\",\"message\":\"Dropped\",\"page\":\"invalid page: " } }
+  - expect: { thread: { role: tool, contains: "{\"button\":\"drop\",\"result\":\"worked\",\"message\":\"Dropped\",\"page\":\"error page.blocks:" } }
   - expect: { thread: { role: tool, contains: "{\"button\":\"reset\",\"result\":\"worked\",\"message\":\"Reset\",\"page\":\"ok\"}" } }
   - expect: { thread: { role: tool, contains: "\"notPressed\":[\"add\"]" } }
 guards:
-  - vam:crates/vam-runtime/src/try_app.rs
+  - vam:crates/vam-runtime/src/try_app/mod.rs
   - vam:crates/vam-runtime/src/app_handler.rs
   - vam:crates/vam-runtime/src/agent.rs
   - vam:crates/vam-orchestrator/src/session.rs
@@ -115,5 +115,4 @@ mock:
         - {"name": "try_app", "args": {"path": "apps/counter/page.json", "data": "copy", "presses": [{"button": "crash", "values": {}}, {"button": "add", "values": {"by": "many"}}, {"button": "drop", "values": {}}, {"button": "reset", "values": {}}]}}
   - when: { step: build-and-test, toolName: try_app }
     reply: { text: Tested. }
-status: pending
-expectFail: { step: when.1, class: product }
+status: active

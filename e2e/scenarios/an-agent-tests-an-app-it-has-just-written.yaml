@@ -19,7 +19,7 @@ then:
   - expect: { file: { path: apps/counter/data/snapshot.json, absent: true } }
   - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, fields: { pages: [] } }
 guards:
-  - vam:crates/vam-runtime/src/try_app.rs
+  - vam:crates/vam-runtime/src/try_app/mod.rs
   - vam:crates/vam-runtime/src/app_handler.rs
   - vam:crates/vam-runtime/src/agent.rs
   - vam:crates/vam-orchestrator/src/session.rs
@@ -104,5 +104,4 @@ mock:
         - {"name": "try_app", "args": {"path": "apps/counter/page.json", "data": "empty", "presses": [{"button": "add", "values": {"by": 2}}]}}
   - when: { step: build-and-test, toolName: try_app }
     reply: { text: Tested. }
-status: pending
-expectFail: { step: when.1, class: product }
+status: active

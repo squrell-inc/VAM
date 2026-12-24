@@ -26,7 +26,7 @@ then:
   - expect: { receipt: { fields: { receipt.appCalls: { absent: true } } } }
   - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: r2, body: {"action": "add", "input": {"by": "1"}}, fields: { status: ok, state.count: 2 } }
 guards:
-  - vam:crates/vam-runtime/src/try_app.rs
+  - vam:crates/vam-runtime/src/try_app/mod.rs
   - vam:crates/vam-runtime/src/app_handler.rs
   - vam:crates/vam-runtime/src/agent.rs
   - vam:crates/vam-orchestrator/src/session.rs
@@ -130,5 +130,4 @@ mock:
     reply: { toolCall: {"name": "try_app", "args": {"path": "apps/counter/page.json", "presses": [{"button": "add", "values": {"by": 1}}, {"button": "real", "values": {}}]}} }
   - when: { step: test, toolName: try_app }
     reply: { text: Tested. }
-status: pending
-expectFail: { step: when.9, class: product }
+status: active

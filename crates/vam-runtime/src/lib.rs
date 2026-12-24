@@ -41,6 +41,7 @@ pub mod telemetry;
 pub mod tool_examples;
 pub mod tool_search;
 pub mod triage;
+pub mod try_app;
 pub mod view_page;
 
 pub use agent::{run_react_agent_loop, run_react_agent_loop_with_trace};

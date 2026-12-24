@@ -16,7 +16,7 @@ when:
 then:
   - expect: { thread: { role: assistant, contains: "neither tool is offered" } }
 guards:
-  - vam:crates/vam-runtime/src/try_app.rs
+  - vam:crates/vam-runtime/src/try_app/mod.rs
   - vam:crates/vam-runtime/src/app_handler.rs
   - vam:crates/vam-runtime/src/agent.rs
   - vam:crates/vam-orchestrator/src/session.rs
@@ -32,5 +32,4 @@ mock:
     reply: { text: publishing is still offered }
   - when: { step: limited, offersTool: run }
     reply: { text: neither tool is offered }
-status: pending
-expectFail: { step: when.1, class: product }
+status: active
