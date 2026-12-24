@@ -419,7 +419,10 @@ async fn main() {
                 e
             );
             degraded_store = true;
-            Arc::new(SqliteWorkflowStore::in_memory().or_exit("cannot open the in-memory database"))
+            let store =
+                SqliteWorkflowStore::in_memory().or_exit("cannot open the in-memory database");
+            store.set_degraded();
+            Arc::new(store)
         }
     };
 
@@ -1085,6 +1088,12 @@ async fn main() {
             }
         });
     }
+
+    // App data that no start or publish has moved into its history yet (DS-R258).
+    tokio::spawn(vam_orchestrator::data_sets::daily::run(
+        store.clone(),
+        drive9_layout(),
+    ));
 
     // Idle app sessions (AP-R26): its own short tick, touching only `origin = 'app'` sessions.
     let app_idle_secs = vam_orchestrator::app_idle::app_idle_secs();

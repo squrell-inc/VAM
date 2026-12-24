@@ -543,6 +543,28 @@ pub fn read_workspace_lock_holder(
     Ok(Some(holder.to_string()))
 }
 
+/// Takes the workspace's write lock for `session_id`. Fails while another holder has it.
+pub fn acquire_workspace_lock(
+    layout: &Drive9Layout,
+    workspace_id: &str,
+    session_id: &str,
+) -> Result<(), Drive9Error> {
+    let lock_path = workspace_lock_path(layout, workspace_id);
+    let _gate = workspace_lock_gate(layout, workspace_id)?;
+
+    if let Some(active_session) = read_workspace_lock_holder(layout, workspace_id)? {
+        if active_session != session_id {
+            return Err(Drive9Error::Layout(format!(
+                "Workspace '{}' is already locked by session '{}'",
+                workspace_id, active_session
+            )));
+        }
+    }
+
+    fs::write(&lock_path, session_id)?;
+    Ok(())
+}
+
 /// Releases the workspace write lease.
 ///
 /// When `session_id` is `Some`, the lock is removed only if that session holds it.
@@ -618,20 +640,7 @@ impl WorkspaceManager {
     /// Acquires a single-writer lease lock on the workspace. Of two callers with different
     /// names only one gets it (DS-R260).
     pub fn acquire_lock(&self, workspace_id: &str, session_id: &str) -> Result<(), Drive9Error> {
-        let lock_path = workspace_lock_path(&self.layout, workspace_id);
-        let _gate = workspace_lock_gate(&self.layout, workspace_id)?;
-
-        if let Some(active_session) = read_workspace_lock_holder(&self.layout, workspace_id)? {
-            if active_session != session_id {
-                return Err(Drive9Error::Layout(format!(
-                    "Workspace '{}' is already locked by session '{}'",
-                    workspace_id, active_session
-                )));
-            }
-        }
-
-        fs::write(&lock_path, session_id)?;
-        Ok(())
+        acquire_workspace_lock(&self.layout, workspace_id, session_id)
     }
 
     /// Releases a single-writer lease lock.

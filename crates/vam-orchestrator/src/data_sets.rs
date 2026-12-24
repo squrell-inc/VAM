@@ -11,6 +11,7 @@
 //! Spec: `spec/features/data-sets/2-data-moves-in.md`.
 
 pub mod copying;
+pub mod daily;
 pub mod moving;
 pub mod pressing;
 pub mod publishing;
@@ -52,6 +53,11 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
             created_at INTEGER NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_data_sets_space ON data_sets(space_id);
+        -- When the daily job last finished (DS-R258). UTC, milliseconds.
+        CREATE TABLE IF NOT EXISTS data_set_daily_job (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            finished_at INTEGER NOT NULL
+        );
         ",
     )?;
     Ok(())

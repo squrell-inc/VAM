@@ -900,7 +900,7 @@ fn reclaim_stale_workspace_lock(
     reclaim_stale_workspace_lock_at(store, &layout, workspace_id, new_session_id);
 }
 
-fn reclaim_stale_workspace_lock_at(
+pub(crate) fn reclaim_stale_workspace_lock_at(
     store: &SqliteWorkflowStore,
     layout: &vam_storage::Drive9Layout,
     workspace_id: &str,
@@ -910,6 +910,10 @@ fn reclaim_stale_workspace_lock_at(
         return;
     };
     if holder == new_session_id {
+        return;
+    }
+    // The daily job works there (DS-R260). After a crash of vamd nothing does, and the lock goes.
+    if holder == crate::data_sets::daily::LOCK_HOLDER && store.space_moves.is_moving(workspace_id) {
         return;
     }
     // A stopped session's tree is settled by its run's finalizer; its lock is
@@ -1728,17 +1732,19 @@ pub enum ManagerCommand {
 pub struct SessionManager {
     cmd_tx: mpsc::Sender<ManagerCommand>,
     cid_allocator: Arc<CidAllocator>,
+    space_moves: Arc<crate::data_sets::daily::SpaceMoves>,
 }
 
 impl SessionManager {
     pub fn new(
-        _store: Arc<SqliteWorkflowStore>,
+        store: Arc<SqliteWorkflowStore>,
         cid_allocator: Arc<CidAllocator>,
         _vmm_factory: VmmFactory,
     ) -> (Self, mpsc::Receiver<ManagerCommand>) {
         let (cmd_tx, cmd_rx) = mpsc::channel(100);
         (
             Self {
+                space_moves: store.space_moves.clone(),
                 cmd_tx,
                 cid_allocator,
             },
@@ -1793,6 +1799,9 @@ impl SessionManager {
         timer: Option<SharedPhaseTimer>,
         pool_claim: Option<crate::warm_pool::PoolClaim>,
     ) -> Result<(), OrchestratorError> {
+        // Waits here and not in the manager's loop, which starts the machines of all Spaces
+        // (DS-R260).
+        let _start = self.space_moves.begin_start(&workspace_id).await;
         let (reply, rx) = oneshot::channel();
         self.cmd_tx
             .send(ManagerCommand::CreateSession {

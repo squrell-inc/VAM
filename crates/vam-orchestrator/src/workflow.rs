@@ -415,6 +415,8 @@ pub struct SqliteWorkflowStore {
     pub(crate) degraded: std::sync::atomic::AtomicBool,
     /// Moves, saves and publishes of one Space's app data go one after the other (DS-R227).
     pub(crate) data_set_locks: crate::data_sets::SpaceLocks,
+    /// Keeps the daily move of app data and the starts of machines apart (DS-R260).
+    pub(crate) space_moves: std::sync::Arc<crate::data_sets::daily::SpaceMoves>,
     /// Runs whose terminal state waits for the workspace to settle: the staged
     /// `(state, result_json)` once the run has finished (Wave 3b).
     pub(crate) deferred_runs: Mutex<std::collections::HashMap<String, Option<(String, String)>>>,
@@ -661,6 +663,7 @@ impl SqliteWorkflowStore {
             app_data: crate::app_data::AppDataGate::default(),
             degraded: Default::default(),
             data_set_locks: Default::default(),
+            space_moves: Default::default(),
             deferred_runs: Mutex::new(std::collections::HashMap::new()),
             effect_inflight: Mutex::new(std::collections::HashMap::new()),
             queue_wake: tokio::sync::Notify::new(),
