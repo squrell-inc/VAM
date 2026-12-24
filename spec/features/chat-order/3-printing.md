@@ -56,61 +56,60 @@ None new. The print CSS is part of the existing `clean.css` in `GET /v1/pages/{i
 ### Default for every app
 
 **CO-R201** WHEN a Blocks page is printed THE SYSTEM SHALL leave out its buttons, tab bars, table search
-boxes (question 1) and each table's actions column. A button in any other column is hidden and its column
-stays.
+boxes (question 1) and each table's actions column. (A table takes buttons nowhere else.)
 Scenario: unit `the host css hides controls on paper`; browser check in the build (see Proof).
-Status: pending
+Status: met
 
 **CO-R202** WHEN an app with tabs is printed, except in the Mac app, THE SYSTEM SHALL print the open tab only, unless the app's own
 print style shows more.
-Scenario: browser check in the build (see Proof). Status: pending
+Scenario: browser check in the build (see Proof). Status: met
 
 **CO-R203** WHEN a page is shown on screen THE SYSTEM SHALL look the same as before this change.
-Scenario: unit `print rules sit only inside @media print`. Status: pending
+Scenario: unit `print rules sit only inside @media print`. Status: met
 
 **CO-R204** WHEN an app published before this change is opened after the node update THE SYSTEM SHALL give it
 the default without publishing it again.
 Scenario: `an-app-prints-with-its-own-style` (its app without `printCss`, opened from its pinned files).
-Status: pending
+Status: met
 
 ### An app's own print style
 
 **CO-R205** WHEN `page.json` has `printCss` THE SYSTEM SHALL accept it only as a relative path to a `.css`
 file inside the app folder and outside the data folder, and otherwise answer `manifest_invalid` at
 `/printCss` and store nothing.
-Scenario: `a-bad-print-style-is-not-published`; unit `printCss path rules`. Status: pending
+Scenario: `a-bad-print-style-is-not-published`; unit `printCss path rules`. Status: met
 
 **CO-R206** WHEN an app with `printCss` is published THE SYSTEM SHALL check the file with the page cleaner's
 CSS rules: a missing file SHALL answer `manifest_invalid` at `/printCss`, and a file that breaks a rule, is
 not UTF-8, has unbalanced braces, holds `</style` anywhere or is over 32 KiB SHALL answer `page_refused` with the file name, the
 reason and the line where there is one, and store nothing.
-Scenario: `a-bad-print-style-is-not-published`; unit `print css checks`. Status: pending
+Scenario: `a-bad-print-style-is-not-published`; unit `print css checks`. Status: met
 
 **CO-R207** WHEN an app with `printCss` is drawn THE SYSTEM SHALL add the pinned file after all other page
 CSS, applied to the whole page and only on paper, whatever the file contains; it SHALL never add
 markup or actions to the page. `@page` rules (paper size and margins) and page breaks SHALL be kept.
 Scenario: `an-app-prints-with-its-own-style`; units `print css cannot reach the screen` and
-`print css cannot add markup`. Status: pending
+`print css cannot add markup`. Status: met
 
 **CO-R208** WHEN an app's print style sets a part that the default hides THE SYSTEM SHALL let the app's
 style win, so it can show the tab bar, or every tab one after another.
 Scenario: unit `the app print style comes after the default`; browser check in the build (see Proof).
-Status: pending
+Status: met
 
 **CO-R209** WHEN `printCss` names images or fonts THE SYSTEM SHALL hold them to the same rules as other page
 CSS: pinned files of the app folder only, and no outside address.
-Scenario: unit `print css follows the asset rules`. Status: pending
+Scenario: unit `print css follows the asset rules`. Status: met
 
 **CO-R210** WHEN a drawn page is refused only because of its print style (for example, together with the
 data it is over a size limit) THE SYSTEM SHALL open the page with the default print style and log a warning.
-Scenario: unit `a print style never stops a page from opening`. Status: pending
+Scenario: unit `a print style never stops a page from opening`. Status: met
 
 **CO-R211** WHEN `page.json` has no `printCss` THE SYSTEM SHALL publish and draw the app as before, with the
 default of CO-R201.
-Scenario: `an-app-prints-with-its-own-style`. Status: pending
+Scenario: `an-app-prints-with-its-own-style`. Status: met
 
 **CO-R212** WHEN a template app is copied THE SYSTEM SHALL copy its print style with its other files.
-Scenario: unit `a template copy keeps the print style`. Status: pending
+Scenario: unit `a template copy keeps the print style`. Status: met
 
 ### Agent guide
 
@@ -118,7 +117,7 @@ Scenario: unit `a template copy keeps the print style`. Status: pending
 (`crates/vam-orchestrator/skills/vam-pages/apps.md`) with one short example: A4 landscape, every tab
 printed with a page break between tabs, the `data-block` names for picking parts of the page, and the class
 names for the parts that have none (`vam-b-tablist`, `vam-b-tabpanel`, `vam-b-search`).
-Scenario: unit `the app guide example passes the print css check`. Status: pending
+Scenario: unit `the app guide example passes the print css check`. Status: met
 
 ## Proof
 
@@ -136,6 +135,8 @@ and CO2.
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
 | 2026-12-24 | AP-R1 (page-apps) | B | Roshan 2026-12-24 03:37Z | | `page.json` gains the optional `printCss`; the same row is in the page-apps spec. |
+| 2026-12-24 | CO-R205 | A | - | VAM 501 | The file name may hold only letters, digits, `.`, `_`, `-` and `/`, so the checked file and the linked file are always the same one. |
+| 2026-12-24 | CO-R201 | A | - | VAM 501 | Wording: the Blocks check allows buttons in a table only in the actions column, so the sentence about other columns had nothing to cover. |
 
 ## Questions to the owner (answered 2026-12-24: as recommended)
 

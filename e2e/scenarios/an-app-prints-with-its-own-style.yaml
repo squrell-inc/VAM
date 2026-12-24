@@ -1,0 +1,194 @@
+id: an-app-prints-with-its-own-style
+title: An app prints with its own style
+description: >
+  An agent publishes two apps. The first has no print style: its page carries the default that leaves out buttons and the tab bar on paper. The second names print.css in page.json: its page carries the same default and, after it, the file's A4 landscape paper size, inside a print-only block.
+tags: [chat, apps]
+needs: process
+given:
+  - org-admin
+  - agent-that-builds-apps
+when:
+  - chat: "e2e-step:write-plain-manifest Write plain"
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:write-plain-blocks Write plain page", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish-plain Publish plain", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:write-styled-manifest Write styled", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:write-styled-blocks Write styled page", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:write-styled-css Write styled print style", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish-styled Publish styled", thread: continue }
+  - expect: { run: succeeded }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, remember: { field: pages.0.pageId, as: styled }, fields: { pages.0.title: Styled, pages.1.title: Plain } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, remember: { field: pages.1.pageId, as: plain } }
+then:
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{plain}}", status: 200, contains: "@media print", lacks: "landscape", fields: { version.clean.css: { matches: "(?s)@media print \\{[^}]*vam-b-tablist[^}]*display: none" } } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{styled}}", status: 200, fields: { version.clean.css: { matches: "(?s)@media print \\{[^}]*vam-b-tablist[^}]*display: none.*@media print \\{\\s*@page \\{[^}]*landscape" } } }
+guards:
+  - vam:crates/vam-orchestrator/src/page_publish.rs
+  - vam:crates/vam-orchestrator/src/app_manifest.rs
+  - vam:crates/vam-orchestrator/src/api/pages.rs
+  - vam:crates/vam-spec/src/blocks/print.rs
+  - vam:crates/vam-spec/src/blocks/render.rs
+  - vam:spec/page/blocks/blocks.css
+mock:
+  - when: { step: write-plain-manifest, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/plain/page.json
+          content: |
+            {
+              "v": 1,
+              "format": "blocks/1",
+              "page": "page.blocks",
+              "handler": {
+                "command": [
+                  "python3",
+                  "handler.py"
+                ],
+                "timeoutSecs": 10
+              },
+              "actions": {
+                "add": {
+                  "input": {
+                    "by": {
+                      "type": "integer",
+                      "required": true,
+                      "min": 0,
+                      "max": 1000
+                    }
+                  }
+                },
+                "fail": {
+                  "input": {}
+                },
+                "crash": {
+                  "input": {}
+                },
+                "junk": {
+                  "input": {}
+                },
+                "sleep": {
+                  "input": {}
+                },
+                "slow": {
+                  "input": {}
+                },
+                "probe": {
+                  "input": {}
+                }
+              },
+              "snapshot": "snapshot.json",
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "count": {
+                    "type": "integer"
+                  },
+                  "headline": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+  - when: { step: write-plain-blocks, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/plain/page.blocks
+          content: |
+            root = Page("Counter", [Text(data.headline), Form("add", [Number("by", "By", required: true)]), Button("Fail", "fail")])
+  - when: { step: publish-plain, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/plain/page.json, kind: app, title: Plain } } }
+  - when: { step: write-styled-manifest, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/styled/page.json
+          content: |
+            {
+              "v": 1,
+              "format": "blocks/1",
+              "printCss": "print.css",
+              "page": "page.blocks",
+              "handler": {
+                "command": [
+                  "python3",
+                  "handler.py"
+                ],
+                "timeoutSecs": 10
+              },
+              "actions": {
+                "add": {
+                  "input": {
+                    "by": {
+                      "type": "integer",
+                      "required": true,
+                      "min": 0,
+                      "max": 1000
+                    }
+                  }
+                },
+                "fail": {
+                  "input": {}
+                },
+                "crash": {
+                  "input": {}
+                },
+                "junk": {
+                  "input": {}
+                },
+                "sleep": {
+                  "input": {}
+                },
+                "slow": {
+                  "input": {}
+                },
+                "probe": {
+                  "input": {}
+                }
+              },
+              "snapshot": "snapshot.json",
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "count": {
+                    "type": "integer"
+                  },
+                  "headline": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+  - when: { step: write-styled-blocks, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/styled/page.blocks
+          content: |
+            root = Page("Counter", [Text(data.headline), Form("add", [Number("by", "By", required: true)]), Button("Fail", "fail")])
+  - when: { step: write-styled-css, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/styled/print.css
+          content: |
+            @page { size: A4 landscape; margin: 12mm; }
+            .vam-b-text { color: black; }
+  - when: { step: publish-styled, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/styled/page.json, kind: app, title: Styled } } }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+status: active
