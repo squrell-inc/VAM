@@ -53,7 +53,7 @@ Do not re-litigate without editing this list. All by Roshan, 2026-12-24.
 
 ### Phase AA1: saved choices on released agents
 
-**Spec:** approved 2026-12-24 (AA-R1 to AA-R28). **Plan:** drafted 2026-12-24, not yet approved.
+**Spec:** approved 2026-12-24 (AA-R1 to AA-R28). **Plan:** approved by Roshan 2026-12-24 06:45Z.
 **Exit:** every requirement has its named proof green, the must-stay-green list is green, docs are right.
 
 Words: "owner" = owner of the workspace; "plain ask" = an ask only from the agent's own rule or default;
@@ -284,14 +284,13 @@ test named in the wave's items. `S a,b` means `scripts/e2e/run.sh --scenarios a,
 6. **No pass after "Always allow"** may show a second card when a call's earlier result is unknown (`security.rs:2460`). Rare and safe.
 7. `security.rs` is about 8,900 lines. Waves 4 and 5 keep new logic in the new modules, with only calls in `security.rs`.
 
-#### Needs the owner
+#### Answered by the owner (2026-12-24 06:45Z)
 
-1. **Internal storage beyond the design's "one new table".** R19 and R20 must hold after a chat is shortened or the
-   node restarts, and today nothing lasting records that. The plan adds one small internal table of paused chats,
-   runs and grants, and (R15) one internal column on the existing pass table `hitl_grants`. Neither is visible in the API.
-   Waves 1, 2 and 4 depend on this. No other route, field, protocol value or locked decision changes.
+Internal storage beyond the design's "one new table" is approved: one small internal table of paused chats, runs and
+grants (R19, R20), and one internal column on `hitl_grants` for the single-use pass (R15). Neither shows in the API.
+The defaults of the seven questions below are approved too, as shown on the plan page.
 
-#### Open questions
+#### Questions, all answered with the default
 
 1. The spec gives no text for once-only causes other than the five. Default: `an attached policy asks every time`,
    `a card refresh asks every time`, `a page button asks every time`; today's text stays where it is still true. Decide before wave 4.
@@ -323,4 +322,4 @@ statuses set. Release to `main` waits for the whole lane decision; CI runs then.
 
 | Date | Phase | What landed |
 |---|---|---|
-| 2026-12-24 | AA1 | Tracker opened, plan drafted |
+| 2026-12-24 | AA1 | Tracker opened, plan drafted and approved |

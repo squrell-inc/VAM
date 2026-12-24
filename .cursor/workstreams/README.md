@@ -38,7 +38,7 @@ New tracker: copy `_template.md` to `<slug>.md` and add a row below. Team norms 
 | `ledger-views` | Ledger as views (harness lane 14): work ledger + `ledger.json` export, `context.ledgerNote` host plan note, `loop.jobMode` job mode (`design/ledger-views.md`, specs in `spec/features/ledger-views/`); branch `feat/ledger-views` | released | LV1-LV3 shipped 2026-12-12 (release PR to main); open: paid rows before defaults |
 | `runtime-restores` | Concurrent golden restores: every session restores from the golden snapshot at once (`design/runtime-restores.md`); branch `feat/runtime-restores` | active | RR1 verified 2026-12-10 (#408); released to main 2026-12-10 |
 | `background-agents` | Background agents (harness lane 7): a job on a hidden copy Space, review gate on the approvals queue, host apply (`design/background-agents.md`, specs in `spec/features/background-agents/`); branch `feat/background-agents` | shipped | BG1-BG3 verified 2026-12-10; released to main with this release |
-| `always-allow` | Always allow: saved "Always allow" and "Always deny" choices per workspace on released agents, the firm rule that pauses them, list and reset (`design/always-allow.md`, specs in `spec/features/always-allow/`); branch `feat/always-allow` | active | AA1 (spec approved 2026-12-24, plan drafted) |
+| `always-allow` | Always allow: saved "Always allow" and "Always deny" choices per workspace on released agents, the firm rule that pauses them, list and reset (`design/always-allow.md`, specs in `spec/features/always-allow/`); branch `feat/always-allow` | active | AA1 (spec and plan approved 2026-12-24) |
 
 ## Backlog (no tracker)
 
