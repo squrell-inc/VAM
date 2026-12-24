@@ -1338,6 +1338,48 @@ mod tests {
         assert!(!out.contains(skills_dir.path().to_str().unwrap()));
     }
 
+    fn read_text(fields: &[(&str, prost_types::value::Kind)]) -> String {
+        let mut args = Struct::default();
+        for (key, kind) in fields {
+            args.fields.insert(
+                (*key).to_string(),
+                Value {
+                    kind: Some(kind.clone()),
+                },
+            );
+        }
+        String::from_utf8(execute_builtin("read_file", Some(&args)).unwrap().stdout).unwrap()
+    }
+
+    fn text(s: &str) -> prost_types::value::Kind {
+        prost_types::value::Kind::StringValue(s.to_string())
+    }
+
+    fn number(n: usize) -> prost_types::value::Kind {
+        prost_types::value::Kind::NumberValue(n as f64)
+    }
+
+    /// TU-R322: the size cap can land inside a letter of two or three bytes.
+    #[test]
+    fn a_cut_inside_a_letter_does_not_panic() {
+        let _guard = test_guard();
+        let (_dir, ws) = setup_workspace();
+        for letter in ["é", "अ"] {
+            for lead in (0..letter.len()).rev() {
+                let line = "x".repeat(lead) + &letter.repeat(MAX_READ_BYTES / letter.len() + 8);
+                std::fs::write(ws.join("long.txt"), format!("{line}\nnext\n")).unwrap();
+                let out = read_text(&[("path", text("long.txt"))]);
+                let (kept, note) = out.rsplit_once('\n').unwrap();
+                assert_eq!(
+                    note,
+                    "[Truncated: line 1 is longer than 256 KB. Use run to read part of it, such as cut -c.]"
+                );
+                assert!(kept.len() <= MAX_READ_BYTES && line.starts_with(kept.trim_end()));
+                assert!(kept.len() > MAX_READ_BYTES - 8);
+            }
+        }
+    }
+
     #[test]
     fn test_grep_skills_emits_guest_paths() {
         let _guard = test_guard();
