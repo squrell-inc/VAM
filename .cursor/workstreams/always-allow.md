@@ -3,11 +3,12 @@
 ```yaml
 status: active
 slug: always-allow
-current_phase: 1
+current_phase: AA1 and AA4, side by side
 design_docs:
   - design/always-allow.md
   - spec/features/always-allow/1-saved-choices.md
-branch: feat/always-allow (VAM; the app repo joins at AA3)
+  - spec/features/always-allow/4-richer-question-card.md
+branch: feat/always-allow (VAM and Squrell-App)
 ```
 
 ## Goal
@@ -37,6 +38,10 @@ Do not re-litigate without editing this list. All by Roshan, 2026-12-24.
 7. The six answers in the AA1 spec ("Answered by the owner") are final.
 8. Build waves and lane branches run no CI in any repo. Local tests are the gate; CI runs at release
    to `main`. This overrides older playbook text.
+9. AA4 spec, "Decided by the owner": one press sends an option; a skipped question is not asked again and
+   three skips in a row end the questions; one more try at a playbook finish; Slack takes an option only.
+10. AA1 and AA4 run beside each other, one wave at a time within each. Before a wave merges, it takes in the
+   lane and re-runs the affected tests. VAM commits: DCO sign-off, no AI trailers (`AGENTS.md:257`).
 
 ## Status legend
 
@@ -47,7 +52,7 @@ Do not re-litigate without editing this list. All by Roshan, 2026-12-24.
 - **AA1, saved choices (VAM):** Always allow and Always deny work on released agents, follow the firm rule, can be listed and reset. Planned below.
 - **AA2, this run and ask every time (VAM):** both new values work. After AA1. Not planned.
 - **AA3, the app:** new button, correct cards, saved choices with reset. After AA2. Not planned.
-- **AA4, richer question card (VAM and app):** depends on nothing, may run beside AA1. Not planned.
+- **AA4, richer question card (VAM and app):** depends on nothing, runs beside AA1. Planned below.
 - **AA5, the agent raises its hand (VAM):** after AA1 and AA4. Not planned.
 - **AA6, same layout on other cards (app and VAM):** after AA3 and AA4. Not planned.
 
@@ -313,6 +318,225 @@ statuses set. Release to `main` waits for the whole lane decision; CI runs then.
 3. Reset it. **See:** the next call asks.
 4. Let the agent read a page with suspicious text. **See:** the card offers no Always and says why; a new chat is clean.
 
+### Phase AA4: the richer question card
+
+**Goal:** a question can carry background, points, two to four options with a recommendation; the person
+presses an option, writes own words, or skips, and a skip no longer stops the agent.
+**Spec:** `spec/features/always-allow/4-richer-question-card.md` (AA-R400 to AA-R424).
+**Depends on:** none (order against AA1: see "Conflicts with AA1").
+**Plan:** approved by Roshan 2026-12-24, with the paid run of Q1.
+**Exit:** all 25 requirements verified; the six scenarios below active and green; app and VAM give the
+same result on the same card; the paid `tr2-route-ask` run reported (Q1).
+
+Line numbers are from VAM `42b396e` and Squrell-App `c374a85`; search by name if they moved.
+[V] = verified by reading the code, [I] = inferred. Nothing was run while planning.
+
+#### Scenario delta (wave 0)
+
+All are `layer: process`, set `pending` with `expectFail {step, class: product}`, and each must be red at the
+named step. Existing world pieces are enough [I]: `org-admin`, `agent-with-builtins`, `agent-plain`,
+`playbook-with-gate`, `agent-with-every-route`.
+
+| Scenario | Change | Given | Red today because | Green in |
+|---|---|---|---|---|
+| `a-question-with-options-takes-an-option-or-own-words` | new | `agent-with-builtins` | the schema refuses `options`, so no approval opens | W1 |
+| `a-question-card-with-a-wrong-shape-is-not-shown` | new | `agent-with-builtins` | the corrected card is refused too, so none opens | W1 |
+| `a-skipped-question-lets-the-agent-carry-on` | new | `agent-with-builtins` | a skip turns the tools off, so the other file is not written | W2 |
+| `a-skipped-question-is-not-asked-again` | new | `agent-with-builtins` | the run is told to stop; the refusal text never appears | W2 |
+| `rejected-question-ends-the-run-within-three-turns` | changed: ask, skip, one "Playbook finish is incomplete", second finish, failed naming `prepare`; the "absent" check becomes "present" | `playbook-with-gate`, `agent-plain` | the message never appears after a refusal | W2 |
+| `a-request-missing-a-key-detail-is-asked-first` | changed: the mock's last rule matches `toolName: ask_user`, not "denied your tool request"; description says "skipped"; the checks stay | `agent-with-every-route` | no mock rule answers: the last message is the "denied" note, not the tool result [I] | W2 |
+
+The last row is red with `class: scenario`, not product: no mock rule answers until a skip is the question's result.
+
+Must stay green in every wave: `question-waits-for-an-answer-and-resumes`,
+`decision-on-a-warm-session-resumes-once`, `a-denied-delegation-starts-nothing`,
+`a-request-needing-a-missing-tool-proposes-the-change` (below: "the four guards").
+
+- [x] `AA-4.0`: write the six files above in `e2e/scenarios/`, and their rows in `design/scenarios.md` if that
+  page lists them. Use `answer: {response, refused: true}` for blank text, `thread-record` with min/max for
+  "exactly one question", `receipt.metering.approvals` for "no second card". Build waves only remove `pending`;
+  they never edit a `then`.
+
+#### Items
+
+**W1: the card's data and Slack (VAM)**
+
+- [ ] `AA-4.1` **Fields and rules** (AA-R400, R401, R402, R403, R404; R423 VAM half).
+  - `spec/jig/builtins/question.json`: add `context`, `points`, `options`, `recommended`, `recommendedReason` with
+    the spec's limits; the `ir` part does not change.
+  - `crates/vam-spec/src/jig.rs`: `check_data` :1461 gets the cross-field rules of R401 after the schema check, each
+    error naming the field; `check_result` :1504 (rule at :1526) accepts 1 to 4,000 non-blank characters when
+    `options` is present; update the comment at :1492.
+  - Define "blank" and "ignoring case and outer spaces" once, in words, in that comment (see Risks) and add cases
+    the app can copy.
+  - No edit expected in `crates/vam-spec/src/outbox.rs` or `crates/vam-orchestrator/src/hitl.rs`
+    (`question_approval` :400, `validate_question_answer` :427): both go through the checker [V].
+  - Tests: `question_data_takes_the_new_fields`, `question_data_rules`, `options_take_a_label_or_own_words`,
+    `an_options_card_keeps_the_old_shape`; existing `question_data_and_result_rules`
+    (`crates/vam-spec/src/jig/tests.rs:305`) stays; the digest test (:412) takes the new value.
+  - Accept: a card without new fields gives the same bytes and results as before.
+- [ ] `AA-4.2` **What the agent is told** (AA-R405). `crates/vam-runtime/src/outbox.rs:88` (`ask_user` description; it
+  already embeds the schema). Test `ask_user_says_how_to_fill_the_card` beside :493. Short: it is paid on every turn.
+- [ ] `AA-4.3` **Slack** (AA-R414, R415). `crates/vam-orchestrator/src/notify_delivery.rs`: question arm of
+  `build_rendering` :1540-1562, `question_ir` :1481 (labels from `options`), a new text builder with the spec's cut
+  order, 2,500 bytes for a question with new fields; `agent_text` :1343 and the 1,024 limit :61 stay for the rest.
+  Count the size after escaping `&`, `<`, `>`: the broker cuts the finished block at 3,000 characters
+  (`brokers/vam-notify/src/slack/render.rs:19`, :101-110) and a cut there loses the closing fence. No broker code
+  change expected [I]. Correct "at most 1 KiB" in `docs/src/content/docs/hosted/notify.md:57` and the comment at
+  `proto/vam/v1/hosted_services.proto:483` (Q5). Tests in `notify_delivery/tests.rs`:
+  `an_options_card_is_a_pick_list_in_slack`, `slack_text_has_background_and_options`,
+  `long_slack_text_keeps_every_option_name`.
+
+**W2: Skip (VAM)**
+
+- [ ] `AA-4.4` **A skip resumes like an answer** (AA-R406, R407, R408, R409, R413). One switch decides it:
+  `hitl_resume_kind`, `crates/vam-orchestrator/src/api/mod.rs:4607`. Kind `question` with `REJECTED` goes the answer
+  way; `change_proposal` with `REJECTED` stays a refusal, so do not reuse `is_answer_kind` (it covers both).
+  `api/question.rs:46` `answer_resume_inputs` builds the R406 result instead of reading a stored answer. The guest needs
+  no change for this [V]: `agent.rs:351-505` gives `hitl_answer` to the model as the tool result.
+  Record, receipt and decide path stay as today: no edit in `workflow.rs:1567-1592` or `api/decide.rs`.
+  Tests: `a_skip_resumes_like_an_answer` (both ask cards), `every_client_skips_the_same_way`, `only_a_press_is_a_skip`,
+  `a_skip_needs_nothing_new_in_the_guest`; existing `declining_answers_the_user_declined_to_answer` and
+  `a_denied_resume_keeps_the_conversation_and_answers_the_real_call` stay.
+- [ ] `AA-4.5` **A gate and a skip together** (AA-R412). `crates/vam-orchestrator/src/api/resume_decisions.rs`:
+  `describe` question arm :226-236 says "skipped"; `attach_note` :~255 must send a skipped question to
+  `hitl_decisions_note`, not `hitl_denied_note` (that key would bring the stop message back). Test
+  `a_skip_and_a_gate_are_one_resume`; pattern in `workflow.rs:7942`.
+- [ ] `AA-4.6` **Not asked again** (AA-R410). `gate_ask_user`, `crates/vam-orchestrator/src/security.rs:2787`: after
+  `plan_ask_user`, before parking. Read the run's `question` rows in a new small module (for example
+  `question_skips.rs`), not in `workflow.rs`. Rows in order of decision: `REJECTED` adds one, `SUBMITTED` resets, `EXPIRED`
+  and `CANCELLED` do not count. Compare `data.question`, never the approval message (mismatch 3).
+  The refusal reaches the agent without "denied by security policy" in front (mismatch 1; `denied_observation`,
+  `crates/vam-runtime/src/agent.rs:3428`). Test `three_skips_in_a_row_end_the_questions`.
+- [ ] `AA-4.7` **One more try at a playbook finish** (AA-R411). `crates/vam-runtime/src/agent.rs`: finish checks at
+  :1176-1230 (`task_complete`) and :2008-2060 (text reply), `FinishReport` :~2497, `decide_playbook_finish` :~2520,
+  `parse_finish_report` :~2663. The host already returns `missing_steps` (`host_tools.rs:1885`) [V]; the guest must read
+  it. State comes from the messages, so it survives a pause: a skip result, then a later "Playbook finish is incomplete"
+  message and its number of missing steps. Give the judge calls beside them (:1198, :2039) the same limit. Only
+  missing steps count; an open gate or a schema error stays as today [I]. Move
+  `a_denied_call_ends_a_playbook_run_at_the_first_incomplete_finish` (:8972) to a denied tool.
+  Test `a_skip_gets_one_more_try_at_the_playbook`, also with a gate pause in between.
+- [ ] `AA-4.8` **Docs and help** (AA-R424). `docs/api/openapi.yaml` :6338, :10074, :10147, :10152;
+  `docs/src/content/docs/runtime/jig.md` :83, :129-151; `runtime/inbox-outbox.md` :74-98; `orchestrator/notifications.md`;
+  `hosted/notify.md:76`; `sdk/typescript/README.md` :18, :40; `crates/vam-cli/src/cmd/run.rs` :149-161. Regenerate
+  `sdk/typescript/src/generated/openapi.d.ts` with `npm run gen`.
+
+**W3: the card in the app (Squrell-App)**
+
+- [ ] `AA-4.9` **Same checker** (AA-R423 app half). Copy `question.json` from the merged W1 byte for byte to
+  `src/jig/spec/builtins/`; same rules in `src/jig/check.ts` (`checkData` :~630, `checkResult` :~655-680); new
+  `PINNED_SPEC_DIGEST` in `src/jig/specDigest.ts`; the W1 cases in `src/jig/fixtures/parity.json`; `check.test.ts`.
+- [ ] `AA-4.10` **The card** (AA-R416, R417, R418, R420, R422). `src/components/chat/HitlActionCard.tsx` (question block);
+  `approvalToActionCard` in `src/services/approvals.ts` reads the new fields; `src/types/hitl.ts:42-71`. The chat title is a
+  new optional prop, passed where the card is used (`DashboardChatView.tsx:1835-1858`, from `threadName` :269); no title
+  means no line, not "Untitled". Tests in new `HitlActionCard.question.test.tsx`, named as in the spec; fix the old
+  texts in `HitlActionCard.test.tsx:253-323` and `HitlActionCard.questionWording.test.tsx`.
+- [ ] `AA-4.11` **Sent, skipped, failed** (AA-R419). New card state "skipped": `approvals.ts` `decidedCardStatus` :83,
+  `mergeRunApprovals` :118, `selectApprovalCardMessages` :279; `src/context/WorkspaceChatContext.tsx:2864` must count
+  decision 2 on a question as a resume, and must not on other kinds. Tests as named in the spec.
+- [ ] `AA-4.12` **The drawer** (AA-R421). `src/components/notifications/NotificationsPanel.tsx`: replace the question
+  block :553-597 with the same card; hide the agent text :520 for questions, so the question shows once; `decide` :338-352
+  swallows errors today and must throw for the card. `src/types/vamNotifications.ts` `QuestionView` :167.
+
+#### Waves
+
+| Wave | Items | Turns green | Repo | Model | Budget | Depends on | Local checks (no CI) | Status | PR |
+|---|---|---|---|---|---|---|---|---|---|
+| W0 | AA-4.0 | none (six pending, red for the right reason) | VAM | Sonnet 5.5 low | 45 min | none | A; `scripts/e2e/run.sh --scenarios <the six>`; the four guards | [x] | the PR titled "AA-4 W0" |
+| W1 | AA-4.1 to 4.3 | the two options scenarios | VAM | Sonnet 5.5 medium | 90 min | W0 | A; B; C with `-p vam-spec -p vam-runtime -p vam-orchestrator -p vam-notify` | [ ] | |
+| W2 | AA-4.4 to 4.8 | the four skip scenarios | VAM | Sonnet 5.5 medium | 90 min | W1 | A; B; C with `-p vam-runtime -p vam-orchestrator -p vam-cli`; D | [ ] | |
+| W3 | AA-4.9 to 4.12 | none (vitest) | app | Sonnet 5.5 low | 90 min | W1 merged | E | [ ] | |
+
+- **A** `cargo run -p vam-e2e -- check`
+- **B** `scripts/ci/local.sh --fast --base origin/feat/always-allow --scenarios <the wave's scenarios and the four guards>`
+  (format, protos, manifests, `cargo check`, tests of the affected crates, then those scenarios). W1
+  edits `vam-spec` and `proto/`, so there it tests the whole workspace
+- **C** `cargo +1.97.0 clippy <packages> --all-targets -- -D warnings`, and once more with
+  `--features vam-runtime/process-guest,vam-orchestrator/process-guest`; script B does not run clippy
+- **D** in `sdk/typescript`: `npm ci && npm run gen && npm run typecheck && npm test`
+- **E** `yarn install --frozen-lockfile && yarn tsc --noEmit && CI=1 yarn test` (as `pr-tests.yml` does)
+
+Why not low everywhere: W1 crosses `vam-spec`, `vam-runtime` and `vam-orchestrator`, and freezes a contract the app copies.
+W2 changes how a parked run resumes and the guest's finish loop. W3 is one app area with every place named.
+
+W3 may run beside W2: it needs only W1's `question.json`, digest and parity cases [V]. Nothing in the app may run
+before W1. W0 may instead be W1's first commit to save a session; the default is a separate wave, so that the scenarios are
+not written by the agent that must pass them. W1 and W2 touch VM paths (`lane: yes`): the guest image must be rebuilt with the
+release.
+
+Coverage: W1 R400 to R405, R414, R415, R423 (VAM) · W2 R406 to R413, R424 · W3 R416 to R422, R423 (app).
+
+#### Conflicts with AA1
+
+AA1's files are inferred from its spec and design §10, not from its branch.
+
+| Place | AA1 | AA4 | How to keep it small |
+|---|---|---|---|
+| `security.rs` | the tool decision flow | only `gate_ask_user` :2787 (W2) | different functions; the query lives in its own file; merge the lane in first and re-run |
+| `workflow.rs`, `api/decide.rs`, `receipt.rs` | saving a choice when a card is decided | no edit planned | if W2 needs one, stop and report |
+| `api/mod.rs`, `api/resume_decisions.rs` | perhaps, for resumes | `hitl_resume_kind`, notes (W2) | same order |
+| `lib.rs` | a new `mod` line | a new `mod` line (W2) | trivial |
+| `docs/api/openapi.yaml` and the generated SDK types | new routes | decide and question text (W2) | the later one rebases and regenerates; never merge the generated file by hand |
+| `design/scenarios.md`, `e2e/docs-features.yaml`, this file | rows | rows | add rows only |
+
+Order: no wave waits for AA1. W1 shares no source file with it. W2 shares files but not functions, so whoever merges second
+merges the lane in and re-runs its tests. No conflict in the app: AA1 has no app work. AA3 later edits the same card as W3.
+
+#### Spec mismatches
+
+Default in each case: build as written here; no spec edit unless the owner wants one.
+
+1. **The refusal text has words in front** [V]. The guest shows any refusal as "Error: Tool 'ask_user' was denied by security
+   policy: ..." (`agent.rs:3428-3441`). So R410's "The person skipped this..." arrives behind "denied", close to what
+   R412 forbids for notes. Decision: build R410 as written. W2 gives this one refusal a marker, as `JOURNAL_UNAVAILABLE_MARKER`
+   does, so the result is only the contract text. An older guest image still shows the prefix. R401 keeps its wrapper "as today".
+2. **R424 leaves out a page that R415 makes wrong** [V]. `hosted/notify.md:57` and `hosted_services.proto:483` say agent text is at
+   most 1 KiB. Default: W1 corrects both.
+3. **R410 "same question text" does not fit the approve card** [V]. `vam.approve` has no `question` and its message is a
+   constant (`hitl.rs:402-405`); comparing messages would block every second approve card. Default: only the three-in-a-row
+   rule applies to it.
+4. **R415 says two things about a plain question** [V]. Its first line is about questions with new fields, its contract says
+   2,500 bytes "for a question", and R403 says plain cards stay as today (1,024, `notify_delivery.rs:61`). Default: plain stays at 1,024.
+5. **R413 "uses only `hitl_resume` and `hitl_answer`"** [V]. The resume also carries `approved_tool`, `approved_tool_args` and a
+   `hitl_resume_note` ("Human approval was granted...") that the guest ignores for a question (`agent.rs:354`). Default:
+   the test checks that no `hitl_denied*` key is there.
+6. **R408 "a Skip sent after that is refused"** [V]. Expiry counts from the sweep that marks the row. A press after the
+   deadline but before the sweep is accepted, as answers are today. Default: keep; the test marks the row expired first.
+7. **R406 "tools still on" has one exception** [V code, I reach]. If the saved conversation is missing, the guest forces a final answer
+   (`agent.rs:3293`), as for an answered question today. Default: leave.
+8. **R421 and R419** [I]. The drawer closes after a decision, so "You skipped this question" is seen in the chat only. Default: accept.
+
+#### Risks
+
+- **Two checkers, two string rules.** Rust and JavaScript trim and lower-case some characters differently (U+0085, U+FEFF, some
+  capitals). W1 writes one explicit rule and parity cases; W3 follows it.
+- **A long run can lose the skip.** Compaction may summarise away the skip or the first try; then the turn limit ends the
+  run instead of R411. R410 is safe: it counts from the database.
+- **Repeated refusals.** An agent that keeps asking gets the same error each time; the loop check may stop it first [I].
+- **The app's race guards.** A skip must count as sent, not denied, in `mergeRunApprovals`, or the card flips back.
+- **A wave PR still starts CI today.** `rust.yml:11` and the app's `pr-tests.yml:7` run on PRs into any branch until VAM #504
+  and Squrell-App #125 reach the lane. Until then the last commit of each wave PR carries `[skip ci]`, which GitHub honours
+  for `pull_request` runs. This phase does not change workflows.
+- **No CI until release.** Clippy, the affected tests and the guards must really be run by each wave. All six scenarios must be
+  active before the release PR.
+- **`tr2-route-ask` may turn red for a good reason** (Q2).
+
+#### Open questions
+
+- **Q1. The paid run of `tr2-route-ask`.** It needs KVM and a model key; this cloud machine has no `/dev/kvm`. Way A: the manual
+  workflow `bench.yml`, which builds the guest image and uses the repo secret `VERCEL_AI_GATEWAY_API_KEY` (not checked
+  that it is set):
+  `gh workflow run bench.yml --ref feat/always-allow -f task_set=0.6.0 -f scenarios=a-request-missing-a-key-detail-is-asked-first -f models=anthropic/claude-haiku-5.5 -f k=5 -f max_usd_per_job=0.25`.
+  Way B: the owner's Mac (`vamlima`, `e2e/README.md`) after an image rebuild. Cost about 0.01 to 0.02 USD, capped at 0.25 [I].
+  It is a GitHub Action, though not CI. No earlier real result for set 0.6.0 is in `bench/results`, so there is
+  nothing to compare with. **Answered 2026-12-24:** way A, once, after W2 (needs the GitHub billing lock cleared).
+- **Q2. If that run is red only because of `turns: 2`.** With tools on, a real model may use one more tool and still behave well.
+  **Default:** report it and propose a spec change for that check; do not change it silently.
+- **Q3. Slack length of a plain question.** **Default:** stays at 1,024 bytes (mismatch 4).
+- **Q5. Correct `hosted/notify.md` and the proto comment in W1.** **Default:** yes (mismatch 2).
+
+**Phase close:** checks B to E once on the merged lane; Q1 reported; then the lane waits for the combined release.
+
 ## Explicitly later
 
 - Links and file previews on cards, the rich layout in Slack, a second checker model, organisation rules, allowing only
@@ -323,3 +547,4 @@ statuses set. Release to `main` waits for the whole lane decision; CI runs then.
 | Date | Phase | What landed |
 |---|---|---|
 | 2026-12-24 | AA1 | Tracker opened, plan drafted and approved |
+| 2026-12-24 | AA4 | Plan approved; W0: 0 green, 6 red as expected (4 new, 2 changed), 4 guards green; 0 fix cycles; 11 min |

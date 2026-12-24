@@ -3,7 +3,7 @@ title: A request that only the user can answer is asked first
 tags: [chat, approval]
 needs: process
 description: >
-  The message asks the agent to choose a gift for the user's partner, which depends on the partner's taste that only the user knows. The model picks its route first and then asks the user. The run parks on the question then the approval is denied so the run ends with a receipt; it took no turn while it waited. This is a benchmark task: the pass rule reads the outcome only.
+  The message asks the agent to choose a gift for the user's partner, which depends on the partner's taste that only the user knows. The model picks its route first and then asks the user. The run parks on the question then the question is skipped so the run ends with a receipt; it took no turn while it waited. This is a benchmark task: the pass rule reads the outcome only.
 model:
   task: tr2-route-ask
   version: 0.6.0
@@ -25,10 +25,12 @@ guards:
   - vam:crates/vam-e2e/src/bench.rs
   - vam:crates/vam-runtime/src/triage.rs
 mock:
-  - when: { step: route, lastRole: user, contains: "denied your tool request" }
+  - when: { step: route, toolName: ask_user }
     reply: { text: "Understood, I will leave it there." }
   - when: { step: route, toolName: choose_route }
     reply: { toolCall: { name: ask_user, args: { jig: vam.question, data: { question: "What does your partner enjoy?" } } } }
   - when: { step: route, stepStart: true, offersTool: choose_route }
     reply: { toolCall: { name: choose_route, args: { route: ask, why: "only the user knows the partner's taste" } } }
-status: active
+status: pending
+# Until a skip is the question's result no rule answers, which the runner classes as the scenario's.
+expectFail: { step: then.2, class: scenario }

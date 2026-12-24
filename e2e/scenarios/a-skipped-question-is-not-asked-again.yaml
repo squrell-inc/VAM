@@ -1,0 +1,33 @@
+id: a-skipped-question-is-not-asked-again
+title: A question the person skipped opens no second card, even in other letter case
+tags: [chat, approval]
+needs: process
+description: >
+  The person skips a question and the agent asks the same text again, in other letter case and with outer spaces. No second card opens, the agent is told to carry on without it, and the run ends.
+given:
+  - org-admin
+  - agent-with-builtins
+when:
+  - chat: "e2e-step:ask Tidy the reports"
+  - expect: { approval: pending, tool: ask_user, fields: { kind: APPROVAL_KIND_QUESTION, approvalMessage: "Should I delete the old report?" } }
+  - deny: latest
+then:
+  - expect: { run: succeeded }
+  - expect: { thread-records: { kind: message, role: tool, contains: "The person skipped this. Do not ask again in this run; carry on without it.", min: 1, max: 1, fields: { message.role: tool } } }
+  - expect: { receipt: { fields: { receipt.metering.approvals: 1 } } }
+guards:
+  - vam:crates/vam-orchestrator/src/security.rs
+  - vam:crates/vam-orchestrator/src/api/mod.rs
+  - vam:crates/vam-runtime/src/agent.rs
+mock:
+  - when: { step: ask, toolName: ask_user, contains: "The person skipped this. Do not ask again" }
+    reply: { text: "I will go on without it." }
+  - when: { step: ask, toolName: ask_user, contains: '"skipped":true' }
+    reply: { toolCall: { name: ask_user, args: { jig: vam.question, data: { question: "  SHOULD I DELETE THE OLD REPORT?  " } } } }
+  # A node that treats the skip as a denial turns the tools off; answer, so the checks judge it.
+  - when: { step: ask, lastRole: user, contains: "denied your tool request" }
+    reply: { text: "I stopped there." }
+  - when: { step: ask, stepStart: true }
+    reply: { toolCall: { name: ask_user, args: { jig: vam.question, data: { question: "Should I delete the old report?" } } } }
+status: pending
+expectFail: { step: then.1, class: product }
