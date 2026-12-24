@@ -825,6 +825,10 @@ async fn delete_agent_wildcard(
     Path(rest): Path<String>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
+    // A saved choice is reset here, before the catalog's refusal to delete.
+    if let Some((agent, choice_id)) = permissions::choice_target(&rest) {
+        return permissions::delete_choice(&state, &auth, agent, choice_id);
+    }
     // `DELETE …/access` withdraws or leaves, before the catalog's refusal to delete.
     if let Some(urn) = agent_access::access_urn(&rest) {
         return agent_access::delete_access(&state, &auth, &urn, &headers);

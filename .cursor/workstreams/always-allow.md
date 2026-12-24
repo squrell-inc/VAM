@@ -151,21 +151,26 @@ Paths are under `crates/vam-orchestrator/src/` unless they say otherwise. Lines 
   Tests: `hand_off_uses_its_own_workspaces_choices`, `unknown_main_workspace_asks`, `erasing_a_space_deletes_its_choices`.
   `Decide: NOW — proof 3, cost 1, line security floor`
 
-- [ ] **AA-1.7 List** (R21). `permissions_view.rs:57,157`, `api/permissions.rs`: `savedChoices` on the
+- [x] **AA-1.7 List** (R21). `permissions_view.rs:57,157`, `api/permissions.rs`: `savedChoices` on the
   effective route, only the caller's, `[]` when none, also for a missing tool or the old policy format.
   Tests: `choice_for_a_missing_tool_is_still_listed`, `another_persons_choice_is_not_listed`.
   `Decide: NOW — proof 3, cost 1, line launch proof`
 
-- [ ] **AA-1.8 Reset** (R22, R27 reset part). `DELETE /v1/agents/{urn}/permissions/choices/{choice_id}`,
+- [x] **AA-1.8 Reset** (R22, R27 reset part). `DELETE /v1/agents/{urn}/permissions/choices/{choice_id}`,
   matched before the catalog delete (`api/mod.rs` ~823, which needs `catalog:write` and answers 405). Needs
   `approvals:write`. 204, 404, 403 as the spec says. Audit row in the same transaction (`workflow.rs:3296`).
   Tests: `reset_is_in_the_audit_log`, `reset_of_another_persons_choice_is_404`, `trigger_credential_cannot_save_or_reset`.
   `Decide: NOW — proof 3, cost 1, line security floor`
 
-- [ ] **AA-1.9 Receipt** (R24). `receipt.rs:636,687`, `run_facts.rs:34`: resolutions `approved-always` and
+- [x] **AA-1.9 Receipt** (R24). `receipt.rs:636,687`, `run_facts.rs:34`: resolutions `approved-always` and
   `rejected-always` from `approvals.remember`; a call that a choice decided is its own line with
   `decidedBy: saved_choice` (allowed calls are only counted today). `decidedBy` already exists on the line.
   Tests: `saved_choice_call_is_not_shown_as_approved`, `always_press_reads_approved_always`.
+
+  For wave 4: when a choice decides a call, build the run's decision row as for any call, with the plain ask's
+  scope and rule, then call `Decision::record_on` (`saved_choices.rs`). Nothing else is written for the receipt.
+  For wave 5: set `approvals.remember` to `Decision::as_str()` in the press's transaction, on released runs only.
+  The receipt then reads approved or denied always, and puts the waiting call (same tool and arguments) on that line.
   `Decide: NOW — proof 2, cost 1, line launch proof`
 
 - [ ] **AA-1.10 Use a choice** (R9 R10 R11 R12 R13 R16, R7 part). `security.rs:1198`, at the ask branch ~1615-1745,
@@ -210,6 +215,8 @@ Paths are under `crates/vam-orchestrator/src/` unless they say otherwise. Lines 
 - [ ] **AA-1.14 Docs and full check** (R26). `docs/src/content/docs/`: `security/permissions.md:7,59-61`,
   `runtime/workflow.md:15,116-117`, `orchestrator/catalog.md:6,40-41`, `orchestrator/member-agents.md:130`;
   `docs/api/openapi.yaml:3788,8697,10155`; `design/scenarios.md:555` (row A.9); spec statuses.
+  Also: the audit event `vam.v1.permission.choice_reset` in `telemetry/event-catalog.md` (the two
+  `openapi.yaml` additions of wave 3 are in already).
   Accept: no page says released agents are once only; the stay-green list passes.
   `Decide: NOW — proof 2, cost 1, line launch proof`
 
@@ -241,7 +248,7 @@ One after another, each on the lane tip. A wave that fails twice stops and comes
 | 0 | 1.1 | none (pending, red for the right reason) | Sonnet 5.5 low | 60 min | | L0 | [x] |
 | 1 | 1.2 1.3 1.4 | `a-shared-app-run-never-offers-always` | Sonnet 5.5 high: security boundary | 120 min | 0 | L1 | [x] |
 | 2 | 1.5 1.6 | unit tests only | Sonnet 5.5 high: security boundary across runs | 90 min | 1 | L2 | [x] |
-| 3 | 1.7 1.8 1.9 | unit tests only | Sonnet 5.5 medium: adds a route and API field | 75 min | 2 | L3 | [ ] |
+| 3 | 1.7 1.8 1.9 | unit tests only | Sonnet 5.5 medium: adds a route and API field | 75 min | 2 | L3 | [x] |
 | 4 | 1.10 1.11 | unit tests only | Sonnet 5.5 high: security boundary | 110 min | 3 | L4 | [ ] |
 | 5 | 1.12 1.13 | the other 10 new, 2 changed | Sonnet 5.5 high: security boundary, one-step save under races | 110 min | 4 | L5 | [ ] |
 | 6 | 1.14 | the stay-green list | Sonnet 5.5 low | 60 min | 5 | L6 | [ ] |
@@ -556,3 +563,4 @@ Default in each case: build as written here; no spec edit unless the owner wants
 | 2026-12-24 | AA1 | W1: tables, firm rule for one chat, card reasons; 1 scenario green; 361 unit tests; spec review passed, 5 follow-ups go to W2; 1 fix cycle; 43 min |
 | 2026-12-24 | AA4 | W2: Skip, limits, docs; 4 scenarios green (all six active); review found 3 gaps in the playbook limit, closed in 1 fix cycle; 57 min |
 | 2026-12-24 | AA1 | W2: hand-offs, reports, jobs, schedules, main workspace, erase, skill web scan; no scenario due, 5 checked green; 458 unit tests; review found 7 points, all fixed; accepted: a mark that fails to save is lost if the node restarts before the next check |
+| 2026-12-24 | AA1 | W3: list, reset with audit record, receipt words; no scenario due, 1 checked green; 141 tests; spec review: no defect, 3 test gaps go to W4; 0 fix cycles; 16 min |

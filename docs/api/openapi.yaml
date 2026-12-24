@@ -3823,6 +3823,37 @@ paths:
         "404":
           description: Draft or release is not visible to the caller.
 
+  /v1/agents/{urn}/permissions/choices/{choice_id}:
+    delete:
+      summary: Reset one saved choice
+      description: |
+        Removes one of the caller's own saved "Always allow" or "Always deny"
+        choices for this agent, and writes who reset which choice to the audit
+        log. The next call asks again. Needs `approvals:write`, as answering a
+        card does.
+      parameters:
+        - name: urn
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: choice_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "204":
+          description: The choice is removed.
+        "403":
+          description: The key lacks `approvals:write`, or is an App key.
+        "404":
+          description: |
+            No such choice: unknown, already reset, another agent's, or not the
+            caller's.
+        "503":
+          description: The node is not ready or is draining.
+
   /v1/agents/{urn}/permissions/explain:
     get:
       summary: Explain one tool or host
@@ -8652,7 +8683,7 @@ components:
 
     EffectivePermissions:
       type: object
-      required: [urn, version, legacy, tools, web]
+      required: [urn, version, legacy, tools, web, savedChoices]
       properties:
         urn:
           type: string
@@ -8671,6 +8702,33 @@ components:
             - $ref: "#/components/schemas/EffectiveInternet"
         web:
           $ref: "#/components/schemas/EffectiveWeb"
+        savedChoices:
+          type: array
+          description: |
+            The caller's own saved choices for this agent, and nobody else's,
+            whatever tools the version shown has. `[]` when none.
+          items:
+            $ref: "#/components/schemas/SavedChoice"
+
+    SavedChoice:
+      type: object
+      required: [choiceId, spaceId, spaceLabel, target, decision, createdAt]
+      properties:
+        choiceId:
+          type: string
+        spaceId:
+          type: string
+        spaceLabel:
+          type: string
+          description: The workspace's current name.
+        target:
+          type: string
+        decision:
+          type: string
+          enum: [allow, deny]
+        createdAt:
+          type: string
+          format: date-time
 
     EffectiveWeb:
       type: object

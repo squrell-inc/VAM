@@ -17,7 +17,8 @@ use serde_json::{json, Map, Value};
 use crate::effect_class::EffectClass;
 use crate::effect_store::{EffectRow, EffectState};
 use crate::error::OrchestratorError;
-use crate::run_facts::{ApprovalProvenance, RunDecision, RunFacts, RunIsolationFact};
+use crate::run_facts::{decided_by, ApprovalProvenance, RunDecision, RunFacts, RunIsolationFact};
+use crate::saved_choices::Decision;
 use crate::workflow::SqliteWorkflowStore;
 
 pub const APPENDIX_LABEL: &str = "written by the model, not verified by the host";
@@ -633,8 +634,13 @@ fn pin_json(p: &Pin) -> Value {
     json!({"urn": p.urn, "version": p.version, "digest": p.digest})
 }
 
-fn resolution_of(decision: Option<&str>, granted: bool) -> String {
+fn resolution_of(decision: Option<&str>, remember: Option<&str>, granted: bool) -> String {
+    let allow = Some(Decision::Allow.as_str());
+    let deny = Some(Decision::Deny.as_str());
     match decision.map(str::to_ascii_uppercase).as_deref() {
+        // An "Always" press reads so with or without a pass: the waiting call runs on the choice.
+        Some("APPROVED") if remember == allow => "approved-always".into(),
+        Some("REJECTED") if remember == deny => "rejected-always".into(),
         Some("APPROVED") if granted => "approved-once".into(),
         Some("AMENDED") if granted => "approved-amended".into(),
         Some("APPROVED") | Some("AMENDED") => "approved".into(),
@@ -728,6 +734,49 @@ fn tool_calls(input: &Input) -> Value {
                     None => allowed += 1,
                 }
             }
+            _ if d.decided_by == decided_by::SAVED_CHOICE => {
+                // The call that waited on an "Always allow" press is the line of its ask. Every
+                // other call a choice let through is a line of its own.
+                let waited = lines.iter_mut().find(|l| {
+                    !l.granted
+                        && l.tool == d.tool_name
+                        && l.line.get("argsDigest").and_then(Value::as_str)
+                            == Some(d.args_digest.as_str())
+                        && l.request.as_ref().is_some_and(|id| {
+                            input.approvals.iter().any(|a| {
+                                &a.request_id == id
+                                    && a.remember.as_deref() == Some(Decision::Allow.as_str())
+                            })
+                        })
+                });
+                let gate = gate_step_of(input, d.constraint_rule.as_deref());
+                match waited {
+                    Some(l) => {
+                        l.granted = true;
+                        if let Some(gate) = gate {
+                            l.line.insert("gateStep".into(), Value::String(gate));
+                        }
+                    }
+                    None => {
+                        allowed += 1;
+                        let mut l = line(d, "allowed");
+                        if let Some(gate) = gate {
+                            l.insert("gateStep".into(), Value::String(gate));
+                            put(
+                                &mut l,
+                                "constraint",
+                                d.constraint_rule.clone().map(Value::String),
+                            );
+                        }
+                        lines.push(OpenLine {
+                            line: l,
+                            request: None,
+                            tool: d.tool_name.clone(),
+                            granted: false,
+                        });
+                    }
+                }
+            }
             _ => {
                 allowed += 1;
                 // An allowed call that a guard constrained on a gate is a line:
@@ -763,6 +812,7 @@ fn tool_calls(input: &Input) -> Value {
                     "resolution".into(),
                     Value::String(resolution_of(
                         approval.and_then(|a| a.decision.as_deref()),
+                        approval.and_then(|a| a.remember.as_deref()),
                         open.granted,
                     )),
                 );
@@ -1707,6 +1757,7 @@ mod tests {
             reviewer_principal: None,
             response_json: Some(r#"{"option":"go"}"#.into()),
             requested_args_json: None,
+            remember: None,
         }
     }
 
@@ -2745,6 +2796,114 @@ mod tests {
         let mut i = input();
         i.approvals = vec![approval("g1", "gate", "confirm", "SUBMITTED")];
         i
+    }
+
+    /// A call a saved choice decided, recorded as the choice records it.
+    fn by_choice(seq: i64, choice: Decision) -> RunDecision {
+        let mut row = crate::run_facts::NewRunDecision {
+            session_id: "s".into(),
+            tool_name: "write_file".into(),
+            target: "builtin:write_file".into(),
+            side_effect: 2,
+            disposition: "asked",
+            decided_by: "cedar_rule",
+            deciding_scope: "agent".into(),
+            deciding_rule: "builtin:write_file".into(),
+            args_digest: "sha256:aa".into(),
+            approval_request_id: Some("stale".into()),
+            via_grant: true,
+            constraint_rule: None,
+        };
+        choice.record_on(&mut row);
+        let mut out = decision(
+            seq,
+            "write_file",
+            row.disposition,
+            row.via_grant,
+            row.approval_request_id.as_deref(),
+        );
+        out.decided_by = row.decided_by.into();
+        out
+    }
+
+    fn pressed_always(id: &str, decision: &str, choice: Decision) -> ApprovalProvenance {
+        ApprovalProvenance {
+            remember: Some(choice.as_str().into()),
+            ..approval(id, "tool_call", "", decision)
+        }
+    }
+
+    #[test]
+    fn saved_choice_call_is_not_shown_as_approved() {
+        for (choice, decided, counts) in [
+            (
+                Decision::Allow,
+                "allowed",
+                json!({"allowed": 2, "asked": 0, "denied": 0}),
+            ),
+            (
+                Decision::Deny,
+                "denied",
+                json!({"allowed": 0, "asked": 0, "denied": 2}),
+            ),
+        ] {
+            let mut i = input();
+            i.decisions = vec![by_choice(1, choice), by_choice(2, choice)];
+            let calls = tool_calls(&i);
+            assert_eq!(calls["counts"], counts);
+            let lines = calls["lines"].as_array().unwrap();
+            assert_eq!(lines.len(), 2);
+            for line in lines {
+                assert_eq!(line["decision"], decided);
+                assert_eq!(line["decidedBy"], "saved_choice");
+                for field in ["resolution", "approvedBy", "approvedAt", "surface"] {
+                    assert!(line.get(field).is_none(), "{field}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn always_press_reads_approved_always() {
+        // The waiting call runs on the choice: one line. The next same call is its own.
+        let mut i = input();
+        i.decisions = vec![
+            decision(1, "write_file", "asked", false, Some("r1")),
+            by_choice(2, Decision::Allow),
+            by_choice(3, Decision::Allow),
+        ];
+        i.approvals = vec![pressed_always("r1", "APPROVED", Decision::Allow)];
+        let calls = tool_calls(&i);
+        assert_eq!(
+            calls["counts"],
+            json!({"allowed": 1, "asked": 1, "denied": 0})
+        );
+        let lines = calls["lines"].as_array().unwrap();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0]["resolution"], "approved-always");
+        assert_eq!(lines[0]["approvedBy"], "user-1");
+        assert_eq!(lines[1]["seq"], 3);
+        assert_eq!(lines[1]["decidedBy"], "saved_choice");
+
+        // "Always deny": the pressed card, and every later refusal on its own line.
+        i.decisions = vec![
+            decision(1, "write_file", "asked", false, Some("r1")),
+            by_choice(2, Decision::Deny),
+        ];
+        i.approvals = vec![pressed_always("r1", "REJECTED", Decision::Deny)];
+        let calls = tool_calls(&i);
+        assert_eq!(calls["lines"][0]["resolution"], "rejected-always");
+        assert_eq!(calls["lines"][1]["decidedBy"], "saved_choice");
+
+        // An "Allow once" press never takes a later choice's call into its line.
+        i.decisions = vec![
+            decision(1, "write_file", "asked", false, Some("r1")),
+            by_choice(2, Decision::Allow),
+        ];
+        i.approvals = vec![approval("r1", "tool_call", "", "APPROVED")];
+        let calls = tool_calls(&i);
+        assert_eq!(calls["lines"][0]["resolution"], "approved");
+        assert_eq!(calls["lines"].as_array().unwrap().len(), 2);
     }
 
     #[test]
