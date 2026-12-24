@@ -13,6 +13,9 @@ proves:
   - an-admin-turns-voice-on-and-a-member-is-heard
   - an-eleventh-recording-in-a-minute-is-told-to-wait
   - an-app-key-cannot-use-voice
+  - a-person-sees-words-while-speaking
+  - live-refusals-say-why
+  - a-browser-signs-in-to-live-and-nothing-repeats-the-token
   - member-asks-an-org-admin-from-the-fix-card
   - missing-secret-refusal-names-the-secret-to-set
   - node-reports-the-isolation-it-runs

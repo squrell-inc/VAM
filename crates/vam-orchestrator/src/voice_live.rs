@@ -25,7 +25,7 @@ use crate::catalog::unix_timestamp;
 use crate::error::OrchestratorError;
 use crate::model_records::ModelRow;
 use crate::stream::StillValid;
-use crate::voice_use::HearingStart;
+use crate::voice_use::{HearingStart, LiveLimit, LiveRow};
 use crate::workflow::SqliteWorkflowStore;
 
 /// The largest message read from an app. A piece of sound is far smaller.
@@ -88,7 +88,8 @@ struct Held {
     clock: Clock,
     /// The people with an open connection, each with its row once it has one.
     open: HashMap<String, Option<i64>>,
-    /// Of each person the last connection when it ended without `done`: its row and when.
+    /// Of each person the last connection with sound when it ended without `done`, or when the app
+    /// did not confirm that: its row and when.
     lost: HashMap<String, (i64, i64)>,
 }
 
@@ -140,18 +141,26 @@ impl LiveCalls {
         now: i64,
         begin: impl FnOnce([Option<i64>; 2]) -> Result<HearingStart, OrchestratorError>,
     ) -> Result<HearingStart, OrchestratorError> {
-        let (open, lost) = {
-            let mut held = self.held();
-            held.lost
-                .retain(|_, (_, ended)| now - *ended < LOST_CALL_SECONDS);
-            let open = held.open.get(user).copied().flatten();
-            (open, held.lost.remove(user))
-        };
-        let start = begin([open, lost.map(|(row, _)| row)]);
-        if let (Some(lost), false) = (lost, matches!(start, Ok(HearingStart::Counted(_)))) {
-            self.held().lost.entry(user.to_string()).or_insert(lost);
+        // Held all the way, as in `Place::begin`: the row of a live call that begins now is either
+        // not there yet or known here.
+        let mut held = self.held();
+        held.lost
+            .retain(|_, (_, ended)| now - *ended < LOST_CALL_SECONDS);
+        let open = held.open.get(user).copied().flatten();
+        let lost = held.lost.get(user).map(|(row, _)| *row);
+        let start = begin([open, lost])?;
+        if matches!(start, HearingStart::Counted(_)) {
+            held.lost.remove(user);
         }
-        start
+        Ok(start)
+    }
+
+    /// The app got the last words of the call `row`, so nothing was lost.
+    fn delivered(&self, user: &str, row: i64) {
+        let mut held = self.held();
+        if held.lost.get(user).is_some_and(|(lost, _)| *lost == row) {
+            held.lost.remove(user);
+        }
     }
 }
 
@@ -171,7 +180,6 @@ pub(crate) struct Place {
     sent: i64,
     tokens: Option<(i64, i64)>,
     provider_failed: bool,
-    done: bool,
 }
 
 pub(crate) fn take_place(store: &Arc<SqliteWorkflowStore>, user: &str) -> Result<Place, NoPlace> {
@@ -190,28 +198,36 @@ pub(crate) fn take_place(store: &Arc<SqliteWorkflowStore>, user: &str) -> Result
         sent: 0,
         tokens: None,
         provider_failed: false,
-        done: false,
     })
 }
 
 impl Place {
-    /// The call may begin: `row` counts it.
-    pub(crate) fn start(
+    /// Checks the limits and counts the call. When it may not begin, the place is given back.
+    pub(crate) fn begin(
         mut self,
-        row: i64,
-        max_seconds: i64,
         record: ModelRow,
         key: Option<SecretString>,
-    ) -> Call {
-        let calls = &self.store.live_calls;
-        calls.held().open.insert(self.user.clone(), Some(row));
+        now: i64,
+    ) -> Result<Result<Call, LiveLimit>, OrchestratorError> {
+        let store = self.store.clone();
+        let mut held = store.live_calls.held();
+        let start = store.begin_live(&self.user, &record, now);
+        if let Ok(Ok(LiveRow { row, .. })) = start {
+            held.open.insert(self.user.clone(), Some(row));
+        }
+        // Dropping the place takes the lock again.
+        drop(held);
+        let LiveRow { row, max_seconds } = match start? {
+            Ok(row) => row,
+            Err(limit) => return Ok(Err(limit)),
+        };
         self.row = Some((row, record.clone()));
-        Call {
+        Ok(Ok(Call {
             place: self,
             record,
             key,
             max_seconds,
-        }
+        }))
     }
 
     fn seconds(&self) -> i64 {
@@ -231,15 +247,11 @@ impl Drop for Place {
         }
         let mut held = self.store.live_calls.held();
         held.open.remove(&self.user);
-        match row {
-            Some((row, _)) if !self.done => {
-                let lost = (row, unix_timestamp());
-                held.lost.insert(std::mem::take(&mut self.user), lost);
-            }
-            Some(_) => {
-                held.lost.remove(&self.user);
-            }
-            None => {}
+        // Lost until the app got its last words. A call without sound lost nothing, and must not
+        // take the place of one that did.
+        if let (Some((row, _)), true) = (row, self.sent > 0) {
+            let lost = (row, unix_timestamp());
+            held.lost.insert(std::mem::take(&mut self.user), lost);
         }
     }
 }
@@ -375,7 +387,6 @@ pub(crate) async fn run(
     // The provider's connection is closed here, as it went with `converse`.
     let (last, code) = match end {
         End::Done(text) => {
-            place.done = true;
             let done = json!({ "type": "done", "text": text, "seconds": place.seconds() });
             (done, CLOSE_DONE)
         }
@@ -393,25 +404,31 @@ pub(crate) async fn run(
         End::AppGone => return,
     };
     // Counted before the app hears of the end, so it may start again at once.
+    let (store, user) = (place.store.clone(), place.user.clone());
+    let row = place.row.as_ref().map(|(row, _)| *row);
     drop(place);
-    close(writer, reader, last, code, &clock).await;
+    let answered = close(&mut writer, &mut reader, last, code, &clock).await;
+    if let (true, CLOSE_DONE, Some(row)) = (answered, code, row) {
+        store.live_calls.delivered(&user, row);
+    }
 }
 
 /// Sends the only message of a connection that was not admitted.
 pub(crate) async fn refuse(socket: WebSocket, refusal: Refusal, clock: &Clock) {
-    let (writer, reader) = socket.split();
-    close(writer, reader, refusal.to_json(), CLOSE_ERROR, clock).await;
+    let (mut writer, mut reader) = socket.split();
+    let error = refusal.to_json();
+    close(&mut writer, &mut reader, error, CLOSE_ERROR, clock).await;
 }
 
 /// Sends the last message and closes, and waits for the app to close too, else its side may lose
-/// the message.
+/// the message. True when the app answered the close, so it has the message.
 async fn close(
-    mut writer: AppWriter,
-    mut reader: AppReader,
+    writer: &mut AppWriter,
+    reader: &mut AppReader,
     last: Value,
     code: u16,
     clock: &Clock,
-) {
+) -> bool {
     let frame = CloseFrame {
         code,
         reason: "".into(),
@@ -421,10 +438,19 @@ async fn close(
         writer.send(Message::Close(Some(frame))).await
     });
     if !matches!(sent.await, Ok(Ok(()))) {
-        return;
+        return false;
     }
-    let answered = async { while let Some(Ok(_)) = reader.next().await {} };
-    let _ = timeout_at(Instant::now() + clock.send, answered).await;
+    let answered = async {
+        while let Some(Ok(message)) = reader.next().await {
+            if matches!(message, Message::Close(_)) {
+                return true;
+            }
+        }
+        false
+    };
+    timeout_at(Instant::now() + clock.send, answered)
+        .await
+        .unwrap_or(false)
 }
 
 /// What the app sent while the provider's connection opened.
@@ -626,6 +652,30 @@ async fn feed(writer: &mut AppWriter, message: &Value) -> Result<(), End> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_lost_call_is_forgiven_once_and_for_ten_minutes() {
+        let calls = LiveCalls::default();
+        calls.held().lost.insert("ada".into(), (7, 1_000));
+        let excused = |user: &str, now: i64, start: HearingStart| {
+            let mut got = None;
+            let begin = |rows| {
+                got = Some(rows);
+                Ok(start)
+            };
+            calls.excusing(user, now, begin).unwrap();
+            got.unwrap()
+        };
+        let through = HearingStart::Counted(9);
+        let refused = HearingStart::MinuteLimit { retry_after: 1 };
+        assert_eq!(excused("bob", 1_001, through), [None, None]);
+        assert_eq!(excused("ada", 1_001, refused), [None, Some(7)]);
+        assert_eq!(excused("ada", 1_599, through), [None, Some(7)]);
+        assert_eq!(excused("ada", 1_599, through), [None, None]);
+        calls.held().lost.insert("ada".into(), (8, 1_000));
+        calls.held().open.insert("ada".into(), Some(10));
+        assert_eq!(excused("ada", 1_600, through), [Some(10), None]);
+    }
 
     #[test]
     fn places_are_taken_once_and_always_given_back() {

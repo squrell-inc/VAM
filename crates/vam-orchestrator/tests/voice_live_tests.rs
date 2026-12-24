@@ -549,6 +549,76 @@ async fn a_run_grant_and_a_plain_get_are_refused_before_the_connection() {
 }
 
 #[tokio::test]
+async fn limits_are_messages_and_no_provider_is_called() {
+    let w = world().await;
+    // The day.
+    let record = w.state.store.effective_model("tape").unwrap().unwrap();
+    let start = (w.state.store).begin_hearing("ada", &record, 3_600, now(), [None; 2]);
+    start.unwrap();
+    let mut app = w.open(&w.ada).await;
+    let (mut refused, code) = last(&mut app).await;
+    let wait = refused["retryAfterSeconds"].take().as_i64().unwrap();
+    assert!((1..=86_400).contains(&wait), "{wait}");
+    let used_up = json!({
+        "type": "error", "code": "voice_day_limit", "retryAfterSeconds": null,
+        "message": "You have used your 60 minutes of voice for today.",
+    });
+    assert_eq!((refused, code), (used_up, 1011));
+    assert_eq!(*w.provider.opened.lock().unwrap(), 0);
+    forget_calls(&w);
+
+    // 20 people speak; the 21st is told so, and may when one has left.
+    let mut speaking = Vec::new();
+    for n in 0..20 {
+        let key = user_key(
+            &w.state.store,
+            &format!("p{n}"),
+            UserRole::Member,
+            MEMBER_SCOPES,
+        );
+        let mut app = w.open(&key).await;
+        assert_eq!(told(&mut app).await["type"], "ready");
+        speaking.push(app);
+    }
+    let full = "Too many people are speaking right now. Try again in a moment.";
+    assert_eq!(
+        last(&mut w.open(&w.ada).await).await,
+        error("live_server_full", full)
+    );
+    let mut first = speaking.remove(0);
+    stop(&mut first).await;
+    last(&mut first).await;
+    w.ready().await;
+    drop(speaking);
+    until("all have left", || *w.provider.ended.lock().unwrap() == 21).await;
+
+    // A call that can't be counted is not made.
+    let connection = rusqlite::Connection::open(&w.db).unwrap();
+    connection.execute("DROP TABLE voice_use", []).unwrap();
+    let unavailable = error("voice_unavailable", "Voice is not available right now.");
+    assert_eq!(last(&mut w.open(&w.ada).await).await, unavailable);
+    assert_eq!(*w.provider.opened.lock().unwrap(), 21);
+}
+
+#[tokio::test]
+async fn a_wrong_protocol_sign_in_is_charged_to_the_address() {
+    let w = world().await;
+    let name = "sec-websocket-protocol";
+    let mut answers = Vec::new();
+    for _ in 0..40 {
+        let refused = w
+            .open_with(LIVE, &[(name, "vam-voice.v1, vam-auth.wrong")])
+            .await;
+        answers.push(refused.err().unwrap().0);
+    }
+    assert_eq!(answers[0], 401);
+    assert_eq!(answers[39], 429, "{answers:?}");
+    // A working one is not in that count.
+    let ada = format!("vam-voice.v1, vam-auth.{}", w.ada);
+    w.open_with(LIVE, &[(name, &ada)]).await.unwrap();
+}
+
+#[tokio::test]
 async fn early_sound_is_kept() {
     let slow = provider(Duration::from_millis(400), None).await;
     let w = world_with(slow, Clock::default()).await;
@@ -616,13 +686,8 @@ async fn early_sound_is_kept() {
     w.state.store.live_calls.set_clock_for_tests(clock);
     let mut app = w.open(&w.ada).await;
     speak(&mut app, 1).await;
-    let slow = "vercel took too long to turn the recording into text.";
-    let (got, code) = last(&mut app).await;
-    assert_eq!(
-        (got["code"].as_str(), code),
-        (Some("voice_too_slow"), 1011),
-        "{got} {slow}"
-    );
+    let slow = error("voice_too_slow", "vercel took too long.");
+    assert_eq!(last(&mut app).await, slow);
 }
 
 // ---- While speaking ----------------------------------------------------------------------------
@@ -668,7 +733,6 @@ async fn pieces_arrive_whole_and_in_order() {
         Message::binary(vec![1]),
         Message::binary(vec![1; 3_201]),
         Message::binary(vec![1; 65_538]),
-        Message::binary(vec![1; 1024 * 1024 + 2]),
         Message::text(""),
         Message::text("stop"),
         Message::text(r#"{"type":"Stop"}"#),
@@ -684,6 +748,12 @@ async fn pieces_arrive_whole_and_in_order() {
         assert_eq!(last(&mut app).await, bad, "{what}");
         assert_eq!(w.rows(), [(1, 100, 1)], "{what}");
     }
+    // More than VAM reads at all. The network may drop the answer then, so only the end counts.
+    forget_calls(&w);
+    let mut app = w.ready().await;
+    speak(&mut app, 1).await;
+    let _ = app.send(Message::binary(vec![1; 1024 * 1024 + 2])).await;
+    until("counted", || w.rows() == [(1, 100, 1)]).await;
 }
 
 fn forget_calls(w: &World) {
@@ -1035,11 +1105,8 @@ async fn a_failing_provider_gives_a_fixed_sentence_and_no_cost() {
     let mut app = w.ready().await;
     speak(&mut app, 1).await;
     stop(&mut app).await;
-    let (message, code) = last(&mut app).await;
-    assert_eq!(
-        (message["code"].as_str(), code),
-        (Some("voice_too_slow"), 1011)
-    );
+    let slow = error("voice_too_slow", "vercel took too long.");
+    assert_eq!(last(&mut app).await, slow);
     // Their seconds count for the day, and they are not in the report.
     assert_eq!(w.rows(), [(1, 0, 0); 3]);
 }
@@ -1095,6 +1162,30 @@ async fn a_dropped_live_call_never_blocks_its_recording() {
     // For one recording only.
     assert_eq!(hear(5).await.0, 429);
 
+    // A second try that hears nothing does not take the place of the lost one.
+    use_up(3_580);
+    let mut app = w.open(&w.ada).await;
+    assert_eq!(told(&mut app).await["maxSeconds"], 20);
+    drop_after(&mut app, &w, 32).await;
+    let mut app = w.open(&w.ada).await;
+    assert_eq!(told(&mut app).await["maxSeconds"], 4);
+    drop(app);
+    until("counted", || w.rows().last() == Some(&(0, 0, 0))).await;
+    assert_eq!(hear(16).await.0, 502);
+
+    // The last words are ready, and the app is not there to take them.
+    use_up(3_580);
+    let mut app = w.open(&w.ada).await;
+    assert_eq!(told(&mut app).await["maxSeconds"], 20);
+    w.provider.got.lock().unwrap().clear();
+    speak(&mut app, 32).await;
+    stop(&mut app).await;
+    until("the end", || w.provider.heard_the_end()).await;
+    w.provider.finishes("Unheard.");
+    until("counted", || w.rows().last().unwrap().0 == 16).await;
+    assert_eq!(hear(16).await.0, 502);
+    drop(app);
+
     // While the live connection is open: its held seconds don't count either.
     use_up(3_580);
     let mut app = w.open(&w.ada).await;
@@ -1105,6 +1196,7 @@ async fn a_dropped_live_call_never_blocks_its_recording() {
 
     // Ended with `done`: nothing is lost, so nothing is forgiven.
     use_up(3_580);
+    w.provider.got.lock().unwrap().clear();
     let mut app = w.open(&w.ada).await;
     assert_eq!(told(&mut app).await["maxSeconds"], 20);
     speak(&mut app, 32).await;
@@ -1112,9 +1204,11 @@ async fn a_dropped_live_call_never_blocks_its_recording() {
     until("the end", || w.provider.heard_the_end()).await;
     w.provider.finishes("Kept.");
     assert_eq!(last(&mut app).await, done("Kept.", 16));
+    // Until both sides have closed.
+    assert!(app.next().await.is_none());
     assert_eq!(hear(16).await.0, 429);
 
-    // Not while recordings are set, and not for somebody else.
+    // Not while recordings are set.
     use_up(3_580);
     let mut app = w.open(&w.ada).await;
     assert_eq!(told(&mut app).await["type"], "ready");

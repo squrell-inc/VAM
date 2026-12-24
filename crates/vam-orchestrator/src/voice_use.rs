@@ -69,21 +69,19 @@ pub enum HearingStart {
     DayLimit { left: i64, retry_after: u64 },
 }
 
-/// What [`SqliteWorkflowStore::begin_live`] answers.
+/// A counted live call: its row, and the most seconds it may last, which the row holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LiveStart {
-    /// The call is counted; its row, and the most seconds it may last, which the row holds.
-    Counted {
-        row: i64,
-        max_seconds: i64,
-    },
-    MinuteLimit {
-        retry_after: u64,
-    },
+pub struct LiveRow {
+    pub row: i64,
+    pub max_seconds: i64,
+}
+
+/// Why a live call may not begin, with the seconds to wait.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LiveLimit {
+    Minute(u64),
     /// No second is left today.
-    DayLimit {
-        retry_after: u64,
-    },
+    Day(u64),
 }
 
 /// The cost in micro-USD and whether the record priced the call: by the minute of sound, else by
@@ -203,21 +201,21 @@ impl SqliteWorkflowStore {
         user_id: &str,
         record: &ModelRow,
         now: i64,
-    ) -> Result<LiveStart, OrchestratorError> {
+    ) -> Result<Result<LiveRow, LiveLimit>, OrchestratorError> {
         let connection = self
             .connection
             .lock()
             .map_err(|_| OrchestratorError::StorageUnavailable)?;
         if let Some(retry_after) = minute_wait(&connection, user_id, now)? {
-            return Ok(LiveStart::MinuteLimit { retry_after });
+            return Ok(Err(LiveLimit::Minute(retry_after)));
         }
         let (used, retry_after) = day_use(&connection, user_id, now, [None; 2])?;
         let max_seconds = (SECONDS_PER_DAY - used).min(wav::MAX_SECONDS.into());
         if max_seconds <= 0 {
-            return Ok(LiveStart::DayLimit { retry_after });
+            return Ok(Err(LiveLimit::Day(retry_after)));
         }
         let row = insert_hearing(&connection, user_id, record, max_seconds, now)?;
-        Ok(LiveStart::Counted { row, max_seconds })
+        Ok(Ok(LiveRow { row, max_seconds }))
     }
 
     /// Gives a live call its real `seconds` (VI-R416). With `ok` it is in the usage report, with
@@ -471,7 +469,11 @@ mod tests {
         assert_eq!(store.voice_last_30_days(now).unwrap(), (0, 0));
     }
 
-    fn live(store: &SqliteWorkflowStore, record: &ModelRow, now: i64) -> LiveStart {
+    fn live(
+        store: &SqliteWorkflowStore,
+        record: &ModelRow,
+        now: i64,
+    ) -> Result<LiveRow, LiveLimit> {
         store.begin_live("ada", record, now).unwrap()
     }
 
@@ -479,9 +481,7 @@ mod tests {
     fn a_live_connection_holds_its_most_seconds_and_gives_back_the_rest() {
         let store = store();
         let record = ears(None, 0, 0);
-        let LiveStart::Counted { row, max_seconds } = live(&store, &record, DAY) else {
-            panic!("refused");
-        };
+        let LiveRow { row, max_seconds } = live(&store, &record, DAY).unwrap();
         assert_eq!(max_seconds, 300);
         // 3,300 are left while it is open, 3,588 once it ended after 12 seconds.
         let refused = |left| HearingStart::DayLimit {
@@ -495,14 +495,11 @@ mod tests {
         let start = store.begin_hearing("ada", &record, 3_600, DAY + 100, [None, Some(row)]);
         counted(start.unwrap());
         for _ in 0..9 {
-            let row = Some(counted(begin(&store, "bob", 1, DAY)));
-            let next = store.begin_hearing("bob", &record, 0, DAY, [row, None]);
-            if let HearingStart::MinuteLimit { retry_after } = next.unwrap() {
-                assert_eq!(retry_after, 60);
-                return;
-            }
+            counted(begin(&store, "ada", 0, DAY + 100));
         }
-        panic!("the minute limit did not come");
+        let start = store.begin_hearing("ada", &record, 0, DAY + 100, [None, Some(row)]);
+        let minute = HearingStart::MinuteLimit { retry_after: 60 };
+        assert_eq!(start.unwrap(), minute);
     }
 
     #[test]
@@ -510,20 +507,16 @@ mod tests {
         let store = store();
         let record = ears(None, 0, 0);
         counted(begin(&store, "ada", 3_560, DAY));
-        let LiveStart::Counted { row, max_seconds } = live(&store, &record, DAY + 1) else {
-            panic!("refused");
-        };
+        let LiveRow { row, max_seconds } = live(&store, &record, DAY + 1).unwrap();
         assert_eq!(max_seconds, 40);
-        let used_up = LiveStart::DayLimit {
-            retry_after: 86_398,
-        };
+        let used_up = Err(LiveLimit::Day(86_398));
         assert_eq!(live(&store, &record, DAY + 2), used_up);
         store.end_live(row, &record, 40, None, true).unwrap();
         assert_eq!(live(&store, &record, DAY + 2), used_up);
         for _ in 0..8 {
             counted(begin(&store, "ada", 0, DAY + 2));
         }
-        let minute = LiveStart::MinuteLimit { retry_after: 58 };
+        let minute = Err(LiveLimit::Minute(58));
         assert_eq!(live(&store, &record, DAY + 2), minute);
     }
 
@@ -542,9 +535,7 @@ mod tests {
             (&by_minute, 0, None, false, (0, 0, 0, 0, 0)),
         ] {
             let store = store();
-            let LiveStart::Counted { row, .. } = live(&store, record, DAY) else {
-                panic!("refused");
-            };
+            let row = live(&store, record, DAY).unwrap().row;
             store.end_live(row, record, seconds, tokens, ok).unwrap();
             let connection = store.connection.lock().unwrap();
             let got: (i64, i64, i64, i64, i64) = connection

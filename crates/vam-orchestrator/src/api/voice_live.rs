@@ -20,7 +20,7 @@ use crate::api::{ensure_ready, AppState};
 use crate::catalog::unix_timestamp;
 use crate::error::OrchestratorError;
 use crate::voice_live::{self, Call, NoPlace, Refusal, MAX_MESSAGE_BYTES};
-use crate::voice_use::{LiveStart, RECORDINGS_PER_MINUTE};
+use crate::voice_use::{LiveLimit, RECORDINGS_PER_MINUTE};
 
 pub(super) const PATH: &str = "/v1/voice/live";
 /// The protocol VAM speaks, and the only one it ever names in an answer.
@@ -147,21 +147,23 @@ fn admit(state: &AppState, auth: &AuthContext) -> Result<Call, Refusal> {
             "Too many people are speaking right now. Try again in a moment.",
         ),
     })?;
-    let start = state.store.begin_live(user, &record, unix_timestamp());
-    match start.map_err(unavailable)? {
-        LiveStart::Counted { row, max_seconds } => Ok(place.start(row, max_seconds, record, key)),
-        LiveStart::MinuteLimit { retry_after } => Err(Refusal {
-            code: "voice_minute_limit",
-            message: format!(
-                "You have made {RECORDINGS_PER_MINUTE} recordings in the last minute. Try again \
-                 in a moment."
+    let begun = place.begin(record, key, unix_timestamp());
+    begun.map_err(unavailable)?.map_err(|limit| {
+        let (code, message, retry_after) = match limit {
+            LiveLimit::Minute(retry_after) => (
+                "voice_minute_limit",
+                format!(
+                    "You have made {RECORDINGS_PER_MINUTE} recordings in the last minute. Try \
+                     again in a moment."
+                ),
+                retry_after,
             ),
+            LiveLimit::Day(retry_after) => ("voice_day_limit", day_is_used_up(), retry_after),
+        };
+        Refusal {
+            code,
+            message,
             retry_after: Some(retry_after),
-        }),
-        LiveStart::DayLimit { retry_after } => Err(Refusal {
-            code: "voice_day_limit",
-            message: day_is_used_up(),
-            retry_after: Some(retry_after),
-        }),
-    }
+        }
+    })
 }

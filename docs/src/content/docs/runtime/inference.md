@@ -17,6 +17,8 @@ proves:
   - crates/vam-inference/src/budget.rs::no_limit_never_refuses
   - an-admin-turns-voice-on-and-a-member-is-heard
   - a-voice-model-is-refused-for-chat
+  - a-cancelled-live-call-is-still-counted
+  - crates/vam-orchestrator/tests/voice_live_tests.rs
   - a-run-stops-at-its-money-limit
   - an-operator-sets-the-money-limit-per-run
   - a-resumed-run-takes-the-new-money-limit
