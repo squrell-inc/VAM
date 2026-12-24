@@ -196,41 +196,41 @@ title as the sidebar shows it, in small grey text (left out when the app doesn't
 bullets, the options lettered from A, and a last lettered row with the box "Ask or answer in your own
 words" and Skip. Pressing an option sends its label. (Decision 1)
 Proves: vitest `HitlActionCard.question.test.tsx` "shows the parts in order", "one press sends the option"
-Status: pending
+Status: met
 
 **AA-R417** WHEN an option has a detail, good or bad point, or is recommended THE SYSTEM SHALL show the
 detail in grey, the good point with a plus, the bad point with a minus, and a "Recommended" badge with
 the reason below it, all readable by a screen reader, and never select or move the option.
 Proves: vitest `HitlActionCard.question.test.tsx` "marks good, bad and recommended", "nothing is chosen for you"
-Status: pending
+Status: met
 
 **AA-R418** WHEN the person writes own words THE SYSTEM SHALL send them with Enter or a Send button that
 shows once there is text (Shift+Enter makes a new line), and stop at 4,000 characters.
 Proves: vitest `HitlActionCard.question.test.tsx` "sends own words", "blank words cannot be sent"
-Status: pending
+Status: met
 
 **AA-R419** WHEN an option, own words or Skip is sent THE SYSTEM SHALL lock the card, show the run as
 working again, and then show "You answered this question" or "You skipped this question", never
 "Denied", until the agent's answer replaces the card as today; if sending fails, the card opens again with the error and the words still in the box.
 Proves: vitest `HitlActionCard.question.test.tsx` "a skip is not a denial", "a failed send keeps the words"; `WorkspaceChatContext.test.tsx` "a skipped question resumes the run"; `approvals.test.ts` "decision 2 on a question is skipped"
 Contract: Skip is `{"decision": 2, "rejectionReason": "Denied by user"}`, as "Decline to answer" sends today
-Status: pending
+Status: met
 
 **AA-R420** WHEN the app shows a plain card, from an older or a new VAM, THE SYSTEM SHALL keep today's
 choices or text box, with "Decline to answer" now named "Skip" and no own-words box beside `choices`; and
 when it can't read the new fields it shows the question, a text box and Skip.
 Proves: vitest `HitlActionCard.question.test.tsx` "plain cards work as before", "an unreadable card can still be answered"
-Status: pending
+Status: met
 
 **AA-R421** WHEN a question is opened from the notifications drawer THE SYSTEM SHALL show the same card
 with the same actions, and the question once.
 Proves: vitest `NotificationsPanel.test.tsx` "a question has options, own words and skip"; `vamNotifications.test.ts` "keeps the new question fields"
-Status: pending
+Status: met
 
 **AA-R422** WHEN any text of the card holds HTML, Markdown or a web address THE SYSTEM SHALL show it as
 plain characters, with nothing to press and nothing loaded.
 Proves: vitest `HitlActionCard.question.test.tsx` "agent text is plain text"
-Status: pending
+Status: met
 
 ### Both repos
 
@@ -238,7 +238,7 @@ Status: pending
 result for the same card and answer in VAM's checker and the app's.
 Proves: vitest `specDigest.test.ts` (the pinned digest is VAM's new `catalog_digest()`), `check.test.ts` with new cases in `parity.json`; the same cases in `crates/vam-spec/src/jig/tests.rs`
 Contract: the rules of AA-R401 and AA-R402 are in both checkers; the `ir` part of `question.json` does not change
-Status: pending
+Status: met
 
 **AA-R424** WHEN AA4 ships THE SYSTEM SHALL describe the fields, own words and the new meaning of
 decision 2 on a question in `docs/api/openapi.yaml`, the Jig, inbox/outbox and notifications pages, the

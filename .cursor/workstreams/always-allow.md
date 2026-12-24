@@ -448,18 +448,18 @@ Must stay green in every wave: `question-waits-for-an-answer-and-resumes`,
 
 **W3: the card in the app (Squrell-App)**
 
-- [ ] `AA-4.9` **Same checker** (AA-R423 app half). Copy `question.json` from the merged W1 byte for byte to
+- [x] `AA-4.9` **Same checker** (AA-R423 app half). Copy `question.json` from the merged W1 byte for byte to
   `src/jig/spec/builtins/`; same rules in `src/jig/check.ts` (`checkData` :~630, `checkResult` :~655-680); new
   `PINNED_SPEC_DIGEST` in `src/jig/specDigest.ts`; the W1 cases in `src/jig/fixtures/parity.json`; `check.test.ts`.
-- [ ] `AA-4.10` **The card** (AA-R416, R417, R418, R420, R422). `src/components/chat/HitlActionCard.tsx` (question block);
+- [x] `AA-4.10` **The card** (AA-R416, R417, R418, R420, R422). `src/components/chat/HitlActionCard.tsx` (question block);
   `approvalToActionCard` in `src/services/approvals.ts` reads the new fields; `src/types/hitl.ts:42-71`. The chat title is a
   new optional prop, passed where the card is used (`DashboardChatView.tsx:1835-1858`, from `threadName` :269); no title
   means no line, not "Untitled". Tests in new `HitlActionCard.question.test.tsx`, named as in the spec; fix the old
   texts in `HitlActionCard.test.tsx:253-323` and `HitlActionCard.questionWording.test.tsx`.
-- [ ] `AA-4.11` **Sent, skipped, failed** (AA-R419). New card state "skipped": `approvals.ts` `decidedCardStatus` :83,
+- [x] `AA-4.11` **Sent, skipped, failed** (AA-R419). New card state "skipped": `approvals.ts` `decidedCardStatus` :83,
   `mergeRunApprovals` :118, `selectApprovalCardMessages` :279; `src/context/WorkspaceChatContext.tsx:2864` must count
   decision 2 on a question as a resume, and must not on other kinds. Tests as named in the spec.
-- [ ] `AA-4.12` **The drawer** (AA-R421). `src/components/notifications/NotificationsPanel.tsx`: replace the question
+- [x] `AA-4.12` **The drawer** (AA-R421). `src/components/notifications/NotificationsPanel.tsx`: replace the question
   block :553-597 with the same card; hide the agent text :520 for questions, so the question shows once; `decide` :338-352
   swallows errors today and must throw for the card. `src/types/vamNotifications.ts` `QuestionView` :167.
 
@@ -470,7 +470,7 @@ Must stay green in every wave: `question-waits-for-an-answer-and-resumes`,
 | W0 | AA-4.0 | none (six pending, red for the right reason) | VAM | Sonnet 5.5 low | 45 min | none | A; `scripts/e2e/run.sh --scenarios <the six>`; the four guards | [x] | #505 |
 | W1 | AA-4.1 to 4.3 | the two options scenarios | VAM | Sonnet 5.5 medium | 90 min | W0 | A; B; C with `-p vam-spec -p vam-runtime -p vam-orchestrator -p vam-notify` | [x] | #509 |
 | W2 | AA-4.4 to 4.8 | the four skip scenarios | VAM | Sonnet 5.5 medium | 90 min | W1 | A; B; C with `-p vam-runtime -p vam-orchestrator -p vam-cli`; D | [x] | #512 |
-| W3 | AA-4.9 to 4.12 | none (vitest) | app | Sonnet 5.5 low | 90 min | W1 merged | E | [ ] | |
+| W3 | AA-4.9 to 4.12 | none (vitest) | app | Sonnet 5.5 low | 90 min | W1 merged | E | [x] | Squrell-App #127, #129 |
 
 - **A** `cargo run -p vam-e2e -- check`
 - **B** `scripts/ci/local.sh --fast --base origin/feat/always-allow --scenarios <the wave's scenarios and the four guards>`
@@ -560,7 +560,20 @@ Default in each case: build as written here; no spec edit unless the owner wants
 - **Q3. Slack length of a plain question.** **Default:** stays at 1,024 bytes (mismatch 4).
 - **Q5. Correct `hosted/notify.md` and the proto comment in W1.** **Default:** yes (mismatch 2).
 
-**Phase close:** checks B to E once on the merged lane; Q1 reported; then the lane waits for the combined release.
+**Phase close (2026-12-24):** all 25 requirements met, all six scenarios active and green, final spec review done. Open: the paid run
+of Q1. Run 51558199424 did not start, because the GitHub account is locked by a billing issue. The spec becomes `verified` after
+that run. The lane then waits for the combined release, which must rebuild the guest image.
+
+**Team checklist, AA4** (after the nodes run the new vamd and guest image, and the app is updated)
+
+1. Ask an agent to tidy a folder and to ask before it deletes. **See:** a card with background and lettered options; perhaps a recommendation.
+2. Press an option. **See:** "You answered this question", then the agent follows it.
+3. Repeat, and answer in your own words. **See:** the agent follows your words.
+4. Repeat, and press Skip. **See:** "You skipped this question"; the agent goes on, does not delete, and says what it left out.
+5. Open a waiting question from the notifications drawer. **See:** the same card.
+6. With Slack connected, look at the same question there. **See:** the background and options as text, and a pick list.
+
+**Report:** pass, or the step number with a screenshot.
 
 ## Explicitly later
 
@@ -579,6 +592,7 @@ Default in each case: build as written here; no spec edit unless the owner wants
 | 2026-12-24 | AA4 | W2: Skip, limits, docs; 4 scenarios green (all six active); review found 3 gaps in the playbook limit, closed in 1 fix cycle; 57 min |
 | 2026-12-24 | AA1 | W2: hand-offs, reports, jobs, schedules, main workspace, erase, skill web scan; no scenario due, 5 checked green; 458 unit tests; review found 7 points, all fixed; accepted: a mark that fails to save is lost if the node restarts before the next check |
 | 2026-12-24 | AA1 | W3: list, reset with audit record, receipt words; no scenario due, 1 checked green; 141 tests; spec review: no defect, 3 test gaps go to W4; 0 fix cycles; 16 min |
+| 2026-12-24 | AA4 | W3: the card in the chat and the drawer; 2,271 app tests pass; review bugs fixed in 1 cycle. Phase review: 24 met, 1 partly (a card vanished after the answer when the agent had already written text), fixed |
 | 2026-12-24 | AA1 | W4: a saved choice answers a plain ask, one-use pass, deny text, card reasons, W3 test gaps (a failing audit write cannot be forced in the ledger, so no test); nothing saves or offers yet; no scenario due, 8 checked green; 398 unit tests; six rules each shown to fail a test when removed |
 | 2026-12-24 | AA1 | W4: saved choices are read and used, one-use pass, card reasons; no scenario due, 8 checked green; 455 unit tests; review found 2 gaps (a paused chat honoured an old Allow once past a saved deny; run_step), both fixed; 1 fix cycle; 100 min |
 | 2026-12-24 | AA1 | W5: offer and press, the switch-on; 17 spec requirements newly met; 11 of the 13 wave scenarios green, 2 pending on a scenario line each, all 17 stay-green ones green; 425 unit tests; seven rules each shown to fail a test when removed; no CI |
