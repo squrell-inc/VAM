@@ -687,9 +687,10 @@ impl SqliteWorkflowStore {
             .connection
             .lock()
             .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        let transaction = connection.unchecked_transaction()?;
         let mut done = Vec::new();
         for seq in seqs {
-            let row: Option<(String, Option<String>)> = connection
+            let row: Option<(String, Option<String>)> = transaction
                 .query_row(
                     "SELECT text, mentions FROM run_inbox
                      WHERE run_id = ?1 AND seq = ?2 AND mode = 'STEER' AND state = 'pending'",
@@ -698,10 +699,11 @@ impl SqliteWorkflowStore {
                 )
                 .optional()?;
             if let Some((text, mentions)) = row {
-                mark_delivered_on(&connection, run_id, *seq, &text, mentions.as_deref())?;
+                mark_delivered_on(&transaction, run_id, *seq, &text, mentions.as_deref())?;
                 done.push(*seq);
             }
         }
+        transaction.commit()?;
         Ok(done)
     }
 
@@ -910,7 +912,9 @@ impl SqliteWorkflowStore {
             .connection
             .lock()
             .map_err(|_| OrchestratorError::StorageUnavailable)?;
-        let mut statement = connection.prepare(
+        // All of them or none: a steer is never left half handed over.
+        let transaction = connection.unchecked_transaction()?;
+        let mut statement = transaction.prepare(
             "SELECT seq, text, owner_user_id, created_at, mentions FROM run_inbox
              WHERE run_id = ?1 AND mode = 'STEER' AND state = 'pending' AND seq <= ?2
              ORDER BY seq",
@@ -929,7 +933,7 @@ impl SqliteWorkflowStore {
         let mut steers = Vec::new();
         for (steer, mentions) in rows {
             mark_delivered_on(
-                &connection,
+                &transaction,
                 run_id,
                 steer.seq,
                 &steer.text,
@@ -937,6 +941,8 @@ impl SqliteWorkflowStore {
             )?;
             steers.push(steer);
         }
+        drop(statement);
+        transaction.commit()?;
         Ok(steers)
     }
 
@@ -1218,6 +1224,31 @@ mod tests {
         assert!(rows[0].text.is_empty() && rows[0].delivered_at.is_some());
         assert_eq!(rows[2].state, STATE_PENDING);
         assert_eq!(rows[2].text, "hello");
+    }
+
+    #[test]
+    fn a_delivery_that_fails_partway_marks_nothing() {
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        for k in ["a", "b"] {
+            store
+                .insert_inbox_message(&new("r1", k, "STEER", "main"))
+                .unwrap();
+        }
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER fail_second BEFORE UPDATE ON run_inbox WHEN OLD.seq = 2
+                 BEGIN SELECT RAISE(ABORT, 'no'); END;",
+            )
+            .unwrap();
+        assert!(store.mark_steers_delivered_with_text("r1", 2).is_err());
+        assert!(store.mark_steers_delivered_by_seq("r1", &[1, 2]).is_err());
+        let rows = store.list_inbox_messages("r1").unwrap();
+        assert!(rows
+            .iter()
+            .all(|r| r.state == STATE_PENDING && r.text == "hello"));
     }
 
     fn live_run(store: &SqliteWorkflowStore, run: &str) {

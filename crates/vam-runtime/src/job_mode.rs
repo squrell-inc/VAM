@@ -264,12 +264,8 @@ pub fn tools(request_tools: &[vam_spec::v1::ToolSpec]) -> Vec<vam_spec::v1::Tool
     request_tools
         .iter()
         .filter(|t| {
-            ![
-                MEMORY_TOOL,
-                crate::read_threads::TOOL_NAME,
-                TASK_COMPLETE_TOOL,
-            ]
-            .contains(&t.name.as_str())
+            ![MEMORY_TOOL, TASK_COMPLETE_TOOL].contains(&t.name.as_str())
+                && !crate::read_threads::is_builtin(t)
         })
         .cloned()
         .collect()
@@ -359,7 +355,7 @@ mod tests {
             name: name.into(),
             ..Default::default()
         };
-        let kept = tools(&[spec("read_file"), spec(crate::read_threads::TOOL_NAME)]);
+        let kept = tools(&[spec("read_file"), crate::read_threads::tool_spec()]);
         let names: Vec<_> = kept.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(names, vec!["read_file"]);
     }

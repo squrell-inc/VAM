@@ -24,6 +24,88 @@ pub const OLDER_UNREAD_LINE: &str = "[more: true, older messages were not read]"
 /// The tool whose `summary` argument is the agent's closing answer.
 const TASK_COMPLETE: &str = "task_complete";
 
+/// What only VAM writes at the start of a line, in lower case; `From <name>:` is told apart.
+const VAM_LINES: [&str; 7] = [
+    "you:",
+    "agent:",
+    "schedule:",
+    "tools used:",
+    "[earlier:",
+    "[more:",
+    "[the rest of this thread",
+];
+/// What goes before a line of a message that begins like one of those.
+const QUOTE: &str = "> ";
+
+/// Every character a reader may see as the end of a line.
+pub(super) fn is_line_break(c: char) -> bool {
+    matches!(
+        c,
+        '\n' | '\r' | '\u{0B}' | '\u{0C}' | '\u{85}' | '\u{2028}' | '\u{2029}'
+    )
+}
+
+/// A character that takes no visible room.
+fn is_invisible(c: char) -> bool {
+    (c.is_control() && !c.is_whitespace())
+        || matches!(
+            c,
+            '\u{AD}'
+                | '\u{34F}'
+                | '\u{61C}'
+                | '\u{115F}'
+                | '\u{1160}'
+                | '\u{180E}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{3164}'
+                | '\u{FE00}'..='\u{FE0F}'
+                | '\u{FEFF}'
+                | '\u{FFA0}'
+                | '\u{E0000}'..='\u{E0FFF}'
+        )
+}
+
+/// Whether the first line of `text` begins like a speaker label or a marker line, in any letter
+/// case, after spaces and with invisible characters left out.
+fn reads_as_vam(text: &str) -> bool {
+    let line: String = text
+        .chars()
+        .take_while(|c| !is_line_break(*c))
+        .filter(|c| !is_invisible(*c))
+        .skip_while(|c| c.is_whitespace())
+        .flat_map(char::to_lowercase)
+        .collect();
+    VAM_LINES.iter().any(|start| line.starts_with(start))
+        || line
+            .strip_prefix("from")
+            .is_some_and(|rest| rest.starts_with(char::is_whitespace) && rest.contains(':'))
+}
+
+/// A message as it is shown: each line after its first that reads as VAM's is quoted, so that
+/// text a message carries never passes for another speaker or a marker. The first line has the
+/// message's own label before it.
+fn quoted(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut copied = 0;
+    for (at, c) in text.char_indices().filter(|(_, c)| is_line_break(*c)) {
+        let next = at + c.len_utf8();
+        if reads_as_vam(&text[next..]) {
+            out.push_str(&text[copied..next]);
+            out.push_str(QUOTE);
+            copied = next;
+        }
+    }
+    out.push_str(&text[copied..]);
+    out
+}
+
+/// A name inside one of VAM's own lines: it never starts a line of its own.
+pub(super) fn on_one_line(name: &str) -> String {
+    name.replace(|c: char| c.is_control() || is_line_break(c), " ")
+}
+
 /// Who an entry of the shown text is from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Who {
@@ -49,9 +131,8 @@ impl Who {
             Who::You => Some("You".into()),
             Who::Schedule => Some("Schedule".into()),
             Who::Agent => Some("Agent".into()),
-            // "From" so that a name like "You" never reads as the person or the agent; and a
-            // name never starts a line of its own.
-            Who::Named(name) => Some(format!("From {}", name.replace(char::is_control, " "))),
+            // "From" so that a name like "You" never reads as the person or the agent.
+            Who::Named(name) => Some(format!("From {}", on_one_line(name))),
             Who::Tools | Who::Broken => None,
         }
     }
@@ -107,11 +188,23 @@ impl Fingerprint {
     }
 }
 
+/// What a run's first message is, by what started the run.
+#[derive(Debug, Clone)]
+pub enum Opening {
+    /// The prompt as typed, from this one.
+    Typed(Who),
+    /// Sub-agent reports, which vamd words around each child's reply: only the replies, each
+    /// under the name held here for its report's `agent` attribute.
+    Reports(HashMap<String, String>),
+    /// A colleague's reply in vamd's frame: only their words, under this name.
+    Reply(String),
+}
+
 /// What the caller knows about one run. The default attributes nothing.
 #[derive(Debug, Clone, Default)]
 pub struct RunFacts {
-    /// Who the run's first message is from; `None` leaves it out.
-    pub starter: Option<Who>,
+    /// `None` leaves the run's first message out.
+    pub opening: Option<Opening>,
     /// The users the run's messages tag: only their host lines are cut from the first message.
     pub mention_ids: Vec<String>,
     /// The person's delivered messages of the run, in `seq` order.
@@ -137,6 +230,8 @@ pub struct Transcript {
     text: String,
     /// Byte offset in `text` of each message.
     starts: Vec<usize>,
+    /// Byte offset in `text` of each entry, VAM's own lines included.
+    entry_starts: Vec<usize>,
     /// Set by a caller that stopped reading before the thread's start (ET-R18).
     pub older_unread: bool,
 }
@@ -184,6 +279,8 @@ impl Transcript {
             earlier: (start > 0).then(|| ceil_boundary(text, start.saturating_sub(PAGE_BYTES))),
             more: (end < len).then_some(end),
             older_unread: self.older_unread,
+            // A page cut inside a message may open on what reads as VAM's.
+            quote_first: !self.entry_starts.contains(&start) && reads_as_vam(&text[start..end]),
         })
     }
 
@@ -194,9 +291,13 @@ impl Transcript {
         if !self.text.is_empty() {
             self.text.push_str("\n\n");
         }
-        if who.is_message() {
+        let text = if who.is_message() {
             self.starts.push(self.text.len());
-        }
+            quoted(&text)
+        } else {
+            text
+        };
+        self.entry_starts.push(self.text.len());
         if let Some(label) = who.label() {
             self.text.push_str(&label);
             self.text.push_str(": ");
@@ -217,6 +318,8 @@ pub struct Page<'a> {
     pub earlier: Option<usize>,
     pub more: Option<usize>,
     pub older_unread: bool,
+    /// `text` starts inside a message with a line that reads as VAM's.
+    pub quote_first: bool,
 }
 
 impl Page<'_> {
@@ -229,6 +332,9 @@ impl Page<'_> {
         }
         if let Some(offset) = self.earlier {
             out.push_str(&format!("[earlier: offset {offset}]\n"));
+        }
+        if self.quote_first {
+            out.push_str(QUOTE);
         }
         out.push_str(self.text);
         if let Some(offset) = self.more {
@@ -292,7 +398,11 @@ impl<F: FnMut(&str) -> RunFacts> Reader<F> {
         if self.tools.is_empty() {
             return;
         }
-        let line = format!("tools used: {}", mem::take(&mut self.tools).join(", "));
+        let names: Vec<String> = mem::take(&mut self.tools)
+            .iter()
+            .map(|name| on_one_line(name))
+            .collect();
+        let line = format!("tools used: {}", names.join(", "));
         let at = mem::take(&mut self.tools_at);
         self.out.push(Who::Tools, line, &at);
     }
@@ -306,16 +416,30 @@ impl<F: FnMut(&str) -> RunFacts> Reader<F> {
 
     /// The first message of a run, from the prompt it was started with.
     fn first_message(&mut self, run_id: &str, prompt: &str, at: &str) {
-        let facts = &self.run(run_id).facts;
-        let Some(who) = facts.starter.clone() else {
-            return;
-        };
         // vamd's own words for a run that was given none.
         if prompt == crate::run_context::DEFAULT_RUN_PROMPT {
             return;
         }
-        let text = typed_prompt(prompt, &facts.mention_ids).to_string();
-        self.say(who, text, at);
+        let facts = &self.run(run_id).facts;
+        let said = match &facts.opening {
+            None => Vec::new(),
+            Some(Opening::Typed(who)) => {
+                vec![(who.clone(), typed_prompt(prompt, &facts.mention_ids))]
+            }
+            // Only the replies: the rest of a report is vamd's and the parent's words.
+            Some(Opening::Reports(names)) => crate::delegation::report_replies(prompt)
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|(agent, reply)| Some((Who::Named(names.get(agent)?.clone()), reply?)))
+                .collect(),
+            Some(Opening::Reply(name)) => crate::requests::reply_words(prompt)
+                .map(|words| (Who::Named(name.clone()), words))
+                .into_iter()
+                .collect(),
+        };
+        for (who, text) in said {
+            self.say(who, text.to_string(), at);
+        }
     }
 
     /// The timeline's turns of a thread with no log, or those from before its log (ET-R17).

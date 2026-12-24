@@ -497,8 +497,9 @@ Pass the number back as `offset`; no text is skipped, and two pages may overlap.
 
 **What a thread shows.** The person's messages, the agent's written answers (with the summary it finished with),
 sub-agent reports and colleague replies, and the names of the tools used. Tool arguments and results, cards, form
-answers, images, reasoning and automatic summaries are never shown. Messages that the person typed while a run was
-working are not shown if the run was before the release that added this tool.
+answers, images, reasoning and automatic summaries are never shown. A scheduled thread's first message is shown as
+"Schedule". Messages that the person typed while a run was working are not shown if the run was before the release
+that added this tool.
 
 The answer is fenced as data with source `vam:threads`, is not cut by `calls.resultCap`, and is scanned like other
 outside text: after a hit, `remember` asks first in that run. As with run recall, web addresses in an opened thread

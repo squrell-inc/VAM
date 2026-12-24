@@ -636,6 +636,33 @@ pub(crate) fn reply_message(from: &vam_spec::v1::Person, request: &RequestRow) -
     out
 }
 
+/// The inverse of [`reply_message`]: the recipient's own words, their reply or the reason they
+/// gave, as written there. `None` when the report carries none or does not parse.
+pub(crate) fn reply_words(message: &str) -> Option<&str> {
+    let (head, body) = message
+        .strip_prefix("<vam:reply from=\"")?
+        .split_once("\">\n")?;
+    let (_, outcome) = head.rsplit_once("\" outcome=\"")?;
+    let body = body.strip_suffix("\n</vam:reply>")?;
+    if head.contains('\n') || body.contains("</vam:reply>") {
+        return None;
+    }
+    let (first, rest) = body.split_once('\n')?;
+    match outcome {
+        STATE_REPLIED => {
+            first
+                .strip_prefix("Approved by ")?
+                .strip_suffix(", not checked by VAM:")?;
+            Some(rest)
+        }
+        STATE_DECLINED => {
+            first.strip_prefix("Declined by ")?.strip_suffix('.')?;
+            rest.strip_prefix("Reason given, not checked by VAM:\n")
+        }
+        _ => None,
+    }
+}
+
 /// Who and where a report is delivered to.
 struct Target {
     caller: crate::inbox::QueuedCaller,

@@ -1035,8 +1035,14 @@ pub fn boot_candidate_tools(
     tools.push(note_gap_tool_spec());
     // Offered only when the host advertises it (a permission rule on `builtin:page_publish`).
     tools.push(page_publish_tool_spec());
-    // Offered only when the host advertises it: a person's own run in a plain thread.
-    tools.push(crate::read_threads::tool_spec());
+    // Offered only when the host advertises it: a person's own run in a plain thread. A loaded
+    // skill's tool of the same name means the built-in was not offered.
+    if !loaded_skill_tools
+        .iter()
+        .any(|t| t.name == crate::read_threads::TOOL_NAME)
+    {
+        tools.push(crate::read_threads::tool_spec());
+    }
     // Offered only when the host advertises it (a rule names `builtin:delegate_run`).
     tools.push(delegate_run_tool_spec(&current_delegate_agents()));
     // Offered only when the host advertises it (a rule on `builtin:background_start`).

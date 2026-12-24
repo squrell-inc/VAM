@@ -16,6 +16,7 @@ use vam_security::vendor_text::VendorTextKind;
 use vam_storage::Drive9Layout;
 
 use super::load::{Budget, Files, Limits, ReadError};
+use super::view::on_one_line;
 use super::{thread_transcript, ThreadInput, Transcript};
 use crate::delegation::SCHEDULE_RUN_SOURCE;
 use crate::error::OrchestratorError;
@@ -384,7 +385,7 @@ impl Call<'_> {
         let last = shown.messages().next_back().map_or("", |m| m.at.as_str());
         Ok(format!(
             "Thread: {}\nStarted: {}\nLast message: {last}\n\n{}",
-            row.label.replace(char::is_control, " "),
+            on_one_line(&row.label),
             started(&row),
             page.render()
         ))
@@ -506,11 +507,14 @@ pub(super) async fn answer_in(
     let request = parse(args)?;
     let asker = asker(store, run_id)?;
     let files = Arc::new(asker.files(layout));
-    // ET-R11: who started the run's own thread is read again, apart from the call's limits.
+    // One deadline for the whole call (ET-R18), so that vamd answers while the guest waits.
+    let budget = Budget::new(limits);
+    // ET-R11: who started the run's own thread is read again. Its bytes are not the call's.
     let (own, thread) = (files.clone(), asker.thread.clone());
-    let mut budget = Budget::new(Limits::default());
+    let mut own_budget = Budget::new(Limits::default());
+    own_budget.deadline = budget.deadline;
     let opener = off_executor(budget.deadline, move || {
-        own.started_by(&thread, &mut budget)
+        own.started_by(&thread, &mut own_budget)
     })
     .await
     .and_then(Result::ok)
@@ -522,7 +526,7 @@ pub(super) async fn answer_in(
         store,
         asker,
         files,
-        budget: Budget::new(limits),
+        budget,
     };
     let text = match request {
         Request::List { words, limit } => call.list(&words, limit).await?,
@@ -538,4 +542,39 @@ pub(super) async fn answer_in(
         &text,
     );
     Ok(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_list_past_its_deadline_reads_nothing_more_and_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        store.create_user("u1", "ada").unwrap();
+        let space = store
+            .create_space("u1", Some("urn:vam:agent:a"), "s", "run", None)
+            .unwrap()
+            .space_id;
+        store.create_thread("u1", &space, "Old", "run").unwrap();
+        let asker = Asker {
+            owner: "u1".into(),
+            space_id: space,
+            thread: "here".into(),
+            session: None,
+        };
+        let files = Arc::new(asker.files(Drive9Layout::new(dir.path())));
+        let mut call = Call {
+            store: &store,
+            asker,
+            files,
+            budget: Budget::new(Limits {
+                read_for: Duration::ZERO,
+                ..Limits::default()
+            }),
+        };
+        let list = call.list(&[], DEFAULT_LIMIT).await.unwrap();
+        assert_eq!(list, r#"{"threads":[],"more":true}"#);
+    }
 }

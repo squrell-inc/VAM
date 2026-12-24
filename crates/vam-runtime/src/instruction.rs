@@ -236,7 +236,7 @@ pub fn environment_guidance_with(tools: &[ToolSpec], reminders: bool) -> String 
     if let Some(section) = choosing_how_to_help_section(tools) {
         out = format!("{out}\n\n{section}");
     }
-    let other_threads = if tool_present(tools, crate::read_threads::TOOL_NAME) {
+    let other_threads = if tools.iter().any(crate::read_threads::is_builtin) {
         READ_THREADS_GUIDANCE
     } else {
         OTHER_THREADS_GUIDANCE
@@ -1190,7 +1190,13 @@ mod tests {
             &["read_file", "run", "read_threads", "post_message"][..],
             &["web_search", "read_threads"][..],
         ] {
-            let tools: Vec<_> = names.iter().map(|n| named_tool(n)).collect();
+            let tools: Vec<_> = names
+                .iter()
+                .map(|n| match *n {
+                    "read_threads" => crate::read_threads::tool_spec(),
+                    other => named_tool(other),
+                })
+                .collect();
             let parts = build_system_parts_with(&dir, None, &tools, "", "", true);
             assert_eq!(parts.fixed.matches(with).count(), 1, "{names:?}");
             assert!(!parts.fixed.contains(without), "{names:?}");
