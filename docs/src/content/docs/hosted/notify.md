@@ -54,7 +54,7 @@ A relay has no surface field and names no user. The broker sends the delivery id
 
 ## Provenance
 
-* The title and body are written by `vamd` from a fixed template. Agent-written text (a tool's argument preview, a question, a gate prompt) travels in a separate `agent_text` field of at most 1 KiB, with control characters removed and any run of three backticks defused.
+* The title and body are written by `vamd` from a fixed template. Agent-written text (a tool's argument preview, a question, a gate prompt) travels in a separate `agent_text` field of at most 1 KiB (2,500 bytes for a question with background, points or options), with control characters removed and any run of three backticks defused.
 * The adapter shows agent text inside a code fence under a label: "written by <agent>, not verified by the host", or "from the playbook" for a gate.
 * The tool approval buttons are **Approve** and **Deny** only. There is no "always allow" or "always deny": a standing rule is set in the app or the CLI.
 * An update shows "Decided by <user> in <surface> at <time>" and no agent text.
