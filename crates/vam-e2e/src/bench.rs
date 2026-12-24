@@ -9,14 +9,12 @@
 //! A *trial* is one run of a scenario; it passes when every `then` holds. Recorded replay
 //! (`--recorded DIR`) aggregates saved trials with no vamd and no network.
 
-use crate::usage::{
-    endpoint_host, measure, price_source, provider_of, Measure, RunInput, MOCK_MODEL,
-};
+use crate::usage::{endpoint_host, measure, provider_of, Measure, RunInput, MOCK_MODEL};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use vam_inference::ModelCatalog;
+use vam_inference::{ModelCatalog, ModelCatalogEntry};
 
 pub const RESULTS_FILE: &str = "bench-results.json";
 /// The grid report a `--grid` run writes beside the results (HH-R98).
@@ -92,9 +90,10 @@ pub fn check_provider(provider: &str) -> Result<(), String> {
     }
 }
 
-/// Refuses what cannot run before any node starts. Order: unknown model, `--real`, the lane.
-/// A real model runs only on the microVM lane (E9 S5: a process-mode node serves the mock only).
-/// The credential is never read here: the node answers for it (`check_node`).
+/// Refuses what cannot run before any node starts. Order: no price in `bench/prices.json`, a model
+/// the catalog cannot route, `--real`, the lane. The catalog's own prices are never looked at
+/// (MS-R6). A real model runs only on the microVM lane (E9 S5: a process-mode node serves the mock
+/// only). The credential is never read here: the node answers for it (`check_node`).
 pub fn check_models(
     models: &[String],
     real: bool,
@@ -104,15 +103,20 @@ pub fn check_models(
 ) -> Result<(), String> {
     check_provider(provider)?;
     for m in real_models(models) {
-        if provider == PROVIDER_VERCEL {
-            if !has_list_price(catalog, m) {
-                return Err(format!(
-                    "gateway model `{m}` has no maker list price in the model catalog, so its cost \
-                     could not be reported (use an id like `anthropic/claude-haiku-5.5`)"
-                ));
-            }
-        } else if catalog.get(m).is_none() {
-            return Err(format!("model `{m}` is not in the model catalog"));
+        if Prices::shipped().get(m).is_none() {
+            return Err(format!(
+                "model `{m}` has no price in bench/prices.json, so its cost could not be reported \
+                 or held to a cap; add an entry there first"
+            ));
+        }
+        if route_entry(catalog, m, provider).is_none() {
+            return Err(match provider {
+                PROVIDER_VERCEL => format!(
+                    "model `{m}` is not in the model catalog as a gateway id (use an id like \
+                     `anthropic/claude-haiku-5.5`)"
+                ),
+                _ => format!("model `{m}` is not in the model catalog"),
+            });
         }
         if !real {
             return Err(format!(
@@ -129,15 +133,19 @@ pub fn check_models(
     Ok(())
 }
 
-/// Whether the model catalog holds a list price for `model` (an entry alone may hold none).
-fn has_list_price(catalog: &ModelCatalog, model: &str) -> bool {
-    catalog
-        .list_price_entry(model)
-        .is_some_and(|e| e.price_prompt_micro > 0 || e.price_completion_micro > 0)
+/// The catalog entry that routes `model` through `provider`.
+fn route_entry(catalog: &ModelCatalog, model: &str, provider: &str) -> Option<ModelCatalogEntry> {
+    if provider == PROVIDER_VERCEL {
+        catalog.gateway_entry(model)
+    } else {
+        catalog.get(model).cloned()
+    }
 }
 
-/// The benchmark's own price file (BB-R72), read by nothing else. Compiled in, so a runner and its
-/// prices are always of one commit.
+// ---- prices ----------------------------------------------------------------------------------
+
+/// The benchmark's own price file, read by nothing else: the only source of a bench cost (MS1).
+/// Compiled in, so a runner and its prices are always of one commit.
 pub const PRICES_JSON: &str = include_str!("../../../bench/prices.json");
 
 /// A model's list price in `bench/prices.json`, in micro-USD per million tokens.
@@ -145,50 +153,136 @@ pub const PRICES_JSON: &str = include_str!("../../../bench/prices.json");
 pub struct FilePrice {
     pub input: i64,
     pub cached_input: i64,
+    /// Tokens written to the cache; the input price when the file gives none.
+    pub cache_write: i64,
     pub output: i64,
+    /// The date the price was read (`YYYY-MM-DD`).
+    pub read_on: String,
+}
+
+/// The tokens of one model call, as its `inference.completed` event reports them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CallTokens {
+    /// The whole prompt, cached and written tokens included.
+    pub prompt: i64,
+    pub cached: i64,
+    pub written: i64,
+    pub output: i64,
+    /// The provider did not report cache use: the whole prompt pays the input price.
+    pub cache_unknown: bool,
+}
+
+impl FilePrice {
+    /// One call's cost, in millionths of a micro-USD: callers add calls up first and divide once.
+    pub fn cost(&self, t: &CallTokens) -> i128 {
+        let prompt = t.prompt.max(0) as i128;
+        let (cached, written) = if t.cache_unknown {
+            (0, 0)
+        } else {
+            let cached = (t.cached.max(0) as i128).min(prompt);
+            (cached, (t.written.max(0) as i128).min(prompt - cached))
+        };
+        (prompt - cached - written) * self.input as i128
+            + cached * self.cached_input as i128
+            + written * self.cache_write as i128
+            + t.output.max(0) as i128 * self.output as i128
+    }
 }
 
 /// `bench/prices.json`: prices by gateway model id.
 #[derive(Debug, Clone, Default)]
 pub struct Prices(BTreeMap<String, FilePrice>);
 
+/// The part of a model id after the slash, with `.` read as `-`: `anthropic/claude-haiku-5.5` and
+/// `claude-haiku-5-5` are both `claude-haiku-5-5`.
+fn bare_name(model: &str) -> String {
+    model
+        .split_once('/')
+        .map_or(model, |(_, name)| name)
+        .replace('.', "-")
+}
+
 impl Prices {
-    /// Every entry needs its three prices above 0, a source link and the date it was read.
+    /// The compiled-in file. A unit test reads it, so an invalid one never ships.
+    pub fn shipped() -> &'static Prices {
+        static SHIPPED: std::sync::OnceLock<Prices> = std::sync::OnceLock::new();
+        SHIPPED.get_or_init(|| Prices::parse(PRICES_JSON).unwrap_or_else(|e| panic!("{e}")))
+    }
+
+    /// Every entry needs its prices above 0, a source link and the date it was read, and no two
+    /// entries may match one model name (MS-R3).
     pub fn parse(text: &str) -> Result<Prices, String> {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase", deny_unknown_fields)]
         struct Entry {
             input: f64,
             cached_input: f64,
+            cache_write: Option<f64>,
             output: f64,
             source: String,
             read_on: String,
+        }
+        /// The entries in file order, an id given twice included (a map would keep the last).
+        struct Entries(Vec<(String, Entry)>);
+        impl<'de> Deserialize<'de> for Entries {
+            fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                struct V;
+                impl<'de> serde::de::Visitor<'de> for V {
+                    type Value = Entries;
+                    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                        f.write_str("prices by model id")
+                    }
+                    fn visit_map<A: serde::de::MapAccess<'de>>(
+                        self,
+                        mut m: A,
+                    ) -> Result<Entries, A::Error> {
+                        let mut out = Vec::new();
+                        while let Some(e) = m.next_entry()? {
+                            out.push(e);
+                        }
+                        Ok(Entries(out))
+                    }
+                }
+                d.deserialize_map(V)
+            }
         }
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct File {
             #[serde(rename = "about")]
             _about: String,
-            prices: BTreeMap<String, Entry>,
+            prices: Entries,
         }
         let file: File =
             serde_json::from_str(text).map_err(|e| format!("bench/prices.json: {e}"))?;
+        let mut names: BTreeMap<String, String> = BTreeMap::new();
         let mut out = BTreeMap::new();
-        for (model, e) in file.prices {
+        for (model, e) in file.prices.0 {
             let micro = |v: f64| (v * 1_000_000.0).round() as i64;
             let p = FilePrice {
                 input: micro(e.input),
                 cached_input: micro(e.cached_input),
+                cache_write: micro(e.cache_write.unwrap_or(e.input)),
                 output: micro(e.output),
+                read_on: e.read_on,
             };
-            if p.input <= 0 || p.cached_input <= 0 || p.output <= 0 {
+            if [p.input, p.cached_input, p.cache_write, p.output]
+                .iter()
+                .any(|v| *v <= 0)
+            {
                 return Err(format!(
                     "bench/prices.json: {model}: every price must be above 0"
                 ));
             }
-            if !e.source.starts_with("https://") || e.read_on.len() != 10 {
+            if !e.source.starts_with("https://") || p.read_on.len() != 10 {
                 return Err(format!(
                     "bench/prices.json: {model}: needs a source link and the date it was read"
+                ));
+            }
+            let name = bare_name(&model);
+            if let Some(other) = names.insert(name.clone(), model.clone()) {
+                return Err(format!(
+                    "bench/prices.json: {other} and {model} both match the model name `{name}`"
                 ));
             }
             out.insert(model, p);
@@ -196,34 +290,26 @@ impl Prices {
         Ok(Prices(out))
     }
 
-    /// The cost of a case's tokens at `model`'s price in the file: `None` when the file does not
-    /// list it (the cost then stays the receipt's), `Some(None)` when the model was called but
-    /// reported no tokens, so its cost is unknown. Cached tokens a provider did not report are
-    /// not in `cached_tokens`, so they count as full-price input.
-    pub fn cost_micro(&self, model: &str, u: &crate::usage::Usage) -> Option<Option<i64>> {
-        let p = self.0.get(model)?;
-        if u.calls > 0 && u.prompt_tokens <= 0 {
-            return Some(None);
-        }
-        let prompt = u.prompt_tokens.max(0) as i128;
-        let cached = (u.cached_tokens.max(0) as i128).min(prompt);
-        let micro = (prompt - cached) * p.input as i128
-            + cached * p.cached_input as i128
-            + u.completion_tokens.max(0) as i128 * p.output as i128;
-        Some(Some((micro / 1_000_000) as i64))
+    /// The price of `model`: the entry with exactly that id, else, for a name without a slash
+    /// (`claude-haiku-5-5`), the entry of that name under any maker.
+    pub fn get(&self, model: &str) -> Option<&FilePrice> {
+        self.0.get(model).or_else(|| {
+            if model.contains('/') {
+                return None;
+            }
+            let want = bare_name(model);
+            self.0
+                .iter()
+                .find(|(id, _)| bare_name(id) == want)
+                .map(|(_, p)| p)
+        })
     }
-}
 
-/// Refuses a slice run on a real model priced in neither the file nor the model catalog: its spend
-/// could not be counted against the cap (BB-R72).
-pub fn check_priced(model: &str, prices: &Prices, catalog: &ModelCatalog) -> Result<(), String> {
-    if model == MOCK_MODEL || prices.0.contains_key(model) || has_list_price(catalog, model) {
-        return Ok(());
+    /// A row's `priceSource` (MS-R7): `None` for the mock or a model the file does not list.
+    pub fn source(&self, model: &str) -> Option<String> {
+        self.get(model)
+            .map(|p| format!("list price, bench/prices.json, read {}", p.read_on))
     }
-    Err(format!(
-        "model `{model}` has no price in bench/prices.json or the model catalog, so its spend could \
-         not be held to the cap"
-    ))
 }
 
 /// The node-side gates, after the node is up: it must report `guestMode: vm`, and its secret
@@ -248,12 +334,7 @@ pub fn check_node(
         ));
     }
     for m in real {
-        let entry = if provider == PROVIDER_VERCEL {
-            catalog.gateway_entry(m)
-        } else {
-            catalog.get(m).cloned()
-        };
-        let Some(entry) = entry else {
+        let Some(entry) = route_entry(catalog, m, provider) else {
             return Err(format!("model `{m}` is not in the model catalog"));
         };
         if !secret_ids.iter().any(|id| id == &entry.secret_ref) {
@@ -458,7 +539,7 @@ pub fn rows_asked(
                 "harnessMismatch": mismatch,
                 "endpoint": endpoint_host(catalog, &model),
                 "provider": provider_of(catalog, &model),
-                "priceSource": price_source(catalog, &model),
+                "priceSource": Prices::shipped().source(&model),
                 "k": n,
                 "successes": s,
                 "budgetTimeouts": ts.iter().filter(|t| t.timed_out).count() as u64,
@@ -731,7 +812,7 @@ pub struct CapStop {
     pub spend_micro: i64,
 }
 
-/// The cost of one trial for the cap, in micro-USD: the row's own cost (the maker's list price).
+/// The cost of one trial for the cap, in micro-USD: the row's own cost (`bench/prices.json`).
 /// The mock has no price, so it counts a notional 1 micro-USD per token (for testing the cap
 /// only; never written to a row). `None` when a real trial made calls and has no cost.
 pub fn cap_cost_micro(m: &Measure) -> Option<i64> {
@@ -1074,7 +1155,7 @@ pub fn replay(
                 pass: t.pass,
                 timed_out: t.timed_out,
                 route: None,
-                measure: measure(&[run], t.wall_ms as u128, catalog),
+                measure: measure(&[run], t.wall_ms as u128),
                 variant: None,
                 grid_pinned: false,
             }
@@ -1160,7 +1241,7 @@ mod tests {
         };
         let mut t = trial("tr2-route-do", "mock-model", true, Some(0), 1);
         t.route = Some(route.into());
-        t.measure = measure(&[run], 0, &ModelCatalog::new());
+        t.measure = measure(&[run], 0);
         t
     }
 
@@ -1432,7 +1513,7 @@ mod tests {
         let h = vec!["claude-haiku-5-5".to_string()];
         assert!(check_models(&[MOCK_MODEL.into()], false, &cat, false, "direct").is_ok());
         let e = check_models(&["nope".into()], false, &cat, false, "direct").unwrap_err();
-        assert!(e.contains("catalog"), "{e}");
+        assert!(e.contains("bench/prices.json"), "{e}");
         let e = check_models(&h, false, &cat, true, "direct").unwrap_err();
         assert!(e.contains("--real"), "{e}");
         let e = check_models(&h, true, &cat, false, "direct").unwrap_err();
@@ -1476,21 +1557,65 @@ mod tests {
     }
 
     #[test]
-    fn the_gateway_gate_accepts_any_maker_with_a_direct_entry() {
-        // A test-only maker entry, not a real model or price.
+    fn a_model_outside_the_file_is_refused() {
+        // Priced in the catalog, known to neither, and a catalog entry the file leaves out.
         let mut cat = ModelCatalog::new();
-        let id = vec!["zai/fixture-glm".to_string()];
-        assert!(check_models(&id, true, &cat, true, "vercel").is_err());
-        cat.add_entry(vam_inference::ModelCatalogEntry {
+        cat.add_entry(ModelCatalogEntry {
             provider: "zai".into(),
             model_name: "fixture-glm".into(),
             price_prompt_micro: 1_000_000,
             price_completion_micro: 3_000_000,
-            context_window: 200_000,
-            supports_tools: true,
             ..Default::default()
         });
-        assert!(check_models(&id, true, &cat, true, "vercel").is_ok());
+        for (id, provider) in [
+            ("zai/fixture-glm", "vercel"),
+            ("fixture-glm", "direct"),
+            ("qwen/qwen3-max", "vercel"),
+            ("claude-3-5-sonnet-latest", "direct"),
+        ] {
+            let e = check_models(&[id.into()], true, &cat, true, provider).unwrap_err();
+            assert!(e.contains(id) && e.contains("bench/prices.json"), "{e}");
+        }
+        // The one model that is out stops a run of several.
+        let both = ["claude-haiku-5-5".to_string(), "fixture-glm".to_string()];
+        assert!(check_models(&both, true, &cat, true, "direct").is_err());
+    }
+
+    #[test]
+    fn a_listed_model_outside_the_catalog_is_refused() {
+        let empty = ModelCatalog::from_records(Vec::new());
+        for (id, provider) in [
+            ("anthropic/claude-haiku-5.5", "vercel"),
+            ("claude-haiku-5-5", "direct"),
+        ] {
+            let e = check_models(&[id.into()], true, &empty, true, provider).unwrap_err();
+            assert!(e.contains(id) && e.contains("model catalog"), "{e}");
+        }
+        // In the file, but not routable the way the run asks.
+        let cat = ModelCatalog::new();
+        let h = ["claude-haiku-5-5".to_string()];
+        assert!(check_models(&h, true, &cat, true, "vercel").is_err());
+    }
+
+    #[test]
+    fn pass_models_run_in_scenario_benches() {
+        let cat = ModelCatalog::new();
+        let ids: Vec<String> = [
+            "deepseek/deepseek-v4.1-flash-1214",
+            "zai/glm-5.3-flash",
+            "zai/glm-5.3",
+            "moonshotai/kimi-k3.1-pro",
+        ]
+        .map(String::from)
+        .to_vec();
+        assert!(check_models(&ids, true, &cat, true, "vercel").is_ok());
+        let bench = crate::run_cmd::BenchOpts {
+            real: true,
+            models: ids.clone(),
+            provider: PROVIDER_VERCEL.into(),
+            ..Default::default()
+        };
+        assert_eq!(crate::run_cmd::bench_models(&bench, true).unwrap(), ids);
     }
 
     #[test]
@@ -1505,13 +1630,10 @@ mod tests {
     }
 
     #[test]
-    fn the_gateway_gate_checks_the_vercel_key_and_a_maker_price() {
+    fn the_gateway_gate_checks_the_vercel_key() {
         let cat = ModelCatalog::new();
         let g = vec!["anthropic/claude-haiku-5.5".to_string()];
         assert!(check_models(&g, true, &cat, true, "vercel").is_ok());
-        // A gateway id no maker entry prices would report no real cost: refused.
-        let e = check_models(&["qwen/qwen3-max".into()], true, &cat, true, "vercel").unwrap_err();
-        assert!(e.contains("list price"), "{e}");
         assert!(check_models(&g, true, &cat, true, "direct").is_err());
         assert!(check_models(&g, true, &cat, true, "bogus").is_err());
         let vercel = vec!["vercel/api-key".to_string()];
@@ -1570,7 +1692,7 @@ mod tests {
             thread_key: "",
         };
         let mut t = trial("a", "mock-model", true, Some(0), 1);
-        t.measure = measure(&[run], 0, &ModelCatalog::new());
+        t.measure = measure(&[run], 0);
         t.measure.duplicate_effects = ledger_extras;
         t
     }
@@ -1687,7 +1809,7 @@ mod tests {
         assert_eq!(r["provider"], "vercel");
         assert_eq!(
             r["priceSource"],
-            format!("anthropic list price, catalog {}", cat.catalog_version())
+            "list price, bench/prices.json, read 2026-12-24"
         );
         assert_eq!(r["costPerSuccess"], 200.0);
         assert_eq!(r["gatewayCostPerSuccess"], 80.0);
@@ -1894,109 +2016,287 @@ mod tests {
         assert_eq!(cap_cost_micro(&priced.measure), Some(7));
     }
 
-    fn tokens(prompt: i64, cached: i64, completion: i64) -> crate::usage::Usage {
-        crate::usage::Usage {
-            calls: 3,
-            prompt_tokens: prompt,
-            cached_tokens: cached,
-            completion_tokens: completion,
-            ..Default::default()
-        }
+    /// A price file with one entry per (id, extra fields).
+    fn file(entries: &[(&str, &str)]) -> Result<Prices, String> {
+        let body: Vec<String> = entries
+            .iter()
+            .map(|(id, extra)| {
+                format!(
+                    r#""{id}": {{ "input": 2, "cachedInput": 0.5, "output": 10, "source": "https://x", "readOn": "2026-12-24"{extra} }}"#
+                )
+            })
+            .collect();
+        Prices::parse(&format!(
+            r#"{{ "about": "t", "prices": {{ {} }} }}"#,
+            body.join(", ")
+        ))
     }
 
+    /// The spec's table (MS-R1): id, input, cached input, cache write, output, date read.
+    const TABLE: [(&str, i64, i64, i64, i64, &str); 12] = [
+        (
+            "anthropic/claude-haiku-5.5",
+            100_000,
+            10_000,
+            125_000,
+            500_000,
+            "2026-12-24",
+        ),
+        (
+            "anthropic/claude-sonnet-5.5",
+            2_000_000,
+            100_000,
+            2_500_000,
+            10_000_000,
+            "2026-12-24",
+        ),
+        (
+            "anthropic/claude-opus-5.5",
+            4_000_000,
+            200_000,
+            5_000_000,
+            20_000_000,
+            "2026-12-24",
+        ),
+        (
+            "openai/gpt-4o",
+            2_500_000,
+            1_250_000,
+            2_500_000,
+            10_000_000,
+            "2026-12-24",
+        ),
+        (
+            "openai/gpt-4o-mini",
+            150_000,
+            75_000,
+            150_000,
+            600_000,
+            "2026-12-24",
+        ),
+        (
+            "zai/glm-5",
+            1_000_000,
+            200_000,
+            1_000_000,
+            3_200_000,
+            "2026-10-17",
+        ),
+        (
+            "alibaba/qwen3.6-27b",
+            600_000,
+            600_000,
+            600_000,
+            3_600_000,
+            "2026-10-28",
+        ),
+        (
+            "deepseek/deepseek-v4-pro",
+            1_320_000,
+            44_000,
+            1_320_000,
+            3_960_000,
+            "2026-10-28",
+        ),
+        (
+            "deepseek/deepseek-v4.1-flash-1214",
+            150_000,
+            3_000,
+            150_000,
+            600_000,
+            "2026-12-23",
+        ),
+        (
+            "zai/glm-5.3-flash",
+            150_000,
+            30_000,
+            150_000,
+            500_000,
+            "2026-12-23",
+        ),
+        (
+            "zai/glm-5.3",
+            1_400_000,
+            260_000,
+            1_400_000,
+            4_400_000,
+            "2026-12-23",
+        ),
+        (
+            "moonshotai/kimi-k3.1-pro",
+            2_000_000,
+            200_000,
+            2_000_000,
+            10_000_000,
+            "2026-12-23",
+        ),
+    ];
+
     #[test]
-    fn file_price_costs_a_case() {
+    fn the_file_holds_the_twelve_models() {
         let p = Prices::parse(PRICES_JSON).unwrap();
-        // 1M input, 400K of it cached, 100K output, per the spec's table.
-        let u = tokens(1_000_000, 400_000, 100_000);
-        for (id, want) in [
-            ("deepseek/deepseek-v4.1-flash-1214", 90_000 + 1_200 + 60_000),
-            ("zai/glm-5.3-flash", 90_000 + 12_000 + 50_000),
-            ("zai/glm-5.3", 840_000 + 104_000 + 440_000),
-            ("moonshotai/kimi-k3.1-pro", 1_200_000 + 80_000 + 1_000_000),
-        ] {
-            assert_eq!(p.cost_micro(id, &u), Some(Some(want)), "{id}");
+        assert_eq!(p.0.len(), TABLE.len());
+        for (id, input, cached_input, cache_write, output, read_on) in TABLE {
+            let want = FilePrice {
+                input,
+                cached_input,
+                cache_write,
+                output,
+                read_on: read_on.into(),
+            };
+            assert_eq!(p.0.get(id), Some(&want), "{id}");
         }
-        assert_eq!(p.0.len(), 4);
-        // Calls with no token count have no known cost, which stops a capped run; no call is free.
-        assert_eq!(p.cost_micro("zai/glm-5.3", &tokens(0, 0, 0)), Some(None));
-        assert_eq!(
-            p.cost_micro("zai/glm-5.3", &crate::usage::Usage::default()),
-            Some(Some(0))
-        );
         let bad = PRICES_JSON.replacen("0.15", "0", 1);
         assert!(Prices::parse(&bad).unwrap_err().contains("above 0"));
     }
 
     #[test]
-    fn unknown_cache_is_full_price() {
-        let p = Prices::parse(PRICES_JSON).unwrap();
-        let ev = |cache: Value| {
-            let mut data = json!({ "modelName": "zai/glm-5.3", "promptTokens": "1000000", "completionTokens": "0" });
-            for (k, v) in cache.as_object().unwrap() {
-                data[k] = v.clone();
-            }
-            json!({ "eventType": "vam.v1.inference.completed", "payload": { "data": data } })
-        };
-        let cost = |e: Value| {
-            let events = [e];
-            let run = RunInput {
-                events: &events,
-                error: "",
-                receipt: None,
-                thread: None,
-                thread_key: "",
-            };
-            let m = measure(&[run], 0, &ModelCatalog::new());
-            p.cost_micro("zai/glm-5.3", &m.usage)
-        };
-        assert_eq!(
-            cost(ev(json!({ "cachedTokensUnknown": true }))),
-            Some(Some(1_400_000))
-        );
-        assert_eq!(
-            cost(ev(json!({ "cachedTokens": "1000000" }))),
-            Some(Some(260_000))
-        );
+    fn cache_write_must_be_above_zero() {
+        assert!(file(&[("a/b", r#", "cacheWrite": 2.5"#)]).is_ok());
+        for bad in [r#", "cacheWrite": 0"#, r#", "cacheWrite": -1"#] {
+            let e = file(&[("a/b", bad)]).unwrap_err();
+            assert!(e.contains("a/b") && e.contains("above 0"), "{e}");
+        }
     }
 
     #[test]
-    fn no_price_anywhere_is_refused() {
-        let cat = ModelCatalog::new();
-        let p = Prices::parse(PRICES_JSON).unwrap();
-        for ok in [
-            "zai/glm-5.3",
-            "anthropic/claude-haiku-5.5",
-            "zai/glm-5",
-            MOCK_MODEL,
+    fn written_tokens_without_a_write_price_cost_input() {
+        let t = CallTokens {
+            prompt: 100,
+            cached: 40,
+            written: 50,
+            ..Default::default()
+        };
+        let cost = |extra: &str| {
+            let p = file(&[("a/b", extra)]).unwrap();
+            p.get("a/b").unwrap().cost(&t) / 1_000_000
+        };
+        // 10 uncached x 2 + 40 cached x 0.5 + 50 written x 2, or x 4 with a write price.
+        assert_eq!(cost(""), 20 + 20 + 100);
+        assert_eq!(cost(r#", "cacheWrite": 4"#), 20 + 20 + 200);
+    }
+
+    #[test]
+    fn direct_names_find_their_entry() {
+        let p = Prices::shipped();
+        for (name, id) in [
+            ("claude-haiku-5-5", "anthropic/claude-haiku-5.5"),
+            ("claude-opus-5.5", "anthropic/claude-opus-5.5"),
+            ("gpt-4o", "openai/gpt-4o"),
+            ("glm-5", "zai/glm-5"),
+            ("qwen3.6-27b", "alibaba/qwen3.6-27b"),
         ] {
-            assert!(check_priced(ok, &p, &cat).is_ok(), "{ok}");
+            assert_eq!(p.get(name), p.0.get(id), "{name}");
+            assert!(p.get(name).is_some(), "{name}");
         }
-        // In the catalog without a price, and in neither.
-        let e = check_priced("zai/glm-5.3", &Prices::default(), &cat).unwrap_err();
-        assert!(e.contains("no price in bench/prices.json"), "{e}");
-        assert!(check_priced("qwen/qwen3-max", &p, &cat).is_err());
-        // Other benches don't read the file, so an unpriced entry is refused there.
-        let e = check_models(&["zai/glm-5.3".into()], true, &cat, true, "vercel").unwrap_err();
-        assert!(e.contains("no maker list price"), "{e}");
-    }
-
-    #[test]
-    fn other_models_keep_the_receipt_cost() {
-        let p = Prices::parse(PRICES_JSON).unwrap();
-        for id in ["anthropic/claude-haiku-5.5", "zai/glm-5", MOCK_MODEL] {
-            assert_eq!(p.cost_micro(id, &tokens(1_000_000, 0, 0)), None, "{id}");
+        // A name with a slash is taken as it is; part of a name is no match.
+        for none in [
+            "other/glm-5",
+            "anthropic/claude-haiku-5-5",
+            "glm",
+            MOCK_MODEL,
+            "",
+        ] {
+            assert_eq!(p.get(none), None, "{none}");
         }
     }
 
     #[test]
-    fn the_gateway_gate_refuses_an_unpriced_id() {
+    fn two_entries_for_one_name_are_refused() {
+        for (a, b) in [("x/m-1.5", "y/m-1-5"), ("x/m", "y/m"), ("x/m", "x/m")] {
+            let e = file(&[(a, ""), (b, "")]).unwrap_err();
+            assert!(
+                e.contains(a) && e.contains(b) && e.contains("both match"),
+                "{e}"
+            );
+        }
+        assert!(file(&[("x/m-1", ""), ("x/m-1-fast", "")]).is_ok());
+    }
+
+    #[test]
+    fn price_source_names_the_file_and_date() {
         let cat = ModelCatalog::new();
-        for id in ["zai/not-in-catalog", "deepseek/not-in-catalog"] {
-            let e = check_models(&[id.to_string()], true, &cat, true, "vercel").unwrap_err();
-            assert!(e.contains("no maker list price"), "{e}");
+        for (id, want) in [
+            (
+                "claude-haiku-5-5",
+                json!("list price, bench/prices.json, read 2026-12-24"),
+            ),
+            (
+                "zai/glm-5",
+                json!("list price, bench/prices.json, read 2026-10-17"),
+            ),
+            (
+                "zai/glm-5.3",
+                json!("list price, bench/prices.json, read 2026-12-23"),
+            ),
+            (MOCK_MODEL, Value::Null),
+        ] {
+            let r = rows(&[trial("a", id, true, Some(1), 1)], &cat);
+            assert_eq!(r[0]["priceSource"], want, "{id}");
         }
     }
+
+    #[test]
+    fn zero_catalog_prices_change_nothing() {
+        let today = ModelCatalog::new();
+        let mut zero = ModelCatalog::new();
+        for e in today.entries() {
+            zero.add_entry(ModelCatalogEntry {
+                price_prompt_micro: 0,
+                price_completion_micro: 0,
+                price_cache_read_micro: 0,
+                price_cache_write_micro: 0,
+                price_cache_write_long_micro: 0,
+                ..e.clone()
+            });
+        }
+        let answers = |cat: &ModelCatalog, model: &str, provider: &str| {
+            let m = [model.to_string()];
+            let vault = [
+                "vercel/api-key".to_string(),
+                "anthropic/api-key".to_string(),
+            ];
+            let ev = [
+                json!({ "eventType": "vam.v1.inference.completed", "payload": { "data": {
+                "modelName": model, "promptTokens": 1_000_000, "completionTokens": 1000,
+                "cachedTokens": 5000, "cacheCreationTokens": 700, "spendMicro": 0 } } }),
+            ];
+            let run = RunInput {
+                events: &ev,
+                ..Default::default()
+            };
+            let mut t = trial("a", model, true, None, 1);
+            t.measure = measure(&[run], 0);
+            assert!(t.measure.usage.spend_micro > Some(0), "{model}");
+            (
+                check_models(&m, true, cat, true, provider),
+                check_node(Some("vm"), &vault, &m, cat, provider),
+                rows(&[t], cat),
+            )
+        };
+        for (id, ..) in TABLE {
+            // The catalog holds GPT-4o mini as an OpenRouter entry only, so it runs as `direct`.
+            let provider = match id {
+                "openai/gpt-4o-mini" => PROVIDER_DIRECT,
+                _ => PROVIDER_VERCEL,
+            };
+            assert_eq!(answers(&today, id, provider).0, Ok(()), "{id}");
+            let direct = today
+                .entries()
+                .map(|e| e.model_name.clone())
+                .find(|n| !n.contains('/') && bare_name(n) == bare_name(id));
+            for name in [Some(id.to_string()), direct].into_iter().flatten() {
+                for provider in [PROVIDER_VERCEL, PROVIDER_DIRECT] {
+                    assert_eq!(
+                        answers(&zero, &name, provider),
+                        answers(&today, &name, provider),
+                        "{name} {provider}"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_receipt_less_row_takes_the_profile_the_run_asked_for() {
         let asked = |p: &str| asked_harness(Some(p)).unwrap();

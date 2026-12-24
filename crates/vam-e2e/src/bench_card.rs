@@ -283,7 +283,7 @@ const TOKEN_PASS_SPEND: &str = "list price, covered by Token Pass";
 
 /// A job's spend in USD, labelled when the Token Pass covered it.
 fn spend_cell(j: &JobLog) -> String {
-    let s = usd(spend(j));
+    let s = spend(j).map(usd).unwrap_or_else(|| "n/a".into());
     if j.meta["key"] == json!("token-pass") {
         format!("{s} ({TOKEN_PASS_SPEND})")
     } else {
@@ -312,11 +312,9 @@ fn cell(v: &Value) -> String {
     num(v).replace('|', "\\|")
 }
 
-fn spend(j: &JobLog) -> f64 {
-    j.cases
-        .iter()
-        .map(|c| c["usd"].as_f64().unwrap_or(0.0))
-        .sum()
+/// `None` when a case's cost is unknown (MS-R5).
+fn spend(j: &JobLog) -> Option<f64> {
+    j.cases.iter().map(|c| c["usd"].as_f64()).sum()
 }
 
 fn partial_reason(j: &JobLog) -> Option<String> {
