@@ -4,7 +4,7 @@ code: MS (MS1 uses MS-R1 to MS-R9)
 lane: feat/models-screen
 phase: MS1
 title: Benchmark price file
-status: approved
+status: verified
 approved_by: Roshan (decision card in thread "Spec benchmark price file (MS1)", 2026-12-24 05:17Z, as recommended)
 approved_at: 2026-12-24
 spec_page: https://claude.ai/artifact/HPfiC3sTWsZsoMnEDYaZVT
@@ -149,7 +149,7 @@ Status: met
 
 | Date | Requirement | Class | Approved by | PR | Note |
 |---|---|---|---|---|---|
-| 2026-12-24 | BB-R72 (BB4) | B | Roshan, 2026-12-24, with this spec | - | Models outside the file no longer keep the receipt cost. The refusal looks at the file only for a price. Each call is priced by its own model. New `cacheWrite` field. Its tests `no_price_anywhere_is_refused` and `other_models_keep_the_receipt_cost` go. |
-| 2026-12-24 | BB-R67, BB-R72 (BB4) | B | Roshan, 2026-12-24, with this spec | - | The statement that the model list prices every model except the four no longer holds for the benchmark: the file prices all of them. |
-| 2026-12-24 | HH-R143, HH-R144, HH-R146 (HH8) | B | Roshan, 2026-12-24, with this spec | - | The live check's gate and advisor gate also need an entry in the file. The bench cost rule it uses now takes tokens from the events and prices from the file. |
-| 2026-12-24 | design/benchmark.md, "cost per success" | B | Roshan, 2026-12-24, with this spec | - | It says tokens are priced from the catalog; now from the file. Still the maker's list price. |
+| 2026-12-24 | BB-R72 (BB4) | B | Roshan, 2026-12-24, with this spec | #503 | Models outside the file no longer keep the receipt cost. The refusal looks at the file only for a price. Each call is priced by its own model. New `cacheWrite` field. Its tests `no_price_anywhere_is_refused` and `other_models_keep_the_receipt_cost` go. |
+| 2026-12-24 | BB-R67, BB-R72 (BB4) | B | Roshan, 2026-12-24, with this spec | #503 | The statement that the model list prices every model except the four no longer holds for the benchmark: the file prices all of them. |
+| 2026-12-24 | HH-R143, HH-R144, HH-R146 (HH8) | B | Roshan, 2026-12-24, with this spec | #503 | The live check's gate and advisor gate also need an entry in the file. The bench cost rule it uses now takes tokens from the events and prices from the file. |
+| 2026-12-24 | design/benchmark.md, "cost per success" | B | Roshan, 2026-12-24, with this spec | #503 | It says tokens are priced from the catalog; now from the file. Still the maker's list price. |
