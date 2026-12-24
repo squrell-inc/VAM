@@ -1,0 +1,63 @@
+id: an-ask-every-time-tool-asks-for-each-call
+title: A tool marked ask every time gets a once-only card for each call, and each Allow once runs one call
+description: >
+  A publisher saves an agent whose write_file is askEveryTime, runs the draft, then releases it and runs the
+  release. Each card is once only with the reason and refuses Allow for this run. The node restarts while a card
+  waits, Allow once runs the call, and the exact same call asks again. The permissions read ask with the reason.
+tags: [approval, permissions]
+needs: process
+given:
+  - { piece: org-publisher, as: pub }
+  - agent-with-an-ask-every-time-write
+when:
+  - put-draft: { piece: agent-with-an-ask-every-time-write, as: pub, status: 200 }
+  - identity-request: { as: pub, credential: key, path: "/v1/agents/{{urn:agent-with-an-ask-every-time-write:pub}}", status: 200, fields: { spec.permissions.tools.rules.0.target: "builtin:write_file", spec.permissions.tools.rules.0.decision: askEveryTime } }
+  - chat: { text: "e2e-step:ev1 Write the same twice", agent: agent-with-an-ask-every-time-write, as: pub, draft: true }
+  - expect: { approval: pending, tool: write_file, fields: { alwaysOffered: false, lockedReason: "the agent's rule: asks every time", target: "builtin:write_file", requestedArgs.path: same.txt } }
+  - identity-request: { as: pub, credential: key, path: /v1/approvals, status: 200, remember: { field: approvals.0.claims.requestId.urn, as: draftcard } }
+  - identity-request: { as: pub, credential: key, method: post, path: "/v1/approvals/{{draftcard}}/decide", status: 409, contains: "the agent's rule: asks every time", body: { requestId: { urn: "{{draftcard}}" }, decision: HITL_DECISION_APPROVED, remember: REMEMBER_THIS_RUN } }
+  - restart-vamd: {}
+  - expect: { approval: pending, tool: write_file, fields: { alwaysOffered: false, lockedReason: "the agent's rule: asks every time", target: "builtin:write_file", requestedArgs.path: same.txt } }
+  - approve: { as: pub }
+  - expect: { approval: pending, tool: write_file, fields: { alwaysOffered: false, lockedReason: "the agent's rule: asks every time", target: "builtin:write_file", requestedArgs.path: same.txt } }
+  - expect: { event: tool.completed, tool: write_file }
+  - deny: { as: pub }
+  - expect: { run: succeeded }
+  - expect: { file: { path: same.txt, present: true } }
+  - identity-request: { as: pub, credential: key, method: post, path: "/v1/agents/{{urn:agent-with-an-ask-every-time-write:pub}}/release", status: 200, body: { version: { major: 1, minor: 0, patch: 0 } } }
+  - identity-request: { as: pub, credential: key, path: "/v1/agents/{{urn:agent-with-an-ask-every-time-write:pub}}?version=1.0.0", status: 200, fields: { spec.permissions.tools.rules.0.target: "builtin:write_file", spec.permissions.tools.rules.0.decision: askEveryTime } }
+  - chat: { text: "e2e-step:ev2 Write the same twice", agent: agent-with-an-ask-every-time-write, as: pub, draft: false }
+  - expect: { approval: pending, tool: write_file, fields: { alwaysOffered: false, lockedReason: "the agent's rule: asks every time", target: "builtin:write_file", requestedArgs.path: same.txt } }
+  - identity-request: { as: pub, credential: key, path: /v1/approvals, status: 200, remember: { field: approvals.0.claims.requestId.urn, as: relcard } }
+  - identity-request: { as: pub, credential: key, method: post, path: "/v1/approvals/{{relcard}}/decide", status: 409, contains: "the agent's rule: asks every time", body: { requestId: { urn: "{{relcard}}" }, decision: HITL_DECISION_APPROVED, remember: REMEMBER_THIS_RUN } }
+  - restart-vamd: {}
+  - expect: { approval: pending, tool: write_file, fields: { alwaysOffered: false, lockedReason: "the agent's rule: asks every time", target: "builtin:write_file", requestedArgs.path: same.txt } }
+  - approve: { as: pub }
+then:
+  - expect: { approval: pending, tool: write_file, fields: { alwaysOffered: false, lockedReason: "the agent's rule: asks every time", target: "builtin:write_file", requestedArgs.path: same.txt } }
+  - expect: { event: tool.completed, tool: write_file }
+  - identity-request: { as: pub, credential: key, path: "/v1/agents/{{urn:agent-with-an-ask-every-time-write:pub}}/permissions/effective?version=1.0.0", status: 200, fields: { tools.target=builtin:write_file.decision: ask, tools.target=builtin:write_file.locked: false, tools.target=builtin:write_file.lockedReason: "the agent's rule: asks every time" } }
+  - identity-request: { as: pub, credential: key, path: "/v1/agents/{{urn:agent-with-an-ask-every-time-write:pub}}/permissions/explain?tool=write_file&version=1.0.0", status: 200, fields: { decision: ask, deciding.decision: ask, text: { contains: "the agent's rule: asks every time" } } }
+  - deny: { as: pub }
+  - expect: { run: succeeded }
+  - expect: { file: { path: same.txt, present: true } }
+guards:
+  - vam:crates/vam-orchestrator/src/choice_use.rs
+  - vam:crates/vam-orchestrator/src/security.rs
+  - vam:crates/vam-orchestrator/src/workflow.rs
+  - vam:crates/vam-orchestrator/src/api/decide.rs
+  - vam:crates/vam-orchestrator/src/permissions_view.rs
+  - vam:crates/vam-security/src/permissions.rs
+  - vam:crates/vam-spec/src/permissions.rs
+  - vam:crates/vam-spec/src/encoding.rs
+mock:
+  - when: { step: ev1, lastRole: user, contains: "denied your tool request" }
+    reply: { text: done }
+  - when: { step: ev1 }
+    reply: { toolCall: { name: write_file, args: { path: same.txt, content: e2e } } }
+  - when: { step: ev2, lastRole: user, contains: "denied your tool request" }
+    reply: { text: done }
+  - when: { step: ev2 }
+    reply: { toolCall: { name: write_file, args: { path: same.txt, content: e2e } } }
+status: pending
+expectFail: { step: when.0, class: product }

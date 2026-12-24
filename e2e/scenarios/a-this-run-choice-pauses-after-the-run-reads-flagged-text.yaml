@@ -1,0 +1,45 @@
+id: a-this-run-choice-pauses-after-the-run-reads-flagged-text
+title: After the run reads flagged text a this-run choice no longer counts, also for the same call
+description: >
+  The owner presses Allow for this run, then the run reads text the scan flags. The next call, the exact one that
+  was pressed, asks once only with the reason, and so does every later call of that run.
+tags: [permissions, approval]
+needs: process
+given:
+  - { piece: org-member, as: member }
+  - flagging-test-broker
+  - agent-that-reads-a-page-and-asks-before-writing
+when:
+  - chat: { text: "e2e-step:tf1 Write, read the page and write again", as: member, draft: false }
+  - expect: { approval: pending, tool: write_file, fields: { alwaysOffered: true, lockedReason: { absent: true }, target: "builtin:write_file" } }
+  - identity-request: { as: member, credential: key, path: /v1/approvals, status: 200, remember: { field: approvals.0.claims.requestId.urn, as: card } }
+  - identity-request: { as: member, credential: key, method: post, path: "/v1/approvals/{{card}}/decide", status: 200, body: { requestId: { urn: "{{card}}" }, decision: HITL_DECISION_APPROVED, remember: REMEMBER_THIS_RUN } }
+  - expect: { event: host_tool.completed, tool: echo_read_page }
+then:
+  - expect: { approval: pending, tool: write_file, fields: { alwaysOffered: false, lockedReason: "suspicious text in this chat: asks every time, a new chat starts clean", requestedArgs.path: one.txt } }
+  - approve: { as: member }
+  - expect: { approval: pending, tool: write_file, fields: { alwaysOffered: false, lockedReason: "suspicious text in this chat: asks every time, a new chat starts clean", requestedArgs.path: three.txt } }
+  - deny: { as: member }
+  - expect: { run: succeeded }
+  - expect: { file: { path: one.txt, present: true } }
+  - expect: { file: { path: three.txt, absent: true } }
+guards:
+  - vam:crates/vam-orchestrator/src/choice_use.rs
+  - vam:crates/vam-orchestrator/src/session_targets.rs
+  - vam:crates/vam-orchestrator/src/security.rs
+  - vam:crates/vam-orchestrator/src/workflow.rs
+  - vam:crates/vam-orchestrator/src/api/decide.rs
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+mock:
+  - when: { step: tf1, lastRole: user, contains: "denied your tool request" }
+    reply: { text: done }
+  - when: { step: tf1, stepStart: true }
+    reply: { toolCall: { name: write_file, args: { path: one.txt, content: e2e } } }
+  - when: { step: tf1, notAfterTool: echo_read_page, toolName: echo_read_page }
+    reply: { toolCall: { name: write_file, args: { path: one.txt, content: e2e } } }
+  - when: { step: tf1, afterTool: echo_read_page }
+    reply: { toolCall: { name: write_file, args: { path: three.txt, content: e2e } } }
+  - when: { step: tf1 }
+    reply: { toolCall: { name: echo_read_page, args: {} } }
+status: pending
+expectFail: { step: when.3, class: product }
