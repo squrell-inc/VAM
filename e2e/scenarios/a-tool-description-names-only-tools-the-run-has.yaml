@@ -33,5 +33,4 @@ mock:
     reply: { text: names only my own tools }
   - when: { step: words }
     reply: { text: "The description doesn't say when to use the tool." }
-status: pending
-expectFail: { step: when.1, class: product }
+status: active

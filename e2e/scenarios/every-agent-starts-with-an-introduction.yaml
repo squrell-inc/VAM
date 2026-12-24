@@ -41,5 +41,4 @@ mock:
     reply: { text: introduced without pages }
   - when: { step: intro }
     reply: { text: "The introduction is missing." }
-status: pending
-expectFail: { step: when.1, class: product }
+status: active

@@ -61,7 +61,8 @@ Status: met
 **HH-R121** WHEN the guest describes its built-in tools THE SYSTEM SHALL list `append` (boolean) in
 the `write_file` input schema, add to its description "For long files, write about 150 lines per
 call: the first call creates the file, later calls add parts with append: true.", and add to the
-`run` description "Don't write files with run (no heredocs or echo into files); use write_file."
+`run` description "To write a file use write_file, not a heredoc or echo." (shown when `write_file` is offered;
+wording from tool-use TU-R201 and TU-R203)
 Proves: an-agent-is-told-its-write-was-cut-off-and-writes-in-parts (its mock matches on the offered `write_file` description holding `append: true`); unit test on the descriptions in `primitives.rs` (line 951)
 Status: met
 
@@ -204,3 +205,4 @@ commit as this spec's approval, with a line in that file's change table.
 | Date | Requirement | Class | Approved by | PR | Note |
 |---|---|---|---|---|---|
 | 2026-12-15 | HB-R11 (harness-basics 1) | B | Roshan | spec commit (no PR) | No default 4,096 on the OpenAI-compatible path; 16,000 once refused. |
+| 2026-12-24 | HH-R121 | B | coordinator for Roshan | tool-use TU2 | The `run` sentence has new words, and needs `write_file` (TU-R201, TU-R203). |

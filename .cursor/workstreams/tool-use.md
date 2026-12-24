@@ -91,16 +91,16 @@ the owner's delegation of 19:31 UTC. **Exit:** every requirement has its named p
 **Items**
 
 - [x] **TU-2.1** The two scenarios, `pending`, each red at its first look at the words.
-- [ ] **TU-2.2** `tool_words.rs`: the 12 texts with their pointers apart, settled from the offered tools (R200 to R208).
-- [ ] **TU-2.3** The reply tools say "them" (R209).
-- [ ] **TU-2.4** `instruction.rs`: the introduction, and both size limits (R210 to R214).
-- [ ] **TU-2.5** Docs named in the spec, MD-R13 and HH-R121 amended, scenarios `active`, requirements `met` (R215).
+- [x] **TU-2.2** `tool_words.rs`: the 12 texts with their pointers apart, settled from the offered tools (R200 to R208).
+- [x] **TU-2.3** The reply tools say "them" (R209).
+- [x] **TU-2.4** `instruction.rs`: the introduction, and both size limits (R210 to R214).
+- [x] **TU-2.5** Docs named in the spec, MD-R13 and HH-R121 amended, scenarios `active`, requirements `met` (R215).
 
 **Waves**
 
 | Wave | Items | Turns green | Depends on | Status | PR |
 |---|---|---|---|---|---|
-| 0 | TU-2.1 | none (red for the right reason) | TU1 | [~] | |
+| 0 | TU-2.1 | none (red for the right reason) | TU1 | [x] | #535 |
 | 1 | TU-2.2 to TU-2.5 | both | 0 | [ ] | |
 
 **Open questions:** none.

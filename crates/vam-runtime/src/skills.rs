@@ -634,8 +634,7 @@ pub fn note_gap_tool_spec() -> ToolSpec {
 pub fn page_publish_tool_spec() -> ToolSpec {
     ToolSpec {
         name: PAGE_PUBLISH_TOOL_NAME.to_string(),
-        description: "Load the `vam-pages` skill before writing a card, document, deck or app; then publish the page you wrote in the workspace so the person can open it again. kind is `document` or `deck` (an HTML file; its images and fonts are the files it names), `card`, or `app` (path names the app folder's `page.json`; its Blocks page, handler and files are published together). The file must be saved in an earlier step: write it, then publish in your next step. title is 1 to 120 characters. size (`s`, `m` or `l`) is for cards only. refresh is an optional note, up to 1000 characters, on how to refresh the page. show (default true) posts the page in chat. Publishing the same path again adds a new version."
-            .to_string(),
+        description: crate::tool_words::full(PAGE_PUBLISH_TOOL_NAME, &[], &[]),
         input_schema_json: r#"{"type":"object","properties":{"path":{"type":"string"},"kind":{"type":"string","enum":["card","document","deck","app"]},"title":{"type":"string","minLength":1,"maxLength":120},"size":{"type":"string","enum":["s","m","l"]},"refresh":{"type":"string","maxLength":1000},"show":{"type":"boolean"}},"required":["path","kind","title"]}"#
             .to_string(),
         execution_provider: Some(vam_spec::v1::tool_spec::ExecutionProvider::HostExec(
@@ -685,7 +684,7 @@ pub fn set_delegate_agents(agents: Vec<OfferedAgent>) {
     }
 }
 
-fn current_delegate_agents() -> Vec<OfferedAgent> {
+pub(crate) fn current_delegate_agents() -> Vec<OfferedAgent> {
     DELEGATE_AGENTS
         .read()
         .map(|agents| agents.clone())
@@ -697,30 +696,32 @@ fn current_delegate_agents() -> Vec<OfferedAgent> {
 /// board never blocks the call.
 const STEP_ARG_DESCRIPTION: &str = "Optional: the id of the step on your to-do list (todo_write) that this hand-off is for. The host marks that step in progress now and done, failed or blocked when the answer, failure or decline comes back, so you do not tick it yourself. An id that is not on the list does not stop the call; it only goes unlinked.";
 
-/// Host-exec tool that hands a job to another agent the user may use (PA-R201). The host
-/// decides whether it is offered (a rule naming `builtin:delegate_run`), asks the user first
-/// by default, and checks every argument again: the agent list is a hint only.
-pub fn delegate_run_tool_spec(agents: &[OfferedAgent]) -> ToolSpec {
-    let agent_urn = serde_json::json!({
-        "type": "string",
-        "description": "URN of the agent to hand the job to."
-    });
-    let mut description = String::from(
-        "Hand a job to another agent the user may use. It runs as the user in that agent's own Space, in a new thread (or the earlier child thread named by threadId), and its result comes back to this thread later as a report. The user may be asked to approve first. If the job is a step of your to-do list, pass its id as `step` and the host ticks it for you. After it answers, end your turn.",
-    );
+/// The end of `delegate_run`'s text: the agents the task may hand work to, or nothing.
+pub(crate) fn agents_text(agents: &[OfferedAgent]) -> String {
+    let mut text = String::new();
     if !agents.is_empty() {
-        description.push_str(" Agents you may hand work to:");
+        text.push_str(" Agents you may hand work to:");
         for agent in agents {
             let label = if agent.label.trim().is_empty() {
                 agent.urn.as_str()
             } else {
                 agent.label.as_str()
             };
-            description.push_str(&format!(" {label} ({});", agent.urn));
+            text.push_str(&format!(" {label} ({});", agent.urn));
         }
     }
+    text
+}
+
+/// Host-exec tool that hands a job to another agent the user may use (PA-R201). The host
+/// decides whether it is offered (a rule naming `builtin:delegate_run`), asks the user first
+/// by default, and checks every argument again: the agent list is a hint only.
+pub fn delegate_run_tool_spec(agents: &[OfferedAgent]) -> ToolSpec {
     // Any URN is accepted (MD-R12); the host decides each one.
-    description.push_str(" This list is a hint: find others with memory.");
+    let agent_urn = serde_json::json!({
+        "type": "string",
+        "description": "URN of the agent to hand the job to."
+    });
     let schema = serde_json::json!({
         "type": "object",
         "properties": {
@@ -738,7 +739,7 @@ pub fn delegate_run_tool_spec(agents: &[OfferedAgent]) -> ToolSpec {
     });
     ToolSpec {
         name: DELEGATE_RUN_TOOL_NAME.to_string(),
-        description,
+        description: crate::tool_words::full(DELEGATE_RUN_TOOL_NAME, agents, &[]),
         input_schema_json: schema.to_string(),
         execution_provider: Some(vam_spec::v1::tool_spec::ExecutionProvider::HostExec(
             HostExecSpec {
@@ -773,7 +774,7 @@ pub fn background_start_tool_spec() -> ToolSpec {
     });
     ToolSpec {
         name: BACKGROUND_START_TOOL_NAME.to_string(),
-        description: "Hand a long or side job to a background agent. It works on a hidden copy of this Space's latest saved files, in its own thread, as the user, while you carry on. Nothing lands in this Space until the user reviews and applies it. The user is asked to approve the start. It answers at once; do not wait for the job. If the job is a step of your to-do list, pass its id as `step` and the host ticks it for you. A background agent cannot start another background job or hand work to another agent.".to_string(),
+        description: crate::tool_words::full(BACKGROUND_START_TOOL_NAME, &[], &[]),
         input_schema_json: schema.to_string(),
         execution_provider: Some(vam_spec::v1::tool_spec::ExecutionProvider::HostExec(
             HostExecSpec {
@@ -826,7 +827,7 @@ pub fn set_mentioned_people(people: Vec<MentionedPerson>) {
     }
 }
 
-fn current_mentioned_people() -> Vec<MentionedPerson> {
+pub(crate) fn current_mentioned_people() -> Vec<MentionedPerson> {
     MENTIONED_PEOPLE
         .read()
         .map(|people| people.clone())
@@ -856,17 +857,11 @@ fn neutralise_label(text: &str) -> String {
         .to_string()
 }
 
-/// Host-exec tool that asks a tagged colleague (ask-colleague AC-R27). The host decides whether
-/// it is offered (a rule of exactly `ask` on `builtin:ask_person`), always shows the person the
-/// exact text first, and checks every argument again: the people listed here are a hint only.
-/// There is no `enum`: a person tagged in a message steered in after the task started is not in
-/// this list, and the host line of that message carries the id.
-pub fn ask_person_tool_spec(people: &[MentionedPerson]) -> ToolSpec {
-    let mut description = String::from(
-        "Ask a colleague the user tagged in this task. The user is shown the exact text and must approve it first; the colleague gets it as a request in her own assistant. Only people tagged in this task can be asked (their user id is in the `[vam: mentioned ...]` line after the user's message). It is not an answer: after it answers, end your turn. If the question is a step of your to-do list, pass its id as `step` and the host ticks it for you.",
-    );
+/// The end of `ask_person`'s text: the people tagged in the task's first message, or nothing.
+pub(crate) fn people_text(people: &[MentionedPerson]) -> String {
+    let mut text = String::new();
     if !people.is_empty() {
-        description.push_str(" People tagged in the first message:");
+        text.push_str(" People tagged in the first message:");
         for person in people {
             // A label is a person's own text: it must not break out of its place in the
             // description, so line breaks and other control characters become one space.
@@ -877,12 +872,21 @@ pub fn ask_person_tool_spec(people: &[MentionedPerson]) -> ToolSpec {
             } else {
                 label
             };
-            description.push_str(&format!(
+            text.push_str(&format!(
                 " {label} (@{username}) is {};",
                 neutralise_label(&person.user_id)
             ));
         }
     }
+    text
+}
+
+/// Host-exec tool that asks a tagged colleague (ask-colleague AC-R27). The host decides whether
+/// it is offered (a rule of exactly `ask` on `builtin:ask_person`), always shows the person the
+/// exact text first, and checks every argument again: the people listed here are a hint only.
+/// There is no `enum`: a person tagged in a message steered in after the task started is not in
+/// this list, and the host line of that message carries the id.
+pub fn ask_person_tool_spec(people: &[MentionedPerson]) -> ToolSpec {
     let schema = serde_json::json!({
         "type": "object",
         "properties": {
@@ -897,7 +901,7 @@ pub fn ask_person_tool_spec(people: &[MentionedPerson]) -> ToolSpec {
     });
     ToolSpec {
         name: ASK_PERSON_TOOL_NAME.to_string(),
-        description,
+        description: crate::tool_words::full(ASK_PERSON_TOOL_NAME, &[], people),
         input_schema_json: schema.to_string(),
         execution_provider: Some(vam_spec::v1::tool_spec::ExecutionProvider::HostExec(
             HostExecSpec {
@@ -928,7 +932,7 @@ pub fn request_reply_tool_spec() -> ToolSpec {
     });
     host_exec_spec(
         REQUEST_REPLY_TOOL_NAME,
-        "Answer the colleague's request this thread was opened for. The user is shown the exact text and must approve it first; the colleague's assistant then tells her. It works once: the first answer or decline stands. After it answers, end your turn.",
+        "Answer the colleague's request this thread was opened for. The user is shown the exact text and must approve it first; the colleague's assistant then tells them. It works once: the first answer or decline stands. After it answers, end your turn.",
         schema,
     )
 }
@@ -945,7 +949,7 @@ pub fn request_decline_tool_spec() -> ToolSpec {
     });
     host_exec_spec(
         REQUEST_DECLINE_TOOL_NAME,
-        "Decline the colleague's request this thread was opened for. The user is shown the exact reason (or that none was given) and must approve it first; the colleague's assistant then tells her. It works once: the first answer or decline stands. After it answers, end your turn.",
+        "Decline the colleague's request this thread was opened for. The user is shown the exact reason (or that none was given) and must approve it first; the colleague's assistant then tells them. It works once: the first answer or decline stands. After it answers, end your turn.",
         schema,
     )
 }
@@ -1643,8 +1647,31 @@ mod tests {
             spec.description.contains("urn:b);"),
             "empty label uses the URN"
         );
-        assert!(spec.description.contains("find others with memory"));
-        assert!(plain.description.contains("find others with memory"));
+        // The agents come last, then the sentence on `memory` (MD-R13), which a run whose
+        // `memory` can't look up agents doesn't get (TU-R208).
+        assert!(spec
+            .description
+            .ends_with(" Agents you may hand work to: Alpha (urn:a); urn:b (urn:b); This list is a hint: find others with memory."));
+        for (kinds, shown) in [
+            (
+                &[crate::memory::Kind::Run, crate::memory::Kind::Agents][..],
+                true,
+            ),
+            (&[crate::memory::Kind::Run], false),
+            (&[], false),
+        ] {
+            let mut tools = vec![spec.clone()];
+            tools.extend(crate::memory::tool_spec(kinds));
+            crate::tool_words::settle(&mut tools, &agents, &[]);
+            assert_eq!(
+                tools[0].description.contains("find others with memory"),
+                shown,
+                "{kinds:?}"
+            );
+            assert!(tools[0]
+                .description
+                .contains("Alpha (urn:a); urn:b (urn:b);"));
+        }
         assert!(delegate_agents_from_inputs(None).is_empty());
     }
     #[test]
@@ -1853,16 +1880,30 @@ mod tests {
     }
 
     #[test]
+    fn the_reply_tools_say_them() {
+        assert_eq!(
+            request_reply_tool_spec().description,
+            "Answer the colleague's request this thread was opened for. The user is shown the exact text and must approve it first; the colleague's assistant then tells them. It works once: the first answer or decline stands. After it answers, end your turn."
+        );
+        assert_eq!(
+            request_decline_tool_spec().description,
+            "Decline the colleague's request this thread was opened for. The user is shown the exact reason (or that none was given) and must approve it first; the colleague's assistant then tells them. It works once: the first answer or decline stands. After it answers, end your turn."
+        );
+    }
+
+    #[test]
     fn page_publish_description_names_vam_pages() {
         let spec = page_publish_tool_spec();
-        let first = spec.description.split(';').next().unwrap();
+        let first = spec.description.split(". ").next().unwrap();
         assert!(first.contains("Load the `vam-pages` skill"));
-        assert!(spec.description.contains("names), `card`, or `app`"));
         for rule in [
-            "title is 1 to 120 characters",
-            "size (`s`, `m` or `l`) is for cards only",
-            "show (default true)",
-            "Publishing the same path again adds a new version",
+            "Save the file in one step and publish in the next.",
+            "`path` is the HTML file of a document or deck (the images and fonts it names go along), a card's `page.blocks`, or an app's `page.json` (its page, handler and files go along).",
+            "`title` is 1 to 120 characters",
+            "`size` (`s`, `m`, `l`) is for cards",
+            "`refresh` is a note, up to 1000 characters",
+            "`show` (default true)",
+            "The same path again adds a new version",
         ] {
             assert!(spec.description.contains(rule), "lost: {rule}");
         }
