@@ -216,18 +216,15 @@ Paths are under `crates/vam-orchestrator/src/` unless they say otherwise. Lines 
   "once only" ones in `session_targets.rs` and `tests/api_tests.rs:1244`.
   `Decide: NOW — proof 3, cost 3, line security floor`
 
-- [~] **AA-1.13 Turn the scenarios on** (all scenario proofs). The other 10 new ones go `active`; edit the two changed
+- [x] **AA-1.13 Turn the scenarios on** (all scenario proofs). The other 10 new ones go `active`; edit the two changed
   ones; retire the old one and drop its name from `e2e/docs-features.yaml:261,487`, `security/permissions.md`,
   `runtime/workflow.md` and `orchestrator/catalog.md`, so `vam-e2e check` stays green.
   `Decide: NOW — proof 3, cost 1, line launch proof`
 
-  Open: 8 of the 10 are `active`. Two hold a line that cannot pass as written and stay `pending`; each passed
-  with only that line changed in a temporary copy. `a-saved-choice-is-only-the-owners` when.2 reads
-  `approvals.0.requestId.urn`, but a listed approval holds its id at `approvals.0.claims.requestId.urn`.
-  `a-saved-choice-pauses-after-the-chat-reads-flagged-text` when.6 expects `two.txt` while the run waits on its
-  next card, before its files are committed. Spec R5, R6, R18, R19, R21, R22 and R27 wait for these two.
+  All 10 are `active`: the two lines that could not pass as written were corrected in `a6b9cf78`, and both
+  pass.
 
-- [ ] **AA-1.14 Docs and full check** (R26). `docs/src/content/docs/`: `security/permissions.md:7,59-61`,
+- [x] **AA-1.14 Docs and full check** (R26). `docs/src/content/docs/`: `security/permissions.md:7,59-61`,
   `runtime/workflow.md:15,116-117`, `orchestrator/catalog.md:6,40-41`, `orchestrator/member-agents.md:130`;
   `docs/api/openapi.yaml:3788,8697,10155`; `design/scenarios.md:555` (row A.9); spec statuses.
   Also: the audit event `vam.v1.permission.choice_reset` in `telemetry/event-catalog.md` (the two
@@ -265,8 +262,15 @@ One after another, each on the lane tip. A wave that fails twice stops and comes
 | 2 | 1.5 1.6 | unit tests only | Sonnet 5.5 high: security boundary across runs | 90 min | 1 | L2 | [x] |
 | 3 | 1.7 1.8 1.9 | unit tests only | Sonnet 5.5 medium: adds a route and API field | 75 min | 2 | L3 | [x] |
 | 4 | 1.10 1.11 | unit tests only | Sonnet 5.5 high: security boundary | 110 min | 3 | L4 | [x] |
-| 5 | 1.12 1.13 | the other 10 new, 2 changed | Sonnet 5.5 high: security boundary, one-step save under races | 110 min | 4 | L5 | [~] two scenario lines, see AA-1.13 |
-| 6 | 1.14 | the stay-green list | Sonnet 5.5 low | 60 min | 5 | L6 | [ ] |
+| 5 | 1.12 1.13 | the other 10 new, 2 changed | Sonnet 5.5 high: security boundary, one-step save under races | 110 min | 4 | L5 | [x] |
+| 6 | 1.14 | the stay-green list | Sonnet 5.5 low | 60 min | 5 | L6 | [x] |
+
+Progress:
+
+- W5 (2026-12-24): closed. Fixed before closing: an Always press with amended arguments (400) or on a card past
+  its deadline (409) saves nothing, and a press deletes the call's older grants in every session of the run.
+- W6 (2026-12-24): docs, `openapi.yaml` with its generated types and the `--always` help done. Local L6 green:
+  orchestrator lib 3676 (2 ignored), `api_tests` 204, the 30 scenarios, docs build. No CI run.
 
 **Why the lane is safe after every wave.** Until wave 5 every "Always" press on a released run still
 answers 409 and no card offers it, so no choice can exist outside a unit test. Waves 1 and 2 only add the rule that

@@ -113,13 +113,13 @@ refuse it as today and save nothing, while the owner needs only the right to ans
 right to edit the agent.
 Proves: a-saved-choice-is-only-the-owners; unit tests `admin_cannot_save_for_the_owner`, `slack_press_cannot_save`
 Contract: another person, an admin included, 404; an App key 403; Slack stays once only
-Status: pending
+Status: met
 
 **AA-R6** WHEN "Always" is pressed on a card that does not offer it THE SYSTEM SHALL answer 409 with
 the card's `lockedReason`, save nothing, and leave the card open.
 Proves: a-saved-choice-pauses-after-the-chat-reads-flagged-text (refused, card still open); unit test `always_not_offered_is_409_with_the_reason`
 Contract: `POST /v1/approvals/{id}/decide` 409
-Status: pending
+Status: met
 
 **AA-R7** WHEN a draft run calls a tool or "Always" is pressed on its card THE SYSTEM SHALL behave as
 today: the owner's "Always" is written into the draft, someone else's draft run is once only, and
@@ -208,14 +208,14 @@ scan also reads what a skill's own web calls (`http_get`, `http_write`) return, 
 pause: the agent gets that text unchanged. (Answer 4)
 Proves: a-saved-choice-pauses-after-the-chat-reads-flagged-text; unit tests `saved_deny_pauses_too`, `flagged_skill_web_text_pauses_choices`
 Contract: existing approval fields `alwaysOffered`, `lockedReason`
-Status: pending
+Status: met
 
 **AA-R19** WHEN a run in a chat was paused for any cause in AA-R16 (whose words), AA-R17, AA-R18 or
 AA-R20 THE SYSTEM SHALL keep saved choices paused for every later run in that chat, also after the
 chat is shortened or the node restarts, while a new chat in the same workspace starts clean.
 (Answer 4)
 Proves: a-saved-choice-pauses-after-the-chat-reads-flagged-text (next message, then a new chat); unit tests `pause_survives_a_shortened_chat`, `pause_survives_a_restart`
-Status: pending
+Status: met
 
 **AA-R20** WHEN a paused run hands work to another agent, starts a background job, sends a report, or
 creates a schedule or delayed message THE SYSTEM SHALL pause saved choices in every run that this
@@ -230,14 +230,14 @@ Status: met
 workspace's current name, also when the version shown has no such tool or uses the old policy format.
 Proves: a-saved-choice-is-listed-and-can-be-reset; a-saved-choice-is-only-the-owners; unit test `choice_for_a_missing_tool_is_still_listed`
 Contract: `GET /v1/agents/{urn}/permissions/effective`: `savedChoices: [{choiceId, spaceId, spaceLabel, target, decision: "allow" | "deny", createdAt}]`, `[]` when none; `createdAt` is a date-time string
-Status: pending
+Status: met
 
 **AA-R22** WHEN a reset names a choice THE SYSTEM SHALL remove it and write who reset which choice,
 and when, to the audit log if it is the caller's own choice for that agent, and otherwise answer 404
 and change nothing.
 Proves: a-saved-choice-is-listed-and-can-be-reset; a-saved-choice-is-only-the-owners; unit test `reset_is_in_the_audit_log`
 Contract: `DELETE /v1/agents/{urn}/permissions/choices/{choice_id}`, no body, needs `approvals:write` as answering a card does: 204; 404 when unknown, already reset, another agent's or not the caller's (an admin included); 403 without the right (an App key)
-Status: pending
+Status: met
 
 **AA-R23** WHEN a choice is reset THE SYSTEM SHALL ask again from the next tool call in every run of
 that workspace, runs already going and their background jobs included, even for the exact call on
@@ -248,7 +248,7 @@ Status: met
 **AA-R27** WHEN an agent's run, an App key or a trigger's credential tries to save or reset a choice
 THE SYSTEM SHALL refuse and change nothing, and give agents no tool that can do either.
 Proves: a-saved-choice-is-only-the-owners (App key); unit tests `no_agent_tool_saves_or_resets_a_choice`, `trigger_credential_cannot_save_or_reset`
-Status: pending
+Status: met
 
 **AA-R28** WHEN a released run's card was opened before the node was updated to AA1 THE SYSTEM SHALL
 keep it once only until it is answered.
@@ -272,7 +272,7 @@ Status: met
 reset in the docs and `docs/api/openapi.yaml`, with no page left that says released agents are once
 only.
 Proves: Unproven: checked by reading `security/permissions.md`, `runtime/workflow.md`, `orchestrator/catalog.md`, `orchestrator/member-agents.md` and `openapi.yaml`; `vam-e2e check` proves only the pages' scenario links
-Status: pending
+Status: met
 
 ## Scenarios (new)
 

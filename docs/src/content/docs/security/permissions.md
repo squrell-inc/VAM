@@ -139,7 +139,8 @@ messages made in that chat. A new chat in the same workspace starts clean
 Other once only cards say `an attached policy asks every time`, `a card refresh asks every time`,
 `a page button asks every time`, `a question is asked each time`, `a proposed change is decided each
 time`, `a background job is approved each time`, `legacy policy`, the name of the skill or connection
-that asks, or `released version: approvals are once only` where there is nothing more exact to say.
+that asks. A few asks with nothing more exact to say, such as replying to a colleague, still carry the
+older text `released version: approvals are once only`. It is about that one card, not the agent.
 
 ### List and reset
 
