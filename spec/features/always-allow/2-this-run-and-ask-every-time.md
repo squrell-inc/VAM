@@ -51,7 +51,7 @@ Roshan approved all six recommended answers on 2026-12-24.
    working. This narrows AA1 answer 1 and AA-R7 in these two cases. The other way is to leave "Always"
    there, and with it a "this run" button that does nothing. Affects AA-R212, AA-R213.
 2. **You allowed a tool for this run, and also pressed "Always deny" for it on another card. Which one
-   wins?** The design only says that "Always deny" wins over an earlier "Allow once". Recommended:
+   wins?** The design only says that "Always deny" wins over an earlier "Allow once". Answer:
    "Always deny" wins, whichever came last. The one call that waits on the card you press still
    follows that press, as in AA-R15. Affects AA-R208.
 3. **Does "Reset to ask" also end "Allow for this run" for that tool?** AA-R23 says a reset asks again
