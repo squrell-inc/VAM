@@ -1203,13 +1203,27 @@ pub fn gate_triage(
     }
 }
 
+/// Adds `use_app` to a session's catalog only when its run works in its owner's own workspace
+/// (UA-R18): with no catalog row the tool is not advertised and the PEP refuses a call to it.
+pub fn gate_use_app(
+    builtins: &mut Vec<ToolCatalogEntry>,
+    store: &SqliteWorkflowStore,
+    session_id: &str,
+) {
+    let run = store.find_run_id_for_session(session_id).ok().flatten();
+    if run.is_some_and(|run| crate::use_app::may_use(store, &run)) {
+        builtins.push(crate::use_app::catalog_entry());
+    }
+}
+
 /// Merge runtime builtins with skill and hosted tools; fail-closed on name collision.
 pub fn merge_tool_catalog(
     builtins: Vec<ToolCatalogEntry>,
     skills: Vec<ToolCatalogEntry>,
     hosted: Vec<ToolCatalogEntry>,
 ) -> Result<Vec<ToolCatalogEntry>, OrchestratorError> {
-    let mut seen = std::collections::HashSet::new();
+    // The name stays VAM's own in a session that is not offered the tool, too (UA-R19).
+    let mut seen = std::collections::HashSet::from([crate::use_app::TOOL.to_string()]);
     let mut merged = Vec::with_capacity(builtins.len() + skills.len() + hosted.len());
     for entry in builtins {
         seen.insert(entry.tool_name.clone());

@@ -4523,16 +4523,19 @@ pub(crate) fn resume_inputs_for(
                 .unwrap_or("Denied by user");
             // A denied background start answers that nothing was started (BG-R5).
             let rejection_reason = if record.tool_name == crate::background::TOOL {
-                crate::background::NOT_STARTED_REASON
+                crate::background::NOT_STARTED_REASON.to_string()
+            } else if record.tool_name == crate::use_app::TOOL {
+                // A denied press says so, with the person's own reason (UA-R28).
+                format!("{rejection_reason}; {}", crate::use_app::NOTHING_PRESSED)
             } else {
-                rejection_reason
+                rejection_reason.to_string()
             };
             build_hitl_rejection_resume_inputs(
                 store,
                 &record.run_id,
                 &record.tool_name,
                 &stored.requested_args_json,
-                rejection_reason,
+                &rejection_reason,
             )
         }
         HitlResumeKind::Gate => {
