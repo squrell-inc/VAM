@@ -266,7 +266,7 @@ Status: pending
 
 **AA-R25** WHEN a workspace is erased THE SYSTEM SHALL delete its saved choices with it.
 Proves: unit test `erasing_a_space_deletes_its_choices` (no route erases a personal workspace today, and shared App workspaces never hold choices, so no scenario can show it)
-Status: pending
+Status: met
 
 **AA-R26** WHEN AA1 is built THE SYSTEM SHALL describe saved choices, the firm rule, the list and the
 reset in the docs and `docs/api/openapi.yaml`, with no page left that says released agents are once

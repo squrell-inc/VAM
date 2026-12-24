@@ -111,4 +111,26 @@ mod tests {
             Ok(Some(Decision::Deny))
         ));
     }
+
+    #[test]
+    fn hand_off_uses_its_own_workspaces_choices() {
+        let parent = Chat::new();
+        let parent_clear = parent.clear_run("run-p", "sess-p");
+        save(&parent, "", "allow");
+        let child = parent.elsewhere();
+        let verdict = child.screened("run-c", "sess-c", Some("delegate:run-p"), &[]);
+        let crate::whose_words::Verdict::Clear(clear) = verdict else {
+            panic!("expected a clear hand-off, got {verdict:?}");
+        };
+        assert!(matches!(
+            child.store.saved_choice(&parent_clear, TARGET),
+            Ok(Some(Decision::Allow))
+        ));
+        assert!(matches!(child.store.saved_choice(&clear, TARGET), Ok(None)));
+        save(&child, "", "deny");
+        assert!(matches!(
+            child.store.saved_choice(&clear, TARGET),
+            Ok(Some(Decision::Deny))
+        ));
+    }
 }

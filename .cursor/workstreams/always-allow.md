@@ -131,7 +131,7 @@ Paths are under `crates/vam-orchestrator/src/` unless they say otherwise. Lines 
   Tests: `paused_card_says_why`. Green: `a-shared-app-run-never-offers-always`.
   `Decide: NOW — proof 2, cost 1, line launch proof`
 
-- [ ] **AA-1.5 Firm rule across runs** (R20, R13 source part). `whose_words.rs` follows `delegate:` to the
+- [x] **AA-1.5 Firm rule across runs** (R20, R13 source part). `whose_words.rs` follows `delegate:` to the
   parent, `report:` to **every** child with that `delegations.report_run_id` (`delegation/report.rs` ~440
   names only one), and `background:` to the starting run (`background.rs:108`). A run grant made in a
   paused run carries the mark to each run it fires (`grants.rs` ~608-658). `broker:vam.schedule` exactly is the
@@ -144,7 +144,7 @@ Paths are under `crates/vam-orchestrator/src/` unless they say otherwise. Lines 
   Also here, from the wave 1 review: scan `http_get`/`http_write` for the pause only (spec change to AA-R18,
   approved 2026-12-24); a clean chat continued after an agent upgrade stays clean; a named cause replaces "unchecked".
 
-- [ ] **AA-1.6 Which workspace, and erase** (R13 R14 R25). Take the workspace from the run's own spec
+- [x] **AA-1.6 Which workspace, and erase** (R13 R14 R25). Take the workspace from the run's own spec
   (`caller_context.rs:72-80`), since `runs.space_id` is empty on queued runs. A strict main-workspace
   lookup beside `background.rs:1177`, which today gives "none" for an error too. Delete choices in
   `app_retention.rs:330`.
@@ -240,7 +240,7 @@ One after another, each on the lane tip. A wave that fails twice stops and comes
 |---|---|---|---|---|---|---|---|
 | 0 | 1.1 | none (pending, red for the right reason) | Sonnet 5.5 low | 60 min | | L0 | [x] |
 | 1 | 1.2 1.3 1.4 | `a-shared-app-run-never-offers-always` | Sonnet 5.5 high: security boundary | 120 min | 0 | L1 | [x] |
-| 2 | 1.5 1.6 | unit tests only | Sonnet 5.5 high: security boundary across runs | 90 min | 1 | L2 | [ ] |
+| 2 | 1.5 1.6 | unit tests only | Sonnet 5.5 high: security boundary across runs | 90 min | 1 | L2 | [x] |
 | 3 | 1.7 1.8 1.9 | unit tests only | Sonnet 5.5 medium: adds a route and API field | 75 min | 2 | L3 | [ ] |
 | 4 | 1.10 1.11 | unit tests only | Sonnet 5.5 high: security boundary | 110 min | 3 | L4 | [ ] |
 | 5 | 1.12 1.13 | the other 10 new, 2 changed | Sonnet 5.5 high: security boundary, one-step save under races | 110 min | 4 | L5 | [ ] |
@@ -447,7 +447,7 @@ Must stay green in every wave: `question-waits-for-an-answer-and-resumes`,
 |---|---|---|---|---|---|---|---|---|---|
 | W0 | AA-4.0 | none (six pending, red for the right reason) | VAM | Sonnet 5.5 low | 45 min | none | A; `scripts/e2e/run.sh --scenarios <the six>`; the four guards | [x] | #505 |
 | W1 | AA-4.1 to 4.3 | the two options scenarios | VAM | Sonnet 5.5 medium | 90 min | W0 | A; B; C with `-p vam-spec -p vam-runtime -p vam-orchestrator -p vam-notify` | [x] | #509 |
-| W2 | AA-4.4 to 4.8 | the four skip scenarios | VAM | Sonnet 5.5 medium | 90 min | W1 | A; B; C with `-p vam-runtime -p vam-orchestrator -p vam-cli`; D | [x] | "AA-4 W2" |
+| W2 | AA-4.4 to 4.8 | the four skip scenarios | VAM | Sonnet 5.5 medium | 90 min | W1 | A; B; C with `-p vam-runtime -p vam-orchestrator -p vam-cli`; D | [x] | #512 |
 | W3 | AA-4.9 to 4.12 | none (vitest) | app | Sonnet 5.5 low | 90 min | W1 merged | E | [ ] | |
 
 - **A** `cargo run -p vam-e2e -- check`
@@ -555,3 +555,4 @@ Default in each case: build as written here; no spec edit unless the owner wants
 | 2026-12-24 | AA1 | W0: 11 scenarios pending, all red for the right reason; review found 5 gaps, all closed; 0 fix cycles |
 | 2026-12-24 | AA1 | W1: tables, firm rule for one chat, card reasons; 1 scenario green; 361 unit tests; spec review passed, 5 follow-ups go to W2; 1 fix cycle; 43 min |
 | 2026-12-24 | AA4 | W2: Skip, limits, docs; 4 scenarios green (all six active); review found 3 gaps in the playbook limit, closed in 1 fix cycle; 57 min |
+| 2026-12-24 | AA1 | W2: hand-offs, reports, jobs, schedules, main workspace, erase, skill web scan; no scenario due, 5 checked green; 458 unit tests; review found 7 points, all fixed; accepted: a mark that fails to save is lost if the node restarts before the next check |
