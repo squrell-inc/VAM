@@ -418,6 +418,8 @@ pub struct SqliteWorkflowStore {
     /// (`effect_path`). Kept with the journal it guards, so "nothing is sending this `sent` row"
     /// is only ever decided from calls on the same journal.
     pub(crate) effect_inflight: Mutex<std::collections::HashMap<String, usize>>,
+    /// Paused marks that did not save yet (`whose_words`): every check reads them.
+    pub(crate) unsaved_marks: crate::whose_words::UnsavedMarks,
     /// Woken when a run reaches a terminal state: a queued message may be able to
     /// start (AR-3.8). A permit is kept, so a wake with no waiter is not lost.
     pub queue_wake: tokio::sync::Notify,
@@ -657,6 +659,7 @@ impl SqliteWorkflowStore {
             app_data: crate::app_data::AppDataGate::default(),
             deferred_runs: Mutex::new(std::collections::HashMap::new()),
             effect_inflight: Mutex::new(std::collections::HashMap::new()),
+            unsaved_marks: Default::default(),
             queue_wake: tokio::sync::Notify::new(),
             resume_wake: tokio::sync::Notify::new(),
             queue_starting: Mutex::new(HashSet::new()),
@@ -734,6 +737,8 @@ impl SqliteWorkflowStore {
             crate::pages::initialize_schema(&connection)?;
             crate::pins::initialize_schema(&connection)?;
             crate::pin_stored_calls::initialize_schema(&connection)?;
+            crate::saved_choices::initialize_schema(&connection)?;
+            crate::whose_words::initialize_schema(&connection)?;
             // After every schema: a failed fill logs and never stops a start.
             if let Err(e) = crate::apps::fill_personal_apps(&connection) {
                 tracing::warn!("personal app startup fill failed: {e}");
@@ -1013,6 +1018,8 @@ impl SqliteWorkflowStore {
             }
         };
         let created_at = unix_timestamp();
+        // Before the lock: the check reads and writes through the same connection.
+        let whose = crate::whose_words::check_session(self, session_id);
 
         let connection = self
             .connection
@@ -1034,6 +1041,15 @@ impl SqliteWorkflowStore {
             } else {
                 "a playbook step with values from tool output is confirmed each time".to_string()
             };
+        }
+        // A released card says when the words may not be the owner's. A page button is not
+        // judged by the run it sits in.
+        if stamp.locked_reason == crate::session_targets::RELEASED_LOCKED_REASON
+            && key.step_id != crate::outside_action_confirm::OUTSIDE_ACTION_STEP
+        {
+            if let Some(reason) = whose.card_reason() {
+                stamp.locked_reason = reason.to_string();
+            }
         }
         let state: String = transaction.query_row(
             "SELECT state FROM attempts WHERE run_id = ?1 AND step_id = ?2 AND attempt_id = ?3",
@@ -5930,6 +5946,144 @@ mod tests {
             .get_approval(&listed[0].request_id)
             .expect("get approval");
         assert_eq!(fetched.target, listed[0].target);
+    }
+
+    #[test]
+    fn paused_card_says_why() {
+        use crate::outside_action_confirm::OUTSIDE_ACTION_STEP;
+        use crate::session_targets::{SessionToolTarget, SourceKind, RELEASED_LOCKED_REASON};
+        use crate::whose_words::testing::Chat;
+        use vam_security::ScopeRule;
+
+        // The `lockedReason` of a card opened by a session whose run started from `source`.
+        let card = |source: Option<&str>,
+                    step: &str,
+                    stamped: &str,
+                    screened: bool,
+                    flagged: bool,
+                    custom: Option<&str>| {
+            let chat = Chat::new();
+            chat.run("run-bound", "sess-1", source);
+            if screened {
+                crate::whose_words::screen_run(&chat.store, "run-bound", &[], true);
+            }
+            if flagged {
+                crate::whose_words::note_flagged(&chat.store, "sess-1", "run-bound");
+            }
+            let store = &chat.store;
+            store
+                .create_run(&resource("run", "run-1"))
+                .expect("run should be created");
+            let mut lease = lease();
+            lease.step_id = step.to_string();
+            store.issue_lease(&lease).expect("lease should be issued");
+            store
+                .record_session_tool_targets(
+                    "sess-1",
+                    &[SessionToolTarget {
+                        tool_name: "write_file".to_string(),
+                        target: "builtin:write_file".to_string(),
+                        source_kind: SourceKind::Builtin,
+                        side_effect: 2,
+                        source_rule: ScopeRule::None,
+                        source_label: String::new(),
+                        agent_rule: ScopeRule::Ask,
+                        agent_label: String::new(),
+                        org_rule: ScopeRule::None,
+                        deciding_scope: "agent".to_string(),
+                        deciding_rule: String::new(),
+                        always_offered: false,
+                        locked_reason: stamped.to_string(),
+                    }],
+                )
+                .expect("rows");
+            let key = attempt_key(&lease).expect("lease should have an attempt key");
+            let request = resource("hitl", "approval-1");
+            let custom = custom.map(|reason| crate::hitl::StartPlaybookApproval {
+                message: "m".to_string(),
+                amendable_schema: serde_json::json!({}),
+                locked_reason: Some(reason.to_string()),
+            });
+            store
+                .register_hitl_suspend_inner(
+                    &key,
+                    "sess-1",
+                    &request,
+                    "write_file",
+                    "{}",
+                    "abc123",
+                    None,
+                    custom.as_ref(),
+                    None,
+                )
+                .expect("register");
+            let connection = store.connection.lock().expect("lock");
+            let (offered, reason): (i64, String) = connection
+                .query_row(
+                    "SELECT always_offered, locked_reason FROM hitl_pending",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .expect("pending row");
+            assert_eq!(offered, 0, "nothing is offered");
+            reason
+        };
+        let released = |source, screened, flagged| {
+            card(
+                source,
+                "step-1",
+                RELEASED_LOCKED_REASON,
+                screened,
+                flagged,
+                None,
+            )
+        };
+
+        assert_eq!(released(None, true, false), RELEASED_LOCKED_REASON);
+        assert_eq!(
+            released(Some("broker:vam.web"), true, false),
+            "started by an outside trigger: asks every time"
+        );
+        assert_eq!(
+            released(Some("request:rq_1"), true, false),
+            "a colleague's words are in this chat: asks every time"
+        );
+        assert_eq!(
+            released(None, true, true),
+            "suspicious text in this chat: asks every time, a new chat starts clean"
+        );
+        assert_eq!(
+            released(None, false, false),
+            "could not check whose words are in this chat: asks every time"
+        );
+
+        let trigger = Some("broker:vam.web");
+        assert_eq!(
+            card(
+                trigger,
+                OUTSIDE_ACTION_STEP,
+                RELEASED_LOCKED_REASON,
+                true,
+                false,
+                None
+            ),
+            RELEASED_LOCKED_REASON
+        );
+        assert_eq!(
+            card(trigger, "step-1", "legacy policy", true, false, None),
+            "legacy policy"
+        );
+        assert_eq!(
+            card(
+                trigger,
+                "step-1",
+                RELEASED_LOCKED_REASON,
+                true,
+                false,
+                Some("a question is asked each time")
+            ),
+            "a question is asked each time"
+        );
     }
 
     #[test]

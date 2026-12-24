@@ -141,6 +141,7 @@ pub mod resume_store;
 pub mod run_checkpoint;
 pub mod run_context;
 pub mod run_facts;
+pub mod saved_choices;
 pub mod secret_requirements;
 pub mod secrets;
 pub mod security;
@@ -179,6 +180,7 @@ pub mod turn_commit;
 pub mod users;
 pub mod web_admission;
 pub mod web_sources;
+pub mod whose_words;
 pub mod workflow;
 
 #[cfg(feature = "process-guest")]

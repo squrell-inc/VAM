@@ -3964,6 +3964,13 @@ fn apply_thread_start(
             inputs.fields.remove(key);
         }
     }
+    // Before the first model call: whose words are in the history this task starts from.
+    let (seen_runs, history_whole): (&[String], bool) = match &start {
+        ThreadStart::Fresh => (&[], true),
+        ThreadStart::Legacy { runs, .. } => (runs, true),
+        ThreadStart::Log(built) => (&built.runs, built.warnings.is_empty()),
+    };
+    crate::whose_words::screen_run(store, run_id, seen_runs, history_whole);
     match start {
         ThreadStart::Fresh => user_prompt.to_string(),
         ThreadStart::Legacy { prompt, runs } => {
@@ -7606,6 +7613,47 @@ mod thread_start_tests {
                 assert_eq!(runs, ["run-old"]);
             }
             _ => panic!("expected the legacy replay"),
+        }
+    }
+
+    #[test]
+    fn the_history_a_task_starts_from_is_screened() {
+        use crate::whose_words::{check_session, testing::Chat, Cause, Verdict};
+
+        let dir = tempfile::tempdir().unwrap();
+        TreeThreadStore::new(dir.path())
+            .append("main", vec![user_record("run-old", "earlier")])
+            .unwrap();
+        for flagged in [false, true] {
+            let chat = Chat::new();
+            // A run from before marks were kept: only its flagged text says anything.
+            chat.run("run-old", "sess-old", None);
+            if flagged {
+                chat.store
+                    .append_outbox_event(
+                        "run-old",
+                        crate::host_tools::EVENT_VENDOR_TEXT_FLAGGED,
+                        "{}",
+                    )
+                    .unwrap();
+            }
+            chat.run(RUN, "sess-next", None);
+            let root = tempfile::tempdir().unwrap();
+            apply_thread_start(
+                &chat.store,
+                &vam_storage::Drive9Layout::new(root.path()),
+                RUN,
+                "sess-next",
+                "next",
+                prepare(dir.path()),
+                &mut None,
+            );
+            let verdict = check_session(&chat.store, "sess-next");
+            if flagged {
+                assert_eq!(verdict, Verdict::Paused(Cause::SuspiciousText));
+            } else {
+                assert!(matches!(verdict, Verdict::Clear(_)), "{verdict:?}");
+            }
         }
     }
 

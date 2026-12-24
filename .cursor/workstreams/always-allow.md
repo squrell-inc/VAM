@@ -107,14 +107,14 @@ Paths are under `crates/vam-orchestrator/src/` unless they say otherwise. Lines 
   retirement wait for AA-1.13, so today's suite stays green.
   `Decide: NOW — proof 3, cost 1, line launch proof: test first`
 
-- [ ] **AA-1.2 Storage** (R3 table part, R16 part). New `saved_choices.rs`: table `tool_choices` as design
+- [x] **AA-1.2 Storage** (R3 table part, R16 part). New `saved_choices.rs`: table `tool_choices` as design
   section 5, unique on workspace, run (empty) and tool; column `approvals.remember`; both added in
   `hitl.rs:102`. A row with a `run_id` is ignored. The lookup needs a "clear" value that only AA-1.3 can
   build, so no code can read a choice without running the firm rule first.
   Tests: `unreadable_choices_ask`, `a_row_with_a_run_is_ignored`.
   `Decide: NOW — proof 3, cost 1, line security floor`
 
-- [ ] **AA-1.3 Firm rule for one chat** (R16 R17 R18 R19). New `whose_words.rs`. Input is the run bound to
+- [x] **AA-1.3 Firm rule for one chat** (R16 R17 R18 R19). New `whose_words.rs`. Input is the run bound to
   the session (`security.rs` ~1385), never the lease. Causes: shared App (`catalog.rs:2675`; do not use
   `app_spaces.rs:52`, it reads an error as "not shared"), run source (`api/run_start.rs:20-95`), a thread
   opened by a request (`spaces.rs:175-218`), a flagged mark (`host_tools.rs:2968`, `:3021`). Anything
@@ -125,7 +125,7 @@ Paths are under `crates/vam-orchestrator/src/` unless they say otherwise. Lines 
   `call_without_a_run_asks`, `unsaved_mark_asks`, `pause_survives_a_shortened_chat`, `pause_survives_a_restart`.
   `Decide: NOW — proof 3, cost 3, line security floor`
 
-- [ ] **AA-1.4 Reasons on cards** (R17 R18 text; nothing offered). `session_targets.rs:27`, `:436`,
+- [x] **AA-1.4 Reasons on cards** (R17 R18 text; nothing offered). `session_targets.rs:27`, `:436`,
   `workflow.rs:965-1024`: a paused released card carries the exact text from spec answer 4; all others keep
   today's text; `alwaysOffered` stays false everywhere.
   Tests: `paused_card_says_why`. Green: `a-shared-app-run-never-offers-always`.
