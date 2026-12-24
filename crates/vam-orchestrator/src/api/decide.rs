@@ -137,6 +137,15 @@ pub async fn decide_as(
         if pending.kind == crate::hitl::APPROVAL_KIND_TOOL_CALL
             && !crate::policy_legacy::run_pins_a_draft(&state.store, &pending.run_id)?
         {
+            // The choice is for the tool, not for one set of arguments, and the waiting call gets
+            // no grant, so edited arguments would be dropped. Refuse, and leave the card open.
+            if input.amended_args_json.is_some() {
+                return Err(OrchestratorError::InvalidContract(
+                    "amended_args cannot be sent with remember. Edit the arguments with decision \
+                     AMENDED, or send remember without them."
+                        .into(),
+                ));
+            }
             choice = Some(match rule {
                 ScopeRule::Allow => Decision::Allow,
                 ScopeRule::Deny => Decision::Deny,

@@ -5,7 +5,10 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use vam_security::ScopeRule;
-use vam_spec::v1::{PermissionDecision::Ask as AskRule, ResourceId};
+use vam_spec::v1::{
+    PermissionDecision::{Allow, Ask as AskRule},
+    ResourceId,
+};
 
 use super::*;
 use crate::api::auth::ControlPlanePdp;
@@ -17,11 +20,12 @@ use crate::choice_use::tests::{
 use crate::manager::SessionManager;
 use crate::secrets::SecretsVault;
 use crate::security::permissions_mode_tests::{
-    context, draft_ver, permissions, screen_in_own_chat, setup, AGENT, RUN, SESSION,
+    context, context_of, draft_ver, permissions, screen_in_own_chat, setup, AGENT, RUN, SESSION,
 };
 use crate::session_targets::RELEASED_LOCKED_REASON;
 use crate::users::LOCAL_USER_ID;
 
+const FILE_C: &str = "/mnt/drive9/workspace/c.txt";
 const NOT_OFFERED: &str = "cannot save a rule for this tool: ";
 
 /// A world with the decide path over the same store.
@@ -390,6 +394,142 @@ async fn failed_decision_leaves_no_choice_and_an_open_card() {
     assert_nothing_saved(&p.w, &asked);
 }
 
+/// A session that a resume starts for the run: its resume key names the session it came from.
+fn resume(w: &World, from: &str, to: &str) {
+    w.store
+        .create_session_with_owner(
+            to,
+            Some(&format!("resume-{from}-2")),
+            &format!("vm-{to}"),
+            "ws",
+            "storage-default",
+            LOCAL_USER_ID,
+        )
+        .unwrap();
+    w.store.set_run_session_id(RUN, to).unwrap();
+}
+
+#[tokio::test]
+async fn an_always_press_deletes_the_calls_grants_in_every_session_of_the_run() {
+    for rule in [ScopeRule::Allow, ScopeRule::Deny] {
+        let p = state_of(asking());
+        let first = card(&p.w, &write(&p.w, FILE_A));
+        let second = card(&p.w, &write(&p.w, FILE_A));
+        approve(&p.w, &first);
+        resume(&p.w, SESSION, "sess-second");
+        p.w.store
+            .copy_session_hitl_grants(SESSION, "sess-second")
+            .unwrap();
+        // The next resume has bound its session and not yet copied the grants.
+        resume(&p.w, "sess-second", "sess-third");
+        assert_eq!(grants(&p.w), vec![None, None]);
+
+        always(&p, &second, rule).await;
+        p.w.store
+            .copy_session_hitl_grants("sess-second", "sess-third")
+            .unwrap();
+        assert_eq!(grants(&p.w), Vec::<Option<String>>::new(), "{rule:?}");
+    }
+}
+
+#[tokio::test]
+async fn the_waiting_call_runs_from_a_resumed_session() {
+    let p = state_of(asking());
+    let asked = card(&p.w, &write(&p.w, FILE_A));
+    always(&p, &asked, ScopeRule::Allow).await;
+
+    resume(&p.w, SESSION, "sess-resumed");
+    let store = &p.w.store;
+    let catalog = store.get_tool_catalog(SESSION).expect("catalog");
+    store
+        .record_tool_catalog("sess-resumed", &catalog)
+        .expect("record");
+    crate::session_targets::assemble_session_targets(store, "sess-resumed", &catalog, &[])
+        .expect("assemble");
+    store
+        .copy_session_hitl_grants(SESSION, "sess-resumed")
+        .expect("copy");
+    let resumed = World {
+        store: store.clone(),
+        ctx: context_of(store, "sess-resumed"),
+    };
+    assert_runs(&write(&resumed, FILE_A));
+    assert_eq!(
+        last_record(&resumed),
+        recorded("allowed", "saved_choice", false)
+    );
+}
+
+#[tokio::test]
+async fn other_open_card_still_needs_its_answer() {
+    let p = state_of(asking());
+    let first = card(&p.w, &write(&p.w, FILE_A));
+    let second = card(&p.w, &write(&p.w, FILE_B));
+    let pressed = card(&p.w, &write(&p.w, FILE_C));
+    always(&p, &pressed, ScopeRule::Deny).await;
+    assert_eq!(decided(&p.w, &first), (None, None));
+    assert_eq!(decided(&p.w, &second), (None, None));
+
+    approve(&p.w, &second);
+    assert_refused(&write(&p.w, FILE_A), DENIED_BY_CHOICE);
+    assert_runs(&write(&p.w, FILE_B));
+    assert_refused(&write(&p.w, FILE_B), DENIED_BY_CHOICE);
+    assert_eq!(decided(&p.w, &first), (None, None));
+}
+
+#[tokio::test]
+async fn allow_once_on_an_open_card_after_always_deny_runs_once() {
+    let p = state_of(asking());
+    let asked = card(&p.w, &write(&p.w, FILE_A));
+    let pressed = card(&p.w, &write(&p.w, FILE_B));
+    always(&p, &pressed, ScopeRule::Deny).await;
+    approve(&p.w, &asked);
+    assert_eq!(grants(&p.w), vec![Some(choices(&p.w)[0].0.clone())]);
+
+    assert_runs(&write(&p.w, FILE_A));
+    assert_eq!(
+        last_record(&p.w),
+        recorded("allowed", "cedar_rule", true),
+        "the person's own answer, not the saved choice"
+    );
+    assert_refused(&write(&p.w, FILE_A), DENIED_BY_CHOICE);
+}
+
+#[tokio::test]
+async fn an_always_press_with_amended_arguments_saves_nothing() {
+    let p = state_of(asking());
+    let asked = card(&p.w, &write(&p.w, FILE_A));
+    for rule in [ScopeRule::Allow, ScopeRule::Deny] {
+        let mut edited = input(rule);
+        edited.amended_args_json = Some(r#"{"path":"/mnt/drive9/workspace/b.txt"}"#.to_string());
+        let err = decide_as(&p.state, owner(), id(&asked), edited)
+            .await
+            .expect_err("edits would be dropped");
+        assert!(
+            matches!(err, OrchestratorError::InvalidContract(_)),
+            "{err:?}"
+        );
+        assert_nothing_saved(&p.w, &asked);
+    }
+}
+
+#[tokio::test]
+async fn an_always_press_on_a_card_past_its_deadline_saves_nothing() {
+    let p = state_of(asking());
+    let asked = card(&p.w, &write(&p.w, FILE_A));
+    // Past `expires_at`, and the expiry sweep has not run.
+    sql(
+        &p.w,
+        "UPDATE approvals SET expires_at = 1 WHERE request_id = ?1",
+        [&asked],
+    );
+    for rule in [ScopeRule::Allow, ScopeRule::Deny] {
+        let message = conflict(press_as(&p, owner(), &asked, rule).await);
+        assert!(message.contains("passed its deadline"), "{message}");
+        assert_nothing_saved(&p.w, &asked);
+    }
+}
+
 #[tokio::test]
 async fn same_always_press_changes_nothing() {
     let p = state_of(asking());
@@ -433,7 +573,7 @@ async fn an_always_deny_that_keeps_the_deny_takes_the_unused_passes() {
     let p = state_of(asking());
     let first = card(&p.w, &write(&p.w, FILE_A));
     let waiting = card(&p.w, &write(&p.w, FILE_B));
-    let third = card(&p.w, &write(&p.w, "/mnt/drive9/workspace/c.txt"));
+    let third = card(&p.w, &write(&p.w, FILE_C));
     always(&p, &first, ScopeRule::Deny).await;
     let deny = choices(&p.w)[0].0.clone();
     approve(&p.w, &waiting);
@@ -552,6 +692,18 @@ async fn a_press_where_the_workspace_cannot_be_told_saves_nothing() {
     }
 }
 
+/// The rule the agent's draft holds for `target`.
+fn draft_rule(p: &Press, target: &str) -> Option<i32> {
+    crate::catalog_publish::load_agent_draft(&p.w.store, AGENT, LOCAL_USER_ID, false)
+        .expect("draft")
+        .permissions
+        .and_then(|permissions| permissions.tools)?
+        .rules
+        .into_iter()
+        .find(|rule| rule.target == target)
+        .map(|rule| rule.decision)
+}
+
 #[tokio::test]
 async fn a_draft_run_press_writes_the_draft_and_no_choice() {
     let store = setup(Some(permissions(&[(WRITE, AskRule)])), draft_ver());
@@ -563,7 +715,13 @@ async fn a_draft_run_press_writes_the_draft_and_no_choice() {
     });
     let asked = card(&p.w, &write(&p.w, FILE_A));
     let other = card(&p.w, &write(&p.w, FILE_B));
+    assert_eq!(draft_rule(&p, WRITE), Some(AskRule as i32));
     always(&p, &asked, ScopeRule::Allow).await;
+    assert_eq!(
+        draft_rule(&p, WRITE),
+        Some(Allow as i32),
+        "the draft's rule"
+    );
     assert_eq!(choices(&p.w), vec![]);
     assert_eq!(decided(&p.w, &asked), (Some("APPROVED".to_string()), None));
     assert_eq!(grants(&p.w), vec![None], "today's session grant");

@@ -140,7 +140,7 @@ Status: met
 call and show a once only card that says why, which covers agents on the old policy format, a demand
 from a skill, a connection or an attached policy, VAM's own safety checks, page buttons, asking a
 colleague, and starting a background job.
-Proves: booking-asks-with-the-skills-card-and-approve-books-it-unchanged; an-outside-action-the-policy-asks-about-waits-for-approval; the-assistant-asks-a-tagged-colleague-and-she-gets-a-request-thread; unit tests `legacy_policy_is_once_only`, `attached_policy_ask_beats_a_saved_allow`, `page_button_ignores_saved_choices`
+Proves: booking-asks-with-the-skills-card-and-approve-books-it-unchanged; an-outside-action-the-policy-asks-about-waits-for-approval; the-assistant-asks-a-tagged-colleague-and-she-gets-a-request-thread; unit tests `legacy_policy_is_once_only`, `attached_policy_ask_beats_a_saved_allow`, `page_button_ignores_saved_choices`, `a_skills_demand_ignores_a_saved_allow`, `a_connections_demand_is_once_only`, `a_background_start_is_once_only`
 Contract: existing approval fields `alwaysOffered`, `lockedReason`
 Status: met
 
@@ -329,6 +329,8 @@ Known limits:
 - While a chat is paused, a saved "Always deny" gives a card too, and not a silent refusal.
 - After a plain "Allow once", the exact same call can run again in that run, as today (AA2).
 - A saved "Always deny" answers only an ask. If a new version allows the tool, that rule wins.
+- On a playbook that itself asks before it starts, "Always allow" on the tool still leaves the playbook's own card.
+- A choice for a connected app's tool covers every connection to that server.
 
 ## Spec changes
 

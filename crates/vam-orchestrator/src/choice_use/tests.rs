@@ -1,6 +1,6 @@
 //! Offering "Always", using a saved choice and the pass for one waiting call, against the real
-//! permissions policy. Choices are written by SQL here; the presses that save them are tested
-//! with the decide path.
+//! permissions policy. Choices are written by SQL here; the presses that save them, and the passes
+//! made after a press, are tested with the decide path.
 
 use std::sync::Arc;
 
@@ -637,23 +637,6 @@ fn a_workspace_that_is_not_the_agents_own_holds_no_choice() {
 }
 
 #[test]
-fn allow_once_on_an_open_card_after_always_deny_runs_once() {
-    let w = asking();
-    let asked = card(&w, &write(&w, FILE_A));
-    let deny = save(&w, WRITE, "deny");
-    approve(&w, &asked);
-    assert_eq!(grants(&w), vec![Some(deny)]);
-
-    assert_runs(&write(&w, FILE_A));
-    assert_eq!(
-        last_record(&w),
-        recorded("allowed", "cedar_rule", true),
-        "the person's own answer, not the saved choice"
-    );
-    assert_refused(&write(&w, FILE_A), DENIED_BY_CHOICE);
-}
-
-#[test]
 fn allow_once_under_a_saved_allow_is_used_once() {
     let w = asking();
     let asked = card(&w, &write(&w, FILE_A));
@@ -685,22 +668,6 @@ fn a_newer_always_deny_revokes_an_unused_pass() {
     approve(&w, &asked);
     revoke_passes(&w.store.connection.lock().unwrap(), &deny).expect("revoke");
     assert_refused(&write(&w, FILE_A), DENIED_BY_CHOICE);
-}
-
-#[test]
-fn other_open_card_still_needs_its_answer() {
-    let w = asking();
-    let first = card(&w, &write(&w, FILE_A));
-    let second = card(&w, &write(&w, FILE_B));
-    save(&w, WRITE, "deny");
-    let undecided = "SELECT COUNT(*) FROM approvals WHERE decision IS NULL";
-    assert_eq!(count(&w, undecided), 2);
-
-    approve(&w, &second);
-    assert_refused(&write(&w, FILE_A), DENIED_BY_CHOICE);
-    assert_runs(&write(&w, FILE_B));
-    assert_refused(&write(&w, FILE_B), DENIED_BY_CHOICE);
-    assert!(w.store.get_approval(&first).unwrap().decision.is_none());
 }
 
 #[test]
@@ -1261,6 +1228,80 @@ fn a_skills_demand_ignores_a_saved_allow() {
         let reason = card_reason(&w, &asked);
         assert!(reason.contains("skill jira"), "{reason}");
     }
+}
+
+#[test]
+fn a_connections_demand_is_once_only() {
+    let target = "mcp:mcp.atlassian.com/create_issue";
+    let w = world(&[(target, AskRule)]);
+    // The connection's `ask_tools` names the tool.
+    let catalog = w.store.get_tool_catalog(SESSION).expect("catalog");
+    let planned = [crate::session_targets::PlannedMcpTool {
+        connection_id: "atlassian".to_string(),
+        server_url: "https://mcp.atlassian.com/".to_string(),
+        vendor_tool: "create_issue".to_string(),
+        guest_name: MCP_TOOL.to_string(),
+        side_effect: 3,
+        ask: true,
+    }];
+    crate::session_targets::assemble_session_targets(&w.store, SESSION, &catalog, &planned)
+        .expect("assemble");
+    let w = World {
+        ctx: context(&w.store),
+        store: w.store,
+    };
+    save(&w, target, "allow");
+    let asked = assert_asks(&create_issue(&w, "call-1"));
+    let reason = card_reason(&w, &asked);
+    assert!(reason.contains("atlassian"), "{reason}");
+}
+
+#[test]
+fn a_background_start_is_once_only() {
+    let target = format!("builtin:{}", crate::background::TOOL);
+    let store = setup(Some(permissions(&[(&target, AskRule)])), release_ver());
+    screen_in_own_chat(&store);
+    let mut catalog = store.get_tool_catalog(SESSION).expect("catalog");
+    catalog.push(crate::background::catalog_entry());
+    store
+        .record_tool_catalog(SESSION, &catalog)
+        .expect("record");
+    crate::session_targets::assemble_session_targets(&store, SESSION, &catalog, &[])
+        .expect("assemble");
+    let w = World {
+        ctx: context(&store),
+        store: Arc::new(store),
+    };
+    save(&w, &target, "allow");
+    // The host shows the card only where a job may start: a run a person started.
+    let person = crate::inbox::QueuedCaller {
+        key_id: String::new(),
+        name: String::new(),
+        principal: "User::\"local\"".into(),
+        scopes: Vec::new(),
+        owner_user_id: LOCAL_USER_ID.into(),
+        role: "member".into(),
+        session_token: true,
+        source: None,
+        credential_id: None,
+        not_after: None,
+    };
+    w.store
+        .record_run_request(RUN, LOCAL_USER_ID, "api")
+        .expect("request");
+    sql(
+        &w,
+        "UPDATE run_requests SET caller_json = ?2 WHERE run_id = ?1",
+        params![RUN, serde_json::to_string(&person).unwrap()],
+    );
+    let args = serde_json::json!({ "title": "Look it up", "message": "Find the answer." });
+    let mut start = request(lease(), crate::background::TOOL, args);
+    start.script_digest = Some(Digest {
+        algorithm: 1,
+        hex_hash: crate::background::catalog_entry().digest,
+    });
+    let asked = assert_asks(&send(&w, start));
+    assert_eq!(card_reason(&w, &asked), crate::background::LOCKED_REASON);
 }
 
 #[test]

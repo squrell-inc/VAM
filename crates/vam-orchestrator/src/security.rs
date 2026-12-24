@@ -6475,11 +6475,18 @@ pub(crate) mod permissions_mode_tests {
     }
 
     pub(crate) fn context(store: &SqliteWorkflowStore) -> SessionSecurityContext {
-        let resolved = resolve_session_policy(store, SESSION, Some(AGENT)).expect("resolve");
+        context_of(store, SESSION)
+    }
+
+    pub(crate) fn context_of(
+        store: &SqliteWorkflowStore,
+        session_id: &str,
+    ) -> SessionSecurityContext {
+        let resolved = resolve_session_policy(store, session_id, Some(AGENT)).expect("resolve");
         CedarPolicyEngine::from_default_schema(&resolved.cedar, PolicyMode::Enforce, 1)
             .expect("composed policy compiles");
         SessionSecurityContext::new(
-            SESSION.to_string(),
+            session_id.to_string(),
             AGENT.to_string(),
             &resolved.cedar,
             PolicyMode::Enforce,

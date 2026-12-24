@@ -1840,9 +1840,10 @@ impl SqliteWorkflowStore {
                 request_id.urn.clone(),
             ));
         }
-        // A reconnect resumes the run: never past the park's deadline, even before the expiry
-        // sweep has marked it (a node that was stopped when it passed recovers parks at start).
-        if decision == crate::hitl::DECISION_RECONNECTED
+        // A reconnect resumes the run, and an "Always" press saves a choice: neither goes past
+        // the card's deadline, even before the expiry sweep has marked it (a node that was stopped
+        // when it passed recovers parks at start).
+        if (decision == crate::hitl::DECISION_RECONNECTED || remember.is_some())
             && record.12.is_some_and(|at| at <= unix_timestamp())
         {
             return Err(OrchestratorError::Conflict(format!(
@@ -1941,12 +1942,21 @@ impl SqliteWorkflowStore {
                 *choice,
                 &request_id.urn,
             )?;
-            // No grant outlives a reset: an earlier "Allow once" of this same call goes too,
-            // also where a resume has copied it since this card was opened.
+            // No grant outlives a reset: an earlier "Allow once" of this same call goes too, in
+            // every session of the run. A resume that is in flight copies grants from an earlier
+            // session after this, so a grant left there would be carried forward. A resumed
+            // session is found by its resume key (`resume-<prior session>-<generation>`).
             transaction.execute(
-                "DELETE FROM hitl_grants WHERE tool_name = ?2 AND args_digest = ?3 \
-                 AND (session_id = ?1 OR session_id IN \
-                      (SELECT session_id FROM runs WHERE run_id = ?4))",
+                "WITH RECURSIVE of_run(session_id) AS ( \
+                     SELECT ?1 \
+                     UNION SELECT session_id FROM runs WHERE run_id = ?4 \
+                     UNION SELECT session_id FROM approvals WHERE run_id = ?4 \
+                     UNION SELECT session_id FROM hitl_pending WHERE run_id = ?4 \
+                     UNION SELECT s.session_id FROM sessions s JOIN of_run o \
+                         ON instr(s.idempotency_key, 'resume-' || o.session_id || '-') = 1 \
+                 ) \
+                 DELETE FROM hitl_grants WHERE tool_name = ?2 AND args_digest = ?3 \
+                 AND session_id IN (SELECT session_id FROM of_run)",
                 params![record.7, record.8, record.9, record.0],
             )?;
         }
