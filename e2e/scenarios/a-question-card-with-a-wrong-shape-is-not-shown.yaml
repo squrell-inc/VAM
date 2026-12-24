@@ -1,0 +1,56 @@
+id: a-question-card-with-a-wrong-shape-is-not-shown
+title: A question that recommends an option it does not have opens no card, and the agent is told which field to fix
+tags: [chat, approval]
+needs: process
+description: >
+  The agent recommends an option that is not on its card. No question opens and the agent is told the field to fix. It corrects the card, and only that one question opens.
+given:
+  - org-admin
+  - agent-with-builtins
+when:
+  - chat: "e2e-step:ask Sort out the old report"
+  - expect: { approval: pending, tool: ask_user, fields: { kind: APPROVAL_KIND_QUESTION, requestedArgs.data.recommended: "Keep it" } }
+  - answer: { response: { answer: "Keep it" } }
+then:
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "invalid data for vam.question: /recommended" } }
+  - expect: { thread: { role: tool, contains: '{"answer":"Keep it"}' } }
+  - expect: { receipt: { fields: { receipt.metering.approvals: 1 } } }
+guards:
+  - vam:spec/jig/builtins/question.json
+  - vam:crates/vam-spec/src/jig.rs
+  - vam:crates/vam-orchestrator/src/outbox.rs
+mock:
+  # A second refusal ends the task, so a node that refuses both cards does not loop.
+  - when: { step: ask, toolName: ask_user, contains: "invalid data for", afterTool: ask_user }
+    reply: { text: "I could not ask." }
+  - when: { step: ask, toolName: ask_user, contains: "invalid data for vam.question" }
+    reply:
+      toolCall:
+        name: ask_user
+        args:
+          jig: vam.question
+          data:
+            question: "What should I do with the old report?"
+            options:
+              - { label: "Rewrite it", detail: "I replace the text." }
+              - { label: "Keep it", detail: "I leave it as it is." }
+            recommended: "Keep it"
+            recommendedReason: "Nothing is lost."
+  - when: { step: ask, toolName: ask_user }
+    reply: { text: "Done." }
+  - when: { step: ask, stepStart: true }
+    reply:
+      toolCall:
+        name: ask_user
+        args:
+          jig: vam.question
+          data:
+            question: "What should I do with the old report?"
+            options:
+              - { label: "Rewrite it", detail: "I replace the text." }
+              - { label: "Keep it", detail: "I leave it as it is." }
+            recommended: "Delete it"
+            recommendedReason: "It is out of date."
+status: pending
+expectFail: { step: when.1, class: product }
