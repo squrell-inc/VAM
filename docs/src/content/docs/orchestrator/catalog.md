@@ -36,7 +36,8 @@ An owner keeps one draft of an entry. A **release** snapshots that draft at a ve
 only the owner can change an entry; another user's write is a 403. A caller reads their own
 drafts and every released version; an org admin reading with `users:admin` also sees other
 people's drafts. A member owns the draft agents they save, and only the owner and a caller with `users:admin` can read them (`member-draft-agent-is-private-and-in-the-members-namespace`). The rules for those drafts are on [Member agents](/orchestrator/member-agents/). A run that names an agent without a version uses the latest release. A member
-can chat with a released agent (`member-chats-with-a-released-agent`).
+can chat with a released agent (`member-chats-with-a-released-agent`), and can save "Always allow" or "Always deny"
+for their own workspace without changing the release ([Permissions](/security/permissions/#saved-choices-on-released-agents)).
 
 ## Who may use an agent
 

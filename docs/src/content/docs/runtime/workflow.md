@@ -106,9 +106,11 @@ When the policy answers "ask", the call becomes an approval and the run is `PAUS
 `GET /v1/approvals`, `GET /v1/approvals/:id` and `POST /v1/approvals/:id/decide` (`api/mod.rs:190-192`). A
 decision is `APPROVED`, `REJECTED`, `AMENDED` (approve with changed arguments) or `SUBMITTED` (an answer to a gate
 or a question) (`api/mod.rs:1922-1927`). The decide request can also carry `remember`: `ALWAYS_ALLOW` records an
-approval and a standing rule, `ALWAYS_DENY` a rejection and a deny rule (`api/mod.rs:1910-1912`); a decision that
-disagrees with `remember` is refused. The commands and the two-pass model are on
-[Approvals](/security/hitl-lifecycle/).
+approval, `ALWAYS_DENY` a rejection; a decision that disagrees with `remember` is refused. On a draft run the press
+writes a rule into the draft. On a released run it saves a choice for that agent in that workspace, until the owner
+resets it; the choice pauses when the words driving the run may not be the owner's. What it covers, when it pauses,
+and how to list and reset it are on [Permissions](/security/permissions/#saved-choices-on-released-agents). The
+commands and the two-pass model are on [Approvals](/security/hitl-lifecycle/).
 
 | Behaviour | Proof |
 |---|---|

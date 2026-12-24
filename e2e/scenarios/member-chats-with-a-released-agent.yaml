@@ -1,5 +1,5 @@
 id: member-chats-with-a-released-agent
-title: A member's chat on a released agent replies, runs an allowed tool, and gets Allow once only on a guarded one
+title: A member's chat on a released agent replies, runs an allowed tool, and is asked, with Always offered, on a guarded one
 tags: [members, chat, approval]
 needs: process
 given:
