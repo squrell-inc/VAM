@@ -1062,6 +1062,16 @@ mod tests {
     }
 
     #[test]
+    fn a_case_of_unknown_cost_makes_the_spend_unknown() {
+        let mut l = two_logs();
+        l[1].cases[1]["usd"] = Value::Null;
+        l[1].results["rows"] = json!(crate::bench_slice::rows(&l[1].cases));
+        let md = make_card("2026-12-19-x", &l, false).unwrap().md;
+        let headline = "| anthropic/claude-opus-5.5 | 100.0% | 100.0% | 2/2 | 0 | 0 | n/a | n/a |";
+        assert!(md.contains(headline), "{md}");
+    }
+
+    #[test]
     fn old_log_shows_dash() {
         let mut m = meta("anthropic/claude-haiku-5.5", "abc", false);
         m.as_object_mut().unwrap().remove("key");
