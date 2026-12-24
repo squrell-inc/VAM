@@ -130,7 +130,7 @@ ids, agent URNs, states and digests, never a message or a reply.
 `{"loop": {"detect": false}}`; absent when none). The digest is the SHA-256 of the
 canonical form of the profile, version and the full switch tree, which stays on
 the run record, so a changed switch changes the digest. `vam receipt show` prints
-`Harness: base v0.1.3 (overrides: loop.detect=false)`. The field is signed like the
+`Harness: base v0.1.4 (overrides: loop.detect=false)`. The field is signed like the
 rest of the host tier; a receipt issued before this field existed has no
 `harness` key and still verifies.
 

@@ -357,7 +357,9 @@ features:
     surface: "package files"
     dev: [authoring/agent-package]
     arch: [runtime/agent]
-    unproven: "no test covers the instruction layer files or the protected write path"
+    proves:
+      - an-agent-gets-one-set-of-rules-and-each-tool-once
+      - an-agent-without-file-or-shell-tools-reads-nothing-about-them
   - id: skill-package-executor
     area: "Skills"
     surface: "directory layout"

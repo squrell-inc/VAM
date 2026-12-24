@@ -4462,8 +4462,8 @@ fn build_agent_system_prompt(
     )
 }
 
-/// The system prompt of a run. The inventory lists the offered tools except the held-back ones
-/// (loaded since or not) and adds one line per held-back connection, so the static text is the
+/// The system prompt of a run. The rules follow the offered tools except the held-back ones
+/// (loaded since or not), and each held-back connection gets one line, so the static text is the
 /// same whatever `find_tools` has loaded (TS-R4).
 fn build_run_system_prompt(
     workspace_root: &std::path::Path,
@@ -4945,7 +4945,7 @@ mod prompt_tests {
         let catalog = format_skills_catalog(&[]);
         let prompt = instruction::build_system_prompt(&ws, None, &tools, &catalog, "");
         assert!(prompt.contains("write_file"));
-        assert!(prompt.contains("glob"));
+        assert!(prompt.contains("## Choosing a tool"));
         assert!(prompt.contains("load_skill"));
         assert!(prompt.contains("tool_error:"));
     }
@@ -5175,21 +5175,70 @@ mod prompt_tests {
 
     #[test]
     fn two_system_prompt_and_tool_builds_are_identical() {
+        // The first build is the run's start, the second a playbook start or a resume (TU-R116).
         let runtime = SkillsRuntime::default();
-        let allowed = vec!["read_file".to_string(), "write_file".to_string()];
         let ws = std::path::Path::new("/nonexistent-workspace");
-        let build = || {
-            let tools =
-                rebuild_tools_list(&runtime, &allowed, "", false, Termination::ExplicitClaim);
-            let prompt =
-                build_agent_system_prompt(ws, None, &tools, "", &runtime.extensions_text())
-                    .joined();
-            (prompt, tools)
+        let inputs = prost_types::Struct {
+            fields: [(
+                "system_instructions".to_string(),
+                prost_types::Value {
+                    kind: Some(prost_types::value::Kind::StringValue("Be brief.".into())),
+                },
+            )]
+            .into(),
         };
-        let (first_prompt, first_tools) = build();
-        let (second_prompt, second_tools) = build();
-        assert_eq!(first_prompt, second_prompt);
-        assert_eq!(first_tools, second_tools);
+        for names in [
+            &["read_file", "write_file"][..],
+            &[
+                "read_file",
+                "write_file",
+                "edit_file",
+                "run",
+                "load_skill",
+                "todo_write",
+            ],
+        ] {
+            let allowed: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+            let build = || {
+                let tools =
+                    rebuild_tools_list(&runtime, &allowed, "", false, Termination::ExplicitClaim);
+                let prompt = build_agent_system_prompt(
+                    ws,
+                    Some(&inputs),
+                    &tools,
+                    "",
+                    &runtime.extensions_text(),
+                );
+                (prompt.fixed, tools)
+            };
+            let (first_prompt, first_tools) = build();
+            let (second_prompt, second_tools) = build();
+            assert_eq!(first_prompt, second_prompt);
+            assert_eq!(first_tools, second_tools);
+        }
+    }
+
+    #[test]
+    fn a_run_stored_with_v11_goes_on_with_the_v12_text() {
+        // TU-R123: a run parked before the update resumes on an updated guest.
+        let record = |variant: &str| {
+            let mut harness = vam_spec::harness::profile("base").unwrap().harness();
+            harness.context.prompt_variant = variant.into();
+            harness.context.reminders = false;
+            let switches = harness.to_value().unwrap();
+            vam_spec::harness::json_to_struct(
+                &serde_json::json!({ "harness": { "switches": switches } }),
+            )
+        };
+        let tools = crate::primitives::builtin_tool_specs();
+        let ws = std::path::Path::new("/nonexistent-workspace");
+        let text = |variant: &str| {
+            build_agent_system_prompt(ws, record(variant).as_ref(), &tools, "", "").joined()
+        };
+        assert_eq!(text("v11"), text("v12"));
+        assert!(text("v11").contains("## When you can't do something"));
+        // Its other switches still count: reminders are off.
+        assert!(!text("v11").contains("INDEX.md"));
     }
 
     #[test]
@@ -5214,7 +5263,7 @@ mod prompt_tests {
         let ws = crate::primitives::workspace_root();
         let catalog = "- **Calculator** (`assistant-tools`): Math tools";
         let prompt = instruction::build_system_prompt(&ws, Some(&inputs), &tools, catalog, "");
-        assert!(prompt.contains("write_file"), "tool inventory preserved");
+        assert!(prompt.contains("write_file"), "rules for the run's tools");
         assert!(prompt.contains("Call load_skill before calculator."));
         assert!(prompt.contains("Math Helper"));
         assert!(prompt.contains("assistant-tools"));
@@ -5320,12 +5369,10 @@ mod prompt_tests {
         assert!(is_host_exec_tool("notion__create_page", &runtime, ""));
         assert!(!runtime.loaded_skill_ids().is_empty());
 
-        let inventory = instruction::format_tools_inventory(&tools);
-        assert!(inventory.contains("notion__create_page"));
-        assert!(
-            !inventory.contains("Create\n"),
-            "no description copy: {inventory}"
-        );
+        // Its name and description travel only in the tool definition.
+        let ws = std::path::Path::new("/nonexistent-workspace");
+        let prompt = instruction::build_system_prompt(ws, None, &tools, "", "");
+        assert!(!prompt.contains("notion__create_page"));
     }
 
     #[test]
@@ -5509,20 +5556,6 @@ mod prompt_tests {
     }
 
     #[test]
-    fn prompt_inventory_matches_filtered_tool_count() {
-        let candidates = crate::primitives::builtin_tool_specs();
-        let allowed = vec![
-            "read_file".to_string(),
-            "glob".to_string(),
-            "load_skill".to_string(),
-        ];
-        let filtered = filter_tools_by_advertised(candidates, &allowed);
-        let inventory = crate::instruction::format_tools_inventory(&filtered);
-        let lines: Vec<&str> = inventory.lines().filter(|l| !l.is_empty()).collect();
-        assert_eq!(lines.len(), filtered.len());
-    }
-
-    #[test]
     fn compact_tool_output_prefers_file_pointer() {
         let blob = format!("research dump\nnotes/research.md\n{}", "x".repeat(3000));
         let compacted = compact_tool_output(&blob);
@@ -5682,9 +5715,26 @@ mod prompt_tests {
             h.context.clearing.every_rounds as usize,
             crate::context_window::CLEAR_EVERY_ROUNDS
         );
-        assert_eq!(h.context.prompt_variant, "v11");
-        assert!(crate::instruction::DEFAULT_TEMPLATE.contains("template_version: 11"));
         assert!(h.context.reminders);
+    }
+
+    #[test]
+    fn the_variant_names_the_template_version() {
+        let version = crate::instruction::DEFAULT_TEMPLATE_VERSION;
+        assert_eq!(vam_spec::harness::PROMPT_VARIANT, format!("v{version}"));
+        assert_eq!(
+            crate::instruction::parse_template_version(crate::instruction::DEFAULT_TEMPLATE),
+            Some(version)
+        );
+        for profile in vam_spec::harness::PROFILES {
+            let variant = profile.harness().context.prompt_variant;
+            assert_eq!(
+                variant,
+                vam_spec::harness::PROMPT_VARIANT,
+                "{}",
+                profile.name
+            );
+        }
     }
 
     #[test]
