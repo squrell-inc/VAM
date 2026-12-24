@@ -3751,6 +3751,13 @@ pub fn is_tool_name(value: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
+/// The built-in that presses an app's buttons on a throwaway copy, in the guest (agent-apps UA3).
+pub const TRY_APP_TOOL: &str = "try_app";
+
+/// The tools a run must also be offered to get [`TRY_APP_TOOL`] (UA-R41): a test is a step
+/// before publishing, and it runs the app's own code.
+pub const TRY_APP_NEEDS: [&str; 2] = ["page_publish", "run"];
+
 /// Reserved tool names owned by the runtime builtin primitive set (M1).
 pub fn reserved_builtin_tool_names() -> &'static [&'static str] {
     &[
@@ -3765,6 +3772,7 @@ pub fn reserved_builtin_tool_names() -> &'static [&'static str] {
         "load_skill",
         "view_page",
         "find_tools",
+        TRY_APP_TOOL,
     ]
 }
 

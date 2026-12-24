@@ -139,6 +139,9 @@ mod tests {
         }
     }
 
+    /// Size of the test step that told agents to delete `data/app.db` (UA-R56).
+    const OLD_TEST_STEP_BYTES: usize = 377;
+
     #[test]
     fn vam_pages_app_example_passes_the_checks() {
         for part in [
@@ -153,6 +156,15 @@ mod tests {
         ] {
             assert!(APPS_MD.contains(part), "apps.md lacks {part}");
         }
+        // UA-R56: the test step works on a copy, and no step deletes an app's data.
+        let from = APPS_MD.find("\n2. ").expect("step 2");
+        let step = &APPS_MD[from..from + APPS_MD[from..].find("\n3. ").expect("step 3")];
+        for part in ["`try_app`", "`data: \"copy\"`", "`notPressed`", "`/tmp`", "`run`"] {
+            assert!(step.contains(part), "step 2 lacks {part}");
+        }
+        assert!(step.len() <= OLD_TEST_STEP_BYTES, "step 2: {} bytes", step.len());
+        assert!(!APPS_MD.contains("rm -"), "apps.md deletes files");
+        assert!(!APPS_MD.contains("remove the test data"));
         let manifest: serde_json::Value =
             serde_json::from_str(fence_after(APPS_MD, "`apps/todo/page.json`")).unwrap();
         let parsed = crate::app_manifest::validate(&manifest).expect("example page.json is valid");

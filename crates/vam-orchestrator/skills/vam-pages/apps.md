@@ -18,10 +18,10 @@ Steps:
 
 1. Write `page.json`, `handler.py`, `page.blocks` and a starting `data/snapshot.json` (for example
    an empty list and zero counts), using the example below.
-2. Test the handler with `run`, for example
-   `cd apps/todo && echo '{"v":1,"action":"add","input":{"title":"Test"},"callId":"t1","now":"2026-01-01T00:00:00Z"}' | python3 handler.py`.
-   Check that it prints `"ok": true` and the state you expect. Fix and run again until it does.
-   Then remove the test data (`rm -f apps/todo/data/app.db`) and rewrite the starting snapshot.
+2. Test on a copy with `try_app`: press every button with `data: "copy"`, and with `"empty"` too if
+   the app may start with no data. Fix what failed or is in `notPressed`, and test again before you
+   publish. No `try_app`? Copy the app folder to `/tmp` and test the handler there with `run`.
+   Neither tool? Tell the person that the app is untested.
 3. In your **next** step, call `page_publish` with `path: "apps/<name>/page.json"`, `kind: "app"`
    and a `title`. Fix any `manifest_invalid` or `page_refused` reply and publish again (three tries
    at most).
