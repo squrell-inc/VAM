@@ -240,7 +240,7 @@ One after another, each on the lane tip. A wave that fails twice stops and comes
 |---|---|---|---|---|---|---|---|
 | 0 | 1.1 | none (pending, red for the right reason) | Sonnet 5.5 low | 60 min | | L0 | [x] |
 | 1 | 1.2 1.3 1.4 | `a-shared-app-run-never-offers-always` | Sonnet 5.5 high: security boundary | 120 min | 0 | L1 | [x] |
-| 2 | 1.5 1.6 | unit tests only | Sonnet 5.5 high: security boundary across runs | 90 min | 1 | L2 | [ ] |
+| 2 | 1.5 1.6 | unit tests only | Sonnet 5.5 high: security boundary across runs | 90 min | 1 | L2 | [x] |
 | 3 | 1.7 1.8 1.9 | unit tests only | Sonnet 5.5 medium: adds a route and API field | 75 min | 2 | L3 | [ ] |
 | 4 | 1.10 1.11 | unit tests only | Sonnet 5.5 high: security boundary | 110 min | 3 | L4 | [ ] |
 | 5 | 1.12 1.13 | the other 10 new, 2 changed | Sonnet 5.5 high: security boundary, one-step save under races | 110 min | 4 | L5 | [ ] |
@@ -554,3 +554,4 @@ Default in each case: build as written here; no spec edit unless the owner wants
 | 2026-12-24 | AA4 | W1: card fields, agent text, Slack; 2 scenarios green, 4 still red for W2; 8,025 workspace tests pass; review: all met, one cut-order test added; 57 min |
 | 2026-12-24 | AA1 | W0: 11 scenarios pending, all red for the right reason; review found 5 gaps, all closed; 0 fix cycles |
 | 2026-12-24 | AA1 | W1: tables, firm rule for one chat, card reasons; 1 scenario green; 361 unit tests; spec review passed, 5 follow-ups go to W2; 1 fix cycle; 43 min |
+| 2026-12-24 | AA1 | W2: hand-offs, reports, jobs, schedules, main workspace, erase, skill web scan; no scenario due, 5 checked green; 458 unit tests; review found 7 points, all fixed; accepted: a mark that fails to save is lost if the node restarts before the next check |
