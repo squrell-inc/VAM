@@ -25,10 +25,10 @@ use std::sync::Arc;
 
 use rusqlite::{params, OptionalExtension};
 use thiserror::Error;
-use vam_storage::app_data_state::{saved_folder, SessionData};
 use vam_spec::v1::{
     CommitTurnRequest, CommitTurnResponse, ErrorStatus, TurnCommitState as WireState,
 };
+use vam_storage::app_data_state::{saved_folder, SessionData};
 
 use crate::error::OrchestratorError;
 use crate::run_checkpoint::bind_checkpoint_lease;
@@ -247,12 +247,10 @@ pub fn committer_for(
     store: &Arc<SqliteWorkflowStore>,
 ) -> Arc<dyn TurnCommitter> {
     match workspaces.backend() {
-        vam_storage::Drive9Backend::Directory => {
-            Arc::new(DirectoryTurnCommitter::new(
-                workspaces.clone(),
-                store.clone(),
-            ))
-        }
+        vam_storage::Drive9Backend::Directory => Arc::new(DirectoryTurnCommitter::new(
+            workspaces.clone(),
+            store.clone(),
+        )),
         vam_storage::Drive9Backend::Ext4Image => {
             Arc::new(ImageTurnCommitter::new(workspaces.clone(), store.clone()))
         }

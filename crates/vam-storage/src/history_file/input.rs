@@ -90,6 +90,7 @@ impl DataInput<'_> {
                     meter: &mut meter,
                     on_file,
                     found: false,
+                    replaced: false,
                     failed: None,
                 };
                 let walked = io.walk_image(image, limits, &mut visitor);
@@ -97,6 +98,9 @@ impl DataInput<'_> {
                     return Err(kind);
                 }
                 walked.map_err(|e| unreadable_image(&e))?;
+                if visitor.replaced {
+                    return Err(Kind::InputReplaced);
+                }
                 if !visitor.found {
                     return Err(Kind::InputMissing);
                 }
@@ -170,6 +174,7 @@ struct FromImage<'a, 'b> {
     meter: &'a mut Meter,
     on_file: &'a mut OnFile<'b>,
     found: bool,
+    replaced: bool,
     failed: Option<Kind>,
 }
 
@@ -198,9 +203,15 @@ impl ImageVisitor for FromImage<'_, '_> {
         entry: &ImageEntry,
         content: Option<&mut dyn Read>,
     ) -> Result<(), Drive9Error> {
+        let is_dir = entry.kind == ImageEntryKind::Dir;
         if entry.path == self.folder {
-            self.found = entry.kind == ImageEntryKind::Dir;
+            self.found = is_dir;
         }
+        let on_the_way = self
+            .folder
+            .strip_prefix(&entry.path)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
+        self.replaced |= on_the_way && !is_dir;
         let Some(path) = self.inside(&entry.path) else {
             return Ok(());
         };
@@ -244,7 +255,8 @@ fn open_dir(path: &Path) -> Result<OpenDir, Kind> {
     match OpenDir::open(path) {
         Ok(dir) => Ok(dir),
         Err(e) => Err(match e.raw_os_error() {
-            Some(libc::ENOENT | libc::ENOTDIR | libc::ELOOP) => Kind::InputMissing,
+            Some(libc::ENOENT) => Kind::InputMissing,
+            Some(libc::ENOTDIR | libc::ELOOP) => Kind::InputReplaced,
             code => Kind::unreadable("open the data folder", code),
         }),
     }

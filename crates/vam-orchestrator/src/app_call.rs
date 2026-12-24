@@ -36,6 +36,7 @@ use vam_storage::app_data_state::{read_session_data, SessionData};
 use crate::api::rate_limit::PerUserLimiter;
 use crate::app_manifest::{self, AppManifest};
 use crate::app_queue::{queues, Busy, Turn};
+use crate::data_sets::pressing::PressBlock;
 use crate::driver::{self, AppHandlerCallError};
 use crate::error::OrchestratorError;
 use crate::manager::SessionManager;
@@ -498,13 +499,91 @@ async fn admit(job: &CallJob, ctx: &CallContext) -> Reply {
             return refuse(&job.store, &ctx.call_id, app_busy(message));
         }
     };
+    if let Err(reply) = data_before_a_start(&job.store, ctx).await {
+        return refuse(&job.store, &ctx.call_id, reply);
+    }
     let target = match ensure_session(job, ctx).await {
         Ok(t) => t,
         Err(reply) => {
             return finish_capacity(&job.store, ctx, None, false, reply);
         }
     };
+    if let Err(reply) = data_in_the_session(&job.store, ctx, &target).await {
+        return refuse(&job.store, &ctx.call_id, reply);
+    }
     forward(job, ctx, &target).await
+}
+
+/// 503 `app_data_unavailable` with the reason (DS-R228), or 429 for a machine that an older VAM
+/// started (DS-R257). The handler has not run.
+fn data_blocked(block: PressBlock) -> Reply {
+    match block {
+        PressBlock::Unavailable(reason) => Reply::error(
+            503,
+            "Unavailable",
+            "app_data_unavailable",
+            "this app's data can't be used right now, so nothing was changed",
+        )
+        .with("reason", Value::String(reason.to_string())),
+        PressBlock::OldSession => app_busy("the app's machine is being updated, try again soon"),
+    }
+}
+
+/// The app's data folder, relative to the workspace.
+fn data_folder(ctx: &CallContext) -> Option<String> {
+    let folder = ctx.manifest.data_folder.as_deref()?;
+    Some(crate::data_sets::in_app(&ctx.page.path, folder))
+}
+
+/// Refuses a press on unreadable data before a machine is started for it.
+async fn data_before_a_start(
+    store: &Arc<SqliteWorkflowStore>,
+    ctx: &CallContext,
+) -> Result<(), Reply> {
+    if data_folder(ctx).is_none() {
+        return Ok(());
+    }
+    let set = store
+        .data_set_of_page(&ctx.page.page_id)
+        .map_err(|_| storage_unavailable())?;
+    let layout = crate::manager::drive9_layout();
+    let block = tokio::task::spawn_blocking(move || {
+        crate::data_sets::pressing::before_a_start(&layout, set.as_ref())
+    });
+    match block.await {
+        Ok(Ok(None)) => Ok(()),
+        Ok(Ok(Some(block))) => Err(data_blocked(block)),
+        _ => Err(storage_unavailable()),
+    }
+}
+
+/// Refuses a press whose app's data is not in the machine, or could not be kept.
+async fn data_in_the_session(
+    store: &Arc<SqliteWorkflowStore>,
+    ctx: &CallContext,
+    target: &Target,
+) -> Result<(), Reply> {
+    let folder = data_folder(ctx);
+    let (store, session_id) = (store.clone(), target.session_id.clone());
+    let (space_id, page_id) = (ctx.space_id.clone(), ctx.page.page_id.clone());
+    let block = tokio::task::spawn_blocking(move || {
+        let layout = crate::manager::drive9_layout();
+        let session = read_session_data(&layout, &session_id)
+            .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        crate::data_sets::pressing::into_a_session(
+            &store,
+            &layout,
+            &space_id,
+            &page_id,
+            folder.as_deref(),
+            &session,
+        )
+    });
+    match block.await {
+        Ok(Ok(None)) => Ok(()),
+        Ok(Ok(Some(block))) => Err(data_blocked(block)),
+        _ => Err(storage_unavailable()),
+    }
 }
 
 /// Ends the row of a call that never reached a handler for want of a machine.

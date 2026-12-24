@@ -215,7 +215,10 @@ pub(crate) fn newest_into(
 
 fn make_parent(target: &Path) -> Result<(), Reason> {
     if let Some(parent) = target.parent() {
-        DirBuilder::new().recursive(true).mode(0o700).create(parent)?;
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(parent)?;
     }
     Ok(())
 }

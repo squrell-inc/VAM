@@ -2356,12 +2356,12 @@ mod tests {
         let folders = [DATA.to_string(), "workspace/other".to_string()];
         m.snapshot_turn_data("s1", 1, &folders).unwrap();
         m.snapshot_turn_data("s1", 2, &folders).unwrap();
-        let copy = m.turn_data_dir("s1", 2);
+        let copy = m.layout().session_turn_data_dir("s1", 2);
         assert_eq!(fs::read(copy.join(DATA).join("db")).unwrap(), b"rows");
         assert!(fs::symlink_metadata(copy.join(DATA).join("link")).is_err());
         assert!(!copy.join("workspace/other").exists());
         assert_eq!(m.prune_turn_copies("s1", &[2]).unwrap(), 1);
-        assert!(copy.exists() && !m.turn_data_dir("s1", 1).exists());
+        assert!(copy.exists() && !m.layout().session_turn_data_dir("s1", 1).exists());
     }
 
     #[test]

@@ -43,9 +43,12 @@ pub enum HistoryErrorKind {
         version: Option<u64>,
         step: &'static str,
     },
-    /// The data folder is not there, or it or a folder above it is a link or not a folder.
+    /// The data folder, or one above it, is not there.
     #[error("the app's data folder is missing")]
     InputMissing,
+    /// A link or a file stands where the data folder, or one above it, should be.
+    #[error("the app's data folder is not a plain folder")]
+    InputReplaced,
     #[error("the app's data is larger than {limit} bytes")]
     OverBytes { limit: u64 },
     #[error("the app's data has more than {limit} entries")]

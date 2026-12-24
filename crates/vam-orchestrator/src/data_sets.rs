@@ -11,6 +11,8 @@
 //! Spec: `spec/features/data-sets/2-data-moves-in.md`.
 
 pub mod moving;
+pub mod pressing;
+pub mod publishing;
 pub mod saving;
 pub mod starting;
 
@@ -91,6 +93,8 @@ pub enum Reason {
     DiskFull,
     VersionMoved,
     FolderMissing,
+    /// A link or a file stands where the folder should be.
+    FolderReplaced,
     Damaged,
     NewerFormat,
     HistoryMissing,
@@ -111,7 +115,7 @@ impl Reason {
             Reason::ReadFailed => "read_failed",
             Reason::DiskFull => "disk_full",
             Reason::VersionMoved => "version_moved",
-            Reason::FolderMissing => "folder_missing",
+            Reason::FolderMissing | Reason::FolderReplaced => "folder_missing",
             Reason::Damaged => "damaged",
             Reason::NewerFormat => "newer_format",
             Reason::HistoryMissing => "history_missing",
@@ -140,6 +144,7 @@ impl From<&HistoryErrorKind> for Reason {
             K::GivenUp => Reason::Timeout,
             K::InputUnreadable { .. } => Reason::ReadFailed,
             K::InputMissing => Reason::FolderMissing,
+            K::InputReplaced => Reason::FolderReplaced,
             K::DiskFull { .. } => Reason::DiskFull,
             K::Moved { .. } => Reason::VersionMoved,
             K::Damaged { .. } | K::VersionGone { .. } => Reason::Damaged,

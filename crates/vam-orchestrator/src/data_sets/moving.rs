@@ -12,8 +12,9 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use vam_storage::{
-    valid_component, Cause, ChunkStore, DataInput, DataLimits, Drive9Layout, HeadLock, HistoryFile,
-    HistoryStore, ManifestFile, ManifestManager, MerkleManifest, VersionFacts,
+    valid_component, Cause, ChunkStore, DataInput, DataLimits, Drive9Layout, E2fsImageIo, HeadLock,
+    HistoryFile, HistoryStore, ImageLimits, ManifestFile, ManifestManager, MerkleManifest,
+    VersionFacts,
 };
 
 use super::{histories, now_ms, overlaps, page_folder, saved_folder, AppPage, Reason, State};
@@ -72,6 +73,17 @@ pub struct Moved {
     pub apps: Vec<Outcome>,
 }
 
+/// The files a new app's data is taken from at a publish.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TurnFiles {
+    /// A list of saved files.
+    Manifest(String),
+    /// A microVM turn commit's copy of the disk image.
+    Image(PathBuf),
+    /// The session has nothing saved.
+    Nothing,
+}
+
 /// Moves the data of a Space's apps. The caller holds the Space's write lock, and no machine works
 /// in the Space (DS-R205).
 pub struct Mover<'a> {
@@ -107,7 +119,7 @@ fn has_folder(head: &MerkleManifest, folder: &str) -> bool {
 }
 
 /// Whether the folder or a folder above it is a link: no data set then (DS-R215).
-fn through_link(head: &MerkleManifest, folder: &str) -> bool {
+pub(super) fn through_link(head: &MerkleManifest, folder: &str) -> bool {
     let folder = format!("{}/", saved_folder(folder));
     head.files
         .iter()
@@ -163,6 +175,7 @@ impl<'a> Mover<'a> {
     }
 
     fn move_space_locked(&self, space_id: &str) -> Result<Moved, Reason> {
+        self.finish_renames(space_id)?;
         self.finish_cuts(space_id)?;
         let mut moved = Moved::default();
         let mut taken: Vec<String> = self.folders(space_id)?;
@@ -209,6 +222,25 @@ impl<'a> Mover<'a> {
             });
         }
         Ok(moved)
+    }
+
+    /// A publish writes the new version first and the new folder into the register second. When it
+    /// was cut between the two, the row still has the old folder (DS-R246).
+    fn finish_renames(&self, space_id: &str) -> Result<(), Reason> {
+        let sets = self.store.data_sets_in_space(space_id)?;
+        for page in self.store.apps_in_space(space_id)? {
+            let Some(set) = sets.iter().find(|set| set.id == page.page_id) else {
+                continue;
+            };
+            let Ok(Some(folder)) = page_folder(self.layout, &page) else {
+                continue;
+            };
+            let mut others = sets.iter().filter(|other| other.id != set.id);
+            if folder != set.folder && !others.any(|other| overlaps(&other.folder, &folder)) {
+                self.store.set_data_set_folder(&set.id, &folder)?;
+            }
+        }
+        Ok(())
     }
 
     fn folders(&self, space_id: &str) -> Result<Vec<String>, Reason> {
@@ -263,7 +295,7 @@ impl<'a> Mover<'a> {
             let hash = head.as_ref().map(|(hash, _)| hash.clone());
             let empty = MerkleManifest::new(page.space_id.clone(), None);
             let list = head.as_ref().map_or(&empty, |(_, h)| h);
-            let ready = self.ready_history(page, folder, list)?;
+            let ready = self.ready_history(page, folder, list, Cause::MovedIn)?;
             // From here to the end no upload can change HEAD (DS-R207).
             let lock = self.manifests.lock_head(&page.space_id)?;
             if self.manifests.read_head(&page.space_id)? != hash {
@@ -299,6 +331,7 @@ impl<'a> Mover<'a> {
         page: &AppPage,
         folder: &str,
         head: &MerkleManifest,
+        cause: Cause,
     ) -> Result<Result<u64, Reason>, Reason> {
         let work = Work::new(self.layout, &page.page_id)?;
         (self.watch)(Step::Cleared);
@@ -319,7 +352,7 @@ impl<'a> Mover<'a> {
                 Err(reason) => return Err(reason),
             }
         }
-        self.create(page, folder, head, &work)?;
+        self.create(page, folder, head, cause, &work)?;
         Ok(Ok(1))
     }
 
@@ -348,23 +381,123 @@ impl<'a> Mover<'a> {
         })
     }
 
+    /// Gives an app that was just published its data set from the files it was published with
+    /// (DS-R243). HEAD still holds what the session started with; the start after this one takes
+    /// the folder out. The caller holds the Space's data lock. `None` when the folder is a link.
+    pub fn from_a_turn(
+        &self,
+        page: &AppPage,
+        folder: &str,
+        files: &TurnFiles,
+        known: bool,
+    ) -> Result<Option<Result<u64, Reason>>, Reason> {
+        if self
+            .folders(&page.space_id)?
+            .iter()
+            .any(|other| overlaps(other, folder))
+        {
+            return Err(Reason::Overlap);
+        }
+        let cause = match known {
+            true => Cause::MovedIn,
+            false => Cause::NewApp,
+        };
+        let ready = match files {
+            TurnFiles::Image(image) => {
+                match self.create_from_image(page, folder, image, cause) {
+                    Err(Reason::FolderReplaced) => return Ok(None),
+                    made => made?,
+                }
+                Ok(1)
+            }
+            TurnFiles::Manifest(_) | TurnFiles::Nothing => {
+                let list = match files {
+                    TurnFiles::Manifest(hash) => {
+                        self.manifests.get_manifest(&page.space_id, hash)?
+                    }
+                    _ => MerkleManifest::new(page.space_id.clone(), None),
+                };
+                if through_link(&list, folder) {
+                    return Ok(None);
+                }
+                self.ready_history(page, folder, &list, cause)?
+            }
+        };
+        let (state, reason) = match ready {
+            Ok(_) => (State::Safe, None),
+            Err(reason) => (State::Unreadable, Some(reason)),
+        };
+        // An upload looks at the register under the same lock (DS-R207).
+        let _lock = self.manifests.lock_head(&page.space_id)?;
+        self.store.add_data_set(page, folder, state, reason)?;
+        Ok(Some(ready))
+    }
+
+    fn create_from_image(
+        &self,
+        page: &AppPage,
+        folder: &str,
+        image: &Path,
+        cause: Cause,
+    ) -> Result<(), Reason> {
+        let io = E2fsImageIo::new();
+        let input = DataInput::Image {
+            io: &io,
+            image,
+            limits: &ImageLimits::from_env(),
+            folder: &saved_folder(folder),
+        };
+        let create = |input: &DataInput<'_>, cause| {
+            let facts = first_version(page, cause);
+            self.histories
+                .create(
+                    &page.page_id,
+                    input,
+                    &NO_LIMITS,
+                    &facts,
+                    super::HISTORY_WAIT,
+                )
+                .map_err(Reason::from)
+        };
+        match create(&input, cause) {
+            Err(Reason::FolderMissing) => create(&DataInput::Empty, Cause::NewApp)?,
+            made => made?,
+        };
+        Ok(())
+    }
+
+    /// Writes the files a saved list has in `folder` under `to`, in place of what is there.
+    pub fn copy_folder(
+        &self,
+        space_id: &str,
+        manifest: &str,
+        folder: &str,
+        to: &Path,
+    ) -> Result<(), Reason> {
+        let list = self.manifests.get_manifest(space_id, manifest)?;
+        make_dir(to)?;
+        let target = to.join(saved_folder(folder));
+        match fs::remove_dir_all(&target) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        }
+        for (rel, file) in folder_files(&list, folder) {
+            self.copy_file(file, &target.join(rel))?;
+        }
+        Ok(())
+    }
+
     /// Steps 2 to 4.
     fn create(
         &self,
         page: &AppPage,
         folder: &str,
         head: &MerkleManifest,
+        cause: Cause,
         work: &Work,
     ) -> Result<(), Reason> {
         let files = folder_files(head, folder);
         let workspace = work.path.join("copy");
-        let facts = |cause| VersionFacts {
-            at_ms: now_ms(),
-            cause,
-            who: "vam".to_string(),
-            press: None,
-            app_version: Some(page.version.to_string()),
-        };
         let (input, facts) = if has_folder(head, folder) {
             let target = workspace.join(folder);
             make_dir(&target)?;
@@ -375,9 +508,9 @@ impl<'a> Mover<'a> {
                 workspace: &workspace,
                 folder,
             };
-            (input, facts(Cause::MovedIn))
+            (input, first_version(page, cause))
         } else {
-            (DataInput::Empty, facts(Cause::NewApp))
+            (DataInput::Empty, first_version(page, Cause::NewApp))
         };
         (self.watch)(Step::Copied);
         // The limits bind presses only (DS-R239).
@@ -457,6 +590,16 @@ impl<'a> Mover<'a> {
             }
         }
         Ok(true)
+    }
+}
+
+fn first_version(page: &AppPage, cause: Cause) -> VersionFacts {
+    VersionFacts {
+        at_ms: now_ms(),
+        cause,
+        who: "vam".to_string(),
+        press: None,
+        app_version: Some(page.version.to_string()),
     }
 }
 

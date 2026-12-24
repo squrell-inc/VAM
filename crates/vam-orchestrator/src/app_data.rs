@@ -670,7 +670,10 @@ pub(crate) async fn handle_app_data_commit(
     };
     let failed = |reason: Reason| {
         end(CheckpointOutcome::NotDurable(NotDurable::Failed(reason)));
-        refusal(13, format!("app_data_checkpoint_failed: {}", reason.as_str()))
+        refusal(
+            13,
+            format!("app_data_checkpoint_failed: {}", reason.as_str()),
+        )
     };
     let Ok(space_id) = store.session_workspace_id(session_id) else {
         return failed(Reason::StorageFailed);
@@ -782,7 +785,10 @@ pub(crate) async fn handle_app_data_commit(
         Reason::Timeout => 4,
         _ => 13,
     };
-    refusal(code, format!("app_data_checkpoint_failed: {}", reason.as_str()))
+    refusal(
+        code,
+        format!("app_data_checkpoint_failed: {}", reason.as_str()),
+    )
 }
 
 /// Saves the folders one after the other under one shared limit. Blocking.

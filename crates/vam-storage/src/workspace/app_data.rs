@@ -305,21 +305,13 @@ impl WorkspaceManager {
         } else {
             let workspace = match from {
                 DataFrom::Live => self.layout.session_dir(session_id).join("materialized"),
-                DataFrom::Turn(round) => self.turn_data_dir(session_id, round),
+                DataFrom::Turn(round) => self.layout.session_turn_data_dir(session_id, round),
             };
             body(&DataInput::Folder {
                 workspace: &workspace,
                 folder,
             })
         }
-    }
-
-    /// Where the directory backend keeps the data folders of a turn commit, whose manifest does
-    /// not hold them. Host only, and pruned with the turn copies of the image backend.
-    pub fn turn_data_dir(&self, session_id: &str, round: u32) -> PathBuf {
-        self.layout
-            .session_turns_dir(session_id)
-            .join(format!("{round}.data"))
     }
 
     /// Whether the app data of a turn commit can be read ([`DataFrom::Turn`]).
@@ -329,7 +321,10 @@ impl WorkspaceManager {
                 .layout
                 .session_turn_image_path(session_id, round)
                 .is_file(),
-            Drive9Backend::Directory => self.turn_data_dir(session_id, round).is_dir(),
+            Drive9Backend::Directory => self
+                .layout
+                .session_turn_data_dir(session_id, round)
+                .is_dir(),
         }
     }
 
@@ -346,7 +341,7 @@ impl WorkspaceManager {
         }
         self.with_session_lock(session_id, || {
             let tree = self.layout.session_dir(session_id).join("materialized");
-            let copy = self.turn_data_dir(session_id, round);
+            let copy = self.layout.session_turn_data_dir(session_id, round);
             let turns = self.layout.session_turns_dir(session_id);
             io_at(fs::create_dir_all(&turns), "turn_data.create", &turns)?;
             let private = fs::Permissions::from_mode(0o700);

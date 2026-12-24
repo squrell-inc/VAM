@@ -100,6 +100,13 @@ impl Drive9Layout {
         self.session_dir(session_id).join("drive9.ext4")
     }
 
+    /// Where the directory backend keeps the data folders of a turn commit, whose manifest does
+    /// not hold them. Host only, and pruned with the turn copies of the image backend.
+    pub fn session_turn_data_dir(&self, session_id: &str, round: u32) -> PathBuf {
+        self.session_turns_dir(session_id)
+            .join(format!("{round}.data"))
+    }
+
     /// Private copies of the session image, one per turn commit
     /// (`<round>.ext4`). Next to the live image, never inside a jail.
     pub fn session_turns_dir(&self, session_id: &str) -> PathBuf {

@@ -68,7 +68,7 @@ impl EndSaves {
     pub fn files_must_stay(&self) -> bool {
         self.not_saved
             .iter()
-            .any(|(_, reason)| *reason != Reason::FolderMissing)
+            .any(|(_, reason)| !matches!(reason, Reason::FolderMissing | Reason::FolderReplaced))
     }
 }
 
@@ -292,7 +292,9 @@ impl DataSession<'_> {
     }
 
     fn kept(&self, set: &HeldSet) -> Option<Kept> {
-        let mut history = histories(self.wm.layout()).open(&set.id, HISTORY_WAIT).ok()?;
+        let mut history = histories(self.wm.layout())
+            .open(&set.id, HISTORY_WAIT)
+            .ok()?;
         let newest = history.newest().ok()?;
         Some(Kept {
             folder: saved_folder(&set.folder),

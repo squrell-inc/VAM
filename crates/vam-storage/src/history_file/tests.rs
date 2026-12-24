@@ -838,8 +838,12 @@ fn a_missing_data_folder_never_becomes_an_empty_version() {
     for (what, break_it) in cases {
         let ws = workspace(&files(&[("a", b"2")]));
         break_it(ws.path(), real.path());
+        let kind = match what {
+            "missing" | "all missing" => HistoryErrorKind::InputMissing,
+            _ => HistoryErrorKind::InputReplaced,
+        };
         let e = h.save(&folder(&ws), &LIMITS, &facts(T0 + 1)).unwrap_err();
-        assert_eq!(e.kind, HistoryErrorKind::InputMissing, "{what}");
+        assert_eq!(e.kind, kind, "{what}");
         if has_mke2fs() {
             let out = tempdir().unwrap();
             let image = out.path().join("disk.ext4");
@@ -852,7 +856,7 @@ fn a_missing_data_folder_never_becomes_an_empty_version() {
                 folder: FOLDER,
             };
             let e = h.save(&input, &LIMITS, &facts(T0 + 1)).unwrap_err();
-            assert_eq!(e.kind, HistoryErrorKind::InputMissing, "{what}, image");
+            assert_eq!(e.kind, kind, "{what}, image");
         }
     }
     for odd in ["", "/", "apps/", "../x", "apps/../x", ".vam", ".vam/data"] {

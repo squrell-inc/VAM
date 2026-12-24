@@ -27,11 +27,15 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use vam_page::{CleanOptions, CleanPage, FileSource, IssueKind, PageIssue, ReadError};
+use vam_storage::app_data_state::LastSave;
 use vam_storage::{
     chunk_bytes, normalize_workspace_file_path, ChunkStore, Drive9Layout, ManifestFile,
     ManifestManager, MerkleManifest,
 };
 
+use crate::data_sets::moving::{Mover, TurnFiles};
+use crate::data_sets::publishing::TurnData;
+use crate::data_sets::starting::report_moves;
 use crate::page_clean::{guarded, CHECK_BUDGET, CHECK_FAILED};
 use crate::pages::{NewVersion, Published, MAX_PAGES_PER_SPACE};
 use crate::session::ToolCatalogEntry;
@@ -268,6 +272,8 @@ fn normalize_entry_path(raw: &str) -> Result<String, PublishError> {
 struct CommitFiles {
     store: ChunkStore,
     manifest: Arc<MerkleManifest>,
+    /// The commit's app data, which its list leaves out (DS-R248).
+    data: TurnData,
     read: Arc<Mutex<HashMap<String, Vec<u8>>>>,
 }
 
@@ -277,7 +283,10 @@ impl FileSource for CommitFiles {
             return Err(ReadError::Missing);
         };
         let Some(file) = self.manifest.files.iter().find(|f| f.path == full) else {
-            return Err(ReadError::Missing);
+            return match self.data.read(&full, max_bytes as u64) {
+                Ok(bytes) => bytes.ok_or(ReadError::Missing),
+                Err(bytes) => Err(ReadError::TooLarge { bytes }),
+            };
         };
         if file.size_bytes > max_bytes as u64 {
             return Err(ReadError::TooLarge {
@@ -491,6 +500,15 @@ struct AppOut {
     /// Paths relative to the app folder, bytes.
     pinned: Vec<(String, Vec<u8>)>,
     warnings: Vec<Value>,
+    data: Option<DataFolder>,
+}
+
+/// The data folder of a version that is about to be published.
+struct DataFolder {
+    /// Relative to the workspace.
+    folder: String,
+    /// Whether the commit's list has a file in it.
+    has_files: bool,
 }
 
 fn manifest_error(e: crate::app_manifest::ManifestError) -> PublishError {
@@ -542,8 +560,14 @@ fn check_app(entry: &str, files: &dyn PageFiles) -> Result<AppOut, PublishError>
 
     // The files to pin (AP-R6); every one counts against the version caps.
     let skip_dir = manifest.data_folder.as_ref().map(|d| format!("{d}/"));
-    let chosen: Vec<(String, u64)> = files
-        .list(&root)
+    let listed = files.list(&root);
+    let data = manifest.data_folder.as_ref().map(|folder| DataFolder {
+        folder: format!("{root}{folder}"),
+        has_files: listed
+            .iter()
+            .any(|(rel, _)| skip_dir.as_deref().is_some_and(|d| rel.starts_with(d))),
+    });
+    let chosen: Vec<(String, u64)> = listed
         .into_iter()
         .filter(|(rel, _)| {
             !rel.is_empty()
@@ -657,14 +681,20 @@ fn check_app(entry: &str, files: &dyn PageFiles) -> Result<AppOut, PublishError>
     Ok(AppOut {
         pinned: out,
         warnings,
+        data,
     })
 }
 
 /// An app version stores its pinned files as they are (no `index.html`); each counts as an asset
 /// against lane 2's caps (PG-R12).
 fn prepare_app(read: Read<AppOut>) -> Prepared {
-    let AppOut { pinned, warnings } = read.value;
+    let AppOut {
+        pinned,
+        warnings,
+        data,
+    } = read.value;
     Prepared {
+        data,
         asset_count: pinned.len(),
         asset_bytes: pinned.iter().map(|(_, b)| b.len()).sum(),
         clean_report: serde_json::to_string(&warnings).unwrap_or_else(|_| "[]".into()),
@@ -793,6 +823,17 @@ pub fn publish_copy(
             clean_report: "[]",
         })
         .map_err(|_| failed("the page could not be recorded", String::new()))
+        .inspect(|_| {
+            // Its own empty history (DS-R247). What fails here is made at the first start.
+            match Mover::new(store, layout).move_space(req.space_id) {
+                Ok(moved) => report_moves(store, None, &moved.apps),
+                Err(reason) => tracing::warn!(
+                    space = req.space_id,
+                    reason = reason.as_str(),
+                    "the data set of a copied app was not made"
+                ),
+            }
+        })
 }
 
 /// `(data folder prefix with a trailing slash, snapshot path)` named by the pinned `page.json`.
@@ -922,6 +963,14 @@ pub async fn run(
         None => Source::Manifest {
             space_id: ctx.space_id.clone(),
             hash: commit.manifest_hash.clone(),
+            data: TurnData::new(
+                store,
+                &layout,
+                &ctx.space_id,
+                &commit.session_id,
+                commit.round,
+            )
+            .map_err(|_| typed("page_not_saved: the saved files could not be read"))?,
         },
     };
     let prepared = if args.kind == "card" {
@@ -946,6 +995,9 @@ pub async fn run(
     let known = store
         .page_exists(&ctx.space_id, &args.path)
         .map_err(|_| recorded())?;
+    if let Some(data) = &prepared.data {
+        check_data_folder(store, &layout, &ctx.space_id, &args.path, data)?;
+    }
     if !known
         && store
             .count_pages_in_space(&ctx.space_id)
@@ -994,6 +1046,18 @@ pub async fn run(
         })
         .map_err(|_| typed("page_not_saved: the page could not be recorded"))?;
 
+    if prepared.data.is_some() {
+        settle_data(
+            store,
+            &layout,
+            &ctx.space_id,
+            session_id,
+            run_id,
+            &published.page_id,
+            known,
+        );
+    }
+
     // A card refresh run that publishes the pin's page settles the pin (DB-R29).
     if let Err(e) = store.mark_pin_refreshed(run_id, &published.page_id) {
         tracing::warn!("pins: {run_id}: refresh not settled: {e}");
@@ -1028,10 +1092,94 @@ pub async fn run(
     .to_string())
 }
 
+/// Refuses a data folder that would mix up two apps' data, or leave this app's behind (DS-R204,
+/// DS-R246). An agent's background copy has no data sets.
+fn check_data_folder(
+    store: &SqliteWorkflowStore,
+    layout: &Drive9Layout,
+    space_id: &str,
+    path: &str,
+    data: &DataFolder,
+) -> Result<(), PublishError> {
+    let unread = |_| typed("page_not_saved: the page could not be recorded");
+    let apps = store.apps_in_space(space_id).map_err(unread)?;
+    let page = apps.iter().find(|page| page.path == path);
+    let refusal = crate::data_sets::publishing::check_folder(
+        store,
+        layout,
+        space_id,
+        page.map(|page| page.page_id.as_str()),
+        &data.folder,
+        data.has_files,
+    )
+    .map_err(unread)?;
+    match refusal {
+        Some(refusal) => Err(invalid_at("/dataFolder", refusal.text())),
+        None => Ok(()),
+    }
+}
+
+/// The data set of the app that was just published. A failure is an event on the run and never
+/// one of the publish.
+fn settle_data(
+    store: &SqliteWorkflowStore,
+    layout: &Drive9Layout,
+    space_id: &str,
+    session_id: &str,
+    run_id: &str,
+    page_id: &str,
+    known: bool,
+) {
+    // Only this session's own commit: another session's is older than the files this one began
+    // with, which are HEAD.
+    let commit = store
+        .newest_complete_turn_commit_for_space(space_id)
+        .ok()
+        .flatten()
+        .filter(|commit| commit.session_id == session_id);
+    let files = match &commit {
+        Some(commit) => match crate::turn_commit::parse_image_token(&commit.manifest_hash) {
+            Some(round) => TurnFiles::Image(layout.session_turn_image_path(session_id, round)),
+            None => TurnFiles::Manifest(commit.manifest_hash.clone()),
+        },
+        None => ManifestManager::new(layout.clone(), ChunkStore::new(layout.clone()))
+            .read_head(space_id)
+            .ok()
+            .flatten()
+            .map_or(TurnFiles::Nothing, TurnFiles::Manifest),
+    };
+    let settle = || {
+        crate::data_sets::publishing::Published {
+            store,
+            layout,
+            space_id,
+            session_id,
+            run_id,
+            page_id,
+            known,
+            files,
+            at: commit.map(|commit| LastSave {
+                run: commit.run_id,
+                round: commit.round,
+            }),
+        }
+        .settle()
+    };
+    let runtime = tokio::runtime::Handle::current().runtime_flavor();
+    match runtime {
+        tokio::runtime::RuntimeFlavor::CurrentThread => settle(),
+        _ => tokio::task::block_in_place(settle),
+    }
+}
+
 /// Where a page's files come from.
 enum Source {
     /// A turn commit's manifest of chunks (process backend).
-    Manifest { space_id: String, hash: String },
+    Manifest {
+        space_id: String,
+        hash: String,
+        data: TurnData,
+    },
     /// A microVM turn commit's private image copy.
     Image(PathBuf),
 }
@@ -1104,9 +1252,11 @@ async fn read_with<T: Send + 'static>(
     job: Job<T>,
 ) -> Result<Read<T>, PublishError> {
     match source {
-        Source::Manifest { space_id, hash } => {
-            read_from_manifest(layout, &space_id, &hash, entry, job).await
-        }
+        Source::Manifest {
+            space_id,
+            hash,
+            data,
+        } => read_from_manifest(layout, &space_id, &hash, data, entry, job).await,
         Source::Image(image) => read_from_image(image, entry, job).await,
     }
 }
@@ -1126,6 +1276,7 @@ async fn read_from_manifest<T: Send + 'static>(
     layout: &Drive9Layout,
     space_id: &str,
     manifest_hash: &str,
+    data: TurnData,
     entry: &str,
     job: Job<T>,
 ) -> Result<Read<T>, PublishError> {
@@ -1153,6 +1304,7 @@ async fn read_from_manifest<T: Send + 'static>(
     let files = CommitFiles {
         store: ChunkStore::new(layout.clone()),
         manifest: Arc::new(manifest),
+        data,
         read: read.clone(),
     };
     let value = run_job(job, files).await?;
@@ -1479,6 +1631,8 @@ struct Prepared {
     asset_count: usize,
     asset_bytes: usize,
     clean_report: String,
+    /// Only for an app that names one.
+    data: Option<DataFolder>,
 }
 
 fn file_of(read: &HashMap<String, Vec<u8>>, path: &str) -> Result<Vec<u8>, PublishError> {
@@ -1506,6 +1660,7 @@ fn prepare_blocks(read: Read<BlocksOut>) -> Result<Prepared, PublishError> {
         asset_count: out.assets.len(),
         asset_bytes,
         clean_report: out.report.to_string(),
+        data: None,
     })
 }
 
@@ -1537,6 +1692,7 @@ fn prepare_document(read: Read<CleanPage>, entry: &str) -> Result<Prepared, Publ
         asset_bytes,
         clean_report: serde_json::to_string(&page.warnings).unwrap_or_else(|_| "[]".into()),
         files: stored,
+        data: None,
     })
 }
 
