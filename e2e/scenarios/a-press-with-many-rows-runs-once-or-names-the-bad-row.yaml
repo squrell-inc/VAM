@@ -1,0 +1,85 @@
+# Proves: UA-R9, UA-R10, UA-R11
+id: a-press-with-many-rows-runs-once-or-names-the-bad-row
+title: A press with many rows runs once with all of them, or names the bad row and changes nothing
+description: >
+  The owner presses an action that takes a list. Three rows with a bad amount in the third answer 400 input_invalid with field rows and a message naming row 3 and amount. Then three good rows, one with 5.0 for a whole number, answer 200: the data holds exactly those three, and the app's logic got 5 and 450, not 5.0 and 450.0.
+tags: [chat, apps]
+needs: process
+given:
+  - org-admin
+  - agent-that-builds-apps
+when:
+  - chat: "e2e-step:write-manifest Write the manifest"
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:write-blocks Write the page", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:write-handler Write the handler", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish-app Publish the app", thread: continue }
+  - expect: { run: succeeded }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, remember: { field: pages.0.pageId, as: pg }, fields: { pages.0.kind: app, pages.0.title: Expenses } }
+then:
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 400, idempotencyKey: r-bad, body: {"action": "add_many", "input": {"rows": [{"item": "Taxi", "amount": 450}, {"item": "Tea", "amount": 20}, {"item": "Lunch", "amount": "lots"}]}}, fields: { errorCode: input_invalid, field: rows, message: "row 3, amount: must be a number" } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: r-good, body: {"action": "add_many", "input": {"rows": [{"item": "Taxi", "amount": 450.0, "days": 5.0}, {"item": "Tea", "amount": "20"}, {"item": "Lunch", "amount": 12.5}]}}, fields: { status: ok, state.count: 3, state.items.0.item: Taxi, state.items.2.amount: 12.5, state.raw: { contains: '{"amount": 450, "days": 5, "item": "Taxi"}, {"amount": 20, "item": "Tea"}' } } }
+guards:
+  - vam:crates/vam-orchestrator/src/page_publish.rs
+  - vam:crates/vam-spec/src/app_manifest.rs
+  - vam:crates/vam-spec/src/app_input.rs
+  - vam:crates/vam-orchestrator/src/app_call.rs
+  - vam:crates/vam-orchestrator/src/api/page_calls.rs
+mock:
+  - when: { step: write-manifest, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/expenses/page.json
+          content: |
+            {
+              "v": 1,
+              "format": "blocks/1",
+              "page": "page.blocks",
+              "handler": { "command": ["python3", "handler.py"], "timeoutSecs": 10 },
+              "actions": {
+                "add": {"askFirst": false, "input": {"item": {"type": "string", "required": true}, "amount": {"type": "number"}}},
+                "add_many": {"description": "Adds many rows", "askFirst": false, "input": {"rows": {"type": "list", "required": true, "maxItems": 50, "fields": {"item": {"type": "string", "required": true}, "amount": {"type": "number", "required": true}, "days": {"type": "integer"}}}}}
+              },
+              "snapshot": "snapshot.json",
+              "schema": { "type": "object", "properties": {"items": {"type": "array", "items": {"type": "object", "properties": {"item": {"type": "string"}, "amount": {"type": "number"}}}}, "count": {"type": "integer"}, "raw": {"type": "string"}} }
+            }
+  - when: { step: write-blocks, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/expenses/page.blocks
+          content: |
+            root = Page("Expenses", [Form("add", [Input("item", "Item", required: true), Number("amount", "Amount")]), Table(data.items, [Col("Item", item.item), Col("Amount", number(item.amount))])])
+  - when: { step: write-handler, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/expenses/handler.py
+          content: |
+            import json, sys
+
+            req = json.load(sys.stdin)
+            try:
+                state = json.load(open("snapshot.json"))
+            except Exception:
+                state = {"items": [], "count": 0}
+            given = req["input"]
+            state["items"] += given["rows"] if req["action"] == "add_many" else [given]
+            state["count"] = len(state["items"])
+            # The input as text, so a whole number that kept its fraction would show.
+            state["raw"] = json.dumps(given, sort_keys=True)
+            print(json.dumps({"ok": True, "result": {"message": "Added"}, "state": state}))
+  - when: { step: publish-app, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/expenses/page.json, kind: app, title: Expenses } } }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+status: pending
+expectFail: { step: when.8, class: product }
