@@ -3,7 +3,9 @@
 //! This is a security boundary: a wrong "allow" runs a tool without asking. A saved choice answers
 //! only a plain ask, one that comes from the agent's own rule or default and nothing else, in a run
 //! whose words were checked. It skips none of the checks that follow the policy, and whatever
-//! cannot be told asks. A card offers "Always" under the same conditions.
+//! cannot be told asks. A card offers "Always" under the same conditions. A "this run" choice
+//! answers under them too, for one run only. The owner's own draft run uses this-run choices and
+//! never "Always" ones.
 
 use rusqlite::{params, Connection, OptionalExtension};
 use vam_security::{
@@ -24,8 +26,31 @@ const CARD_REFRESH_LOCKED_REASON: &str = "a card refresh asks every time";
 const ATTACHED_POLICY_LOCKED_REASON: &str = "an attached policy asks every time";
 const QUESTION_LOCKED_REASON: &str = "a question is asked each time";
 const PROPOSAL_LOCKED_REASON: &str = "a proposed change is decided each time";
+/// A draft card that is once only with no other reason to show.
+pub(crate) const DRAFT_ONCE_ONLY_REASON: &str = "approvals are once only";
 
-/// What the policy's ask of a call on a released version rests on.
+/// The kinds of run in which choices may be used.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum RunKind {
+    Released,
+    /// The agent owner's own draft run.
+    OwnDraft,
+}
+
+/// The kind of run the tool's session row says; `None` uses no choice. Another person's draft
+/// run, an old-format agent and a skill's, connection's or organization's demand have a reason
+/// of their own.
+pub(crate) fn run_kind(always_offered: bool, locked_reason: &str) -> Option<RunKind> {
+    if locked_reason == RELEASED_LOCKED_REASON {
+        Some(RunKind::Released)
+    } else if always_offered && locked_reason.is_empty() {
+        Some(RunKind::OwnDraft)
+    } else {
+        None
+    }
+}
+
+/// What the policy's ask of a call rests on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Ask {
     /// Only the agent's own rule or default: a saved choice may answer it.
@@ -54,9 +79,9 @@ pub(crate) fn ask_kind(
     if row.target.is_empty() {
         return Ask::Other;
     }
-    // Set at session start: a released version, and no organization or source demand. A draft
-    // run's row says something else.
-    if row.locked_reason != RELEASED_LOCKED_REASON {
+    // Set at session start: a released version or the owner's own draft run, and no organization
+    // or source demand.
+    if run_kind(row.always_offered, &row.locked_reason).is_none() {
         return Ask::Other;
     }
     let is = |tool: &str| entry.tool_name == tool || entry.entrypoint == tool;
@@ -120,9 +145,9 @@ pub(crate) struct Chosen {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Unread;
 
-/// The saved choice that answers this call, if one may. `Ok(None)` means the call is decided as
-/// if there were no choices, which for a plain ask with no grant is a card. Takes the store's
-/// connection.
+/// The saved or this-run choice that answers this call, if one may. A saved one is decided
+/// first. `Ok(None)` means the call is decided as if there were no choices, which for a plain ask
+/// with no grant is a card. Takes the store's connection.
 pub(crate) fn consult(
     store: &SqliteWorkflowStore,
     session_id: &str,
@@ -131,6 +156,9 @@ pub(crate) fn consult(
     ask: Ask,
 ) -> Result<Option<Chosen>, Unread> {
     let (Ask::Plain, Some(row), Some(lease)) = (ask, row, lease) else {
+        return Ok(None);
+    };
+    let Some(kind) = run_kind(row.always_offered, &row.locked_reason) else {
         return Ok(None);
     };
     // A call with no attempt could not be asked about either. A page button's call is not judged
@@ -143,9 +171,11 @@ pub(crate) fn consult(
     let clear = match check_session(store, session_id) {
         Verdict::Clear(clear) => clear,
         // Choices are not used here, but an earlier "Allow once" does not answer past a saved
-        // "Always deny": the person is asked.
+        // "Always deny": the person is asked. Draft runs never read one.
         Verdict::Paused(_) | Verdict::CouldNotCheck(_) => {
-            return if deny_may_stand(store, session_id, &row.target, None) {
+            return if kind == RunKind::Released
+                && deny_may_stand(store, session_id, &row.target, None)
+            {
                 Err(Unread)
             } else {
                 Ok(None)
@@ -158,13 +188,22 @@ pub(crate) fn consult(
         Ok(_) => return Ok(None),
         Err(_) => return Err(Unread),
     }
-    match store.saved_choice(&clear, &row.target) {
-        Ok(choice) => Ok(choice.map(|(decision, id)| Chosen { decision, id })),
-        Err(err) => {
-            tracing::warn!(session_id, "saved choice not read, so the call asks: {err}");
-            Err(Unread)
+    let unread = |err: OrchestratorError| {
+        tracing::warn!(session_id, "tool choice not read, so the call asks: {err}");
+        Unread
+    };
+    let chosen = |(decision, id)| Chosen { decision, id };
+    if kind == RunKind::Released {
+        if let Some(saved) = store.saved_choice(&clear, &row.target).map_err(unread)? {
+            return Ok(Some(chosen(saved)));
         }
     }
+    // The choice of the session's own run. A lease that names another run may only ask.
+    if lease.run_id.as_ref().map(|run| run.urn.as_str()) != Some(clear.run_id()) {
+        return Ok(None);
+    }
+    let run = store.run_choice(&clear, &row.target).map_err(unread)?;
+    Ok(run.map(chosen))
 }
 
 /// Whether a saved "Always deny" of `target`, other than the choice `made_over`, may stand for

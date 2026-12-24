@@ -1075,18 +1075,25 @@ impl SqliteWorkflowStore {
                 "a playbook step with values from tool output is confirmed each time".to_string()
             };
         }
-        // A released card offers "Always" for a plain ask in the owner's own words, and otherwise
-        // says why it asks every time, when there is more to say than that.
-        if stamp.locked_reason == crate::session_targets::RELEASED_LOCKED_REASON {
+        // A card of a released run or of the owner's own draft run offers "Always" for a plain
+        // ask in the owner's own words, and otherwise says why it asks every time. A released
+        // card keeps its text when there is no more to say than that.
+        let kind = crate::choice_use::run_kind(stamp.always_offered, &stamp.locked_reason);
+        if let Some(kind) = kind {
             if !stamp.target.is_empty()
                 && crate::choice_use::offers_always(ask, &key.step_id, &whose, homeless)
             {
                 stamp.always_offered = true;
                 stamp.locked_reason = String::new();
-            } else if let Some(reason) =
-                crate::choice_use::locked_reason(ask, &key.step_id, &whose, homeless)
-            {
-                stamp.locked_reason = reason.to_string();
+            } else {
+                stamp.always_offered = false;
+                if let Some(reason) =
+                    crate::choice_use::locked_reason(ask, &key.step_id, &whose, homeless)
+                {
+                    stamp.locked_reason = reason.to_string();
+                } else if kind == crate::choice_use::RunKind::OwnDraft {
+                    stamp.locked_reason = crate::choice_use::DRAFT_ONCE_ONLY_REASON.to_string();
+                }
             }
         }
         let state: String = transaction.query_row(
@@ -6121,7 +6128,11 @@ mod tests {
         store
             .record_session_tool_targets(
                 "sess-test",
-                &[row("mcp:mcp.atlassian.com/create_issue", true, "")],
+                &[row(
+                    "mcp:mcp.atlassian.com/create_issue",
+                    false,
+                    "jira requires approval",
+                )],
             )
             .expect("rows");
 
@@ -6164,8 +6175,8 @@ mod tests {
         let listed = store.list_published_approvals().expect("list");
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].target, "mcp:mcp.atlassian.com/create_issue");
-        assert!(listed[0].always_offered);
-        assert_eq!(listed[0].locked_reason, "");
+        assert!(!listed[0].always_offered);
+        assert_eq!(listed[0].locked_reason, "jira requires approval");
         let fetched = store
             .get_approval(&listed[0].request_id)
             .expect("get approval");
@@ -7533,6 +7544,156 @@ mod tests {
                 .as_deref(),
             Some("EXPIRED")
         );
+    }
+
+    /// A this-run choice of `run_id`, and two rows that its end must leave.
+    fn seed_run_choices(store: &SqliteWorkflowStore, run_id: &str) {
+        let connection = store.connection.lock().expect("lock");
+        connection
+            .execute("DELETE FROM tool_choices", [])
+            .expect("clear");
+        for (id, run) in [("own", run_id), ("always", ""), ("other", "run-other")] {
+            connection
+                .execute(
+                    "INSERT INTO tool_choices \
+                     (choice_id, space_id, run_id, target, decision, created_at, approval_id) \
+                     VALUES (?1, 'sp', ?2, 'builtin:write_file', 'allow', 0, 'a')",
+                    params![id, run],
+                )
+                .expect("choice");
+        }
+    }
+
+    fn run_choices_left(store: &SqliteWorkflowStore) -> String {
+        let connection = store.connection.lock().expect("lock");
+        connection
+            .query_row(
+                "SELECT group_concat(choice_id) FROM \
+                 (SELECT choice_id FROM tool_choices ORDER BY choice_id)",
+                [],
+                |row| row.get(0),
+            )
+            .expect("choices")
+    }
+
+    /// The run is in `state`, so its writer was reached, and only its own choice is gone.
+    #[track_caller]
+    fn assert_run_choices_ended(store: &SqliteWorkflowStore, run_id: &str, state: &str) {
+        assert_eq!(store.get_run_state(run_id).expect("run"), state);
+        assert_eq!(run_choices_left(store), "always,other", "{state}");
+    }
+
+    #[test]
+    fn every_way_a_run_ends_deletes_its_choices() {
+        const ALL: &str = "always,other,own";
+
+        // `update_run_state`, for each end state; a pause or a resume is no end.
+        for end in crate::receipt::TERMINAL_STATES {
+            let (store, run_id) = fresh("choices-state");
+            seed_run_choices(&store, &run_id);
+            for live in ["RUNNING", "PAUSED", "RUNNING"] {
+                store.update_run_state(&run_id, live).expect("state");
+                assert_eq!(run_choices_left(&store), ALL, "{live}");
+            }
+            store.update_run_state(&run_id, end).expect("end");
+            assert_run_choices_ended(&store, &run_id, end);
+        }
+
+        // The result of a run.
+        let (store, run_id) = fresh("choices-result");
+        seed_run_choices(&store, &run_id);
+        store
+            .complete_run_with_result_now(&run_id, "SUCCEEDED", "{}")
+            .expect("complete");
+        assert_run_choices_ended(&store, &run_id, "SUCCEEDED");
+
+        // A tool card nobody answered.
+        let store = SqliteWorkflowStore::in_memory().expect("store");
+        let run = resource("run", "choices-card");
+        store.create_run(&run).expect("run");
+        let lease = lease_for_run("choices-card");
+        store.issue_lease(&lease).expect("lease");
+        let key = attempt_key(&lease).expect("key");
+        store
+            .connection
+            .lock()
+            .expect("lock")
+            .execute(
+                "INSERT INTO approvals (
+                    request_id, run_id, step_id, attempt_id, checkpoint_digest,
+                    continuation_generation, session_id, published, expires_at
+                 ) VALUES ('urn:vam:hitl:local.vam.dev/acme/old', ?1, ?2, ?3, 'abc', 0,
+                    'sess-old', 1, 1)",
+                params![key.run_id, key.step_id, key.attempt_id],
+            )
+            .expect("expired approval");
+        seed_run_choices(&store, &run.urn);
+        store.expire_stale_approvals().expect("expire");
+        assert_run_choices_ended(&store, &run.urn, "FAILED");
+
+        // A gate with no `on_timeout`.
+        let (store, run_id) = fresh("choices-gate-expire");
+        store
+            .init_playbook_run(&run_id, &pin(), &spec(vec![branch_gate("approve", &[])]))
+            .expect("init");
+        age_approval(&store, &gate_request(&run_id, "approve"));
+        seed_run_choices(&store, &run_id);
+        store.expire_stale_approvals().expect("expire");
+        assert_run_choices_ended(&store, &run_id, "EXPIRED");
+
+        // A gate whose `on_timeout` ends the playbook, both ways.
+        for (terminal, state) in [
+            (OutcomeTerminal::Succeeded, "SUCCEEDED"),
+            (OutcomeTerminal::Failed, "FAILED"),
+        ] {
+            let (store, run_id) = fresh("choices-gate-timeout");
+            let mut gate = gate_step("approve", &[]);
+            gate.options = vec![open("approved"), labeled("over", terminal)];
+            gate.on_timeout = "over".to_string();
+            store
+                .init_playbook_run(&run_id, &pin(), &spec(vec![gate]))
+                .expect("init");
+            age_approval(&store, &gate_request(&run_id, "approve"));
+            seed_run_choices(&store, &run_id);
+            store.apply_gate_timeouts().expect("timeout");
+            assert_run_choices_ended(&store, &run_id, state);
+        }
+
+        // Over the active time budget.
+        let store = SqliteWorkflowStore::in_memory().expect("store");
+        let run_id = "urn:vam:run:local.vam.dev/acme/choices-budget";
+        store
+            .persist_run_spec(
+                run_id,
+                r#"{"maxDuration":"30s"}"#,
+                None,
+                "urn:vam:agent:test",
+                None,
+                "User::\"tester\"",
+            )
+            .expect("spec");
+        store.begin_active_segment(run_id, 1_000).expect("segment");
+        seed_run_choices(&store, run_id);
+        store.expire_over_active_budget(1_050).expect("expire");
+        assert_run_choices_ended(&store, run_id, "FAILED");
+
+        // `ended_at` is set already, so `runs_ended_at` skips the run.
+        let (store, run_id) = fresh("choices-ended-at");
+        store.update_run_state(&run_id, "RUNNING").expect("running");
+        store
+            .connection
+            .lock()
+            .expect("lock")
+            .execute("UPDATE runs SET ended_at = 5 WHERE run_id = ?1", [&run_id])
+            .expect("ended_at");
+        seed_run_choices(&store, &run_id);
+        store.update_run_state(&run_id, "FAILED").expect("end");
+        assert_run_choices_ended(&store, &run_id, "FAILED");
+
+        // A run that ends again.
+        seed_run_choices(&store, &run_id);
+        store.update_run_state(&run_id, "CANCELLED").expect("again");
+        assert_run_choices_ended(&store, &run_id, "CANCELLED");
     }
 
     #[test]

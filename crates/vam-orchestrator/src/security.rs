@@ -7389,6 +7389,7 @@ pub(crate) mod permissions_mode_tests {
             store.run_policy_mode(SESSION).unwrap().as_deref(),
             Some("permissions")
         );
+        screen_in_own_chat(&store);
         let ctx = context(&store);
 
         assert_eq!(
