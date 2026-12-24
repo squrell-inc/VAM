@@ -77,20 +77,20 @@ Guards to run beside them: `gate-decided-finishes-the-run`, `decision-on-a-warm-
 
 | Item | Scope | Requirements | Tests |
 |---|---|---|---|
-| RN-3.1 | Runner: step `thread-context: { fail: true \| false }` (a marker file in the node's state) and `absent: true` on `thread-records`. vamd: `stage_context` fails while the marker is there, only under the `process-guest` feature | none (test seam) | `vam-e2e` unit tests; a default build has no marker check |
-| RN-3.2 | The three scenarios, `pending`, each red at the step above | R51 to R54, R56, R60 | the three scenarios |
-| RN-3.3 | One typed load error (`too large` or `other`, with its cause) and one helper that writes the event once, logs the cause and gives the result JSON | R52, R53, R55 | `a_failed_load_is_one_event_and_keeps_the_cause_out_of_the_result`, `a_past_over_the_size_guard_asks_for_a_new_thread` |
-| RN-3.4 | New run and restart from the beginning end with it, before `task_start` | R51, R58, R59 | `a_failed_prepare_ends_the_run_with_the_load_result`, `a_restart_from_the_beginning_stops_when_the_past_cannot_load`, the two R59 tests unchanged |
-| RN-3.5 | Every resume ends with it; damaged log with no suspend and no older checkpoint ends; intact log goes on | R56, R57 | `a_failed_resume_load_ends_the_run_for_every_decision`, `a_resume_without_a_suspend_record_goes_on_as_today`, the legacy checkpoint test |
-| RN-3.6 | A gate resume with no older checkpoint gets the log's context | R60 | the gate scenario; a gate beside an undecided tool call (its open call is closed, nothing is hidden). The last lines of the legacy checkpoint test ("a gate decision is left alone", on a run that has a log) change on purpose |
-| RN-3.7 | `event-catalog.md` row; scenarios `active`; spec `Status: met` | all | `cargo run -p vam-e2e -- check` |
+| RN-3.1 [x] | Runner: step `thread-context: { fail: true \| false }` (a marker file in the node's state) and `absent: true` on `thread-records`. vamd: `stage_context` fails while the marker is there, only under the `process-guest` feature | none (test seam) | `vam-e2e` unit tests; a default build has no marker check |
+| RN-3.2 [x] | The three scenarios, `pending`, each red at the step above | R51 to R54, R56, R60 | the three scenarios |
+| RN-3.3 [x] | One typed load error (`too large` or `other`, with its cause) and one helper that writes the event once, logs the cause and gives the result JSON | R52, R53, R55 | `a_failed_load_is_one_event_and_keeps_the_cause_out_of_the_result`, `a_past_over_the_size_guard_asks_for_a_new_thread` |
+| RN-3.4 [x] | New run and restart from the beginning end with it, before `task_start` | R51, R58, R59 | `a_failed_prepare_ends_the_run_with_the_load_result`, `a_restart_from_the_beginning_stops_when_the_past_cannot_load`, the two R59 tests unchanged |
+| RN-3.5 [x] | Every resume ends with it; damaged log with no suspend and no older checkpoint ends; intact log goes on | R56, R57 | `a_failed_resume_load_ends_the_run_for_every_decision`, `a_resume_without_a_suspend_record_goes_on_as_today`, the legacy checkpoint test |
+| RN-3.6 [x] | A gate resume with no older checkpoint gets the log's context | R60 | the gate scenario; a gate beside an undecided tool call (its open call is closed, nothing is hidden). The last lines of the legacy checkpoint test ("a gate decision is left alone", on a run that has a log) change on purpose |
+| RN-3.7 [x] | `event-catalog.md` row; scenarios `active`; spec `Status: met` | all | `cargo run -p vam-e2e -- check` |
 
 #### Waves (one PR into the lane, one commit per wave)
 
 | Wave | Items | Turns green | Model | Budget | Depends on | Status |
 |---|---|---|---|---|---|---|
-| W0 | RN-3.1, RN-3.2 | none (red, right reason) | Sonnet low | 40 min | the owner's OK | [ ] |
-| W1 | RN-3.3 to RN-3.7 | all three | Sonnet medium: changes how runs end and resume | 90 min | W0 | [ ] |
+| W0 | RN-3.1, RN-3.2 | none (red, right reason) | Sonnet low | 40 min | the owner's OK | [x] |
+| W1 | RN-3.3 to RN-3.7 | all three | Sonnet medium: changes how runs end and resume | 90 min | W0 | [x] |
 
 Then a read-only spec review, Sonnet medium. At most two fix cycles. No CI (locked decision 5): the session runs
 `cargo fmt`, clippy for both feature sets, the `vam-orchestrator` and `vam-e2e` unit tests, and the scenarios above.
@@ -109,3 +109,4 @@ RN1 works on the same branch in other functions; whoever merges second takes in 
 | Date | Phase | What landed |
 |---|---|---|
 | 2026-12-24 | RN3 | Tracker opened, breakdown drafted, gate finding confirmed by a trial run |
+| 2026-12-24 | RN3 | W0 (`3855369`) and W1: a run stops when its past cannot be loaded, and a gate decision keeps it; three scenarios `active`, RN-R51 to R60 `met` |

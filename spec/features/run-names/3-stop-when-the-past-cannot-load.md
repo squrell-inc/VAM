@@ -69,33 +69,33 @@ end the run `FAILED` before it hands the task to the guest and before it writes 
 request is made.
 Proves: a-run-stops-when-its-past-cannot-be-loaded; Unproven for a failed prepare, read or build (unit test:
 api::thread_start_tests::a_failed_prepare_ends_the_run_with_the_load_result)
-Status: pending
+Status: met
 
 **RN-R52** WHEN a run ends under RN-R51, RN-R56 or RN-R58 THE SYSTEM SHALL store the result `error` as exactly "Could not load
 this conversation. Nothing was lost, please try again." with `reason: thread_context_unavailable`, except where
 RN-R55 applies.
 Proves: a-run-stops-when-its-past-cannot-be-loaded, an-approved-action-does-not-run-when-the-past-cannot-be-loaded
-Status: pending
+Status: met
 
 **RN-R53** WHEN a run ends under RN-R51, RN-R56 or RN-R58 THE SYSTEM SHALL append the existing event
 `vam.v1.thread.context_unavailable` once with the technical cause in `error`, log that cause on the node, and not
 put it in the run's result.
 Proves: a-run-stops-when-its-past-cannot-be-loaded; Unproven for "once" and "not in the result" (unit
 test: api::thread_start_tests::a_failed_load_is_one_event_and_keeps_the_cause_out_of_the_result)
-Status: pending
+Status: met
 
 **RN-R54** WHEN a run ended under RN-R51, RN-R56 or RN-R58 and a later message in the same thread finds the past
 loadable THE SYSTEM SHALL give that run the whole conversation as it was before the failure; ending the failed run
 SHALL add no message, rollback or compaction record to the log.
 Proves: a-run-stops-when-its-past-cannot-be-loaded, an-approved-action-does-not-run-when-the-past-cannot-be-loaded
-Status: pending
+Status: met
 
 **RN-R55** **[P1]** WHEN the past can't be loaded because it is over the context size guard
 (`ContextError::TooLarge`) THE SYSTEM SHALL end the run under RN-R51, RN-R56 or RN-R58 with `error` exactly "This conversation is too
 long to continue. Nothing was lost, please start a new thread." and the same `reason`.
 Proves: Unproven (unit test: api::thread_start_tests::a_past_over_the_size_guard_asks_for_a_new_thread; 16 MiB of history is too
 slow for a scenario)
-Status: pending
+Status: met
 
 **RN-R56** **[P2]** WHEN a run parked for an approval, a question or a gate is resumed by any decision and its past can't be
 loaded, or its log is damaged and shows no `suspend` record of that run and there is no older checkpoint, THE SYSTEM
@@ -103,32 +103,32 @@ SHALL end the run `FAILED` without handing anything to the guest, so an approved
 down the way a failed resume does today.
 Proves: an-approved-action-does-not-run-when-the-past-cannot-be-loaded; Unproven for a denial, an answer, a gate and a
 damaged log (unit test: api::thread_start_tests::a_failed_resume_load_ends_the_run_for_every_decision)
-Status: pending
+Status: met
 
 **RN-R57** WHEN a run parked for an approval or a question is resumed, and its log reads intact and holds no `suspend`
 record of that run, or the run's older checkpoint is at least as new as that record, THE SYSTEM SHALL resume as today.
 Proves: Unproven (existing unit test, must stay green: api::thread_start_tests::
 a_run_parked_before_the_switch_keeps_its_legacy_checkpoint_until_a_newer_suspend; new unit test:
 api::thread_start_tests::a_resume_without_a_suspend_record_goes_on_as_today)
-Status: pending
+Status: met
 
 **RN-R58** WHEN a run is picked up after a crash, its log reads intact and shows that the model had decided nothing,
 and the past then can't be loaded, THE SYSTEM SHALL end the run `FAILED` before it hands the task to the new guest.
 Proves: Unproven (unit test: api::resume_run::tests::a_restart_from_the_beginning_stops_when_the_past_cannot_load; a
 scenario would depend on killing the guest before its first request is logged)
-Status: pending
+Status: met
 
 **RN-R59** WHEN a thread has no earlier turns, or only an old timeline and no log messages, and preparing it succeeds
 THE SYSTEM SHALL start the run as today.
 Proves: Unproven (existing unit tests, must stay green: api::thread_start_tests::a_thread_with_no_history_starts_fresh,
 api::thread_start_tests::a_timeline_only_thread_replays_once_and_names_its_runs)
-Status: pending
+Status: met
 
 **RN-R60** **[P3]** WHEN a run parked at a playbook gate is resumed by a decision or by the gate's timeout, and holds no older
 checkpoint, THE SYSTEM SHALL give the guest the thread's past from the log, including what the run did before the gate,
 followed by the gate's decision, and SHALL NOT hide any earlier turn.
 Proves: a-gate-decision-keeps-the-earlier-conversation
-Status: pending
+Status: met
 
 ## Scenarios
 

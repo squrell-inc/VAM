@@ -260,14 +260,15 @@ pub fn with_crash(
 }
 
 /// The latest `suspend` record `run_id` wrote on this thread (after rollbacks),
-/// as the host serves it back to the resuming guest.
+/// as the host serves it back to the resuming guest, with the integrity of the
+/// log it was read from (a damaged log may have lost the record).
 pub fn latest_suspend(
     materialized: &Path,
     thread: &str,
     run_id: &str,
-) -> Result<Option<SuspendResume>, ContextError> {
+) -> Result<(Option<SuspendResume>, Integrity), ContextError> {
     let store = TreeThreadStore::new(materialized);
-    let (records, _) = read_all_records(&store, thread)
+    let (records, integrity) = read_all_records(&store, thread)
         .map_err(|e| ContextError::Source(format!("thread log unreadable: {e}")))?;
     let included = vam_storage::thread_log::records_without_rollbacks(&records, MAIN_LANE);
     for record in included.into_iter().rev() {
@@ -286,7 +287,7 @@ pub fn latest_suspend(
         let unanswered: Vec<String> = parse("unanswered")
             .and_then(|v| serde_json::from_value(v).ok())
             .unwrap_or_default();
-        return Ok(Some(SuspendResume {
+        let suspend = SuspendResume {
             lifecycle_generation: body
                 .get("lifecycle_generation")
                 .and_then(serde_json::Value::as_i64)
@@ -294,9 +295,10 @@ pub fn latest_suspend(
             pending,
             unanswered,
             state,
-        }));
+        };
+        return Ok((Some(suspend), integrity));
     }
-    Ok(None)
+    Ok((None, integrity))
 }
 
 pub fn valid_digest(digest: &str) -> bool {

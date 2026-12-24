@@ -43,5 +43,4 @@ mock:
     reply: { text: You gave me teal-lantern }
   - when: { step: ask }
     reply: { text: I see no earlier message }
-status: pending
-expectFail: { step: when.6, class: product }
+status: active

@@ -1136,8 +1136,6 @@ impl Engine {
         }
     }
 
-    /// Cancels the scenario's runs and ends their sessions. Catalog entries stay: their names are
-    /// run-unique and the vamd is throwaway.
     /// Where a `process-guest` node looks for the test-only load failure
     /// (`vam-orchestrator`, `stage_context`).
     fn thread_context_marker(&self) -> Option<std::path::PathBuf> {
@@ -1154,6 +1152,8 @@ impl Engine {
         set_marker(&path, fail).map_err(|e| env(format!("{}: {e}", path.display())))
     }
 
+    /// Cancels the scenario's runs and ends their sessions. Catalog entries stay: their names are
+    /// run-unique and the vamd is throwaway.
     fn cleanup_inner(&mut self) {
         // First: the node is shared, so the next scenario must load its threads again.
         if let Some(path) = self.thread_context_marker() {

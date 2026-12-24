@@ -37,5 +37,4 @@ mock:
     reply: { text: prepared-before-the-gate }
   - when: { step: run }
     reply: { toolCall: { name: step_complete, args: { step_id: prepare, outcome: done } } }
-status: pending
-expectFail: { step: then.0, class: product }
+status: active
