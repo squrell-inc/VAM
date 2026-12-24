@@ -30,6 +30,7 @@ use vam_doc::DocError;
 use vam_spec::app_input::check_input;
 use vam_spec::app_manifest::{self, AppManifest};
 use vam_spec::app_output::{clip_chars, read_answer, HandlerAnswer, MAX_MESSAGE_CHARS};
+use vam_spec::app_press::{handler_stdin, PressedBy};
 use vam_spec::v1::{RunAppHandlerRequest, RunAppHandlerResponse};
 
 use crate::app_handler::{run_app_handler_with, AppHandlerError, HandlerSetup};
@@ -521,16 +522,10 @@ impl Test<'_> {
 
     fn stdin(&self, number: usize, button: &str, input: &Map<String, Value>) -> Vec<u8> {
         let call_id = format!("try_{}_{}", self.copy.id, number + 1);
-        serde_json::json!({
-            "v": 1,
-            "action": button,
-            "input": input,
-            "callId": call_id,
-            "now": now_rfc3339(),
-            "by": {"kind": "agent", "name": self.setting.agent_name},
-        })
-        .to_string()
-        .into_bytes()
+        let by = PressedBy::Agent {
+            name: self.setting.agent_name.to_string(),
+        };
+        handler_stdin(&call_id, button, input, &by, &now_rfc3339())
     }
 }
 

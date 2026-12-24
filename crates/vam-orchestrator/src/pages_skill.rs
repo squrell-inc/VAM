@@ -204,6 +204,55 @@ mod tests {
                 .unwrap_or_else(|issues| panic!("{data} is not drawn: {issues:?}"));
         }
         assert!(APPS_MD.contains("`page.json` `actions` or `effects`"));
+
+        // UA-R14: both actions are marked and described, and the example publishes with no warning.
+        let app = crate::app_manifest::validate(&manifest).unwrap();
+        for name in &app.actions {
+            let action = &manifest["actions"][name];
+            assert!(action["askFirst"].is_boolean(), "{name}");
+            assert!(action["description"].is_string(), "{name}");
+        }
+        let checked = vam_spec::blocks::check(program, Some(&manifest), None, &opts).unwrap();
+        crate::app_manifest::check_publish_rules(&app, &checked.asking_actions)
+            .expect("the example passes the publish rules");
+        assert!(crate::app_manifest::risky_name_warnings(&app).is_empty());
+        assert!(checked.warnings.is_empty(), "{:?}", checked.warnings);
+        let words = APPS_MD.split_whitespace().collect::<Vec<_>>().join(" ");
+        for sentence in [
+            "Every entry in `actions` needs `askFirst`",
+            "- `true` when the press deletes, sends, pays, approves, can't be undone or reaches other people, or when the page asks \"Are you sure?\"",
+            "- `false` for the rest.",
+            "Read `warnings` in the answer",
+            "which buttons you may press freely and which ask them first",
+            // UA-R15
+            "\"by\": {\"kind\": \"person\", \"name\": \"Ana\"}}` (`by`: who pressed; `kind` is `person` or `agent`)",
+            "Save all rows or none",
+            "Only an agent can send rows",
+        ] {
+            assert!(words.contains(sentence), "apps.md lacks: {sentence}");
+        }
+    }
+
+    /// UA-R15.
+    #[test]
+    fn the_list_example_passes_the_checks() {
+        let mut manifest: serde_json::Value =
+            serde_json::from_str(fence_after(APPS_MD, "`apps/todo/page.json`")).unwrap();
+        let example: serde_json::Value =
+            serde_json::from_str(fence_after(APPS_MD, "## Many rows in one press")).unwrap();
+        manifest["actions"]["add_many"] = example["add_many"].clone();
+        let app = crate::app_manifest::validate(&manifest).expect("the list example is valid");
+        let program = fence_after(APPS_MD, "`apps/todo/page.blocks`");
+        let opts = vam_spec::blocks::CheckOptions::new(vam_spec::blocks::Kind::App);
+        let checked = vam_spec::blocks::check(program, Some(&manifest), None, &opts).unwrap();
+        assert!(checked.warnings.is_empty(), "{:?}", checked.warnings);
+        crate::app_manifest::check_publish_rules(&app, &checked.asking_actions).unwrap();
+        let rows = serde_json::json!({ "rows": [{ "title": "a" }, { "title": "b" }] });
+        crate::page_calls::check_input(
+            manifest.pointer("/actions/add_many/input"),
+            rows.as_object().unwrap(),
+        )
+        .expect("rows pass the example's own check");
     }
 
     struct NoFiles;

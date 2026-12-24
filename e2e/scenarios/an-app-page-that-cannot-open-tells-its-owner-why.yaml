@@ -44,7 +44,7 @@ mock:
               "format": "blocks/1",
               "page": "page.blocks",
               "handler": { "command": ["python3", "handler.py"], "timeoutSecs": 10 },
-              "actions": { "add": { "input": { "by": { "type": "integer", "required": true, "min": 0, "max": 1000 } } } },
+              "actions": { "add": { "askFirst": false, "input": { "by": { "type": "integer", "required": true, "min": 0, "max": 1000 } } } },
               "snapshot": "snapshot.json"
             }
   - when: { step: write-blocks, stepStart: true }

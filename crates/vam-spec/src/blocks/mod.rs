@@ -88,6 +88,9 @@ pub struct Checked {
     pub schema: Option<Value>,
     /// Action names the program uses, in first-use order.
     pub actions: Vec<String>,
+    /// The ones the page asks the person about: a `Form` or `Button` that uses the action, a row
+    /// button included, has a `confirm` or the tone "danger".
+    pub asking_actions: Vec<String>,
     /// Never blocking; at most [`MAX_ISSUES`].
     pub warnings: Vec<Issue>,
     /// How many warnings were left out of `warnings`.
@@ -187,6 +190,7 @@ pub(crate) fn check_with_schema(
     );
     ck.run();
     let used = ck.used_actions.clone();
+    let asking = std::mem::take(&mut ck.asking_actions);
     issues.extend(std::mem::take(&mut ck.issues));
     if schema.is_none() {
         match opts.kind {
@@ -216,6 +220,7 @@ pub(crate) fn check_with_schema(
         kind: opts.kind,
         schema,
         actions: used,
+        asking_actions: asking,
         warnings: issues,
         warnings_omitted: omitted,
         catalog_digest: catalog_digest(),

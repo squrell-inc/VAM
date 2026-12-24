@@ -21,7 +21,7 @@ when:
   - expect: { run: succeeded }
 then:
   - expect: { thread: { role: tool, contains: "{\"button\":\"add\",\"result\":\"worked\",\"message\":\"Added\"}" } }
-  - expect: { thread: { role: tool, contains: "{\"button\":\"real\",\"result\":\"worked\",\"message\":\"Real data refused:  } }
+  - expect: { thread: { role: tool, contains: "{\"button\":\"real\",\"result\":\"worked\",\"message\":\"Real data refused: " } }
   - expect: { thread: { role: tool, contains: "\"state\":{\"count\":2}" } }
   - expect: { receipt: { fields: { receipt.appCalls: { absent: true } } } }
   - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: r2, body: {"action": "add", "input": {"by": "1"}}, fields: { status: ok, state.count: 2 } }

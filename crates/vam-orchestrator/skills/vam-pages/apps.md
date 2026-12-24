@@ -7,7 +7,8 @@ An app is one folder, for example `apps/todo/`, with four parts:
   data folder and the snapshot.
 - `handler.py`: a short Python 3 program (standard library only; `sqlite3` is there). It runs
   once per button press, in the app folder, with **no internet**. It reads one JSON object on
-  stdin: `{"v": 1, "action": "add", "input": {...}, "callId": "...", "now": "<ISO time>"}`. It
+  stdin: `{"v": 1, "action": "add", "input": {...}, "callId": "...", "now": "<ISO time>",
+  "by": {"kind": "person", "name": "Ana"}}` (`by`: who pressed; `kind` is `person` or `agent`). It
   prints one JSON object on stdout: `{"ok": true, "result": {"message": "Added"}, "state": {...}}`
   or `{"ok": false, "error": {"code": "...", "message": "..."}}`, and exits 0. `state` is the whole
   page data; it becomes the snapshot. Keep the data in a SQLite file in the data folder.
@@ -24,12 +25,21 @@ Steps:
    Neither tool? Tell the person that the app is untested.
 3. In your **next** step, call `page_publish` with `path: "apps/<name>/page.json"`, `kind: "app"`
    and a `title`. Fix any `manifest_invalid` or `page_refused` reply and publish again (three tries
-   at most).
-4. Reply in one line: the app is ready to open and use, and they can press **Pin** to keep it.
+   at most). Read `warnings` in the answer and fix what is right.
+4. Reply in one or two lines: the app is ready, they can press **Pin** to keep it, and which buttons
+   you may press freely and which ask them first.
 
 Only the person who owns the app can press its buttons. Every action the page uses must be in
 `page.json` `actions` or `effects`, with each field it sends listed in `input` or `values` with the
 right type (`string`, `number`, `integer`, `boolean`, `date`).
+
+Every entry in `actions` needs `askFirst`: may an agent press it without asking the person?
+
+- `true` when the press deletes, sends, pays, approves, can't be undone or reaches other people, or
+  when the page asks "Are you sure?" (`confirm`, or tone `danger`).
+- `false` for the rest.
+
+`description` says in one line what the button does.
 
 ## Example: to-do app
 
@@ -41,8 +51,10 @@ right type (`string`, `number`, `integer`, `boolean`, `date`).
   "page": "page.blocks",
   "handler": { "command": ["python3", "handler.py"], "timeoutSecs": 10 },
   "actions": {
-    "add": { "input": { "title": { "type": "string", "required": true, "maxLength": 200 } } },
-    "done": { "input": { "id": { "type": "integer", "required": true } } }
+    "add": { "description": "Adds one to-do", "askFirst": false,
+      "input": { "title": { "type": "string", "required": true, "maxLength": 200 } } },
+    "done": { "description": "Marks a to-do as done", "askFirst": false,
+      "input": { "id": { "type": "integer", "required": true } } }
   },
   "snapshot": "data/snapshot.json",
   "dataFolder": "data",
@@ -92,6 +104,17 @@ list = Table(data.todos, [
 ```
 
 `apps/todo/data/snapshot.json`: `{"todos": [], "open_count": 0}`
+
+## Many rows in one press (`list`)
+
+```json
+{ "add_many": { "description": "Adds many to-dos", "askFirst": false, "input": {
+  "rows": { "type": "list", "required": true, "maxItems": 200, "fields": {
+    "title": { "type": "string", "required": true, "maxLength": 200 } } } } } }
+```
+
+`handler.py` gets `inp["rows"]`, a list of objects. Save all rows or none: one commit at the end.
+Only an agent can send rows, so no `Form` or `Button` uses this action.
 
 ## Buttons that call a connected tool (`effects`)
 

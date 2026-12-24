@@ -5,6 +5,7 @@ pub mod v1 {
 pub mod app_input;
 pub mod app_manifest;
 pub mod app_output;
+pub mod app_press;
 pub mod apt_index;
 pub mod args_digest;
 #[cfg(feature = "blocks")]

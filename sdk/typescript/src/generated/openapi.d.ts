@@ -1808,7 +1808,7 @@ export interface paths {
                         "application/json": components["schemas"]["AppCallResult"];
                     };
                 };
-                /** @description `idempotency_key_missing`, `idempotency_key_invalid`, or `input_invalid` (with `field`; also a body that is not an action). */
+                /** @description `idempotency_key_missing`, `idempotency_key_invalid`, or `input_invalid` (with `field`; also a body that is not an action). For a bad row of a `list`, `field` is the list and `message` names the row and its value: `row 3, amount: must be a number`. */
                 400: {
                     headers: {
                         [name: string]: unknown;
@@ -16434,7 +16434,7 @@ export interface components {
         AppCallRequest: {
             /** @description An action named in the pinned `page.json`. */
             action: string;
-            /** @description The action's fields. Strings are converted to the manifest's number, integer and boolean types before the check. */
+            /** @description The action's fields. Strings are converted to the manifest's number, integer and boolean types before the check, and a number with no fraction is taken as a whole number (`5.0` is `5`). A field of type `list` takes an array of rows, each an object of plain values. */
             input?: {
                 [key: string]: unknown;
             };
@@ -16468,7 +16468,7 @@ export interface components {
             };
         };
         OutsideActionStartRequest: {
-            /** @description The values the manifest entry declares. Nothing else from the page reaches the tool. */
+            /** @description The values the manifest entry declares. A number with no fraction is taken as a whole number (`5.0` is `5`). Nothing else from the page reaches the tool. */
             values?: {
                 [key: string]: unknown;
             };
