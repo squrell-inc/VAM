@@ -329,6 +329,7 @@ mod trial_tests {
                     thread: Some(
                         json!({ "records": [{ "role": "user", "content": format!("hello {n}") }] }),
                     ),
+                    ..Default::default()
                 }],
                 refusal: None,
                 vamd_log: String::new(),

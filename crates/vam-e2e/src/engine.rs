@@ -3886,15 +3886,23 @@ impl Engine {
                 }
                 if !ws.is_empty() && !th.is_empty() {
                     // As the run's own identity: a member's space is not the bootstrap key's.
-                    let r = self.api.get_as(
-                        key.as_deref(),
-                        &format!(
-                            "/v1/workspaces/{}/threads/{}/messages?view=all&limit=500",
-                            seg(&ws),
-                            seg(&th)
-                        ),
-                    );
-                    extra.thread = r.ok().filter(|r| r.ok()).map(|r| r.json());
+                    extra.thread = all_pages(|after| {
+                        let r = self.api.get_as(
+                            key.as_deref(),
+                            &format!(
+                                "/v1/workspaces/{}/threads/{}/messages?view=all&limit=500&after={after}",
+                                seg(&ws),
+                                seg(&th)
+                            ),
+                        );
+                        r.ok().filter(|r| r.ok()).map(|r| r.json())
+                    });
+                }
+                if self.ctx.runs[i].state == "RUN_STATE_PAUSED" {
+                    extra.parked_on = self
+                        .listed_approvals(&run_id, key.as_deref())
+                        .map(|a| approval_kinds(&a))
+                        .unwrap_or_default();
                 }
             }
             out.push(extra);
@@ -3907,6 +3915,30 @@ impl Engine {
     pub fn guest_logs(&self) -> Vec<std::path::PathBuf> {
         self.vamd.guest_logs()
     }
+}
+
+/// Every page of a thread messages read as one body: the first page with every page's records.
+/// `None` when a page can't be read, so a caller never takes part of a thread for all of it.
+pub fn all_pages(mut page: impl FnMut(u64) -> Option<Value>) -> Option<Value> {
+    let mut body = page(0)?;
+    let mut after = 0;
+    let mut last = body.clone();
+    while last["hasMore"].as_bool() == Some(true) {
+        let next = last["nextAfter"].as_u64().filter(|n| *n > after)?;
+        after = next;
+        last = page(after)?;
+        let more = last["records"].as_array()?.clone();
+        body["records"].as_array_mut()?.extend(more);
+    }
+    body["hasMore"] = json!(false);
+    Some(body)
+}
+
+fn approval_kinds(claims: &[Value]) -> Vec<String> {
+    claims
+        .iter()
+        .map(|c| c["kind"].as_str().unwrap_or_default().to_string())
+        .collect()
 }
 
 /// How long usage measurement waits for a receipt that is not issued yet.
@@ -4940,6 +4972,28 @@ mod tests {
         assert!(!field_matches(&body, "alwaysOffered", &want("false")));
         assert!(field_matches(&body, "alwaysOffered", &want("true")));
         assert!(!field_matches(&body, "missing", &want("x")));
+    }
+
+    #[test]
+    fn all_pages_reads_every_page_or_nothing() {
+        let page = |after: u64| match after {
+            0 => {
+                Some(json!({"records": [1, 2], "hasMore": true, "nextAfter": 2, "integrity": "ok"}))
+            }
+            2 => Some(json!({"records": [3], "hasMore": false, "nextAfter": 3})),
+            _ => None,
+        };
+        let v = all_pages(page).unwrap();
+        assert_eq!(v["records"], json!([1, 2, 3]));
+        assert_eq!(
+            (&v["integrity"], &v["hasMore"]),
+            (&json!("ok"), &json!(false))
+        );
+        // A page that fails, or a cursor that does not move, is no thread at all.
+        assert!(all_pages(|a| if a == 0 { page(0) } else { None }).is_none());
+        assert!(
+            all_pages(|_| Some(json!({"records": [], "hasMore": true, "nextAfter": 0}))).is_none()
+        );
     }
 
     #[test]

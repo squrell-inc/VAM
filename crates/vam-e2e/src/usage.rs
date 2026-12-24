@@ -35,6 +35,8 @@ pub struct RunInput<'a> {
 pub struct RunExtra {
     pub receipt: Option<Value>,
     pub thread: Option<Value>,
+    /// The kinds of the approvals a parked run waits on (`APPROVAL_KIND_QUESTION`, ...).
+    pub parked_on: Vec<String>,
 }
 
 /// The run's error: its status error when it has one, else the `error` of its `run.completed`
