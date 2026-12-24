@@ -203,9 +203,10 @@ Contract: existing approval fields `alwaysOffered`, `lockedReason`
 Status: pending
 
 **AA-R18** WHEN VAM's scan marks a run for suspicious text THE SYSTEM SHALL pause saved choices from
-the next tool call of that run, even for a call that a choice let through earlier in the run.
-(Answer 4)
-Proves: a-saved-choice-pauses-after-the-chat-reads-flagged-text; unit test `saved_deny_pauses_too`
+the next tool call of that run, even for a call that a choice let through earlier in the run. The
+scan also reads what a skill's own web calls (`http_get`, `http_write`) return, only to decide on the
+pause: the agent gets that text unchanged. (Answer 4)
+Proves: a-saved-choice-pauses-after-the-chat-reads-flagged-text; unit tests `saved_deny_pauses_too`, `flagged_skill_web_text_pauses_choices`
 Contract: existing approval fields `alwaysOffered`, `lockedReason`
 Status: pending
 
@@ -321,6 +322,8 @@ Known limits:
 - "Always allow" on `run` covers every command.
 - The suspicious text scan covers the web and connected apps through VAM's tools. It does not cover
   what a command prints or what is in a file.
+- Words from a colleague, or suspicious text, that the agent saved to memory can come up later in a
+  clean chat, and do not pause it.
 - For chats that were already shortened before the update, VAM knows only about the runs it can still
   see.
 - While a chat is paused, a saved "Always deny" gives a card too, and not a silent refusal.
@@ -331,3 +334,4 @@ Known limits:
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
+| 2026-12-24 | AA-R18 | B | Roshan, 2026-12-24 07:12Z | wave 2 | a skill's own web calls are scanned too, only for the pause; memory added to the known limits |
