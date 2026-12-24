@@ -51,7 +51,7 @@ Do not re-litigate without editing this list. All by Roshan, 2026-12-24.
 ## Phases
 
 - **AA1, saved choices (VAM):** Always allow and Always deny work on released agents, follow the firm rule, can be listed and reset. **Verified 2026-12-24**, in the lane.
-- **AA2, this run and ask every time (VAM):** both new values work. After AA1. Spec approved 2026-12-24 (`2-this-run-and-ask-every-time.md`). Not planned.
+- **AA2, this run and ask every time (VAM):** both new values work. After AA1. Spec approved 2026-12-24 (`2-this-run-and-ask-every-time.md`). Planned below, waits for Roshan's OK.
 - **AA3, the app:** new button, correct cards, saved choices with reset. After AA2. Not planned.
 - **AA4, richer question card (VAM and app):** depends on nothing, runs beside AA1. Planned below.
 - **AA5, the agent raises its hand (VAM):** after AA1 and AA4. Not planned.
@@ -347,6 +347,237 @@ whole phase reviewed by a separate read-only agent (in place of `/code-review`).
 2. Read the agent's effective permissions. **See:** the choice, with the workspace's name.
 3. Reset it. **See:** the next call asks.
 4. Let the agent read a page with suspicious text. **See:** the card offers no Always and says why; a new chat is clean.
+
+### Phase AA2: this run and ask every time
+
+**Spec:** approved 2026-12-24 (AA-R200 to AA-R223). **Plan:** waits for Roshan's OK. **Exit:** every requirement has
+its named proof green, the must-stay-green list of the spec is green, docs are right.
+
+Words, on top of AA1's: "this-run choice" = a `tool_choices` row with its `run_id` filled in; "one-call pass" = a
+`hitl_grants` row with `pass_over` filled in, used up by one call; "session grant" = the same row with `pass_over`
+empty, which lasts; "every-time tool" = a tool whose deciding agent rule is `askEveryTime`.
+
+#### Scenario delta
+
+The spec fixes the list: 5 new, none changed, none retired. All are `process` scenarios. They press with
+`identity-request`, because `approve` knows only "Always". No new runner step.
+
+| Scenario | Agent | Proves | Red in wave 0 at |
+|---|---|---|---|
+| `allow-for-this-run-holds-until-the-run-ends` | guarded write and delete | R200 R204 R205 R211 R222 | the press: 200 wanted, 400 given |
+| `a-this-run-choice-pauses-after-the-run-reads-flagged-text` | reads a page, asks before writing | R209 | the press: same |
+| `a-this-run-choice-does-not-reach-a-background-job` | plans and starts background jobs | R206 | the press: same |
+| `allow-for-this-run-works-on-your-own-draft` | guarded write, draft run | R212 | the press: same |
+| `an-ask-every-time-tool-asks-for-each-call` | new piece | R203 R214 R216 R217 R218 R220 | the first `put-draft`: 200 wanted, 400 given |
+
+The press is the fourth `when` entry (`when.3`: chat, expect the card, read its id, press); the `put-draft` is
+`when.0`. Every `expectFail` is `class: product`. If a scenario ends up with another order, its step number moves with it.
+
+Must stay green ("the AA2 stay-green list"): the 22 scenarios in the spec under that heading.
+
+#### World pieces
+
+- New: `agent-with-an-ask-every-time-write`, `deferred: true` with no `release`, so the scenario itself saves the draft
+  and then releases it. This also gives the clean red step above.
+- Already there: the spec's "agent with a second tool that asks" is `agent-with-guarded-write-and-delete`.
+- Reuse: `agent-with-guarded-write`, `agent-that-reads-a-page-and-asks-before-writing`, `flagging-test-broker`,
+  `agent-that-plans-and-starts-background-jobs`.
+- Files show only after a run ends. Check a call in the middle of a run by its events, not by its file.
+
+#### Items
+
+Paths are under `crates/vam-orchestrator/src/` unless they say otherwise. Lines are as of `c3d48aa`.
+
+- [ ] **AA-2.1 Scenarios and world piece** (all rows above). Files: `e2e/scenarios/`, `e2e/world/`.
+  Accept: 5 `pending` scenarios, each red at the step in the table and not in setup.
+  `Decide: NOW — proof 3, cost 1, line launch proof: test first`
+
+- [ ] **AA-2.2 This-run rows and their end** (R204 R205 R210 R211). `saved_choices.rs`: write one row with a run id
+  (tests only until AA-2.5); read by run id, only through AA1's `Clear` value and only when that run has not ended;
+  a reset also deletes that tool's this-run rows in that workspace, in the same transaction. A run's end deletes
+  its rows in the same transaction as the state change (question 1). The erase in `app_retention.rs:360` already
+  covers them and needs only its test. The list and the reset by id already skip them (`own_choices!`).
+  Tests: `this_run_choice_survives_a_new_session`, `every_way_a_run_ends_deletes_its_choices` (one case per writer in
+  risk 3, and each of the six end states), `leftover_this_run_row_does_nothing`, `erasing_a_space_deletes_this_run_choices`,
+  `reset_also_ends_this_run_choices`, `reset_leaves_other_tools_and_workspaces_alone`,
+  `this_run_row_is_not_listed_and_not_resettable`. AA1's `a_row_with_a_run_is_ignored` stays, for another run's row.
+  `Decide: NOW — proof 3, cost 2, line security floor`
+
+- [ ] **AA-2.3 This-run choice in a call** (R207). `choice_use.rs:126` (`consult`): saved deny first, then saved allow,
+  then this run's row. The same plain ask, firm rule, safety checks and "cannot read" path as a saved allow. The
+  receipt line of such a call says `decidedBy: saved_choice`.
+  Tests: `this_run_choice_answers_only_a_plain_ask`, `this_run_choice_still_meets_the_safety_checks`,
+  `unreadable_this_run_choice_asks`, `saved_deny_beats_a_this_run_allow` (R208, first half).
+  `Decide: NOW — proof 3, cost 2, line security floor`
+
+- [ ] **AA-2.4 Draft cards follow the firm rule** (R213; R212 card part). `choice_use.rs:44` (`ask_kind`) answers `Other`
+  for every draft today, and `workflow.rs:1078-1095` narrows only released cards. The owner's own draft gets a real
+  answer; a card that is paused or not a plain ask becomes once only, with the AA1 reason. In drafts `consult`
+  reads this-run rows only, never "Always" rows. The draft's own allow and deny rules do not change.
+  Tests: `paused_draft_card_is_once_only`, `paused_draft_ignores_a_this_run_choice`, `paused_draft_keeps_its_own_allow_rule`,
+  `draft_card_for_an_attached_policy_ask_is_once_only`, `draft_run_ignores_saved_choices` (narrowed to "Always" rows).
+  Accept: `always-allow-and-always-deny-are-remembered` stays green with no edit.
+  `Decide: NOW — proof 3, cost 2, line security floor`
+
+- [ ] **AA-2.5 The press** (R200 R201 R202 R203 R206 R208 R209 R212). `proto/vam/v1/hitl.proto:59` gets `REMEMBER_THIS_RUN = 3`;
+  `api/mod.rs:2038-2070`; `api/decide.rs:125-215` (a draft run also goes this way and never calls `plan_remember`);
+  `workflow.rs:1577-2001`: row, decision and button in one transaction, the button stored as the word `this_run`. The
+  call's older grants are deleted as for "Always". No session grant is written; a one-call pass only in the two
+  cases of questions 3 and 4. "Allow once" while a this-run choice stands gives a one-call pass (question 7): `Grant`
+  (`choice_use.rs:308-345`) must count the run's own row and must stop answering `Session` for every draft.
+  Tests: `this_run_press_grants_only_the_waiting_call`, `this_run_with_another_decision_is_400`, `this_run_with_amended_args_is_400`
+  (released and draft), `other_open_card_still_needs_its_answer_after_this_run`, `losing_this_run_press_saves_nothing`,
+  `same_this_run_press_keeps_one_row`, `only_the_owner_can_allow_for_this_run`, `slack_press_cannot_allow_for_this_run`,
+  `this_run_not_offered_is_409_with_the_reason`, `card_from_before_aa2_takes_this_run_if_it_offers_always`,
+  `this_run_choice_does_not_reach_a_hand_off`, `job_card_saves_for_the_jobs_own_run`,
+  `this_run_press_after_always_deny_runs_one_call`, `pause_between_card_and_this_run_press_asks_once_more`,
+  `this_run_press_leaves_the_draft_unchanged`.
+  `Decide: NOW — proof 3, cost 3, line security floor`
+
+- [ ] **AA-2.6 Receipt of the press** (R222). `receipt.rs:640-654` (`approved-for-run`) and the match of the waiting call
+  (`:733-757`), which today knows only "Always". Turn the four this-run scenarios to `active`.
+  Tests: `this_run_receipt_survives_the_cleanup`.
+  `Decide: NOW — proof 2, cost 1, line launch proof`
+
+- [ ] **AA-2.7 The value and the deciding rule** (R215). `proto/vam/v1/agentic_spec.proto:121`; `crates/vam-spec/src/`:
+  `encoding.rs:176-326`, `permissions.rs:418-475` (strictness between ask and deny), `package.rs:983` (falls to
+  "unspecified" without an error today); `crates/vam-security/src/`: `permissions.rs:195-225, 425, 542, 594-660`,
+  `pdp.rs:73-113`, `advertise.rs:436`; `session_targets.rs:479-546`. A new `ScopeRule` value is stored as a word in the
+  existing column `agent_rule`; Cedar gets `ask`. **`validate_decision` (`permissions.rs:558`) still refuses the value**, so no
+  author can save it yet. Then `cargo check --workspace`, and look at every `_ =>` over the enum by hand: the
+  compiler does not show those.
+  Tests: `exact_rule_beats_a_skill_wide_ask_every_time`, `ask_every_time_beats_the_default`, `a_source_deny_beats_ask_every_time`,
+  `cedar_sees_ask_for_ask_every_time`.
+  `Decide: NOW — proof 3, cost 2, line security floor`
+
+- [ ] **AA-2.8 Once-only card and one-call pass** (R216 R217 R218). `choice_use.rs`: a new kind of ask, "every time", with no
+  choice consulted; reason in the spec's order (question 5). `Grant::of` always gives a one-call pass, in drafts too, and
+  also when the row cannot be read. A session grant counts for nothing: in `store_has_grant` (`security.rs:3423`) and
+  `host_tools.rs:1722`. The pass is claimed by the one DELETE in `take_pass` (`workflow.rs:2106`), so two identical calls
+  cannot both have it; if both cards are approved before either call runs, there is one pass and the second asks again.
+  Tests: `ask_every_time_reason_order`, `ask_every_time_ignores_choices`, `ask_every_time_ignores_an_earlier_session_grant`,
+  `always_on_an_ask_every_time_draft_is_409`, `ask_every_time_pass_is_used_by_one_call`, `two_identical_calls_get_two_cards`,
+  `amended_call_uses_the_pass_once`, `unused_pass_survives_a_new_session`, `failed_call_does_not_return_its_pass`,
+  `denied_call_leaves_no_pass`.
+  `Decide: NOW — proof 3, cost 3, line security floor`
+
+- [ ] **AA-2.9 Tools with their own check** (R219). `security.rs:2957, 3053, 3138` (ask_person, background start, reply and
+  decline) get the `held` pass as an argument, as `gate_start_playbook` and three others already do; without it the card
+  comes back for ever. `gate_run_step` and `host_tools.rs:1720` take the pass once. The checks for exactly `ask` also
+  take the new value: `ask_person.rs:113-127`, `request_reply.rs:83-119`, `delegation.rs:312-325`, `capability_map.rs:62-76`.
+  `notifications_tool.rs:21-33` wants an explicit allow and stays; so does the refusal of allow in `api/catalog_release.rs:104`.
+  Tests: `opt_in_tools_treat_ask_every_time_as_ask`, `ask_person_with_ask_every_time_asks_once_and_sends`,
+  `background_start_with_ask_every_time_starts_once`, `reply_with_ask_every_time_sends_once`,
+  `run_step_uses_an_ask_every_time_pass_once`.
+  `Decide: NOW — proof 3, cost 2, line security floor`
+
+- [ ] **AA-2.10 Authors can save it** (R214). `validate_decision` takes the value on a tool rule and answers 400 naming the
+  field on `tools.default`, on `tools:*` and on any `internet` rule. Round trip in draft, release and package.
+  Tests: `ask_every_time_round_trips`, `ask_every_time_is_refused_as_a_default_and_on_a_website`.
+  `Decide: NOW — proof 3, cost 1, line launch proof`
+
+- [ ] **AA-2.11 What people read** (R220 R221). `permissions_view.rs:522-572, 1030`: always the word `ask`, with the reason, row
+  open to edit. `explain_scope` prints the raw word today, which would leak `askEveryTime`. `catalog_suggest.rs:388-423, 503`.
+  Tests: `effective_and_explain_read_ask_with_the_reason`, `ask_to_ask_every_time_is_stricter_and_minor`,
+  `ask_every_time_to_ask_is_looser_and_minor`, `ask_every_time_to_deny_is_major`.
+  `Decide: NOW — proof 2, cost 1, line launch proof`
+
+- [ ] **AA-2.12 Docs and full check** (R223). The five pages the spec names, under `docs/src/content/docs/`;
+  `docs/api/openapi.yaml:8940` (tool rules share this schema with internet rules: say where the value is refused), `:10240`,
+  `:8887`; not `:8915` (`tools.default`); regenerate `sdk/typescript/src/generated/openapi.d.ts`; `e2e/docs-features.yaml:473-487`;
+  the last scenario to `active`; spec statuses.
+  Accept: the five pages and `openapi.yaml` say both values, their limits and that `alwaysOffered` means all three buttons.
+  `Decide: NOW — proof 2, cost 1, line launch proof`
+
+#### Coverage
+
+| Requirement | Item | Wave | | Requirement | Item | Wave |
+|---|---|---|---|---|---|---|
+| R200 | 2.5 | 2 | | R212 | 2.5 (card part 2.4) | 2 (1) |
+| R201 | 2.5 | 2 | | R213 | 2.4 | 1 |
+| R202 | 2.5 | 2 | | R214 | 2.10 | 4 |
+| R203 | 2.5 | 2 (scenario 4) | | R215 | 2.7 | 3 |
+| R204 | 2.2 | 1 (scenario 2) | | R216 | 2.8 | 3 (scenario 4) |
+| R205 | 2.2 | 1 (scenario 2) | | R217 | 2.8 | 3 (scenario 4) |
+| R206 | 2.5 | 2 | | R218 | 2.8 | 3 (scenario 4) |
+| R207 | 2.3 | 1 | | R219 | 2.9 | 3 |
+| R208 | 2.5 (first half 2.3) | 2 (1) | | R220 | 2.11 | 4 |
+| R209 | 2.5 | 2 | | R221 | 2.11 | 4 |
+| R210 | 2.2 | 1 | | R222 | 2.6 | 2 |
+| R211 | 2.2 | 1 (scenario 2) | | R223 | 2.12 | 4 |
+
+#### Waves
+
+One after another, each on the lane tip. A wave that fails twice stops and comes back to the orchestrator.
+
+| Wave | Items | Turns green | Model | Budget | Needs | Local tests | Status |
+|---|---|---|---|---|---|---|---|
+| 0 | 2.1 | none (pending, red for the right reason) | Sonnet 5.5 low | 50 min | | L0 | [ ] |
+| 1 | 2.2 2.3 2.4 | unit tests only | Sonnet 5.5 high: security boundary | 100 min | 0, questions 1 5 6 | L1 | [ ] |
+| 2 | 2.5 2.6 | the four this-run scenarios | Sonnet 5.5 high: security boundary, one-step save under races | 95 min | 1, questions 3 4 7 | L2 | [ ] |
+| 3 | 2.7 2.8 2.9 | unit tests only | Sonnet 5.5 high: security boundary, one pass under concurrency | 110 min | 2, questions 2 8 | L3 | [ ] |
+| 4 | 2.10 2.11 2.12 | `an-ask-every-time-tool-asks-for-each-call`, stay-green list | Sonnet 5.5 medium: opens the value, API docs and SDK | 80 min | 3 | L4 | [ ] |
+
+**Why the lane is safe after every wave.** After wave 1 nothing outside a unit test can write a this-run row, and its
+cleanup, firm rule and draft handling already work; people see only that some draft cards become once only, which is
+R213. Wave 2 opens the press on top of that. In waves 1 and 2 the word `askEveryTime` does not exist, so saving it
+fails. In wave 3 every call would enforce it, but the check on saving still refuses it. Wave 4 opens it last. A wave
+that is not finished is not merged into the lane.
+
+**Local tests.** No CI, and nothing waits for it. Same exports, "base", `T` and `S` as in AA1. Run every test named in
+the wave's items. "Crates" means, for each of `vam-spec vam-security vam-cli vam-runtime`: `cargo test -p <crate>` and
+`cargo +1.97.0 clippy -p <crate> --all-targets -- -D warnings`. Do not use `scripts/ci/local.sh --fast` in waves 2 to 4:
+a change in `proto/` makes it test the whole workspace. **Never `cargo test --tests` for the whole vam-orchestrator.**
+
+- **L0:** `cargo run -p vam-e2e -- check`; `S` with the 5 new names, each red at the expected step.
+- **L1:** base; `T choice_use`; `T saved_choices`; `T session_targets`; `T run_facts`; `T app_retention`; `T press_tests`; `T permissions_view`; `S always-allow-and-always-deny-are-remembered,a-saved-choice-is-listed-and-can-be-reset,a-saved-choice-pauses-after-the-chat-reads-flagged-text,always-allow-on-a-released-agent-stops-the-asking,approval-suspends-and-resumes,parked-approval-survives-a-restart`
+- **L2:** base; `cargo check --workspace --all-targets`; crates; `T press_tests`; `T choice_use`; `T receipt`; `T background`; `T delegation`; `cargo test -p vam-orchestrator --test api_tests decide_always`; `cargo run -p vam-e2e -- check`; `S` with the four this-run names, then `slack-decision-needs-the-handle-and-the-linked-account,a-background-job-uses-and-saves-the-main-workspaces-choices,always-allow-and-always-deny-are-remembered,steer-changes-the-running-task,decision-on-a-warm-session-resumes-once,receipt-shows-denial-before-approval`
+- **L3:** base; `cargo check --workspace --all-targets`; crates; `T security`; `T choice_use`; `T session_targets`; `T ask_person`; `T request_reply`; `T background`; `T delegation`; `T capability_map`; `T host_tools`; `T playbook_activation`; `T permissions_migrate`; `S` with the spec's six "tools with their own confirmation", then `a-background-job-comes-back-for-review-and-applies,approval-suspends-and-resumes,parked-approval-survives-a-restart`
+- **L4:** base; crates; `T permissions_view`; `T catalog_suggest`; `cargo test -p vam-orchestrator --test permissions_api_tests`; the same with `--test permissions_view_tests`; `(cd sdk/typescript && npm ci && npm run gen && npm run typecheck && npm test)`; `cargo run -p vam-e2e -- check`; `(cd docs && npm ci && npm run build)`; `S` with the 5 new names and the whole AA2 stay-green list
+
+`vam-runtime` has no source change. It is built with `vam-spec` and `vam-security`, so it is tested here, and the guest image
+must be rebuilt at release (the lane needs that already, for AA4).
+
+#### Risks
+
+1. **The pass is used up before the tool's own check looks** (`security.rs:1655` takes it; `:2979`, `:3074`, `:3159` look later, and
+   only for a session grant). The card would come back for ever. Answer: hand the held pass in (AA-2.9), one test per tool.
+2. **Silent fallbacks.** An unknown word becomes "unspecified" (`package.rs:983`), no rule (`session_targets.rs:539`), "by side
+   effect" (`catalog_suggest.rs:416`) or DENY (`crates/vam-cli/src/cmd/permissions.rs:631`). Answer: the hand check in AA-2.7.
+3. **A run's end has many writers:** `catalog.rs:2264, 2338`, `workflow.rs:2259, 2613, 2623, 3106`. A rejected run also ends by an update.
+   Answer: a trigger, one test case per writer. If the trigger failed, runs could not end: it is made after both
+   tables exist, and a unit test that drops `tool_choices` must drop the trigger too.
+4. **AA-2.4 can take "Always" away from drafts where it must stay.** Answer: the unedited scenario in its Accept line.
+5. **A pass moves, a session grant is copied** when a run gets a new session (`workflow.rs:2046`). For an every-time tool a copied
+   old grant must not count. Answer: the one check in AA-2.8, not a change to the copy.
+6. `security.rs` is about 9,000 lines. New logic goes into `choice_use.rs`, with only calls in `security.rs`.
+7. **No CI until release**, and waves 2 to 4 touch shared crates. Answer: the "crates" line and `cargo check --workspace`.
+8. **The lane `live-stream`** also edits `workflow.rs`, `lib.rs`, `openapi.yaml`, `openapi.d.ts` and `docs-features.yaml`. Small, separate
+   hunks; never merge `openapi.d.ts` by hand, make it again. The lane that releases later re-runs its checks.
+
+#### Questions, each with its default
+
+1. **OWNER, a new trigger.** May the cleanup be one new database trigger? The spec counts on `runs_ended_at`, but that one
+   skips a run whose `ended_at` is already set, and a change to it never reaches an existing database (`CREATE TRIGGER IF
+   NOT EXISTS`). Default: yes, one new trigger beside the table; no new table or column. Otherwise: delete in the six
+   writers of risk 3, and a new writer could forget it.
+2. **OWNER, R219.** `run_step` with filled-in arguments shows two cards today: one for the rule, one for the arguments. "Never asks
+   twice for one call" and "as `ask` today" cannot both hold. Default: as today, both cards.
+3. **OWNER, R208 with R200.** The press after an "Always deny" can let the waiting call run only with a pass. Default: a one-call
+   pass, only when the deny stands and the chat is clear at the press.
+4. **OWNER, R203 with R212 and R209.** Chat paused after the card opened, then "Allow for this run". R209 asks once more; R203 lets a
+   draft's waiting call run. Default: a draft gets a one-call pass, a released run asks once more.
+5. **OWNER, R216.** Its reason order puts "whose words" first; AA1's code puts an attached policy first. Default: the new order
+   for every-time tools only; other cards keep AA1's.
+6. A draft run in a place that cannot hold a choice? Default: once only, with the reason "could not check", as on released runs.
+7. "Allow once" on another card while a this-run choice stands? Default: a one-call pass, so nothing outlives a pause (R209).
+8. The node stops after the pass is taken but before the call is recorded as sent? Default: it asks again. Safe; a known limit.
+
+**Team checklist, AA2**
+
+1. Press "Allow for this run" (by API) on a released agent. **See:** the next call has no card; the next message asks again.
+2. Do the same in your own draft. **See:** the same, and the draft's permissions did not change.
+3. Set a tool to `askEveryTime`, press Allow once. **See:** the exact same call asks again, and the card says why.
 
 ### Phase AA4: the richer question card
 
