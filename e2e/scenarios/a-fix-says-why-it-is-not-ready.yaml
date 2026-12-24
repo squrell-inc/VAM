@@ -26,5 +26,4 @@ then:
 guards:
   - vam:crates/vam-orchestrator/src/api/voice.rs
   - vam:crates/vam-orchestrator/src/node_voice.rs
-status: pending
-expectFail: { class: product, step: when.0 }
+status: active

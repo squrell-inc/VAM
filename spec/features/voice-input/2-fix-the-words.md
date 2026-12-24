@@ -87,7 +87,7 @@ read or has an unknown field, a `text` over 8,000 characters (Unicode code point
 Proves: heard-words-are-fixed-from-the-thread, a-bad-fix-request-is-refused (both new); (Rust test: `voice_tests.rs`
 `a_fix_checks_in_order_and_before_any_provider_call`)
 Contract: openapi `POST /v1/voice/fix`, `VoiceFixRequest`, `VoiceFixed` (new), `VoiceError` (codes)
-Status: pending
+Status: met
 
 **VI-R201** WHEN `fix` looks at the setting THE SYSTEM SHALL answer 412 `voice_not_ready` with the first sentence that
 holds: `Voice is off.`; `No fixing model is chosen.`; `The fixing model '<id>' is no longer in the model list.`; `The
@@ -99,7 +99,7 @@ off and `No fixing` saved. `ready` and `problem` still say nothing about the fix
 model.
 Proves: a-fix-says-why-it-is-not-ready (new), a-bad-voice-setting-is-refused-and-nothing-is-saved (VI1, extended)
 Contract: openapi `POST /v1/voice/fix` (412), `PutNodeVoiceRequest.fixModel`
-Status: pending
+Status: met
 
 **VI-R202** WHEN a person already has 10 fixes in the last 60 seconds, or 300 on this UTC day, THE SYSTEM SHALL refuse
 the next with `Too many messages to fix. Try again in a moment.` or `You have used your 300 fixes for today.`
@@ -110,7 +110,7 @@ try out at will what the vault holds. The thread is read and masked after this s
 Recordings and fixes never count for each other, and `VAMD_RATE_LIMIT=off` does not turn these off.
 Proves: an-eleventh-fix-in-a-minute-is-told-to-wait (new); (Rust unit tests: `voice_use.rs`
 `the_301st_fix_waits_for_midnight_utc`, `two_fixes_at_once_cannot_share_the_last_place`)
-Status: pending
+Status: met
 
 **VI-R203** WHEN a thread is named THE SYSTEM SHALL check it as `GET /v1/workspaces/{id}/threads/{thread}` does and
 send only this from it:
@@ -150,7 +150,7 @@ Proves: (Rust tests with a local stand-in server: `voice.rs` `each_provider_gets
 `a_failed_fix_is_sent_once`; `voice_tests.rs` `a_thread_with_closing_tags_stays_inside_its_tags`)
 Unproven: that the real providers take these requests, that `low` is accepted by every model, and that a fix is fast
 and good enough. Only a paid test can show it.
-Status: pending
+Status: met
 
 **VI-R205** WHEN 5 seconds have passed since VAM had the whole request THE SYSTEM SHALL drop the call and answer `kept`,
 `too_slow`. The checks and reading the thread are inside the 5 seconds; with no time left no model is called. Any other
@@ -158,7 +158,7 @@ failure is `kept`, `failed`, also a stop reason `length` or `max_tokens`, and an
 leaves early THE SYSTEM SHALL still finish and count the call.
 Proves: a-failing-fixing-model-keeps-your-words (new); (Rust test: `voice_tests.rs`
 `a_slow_fix_is_kept_after_the_limit`, `a_cut_off_fix_is_kept`)
-Status: pending
+Status: met
 
 **VI-R206** WHEN a model gives fixed words THE SYSTEM SHALL remove blanks at both ends and use them only if they are
 still the person's words:
@@ -179,7 +179,7 @@ of 4 is not more than half. Nor can it become `What is the total? It is 42`: 3 w
 `Seraphs` alone can become `Cerebras`, and `ask Seraphs` can become `Ask Cerebras`.
 Proves: an-answer-in-place-of-a-fix-is-not-used (new); (Rust unit test: `voice_fix.rs` `still_your_words`, a table
 with every example here and in the notes)
-Status: pending
+Status: met
 
 **VI-R207** WHEN a thread or the dictated text holds orders for the model THE SYSTEM SHALL treat them as text: VI-R204
 marks them as material, the model has no tools, and fixed words must pass VI-R206. Nothing else follows from
@@ -189,7 +189,7 @@ Proves: an-answer-in-place-of-a-fix-is-not-used; (Rust test: `voice_tests.rs`
 Unproven: that a real model does not make a small wrong change because of such text; the app shows each change, with
 Undo. And that a chat model that hears writes down what was said: VAM has nothing to compare its heard words with, as
 with any voice model, but here a thread is in the same call. The person reads the words before pressing Send.
-Status: pending
+Status: met
 
 ### Chat models that hear
 

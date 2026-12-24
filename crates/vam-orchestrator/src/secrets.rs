@@ -1005,6 +1005,8 @@ fn convention_inject_site(binding_id: &str) -> (i32, String) {
     }
 }
 
+type NonceAndCiphertext = (Vec<u8>, Vec<u8>);
+
 impl SqliteWorkflowStore {
     pub fn initialize_host_secrets_schema(&self) -> Result<(), OrchestratorError> {
         let connection = self
@@ -1253,7 +1255,7 @@ impl SqliteWorkflowStore {
     fn load_visible_ciphertexts(
         &self,
         owner_user_id: &str,
-    ) -> Result<Vec<(Vec<u8>, Vec<u8>)>, OrchestratorError> {
+    ) -> Result<Vec<NonceAndCiphertext>, OrchestratorError> {
         let connection = self
             .connection
             .lock()

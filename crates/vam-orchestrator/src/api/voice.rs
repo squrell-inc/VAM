@@ -412,6 +412,7 @@ fn bad_request(error_code: &str, message: impl Into<String>) -> Response {
 }
 
 /// The two ids of a thread, both or neither; an empty id counts as left out.
+#[allow(clippy::result_large_err)]
 fn thread_ids(space_id: &str, thread_id: &str) -> Result<Option<(String, String)>, Response> {
     let bad = |why| Err(bad_request("bad_thread", why));
     match (space_id.is_empty(), thread_id.is_empty()) {
@@ -425,6 +426,7 @@ fn thread_ids(space_id: &str, thread_id: &str) -> Result<Option<(String, String)
 }
 
 /// The text and the thread of a request to fix, or its 400.
+#[allow(clippy::result_large_err)]
 fn parse_fix(
     body: Result<Bytes, BytesRejection>,
 ) -> Result<(String, Option<(String, String)>), Response> {
