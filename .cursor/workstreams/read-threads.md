@@ -3,7 +3,7 @@
 ```yaml
 status: active
 slug: read-threads
-current_phase: ET1 (building)
+current_phase: ET1 verified, not released; ET2 next (needs a spec)
 branch: feat/read-threads
 design_docs:
   - design/read-threads.md                          # approved 2026-12-24
@@ -34,7 +34,7 @@ a short recap (ET1). Done means both phases are released to `main` with their sc
 
 | Phase | Outcome | Size | Depends on | Plan |
 |---|---|---|---|---|
-| ET1 | The agent says at once that it can't read other threads | S | none | below |
+| ET1 | The agent says at once that it can't read other threads | S | none | merged into the lane (PR 502, f162eb5) |
 | ET2 | Every agent has `read_threads`: list, search and open | M | ET1 | not planned, no spec yet |
 
 ### Phase ET1: Honest instructions
@@ -118,6 +118,21 @@ agents only with a rebuilt guest image; vamd needs no change.
 2. An answer from vamd that has entries, but none usable (no call id). Default: **no note**, as today.
 3. `systemAt` is missing from `e2e/README.md`. Default: **add one line in W1**; it is a docs gap, not a runner gap.
 
+#### Phase close
+
+**Open for the release:** GitHub Actions was locked by a billing problem, so no CI job ran on PR 502. It merged on
+local runs, on Roshan's word. Not run anywhere yet: the `vam-orchestrator` tests, the bun tests and the smoke
+scenarios. The release PR must be green in CI.
+
+**Team checklist** (after the release)
+
+- Setup: rebuild the guest image and roll out the nodes. No env var, no vamd change.
+1. Chat with any agent about a topic, for example a trip plan. It answers.
+2. Start a new thread in the same Space and write "Continue what we planned in my last chat". The agent says that it
+   can't read other threads and asks for a short recap. It does not search files first.
+3. In that new thread, ask it to save a note to a file and read it back. Files work as before.
+- Report: pass, or the step number with a screenshot.
+
 ## Progress log
 
 | Date | What | Scoreboard |
@@ -125,3 +140,4 @@ agents only with a rebuilt guest image; vamd needs no change.
 | 2026-12-24 | Design and ET1 spec approved (Roshan); ET1 breakdown drafted | 0/2 scenarios |
 | 2026-12-24 | Breakdown approved by Roshan (decision card, with the `## Other threads` heading) | 0/2 scenarios |
 | 2026-12-24 | W0 and W1 built: ET-R1 to ET-R6 met; vam-runtime tests and clippy green, control scenario green | 2/2 scenarios |
+| 2026-12-24 | Spec review 6/6 met. PR 502 merged into the lane on Roshan's word with CI not run (billing lock); ET1 verified on local runs | 2/2 scenarios (local), 0 fix cycles |

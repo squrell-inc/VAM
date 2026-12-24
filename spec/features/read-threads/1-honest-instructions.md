@@ -4,12 +4,12 @@ code: ET
 lane: read-threads (branch feat/read-threads)
 phase: ET1
 title: Honest instructions about earlier threads
-status: approved
+status: verified
 approved_by: Roshan (decision card, option "Approve with the extra sentence")
 approved_at: 2026-12-24
 design: design/read-threads.md (section 4 "Instruction text (Part A)", section 8 row ET1)
 scope: https://claude.ai/artifact/XpugKz6yGyGUYQivCxXdxm (Part A)
-tracker: none yet; .cursor/workstreams/read-threads.md is opened by /build
+tracker: .cursor/workstreams/read-threads.md
 new_routes: []
 changed_routes: []
 proto_changes: []

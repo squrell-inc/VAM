@@ -38,7 +38,7 @@ New tracker: copy `_template.md` to `<slug>.md` and add a row below. Team norms 
 | `ledger-views` | Ledger as views (harness lane 14): work ledger + `ledger.json` export, `context.ledgerNote` host plan note, `loop.jobMode` job mode (`design/ledger-views.md`, specs in `spec/features/ledger-views/`); branch `feat/ledger-views` | released | LV1-LV3 shipped 2026-12-12 (release PR to main); open: paid rows before defaults |
 | `runtime-restores` | Concurrent golden restores: every session restores from the golden snapshot at once (`design/runtime-restores.md`); branch `feat/runtime-restores` | active | RR1 verified 2026-12-10 (#408); released to main 2026-12-10 |
 | `background-agents` | Background agents (harness lane 7): a job on a hidden copy Space, review gate on the approvals queue, host apply (`design/background-agents.md`, specs in `spec/features/background-agents/`); branch `feat/background-agents` | shipped | BG1-BG3 verified 2026-12-10; released to main with this release |
-| `read-threads` | Read earlier threads: agents say at once that they can't read other threads (ET1), then every agent gets `read_threads` (ET2) (`design/read-threads.md`, specs in `spec/features/read-threads/`); branch `feat/read-threads` | active | ET1 breakdown drafted 2026-12-24, awaiting approval |
+| `read-threads` | Read earlier threads: agents say at once that they can't read other threads (ET1), then every agent gets `read_threads` (ET2) (`design/read-threads.md`, specs in `spec/features/read-threads/`); branch `feat/read-threads` | active | ET1 verified 2026-12-24 (PR 502, CI not run yet: billing lock); ET2 needs a spec |
 
 ## Backlog (no tracker)
 
