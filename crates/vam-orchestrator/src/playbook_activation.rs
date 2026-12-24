@@ -979,6 +979,37 @@ mod tests {
             .expect("a pending approval")
     }
 
+    #[test]
+    fn a_one_use_pass_starts_the_playbook_once() {
+        let fx = fixture(one_task(ActivationMode::Ask, true, None), vec![]);
+        let args = start_args(PB, Some(serde_json::json!({"title": "Fix the bug"})));
+        let digest = vam_spec::canonical_args_digest(Some(&args)).expect("digest");
+        fx.store
+            .connection
+            .lock()
+            .expect("lock")
+            .execute(
+                "INSERT INTO hitl_grants (session_id, tool_name, args_digest, pass_over)
+                 VALUES (?1, ?2, ?3, '')",
+                rusqlite::params![SESSION, START_PLAYBOOK_TOOL, digest],
+            )
+            .expect("pass");
+        let started = intent(&fx, START_PLAYBOOK_TOOL, args.clone());
+        assert_eq!(
+            started.disposition,
+            Disposition::Authorized as i32,
+            "{:?}",
+            started.error
+        );
+        let again = intent(&fx, START_PLAYBOOK_TOOL, args);
+        assert_eq!(
+            again.disposition,
+            Disposition::Suspended as i32,
+            "{:?}",
+            again.error
+        );
+    }
+
     #[tokio::test]
     async fn ask_parks_with_the_inputs_prefilled_and_an_amended_approval_binds_the_amended_inputs()
     {

@@ -2895,6 +2895,30 @@ mod tests {
         assert_eq!(calls["lines"][0]["resolution"], "rejected-always");
         assert_eq!(calls["lines"][1]["decidedBy"], "saved_choice");
 
+        // A choice's call with other arguments, or of another tool, is not the call that
+        // waited on the press.
+        let mut other_args = by_choice(2, Decision::Allow);
+        other_args.args_digest = "sha256:bb".into();
+        let mut other_tool = by_choice(3, Decision::Allow);
+        other_tool.tool_name = "edit_file".into();
+        i.decisions = vec![
+            decision(1, "write_file", "asked", false, Some("r1")),
+            other_args,
+            other_tool,
+        ];
+        i.approvals = vec![pressed_always("r1", "APPROVED", Decision::Allow)];
+        let calls = tool_calls(&i);
+        let lines = calls["lines"].as_array().unwrap();
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        for (line, seq) in lines[1..].iter().zip([2, 3]) {
+            assert_eq!(line["seq"], seq);
+            assert_eq!(line["decidedBy"], "saved_choice");
+        }
+        assert_eq!(
+            calls["counts"],
+            json!({"allowed": 2, "asked": 1, "denied": 0})
+        );
+
         // An "Allow once" press never takes a later choice's call into its line.
         i.decisions = vec![
             decision(1, "write_file", "asked", false, Some("r1")),

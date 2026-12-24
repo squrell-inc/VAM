@@ -100,14 +100,17 @@ pub enum NotCounted {
 /// Proof that one run was checked and is clear. Only [`check_session`] makes one.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Clear {
-    #[allow(dead_code, reason = "says which run the proof is for")]
     run_id: String,
     workspace: String,
 }
 
 impl Clear {
+    /// The run that was checked.
+    pub(crate) fn run_id(&self) -> &str {
+        &self.run_id
+    }
+
     /// The workspace whose saved choices this run may use.
-    #[allow(dead_code, reason = "no call uses a saved choice yet")]
     pub(crate) fn workspace(&self) -> &str {
         &self.workspace
     }
@@ -502,6 +505,45 @@ fn main_workspace(conn: &Connection, space: &str) -> Result<String, Unchecked> {
         return Err(Unchecked::Workspace);
     }
     Ok(main)
+}
+
+/// The workspace where a run's saved choices are kept: the main workspace of the run's chat, when
+/// it belongs to the run's owner and to the run's agent. Only there can the person list and reset
+/// them. `Ok(None)`: the run has no such workspace, so no choice holds for it. An error means it
+/// could not be told. Takes the store's connection: do not hold it.
+pub(crate) fn choice_workspace(
+    store: &SqliteWorkflowStore,
+    run_id: &str,
+) -> Result<Option<String>, Unchecked> {
+    let conn = store.connection.lock().map_err(|_| Unchecked::Store)?;
+    let Some((space, _)) = chat_of_run(&conn, run_id).map_err(|_| Unchecked::Run)? else {
+        return Ok(None);
+    };
+    let main = main_workspace(&conn, &space)?;
+    let row = conn
+        .query_row(
+            "SELECT s.owner_user_id, s.agent_urn, r.owner_user_id, r.agent_urn \
+             FROM spaces s JOIN runs r ON r.run_id = ?2 WHERE s.space_id = ?1",
+            params![main, run_id],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(|_| Unchecked::Workspace)?;
+    let Some((space_owner, space_agent, run_owner, run_agent)) = row else {
+        return Err(Unchecked::Workspace);
+    };
+    let run_owner = run_owner.unwrap_or_default();
+    let own = space_owner == crate::owner::resolved_owner(&run_owner)
+        && space_agent.is_some()
+        && space_agent == run_agent;
+    Ok(own.then_some(main))
 }
 
 /// The Space, the thread and the threads it continues. Returns those chats, the given one first.

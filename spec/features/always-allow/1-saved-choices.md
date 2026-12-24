@@ -142,7 +142,7 @@ from a skill, a connection or an attached policy, VAM's own safety checks, page 
 colleague, and starting a background job.
 Proves: booking-asks-with-the-skills-card-and-approve-books-it-unchanged; an-outside-action-the-policy-asks-about-waits-for-approval; the-assistant-asks-a-tagged-colleague-and-she-gets-a-request-thread; unit tests `legacy_policy_is_once_only`, `attached_policy_ask_beats_a_saved_allow`, `page_button_ignores_saved_choices`
 Contract: existing approval fields `alwaysOffered`, `lockedReason`
-Status: pending
+Status: met
 
 ### Using a choice
 
@@ -188,7 +188,7 @@ earlier run it cannot read, a run source it does not know, a call with no known 
 text mark that is not saved yet.
 (Answer 4)
 Proves: unit tests `unreadable_choices_ask`, `unreadable_source_asks`, `unknown_source_asks`, `call_without_a_run_asks`, `unsaved_mark_asks` (the save fails, the next call asks, and the mark is tried again)
-Status: pending
+Status: met
 
 ### The firm rule
 

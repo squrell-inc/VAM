@@ -173,7 +173,7 @@ Paths are under `crates/vam-orchestrator/src/` unless they say otherwise. Lines 
   The receipt then reads approved or denied always, and puts the waiting call (same tool and arguments) on that line.
   `Decide: NOW — proof 2, cost 1, line launch proof`
 
-- [ ] **AA-1.10 Use a choice** (R9 R10 R11 R12 R13 R16, R7 part). `security.rs:1198`, at the ask branch ~1615-1745,
+- [x] **AA-1.10 Use a choice** (R9 R10 R11 R12 R13 R16, R7 part). `security.rs:1198`, at the ask branch ~1615-1745,
   before the card is made (`:1710`). Order: released run, plain ask, firm rule clear, then the choice.
   "Plain ask" also needs a what-if check that the call would pass if only the agent's rule said allow; this
   finds attached policies (`:445`, `:541`), which the tool's row does not show. Not plain: `ask_user`,
@@ -186,13 +186,22 @@ Paths are under `crates/vam-orchestrator/src/` unless they say otherwise. Lines 
   `draft_run_ignores_saved_choices`, `reset_counts_in_a_run_that_is_going`.
   `Decide: NOW — proof 3, cost 3, line security floor`
 
-- [ ] **AA-1.11 One pass for one waiting call** (R15, R1 part). An approval today leaves a pass that the same
+- [x] **AA-1.11 One pass for one waiting call** (R15, R1 part). An approval today leaves a pass that the same
   call can use again for the whole session (`workflow.rs:1818`). When a saved deny exists, "Allow once" on an
   open card lets only that waiting call through, once; the mark is used up in one step and moves with
   `copy_session_hitl_grants` (`:1866`).
   Tests: `allow_once_on_an_open_card_after_always_deny_runs_once`, `other_open_card_still_needs_its_answer`,
   `one_pass_survives_a_resume_and_is_used_once`.
   `Decide: NOW — proof 3, cost 2, line security floor`
+
+  Built in `choice_use.rs`. The pass is single-use whenever any choice, allow or deny, exists for the
+  workspace and tool. A choice that cannot be read also sets aside the session grant. One exception:
+  an Allow once of `run_step` stays a session grant, so a saved deny refuses it even when pressed later.
+  For wave 5: in the press's transaction call `choice_use::revoke_passes` when "Always deny" keeps a
+  deny (and drop its `allow(dead_code)`), and leave no grant for the pressed call. Offer Always only for
+  `Ask::Plain`, not on the page-button step, with a clear verdict and a `choice_workspace`; all four
+  are at hand in `register_hitl_suspend_inner`. `choice_workspace` wants the workspace's owner and
+  agent to be the run's: confirm chat, job, hand-off and schedule runs all pass it.
 
 - [ ] **AA-1.12 Offer and press** (R1 to R8, R27 R28). The switch-on. Offer Always on clear plain asks
   (`session_targets.rs:436`, `:721`). Save choice, decision and `approvals.remember` in one transaction inside
@@ -249,7 +258,7 @@ One after another, each on the lane tip. A wave that fails twice stops and comes
 | 1 | 1.2 1.3 1.4 | `a-shared-app-run-never-offers-always` | Sonnet 5.5 high: security boundary | 120 min | 0 | L1 | [x] |
 | 2 | 1.5 1.6 | unit tests only | Sonnet 5.5 high: security boundary across runs | 90 min | 1 | L2 | [x] |
 | 3 | 1.7 1.8 1.9 | unit tests only | Sonnet 5.5 medium: adds a route and API field | 75 min | 2 | L3 | [x] |
-| 4 | 1.10 1.11 | unit tests only | Sonnet 5.5 high: security boundary | 110 min | 3 | L4 | [ ] |
+| 4 | 1.10 1.11 | unit tests only | Sonnet 5.5 high: security boundary | 110 min | 3 | L4 | [x] |
 | 5 | 1.12 1.13 | the other 10 new, 2 changed | Sonnet 5.5 high: security boundary, one-step save under races | 110 min | 4 | L5 | [ ] |
 | 6 | 1.14 | the stay-green list | Sonnet 5.5 low | 60 min | 5 | L6 | [ ] |
 
@@ -578,3 +587,5 @@ that run. The lane then waits for the combined release, which must rebuild the g
 | 2026-12-24 | AA1 | W2: hand-offs, reports, jobs, schedules, main workspace, erase, skill web scan; no scenario due, 5 checked green; 458 unit tests; review found 7 points, all fixed; accepted: a mark that fails to save is lost if the node restarts before the next check |
 | 2026-12-24 | AA1 | W3: list, reset with audit record, receipt words; no scenario due, 1 checked green; 141 tests; spec review: no defect, 3 test gaps go to W4; 0 fix cycles; 16 min |
 | 2026-12-24 | AA4 | W3: the card in the chat and the drawer; 2,271 app tests pass; review bugs fixed in 1 cycle. Phase review: 24 met, 1 partly (a card vanished after the answer when the agent had already written text), fixed |
+| 2026-12-24 | AA1 | W4: a saved choice answers a plain ask, one-use pass, deny text, card reasons, W3 test gaps (a failing audit write cannot be forced in the ledger, so no test); nothing saves or offers yet; no scenario due, 8 checked green; 398 unit tests; six rules each shown to fail a test when removed |
+| 2026-12-24 | AA1 | W4: saved choices are read and used, one-use pass, card reasons; no scenario due, 8 checked green; 455 unit tests; review found 2 gaps (a paused chat honoured an old Allow once past a saved deny; run_step), both fixed; 1 fix cycle; 100 min |

@@ -34,7 +34,6 @@ impl Decision {
     /// call would have had, so the scope and rule stay those of the plain ask the choice
     /// answered. It names no approval and no grant: the receipt never shows it as approved by
     /// the person, and finds the call that waited on an "Always" press by itself.
-    #[allow(dead_code, reason = "no call uses a saved choice yet")]
     pub(crate) fn record_on(self, row: &mut NewRunDecision) {
         row.decided_by = crate::run_facts::decided_by::SAVED_CHOICE;
         row.disposition = match self {
@@ -170,31 +169,33 @@ impl SqliteWorkflowStore {
         Ok(())
     }
 
-    /// The saved choice for `target` in the checked run's workspace. An error means the caller
-    /// asks: it is never read as "allow", and it says nothing about whose words drive the run.
-    #[allow(dead_code, reason = "no call uses a saved choice yet")]
+    /// The saved choice for `target` in the checked run's workspace, with its id. An error means
+    /// the caller asks: it is never read as "allow", and it says nothing about whose words drive
+    /// the run.
     pub(crate) fn saved_choice(
         &self,
         clear: &Clear,
         target: &str,
-    ) -> Result<Option<Decision>, OrchestratorError> {
+    ) -> Result<Option<(Decision, String)>, OrchestratorError> {
         let connection = self
             .connection
             .lock()
             .map_err(|_| OrchestratorError::StorageUnavailable)?;
-        let decision: Option<String> = connection
+        let row: Option<(String, String)> = connection
             .query_row(
-                "SELECT decision FROM tool_choices \
+                "SELECT decision, choice_id FROM tool_choices \
                  WHERE space_id = ?1 AND run_id = '' AND target = ?2",
                 params![clear.workspace(), target],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
-        match decision.as_deref() {
-            None => Ok(None),
-            Some("allow") => Ok(Some(Decision::Allow)),
-            Some("deny") => Ok(Some(Decision::Deny)),
-            Some(_) => Err(OrchestratorError::Core(
+        let Some((decision, choice_id)) = row else {
+            return Ok(None);
+        };
+        match decision.as_str() {
+            "allow" => Ok(Some((Decision::Allow, choice_id))),
+            "deny" => Ok(Some((Decision::Deny, choice_id))),
+            _ => Err(OrchestratorError::Core(
                 "a saved tool choice has an unknown decision".into(),
             )),
         }
@@ -255,7 +256,7 @@ mod tests {
         save(&chat, "", "deny");
         assert!(matches!(
             chat.store.saved_choice(&clear, TARGET),
-            Ok(Some(Decision::Deny))
+            Ok(Some((Decision::Deny, _)))
         ));
     }
 
@@ -271,13 +272,13 @@ mod tests {
         };
         assert!(matches!(
             child.store.saved_choice(&parent_clear, TARGET),
-            Ok(Some(Decision::Allow))
+            Ok(Some((Decision::Allow, _)))
         ));
         assert!(matches!(child.store.saved_choice(&clear, TARGET), Ok(None)));
         save(&child, "", "deny");
         assert!(matches!(
             child.store.saved_choice(&clear, TARGET),
-            Ok(Some(Decision::Deny))
+            Ok(Some((Decision::Deny, _)))
         ));
     }
 
@@ -471,11 +472,16 @@ mod tests {
         key(&store, OWNER, "alice-key", &["approvals:write"]);
         let app = app(&store);
 
+        let space_id = store.list_saved_choices(OWNER, AGENT).unwrap()[0]
+            .space_id
+            .clone();
         let uri = reset_uri(AGENT, &id);
+        let before = crate::catalog::unix_timestamp();
         assert_eq!(
             send(&app, "DELETE", &uri, "alice-key").await,
             StatusCode::NO_CONTENT
         );
+        let after = crate::catalog::unix_timestamp();
         assert!(store.list_saved_choices(OWNER, AGENT).unwrap().is_empty());
         assert_eq!(audit_records(&ledger), 1);
         let records = ledger.read_partition(&vam_telemetry::tenant::TenantContext::partition_key(
@@ -483,6 +489,26 @@ mod tests {
             crate::workflow::IDENTITY_AUDIT_PARTITION,
         ));
         assert_eq!(records[0].user_id.as_deref(), Some(OWNER));
+        // The ledger keeps only the payload's digest, so the record is rebuilt and compared:
+        // who, which choice, of which agent and workspace, and when.
+        let digests: Vec<String> = (before..=after)
+            .map(|at| {
+                let record = json!({
+                    "userId": OWNER,
+                    "choiceId": id,
+                    "agentUrn": AGENT,
+                    "spaceId": space_id,
+                    "target": "builtin:gone_tool",
+                    "decision": "allow",
+                    "resetAt": crate::gap_notes::rfc3339(at),
+                });
+                format!(
+                    "{:x}",
+                    <sha2::Sha256 as sha2::Digest>::digest(record.to_string().as_bytes())
+                )
+            })
+            .collect();
+        assert!(digests.contains(&records[0].payload_digest));
 
         // Already reset.
         assert_eq!(
@@ -503,7 +529,12 @@ mod tests {
         key(&store, OWNER, "alice-reader", &["sessions:write"]);
         let admin = crate::api::bootstrap_api_key_if_empty(&store, None).unwrap();
         assert!(admin.is_none(), "keys exist already");
-        key(&store, "local", "admin-key", &["approvals:write"]);
+        key(
+            &store,
+            "local",
+            "admin-key",
+            &["approvals:write", "users:admin"],
+        );
         let app = app(&store);
 
         for (uri, secret) in [

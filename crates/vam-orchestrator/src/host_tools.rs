@@ -1714,13 +1714,25 @@ impl SessionSecurityContext {
         let plan =
             crate::playbook_flight::plan_bound_step(store, &self.session_id, run_id, &step_id)?;
         let publish_digest = if plan.templated {
-            if plan.ask
-                && !store.has_hitl_grant(&self.session_id, RUN_STEP_ADAPTER_ID, &plan.grant_digest)
-            {
-                return Err(format!(
-                    "run_step: step '{step_id}' needs the user's approval of its arguments first. {}",
-                    plan.ask_reason
-                ));
+            if plan.ask {
+                // A pass is used up here, so it runs the step once.
+                let pass =
+                    store.take_pass(&self.session_id, RUN_STEP_ADAPTER_ID, &plan.grant_digest);
+                if pass.is_none()
+                    && !store.has_hitl_grant(
+                        &self.session_id,
+                        RUN_STEP_ADAPTER_ID,
+                        &plan.grant_digest,
+                    )
+                {
+                    return Err(format!(
+                        "run_step: step '{step_id}' needs the user's approval of its arguments first. {}",
+                        plan.ask_reason
+                    ));
+                }
+                if self.run_step_denied_since(store, pass.as_deref()) {
+                    return Err(crate::choice_use::saved_deny_text());
+                }
             }
             vam_spec::canonical_args_digest(Some(&plan.arguments))
                 .map_err(|err| format!("bound arguments cannot be canonicalized: {err}"))?

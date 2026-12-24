@@ -190,6 +190,9 @@ pub fn initialize_hitl_schema(connection: &Connection) -> Result<(), Orchestrato
     }
     // `NULL`: the answer was for once. Errors surface, so no node runs without the column.
     crate::spaces::add_column_if_missing(connection, "approvals", "remember", "TEXT")?;
+    // `NULL`: a grant for the session. Anything else: a pass for one call, holding the saved
+    // choice that was in force when it was made (`''`: overrides none). See `choice_use`.
+    crate::spaces::add_column_if_missing(connection, "hitl_grants", "pass_over", "TEXT")?;
     Ok(())
 }
 
