@@ -43,6 +43,7 @@ pub mod connectors;
 pub mod contacts;
 pub mod credentials;
 pub mod daemon;
+pub mod data_sets;
 pub mod delegation;
 pub mod denial_fix;
 pub mod denials;

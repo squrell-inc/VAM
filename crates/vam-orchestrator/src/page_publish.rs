@@ -891,7 +891,7 @@ pub async fn run(
     }
 
     // The newest complete commit of the Space (PG-R2).
-    let commit = store
+    let mut commit = store
         .newest_complete_turn_commit_for_space(&ctx.space_id)
         .map_err(|_| typed("page_not_saved: the saved files could not be read"))?
         .ok_or_else(|| {
@@ -900,6 +900,21 @@ pub async fn run(
                 args.path
             ))
         })?;
+    // On a microVM a turn's copy is a file in its session's folder, which goes when the session
+    // ends. HEAD holds what an ended session left, so a run that publishes what an earlier one
+    // wrote reads it there (DS-R249).
+    if let Some(round) = crate::turn_commit::parse_image_token(&commit.manifest_hash) {
+        let ended = commit.run_id != run_id || commit.session_id != session_id;
+        let copy = layout.session_turn_image_path(&commit.session_id, round);
+        if ended && !copy.exists() {
+            let head = ManifestManager::new(layout.clone(), ChunkStore::new(layout.clone()))
+                .read_head(&ctx.space_id)
+                .map_err(|_| typed("page_not_saved: the saved files could not be read"))?;
+            if let Some(head) = head {
+                commit.manifest_hash = head;
+            }
+        }
+    }
     // Files by the entry's folder: from the manifest on the process backend, from the commit's
     // private image copy on a microVM (PG-R35).
     let source = match crate::turn_commit::parse_image_token(&commit.manifest_hash) {
@@ -3665,6 +3680,39 @@ mod tests {
         );
         // Lane 2's caps count every pinned file.
         assert_eq!(v.asset_count, 4);
+    }
+
+    /// An app written in one run and published in the next: the first run's session is over, so
+    /// its image copies are gone and its work is in HEAD.
+    #[tokio::test]
+    async fn an_app_published_from_an_image_copy_is_listed() {
+        let manifest = app_manifest().to_string();
+        let mut f = fixture();
+        let files = image_app_files(&manifest, &[]);
+        assert!(f.commit_image(&files), "mke2fs is needed");
+        std::fs::remove_dir_all(f.layout.session_dir(SESSION)).unwrap();
+        write_head(&f, &files);
+        let next = format!("{}-next", f.run);
+        f.store
+            .persist_run_spec(
+                &next,
+                r#"{"inputs":{"prompt":"publish it"}}"#,
+                Some(SESSION),
+                "urn:vam:agent:test",
+                None,
+                "User::\"tester\"",
+            )
+            .unwrap();
+        // The run that made the copy misses it: something is wrong, and HEAD may be older.
+        let err = f.publish("c0", app_args()).await.unwrap_err();
+        assert!(err.text().starts_with("page_not_saved"), "{err:?}");
+
+        f.run = next;
+        let out = f.publish("c1", app_args()).await.expect("published");
+        let out: Value = serde_json::from_str(&out).unwrap();
+        let listed = f.store.app_pages_in_space(&f.space).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(out["pageId"], listed[0].0.as_str());
     }
 
     #[tokio::test]

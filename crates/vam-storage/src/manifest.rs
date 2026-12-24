@@ -696,43 +696,90 @@ impl ManifestManager {
         expected: Option<&str>,
         new_hash: &str,
     ) -> Result<bool, Drive9Error> {
-        let head_path = self.layout.head_path(workspace_id);
-        if let Some(parent) = head_path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let lock = fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(head_path.with_extension("lock"))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::io::AsRawFd;
-            // SAFETY: `flock` on a descriptor this function owns; it is released when `lock`
-            // is closed at the end of the function.
-            if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } != 0 {
-                return Err(Drive9Error::Io(std::io::Error::last_os_error()));
-            }
-        }
+        let lock = self.lock_head(workspace_id)?;
         if self.read_head(workspace_id)?.as_deref() != expected {
             return Ok(false);
         }
-        self.write_head(workspace_id, new_hash)?;
-        drop(lock);
+        self.set_head(&lock, new_hash)?;
         Ok(true)
     }
 
-    /// Writes/commits the active manifest hash to HEAD file (compare-and-swap style logic on caller if needed).
+    /// Writes the active manifest hash to the HEAD file, waiting for a holder of `HEAD.lock`.
     pub fn write_head(&self, workspace_id: &str, hash: &str) -> Result<(), Drive9Error> {
-        let head_path = self.layout.head_path(workspace_id);
-        if let Some(parent) = head_path.parent() {
-            fs::create_dir_all(parent)?;
-        }
+        self.set_head(&self.lock_head(workspace_id)?, hash)
+    }
+
+    /// Takes `HEAD.lock` and waits for it. Whoever reads HEAD, changes it and writes it back holds
+    /// it all the way through: an upload, a compare-and-set, the move of app data (DS-R207).
+    /// Never call [`write_head`](Self::write_head) while holding it: that would wait for ever.
+    pub fn lock_head(&self, workspace_id: &str) -> Result<HeadLock, Drive9Error> {
+        let path = self.layout.head_path(workspace_id).with_extension("lock");
+        Ok(HeadLock {
+            workspace_id: workspace_id.to_string(),
+            _file: lock_file(&path)?,
+        })
+    }
+
+    /// Writes HEAD of the workspace whose lock the caller holds.
+    pub fn set_head(&self, lock: &HeadLock, hash: &str) -> Result<(), Drive9Error> {
+        let head_path = self.layout.head_path(&lock.workspace_id);
         let temp_path = head_path.with_extension("tmp");
         fs::write(&temp_path, hash.as_bytes())?;
         fs::rename(&temp_path, &head_path)?;
         Ok(())
     }
+
+    /// [`set_head`](Self::set_head) that answers only when the manifest `hash` names and HEAD
+    /// are both forced to disk, in that order (DS-R208).
+    pub fn set_head_durably(&self, lock: &HeadLock, hash: &str) -> Result<(), Drive9Error> {
+        let force = |path: &Path| fs::File::open(path).and_then(|f| f.sync_all());
+        let manifest_path = self.layout.manifest_path(&lock.workspace_id, hash);
+        force(&manifest_path)?;
+        if let Some(dir) = manifest_path.parent() {
+            force(dir)?;
+        }
+        let head_path = self.layout.head_path(&lock.workspace_id);
+        let temp_path = head_path.with_extension("tmp");
+        fs::write(&temp_path, hash.as_bytes())?;
+        force(&temp_path)?;
+        fs::rename(&temp_path, &head_path)?;
+        if let Some(dir) = head_path.parent() {
+            force(dir)?;
+        }
+        Ok(())
+    }
+}
+
+/// `HEAD.lock` of one workspace, held until this is dropped.
+#[derive(Debug)]
+pub struct HeadLock {
+    workspace_id: String,
+    _file: fs::File,
+}
+
+/// Opens (or makes) the lock file at `path` and waits for its lock, which the system drops when
+/// the file is closed or its holder dies.
+pub(crate) fn lock_file(path: &Path) -> Result<fs::File, Drive9Error> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::io::AsRawFd;
+        // SAFETY: `flock` on a descriptor that `file` owns and keeps open during the call.
+        while unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
+            let e = std::io::Error::last_os_error();
+            if e.kind() != std::io::ErrorKind::Interrupted {
+                return Err(Drive9Error::Io(e));
+            }
+        }
+    }
+    Ok(file)
 }
 
 /// The folders a checkpoint names, each a plain relative path (no `..`, no

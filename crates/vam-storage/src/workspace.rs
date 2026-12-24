@@ -405,6 +405,11 @@ fn workspace_lock_path(layout: &Drive9Layout, workspace_id: &str) -> PathBuf {
     layout.workspace_dir(workspace_id).join("write.lock")
 }
 
+/// Held while the write lock is looked at and changed, so that both are one step.
+fn workspace_lock_gate(layout: &Drive9Layout, workspace_id: &str) -> Result<fs::File, Drive9Error> {
+    crate::manifest::lock_file(&layout.workspace_dir(workspace_id).join("write.lock.gate"))
+}
+
 /// SHA-256 digest of a skills tree (relative path + file bytes), sorted by path.
 pub fn skills_digest_from_dir(skills_dir: &Path) -> String {
     let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
@@ -545,6 +550,10 @@ pub fn release_workspace_lock(
     if !lock_path.exists() {
         return Ok(());
     }
+    let _gate = workspace_lock_gate(layout, workspace_id)?;
+    if !lock_path.exists() {
+        return Ok(());
+    }
     if let Some(expected) = session_id {
         let holder = fs::read_to_string(&lock_path)?;
         if holder.trim() != expected {
@@ -599,12 +608,11 @@ impl WorkspaceManager {
         self.backend
     }
 
-    /// Acquires a single-writer lease lock on the workspace.
+    /// Acquires a single-writer lease lock on the workspace. Of two callers with different
+    /// names only one gets it (DS-R260).
     pub fn acquire_lock(&self, workspace_id: &str, session_id: &str) -> Result<(), Drive9Error> {
         let lock_path = workspace_lock_path(&self.layout, workspace_id);
-        if let Some(parent) = lock_path.parent() {
-            fs::create_dir_all(parent)?;
-        }
+        let _gate = workspace_lock_gate(&self.layout, workspace_id)?;
 
         if let Some(active_session) = read_workspace_lock_holder(&self.layout, workspace_id)? {
             if active_session != session_id {
@@ -2182,6 +2190,36 @@ mod tests {
             manager.lock_holder("ws-1").unwrap().as_deref(),
             Some("sess-2")
         );
+    }
+
+    #[test]
+    fn two_callers_never_both_take_the_write_lock() {
+        let dir = tempdir().unwrap();
+        let layout = Drive9Layout::new(dir.path());
+        for round in 0..50 {
+            let ws = format!("ws-{round}");
+            let start = std::sync::Barrier::new(8);
+            let won: Vec<String> = std::thread::scope(|s| {
+                let callers: Vec<_> = (0..8)
+                    .map(|n| {
+                        let (ws, start, root) = (&ws, &start, dir.path());
+                        s.spawn(move || {
+                            let m = open_workspace_manager(root).unwrap();
+                            let me = format!("caller-{n}");
+                            start.wait();
+                            m.acquire_lock(ws, &me).is_ok().then_some(me)
+                        })
+                    })
+                    .collect();
+                callers
+                    .into_iter()
+                    .filter_map(|c| c.join().unwrap())
+                    .collect()
+            });
+            assert_eq!(won.len(), 1, "round {round}: {won:?}");
+            let holder = read_workspace_lock_holder(&layout, &ws).unwrap();
+            assert_eq!(holder.as_deref(), Some(won[0].as_str()));
+        }
     }
 
     #[test]

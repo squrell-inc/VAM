@@ -32,6 +32,8 @@ pub enum DataInput<'a> {
         workspace: &'a Path,
         folder: &'a str,
     },
+    /// No files, and no folder to read.
+    Empty,
 }
 
 /// What was in the data folder and is not in the version.
@@ -61,7 +63,10 @@ impl DataInput<'_> {
         limits: &DataLimits,
         on_file: &mut OnFile<'_>,
     ) -> Result<LeftOut, Kind> {
-        let (DataInput::Image { folder, .. } | DataInput::Folder { folder, .. }) = self;
+        let folder = match self {
+            DataInput::Image { folder, .. } | DataInput::Folder { folder, .. } => folder,
+            DataInput::Empty => return Ok(LeftOut::default()),
+        };
         let mut parts = folder.split('/');
         let reserved = parts
             .next()
@@ -76,6 +81,7 @@ impl DataInput<'_> {
             left_out: LeftOut::default(),
         };
         match self {
+            DataInput::Empty => {}
             DataInput::Image {
                 io, image, limits, ..
             } => {

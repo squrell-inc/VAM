@@ -2301,3 +2301,178 @@ fn errors_and_logs_never_show_app_data_or_names() {
     assert!(logs.contains("the collector works"));
     assert!(!logs.contains(SECRET), "{logs}");
 }
+
+// ---- Added for DS2 (`2-data-moves-in.md`, "Added to DS1's library") ----
+
+#[test]
+fn one_file_and_the_file_list_of_a_version_are_read_and_checked() {
+    let big = noise(5, 3 * BLOCK_BYTES + 7);
+    let old = files(&[("a b.txt", b"old"), ("big", &big)]);
+    let new = files(&[("a b.txt", b"newer"), ("empty", b"")]);
+    let lab = Lab::with(&[old, new]);
+    let mut h = lab.open();
+    assert_eq!(h.newest().unwrap().number, 2);
+    let list = |h: &mut HistoryFile, n| {
+        let (version, files) = h.files(n).unwrap();
+        assert_eq!(version.number, n);
+        files
+            .into_iter()
+            .map(|f| (f.path, f.size, f.mode))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        list(&mut h, 1),
+        [
+            ("a b.txt".to_string(), 3, 0o644),
+            ("big".to_string(), big.len() as u64, 0o644)
+        ]
+    );
+    assert_eq!(
+        list(&mut h, 2),
+        [
+            ("a b.txt".to_string(), 5, 0o644),
+            ("empty".to_string(), 0, 0o644)
+        ]
+    );
+    let read = |h: &mut HistoryFile, n, path: &str| h.read_file(n, path, 1 << 20).unwrap();
+    assert_eq!(read(&mut h, 1, "a b.txt").unwrap(), b"old");
+    assert_eq!(read(&mut h, 1, "big").unwrap(), big);
+    assert_eq!(read(&mut h, 2, "a b.txt").unwrap(), b"newer");
+    assert_eq!(read(&mut h, 2, "empty").unwrap(), b"");
+    assert_eq!(read(&mut h, 2, "big"), None);
+    let size = big.len() as u64;
+    assert!(h.read_file(1, "big", size).unwrap().is_some());
+    let over = h.read_file(1, "big", size - 1).unwrap_err().kind;
+    assert_eq!(over, HistoryErrorKind::OverBytes { limit: size - 1 });
+    let gone = h.files(3).unwrap_err().kind;
+    assert_eq!(gone, HistoryErrorKind::VersionGone { version: 3 });
+
+    // A wrong block is met by reading its file, a wrong row by the list.
+    lab.raw()
+        .execute(
+            "UPDATE block SET bytes = zeroblob(length(bytes)) WHERE id = 1",
+            [],
+        )
+        .unwrap();
+    assert!(is_damaged(
+        &h.read_file(1, "a b.txt", 99).unwrap_err(),
+        Some(1)
+    ));
+    assert_eq!(read(&mut h, 1, "big").unwrap(), big);
+    lab.raw()
+        .execute(
+            "UPDATE file SET size = 4 WHERE from_n = 1 AND path = 'a b.txt'",
+            [],
+        )
+        .unwrap();
+    assert!(is_damaged(&h.files(1).unwrap_err(), Some(1)));
+}
+
+#[test]
+fn a_save_on_another_base_than_the_newest_adds_nothing() {
+    let v = |n: u8| files(&[("a", &[n])]);
+    let lab = Lab::with(&[v(1), v(2)]);
+    let mut h = lab.open();
+    let on = |h: &mut HistoryFile, base, data: &Files| {
+        let rules = SaveRules {
+            base: Some(base),
+            ..Default::default()
+        };
+        h.save_with(
+            rules,
+            &FakeImage::new(data).input(),
+            &LIMITS,
+            &facts(T0 + 9000),
+        )
+    };
+    for base in [1, 3] {
+        // Also when the data equals the newest version.
+        for data in [v(2), v(7)] {
+            let kind = on(&mut h, base, &data).unwrap_err().kind;
+            assert_eq!(kind, HistoryErrorKind::Moved { newest: 2 });
+        }
+    }
+    assert_eq!(numbers(&mut h), [2, 1]);
+    assert_eq!(
+        on(&mut h, 2, &v(2)).unwrap().outcome,
+        SaveOutcome::Unchanged(2)
+    );
+    assert_eq!(on(&mut h, 2, &v(7)).unwrap().outcome, SaveOutcome::Added(3));
+}
+
+#[test]
+fn a_save_the_caller_gives_up_at_the_last_question_adds_nothing() {
+    let old = files(&[("a", b"1")]);
+    let new = files(&[("a", b"2")]);
+    let lab = Lab::with(std::slice::from_ref(&old));
+    let mut h = lab.open();
+    let mut asked = Vec::new();
+    let mut save = |h: &mut HistoryFile, data: &Files, answer| {
+        let mut ask = |n| {
+            asked.push(n);
+            answer
+        };
+        let rules = SaveRules {
+            last_question: Some(&mut ask),
+            ..Default::default()
+        };
+        h.save_with(
+            rules,
+            &FakeImage::new(data).input(),
+            &LIMITS,
+            &facts(T0 + 1),
+        )
+    };
+    let kind = save(&mut h, &new, false).unwrap_err().kind;
+    assert_eq!(kind, HistoryErrorKind::GivenUp);
+    assert_eq!(numbers(&mut h), [1]);
+    assert_eq!(count(&h.conn, "block"), 1);
+    // Nothing changed: nothing to ask.
+    save(&mut h, &old, false).unwrap();
+    let added = save(&mut h, &new, true).unwrap().outcome;
+    assert_eq!(added, SaveOutcome::Added(2));
+    assert_eq!(asked, [2, 2]);
+    assert_eq!(lab.rebuilt(&mut h, 2), new);
+}
+
+#[test]
+fn a_history_set_aside_keeps_everything_and_frees_the_id() {
+    let old = files(&[("a", b"1")]);
+    let new = files(&[("a", b"2")]);
+    let lab = Lab::with(std::slice::from_ref(&old));
+    assert!(lab.store.exists(ID) && lab.store.any());
+    let aside = lab.store.set_aside(ID, T0, WAIT).unwrap();
+    assert_eq!(lab.names(), [format!("{ID}.aside-{T0}")]);
+    assert!(!lab.store.exists(ID) && !lab.store.any());
+    lab.create(&new).unwrap();
+    assert_eq!(lab.rebuilt(&mut lab.open(), 1), new);
+    // The same name twice is refused, and both files stay.
+    let kind = lab.store.set_aside(ID, T0, WAIT).unwrap_err().kind;
+    assert_eq!(kind, HistoryErrorKind::AlreadyExists);
+    assert_eq!(lab.rebuilt(&mut lab.open(), 1), new);
+
+    let back = Lab::new();
+    fs::create_dir(back.dir()).unwrap();
+    fs::copy(aside, back.path()).unwrap();
+    assert_eq!(back.rebuilt(&mut back.open(), 1), old);
+    let kind = back.store.set_aside("other", T0, WAIT).unwrap_err().kind;
+    assert_eq!(kind, HistoryErrorKind::NotFound);
+}
+
+#[test]
+fn a_history_with_no_files_needs_no_folder() {
+    let lab = Lab::new();
+    let made = lab
+        .store
+        .create(ID, &DataInput::Empty, &LIMITS, &facts(T0), WAIT);
+    assert_eq!(made.unwrap().outcome, SaveOutcome::Added(1));
+    let mut h = lab.open();
+    assert_eq!(h.files(1).unwrap().1, []);
+    assert_eq!(lab.rebuilt(&mut h, 1), Files::new());
+    let some = files(&[("a", b"1")]);
+    save_at(&mut h, &some, T0 + 1).unwrap();
+    let emptied = h.save(&DataInput::Empty, &LIMITS, &facts(T0 + 2)).unwrap();
+    assert_eq!(emptied.outcome, SaveOutcome::Added(3));
+    assert_eq!(lab.rebuilt(&mut h, 2), some);
+    assert_eq!(lab.rebuilt(&mut h, 3), Files::new());
+}

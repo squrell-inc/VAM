@@ -40,7 +40,7 @@ pub use frames::{Drive9Client, Drive9Server};
 pub use gc::{collect_referenced_chunk_hashes, remove_workspace_tree, sweep_unreferenced_chunks};
 pub use history_file::{
     kept_versions, Cause, DataInput, HistoryError, HistoryErrorKind, HistoryFile, HistoryStore,
-    LeftOut, SaveOutcome, SaveReport, ThinReport, Version, VersionFacts,
+    LeftOut, SaveOutcome, SaveReport, SaveRules, ThinReport, Version, VersionFacts, VersionFile,
 };
 pub use image_read::{
     valid_component, ImageEntry, ImageEntryKind, ImageLimits, ImageVisitor, MemoryReader,
@@ -56,8 +56,8 @@ pub use instruction_template::{
 };
 pub use log_quota::{LogQuota, LogUsage, QuotaScope};
 pub use manifest::{
-    DataCheckpointError, DataLimits, DataUsage, ManifestFile, ManifestManager, MerkleManifest,
-    SubtreeCompose,
+    DataCheckpointError, DataLimits, DataUsage, HeadLock, ManifestFile, ManifestManager,
+    MerkleManifest, SubtreeCompose,
 };
 pub use owner_prefix::{
     agent_workspace_key, apply_agent_workspace_id, apply_owner_prefix, guest_id_suffix,
@@ -87,7 +87,8 @@ pub use workspace_read::{
     WorkspaceFileEntry, WorkspaceFilesListing, DEFAULT_MAX_LIST_FILES, MAX_DOWNLOAD_BYTES,
 };
 pub use workspace_write::{
-    normalize_workspace_write_path, put_workspace_file_to_head, PutWorkspaceFile,
+    normalize_workspace_write_path, put_workspace_file_checked, put_workspace_file_to_head,
+    PutWorkspaceFile,
 };
 
 use std::fs;

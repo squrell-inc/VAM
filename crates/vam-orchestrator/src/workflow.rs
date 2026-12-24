@@ -411,6 +411,10 @@ pub struct SqliteWorkflowStore {
     /// current call and its outcome (AD-5c.5). Lane 4's call path calls
     /// `app_data.mark_handler_ran`.
     pub app_data: crate::app_data::AppDataGate,
+    /// vamd's database did not open and this is an empty one in memory (DS-R214).
+    pub(crate) degraded: std::sync::atomic::AtomicBool,
+    /// Moves, saves and publishes of one Space's app data go one after the other (DS-R227).
+    pub(crate) data_set_locks: crate::data_sets::SpaceLocks,
     /// Runs whose terminal state waits for the workspace to settle: the staged
     /// `(state, result_json)` once the run has finished (Wave 3b).
     pub(crate) deferred_runs: Mutex<std::collections::HashMap<String, Option<(String, String)>>>,
@@ -655,6 +659,8 @@ impl SqliteWorkflowStore {
             thread_recorders: std::sync::RwLock::new(std::collections::HashMap::new()),
             session_ends: crate::session_end::SessionEnds::default(),
             app_data: crate::app_data::AppDataGate::default(),
+            degraded: Default::default(),
+            data_set_locks: Default::default(),
             deferred_runs: Mutex::new(std::collections::HashMap::new()),
             effect_inflight: Mutex::new(std::collections::HashMap::new()),
             queue_wake: tokio::sync::Notify::new(),
@@ -733,6 +739,7 @@ impl SqliteWorkflowStore {
             crate::run_status::initialize_schema(&connection)?;
             crate::pages::initialize_schema(&connection)?;
             crate::pins::initialize_schema(&connection)?;
+            crate::data_sets::initialize_schema(&connection)?;
             crate::pin_stored_calls::initialize_schema(&connection)?;
             // After every schema: a failed fill logs and never stops a start.
             if let Err(e) = crate::apps::fill_personal_apps(&connection) {
