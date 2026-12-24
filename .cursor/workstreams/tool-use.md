@@ -39,7 +39,7 @@ Do not re-litigate without editing this list.
 
 ## Phases
 
-- **TU1, one set of rules:** instructions v12. Planned below.
+- **TU1, one set of rules:** instructions v12. Built and verified 2026-12-24 (#525, #533).
 - **TU2, clearer tool descriptions and an introduction:** after TU1. Spec approved 2026-12-24.
 - **TU3, clearer tool answers:** beside TU1, merges after TU2. Design approved 2026-12-24.
 - **TU4, paid before-and-after test:** the owner's decision, before the release.
@@ -54,26 +54,35 @@ the owner's delegation of 19:31 UTC. **Exit:** every requirement has its named p
 **Items**
 
 - [x] **TU-1.1** The three scenarios, `pending`, each red at its last step.
-- [ ] **TU-1.2** `instruction.rs`: the four sections, tool list and old sections out, facts read once, the newer of two
+- [x] **TU-1.2** `instruction.rs`: the four sections, tool list and old sections out, facts read once, the newer of two
   files (R101 to R105, R107 to R116, R119). `templates/SYSTEM.md` v12 (R118).
-- [ ] **TU-1.3** `hsp_store.rs`: a broker's note is one line of names (R106).
-- [ ] **TU-1.4** `instruction_template.rs`: refresh to v12 with a new file (R117).
-- [ ] **TU-1.5** `harness.rs`: `v12`, `v11` read as `v12`, profile versions, digests (R120 to R123).
-- [ ] **TU-1.6** Docs named in the spec, `docs-features.yaml`, scenarios `active`, requirements `met`.
+- [x] **TU-1.3** `hsp_store.rs`: a broker's note is one line of names (R106).
+- [x] **TU-1.4** `instruction_template.rs`: refresh to v12 with a new file (R117).
+- [x] **TU-1.5** `harness.rs`: `v12`, `v11` read as `v12`, profile versions, digests (R120 to R123).
+- [x] **TU-1.6** Docs named in the spec, `docs-features.yaml`, scenarios `active`, requirements `met`.
 
 **Waves**
 
 | Wave | Items | Turns green | Depends on | Status | PR |
 |---|---|---|---|---|---|
-| 0 | TU-1.1 | none (red for the right reason) | — | [x] | |
-| 1 | TU-1.2 to TU-1.6 | all three | 0 | [ ] | |
+| 0 | TU-1.1 | none (red for the right reason) | — | [x] | #525 |
+| 1 | TU-1.2 to TU-1.6 | all three | 0 | [x] | #533 |
 
 One build wave: the template version ties the node, the guest and the record together.
 
 **Open questions:** none.
+
+**Team checklist (at the release)**
+
+- [ ] Update the node and build the guest image from the same release. A node with an old image leaves its agents
+  without the lines on handling a failed tool.
+- [ ] Open a workspace made before the update and check that `.vam/SYSTEM.md` says version 12.
+- [ ] Ask an agent for something in a connected service without saying where, and see it look there first.
+- [ ] The paid before-and-after test (TU4), if the owner wants it.
 
 ## Progress log
 
 | Date | Phase | Note |
 |---|---|---|
 | 2026-12-24 | TU1 | Plan written and started |
+| 2026-12-24 | TU1 | Built and verified: 23 of 23 requirements met. A plain agent's instructions go from 8,944 characters to about 3,100. Not run: microVM lane, the full workspace tests, real models |

@@ -29,5 +29,4 @@ mock:
     reply: { text: only what I have }
   - when: { step: rules }
     reply: { text: "The rules are missing, or name tools I lack." }
-status: pending
-expectFail: { step: then.0, class: product }
+status: active
