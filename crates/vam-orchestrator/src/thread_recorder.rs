@@ -309,6 +309,8 @@ fn spec_wire(m: &vam_spec::v1::ChatMessage) -> vam_spec::thread_context::WireMes
 /// history: a replayed history repeats all three, while the same call asked again in a later
 /// turn (same id, arguments and result) is the next of its kind.
 struct NewToolResult {
+    /// Its place in the request's messages.
+    at: usize,
     tool: String,
     call_id: String,
     content: String,
@@ -353,6 +355,7 @@ fn new_tool_results(rest: &[vam_spec::v1::ChatMessage], start: usize) -> Vec<New
                 .filter(|(j, _)| asked(*j).is_some_and(|(a, _)| digests(*j, a) == pair))
                 .count();
             Some(NewToolResult {
+                at: i,
                 tool: name,
                 call_id: m.tool_call_id.clone(),
                 content: m.content.clone(),
@@ -983,13 +986,22 @@ impl ThreadRecorder {
     /// The skill's `show` card for a tool the guest ran (CN-3.4): at the first sight of its
     /// result in the thread. Host-run tools were handled where they ran (`catalog.command ==
     /// "host"`), and a call is only ever carded once. The result is the guest's word, like `show`.
-    fn attach_guest_tool_cards(&self, rest: &[vam_spec::v1::ChatMessage], start: usize) {
+    fn attach_guest_tool_cards(
+        &self,
+        rest: &[vam_spec::v1::ChatMessage],
+        start: usize,
+        origins: &[Option<Origin>],
+    ) {
         let Some(store) = self.commits.as_ref() else {
             return;
         };
         let seeded = crate::skill_cards::is_seeded(&self.session_id);
         let mut run_id: Option<Option<String>> = None;
         for r in new_tool_results(rest, start) {
+            // A result with an origin is an old one saved again: not a first sight (RN-R21).
+            if origins.get(r.at - start).is_some_and(Option::is_some) {
+                continue;
+            }
             if seeded && crate::skill_cards::cards_for(&self.session_id, &r.tool).is_none() {
                 continue; // a tool without a card
             }
@@ -1368,7 +1380,7 @@ impl ThreadRecorder {
             added.push((batch.len(), sha, turn, rec.origin.clone()));
             batch.push(rec);
         }
-        self.attach_guest_tool_cards(rest, start);
+        self.attach_guest_tool_cards(rest, start, &origins);
         // The instruction of a verified summary request goes to the summary
         // lane, after the main-lane messages it extends.
         if summary_plan.is_some() {
@@ -2507,7 +2519,9 @@ impl ThreadRecorder {
                     page.records
                         .iter()
                         .filter(|r| {
-                            r.run == run
+                            // A copy of an older message is not the prompt (RN-R17).
+                            r.origin.is_none()
+                                && r.run == run
                                 && r.lane == vam_storage::thread_log::MAIN_LANE
                                 && r.message().is_some_and(|m| m.role == "user")
                         })
@@ -2519,8 +2533,9 @@ impl ThreadRecorder {
             }
         }
 
-        // The messages after the floor that are still in the context.
-        let after: Vec<(u64, WireMessage)> = match floor {
+        // The messages after the floor that are still in the context, each with where it was
+        // first saved. A copy stands at its first place (RN-R16).
+        let after: Vec<(Option<Origin>, WireMessage)> = match floor {
             Some(floor) => {
                 let tree = self.tree.clone();
                 let thread = scope.thread_ref.clone();
@@ -2536,7 +2551,13 @@ impl ThreadRecorder {
                         page.records
                             .iter()
                             .filter(|r| r.kind == kind::MESSAGE && live.contains(&r.seq))
-                            .filter_map(|r| r.message().map(|m| (r.seq, m.to_wire())))
+                            .filter_map(|r| {
+                                let first = r.first_place();
+                                if first.as_ref().map_or(r.seq, |p| p.seq) <= floor {
+                                    return None;
+                                }
+                                r.message().map(|m| (first, m.to_wire()))
+                            })
                             .collect()
                     }
                     Err(e) => {
@@ -2587,7 +2608,7 @@ impl ThreadRecorder {
                 // The files roll back; an effect outside the VM does not. Each journaled host
                 // effect after the floor is appended again, the call and its outcome (Q6).
                 let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-                for (_, message) in &after {
+                for (i, (first, message)) in after.iter().enumerate() {
                     if message.role != "assistant" {
                         continue;
                     }
@@ -2615,16 +2636,26 @@ impl ThreadRecorder {
                             images: Vec::new(),
                             tool_references: Vec::new(),
                         };
-                        for wire in [call_wire, result_wire] {
+                        // The result this rollback hides, if the log held one (RN-R7).
+                        let hidden_result = after[i + 1..]
+                            .iter()
+                            .take_while(|(_, m)| m.tool_calls.iter().all(|c| c.0 != call.0))
+                            .find(|(_, m)| m.role == "tool" && m.tool_call_id == call.0)
+                            .and_then(|(first, _)| first.clone());
+                        for (wire, origin) in
+                            [(call_wire, first.clone()), (result_wire, hidden_result)]
+                        {
                             let message = LogMessage::from_wire(&wire);
                             host_results.push(message.msg_sha256());
-                            batch.push(Self::record(
+                            let mut rec = Self::record(
                                 &scope,
                                 kind::MESSAGE,
                                 "host",
                                 round,
                                 message_body(&message, None),
-                            ));
+                            );
+                            rec.origin = origin;
+                            batch.push(rec);
                         }
                     }
                 }
@@ -2703,6 +2734,8 @@ impl ThreadRecorder {
                     }
                     st.head = Some(receipt.head.clone());
                     st.carried_gap = None;
+                    // The view in memory is stale: the next use reads the log (RN-R5).
+                    st.loaded = false;
                     Some(receipt.head)
                 }
                 Err(e) => {
@@ -2746,6 +2779,7 @@ impl ThreadRecorder {
                 }
                 st.head = Some(receipt.head.clone());
                 st.carried_gap = None;
+                st.loaded = false;
                 Some(receipt.head)
             }
             Err(e) => {

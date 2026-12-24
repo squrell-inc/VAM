@@ -1354,3 +1354,44 @@ fn an_origin_of_a_wrong_shape_reads_as_unreadable() {
     assert_eq!(record.first_run(), "");
     assert_eq!(record.first_place(), None);
 }
+
+#[test]
+fn copies_name_their_first_runs_in_the_context() {
+    let (_dir, store) = new_store();
+    let by = |run: &str, content: &str, origin: Option<Origin>| {
+        let mut r = msg_record(0, &wire("user", content));
+        r.run = run.into();
+        r.origin = origin;
+        r
+    };
+    let first = |run: &str, seq: u64| {
+        Some(Origin {
+            run: run.into(),
+            ts: "t".into(),
+            seq,
+        })
+    };
+    store
+        .append(
+            "main",
+            vec![by("run-1", "one", None), by("run-2", "two", None)],
+        )
+        .unwrap();
+    store
+        .append(
+            "main",
+            vec![
+                rec(kind::ROLLBACK, json!({"to": 0})),
+                by("run-3", "one", first("run-1", 1)),
+                by("run-3", "two", first("run-2", 2)),
+                by("run-3", "three", None),
+                // One that cannot be read is the writer's.
+                by("run-4", "four", Some(Origin::default())),
+            ],
+        )
+        .unwrap();
+    let records = store.read("main", 0, usize::MAX).unwrap().records;
+    let ctx = assemble_context(&records, MAIN_LANE).unwrap();
+    assert_eq!(ctx.runs, ["run-1", "run-2", "run-3", "run-4"]);
+    assert_eq!(ctx.seqs, [4, 5, 6, 7]);
+}

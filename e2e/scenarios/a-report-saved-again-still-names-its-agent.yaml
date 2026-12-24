@@ -60,5 +60,4 @@ mock:
     reply: { text: "[k2]", toolCall: { name: run, args: { command: "echo ok" } } }
   - when: { step: long, stepStart: true }
     reply: { text: "[k1]", toolCall: { name: run, args: { command: "echo ok" } } }
-status: pending
-expectFail: { step: then.0, class: product }
+status: active

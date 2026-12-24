@@ -2904,6 +2904,62 @@ mod guest_tool_cards {
     }
 
     #[tokio::test]
+    async fn a_result_saved_again_shows_no_second_card() {
+        let id = ids("saved-again");
+        let (_s, _d) = crate::skill_cards::tests_support::seeded(&id.session, true);
+        let f = fixture();
+        let store = store(&id, &[entry("mail_list", "bun")]);
+        round_trip(&recorder(&f, &id, &store), "mail_list", FIT).await;
+
+        // A later run of the session saves the result again, shortened.
+        let later = Ids {
+            session: id.session.clone(),
+            run: format!("{}-later", id.run),
+        };
+        store
+            .persist_run_spec(
+                &later.run,
+                r#"{"inputs":{"prompt":"go"}}"#,
+                Some(&later.session),
+                "urn:vam:agent:test",
+                None,
+                "User::\"tester\"",
+            )
+            .unwrap();
+        let tools = vec![tool_spec("mail_list", "a mail tool")];
+        let a1 = assistant_calls("", vec![call("c1", "mail_list", "{}")]);
+        let history = |first: &str, result: &str| {
+            vec![
+                msg("user", first),
+                a1.clone(),
+                tool_msg("c1", result),
+                msg("user", "again"),
+            ]
+        };
+        recorder(&f, &later, &store)
+            .on_request(request(
+                1,
+                "SYS",
+                history("List my mail", FIT_2),
+                tools.clone(),
+            ))
+            .await;
+        let copy = f.records().into_iter().rev().find(|r| r.origin.is_some());
+        assert_eq!(copy.unwrap().message().unwrap().role, "tool");
+        assert!(events(&store, &later, TYPE_OUTBOX_CARD).is_empty());
+        assert!(events(&store, &later, TYPE_CARD_SKIPPED).is_empty());
+
+        // Saved again without an origin (nothing before it matches): as today.
+        recorder(&f, &later, &store)
+            .on_request(request(2, "SYS", history("List it all", FIT_2), tools))
+            .await;
+        let cards = events(&store, &later, TYPE_OUTBOX_CARD);
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0]["data"]["callId"], "c1");
+        crate::skill_cards::forget_session(&id.session);
+    }
+
+    #[tokio::test]
     async fn a_session_whose_cards_are_not_loaded_says_so() {
         // No `seeded(..)`: the in-memory cards of this session are gone (vamd restarted, or the
         // map was cleared). A guest-run tool result is reported, not dropped in silence.
@@ -3883,4 +3939,321 @@ async fn the_agents_context_is_the_same_with_and_without_origins() {
         !text.contains("origin") && !text.contains("run-1"),
         "{text}"
     );
+}
+
+// ---- a stop or a crash after turns were saved again (run names, RN-R5, R7, R13, R16, R17) ----
+
+/// Takes the turn commit of the round just answered, as the handler does; the next request
+/// that carries `result` completes it at that result's record.
+fn commit_round(
+    rec: &ThreadRecorder,
+    store: &SqliteWorkflowStore,
+    round: u32,
+    result: &ChatMessage,
+) {
+    let head = rec.cached_head().unwrap();
+    store
+        .record_turn_commit_pending(
+            RUN_ID,
+            "sess-test",
+            round,
+            head.seq,
+            &head.digest,
+            &spec_tail(std::slice::from_ref(result)),
+        )
+        .unwrap();
+    store
+        .set_turn_commit_manifest(RUN_ID, round, "manifest")
+        .unwrap();
+}
+
+fn boundary_of(store: &SqliteWorkflowStore) -> u64 {
+    let row = store
+        .last_complete_turn_commit(RUN_ID, "sess-test")
+        .unwrap();
+    row.expect("a complete commit").boundary_seq.unwrap()
+}
+
+fn rollbacks_for(f: &Fixture, reason: &str) -> Vec<Record> {
+    f.records()
+        .into_iter()
+        .filter(|r| {
+            r.kind == kind::ROLLBACK && r.body.as_ref().is_some_and(|b| b["reason"] == reason)
+        })
+        .collect()
+}
+
+fn wires(messages: &[ChatMessage]) -> Vec<WireMessage> {
+    messages.iter().map(wire_of).collect()
+}
+
+/// The message records the host wrote after the rollback: the actions written again.
+fn written_again(f: &Fixture, reason: &str) -> Vec<Record> {
+    let at = rollbacks_for(f, reason)[0].seq;
+    f.records()
+        .into_iter()
+        .filter(|r| r.seq > at && r.src == "host" && r.kind == kind::MESSAGE)
+        .collect()
+}
+
+fn confirm_effect(store: &SqliteWorkflowStore, call_id: &str) {
+    let call = open_effect_call(store, call_id, "echo_create_ticket");
+    call.mark_sent().unwrap();
+    call.finish(&answered("T-1"));
+}
+
+#[tokio::test]
+async fn copied_old_writes_do_not_roll_back_a_stop() {
+    let f = fixture();
+    let (r0, w) = (read_call("r0", "big"), call("w1", "write_file", "{}"));
+    let mut all = vec![msg("user", "read, then save")];
+    let rec = recorder_of_run(&f, "run-1");
+    send(&rec, 1, &all).await;
+    rec.on_response(response(1, "", vec![r0.clone()])).await;
+    all.extend([assistant_calls("", vec![r0]), tool_msg("r0", "big text")]);
+    send(&rec, 2, &all).await;
+    rec.on_response(response(2, "", vec![w.clone()])).await;
+    all.extend([assistant_calls("", vec![w]), tool_msg("w1", "saved")]);
+    send(&rec, 3, &all).await;
+    rec.on_response(response(3, "done", vec![])).await;
+    all.push(msg("assistant", "done"));
+
+    // Run 2 shortens the read, so the old write is saved again, then only asks to read.
+    let rec = recorder_of_run(&f, "run-2");
+    rec.record_task_start("more", "m", "d", false, None).await;
+    all[2] = tool_msg("r0", "[cut]");
+    all.push(msg("user", "more"));
+    send(&rec, 4, &all).await;
+    let r = read_call("r1", "a");
+    rec.on_response(response(4, "", vec![r.clone()])).await;
+    rec.record_stop().await.unwrap();
+
+    assert!(rollbacks_for(&f, "stopped").is_empty());
+    all.extend([
+        assistant_calls("", vec![r]),
+        tool_msg("r1", STOPPED_CALL_RESULT),
+    ]);
+    assert_eq!(f.assembled(), wires(&all));
+}
+
+#[tokio::test]
+async fn a_copied_write_from_the_unfinished_step_still_rolls_back() {
+    let f = fixture();
+    let store = commit_store();
+    let rec = recorder_with_commits(&f, &store);
+    rec.record_task_start("go", "m", "d", false, None).await;
+    let (c1, c2) = (
+        call("c1", "write_file", "{\"path\":\"a\"}"),
+        call("c2", "write_file", "{\"path\":\"b\"}"),
+    );
+    let t1 = tool_msg("c1", "ok a");
+    let mut all = vec![msg("user", "write two files")];
+    send(&rec, 1, &all).await;
+    rec.on_response(response(1, "", vec![c1.clone()])).await;
+    commit_round(&rec, &store, 1, &t1);
+    all.extend([assistant_calls("", vec![c1]), t1]);
+    let committed = all.clone();
+    send(&rec, 2, &all).await;
+    rec.on_response(response(2, "", vec![c2.clone()])).await;
+    all.extend([assistant_calls("", vec![c2]), tool_msg("c2", "ok b")]);
+    send(&rec, 3, &all).await;
+    let c3 = call("c3", "run", "{}");
+    rec.on_response(response(3, "", vec![c3.clone()])).await;
+    // The committed result is shortened: everything from it on is saved again after the
+    // boundary, the unfinished step's write included.
+    all[2] = tool_msg("c1", "[cut]");
+    all.extend([assistant_calls("", vec![c3]), tool_msg("c3", "ran")]);
+    send(&rec, 4, &all).await;
+    let boundary = boundary_of(&store);
+    rec.record_stop().await.unwrap();
+
+    let rollback = rollbacks_for(&f, "stopped");
+    assert_eq!(rollback.len(), 1);
+    let body = rollback[0].body.as_ref().unwrap();
+    assert_eq!(body["to"], boundary);
+    // The unfinished step only: the copy of the committed result stands before the floor.
+    assert_eq!(body["dropped"], 4);
+    // The second write is hidden, and the first turns are visible again, unshortened.
+    assert_eq!(f.assembled(), wires(&committed));
+    assert_eq!(verify_thread(&f.tree(), THREAD).unwrap(), Integrity::Ok);
+}
+
+#[tokio::test]
+async fn an_old_copied_action_is_not_written_again() {
+    let f = fixture();
+    let store = commit_store();
+    let rec = recorder_with_commits(&f, &store);
+    rec.record_task_start("go", "m", "d", false, None).await;
+    let c0 = read_call("c0", "big");
+    let c1 = call("c1", "echo_create_ticket", "{}");
+    let c2 = call("c2", "write_file", "{}");
+    let t1 = tool_msg("c1", "T-1");
+    let mut all = vec![msg("user", "read, then create")];
+    send(&rec, 1, &all).await;
+    rec.on_response(response(1, "", vec![c0.clone()])).await;
+    all.extend([assistant_calls("", vec![c0]), tool_msg("c0", "big text")]);
+    send(&rec, 2, &all).await;
+    rec.on_response(response(2, "", vec![c1.clone()])).await;
+    confirm_effect(&store, "c1");
+    commit_round(&rec, &store, 2, &t1);
+    all.extend([assistant_calls("", vec![c1]), t1]);
+    let committed = all.clone();
+    send(&rec, 3, &all).await;
+    rec.on_response(response(3, "", vec![c2.clone()])).await;
+    all.extend([assistant_calls("", vec![c2]), tool_msg("c2", "ok")]);
+    send(&rec, 4, &all).await;
+    rec.on_response(response(4, "working", vec![])).await;
+    // The first result is shortened, so the committed action is saved again after the boundary.
+    all[2] = tool_msg("c0", "[cut]");
+    all.push(msg("assistant", "working"));
+    all.push(msg("user", "go on"));
+    send(&rec, 5, &all).await;
+    rec.record_stop().await.unwrap();
+
+    assert_eq!(rollbacks_for(&f, "stopped").len(), 1);
+    assert!(written_again(&f, "stopped").is_empty());
+    assert_eq!(f.assembled(), wires(&committed));
+}
+
+/// A run that writes a file, then calls an outside tool that answers, and is stopped. With
+/// `result_logged` the guest sent the call's result before the stop. Returns the hidden
+/// records of the call and (when logged) its result, and the records written again.
+async fn stopped_after_an_action(f: &Fixture, result_logged: bool) -> (Vec<Record>, Vec<Record>) {
+    let store = commit_store();
+    let rec = recorder_with_commits(f, &store);
+    rec.record_task_start("go", "m", "d", false, None).await;
+    let c1 = call("c1", "write_file", "{}");
+    let c2 = call("c2", "echo_create_ticket", "{}");
+    let mut all = vec![msg("user", "write, then create")];
+    send(&rec, 1, &all).await;
+    rec.on_response(response(1, "", vec![c1.clone()])).await;
+    all.extend([assistant_calls("", vec![c1]), tool_msg("c1", "ok")]);
+    send(&rec, 2, &all).await;
+    rec.on_response(response(2, "", vec![c2.clone()])).await;
+    confirm_effect(&store, "c2");
+    if result_logged {
+        all.extend([assistant_calls("", vec![c2]), tool_msg("c2", "T-1")]);
+        send(&rec, 3, &all).await;
+    }
+    let hidden: Vec<Record> = f
+        .records()
+        .into_iter()
+        .filter(|r| r.kind == kind::MESSAGE)
+        .skip(3)
+        .collect();
+    rec.record_stop().await.unwrap();
+    (hidden, written_again(f, "stopped"))
+}
+
+#[tokio::test]
+async fn an_action_written_again_keeps_its_origin() {
+    let f = fixture();
+    let (hidden, again) = stopped_after_an_action(&f, true).await;
+    assert_eq!(hidden.len(), 2, "the call and its result");
+    assert_eq!(again.len(), 2);
+    assert_eq!(origins(&again), places(&hidden));
+}
+
+#[tokio::test]
+async fn an_answer_the_log_never_held_has_no_origin() {
+    let f = fixture();
+    let (hidden, again) = stopped_after_an_action(&f, false).await;
+    assert_eq!(hidden.len(), 1, "the call only");
+    assert_eq!(again.len(), 2);
+    assert_eq!(again[1].message().unwrap().to_wire().content, "T-1");
+    assert_eq!(origins(&again), [Some(place(&hidden[0])), None]);
+}
+
+#[tokio::test]
+async fn an_action_written_again_is_not_a_step() {
+    let f = fixture();
+    let store = commit_store();
+    let rec = recorder_with_commits(&f, &store);
+    rec.record_task_start("go", "m", "d", false, None).await;
+    let c1 = call("c1", "write_file", "{}");
+    let c2 = call("c2", "echo_create_ticket", "{}");
+    let mut all = vec![msg("user", "write, then create")];
+    send(&rec, 1, &all).await;
+    rec.on_response(response(1, "", vec![c1.clone()])).await;
+    all.extend([assistant_calls("", vec![c1]), tool_msg("c1", "ok")]);
+    send(&rec, 2, &all).await;
+    rec.on_response(response(2, "", vec![c2])).await;
+    confirm_effect(&store, "c2");
+    rec.record_interrupted_for_resume().await;
+    assert_eq!(written_again(&f, "resume").len(), 2);
+    let facts = crate::resume::log_facts(&f.root(), THREAD, RUN_ID).unwrap();
+    assert_eq!(facts.model_requests, 2, "the two model requests only");
+}
+
+#[tokio::test]
+async fn copies_are_not_steps() {
+    let f = fixture();
+    let all = two_reads(&f).await;
+    send(&recorder_of_run(&f, "run-2"), 1, &shortened(&all, "[cut]")).await;
+    let steps = |run: &str| {
+        crate::resume::log_facts(&f.root(), THREAD, run)
+            .unwrap()
+            .model_requests
+    };
+    assert_eq!(steps("run-1"), 3);
+    // Run 2 saved two of run 1's agent turns again and has asked the model nothing yet.
+    assert_eq!(steps("run-2"), 0);
+}
+
+#[tokio::test]
+async fn a_picked_up_run_keeps_its_own_prompt_after_copies() {
+    let f = fixture();
+    let mut all = two_reads(&f).await;
+    let rec = recorder_of_run(&f, "run-2");
+    all.push(msg("user", "and then?"));
+    send(&rec, 1, &all).await;
+    rec.on_response(response(1, "nothing", vec![])).await;
+    all.push(msg("assistant", "nothing"));
+
+    // Run 3 saves run 2's prompt again, before its own.
+    let rec = recorder_of_run(&f, "run-3");
+    rec.record_task_start("write", "m", "d", false, None).await;
+    all[2] = tool_msg("c1", "[cut]");
+    all.push(msg("user", "write"));
+    send(&rec, 2, &all).await;
+    let prompt = written_by(&f, "run-3").pop().unwrap();
+    let w = call("w1", "write_file", "{}");
+    rec.on_response(response(2, "", vec![w.clone()])).await;
+    let mut sent = all.clone();
+    sent.extend([assistant_calls("", vec![w]), tool_msg("w1", "saved")]);
+    send(&rec, 3, &sent).await;
+    rec.record_interrupted_for_resume().await;
+
+    let rollback = rollbacks_for(&f, "resume");
+    assert_eq!(rollback[0].body.as_ref().unwrap()["to"], prompt.seq);
+    assert_eq!(f.assembled(), wires(&all), "the prompt is still there");
+}
+
+#[tokio::test]
+async fn a_recorder_used_again_after_a_stop_reads_the_log() {
+    let f = fixture();
+    let (u1, ok) = (msg("user", "hi"), msg("assistant", "ok"));
+    let rec = recorder_of_run(&f, "run-1");
+    send(&rec, 1, std::slice::from_ref(&u1)).await;
+    rec.on_response(response(1, "ok", vec![])).await;
+    rec.record_task_start("save", "m", "d", false, None).await;
+    let w = call("w1", "write_file", "{}");
+    let mut stopped = vec![u1.clone(), ok.clone(), msg("user", "save")];
+    send(&rec, 2, &stopped).await;
+    rec.on_response(response(2, "", vec![w.clone()])).await;
+    stopped.extend([assistant_calls("", vec![w]), tool_msg("w1", "saved")]);
+    send(&rec, 3, &stopped).await;
+    rec.record_stop().await.unwrap();
+    assert_eq!(f.assembled(), wires(&[u1, ok]), "the stop hid the task");
+
+    // The same recorder, the same turns again: they are written, and match nothing hidden.
+    let before = f.records().last().unwrap().seq;
+    rec.record_task_start("save", "m", "d", false, None).await;
+    send(&rec, 4, &stopped).await;
+    let new: Vec<Record> = written_by(&f, "run-1")
+        .into_iter()
+        .filter(|r| r.seq > before)
+        .collect();
+    assert_eq!(origins(&new), [None, None, None]);
+    assert_eq!(f.assembled(), wires(&stopped));
 }

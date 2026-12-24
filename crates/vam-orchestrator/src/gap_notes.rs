@@ -269,7 +269,8 @@ pub(crate) fn count_loop_warnings(
     use vam_storage::thread_log::{Part, MAIN_LANE};
     records
         .iter()
-        .filter(|r| r.run == run_id && r.lane == MAIN_LANE)
+        // A copy is the same warning, already counted (RN-R14).
+        .filter(|r| r.run == run_id && r.lane == MAIN_LANE && r.origin.is_none())
         .filter_map(|r| r.message())
         .filter(|m| m.role == "user")
         .filter(|m| {
