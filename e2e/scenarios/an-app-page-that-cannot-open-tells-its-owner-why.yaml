@@ -1,0 +1,84 @@
+# Proves: AR-R4
+id: an-app-page-that-cannot-open-tells-its-owner-why
+title: An app page that cannot open tells its owner why
+description: >
+  A counter app is published without a schema, with a starting snapshot that holds count and
+  headline, so the page's fields are taken from the data. Its handler returns a state with only
+  count. The press answers 200; the next page GET answers 503 (Unavailable, retryable) with a
+  reason that names the missing field.
+tags: [chat, apps]
+needs: process
+given:
+  - org-admin
+  - agent-that-builds-apps
+when:
+  - chat: "e2e-step:write-manifest Write the manifest"
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:write-blocks Write the page", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:write-handler Write the handler", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:write-snapshot Write the starting data", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish-app Publish the app", thread: continue }
+  - expect: { run: succeeded }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, remember: { field: pages.0.pageId, as: pg }, fields: { pages.0.kind: app, pages.0.title: Counter } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, fields: { version.html: { contains: "Count is 0" } } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: n1, body: {"action": "add", "input": {"by": "2"}}, fields: { status: ok, state.count: 2, callId: { matches: "^pc_" } } }
+then:
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 503, fields: { code: Unavailable, retryable: true, reason: { contains: "data has no field 'headline'" } } }
+guards:
+  - vam:crates/vam-orchestrator/src/page_publish.rs
+  - vam:crates/vam-orchestrator/src/api/pages.rs
+  - vam:crates/vam-orchestrator/src/api/error.rs
+mock:
+  - when: { step: write-manifest, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/counter/page.json
+          content: |
+            {
+              "v": 1,
+              "format": "blocks/1",
+              "page": "page.blocks",
+              "handler": { "command": ["python3", "handler.py"], "timeoutSecs": 10 },
+              "actions": { "add": { "input": { "by": { "type": "integer", "required": true, "min": 0, "max": 1000 } } } },
+              "snapshot": "snapshot.json"
+            }
+  - when: { step: write-blocks, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/counter/page.blocks
+          content: |
+            root = Page("Counter", [Text(data.headline), Form("add", [Number("by", "By", required: true)])])
+  - when: { step: write-handler, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/counter/handler.py
+          content: |
+            import json, sys
+
+            req = json.load(sys.stdin)
+            state = {"count": int(req["input"]["by"])}
+            sys.stdout.write(json.dumps({"ok": True, "result": {"message": "Added"}, "state": state}))
+  - when: { step: write-snapshot, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/counter/snapshot.json
+          content: |
+            {"count": 0, "headline": "Count is 0"}
+  - when: { step: publish-app, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/counter/page.json, kind: app, title: Counter } } }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+status: active

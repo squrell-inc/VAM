@@ -149,6 +149,7 @@ pub async fn attach_page(job: &CallJob, reply: Reply) -> Reply {
             node_theme(&store),
         )
         .await
+        .map(|drawn| drawn.map_err(String::from))
     };
     with_page(reply, &job.page.page_id, version, DRAW_BUDGET, draw).await
 }
