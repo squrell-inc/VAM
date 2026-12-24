@@ -1,0 +1,33 @@
+# Proves: TU-R102, TU-R103, TU-R114
+id: an-agent-without-file-or-shell-tools-reads-nothing-about-them
+title: An agent without file or shell tools reads nothing about files or the shell
+description: >
+  The agent may only save and look up memories. Its first system message says what to do when it can't
+  do something and not to write tool calls as text. It holds no rule for choosing between files and
+  services, no workspace folder, no shell and no plan file.
+tags: [chat, context]
+needs: process
+given:
+  - org-admin
+  - memory-broker
+  - agent-that-remembers
+when:
+  - chat: "e2e-step:rules What do you do when you have no tool for something?"
+  - expect: { run: succeeded }
+then:
+  - expect: { thread: { role: assistant, contains: "only what I have" } }
+guards:
+  - vam:crates/vam-runtime/src/instruction.rs
+  - vam:crates/vam-runtime/templates/SYSTEM.md
+mock:
+  - when:
+      step: rules
+      systemAt:
+        index: 0
+        contains: ["## When you can't do something", "Do not write tool calls as text."]
+        lacks: ["Choosing a tool", /mnt/drive9/workspace, shell, PLAN.md]
+    reply: { text: only what I have }
+  - when: { step: rules }
+    reply: { text: "The rules are missing, or name tools I lack." }
+status: pending
+expectFail: { step: then.0, class: product }
