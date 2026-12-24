@@ -115,8 +115,8 @@ pub(crate) struct Chosen {
     pub id: String,
 }
 
-/// The choices could not be read, so whether the person chose "Always deny" is not known: an
-/// earlier session grant does not answer the call either.
+/// An earlier session grant does not answer the call: the choices could not be read, or they are
+/// paused or their run could not be checked while a saved "Always deny" may stand.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Unread;
 
@@ -140,8 +140,18 @@ pub(crate) fn consult(
     {
         return Ok(None);
     }
-    let Verdict::Clear(clear) = check_session(store, session_id) else {
-        return Ok(None);
+    let clear = match check_session(store, session_id) {
+        Verdict::Clear(clear) => clear,
+        // Choices are not used here, but an earlier "Allow once" does not answer past a saved
+        // "Always deny": the person is asked.
+        Verdict::Paused(_) | Verdict::CouldNotCheck(_) => {
+            return if deny_may_stand(store, session_id, &row.target, None) {
+                Err(Unread)
+            } else {
+                Ok(None)
+            };
+        }
+        Verdict::NotCounted(_) => return Ok(None),
     };
     match choice_workspace(store, clear.run_id()) {
         Ok(Some(home)) if home == clear.workspace() => {}
@@ -155,6 +165,56 @@ pub(crate) fn consult(
             Err(Unread)
         }
     }
+}
+
+/// Whether a saved "Always deny" of `target`, other than the choice `made_over`, may stand for
+/// the session's run. It reads a choice with no proof of whose words drive the run, so it only
+/// says yes or no, and a yes only ever makes a call stricter. What cannot be read is a yes.
+fn deny_may_stand(
+    store: &SqliteWorkflowStore,
+    session_id: &str,
+    target: &str,
+    made_over: Option<&str>,
+) -> bool {
+    let run_id = store.find_run_id_for_session(session_id).ok().flatten();
+    let workspace = run_id.map(|run_id| choice_workspace(store, &run_id));
+    let Ok(connection) = store.connection.lock() else {
+        return true;
+    };
+    let found = match workspace {
+        // The run has no workspace that could hold a choice.
+        Some(Ok(None)) => return false,
+        Some(Ok(Some(workspace))) => connection.query_row(
+            "SELECT 1 FROM tool_choices WHERE space_id = ?1 AND run_id = '' AND target = ?2 \
+             AND decision IS NOT 'allow' AND choice_id IS NOT ?3",
+            params![workspace, target, made_over],
+            |_| Ok(()),
+        ),
+        // Which workspace cannot be told: a deny of the target in any of them may be its own.
+        _ => connection.query_row(
+            "SELECT 1 FROM tool_choices WHERE run_id = '' AND target = ?1 \
+             AND decision IS NOT 'allow' AND choice_id IS NOT ?2 LIMIT 1",
+            params![target, made_over],
+            |_| Ok(()),
+        ),
+    };
+    !matches!(found.optional(), Ok(None))
+}
+
+/// Whether a saved "Always deny" came after an answer that is used later than the call's own
+/// decision: `made_over` is the pass's choice, `None` for a session grant. A deny answers only an
+/// ask, and draft runs use no choices.
+pub(crate) fn denied_since(
+    store: &SqliteWorkflowStore,
+    session_id: &str,
+    row: Option<&SessionToolTarget>,
+    made_over: Option<&str>,
+) -> bool {
+    row.is_some_and(|row| {
+        row.locked_reason == RELEASED_LOCKED_REASON
+            && row.agent_rule == ScopeRule::Ask
+            && deny_may_stand(store, session_id, &row.target, made_over)
+    })
 }
 
 /// What the agent is told when a saved "Always deny" refuses its call.
@@ -224,11 +284,6 @@ impl Grant {
         let draft = crate::policy_legacy::load_session_agent(store, &approval.session_id, None)
             .is_ok_and(|session| session.draft_run);
         if draft || approval.target.is_empty() {
-            return Self::Session;
-        }
-        // A bound step reads its grant again when it runs, and its two cards, the policy's and
-        // the one for the arguments, resume one after the other.
-        if approval.tool_name == crate::playbook_flight::RUN_STEP_TOOL {
             return Self::Session;
         }
         match choice_workspace(store, &approval.run_id) {

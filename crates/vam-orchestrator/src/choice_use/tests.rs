@@ -776,13 +776,452 @@ fn a_tool_that_asks_each_time_says_so_and_ignores_a_choice() {
     }
 }
 
-#[test]
-fn allow_once_of_run_step_stays_a_session_grant() {
-    let w = with_each_time_tools(&[("builtin:run_step", AskRule)]);
-    let asked = card(&w, &call(&w.ctx, &w.store, "run_step"));
-    save(&w, "builtin:run_step", "allow");
+const RUN_STEP: &str = "builtin:run_step";
+
+/// `run_step` asks. Its bound step `send` takes an argument from an earlier step's output, so the
+/// arguments are asked about too.
+fn bound_step() -> World {
+    let rules = permissions(&[(RUN_STEP, AskRule), ("builtin:echo", Allow)]);
+    let store = setup(Some(rules), release_ver());
+    screen_in_own_chat(&store);
+    let mut catalog = store.get_tool_catalog(SESSION).expect("catalog");
+    for name in ["run_step", "echo"] {
+        catalog.retain(|entry| entry.tool_name != name);
+        catalog.push(ToolCatalogEntry {
+            tool_name: name.to_string(),
+            command: "builtin".to_string(),
+            entrypoint: name.to_string(),
+            digest: String::new(),
+            side_effect: 2,
+            skill_name: String::new(),
+            approval_required: false,
+        });
+    }
+    store
+        .record_tool_catalog(SESSION, &catalog)
+        .expect("record");
+    crate::session_targets::assemble_session_targets(&store, SESSION, &catalog, &[])
+        .expect("assemble");
+    // Both run on the host; `echo` needs a builtin's target first, to have a rule.
+    for entry in &mut catalog {
+        if ["run_step", "echo"].contains(&entry.tool_name.as_str()) {
+            entry.command = "host".to_string();
+        }
+    }
+    store
+        .record_tool_catalog(SESSION, &catalog)
+        .expect("record");
+    let step = |id: &str| vam_spec::v1::PlaybookStep {
+        id: id.to_string(),
+        instruction: id.to_string(),
+        ..Default::default()
+    };
+    let mut send = step("send");
+    send.mode = vam_spec::v1::StepMode::Bound as i32;
+    send.after = vec!["look".to_string()];
+    send.binding = Some(vam_spec::v1::StepBinding {
+        tool_name: "echo".to_string(),
+        arguments: crate::playbook_activation::json_to_struct(
+            &serde_json::json!({ "id": "{{steps.look.output.id}}" }),
+        ),
+    });
+    store
+        .init_playbook_run(
+            RUN,
+            &PlaybookRunPin {
+                urn: "urn:vam:playbook:local.vam.dev/acme/bound".to_string(),
+                version: "1.0.0".to_string(),
+                digest: "d".repeat(64),
+            },
+            &vam_spec::v1::PlaybookSpec {
+                steps: vec![step("look"), send],
+                ..Default::default()
+            },
+        )
+        .expect("playbook");
+    store
+        .complete_playbook_step(
+            RUN,
+            "look",
+            &crate::workflow::PlaybookStepCompletion {
+                outcome: "done".to_string(),
+                output_json: Some(r#"{"id":"M7"}"#.to_string()),
+                agent_summary: None,
+            },
+        )
+        .expect("look");
+    let ctx = context(&store);
+    World { store, ctx }
+}
+
+/// The model's own call: the step alone.
+fn by_id() -> serde_json::Value {
+    serde_json::json!({ "step_id": "send" })
+}
+
+/// The call that the arguments card resumes with.
+fn resolved() -> serde_json::Value {
+    serde_json::json!({ "step_id": "send", "arguments": { "id": "M7" } })
+}
+
+fn step_intent(w: &World, args: serde_json::Value) -> ToolIntentResponse {
+    send(w, request(lease(), "run_step", args))
+}
+
+/// Runs an authorized `run_step`; `Err` is what the host refused it with.
+async fn execute(
+    w: &World,
+    intent: &ToolIntentResponse,
+    args: serde_json::Value,
+) -> Result<(), String> {
+    assert_runs(intent);
+    let registry = crate::host_tools::HostToolRegistry::with_test_adapters();
+    let response = w
+        .ctx
+        .handle_execute_host_tool(
+            &w.store,
+            None,
+            &registry,
+            &std::env::temp_dir(),
+            vam_spec::v1::ExecuteHostToolRequest {
+                lease: Some(lease()),
+                tool_name: "run_step".to_string(),
+                arguments: crate::playbook_activation::json_to_struct(&args),
+                capability_token: intent.capability_token.clone(),
+                call_id: String::new(),
+            },
+        )
+        .await;
+    match response.error {
+        Some(error) => Err(error.message),
+        None => match response.text_result.strip_prefix("tool_error:") {
+            Some(refused) => Err(refused.trim().to_string()),
+            None => {
+                assert!(
+                    response.text_result.contains("M7"),
+                    "{}",
+                    response.text_result
+                );
+                Ok(())
+            }
+        },
+    }
+}
+
+/// Puts the step back, so that only the person's answers decide whether it runs again.
+fn step_again(w: &World) {
+    sql(
+        w,
+        "UPDATE run_playbook_steps SET state = 'available' WHERE step_id = 'send'",
+        [],
+    );
+}
+
+/// Allow once on the policy's card, then on the arguments' card.
+fn approve_both_cards(w: &World) {
+    for _ in 0..2 {
+        let asked = card(w, &step_intent(w, by_id()));
+        approve(w, &asked);
+    }
+}
+
+const NEEDS_APPROVAL: &str = "needs the user's approval of its arguments";
+
+#[tokio::test]
+async fn allow_once_of_a_bound_step_after_always_deny_runs_once() {
+    let w = bound_step();
+    let asked = card(&w, &step_intent(&w, by_id()));
+    let deny = save(&w, RUN_STEP, "deny");
+    approve(&w, &asked);
+    // The pass answers the call, not the arguments: they get their own card.
+    let asked = card(&w, &step_intent(&w, by_id()));
+    approve(&w, &asked);
+    assert_eq!(grants(&w), vec![Some(deny.clone())]);
+
+    let intent = step_intent(&w, resolved());
+    assert_runs(&intent);
+    assert_eq!(grants(&w).len(), 1, "looked at, used where the step runs");
+    execute(&w, &intent, resolved()).await.expect("runs");
+    assert_eq!(grants(&w), Vec::<Option<String>>::new());
+
+    step_again(&w);
+    assert_refused(&step_intent(&w, by_id()), DENIED_BY_CHOICE);
+    assert_refused(&step_intent(&w, resolved()), DENIED_BY_CHOICE);
+    reset(&w, &deny);
+    assert_asks(&step_intent(&w, resolved()));
+}
+
+#[tokio::test]
+async fn a_bound_steps_pass_is_used_once_and_a_reset_leaves_nothing() {
+    let w = bound_step();
+    let allow = save(&w, RUN_STEP, "allow");
+    // The saved allow answers the policy's ask; the arguments are still asked about.
+    let asked = card(&w, &step_intent(&w, by_id()));
+    approve(&w, &asked);
+    assert_eq!(grants(&w), vec![Some(allow.clone())]);
+
+    let first = step_intent(&w, resolved());
+    let second = step_intent(&w, resolved());
+    execute(&w, &first, resolved()).await.expect("runs");
+    assert_eq!(grants(&w), Vec::<Option<String>>::new());
+    step_again(&w);
+    let refused = execute(&w, &second, resolved()).await.unwrap_err();
+    assert!(refused.contains(NEEDS_APPROVAL), "{refused}");
+
+    reset(&w, &allow);
+    assert_asks(&step_intent(&w, resolved()));
+}
+
+#[tokio::test]
+async fn an_always_deny_between_intent_and_execute_stops_the_bound_step() {
+    // Over a pass made before the deny, and over a session grant.
+    for choice in [Some("allow"), None] {
+        let w = bound_step();
+        match choice {
+            Some(choice) => {
+                save(&w, RUN_STEP, choice);
+                let asked = card(&w, &step_intent(&w, by_id()));
+                approve(&w, &asked);
+            }
+            None => approve_both_cards(&w),
+        }
+        let intent = step_intent(&w, resolved());
+        assert_runs(&intent);
+        save(&w, RUN_STEP, "deny");
+        let refused = execute(&w, &intent, resolved()).await.unwrap_err();
+        assert_eq!(refused, DENIED_BY_CHOICE, "{choice:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_later_always_deny_leaves_no_bound_step_pass() {
+    let w = bound_step();
+    save(&w, RUN_STEP, "allow");
+    let asked = card(&w, &step_intent(&w, by_id()));
+    approve(&w, &asked);
+    let deny = save(&w, RUN_STEP, "deny");
+    assert_refused(&step_intent(&w, resolved()), DENIED_BY_CHOICE);
+    assert_eq!(grants(&w), Vec::<Option<String>>::new());
+    reset(&w, &deny);
+    assert_asks(&step_intent(&w, resolved()));
+}
+
+#[tokio::test]
+async fn without_a_choice_a_bound_steps_allow_once_stays() {
+    let w = bound_step();
+    approve_both_cards(&w);
+    assert_eq!(grants(&w), vec![None, None]);
+    for _ in 0..2 {
+        let intent = step_intent(&w, by_id());
+        execute(&w, &intent, by_id()).await.expect("runs");
+        step_again(&w);
+    }
+}
+
+#[tokio::test]
+async fn an_older_bound_step_approval_does_not_answer_past_a_saved_deny() {
+    let w = bound_step();
+    approve_both_cards(&w);
+    save(&w, RUN_STEP, "deny");
+    assert_refused(&step_intent(&w, by_id()), DENIED_BY_CHOICE);
+    assert_refused(&step_intent(&w, resolved()), DENIED_BY_CHOICE);
+
+    // Paused, both are asked again, the arguments too, and each answer counts.
+    w.store
+        .append_outbox_event(RUN, crate::host_tools::EVENT_VENDOR_TEXT_FLAGGED, "{}")
+        .unwrap();
+    let asked = card(&w, &step_intent(&w, by_id()));
+    approve(&w, &asked);
+    let asked = card(&w, &step_intent(&w, by_id()));
+    approve(&w, &asked);
+    let intent = step_intent(&w, resolved());
+    execute(&w, &intent, resolved()).await.expect("runs");
+    step_again(&w);
+    assert_asks(&step_intent(&w, resolved()));
+}
+
+/// An ordinary "Allow once" of `write(FILE_A)`, given while no choice existed.
+fn allowed_once_earlier() -> World {
+    let w = asking();
+    let asked = card(&w, &write(&w, FILE_A));
     approve(&w, &asked);
     assert_eq!(grants(&w), vec![None]);
+    w
+}
+
+fn flag(w: &World) {
+    w.store
+        .append_outbox_event(RUN, crate::host_tools::EVENT_VENDOR_TEXT_FLAGGED, "{}")
+        .unwrap();
+}
+
+fn unknown_source(w: &World) {
+    sql(w, "UPDATE runs SET source = 'who knows'", []);
+}
+
+fn unknown_main_workspace(w: &World) {
+    sql(w, "UPDATE spaces SET hidden_for_job = 'no such job'", []);
+}
+
+/// Makes choices not count for the run.
+type Pause = fn(&World);
+
+#[test]
+fn an_older_allow_once_does_not_answer_past_a_deny_where_choices_are_not_used() {
+    let paused: [(&str, Pause); 3] = [
+        ("flagged text", flag),
+        ("unknown source", unknown_source),
+        ("unknown main workspace", unknown_main_workspace),
+    ];
+    for (why, pause) in paused {
+        let w = allowed_once_earlier();
+        pause(&w);
+        // With no deny anywhere, or only of another tool, the earlier answer counts as before.
+        assert_runs(&write(&w, FILE_A));
+        save(&w, "builtin:read_file", "deny");
+        save(&w, WRITE, "allow");
+        assert_runs(&write(&w, FILE_A));
+
+        let deny = save(&w, WRITE, "deny");
+        let asked = card(&w, &write(&w, FILE_A));
+        assert!(!card_reason(&w, &asked).is_empty(), "{why}");
+        // The new card's answer counts for its waiting call, once.
+        approve(&w, &asked);
+        // Where the workspace cannot be told, the pass is over no choice.
+        let over = if why == "unknown main workspace" {
+            String::new()
+        } else {
+            deny
+        };
+        assert_eq!(grants(&w), vec![Some(over)], "{why}");
+        assert_runs(&write(&w, FILE_A));
+        assert_asks(&write(&w, FILE_A));
+    }
+}
+
+#[test]
+fn an_unreadable_choice_asks_while_paused_too() {
+    let w = allowed_once_earlier();
+    flag(&w);
+    sql(&w, "PRAGMA ignore_check_constraints = ON", []);
+    save(&w, WRITE, "maybe");
+    assert_asks(&write(&w, FILE_A));
+}
+
+#[test]
+fn a_call_with_no_attempt_reads_no_choice() {
+    let w = asking();
+    let id = save(&w, WRITE, "allow");
+    let row = w
+        .store
+        .list_session_tool_targets(SESSION)
+        .expect("targets")
+        .into_iter()
+        .find(|row| row.tool_name == "write_file")
+        .expect("row");
+    let consulted =
+        |lease: &ExecutionLease| consult(&w.store, SESSION, Some(lease), Some(&row), Ask::Plain);
+    let chosen = Chosen {
+        decision: Decision::Allow,
+        id,
+    };
+    assert_eq!(consulted(&lease()), Ok(Some(chosen)));
+    let mut no_attempt = lease();
+    no_attempt.attempt_id = None;
+    assert_eq!(consulted(&no_attempt), Ok(None));
+}
+
+/// Stands in for Cedar. A request with no entity is asked by the platform's own policy; the
+/// what-if, which carries one, is allowed.
+struct PlatformAsk {
+    allows_once_approved: bool,
+}
+
+impl PolicyDecisionPoint for PlatformAsk {
+    fn evaluate(&self, request: &EvaluationRequest) -> DecisionOutcome {
+        let approved = request.context.hitl_approved == Some(true);
+        if (approved && self.allows_once_approved) || (!approved && !request.entities.is_empty()) {
+            return DecisionOutcome::Allow {
+                matching_policies: vec![],
+            };
+        }
+        DecisionOutcome::Deny {
+            diagnostic_message: String::new(),
+            matching_policies: vec![PLATFORM_ASK_POLICY_ID.to_string()],
+        }
+    }
+
+    fn mode(&self) -> PolicyMode {
+        PolicyMode::Enforce
+    }
+
+    fn generation(&self) -> u64 {
+        1
+    }
+
+    fn policy_bundle_digest(&self) -> String {
+        String::new()
+    }
+}
+
+/// [`ask_kind`] of a released `write_file` row changed by `change`, called as `tool`.
+fn kind_of(
+    tool: &str,
+    allows_once_approved: bool,
+    change: impl FnOnce(&mut SessionToolTarget),
+) -> Ask {
+    let w = asking();
+    let mut row = w
+        .store
+        .list_session_tool_targets(SESSION)
+        .expect("targets")
+        .into_iter()
+        .find(|row| row.tool_name == "write_file")
+        .expect("row");
+    assert_eq!(row.locked_reason, RELEASED);
+    change(&mut row);
+    let mut entry = w
+        .store
+        .get_tool(SESSION, "write_file")
+        .expect("catalog")
+        .expect("entry");
+    entry.tool_name = tool.to_string();
+    let request = EvaluationRequest {
+        principal: format!("Agent::\"{AGENT}\""),
+        action: "Action::\"ExecuteTool\"".to_string(),
+        resource: format!("Tool::\"{tool}\""),
+        context: Default::default(),
+        entities: vec![],
+    };
+    let pdp = PlatformAsk {
+        allows_once_approved,
+    };
+    ask_kind(&pdp, Some(&row), &entry, &request)
+}
+
+#[test]
+fn each_condition_of_a_plain_ask_refuses_on_its_own() {
+    assert_eq!(kind_of("write_file", true, |_| {}), Ask::Plain);
+    for tool in [
+        crate::ask_person::TOOL,
+        crate::background::TOOL,
+        crate::request_reply::REPLY_TOOL,
+        crate::request_reply::DECLINE_TOOL,
+    ] {
+        assert_eq!(kind_of(tool, true, |_| {}), Ask::Other, "{tool}");
+    }
+    // An approval that the policy would still refuse is no ask a choice may answer.
+    assert_eq!(kind_of("write_file", false, |_| {}), Ask::Other);
+    for rule in [ScopeRule::Allow, ScopeRule::Deny] {
+        let kind = kind_of("write_file", true, |row| row.agent_rule = rule);
+        assert_eq!(kind, Ask::Other, "agent {rule:?}");
+    }
+    for rule in [ScopeRule::Ask, ScopeRule::Deny] {
+        let kind = kind_of("write_file", true, |row| row.source_rule = rule);
+        assert_eq!(kind, Ask::Other, "source {rule:?}");
+        let kind = kind_of("write_file", true, |row| row.org_rule = rule);
+        assert_eq!(kind, Ask::Other, "org {rule:?}");
+    }
 }
 
 #[test]

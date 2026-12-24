@@ -2000,7 +2000,28 @@ impl SqliteWorkflowStore {
             .flatten()
     }
 
-    /// The session grant. A single-use pass is not one: only [`Self::take_pass`] sees it.
+    /// [`Self::take_pass`] without using the pass up, for a call whose pass is used where it
+    /// runs. An error is "no pass".
+    pub(crate) fn peek_pass(
+        &self,
+        session_id: &str,
+        tool_name: &str,
+        args_digest: &str,
+    ) -> Option<String> {
+        let connection = self.connection.lock().ok()?;
+        connection
+            .query_row(
+                "SELECT pass_over FROM hitl_grants WHERE session_id = ?1 AND tool_name = ?2 \
+                 AND args_digest = ?3 AND pass_over IS NOT NULL",
+                params![session_id, tool_name, args_digest],
+                |row| row.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+    }
+
+    /// The session grant. A single-use pass is not one: see [`Self::take_pass`].
     pub fn has_hitl_grant(&self, session_id: &str, tool_name: &str, args_digest: &str) -> bool {
         let connection = match self.connection.lock() {
             Ok(c) => c,

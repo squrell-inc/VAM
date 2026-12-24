@@ -1643,7 +1643,17 @@ impl SessionSecurityContext {
             &catalog_entry,
             &eval_request,
         );
-        let pass = store.take_pass(&self.session_id, &tool_name, &computed_digest);
+        // A bound step's approved arguments are needed again where the step runs, so for the
+        // call that carries them the pass is only looked at here and used up there.
+        let step_arguments = tool_name == crate::playbook_flight::RUN_STEP_TOOL
+            && planned_step(store, &self.session_id, &request).is_some_and(|plan| {
+                plan.templated && plan.ask && plan.grant_digest == computed_digest
+            });
+        let pass = if step_arguments {
+            store.peek_pass(&self.session_id, &tool_name, &computed_digest)
+        } else {
+            store.take_pass(&self.session_id, &tool_name, &computed_digest)
+        };
         let consulted = crate::choice_use::consult(
             store,
             &self.session_id,
@@ -1940,7 +1950,13 @@ impl SessionSecurityContext {
         // resolved arguments first. This only adds a step; it never allows what
         // Cedar refused.
         if tool_name == crate::playbook_flight::RUN_STEP_TOOL && outcome.is_allowed() {
-            outcome = self.gate_run_step(store, &request, outcome, approvals_refused.as_deref());
+            outcome = self.gate_run_step(
+                store,
+                &request,
+                outcome,
+                approvals_refused.as_deref(),
+                held.then_some(computed_digest.as_str()),
+            );
             if !outcome.is_allowed() {
                 decided_by = crate::run_facts::decided_by::GATE;
             }
@@ -2042,6 +2058,11 @@ impl SessionSecurityContext {
                     matching_policies: vec![],
                 };
             }
+        }
+
+        // A call that does not go through leaves no pass behind.
+        if step_arguments && !outcome.is_allowed() {
+            let _ = store.take_pass(&self.session_id, &tool_name, &computed_digest);
         }
 
         let decision_str = match &outcome {
@@ -3307,34 +3328,21 @@ impl SessionSecurityContext {
         request: &ToolIntentRequest,
         allowed: DecisionOutcome,
         refuse_park: Option<&str>,
+        held: Option<&str>,
     ) -> DecisionOutcome {
-        let run_id = request
-            .lease
-            .as_ref()
-            .and_then(|l| l.run_id.as_ref())
-            .map(|r| r.urn.as_str())
-            .unwrap_or("");
-        let step_id = request
-            .arguments
-            .as_ref()
-            .and_then(|args| args.fields.get("step_id"))
-            .and_then(|v| match v.kind.as_ref() {
-                Some(prost_types::value::Kind::StringValue(text)) => Some(text.clone()),
-                _ => None,
-            })
-            .unwrap_or_default();
         // A step that cannot be planned fails at execution with a message for the model.
-        let Ok(plan) =
-            crate::playbook_flight::plan_bound_step(store, &self.session_id, run_id, &step_id)
-        else {
+        let Some(plan) = planned_step(store, &self.session_id, request) else {
             return allowed;
         };
+        // `held` is the digest of the call a pass answers: only a pass for these very arguments
+        // answers for them.
         if !plan.ask
-            || self.store_has_grant(
+            || held == Some(plan.grant_digest.as_str())
+            || (self.store_has_grant(
                 store,
                 crate::playbook_flight::RUN_STEP_TOOL,
                 &plan.grant_digest,
-            )
+            ) && !self.run_step_denied_since(store, None))
         {
             return allowed;
         }
@@ -3397,6 +3405,21 @@ impl SessionSecurityContext {
         }
     }
 
+    /// Whether a saved "Always deny" of `run_step` came after the answer to a bound step's
+    /// arguments (`made_over`: the pass's choice, `None` for a session grant).
+    pub(crate) fn run_step_denied_since(
+        &self,
+        store: &SqliteWorkflowStore,
+        made_over: Option<&str>,
+    ) -> bool {
+        match self.target_row_for(store, crate::playbook_flight::RUN_STEP_TOOL) {
+            Ok(row) => {
+                crate::choice_use::denied_since(store, &self.session_id, row.as_ref(), made_over)
+            }
+            Err(_) => true,
+        }
+    }
+
     fn store_has_grant(
         &self,
         store: &SqliteWorkflowStore,
@@ -3416,6 +3439,30 @@ impl SessionSecurityContext {
         let seq = HITL_COUNTER.fetch_add(1, Ordering::SeqCst);
         format!("urn:vam:hitl:local.vam.dev/acme/req-{now}-{seq}")
     }
+}
+
+/// The bound step a `run_step` call names, `None` when it cannot be planned.
+fn planned_step(
+    store: &SqliteWorkflowStore,
+    session_id: &str,
+    request: &ToolIntentRequest,
+) -> Option<crate::playbook_flight::BoundStepPlan> {
+    let run_id = request
+        .lease
+        .as_ref()
+        .and_then(|l| l.run_id.as_ref())
+        .map(|r| r.urn.as_str())
+        .unwrap_or("");
+    let step_id = request
+        .arguments
+        .as_ref()
+        .and_then(|args| args.fields.get("step_id"))
+        .and_then(|v| match v.kind.as_ref() {
+            Some(prost_types::value::Kind::StringValue(text)) => Some(text.as_str()),
+            _ => None,
+        })
+        .unwrap_or_default();
+    crate::playbook_flight::plan_bound_step(store, session_id, run_id, step_id).ok()
 }
 
 pub(crate) fn lease_attempt_key(
