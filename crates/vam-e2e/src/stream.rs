@@ -113,6 +113,8 @@ struct Reply {
     run: String,
     number: u64,
     text: String,
+    /// All its text that ever came, also what a `stream.reset` made the client drop.
+    sent: String,
     /// Indexes of its frames on the stream.
     at: Vec<usize>,
 }
@@ -128,6 +130,7 @@ fn join_replies(frames: &[Frame]) -> Result<Vec<Reply>, String> {
         if event == "stream.reset" {
             for r in &mut out {
                 r.text.clear();
+                r.sent.push('\n');
                 r.at.clear();
             }
         }
@@ -162,6 +165,7 @@ fn join_replies(frames: &[Frame]) -> Result<Vec<Reply>, String> {
                     run: run.to_string(),
                     number,
                     text: String::new(),
+                    sent: String::new(),
                     at: Vec::new(),
                 });
                 out.len() - 1
@@ -176,6 +180,7 @@ fn join_replies(frames: &[Frame]) -> Result<Vec<Reply>, String> {
             ));
         }
         r.text.push_str(text);
+        r.sent.push_str(text);
         r.at.push(i);
     }
     Ok(out)
@@ -231,8 +236,8 @@ fn judge(x: &StreamText, frames: &[Frame], arrived: &[Instant]) -> Verdict {
             if x.run.as_ref().is_some_and(|run| *run != r.run) {
                 continue;
             }
-            if let Some(n) = needles.iter().find(|n| r.text.contains(n.as_str())) {
-                return Verdict::Fail(format!("reply {} holds `{n}`: {:?}", r.number, r.text));
+            if let Some(n) = needles.iter().find(|n| r.sent.contains(n.as_str())) {
+                return Verdict::Fail(format!("reply {} holds `{n}`: {:?}", r.number, r.sent));
             }
         }
         if boundary == Some(None) {
@@ -319,7 +324,11 @@ impl Frame {
     fn short(&self) -> String {
         let mut d = self.data.clone();
         if d.len() > 100 {
-            d.truncate(100);
+            let cut = (0..=100)
+                .rev()
+                .find(|i| d.is_char_boundary(*i))
+                .unwrap_or(0);
+            d.truncate(cut);
             d.push_str("...");
         }
         format!("#{} {} {d}", self.id.as_deref().unwrap_or("-"), self.event)
@@ -905,6 +914,19 @@ mod tests {
             delta("a", 2, 0, "abc"),
         ];
         assert_eq!(join_replies(&reset).unwrap()[0].text, "abc");
+        // What came before the reset was still on the wire.
+        let leaked = [
+            delta("a", 1, 0, "secret-marker"),
+            reset[1].clone(),
+            delta("a", 2, 0, "ok"),
+        ];
+        assert!(matches!(
+            verdict("{ name: s, absent: [secret-marker] }", &leaked),
+            Verdict::Fail(_)
+        ));
+        // A long frame cut inside a character is reported, not a panic.
+        let long = delta("a", 1, 7, &"é😀".repeat(60));
+        assert!(join_replies(&[long]).unwrap_err().contains("UTF-16"));
     }
 
     #[test]
