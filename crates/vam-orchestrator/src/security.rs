@@ -6259,9 +6259,7 @@ forbid (
 pub(crate) mod permissions_mode_tests {
     use super::*;
     use crate::session::{builtin_tool_catalog, ToolCatalogEntry};
-    use crate::session_targets::{
-        assemble_session_targets, PlannedMcpTool, LEGACY_LOCKED_REASON, RELEASED_LOCKED_REASON,
-    };
+    use crate::session_targets::{assemble_session_targets, PlannedMcpTool, LEGACY_LOCKED_REASON};
     use crate::users::LOCAL_USER_ID;
     use vam_security::{CedarPolicyEngine, PolicyMode};
     use vam_spec::v1::{
@@ -6477,11 +6475,18 @@ pub(crate) mod permissions_mode_tests {
     }
 
     pub(crate) fn context(store: &SqliteWorkflowStore) -> SessionSecurityContext {
-        let resolved = resolve_session_policy(store, SESSION, Some(AGENT)).expect("resolve");
+        context_of(store, SESSION)
+    }
+
+    pub(crate) fn context_of(
+        store: &SqliteWorkflowStore,
+        session_id: &str,
+    ) -> SessionSecurityContext {
+        let resolved = resolve_session_policy(store, session_id, Some(AGENT)).expect("resolve");
         CedarPolicyEngine::from_default_schema(&resolved.cedar, PolicyMode::Enforce, 1)
             .expect("composed policy compiles");
         SessionSecurityContext::new(
-            SESSION.to_string(),
+            session_id.to_string(),
             AGENT.to_string(),
             &resolved.cedar,
             PolicyMode::Enforce,
@@ -7425,7 +7430,7 @@ pub(crate) mod permissions_mode_tests {
     }
 
     #[test]
-    fn released_run_stamps_always_off_with_the_released_reason() {
+    fn released_run_offers_always_for_a_plain_ask() {
         let store = setup(Some(permissions(&[])), release_ver());
         screen_in_own_chat(&store);
         let ctx = context(&store);
@@ -7435,8 +7440,8 @@ pub(crate) mod permissions_mode_tests {
         );
         let (target, always, reason) = pending_stamp(&store);
         assert_eq!(target, "mcp:mcp.atlassian.com/create_issue");
-        assert_eq!(always, 0);
-        assert_eq!(reason, RELEASED_LOCKED_REASON);
+        assert_eq!(always, 1);
+        assert_eq!(reason, "");
     }
 
     #[test]

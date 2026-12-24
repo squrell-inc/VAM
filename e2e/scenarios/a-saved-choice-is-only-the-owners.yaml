@@ -15,7 +15,7 @@ given:
 when:
   - chat: { text: "e2e-step:ow1 Write one", agent: agent-with-guarded-write, as: member }
   - expect: { approval: pending, tool: write_file, fields: { alwaysOffered: true, lockedReason: { absent: true }, target: "builtin:write_file" } }
-  - identity-request: { as: member, credential: key, path: /v1/approvals, status: 200, remember: { field: approvals.0.requestId.urn, as: card } }
+  - identity-request: { as: member, credential: key, path: /v1/approvals, status: 200, remember: { field: approvals.0.claims.requestId.urn, as: card } }
   - identity-request: { as: other, credential: key, method: post, path: "/v1/approvals/{{card}}/decide", status: 404, body: { requestId: { urn: "{{card}}" }, decision: HITL_DECISION_APPROVED, remember: REMEMBER_ALWAYS_ALLOW } }
   - identity-request: { as: admin, credential: key, method: post, path: "/v1/approvals/{{card}}/decide", status: 404, body: { requestId: { urn: "{{card}}" }, decision: HITL_DECISION_APPROVED, remember: REMEMBER_ALWAYS_ALLOW } }
   - identity-request: { as: shared-app, credential: app-key, method: post, path: "/v1/approvals/{{card}}/decide", status: 403, body: { requestId: { urn: "{{card}}" }, decision: HITL_DECISION_APPROVED, remember: REMEMBER_ALWAYS_ALLOW } }
@@ -42,5 +42,5 @@ mock:
     reply: { toolCall: { name: write_file, args: { path: one.txt, content: e2e } } }
   - when: { step: ow1 }
     reply: { text: done }
-status: pending
-expectFail: { step: when.1, class: product }
+# when.2 cannot pass as written: a listed approval holds its id at `approvals.0.claims.requestId.urn`.
+status: active

@@ -1,5 +1,6 @@
-//! Using a saved choice and the pass for one waiting call, against the real permissions policy.
-//! Choices are written by SQL: nothing saves one yet.
+//! Offering "Always", using a saved choice and the pass for one waiting call, against the real
+//! permissions policy. Choices are written by SQL here; the presses that save them, and the passes
+//! made after a press, are tested with the decide path.
 
 use std::sync::Arc;
 
@@ -22,27 +23,31 @@ use crate::security::{compose_policy, resolve_session_policy, SessionSecurityCon
 use crate::users::LOCAL_USER_ID;
 use crate::workflow::PlaybookRunPin;
 
-const WRITE: &str = "builtin:write_file";
-const FILE_A: &str = "/mnt/drive9/workspace/a.txt";
-const FILE_B: &str = "/mnt/drive9/workspace/b.txt";
-const DENIED_BY_CHOICE: &str = "The person chose Always deny for this tool in this workspace. \
+pub(crate) const WRITE: &str = "builtin:write_file";
+pub(crate) const FILE_A: &str = "/mnt/drive9/workspace/a.txt";
+pub(crate) const FILE_B: &str = "/mnt/drive9/workspace/b.txt";
+pub(crate) const DENIED_BY_CHOICE: &str =
+    "The person chose Always deny for this tool in this workspace. \
                                 They can reset it in the agent's Permissions.";
 const RELEASED: &str = RELEASED_LOCKED_REASON;
 
-struct World {
-    store: SqliteWorkflowStore,
-    ctx: SessionSecurityContext,
+pub(crate) struct World {
+    pub(crate) store: Arc<SqliteWorkflowStore>,
+    pub(crate) ctx: SessionSecurityContext,
 }
 
 /// A released run in the owner's own chat, of an agent with `rules`.
-fn world(rules: &[(&str, PermissionDecision)]) -> World {
+pub(crate) fn world(rules: &[(&str, PermissionDecision)]) -> World {
     let store = setup(Some(permissions(rules)), release_ver());
     screen_in_own_chat(&store);
     let ctx = context(&store);
-    World { store, ctx }
+    World {
+        store: Arc::new(store),
+        ctx,
+    }
 }
 
-fn asking() -> World {
+pub(crate) fn asking() -> World {
     world(&[(WRITE, AskRule)])
 }
 
@@ -87,7 +92,7 @@ fn send(w: &World, request: ToolIntentRequest) -> ToolIntentResponse {
     w.ctx.handle_tool_intent_request(&w.store, request)
 }
 
-fn write(w: &World, path: &str) -> ToolIntentResponse {
+pub(crate) fn write(w: &World, path: &str) -> ToolIntentResponse {
     let args = serde_json::json!({ "path": path, "content": "x" });
     send(w, request(lease(), "write_file", args))
 }
@@ -104,13 +109,13 @@ fn is(response: &ToolIntentResponse, disposition: Disposition) -> bool {
 }
 
 #[track_caller]
-fn assert_runs(response: &ToolIntentResponse) {
+pub(crate) fn assert_runs(response: &ToolIntentResponse) {
     assert!(is(response, Disposition::Authorized), "{response:?}");
     assert!(response.capability_token.is_some());
 }
 
 #[track_caller]
-fn assert_refused(response: &ToolIntentResponse, text: &str) {
+pub(crate) fn assert_refused(response: &ToolIntentResponse, text: &str) {
     assert!(is(response, Disposition::Denied), "{response:?}");
     assert_eq!(
         response.error.as_ref().map(|e| e.message.as_str()),
@@ -120,7 +125,7 @@ fn assert_refused(response: &ToolIntentResponse, text: &str) {
 }
 
 #[track_caller]
-fn assert_asks(response: &ToolIntentResponse) -> String {
+pub(crate) fn assert_asks(response: &ToolIntentResponse) -> String {
     assert!(is(response, Disposition::Suspended), "{response:?}");
     response
         .approval_request_id
@@ -130,7 +135,7 @@ fn assert_asks(response: &ToolIntentResponse) -> String {
         .clone()
 }
 
-fn sql(w: &World, sql: &str, params: impl rusqlite::Params) {
+pub(crate) fn sql(w: &World, sql: &str, params: impl rusqlite::Params) {
     w.store
         .connection
         .lock()
@@ -139,7 +144,7 @@ fn sql(w: &World, sql: &str, params: impl rusqlite::Params) {
         .unwrap();
 }
 
-fn text(w: &World, sql: &str, params: impl rusqlite::Params) -> Option<String> {
+pub(crate) fn text(w: &World, sql: &str, params: impl rusqlite::Params) -> Option<String> {
     w.store
         .connection
         .lock()
@@ -148,7 +153,7 @@ fn text(w: &World, sql: &str, params: impl rusqlite::Params) -> Option<String> {
         .unwrap()
 }
 
-fn count(w: &World, sql: &str) -> i64 {
+pub(crate) fn count(w: &World, sql: &str) -> i64 {
     w.store
         .connection
         .lock()
@@ -158,7 +163,7 @@ fn count(w: &World, sql: &str) -> i64 {
 }
 
 /// The run's own workspace.
-fn space(w: &World) -> String {
+pub(crate) fn space(w: &World) -> String {
     text(
         w,
         "SELECT json_extract(spec_json, '$.spaceId') FROM runs WHERE run_id = ?1",
@@ -182,7 +187,7 @@ fn save(w: &World, target: &str, decision: &str) -> String {
     id
 }
 
-fn reset(w: &World, id: &str) {
+pub(crate) fn reset(w: &World, id: &str) {
     w.store
         .reset_saved_choice(LOCAL_USER_ID, AGENT, id)
         .expect("reset");
@@ -197,7 +202,7 @@ fn run_again(w: &World) {
 }
 
 /// Publishes the parked card and lets the run carry on.
-fn publish(w: &World, request_id: &str) {
+pub(crate) fn publish(w: &World, request_id: &str) {
     let checkpoint = ArtifactRef {
         artifact_id: Some(ResourceId {
             urn: "urn:vam:artifact:local.vam.dev/acme/checkpoint".to_string(),
@@ -235,14 +240,14 @@ fn publish(w: &World, request_id: &str) {
 
 /// The call asks, and its card is published; returns the request id.
 #[track_caller]
-fn card(w: &World, response: &ToolIntentResponse) -> String {
+pub(crate) fn card(w: &World, response: &ToolIntentResponse) -> String {
     let id = assert_asks(response);
     publish(w, &id);
     id
 }
 
 /// Allow once.
-fn approve(w: &World, request_id: &str) {
+pub(crate) fn approve(w: &World, request_id: &str) {
     let n = count(w, "SELECT total_changes()");
     w.store
         .decide_approval(
@@ -263,19 +268,28 @@ fn approve(w: &World, request_id: &str) {
         .expect("approve");
 }
 
-/// A card's `lockedReason`, published or not.
-fn card_reason(w: &World, request_id: &str) -> String {
-    text(
-        w,
-        "SELECT locked_reason FROM approvals WHERE request_id = ?1 \
-         UNION ALL SELECT locked_reason FROM hitl_pending WHERE request_id = ?1 LIMIT 1",
-        [request_id],
-    )
-    .expect("reason")
+/// A card's `lockedReason`, published or not. A card offers "Always" exactly when it has none.
+#[track_caller]
+pub(crate) fn card_reason(w: &World, request_id: &str) -> String {
+    let (offered, reason): (bool, String) = w
+        .store
+        .connection
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT always_offered, locked_reason FROM approvals WHERE request_id = ?1 \
+             UNION ALL SELECT always_offered, locked_reason FROM hitl_pending \
+             WHERE request_id = ?1 LIMIT 1",
+            [request_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("card");
+    assert_eq!(offered, reason.is_empty(), "offered {offered}: {reason:?}");
+    reason
 }
 
 /// `pass_over` of every grant row, `None` for a session grant.
-fn grants(w: &World) -> Vec<Option<String>> {
+pub(crate) fn grants(w: &World) -> Vec<Option<String>> {
     let connection = w.store.connection.lock().unwrap();
     let mut statement = connection
         .prepare("SELECT pass_over FROM hitl_grants ORDER BY session_id, args_digest")
@@ -285,12 +299,12 @@ fn grants(w: &World) -> Vec<Option<String>> {
 }
 
 /// How the last call of the run was recorded.
-fn last_record(w: &World) -> (String, String, bool) {
+pub(crate) fn last_record(w: &World) -> (String, String, bool) {
     let row = rows(&w.store).pop().expect("a decision row");
     (row.disposition, row.decided_by, row.via_grant)
 }
 
-fn recorded(disposition: &str, by: &str, via_grant: bool) -> (String, String, bool) {
+pub(crate) fn recorded(disposition: &str, by: &str, via_grant: bool) -> (String, String, bool) {
     (disposition.to_string(), by.to_string(), via_grant)
 }
 
@@ -310,7 +324,7 @@ fn a_saved_allow_runs_the_call_with_no_card() {
 }
 
 #[test]
-fn a_saved_allow_still_meets_the_safety_checks() {
+fn saved_allow_still_meets_the_safety_checks() {
     // The file path limit.
     let w = asking();
     save(&w, WRITE, "allow");
@@ -496,7 +510,7 @@ fn legacy_policy_is_once_only() {
     let monitored = crate::security::derive_hitl_overlay(AGENT, &["write_file".to_string()]);
     let w = World {
         ctx: context_with(&store, &monitored),
-        store,
+        store: Arc::new(store),
     };
     for decision in ["allow", "deny"] {
         run_again(&w);
@@ -540,7 +554,10 @@ fn draft_run_ignores_saved_choices() {
     let store = setup(Some(permissions(&[(WRITE, AskRule)])), draft_ver());
     screen_in_own_chat(&store);
     let ctx = context(&store);
-    let w = World { store, ctx };
+    let w = World {
+        store: Arc::new(store),
+        ctx,
+    };
 
     save(&w, WRITE, "allow");
     let asked = card(&w, &write(&w, FILE_A));
@@ -578,7 +595,11 @@ fn reset_counts_in_a_run_that_is_going() {
     assert_runs(&write(&w, FILE_A));
     reset(&w, &id);
     let asked = assert_asks(&write(&w, FILE_A));
-    assert_eq!(card_reason(&w, &asked), RELEASED, "a plain ask, unchanged");
+    assert_eq!(
+        card_reason(&w, &asked),
+        "",
+        "a plain ask, which offers Always"
+    );
 }
 
 #[test]
@@ -616,23 +637,6 @@ fn a_workspace_that_is_not_the_agents_own_holds_no_choice() {
 }
 
 #[test]
-fn allow_once_on_an_open_card_after_always_deny_runs_once() {
-    let w = asking();
-    let asked = card(&w, &write(&w, FILE_A));
-    let deny = save(&w, WRITE, "deny");
-    approve(&w, &asked);
-    assert_eq!(grants(&w), vec![Some(deny)]);
-
-    assert_runs(&write(&w, FILE_A));
-    assert_eq!(
-        last_record(&w),
-        recorded("allowed", "cedar_rule", true),
-        "the person's own answer, not the saved choice"
-    );
-    assert_refused(&write(&w, FILE_A), DENIED_BY_CHOICE);
-}
-
-#[test]
 fn allow_once_under_a_saved_allow_is_used_once() {
     let w = asking();
     let asked = card(&w, &write(&w, FILE_A));
@@ -664,22 +668,6 @@ fn a_newer_always_deny_revokes_an_unused_pass() {
     approve(&w, &asked);
     revoke_passes(&w.store.connection.lock().unwrap(), &deny).expect("revoke");
     assert_refused(&write(&w, FILE_A), DENIED_BY_CHOICE);
-}
-
-#[test]
-fn other_open_card_still_needs_its_answer() {
-    let w = asking();
-    let first = card(&w, &write(&w, FILE_A));
-    let second = card(&w, &write(&w, FILE_B));
-    save(&w, WRITE, "deny");
-    let undecided = "SELECT COUNT(*) FROM approvals WHERE decision IS NULL";
-    assert_eq!(count(&w, undecided), 2);
-
-    approve(&w, &second);
-    assert_refused(&write(&w, FILE_A), DENIED_BY_CHOICE);
-    assert_runs(&write(&w, FILE_B));
-    assert_refused(&write(&w, FILE_B), DENIED_BY_CHOICE);
-    assert!(w.store.get_approval(&first).unwrap().decision.is_none());
 }
 
 #[test]
@@ -759,7 +747,10 @@ fn with_each_time_tools(rules: &[(&str, PermissionDecision)]) -> World {
     crate::session_targets::assemble_session_targets(&store, SESSION, &catalog, &[])
         .expect("assemble");
     let ctx = context(&store);
-    World { store, ctx }
+    World {
+        store: Arc::new(store),
+        ctx,
+    }
 }
 
 #[test]
@@ -851,7 +842,10 @@ fn bound_step() -> World {
         )
         .expect("look");
     let ctx = context(&store);
-    World { store, ctx }
+    World {
+        store: Arc::new(store),
+        ctx,
+    }
 }
 
 /// The model's own call: the step alone.
@@ -1049,7 +1043,7 @@ fn allowed_once_earlier() -> World {
     w
 }
 
-fn flag(w: &World) {
+pub(crate) fn flag(w: &World) {
     w.store
         .append_outbox_event(RUN, crate::host_tools::EVENT_VENDOR_TEXT_FLAGGED, "{}")
         .unwrap();
@@ -1233,5 +1227,138 @@ fn a_skills_demand_ignores_a_saved_allow() {
         let asked = assert_asks(&call(&w.ctx, &w.store, "jira_create_issue"));
         let reason = card_reason(&w, &asked);
         assert!(reason.contains("skill jira"), "{reason}");
+    }
+}
+
+#[test]
+fn a_connections_demand_is_once_only() {
+    let target = "mcp:mcp.atlassian.com/create_issue";
+    let w = world(&[(target, AskRule)]);
+    // The connection's `ask_tools` names the tool.
+    let catalog = w.store.get_tool_catalog(SESSION).expect("catalog");
+    let planned = [crate::session_targets::PlannedMcpTool {
+        connection_id: "atlassian".to_string(),
+        server_url: "https://mcp.atlassian.com/".to_string(),
+        vendor_tool: "create_issue".to_string(),
+        guest_name: MCP_TOOL.to_string(),
+        side_effect: 3,
+        ask: true,
+    }];
+    crate::session_targets::assemble_session_targets(&w.store, SESSION, &catalog, &planned)
+        .expect("assemble");
+    let w = World {
+        ctx: context(&w.store),
+        store: w.store,
+    };
+    save(&w, target, "allow");
+    let asked = assert_asks(&create_issue(&w, "call-1"));
+    let reason = card_reason(&w, &asked);
+    assert!(reason.contains("atlassian"), "{reason}");
+}
+
+#[test]
+fn a_background_start_is_once_only() {
+    let target = format!("builtin:{}", crate::background::TOOL);
+    let store = setup(Some(permissions(&[(&target, AskRule)])), release_ver());
+    screen_in_own_chat(&store);
+    let mut catalog = store.get_tool_catalog(SESSION).expect("catalog");
+    catalog.push(crate::background::catalog_entry());
+    store
+        .record_tool_catalog(SESSION, &catalog)
+        .expect("record");
+    crate::session_targets::assemble_session_targets(&store, SESSION, &catalog, &[])
+        .expect("assemble");
+    let w = World {
+        ctx: context(&store),
+        store: Arc::new(store),
+    };
+    save(&w, &target, "allow");
+    // The host shows the card only where a job may start: a run a person started.
+    let person = crate::inbox::QueuedCaller {
+        key_id: String::new(),
+        name: String::new(),
+        principal: "User::\"local\"".into(),
+        scopes: Vec::new(),
+        owner_user_id: LOCAL_USER_ID.into(),
+        role: "member".into(),
+        session_token: true,
+        source: None,
+        credential_id: None,
+        not_after: None,
+    };
+    w.store
+        .record_run_request(RUN, LOCAL_USER_ID, "api")
+        .expect("request");
+    sql(
+        &w,
+        "UPDATE run_requests SET caller_json = ?2 WHERE run_id = ?1",
+        params![RUN, serde_json::to_string(&person).unwrap()],
+    );
+    let args = serde_json::json!({ "title": "Look it up", "message": "Find the answer." });
+    let mut start = request(lease(), crate::background::TOOL, args);
+    start.script_digest = Some(Digest {
+        algorithm: 1,
+        hex_hash: crate::background::catalog_entry().digest,
+    });
+    let asked = assert_asks(&send(&w, start));
+    assert_eq!(card_reason(&w, &asked), crate::background::LOCKED_REASON);
+}
+
+#[test]
+fn a_plain_ask_in_the_owners_own_words_offers_always() {
+    for (target, tool) in [
+        (WRITE, "write_file"),
+        ("mcp:mcp.atlassian.com/create_issue", MCP_TOOL),
+    ] {
+        let w = world(&[(target, AskRule)]);
+        let asked = if tool == MCP_TOOL {
+            assert_asks(&create_issue(&w, "call-1"))
+        } else {
+            assert_asks(&write(&w, FILE_A))
+        };
+        assert_eq!(card_reason(&w, &asked), "", "{tool}");
+        // The published card keeps the offer.
+        publish(&w, &asked);
+        let approval = w.store.get_approval(&asked).expect("approval");
+        assert!(approval.always_offered, "{approval:?}");
+        assert_eq!(approval.locked_reason, "");
+        assert_eq!(approval.target, target);
+    }
+}
+
+#[test]
+fn each_condition_of_the_offer_refuses_on_its_own() {
+    let chat = crate::whose_words::testing::Chat::new();
+    let clear = Verdict::Clear(chat.clear_run("run-1", "sess-1"));
+    assert!(offers_always(Ask::Plain, "step-1", &clear, false));
+    for ask in [
+        Ask::AttachedPolicy,
+        Ask::Question,
+        Ask::Proposal,
+        Ask::Other,
+    ] {
+        assert!(!offers_always(ask, "step-1", &clear, false), "{ask:?}");
+    }
+    assert!(!offers_always(
+        Ask::Plain,
+        OUTSIDE_ACTION_STEP,
+        &clear,
+        false
+    ));
+    assert!(!offers_always(Ask::Plain, "step-1", &clear, true));
+    for whose in [
+        Verdict::Paused(crate::whose_words::Cause::SharedApp),
+        Verdict::Paused(crate::whose_words::Cause::Colleague),
+        Verdict::Paused(crate::whose_words::Cause::OutsideTrigger),
+        Verdict::Paused(crate::whose_words::Cause::SuspiciousText),
+        Verdict::CouldNotCheck(Unchecked::Run),
+        Verdict::NotCounted(NotCounted::CardRefresh),
+        Verdict::NotCounted(NotCounted::StoredCall),
+        Verdict::NotCounted(NotCounted::PageButtonRun),
+    ] {
+        assert!(
+            !offers_always(Ask::Plain, "step-1", &whose, false),
+            "{whose:?}"
+        );
     }
 }

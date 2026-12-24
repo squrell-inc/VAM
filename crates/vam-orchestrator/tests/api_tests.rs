@@ -1241,7 +1241,7 @@ async fn decide_always_on_a_run_without_a_draft_is_a_409_and_saves_nothing() {
         )
         .await;
         assert_eq!(status, StatusCode::CONFLICT, "{body}");
-        assert!(body.contains("once only"), "{body}");
+        assert!(body.contains("Only Allow once is possible"), "{body}");
         assert!(store.get_approval("appr-r2").unwrap().decision.is_none());
     }
 }

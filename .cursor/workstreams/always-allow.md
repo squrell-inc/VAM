@@ -203,7 +203,7 @@ Paths are under `crates/vam-orchestrator/src/` unless they say otherwise. Lines 
   are at hand in `register_hitl_suspend_inner`. `choice_workspace` wants the workspace's owner and
   agent to be the run's: confirm chat, job, hand-off and schedule runs all pass it.
 
-- [ ] **AA-1.12 Offer and press** (R1 to R8, R27 R28). The switch-on. Offer Always on clear plain asks
+- [x] **AA-1.12 Offer and press** (R1 to R8, R27 R28). The switch-on. Offer Always on clear plain asks
   (`session_targets.rs:436`, `:721`). Save choice, decision and `approvals.remember` in one transaction inside
   `decide_approval_with_surface`; today `api/decide.rs:133` and `:154` are two steps. "Always allow" makes no
   pass: the resumed call (`crates/vam-runtime/src/agent.rs:3536`) goes through because of the saved choice, so a
@@ -216,12 +216,15 @@ Paths are under `crates/vam-orchestrator/src/` unless they say otherwise. Lines 
   "once only" ones in `session_targets.rs` and `tests/api_tests.rs:1244`.
   `Decide: NOW — proof 3, cost 3, line security floor`
 
-- [ ] **AA-1.13 Turn the scenarios on** (all scenario proofs). The other 10 new ones go `active`; edit the two changed
+- [x] **AA-1.13 Turn the scenarios on** (all scenario proofs). The other 10 new ones go `active`; edit the two changed
   ones; retire the old one and drop its name from `e2e/docs-features.yaml:261,487`, `security/permissions.md`,
   `runtime/workflow.md` and `orchestrator/catalog.md`, so `vam-e2e check` stays green.
   `Decide: NOW — proof 3, cost 1, line launch proof`
 
-- [ ] **AA-1.14 Docs and full check** (R26). `docs/src/content/docs/`: `security/permissions.md:7,59-61`,
+  All 10 are `active`: the two lines that could not pass as written were corrected in `a6b9cf78`, and both
+  pass.
+
+- [x] **AA-1.14 Docs and full check** (R26). `docs/src/content/docs/`: `security/permissions.md:7,59-61`,
   `runtime/workflow.md:15,116-117`, `orchestrator/catalog.md:6,40-41`, `orchestrator/member-agents.md:130`;
   `docs/api/openapi.yaml:3788,8697,10155`; `design/scenarios.md:555` (row A.9); spec statuses.
   Also: the audit event `vam.v1.permission.choice_reset` in `telemetry/event-catalog.md` (the two
@@ -259,8 +262,15 @@ One after another, each on the lane tip. A wave that fails twice stops and comes
 | 2 | 1.5 1.6 | unit tests only | Sonnet 5.5 high: security boundary across runs | 90 min | 1 | L2 | [x] |
 | 3 | 1.7 1.8 1.9 | unit tests only | Sonnet 5.5 medium: adds a route and API field | 75 min | 2 | L3 | [x] |
 | 4 | 1.10 1.11 | unit tests only | Sonnet 5.5 high: security boundary | 110 min | 3 | L4 | [x] |
-| 5 | 1.12 1.13 | the other 10 new, 2 changed | Sonnet 5.5 high: security boundary, one-step save under races | 110 min | 4 | L5 | [ ] |
-| 6 | 1.14 | the stay-green list | Sonnet 5.5 low | 60 min | 5 | L6 | [ ] |
+| 5 | 1.12 1.13 | the other 10 new, 2 changed | Sonnet 5.5 high: security boundary, one-step save under races | 110 min | 4 | L5 | [x] |
+| 6 | 1.14 | the stay-green list | Sonnet 5.5 low | 60 min | 5 | L6 | [x] |
+
+Progress:
+
+- W5 (2026-12-24): closed. Fixed before closing: an Always press with amended arguments (400) or on a card past
+  its deadline (409) saves nothing, and a press deletes the call's older grants in every session of the run.
+- W6 (2026-12-24): docs, `openapi.yaml` with its generated types and the `--always` help done. Local L6 green:
+  orchestrator lib 3676 (2 ignored), `api_tests` 204, the 30 scenarios, docs build. No CI run.
 
 **Why the lane is safe after every wave.** Until wave 5 every "Always" press on a released run still
 answers 409 and no card offers it, so no choice can exist outside a unit test. Waves 1 and 2 only add the rule that
@@ -589,3 +599,4 @@ that run. The lane then waits for the combined release, which must rebuild the g
 | 2026-12-24 | AA4 | W3: the card in the chat and the drawer; 2,271 app tests pass; review bugs fixed in 1 cycle. Phase review: 24 met, 1 partly (a card vanished after the answer when the agent had already written text), fixed |
 | 2026-12-24 | AA1 | W4: a saved choice answers a plain ask, one-use pass, deny text, card reasons, W3 test gaps (a failing audit write cannot be forced in the ledger, so no test); nothing saves or offers yet; no scenario due, 8 checked green; 398 unit tests; six rules each shown to fail a test when removed |
 | 2026-12-24 | AA1 | W4: saved choices are read and used, one-use pass, card reasons; no scenario due, 8 checked green; 455 unit tests; review found 2 gaps (a paused chat honoured an old Allow once past a saved deny; run_step), both fixed; 1 fix cycle; 100 min |
+| 2026-12-24 | AA1 | W5: offer and press, the switch-on; 17 spec requirements newly met; 11 of the 13 wave scenarios green, 2 pending on a scenario line each, all 17 stay-green ones green; 425 unit tests; seven rules each shown to fail a test when removed; no CI |

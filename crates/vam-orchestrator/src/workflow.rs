@@ -1052,7 +1052,7 @@ impl SqliteWorkflowStore {
         let created_at = unix_timestamp();
         // Before the lock: the checks read and write through the same connection.
         let whose = crate::whose_words::check_session(self, session_id);
-        let homeless = crate::choice_use::has_no_choice_workspace(self, &whose);
+        let homeless = crate::choice_use::has_no_choice_workspace(self, &whose, &key.run_id);
 
         let connection = self
             .connection
@@ -1075,9 +1075,15 @@ impl SqliteWorkflowStore {
                 "a playbook step with values from tool output is confirmed each time".to_string()
             };
         }
-        // A released card says why it asks every time, when there is more to say than that.
+        // A released card offers "Always" for a plain ask in the owner's own words, and otherwise
+        // says why it asks every time, when there is more to say than that.
         if stamp.locked_reason == crate::session_targets::RELEASED_LOCKED_REASON {
-            if let Some(reason) =
+            if !stamp.target.is_empty()
+                && crate::choice_use::offers_always(ask, &key.step_id, &whose, homeless)
+            {
+                stamp.always_offered = true;
+                stamp.locked_reason = String::new();
+            } else if let Some(reason) =
                 crate::choice_use::locked_reason(ask, &key.step_id, &whose, homeless)
             {
                 stamp.locked_reason = reason.to_string();
@@ -1495,6 +1501,42 @@ impl SqliteWorkflowStore {
             expected_revision,
             response_json,
             surface,
+            None,
+        )
+    }
+
+    /// An "Always allow" or "Always deny" press on a card of a released run: the choice, the
+    /// decision and the button are written in one transaction, or nothing is. The waiting call
+    /// gets no grant and no pass, so it goes by the choices and pauses in force when it resumes.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn decide_approval_remembering(
+        &self,
+        request_id: &ResourceId,
+        token_id: &ResourceId,
+        choice: crate::saved_choices::Decision,
+        reviewer_principal: &str,
+        caller_user_id: &str,
+        rejection_reason: Option<&str>,
+        expected_revision: Option<i64>,
+        surface: &str,
+    ) -> Result<ApprovalRecord, OrchestratorError> {
+        let decision = match choice {
+            crate::saved_choices::Decision::Allow => "APPROVED",
+            crate::saved_choices::Decision::Deny => "REJECTED",
+        };
+        self.decide_approval_inner(
+            request_id,
+            token_id,
+            decision,
+            reviewer_principal,
+            caller_user_id,
+            caller_user_id,
+            rejection_reason,
+            None,
+            expected_revision,
+            None,
+            surface,
+            Some(choice),
         )
     }
 
@@ -1527,6 +1569,7 @@ impl SqliteWorkflowStore {
             None,
             response_json,
             surface,
+            None,
         )
     }
 
@@ -1544,6 +1587,8 @@ impl SqliteWorkflowStore {
         expected_revision: Option<i64>,
         response_json: Option<&str>,
         surface: &str,
+        // The "Always" button pressed on a released run's card, saved with the decision.
+        remember: Option<crate::saved_choices::Decision>,
     ) -> Result<ApprovalRecord, OrchestratorError> {
         if !matches!(
             decision,
@@ -1560,6 +1605,13 @@ impl SqliteWorkflowStore {
         if !HitlApprover::parse(&stored.approver_user_id).allows_decider(lookup_user_id) {
             return Err(OrchestratorError::PermissionDenied(
                 "caller is not the selected HITL approver".into(),
+            ));
+        }
+        if remember.is_some() && stored.kind != crate::hitl::APPROVAL_KIND_TOOL_CALL {
+            return Err(OrchestratorError::Conflict(
+                "Always allow and Always deny apply to tool approvals, not gates or questions. \
+                 Decide this one without `remember`."
+                    .into(),
             ));
         }
         let is_gate = stored.kind == APPROVAL_KIND_GATE;
@@ -1721,8 +1773,8 @@ impl SqliteWorkflowStore {
         };
 
         // What an approval leaves behind. Read before the lock: it reads through the same
-        // connection.
-        let leaves = (!is_gate && matches!(decision, "APPROVED" | "AMENDED"))
+        // connection. An "Always" press leaves nothing: the saved choice answers for it.
+        let leaves = (remember.is_none() && !is_gate && matches!(decision, "APPROVED" | "AMENDED"))
             .then(|| crate::choice_use::Grant::of(self, &stored));
 
         let connection = self
@@ -1734,7 +1786,8 @@ impl SqliteWorkflowStore {
             .query_row(
                 "SELECT run_id, step_id, attempt_id, checkpoint_digest, continuation_generation,
                         decision, decision_revision, session_id, tool_name, args_digest,
-                        amendable_schema_json, published, expires_at
+                        amendable_schema_json, published, expires_at,
+                        always_offered, locked_reason, target
                  FROM approvals WHERE request_id = ?1",
                 [&request_id.urn],
                 |row| {
@@ -1752,6 +1805,11 @@ impl SqliteWorkflowStore {
                         row.get::<_, String>(10)?,
                         row.get::<_, i64>(11)?,
                         row.get::<_, Option<i64>>(12)?,
+                        (
+                            row.get::<_, i64>(13)? != 0,
+                            row.get::<_, String>(14)?,
+                            row.get::<_, String>(15)?,
+                        ),
                     ))
                 },
             )
@@ -1782,9 +1840,10 @@ impl SqliteWorkflowStore {
                 request_id.urn.clone(),
             ));
         }
-        // A reconnect resumes the run: never past the park's deadline, even before the expiry
-        // sweep has marked it (a node that was stopped when it passed recovers parks at start).
-        if decision == crate::hitl::DECISION_RECONNECTED
+        // A reconnect resumes the run, and an "Always" press saves a choice: neither goes past
+        // the card's deadline, even before the expiry sweep has marked it (a node that was stopped
+        // when it passed recovers parks at start).
+        if (decision == crate::hitl::DECISION_RECONNECTED || remember.is_some())
             && record.12.is_some_and(|at| at <= unix_timestamp())
         {
             return Err(OrchestratorError::Conflict(format!(
@@ -1801,6 +1860,35 @@ impl SqliteWorkflowStore {
             }
         }
 
+        // Where an "Always" press keeps the choice. The card must have offered it, by the stamp
+        // made when it was opened: a chat paused since then is found when the call resumes.
+        let keep_in = match remember {
+            None => None,
+            Some(choice) => {
+                let (offered, locked_reason, target) = &record.13;
+                if !offered || target.is_empty() {
+                    let why = if locked_reason.is_empty() {
+                        "this approval was not offered Always"
+                    } else {
+                        locked_reason.as_str()
+                    };
+                    return Err(OrchestratorError::Conflict(format!(
+                        "cannot save a rule for this tool: {why}. Only Allow once is possible."
+                    )));
+                }
+                let Ok(Some(workspace)) =
+                    crate::whose_words::choice_workspace_on(&transaction, &record.0)
+                else {
+                    return Err(OrchestratorError::Conflict(
+                        "cannot save a rule for this tool: could not check whose words are in \
+                         this chat. Only Allow once is possible."
+                            .into(),
+                    ));
+                };
+                Some((choice, workspace, target.as_str()))
+            }
+        };
+
         let amended_digest = if let Some(payload) = row_payload.as_deref() {
             let value: serde_json::Value = serde_json::from_str(payload).map_err(|e| {
                 OrchestratorError::InvalidContract(format!("approval payload invalid: {e}"))
@@ -1815,11 +1903,11 @@ impl SqliteWorkflowStore {
         let new_revision = record.6 + 1;
         let next_continuation = record.4 + 1;
 
-        transaction.execute(
+        let decided = transaction.execute(
             "UPDATE approvals SET decision = ?1, consumed_token_id = ?2,
              reviewer_principal = ?3, decision_revision = ?4,
              amended_args_json = ?5, amended_args_digest = ?6, rejection_reason = ?7,
-             decided_at = ?9, decided_surface = ?10, decided_by_user_id = ?11
+             decided_at = ?9, decided_surface = ?10, decided_by_user_id = ?11, remember = ?12
              WHERE request_id = ?8 AND decision IS NULL",
             params![
                 decision,
@@ -1836,8 +1924,42 @@ impl SqliteWorkflowStore {
                 unix_timestamp(),
                 surface,
                 caller_user_id,
+                remember.map(crate::saved_choices::Decision::as_str),
             ],
         )?;
+
+        if let Some((choice, workspace, target)) = keep_in.as_ref() {
+            if decided != 1 {
+                return Err(OrchestratorError::ApprovalAlreadyDecided(
+                    request_id.urn.clone(),
+                ));
+            }
+            crate::saved_choices::save_choice_tx(
+                &transaction,
+                crate::owner::resolved_owner(lookup_user_id),
+                workspace,
+                target,
+                *choice,
+                &request_id.urn,
+            )?;
+            // No grant outlives a reset: an earlier "Allow once" of this same call goes too, in
+            // every session of the run. A resume that is in flight copies grants from an earlier
+            // session after this, so a grant left there would be carried forward. A resumed
+            // session is found by its resume key (`resume-<prior session>-<generation>`).
+            transaction.execute(
+                "WITH RECURSIVE of_run(session_id) AS ( \
+                     SELECT ?1 \
+                     UNION SELECT session_id FROM runs WHERE run_id = ?4 \
+                     UNION SELECT session_id FROM approvals WHERE run_id = ?4 \
+                     UNION SELECT session_id FROM hitl_pending WHERE run_id = ?4 \
+                     UNION SELECT s.session_id FROM sessions s JOIN of_run o \
+                         ON instr(s.idempotency_key, 'resume-' || o.session_id || '-') = 1 \
+                 ) \
+                 DELETE FROM hitl_grants WHERE tool_name = ?2 AND args_digest = ?3 \
+                 AND session_id IN (SELECT session_id FROM of_run)",
+                params![record.7, record.8, record.9, record.0],
+            )?;
+        }
 
         crate::notifications::resolve(
             &transaction,
@@ -1865,7 +1987,7 @@ impl SqliteWorkflowStore {
             )
         {
             // A reconnect is not a permission: it resumes the call but never mints a grant.
-            if decision != crate::hitl::DECISION_RECONNECTED {
+            if decision != crate::hitl::DECISION_RECONNECTED && remember.is_none() {
                 let digest = amended_digest.as_deref().unwrap_or(&record.9);
                 let pass_over = leaves
                     .as_ref()

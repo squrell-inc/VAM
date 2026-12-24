@@ -85,13 +85,13 @@ SHALL save "allow" for that workspace and tool, and let the waiting call run, wi
 exact call any pass that would outlive a reset or a pause of the choice.
 Proves: always-allow-on-a-released-agent-stops-the-asking; unit test `always_press_grants_only_the_waiting_call`
 Contract: `POST /v1/approvals/{id}/decide` with the existing "Always allow" value of `remember`; answer as today
-Status: pending
+Status: met
 
 **AA-R2** WHEN the owner presses "Always deny" on a released run's card that offers it THE SYSTEM
 SHALL save "deny" for that workspace and tool, and refuse the waiting call.
 Proves: always-deny-on-a-released-agent-blocks-later-calls
 Contract: `POST /v1/approvals/{id}/decide` with the existing "Always deny" value of `remember`; answer as today
-Status: pending
+Status: met
 
 **AA-R3** WHEN an "Always" press is handled THE SYSTEM SHALL store the choice, the decision and the
 button pressed in one step, so that a press that fails, or loses to another decision on the same
@@ -100,32 +100,32 @@ Proves: unit tests `losing_always_press_saves_nothing`, `failed_decision_leaves_
 Contract: the losing press gets 409 "already decided", as today. Stored in table `tool_choices` with the
 fields of design section 5, one row per workspace, run (empty here) and tool, and in the new column
 `approvals.remember`
-Status: pending
+Status: met
 
 **AA-R4** WHEN the owner presses "Always" again for a workspace and tool that already have a choice
 THE SYSTEM SHALL keep one choice, which stays the same if the press agrees with it and is replaced if
 it does not.
 Proves: unit tests `same_always_press_changes_nothing`, `opposite_always_press_replaces_the_choice`
-Status: pending
+Status: met
 
 **AA-R5** WHEN an "Always" press on a released run comes from anyone but the owner THE SYSTEM SHALL
 refuse it as today and save nothing, while the owner needs only the right to answer cards and no
 right to edit the agent.
 Proves: a-saved-choice-is-only-the-owners; unit tests `admin_cannot_save_for_the_owner`, `slack_press_cannot_save`
 Contract: another person, an admin included, 404; an App key 403; Slack stays once only
-Status: pending
+Status: met
 
 **AA-R6** WHEN "Always" is pressed on a card that does not offer it THE SYSTEM SHALL answer 409 with
 the card's `lockedReason`, save nothing, and leave the card open.
 Proves: a-saved-choice-pauses-after-the-chat-reads-flagged-text (refused, card still open); unit test `always_not_offered_is_409_with_the_reason`
 Contract: `POST /v1/approvals/{id}/decide` 409
-Status: pending
+Status: met
 
 **AA-R7** WHEN a draft run calls a tool or "Always" is pressed on its card THE SYSTEM SHALL behave as
 today: the owner's "Always" is written into the draft, someone else's draft run is once only, and
 saved choices are neither read nor written. (Answer 1)
 Proves: always-allow-and-always-deny-are-remembered; unit test `draft_run_ignores_saved_choices`
-Status: pending
+Status: met
 
 ### When "Always" is offered
 
@@ -134,13 +134,13 @@ words driving the run are the owner's, THE SYSTEM SHALL send `alwaysOffered` tru
 `lockedReason`.
 Proves: always-allow-on-a-released-agent-stops-the-asking; member-chats-with-a-released-agent
 Contract: existing approval fields `alwaysOffered`, `lockedReason`
-Status: pending
+Status: met
 
 **AA-R9** WHEN the ask does not come from a plain ask THE SYSTEM SHALL ignore saved choices for that
 call and show a once only card that says why, which covers agents on the old policy format, a demand
 from a skill, a connection or an attached policy, VAM's own safety checks, page buttons, asking a
 colleague, and starting a background job.
-Proves: booking-asks-with-the-skills-card-and-approve-books-it-unchanged; an-outside-action-the-policy-asks-about-waits-for-approval; the-assistant-asks-a-tagged-colleague-and-she-gets-a-request-thread; unit tests `legacy_policy_is_once_only`, `attached_policy_ask_beats_a_saved_allow`, `page_button_ignores_saved_choices`
+Proves: booking-asks-with-the-skills-card-and-approve-books-it-unchanged; an-outside-action-the-policy-asks-about-waits-for-approval; the-assistant-asks-a-tagged-colleague-and-she-gets-a-request-thread; unit tests `legacy_policy_is_once_only`, `attached_policy_ask_beats_a_saved_allow`, `page_button_ignores_saved_choices`, `a_skills_demand_ignores_a_saved_allow`, `a_connections_demand_is_once_only`, `a_background_start_is_once_only`
 Contract: existing approval fields `alwaysOffered`, `lockedReason`
 Status: met
 
@@ -149,38 +149,38 @@ Status: met
 **AA-R10** WHEN a call meets a plain ask and the choice is "allow" THE SYSTEM SHALL let it through
 with no card, and still apply every safety check VAM has today.
 Proves: always-allow-on-a-released-agent-stops-the-asking (a later run, and after a node restart); unit test `saved_allow_still_meets_the_safety_checks`
-Status: pending
+Status: met
 
 **AA-R11** WHEN a call meets a plain ask and the choice is "deny" THE SYSTEM SHALL refuse it with no
 card, even if the exact same call was allowed once before, except for the one waiting call of AA-R15,
 and tell the agent: "The person chose Always
 deny for this tool in this workspace. They can reset it in the agent's Permissions."
 Proves: always-deny-on-a-released-agent-blocks-later-calls; unit test `saved_deny_beats_an_earlier_allow_once`
-Status: pending
+Status: met
 
 **AA-R12** WHEN the agent version of the run allows or denies the tool by its own rule THE SYSTEM
 SHALL follow that rule and not the saved choice.
 Proves: a-new-version-that-denies-the-tool-wins-over-a-saved-choice; unit test `agent_allow_rule_ignores_a_saved_deny`
-Status: pending
+Status: met
 
 **AA-R13** WHEN a released run is started by the owner, by the owner's own schedule (run source
 exactly `broker:vam.schedule`), or as a hand-off
 from such a run THE SYSTEM SHALL use the choices of the workspace the run works in, so a hand-off to
 another agent never uses the choices of the workspace that handed it over. (Answer 2)
 Proves: a-schedule-uses-the-choices-of-its-workspace; unit tests `hand_off_uses_its_own_workspaces_choices`, `card_refresh_ignores_saved_choices`
-Status: pending
+Status: met
 
 **AA-R14** WHEN a background job works in a hidden copy of a workspace THE SYSTEM SHALL read choices
 from the main workspace and save them there, and never use the copy's own id: if it cannot tell which
 workspace is the main one, it asks with a once only card.
 Proves: a-background-job-uses-and-saves-the-main-workspaces-choices; unit test `unknown_main_workspace_asks`
-Status: pending
+Status: met
 
 **AA-R15** WHEN "Always" is pressed on one card while other cards for the same tool are open THE
 SYSTEM SHALL leave the other cards open, and let the owner's own answer on each decide its waiting
 call and no other call. (Answer 3)
 Proves: unit tests `other_open_card_still_needs_its_answer`, `allow_once_on_an_open_card_after_always_deny_runs_once`
-Status: pending
+Status: met
 
 **AA-R16** WHEN VAM cannot read the saved choices, or cannot tell whose words drive the run, THE
 SYSTEM SHALL ask, with a once only card in the second case, which covers a source, App, thread or
@@ -200,7 +200,7 @@ colleague's request or reply, or its thread was opened by a colleague's request,
 pause saved choices for the run and say so in `lockedReason`. (Answer 4)
 Proves: a-shared-app-run-never-offers-always; an-outside-trigger-asks-despite-a-saved-choice; a-colleagues-request-asks-despite-a-saved-choice; unit test `each_outside_source_pauses_choices`
 Contract: existing approval fields `alwaysOffered`, `lockedReason`
-Status: pending
+Status: met
 
 **AA-R18** WHEN VAM's scan marks a run for suspicious text THE SYSTEM SHALL pause saved choices from
 the next tool call of that run, even for a call that a choice let through earlier in the run. The
@@ -208,20 +208,20 @@ scan also reads what a skill's own web calls (`http_get`, `http_write`) return, 
 pause: the agent gets that text unchanged. (Answer 4)
 Proves: a-saved-choice-pauses-after-the-chat-reads-flagged-text; unit tests `saved_deny_pauses_too`, `flagged_skill_web_text_pauses_choices`
 Contract: existing approval fields `alwaysOffered`, `lockedReason`
-Status: pending
+Status: met
 
 **AA-R19** WHEN a run in a chat was paused for any cause in AA-R16 (whose words), AA-R17, AA-R18 or
 AA-R20 THE SYSTEM SHALL keep saved choices paused for every later run in that chat, also after the
 chat is shortened or the node restarts, while a new chat in the same workspace starts clean.
 (Answer 4)
 Proves: a-saved-choice-pauses-after-the-chat-reads-flagged-text (next message, then a new chat); unit tests `pause_survives_a_shortened_chat`, `pause_survives_a_restart`
-Status: pending
+Status: met
 
 **AA-R20** WHEN a paused run hands work to another agent, starts a background job, sends a report, or
 creates a schedule or delayed message THE SYSTEM SHALL pause saved choices in every run that this
 starts too, and in every run further along. (Answers 4 and 6)
 Proves: unit tests `hand_off_from_a_paused_run_is_paused`, `background_job_from_a_paused_run_is_paused`, `report_from_a_paused_run_pauses_the_reader`, `schedule_from_a_paused_run_is_paused`
-Status: pending
+Status: met
 
 ### List and reset
 
@@ -230,30 +230,30 @@ Status: pending
 workspace's current name, also when the version shown has no such tool or uses the old policy format.
 Proves: a-saved-choice-is-listed-and-can-be-reset; a-saved-choice-is-only-the-owners; unit test `choice_for_a_missing_tool_is_still_listed`
 Contract: `GET /v1/agents/{urn}/permissions/effective`: `savedChoices: [{choiceId, spaceId, spaceLabel, target, decision: "allow" | "deny", createdAt}]`, `[]` when none; `createdAt` is a date-time string
-Status: pending
+Status: met
 
 **AA-R22** WHEN a reset names a choice THE SYSTEM SHALL remove it and write who reset which choice,
 and when, to the audit log if it is the caller's own choice for that agent, and otherwise answer 404
 and change nothing.
 Proves: a-saved-choice-is-listed-and-can-be-reset; a-saved-choice-is-only-the-owners; unit test `reset_is_in_the_audit_log`
 Contract: `DELETE /v1/agents/{urn}/permissions/choices/{choice_id}`, no body, needs `approvals:write` as answering a card does: 204; 404 when unknown, already reset, another agent's or not the caller's (an admin included); 403 without the right (an App key)
-Status: pending
+Status: met
 
 **AA-R23** WHEN a choice is reset THE SYSTEM SHALL ask again from the next tool call in every run of
 that workspace, runs already going and their background jobs included, even for the exact call on
 which "Always allow" was pressed.
 Proves: a-saved-choice-is-listed-and-can-be-reset; unit test `reset_counts_in_a_run_that_is_going`
-Status: pending
+Status: met
 
 **AA-R27** WHEN an agent's run, an App key or a trigger's credential tries to save or reset a choice
 THE SYSTEM SHALL refuse and change nothing, and give agents no tool that can do either.
 Proves: a-saved-choice-is-only-the-owners (App key); unit tests `no_agent_tool_saves_or_resets_a_choice`, `trigger_credential_cannot_save_or_reset`
-Status: pending
+Status: met
 
 **AA-R28** WHEN a released run's card was opened before the node was updated to AA1 THE SYSTEM SHALL
 keep it once only until it is answered.
 Proves: unit test `card_from_before_the_update_stays_once_only`
-Status: pending
+Status: met
 
 ### Record, erase and docs
 
@@ -262,7 +262,7 @@ press, with the call that was waiting on it, as approved always or denied always
 each later call as decided by a saved choice and never as approved by the person. (Answer 5)
 Proves: always-allow-on-a-released-agent-stops-the-asking (receipts of both runs); always-deny-on-a-released-agent-blocks-later-calls; unit test `saved_choice_call_is_not_shown_as_approved`
 Contract: `GET` run receipt: `resolution` gains `approved-always` and `rejected-always`; each call that a choice allowed or denied is its own line with `decidedBy: saved_choice`; no new field
-Status: pending
+Status: met
 
 **AA-R25** WHEN a workspace is erased THE SYSTEM SHALL delete its saved choices with it.
 Proves: unit test `erasing_a_space_deletes_its_choices` (no route erases a personal workspace today, and shared App workspaces never hold choices, so no scenario can show it)
@@ -272,7 +272,7 @@ Status: met
 reset in the docs and `docs/api/openapi.yaml`, with no page left that says released agents are once
 only.
 Proves: Unproven: checked by reading `security/permissions.md`, `runtime/workflow.md`, `orchestrator/catalog.md`, `orchestrator/member-agents.md` and `openapi.yaml`; `vam-e2e check` proves only the pages' scenario links
-Status: pending
+Status: met
 
 ## Scenarios (new)
 
@@ -329,6 +329,8 @@ Known limits:
 - While a chat is paused, a saved "Always deny" gives a card too, and not a silent refusal.
 - After a plain "Allow once", the exact same call can run again in that run, as today (AA2).
 - A saved "Always deny" answers only an ask. If a new version allows the tool, that rule wins.
+- On a playbook that itself asks before it starts, "Always allow" on the tool still leaves the playbook's own card.
+- A choice for a connected app's tool covers every connection to that server.
 
 ## Spec changes
 

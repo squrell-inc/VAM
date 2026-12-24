@@ -30,8 +30,9 @@ pub enum ApproveCmd {
         response: Option<String>,
         #[arg(long = "expected-revision")]
         expected_revision: Option<i64>,
-        /// Save the decision as the agent's rule: `allow` (with `approved`) or
-        /// `deny` (with `rejected`). Draft runs of your own agent only.
+        /// Remember the decision: `allow` (with `approved`) or `deny` (with `rejected`).
+        /// On a draft run of your own agent it writes the draft's rule. On a released run it
+        /// saves a choice for that agent in that workspace, until you reset it.
         #[arg(long)]
         always: Option<String>,
         /// Reuse this idempotency key (default: mint a fresh key).

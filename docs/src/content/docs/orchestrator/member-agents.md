@@ -130,7 +130,8 @@ object. Both need an `Idempotency-Key`. In member mode, `vamd` checks these in o
 The save writes the member's draft row and never releases. "Always allow" and "always deny" on a
 run of your own draft save one tool or host rule without these checks. They change only
 `tools.rules` and `internet.rules`: they cannot add a skill, playbook or policy ref, and every
-other field of the draft is written back unchanged.
+other field of the draft is written back unchanged. On a released run the same buttons change no
+agent: they save a choice for your workspace ([Permissions](/security/permissions/#saved-choices-on-released-agents)).
 
 ## Error messages
 

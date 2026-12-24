@@ -516,10 +516,18 @@ pub(crate) fn choice_workspace(
     run_id: &str,
 ) -> Result<Option<String>, Unchecked> {
     let conn = store.connection.lock().map_err(|_| Unchecked::Store)?;
-    let Some((space, _)) = chat_of_run(&conn, run_id).map_err(|_| Unchecked::Run)? else {
+    choice_workspace_on(&conn, run_id)
+}
+
+/// [`choice_workspace`] on a connection the caller holds, for a press that saves a choice.
+pub(crate) fn choice_workspace_on(
+    conn: &Connection,
+    run_id: &str,
+) -> Result<Option<String>, Unchecked> {
+    let Some((space, _)) = chat_of_run(conn, run_id).map_err(|_| Unchecked::Run)? else {
         return Ok(None);
     };
-    let main = main_workspace(&conn, &space)?;
+    let main = main_workspace(conn, &space)?;
     let row = conn
         .query_row(
             "SELECT s.owner_user_id, s.agent_urn, r.owner_user_id, r.agent_urn \
