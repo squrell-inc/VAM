@@ -188,6 +188,8 @@ pub fn initialize_hitl_schema(connection: &Connection) -> Result<(), Orchestrato
     ] {
         let _ = connection.execute(ddl, []);
     }
+    // `NULL`: the answer was for once. Errors surface, so no node runs without the column.
+    crate::spaces::add_column_if_missing(connection, "approvals", "remember", "TEXT")?;
     Ok(())
 }
 

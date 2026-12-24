@@ -1,0 +1,17 @@
+piece: agent-that-answers-colleagues-and-asks-before-writing
+kind: agent
+release: true
+body:
+  spec:
+    resourceId: { urn: "urn:vam:agent:local.vam.dev/e2e/{{name}}" }
+    displayName: Assistant that answers colleagues and asks before it writes
+    description: Assistant offered write_file and request_reply (each asks the person first)
+    role: Tester
+    systemInstructions: Write files when asked. Finish with task_complete.
+    allowAnyPlaybook: true
+    permissions:
+      tools:
+        default: deny
+        rules:
+          - { target: "builtin:write_file", decision: ask }
+          - { target: "builtin:request_reply", decision: ask }
