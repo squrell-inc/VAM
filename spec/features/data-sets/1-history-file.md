@@ -82,7 +82,7 @@ Status: met
 
 **DS-R2** WHEN creating a history fails or is killed THE SYSTEM SHALL leave no file at `data-sets/<id>.db`, and the next create for that id SHALL remove what a dead create left beside it, never the work of one that is still running.
 Proves: history_file::tests::a_failed_create_leaves_no_history; history_file::tests::the_next_create_clears_an_unfinished_one; history_file::tests::clearing_never_touches_a_running_create; a_killed_create_leaves_no_history (tests/history_file_kill.rs)
-Status: met
+Status: pending
 
 **DS-R3** WHEN an id is not 1 to 64 ASCII letters, digits, `-` or `_` THE SYSTEM SHALL answer `BadId` without touching the disk.
 Proves: history_file::tests::an_id_can_never_leave_the_folder
@@ -238,4 +238,4 @@ A sixth cause, "new app"; a missing data folder refuses the save; the size cap m
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
 | 2026-12-24 | DS-R24 | A | - | W1 | No change to the requirement. How it is met: 512-byte pages, the columns `lead` and `pad` in `block`, and small rows written anew by a thinning, because `secure_delete=ON` leaves stale copies of moved rows. Two proofs added (DS-R22, DS-R24). |
-| 2026-12-24 | DS-R2 | A (wording) | - | W1 | "Leave no file" holds for every failure and for a kill before the finished file gets its name. A kill in the moment after that leaves a complete, sound version 1 that was never reported, as DS-R26 allows for a save. No code can close that gap. The kill test accepts exactly these two results. |
+| 2026-12-24 | DS-R2 | B | awaiting the coordinator | W1 | Proposed: "leave no file" gets two exceptions that no code can rule out. A kill just after the finished file got its name leaves a complete, sound version 1 that was never reported, as DS-R26 allows for a save. A disk that fails the last sync and then also the removal can leave that same file. In both cases the next create answers `AlreadyExists`. |
