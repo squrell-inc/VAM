@@ -4383,6 +4383,7 @@ fn build_gate_resume_inputs(
     if let Some(checkpoint) = crate::run_checkpoint::resume_checkpoint(store, run_id)? {
         insert_hitl_checkpoint_ref(&mut inputs, checkpoint);
     }
+    crate::question_skips::add_resume_input(store, run_id, &mut inputs);
     Ok(inputs)
 }
 
@@ -4433,6 +4434,7 @@ pub(crate) fn build_hitl_resume_inputs(
     if let Some(checkpoint) = crate::run_checkpoint::resume_checkpoint(store, run_id)? {
         insert_hitl_checkpoint_ref(&mut inputs, checkpoint);
     }
+    crate::question_skips::add_resume_input(store, run_id, &mut inputs);
     Ok(inputs)
 }
 
@@ -4618,6 +4620,10 @@ fn hitl_resume_kind(decision: Option<&str>, approval_kind: &str) -> HitlResumeKi
         return HitlResumeKind::Gate;
     }
     if crate::hitl::is_answer_kind(approval_kind) && decision == Some("SUBMITTED") {
+        return HitlResumeKind::Answered;
+    }
+    // A skipped question goes on like an answered one; a turned-down proposal is a refusal.
+    if approval_kind == crate::hitl::APPROVAL_KIND_QUESTION && decision == Some("REJECTED") {
         return HitlResumeKind::Answered;
     }
     match decision {
@@ -5986,6 +5992,15 @@ mod hitl_resume_tests {
             hitl_resume_kind(Some("SUBMITTED"), crate::hitl::APPROVAL_KIND_TOOL_CALL),
             HitlResumeKind::None
         );
+        // A skipped question goes on; a turned-down proposal is still a refusal.
+        assert_eq!(
+            hitl_resume_kind(Some("REJECTED"), crate::hitl::APPROVAL_KIND_QUESTION),
+            HitlResumeKind::Answered
+        );
+        assert_eq!(
+            hitl_resume_kind(Some("REJECTED"), crate::hitl::APPROVAL_KIND_CHANGE_PROPOSAL),
+            HitlResumeKind::Rejected
+        );
     }
 
     #[test]
@@ -6702,6 +6717,89 @@ mod hitl_resume_tests {
             string_from_struct_field(&inputs, "hitl_continuation_generation").as_deref(),
             Some("2")
         );
+    }
+
+    #[test]
+    fn build_gate_resume_inputs_says_what_the_last_try_after_a_skip_lacked() {
+        use vam_storage::thread_log::{
+            kind, message_body, LogMessage, NewRecord, ThreadStore, TreeThreadStore, WireMessage,
+        };
+        let _env = crate::skill_packages::DRIVE9_ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let dir = tempfile::tempdir().expect("dir");
+        std::env::set_var("VAM_DRIVE9_ROOT", dir.path());
+        let store = SqliteWorkflowStore::in_memory().expect("store");
+        let (run_id, session_id) = ("urn:vam:run:local.vam.dev/acme/skip-gate", "sess-skip-gate");
+        store
+            .create_session(session_id, None, "vm-skip", "ws-skip", "default")
+            .expect("session");
+        store
+            .persist_run_spec(
+                run_id,
+                "{}",
+                Some(session_id),
+                "urn:vam:agent:local.vam.dev/acme/a",
+                None,
+                "User::\"tester\"",
+            )
+            .expect("spec");
+        let input = || {
+            let inputs = build_gate_resume_inputs(&store, run_id, "approve", "approved", "{}")
+                .expect("inputs");
+            vam_spec::harness::struct_to_json(&inputs)
+                .get(vam_spec::outbox::QUESTION_SKIPPED_INPUT)
+                .and_then(serde_json::Value::as_f64)
+        };
+        assert_eq!(input(), None);
+
+        store
+            .connection
+            .lock()
+            .expect("connection")
+            .execute(
+                "INSERT INTO approvals (
+                    request_id, run_id, step_id, attempt_id, checkpoint_digest,
+                    continuation_generation, decision, published, kind, tool_name,
+                    decided_at, created_at
+                 ) VALUES ('q-1', ?1, 's', 'a', 'd', 1, 'REJECTED', 1, 'question', 'ask_user',
+                    100, 100)",
+                [run_id],
+            )
+            .expect("skip");
+        assert_eq!(input(), Some(0.0));
+
+        let materialized = vam_storage::Drive9Layout::new(dir.path())
+            .session_dir(session_id)
+            .join("materialized");
+        std::fs::create_dir_all(&materialized).expect("tree");
+        let tree = TreeThreadStore::new(materialized);
+        let logged = |role: &str, content: &str| {
+            let message = LogMessage::from_wire(&WireMessage {
+                role: role.into(),
+                content: content.into(),
+                tool_calls: Vec::new(),
+                tool_call_id: String::new(),
+                images: Vec::new(),
+                tool_references: Vec::new(),
+            });
+            let mut record = NewRecord::new(kind::MESSAGE, "broker", message_body(&message, None));
+            record.run = run_id.into();
+            record
+        };
+        tree.append(
+            crate::run_context::DEFAULT_THREAD_REF,
+            vec![
+                logged("user", "The person skipped your question \"Name?\"."),
+                logged(
+                    "user",
+                    "Playbook finish is incomplete. Do not end the task yet.\n\
+                     Missing required steps: prepare, approve.",
+                ),
+            ],
+        )
+        .expect("append");
+        assert_eq!(input(), Some(2.0));
     }
 
     #[test]

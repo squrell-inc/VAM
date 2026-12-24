@@ -32,5 +32,4 @@ mock:
     reply: { text: "I could not ask, so the work is not prepared." }
   - when: { step: run, stepStart: true }
     reply: { toolCall: { name: ask_user, args: { jig: vam.question, data: { question: "Which period should I prepare?" } } } }
-status: pending
-expectFail: { step: then.2, class: product }
+status: active

@@ -130,6 +130,7 @@ pub mod playbook_test;
 pub mod policy_legacy;
 pub mod preflight;
 pub mod primary_agent;
+mod question_skips;
 pub mod receipt;
 pub mod reconcile;
 pub mod registry;

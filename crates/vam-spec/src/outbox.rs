@@ -57,6 +57,12 @@ pub const ASK_JIG_ALWAYS: &str = "vam.question";
 pub const MAX_ANSWER_BYTES: usize = 16 * 1024;
 /// Tool result when the user declines to answer.
 pub const DECLINED_ANSWER: &str = "the user declined to answer";
+/// Starts the host's refusal of a question the person will not be asked again. The guest takes
+/// it off, so the agent reads the refusal text alone; a guest that does not know it shows it.
+pub const QUESTION_SKIPPED_MARKER: &str = "question_skipped: ";
+/// Task input the host sets on a resume after a skipped question: how many required steps the
+/// run's last finish try since the skip lacked, 0 before one.
+pub const QUESTION_SKIPPED_INPUT: &str = "hitl_question_skipped";
 /// The built-in jigs `show` may display. Ask jigs wait for an answer and belong
 /// to `ask_user`.
 pub const SHOW_JIGS: &[&str] = &["vam.progress"];

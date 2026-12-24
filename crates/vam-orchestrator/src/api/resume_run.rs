@@ -355,6 +355,7 @@ async fn run_on_new_session(
 
     // 3. What the guest starts from.
     let mut inputs = super::stored_resume_inputs(&store, run_id);
+    crate::question_skips::add_resume_input(&store, run_id, &mut inputs);
     let mut task_prompt = prompt.clone();
     let mut dangling = false;
     let mut rounds_before = 0usize;
