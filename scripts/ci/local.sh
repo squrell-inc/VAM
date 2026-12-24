@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Runs the GitHub `Rust` workflow's jobs in this session, with the same build
-# settings CI uses. GitHub Actions is the merge gate for every PR; use --fast
-# before pushing and --full to reproduce a CI failure locally.
+# settings CI uses. PRs into a lane or working branch run no CI (owner, 2026-12-24), so
+# --fast is their merge gate; GitHub Actions gates the release PR into main. Use --full
+# to reproduce a CI failure locally.
 #
 #   scripts/ci/local.sh --fast            fmt, example protos, manifests, release script tests, CI tier
 #                                         script tests, cargo check, the tests of the affected crates
@@ -12,7 +13,7 @@
 #   scripts/ci/local.sh --full            --fast plus the clippy gate (default and process-guest
 #                                         features, -D warnings, pinned toolchain) and
 #                                         `cargo test --workspace --no-fail-fast`. GitHub
-#                                         Actions runs this on every PR; use it locally
+#                                         Actions runs this on a PR into main; use it locally
 #                                         to reproduce a CI failure.
 #   scripts/ci/local.sh --full --release  --full plus the release gate (PRs into `main`)
 #   scripts/ci/local.sh --scenarios a,b   runs the named scenarios instead of the smoke set

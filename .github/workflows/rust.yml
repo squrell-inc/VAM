@@ -8,7 +8,9 @@ on:
       - "design/**"
       - ".cursor/**"
       - "**/*.md"
+  # Release PRs only (owner, 2026-12-24): PRs into a lane or working branch run no CI.
   pull_request:
+    branches: [main]
     types: [opened, synchronize, reopened, ready_for_review]
     # A PR is skipped only when every changed file matches; any code change runs CI.
     paths-ignore:
@@ -56,9 +58,10 @@ permissions:
 
 jobs:
   # Plans the run (scripts/ci/plan.sh; working-agreement.md, CI rule). Push, workflow_dispatch, PRs
-  # into main and fork PRs get the full tier, except a version-only push or PR (version tier). A PR into any other branch gets the fast tier: checks,
-  # clippy and the tests of the affected crates (scripts/ci/affected-crates.sh); its body's `CI:`
-  # line asks for more. The PR body is untrusted: it reaches the script only through env.
+  # into main and fork PRs get the full tier, except a version-only push or PR (version tier). The
+  # script still knows a fast tier for PRs into other branches (with a `CI:` line in the body), but
+  # since 2026-12-24 the trigger above starts no run for them. The PR body is untrusted: it reaches
+  # the script only through env.
   changes:
     name: changes
     runs-on: ubuntu-latest
@@ -372,8 +375,8 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-  # Boots real Firecracker microVMs (docs: architecture/isolation). Full tier: when VM paths change;
-  # fast tier: only with `CI: lane=yes`. Advisory on ordinary PRs; on a
+  # Boots real Firecracker microVMs (docs: architecture/isolation). Full tier: when VM paths change.
+  # Advisory on ordinary PRs; on a
   # release PR (into main from feat/*, or labelled `release`) it always runs and
   # `release lane (microVM)` (end of file) fails the PR unless this job succeeds. Needs no secrets; the VM tests use the mock path only.
   firecracker:

@@ -91,8 +91,9 @@ in the tracker. Never a third cycle at the same model.
    | 1 | AX-7.1, AX-7.2 | follow-up-continues-after-stop | vam | Sonnet low | 60 min | 0 | `CI: scenarios=follow-up-continues-after-stop lane=yes` | [ ] | |
    ```
 
-   The `CI` column (`Actions` in older trackers) is the wave PR's `CI:` line
-   (§4): its scenarios, plus `lane=yes` when the wave touches a VM path.
+   The `CI` column names the scenarios the wave session runs locally, plus
+   `lane=yes` when the wave touches a VM path. Wave PRs start no CI (owner,
+   2026-12-24), so a `lane=yes` wave is first proved by the release PR.
 3. **Approval.** The owner approves the breakdown and answers or accepts the open
    question defaults. No wave starts before this.
 4. **Run a wave.** Start one session (`start_session`, `use_worktree: true`,
@@ -104,14 +105,14 @@ in the tracker. Never a third cycle at the same model.
      edge cases found in review (P7: `marketplaceDomain` is absent from the JSON
      when unset). Do not make the session rediscover them.
    - **Known local failures** it should not chase: the vam-orchestrator VM and
-     session tests that fail on macOS without KVM (CI is the gate for those).
-   - **Actions is the CI gate** (working-agreement.md, CI tiers): before
-     pushing, the agent runs `scripts/ci/local.sh --fast --base origin/<base>`
-     (or `--scenarios a,b`), then opens the PR ready for review with the wave
-     row's `CI:` line in its body, so Actions runs the fast tier and the
-     wave's scenarios. Build settings come from the script; never
-     another `target` dir. The agent pastes the script's summary into the PR
-     body under "Local CI".
+     session tests that fail on macOS without KVM (the release PR's CI is the
+     gate for those).
+   - **The local run is the gate** (working-agreement.md, "CI runs only on
+     releases"): before the merge, the agent runs `scripts/ci/local.sh --fast
+     --base origin/<base>` and the wave's scenarios (`--scenarios a,b`). Build
+     settings come from the script; never another `target` dir. The agent pastes
+     the script's summary into the PR body under "Local checks", with what was
+     not run.
    - **Before the final report, stop any monitors or wakeups it started**, so the
      session can be archived after merge.
 
@@ -169,16 +170,11 @@ in the tracker. Never a third cycle at the same model.
 - **Diff.** Read it against the acceptance checks. For security-relevant code
   (egress, auth, secrets, vsock) read the code, not the summary. Review in a
   worktree detached at the PR head, with `git diff origin/<base>...HEAD -- <paths>`.
-- **Tests.** vam: GitHub Actions is the gate (working-agreement.md,
-  CI tiers). The orchestrator subscribes to the PR and waits for the CI
-  event; every required check on the PR head must be green. A build wave is
-  done when every scenario it names passes in that Actions run: the PR body's
-  `CI: scenarios=a,b` line runs exactly those (a wave PR runs no smoke set).
-  The merge gate is the fast tier plus those scenarios green, and the
-  session's local `--fast`. A named `slow` scenario runs through the `CI:`
-  line too (only the smoke set skips `slow`). To reproduce a failure,
-  run `scripts/ci/local.sh --full` (or `--scenarios a,b`) in a worktree
-  detached at the PR head; "Local CI" in a PR body is a claim, not evidence. The app repo (no CI, the local run is the gate): in a
+- **Tests.** Wave PRs run no CI in any repo (owner, 2026-12-24). vam: in a
+  worktree detached at the PR head, run `scripts/ci/local.sh --scenarios a,b`
+  with the wave's scenarios. A build wave is done when every scenario it names
+  passes in that run and the session's `--fast` was green. "Local checks" in a
+  PR body is a claim, not evidence. The app repo: in a
   worktree detached at the PR head, `CI=1 pnpm test`, `pnpm exec tsc --noEmit`,
   `cargo test --manifest-path src-tauri/Cargo.toml`, and `pnpm e2e:typecheck`
   when e2e files change. To test a merged state, use `git merge --no-commit`;
@@ -186,13 +182,9 @@ in the tracker. Never a third cycle at the same model.
 - **Contracts.** New Tauri commands are registered in `lib.rs`
   (`generate_handler!`). Endpoint names match what the CLI and the app call.
 - **Session claims are not evidence.** "Tests pass" is re-run, not trusted.
-- **Actions (vam code PRs).** A non-draft wave PR runs the fast tier: fmt,
-  checks, clippy, the affected crates' tests (the workspace when a safety net
-  is hit), DCO, plus what its `CI:` line names (`scenarios=`, `tests=workspace`,
-  `lane=yes`, `release-build=yes`, or `full`). The job summary of `changes`
-  shows the plan. A PR into `main` runs the full suite. Wait for the event; do
-  not poll. The advisory lane never blocks a merge. A docs-only PR runs only the `docs` check
-  (`.github/workflows/docs.yml`: `vam-e2e check` and `pnpm build`).
+- **Actions.** Only a PR into `main` runs CI: the full suite, DCO, or for a
+  docs-only PR just the `docs` check (`.github/workflows/docs.yml`: `vam-e2e
+  check` and `pnpm build`). Wait for the event; do not poll.
 - **Merge.** A merge commit, never a squash (as in working-agreement.md):
   `gh pr merge <N> --merge --match-head-commit <sha>` with the SHA you
   verified. No auto-merge. Never into `main`. If a permission check blocks
@@ -211,15 +203,15 @@ in the tracker. Never a third cycle at the same model.
 
 ## 6. Testing rule and phase close
 
-Changed 2026-11-19: the smoke set runs on PRs into `main`; a wave PR runs the
-scenarios its `CI:` line names. Any session runs them with `scripts/e2e/run.sh`. A KVM host is only for scenarios marked
+Changed 2026-12-24: CI runs only on PRs into `main` (with the smoke set); a wave's
+scenarios run in the session. Any session runs them with `scripts/e2e/run.sh`. A KVM host is only for scenarios marked
 `needs: firecracker`.
 
 | When | What |
 |---|---|
 | Every wave | Unit and integration tests of the crates and app areas it changes, `cargo check --workspace`, `tsc`, and the scenarios the wave names (`scripts/e2e/run.sh --scenarios a,b`; `--smoke` for the smoke set). New behaviour comes with tests at the cheapest layer that covers it |
-| Every PR | Before pushing, in the session: `scripts/ci/local.sh --fast --base origin/<base>` (or the wave's scenarios). The PR body's `CI:` line lists the wave's scenarios (and `lane=yes` for a VM path). GitHub Actions runs the fast tier plus those and is the merge gate; a PR into `main` runs the full suite with the release gate and the lane (§12) |
-| Phase close | All of the phase's scenarios are `active` and green in CI. Scenarios marked `needs: firecracker` run once on a KVM host if the phase touched them. The app: the unit suites on the merged base, once. Then release (§8) and hand the **team checklist** (below) to the team. The next phase starts right away |
+| Every PR | In the session: `scripts/ci/local.sh --fast --base origin/<base>` and the wave's scenarios. That run is the merge gate, and the PR body says what passed and what was not run. No CI runs; only a PR into `main` runs the full suite with the release gate and the lane (§12) |
+| Phase close | All of the phase's scenarios are `active` and green in a local run. Scenarios marked `needs: firecracker` run once on a KVM host if the phase touched them. The app: the unit suites on the merged base, once. Then release (§8) and hand the **team checklist** (below) to the team. The next phase starts right away |
 | Lima or live journey runs | Only when the owner asks: one run, at most 15 minutes, at most two fix cycles, then record what is open |
 
 **Scoreboard.** Every progress-log row records: scenarios turned green,
@@ -265,8 +257,8 @@ that no other release PR into `main` is open; if one is, wait for it, then
 merge `main` into the base once. Open a PR from the epic base into `main` (both repos
 when both moved, vam first), titled `release: <epic> <phases>`. The body has a
 **deploy note**: order (vamd before the app when the app needs new vamd fields)
-and any env var to set once. Merge with a **merge commit**, never squash. If the code is unchanged since a green
-CI run, do not wait for CI again (§4). Then fast-forward each base to `main` so
+and any env var to set once. Merge with a **merge commit**, never squash. Wait for that PR's CI:
+the waves ran none (§4). Then fast-forward each base to `main` so
 they start level. Someone may push to the app's `main` directly (release
 workflow); check `git merge-tree` for conflicts before opening the PR.
 
@@ -383,19 +375,19 @@ scenarios meanwhile.
 
 ## 12. CI and disk in cloud sessions (owner, 2026-11-17; replaces 2026-10-30)
 
-The rule in one line: **fast checks in the session, the full suite on GitHub
-Actions** (free for this public repository). Details in `working-agreement.md`
-("GitHub Actions is the CI gate" and "Disk in cloud sessions"). What every
+The rule in one line (owner, 2026-12-24): **waves are checked in the session, CI
+runs only on the release PR into `main`**. Details in `working-agreement.md`
+("CI runs only on releases into `main`" and "Disk in cloud sessions"). What every
 orchestrator and wave brief carries:
 
-- **Fast checks, then a ready PR.** Before pushing: `scripts/ci/local.sh
-  --fast --base origin/<base>` (or `--scenarios a,b` for the wave's own).
-  Then open the PR ready for review with its `CI:` line; a draft runs no CI.
-- **Actions is the gate.** The orchestrator waits for CI with one scheduled
-  check-in at the expected CI time (or the wave agent's "green" report), not
-  a PR subscription (§13); it checks the check runs once, reads the wave
-  agent's report and the risky files the plan names, and merges only on green. `--full` locally
-  is only for reproducing a failure. No `[skip ci]`.
+- **Local checks, then the PR.** `scripts/ci/local.sh --fast --base
+  origin/<base>` and `--scenarios a,b` for the wave's own; the PR body lists
+  what passed and what was not run.
+- **No waiting on CI for a wave.** The orchestrator re-runs the wave's
+  scenarios, reads the wave agent's report and the risky files the plan names,
+  and merges. On the release PR it checks the check runs once at the expected
+  time and merges only on green. `--full` locally is only for reproducing a
+  failure.
 - **One target dir, one command.** `CARGO_TARGET_DIR=/home/user/vam/target`
   for every build in every worktree; the script sets the rest
   (`CARGO_INCREMENTAL=0`, debug info off). No ad-hoc `cargo test` with other
@@ -408,8 +400,8 @@ orchestrator and wave brief carries:
   report; the ladder in the working agreement decides what goes.
 - **The breakdown says which waves touch a VM path.** The phase-breakdown
   agent marks each wave `lane: yes | no` from the files it touches, so the
-  orchestrator knows which PRs will also run the microVM lane (about 10
-  more minutes).
+  orchestrator knows whether the release PR will be the first to prove a VM
+  change.
 
 ## 13. Token cost rules (owner, 2026-11-24)
 
@@ -430,7 +422,7 @@ hundreds of wake-ups costs hundreds of dollars. So:
    Do not read code, whole diffs or logs yourself; when a question needs
    reading, start a background agent and act on its summary. Spot-check only
    the risky lines the plan names (secrets, egress, auth).
-3. **Few wake-ups.** No PR subscriptions for waiting on CI or bot reviews.
+3. **Few wake-ups.** No PR subscriptions for waiting on a release PR's CI or bot reviews.
    Use one scheduled check-in at the expected CI time, or the wave agent's
    report. Let one background agent answer a CodeRabbit round in one batch,
    instead of waking for each comment.
