@@ -3,12 +3,13 @@
 ```yaml
 status: active
 slug: read-threads
-current_phase: ET1 verified, not released; ET2 next (needs a spec)
+current_phase: ET1 verified, not released; ET2 next (spec approved, needs a breakdown)
 branch: feat/read-threads
 design_docs:
   - design/read-threads.md                          # approved 2026-12-24
 specs:
   - spec/features/read-threads/1-honest-instructions.md  # ET1, approved 2026-12-24 (ET-R1 to ET-R6)
+  - spec/features/read-threads/2-read-earlier-threads.md  # ET2, approved 2026-12-24 (ET-R7 to ET-R23)
 ```
 
 ## Goal
@@ -35,7 +36,7 @@ a short recap (ET1). Done means both phases are released to `main` with their sc
 | Phase | Outcome | Size | Depends on | Plan |
 |---|---|---|---|---|
 | ET1 | The agent says at once that it can't read other threads | S | none | merged into the lane (PR 502, f162eb5) |
-| ET2 | Every agent has `read_threads`: list, search and open | M | ET1 | not planned, no spec yet |
+| ET2 | Every agent has `read_threads`: list, search and open | M | ET1 | spec approved, not planned yet |
 
 ### Phase ET1: Honest instructions
 
