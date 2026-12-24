@@ -419,6 +419,23 @@ message PutNodeVoiceRequest {
   string record_model = 5;
 }
 
+// `POST /v1/voice/fix`: words to correct, and the thread that may hold the right names. The two ids
+// go together.
+message VoiceFixRequest {
+  string text = 1;
+  string space_id = 2;
+  string thread_id = 3;
+}
+
+message VoiceFixed {
+  // The fixed words, or the text as it was sent.
+  string text = 1;
+  // `fixed`, `same` or `kept`.
+  string outcome = 2;
+  // Only with `kept`: `not_your_words`, `too_slow`, `failed` or `secret`.
+  optional string reason = 3;
+}
+
 // The answer of `POST /v1/voice/transcribe`.
 message VoiceTranscript {
   // Empty when nothing was said.
