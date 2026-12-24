@@ -131,7 +131,7 @@ Paths are under `crates/vam-orchestrator/src/` unless they say otherwise. Lines 
   Tests: `paused_card_says_why`. Green: `a-shared-app-run-never-offers-always`.
   `Decide: NOW — proof 2, cost 1, line launch proof`
 
-- [ ] **AA-1.5 Firm rule across runs** (R20, R13 source part). `whose_words.rs` follows `delegate:` to the
+- [x] **AA-1.5 Firm rule across runs** (R20, R13 source part). `whose_words.rs` follows `delegate:` to the
   parent, `report:` to **every** child with that `delegations.report_run_id` (`delegation/report.rs` ~440
   names only one), and `background:` to the starting run (`background.rs:108`). A run grant made in a
   paused run carries the mark to each run it fires (`grants.rs` ~608-658). `broker:vam.schedule` exactly is the
@@ -144,7 +144,7 @@ Paths are under `crates/vam-orchestrator/src/` unless they say otherwise. Lines 
   Also here, from the wave 1 review: scan `http_get`/`http_write` for the pause only (spec change to AA-R18,
   approved 2026-12-24); a clean chat continued after an agent upgrade stays clean; a named cause replaces "unchecked".
 
-- [ ] **AA-1.6 Which workspace, and erase** (R13 R14 R25). Take the workspace from the run's own spec
+- [x] **AA-1.6 Which workspace, and erase** (R13 R14 R25). Take the workspace from the run's own spec
   (`caller_context.rs:72-80`), since `runs.space_id` is empty on queued runs. A strict main-workspace
   lookup beside `background.rs:1177`, which today gives "none" for an error too. Delete choices in
   `app_retention.rs:330`.
