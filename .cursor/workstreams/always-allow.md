@@ -361,7 +361,7 @@ Must stay green in every wave: `question-waits-for-an-answer-and-resumes`,
 
 **W1: the card's data and Slack (VAM)**
 
-- [ ] `AA-4.1` **Fields and rules** (AA-R400, R401, R402, R403, R404; R423 VAM half).
+- [x] `AA-4.1` **Fields and rules** (AA-R400, R401, R402, R403, R404; R423 VAM half).
   - `spec/jig/builtins/question.json`: add `context`, `points`, `options`, `recommended`, `recommendedReason` with
     the spec's limits; the `ir` part does not change.
   - `crates/vam-spec/src/jig.rs`: `check_data` :1461 gets the cross-field rules of R401 after the schema check, each
@@ -375,9 +375,9 @@ Must stay green in every wave: `question-waits-for-an-answer-and-resumes`,
     `an_options_card_keeps_the_old_shape`; existing `question_data_and_result_rules`
     (`crates/vam-spec/src/jig/tests.rs:305`) stays; the digest test (:412) takes the new value.
   - Accept: a card without new fields gives the same bytes and results as before.
-- [ ] `AA-4.2` **What the agent is told** (AA-R405). `crates/vam-runtime/src/outbox.rs:88` (`ask_user` description; it
+- [x] `AA-4.2` **What the agent is told** (AA-R405). `crates/vam-runtime/src/outbox.rs:88` (`ask_user` description; it
   already embeds the schema). Test `ask_user_says_how_to_fill_the_card` beside :493. Short: it is paid on every turn.
-- [ ] `AA-4.3` **Slack** (AA-R414, R415). `crates/vam-orchestrator/src/notify_delivery.rs`: question arm of
+- [x] `AA-4.3` **Slack** (AA-R414, R415). `crates/vam-orchestrator/src/notify_delivery.rs`: question arm of
   `build_rendering` :1540-1562, `question_ir` :1481 (labels from `options`), a new text builder with the spec's cut
   order, 2,500 bytes for a question with new fields; `agent_text` :1343 and the 1,024 limit :61 stay for the rest.
   Count the size after escaping `&`, `<`, `>`: the broker cuts the finished block at 3,000 characters
