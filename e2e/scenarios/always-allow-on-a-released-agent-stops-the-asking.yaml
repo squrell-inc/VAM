@@ -1,0 +1,46 @@
+id: always-allow-on-a-released-agent-stops-the-asking
+title: Always allow on a released agent stops the asking, also in a new chat and after a restart
+description: >
+  The owner presses Always allow on a card. A second chat, and a chat after a node restart, run the tool with no card. The first receipt says approved always and the later ones say a saved choice decided.
+tags: [approval, permissions]
+needs: process
+given:
+  - org-admin
+  - agent-with-guarded-write
+when:
+  - chat: { text: "e2e-step:aa1 Write one", draft: false }
+  - expect: { approval: pending, tool: write_file, fields: { alwaysOffered: true, lockedReason: { absent: true }, target: "builtin:write_file" } }
+  - approve: { always: true }
+  - expect: { run: succeeded }
+  - expect: { file: { path: one.txt, present: true } }
+  - expect: { receipt: { fields: { receipt.toolCalls.lines.0.resolution: approved-always } } }
+  - chat: { text: "e2e-step:aa2 Write two", draft: false }
+  - expect: { run: succeeded }
+  - expect: { file: { path: two.txt, present: true } }
+  - expect: { receipt: { fields: { receipt.toolCalls.lines.0.decidedBy: saved_choice }, lacks: "approved-" } }
+  - restart-vamd: {}
+  - chat: { text: "e2e-step:aa3 Write three", draft: false }
+then:
+  - expect: { run: succeeded }
+  - expect: { file: { path: three.txt, present: true } }
+  - expect: { receipt: { fields: { receipt.toolCalls.lines.0.decidedBy: saved_choice }, lacks: "approved-" } }
+guards:
+  - vam:crates/vam-orchestrator/src/session_targets.rs
+  - vam:crates/vam-orchestrator/src/security.rs
+  - vam:crates/vam-orchestrator/src/workflow.rs
+  - vam:crates/vam-orchestrator/src/api/decide.rs
+  - vam:crates/vam-orchestrator/src/receipt.rs
+mock:
+  - when: { step: aa1, stepStart: true }
+    reply: { toolCall: { name: write_file, args: { path: one.txt, content: e2e } } }
+  - when: { step: aa1 }
+    reply: { text: done }
+  - when: { step: aa2, stepStart: true }
+    reply: { toolCall: { name: write_file, args: { path: two.txt, content: e2e } } }
+  - when: { step: aa2 }
+    reply: { text: done }
+  - when: { step: aa3, stepStart: true }
+    reply: { toolCall: { name: write_file, args: { path: three.txt, content: e2e } } }
+  - when: { step: aa3 }
+    reply: { text: done }
+status: active

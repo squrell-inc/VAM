@@ -825,6 +825,10 @@ async fn delete_agent_wildcard(
     Path(rest): Path<String>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
+    // A saved choice is reset here, before the catalog's refusal to delete.
+    if let Some((agent, choice_id)) = permissions::choice_target(&rest) {
+        return permissions::delete_choice(&state, &auth, agent, choice_id);
+    }
     // `DELETE …/access` withdraws or leaves, before the catalog's refusal to delete.
     if let Some(urn) = agent_access::access_urn(&rest) {
         return agent_access::delete_access(&state, &auth, &urn, &headers);
@@ -3964,6 +3968,13 @@ fn apply_thread_start(
             inputs.fields.remove(key);
         }
     }
+    // Before the first model call: whose words are in the history this task starts from.
+    let (seen_runs, history_whole): (&[String], bool) = match &start {
+        ThreadStart::Fresh => (&[], true),
+        ThreadStart::Legacy { runs, .. } => (runs, true),
+        ThreadStart::Log(built) => (&built.runs, built.warnings.is_empty()),
+    };
+    crate::whose_words::screen_run(store, run_id, seen_runs, history_whole);
     match start {
         ThreadStart::Fresh => user_prompt.to_string(),
         ThreadStart::Legacy { prompt, runs } => {
@@ -4376,6 +4387,7 @@ fn build_gate_resume_inputs(
     if let Some(checkpoint) = crate::run_checkpoint::resume_checkpoint(store, run_id)? {
         insert_hitl_checkpoint_ref(&mut inputs, checkpoint);
     }
+    crate::question_skips::add_resume_input(store, run_id, &mut inputs);
     Ok(inputs)
 }
 
@@ -4426,6 +4438,7 @@ pub(crate) fn build_hitl_resume_inputs(
     if let Some(checkpoint) = crate::run_checkpoint::resume_checkpoint(store, run_id)? {
         insert_hitl_checkpoint_ref(&mut inputs, checkpoint);
     }
+    crate::question_skips::add_resume_input(store, run_id, &mut inputs);
     Ok(inputs)
 }
 
@@ -4611,6 +4624,10 @@ fn hitl_resume_kind(decision: Option<&str>, approval_kind: &str) -> HitlResumeKi
         return HitlResumeKind::Gate;
     }
     if crate::hitl::is_answer_kind(approval_kind) && decision == Some("SUBMITTED") {
+        return HitlResumeKind::Answered;
+    }
+    // A skipped question goes on like an answered one; a turned-down proposal is a refusal.
+    if approval_kind == crate::hitl::APPROVAL_KIND_QUESTION && decision == Some("REJECTED") {
         return HitlResumeKind::Answered;
     }
     match decision {
@@ -5979,6 +5996,15 @@ mod hitl_resume_tests {
             hitl_resume_kind(Some("SUBMITTED"), crate::hitl::APPROVAL_KIND_TOOL_CALL),
             HitlResumeKind::None
         );
+        // A skipped question goes on; a turned-down proposal is still a refusal.
+        assert_eq!(
+            hitl_resume_kind(Some("REJECTED"), crate::hitl::APPROVAL_KIND_QUESTION),
+            HitlResumeKind::Answered
+        );
+        assert_eq!(
+            hitl_resume_kind(Some("REJECTED"), crate::hitl::APPROVAL_KIND_CHANGE_PROPOSAL),
+            HitlResumeKind::Rejected
+        );
     }
 
     #[test]
@@ -6695,6 +6721,89 @@ mod hitl_resume_tests {
             string_from_struct_field(&inputs, "hitl_continuation_generation").as_deref(),
             Some("2")
         );
+    }
+
+    #[test]
+    fn build_gate_resume_inputs_says_what_the_last_try_after_a_skip_lacked() {
+        use vam_storage::thread_log::{
+            kind, message_body, LogMessage, NewRecord, ThreadStore, TreeThreadStore, WireMessage,
+        };
+        let _env = crate::skill_packages::DRIVE9_ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let dir = tempfile::tempdir().expect("dir");
+        std::env::set_var("VAM_DRIVE9_ROOT", dir.path());
+        let store = SqliteWorkflowStore::in_memory().expect("store");
+        let (run_id, session_id) = ("urn:vam:run:local.vam.dev/acme/skip-gate", "sess-skip-gate");
+        store
+            .create_session(session_id, None, "vm-skip", "ws-skip", "default")
+            .expect("session");
+        store
+            .persist_run_spec(
+                run_id,
+                "{}",
+                Some(session_id),
+                "urn:vam:agent:local.vam.dev/acme/a",
+                None,
+                "User::\"tester\"",
+            )
+            .expect("spec");
+        let input = || {
+            let inputs = build_gate_resume_inputs(&store, run_id, "approve", "approved", "{}")
+                .expect("inputs");
+            vam_spec::harness::struct_to_json(&inputs)
+                .get(vam_spec::outbox::QUESTION_SKIPPED_INPUT)
+                .and_then(serde_json::Value::as_f64)
+        };
+        assert_eq!(input(), None);
+
+        store
+            .connection
+            .lock()
+            .expect("connection")
+            .execute(
+                "INSERT INTO approvals (
+                    request_id, run_id, step_id, attempt_id, checkpoint_digest,
+                    continuation_generation, decision, published, kind, tool_name,
+                    decided_at, created_at
+                 ) VALUES ('q-1', ?1, 's', 'a', 'd', 1, 'REJECTED', 1, 'question', 'ask_user',
+                    100, 100)",
+                [run_id],
+            )
+            .expect("skip");
+        assert_eq!(input(), Some(0.0));
+
+        let materialized = vam_storage::Drive9Layout::new(dir.path())
+            .session_dir(session_id)
+            .join("materialized");
+        std::fs::create_dir_all(&materialized).expect("tree");
+        let tree = TreeThreadStore::new(materialized);
+        let logged = |role: &str, content: &str| {
+            let message = LogMessage::from_wire(&WireMessage {
+                role: role.into(),
+                content: content.into(),
+                tool_calls: Vec::new(),
+                tool_call_id: String::new(),
+                images: Vec::new(),
+                tool_references: Vec::new(),
+            });
+            let mut record = NewRecord::new(kind::MESSAGE, "broker", message_body(&message, None));
+            record.run = run_id.into();
+            record
+        };
+        tree.append(
+            crate::run_context::DEFAULT_THREAD_REF,
+            vec![
+                logged("user", "The person skipped your question \"Name?\"."),
+                logged(
+                    "user",
+                    "Playbook finish is incomplete. Do not end the task yet.\n\
+                     Missing required steps: prepare, approve.",
+                ),
+            ],
+        )
+        .expect("append");
+        assert_eq!(input(), Some(2.0));
     }
 
     #[test]
@@ -7607,6 +7716,84 @@ mod thread_start_tests {
             }
             _ => panic!("expected the legacy replay"),
         }
+    }
+
+    #[test]
+    fn the_history_a_task_starts_from_is_screened() {
+        use crate::whose_words::{check_session, testing::Chat, Cause, Verdict};
+
+        let dir = tempfile::tempdir().unwrap();
+        TreeThreadStore::new(dir.path())
+            .append("main", vec![user_record("run-old", "earlier")])
+            .unwrap();
+        for flagged in [false, true] {
+            let chat = Chat::new();
+            // A run from before marks were kept: only its flagged text says anything.
+            chat.run("run-old", "sess-old", None);
+            if flagged {
+                chat.store
+                    .append_outbox_event(
+                        "run-old",
+                        crate::host_tools::EVENT_VENDOR_TEXT_FLAGGED,
+                        "{}",
+                    )
+                    .unwrap();
+            }
+            chat.run(RUN, "sess-next", None);
+            let root = tempfile::tempdir().unwrap();
+            apply_thread_start(
+                &chat.store,
+                &vam_storage::Drive9Layout::new(root.path()),
+                RUN,
+                "sess-next",
+                "next",
+                prepare(dir.path()),
+                &mut None,
+            );
+            let verdict = check_session(&chat.store, "sess-next");
+            if flagged {
+                assert_eq!(verdict, Verdict::Paused(Cause::SuspiciousText));
+            } else {
+                assert!(matches!(verdict, Verdict::Clear(_)), "{verdict:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_history_that_cannot_all_be_read_is_not_clear() {
+        use crate::whose_words::{check_session, testing::Chat, Unchecked, Verdict};
+
+        let dir = tempfile::tempdir().unwrap();
+        TreeThreadStore::new(dir.path())
+            .append(
+                "main",
+                vec![
+                    user_record("run-old", "earlier"),
+                    user_record("run-old", "later"),
+                ],
+            )
+            .unwrap();
+        let segment = dir.path().join(".vam/threads/main/log/00000001.jsonl");
+        let text = std::fs::read_to_string(&segment).unwrap();
+        std::fs::write(&segment, text.replace("later", "LATER")).unwrap();
+
+        let chat = Chat::new();
+        chat.run("run-old", "sess-old", None);
+        chat.run(RUN, "sess-next", None);
+        let root = tempfile::tempdir().unwrap();
+        apply_thread_start(
+            &chat.store,
+            &vam_storage::Drive9Layout::new(root.path()),
+            RUN,
+            "sess-next",
+            "next",
+            prepare(dir.path()),
+            &mut None,
+        );
+        assert_eq!(
+            check_session(&chat.store, "sess-next"),
+            Verdict::CouldNotCheck(Unchecked::History)
+        );
     }
 
     #[test]

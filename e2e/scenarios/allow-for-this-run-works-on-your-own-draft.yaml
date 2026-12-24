@@ -1,0 +1,44 @@
+id: allow-for-this-run-works-on-your-own-draft
+title: Allow for this run works on the owner's own draft and leaves the draft as it was
+description: >
+  The owner presses Allow for this run on a card of a draft run. The next call of the tool runs with no card, the
+  draft's permissions do not change, and the next run asks again.
+tags: [approval, permissions]
+needs: process
+given:
+  - org-admin
+  - agent-with-guarded-write
+when:
+  - chat: { text: "e2e-step:dr1 Write two", draft: true }
+  - expect: { approval: pending, tool: write_file, fields: { alwaysOffered: true, lockedReason: { absent: true }, target: "builtin:write_file" } }
+  # The bootstrap Owner is shared by every scenario, so the card is picked by this agent's name.
+  - identity-request: { as: org-admin, credential: key, path: "/v1/notifications?kind=approval.pending&state=open&pageSize=100", status: 200, remember: { field: "records.agentLabel={{name:agent-with-guarded-write}}.approvalId", as: card } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/approvals/{{card}}/decide", status: 200, body: { requestId: { urn: "{{card}}" }, decision: HITL_DECISION_APPROVED, remember: REMEMBER_THIS_RUN } }
+  - expect: { run: succeeded }
+  - expect: { file: { path: one.txt, present: true } }
+  - expect: { file: { path: two.txt, present: true } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/agents/{{urn:agent-with-guarded-write}}?version=1.0.0-draft", status: 200, fields: { spec.permissions.tools.default: allow, spec.permissions.tools.rules.0.target: "builtin:write_file", spec.permissions.tools.rules.0.decision: ask, spec.permissions.tools.rules.1: { absent: true } } }
+  - chat: { text: "e2e-step:dr2 Write three", draft: true, thread: continue }
+then:
+  - expect: { approval: pending, tool: write_file, fields: { alwaysOffered: true, lockedReason: { absent: true }, target: "builtin:write_file" } }
+  - deny: latest
+  - expect: { run: succeeded }
+  - expect: { file: { path: three.txt, absent: true } }
+guards:
+  - vam:crates/vam-orchestrator/src/choice_use.rs
+  - vam:crates/vam-orchestrator/src/security.rs
+  - vam:crates/vam-orchestrator/src/workflow.rs
+  - vam:crates/vam-orchestrator/src/api/decide.rs
+mock:
+  - when: { step: dr1, anyContains: "to two.txt" }
+    reply: { text: done }
+  - when: { step: dr1, anyContains: "to one.txt" }
+    reply: { toolCall: { name: write_file, args: { path: two.txt, content: e2e } } }
+  - when: { step: dr1, stepStart: true }
+    reply: { toolCall: { name: write_file, args: { path: one.txt, content: e2e } } }
+  - when: { step: dr2, stepStart: true }
+    reply: { toolCall: { name: write_file, args: { path: three.txt, content: e2e } } }
+  - when: { step: dr2 }
+    reply: { text: done }
+status: pending
+expectFail: { step: when.3, class: product }

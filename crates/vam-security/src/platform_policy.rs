@@ -29,6 +29,10 @@ when { resource.org_rule == "ask" || resource.source_rule == "ask" ||
 unless { context has hitl_approved && context.hitl_approved == true };
 "#;
 
+/// The id Cedar gives the last statement of [`PLATFORM_TOOL_POLICY`], the one that asks. Ids go
+/// by position and the platform statements come first in every composed set.
+pub const PLATFORM_ASK_POLICY_ID: &str = "policy2";
+
 /// Append `overlay` (playbook Cedar, or empty) after [`PLATFORM_TOOL_POLICY`].
 ///
 /// Same concatenation as [`crate::compose_policy`].
@@ -340,6 +344,26 @@ mod tests {
         let mut approved = ask.clone();
         approved.context.hitl_approved = Some(true);
         assert!(pdp.evaluate(&approved).is_allowed());
+    }
+
+    #[test]
+    fn the_ask_policy_id_is_the_statement_that_asks() {
+        let ask = tool_request(ToolEntity::new(
+            "write_file",
+            ScopeRule::Ask,
+            ScopeRule::None,
+            ScopeRule::None,
+            "builtin:write_file",
+        ));
+        let composed = compose_platform_policy("permit (principal, action, resource);");
+        for policy in [PLATFORM_TOOL_POLICY, composed.as_str()] {
+            match engine(policy).evaluate(&ask) {
+                DecisionOutcome::Deny {
+                    matching_policies, ..
+                } => assert_eq!(matching_policies, [PLATFORM_ASK_POLICY_ID]),
+                other => panic!("an ask is refused until approved, got {other:?}"),
+            }
+        }
     }
 
     #[test]

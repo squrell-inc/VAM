@@ -812,6 +812,8 @@ impl SqliteWorkflowStore {
             "UPDATE threads SET continued_by = ?3 WHERE space_id = ?1 AND thread_id = ?2",
             params![space_id, thread_id, new_id],
         )?;
+        // A paused chat stays paused in the thread that continues it.
+        crate::whose_words::copy_chat_mark(&tx, space_id, thread_id, &new_id)?;
         tx.commit()?;
         get_thread_in(&conn, owner, space_id, &new_id)
     }
@@ -1869,5 +1871,28 @@ mod tests {
                 assert!(OriginKind::parse_strict(kind).is_ok(), "{kind}");
             }
         }
+    }
+
+    #[test]
+    fn a_continued_thread_stays_paused() {
+        use crate::whose_words::{note_flagged, testing::Chat};
+
+        let chat = Chat::new();
+        chat.clear_run("run-1", "sess-1");
+        note_flagged(&chat.store, "sess-1", "run-1");
+        let next = chat.continued();
+        // The mark is on the new thread itself, before anything runs there.
+        let cause: String = chat
+            .store
+            .connection
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT cause FROM paused_marks WHERE kind = 'chat' AND key2 = ?1",
+                [&next.thread],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(cause, "suspicious");
     }
 }

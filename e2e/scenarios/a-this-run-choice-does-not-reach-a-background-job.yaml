@@ -1,0 +1,72 @@
+id: a-this-run-choice-does-not-reach-a-background-job
+title: A background job started by a run with a this-run choice asks on its own card
+description: >
+  The member presses Allow for this run in the chat, and that run starts a background job while it is still going.
+  The job asks on its own card. Allow for this run on that card counts for the job's run, so its next write runs
+  with no card.
+tags: [approval, delegation, permissions]
+needs: process
+given:
+  - { piece: org-member, as: member }
+  - { piece: agent-that-plans-and-starts-background-jobs, as: boss }
+when:
+  - chat: { text: "e2e-step:go Write twice, plan the work and start step 2 in the background", agent: boss, as: member }
+  - expect: { approval: pending, tool: write_file, fields: { alwaysOffered: true, lockedReason: { absent: true }, target: "builtin:write_file" } }
+  - identity-request: { as: member, credential: key, path: /v1/approvals, status: 200, remember: { field: approvals.0.claims.requestId.urn, as: card } }
+  - identity-request: { as: member, credential: key, method: post, path: "/v1/approvals/{{card}}/decide", status: 200, body: { requestId: { urn: "{{card}}" }, decision: HITL_DECISION_APPROVED, remember: REMEMBER_THIS_RUN } }
+  - expect: { approval: pending, tool: background_start }
+  - approve: { as: member }
+  - wait-run: { agent: boss, label: bg }
+then:
+  - expect: { approval: pending, tool: write_file, fields: { alwaysOffered: true, lockedReason: { absent: true }, target: "builtin:write_file" } }
+  # The run that holds the choice is still going, so its end is not why the job asks.
+  - expect: { run: running, of: 0 }
+  - identity-request: { as: member, credential: key, path: /v1/approvals, status: 200, fields: { "approvals.1": { absent: true } }, remember: { field: approvals.0.claims.requestId.urn, as: jobcard } }
+  - identity-request: { as: member, credential: key, method: post, path: "/v1/approvals/{{jobcard}}/decide", status: 200, body: { requestId: { urn: "{{jobcard}}" }, decision: HITL_DECISION_APPROVED, remember: REMEMBER_THIS_RUN } }
+  - expect: { run: succeeded }
+  - expect: { run: succeeded, of: 0 }
+  - expect: { gate: pending, step: background_review, fields: { approvalMessage: { contains: "more.txt" } } }
+  - approve: { gate: background_review, as: member }
+guards:
+  - vam:crates/vam-orchestrator/src/choice_use.rs
+  - vam:crates/vam-orchestrator/src/saved_choices.rs
+  - vam:crates/vam-orchestrator/src/security.rs
+  - vam:crates/vam-orchestrator/src/workflow.rs
+  - vam:crates/vam-orchestrator/src/api/decide.rs
+  - vam:crates/vam-orchestrator/src/background.rs
+  - vam:crates/vam-orchestrator/src/delegation.rs
+mock:
+  - when: { step: go, toolName: run }
+    reply: { text: Started. }
+  - when: { step: go, afterTool: run }
+    reply: { text: Started. }
+  # The main run stays busy while the job asks.
+  - when: { step: go, toolName: background_start }
+    reply: { toolCall: { name: run, args: { command: "sleep 30" } } }
+  - when: { step: go, afterTool: background_start }
+    reply: { toolCall: { name: run, args: { command: "sleep 30" } } }
+  - when: { step: go, toolName: todo_write }
+    reply:
+      toolCall:
+        name: background_start
+        args:
+          title: "Tidy notes"
+          message: "e2e-step:bg Write the report. mock-script:a-this-run-choice-does-not-reach-a-background-job"
+          step: "2"
+  - when: { step: go, anyContains: "to main2.txt" }
+    reply: { toolCall: { name: todo_write, args: { todos: [ { id: "1", content: gather-the-figures-4, status: pending }, { id: "2", content: tidy-the-notes-4, status: pending } ] } } }
+  - when: { step: go, anyContains: "to main.txt" }
+    reply: { toolCall: { name: write_file, args: { path: main2.txt, content: e2e } } }
+  - when: { step: go, stepStart: true }
+    reply: { toolCall: { name: write_file, args: { path: main.txt, content: e2e } } }
+  - when: { step: bg, anyContains: "to more.txt" }
+    reply: { text: Wrote the report. }
+  - when: { step: bg, anyContains: "to first.txt" }
+    reply: { toolCall: { name: write_file, args: { path: more.txt, content: e2e } } }
+  - when: { step: bg, stepStart: true }
+    reply: { toolCall: { name: write_file, args: { path: first.txt, content: e2e } } }
+  # The job's report comes back to the chat.
+  - when: {}
+    reply: { text: Noted. }
+status: pending
+expectFail: { step: when.3, class: product }

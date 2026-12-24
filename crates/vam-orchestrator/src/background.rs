@@ -1746,6 +1746,39 @@ mod tests {
         assert_eq!(jobs_to_start(&store), vec![job.job_id.clone()]);
     }
 
+    /// The rows the real job start writes read as clean work, on the main workspace's choices.
+    #[test]
+    fn a_job_from_a_clean_run_uses_the_main_workspace() {
+        use crate::whose_words::{check_session, screen_run, Verdict};
+
+        let (store, space) = world();
+        let dir = tempfile::tempdir().unwrap();
+        let (layout, _, _) = layout_with_files(dir.path(), &space);
+        let start = |run_id: &str, session: &str| {
+            store
+                .connection
+                .lock()
+                .unwrap()
+                .execute(
+                    "UPDATE runs SET session_id = ?2 WHERE run_id = ?1",
+                    params![run_id, session],
+                )
+                .unwrap();
+            screen_run(&store, run_id, &[], true);
+            match check_session(&store, session) {
+                Verdict::Clear(clear) => assert_eq!(clear.workspace(), space),
+                other => panic!("{run_id}: {other:?}"),
+            }
+        };
+        start(MAIN_RUN, "sess-main");
+        run_with(&store, &layout, MAIN_RUN, &good(), "call-1").unwrap();
+        let job = store
+            .get_background_job(&jobs_to_start(&store)[0])
+            .unwrap()
+            .unwrap();
+        start(&job.run_id, "sess-job");
+    }
+
     #[test]
     fn background_start_replay_starts_one_job() {
         let (store, space) = world();

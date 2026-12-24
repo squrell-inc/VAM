@@ -7256,6 +7256,73 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/agents/{urn}/permissions/choices/{choice_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Reset one saved choice
+         * @description Removes one of the caller's own saved "Always allow" or "Always deny"
+         *     choices for this agent, and writes who reset which choice to the audit
+         *     log. The next call asks again. Needs `approvals:write`, as answering a
+         *     card does.
+         *
+         */
+        delete: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    urn: string;
+                    choice_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The choice is removed. */
+                204: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The key lacks `approvals:write`, or is an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description No such choice: unknown, already reset, another agent's, or not the
+                 *     caller's.
+                 *      */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The node is not ready or is draining. */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/agents/{urn}/permissions/explain": {
         parameters: {
             query?: never;
@@ -11914,6 +11981,12 @@ export interface paths {
          * Decide Approval (Approve / Reject / Amend)
          * @description Submit an approval decision (1=APPROVED, 2=REJECTED, 3=AMENDED) to unblock or abort a paused run.
          *
+         *     On an `ask_user` question (kind `question`), REJECTED means Skip: the run resumes with its
+         *     tools on and the agent is told the person skipped, without the `rejectionReason`. The record
+         *     shows REJECTED. A question is answered with SUBMITTED (decision 4) and `response`
+         *     `{"answer": "..."}`: with `choices` one of them, with `options` an option's label or the
+         *     person's own words (1 to 4,000 characters, not only white space).
+         *
          *     A background job's review is an approval of kind `gate` with step id `background_review`, on the
          *     background run, which has already ended: deciding it never resumes that run. Only the job's owner may
          *     decide it. REJECTED (Discard) ends the job as `discarded`, drops its hidden copy Space and leaves the
@@ -11941,6 +12014,12 @@ export interface paths {
          *     the title, up to 200 changed files (path, `added`, `changed` or `deleted`, size) and up to 200
          *     conflicts with their totals, the expiry, and the background agent's final reply cut to 4 KiB and
          *     labelled as its own words. A failed job's gate says "The background job failed" and lists nothing.
+         *
+         *     With `remember` on a tool approval of a released run, the choice, the decision and the button are
+         *     saved in one step, and only for the workspace's owner. 409 when the card did not offer "Always" (the
+         *     message carries its `lockedReason`), when the card is past its deadline, already decided or its run
+         *     has finished: nothing is saved. 400 when `amendedArgs` is sent too: nothing is saved and the card
+         *     stays open.
          *
          */
         post: {
@@ -11977,6 +12056,45 @@ export interface paths {
                     content: {
                         "application/json": components["schemas"]["DecideApprovalResponse"];
                     };
+                };
+                /** @description Invalid request: a `decision` that disagrees with `remember`, or `amendedArgs` sent with
+                 *     `remember` on a released run.
+                 *      */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The key lacks `approvals:write`, or the caller is not the selected approver. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description No such approval for the caller. An admin gets this for a member's card. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Already decided, a finished run, or `remember` on a card that does not offer it or is past
+                 *     its deadline.
+                 *      */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description A stale `expectedDecisionRevision`. */
+                412: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
                 };
             };
         };
@@ -14354,6 +14472,21 @@ export interface components {
             tools: components["schemas"]["EffectiveTool"][];
             internet?: components["schemas"]["EffectiveInternet"] | null;
             web: components["schemas"]["EffectiveWeb"];
+            /** @description The caller's own saved choices for this agent, and nobody else's,
+             *     whatever tools the version shown has. `[]` when none.
+             *      */
+            savedChoices: components["schemas"]["SavedChoice"][];
+        };
+        SavedChoice: {
+            choiceId: string;
+            spaceId: string;
+            /** @description The workspace's current name. */
+            spaceLabel: string;
+            target: string;
+            /** @enum {string} */
+            decision: "allow" | "deny";
+            /** Format: date-time */
+            createdAt: string;
         };
         /** @description Web search and fetch for this agent. When `enabled`, the web broker's
          *     tools appear in `tools` (source `hosted <broker>`); when off they are
@@ -15189,6 +15322,7 @@ export interface components {
             stepId?: string;
             targetToolName?: string;
             approvalMessage?: string;
+            /** @description What the call asked for. For a question: `{jig, data}`, where a `vam.question` `data` holds `question` and optionally `choices` (strings) or `options` (2 to 4 of `{label, detail, good?, bad?}`), `context`, `points` (strings), `recommended` (an option's label) and `recommendedReason`. */
             requestedArgs?: {
                 [key: string]: unknown;
             };
@@ -15236,16 +15370,22 @@ export interface components {
         };
         DecideApprovalRequest: {
             /**
-             * @description 1 = APPROVED, 2 = REJECTED, 3 = AMENDED, 4 = SUBMITTED (an answer to an `ask_user` question or a gate; needs `response`)
+             * @description 1 = APPROVED, 2 = REJECTED (on an `ask_user` question: Skip, the run goes on), 3 = AMENDED, 4 = SUBMITTED (an answer to an `ask_user` question or a gate; needs `response`)
              * @example 1
              */
             decision: number;
-            /** @description The answer for decision 4. At most 16 KiB; checked against the question's result schema; a refused answer is a 4xx and the question stays pending. On a background review gate (step `background_review`) the only accepted response is `{choice: "changes", message}` (Ask for changes), with a `message` of 1 byte to 8 KiB that is not white space only. */
+            /** @description The answer for decision 4. A question with `options` takes an option's label or the person's own words in `answer`. At most 16 KiB; checked against the question's result schema; a refused answer is a 4xx and the question stays pending. On a background review gate (step `background_review`) the only accepted response is `{choice: "changes", message}` (Ask for changes), with a `message` of 1 byte to 8 KiB that is not white space only. */
             response?: {
                 [key: string]: unknown;
             };
             /**
-             * @description Record the decision as an agent rule. ALWAYS_ALLOW is an approval, ALWAYS_DENY a rejection.
+             * @description Remember the decision. ALWAYS_ALLOW is an approval, ALWAYS_DENY a rejection; `decision` may be
+             *     left unset, and one that disagrees is a 400. On a run of the owner's own draft it writes a rule
+             *     into the draft. On a released run it saves a choice for that agent in that workspace, until the
+             *     owner resets it (`DELETE /v1/agents/{urn}/permissions/choices/{choice_id}`). Offered only where
+             *     the card has `alwaysOffered`. A saved choice pauses, and the call asks once only, while the
+             *     words driving the run may not be the owner's (see Permissions in the docs).
+             *
              * @enum {string}
              */
             remember?: "REMEMBER_UNSPECIFIED" | "REMEMBER_ALWAYS_ALLOW" | "REMEMBER_ALWAYS_DENY";

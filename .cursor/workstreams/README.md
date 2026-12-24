@@ -39,6 +39,7 @@ New tracker: copy `_template.md` to `<slug>.md` and add a row below. Team norms 
 | `runtime-restores` | Concurrent golden restores: every session restores from the golden snapshot at once (`design/runtime-restores.md`); branch `feat/runtime-restores` | active | RR1 verified 2026-12-10 (#408); released to main 2026-12-10 |
 | `background-agents` | Background agents (harness lane 7): a job on a hidden copy Space, review gate on the approvals queue, host apply (`design/background-agents.md`, specs in `spec/features/background-agents/`); branch `feat/background-agents` | shipped | BG1-BG3 verified 2026-12-10; released to main with this release |
 | `app-repairs` | App repairs: the Share window for apps, the reason a page cannot open, the app guide (spec in `spec/features/app-repairs/`); branch `fix/app-repairs` (VAM and Squrell-App) | active | AR1 verified 2026-12-24 (#519, Squrell-App #131); release with the combined release |
+| `always-allow` | Always allow: saved "Always allow" and "Always deny" choices per workspace on released agents, the firm rule that pauses them, list and reset (`design/always-allow.md`, specs in `spec/features/always-allow/`); branch `feat/always-allow` | active | AA1 verified 2026-12-24; AA4 built, paid run open; next AA2 |
 
 ## Backlog (no tracker)
 

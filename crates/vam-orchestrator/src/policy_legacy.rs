@@ -82,6 +82,30 @@ pub(crate) fn pinned_agent_version<'a>(
     }
 }
 
+/// Whether `run_id` pins its agent's draft. It reads the run, not a session: an earlier card of
+/// a resumed run names a session that the run has left. A run that is not there pins nothing; a
+/// spec that cannot be read is an error.
+pub(crate) fn run_pins_a_draft(
+    store: &SqliteWorkflowStore,
+    run_id: &str,
+) -> Result<bool, OrchestratorError> {
+    let spec_json = match store.get_run_spec_context(run_id) {
+        Ok((spec_json, _, _)) => spec_json,
+        Err(OrchestratorError::NotFound(_)) => return Ok(false),
+        Err(err) => return Err(err),
+    };
+    let Some(spec_json) = spec_json.filter(|json| !json.trim().is_empty()) else {
+        return Ok(false);
+    };
+    let spec = vam_spec::encoding::json_to_proto::<RunSpec>("vam.v1.RunSpec", &spec_json).map_err(
+        |e| OrchestratorError::CorruptState(format!("run '{run_id}' spec does not parse: {e}")),
+    )?;
+    Ok(spec
+        .agent_ref
+        .and_then(|agent| agent.version)
+        .is_some_and(|version| version.prerelease == "draft"))
+}
+
 /// Load the agent a session runs at the version its run pinned: the owner's
 /// draft for a draft run, the exact release otherwise. A pin that cannot be
 /// loaded is an error, never a fall back to the latest release. A run with no

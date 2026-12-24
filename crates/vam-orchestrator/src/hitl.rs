@@ -188,6 +188,11 @@ pub fn initialize_hitl_schema(connection: &Connection) -> Result<(), Orchestrato
     ] {
         let _ = connection.execute(ddl, []);
     }
+    // `NULL`: the answer was for once. Errors surface, so no node runs without the column.
+    crate::spaces::add_column_if_missing(connection, "approvals", "remember", "TEXT")?;
+    // `NULL`: a grant for the session. Anything else: a pass for one call, holding the saved
+    // choice that was in force when it was made (`''`: overrides none). See `choice_use`.
+    crate::spaces::add_column_if_missing(connection, "hitl_grants", "pass_over", "TEXT")?;
     Ok(())
 }
 
@@ -719,6 +724,28 @@ pub fn render_approval_message_with_description(
 
 #[cfg(test)]
 mod tests {
+    /// A client that knows only the old fields still gets the question as the
+    /// message and `data` as it was asked, with names at `options[].label`.
+    #[test]
+    fn an_options_card_keeps_the_old_shape() {
+        let data = serde_json::json!({"question": "Which?", "options": [
+            {"label": "a", "detail": "x"}, {"label": "b", "detail": "y"}]});
+        assert!(vam_spec::jig::check_data("vam.question", &data).is_ok());
+        let asked = data.clone();
+        let approval = super::question_approval("vam.question", &data).unwrap();
+        assert_eq!(approval.message, "Which?");
+        assert_eq!(data, asked);
+        assert!(data.get("choices").is_none());
+        assert_eq!(data["options"][1]["label"], "b");
+        assert_eq!(
+            approval.amendable_schema["required"],
+            serde_json::json!(["answer"])
+        );
+        let stored = serde_json::json!({"jig": "vam.question", "data": data}).to_string();
+        assert!(super::validate_question_answer(&stored, r#"{"answer":"my own"}"#).is_ok());
+        assert!(super::validate_question_answer(&stored, r#"{"answer":"  "}"#).is_err());
+    }
+
     #[test]
     fn gate_responses_check_date_and_workspace_file_formats() {
         let schema = r#"{"type":"object","properties":{

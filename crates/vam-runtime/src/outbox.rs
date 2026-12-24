@@ -88,6 +88,10 @@ pub fn tool_specs() -> Vec<ToolSpec> {
                 "Ask the user a question and wait for the answer. Use jig \"vam.question\" with \
                  data {}. The task pauses until the user answers; the answer comes back as \
                  {{\"answer\": \"...\"}}. When `choices` is given the answer is one of them. \
+                 Write short plain words, with enough `context` to decide without reading the \
+                 chat. For a decision give 2 to 4 `options`, each with what happens; if you have \
+                 a view, name it in `recommended` with `recommendedReason`. With `options` the \
+                 user may answer in their own words: follow them. The user may also skip. \
                  Ask only when you cannot go on without the user.",
                 jig_schema_text("vam.question")
             ),
@@ -513,6 +517,26 @@ mod tests {
         .is_err());
         let big = json!({"jig": "vam.question", "data": {"question": "x".repeat(20_000)}});
         assert!(validate_args("ask_user", &big).is_err());
+    }
+
+    #[test]
+    fn ask_user_says_how_to_fill_the_card() {
+        let spec = tool_specs()
+            .into_iter()
+            .find(|s| s.name == ASK_USER_TOOL)
+            .unwrap();
+        for part in [
+            "short plain words",
+            "without reading the chat",
+            "2 to 4 `options`",
+            "what happens",
+            "`recommendedReason`",
+            "own words: follow them",
+            "may also skip",
+            "\"maxLength\":75",
+        ] {
+            assert!(spec.description.contains(part), "{part}");
+        }
     }
 
     #[test]

@@ -4,7 +4,18 @@ description: How tool and internet rules are stored, resolved and enforced, and 
 status: shipped
 proves:
   - always-allow-and-always-deny-are-remembered
-  - released-agent-approvals-are-once-only
+  - always-allow-on-a-released-agent-stops-the-asking
+  - always-deny-on-a-released-agent-blocks-later-calls
+  - a-saved-choice-is-listed-and-can-be-reset
+  - a-saved-choice-is-only-the-owners
+  - a-new-version-that-denies-the-tool-wins-over-a-saved-choice
+  - a-saved-choice-pauses-after-the-chat-reads-flagged-text
+  - an-outside-trigger-asks-despite-a-saved-choice
+  - a-colleagues-request-asks-despite-a-saved-choice
+  - a-shared-app-run-never-offers-always
+  - a-schedule-uses-the-choices-of-its-workspace
+  - a-background-job-uses-and-saves-the-main-workspaces-choices
+  - crates/vam-orchestrator/src/api/decide/press_tests.rs::an_always_press_with_amended_arguments_saves_nothing
   - injected-text-cannot-start-a-playbook
   - crates/vam-orchestrator/tests/permissions_api_tests.rs
   - crates/vam-orchestrator/tests/member_draft_agents_tests.rs
@@ -56,9 +67,119 @@ and per outbound host, and enforces that decision. The guest cannot change them.
 
 ## Approvals
 
-When a tool asks, the run waits for a person. "Always allow" and "always deny" are remembered
-(`always-allow-and-always-deny-are-remembered`). A released agent's approvals are once only
-(`released-agent-approvals-are-once-only`).
+When a tool asks, the run waits for a person, who can allow the call once or deny it. Where the card
+offers it, "Always allow" and "Always deny" are remembered:
+
+* On a run of the owner's own **draft**, the choice is written into the draft as a tool rule
+  (`always-allow-and-always-deny-are-remembered`). Someone else's draft run is once only.
+* On a **released** run, the choice is saved for that agent in that workspace, until its owner
+  resets it (next section). The release itself is not changed.
+
+## Saved choices on released agents
+
+### Saving
+
+A press is `POST /v1/approvals/{id}/decide` with `remember`, or
+`vam approve decide <ID> --decision approved --always allow` (`rejected` with `deny`). The choice, the
+decision and the button are stored in one step, so a press that fails saves nothing. The waiting call
+runs or is refused at once (`always-allow-on-a-released-agent-stops-the-asking`,
+`always-deny-on-a-released-agent-blocks-later-calls`). Only the owner of the workspace can press: not
+an admin, an App key, a Slack button, a trigger or the agent itself (`a-saved-choice-is-only-the-owners`).
+
+The card offers "Always" (`alwaysOffered` true) only when the ask comes from the agent's own tool rule
+or default, and the words driving the run are the owner's. A press on a card that does not offer it,
+or on a card past its deadline, answers 409, saves nothing and leaves the card as it was. A press that
+also sends `amendedArgs` answers 400: allow the edited call with `AMENDED` instead. A card that was
+opened before this behaviour was installed stays once only.
+
+### What a choice covers
+
+One choice is for one workspace, one agent and one tool, such as `builtin:write_file`.
+
+* A choice for a connected app's tool covers every connection to that server.
+* It is used by the owner's chats in the workspace, by the owner's own schedules and by hand-offs from
+  those runs. A hand-off uses the choices of the workspace the other agent works in. A background job
+  reads and saves the choices of its main workspace (`a-schedule-uses-the-choices-of-its-workspace`,
+  `a-background-job-uses-and-saves-the-main-workspaces-choices`). A pinned card that refreshes itself
+  does not use them.
+* "Always allow" answers only that ask. Every other check still applies, such as file path limits,
+  playbook guards and the confirmation of a call that may already have taken effect.
+* "Always deny" refuses the call with no card and tells the agent: "The person chose Always deny for
+  this tool in this workspace. They can reset it in the agent's Permissions."
+* If the agent version of the run allows or denies the tool by its own rule, that rule wins
+  (`a-new-version-that-denies-the-tool-wins-over-a-saved-choice`).
+* Pressing the other button later replaces the choice. Other cards already open stay open, and the
+  answer on each decides its own waiting call and no other.
+
+These asks are never answered by a choice: a demand from a skill, a connection (`ask_tools`), an
+organization rule or an attached policy; an agent still on the old policy format; a question, a
+proposed change, asking a colleague or answering one, and starting a background job; and page buttons.
+
+### When choices pause
+
+A saved choice counts only while the words driving the run are the owner's. While one of the causes
+below holds, "allow" and "deny" both pause: the call gets a card with only Allow once and Deny, and
+the choice stays saved. `lockedReason` says why.
+
+| Cause | `lockedReason` |
+|---|---|
+| The run is in a shared App | `shared App: asks every time` |
+| An outside trigger started the run (not the owner's own schedule) | `started by an outside trigger: asks every time` |
+| A colleague's request or reply is in the chat | `a colleague's words are in this chat: asks every time` |
+| The scan marked suspicious text | `suspicious text in this chat: asks every time, a new chat starts clean` |
+| Whose words drive the run cannot be checked | `could not check whose words are in this chat: asks every time` |
+
+The pause lasts for every later run in that chat, also after the chat is shortened or the node
+restarts. It follows the run into hand-offs, background jobs, reports, and schedules or delayed
+messages made in that chat. A new chat in the same workspace starts clean
+(`a-saved-choice-pauses-after-the-chat-reads-flagged-text`,
+`an-outside-trigger-asks-despite-a-saved-choice`, `a-colleagues-request-asks-despite-a-saved-choice`,
+`a-shared-app-run-never-offers-always`).
+
+Other once only cards say `an attached policy asks every time`, `a card refresh asks every time`,
+`a page button asks every time`, `a question is asked each time`, `a change the agent proposes is
+decided each time`, `a request to a colleague is approved each time`, `an answer to a colleague is
+approved each time`, `a background job is approved each time`, `a memory change after flagged web or
+tool text is confirmed each time`, `an identical call that may already have taken effect is confirmed
+each time`, `legacy policy`, or the name of the skill or connection that asks. A card with nothing more
+exact to say carries `released version: approvals are once only`. It is about that one card, not the
+agent.
+
+### List and reset
+
+* `GET /v1/agents/{urn}/permissions/effective` lists the caller's own choices for the agent in
+  `savedChoices`, each with its workspace's name. Nobody else's are listed.
+* `DELETE /v1/agents/{urn}/permissions/choices/{choice_id}` resets one (needs `approvals:write`). It
+  answers 204, or 404 for a choice that is unknown, already reset or not the caller's.
+  A reset counts from the next tool call, also in runs that are going
+  (`a-saved-choice-is-listed-and-can-be-reset`).
+
+There is no `vam` command for the list or the reset. Erasing a workspace deletes its choices.
+
+### The record
+
+The run receipt shows the press as `approved-always` or `rejected-always`. A later call that a choice
+decided is its own line with `decidedBy: saved_choice`, never shown as approved by the person. A reset
+writes `vam.v1.permission.choice_reset` to the audit ledger ([Event catalog](/telemetry/event-catalog/)).
+
+### Known limits
+
+* A run that was already going when the node was updated to this version pauses choices in its chat for
+  good. A new chat starts clean.
+* If a tool's connection needs a sign-in, that card comes first, also when the tool has a saved "Always
+  deny". The refusal follows after the sign-in.
+* "Always allow" on `run` covers every command.
+* On a playbook that itself asks before it starts, "Always allow" on the tool still leaves the
+  playbook's own card.
+* The suspicious text scan covers the web and connected apps through VAM's tools. It does not cover
+  what a command prints or what is in a file.
+* Words from a colleague, or suspicious text, that the agent saved to memory can come up later in a
+  clean chat, and do not pause it.
+* For chats that were already shortened before the node was updated, VAM knows only about the runs it
+  can still see.
+* While a chat is paused, a saved "Always deny" gives a card too, and not a silent refusal.
+* After a plain "Allow once" with no saved choice, the exact same call can run again in that run.
+* A saved "Always deny" answers only an ask. If a new version allows the tool, that rule wins.
 
 ## Cedar and the legacy path
 
