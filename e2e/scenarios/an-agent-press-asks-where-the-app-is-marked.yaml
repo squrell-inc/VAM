@@ -1,0 +1,125 @@
+# Proves: UA-R25, UA-R26, UA-R27, UA-R28
+id: an-agent-press-asks-where-the-app-is-marked
+title: An agent's press asks on a card where the app is marked
+description: >
+  The agent presses delete_row on row 1. The card names the app, the button and the row, and offers no Always. After a yes the row is gone. The same press again shows a new card, and a no leaves the data as it is.
+tags: [apps, approval]
+needs: process
+given:
+  - org-admin
+  - agent-that-uses-apps
+when:
+  - chat: "e2e-step:build Write the petty cash app"
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish Publish it", thread: continue }
+  - expect: { run: succeeded }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, remember: { field: pages.0.pageId, as: pg }, fields: { pages.0.title: Petty cash } }
+  - chat: { text: "e2e-step:del Delete the first row", thread: continue }
+  - expect: { approval: pending, tool: use_app, fields: { alwaysOffered: false, lockedReason: { contains: "one press" }, approvalMessage: { contains: "Petty cash" } } }
+  - expect: { approval: pending, tool: use_app, fields: { alwaysOffered: false, lockedReason: { contains: "one press" }, approvalMessage: { contains: "delete_row" } } }
+  - expect: { approval: pending, tool: use_app, fields: { alwaysOffered: false, lockedReason: { contains: "one press" }, approvalMessage: { contains: "row: 1" } } }
+  - expect: { approval: pending, tool: use_app, fields: { alwaysOffered: false, lockedReason: { contains: "one press" }, approvalMessage: { contains: "the app asks before this button" } } }
+  - approve: latest
+  - expect: { run: succeeded }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, fields: { version.html: { contains: "Book: Tea 5. Pressed by agent Petty cash helper." } } }
+  - chat: { text: "e2e-step:again Delete the first row again", thread: continue }
+  - expect: { approval: pending, tool: use_app, fields: { alwaysOffered: false, lockedReason: { contains: "one press" }, approvalMessage: { contains: "row: 1" } } }
+  - deny: latest
+  - expect: { run: succeeded }
+then:
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, fields: { version.html: { contains: "Book: Tea 5. Pressed by agent Petty cash helper." } } }
+guards:
+  - vam:crates/vam-orchestrator/src/use_app.rs
+  - vam:crates/vam-orchestrator/src/app_call.rs
+  - vam:crates/vam-orchestrator/src/security.rs
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+  - vam:crates/vam-orchestrator/src/session.rs
+  - vam:crates/vam-runtime/src/skills.rs
+mock:
+  - when: { step: del, lastRole: user, contains: "has already executed" }
+    reply: { text: Deleted. }
+  - when: { step: again, lastRole: user, contains: "denied your tool request" }
+    reply: { text: Not deleted. }
+  - when: { step: del, stepStart: true }
+    reply: { toolCall: { name: use_app, args: { app: apps/petty-cash, button: delete_row, values: { row: 1 } } } }
+  - when: { step: again, stepStart: true }
+    reply: { toolCall: { name: use_app, args: { app: apps/petty-cash, button: delete_row, values: { row: 1 } } } }
+  - when: { step: build, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/petty-cash/page.json
+          content: |
+            {
+              "v": 1,
+              "format": "blocks/1",
+              "page": "page.blocks",
+              "handler": { "command": ["python3", "handler.py"], "timeoutSecs": 10 },
+              "actions": {
+                "add": {
+                  "description": "Adds one row to the petty cash book",
+                  "askFirst": false,
+                  "input": {
+                    "what": { "type": "string", "required": true, "maxLength": 80 },
+                    "amount": { "type": "number", "required": true, "min": 0 }
+                  }
+                },
+                "delete_row": {
+                  "description": "Deletes one row for good",
+                  "askFirst": true,
+                  "input": { "row": { "type": "integer", "required": true, "min": 1 } }
+                },
+                "crash": { "description": "Stops with an error", "askFirst": false, "input": {} }
+              },
+              "snapshot": "snapshot.json",
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "headline": { "type": "string" },
+                  "rows": { "type": "array" }
+                }
+              }
+            }
+      alsoToolCalls:
+        - name: write_file
+          args:
+            path: apps/petty-cash/page.blocks
+            content: |
+              root = Page("Petty cash", [Text(data.headline), Form("add", [Input("what", "What", required: true), Number("amount", "Amount", required: true)]), Form("delete_row", [Number("row", "Row", required: true)])])
+        - name: write_file
+          args:
+            path: apps/petty-cash/snapshot.json
+            content: |
+              { "headline": "Book: Paper 12, Tea 5.", "rows": [["Paper", 12], ["Tea", 5]] }
+        - name: write_file
+          args:
+            path: apps/petty-cash/handler.py
+            content: |
+              import json, sys
+
+              req = json.load(sys.stdin)
+              value = req["input"]
+              rows = json.load(open("snapshot.json"))["rows"]
+              if req["action"] == "crash":
+                  sys.stderr.write("boom: the book is locked\n")
+                  sys.exit(3)
+              elif req["action"] == "add":
+                  rows.append([value["what"], value["amount"]])
+                  message = "Added " + value["what"]
+              else:
+                  gone = rows.pop(value["row"] - 1)
+                  message = "Deleted " + gone[0]
+              by = req.get("by") or {}
+              book = ", ".join("%s %g" % (r[0], r[1]) for r in rows)
+              state = {"rows": rows}
+              state["headline"] = "Book: %s. Pressed by %s %s." % (book, by.get("kind"), by.get("name"))
+              print(json.dumps({"ok": True, "result": {"message": message}, "state": state}))
+  - when: { step: publish, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/petty-cash/page.json, kind: app, title: Petty cash } } }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+status: pending
+expectFail: { step: when.6, class: product }

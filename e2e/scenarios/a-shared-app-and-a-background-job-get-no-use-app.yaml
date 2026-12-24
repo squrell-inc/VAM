@@ -1,0 +1,59 @@
+# Proves: UA-R18
+id: a-shared-app-and-a-background-job-get-no-use-app
+title: A shared App and a background job are not offered use_app
+description: >
+  The same agent is offered use_app in a member's own workspace, and neither in a shared App's Space nor in a background job.
+tags: [apps, delegation]
+needs: process
+given:
+  - { piece: org-member, as: member }
+  - org-publisher
+  - agent-that-uses-apps
+  - shared-app-that-uses-apps
+when:
+  - chat: { text: "e2e-step:mine What can you use?", agent: agent-that-uses-apps, as: member }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: assistant, contains: "Offered use_app." } }
+  - identity-request: { as: org-publisher, credential: key, method: put, path: "/v1/apps/{{app:shared-app-that-uses-apps}}/surface", status: 200, body: { preset: agent } }
+  - identity-request: { as: shared-app-that-uses-apps, credential: app-key, method: post, path: "/v1/apps/{{app:shared-app-that-uses-apps}}/spaces", status: 201, body: { ref: cust-4 }, remember: { field: spaceId, as: sp } }
+  - chat: { text: "e2e-step:shared What can you use?", app: shared-app-that-uses-apps, space: "{{sp}}", wait: true }
+  - expect: { run: succeeded }
+then:
+  - expect: { thread: { role: assistant, contains: "No use_app here." } }
+  - chat: { text: "e2e-step:start Start a background job", agent: agent-that-uses-apps, as: member }
+  - expect: { approval: pending, tool: background_start }
+  - approve: { as: member }
+  - expect: { run: succeeded }
+  - wait-run: { agent: agent-that-uses-apps, label: bg }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: assistant, contains: "No use_app here." } }
+guards:
+  - vam:crates/vam-orchestrator/src/use_app.rs
+  - vam:crates/vam-orchestrator/src/app_call.rs
+  - vam:crates/vam-orchestrator/src/security.rs
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+  - vam:crates/vam-orchestrator/src/session.rs
+  - vam:crates/vam-runtime/src/skills.rs
+  - vam:crates/vam-orchestrator/src/background.rs
+mock:
+  - when: { step: start, lastRole: user, contains: "has already executed" }
+    reply: { text: Started. }
+  - when: { step: start, stepStart: true }
+    reply: { toolCall: { name: background_start, args: { title: Look around, message: "e2e-step:bg What can you use? mock-script:a-shared-app-and-a-background-job-get-no-use-app" } } }
+  - when: { step: mine, offersTool: use_app }
+    reply: { text: Offered use_app. }
+  - when: { step: mine }
+    reply: { text: No use_app here. }
+  - when: { step: shared, offersTool: use_app }
+    reply: { text: Offered use_app. }
+  - when: { step: shared }
+    reply: { text: No use_app here. }
+  - when: { step: bg, offersTool: use_app }
+    reply: { text: Offered use_app. }
+  - when: { step: bg }
+    reply: { text: No use_app here. }
+  # The job's report comes back to the chat.
+  - when: {}
+    reply: { text: Noted. }
+status: pending
+expectFail: { step: when.2, class: product }
