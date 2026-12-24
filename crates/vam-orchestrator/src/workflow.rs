@@ -441,6 +441,8 @@ pub struct SqliteWorkflowStore {
     pub(crate) model_catalog: std::sync::RwLock<std::sync::Arc<vam_inference::ModelCatalog>>,
     /// The open `GET /v1/stream` connections of each person (TB-R45).
     pub streams: std::sync::Arc<crate::stream::Streams>,
+    /// The live text of the answers being written. In memory only, never stored.
+    pub(crate) live: crate::live_reply::LiveReplies,
     /// The suspend settings and the node's master key, set by `vamd` at start (SU1). A resume
     /// reads the key from here to decrypt a run's snapshot; with none set, no snapshot is used.
     pub(crate) suspend_config: std::sync::RwLock<Option<crate::suspend::ParkConfig>>,
@@ -669,6 +671,7 @@ impl SqliteWorkflowStore {
                 vam_inference::ModelCatalog::from_records(Vec::new()),
             )),
             streams: std::sync::Arc::default(),
+            live: crate::live_reply::LiveReplies::default(),
             suspend_config: std::sync::RwLock::new(None),
             dirty_tracked: std::sync::Mutex::default(),
         };
