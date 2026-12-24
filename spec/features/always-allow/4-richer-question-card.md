@@ -137,7 +137,7 @@ Status: met
 
 **AA-R408** WHEN a question expires, or the person stops the run, THE SYSTEM SHALL end the run as today
 and never treat it as a Skip; a Skip sent after that is refused.
-Proves: unit test `only_a_press_is_a_skip` (expired: decision `EXPIRED`, run failed; stopped: run cancelled; both: no resume)
+Proves: unit test `only_a_press_is_a_skip` (expired: decision `EXPIRED`, run failed; stopped: question `CANCELLED`, run ended as a stop does today; both: no resume)
 Status: met
 
 **AA-R409** WHEN a tool call is denied or an agent's proposed change is turned down THE SYSTEM SHALL
@@ -276,3 +276,4 @@ The unit test `a_denied_call_ends_a_playbook_run_at_the_first_incomplete_finish`
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
+| 2026-12-24 | AA-R408 | A | build thread | AA-4 W2 | Proof line only: a stopped run ends as failed, "stopped by user", today; the requirement is unchanged |
