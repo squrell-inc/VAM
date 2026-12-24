@@ -1,0 +1,119 @@
+# Proves: UA-R49, UA-R51, UA-R53
+id: a-broken-button-shows-its-error-in-the-app-test
+title: A broken button shows its error in the app test
+description: >
+  The agent presses four buttons on a copy. The first crashes and comes back as failed with its error output. The second has a bad value, which is named. The third works but drops a field the page needs, so the page has a fault. The fourth works and the page opens again.
+tags: [chat, apps]
+needs: process
+given:
+  - org-admin
+  - agent-that-tests-apps
+when:
+  - chat: "e2e-step:build-and-test Write the app and test it"
+  - expect: { run: succeeded }
+then:
+  - expect: { thread: { role: tool, contains: "{\"button\":\"crash\",\"result\":\"failed\",\"error\":\"handler_exit\"" } }
+  - expect: { thread: { role: tool, contains: "boom: the handler crashed" } }
+  - expect: { thread: { role: tool, contains: "{\"button\":\"add\",\"result\":\"value_refused\",\"field\":\"by\",\"message\":\"must be a whole number\"}" } }
+  - expect: { thread: { role: tool, contains: "{\"button\":\"drop\",\"result\":\"worked\",\"message\":\"Dropped\",\"page\":\"invalid page: " } }
+  - expect: { thread: { role: tool, contains: "{\"button\":\"reset\",\"result\":\"worked\",\"message\":\"Reset\",\"page\":\"ok\"}" } }
+  - expect: { thread: { role: tool, contains: "\"notPressed\":[\"add\"]" } }
+guards:
+  - vam:crates/vam-runtime/src/try_app.rs
+  - vam:crates/vam-runtime/src/app_handler.rs
+  - vam:crates/vam-runtime/src/agent.rs
+  - vam:crates/vam-orchestrator/src/session.rs
+  - vam:crates/vam-doc/src/app_page.rs
+mock:
+  - when: { step: build-and-test, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/counter/page.json
+          content: |
+            {
+              "v": 1,
+              "format": "blocks/1",
+              "page": "page.blocks",
+              "handler": {
+                "command": [
+                  "python3",
+                  "handler.py"
+                ],
+                "timeoutSecs": 10
+              },
+              "actions": {
+                "add": {
+                  "input": {
+                    "by": {
+                      "type": "integer",
+                      "required": true,
+                      "min": 0,
+                      "max": 1000
+                    }
+                  },
+                  "askFirst": false
+                },
+                "crash": {
+                  "input": {},
+                  "askFirst": false
+                },
+                "drop": {
+                  "input": {},
+                  "askFirst": false
+                },
+                "reset": {
+                  "input": {},
+                  "askFirst": false
+                }
+              },
+              "snapshot": "data/snapshot.json",
+              "dataFolder": "data"
+            }
+      alsoToolCalls:
+        - name: write_file
+          args:
+            path: apps/counter/page.blocks
+            content: |
+              root = Page("Counter", [Stat("Count", number(data.count)), Form("add", [Number("by", "By", required: true)]), Button("Crash", "crash"), Button("Drop", "drop"), Button("Reset", "reset")])
+        - name: write_file
+          args:
+            path: apps/counter/handler.py
+            content: |
+              import json, os, sys
+
+              req = json.load(sys.stdin)
+              action = req["action"]
+              try:
+                  state = json.load(open("data/snapshot.json"))
+              except Exception:
+                  state = {"count": 0}
+
+
+              def done(message):
+                  sys.stdout.write(json.dumps({"ok": True, "result": {"message": message}, "state": state}))
+
+
+              if action == "add":
+                  state["count"] += int(req["input"]["by"])
+                  done("Added")
+              elif action == "crash":
+                  sys.stderr.write("boom: the handler crashed\n")
+                  sys.exit(3)
+              elif action == "drop":
+                  state = {"other": 1}
+                  done("Dropped")
+              elif action == "reset":
+                  state = {"count": 0}
+                  done("Reset")
+        - name: write_file
+          args:
+            path: apps/counter/data/snapshot.json
+            content: |
+              {"count": 0}
+        - {"name": "try_app", "args": {"path": "apps/counter/page.json", "data": "copy", "presses": [{"button": "crash", "values": {}}, {"button": "add", "values": {"by": "many"}}, {"button": "drop", "values": {}}, {"button": "reset", "values": {}}]}}
+  - when: { step: build-and-test, toolName: try_app }
+    reply: { text: Tested. }
+status: pending
+expectFail: { step: when.1, class: product }

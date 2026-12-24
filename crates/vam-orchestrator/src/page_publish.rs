@@ -1904,7 +1904,7 @@ pub fn read_app_rendered(
     data: &AppData,
     theme: &vam_spec::blocks::Theme,
 ) -> Result<StoredVersion, DrawError> {
-    use vam_spec::blocks::{check, render_with_print, CheckOptions, Kind};
+    use vam_spec::blocks::{check_app_page, draw_app_page};
     let manifest = load_manifest(layout, space_id, manifest_hash)?;
     let chunks = ChunkStore::new(layout.clone());
     let files = PinnedFiles(Listed::new(&chunks, &manifest));
@@ -1923,20 +1923,14 @@ pub fn read_app_rendered(
             None => None,
         },
     };
-    let opts = CheckOptions {
-        kind: Kind::App,
-        files: Some(&files),
-    };
     // The print style reads through its own source, so a fault in it never counts against the page.
     let print_files = PinnedFiles(Listed::new(&chunks, &manifest));
     let draw = || {
-        let checked = check(&program, Some(&value), snapshot.as_ref(), &opts)
-            .map_err(|f| DrawError::Page(f.to_text()))?;
-        let empty = Value::Object(Default::default());
-        let data = snapshot.as_ref().unwrap_or(&empty);
+        let checked =
+            check_app_page(&program, &value, snapshot.as_ref(), &files).map_err(DrawError::Page)?;
         let render = |source: &PinnedFiles<'_>, print: Option<&str>| {
-            render_with_print(&checked, data, theme, source, print)
-                .map_err(|issues| DrawError::Page(issues_text(&issues)))
+            draw_app_page(&checked, snapshot.as_ref(), theme, source, print)
+                .map_err(DrawError::Page)
         };
         // A print style that no longer fits (with this data the page is over a cap, say) never
         // stops the page from opening (CO-R210).

@@ -1,0 +1,20 @@
+piece: agent-that-tests-apps
+kind: agent
+release: true
+body:
+  spec:
+    resourceId: { urn: "urn:vam:agent:local.vam.dev/e2e/{{name}}" }
+    displayName: Agent that writes page apps, tests them and publishes them
+    description: Agent offered read_file, write_file, page_publish and try_app (allowed) and run (asks); default deny
+    role: Tester
+    systemInstructions: Use the tools when asked. Finish with task_complete.
+    allowAnyPlaybook: true
+    permissions:
+      tools:
+        default: deny
+        rules:
+          - { target: "builtin:read_file", decision: allow }
+          - { target: "builtin:write_file", decision: allow }
+          - { target: "builtin:page_publish", decision: allow }
+          - { target: "builtin:try_app", decision: allow }
+          - { target: "builtin:run", decision: ask }

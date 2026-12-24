@@ -5121,7 +5121,10 @@ dependencies = [
  "quick-xml",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 1.0.69",
+ "vam-page",
+ "vam-spec",
  "zip",
 ]
 
