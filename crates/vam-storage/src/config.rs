@@ -85,6 +85,17 @@ impl Drive9Layout {
         self.kept_dir().join(kept_id)
     }
 
+    /// The history files of apps' data, one per data set. Nothing collects this
+    /// folder: a history goes only when its data set is deleted.
+    pub fn data_sets_dir(&self) -> PathBuf {
+        self.root.join("data-sets")
+    }
+
+    /// `id` must have passed the history file's own id check.
+    pub fn data_set_path(&self, id: &str) -> PathBuf {
+        self.data_sets_dir().join(format!("{id}.db"))
+    }
+
     pub fn session_image_path(&self, session_id: &str) -> PathBuf {
         self.session_dir(session_id).join("drive9.ext4")
     }

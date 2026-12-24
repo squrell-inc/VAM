@@ -32,7 +32,7 @@ use thiserror::Error;
 use crate::error::Drive9Error;
 
 /// Top-level names never read from an image.
-const RESERVED_TOP_LEVEL: [&str; 2] = [".vam", "lost+found"];
+pub(crate) const RESERVED_TOP_LEVEL: [&str; 2] = [".vam", "lost+found"];
 /// How many skipped or dropped entries a report lists (the counts stay exact).
 const MAX_LISTED: usize = 10_000;
 const READ_CHUNK: usize = 1024 * 1024;
@@ -210,10 +210,16 @@ pub trait ImageVisitor {
         entry: &ImageEntry,
         content: Option<&mut dyn Read>,
     ) -> Result<(), Drive9Error>;
+
+    /// Called for every name the walk refuses, with the folder that holds it
+    /// (never the name). The report lists these only up to a cap and only at the end.
+    fn refused(&mut self, _dir: &str) -> Result<(), Drive9Error> {
+        Ok(())
+    }
 }
 
 /// Why a name was refused.
-fn refuse_name(name: &[u8]) -> Option<&'static str> {
+pub(crate) fn refuse_name(name: &[u8]) -> Option<&'static str> {
     if name.is_empty() {
         return Some("empty name");
     }
@@ -242,7 +248,7 @@ pub fn valid_component(name: &str) -> bool {
     refuse_name(name.as_bytes()).is_none()
 }
 
-fn normalised_file_mode(mode: u16) -> u32 {
+pub(crate) fn normalised_file_mode(mode: u16) -> u32 {
     if mode & 0o111 != 0 {
         0o755
     } else {
@@ -411,11 +417,13 @@ impl Walk<'_> {
             );
             if let Some(reason) = refuse_name(&raw) {
                 self.report.skip_entry(shown, reason);
+                self.visitor.refused(rel)?;
                 continue;
             }
             if !seen.insert(raw.clone()) {
                 self.report
                     .skip_entry(shown, "duplicate name in a directory");
+                self.visitor.refused(rel)?;
                 continue;
             }
             // The inode's own type decides, not the directory entry's.

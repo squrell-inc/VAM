@@ -13,6 +13,7 @@ pub mod disk;
 pub mod error;
 pub mod frames;
 pub mod gc;
+pub mod history_file;
 pub mod image_read;
 pub mod image_snapshot;
 pub mod instruction_template;
@@ -37,6 +38,10 @@ pub use disk::{Drive9ImageIo, E2fsImageIo, MockImageIo};
 pub use error::Drive9Error;
 pub use frames::{Drive9Client, Drive9Server};
 pub use gc::{collect_referenced_chunk_hashes, remove_workspace_tree, sweep_unreferenced_chunks};
+pub use history_file::{
+    kept_versions, Cause, DataInput, HistoryError, HistoryErrorKind, HistoryFile, HistoryStore,
+    LeftOut, SaveOutcome, SaveReport, ThinReport, Version, VersionFacts,
+};
 pub use image_read::{
     valid_component, ImageEntry, ImageEntryKind, ImageLimits, ImageVisitor, MemoryReader,
     ScanVisitor, SkippedEntry, TreeWriter, WalkReport,
