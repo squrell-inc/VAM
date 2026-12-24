@@ -1750,6 +1750,7 @@ mod tests {
 
     #[test]
     fn use_app_schema_and_description() {
+        use vam_spec::validation::Validate;
         // UA-R40: what the description says, within 700 characters. UA-R19: three arguments.
         let spec = use_app_tool_spec();
         assert_eq!(spec.name, USE_APP_TOOL_NAME);
