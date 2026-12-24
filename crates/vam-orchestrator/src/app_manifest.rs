@@ -84,6 +84,10 @@ pub struct AppManifest {
     pub snapshot: Option<String>,
     /// Relative to the app folder, without a trailing slash.
     pub data_folder: Option<String>,
+    /// The app's own print style, relative to the app folder. Publishing refuses an `Err`
+    /// (CO-R205); drawing and calls ignore it, so a version pinned before the field had a meaning
+    /// still opens (CO-R210).
+    pub print_css: Result<Option<String>, ManifestError>,
     pub has_schema: bool,
     pub value: Value,
 }
@@ -240,6 +244,26 @@ fn check_fields(base: String, input: &Value, what: &str) -> Result<(), ManifestE
     Ok(())
 }
 
+/// `printCss` (CO-R205): a `.css` file of the app folder, outside the data folder.
+fn print_css_field(
+    obj: &Map<String, Value>,
+    data_folder: Option<&str>,
+) -> Result<Option<String>, ManifestError> {
+    let Some(file) = path_field(obj, "printCss", false)? else {
+        return Ok(None);
+    };
+    if !file.to_ascii_lowercase().ends_with(".css") {
+        return Err(invalid("/printCss", "printCss must name a .css file"));
+    }
+    if data_folder.is_some_and(|d| file.starts_with(&format!("{d}/"))) {
+        return Err(invalid(
+            "/printCss",
+            "the print style cannot be inside dataFolder",
+        ));
+    }
+    Ok(Some(file))
+}
+
 /// Checks a manifest (AP-R1 to AP-R3). The first rule broken is named with its JSON pointer.
 pub fn validate(manifest: &Value) -> Result<AppManifest, ManifestError> {
     let Some(obj) = manifest.as_object() else {
@@ -343,6 +367,7 @@ pub fn validate(manifest: &Value) -> Result<AppManifest, ManifestError> {
             ));
         }
     }
+    let print_css = print_css_field(obj, data_folder.as_deref());
     let has_schema = match obj.get("schema") {
         None | Some(Value::Null) => false,
         Some(Value::Object(_)) => true,
@@ -357,6 +382,7 @@ pub fn validate(manifest: &Value) -> Result<AppManifest, ManifestError> {
         effects,
         snapshot,
         data_folder,
+        print_css,
         has_schema,
         value: manifest.clone(),
     })
