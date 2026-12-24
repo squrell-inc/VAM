@@ -5329,9 +5329,7 @@ mod run_metering_tests {
             .expect("bind run");
 
         let budget_a = Arc::new(SessionBudget::new(None));
-        budget_a
-            .record_usage(6, 4, 1_000_000, 1_000_000)
-            .expect("usage");
+        budget_a.record_usage(6, 4, 1_000_000, 1_000_000);
         let ctx_a = ctx("sess-a", budget_a);
         let first = ctx_a.handle_tool_intent_request(&store, request("sess-a", RUN));
         assert_eq!(

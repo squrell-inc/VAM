@@ -313,9 +313,7 @@ fn parked_run_survives_vamd_restart_and_reconcile() {
             .unwrap();
 
         let budget = vam_inference::SessionBudget::new(None);
-        budget
-            .record_usage(6, 4, 1_000_000, 1_000_000)
-            .expect("usage");
+        budget.record_usage(6, 4, 1_000_000, 1_000_000);
         store.apply_run_metering(run_id, &budget).unwrap();
         store.apply_run_metering(run_id, &budget).unwrap();
 

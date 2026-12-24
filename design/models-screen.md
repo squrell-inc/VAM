@@ -113,7 +113,7 @@ No new route. Three routes get one field each, and old apps keep working without
 | `GET /v1/node/allowed-models` | `runCostLimitMicro` | Always there. Starts at `5000000` ($5) |
 | `PUT /v1/node/allowed-models` | `runCostLimitMicro` | Left out: no change. 0: no limit. Otherwise $0.01 to $10,000, or a 400 that names the field and saves nothing |
 
-- **Command line:** `vam node models add` and `set` get `--cache-write-long`.
+- **Command line:** `vam node models add` and `set` get `--price-cache-write-long` (MS2, like the four other price flags).
 - **Message when a run stops:** "Stopped: this run reached its money limit of $5.00." Today it reads "inference failed: Financial/token budget exceeded".
 - **Tools for agents:** none added.
 
@@ -131,7 +131,7 @@ No new route. Three routes get one field each, and old apps keep working without
 |---|---|
 | The record saves, the allowed list fails | The card appears as "Not allowed", with the error and "Try again" |
 | Two admins save at once | The last save wins, as today |
-| Price or limit changes during a run | The run keeps its copy. If it pauses and later resumes, it picks up the new values |
+| Price or limit changes during a run | The run keeps its copy. If it pauses and later resumes on a new session, it picks up the new values; an answer within the keep-warm window continues the same session, so it keeps its copy (MS2, MS-R24) |
 | The limit can't be read from the database | VAM uses $5 |
 | The server runs an older VAM | The screen works without the money limit and long cache price |
 | A record breaks a rule after an upgrade | VAM skips it and logs it, as today |

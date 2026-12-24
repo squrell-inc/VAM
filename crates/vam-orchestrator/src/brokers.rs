@@ -760,23 +760,7 @@ pub async fn spawn_session_brokers(
     }
     crate::security::surface_policy_resolution(&store, &session_id, &agent_urn, &resolved);
 
-    let budget_cost = store
-        .find_run_id_for_session(&session_id)
-        .ok()
-        .flatten()
-        .and_then(|run_id| store.get_run_spec_context(&run_id).ok())
-        .and_then(|(spec_json, _, _)| spec_json)
-        .and_then(|json_str| {
-            vam_spec::encoding::json_to_proto::<vam_spec::v1::RunSpec>("vam.v1.RunSpec", &json_str)
-                .ok()
-        })
-        .and_then(|spec| spec.max_financial_budget)
-        .or_else(|| {
-            Some(vam_spec::v1::Cost {
-                currency: "USD".to_string(),
-                micro_amount: 500_000,
-            })
-        });
+    let budget_cost = store.session_money_limit(&session_id);
 
     let mut budget = vam_inference::SessionBudget::new(budget_cost);
     let session_owner = store.session_owner_user_id(&session_id).unwrap_or_default();

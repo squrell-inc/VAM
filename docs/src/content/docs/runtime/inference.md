@@ -13,6 +13,11 @@ proves:
   - crates/vam-inference/src/catalog.rs::a_record_without_a_price_prices_nothing
   - crates/vam-inference/src/catalog.rs::one_hour_writes_cost_the_records_long_price_or_the_normal_one
   - crates/vam-inference/src/catalog.rs::an_own_vercel_record_keeps_the_makers_thinking_settings
+  - crates/vam-inference/src/budget.rs::the_call_that_crosses_the_limit_is_kept_and_the_next_is_refused
+  - crates/vam-inference/src/budget.rs::no_limit_never_refuses
+  - a-run-stops-at-its-money-limit
+  - an-operator-sets-the-money-limit-per-run
+  - a-resumed-run-takes-the-new-money-limit
   - crates/vam-inference/src/cache.rs::default_modes
   - crates/vam-inference/src/catalog.rs::claude_5_5_entries_carry_a_64k_output_cap
   - crates/vam-inference/src/catalog.rs::operator_records_get_no_output_cap
@@ -120,10 +125,27 @@ from the maker's entry in the code.
 `ModelCatalogEntry::cost_micro` (`catalog.rs`) prices one call as the uncached input, the cache reads, the cache
 writes and the output, summed and divided once. Cache usage a provider does not report is charged at the full input
 price. A one-hour cache write costs the record's long cache price, else its cache write price, else its input
-price. `SessionBudget` (`budget.rs:41`) adds up the cost and refuses the
-next call once the financial limit is reached (`check_preflight`, `budget.rs:99`). The usage counters read from a run's
+price. `SessionBudget` (`budget.rs`) adds up the cost ([Money limit per run](#money-limit-per-run)). The usage counters read from a run's
 recorded events are checked on recorded smoke runs by `crates/vam-e2e/tests/usage_recorded.rs`. Export of the cost records is in
 [Telemetry](/telemetry/overview/).
+
+## Money limit per run
+
+A run stops at its money limit. The node's is `runCostLimitMicro` on `GET` and `PUT /v1/node/allowed-models`
+([API](/orchestrator/api/#money-limit-per-run)): 5 USD until an operator sets one, 0 for no limit. A run whose
+spec has its own `maxFinancialBudget` uses that amount alone, higher or lower than the node's, also when the node
+has no limit; 0 lets no call through. A run started by delegation gets the node's limit, as does a session with no
+run; a background run copies its parent's own amount.
+
+The answer that takes the run's cost to or over the limit finishes, and is charged and recorded like any other.
+The next model call of the run, of any role but memory embedding, is refused before a provider is called
+(`check_preflight`). The run fails with `Stopped: this run reached its money limit of $5.00.` (the currency code
+instead of `$` for an own budget in another currency), also inside a job step, and has one `budget.hit`
+notification. A refused document reader, advisor or judge call does not end the run by itself. An unpriced call
+adds nothing to the cost; memory embedding calls do not count.
+
+A running session keeps the prices and the limit it started with. A run resumed on a new session (after a pause,
+a crash or a restart) takes those of that moment and starts from the cost of all its recorded calls.
 
 ## Prompt caching
 

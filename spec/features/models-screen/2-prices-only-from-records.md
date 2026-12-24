@@ -4,7 +4,7 @@ code: MS (MS1 used MS-R1 to MS-R9; MS2 uses MS-R10 to MS-R25)
 lane: feat/models-screen
 phase: MS2
 title: Prices only from records
-status: approved
+status: verified
 approved_by: Roshan (decision card in thread "Spec prices only from records (MS2)", 2026-12-24 06:30Z, as recommended)
 approved_at: 2026-12-24
 spec_page: https://claude.ai/artifact/YLwgLG2NE2jiijubS5JrNP
@@ -131,7 +131,7 @@ Status: met
 range, and 0 for no limit.
 Proves: an-operator-sets-the-money-limit-per-run (new)
 Contract: openapi `GetOperatorAllowedModelsResponse`; proto field 6, `optional`, always set
-Status: pending
+Status: met
 
 **MS-R20** WHEN a `brokers:admin` caller sends `runCostLimitMicro` on `PUT /v1/node/allowed-models` THE SYSTEM
 SHALL accept 0 (no limit) or 10,000 to 10,000,000,000 ($0.01 to $10,000), save it in
@@ -141,7 +141,7 @@ no change. Other callers get a 403, as today, and no agent tool reads or changes
 Proves: an-operator-sets-the-money-limit-per-run (new)
 Contract: openapi and proto `PutOperatorAllowedModelsRequest`, `PutOperatorAllowedModelsResponse` (field 5 in
 both)
-Status: pending
+Status: met
 
 **MS-R21** WHEN a session starts THE SYSTEM SHALL give its run this money limit:
 
@@ -156,7 +156,7 @@ The two hard-coded 0.50 USD values go: `brokers.rs` and `outside_action_confirm.
 from one function.
 Proves: (Rust unit tests: `allowed_models.rs` `the_run_cost_limit_falls_back_to_five_dollars`,
 `a_runs_own_budget_replaces_the_node_limit`, `a_delegated_run_gets_the_node_limit`)
-Status: pending
+Status: met
 
 **MS-R22** WHEN an answer takes the run's cost to or over its limit THE SYSTEM SHALL let it finish, charge it
 and record it on the run's usage and receipt like any other call; WHEN the run then makes its next model
@@ -164,7 +164,7 @@ call, of any role but embedding, THE SYSTEM SHALL refuse it before a provider is
 answer crosses the limit still succeeds. An unpriced call adds nothing.
 Proves: a-run-stops-at-its-money-limit (new); (Rust unit tests: `budget.rs`
 `the_call_that_crosses_the_limit_is_kept_and_the_next_is_refused`, `no_limit_never_refuses`)
-Status: pending
+Status: met
 
 **MS-R23** WHEN a call is refused at the money limit THE SYSTEM SHALL end the run `FAILED` with the error
 `Stopped: this run reached its money limit of $5.00.` (the run's real limit, two decimals, up to six when it
@@ -176,7 +176,7 @@ stays. An older guest still stops, with the old prefix in front.
 Proves: a-run-stops-at-its-money-limit (new); (Rust unit tests: `vam-spec` `spend_limit.rs`
 `the_money_limit_message_names_the_amount`; `vam-runtime` `agent.rs`
 `a_money_limit_refusal_stops_the_run_with_its_own_text_even_in_a_job_step`)
-Status: pending
+Status: met
 
 **MS-R24** WHEN a price or the limit changes while a session runs THE SYSTEM SHALL keep using the session's
 copy; WHEN the run resumes on a new session (after a pause, a crash or a restart) THE SYSTEM SHALL take the
@@ -186,7 +186,7 @@ continues the same session, so it keeps its copy.
 Proves: a-resumed-run-takes-the-new-money-limit (new); (Rust unit tests: `workflow.rs`
 `a_resumed_run_counts_calls_made_after_its_last_tool`; `model_records.rs`
 `a_running_session_keeps_its_snapshot`, existing, its price assert changed)
-Status: pending
+Status: met
 
 ### Docs
 
@@ -196,7 +196,7 @@ chosen, what is unpriced, and what the money limit and a run's own budget do; no
 code or the maker's list sets a price. The run spec examples SHALL name the budget field `microAmount`, not
 `micros`.
 Proves: documents; checked in the wave PR review and by the docs lint
-Status: pending
+Status: met
 
 ## New and changed scenarios
 

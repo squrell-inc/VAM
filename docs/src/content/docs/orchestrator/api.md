@@ -230,6 +230,14 @@ A host that a connection binding is pinned to (a connector token the gate swaps 
 refusal itself is proved by the scenario above for a static binding; for a connection-bound host
 only the flag is tested.
 
+## Money limit per run
+
+`GET /v1/node/allowed-models` (`node:read`) always returns `runCostLimitMicro`, the money limit a new session's
+run gets, in micro-USD: `"5000000"` (5 USD) until one is set, `"0"` for no limit. `PUT` (`brokers:admin`) takes
+0 or 10,000 to 10,000,000,000 ($0.01 to $10,000) and saves it together with the rest of the request; left out, it
+stays. Any other value is a 400 that names `runCostLimitMicro` and saves nothing. What the limit does, and how a
+run's own `maxFinancialBudget` replaces it: [Money limit per run](/runtime/inference/#money-limit-per-run).
+
 ## Outcomes per agent version
 
 `GET /v1/agents/{urn}/outcomes` lists the versions that have receipts; `?version=X.Y.Z|draft&k=N`
