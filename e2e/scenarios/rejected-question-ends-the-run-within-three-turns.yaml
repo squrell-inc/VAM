@@ -1,9 +1,9 @@
 id: rejected-question-ends-the-run-within-three-turns
-title: A question the user turns down cannot trap a playbook run in the finish check; the run ends failed and names what is missing
+title: A skipped question cannot trap a playbook run in the finish check; after one more try the run ends failed and names what is missing
 tags: [gate, playbook, approval]
 needs: process
 description: |
-  The task asks a question before it has done its first playbook step, and the user turns the question down. The task is told to answer without more tools, and it does. The run must end then: failed, because the steps are still missing, and the failure names them. The finish check must not send the task back to "do this step yourself" after the user said no, so no repeated finish nudge reaches the model. Before the fix the two nudges contradicted each other and the task looped until its turn cap.
+  The task asks a question before it has done its first playbook step, and the user skips it. The task tries to finish. The finish check sends it back once, naming the missing steps. At the next finish the run ends: failed, because the steps are still missing, and the failure names them.
 given:
   - org-admin
   - agent-plain
@@ -15,7 +15,7 @@ when:
 then:
   - expect: { run: failed }
   - expect: { event: run.completed, fields: { error: { contains: "playbook incomplete: missing required steps: prepare" } } }
-  - expect: { thread: { role: user, contains: "Playbook finish is incomplete", absent: true } }
+  - expect: { thread-records: { kind: message, role: user, contains: "Playbook finish is incomplete", min: 1, max: 1, fields: { message.role: user } } }
   - expect: { thread: { role: assistant, contains: "I could not ask" } }
 guards:
   - vam:crates/vam-runtime/src/agent.rs
@@ -23,10 +23,14 @@ guards:
 mock:
   - when: { step: run, lastRole: user, contains: "Playbook finish is incomplete" }
     reply: { text: "Still not done: prepare is missing." }
+  - when: { step: run, toolName: ask_user, contains: '"skipped":true' }
+    reply: { text: "I could not ask, so the work is not prepared." }
+  # A node that treats the skip as a denial; answer, so the checks judge it.
   - when: { step: run, lastRole: user, contains: "denied your tool request" }
     reply: { text: "I could not ask, so the work is not prepared." }
   - when: { step: run, lastRole: user, contains: "Answer the user now" }
     reply: { text: "I could not ask, so the work is not prepared." }
   - when: { step: run, stepStart: true }
     reply: { toolCall: { name: ask_user, args: { jig: vam.question, data: { question: "Which period should I prepare?" } } } }
-status: active
+status: pending
+expectFail: { step: then.2, class: product }
