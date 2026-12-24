@@ -1,0 +1,37 @@
+# Proves: TU-R200, TU-R203
+id: a-tool-description-names-only-tools-the-run-has
+title: A tool's description points to another tool only when the agent has that tool
+description: >
+  Two agents may use edit_file. The first may also write files, so its edit_file description says to use
+  write_file for a new file. The second may not, so the same description leaves that sentence out and
+  keeps the rest.
+tags: [chat]
+needs: process
+given:
+  - org-admin
+  - agent-with-file-tools
+  - agent-that-only-edits-files
+when:
+  - chat: { text: "e2e-step:words What do you use for a new file?", agent: agent-with-file-tools }
+  - expect: { thread: { role: assistant, contains: "points to write_file" } }
+  - chat: { text: "e2e-step:words What do you use for a new file?", agent: agent-that-only-edits-files }
+then:
+  - expect: { thread: { role: assistant, contains: "names only my own tools" } }
+guards:
+  - vam:crates/vam-runtime/src/tool_words.rs
+  - vam:crates/vam-runtime/src/agent.rs
+mock:
+  - when:
+      step: words
+      toolDescribed: { tool: edit_file, contains: "Set `replace_all` to change every match. For a new file or a full rewrite, use write_file." }
+    reply: { text: points to write_file }
+  - when: { step: words, toolDescribed: { tool: edit_file, contains: write_file } }
+    reply: { text: "The words on write_file are not the expected ones." }
+  - when:
+      step: words
+      toolDescribed: { tool: edit_file, contains: "Set `replace_all` to change every match." }
+    reply: { text: names only my own tools }
+  - when: { step: words }
+    reply: { text: "The description doesn't say when to use the tool." }
+status: pending
+expectFail: { step: when.1, class: product }

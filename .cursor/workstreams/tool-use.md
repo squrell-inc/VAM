@@ -3,7 +3,7 @@
 ```yaml
 status: active
 slug: tool-use
-current_phase: TU1
+current_phase: TU2
 design_docs:
   - design/tool-use-part-1.md
   - design/tool-use-part-2.md
@@ -80,9 +80,42 @@ One build wave: the template version ties the node, the guest and the record tog
 - [ ] Ask an agent for something in a connected service without saying where, and see it look there first.
 - [ ] The paid before-and-after test (TU4), if the owner wants it.
 
+### Phase TU2: clearer tool descriptions and an introduction
+
+**Spec:** approved 2026-12-24 (TU-R200 to TU-R215). **Plan:** inside the spec, so it went ahead on 2026-12-24 under
+the owner's delegation of 19:31 UTC. **Exit:** every requirement has its named proof green, docs are right.
+
+**Scenario delta:** the two scenarios in the spec, both new, `needs: process`, mock model, and one world piece
+(`agent-that-only-edits-files`). None changed or retired.
+
+**Items**
+
+- [x] **TU-2.1** The two scenarios, `pending`, each red at its first look at the words.
+- [ ] **TU-2.2** `tool_words.rs`: the 12 texts with their pointers apart, settled from the offered tools (R200 to R208).
+- [ ] **TU-2.3** The reply tools say "them" (R209).
+- [ ] **TU-2.4** `instruction.rs`: the introduction, and both size limits (R210 to R214).
+- [ ] **TU-2.5** Docs named in the spec, MD-R13 and HH-R121 amended, scenarios `active`, requirements `met` (R215).
+
+**Waves**
+
+| Wave | Items | Turns green | Depends on | Status | PR |
+|---|---|---|---|---|---|
+| 0 | TU-2.1 | none (red for the right reason) | TU1 | [~] | |
+| 1 | TU-2.2 to TU-2.5 | both | 0 | [ ] | |
+
+**Open questions:** none.
+
+**Team checklist (at the release)**
+
+- [ ] Build the guest image from the same release as the node. With an old image, agents keep the old descriptions and
+  get no introduction.
+- [ ] When this lane meets `feat/agent-apps`, give `page_publish` a line on `use_app` and `try_app`, make both follow
+  the pointer rule, and measure the sizes again.
+
 ## Progress log
 
 | Date | Phase | Note |
 |---|---|---|
 | 2026-12-24 | TU1 | Plan written and started |
 | 2026-12-24 | TU1 | Built and verified: 23 of 23 requirements met. A plain agent's instructions go from 8,944 characters to about 3,100. Not run: microVM lane, the full workspace tests, real models |
+| 2026-12-24 | TU2 | Plan written and started |
