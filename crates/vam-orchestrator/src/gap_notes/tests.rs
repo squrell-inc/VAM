@@ -222,6 +222,7 @@ fn log_record(
         src: "test".into(),
         kind: vam_storage::thread_log::kind::MESSAGE.into(),
         body_sha256: String::new(),
+        origin: None,
         body: Some(
             serde_json::json!({"msg": {"role": role, "parts": [{"type": "text", "text": text}]}}),
         ),

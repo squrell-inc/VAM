@@ -348,6 +348,7 @@ impl TreeThreadStore {
                                 sha256_hex(canonical_json(&rec.body).as_bytes()),
                         }),
                         kind: kind::GAP.to_string(),
+                        origin: None,
                         ..rec
                     };
                     control = true;
@@ -401,7 +402,11 @@ impl TreeThreadStore {
             .head
             .clone()
             .ok_or_else(|| ThreadLogError::Corrupt("empty batch".into()))?;
-        Ok(AppendReceipt { first_seq, head })
+        Ok(AppendReceipt {
+            first_seq,
+            head,
+            ts: iso_timestamp(ts_ms),
+        })
     }
 }
 
@@ -569,6 +574,7 @@ impl ThreadStore for TreeThreadStore {
             round: 0,
             src: "host".to_string(),
             kind: kind::FORK.to_string(),
+            origin: None,
             body: serde_json::json!({
                 "parent_thread": parent,
                 "parent_seq": at_seq,

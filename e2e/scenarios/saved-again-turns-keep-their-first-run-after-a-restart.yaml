@@ -64,5 +64,4 @@ mock:
     reply: { text: "[c2]", toolCall: { name: read_file, args: { path: "note.txt" } } }
   - when: { step: three, stepStart: true }
     reply: { text: "[c1]", toolCall: { name: read_file, args: { path: "note.txt" } } }
-status: pending
-expectFail: { step: then.0, class: product }
+status: active

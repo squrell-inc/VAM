@@ -5515,6 +5515,14 @@ paths:
                         id: { type: string }
                         ts: { type: string }
                         run: { type: string }
+                        origin:
+                          type: object
+                          description: Where a saved-again turn was first saved; `run` is the run that wrote this copy. `view=all` only, and absent on every other record. Not the `origin` of the thread detail, which tells who started the thread.
+                          properties:
+                            run: { type: string }
+                            ts: { type: string, format: date-time }
+                            seq: { type: integer }
+                          required: [run, ts, seq]
                         lane: { type: string }
                         agent: { type: string }
                         parentLane: { type: string }

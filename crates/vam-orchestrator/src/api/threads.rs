@@ -291,6 +291,9 @@ fn record_json(record: &Record) -> Value {
     out.insert("id".into(), json!(record.id));
     out.insert("ts".into(), json!(record.ts));
     out.insert("run".into(), json!(record.run));
+    if let Some(origin) = record.origin.as_ref().filter(|o| o.is_readable()) {
+        out.insert("origin".into(), json!(origin));
+    }
     out.insert("lane".into(), json!(record.lane));
     out.insert("agent".into(), json!(record.agent));
     if let Some(parent) = &record.parent_lane {
@@ -1101,6 +1104,7 @@ mod author_tests {
             src: "test".into(),
             kind: kind_name.into(),
             body_sha256: String::new(),
+            origin: None,
             body: Some(body),
             digest: String::new(),
         }
@@ -1145,6 +1149,34 @@ mod author_tests {
             "summarise",
         ));
         assert!(!has_author(&v));
+    }
+
+    #[test]
+    fn the_context_view_has_no_origin() {
+        // RN-R10: `view=all` names the origin of a saved-again record; nothing else does.
+        let origin = vam_storage::thread_log::Origin {
+            run: "run0".into(),
+            ts: "2023-11-14T22:13:20.123Z".into(),
+            seq: 1,
+        };
+        let mut copy = msg(2, MAIN_LANE, "user", "hi");
+        copy.origin = Some(origin.clone());
+        assert_eq!(
+            record_json(&copy)["origin"],
+            json!({"run": "run0", "ts": "2023-11-14T22:13:20.123Z", "seq": 1})
+        );
+        let records = vec![msg(1, MAIN_LANE, "assistant", "a"), copy];
+        assert!(record_json(&records[0]).get("origin").is_none());
+        let ctx = assemble_context(&records, MAIN_LANE).unwrap();
+        for (seq, m) in ctx.seqs.iter().zip(&ctx.messages) {
+            let entry = context_record_json(*seq, m);
+            assert!(entry.get("origin").is_none(), "{entry}");
+        }
+        assert_eq!(ctx.seqs, [1, 2]);
+        // One that cannot be read is left out.
+        let mut unreadable = records[1].clone();
+        unreadable.origin = Some(Default::default());
+        assert!(record_json(&unreadable).get("origin").is_none());
     }
 
     #[test]
