@@ -1,0 +1,41 @@
+# Proves: TU-R101, TU-R102, TU-R104, TU-R105, TU-R106, TU-R109
+id: an-agent-gets-one-set-of-rules-and-each-tool-once
+title: An agent reads one set of rules, the facts of its machine, and each tool's description once
+description: >
+  The agent has file tools, the shell and the schedule broker's tools. The mock answers "rules read"
+  only when the first system message holds the two rule sections and the machine's facts, and holds
+  neither the old advice (a tool that does not exist, "do not give up") nor any tool's description:
+  those travel only with the tools themselves.
+tags: [chat, context]
+needs: process
+given:
+  - org-admin
+  - schedule-broker
+  - agent-with-schedule-tools
+when:
+  - chat: "e2e-step:rules What do you do when you have no tool for something?"
+  - expect: { run: succeeded }
+then:
+  - expect: { thread: { role: assistant, contains: "rules read" } }
+guards:
+  - vam:crates/vam-runtime/src/instruction.rs
+  - vam:crates/vam-runtime/templates/SYSTEM.md
+  - vam:crates/vam-orchestrator/src/hsp_store.rs
+mock:
+  - when:
+      step: rules
+      offersTool: schedule_list
+      systemAt:
+        index: 0
+        contains: ["## Choosing a tool", "## When you can't do something", "**Operating System:**"]
+        lacks:
+          - http_get
+          - Do not give up
+          - Only tell the user a capability
+          - "- **read_file**:"
+          - "List the user's schedules: id, title, when"
+    reply: { text: rules read }
+  - when: { step: rules }
+    reply: { text: "The rules are missing, or something is said twice." }
+status: pending
+expectFail: { step: then.0, class: product }

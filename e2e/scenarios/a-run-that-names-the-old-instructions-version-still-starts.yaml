@@ -1,0 +1,30 @@
+# Proves: TU-R121, TU-R122
+id: a-run-that-names-the-old-instructions-version-still-starts
+title: A run that names the old instructions version still starts, and an unknown version is refused
+description: >
+  A run whose settings name the instructions version v12 starts, and so does one that still names v11,
+  which is read as v12. Neither receipt lists an override. A run that names v13 is refused, and the
+  message names the setting and the version it accepts.
+tags: [chat]
+needs: process
+given:
+  - org-admin
+  - agent-plain
+when:
+  - chat: { text: "e2e-step:plain Say hi", harness: { context: { promptVariant: v12 } } }
+  - expect: { run: succeeded }
+  - expect: { receipt: { fields: { receipt.harness.overrides: { absent: true } } } }
+  - chat: { text: "e2e-step:plain Say hi", harness: { context: { promptVariant: v11 } } }
+  - expect: { run: succeeded }
+  - expect: { receipt: { fields: { receipt.harness.overrides: { absent: true } } } }
+  - chat: { text: "e2e-step:plain Say hi", harness: { context: { promptVariant: v13 } }, refused: true }
+then:
+  - expect: { refused: true, status: 400, contains: "harness switch 'context.promptVariant' accepts only 'v12' on this version" }
+guards:
+  - vam:crates/vam-spec/src/harness.rs
+  - vam:crates/vam-orchestrator/src/run_context.rs
+mock:
+  - when: { step: plain }
+    reply: { text: hi }
+status: pending
+expectFail: { step: when.0, class: product }

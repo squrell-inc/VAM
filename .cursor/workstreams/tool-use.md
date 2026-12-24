@@ -1,0 +1,79 @@
+# Workstream: Tool use
+
+```yaml
+status: active
+slug: tool-use
+current_phase: TU1
+design_docs:
+  - design/tool-use-part-1.md
+  - design/tool-use-part-2.md
+  - design/tool-use-part-3.md
+  - spec/features/tool-use/1-one-set-of-rules.md
+  - spec/features/tool-use/2-clearer-tool-descriptions.md
+branch: fix/tool-use (VAM only)
+```
+
+## Goal
+
+Agents pick the right tool, say so when they can't do something, and get true answers from their tools.
+
+## Out of scope
+
+- New tools, routes, proto fields or permissions. Tool search defaults. Merging tools.
+
+## Locked decisions
+
+Do not re-litigate without editing this list.
+
+1. A new default needs a benchmark result first (harness decision 3): the paid test TU4 runs before the
+   release, on the owner's word.
+2. The first system message keeps its bytes during a run (HB-R15, HB-R24). The held-back lines keep their
+   words (TS-R4), and so do the other-threads texts (ET-R1, ET-R10).
+3. The model is never told the names of blocked tools. The security check and approvals don't change.
+4. Update the node and the guest image together (TU1 spec, P9).
+5. Waves and the lane run no CI. Local tests are the gate; CI runs at the release to `main`.
+
+## Status legend
+
+`[ ]` not started, `[~]` in progress, `[x]` done
+
+## Phases
+
+- **TU1, one set of rules:** instructions v12. Planned below.
+- **TU2, clearer tool descriptions and an introduction:** after TU1. Spec approved 2026-12-24.
+- **TU3, clearer tool answers:** beside TU1, merges after TU2. Design approved 2026-12-24.
+- **TU4, paid before-and-after test:** the owner's decision, before the release.
+
+### Phase TU1: one set of rules
+
+**Spec:** approved 2026-12-24 (TU-R101 to TU-R123). **Plan:** inside the spec, so it went ahead on 2026-12-24 under
+the owner's delegation of 19:31 UTC. **Exit:** every requirement has its named proof green, docs are right.
+
+**Scenario delta:** the three scenarios in the spec, all new, `needs: process`, mock model. None changed or retired.
+
+**Items**
+
+- [x] **TU-1.1** The three scenarios, `pending`, each red at its last step.
+- [ ] **TU-1.2** `instruction.rs`: the four sections, tool list and old sections out, facts read once, the newer of two
+  files (R101 to R105, R107 to R116, R119). `templates/SYSTEM.md` v12 (R118).
+- [ ] **TU-1.3** `hsp_store.rs`: a broker's note is one line of names (R106).
+- [ ] **TU-1.4** `instruction_template.rs`: refresh to v12 with a new file (R117).
+- [ ] **TU-1.5** `harness.rs`: `v12`, `v11` read as `v12`, profile versions, digests (R120 to R123).
+- [ ] **TU-1.6** Docs named in the spec, `docs-features.yaml`, scenarios `active`, requirements `met`.
+
+**Waves**
+
+| Wave | Items | Turns green | Depends on | Status | PR |
+|---|---|---|---|---|---|
+| 0 | TU-1.1 | none (red for the right reason) | — | [x] | |
+| 1 | TU-1.2 to TU-1.6 | all three | 0 | [ ] | |
+
+One build wave: the template version ties the node, the guest and the record together.
+
+**Open questions:** none.
+
+## Progress log
+
+| Date | Phase | Note |
+|---|---|---|
+| 2026-12-24 | TU1 | Plan written and started |
