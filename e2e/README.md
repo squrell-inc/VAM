@@ -151,7 +151,9 @@ name.
 `workflow_dispatch` only (no push or pull request trigger), so the secret never reaches a fork PR. Two benches never
 overlap (`concurrency: bench`, no cancel).
 
-- **Secret.** The repository secret `VERCEL_AI_GATEWAY_API_KEY` (Settings, Secrets and variables, Actions). In a real
+- **Secret.** `key` picks the repository secret (Settings, Secrets and variables, Actions): `credits` (default) is
+  `VERCEL_AI_GATEWAY_API_KEY`, `token-pass` is `VERCEL_TOKEN_PASS_KEY`. The Token Pass key runs only the four pass
+  models, and they run only with it; a run never falls back to the other key. In a real
   run the job starts a throwaway bench node with a fresh master key, binds the key into its vault as `vercel/api-key`
   (`vam secrets set --from-env`), stops the node and runs the bench on that state dir. The key is in one step's
   environment only, is never written to an uploaded file, and a key grep (`sk-` or `vck_` plus 10 key characters) over the
@@ -172,6 +174,11 @@ overlap (`concurrency: bench`, no cancel).
   publishable; `bench-merge` refuses them). `--cases N` takes the first N; `--mock` runs one scripted case per category.
   Exit 3 at the cap, 4 after three bench or three infra faults in a row. The job prints the case lines between
   `BENCH-CASES-JSONL-BEGIN`/`-END`. Free dry run: `gh workflow run bench.yml --ref <branch> -f mock=true -f slices=bfcl`.
+- **Fair scoring (BB4).** A single-turn case passes or fails on the model's first step (the bench calls of its first
+  message with one, read from the thread, calls vamd refused included), as BFCL scores it; `passAllCalls` and
+  `passRateAllCalls` keep the score over every call. A question to the user before the last turn is stopped and the
+  case goes on with its next turn (`questionsAsked` counts them). The four Token Pass models have no price in the model
+  catalog: their cost and the cap use `bench/prices.json`, and a real model priced in neither is refused.
 - **Slice inputs and cards (BB3).** `cases` (default `all`; or 1-200, the first N slice cases; only with `slices`)
   passes `--cases`: the probe is `cases=3`, Beast `cases=100`. Before the case lines each slice job prints one
   `BENCH-META {...}` line (commit, ref, run, job link, model, profile, cap, cases, mock, slice versions, times).
@@ -190,6 +197,7 @@ overlap (`concurrency: bench`, no cancel).
     -f models=anthropic/claude-sonnet-5.5,anthropic/claude-haiku-5.5 -f profiles=base -f k=5 -f max_usd_per_job=2
   ```
 - **Inputs.** `ref` (default the dispatched ref), `task_set` (default `0.1.0`), `models` (comma list of catalog ids),
+  `key` (`credits` or `token-pass`, default `credits`),
   `profiles` (comma list, default `base`), `mode` (`on`; `off` and `both` are refused until the runner has a
   machine-off flag), `k` (default 5), `max_usd_per_job` (default 2), `scenarios` (comma list of scenario ids; default
   the four 0.1.0 bench scenarios), `grid` (comma list of grid switch names, default none; see `--grid` below), `mock`

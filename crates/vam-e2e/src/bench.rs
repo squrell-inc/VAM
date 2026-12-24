@@ -105,7 +105,7 @@ pub fn check_models(
     check_provider(provider)?;
     for m in real_models(models) {
         if provider == PROVIDER_VERCEL {
-            if catalog.gateway_entry(m).is_none() {
+            if !has_list_price(catalog, m) {
                 return Err(format!(
                     "gateway model `{m}` has no maker list price in the model catalog, so its cost \
                      could not be reported (use an id like `anthropic/claude-haiku-5.5`)"
@@ -127,6 +127,103 @@ pub fn check_models(
         }
     }
     Ok(())
+}
+
+/// Whether the model catalog holds a list price for `model` (an entry alone may hold none).
+fn has_list_price(catalog: &ModelCatalog, model: &str) -> bool {
+    catalog
+        .list_price_entry(model)
+        .is_some_and(|e| e.price_prompt_micro > 0 || e.price_completion_micro > 0)
+}
+
+/// The benchmark's own price file (BB-R72), read by nothing else. Compiled in, so a runner and its
+/// prices are always of one commit.
+pub const PRICES_JSON: &str = include_str!("../../../bench/prices.json");
+
+/// A model's list price in `bench/prices.json`, in micro-USD per million tokens.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FilePrice {
+    pub input: i64,
+    pub cached_input: i64,
+    pub output: i64,
+}
+
+/// `bench/prices.json`: prices by gateway model id.
+#[derive(Debug, Clone, Default)]
+pub struct Prices(BTreeMap<String, FilePrice>);
+
+impl Prices {
+    /// Every entry needs its three prices above 0, a source link and the date it was read.
+    pub fn parse(text: &str) -> Result<Prices, String> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Entry {
+            input: f64,
+            cached_input: f64,
+            output: f64,
+            source: String,
+            read_on: String,
+        }
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct File {
+            #[serde(rename = "about")]
+            _about: String,
+            prices: BTreeMap<String, Entry>,
+        }
+        let file: File =
+            serde_json::from_str(text).map_err(|e| format!("bench/prices.json: {e}"))?;
+        let mut out = BTreeMap::new();
+        for (model, e) in file.prices {
+            let micro = |v: f64| (v * 1_000_000.0).round() as i64;
+            let p = FilePrice {
+                input: micro(e.input),
+                cached_input: micro(e.cached_input),
+                output: micro(e.output),
+            };
+            if p.input <= 0 || p.cached_input <= 0 || p.output <= 0 {
+                return Err(format!(
+                    "bench/prices.json: {model}: every price must be above 0"
+                ));
+            }
+            if !e.source.starts_with("https://") || e.read_on.len() != 10 {
+                return Err(format!(
+                    "bench/prices.json: {model}: needs a source link and the date it was read"
+                ));
+            }
+            out.insert(model, p);
+        }
+        Ok(Prices(out))
+    }
+
+    /// The cost of a case's tokens at `model`'s price in the file: `None` when the file does not
+    /// list it (the cost then stays the receipt's), `Some(None)` when the model was called but
+    /// reported no tokens, so its cost is unknown. Cached tokens a provider did not report are
+    /// not in `cached_tokens`, so they count as full-price input.
+    pub fn cost_micro(&self, model: &str, u: &crate::usage::Usage) -> Option<Option<i64>> {
+        let p = self.0.get(model)?;
+        if u.calls > 0 && u.prompt_tokens <= 0 {
+            return Some(None);
+        }
+        let prompt = u.prompt_tokens.max(0) as i128;
+        let cached = (u.cached_tokens.max(0) as i128).min(prompt);
+        let micro = (prompt - cached) * p.input as i128
+            + cached * p.cached_input as i128
+            + u.completion_tokens.max(0) as i128 * p.output as i128;
+        Some(Some((micro / 1_000_000) as i64))
+    }
+}
+
+/// Refuses a slice run on a real model priced in neither the file nor the model catalog: its spend
+/// could not be counted against the cap (BB-R72).
+pub fn check_priced(model: &str, prices: &Prices, catalog: &ModelCatalog) -> Result<(), String> {
+    if model == MOCK_MODEL || prices.0.contains_key(model) || has_list_price(catalog, model) {
+        return Ok(());
+    }
+    Err(format!(
+        "model `{model}` has no price in bench/prices.json or the model catalog, so its spend could \
+         not be held to the cap"
+    ))
 }
 
 /// The node-side gates, after the node is up: it must report `guestMode: vm`, and its secret
@@ -1795,6 +1892,101 @@ mod tests {
         assert_eq!(cap_cost_micro(&m), Some(42));
         let priced = trial("a", "claude-haiku-5-5", true, Some(7), 1);
         assert_eq!(cap_cost_micro(&priced.measure), Some(7));
+    }
+
+    fn tokens(prompt: i64, cached: i64, completion: i64) -> crate::usage::Usage {
+        crate::usage::Usage {
+            calls: 3,
+            prompt_tokens: prompt,
+            cached_tokens: cached,
+            completion_tokens: completion,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn file_price_costs_a_case() {
+        let p = Prices::parse(PRICES_JSON).unwrap();
+        // 1M input, 400K of it cached, 100K output, per the spec's table.
+        let u = tokens(1_000_000, 400_000, 100_000);
+        for (id, want) in [
+            ("deepseek/deepseek-v4.1-flash-1214", 90_000 + 1_200 + 60_000),
+            ("zai/glm-5.3-flash", 90_000 + 12_000 + 50_000),
+            ("zai/glm-5.3", 840_000 + 104_000 + 440_000),
+            ("moonshotai/kimi-k3.1-pro", 1_200_000 + 80_000 + 1_000_000),
+        ] {
+            assert_eq!(p.cost_micro(id, &u), Some(Some(want)), "{id}");
+        }
+        assert_eq!(p.0.len(), 4);
+        // Calls with no token count have no known cost, which stops a capped run; no call is free.
+        assert_eq!(p.cost_micro("zai/glm-5.3", &tokens(0, 0, 0)), Some(None));
+        assert_eq!(
+            p.cost_micro("zai/glm-5.3", &crate::usage::Usage::default()),
+            Some(Some(0))
+        );
+        let bad = PRICES_JSON.replacen("0.15", "0", 1);
+        assert!(Prices::parse(&bad).unwrap_err().contains("above 0"));
+    }
+
+    #[test]
+    fn unknown_cache_is_full_price() {
+        let p = Prices::parse(PRICES_JSON).unwrap();
+        let ev = |cache: Value| {
+            let mut data = json!({ "modelName": "zai/glm-5.3", "promptTokens": "1000000", "completionTokens": "0" });
+            for (k, v) in cache.as_object().unwrap() {
+                data[k] = v.clone();
+            }
+            json!({ "eventType": "vam.v1.inference.completed", "payload": { "data": data } })
+        };
+        let cost = |e: Value| {
+            let events = [e];
+            let run = RunInput {
+                events: &events,
+                error: "",
+                receipt: None,
+                thread: None,
+                thread_key: "",
+            };
+            let m = measure(&[run], 0, &ModelCatalog::new());
+            p.cost_micro("zai/glm-5.3", &m.usage)
+        };
+        assert_eq!(
+            cost(ev(json!({ "cachedTokensUnknown": true }))),
+            Some(Some(1_400_000))
+        );
+        assert_eq!(
+            cost(ev(json!({ "cachedTokens": "1000000" }))),
+            Some(Some(260_000))
+        );
+    }
+
+    #[test]
+    fn no_price_anywhere_is_refused() {
+        let cat = ModelCatalog::new();
+        let p = Prices::parse(PRICES_JSON).unwrap();
+        for ok in [
+            "zai/glm-5.3",
+            "anthropic/claude-haiku-5.5",
+            "zai/glm-5",
+            MOCK_MODEL,
+        ] {
+            assert!(check_priced(ok, &p, &cat).is_ok(), "{ok}");
+        }
+        // In the catalog without a price, and in neither.
+        let e = check_priced("zai/glm-5.3", &Prices::default(), &cat).unwrap_err();
+        assert!(e.contains("no price in bench/prices.json"), "{e}");
+        assert!(check_priced("qwen/qwen3-max", &p, &cat).is_err());
+        // Other benches don't read the file, so an unpriced entry is refused there.
+        let e = check_models(&["zai/glm-5.3".into()], true, &cat, true, "vercel").unwrap_err();
+        assert!(e.contains("no maker list price"), "{e}");
+    }
+
+    #[test]
+    fn other_models_keep_the_receipt_cost() {
+        let p = Prices::parse(PRICES_JSON).unwrap();
+        for id in ["anthropic/claude-haiku-5.5", "zai/glm-5", MOCK_MODEL] {
+            assert_eq!(p.cost_micro(id, &tokens(1_000_000, 0, 0)), None, "{id}");
+        }
     }
 
     #[test]
