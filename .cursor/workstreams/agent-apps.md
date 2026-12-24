@@ -94,6 +94,9 @@ CI: none on lanes; each wave runs its tests in the thread.
 - [x] `UA-3.5` the app guide, step 2. (UA-R56)
 - [ ] `UA-3.6` vam-marketplace #41, held until every node runs this VAM. (UA-R58)
 
+**Verified** 2026-12-24: VAM #531 (merge 729ceed4). The 5 new and 36 neighbouring app scenarios pass as host
+processes. Not run: a microVM, a linked musl build, the full workspace tests, a real model.
+
 ### Phase UA4: "Fix this" and the app tag
 
 Squrell App only; spec `4-fix-this.md` in the Squrell-App repository, `verified`, UA-R61 to UA-R77 met.
@@ -105,6 +108,7 @@ Squrell App only; spec `4-fix-this.md` in the Squrell-App repository, `verified`
 - [ ] UA1: run the three scenarios that need a microVM (`an-app-call-in-a-live-run-cannot-dial-the-guest-proxy`, `an-app-handler-cannot-reach-the-network-or-secrets`, `app-data-survives-a-guest-crash-from-its-last-checkpoint`)
 - [ ] UA1: with a real model, ask for an app that deletes rows, and check that the agent marks each button sensibly and says in its reply which buttons ask first
 - [ ] UA3: rebuild the machine image (`vam-runtime`, `vam-doc`) and test an app in a real microVM: it was built and tested as host processes only. Look at the read-only workspace of a test there, and at the page check (`page` must not be `not_checked`)
+- [ ] UA3: with a real model, ask for an app and check that the agent tests every button with `try_app` before it publishes
 - [ ] UA3: merge vam-marketplace #41 only when every node runs this VAM
 - [ ] UA4: phone size, the desktop app, and a real node (break a button, press Fix this, send, check that the agent sees the app line)
 - [ ] Already broken on the lane, not from UA4: chat-steer-stop "keyboard enter submission", citations-sources "playbook activation", and `spaces-threads-schedule.spec.ts` cannot load
