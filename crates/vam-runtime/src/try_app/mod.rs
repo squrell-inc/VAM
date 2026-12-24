@@ -62,10 +62,7 @@ const ROUND_RESERVE: Duration = Duration::from_secs(10);
 /// leaves it out itself; this holds with an older one too.
 pub(crate) fn allowed_for(mut names: Vec<String>) -> Vec<String> {
     let offered = |tool: &&str| names.iter().any(|n| n == tool);
-    if !vam_spec::validation::TRY_APP_NEEDS
-        .iter()
-        .all(|t| offered(&t))
-    {
+    if !vam_spec::validation::TRY_APP_NEEDS.iter().all(offered) {
         names.retain(|n| n != TOOL_NAME);
     }
     names

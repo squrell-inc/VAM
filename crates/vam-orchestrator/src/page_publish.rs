@@ -3071,7 +3071,7 @@ mod tests {
     }
 
     /// Pins `files` as an app version, unchecked. The hash of its manifest.
-    fn store_version(f: &mut Fixture, files: &[(&str, &[u8])]) -> String {
+    fn store_version(f: &Fixture, files: &[(&str, &[u8])]) -> String {
         let chunks = ChunkStore::new(f.layout.clone());
         let mut version = MerkleManifest::new(f.space.clone(), None);
         for (path, bytes) in files {
@@ -3086,9 +3086,7 @@ mod tests {
                 chunks: hashes,
             });
         }
-        ManifestManager::new(f.layout.clone(), chunks)
-            .commit_manifest(&version)
-            .unwrap()
+        write_page_manifest(&f.layout, &f.space, &version).unwrap()
     }
 
     /// Writes the Space's workspace HEAD holding `files` (paths relative to the workspace).
@@ -3146,7 +3144,7 @@ mod tests {
             ("logo.png", true, good.clone(), false),
             ("data/logo.png", false, good.clone(), false),
         ] {
-            let mut f = fixture();
+            let f = fixture();
             let (program, manifest_text) = (page(image), manifest.to_string());
             let logo: &[u8] = if bad_image { b"not a picture" } else { PNG };
             let files: Vec<(&str, &[u8])> = vec![
@@ -3156,7 +3154,7 @@ mod tests {
                 ("logo.png", logo),
             ];
             // Stored as a version directly: publishing would refuse the bad pages itself.
-            let hash = store_version(&mut f, &files);
+            let hash = store_version(&f, &files);
             let opened = draw(&f, &hash, &AppData::Call(data.clone()));
 
             let dir = tempfile::tempdir().unwrap();
