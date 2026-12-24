@@ -1261,6 +1261,21 @@ async fn run_react_loop(
                     }
                 }
 
+                // A press too big for one message to the host never leaves the machine (UA-R37).
+                if tool_name == crate::skills::USE_APP_TOOL_NAME
+                    && !crate::pep::host_tool_call_fits(lease, tool_name, &args_struct, &tc.id)
+                {
+                    messages.push(ChatMessage {
+                        role: "tool".to_string(),
+                        content: crate::skills::USE_APP_TOO_LARGE.to_string(),
+                        tool_calls: vec![],
+                        tool_call_id: tc.id.clone(),
+                        images: Vec::new(),
+                        tool_references: Vec::new(),
+                    });
+                    continue;
+                }
+
                 let script_digest_opt = resolve_script_digest(
                     tool_name,
                     &args_struct,
@@ -1431,7 +1446,7 @@ async fn run_react_loop(
                                 Some(recorded) => render_host_response(
                                     recorded,
                                     &ws_root,
-                                    harness.calls.result_cap as usize,
+                                    host_result_cap(tool_name, harness.calls.result_cap as usize),
                                 ),
                                 None => "tool_error: the host replayed this call without its \
                                          recorded answer"
@@ -1660,7 +1675,7 @@ async fn run_react_loop(
                                 &args_struct,
                                 token,
                                 &ws_root,
-                                harness.calls.result_cap as usize,
+                                host_result_cap(tool_name, harness.calls.result_cap as usize),
                                 &tc.id,
                             )
                             .await
@@ -3581,6 +3596,7 @@ async fn execute_hitl_approved_tool_observation(
     route_state: &mut crate::triage::RouteState,
 ) -> Result<String, TaskOutcome> {
     let ws_root = crate::primitives::workspace_root();
+    let result_cap = host_result_cap(tool_name, result_cap);
     if let Err(e) = ensure_skill_for_tool(skills_runtime, tool_name) {
         return Ok(format!("tool_error: {}", e));
     }
@@ -3967,6 +3983,16 @@ fn write_host_artifact(
 
 /// The host's typed error when its effect journal cannot record a call (nothing was sent).
 const JOURNAL_UNAVAILABLE_MARKER: &str = "effect_journal_unavailable";
+
+/// The limit on a host tool's answer. An answer of `use_app` has limits of its own, set by the
+/// host, and is never cut again here (UA-R36).
+fn host_result_cap(tool_name: &str, result_cap: usize) -> usize {
+    if tool_name == crate::skills::USE_APP_TOOL_NAME {
+        usize::MAX
+    } else {
+        result_cap
+    }
+}
 
 async fn execute_host_tool_call(
     lease: &ExecutionLease,
@@ -5582,6 +5608,24 @@ mod prompt_tests {
             std::fs::read(dir.path().join(&second)).unwrap(),
             vec![0x89, b'P']
         );
+    }
+
+    #[test]
+    fn an_answer_of_use_app_is_not_cut_again() {
+        // UA-R36: the first answer and a replayed one go through the same function.
+        let answer = |tool: &str| {
+            let resp = vam_spec::v1::ExecuteHostToolResponse {
+                text_result: "x".repeat(50_000),
+                ..Default::default()
+            };
+            render_host_response(
+                resp,
+                std::path::Path::new("/"),
+                host_result_cap(tool, 2_000),
+            )
+        };
+        assert_eq!(answer("use_app").len(), 50_000);
+        assert!(answer("other_tool").contains("[truncated: kept 2000 of 50000 bytes"));
     }
 
     #[test]

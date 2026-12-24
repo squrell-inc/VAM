@@ -105,6 +105,14 @@ pub struct Clear {
 }
 
 impl Clear {
+    #[cfg(test)]
+    pub(crate) fn for_tests(run_id: &str) -> Self {
+        Self {
+            run_id: run_id.to_string(),
+            workspace: String::new(),
+        }
+    }
+
     /// The run that was checked.
     pub(crate) fn run_id(&self) -> &str {
         &self.run_id

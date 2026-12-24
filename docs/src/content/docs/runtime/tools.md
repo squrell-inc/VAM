@@ -324,6 +324,39 @@ Proved by `the-assistant-hands-work-to-another-agent-and-reports-back` (held at 
 decision) and the scenarios of the delegation lane; the scheduled hand-off by
 `a-scheduled-assistant-hands-work-off-and-reports-back` and `a-scheduled-hand-off-to-a-busy-space-waits-and-reports`.
 
+## Using apps
+
+A run in its owner's own workspace is offered `use_app`, a host tool for the page apps of that workspace, decided like
+any built-in by the agent's rule on `builtin:use_app` or its default. A shared App's run and a background job do not get
+it (`app_not_here`). It takes `app`, `button` and `values`, and nothing else:
+
+| Call | What it does |
+|---|---|
+| nothing | Lists the workspace's apps, newest first, at most 50 |
+| `app` | Reads one app: its buttons, the values each takes, whether it asks first, and the data the page would open with |
+| `app`, `button`, `values` | Presses a button, as the person's own press does |
+
+`app` is the app's folder, the path of its `page.json`, its page id or its exact title. The host checks a press against the
+published version first: a fault (`app_not_found`, `button_not_found`, `input_invalid`, `input_too_large`) is answered
+with no card and nothing run. A button that calls a connected tool is refused with `button_needs_tool`: the agent calls
+that tool itself.
+
+A press shows the person a card with "Allow once" and "Deny" when the button is not marked `askFirst: false`, when the
+check of whose words are in the chat does not come back clear, or when the agent's rule is `ask`. The card names the
+app, the button and the values, and says why it asks. One yes is for one press: there is no "Always", a saved choice
+does not count, and an app published again while the card waits asks again. Under an `ask` rule, listing and reading ask too.
+
+The press runs only on the machine of the agent's own run, in the workspace's one-at-a-time line, and the app's logic is
+told `by: {"kind": "agent", "name": "<agent>"}`. Agents may press one app 30 times a minute (10 at once), counted apart
+from the person's presses. A failed press starts with its code and says either that nothing was pressed or that it may
+have saved something. The same call sent twice gets the first answer. Text from an app is marked as data and scanned,
+with the source `vam:app`; data is cut at 16 KiB and a result at 4 KiB. The press is on the
+[Run Receipt](/security/run-receipt/) with `by` `agent`.
+
+Proved by `an-agent-finds-reads-and-presses-an-app`, `an-agent-press-asks-where-the-app-is-marked`,
+`an-agent-press-with-bad-values-shows-no-card`, `an-agent-press-asks-after-the-chat-reads-flagged-text`,
+`an-agent-sees-why-a-press-failed` and `a-shared-app-and-a-background-job-get-no-use-app`.
+
 ## Background jobs
 
 Every run of a person's agent is offered `background_start`, a host tool that hands a long or side job to a

@@ -365,7 +365,9 @@ async fn gate(job: &CallJob, call_id: &str) -> Result<CallContext, Reply> {
         action: job.action.clone(),
         input,
         started: Instant::now(),
-        by: PressedBy::Person { name: String::new() },
+        by: PressedBy::Person {
+            name: String::new(),
+        },
     })
 }
 
@@ -1276,6 +1278,9 @@ mod tests {
             action: "add".into(),
             input: Map::new(),
             started: Instant::now(),
+            by: PressedBy::Person {
+                name: String::new(),
+            },
         }
     }
 

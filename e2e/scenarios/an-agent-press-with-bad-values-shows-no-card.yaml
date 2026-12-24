@@ -18,7 +18,7 @@ when:
   - expect: { run: succeeded }
 then:
   - expect: { thread: { role: tool, contains: "input_invalid: row: " } }
-  - expect: { thread: { role: tool, contains: "Nothing was pressed" } }
+  - expect: { thread: { role: tool, contains: "nothing was pressed" } }
   - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, fields: { version.html: { contains: "Book: Paper 12, Tea 5." } } }
 guards:
   - vam:crates/vam-orchestrator/src/use_app.rs
@@ -109,5 +109,4 @@ mock:
     reply: { text: Written. }
   - when: { toolName: page_publish }
     reply: { text: Published. }
-status: pending
-expectFail: { step: when.6, class: product }
+status: active

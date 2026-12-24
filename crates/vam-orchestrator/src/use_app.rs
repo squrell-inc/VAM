@@ -207,6 +207,21 @@ fn press_key(run_id: &str, call_id: &str) -> String {
     format!("{TOOL}:{run_id}:{call_id}")
 }
 
+/// The node's files.
+#[cfg(not(test))]
+fn layout() -> vam_storage::Drive9Layout {
+    crate::manager::drive9_layout()
+}
+
+/// The files of one unit test alone: other tests move the node's root while they run.
+#[cfg(test)]
+fn layout() -> vam_storage::Drive9Layout {
+    thread_local! {
+        static ROOT: tempfile::TempDir = tempfile::tempdir().expect("a folder for the test");
+    }
+    ROOT.with(|root| vam_storage::Drive9Layout::new(root.path().to_path_buf()))
+}
+
 // ---- the apps (UA-R20, UA-R21) --------------------------------------------------------------
 
 /// The app's folder: what the agent calls it.
@@ -292,12 +307,8 @@ fn published(store: &SqliteWorkflowStore, page: PageRow) -> Result<Published, St
         .ok()
         .flatten()
         .ok_or_else(unavailable)?;
-    let manifest = crate::app_call::read_pinned_manifest(
-        &crate::manager::drive9_layout(),
-        &page,
-        &version.manifest_hash,
-    )
-    .map_err(|_| unavailable())?;
+    let manifest = crate::app_call::read_pinned_manifest(&layout(), &page, &version.manifest_hash)
+        .map_err(|_| unavailable())?;
     Ok(Published {
         page,
         version,

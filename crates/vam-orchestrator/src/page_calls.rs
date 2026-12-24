@@ -1023,6 +1023,9 @@ mod tests {
         let rows = store.app_calls_for_receipt("sess-1", "run-1").unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].call_id, a);
-        assert!(store.app_calls_for_receipt("sess-2", "run-1").unwrap().is_empty());
+        assert!(store
+            .app_calls_for_receipt("sess-2", "run-1")
+            .unwrap()
+            .is_empty());
     }
 }

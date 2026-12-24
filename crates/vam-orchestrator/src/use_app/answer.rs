@@ -192,7 +192,9 @@ pub(crate) fn read(app: &Published, data: Value) -> Answer {
             .effects
             .iter()
             .map(|name| {
-                let tool = effects.and_then(|e| e.get(name)).and_then(|e| e.get("tool"));
+                let tool = effects
+                    .and_then(|e| e.get(name))
+                    .and_then(|e| e.get("tool"));
                 json!({ "button": name, "tool": tool })
             })
             .collect();

@@ -317,6 +317,10 @@ Squrell-App `e2e/page-apps.spec.ts`, Desktop Web, vamd mocked:
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
+| 2026-12-24 | AP-R12 | B | coordinator 2026-12-24 19:49Z (for Roshan) | UA2 (agent-apps) | The owner's agent may press too, only through the `use_app` tool in a run of the owner in that Space (UA-R18 to UA-R31). |
+| 2026-12-24 | AP-R16 | B | coordinator 2026-12-24 19:49Z (for Roshan) | UA2 (agent-apps) | Presses by the owner's agents have their own count, with the same limits (UA-R32). |
+| 2026-12-24 | AP-R18 | A | coordinator 2026-12-24 19:49Z (for Roshan) | UA2 (agent-apps) | A repeat of an agent's press is found by its run and call id; a person's stays by its key (UA-R33). |
+| 2026-12-24 | AP-R24 | B | coordinator 2026-12-24 19:49Z (for Roshan) | UA2 (agent-apps) | A receipt line's `by` can be `agent`, with its own `note`, and is found by the run too (UA-R39). |
 | 2026-12-24 | AP-R1 | B | Roshan 2026-12-24 03:37Z (chat-order design, question 1) | fix/chat-order (CO3) | `page.json` gains the optional `printCss`, a `.css` file in the app folder applied only on paper (CO-R205 to CO-R212). |
 | 2026-12-08 | AP-R35 | A | coordinator 21:08Z | W0 | Live-session render uses the newest successful call's `state`, not a guest file read (no new vsock method; G5 dropped). Known gap, follow-up: a live agent run that edits the snapshot file shows older data until it commits. |
 | 2026-12-08 | AP-R32, AP-R38 | B | coordinator 21:07Z (extra field on an approved route) | W0 | The 422 `handler_exit` / `handler_bad_output` body adds `stderrTail` so the app can show "Details" (G3). |

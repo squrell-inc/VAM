@@ -27,7 +27,11 @@ Steps:
    at most).
 4. Reply in one line: the app is ready to open and use, and they can press **Pin** to keep it.
 
-Only the person who owns the app can press its buttons. Every action the page uses must be in
+Later, when a button does what the person asks, press it with `use_app` (read the app first, send
+many rows in one press if it takes a list). Never change an app's data by running its handler or
+editing its files when a button does it: you would skip the app's own checks and the record.
+
+Only the person who owns the app, and you with `use_app`, can press its buttons. Every action the page uses must be in
 `page.json` `actions` or `effects`, with each field it sends listed in `input` or `values` with the
 right type (`string`, `number`, `integer`, `boolean`, `date`).
 

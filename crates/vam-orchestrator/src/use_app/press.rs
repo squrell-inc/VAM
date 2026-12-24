@@ -39,9 +39,7 @@ pub(crate) struct Call<'a> {
 
 /// Runs one call and gives the text for the model, and whether it failed.
 pub(crate) async fn run(store: &SqliteWorkflowStore, call: &Call<'_>) -> (String, bool) {
-    let answer = answer(store, call)
-        .await
-        .unwrap_or_else(Answer::refusal);
+    let answer = answer(store, call).await.unwrap_or_else(Answer::refusal);
     (
         answer.text(store, call.session_id, call.run_id),
         answer.failed,
@@ -76,9 +74,10 @@ fn changed_text() -> String {
 /// The app with the data a page open would use now (AP-R35). Starts no app logic.
 async fn read(store: &SqliteWorkflowStore, app: Published) -> Result<Answer, String> {
     let data = crate::app_call_page::open_data(store, &app.page).map_err(|_| unavailable())?;
+    let layout = super::layout();
     tokio::task::spawn_blocking(move || {
         let data = page_publish::app_data_value(
-            &crate::manager::drive9_layout(),
+            &layout,
             &app.page,
             app.manifest.snapshot.as_deref(),
             data,
@@ -126,7 +125,9 @@ impl Drop for RowGuard<'_> {
             cold_start: false,
             release_key: false,
         };
-        let _ = self.store.finish_app_call(&self.call_id, &cut_short, &reply);
+        let _ = self
+            .store
+            .finish_app_call(&self.call_id, &cut_short, &reply);
     }
 }
 
@@ -249,7 +250,7 @@ async fn go(
 }
 
 /// The name of the run's agent, or "" when it can't be read (UA-R30).
-fn agent_name(store: &SqliteWorkflowStore, place: &Place) -> String {
+pub(super) fn agent_name(store: &SqliteWorkflowStore, place: &Place) -> String {
     store
         .get_agent_record_admitted(&place.agent_urn, &place.owner, true)
         .ok()
@@ -314,8 +315,9 @@ async fn repeat(
             "this call id was already used for another press",
         )));
     }
-    let deadline =
-        Instant::now() + Duration::from_secs(crate::app_manifest::call_max_secs()) + REPEAT_WAIT_EXTRA;
+    let deadline = Instant::now()
+        + Duration::from_secs(crate::app_manifest::call_max_secs())
+        + REPEAT_WAIT_EXTRA;
     while row.status == status::RUNNING {
         if Instant::now() >= deadline {
             return Err(format!(
@@ -339,8 +341,7 @@ async fn repeat(
 fn snapshot_of(store: &SqliteWorkflowStore, row: &CallRow) -> Option<String> {
     let page = store.get_page_any_owner(row.page_id.as_deref()?).ok()??;
     let version = store.get_page_version(&page.page_id, row.version?).ok()??;
-    let layout = crate::manager::drive9_layout();
-    let manifest = app_call::read_pinned_manifest(&layout, &page, &version.manifest_hash).ok()?;
+    let manifest =
+        app_call::read_pinned_manifest(&super::layout(), &page, &version.manifest_hash).ok()?;
     answer::snapshot_file(&page, manifest.snapshot.as_deref())
 }
-

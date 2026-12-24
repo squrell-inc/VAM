@@ -3193,16 +3193,18 @@ impl SessionSecurityContext {
             return deny(crate::use_app::not_here());
         };
         let args = request.arguments.clone().unwrap_or_default();
-        let plan =
-            crate::use_app::plan(store, &place, &request.call_id, &args, rule_asks, || {
-                crate::whose_words::check_session(store, &self.session_id)
-            });
+        let plan = crate::use_app::plan(store, &place, &request.call_id, &args, rule_asks, || {
+            crate::whose_words::check_session(store, &self.session_id)
+        });
         let approved =
             (granted || held) && crate::use_app::yes_stands(store, run_id, args_digest, &plan);
         let Some(card) = plan.card.as_ref().filter(|_| !approved) else {
-            store
-                .use_app
-                .keep(&self.session_id, &request.call_id, args_digest, plan.cleared);
+            store.use_app.keep(
+                &self.session_id,
+                &request.call_id,
+                args_digest,
+                plan.cleared,
+            );
             return allowed;
         };
         // An App that denies approvals never parks a call for a person (AS-R28).
