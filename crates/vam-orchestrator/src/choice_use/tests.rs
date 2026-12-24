@@ -1443,6 +1443,65 @@ fn this_run_choice_survives_a_new_session() {
 }
 
 #[test]
+fn this_run_choice_does_not_reach_a_hand_off() {
+    const CHILD_RUN: &str = "urn:vam:run:local.vam.dev/acme/child";
+    const CHILD: &str = "sess-child";
+    let w = asking();
+    save_run(&w, WRITE);
+    w.store
+        .create_session_with_owner(
+            CHILD,
+            None,
+            "vm-2",
+            "ws-2",
+            "storage-default",
+            LOCAL_USER_ID,
+        )
+        .expect("session");
+    sql(
+        &w,
+        "CREATE TEMP TABLE child AS SELECT * FROM runs WHERE run_id = ?1",
+        [RUN],
+    );
+    sql(
+        &w,
+        "UPDATE child SET run_id = ?1, session_id = ?2",
+        [CHILD_RUN, CHILD],
+    );
+    sql(&w, "INSERT INTO runs SELECT * FROM child", []);
+    crate::whose_words::screen_run(&w.store, CHILD_RUN, &[], true);
+    let catalog = w.store.get_tool_catalog(SESSION).expect("catalog");
+    w.store
+        .record_tool_catalog(CHILD, &catalog)
+        .expect("record");
+    crate::session_targets::assemble_session_targets(&w.store, CHILD, &catalog, &[])
+        .expect("assemble");
+
+    let consulted = |session: &str, run: &str| {
+        let row = w
+            .store
+            .list_session_tool_targets(session)
+            .expect("targets")
+            .into_iter()
+            .find(|row| row.tool_name == "write_file")
+            .expect("row");
+        let mut lease = lease();
+        lease.run_id = Some(ResourceId {
+            urn: run.to_string(),
+        });
+        consult(&w.store, session, Some(&lease), Some(&row), Ask::Plain).expect("read")
+    };
+    assert!(consulted(SESSION, RUN).is_some(), "control");
+    assert!(
+        matches!(check_session(&w.store, CHILD), Verdict::Clear(_)),
+        "so the run is the reason"
+    );
+    assert_eq!(consulted(CHILD, CHILD_RUN), None);
+    // Nor with a lease that echoes the first run.
+    assert_eq!(consulted(CHILD, RUN), None);
+}
+
+#[test]
 fn this_run_choice_answers_only_a_plain_ask() {
     let w = asking();
     save_run(&w, WRITE);

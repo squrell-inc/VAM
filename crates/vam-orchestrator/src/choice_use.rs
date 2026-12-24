@@ -329,32 +329,40 @@ pub(crate) fn locked_reason(
 
 /// What an approval of one call leaves behind.
 ///
-/// Where the workspace holds a choice for the tool, allow or deny, the approval is a pass for that
-/// one call: a lasting grant would outlive a reset, and would let the same call run again after
-/// "Always deny".
+/// Where the workspace holds a choice for the tool, allow or deny, saved or for this run, the
+/// approval is a pass for that one call: a lasting grant would outlive a reset or the pause of a
+/// this-run choice, and would let the same call run again after "Always deny".
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Grant {
     /// The session grant: the same call runs again in this session.
     Session,
     /// A pass, whatever the choices say: where they are could not be told.
     Once,
-    /// A pass if the workspace holds a choice for the target.
-    IfChosen { workspace: String, target: String },
+    /// A pass if the workspace holds a choice for the target: this run's, and, unless the run is a
+    /// draft's, a saved one.
+    IfChosen {
+        workspace: String,
+        target: String,
+        run_id: String,
+        saved_count: bool,
+    },
 }
 
 impl Grant {
     /// Takes the store's connection: do not hold it.
     pub(crate) fn of(store: &SqliteWorkflowStore, approval: &StoredApproval) -> Self {
-        // Draft runs never use choices and stay as they were.
-        let draft = crate::policy_legacy::load_session_agent(store, &approval.session_id, None)
-            .is_ok_and(|session| session.draft_run);
-        if draft || approval.target.is_empty() {
+        if approval.target.is_empty() {
             return Self::Session;
         }
+        // Draft runs never use saved choices. An agent that does not load counts them.
+        let draft = crate::policy_legacy::load_session_agent(store, &approval.session_id, None)
+            .is_ok_and(|session| session.draft_run);
         match choice_workspace(store, &approval.run_id) {
             Ok(Some(workspace)) => Self::IfChosen {
                 workspace,
                 target: approval.target.clone(),
+                run_id: approval.run_id.clone(),
+                saved_count: !draft,
             },
             Ok(None) => Self::Session,
             Err(_) => Self::Once,
@@ -367,11 +375,19 @@ impl Grant {
         match self {
             Self::Session => None,
             Self::Once => Some(String::new()),
-            Self::IfChosen { workspace, target } => connection
+            Self::IfChosen {
+                workspace,
+                target,
+                run_id,
+                saved_count,
+            } => connection
+                // The saved choice comes first: a pass made over anything else would not get
+                // past a saved "Always deny".
                 .query_row(
-                    "SELECT choice_id FROM tool_choices \
-                     WHERE space_id = ?1 AND run_id = '' AND target = ?2",
-                    params![workspace, target],
+                    "SELECT choice_id FROM tool_choices WHERE space_id = ?1 AND target = ?2 \
+                     AND ((?3 AND run_id = '') OR (run_id = ?4 AND run_id <> '')) \
+                     ORDER BY run_id = '' DESC LIMIT 1",
+                    params![workspace, target, saved_count, run_id],
                     |row| row.get(0),
                 )
                 .optional()

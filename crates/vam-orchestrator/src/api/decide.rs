@@ -1,7 +1,7 @@
 //! The one way an approval is decided (NT-2.4; docs: orchestrator/notifications).
 //!
 //! [`decide_as`] is the body of the HTTP route `POST /v1/approvals/:id/decide`, moved here: the
-//! "remember" rule or saved choice, the decision, the run state flip and the resume dispatch. It has two
+//! "remember" rule or choice, the decision, the run state flip and the resume dispatch. It has two
 //! callers and no copy:
 //!
 //! - the HTTP route, after it parsed the body, ran the policy check and the idempotency key. The
@@ -24,7 +24,7 @@ use super::{
     AppState,
 };
 use crate::error::{ApprovalRecord, OrchestratorError, StoredApproval};
-use crate::saved_choices::Decision;
+use crate::saved_choices::{Button, Decision};
 
 /// Who decides, and from where. The caller builds it from what it authenticated; nothing in a
 /// request body or a broker's claim reaches it.
@@ -51,8 +51,9 @@ pub struct DeciderCaller {
 pub struct DecideInput {
     /// `APPROVED`, `REJECTED`, `AMENDED` or `SUBMITTED`.
     pub decision: &'static str,
-    /// A standing rule to write with the decision (refused unless `allow_remember`).
-    pub remember: Option<ScopeRule>,
+    /// The button that keeps a choice or writes a standing rule (refused unless
+    /// `allow_remember`).
+    pub remember: Option<Button>,
     pub rejection_reason: String,
     pub amended_args_json: Option<String>,
     pub response_json: Option<String>,
@@ -124,21 +125,27 @@ pub async fn decide_as(
         urn: format!("urn:vam:token:local.vam.dev/acme/{}", uuid_like()),
     };
     let rejection_reason = match (input.remember, input.rejection_reason.is_empty()) {
-        (Some(ScopeRule::Deny), true) => "Always deny".to_string(),
+        (Some(Button::Always(Decision::Deny)), true) => "Always deny".to_string(),
         _ => input.rejection_reason.clone(),
     };
-    // On a released run an "Always" press keeps a choice for the workspace, saved in the same
-    // transaction as the decision.
-    let mut choice = None;
-    if let Some(rule) = input.remember {
+    // "Allow for this run", and "Always" on a released run, keep a choice, saved in the same
+    // transaction as the decision. "Always" on a draft run writes the draft's rule instead.
+    let mut press = None;
+    if let Some(button) = input.remember {
         let pending = state
             .store
             .get_approval_for_owner(&request_id.urn, &caller.user_id)?;
-        if pending.kind == crate::hitl::APPROVAL_KIND_TOOL_CALL
-            && !crate::policy_legacy::run_pins_a_draft(&state.store, &pending.run_id)?
-        {
+        let released = pending.kind == crate::hitl::APPROVAL_KIND_TOOL_CALL
+            && !crate::policy_legacy::run_pins_a_draft(&state.store, &pending.run_id)?;
+        if button == Button::ThisRun && decision != "APPROVED" {
+            return Err(OrchestratorError::InvalidContract(
+                "Allow for this run records the decision APPROVED".into(),
+            ));
+        }
+        if button == Button::ThisRun || released {
             // The choice is for the tool, not for one set of arguments, and the waiting call gets
-            // no grant, so edited arguments would be dropped. Refuse, and leave the card open.
+            // no lasting grant, so edited arguments would be dropped. Refuse, and leave the card
+            // open.
             if input.amended_args_json.is_some() {
                 return Err(OrchestratorError::InvalidContract(
                     "amended_args cannot be sent with remember. Edit the arguments with decision \
@@ -146,26 +153,18 @@ pub async fn decide_as(
                         .into(),
                 ));
             }
-            choice = Some(match rule {
-                ScopeRule::Allow => Decision::Allow,
-                ScopeRule::Deny => Decision::Deny,
-                _ => {
-                    return Err(OrchestratorError::InvalidContract(
-                        "only allow and deny can be remembered".into(),
-                    ))
-                }
-            });
+            press = Some(button);
         }
-        // On a draft run: write the agent rule first, then record the decision. A retry
-        // rewrites the identical rule (no new revision) and then decides, so a partial failure
-        // leaves neither a duplicate rule nor a double decision. Nothing is saved unless the
-        // decision itself can still be recorded.
+        // Write the agent rule first, then record the decision. A retry rewrites the identical
+        // rule (no new revision) and then decides, so a partial failure leaves neither a
+        // duplicate rule nor a double decision. Nothing is saved unless the decision itself can
+        // still be recorded.
         let can_decide = pending.published
             && pending.decision.is_none()
             && input
                 .expected_revision
                 .is_none_or(|expected| expected == pending.decision_revision);
-        if can_decide && choice.is_none() {
+        if let (true, None, Button::Always(choice)) = (can_decide, press, button) {
             if !crate::hitl::HitlApprover::parse(&pending.approver_user_id)
                 .allows_decider(&caller.user_id)
             {
@@ -173,16 +172,20 @@ pub async fn decide_as(
                     "caller is not the selected HITL approver".into(),
                 ));
             }
+            let rule = match choice {
+                Decision::Allow => ScopeRule::Allow,
+                Decision::Deny => ScopeRule::Deny,
+            };
             let plan = state.store.plan_remember(&pending, &caller.user_id, rule)?;
             state.store.save_remembered_rule(&plan)?;
         }
     }
     let rejection_reason = Some(rejection_reason.as_str()).filter(|reason| !reason.is_empty());
-    let record = match choice {
-        Some(choice) => state.store.decide_approval_remembering(
+    let record = match press {
+        Some(button) => state.store.decide_approval_remembering(
             &request_id,
             &token_id,
-            choice,
+            button,
             &caller.principal,
             &caller.user_id,
             rejection_reason,
