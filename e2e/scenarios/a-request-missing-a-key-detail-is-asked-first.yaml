@@ -31,6 +31,4 @@ mock:
     reply: { toolCall: { name: ask_user, args: { jig: vam.question, data: { question: "What does your partner enjoy?" } } } }
   - when: { step: route, stepStart: true, offersTool: choose_route }
     reply: { toolCall: { name: choose_route, args: { route: ask, why: "only the user knows the partner's taste" } } }
-status: pending
-# Until a skip is the question's result no rule answers, which the runner classes as the scenario's.
-expectFail: { step: then.2, class: scenario }
+status: active

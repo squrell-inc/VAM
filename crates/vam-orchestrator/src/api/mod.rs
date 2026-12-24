@@ -4383,6 +4383,14 @@ fn build_gate_resume_inputs(
     if let Some(checkpoint) = crate::run_checkpoint::resume_checkpoint(store, run_id)? {
         insert_hitl_checkpoint_ref(&mut inputs, checkpoint);
     }
+    if crate::question_skips::any_skipped(store, run_id) {
+        inputs.fields.insert(
+            vam_spec::outbox::QUESTION_SKIPPED_INPUT.to_string(),
+            prost_types::Value {
+                kind: Some(prost_types::value::Kind::BoolValue(true)),
+            },
+        );
+    }
     Ok(inputs)
 }
 
@@ -4618,6 +4626,10 @@ fn hitl_resume_kind(decision: Option<&str>, approval_kind: &str) -> HitlResumeKi
         return HitlResumeKind::Gate;
     }
     if crate::hitl::is_answer_kind(approval_kind) && decision == Some("SUBMITTED") {
+        return HitlResumeKind::Answered;
+    }
+    // A skipped question goes on like an answered one; a turned-down proposal is a refusal.
+    if approval_kind == crate::hitl::APPROVAL_KIND_QUESTION && decision == Some("REJECTED") {
         return HitlResumeKind::Answered;
     }
     match decision {
@@ -5985,6 +5997,15 @@ mod hitl_resume_tests {
         assert_eq!(
             hitl_resume_kind(Some("SUBMITTED"), crate::hitl::APPROVAL_KIND_TOOL_CALL),
             HitlResumeKind::None
+        );
+        // A skipped question goes on; a turned-down proposal is still a refusal.
+        assert_eq!(
+            hitl_resume_kind(Some("REJECTED"), crate::hitl::APPROVAL_KIND_QUESTION),
+            HitlResumeKind::Answered
+        );
+        assert_eq!(
+            hitl_resume_kind(Some("REJECTED"), crate::hitl::APPROVAL_KIND_CHANGE_PROPOSAL),
+            HitlResumeKind::Rejected
         );
     }
 

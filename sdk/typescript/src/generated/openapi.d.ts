@@ -11898,6 +11898,12 @@ export interface paths {
          * Decide Approval (Approve / Reject / Amend)
          * @description Submit an approval decision (1=APPROVED, 2=REJECTED, 3=AMENDED) to unblock or abort a paused run.
          *
+         *     On an `ask_user` question (kind `question`), REJECTED means Skip: the run resumes with its
+         *     tools on and the agent is told the person skipped, without the `rejectionReason`. The record
+         *     shows REJECTED. A question is answered with SUBMITTED (decision 4) and `response`
+         *     `{"answer": "..."}`: with `choices` one of them, with `options` an option's label or the
+         *     person's own words (1 to 4,000 characters, not only white space).
+         *
          *     A background job's review is an approval of kind `gate` with step id `background_review`, on the
          *     background run, which has already ended: deciding it never resumes that run. Only the job's owner may
          *     decide it. REJECTED (Discard) ends the job as `discarded`, drops its hidden copy Space and leaves the
@@ -15173,6 +15179,7 @@ export interface components {
             stepId?: string;
             targetToolName?: string;
             approvalMessage?: string;
+            /** @description What the call asked for. For a question: `{jig, data}`, where a `vam.question` `data` holds `question` and optionally `choices` (strings) or `options` (2 to 4 of `{label, detail, good?, bad?}`), `context`, `points` (strings), `recommended` (an option's label) and `recommendedReason`. */
             requestedArgs?: {
                 [key: string]: unknown;
             };
@@ -15220,11 +15227,11 @@ export interface components {
         };
         DecideApprovalRequest: {
             /**
-             * @description 1 = APPROVED, 2 = REJECTED, 3 = AMENDED, 4 = SUBMITTED (an answer to an `ask_user` question or a gate; needs `response`)
+             * @description 1 = APPROVED, 2 = REJECTED (on an `ask_user` question: Skip, the run goes on), 3 = AMENDED, 4 = SUBMITTED (an answer to an `ask_user` question or a gate; needs `response`)
              * @example 1
              */
             decision: number;
-            /** @description The answer for decision 4. At most 16 KiB; checked against the question's result schema; a refused answer is a 4xx and the question stays pending. On a background review gate (step `background_review`) the only accepted response is `{choice: "changes", message}` (Ask for changes), with a `message` of 1 byte to 8 KiB that is not white space only. */
+            /** @description The answer for decision 4. A question with `options` takes an option's label or the person's own words in `answer`. At most 16 KiB; checked against the question's result schema; a refused answer is a 4xx and the question stays pending. On a background review gate (step `background_review`) the only accepted response is `{choice: "changes", message}` (Ask for changes), with a `message` of 1 byte to 8 KiB that is not white space only. */
             response?: {
                 [key: string]: unknown;
             };

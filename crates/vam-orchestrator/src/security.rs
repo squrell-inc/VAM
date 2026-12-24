@@ -2806,6 +2806,9 @@ impl SessionSecurityContext {
             Ok(planned) => planned,
             Err(message) => return deny(message),
         };
+        if let Some(message) = crate::question_skips::refusal(store, run_id, &data) {
+            return deny(message);
+        }
         let Some(approval) = crate::hitl::question_approval(&jig, &data) else {
             return deny(format!("ask_user cannot ask with '{jig}'"));
         };

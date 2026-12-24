@@ -1180,10 +1180,11 @@ async fn run_react_loop(
                         &playbook_procedure,
                         &ws_root,
                         iteration + 1 < max_iterations && !force_finalize,
+                        TaskSoFar::new(&messages, &instruction, inputs),
                     )
                     .await
                     {
-                        FinishChoice::Commit(mut outcome) => {
+                        FinishChoice::Commit(mut outcome, may_send_back) => {
                             // The judge checks a deliverable or a plan before it is final (JA-R23).
                             let reasons = judge_finish(
                                 &client,
@@ -1195,7 +1196,7 @@ async fn run_react_loop(
                                 &judged_answer,
                                 &ws_root,
                                 todo_offered,
-                                iteration + 1 < max_iterations && !force_finalize,
+                                may_send_back && iteration + 1 < max_iterations && !force_finalize,
                                 &mut total_tokens,
                             )
                             .await;
@@ -2021,10 +2022,11 @@ async fn run_react_loop(
                 &playbook_procedure,
                 &ws_root,
                 iteration + 1 < max_iterations && !force_finalize,
+                TaskSoFar::new(&messages, &instruction, inputs),
             )
             .await
             {
-                FinishChoice::Commit(mut outcome) => {
+                FinishChoice::Commit(mut outcome, may_send_back) => {
                     // The judge checks a deliverable or a plan before it is final (JA-R23).
                     let reasons = judge_finish(
                         &client,
@@ -2036,7 +2038,7 @@ async fn run_react_loop(
                         &answer_text,
                         &ws_root,
                         todo_offered,
-                        iteration + 1 < max_iterations && !force_finalize,
+                        may_send_back && iteration + 1 < max_iterations && !force_finalize,
                         &mut total_tokens,
                     )
                     .await;
@@ -2135,10 +2137,11 @@ async fn run_react_loop(
         &playbook_procedure,
         &ws_root,
         false,
+        TaskSoFar::new(&messages, &instruction, inputs),
     )
     .await
     {
-        FinishChoice::Commit(outcome) => Ok(record_claim(outcome, termination, false)),
+        FinishChoice::Commit(outcome, _) => Ok(record_claim(outcome, termination, false)),
         FinishChoice::Continue(_) => Ok(record_claim(
             succeed_with_answer(lease, finalize_answer(&last_answer_candidate), total_tokens),
             termination,
@@ -2552,12 +2555,16 @@ struct FinishReport {
     /// guest commits instead of asking the model again.
     parkable: bool,
     observation: String,
+    /// How many required steps the host says are still missing.
+    missing: usize,
+    open_gates: bool,
 }
 
 // Boxing would change the variant constructors; the enum is short-lived.
 #[allow(clippy::large_enum_variant)]
 enum FinishChoice {
-    Commit(TaskOutcome),
+    /// The outcome, and whether a later check may still send the task back to work.
+    Commit(TaskOutcome, bool),
     Continue(String),
 }
 
@@ -2567,9 +2574,37 @@ type FinishProbe = std::sync::Arc<dyn Fn(&str) -> Result<FinishReport, String> +
 #[cfg(test)]
 static TEST_FINISH_PROBE: std::sync::Mutex<Option<FinishProbe>> = std::sync::Mutex::new(None);
 
+/// What the finish check reads about the task so far.
+struct TaskSoFar<'a> {
+    /// The conversation from this task's own prompt on.
+    messages: &'a [ChatMessage],
+    /// The host says a question was skipped before this conversation began.
+    skipped_before: bool,
+}
+
+impl<'a> TaskSoFar<'a> {
+    fn new(messages: &'a [ChatMessage], instruction: &str, inputs: Option<&Struct>) -> Self {
+        let start = messages
+            .iter()
+            .rposition(|m| m.role == "user" && m.content == instruction)
+            .unwrap_or(0);
+        let skipped_before = matches!(
+            inputs
+                .and_then(|s| s.fields.get(vam_spec::outbox::QUESTION_SKIPPED_INPUT))
+                .and_then(|v| v.kind.as_ref()),
+            Some(prost_types::value::Kind::BoolValue(true))
+        );
+        Self {
+            messages: &messages[start..],
+            skipped_before,
+        }
+    }
+}
+
 /// Before committing success on a playbook run, ask the host. An incomplete
 /// check becomes an observation and the loop continues while iterations remain.
-/// Non-playbook runs commit immediately. The iteration cap is not raised.
+/// Non-playbook runs commit immediately. The iteration cap is not raised. After a skipped
+/// question the task is sent back only while it gets nearer (`skip_finish`).
 async fn decide_playbook_finish(
     lease: &ExecutionLease,
     answer: String,
@@ -2577,14 +2612,26 @@ async fn decide_playbook_finish(
     playbook_procedure: &str,
     workspace_root: &std::path::Path,
     another_iteration: bool,
+    so_far: TaskSoFar<'_>,
 ) -> FinishChoice {
     if playbook_procedure.trim().is_empty() {
-        return FinishChoice::Commit(succeed_with_answer(lease, answer, *total_tokens));
+        return FinishChoice::Commit(succeed_with_answer(lease, answer, *total_tokens), true);
     }
     let output_json = vam_spec::playbook_run_output_json(&answer);
     match ask_playbook_finish(lease, &output_json, workspace_root).await {
         Ok(report) if report.complete || report.parkable => {
-            FinishChoice::Commit(succeed_with_answer(lease, answer, *total_tokens))
+            FinishChoice::Commit(succeed_with_answer(lease, answer, *total_tokens), true)
+        }
+        // An open gate waits on a person, so only missing steps use up the tries.
+        Ok(report)
+            if !report.open_gates
+                && crate::skip_finish::no_try_left(
+                    so_far.messages,
+                    so_far.skipped_before,
+                    report.missing,
+                ) =>
+        {
+            FinishChoice::Commit(succeed_with_answer(lease, answer, *total_tokens), false)
         }
         Ok(report) if another_iteration => {
             let observation = if report.observation.trim().is_empty() {
@@ -2594,10 +2641,10 @@ async fn decide_playbook_finish(
             };
             FinishChoice::Continue(observation)
         }
-        Ok(_) => FinishChoice::Commit(succeed_with_answer(lease, answer, *total_tokens)),
+        Ok(_) => FinishChoice::Commit(succeed_with_answer(lease, answer, *total_tokens), true),
         Err(err) => {
             tracing::warn!("playbook finish probe failed; committing for the host check: {err}");
-            FinishChoice::Commit(succeed_with_answer(lease, answer, *total_tokens))
+            FinishChoice::Commit(succeed_with_answer(lease, answer, *total_tokens), true)
         }
     }
 }
@@ -2672,10 +2719,18 @@ fn parse_finish_report(text: &str) -> Result<FinishReport, String> {
         .get("parkable")
         .and_then(|flag| flag.as_bool())
         .unwrap_or(false);
+    let listed = |key: &str| {
+        value
+            .get(key)
+            .and_then(|item| item.as_array())
+            .map_or(0, Vec::len)
+    };
     Ok(FinishReport {
         complete,
         parkable,
         observation,
+        missing: listed("missing_steps"),
+        open_gates: listed("open_gates") > 0,
     })
 }
 
@@ -3430,6 +3485,12 @@ fn denied_observation(
     diag: &str,
     error: Option<&vam_spec::v1::ErrorStatus>,
 ) -> String {
+    // A question the person skipped is not asked again: the refusal text is the whole result.
+    if let Some(text) = diag.strip_prefix(vam_spec::outbox::QUESTION_SKIPPED_MARKER) {
+        if tool_name == vam_spec::outbox::ASK_USER_TOOL {
+            return text.to_string();
+        }
+    }
     let text = if diag.starts_with(JOURNAL_UNAVAILABLE_MARKER) {
         format!("Error: Tool '{}' was not sent: {}", tool_name, diag)
     } else {
@@ -6576,6 +6637,11 @@ mod tests {
     /// a sibling call `c2` that was never run.
     #[cfg(unix)]
     fn suspended_context(run_id: &str) -> (Vec<u8>, String) {
+        parked_context(run_id, "run-echo now.", "echo")
+    }
+
+    /// A conversation parked on two calls to `tool`, the first of them waiting.
+    fn parked_context(run_id: &str, prompt: &str, tool: &str) -> (Vec<u8>, String) {
         use vam_spec::thread_context::{
             sha256_hex, LoopState, PendingCall, SuspendResume, ThreadContext, WireMessage,
             WireToolCall, THREAD_CONTEXT_FORMAT, THREAD_CONTEXT_VERSION,
@@ -6593,7 +6659,7 @@ mod tests {
             .iter()
             .map(|id| WireToolCall {
                 id: (*id).into(),
-                name: "echo".into(),
+                name: tool.into(),
                 arguments: "{}".into(),
             })
             .collect();
@@ -6605,13 +6671,13 @@ mod tests {
             head_digest: "d".into(),
             system_sha256: None,
             tools_sha256: None,
-            messages: vec![msg("user", "run-echo now."), calls],
+            messages: vec![msg("user", prompt), calls],
             blocks: vec![],
             suspend: Some(SuspendResume {
                 lifecycle_generation: 1,
                 pending: PendingCall {
                     tool_call_id: "c1".into(),
-                    tool_name: "echo".into(),
+                    tool_name: tool.into(),
                     args_json: "{}".into(),
                 },
                 unanswered: vec!["c2".into()],
@@ -8558,12 +8624,16 @@ mod tests {
                 *count += 1;
                 if *count == 1 {
                     Ok(FinishReport {
+                        missing: 0,
+                        open_gates: false,
                         complete: false,
                         parkable: false,
                         observation: "Playbook finish is incomplete. Do not end the task yet.\nMissing required steps: draft.".to_string(),
                     })
                 } else {
                     Ok(FinishReport {
+                        missing: 0,
+                        open_gates: false,
                         complete: true,
                         parkable: false,
                         observation: String::new(),
@@ -8868,12 +8938,16 @@ mod tests {
             log.push(output.to_string());
             if log.len() == 1 {
                 Ok(FinishReport {
+                    missing: 0,
+                    open_gates: false,
                     complete: false,
                     parkable: false,
                     observation: "Playbook finish is incomplete. Do not end the task yet.\nMissing required steps: first.\nFor each missing step: call run_step if it is bound, do the work and call step_complete if it is agentic, and wait for the human decision if it is a gate. Never invent a step's outcome.\nReply with run output that matches the playbook output schema.".to_string(),
                 })
             } else {
                 Ok(FinishReport {
+                    missing: 0,
+                    open_gates: false,
                     complete: true,
                     parkable: false,
                     observation: String::new(),
@@ -8929,6 +9003,8 @@ mod tests {
         let _cap_guard = FinishProbeGuard::install(move |_output| {
             *seen_cap_probe.lock().expect("cap") += 1;
             Ok(FinishReport {
+                missing: 0,
+                open_gates: false,
                 complete: false,
                 parkable: false,
                 observation: "Playbook finish is incomplete. Do not end the task yet.\nMissing required steps: first.\nCall step_complete for each missing step.".to_string(),
@@ -8977,6 +9053,8 @@ mod tests {
         let _guard = FinishProbeGuard::install(move |_output| {
             *probes_seen.lock().expect("probes") += 1;
             Ok(FinishReport {
+                missing: 0,
+                open_gates: false,
                 complete: false,
                 parkable: false,
                 observation: "Playbook finish is incomplete. Do not end the task yet.\nMissing required steps: first.\nfirst: Do this step yourself with the tools you have.".to_string(),
@@ -8989,14 +9067,14 @@ mod tests {
             "playbook_procedure",
             "1. Finish the first step",
         );
-        // The user turned down the task's question.
+        // The user turned down the task's tool call.
         fields.insert(
             "hitl_denied".to_string(),
             prost_types::Value {
                 kind: Some(prost_types::value::Kind::BoolValue(true)),
             },
         );
-        string_input(&mut fields, "denied_tool", "ask_user");
+        string_input(&mut fields, "denied_tool", "jira_transition_issue");
         fields.insert(
             "denied_tool_args".to_string(),
             prost_types::Value {
@@ -9022,6 +9100,203 @@ mod tests {
         );
     }
 
+    /// One finish check that lacks steps: `steps` missing, named as the host names them.
+    #[cfg(unix)]
+    fn lacks(steps: &[&str]) -> FinishReport {
+        FinishReport {
+            complete: false,
+            parkable: false,
+            observation: format!(
+                "Playbook finish is incomplete. Do not end the task yet.\nMissing required steps: {}.",
+                steps.join(", ")
+            ),
+            missing: steps.len(),
+            open_gates: false,
+        }
+    }
+
+    /// A playbook run parked on its question, resumed with the question skipped and a gate
+    /// decided in the same pause, against finish checks that lack, in turn, each of `checks`.
+    /// Returns how often the finish was checked.
+    #[cfg(unix)]
+    async fn finishes_after_a_skip(checks: &'static [&'static [&'static str]]) -> usize {
+        let probes = std::sync::Arc::new(std::sync::Mutex::new(0usize));
+        let seen = probes.clone();
+        let _guard = FinishProbeGuard::install(move |_output| {
+            let mut count = seen.lock().expect("probes");
+            let report = lacks(checks[(*count).min(checks.len() - 1)]);
+            *count += 1;
+            Ok(report)
+        });
+        let run = "urn:vam:run:local.vam.dev/acme/run-socket";
+        let (bytes, digest) = parked_context(run, "Prepare the report", "ask_user");
+        let host = crate::pep::test_support::shared_host(Some(bytes));
+        let serving_52 = spawn_checkpoint_host(bind_mock_port(52), host.clone());
+        let script: MockScript = serde_json::from_str(
+            r#"{"id": "skip", "rules": [{"when": {}, "reply": {"text": "I could not ask."}}]}"#,
+        )
+        .expect("script");
+        let scripts = MockScripts::from_scripts(vec![script]).expect("scripts");
+        let serving_53 = spawn_scripted_inference_broker(bind_mock_port(53), Arc::new(scripts));
+        let mut fields = std::collections::BTreeMap::new();
+        string_input(&mut fields, "system_instructions", "mock-script:skip");
+        string_input(&mut fields, "playbook_procedure", "1. Prepare the report");
+        string_input(&mut fields, "thread_head_digest", &digest);
+        string_input(&mut fields, "approved_tool", "ask_user");
+        string_input(
+            &mut fields,
+            "hitl_decisions_note",
+            "Gate 'approve' was decided with outcome 'approved'.",
+        );
+        fields.insert(
+            "hitl_resume".to_string(),
+            prost_types::Value {
+                kind: Some(prost_types::value::Kind::BoolValue(true)),
+            },
+        );
+        for (key, value) in [
+            ("approved_tool_args", Struct::default()),
+            (
+                "hitl_answer",
+                Struct {
+                    fields: [(
+                        "skipped".to_string(),
+                        prost_types::Value {
+                            kind: Some(prost_types::value::Kind::BoolValue(true)),
+                        },
+                    )]
+                    .into(),
+                },
+            ),
+        ] {
+            fields.insert(
+                key.to_string(),
+                prost_types::Value {
+                    kind: Some(prost_types::value::Kind::StructValue(value)),
+                },
+            );
+        }
+        let outcome = run_react_agent_loop_with_trace(
+            &checkpoint_test_lease(),
+            &PromptAction {
+                instruction_template: "Prepare the report".to_string(),
+                inject_context_keys: vec![],
+            },
+            Some(&Struct { fields }),
+            None,
+        )
+        .await;
+        serving_52.abort();
+        serving_53.abort();
+        unbind_mock_port(52);
+        unbind_mock_port(53);
+        let outcome = outcome.expect("outcome");
+        assert_eq!(
+            outcome.state,
+            TaskOutcomeState::Succeeded as i32,
+            "{:?}",
+            outcome.error
+        );
+        let count = *probes.lock().expect("probes");
+        count
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_skip_gets_one_more_try_at_the_playbook() {
+        let _broker = mock_broker_lock();
+        run_socket_test(async {
+            // Sent back once; the next finish with as many steps missing is the last.
+            assert_eq!(finishes_after_a_skip(&[&["prepare"]]).await, 2);
+            // Fewer missing than last time earns another try, and no more after that.
+            assert_eq!(
+                finishes_after_a_skip(&[&["prepare", "send"], &["send"]]).await,
+                3
+            );
+
+            // Resumed after a gate alone, the task has no earlier conversation: the host says
+            // a question was skipped, and the task still gets one try, not the turn limit.
+            let probes = std::sync::Arc::new(std::sync::Mutex::new(0usize));
+            let seen = probes.clone();
+            let _guard = FinishProbeGuard::install(move |_output| {
+                *seen.lock().expect("probes") += 1;
+                Ok(lacks(&["prepare"]))
+            });
+            let mut fields = std::collections::BTreeMap::new();
+            number_input(&mut fields, "max_iterations", 20.0);
+            string_input(&mut fields, "playbook_procedure", "1. Prepare");
+            fields.insert(
+                vam_spec::outbox::QUESTION_SKIPPED_INPUT.to_string(),
+                prost_types::Value {
+                    kind: Some(prost_types::value::Kind::BoolValue(true)),
+                },
+            );
+            run_mock_playbook_turn(
+                "vam-playbook-finish-fixture please finish",
+                Some(Struct { fields }),
+            )
+            .await;
+            assert_eq!(*probes.lock().expect("probes"), 2);
+        });
+    }
+
+    /// A gate decided together with the skip: the resumed conversation carries the skip, the
+    /// gate note and, later, the finish check, and the count of tries is read from it.
+    #[test]
+    fn the_earlier_try_is_read_past_a_gate_note() {
+        let message = |role: &str, content: &str| ChatMessage {
+            role: role.to_string(),
+            content: content.to_string(),
+            tool_calls: vec![],
+            tool_call_id: String::new(),
+            images: Vec::new(),
+            tool_references: Vec::new(),
+        };
+        let mut asked = message("assistant", "");
+        asked.tool_calls = vec![ToolCall {
+            id: "c1".to_string(),
+            name: "ask_user".to_string(),
+            arguments: "{}".to_string(),
+        }];
+        let mut result = message("tool", r#"{"note":"n","skipped":true}"#);
+        result.tool_call_id = "c1".to_string();
+        let mut messages = vec![
+            message("user", "Prepare the report"),
+            asked,
+            result,
+            message(
+                "user",
+                "Gate 'approve' was decided with outcome 'approved'.",
+            ),
+        ];
+        use crate::skip_finish::no_try_left;
+        assert!(!no_try_left(&messages, false, 2), "the first finish");
+        messages.push(message("user", &lacks_text("a, b")));
+        assert!(no_try_left(&messages, false, 2));
+        assert!(!no_try_left(&messages, false, 1), "nearer than before");
+        assert!(!no_try_left(&messages, false, 0), "nothing missing");
+        // A finish check before the skip, or in a run with no skip, uses up nothing.
+        let before = [message("user", &lacks_text("a, b"))];
+        assert!(!no_try_left(&before, false, 2));
+    }
+
+    fn lacks_text(steps: &str) -> String {
+        format!("Playbook finish is incomplete. Do not end the task yet.\nMissing required steps: {steps}.")
+    }
+
+    #[test]
+    fn a_skipped_questions_refusal_is_the_whole_result() {
+        let diag = format!(
+            "{}Do not ask again.",
+            vam_spec::outbox::QUESTION_SKIPPED_MARKER
+        );
+        assert_eq!(
+            super::denied_observation("ask_user", &diag, None),
+            "Do not ask again."
+        );
+        assert!(super::denied_observation("t", &diag, None).starts_with("Error: "));
+    }
+
     #[test]
     fn finish_report_reads_parkable_and_defaults_it_to_false() {
         let parked = parse_finish_report(
@@ -9043,6 +9318,8 @@ mod tests {
         let _guard = FinishProbeGuard::install(move |_output| {
             *probes_seen.lock().expect("probes") += 1;
             Ok(FinishReport {
+                missing: 0,
+                open_gates: false,
                 complete: false,
                 parkable: true,
                 observation:

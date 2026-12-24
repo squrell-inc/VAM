@@ -32,5 +32,4 @@ mock:
     reply: { text: "I stopped there." }
   - when: { step: ask, stepStart: true }
     reply: { toolCall: { name: ask_user, args: { jig: vam.question, data: { question: "Should I overwrite report.txt?" } } } }
-status: pending
-expectFail: { step: then.1, class: product }
+status: active
