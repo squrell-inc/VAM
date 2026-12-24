@@ -9393,6 +9393,96 @@ mod effect_journal_tests {
         );
     }
 
+    /// The model calls a broker's grant tool with a `run` argument; returns the pause stored
+    /// for the grant that was made.
+    async fn grant_mark_of_a_call(paused: bool) -> String {
+        let (store, _seen, _dir) = hsp_world().await;
+        let mut manifest = store
+            .get_hsp_broker_approval("echo")
+            .unwrap()
+            .unwrap()
+            .manifest;
+        manifest.run_request_permission = Some(vam_spec::v1::RunRequestPermission {
+            grant_tools: vec!["echo.ping".into()],
+            loop_guarded_tools: vec!["echo.ping".into()],
+            surface: "echo".into(),
+            ..Default::default()
+        });
+        store.upsert_hsp_broker_approval(&manifest).unwrap();
+        let chat = crate::whose_words::testing::Chat::on(store.clone());
+        chat.clear_run(RUN, SESSION);
+        if paused {
+            crate::whose_words::note_flagged(&store, SESSION, RUN);
+        }
+
+        let json = |text: &str| prost_types::Value {
+            kind: Some(prost_types::value::Kind::StringValue(text.into())),
+        };
+        let object = |fields: Vec<(&str, prost_types::Value)>| prost_types::Value {
+            kind: Some(prost_types::value::Kind::StructValue(Struct {
+                fields: fields.into_iter().map(|(k, v)| (k.into(), v)).collect(),
+            })),
+        };
+        let run = object(vec![
+            ("message", json("water the plants")),
+            ("workspace", object(vec![("mode", json("PLACE_MODE_NEW"))])),
+        ]);
+        let arguments = Struct {
+            fields: std::iter::once(("run".to_string(), run)).collect(),
+        };
+        let adapter = vam_spec::validation::hosted_adapter_id("echo", "echo.ping");
+        let ctx = ctx("echo_ping");
+        let resp = ctx.handle_tool_intent_request(
+            &store,
+            ToolIntentRequest {
+                lease: Some(lease()),
+                tool_name: "echo_ping".into(),
+                arguments: Some(arguments.clone()),
+                arguments_digest: None,
+                script_digest: Some(vam_spec::v1::Digest {
+                    algorithm: 1,
+                    hex_hash: host_tool_digest(&adapter),
+                }),
+                call_id: "call-g".into(),
+            },
+        );
+        assert_eq!(resp.disposition, D::Authorized as i32, "{:?}", resp.error);
+        let out = ctx
+            .handle_execute_host_tool(
+                &store,
+                None,
+                &HostToolRegistry::with_test_adapters(),
+                std::path::Path::new("/nonexistent-skills"),
+                ExecuteHostToolRequest {
+                    lease: Some(lease()),
+                    tool_name: "echo_ping".into(),
+                    arguments: Some(arguments),
+                    capability_token: resp.capability_token,
+                    call_id: "call-g".into(),
+                },
+            )
+            .await;
+        assert!(
+            out.error.is_none() && !out.text_result.starts_with("tool_error"),
+            "{out:?}"
+        );
+        let connection = store.connection.lock().unwrap();
+        connection
+            .query_row(
+                "SELECT cause FROM paused_marks WHERE kind = 'grant'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("a grant was made and marked")
+    }
+
+    #[tokio::test]
+    async fn a_grant_made_by_a_model_call_takes_the_pause_of_its_session() {
+        // An empty or wrong session id would leave both "unchecked".
+        assert_eq!(grant_mark_of_a_call(false).await, "");
+        assert_eq!(grant_mark_of_a_call(true).await, "suspicious");
+    }
+
     #[tokio::test]
     async fn a_model_call_to_a_host_only_export_is_refused() {
         // MB-R26: the approved manifest names `echo.ping` host-only (a comma list, spaces and

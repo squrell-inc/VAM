@@ -12,7 +12,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 
 use super::{
     chat_of_run, judge_chat, judge_flagged, judge_run_app, judge_source, stored_mark, Findings,
-    Source, Unchecked, UnsavedMarks,
+    Source, Unchecked, UnsavedMarks, RUNS_OF_CHAT, UNREADABLE_SPEC_OF_THREAD,
 };
 
 /// The most links followed from a run to the run it came from.
@@ -30,7 +30,7 @@ pub(super) enum Link {
     Schedule,
 }
 
-/// One screening's walk. Each run is judged once, so a cycle ends.
+/// One screening's walk. No run's link is followed twice, so a cycle ends.
 pub(super) struct Walk<'a> {
     conn: &'a Connection,
     unsaved: &'a UnsavedMarks,
@@ -129,7 +129,9 @@ impl<'a> Walk<'a> {
         if !self.followed.insert(run_id.to_string()) {
             return;
         }
-        if depth > MAX_LINK_DEPTH {
+        // Judged already as an earlier run of a chat: its source was read and followed there.
+        let judged = self.seen.contains(run_id);
+        if !judged && depth > MAX_LINK_DEPTH {
             self.found.doubt(Unchecked::Run);
             return;
         }
@@ -163,38 +165,41 @@ impl<'a> Walk<'a> {
         match stored_mark(self.conn, "run", run_id, "") {
             Ok(Some(cause)) => self.found.mark(&cause, Unchecked::Run),
             Ok(None) => {
+                // The chat's earlier runs before this run's own link, as in screening.
+                for chat in chats.iter().rev() {
+                    self.whole_chat(chat, depth);
+                }
                 match judge_source(self.conn, run_id, &mut self.found) {
                     Source::Judged => judge_run_app(self.conn, run_id, &mut self.found),
                     Source::From(link) => {
                         judge_run_app(self.conn, run_id, &mut self.found);
-                        self.follow(run_id, link, depth);
+                        if !judged {
+                            self.follow(run_id, link, depth);
+                        }
                     }
                     // Nothing says whose words led to work handed on by a run nobody typed.
                     Source::NotCounted(_) => self.found.doubt(Unchecked::Run),
-                }
-                for chat in &chats {
-                    self.whole_chat(chat, depth);
                 }
             }
             Err(_) => self.found.doubt(Unchecked::Run),
         }
     }
 
-    /// Every run recorded in a chat. A chat with no run and no mark has no record at all.
+    /// Every run recorded in a chat, oldest first. A chat that no run names has no words: run
+    /// rows are deleted only for host sessions, which name no chat, and an erased Space loses
+    /// its run specs in the transaction that deletes its threads.
     pub(super) fn whole_chat(&mut self, chat: &(String, String), depth: usize) {
-        let (space, thread) = chat;
-        let Ok(runs) = runs_of_chat(self.conn, space, thread) else {
-            self.found.doubt(Unchecked::History);
+        if !self.chats_read.insert(chat.clone()) {
             return;
-        };
-        if runs.is_empty() && !matches!(stored_mark(self.conn, "chat", space, thread), Ok(Some(_)))
-        {
-            self.found.doubt(Unchecked::Thread);
         }
-        if self.chats_read.insert(chat.clone()) {
-            for run_id in runs {
-                self.seen(&run_id, depth);
+        let (space, thread) = chat;
+        match runs_of_chat(self.conn, space, thread) {
+            Ok(Some(runs)) => {
+                for run_id in runs {
+                    self.seen(&run_id, depth);
+                }
             }
+            _ => self.found.doubt(Unchecked::History),
         }
     }
 
@@ -244,14 +249,18 @@ impl<'a> Walk<'a> {
     }
 }
 
-/// The runs whose own spec names this chat.
-fn runs_of_chat(conn: &Connection, space: &str, thread: &str) -> rusqlite::Result<Vec<String>> {
-    // `instr` first: only rows that name the thread are parsed.
-    let mut statement = conn.prepare(
-        "SELECT run_id FROM runs WHERE instr(spec_json, ?2) > 0 \
-         AND json_extract(spec_json, '$.spaceId') = ?1 \
-         AND json_extract(spec_json, '$.threadId') = ?2 ORDER BY rowid",
-    )?;
+/// The runs whose own spec names this chat. `None` when a spec that cannot be read names the
+/// thread.
+fn runs_of_chat(
+    conn: &Connection,
+    space: &str,
+    thread: &str,
+) -> rusqlite::Result<Option<Vec<String>>> {
+    let unreadable: bool = conn.query_row(UNREADABLE_SPEC_OF_THREAD, [thread], |row| row.get(0))?;
+    if unreadable {
+        return Ok(None);
+    }
+    let mut statement = conn.prepare(RUNS_OF_CHAT)?;
     let rows = statement.query_map(params![space, thread], |row| row.get(0))?;
-    rows.collect()
+    rows.collect::<rusqlite::Result<_>>().map(Some)
 }
