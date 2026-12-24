@@ -256,6 +256,9 @@ pub enum Step {
     StreamOpen(crate::engine::stream::StreamOpen),
     /// `stream-expect: { name, event, fields, count, absent, within, remember }`: waits for frames.
     StreamExpect(crate::engine::stream::StreamExpect),
+    /// `stream-text: { name, run, reply, equals | startsWith | absent, before, minPieces, spread,
+    /// within }`: joins the live answer pieces (`reply.delta`) and checks the text.
+    StreamText(crate::engine::stream::StreamText),
     /// `stream-close: { name }`: drops the connection.
     StreamClose(crate::engine::stream::StreamClose),
     /// `stop-broker: { broker }`: stops a broker process (default the schedule broker).
@@ -621,6 +624,7 @@ impl<'de> Deserialize<'de> for Step {
             "wait-run" => Step::WaitRun(val(v)?),
             "stream-open" => Step::StreamOpen(val(v)?),
             "stream-expect" => Step::StreamExpect(val(v)?),
+            "stream-text" => Step::StreamText(val(v)?),
             "stream-close" => Step::StreamClose(val(v)?),
             "stop-broker" => Step::StopBroker(val(v)?),
             "start-broker" => Step::StartBroker(val(v)?),

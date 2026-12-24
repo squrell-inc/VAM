@@ -1,6 +1,7 @@
 //! Test-only steps for the app's server-sent event stream (`GET /v1/stream`, task board TB4):
 //! `stream-open` starts reading it in the background as an identity, `stream-expect` waits for
-//! frames (or for none), `stream-close` drops the connection (a dropped stream).
+//! frames (or for none), `stream-close` drops the connection (a dropped stream),
+//! `stream-text` joins the live answer pieces (`reply.delta`) and checks the text.
 //!
 //! The connection is a `curl -N` child process: the runner's HTTP client has a whole-request
 //! timeout and no read timeout, and a stream has no end. The bearer goes to curl on its stdin
@@ -63,6 +64,233 @@ pub struct StreamRemember {
     pub field: Option<String>,
     #[serde(rename = "as")]
     pub as_: String,
+}
+
+/// `stream-text: { name, run, reply, equals | startsWith | absent, before, minPieces, spread,
+/// within }`
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct StreamText {
+    pub name: String,
+    /// Only the pieces of this run (`{{run:0}}`); every run when omitted.
+    pub run: Option<String>,
+    /// Which reply: a count from 0 in order of arrival, or `{{var}}` holding a reply number.
+    pub reply: Option<ReplyRef>,
+    pub equals: Option<String>,
+    pub starts_with: Option<String>,
+    /// Texts that no reply may contain.
+    pub absent: Option<Vec<String>>,
+    /// The reply's pieces all arrive before the first frame of this event (with `absent`: the
+    /// event is waited for).
+    pub before: Option<StreamBefore>,
+    /// At least this many pieces (default 1).
+    pub min_pieces: Option<usize>,
+    /// At least this long between the arrival of the first and the last piece.
+    pub spread: Option<String>,
+    /// How long to wait (default 30 s).
+    pub within: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+pub enum ReplyRef {
+    /// The nth reply seen, from 0.
+    Nth(usize),
+    /// The reply number itself, written as `{{var}}`.
+    Number(String),
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StreamBefore {
+    pub event: String,
+    pub fields: Option<BTreeMap<String, serde_yaml::Value>>,
+}
+
+/// The pieces of one reply, joined.
+#[derive(Debug, Clone)]
+struct Reply {
+    run: String,
+    number: u64,
+    text: String,
+    /// Indexes of its frames on the stream.
+    at: Vec<usize>,
+}
+
+/// Groups the `reply.delta` frames by run and reply number. Errs on a frame with an `id`, a
+/// malformed one, an `at` that is not the UTF-16 length of the reply so far, or a reply number
+/// lower than an earlier one of its run. A `stream.reset` starts every reply again.
+fn join_replies(frames: &[Frame]) -> Result<Vec<Reply>, String> {
+    let mut out: Vec<Reply> = Vec::new();
+    let mut last: BTreeMap<String, u64> = BTreeMap::new();
+    for (i, f) in frames.iter().enumerate() {
+        let event = crate::events::bare(&f.event);
+        if event == "stream.reset" {
+            for r in &mut out {
+                r.text.clear();
+                r.at.clear();
+            }
+        }
+        if event != "reply.delta" {
+            continue;
+        }
+        if f.id.is_some() {
+            return Err(format!("a reply.delta with an id: {}", f.short()));
+        }
+        let v = f.as_json();
+        let data = &v["data"];
+        let (Some(run), Some(number), Some(at), Some(text)) = (
+            data["runId"].as_str(),
+            data["payload"]["reply"].as_u64(),
+            data["payload"]["at"].as_u64(),
+            data["payload"]["text"].as_str(),
+        ) else {
+            return Err(format!("a malformed reply.delta: {}", f.short()));
+        };
+        if number >= (1u64 << 53) {
+            return Err(format!("reply {number} is over 2^53 - 1"));
+        }
+        let prev = last.entry(run.to_string()).or_insert(number);
+        if number < *prev {
+            return Err(format!("reply {number} came after reply {prev} of its run"));
+        }
+        *prev = number;
+        let n = match out.iter().position(|r| r.run == run && r.number == number) {
+            Some(n) => n,
+            None => {
+                out.push(Reply {
+                    run: run.to_string(),
+                    number,
+                    text: String::new(),
+                    at: Vec::new(),
+                });
+                out.len() - 1
+            }
+        };
+        let r = &mut out[n];
+        let so_far = r.text.encode_utf16().count() as u64;
+        if at != so_far {
+            return Err(format!(
+                "reply {number}: a piece says at {at}, the text so far is {so_far} UTF-16 units: {}",
+                f.short()
+            ));
+        }
+        r.text.push_str(text);
+        r.at.push(i);
+    }
+    Ok(out)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Verdict {
+    Pass,
+    /// Not yet: what is missing.
+    Wait(String),
+    Fail(String),
+}
+
+/// Judges the frames so far. `run`, `reply` and the `before` fields are already expanded;
+/// `arrived[i]` is when `frames[i]` came.
+fn judge(x: &StreamText, frames: &[Frame], arrived: &[Instant]) -> Verdict {
+    let replies = match join_replies(frames) {
+        Ok(r) => r,
+        Err(e) => return Verdict::Fail(e),
+    };
+    let mine: Vec<&Reply> = replies
+        .iter()
+        .filter(|r| x.run.as_ref().is_none_or(|run| *run == r.run))
+        .collect();
+    let chosen: Option<Vec<&Reply>> = x.reply.as_ref().map(|want| match want {
+        ReplyRef::Nth(n) => mine.get(*n).copied().into_iter().collect(),
+        ReplyRef::Number(s) => mine
+            .iter()
+            .copied()
+            .filter(|r| r.number.to_string() == *s)
+            .collect(),
+    });
+    let chosen = chosen.unwrap_or_else(|| mine.clone());
+    let boundary = x.before.as_ref().map(|b| {
+        matching(frames, Some(&b.event), b.fields.as_ref())
+            .first()
+            .and_then(|hit| frames.iter().position(|f| std::ptr::eq(f, *hit)))
+    });
+    let reached = matches!(boundary, Some(Some(_)));
+    let event = x.before.as_ref().map(|b| b.event.as_str()).unwrap_or("");
+    // Once the event a reply must precede is here, what is missing cannot come in time.
+    let missing = |why: String| {
+        if reached {
+            Verdict::Fail(format!("{why} before {event}"))
+        } else {
+            Verdict::Wait(why)
+        }
+    };
+    let pieces: usize = chosen.iter().map(|r| r.at.len()).sum();
+    let need = x.min_pieces.unwrap_or(1).max(1);
+    if let Some(needles) = &x.absent {
+        for r in &replies {
+            if x.run.as_ref().is_some_and(|run| *run != r.run) {
+                continue;
+            }
+            if let Some(n) = needles.iter().find(|n| r.text.contains(n.as_str())) {
+                return Verdict::Fail(format!("reply {} holds `{n}`: {:?}", r.number, r.text));
+            }
+        }
+        if boundary == Some(None) {
+            return Verdict::Wait(format!("no {event} yet"));
+        }
+        return if pieces < need {
+            missing(format!("{pieces} piece(s), want {need}"))
+        } else {
+            Verdict::Pass
+        };
+    }
+    let Some(r) = chosen.first() else {
+        return missing(format!("no such reply ({} seen)", mine.len()));
+    };
+    let (want, whole) = match (&x.equals, &x.starts_with) {
+        (Some(w), _) => (w.as_str(), true),
+        (None, Some(w)) => (w.as_str(), false),
+        (None, None) => return Verdict::Fail("no equals, startsWith or absent".into()),
+    };
+    let fits = if whole {
+        want.starts_with(&r.text)
+    } else {
+        want.starts_with(&r.text) || r.text.starts_with(want)
+    };
+    if !fits {
+        return Verdict::Fail(format!("the reply reads {:?}", r.text));
+    }
+    if let Some(Some(b)) = boundary {
+        if r.at.iter().any(|i| *i > b) {
+            return Verdict::Fail(format!("a piece of the reply came after {event}"));
+        }
+    }
+    let done = if whole {
+        r.text == want
+    } else {
+        r.text.starts_with(want)
+    };
+    if !done {
+        return missing(format!("the reply reads {:?}", r.text));
+    }
+    if r.at.len() < need {
+        return missing(format!("{} piece(s), want {need}", r.at.len()));
+    }
+    if let Some(spread) = x.spread.as_deref().and_then(parse_duration) {
+        let got = match (r.at.first(), r.at.last()) {
+            (Some(a), Some(b)) => arrived[*b].saturating_duration_since(arrived[*a]),
+            _ => Duration::ZERO,
+        };
+        if got < spread {
+            return missing(format!(
+                "the pieces arrived within {got:?}, want at least {spread:?} apart"
+            ));
+        }
+    }
+    if boundary == Some(None) {
+        return Verdict::Wait(format!("no {event} yet"));
+    }
+    Verdict::Pass
 }
 
 /// `stream-close: { name }`
@@ -162,6 +390,8 @@ struct Shared {
     /// The status line and headers (names lower-cased) once the answer's head is read.
     head: Option<(u16, Vec<(String, String)>)>,
     frames: Vec<Frame>,
+    /// When each of `frames` arrived.
+    arrived: Vec<Instant>,
     /// The connection ended (the server closed it, or the child was killed).
     ended: bool,
     comments: usize,
@@ -295,6 +525,7 @@ impl Engine {
                 g.comments = parser.comments;
                 if let Some(f) = frame {
                     g.frames.push(f);
+                    g.arrived.push(Instant::now());
                 }
             }
             sh.lock().unwrap().ended = true;
@@ -462,6 +693,90 @@ impl Engine {
         }
     }
 
+    pub(super) fn stream_text(&mut self, x: &StreamText) -> Result<(), Fail> {
+        let ids: Vec<String> = self.ctx.runs.iter().map(|r| r.run_id.clone()).collect();
+        let words = self.piece_words();
+        let expand = |v: &mut serde_yaml::Value| -> Result<(), Fail> {
+            super::delegation::expand_run_ids(v, &ids);
+            super::delegation::expand_piece_words_in(v, &words);
+            self.expand_chat_words_in(v)
+        };
+        let text = |s: &str| -> Result<String, Fail> {
+            let mut v = serde_yaml::Value::String(s.to_string());
+            expand(&mut v)?;
+            Ok(v.as_str().unwrap_or_default().to_string())
+        };
+        let mut want = x.clone();
+        if let Some(run) = &x.run {
+            want.run = Some(text(run)?);
+        }
+        if let Some(ReplyRef::Number(n)) = &x.reply {
+            want.reply = Some(ReplyRef::Number(text(n)?));
+        }
+        if let Some(fields) = want.before.as_mut().and_then(|b| b.fields.as_mut()) {
+            for v in fields.values_mut() {
+                expand(v)?;
+            }
+        }
+        let shared = match self.ctx.streams.get(&x.name) {
+            Some(h) => h.shared.clone(),
+            None => {
+                return Err(scenario(
+                    format!("a `stream-open` named `{}` before this step", x.name),
+                    "none open",
+                ))
+            }
+        };
+        let within = match x.within.as_deref() {
+            Some(t) => {
+                parse_duration(t).ok_or_else(|| scenario("`within` like `30s`", t.to_string()))?
+            }
+            None => Duration::from_secs(30),
+        };
+        let what = format!(
+            "stream `{}`: live text of reply {:?} {}",
+            x.name,
+            want.reply,
+            match (&x.equals, &x.starts_with, &x.absent) {
+                (Some(t), _, _) => format!("equals {t:?}"),
+                (_, Some(t), _) => format!("starts with {t:?}"),
+                (_, _, a) => format!("never holds {a:?}"),
+            }
+        );
+        let now = || {
+            let g = shared.lock().unwrap();
+            (judge(&want, &g.frames, &g.arrived), g.frames.len(), g.ended)
+        };
+        let start = Instant::now();
+        loop {
+            let (verdict, frames, ended) = now();
+            match verdict {
+                Verdict::Pass => {
+                    // Text that must not come, or not grow, gets time to show up.
+                    if x.absent.is_some() || (x.equals.is_some() && x.before.is_none()) {
+                        std::thread::sleep(Duration::from_millis(1500));
+                        match now().0 {
+                            Verdict::Pass => {}
+                            Verdict::Wait(w) | Verdict::Fail(w) => return Err(product(what, w)),
+                        }
+                    }
+                    return Ok(());
+                }
+                Verdict::Fail(why) => return Err(product(what, why)),
+                Verdict::Wait(why) if ended => {
+                    return Err(product(what, format!("the stream ended; {why}")))
+                }
+                Verdict::Wait(why) if start.elapsed() >= within => {
+                    return Err(product(
+                        what,
+                        format!("{why}, after {within:?}; {frames} frame(s)"),
+                    ))
+                }
+                Verdict::Wait(_) => std::thread::sleep(Duration::from_millis(100)),
+            }
+        }
+    }
+
     pub(super) fn stream_close(&mut self, x: &StreamClose) -> Result<(), Fail> {
         match self.ctx.streams.remove(&x.name) {
             Some(h) => {
@@ -516,6 +831,122 @@ mod tests {
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].id.as_deref(), Some("2"));
         assert!(matching(&f, Some("plan.step"), None).is_empty());
+    }
+
+    fn delta(run: &str, reply: u64, at: u64, text: &str) -> Frame {
+        Frame {
+            id: None,
+            event: "reply.delta".into(),
+            data: json!({ "runId": run, "payload": { "reply": reply, "at": at, "text": text } })
+                .to_string(),
+        }
+    }
+
+    fn ended(run: &str) -> Frame {
+        Frame {
+            id: Some("9".into()),
+            event: "vam.v1.run.completed".into(),
+            data: json!({ "runId": run, "payload": {} }).to_string(),
+        }
+    }
+
+    fn text_step(yaml: &str) -> StreamText {
+        serde_yaml::from_str(yaml).unwrap()
+    }
+
+    /// One second apart.
+    fn verdict(yaml: &str, frames: &[Frame]) -> Verdict {
+        let t = Instant::now();
+        let at: Vec<Instant> = (0..frames.len() as u64)
+            .map(|i| t + Duration::from_secs(i))
+            .collect();
+        judge(&text_step(yaml), frames, &at)
+    }
+
+    #[test]
+    fn replies_join_by_run_and_number_with_utf16_offsets() {
+        let f = [
+            delta("a", 5, 0, "é😀"),
+            delta("b", 1, 0, "other"),
+            delta("a", 5, 3, "x"),
+            delta("a", 6, 0, "next"),
+        ];
+        let r = join_replies(&f).unwrap();
+        assert_eq!(r.len(), 3);
+        assert_eq!(r[0].text, "é😀x");
+        assert_eq!(r[0].at, vec![0, 2]);
+        let second = "{ name: s, run: a, reply: 1, equals: next }";
+        assert_eq!(verdict(second, &f), Verdict::Pass);
+        let numbered = "{ name: s, run: a, reply: \"6\", equals: next }";
+        assert_eq!(verdict(numbered, &f), Verdict::Pass);
+    }
+
+    #[test]
+    fn replies_refuse_an_id_a_wrong_offset_and_a_lower_number() {
+        let mut with_id = delta("a", 1, 0, "x");
+        with_id.id = Some("3".into());
+        assert!(join_replies(&[with_id]).unwrap_err().contains("with an id"));
+        for bad in [
+            // Bytes, not UTF-16 units.
+            vec![delta("a", 1, 0, "é"), delta("a", 1, 2, "x")],
+            vec![delta("a", 1, 1, "x")],
+        ] {
+            assert!(join_replies(&bad).unwrap_err().contains("UTF-16"));
+        }
+        let lower = [delta("a", 2, 0, "x"), delta("a", 1, 0, "y")];
+        assert!(join_replies(&lower).unwrap_err().contains("came after"));
+        let reset = [
+            delta("a", 2, 0, "ab"),
+            Frame {
+                id: Some("1".into()),
+                event: "stream.reset".into(),
+                data: "{}".into(),
+            },
+            delta("a", 2, 0, "abc"),
+        ];
+        assert_eq!(join_replies(&reset).unwrap()[0].text, "abc");
+    }
+
+    #[test]
+    fn text_must_be_complete_in_pieces_over_time_before_the_event() {
+        let step = "{ name: s, run: a, reply: 0, equals: abc, minPieces: 2, spread: 1s, \
+                     before: { event: run.completed, fields: { data.runId: a } } }";
+        let (ab, c) = (delta("a", 1, 0, "ab"), delta("a", 1, 2, "c"));
+        let good = [ab.clone(), c.clone(), ended("a")];
+        assert_eq!(verdict(step, &good), Verdict::Pass);
+        assert!(matches!(verdict(step, &good[..2]), Verdict::Wait(_)));
+        for bad in [
+            // Nothing at all, all at once, late, other text.
+            vec![ended("a")],
+            vec![delta("a", 1, 0, "abc"), ended("a")],
+            vec![ab.clone(), ended("a"), c.clone()],
+            vec![delta("a", 1, 0, "zz")],
+        ] {
+            assert!(matches!(verdict(step, &bad), Verdict::Fail(_)), "{bad:?}");
+        }
+        // Two pieces that arrive together are not live.
+        let t = Instant::now();
+        assert!(matches!(
+            judge(&text_step(step), &good, &[t, t, t]),
+            Verdict::Fail(_)
+        ));
+    }
+
+    #[test]
+    fn starts_with_and_absent() {
+        let f = [delta("a", 1, 0, "hello "), delta("b", 2, 0, "helper")];
+        let starts = "{ name: s, run: a, reply: 0, startsWith: hel }";
+        assert_eq!(verdict(starts, &f), Verdict::Pass);
+        let not = "{ name: s, run: a, reply: 0, startsWith: help }";
+        assert!(matches!(verdict(not, &f), Verdict::Fail(_)));
+        let absent = "{ name: s, absent: [helper] }";
+        assert!(matches!(verdict(absent, &f), Verdict::Fail(_)));
+        assert_eq!(verdict(absent, &f[..1]), Verdict::Pass);
+        // No live text at all proves nothing.
+        assert!(matches!(verdict(absent, &[]), Verdict::Wait(_)));
+        let after = "{ name: s, absent: [zz], before: { event: run.completed } }";
+        assert!(matches!(verdict(after, &f), Verdict::Wait(_)));
+        assert!(matches!(verdict(after, &[ended("a")]), Verdict::Fail(_)));
     }
 
     #[test]

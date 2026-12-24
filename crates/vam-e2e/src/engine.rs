@@ -3305,6 +3305,7 @@ impl Engine {
             Step::WaitRun(w) => self.wait_run(w),
             Step::StreamOpen(x) => self.stream_open(x),
             Step::StreamExpect(x) => self.stream_expect(x),
+            Step::StreamText(x) => self.stream_text(x),
             Step::StreamClose(x) => self.stream_close(x),
             Step::StopBroker(x) => self.stop_broker(x),
             Step::StartBroker(x) => self.start_broker(x),

@@ -1,0 +1,46 @@
+id: a-helper-agents-text-is-not-live
+title: The text of an agent that was handed work is not sent live
+tags: [chat, delegation]
+needs: process
+status: pending
+expectFail: { step: then.1, class: product }
+description: >
+  An assistant hands work to another agent. The member gets the assistant's own text live, and no
+  live piece holds any of the helper's text, although the member's stream carries the helper run's
+  events. Red today: no reply.delta exists.
+given:
+  - { piece: org-member, as: member }
+  - { piece: agent-that-delegates-without-asking, as: boss }
+  - { piece: agent-plain, as: helper }
+when:
+  - stream-open: { name: live, as: member }
+  - chat: { text: "e2e-step:ask Hand the tally to {{name:helper}}. {{name:helper}}", agent: boss, as: member }
+  - expect: { run: succeeded }
+  - wait-run: { agent: helper, label: child }
+  - expect: { run: succeeded }
+then:
+  - stream-expect: { name: live, event: run.completed, fields: { data.runId: "{{run:1}}" } }
+  - stream-text: { name: live, run: "{{run:0}}", reply: 0, equals: "I will pass the walrus tally on.", minPieces: 2, spread: 1s, before: { event: run.completed, fields: { data.runId: "{{run:0}}" } } }
+  - stream-text: { name: live, absent: [helper-marker-ocelot, delegate_run] }
+  - stream-close: { name: live }
+guards:
+  - vam:crates/vam-orchestrator/src/stream.rs
+  - vam:crates/vam-orchestrator/src/thread_recorder.rs
+  - vam:crates/vam-inference/src/broker.rs
+mock:
+  - when: { step: ask, toolName: delegate_run }
+    reply: { text: "Handed over." }
+  - when: { step: ask, stepStart: true }
+    reply:
+      pieces: ["I will pass ", "the walrus tally on."]
+      delayMs: 3000
+      toolCall:
+        name: delegate_run
+        args:
+          agentUrn: "urn:vam:agent:local.vam.dev/e2e/{{last:helper-}}"
+          title: "Tally"
+          message: "e2e-step:child Do the tally. mock-script:a-helper-agents-text-is-not-live"
+  - when: { step: child }
+    reply: { pieces: ["helper-marker-ocelot first half, ", "helper-marker-ocelot second half."], delayMs: 3000 }
+  - when: {}
+    reply: { text: "Noted." }
