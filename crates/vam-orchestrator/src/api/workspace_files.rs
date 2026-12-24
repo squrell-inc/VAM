@@ -11,16 +11,21 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 use vam_spec::v1::VamErrorCode;
 use vam_storage::{
-    list_workspace_files_from_head, put_workspace_file_to_head, read_workspace_file_from_head,
-    Drive9Error, Drive9Layout, DEFAULT_MAX_LIST_FILES, MAX_DOWNLOAD_BYTES,
+    list_workspace_files_from_head, put_workspace_file_checked, read_workspace_file_from_head,
+    Drive9Error, Drive9Layout, PutWorkspaceFile, WorkspaceFileEntry, WorkspaceFilesListing,
+    DEFAULT_MAX_LIST_FILES, MAX_DOWNLOAD_BYTES,
 };
 
 use crate::api::auth::AuthContext;
 use crate::api::error::ApiError;
 use crate::api::{drive9_root, ensure_ready, json_http_response, percent_decode_path, AppState};
+use crate::data_sets::{reading, DataSet, Reason};
 use crate::error::OrchestratorError;
+use crate::workflow::SqliteWorkflowStore;
 
 const SCOPE: &str = "sessions:write";
+/// What a plain file's mode has besides its rights, as in the saved lists.
+const FILE_KIND: u32 = 0o100_000;
 
 /// HTTP body cap for JSON base64 uploads (~32 MiB decoded plus encoding overhead).
 const MAX_UPLOAD_HTTP_BODY_BYTES: usize = ((MAX_DOWNLOAD_BYTES as u128 * 4 / 3) + 8192) as usize;
@@ -109,6 +114,119 @@ fn map_drive9_error(err: Drive9Error) -> ApiError {
     }
 }
 
+impl From<Drive9Error> for ApiError {
+    fn from(err: Drive9Error) -> Self {
+        map_drive9_error(err)
+    }
+}
+
+/// 503: the file belongs to an app whose data can't be read. Never "not found" (DS-R254).
+fn data_unreadable(set: &DataSet, reason: Reason) -> ApiError {
+    ApiError {
+        denials: Vec::new(),
+        status: StatusCode::SERVICE_UNAVAILABLE,
+        code: VamErrorCode::Unavailable,
+        message: format!(
+            "the app data in '{}' can't be read right now ({})",
+            set.folder,
+            reason.as_str()
+        ),
+        retryable: false,
+    }
+}
+
+/// The workspace's committed files, with every app's data as its newest version (DS-R254). An app
+/// whose data can't be read has no files in the list.
+fn list_files(
+    store: &SqliteWorkflowStore,
+    layout: &Drive9Layout,
+    workspace_id: &str,
+    max_files: usize,
+) -> Result<WorkspaceFilesListing, ApiError> {
+    let sets = store.data_sets_in_space(workspace_id)?;
+    let mut listing = list_workspace_files_from_head(layout, workspace_id, usize::MAX)?;
+    listing
+        .files
+        .retain(|file| reading::set_of(&sets, &file.path).is_none());
+    for set in &sets {
+        match reading::newest_files(layout, set) {
+            Ok(files) => listing.files.extend(files.into_iter().filter_map(|file| {
+                let path = format!("{}/{}", set.saved_folder(), file.path);
+                vam_storage::normalize_workspace_file_path(&path).ok()?;
+                Some(WorkspaceFileEntry {
+                    path,
+                    size_bytes: file.size,
+                    mode: FILE_KIND | file.mode,
+                })
+            })),
+            Err(reason) => tracing::warn!(
+                page = %set.id, folder = %set.folder, reason = reason.as_str(),
+                "app data left out of a file list"
+            ),
+        }
+    }
+    listing.files.sort_by(|a, b| a.path.cmp(&b.path));
+    listing.truncated = listing.files.len() > max_files;
+    listing.files.truncate(max_files);
+    Ok(listing)
+}
+
+/// One committed file, from the newest version of the app's data when it lies in a data folder.
+fn read_file(
+    store: &SqliteWorkflowStore,
+    layout: &Drive9Layout,
+    workspace_id: &str,
+    rel_path: &str,
+) -> Result<Vec<u8>, ApiError> {
+    let path = vam_storage::normalize_workspace_file_path(rel_path)?;
+    let sets = store.data_sets_in_space(workspace_id)?;
+    let Some((set, inside)) = reading::set_of(&sets, &path) else {
+        let read =
+            read_workspace_file_from_head(layout, workspace_id, rel_path, MAX_DOWNLOAD_BYTES);
+        return Ok(read?);
+    };
+    match reading::newest_file(layout, set, inside, MAX_DOWNLOAD_BYTES) {
+        Ok(Some(bytes)) => Ok(bytes),
+        Ok(None) => Err(Drive9Error::NotFound(path).into()),
+        Err(Reason::OverBytes) => {
+            let files = reading::newest_files(layout, set).unwrap_or_default();
+            let size = files
+                .iter()
+                .find(|f| f.path == inside)
+                .map_or(0, |f| f.size);
+            Err(Drive9Error::FileTooLarge {
+                size,
+                max: MAX_DOWNLOAD_BYTES,
+            }
+            .into())
+        }
+        Err(reason) => Err(data_unreadable(set, reason)),
+    }
+}
+
+/// Writes an upload, unless its path belongs to an app's data (DS-R255). The register is read
+/// under the lock that a move takes before it changes HEAD, so no upload is taken and lost
+/// (DS-R207).
+fn put_file(
+    store: &SqliteWorkflowStore,
+    layout: &Drive9Layout,
+    workspace_id: &str,
+    rel_path: &str,
+    bytes: &[u8],
+) -> Result<PutWorkspaceFile, ApiError> {
+    put_workspace_file_checked(layout, workspace_id, rel_path, bytes, |path| {
+        let sets = store.data_sets_in_space(workspace_id)?;
+        match reading::set_of(&sets, path) {
+            Some((set, _)) => Err(OrchestratorError::InvalidContract(format!(
+                "'{}' is the data folder of an app, and only the app writes there",
+                set.folder
+            ))
+            .into()),
+            None => Ok(sets.iter().map(DataSet::saved_folder).collect()),
+        }
+    })
+}
+
 /// Echo a caller-supplied full workspace id. A bare name stays the guest suffix
 /// so existing clients that send `assistant` still see `assistant`.
 fn display_workspace_id(guest_workspace_id: &str, resolved: &str) -> String {
@@ -139,8 +257,7 @@ async fn list_workspace_files(
     let workspace_id =
         crate::spaces::space_for_route(&state.store, auth.owner_user_id(), &guest_workspace_id)?;
     let layout = Drive9Layout::new(drive9_root());
-    let listing = list_workspace_files_from_head(&layout, &workspace_id, DEFAULT_MAX_LIST_FILES)
-        .map_err(map_drive9_error)?;
+    let listing = list_files(&state.store, &layout, &workspace_id, DEFAULT_MAX_LIST_FILES)?;
 
     let files = listing
         .files
@@ -179,9 +296,7 @@ async fn download_workspace_file(
     let normalized =
         vam_storage::normalize_workspace_file_path(&rel_path).map_err(map_drive9_error)?;
     let layout = Drive9Layout::new(drive9_root());
-    let bytes =
-        read_workspace_file_from_head(&layout, &workspace_id, &rel_path, MAX_DOWNLOAD_BYTES)
-            .map_err(map_drive9_error)?;
+    let bytes = read_file(&state.store, &layout, &workspace_id, &rel_path)?;
 
     let filename = attachment_basename(&normalized);
     let disposition = format!("attachment; filename=\"{filename}\"");
@@ -255,8 +370,7 @@ async fn put_workspace_file(
 
     let rel_path = percent_decode_path(rest.trim_start_matches('/'));
     let layout = Drive9Layout::new(drive9_root());
-    let put = put_workspace_file_to_head(&layout, &workspace_id, &rel_path, &bytes)
-        .map_err(map_drive9_error)?;
+    let put = put_file(&state.store, &layout, &workspace_id, &rel_path, &bytes)?;
 
     let workspace_id_display = display_workspace_id(&guest_workspace_id, &workspace_id);
     let json = serde_json::to_string(&PutResponse {

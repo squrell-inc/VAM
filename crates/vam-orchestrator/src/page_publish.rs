@@ -35,6 +35,7 @@ use vam_storage::{
 
 use crate::data_sets::moving::{Mover, TurnFiles};
 use crate::data_sets::publishing::TurnData;
+use crate::data_sets::reading;
 use crate::data_sets::starting::report_moves;
 use crate::page_clean::{guarded, CHECK_BUDGET, CHECK_FAILED};
 use crate::pages::{NewVersion, Published, MAX_PAGES_PER_SPACE};
@@ -2017,6 +2018,7 @@ fn head_snapshot(
 /// the file the HEAD's own `page.json` names, kept only when it is a JSON object within lane 4's
 /// cap (DF-R23, DF-R24). `None` when the page file, the snapshot, or a good object is missing.
 fn good_snapshot_at(
+    store: &SqliteWorkflowStore,
     layout: &Drive9Layout,
     space_id: &str,
     head_hash: &str,
@@ -2026,8 +2028,12 @@ fn good_snapshot_at(
     let chunks = ChunkStore::new(layout.clone());
     let manager = ManifestManager::new(layout.clone(), chunks.clone());
     let manifest = manager.get_manifest(space_id, head_hash).ok()?;
+    let sets = store.data_sets_in_space(space_id).ok()?;
     let read = |rel: &str, cap: u64| -> Option<Vec<u8>> {
         let full = format!("workspace/{rel}");
+        if let Some((set, inside)) = reading::set_of(&sets, &full) {
+            return reading::newest_file(layout, set, inside, cap).ok()?;
+        }
         let file = manifest.files.iter().find(|f| f.path == full)?;
         if file.size_bytes > cap {
             return None;
@@ -2043,6 +2049,42 @@ fn good_snapshot_at(
     parsed.is_object().then(|| String::from_utf8(bytes).ok())?
 }
 
+/// The snapshot in the newest version of an app's data, when it is a good one (DS-R253). `Err` when
+/// the app has no data set.
+pub fn data_set_snapshot(
+    store: &SqliteWorkflowStore,
+    layout: &Drive9Layout,
+    page: &crate::pages::PageRow,
+) -> Result<Result<Option<Value>, NoDataSet>, crate::error::OrchestratorError> {
+    let Some(set) = store.data_set_of_page(&page.page_id)? else {
+        return Ok(Err(NoDataSet));
+    };
+    let snapshot = || {
+        let version = store
+            .get_page_version(&page.page_id, page.current_version)
+            .ok()??;
+        let raw = read_app_file(
+            layout,
+            &page.space_id,
+            &version.manifest_hash,
+            crate::app_manifest::MANIFEST_FILE,
+        );
+        let app = crate::app_manifest::validate(&serde_json::from_slice(&raw.ok()??).ok()?).ok()?;
+        let rel = join_path(&root_of(&page.path), app.snapshot.as_deref()?)?;
+        let full = format!("workspace/{rel}");
+        let (set, inside) = reading::set_of(std::slice::from_ref(&set), &full)?;
+        let cap = crate::app_manifest::MAX_SNAPSHOT_BYTES as u64;
+        let bytes = reading::newest_file(layout, set, inside, cap).ok()??;
+        let value: Value = serde_json::from_slice(&bytes).ok()?;
+        value.is_object().then_some(value)
+    };
+    Ok(Ok(snapshot()))
+}
+
+/// The app keeps no data of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NoDataSet;
+
 /// After HEAD moves at a session end: for each app page of the Space, stores the snapshot the new
 /// HEAD holds when it is a good JSON object, else leaves the last good one (DF-R23, DF-R24).
 /// Returns how many pages were updated. A failure is the caller's to log; it never fails an end.
@@ -2055,7 +2097,7 @@ pub fn refresh_app_snapshots(
 ) -> Result<usize, crate::error::OrchestratorError> {
     let mut updated = 0;
     for (page_id, path, _) in store.app_pages_in_space(space_id)? {
-        if let Some(text) = good_snapshot_at(layout, space_id, head_hash, &path) {
+        if let Some(text) = good_snapshot_at(store, layout, space_id, head_hash, &path) {
             if store.set_page_snapshot(&page_id, &text, now_ms)? {
                 updated += 1;
             }

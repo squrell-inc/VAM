@@ -775,6 +775,21 @@ pub(crate) fn record(
         remove_copy();
         return Err(unchecked("the Space's files"));
     }
+    // Today's app data, as ordinary files of the copy (DS-R250).
+    if let Err(reason) = crate::data_sets::copying::put_into_copy(
+        store,
+        layout,
+        &checked.main_space_id,
+        &copy_space_id,
+    ) {
+        tracing::warn!(
+            space = %checked.main_space_id,
+            reason = reason.as_str(),
+            "app data could not be copied for a background job"
+        );
+        remove_copy();
+        return Err(unchecked("the Space's files"));
+    }
 
     let mut caller = checked.caller.clone();
     caller.source = Some(crate::api::run_start::RunSource::Background {
@@ -3265,7 +3280,7 @@ mod tests {
             "a longer conversation",
         );
         write_in(&layout, &space, "workspace/other.txt", "other");
-        let found = compare(&layout, &job).unwrap();
+        let found = compare(&store, &layout, &job).unwrap();
         let by_path: Vec<(&str, &str)> = found
             .changes
             .iter()
@@ -3281,7 +3296,7 @@ mod tests {
         assert!(found.conflicts.is_empty());
         // Main changes a file the job changed: a conflict, not a change.
         write_in(&layout, &space, "workspace/notes.txt", "main notes");
-        let found = compare(&layout, &job).unwrap();
+        let found = compare(&store, &layout, &job).unwrap();
         assert_eq!(found.conflicts, vec!["workspace/notes.txt".to_string()]);
         assert_eq!(found.changes.len(), 1);
         // The base manifest's chunks are still readable while the job is open, though main

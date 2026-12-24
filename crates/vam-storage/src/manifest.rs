@@ -172,6 +172,11 @@ impl ManifestManager {
         }
     }
 
+    /// Where the chunks of its manifests are.
+    pub fn chunk_store(&self) -> &ChunkStore {
+        &self.chunk_store
+    }
+
     /// Builds a manifest from a directory of files.
     pub fn build_from_dir(
         &self,

@@ -334,7 +334,7 @@ fn write(
                 return finish(store, layout, job, intent.files);
             }
         }
-        let found = match compare_at(&manifests, job, head.as_deref()) {
+        let found = match compare_at(store, &manifests, job, head.as_deref()) {
             Ok(found) => found,
             Err(e) => return Outcome::Retry(format!("files not compared: {e}")),
         };
@@ -344,7 +344,7 @@ fn write(
         if found.changes.is_empty() {
             return finish(store, layout, job, 0);
         }
-        let composed = match compose(&manifests, job, head.as_deref(), &found.changes) {
+        let composed = match compose(store, &manifests, job, head.as_deref(), &found.changes) {
             Ok(Ok(composed)) => composed,
             Ok(Err(paths)) => return reopen(store, job, found.changes, paths, Some(CANNOT_WRITE)),
             Err(why) => return Outcome::Retry(why),
@@ -386,6 +386,7 @@ fn write(
 /// it. `Ok(Err(paths))` when the changes cannot be written (the paths to show on the card);
 /// `Err(text)` when a manifest could not be read.
 fn compose(
+    store: &SqliteWorkflowStore,
     manifests: &ManifestManager,
     job: &JobRow,
     head: Option<&str>,
@@ -413,6 +414,12 @@ fn compose(
             let mut manifest =
                 MerkleManifest::new(job.main_space_id.clone(), head.map(str::to_string));
             manifest.files = files;
+            // The main Space's HEAD never gets app data back (DS-R235).
+            let sets = store
+                .data_sets_in_space(&job.main_space_id)
+                .map_err(|e| format!("the register of app data was not read: {e}"))?;
+            let folders: Vec<String> = sets.iter().map(|set| set.saved_folder()).collect();
+            manifest.leave_out(&folders);
             Ok(Ok(manifest))
         }
         Err(ApplyError::Collision(paths)) => Ok(Err(paths)),

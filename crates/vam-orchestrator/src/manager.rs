@@ -738,6 +738,15 @@ fn restore_head_from_snapshot_if_missing_at(
     manifest_manager
         .write_head(workspace_id, &snapshot.drive9_manifest_hash)
         .map_err(|e| OrchestratorError::Core(format!("restore HEAD failed: {}", e)))?;
+    // The snapshot may be older than the move of its apps' data (DS-R235).
+    crate::data_sets::moving::Mover::new(store, &layout)
+        .finish_cuts(workspace_id)
+        .map_err(|reason| {
+            OrchestratorError::Core(format!(
+                "restore HEAD failed: app data not left out: {}",
+                reason.as_str()
+            ))
+        })?;
     eprintln!(
         "[orchestrator] restored workspace '{}' HEAD from snapshot {} (manifest {})",
         workspace_id, snapshot.snapshot_id, snapshot.drive9_manifest_hash

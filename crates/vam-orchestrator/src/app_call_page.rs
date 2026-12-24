@@ -30,7 +30,8 @@ pub const MAX_PAGE_BYTES: usize = 1024 * 1024;
 pub const DRAW_BUDGET: Duration = Duration::from_secs(5);
 
 /// The data a page open uses (AP-R35): while a session is live in the Space, the newest
-/// successful call's `state`; otherwise the kept snapshot, else the workspace HEAD. The page
+/// successful call's `state`; otherwise the newest version of the app's data, the kept snapshot, or
+/// (an app with no data folder) the workspace HEAD. The page
 /// open route and [`attach_page`] both read it here.
 pub(crate) fn open_data(
     store: &SqliteWorkflowStore,
@@ -43,6 +44,14 @@ pub(crate) fn open_data(
     } else {
         None
     };
+    if call_state.is_none() {
+        let layout = crate::manager::drive9_layout();
+        if let Ok(newest) = page_publish::data_set_snapshot(store, &layout, page)? {
+            let kept = || serde_json::from_str(page.snapshot_manifest.as_deref()?).ok();
+            // A bad file or a history that can't be read leaves the last good picture.
+            return Ok(newest.or_else(kept).map_or(AppData::Head, AppData::Stored));
+        }
+    }
     Ok(AppData::pick(
         live,
         call_state,

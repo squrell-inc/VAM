@@ -48,18 +48,19 @@ pub fn put_workspace_file_to_head(
     rel_path: &str,
     bytes: &[u8],
 ) -> Result<PutWorkspaceFile, Drive9Error> {
-    put_workspace_file_checked(layout, workspace_id, rel_path, bytes, |_| Ok(()))
+    put_workspace_file_checked(layout, workspace_id, rel_path, bytes, |_| Ok(Vec::new()))
 }
 
 /// [`put_workspace_file_to_head`] that asks `allowed` about the normalized path once it holds
-/// `HEAD.lock`, and changes nothing when that refuses. A move of app data takes the same lock, so
+/// `HEAD.lock`, and changes nothing when that refuses. It answers
+/// the folders of app data, which no HEAD holds. A move of app data takes the same lock, so
 /// an upload is in the moved data or is refused, never accepted and lost (DS-R207, DS-R255).
 pub fn put_workspace_file_checked<E: From<Drive9Error>>(
     layout: &Drive9Layout,
     workspace_id: &str,
     rel_path: &str,
     bytes: &[u8],
-    allowed: impl FnOnce(&str) -> Result<(), E>,
+    allowed: impl FnOnce(&str) -> Result<Vec<String>, E>,
 ) -> Result<PutWorkspaceFile, E> {
     let path = normalize_workspace_write_path(rel_path)?;
     let size_bytes = bytes.len() as u64;
@@ -75,7 +76,7 @@ pub fn put_workspace_file_checked<E: From<Drive9Error>>(
     let manifest_manager = ManifestManager::new(layout.clone(), chunk_store.clone());
 
     let lock = manifest_manager.lock_head(workspace_id)?;
-    allowed(&path)?;
+    let app_data = allowed(&path)?;
 
     let mut chunk_hashes = Vec::new();
     for chunk in chunk_bytes(bytes) {
@@ -88,6 +89,7 @@ pub fn put_workspace_file_checked<E: From<Drive9Error>>(
         None => MerkleManifest::new(workspace_id.to_string(), None),
     };
     manifest.parent_manifest_hash = previous.clone();
+    manifest.leave_out(&app_data);
 
     let entry = ManifestFile {
         path: path.clone(),
