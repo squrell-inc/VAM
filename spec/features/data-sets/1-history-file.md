@@ -185,7 +185,7 @@ and "its hour" and "its day" count every version of that hour or day, also those
 
 **DS-R22** WHEN the file is still over the caller's size cap after DS-R21 THE SYSTEM SHALL remove the oldest versions one by one until it fits or only the newest two are left, also when they are younger than 24 hours and when those two are over the cap.
 Proves: history_file::tests::over_the_cap_the_oldest_go_first; history_file::tests::the_newest_stays_even_when_it_alone_is_over_the_cap; history_file::tests::the_size_before_a_commit_is_the_size_after_it
-Status: met
+Status: pending (met for one kept version; two from the DS4 build, `history_file::tests::the_size_cap_keeps_the_newest_two`)
 
 **DS-R23** WHEN a history is thinned THE SYSTEM SHALL do all of it or, on an error or a kill, none of it, and leave every kept version with its number and its exact content.
 Proves: history_file::tests::kept_versions_stay_exact_after_thinning; history_file::tests::a_failed_thinning_changes_nothing
