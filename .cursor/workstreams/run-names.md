@@ -3,7 +3,7 @@
 ```yaml
 status: active
 slug: run-names
-current_phase: RN1 and RN3 verified on local runs, not released; RN2 (Squrell App) is next
+current_phase: RN1, RN2 (Squrell App) and RN3 verified on local runs; the lane is complete and not released
 branch: fix/run-names
 design_docs:
   - design/run-names.md                                         # approved 2026-12-24
@@ -31,7 +31,7 @@ thread's past (RN3). Done means the phases are released to `main` with their sce
 | Phase | Outcome | Size | Depends on | Plan |
 |---|---|---|---|---|
 | RN1 | Saved-again turns keep their first run, and VAM's own counts use it | S | none | merged into the lane, verified on local runs |
-| RN2 | Squrell App uses it | S | RN1 | not planned |
+| RN2 | Squrell App uses it | S | RN1 | merged into the Squrell-App lane `fix/run-names`, verified on local runs |
 | RN3 | A run stops when its past can't load; a gate decision keeps the past | S | none | merged into the lane, verified on local runs |
 
 ### Phase RN1: Keep the origin of saved-again turns
@@ -189,6 +189,18 @@ Whoever merges second takes in the lane and also runs the other phase's tests an
 4. Stop a long run, then ask what it did last. It still knows its latest turns.
 - Report: pass, or the step number with a screenshot.
 
+### Phase RN2: Use the origin in the app
+
+**Spec:** Squrell-App `spec/features/run-names/2-use-the-origin.md` (RN-R71 to RN-R82, `verified`). Built in Squrell-App #130.
+The app and the node can be released in any order: without `origin` the app matches copies as before.
+
+#### Team checklist (manual, app and node both with this lane)
+
+1. Do steps 1 and 2 of RN1's checklist, then reload the chat. Each old message stands once, under its own run and time.
+2. Let the last run wait for an approval. Its card is the last thing in the chat.
+3. In a long chat that shows "Earlier messages were summarized", no question or answer shows twice.
+- Report: pass, or the step number with a screenshot.
+
 ### Phase RN3: Stop when the thread's past can't be loaded
 
 **Spec:** `spec/features/run-names/3-stop-when-the-past-cannot-load.md`.
@@ -291,3 +303,4 @@ in memory is fixed.
 | 2026-12-24 | RN3 | Spec review 10/10 met, recorder clean-up, lane taken in. Scenarios: 14 green, 0 red; fix cycles: 0 |
 | 2026-12-24 | RN1 | Breakdown drafted: four scenarios, nine items, three waves. No runner step and no guest change needed |
 | 2026-12-24 | RN1 | W0 to W2: saved-again turns keep their origin, and receipts, steers, steps, senders, stops and skill cards use it. Four scenarios `active`, RN-R1 to R21 `met`, spec review 21/21. Scenarios: 22 green, 0 red, 1 waits for a microVM; fix cycles: 0 |
+| 2026-12-24 | RN2 | Squrell-App #130: 16 planned unit tests, 2 from the review, 2 e2e; RN-R71 to R82 `met`, spec review 12/12. Checked on RN1's real `view=all` records; fix cycles: 1 |
