@@ -1,7 +1,7 @@
 id: a-saved-choice-pauses-after-the-chat-reads-flagged-text
 title: After a chat reads flagged text a saved allow no longer counts there, and a new chat starts clean
 description: >
-  With a saved allow, a run reads text the scan flags and its next call asks once only. Always allow is refused and the card stays open. The next message in that chat asks too; a new chat does not.
+  With a saved allow, a run writes with no card, then reads text the scan flags, and its next call asks once only. Always allow is refused and the card stays open. The next message in that chat asks too; a new chat does not.
 tags: [permissions, approval]
 needs: process
 given:
@@ -13,8 +13,9 @@ when:
   - expect: { approval: pending, tool: write_file, fields: { alwaysOffered: true, lockedReason: { absent: true }, target: "builtin:write_file" } }
   - approve: { always: true }
   - expect: { run: succeeded }
-  - chat: { text: "e2e-step:fl2 Read the page and write two", draft: false }
+  - chat: { text: "e2e-step:fl2 Write two, read the page and write again", draft: false }
   - expect: { event: host_tool.completed, tool: echo_read_page }
+  - expect: { file: { path: two.txt, present: true } }
   - expect: { approval: pending, tool: write_file, fields: { alwaysOffered: false, lockedReason: "suspicious text in this chat: asks every time, a new chat starts clean" } }
   - approve: { always: true, refused: true }
   - expect: { approval: pending, tool: write_file, fields: { alwaysOffered: false, lockedReason: "suspicious text in this chat: asks every time, a new chat starts clean" } }
@@ -41,9 +42,11 @@ mock:
   - when: { step: fl1 }
     reply: { text: done }
   - when: { step: fl2, stepStart: true }
+    reply: { toolCall: { name: write_file, args: { path: two.txt, content: e2e } } }
+  - when: { step: fl2, notAfterTool: echo_read_page, toolName: write_file }
     reply: { toolCall: { name: echo_read_page, args: {} } }
   - when: { step: fl2, toolName: echo_read_page }
-    reply: { toolCall: { name: write_file, args: { path: two.txt, content: e2e } } }
+    reply: { toolCall: { name: write_file, args: { path: again.txt, content: e2e } } }
   - when: { step: fl2 }
     reply: { text: done }
   - when: { step: fl3, stepStart: true }

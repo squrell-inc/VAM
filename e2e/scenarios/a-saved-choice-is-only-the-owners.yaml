@@ -20,6 +20,7 @@ when:
   - identity-request: { as: admin, credential: key, method: post, path: "/v1/approvals/{{card}}/decide", status: 404, body: { requestId: { urn: "{{card}}" }, decision: HITL_DECISION_APPROVED, remember: REMEMBER_ALWAYS_ALLOW } }
   - identity-request: { as: shared-app, credential: app-key, method: post, path: "/v1/approvals/{{card}}/decide", status: 403, body: { requestId: { urn: "{{card}}" }, decision: HITL_DECISION_APPROVED, remember: REMEMBER_ALWAYS_ALLOW } }
   - expect: { approval: pending, tool: write_file, fields: { alwaysOffered: true, lockedReason: { absent: true }, target: "builtin:write_file" } }
+  - identity-request: { as: member, credential: key, path: "/v1/agents/{{urn:agent-with-guarded-write}}/permissions/effective?version=1.0.0", status: 200, fields: { savedChoices: [] } }
   - approve: { always: true, as: member }
   - expect: { run: succeeded }
   - identity-request: { as: member, credential: key, path: "/v1/agents/{{urn:agent-with-guarded-write}}/permissions/effective?version=1.0.0", status: 200, remember: { field: savedChoices.0.choiceId, as: choice } }
@@ -29,6 +30,7 @@ then:
   - identity-request: { as: other, credential: key, method: delete, path: "/v1/agents/{{urn:agent-with-guarded-write}}/permissions/choices/{{choice}}", status: 404 }
   - identity-request: { as: admin, credential: key, method: delete, path: "/v1/agents/{{urn:agent-with-guarded-write}}/permissions/choices/{{choice}}", status: 404 }
   - identity-request: { as: shared-app, credential: app-key, method: delete, path: "/v1/agents/{{urn:agent-with-guarded-write}}/permissions/choices/{{choice}}", status: 403 }
+  - identity-request: { as: member, credential: key, method: delete, path: "/v1/agents/{{urn:agent-plain}}/permissions/choices/{{choice}}", status: 404 }
   - identity-request: { as: member, credential: key, path: "/v1/agents/{{urn:agent-with-guarded-write}}/permissions/effective?version=1.0.0", status: 200, fields: { savedChoices.0.choiceId: "{{choice}}", savedChoices.0.decision: allow } }
 guards:
   - vam:crates/vam-orchestrator/src/api/decide.rs

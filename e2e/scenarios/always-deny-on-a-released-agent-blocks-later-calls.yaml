@@ -19,7 +19,7 @@ then:
   - expect: { run: succeeded }
   - expect: { file: { path: two.txt, absent: true } }
   - expect: { thread: { role: tool, contains: "The person chose Always deny for this tool in this workspace. They can reset it in the agent's Permissions." } }
-  - expect: { receipt: { fields: { receipt.toolCalls.lines.0.decidedBy: saved_choice } } }
+  - expect: { receipt: { fields: { receipt.toolCalls.lines.0.decidedBy: saved_choice }, lacks: "rejected-" } }
 guards:
   - vam:crates/vam-orchestrator/src/session_targets.rs
   - vam:crates/vam-orchestrator/src/security.rs
