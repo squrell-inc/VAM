@@ -183,7 +183,7 @@ Status: met
 Hours and days are clock hours and days in UTC. "Last" and "newest" mean the highest number, never the latest time,
 and "its hour" and "its day" count every version of that hour or day, also those in a younger row of the table.
 
-**DS-R22** WHEN the file is still over the caller's size cap after DS-R21 THE SYSTEM SHALL remove the oldest versions one by one until it fits or only the newest is left, also when they are younger than 24 hours.
+**DS-R22** WHEN the file is still over the caller's size cap after DS-R21 THE SYSTEM SHALL remove the oldest versions one by one until it fits or only the newest two are left, also when they are younger than 24 hours and when those two are over the cap.
 Proves: history_file::tests::over_the_cap_the_oldest_go_first; history_file::tests::the_newest_stays_even_when_it_alone_is_over_the_cap; history_file::tests::the_size_before_a_commit_is_the_size_after_it
 Status: met
 
@@ -240,3 +240,4 @@ A sixth cause, "new app"; a missing data folder refuses the save; the size cap m
 |---|---|---|---|---|---|
 | 2026-12-24 | DS-R24 | A | the coordinator, 2026-12-24 20:22Z | #524 | No change to the requirement. How it is met: 512-byte pages, the columns `lead` and `pad` in `block`, and small rows written anew by a thinning, because `secure_delete=ON` leaves stale copies of moved rows. Two proofs added (DS-R22, DS-R24). |
 | 2026-12-24 | DS-R2 | B | the coordinator, 2026-12-24 20:22Z, under Roshan's delegation of 19:31Z | #524 | "Leave no file" gets two exceptions that no code can rule out. A kill just after the finished file got its name leaves a complete, sound version 1 that was never reported, as DS-R26 allows for a save. A disk that fails the last sync and then also the removal can leave that same file. In both cases the next create answers `AlreadyExists`. |
+| 2026-12-24 | DS-R22 | B | chosen by the coordinator, 2026-12-24 20:36Z, under Roshan's delegation of 19:31Z | the DS4 build | The size cap keeps the newest two versions, before only the newest, so one huge bad save can't remove the last good one. The code of #524 still keeps one; the change and its test are in the DS4 build. |

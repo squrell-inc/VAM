@@ -165,8 +165,8 @@ Status: pending
 Proves: cleanup::tests::the_limit_setting_and_its_default
 Status: pending
 
-**DS-R416** WHEN a saved version leaves a history over the limit THE SYSTEM SHALL soon after, without waiting for the next pass, remove the oldest versions (DS-R22) until it is at most 80% of the limit. If 80% can't be reached, it SHALL stop as soon as the history fits the limit, or, as DS-R22 says, only the newest is left. The clock guard doesn't apply here, because only size counts.
-Proves: cleanup::tests::over_the_limit_the_oldest_go_the_same_hour; cleanup::tests::a_big_newest_version_doesnt_cost_more_than_the_limit_asks; cleanup::tests::trimming_by_size_never_removes_by_age
+**DS-R416** WHEN a saved version leaves a history over the limit THE SYSTEM SHALL soon after, without waiting for the next pass, remove the oldest versions (DS-R22) until it is at most 80% of the limit. If 80% can't be reached, it SHALL stop as soon as the history fits the limit, or, as DS-R22 says, only the newest two are left, even if those are over the limit. The clock guard doesn't apply here, because only size counts.
+Proves: cleanup::tests::over_the_limit_the_oldest_go_the_same_hour; cleanup::tests::a_big_newest_version_doesnt_cost_more_than_the_limit_asks; cleanup::tests::one_huge_bad_save_never_removes_the_version_before_it; cleanup::tests::trimming_by_size_never_removes_by_age
 Status: pending
 
 ### Old copies
@@ -312,7 +312,7 @@ Status: pending
 ## Added to DS1's library
 
 Thinning takes, beside the time and the size limit, the list of versions it may remove by age. A version that isn't on it, or was saved since the list was made, is kept.
-The size limit (DS-R22) ignores the list. DS-R21 and its tests stay as they are. One unit test, and a row in DS1's Spec changes.
+The size limit (DS-R22) ignores the list, and now keeps the newest two versions, where the code of #524 keeps one: change it, and add `history_file::tests::the_size_cap_keeps_the_newest_two` (storage). DS-R21 and its tests stay as they are. One unit test for the list, and a row in DS1's Spec changes.
 
 ## Tests to add
 
@@ -356,7 +356,7 @@ Docs in the same phase: `storage/turn-commits.md` (30 days for `kept/`), `teleme
 ## Beyond the design
 
 1. The clock guard (DS-R400 to R405). The coordinator asked for it. While a computer is off, nothing gets older. After a day with a restart or a clock jump, that day's versions are not thinned to one an hour or a day; they stay whole for 30 days, so a computer that restarts daily keeps more.
-2. The size limit also acts between two passes, and trims to 80% (DS-R416).
+2. The size limit also acts between two passes, and trims to 80% (DS-R416). It always keeps the newest two versions, also over the limit (DS-R22).
 3. A program gets new answer fields: `emptied` and `appsKept` on delete, `emptied` and `emptiedSpaceIds` on reap.
 4. The option `appData` in the CLI and the SDK (DS-R441).
 5. An emptied workspace gets the files of the published version of its apps. Changes an agent made but never published go.
@@ -381,3 +381,4 @@ Docs in the same phase: `storage/turn-commits.md` (30 days for `kept/`), `teleme
 |---|---|---|---|---|---|
 | 2026-12-24 | DS-R433, DS-R444 to R446 | approved with the spec | the coordinator, 20:24Z and 20:29Z, for Roshan | none | Found in review: a workspace that is being removed is closed, a stuck removal gives a notice, `keep` never carries out a delete |
 | 2026-12-24 | DS-R403, R413, R416, R417, R419, R418, R431 | after approval, as the coordinator asked at 20:29Z | the coordinator, for Roshan | none | Last check for wrongful loss: 9 rare cases closed |
+| 2026-12-24 | DS-R416 | B | chosen by the coordinator, 20:36Z, under Roshan's delegation | none | The size limit keeps the newest two versions, as DS-R22 now says |

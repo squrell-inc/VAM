@@ -142,7 +142,7 @@ The scope planned one more route for "look at one". The existing page route does
 
 **Notice:** `app_data.not_saved`, to the owner, once a day per app at most.
 
-**Node setting:** `VAMD_APP_DATA_HISTORY_MAX_BYTES`, 2 GB per app. Over it, the oldest versions go first, never the newest one.
+**Node setting:** `VAMD_APP_DATA_HISTORY_MAX_BYTES`, 2 GB per app. Over it, the oldest versions go first, never the newest two (chosen by the coordinator for Roshan, 2026-12-24).
 
 **In Squrell App:**
 
