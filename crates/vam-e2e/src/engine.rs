@@ -1136,9 +1136,31 @@ impl Engine {
         }
     }
 
+    /// Where a `process-guest` node looks for the test-only load failure
+    /// (`vam-orchestrator`, `stage_context`).
+    fn thread_context_marker(&self) -> Option<std::path::PathBuf> {
+        self.vamd
+            .state_dir()
+            .map(|d| d.join("drive9").join(".e2e-fail-thread-context"))
+    }
+
+    fn thread_context(&mut self, fail: bool) -> Result<(), Fail> {
+        let env = |e: String| Fail::new(Class::Env, "the node's thread-context marker", e);
+        let path = self
+            .thread_context_marker()
+            .ok_or_else(|| env("the runner does not own the node's state dir".into()))?;
+        set_marker(&path, fail).map_err(|e| env(format!("{}: {e}", path.display())))
+    }
+
     /// Cancels the scenario's runs and ends their sessions. Catalog entries stay: their names are
     /// run-unique and the vamd is throwaway.
     fn cleanup_inner(&mut self) {
+        // First: the node is shared, so the next scenario must load its threads again.
+        if let Some(path) = self.thread_context_marker() {
+            if let Err(e) = set_marker(&path, false) {
+                eprintln!("vam-e2e: cleanup: {} stays: {e}", path.display());
+            }
+        }
         let runs = self.ctx.runs.clone();
         self.revoke_app_keys();
         self.stop_brokers();
@@ -3129,7 +3151,13 @@ impl Engine {
         };
         let budget = self.cfg.step_budget;
         let mut seen = String::from("(not read)");
+        let absent = matches!(&read, ThreadRead::Records(t) if t.absent == Some(true));
         let r = self.wait_for(budget, Some(idx), |en| {
+            // Records can still be written while the run lives: judge an absence after it.
+            if absent && !is_terminal(&en.ctx.runs[idx].state) {
+                seen = format!("the run is {}", en.ctx.runs[idx].state);
+                return Ok(Probe::Pending);
+            }
             let key = en.run_key(idx);
             let r = en.api.get_as(key.as_deref(), &path).map_err(conn)?;
             if !r.ok() {
@@ -3150,6 +3178,10 @@ impl Engine {
             };
             Ok(match verdict {
                 Ok(_) => Probe::Met,
+                Err(why) if absent => {
+                    seen = why.clone();
+                    Probe::Impossible(why)
+                }
                 Err(why) => {
                     seen = why;
                     Probe::Pending
@@ -3278,6 +3310,7 @@ impl Engine {
                 Ok(())
             }
             Step::Expect(e) => self.expect(e),
+            Step::ThreadContext(c) => self.thread_context(c.fail),
             Step::VerifyReceipt(v) => self.verify_receipt(v),
             Step::Send(m) => self.send(m, &s.id),
             Step::Stop(x) => self.stop(x),
@@ -3411,6 +3444,20 @@ fn part_text(part: &Value, out: &mut String) {
     }
 }
 
+/// Creates (`true`) or removes (`false`) a marker file; a missing one is already removed.
+fn set_marker(path: &std::path::Path, on: bool) -> std::io::Result<()> {
+    if on {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        return std::fs::write(path, b"");
+    }
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
 enum ThreadRead<'a> {
     Records(&'a crate::scenario::ThreadRecordsExpect),
     Info(&'a crate::scenario::ThreadInfoExpect),
@@ -3441,8 +3488,17 @@ pub fn thread_records_verdict(
                 text.contains(want) && t.and.as_deref().is_none_or(|b| text.contains(b))
             })
         })
-        .filter(|r| t.any != Some(true) || field_problems(r, &t.fields).is_empty())
+        .filter(|r| {
+            (t.any != Some(true) && t.absent != Some(true))
+                || field_problems(r, &t.fields).is_empty()
+        })
         .collect();
+    if t.absent == Some(true) {
+        return match picked.len() {
+            0 => Ok(0),
+            n => Err(format!("{n} matching records (want none)")),
+        };
+    }
     if t.max.is_some_and(|m| picked.len() > m) {
         return Err(format!(
             "{} matching records (want at most {})",
@@ -4940,6 +4996,30 @@ mod tests {
         assert!(!field_matches(&body, "alwaysOffered", &want("false")));
         assert!(field_matches(&body, "alwaysOffered", &want("true")));
         assert!(!field_matches(&body, "missing", &want("x")));
+    }
+
+    #[test]
+    fn absent_records_hold_only_when_nothing_matches() {
+        let body = serde_json::json!({ "records": [{ "kind": "rollback", "reason": "a" }] });
+        let t =
+            |y: &str| -> crate::scenario::ThreadRecordsExpect { serde_yaml::from_str(y).unwrap() };
+        let none = t("{ kind: compaction, absent: true }");
+        assert_eq!(super::thread_records_verdict(&body, &none), Ok(0));
+        let other = t("{ kind: rollback, absent: true, fields: { reason: b } }");
+        assert_eq!(super::thread_records_verdict(&body, &other), Ok(0));
+        let hit = t("{ kind: rollback, absent: true }");
+        assert!(super::thread_records_verdict(&body, &hit).is_err());
+    }
+
+    #[test]
+    fn a_marker_is_set_and_removed_twice() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sub").join("marker");
+        super::set_marker(&path, true).unwrap();
+        assert!(path.exists());
+        super::set_marker(&path, false).unwrap();
+        super::set_marker(&path, false).unwrap();
+        assert!(!path.exists());
     }
 
     #[test]

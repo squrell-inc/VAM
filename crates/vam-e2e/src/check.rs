@@ -829,6 +829,13 @@ fn check_scenario(
                     }
                 }
                 if let Some(t) = &e.thread_records {
+                    if t.absent == Some(true) && (t.min.is_some() || t.max.is_some()) {
+                        errors.push(CheckError::new(
+                            p,
+                            "expect",
+                            format!("{pos}: thread-records `absent` takes no `min` or `max`"),
+                        ));
+                    }
                     if t.min == Some(0) {
                         errors.push(CheckError::new(
                             p,
@@ -836,7 +843,7 @@ fn check_scenario(
                             format!("{pos}: thread-records `min` must be at least 1"),
                         ));
                     }
-                    if t.fields.is_empty() {
+                    if t.fields.is_empty() && t.absent != Some(true) {
                         errors.push(CheckError::new(
                             p,
                             "expect",
@@ -1710,6 +1717,7 @@ fn check_scenario(
                     ));
                 }
             }
+            Step::ThreadContext(_) => {}
             Step::Sleep(w) => {
                 if w.secs == 0 || w.secs > 60 {
                     errors.push(CheckError::new(
