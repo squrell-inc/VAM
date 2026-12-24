@@ -4,7 +4,7 @@ code: AR
 lane: fix/app-repairs
 phase: AR1
 title: App repairs
-status: approved
+status: verified
 approved_by: Roshan (decision card, "Approve with the field")
 approved_at: 2026-12-24T09:45Z
 scope: "The next level for apps, Part 0 Repairs (direction A and the parts approved by Roshan 2026-12-24); no design page, the scope is the source"
@@ -65,15 +65,15 @@ None new. Only the 503 body of `GET /v1/pages/{id}` changes.
 
 **AR-R1** WHEN the owner presses Share on an app that is not a template THE SYSTEM SHALL open the Share window with only its title, Close and this text: "Apps can't be shared with people yet. To let people in your org make their own empty copy, use "Share as template"." It SHALL show no audience choice, people picker, Save, Copy link or "Who opened it", and send no audience request (no GET, no PUT).
 Proves: an-app-cannot-be-shared-with-people-yet
-Status: pending
+Status: met
 
 **AR-R2** WHEN the app is already a template (`templateScope` `org`, the toolbar shows "Stop sharing") THE SYSTEM SHALL show this text instead: "Apps can't be shared with people yet. People in your org can already make their own empty copy of this app. To end that, use "Stop sharing"."
 Proves: Unproven (unit test: Squrell-App share window for a template app)
-Status: pending
+Status: met
 
 **AR-R3** WHEN the page is a document, deck or card THE SYSTEM SHALL keep the Share window as it is. The audience route does not change: an audience already stored on an app stays stored and still gives nobody access.
 Proves: the-owner-shares-a-page-from-the-share-dialog (existing); Unproven (unit test: vam-orchestrator an app with a stored audience still reads as missing)
-Status: pending
+Status: met
 
 ### The reason, from the node
 
@@ -110,15 +110,15 @@ Status: met
 
 **AR-R10** WHEN the first load of a page fails with a `reason` THE SYSTEM SHALL show, in the page's place, "This page could not be opened." and the reason under it, as plain text with its line breaks and never as HTML. It stays until a later load answers or the person leaves; a later failure is shown by this rule or AR-R11. No toast is shown as well.
 Proves: a-page-that-cannot-open-shows-the-reason (the reason holds `<b>` and shows it as typed)
-Status: pending
+Status: met
 
 **AR-R11** WHEN there is no usable `reason` (older node, viewer, another error, an empty value or not a string) THE SYSTEM SHALL show what it shows today. A later load that fails keeps the page on screen (PG-R40). Pin tiles and chat cards keep "This card could not be read"; opening one shows the reason.
 Proves: Unproven (unit test: Squrell-App page view without a reason, and a failed second load)
-Status: pending
+Status: met
 
 **AR-R12** WHEN the same 503 with a `reason` reaches the desktop app THE SYSTEM SHALL show the same text as on web, not "Cannot reach the node" with raw JSON. The desktop's `unreachable` error gains an optional `reason`, set only from a 503 body (`src-tauri/src/error.rs`, `vamd.rs`), and the page view reads it. A 503 without a `reason`, and every other error, stay as they are.
 Proves: Unproven (unit tests: Squrell-App vamd.rs a 503 keeps its reason; page view shows it from a desktop error)
-Status: pending
+Status: met
 
 ### Agent guide
 
@@ -171,9 +171,9 @@ not silently open the app: the owner has to choose people again.
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
-| 2026-12-24 | SL-R32, SL-R33 (share-links) | B | Roshan 2026-12-24 09:45Z | | For an app the Share window says apps cannot be shared yet (AR-R1, AR-R2). Same row to add in the share-links spec. |
-| 2026-12-24 | PG-R23, PG-R46, PG-R47 (artifacts-dashboard) | B | Roshan 2026-12-24 09:45Z | | The owner's 503 on `GET /v1/pages/{id}` gains the optional `reason` (AR-R4 to AR-R8). Same row to add there. |
-| 2026-12-24 | HP-R6 (harness-pages) | A | Roshan 2026-12-24 09:45Z | | The example gains a `schema`, and the guide gains `effects` (AR-R13 to AR-R15). Same row to add there. |
+| 2026-12-24 | SL-R32, SL-R33 (share-links) | B | Roshan 2026-12-24 09:45Z | Squrell-App #131 | For an app the Share window says apps cannot be shared yet (AR-R1, AR-R2). Same row to add in the share-links spec. |
+| 2026-12-24 | PG-R23, PG-R46, PG-R47 (artifacts-dashboard) | B | Roshan 2026-12-24 09:45Z | #519 | The owner's 503 on `GET /v1/pages/{id}` gains the optional `reason` (AR-R4 to AR-R8). Same row to add there. |
+| 2026-12-24 | HP-R6 (harness-pages) | A | Roshan 2026-12-24 09:45Z | #519 | The example gains a `schema`, and the guide gains `effects` (AR-R13 to AR-R15). Same row to add there. |
 
 ## Questions to the owner
 

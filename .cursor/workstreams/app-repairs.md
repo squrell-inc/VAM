@@ -53,20 +53,20 @@ scenarios, red for the right reason.
   sentence. Keep it at or under 7,300 bytes: `fix/chat-order` adds about 850. (AR-R13, AR-R14, AR-R15)
 - [x] `AR-1.6` unit test: an app with a stored audience still reads as missing. (AR-R3)
 - [x] `AR-1.7` the same spec-change rows in the share-links, artifacts-dashboard and harness-pages specs.
-- [ ] `AR-2.1` the two Playwright tests, red first. (AR-R1, AR-R10)
-- [ ] `AR-2.2` `ShareDialog.tsx` / `PageView.tsx`: the app text and the template text, no audience request.
+- [x] `AR-2.1` the two Playwright tests, red first. (AR-R1, AR-R10)
+- [x] `AR-2.2` `ShareDialog.tsx` / `PageView.tsx`: the app text and the template text, no audience request.
   (AR-R1, AR-R2, AR-R3)
-- [ ] `AR-2.3` `usePageContent.ts`, `PageView.tsx`: read `reason` from the web error body and from
+- [x] `AR-2.3` `usePageContent.ts`, `PageView.tsx`: read `reason` from the web error body and from
   `connectError.reason`, show it in place, keep it while a new load runs, no toast. (AR-R10, AR-R11)
-- [ ] `AR-2.4` `src-tauri/src/error.rs`, `vamd.rs`, `src/types/vam.ts`: optional `reason` on `unreachable`,
+- [x] `AR-2.4` `src-tauri/src/error.rs`, `vamd.rs`, `src/types/vam.ts`: optional `reason` on `unreachable`,
   set only from a 503 body. (AR-R12)
 
 **Waves**
 
 | Wave | Items | Turns green | Repo | Model | Depends on | Status | PR |
 |---|---|---|---|---|---|---|---|
-| 1 | AR-1.1 to AR-1.7 | `an-app-page-that-cannot-open-tells-its-owner-why` | VAM | Sonnet medium (contract change; decides what is safe to show) | none | [ ] | |
-| 2 | AR-2.1 to AR-2.4 | the two Squrell-App scenarios | Squrell-App | Sonnet low | none | [ ] | |
+| 1 | AR-1.1 to AR-1.7 | `an-app-page-that-cannot-open-tells-its-owner-why` | VAM | Sonnet medium (contract change; decides what is safe to show) | none | [x] | #519 (a4cbb49) |
+| 2 | AR-2.1 to AR-2.4 | the two Squrell-App scenarios | Squrell-App | Sonnet low | none | [x] | Squrell-App #131 (fef5776) |
 
 CI: none on lanes. Each wave runs its tests itself. One Sonnet medium read-only reviewer per pull request.
 
@@ -74,7 +74,8 @@ CI: none on lanes. Each wave runs its tests itself. One Sonnet medium read-only 
 
 | Date | Work | Scenarios | Fix cycles |
 |---|---|---|---|
-| 2026-12-24 | Wave 1 (AR-1.1 to AR-1.7) built on the thread branch, PR not opened yet | 1 new green; 52 of 52 page, app and share scenarios green | 0 |
+| 2026-12-24 | Wave 1 (AR-1.1 to AR-1.7) merged (#519) | 1 new green; 52 of 52 page, app and share scenarios green | 0 |
+| 2026-12-24 | Wave 2 (AR-2.1 to AR-2.4) merged (Squrell-App #131); spec review: 15 of 15 met; phase verified | 2 new green; 30 of 30 mocked page, app, share and dashboard tests green | 0 |
 
 **Checked at breakdown:** the to-do example with a schema passes the Blocks check and draws for the starting
 data, `{}`, data with no `todos` and a row with only an `id`; without a schema it fails with `bad_path`.
@@ -82,3 +83,19 @@ data, `{}`, data with no `todos` and a row with only an `id`; without a schema i
 **Questions**
 
 - Answered 2026-12-24: an app snapshot over the size limit stays empty data, as today.
+
+**Not run on the lane (CI does on the release PR):** the full workspace suite, the microVM lane, Mobile Web and
+the other Playwright specs. No real desktop app or node was tried.
+
+**At release:** `fix/chat-order` edits `apps.md`, `pages_skill.rs`, `page_publish.rs` and `app_manifest.rs` too.
+Keep both sides, and check `apps.md` is at or under 8 KiB (6,103 bytes here).
+
+**Team checklist (Phase AR1)**
+
+Setup: the app needs only an app release. The reason and the guide need a VAM release and a node update.
+
+1. Open an app you own and press Share. **See:** apps can't be shared with people yet, and no people or link.
+2. Share the app as a template, press Share again. **See:** the text points to "Stop sharing".
+3. Press Share on a document. **See:** today's window with people and Copy link.
+4. Open a page that cannot be drawn, on web and desktop. **See:** "This page could not be opened." and why.
+5. Ask an agent for a new app. **See:** its `page.json` has a `schema`.
