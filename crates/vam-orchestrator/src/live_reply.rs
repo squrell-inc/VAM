@@ -176,6 +176,13 @@ impl LiveReply {
         if !self.append(&clear) {
             *slot = None;
         }
+        drop(slot);
+        // Dropped while this held the lock: the held text goes now.
+        if self.state() == ReplyState::Dropped {
+            if let Ok(mut work) = self.work.try_lock() {
+                *work = None;
+            }
+        }
     }
 
     /// The reply is complete: its live text gets all that is left. `calls_read_from_text`
@@ -213,7 +220,7 @@ impl LiveReply {
             shown.text = String::new();
         }
         self.close_incoming();
-        // When masking holds it, it sees the state at its next append and lets it go.
+        // When masking holds it, `advance` lets it go.
         if let Ok(mut work) = self.work.try_lock() {
             *work = None;
         }

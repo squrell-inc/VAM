@@ -230,6 +230,76 @@ fn json_is_held_only_when_it_starts_like_a_call() {
     }
 }
 
+/// A brace in prose, or JSON that breaks off, hides no call from the gate: the parser looks
+/// past it too.
+#[test]
+fn a_call_after_broken_json_stays_hidden() {
+    let call = r#"{"name": "write_file", "arguments": {"path": "a.txt", "content": "x"}}"#;
+    for before in [
+        "It starts with `{\"`. Now: ",
+        "Shape: {\"total\": 1, ...\nNow: ",
+        "{\"note\": \"x\", ",
+        "println!(\"{\"); then ",
+        "Use `echo '{\"a\":'` first.\n",
+        "{\"a\": [1, 2} ",
+        "{\"a\": tru ",
+        "{\"name\" is the first key. ",
+    ] {
+        let (open, done) = written_as_logged(&format!("{before}{call} after"));
+        // At most the brace of the call shows, when a quote before it was still open.
+        assert_eq!(open.trim_end_matches('{'), before, "{before}");
+        assert_eq!(done, open, "{before}");
+    }
+    // No JSON goes on over "\nN", so whatever comes before it, the call is outermost there.
+    let parts = [
+        "{",
+        "}",
+        "{\"",
+        "\"",
+        "[",
+        "]",
+        ":",
+        ",",
+        "\\",
+        " ",
+        "1",
+        "true",
+        "a",
+        "\"name\"",
+        "{\"a\":",
+        "{\"name\":",
+        "{\"id\": 1}",
+        "\n",
+        "\u{e9}",
+    ];
+    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+    for _ in 0..20_000 {
+        let mut raw = String::new();
+        for _ in 0..12 {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            raw.push_str(parts[(seed % parts.len() as u64) as usize]);
+        }
+        raw.push_str("\nNow: ");
+        raw.push_str(call);
+        raw.push_str(" after");
+        let (open, done) = written_as_logged(&raw);
+        assert!(!open.contains(call), "{raw:?} shows {open:?}");
+        if vam_spec::text_tool_calls::extract_tool_calls_from_text(&raw).is_empty() {
+            assert_eq!(done, raw);
+        }
+    }
+    // Deep nesting that ends in prose is read again and again, but not for long.
+    let started = std::time::Instant::now();
+    let deep = format!("{} oops", "{\"a\":".repeat(40_000));
+    let reply = reply_with(&[]);
+    reply.push(&deep);
+    reply.finish(false);
+    assert_eq!(text_of(&reply), deep);
+    assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+}
+
 #[test]
 fn held_json_that_is_no_call_is_sent_in_place() {
     // Complete and not a call: shown at once, also a `cmd` that is no list.
@@ -248,6 +318,10 @@ fn held_json_that_is_no_call_is_sent_in_place() {
     let raw = r#"Calling {"name": "write_file", "arguments": {"path": "a"#;
     let (open, done) = written_as_logged(raw);
     assert_eq!(open, "Calling ");
+    assert_eq!(done, raw);
+    // Cut off after a call whose name came late, and so was shown.
+    let raw = r#"{"id": 1, "name": "w"} and {"name": "cut"#;
+    let (_, done) = written_as_logged(raw);
     assert_eq!(done, raw);
     // Beside a native call the log reads nothing from the text: all of it, in order.
     let raw = r#"First {"name": "write_file"} then {"total": 2} and more."#;

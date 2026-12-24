@@ -1,7 +1,9 @@
 //! Which part of a reply may be shown while it is written: JSON that may be a tool call written
 //! as text waits.
 //!
-//! Only outermost objects are judged: `{`, optional whitespace, `"`. Any other brace is prose.
+//! Only outermost objects are judged: `{`, optional whitespace, `"`. Any other brace is prose,
+//! and so is an object from the character on that no JSON can have there: like the parser, the
+//! gate then looks again from the byte after its brace, so prose such as `{"` hides no call.
 //! An object whose first key is one that tool calls use waits until it is complete; the shared
 //! parser then reads it alone. No call: it is shown. A call: it and everything after it waits
 //! until the reply ends.
@@ -19,46 +21,168 @@ const CALL_KEYS: [&str; 7] = [
     "parameters",
 ];
 
-/// Where the reader is inside an object, as the parser counts braces.
-struct Object {
-    depth: u32,
-    in_string: bool,
-    escaped: bool,
+/// What may come next inside an object.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Next {
+    /// A key, or the end of the object when it is still empty.
+    KeyOrEnd,
+    Key,
+    Colon,
+    Value,
+    /// A value, or the end of the array when it is still empty.
+    ValueOrEnd,
+    CommaOrEnd,
 }
 
-impl Object {
-    /// The reader inside the first key of an object.
-    fn in_first_key(escaped: bool) -> Self {
+/// The token being read.
+enum Token {
+    None,
+    Text {
+        key: bool,
+        escaped: bool,
+    },
+    Number,
+    /// What is left of `true`, `false` or `null`.
+    Word(&'static str),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Read {
+    More,
+    Complete,
+    /// No JSON object goes on like this.
+    NotJson,
+}
+
+/// The shared parser reads no JSON nested deeper than this.
+const MAX_DEPTH: usize = 128;
+
+/// Follows one JSON object character by character, from after its `{`. It lets a few malformed
+/// numbers and escapes through; the parser judges the complete object.
+struct Json {
+    /// The open objects (`true`) and arrays, the innermost last.
+    open: Vec<bool>,
+    next: Next,
+    token: Token,
+}
+
+impl Json {
+    fn after_brace() -> Self {
         Self {
-            depth: 1,
-            in_string: true,
-            escaped,
+            open: vec![true],
+            next: Next::KeyOrEnd,
+            token: Token::None,
         }
     }
 
-    /// True when `c` closes the object.
-    fn closes(&mut self, c: char) -> bool {
-        if self.in_string {
-            if self.escaped {
-                self.escaped = false;
-            } else if c == '\\' {
-                self.escaped = true;
-            } else if c == '"' {
-                self.in_string = false;
+    fn read(&mut self, c: char) -> Read {
+        match &mut self.token {
+            Token::Text { escaped, .. } if *escaped => {
+                *escaped = false;
+                return Read::More;
             }
-            return false;
-        }
-        match c {
-            '"' => self.in_string = true,
-            '{' => self.depth += 1,
-            '}' => {
-                self.depth -= 1;
-                return self.depth == 0;
+            Token::Text { key, escaped } => {
+                match c {
+                    '\\' => *escaped = true,
+                    '"' => {
+                        self.next = if *key { Next::Colon } else { Next::CommaOrEnd };
+                        self.token = Token::None;
+                    }
+                    c if c < ' ' => return Read::NotJson,
+                    _ => {}
+                }
+                return Read::More;
             }
-            _ => {}
+            Token::Word(rest) => {
+                let Some(rest) = rest.strip_prefix(c) else {
+                    return Read::NotJson;
+                };
+                self.token = if rest.is_empty() {
+                    Token::None
+                } else {
+                    Token::Word(rest)
+                };
+                return Read::More;
+            }
+            Token::Number if matches!(c, '0'..='9' | '.' | 'e' | 'E' | '+' | '-') => {
+                return Read::More;
+            }
+            Token::Number => self.token = Token::None,
+            Token::None => {}
         }
-        false
+        if matches!(c, ' ' | '\t' | '\n' | '\r') {
+            return Read::More;
+        }
+        let in_object = self.open.last() == Some(&true);
+        match (self.next, c) {
+            (Next::KeyOrEnd | Next::Key, '"') => {
+                self.token = Token::Text {
+                    key: true,
+                    escaped: false,
+                }
+            }
+            (Next::Colon, ':') => self.next = Next::Value,
+            (Next::CommaOrEnd, ',') => {
+                self.next = if in_object { Next::Key } else { Next::Value };
+            }
+            (Next::KeyOrEnd, '}') => return self.close(),
+            (Next::CommaOrEnd, '}') if in_object => return self.close(),
+            (Next::ValueOrEnd, ']') => return self.close(),
+            (Next::CommaOrEnd, ']') if !in_object => return self.close(),
+            (Next::Value | Next::ValueOrEnd, _) => return self.value(c),
+            _ => return Read::NotJson,
+        }
+        Read::More
     }
+
+    fn value(&mut self, c: char) -> Read {
+        self.next = Next::CommaOrEnd;
+        match c {
+            '{' | '[' => {
+                if self.open.len() == MAX_DEPTH {
+                    return Read::NotJson;
+                }
+                self.open.push(c == '{');
+                self.next = if c == '{' {
+                    Next::KeyOrEnd
+                } else {
+                    Next::ValueOrEnd
+                };
+            }
+            '"' => {
+                self.token = Token::Text {
+                    key: false,
+                    escaped: false,
+                }
+            }
+            '-' | '0'..='9' => self.token = Token::Number,
+            't' => self.token = Token::Word("rue"),
+            'f' => self.token = Token::Word("alse"),
+            'n' => self.token = Token::Word("ull"),
+            _ => return Read::NotJson,
+        }
+        Read::More
+    }
+
+    fn close(&mut self) -> Read {
+        self.open.pop();
+        self.next = Next::CommaOrEnd;
+        if self.open.is_empty() {
+            Read::Complete
+        } else {
+            Read::More
+        }
+    }
+}
+
+/// Whether an object waits.
+enum Judged {
+    /// Its first key, so far, can still become one of a call.
+    Key(String),
+    /// It does not start like a call: it is shown as it is written.
+    Shown,
+    /// It starts like a call and waits to be complete.
+    Held,
 }
 
 enum State {
@@ -66,12 +190,7 @@ enum State {
     Outside,
     /// After `{` and whitespace only.
     Opened,
-    /// In a first key that can still become a call key.
-    Key(String),
-    /// In an object that is not judged further and is shown as it is written.
-    Shown(Object),
-    /// In an object that starts like a call and waits to be complete.
-    Held(Object),
+    Object(Json, Judged),
     /// A call was read: nothing more is shown before the reply ends.
     Blocked,
 }
@@ -80,7 +199,7 @@ pub(crate) struct JsonGate {
     state: State,
     /// Bytes of the reply read.
     seen: usize,
-    /// Where the object that is being judged, or held, starts.
+    /// Where the object that is being read starts.
     start: usize,
     /// That object's text so far.
     object: String,
@@ -100,17 +219,28 @@ impl Default for JsonGate {
 impl JsonGate {
     /// Reads the next piece of the reply.
     pub(crate) fn push(&mut self, piece: &str) {
+        let mut again: Vec<char> = Vec::new();
         for c in piece.chars() {
-            self.read(c);
-            self.seen += c.len_utf8();
+            again.push(c);
+            while let Some(c) = again.pop() {
+                let goes_on = self.read(c);
+                self.seen += c.len_utf8();
+                if !goes_on {
+                    // Not JSON after all: read on from the character after its brace.
+                    let object = std::mem::take(&mut self.object);
+                    self.state = State::Outside;
+                    self.seen = self.start + 1;
+                    again.extend(object[1..].chars().rev());
+                }
+            }
         }
     }
 
     fn holding(&self) -> bool {
-        matches!(
-            self.state,
-            State::Opened | State::Key(_) | State::Held(_) | State::Blocked
-        )
+        match self.state {
+            State::Outside | State::Object(_, Judged::Shown) => false,
+            State::Opened | State::Object(..) | State::Blocked => true,
+        }
     }
 
     /// The reply may be shown up to this byte offset.
@@ -123,67 +253,69 @@ impl JsonGate {
     }
 
     /// The limit once the reply has ended. `calls_read_from_text` says whether the log took
-    /// tool calls from the reply's text: then what waits is never shown, else all of it is.
+    /// tool calls from the reply's text: then a call that waits is never shown. Anything else
+    /// that waits is.
     pub(crate) fn final_limit(&self, calls_read_from_text: bool) -> usize {
-        if calls_read_from_text && self.holding() {
+        let call_waits = match self.state {
+            State::Blocked => true,
+            // Cut off: the parser can still find a call inside it.
+            _ => self.holding() && !extract_tool_calls_from_text(&self.object).is_empty(),
+        };
+        if calls_read_from_text && call_waits {
             self.start
         } else {
             usize::MAX
         }
     }
 
-    fn read(&mut self, c: char) {
-        if matches!(self.state, State::Opened | State::Key(_) | State::Held(_)) {
+    /// False when the object being read turned out to be no JSON.
+    fn read(&mut self, c: char) -> bool {
+        if !matches!(self.state, State::Outside | State::Blocked) {
             self.object.push(c);
         }
         match &mut self.state {
             State::Outside => self.open_on(c),
             State::Opened => match c {
                 ' ' | '\t' | '\n' | '\r' => {}
-                '"' => self.state = State::Key(String::new()),
+                '"' => {
+                    let mut json = Json::after_brace();
+                    json.read(c);
+                    self.state = State::Object(json, Judged::Key(String::new()));
+                }
                 _ => {
                     self.state = State::Outside;
                     self.open_on(c);
                 }
             },
-            State::Key(key) => match c {
-                '"' => {
-                    let object = Object {
-                        depth: 1,
-                        in_string: false,
-                        escaped: false,
-                    };
-                    self.state = if CALL_KEYS.contains(&key.as_str()) {
-                        State::Held(object)
-                    } else {
-                        State::Shown(object)
-                    };
-                }
-                // An escape can still spell a call key: the parser decides on the whole.
-                '\\' => self.state = State::Held(Object::in_first_key(true)),
-                _ => {
-                    key.push(c);
-                    if !CALL_KEYS.iter().any(|k| k.starts_with(key.as_str())) {
-                        self.state = State::Shown(Object::in_first_key(false));
+            State::Object(json, judged) => {
+                let read = json.read(c);
+                if let Judged::Key(key) = judged {
+                    match c {
+                        '"' if CALL_KEYS.contains(&key.as_str()) => *judged = Judged::Held,
+                        '"' => *judged = Judged::Shown,
+                        // An escape can still spell a call key: the parser decides on the whole.
+                        '\\' => *judged = Judged::Held,
+                        _ => {
+                            key.push(c);
+                            if !CALL_KEYS.iter().any(|k| k.starts_with(key.as_str())) {
+                                *judged = Judged::Shown;
+                            }
+                        }
                     }
                 }
-            },
-            State::Shown(object) => {
-                if object.closes(c) {
-                    self.state = State::Outside;
-                }
-            }
-            State::Held(object) => {
-                if object.closes(c) {
-                    self.state = if extract_tool_calls_from_text(&self.object).is_empty() {
-                        State::Outside
-                    } else {
-                        State::Blocked
-                    };
+                match read {
+                    Read::More => {}
+                    Read::NotJson => return false,
+                    Read::Complete => {
+                        let call = matches!(judged, Judged::Held)
+                            && !extract_tool_calls_from_text(&self.object).is_empty();
+                        self.state = if call { State::Blocked } else { State::Outside };
+                    }
                 }
             }
             State::Blocked => {}
         }
+        true
     }
 
     fn open_on(&mut self, c: char) {
