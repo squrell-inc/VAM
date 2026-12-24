@@ -297,7 +297,7 @@
     if (p.msg) setText(p.msg, typeof m.message === 'string' ? m.message : '');
   }
 
-  /* Render (PL-R9 to PL-R16, PL-R19 to PL-R21): swap the body in place, keep screen, scroll, focus */
+  /* Render (PL-R9 to PL-R16, PL-R19 to PL-R21): swap the body in place, keep screen, open parts, scroll, focus */
   function freePress(clickId) {
     const p = clickId === undefined ? undefined : pending.get(clickId);
     if (!p) return undefined;
@@ -343,6 +343,72 @@
       throw e;
     }
   }
+  /* What the person opened (CO-R118 to CO-R121): tabs, sections and toggled parts, noted before a swap
+     and put back after it. A tab set is a group of radio inputs that share a name outside any form (one
+     inside a form is an answer). Ids of tabs shift when the data changes, so labels and places are used. */
+  const textIn = (el) => (el ? textOf(el).trim() : '');
+  function tabSets() {
+    const labels = list(dQsa(D, 'label'));
+    const sets = new Map();
+    list(dQsa(D, 'input[type="radio"][name]')).forEach((radio) => {
+      const name = attr(radio, 'name');
+      if (!name || closest(radio, 'form')) return;
+      const id = attr(radio, 'id');
+      const label = (id && labels.find((l) => attr(l, 'for') === id)) || closest(radio, 'label');
+      if (!sets.has(name)) sets.set(name, []);
+      sets.get(name).push({ radio, label: textIn(label) });
+    });
+    return Array.from(sets.values());
+  }
+  /* The place in `now` of item `at` of `was`: the same text, counted among equal texts; -1 when gone. */
+  function sameText(was, at, now) {
+    const nth = was.slice(0, at).filter((t) => t === was[at]).length;
+    const places = now.map((t, i) => (t === was[at] ? i : -1)).filter((i) => i >= 0);
+    return was[at] !== '' && places.length > nth ? places[nth] : -1;
+  }
+  const allDetails = () => list(dQsa(D, 'details')).map((el) => ({ el, text: textIn(qs(el, 'summary')) }));
+  function openParts() {
+    const hidden = new Map();
+    list(dQsa(D, '[data-vam-toggle]')).forEach((b) => {
+      const id = attr(b, 'data-vam-toggle');
+      const target = byId(D, id);
+      if (target) hidden.set(id, isHidden(target));
+    });
+    return {
+      tabs: tabSets().map((set) => ({ labels: set.map((t) => t.label), at: set.findIndex((t) => checked(t.radio)) })),
+      details: allDetails().map((d) => ({ text: d.text, open: hasAttr(d.el, 'open') })),
+      hidden,
+    };
+  }
+  function reopenTabs(was) {
+    tabSets().forEach((set, i) => {
+      const old = was[i];
+      if (!old || old.at < 0) return;
+      let at = sameText(old.labels, old.at, set.map((t) => t.label));
+      if (at < 0 && set.length === old.labels.length) at = old.at;
+      if (at >= 0) setChecked(set[at].radio, true);
+    });
+  }
+  function reopenDetails(was) {
+    const now = allDetails();
+    const apply = (d, open) => { if (open) setAttr(d.el, 'open', ''); else rmAttr(d.el, 'open'); };
+    const from = was.map((d) => d.text);
+    const to = now.map((d) => d.text);
+    const place = from.map((t, i) => sameText(from, i, to));
+    was.forEach((d, i) => {
+      if (place[i] >= 0) apply(now[place[i]], d.open);
+      else if (was.length === now.length && place.indexOf(i) < 0) apply(now[i], d.open);
+    });
+  }
+  function reopenToggles(was) {
+    list(dQsa(D, '[data-vam-toggle]')).forEach((b) => {
+      const id = attr(b, 'data-vam-toggle');
+      const target = byId(D, id);
+      if (!target || !was.has(id)) return;
+      if (was.get(id)) hide(target);
+      else show(target);
+    });
+  }
   function render(m) {
     if (typeof m.body !== 'string' || m.body.length > MAX_BODY || new TextEncoder().encode(m.body).length > MAX_BODY) return;
     if (m.clickId !== undefined && (typeof m.clickId !== 'string' || !CLICK_ID.test(m.clickId))) return;
@@ -350,6 +416,8 @@
     const screen = view.screen;
     const y = scrollY();
     const focus = focusKey();
+    let open = null;
+    try { open = openParts(); } catch (e) { /* the page then starts as it is drawn */ }
     try {
       swapBody(parseBody(m.body));
     } catch (e) {
@@ -366,6 +434,11 @@
         if (all.length > 0) showScreen(attr(all[0], 'data-vam-screen'));
       }
     });
+    if (open) {
+      step(() => reopenTabs(open.tabs));
+      step(() => reopenDetails(open.details));
+      step(() => reopenToggles(open.hidden));
+    }
     step(setUp);
     step(() => scrollWindow(0, y));
     step(() => refocus(focus));
