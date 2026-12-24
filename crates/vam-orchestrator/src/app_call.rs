@@ -30,6 +30,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Map, Value};
+use vam_spec::app_press::{handler_stdin, PressedBy};
 use vam_spec::v1::{RunAppHandlerRequest, RunAppHandlerResponse};
 
 use crate::api::rate_limit::PerUserLimiter;
@@ -82,6 +83,22 @@ pub struct CallJob {
     pub input: Value,
 }
 
+/// The person behind `user_id`, as the app's logic is told (UA-R12): the display name, else the
+/// username, else an empty name when the user cannot be read. It never stops the press.
+fn pressed_by_person(store: &SqliteWorkflowStore, user_id: &str) -> PressedBy {
+    let name = match store.get_user(user_id) {
+        Ok(user) => user
+            .display_name
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or(user.username),
+        Err(e) => {
+            tracing::debug!("app call: the name of who pressed is not readable: {e}");
+            String::new()
+        }
+    };
+    PressedBy::Person { name }
+}
+
 /// What the gate hands the rest of the call.
 pub struct CallContext {
     pub call_id: String,
@@ -94,6 +111,7 @@ pub struct CallContext {
     pub action: String,
     /// The converted input the handler gets.
     pub input: Map<String, Value>,
+    pub by: PressedBy,
     pub started: Instant,
 }
 
@@ -371,6 +389,7 @@ async fn gate(job: &CallJob, call_id: &str) -> Result<CallContext, Reply> {
         Reply::error(400, "InvalidArgument", "input_invalid", e.message)
             .with("field", Value::String(e.field))
     })?;
+    let by = pressed_by_person(&job.store, &owner);
     Ok(CallContext {
         call_id: call_id.to_string(),
         page: page.clone(),
@@ -380,6 +399,7 @@ async fn gate(job: &CallJob, call_id: &str) -> Result<CallContext, Reply> {
         manifest,
         action: job.action.clone(),
         input,
+        by,
         started: Instant::now(),
     })
 }
@@ -781,19 +801,6 @@ fn now_rfc3339() -> String {
         .unwrap_or_default()
 }
 
-/// The handler's stdin (design 4.5).
-pub fn handler_stdin(call_id: &str, action: &str, input: &Map<String, Value>) -> Vec<u8> {
-    json!({
-        "v": 1,
-        "action": action,
-        "input": input,
-        "callId": call_id,
-        "now": now_rfc3339(),
-    })
-    .to_string()
-    .into_bytes()
-}
-
 /// Builds the `RunAppHandler` request: argv from the pinned manifest, cwd the app folder, the
 /// timeout, the output cap (256 KiB) and the snapshot.
 pub fn handler_request(
@@ -809,7 +816,13 @@ pub fn handler_request(
     RunAppHandlerRequest {
         argv: ctx.manifest.command.clone(),
         cwd: cwd.to_string_lossy().into_owned(),
-        stdin: handler_stdin(&ctx.call_id, &ctx.action, &ctx.input),
+        stdin: handler_stdin(
+            &ctx.call_id,
+            &ctx.action,
+            &ctx.input,
+            &ctx.by,
+            &now_rfc3339(),
+        ),
         timeout: Some(prost_types::Duration {
             seconds: ctx.manifest.timeout_secs as i64,
             nanos: 0,
@@ -1203,6 +1216,9 @@ mod tests {
             manifest,
             action: "add".into(),
             input: Map::new(),
+            by: PressedBy::Person {
+                name: "Roshan".into(),
+            },
             started: Instant::now(),
         }
     }
@@ -1338,10 +1354,35 @@ mod tests {
         assert_eq!(stdin["input"]["by"], 2);
         assert_eq!(stdin["callId"], "pc_1");
         assert!(stdin["now"].as_str().unwrap().ends_with('Z'));
+        assert_eq!(stdin["by"], json!({ "kind": "person", "name": "Roshan" }));
         // A page at the workspace root runs in the root.
         c.page.path = "page.json".into();
         let req = handler_request(&c, std::path::Path::new("/w"));
         assert_eq!(req.cwd, "/w");
+    }
+
+    /// UA-R12: the display name, else the username, else an empty name.
+    #[test]
+    fn a_person_is_named_by_display_name_then_username_then_nothing() {
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        let name = |id: &str| match pressed_by_person(&store, id) {
+            PressedBy::Person { name } => name,
+            other => panic!("{other:?}"),
+        };
+        let make = |username: &str, display: Option<&str>| {
+            store
+                .create_managed_user_generated_named(
+                    username,
+                    "pw-secret-1",
+                    crate::users::UserRole::Member,
+                    display,
+                )
+                .unwrap()
+                .user_id
+        };
+        assert_eq!(name(&make("carl", Some("Carl C"))), "Carl C");
+        assert_eq!(name(&make("dana", None)), "dana");
+        assert_eq!(name("no-such-user"), "");
     }
 
     #[test]

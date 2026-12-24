@@ -890,7 +890,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/AppCallResult" }
         "400":
-          description: "`idempotency_key_missing`, `idempotency_key_invalid`, or `input_invalid` (with `field`; also a body that is not an action)."
+          description: "`idempotency_key_missing`, `idempotency_key_invalid`, or `input_invalid` (with `field`; also a body that is not an action). For a bad row of a `list`, `field` is the list and `message` names the row and its value: `row 3, amount: must be a number`."
           content:
             application/json:
               schema: { $ref: "#/components/schemas/AppCallError" }
@@ -11857,7 +11857,7 @@ components:
         input:
           type: object
           additionalProperties: true
-          description: The action's fields. Strings are converted to the manifest's number, integer and boolean types before the check.
+          description: "The action's fields. Strings are converted to the manifest's number, integer and boolean types before the check, and a number with no fraction is taken as a whole number (`5.0` is `5`). A field of type `list` takes an array of rows, each an object of plain values."
     AppCallResult:
       type: object
       required: [callId, status, result, coldStart, durationMs, durable]
@@ -11894,7 +11894,7 @@ components:
         values:
           type: object
           additionalProperties: true
-          description: The values the manifest entry declares. Nothing else from the page reaches the tool.
+          description: The values the manifest entry declares. A number with no fraction is taken as a whole number (`5.0` is `5`). Nothing else from the page reaches the tool.
         idempotency_key: { type: string, minLength: 1, maxLength: 255 }
     OutsideActionConfirmRequest:
       type: object

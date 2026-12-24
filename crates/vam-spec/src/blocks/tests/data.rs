@@ -251,6 +251,129 @@ mod action_names {
     }
 }
 
+/// UA-R8 (agent-apps): rows come from an agent, never from the page.
+mod list_inputs {
+    use super::*;
+
+    fn manifest(required: bool) -> Value {
+        json!({ "format": "blocks/1", "actions": {
+            "add_many": { "input": {
+                "note": { "type": "string" },
+                "rows": { "type": "list", "required": required,
+                    "fields": { "item": { "type": "string" } } }
+            } },
+            "add": { "input": { "item": { "type": "string" } } }
+        } })
+    }
+
+    fn page(action: &str) -> String {
+        format!(
+            "root = Page(\"T\", [Button(\"Add\", \"add\", values: {{item: \"a\"}}), {action}])\n"
+        )
+    }
+
+    #[test]
+    fn a_field_or_value_for_a_list_is_refused() {
+        for action in [
+            r#"Form("add_many", [Input("rows", "Rows")])"#,
+            r#"Button("Go", "add_many", values: {rows: "a"})"#,
+            r#"Button("Go", "add_many", values: {rows: data.items})"#,
+            r#"Form("add_many", [Input("note", "Note")], values: {rows: "a"})"#,
+            // Through named statements, as the page is drawn.
+            "b])\nn = \"add_many\"\nv = {rows: \"a\"}\nb = Button(\"Go\", n, values: v)\nx = Row([b",
+            "f])\ni = Input(\"rows\", \"Rows\")\nl = [i]\nf = Form(\"add_many\", l)\nx = Row([f",
+        ] {
+            let r = app(&page(action), &manifest(false));
+            assert_code(&r, "field_type");
+            let i = issue(&r, "field_type");
+            assert!(
+                i.message.contains("only an agent can send rows"),
+                "{}",
+                i.message
+            );
+        }
+    }
+
+    #[test]
+    fn a_page_cannot_use_an_action_whose_list_is_required() {
+        let action = r#"Button("Go", "add_many", values: {note: "a"})"#;
+        let r = app(&page(action), &manifest(true));
+        assert_code(&r, "missing_field");
+        let i = issue(&r, "missing_field");
+        assert!(
+            i.message.contains("only an agent can send rows"),
+            "{}",
+            i.message
+        );
+        assert_ok(&app(&page(action), &manifest(false)));
+        let named = "b])\nn = \"add_many\"\nb = Button(\"Go\", n)\nx = Row([b";
+        assert_code(&app(&page(named), &manifest(true)), "missing_field");
+    }
+
+    #[test]
+    fn an_action_with_a_list_gets_no_unused_warning() {
+        for required in [true, false] {
+            let r = app(&page(r#"Text("x")"#), &manifest(required));
+            assert_ok(&r);
+            assert!(!warning_codes(&r).contains(&"unused_action"));
+        }
+        // One without a list still does.
+        let mut m = manifest(false);
+        m["actions"]["other"] = json!({ "input": {} });
+        let r = app(&page(r#"Text("x")"#), &m);
+        assert!(warning_codes(&r).contains(&"unused_action"));
+    }
+}
+
+/// UA-R2 (agent-apps): which actions the page asks the person about.
+mod asking_actions {
+    use super::*;
+
+    #[test]
+    fn a_confirm_or_the_danger_tone_on_a_form_a_button_or_a_row_button_asks() {
+        let m = json!({ "format": "blocks/1",
+            "actions": { "go": { "input": {} }, "fill": { "input": { "name": { "type": "string" } } } },
+            "schema": { "type": "object", "properties": {
+                "rows": { "type": "array", "items": { "type": "object", "properties": {
+                    "id": { "type": "integer" } } } } } } });
+        let page = |part: &str| format!("root = Page(\"T\", [{part}])\n");
+        let row = |button: &str| {
+            page(&format!(
+                r#"Table(data.rows, [Col("Id", item.id)], actions: [{button}])"#
+            ))
+        };
+        let asking = |src: &str| app(src, &m).expect("passes").asking_actions;
+        for extra in [r#"confirm: "Sure?""#, r#"tone: "danger""#] {
+            let button = format!(r#"Button("Go", "go", {extra})"#);
+            assert_eq!(asking(&page(&button)), ["go"], "{extra}");
+            assert_eq!(asking(&row(&button)), ["go"], "{extra}");
+            let form = format!(r#"Form("fill", [Input("name", "Name")], {extra})"#);
+            assert_eq!(asking(&page(&form)), ["fill"], "{extra}");
+        }
+        // Through named statements, as the page is drawn.
+        for button in [
+            r#"Button("Go", n, confirm: "Sure?")"#,
+            r#"Button("Go", n, confirm: c)"#,
+            r#"Button("Go", n, tone: t)"#,
+        ] {
+            let src = format!(
+                "root = Page(\"T\", [b])\nb = {button}\nn = \"go\"\nc = \"Sure?\"\nt = \"danger\"\n"
+            );
+            assert_eq!(asking(&src), ["go"], "{button}");
+        }
+        // One of two buttons is enough.
+        let two = r#"Button("Go", "go"), Button("Sure", "go", confirm: "Sure?")"#;
+        assert_eq!(asking(&page(two)), ["go"]);
+        for quiet in [
+            r#"Button("Go", "go")"#,
+            r#"Button("Go", "go", tone: "neutral")"#,
+        ] {
+            assert!(asking(&page(quiet)).is_empty(), "{quiet}");
+            assert!(asking(&row(quiet)).is_empty(), "{quiet}");
+        }
+    }
+}
+
 /// BK-R56
 mod action_fields {
     use super::*;

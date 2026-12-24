@@ -9,6 +9,8 @@
 
 use serde_json::{Map, Value};
 
+use crate::app_input::MAX_LIST_ROWS;
+
 pub const MANIFEST_FILE: &str = "page.json";
 pub const FORMAT: &str = "blocks/1";
 pub const MAX_ACTIONS: usize = 32;
@@ -84,6 +86,122 @@ pub struct AppManifest {
     pub print_css: Result<Option<String>, ManifestError>,
     pub has_schema: bool,
     pub value: Value,
+}
+
+impl AppManifest {
+    /// Whether an agent must ask the person before it presses `action` (UA-R6).
+    pub fn asks_first(&self, action: &str) -> bool {
+        self.value
+            .get("actions")
+            .and_then(|a| a.get(action))
+            .is_none_or(asks_first)
+    }
+}
+
+/// Longest `description` of an action, in characters.
+pub const MAX_DESCRIPTION_CHARS: usize = 200;
+
+/// Words in an action's name that often mean a press can't be undone or reaches other people.
+const RISKY_WORDS: [&str; 5] = ["delete", "remove", "send", "approve", "pay"];
+
+/// The rules a manifest must also meet to be published (UA-R1 to UA-R4). [`validate`] does not
+/// apply them, so an app published before they existed still opens and runs. `asking` names the
+/// actions the page itself asks about. The error names every fault, one per line, with the
+/// pointer of the first.
+pub fn check_publish_rules(app: &AppManifest, asking: &[String]) -> Result<(), ManifestError> {
+    let empty = Map::new();
+    let actions = app
+        .value
+        .get("actions")
+        .and_then(Value::as_object)
+        .unwrap_or(&empty);
+    let page_asks = |name: &str| asking.iter().any(|a| a == name);
+    let mut unmarked: Vec<&str> = Vec::new();
+    let mut contradicting: Vec<&str> = Vec::new();
+    let mut descriptions: Vec<(String, String)> = Vec::new();
+    for (name, def) in actions {
+        match def.get("askFirst").and_then(Value::as_bool) {
+            None => unmarked.push(name),
+            Some(false) if page_asks(name) => contradicting.push(name),
+            Some(_) => {}
+        }
+        if !valid_description(def.get("description")) {
+            descriptions.push((
+                format!("/actions/{}/description", pointer_segment(name)),
+                format!(
+                    "the description of {name} must be one line of text, 1 to {MAX_DESCRIPTION_CHARS} characters"
+                ),
+            ));
+        }
+    }
+    let mark_at = |name: &str| format!("/actions/{}/askFirst", pointer_segment(name));
+    let mut faults: Vec<(String, String)> = Vec::new();
+    if let Some(first) = unmarked.first() {
+        let mut text = format!(
+            "set askFirst to true or false on: {}. True means an agent must ask the person before it presses",
+            unmarked.join(", ")
+        );
+        let must: Vec<&str> = unmarked.iter().copied().filter(|n| page_asks(n)).collect();
+        if !must.is_empty() {
+            text.push_str(&format!(
+                ". It must be true on: {}, because the page asks the person there (confirm, or tone danger)",
+                must.join(", ")
+            ));
+        }
+        faults.push((mark_at(first), text));
+    }
+    if let Some(first) = contradicting.first() {
+        faults.push((
+            mark_at(first),
+            format!(
+                "set askFirst to true on: {}, because the page asks the person there (confirm, or tone danger)",
+                contradicting.join(", ")
+            ),
+        ));
+    }
+    faults.extend(descriptions);
+    let Some((pointer, _)) = faults.first() else {
+        return Ok(());
+    };
+    let pointer = pointer.clone();
+    let lines: Vec<String> = faults.into_iter().map(|(_, text)| text).collect();
+    Err(invalid(pointer, lines.join("\n")))
+}
+
+/// Missing, null, or one line of 1 to 200 characters (UA-R3).
+fn valid_description(description: Option<&Value>) -> bool {
+    match description {
+        None | Some(Value::Null) => true,
+        Some(Value::String(s)) => {
+            (1..=MAX_DESCRIPTION_CHARS).contains(&s.trim().chars().count())
+                && !s.contains(['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}'])
+        }
+        Some(_) => false,
+    }
+}
+
+/// `(pointer, message)` for each action that is free to press and has a name like delete or
+/// send (UA-R5). A warning, never a refusal.
+pub fn risky_name_warnings(app: &AppManifest) -> Vec<(String, String)> {
+    app.actions
+        .iter()
+        .filter(|name| !app.asks_first(name))
+        .filter(|name| name.split('_').any(|word| RISKY_WORDS.contains(&word)))
+        .map(|name| {
+            (
+                format!("/actions/{}/askFirst", pointer_segment(name)),
+                format!(
+                    "action {name} has askFirst false; set it to true if the press can't be undone or reaches other people"
+                ),
+            )
+        })
+        .collect()
+}
+
+/// Whether an entry of `actions` asks the person first: only `askFirst` false means free, and
+/// anything else, a missing mark of an older app included, means ask (UA-R6).
+pub fn asks_first(action: &Value) -> bool {
+    action.get("askFirst") != Some(&Value::Bool(false))
 }
 
 /// A relative path inside the app folder, normalised (`a/./b` to `a/b`, no `..`, no leading `/`,
@@ -185,12 +303,26 @@ fn check_input(action: &str, input: &Value) -> Result<(), ManifestError> {
     check_fields(
         format!("/actions/{}/input", pointer_segment(action)),
         input,
-        "input",
+        FieldsOf::Input,
     )
 }
 
-/// One field map (an action's `input`, an effect's `values`) at JSON pointer `base`.
-fn check_fields(base: String, input: &Value, what: &str) -> Result<(), ManifestError> {
+/// Whose field map is checked. Only an action's `input` may hold a `list` (UA-R7).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FieldsOf {
+    Input,
+    Row,
+    EffectValues,
+}
+
+/// One field map (an action's `input`, a list's `fields`, an effect's `values`) at JSON pointer
+/// `base`.
+fn check_fields(base: String, input: &Value, of: FieldsOf) -> Result<(), ManifestError> {
+    let what = match of {
+        FieldsOf::Input => "input",
+        FieldsOf::Row => "fields",
+        FieldsOf::EffectValues => "values",
+    };
     let Some(fields) = input.as_object() else {
         return Err(invalid(base, format!("{what} must be a map of fields")));
     };
@@ -205,8 +337,21 @@ fn check_fields(base: String, input: &Value, what: &str) -> Result<(), ManifestE
         let Some(def) = def.as_object() else {
             return Err(invalid(at, "a field is a map with a type"));
         };
-        let ty = match def.get("type").and_then(Value::as_str) {
-            Some(t @ ("string" | "number" | "integer" | "boolean" | "date")) => t,
+        let ty = match (def.get("type").and_then(Value::as_str), of) {
+            (Some(t @ ("string" | "number" | "integer" | "boolean" | "date")), _) => t,
+            (Some("list"), FieldsOf::Input) => "list",
+            (Some("list"), FieldsOf::Row) => {
+                return Err(invalid(
+                    format!("{at}/type"),
+                    "a list cannot hold another list",
+                ))
+            }
+            (_, FieldsOf::Input) => {
+                return Err(invalid(
+                    format!("{at}/type"),
+                    "type must be string, number, integer, boolean, date or list",
+                ))
+            }
             _ => {
                 return Err(invalid(
                     format!("{at}/type"),
@@ -221,6 +366,10 @@ fn check_fields(base: String, input: &Value, what: &str) -> Result<(), ManifestE
                     "required must be true or false",
                 ));
             }
+        }
+        if ty == "list" {
+            check_list(&at, def)?;
+            continue;
         }
         if let Some(m) = def.get("maxLength") {
             match m.as_u64() {
@@ -276,6 +425,39 @@ fn check_fields(base: String, input: &Value, what: &str) -> Result<(), ManifestE
         }
     }
     Ok(())
+}
+
+/// The rules of a `list` value (UA-R7): its rows' `fields`, and `maxItems` rows at most.
+fn check_list(at: &str, def: &Map<String, Value>) -> Result<(), ManifestError> {
+    for key in ["min", "max", "enum", "maxLength"] {
+        if def.contains_key(key) {
+            return Err(invalid(
+                format!("{at}/{key}"),
+                format!("{key} is not for type list; set it on a value in fields"),
+            ));
+        }
+    }
+    if let Some(n) = def.get("maxItems") {
+        if !n
+            .as_u64()
+            .is_some_and(|n| (1..=MAX_LIST_ROWS as u64).contains(&n))
+        {
+            return Err(invalid(
+                format!("{at}/maxItems"),
+                format!("maxItems must be an integer from 1 to {MAX_LIST_ROWS}"),
+            ));
+        }
+    }
+    let base = format!("{at}/fields");
+    match def.get("fields") {
+        Some(fields) if fields.as_object().is_some_and(|f| !f.is_empty()) => {
+            check_fields(base, fields, FieldsOf::Row)
+        }
+        _ => Err(invalid(
+            base,
+            format!("a list needs fields, a map of 1 to {MAX_FIELDS} fields for one row"),
+        )),
+    }
 }
 
 /// `printCss` (CO-R205): a `.css` file of the app folder, outside the data folder.
@@ -479,7 +661,7 @@ fn check_effects(
             None | Some(Value::Null) => Value::Object(Map::new()),
             Some(v) => v.clone(),
         };
-        check_fields(format!("{at}/values"), &values, "values")?;
+        check_fields(format!("{at}/values"), &values, FieldsOf::EffectValues)?;
         let declared = values.as_object().cloned().unwrap_or_default();
         match def.get("args") {
             None | Some(Value::Null) => {}
@@ -810,5 +992,234 @@ mod tests {
         assert_eq!(pointer_of(&m), "/effects/add");
         m["effects"] = json!([]);
         assert_eq!(pointer_of(&m), "/effects");
+    }
+
+    fn with_list(list: Value) -> Value {
+        let mut m = good();
+        m["actions"]["add"]["input"]["rows"] = list;
+        m
+    }
+
+    /// UA-R7.
+    #[test]
+    fn each_list_rule_names_its_json_pointer() {
+        let fields = json!({ "item": { "type": "string", "required": true, "maxLength": 80 },
+            "amount": { "type": "number", "min": 0, "max": 9 },
+            "kind": { "type": "string", "enum": ["a", "b"] } });
+        let list = |edit: &dyn Fn(&mut Value)| {
+            let mut l = json!({ "type": "list", "fields": fields });
+            edit(&mut l);
+            with_list(l)
+        };
+        assert!(validate(&list(&|_| {})).is_ok());
+        assert!(validate(&list(&|l| l["required"] = json!(true))).is_ok());
+        for n in [1, 200] {
+            assert!(validate(&list(&|l| l["maxItems"] = json!(n))).is_ok());
+        }
+        let at = "/actions/add/input/rows";
+        for n in [
+            json!(0),
+            json!(201),
+            json!(-1),
+            json!(1.5),
+            json!("5"),
+            json!(null),
+        ] {
+            let m = list(&|l| l["maxItems"] = n.clone());
+            assert_eq!(pointer_of(&m), format!("{at}/maxItems"), "{n}");
+        }
+        for f in [json!(null), json!({}), json!([]), json!("x")] {
+            let m = list(&|l| l["fields"] = f.clone());
+            assert_eq!(pointer_of(&m), format!("{at}/fields"), "{f}");
+        }
+        assert_eq!(
+            pointer_of(&with_list(json!({ "type": "list" }))),
+            format!("{at}/fields")
+        );
+        let wide = |n: usize| {
+            let f: Map<String, Value> = (0..n)
+                .map(|i| (format!("f{i}"), json!({ "type": "string" })))
+                .collect();
+            list(&|l| l["fields"] = Value::Object(f.clone()))
+        };
+        assert!(validate(&wide(32)).is_ok());
+        assert_eq!(pointer_of(&wide(33)), format!("{at}/fields"));
+        for (key, v) in [
+            ("min", json!(1)),
+            ("max", json!(1)),
+            ("enum", json!(["a"])),
+            ("maxLength", json!(5)),
+        ] {
+            let m = list(&|l| l[key] = v.clone());
+            assert_eq!(pointer_of(&m), format!("{at}/{key}"));
+        }
+        assert_eq!(
+            pointer_of(&list(&|l| l["required"] = json!("yes"))),
+            format!("{at}/required")
+        );
+        // A list inside a list, and the plain rules inside a row.
+        assert_eq!(
+            pointer_of(&list(&|l| l["fields"]["sub"] =
+                json!({ "type": "list", "fields": { "a": { "type": "string" } } }))),
+            format!("{at}/fields/sub/type")
+        );
+        assert_eq!(
+            pointer_of(&list(&|l| l["fields"]["item"]["min"] = json!(1))),
+            format!("{at}/fields/item/min")
+        );
+        // Not in `effects`.
+        let mut e = good_effect();
+        e["values"]["rows"] = json!({ "type": "list", "fields": fields });
+        assert_eq!(
+            pointer_of(&with_effect(e)),
+            "/effects/mark_done/values/rows/type"
+        );
+    }
+
+    /// UA-R6: an app published before the marks existed is still a valid manifest, and only
+    /// `askFirst` false is free.
+    #[test]
+    fn a_mark_is_read_as_free_or_ask_and_never_breaks_the_manifest() {
+        for (mark, asks) in [
+            (Some(json!(false)), false),
+            (Some(json!(true)), true),
+            (Some(json!(null)), true),
+            (Some(json!("false")), true),
+            (Some(json!(0)), true),
+            (None, true),
+        ] {
+            let mut m = good();
+            m["actions"]["add"]["description"] = json!("two\nlines");
+            if let Some(mark) = &mark {
+                m["actions"]["add"]["askFirst"] = mark.clone();
+            }
+            let parsed = validate(&m).unwrap();
+            assert_eq!(parsed.asks_first("add"), asks, "{mark:?}");
+        }
+        assert!(validate(&good()).unwrap().asks_first("no_such_action"));
+    }
+
+    fn publish(actions: Value, asking: &[&str]) -> Result<(), (String, String)> {
+        let mut m = good();
+        m["actions"] = actions;
+        let asking: Vec<String> = asking.iter().map(|a| a.to_string()).collect();
+        check_publish_rules(&validate(&m).unwrap(), &asking)
+            .map_err(|ManifestError::Invalid { pointer, message }| (pointer, message))
+    }
+
+    /// UA-R1.
+    #[test]
+    fn every_unmarked_action_is_named_in_one_message() {
+        let actions = json!({
+            "add": {}, "clear": { "askFirst": "no" }, "wipe": { "askFirst": null },
+            "count": { "askFirst": false }, "zap": { "askFirst": true }
+        });
+        let (pointer, message) = publish(actions, &["wipe"]).unwrap_err();
+        assert_eq!(pointer, "/actions/add/askFirst");
+        assert_eq!(
+            message,
+            "set askFirst to true or false on: add, clear, wipe. True means an agent must ask the person before it presses. It must be true on: wipe, because the page asks the person there (confirm, or tone danger)"
+        );
+        let marked = json!({ "add": { "askFirst": false }, "zap": { "askFirst": true } });
+        assert_eq!(publish(marked, &["zap"]), Ok(()));
+    }
+
+    /// UA-R2.
+    #[test]
+    fn a_free_action_the_page_asks_about_is_refused() {
+        let free = json!({ "a": { "askFirst": false }, "b": { "askFirst": false },
+            "c": { "askFirst": false } });
+        let (pointer, message) = publish(free, &["c", "b"]).unwrap_err();
+        assert_eq!(pointer, "/actions/b/askFirst");
+        assert!(
+            message.starts_with("set askFirst to true on: b, c,"),
+            "{message}"
+        );
+        assert!(
+            !message.contains("remove") && !message.contains('\n'),
+            "{message}"
+        );
+    }
+
+    /// UA-R3.
+    #[test]
+    fn a_description_is_one_line_of_1_to_200_characters() {
+        let with = |d: Value| {
+            publish(
+                json!({ "add": { "askFirst": false, "description": d } }),
+                &[],
+            )
+        };
+        for ok in [
+            json!(null),
+            json!("x"),
+            json!("é".repeat(200)),
+            json!(format!(" {} ", "x".repeat(200))),
+        ] {
+            assert_eq!(with(ok.clone()), Ok(()), "{ok}");
+        }
+        for bad in [
+            json!(""),
+            json!("  "),
+            json!("x".repeat(201)),
+            json!("a\nb"),
+            json!("a\r"),
+            json!(3),
+            json!(["x"]),
+            json!({}),
+        ] {
+            let (pointer, message) = with(bad.clone()).unwrap_err();
+            assert_eq!(pointer, "/actions/add/description", "{bad}");
+            assert!(message.contains("description of add"), "{message}");
+        }
+    }
+
+    /// UA-R4.
+    #[test]
+    fn all_setting_faults_come_in_one_answer_one_per_line() {
+        let actions = json!({
+            "a": { "askFirst": false, "description": 3 }, "b": {}, "c": { "askFirst": true, "description": "" }
+        });
+        let (pointer, message) = publish(actions, &["a"]).unwrap_err();
+        assert_eq!(pointer, "/actions/b/askFirst");
+        let lines: Vec<&str> = message.lines().collect();
+        assert_eq!(lines.len(), 4, "{message}");
+        assert!(lines[0].starts_with("set askFirst to true or false on: b."));
+        assert!(lines[1].starts_with("set askFirst to true on: a,"));
+        assert!(lines[2].contains("description of a ") && lines[3].contains("description of c "));
+    }
+
+    /// UA-R5.
+    #[test]
+    fn a_free_action_with_a_risky_word_in_its_name_is_warned_about() {
+        let mut m = good();
+        m["actions"] = json!({
+            "delete_row": { "askFirst": false }, "row_remove": { "askFirst": false },
+            "send": { "askFirst": false }, "approve_it": { "askFirst": false }, "pay": { "askFirst": false },
+            // Not whole words, or asks first.
+            "payment": { "askFirst": false }, "resend": { "askFirst": false },
+            "undelete": { "askFirst": false }, "add": { "askFirst": false },
+            "delete_all": { "askFirst": true }
+        });
+        let got = risky_name_warnings(&validate(&m).unwrap());
+        let mut paths: Vec<&str> = got.iter().map(|(p, _)| p.as_str()).collect();
+        paths.sort_unstable();
+        assert_eq!(
+            paths,
+            [
+                "/actions/approve_it/askFirst",
+                "/actions/delete_row/askFirst",
+                "/actions/pay/askFirst",
+                "/actions/row_remove/askFirst",
+                "/actions/send/askFirst"
+            ]
+        );
+        for (path, message) in &got {
+            let name = path.split('/').nth(2).unwrap();
+            assert!(
+                message.contains(name) && message.contains("set it to true"),
+                "{message}"
+            );
+        }
     }
 }
