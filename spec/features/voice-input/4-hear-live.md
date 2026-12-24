@@ -15,9 +15,9 @@ depends_on: VI1 (1-hear-a-recording.md)
 new_routes:
   - GET /v1/voice/live (a WebSocket)
 changed_routes:
-  - PUT /v1/node/voice (takes `hearAs` `live`)
-  - GET /v1/node/voice (one more `problem`)
-  - POST /v1/voice/transcribe (412 while `hearAs` is `live`)
+  - PUT /v1/node/voice (takes `hearAs` `live`, and the new field `recordModel`)
+  - GET /v1/node/voice (one more `problem`, and `recordModel`)
+  - POST /v1/voice/transcribe (while `hearAs` is `live` it uses `recordModel`)
 new_dependencies: # FOR ROSHAN TO CONFIRM BEFORE RELEASE. No crate that is new to the project
   - axum's `ws` feature in vam-orchestrator (brings tokio-tungstenite 0.29)
   - tokio-tungstenite in vam-inference, and in vam-e2e for the test step (today only in brokers/vam-notify, 0.30)
@@ -39,7 +39,7 @@ connection to Vercel with the right key, and keeps the same limits, counting and
 
 - Anything in the app, nginx or its safety rules (VI5). The fix step (VI2) runs after `done`, unchanged.
 - Live with OpenAI or OpenRouter directly, automatic reconnect, language hints, names sent to the voice model.
-- Changes to recordings (VI1), except the one answer in VI-R402.
+- Changes to recordings (VI1), except VI-R402, VI-R419 and VI-R420.
 
 ## Shapes
 
@@ -97,11 +97,31 @@ Proves: live-refusals-say-why (new); (Rust unit test: `node_voice.rs` `live_work
 Contract: openapi `NodeVoice.problem` (text)
 Status: pending
 
-**VI-R402** WHEN a route does not fit the setting THE SYSTEM SHALL refuse with `voice_not_ready`: the live route
-unless `hearAs` is `live`, and `transcribe` while `hearAs` is `live`, there as a 412 with the message `Voice is set to
-live, not recordings.` A `problem` comes first in both.
-Proves: live-refusals-say-why (new)
-Contract: openapi `POST /v1/voice/transcribe` (412)
+**VI-R402** WHEN the live route is called while `hearAs` is not `live` THE SYSTEM SHALL refuse with `voice_not_ready`; a
+`problem` comes first. WHILE `hearAs` is `live` THE SYSTEM SHALL serve `transcribe` as in VI1, with the model of
+`recordModel` in place of `hearModel`, also for the key, the count and the price. The app uses this when live stops.
+When that model refuses recordings, the answer is VI-R14's 502 and VI-R15's log line names the model, the provider and the
+status, so an admin can find the cause.
+Proves: live-refusals-say-why, a-recording-is-taken-while-live (both new)
+Contract: openapi `POST /v1/voice/transcribe` (description)
+Status: pending
+
+**VI-R419** WHEN `PUT /v1/node/voice` carries `recordModel`, a model record id, THE SYSTEM SHALL save it when `hearAs` is
+`live`, and save it as empty otherwise. A left-out one is empty. With `enabled` true and `hearAs` `live` it is a 400, and
+nothing is saved, when it is empty (`Choose a model for recordings too.`) or has any problem of VI-R7 except a missing
+key. It may use another provider than the live model, and it may be the same record. GET gives it back. WHILE `hearAs` is
+`live`, `problem` is that of `hearModel`, or else that of `recordModel`, where an empty one gives the sentence above. So
+`ready` means that both can be used.
+Proves: a-recording-is-taken-while-live (new); (Rust unit test: `node_voice.rs` `live_needs_a_model_for_recordings`)
+Contract: openapi and proto `NodeVoice.recordModel`, `PutNodeVoiceRequest.recordModel` (new)
+Status: pending
+
+**VI-R420** WHEN the day limit is checked for a recording while `hearAs` is `live` THE SYSTEM SHALL not count (a) the seconds
+an open live connection of the same person holds, and (b) the seconds of that person's last live connection when it ended
+without `done` in the last 10 minutes. (b) counts for one recording only, and is forgotten at a restart. All rows
+stay, so the usage report shows everything. Without this rule a dropped live call could use up the day and block the
+recording of the same words. The minute limit has no exception, because it only makes the person wait.
+Proves: (Rust test: `voice_live_tests.rs` `a_dropped_live_call_never_blocks_its_recording`)
 Status: pending
 
 ### Opening
@@ -266,7 +286,8 @@ All `needs: process`, written first as `pending`. Voice records use provider `mo
 | Scenario | What it shows |
 |---|---|
 | `a-person-sees-words-while-speaking` | An admin sets `live`. A member opens, gets `ready` with 300, sends two seconds in pieces, gets `text` with a `tail`, sends `stop`, gets `done` with 2 seconds |
-| `live-refusals-say-why` | Voice off, set to recordings, an `openai` record, an odd-sized piece: each code and sentence. `transcribe` is a 412 while live. No sign-in is a plain 401 |
+| `live-refusals-say-why` | Voice off, set to recordings, an `openai` record, an odd-sized piece: each code and sentence. No sign-in is a plain 401 |
+| `a-recording-is-taken-while-live` | Live without `recordModel` is a 400 and nothing is saved. With it, a member's recording gives the words of the second model, and the usage report counts it there |
 | `a-browser-signs-in-to-live-and-nothing-repeats-the-token` | Sign-in by protocol works; the reply names only `vam-voice.v1`; the server log lacks the token; the same header on `/v1/me` is a 401 |
 | `a-second-live-connection-is-refused` | The second gets `live_already_open`; after the first ends it works |
 | `live-and-recordings-share-the-minute-limit` | Ten calls of both kinds, then `voice_minute_limit` with `retryAfterSeconds` |
@@ -307,7 +328,9 @@ All `needs: process`, written first as `pending`. Voice records use provider `mo
 |---|---|---|---|---|---|
 | 2026-12-24 | VI-R405, VI-R406; design section 5, "Errors" | B | the coordinator for Roshan, with this spec | - | Choice 1. After sign-in, refusals are `error` messages, not 412 or 429 |
 | 2026-12-24 | VI-R407, VI-R408 | B | the coordinator for Roshan, with this spec | - | Choice 2. New fields `maxSeconds` and `retryAfterSeconds`, and the list of codes |
-| 2026-12-24 | VI-R402; VI1 `transcribe` | B | the coordinator for Roshan, with this spec | - | Choice 3. A route that does not fit the setting is refused |
+| 2026-12-24 | VI-R402; VI1 `transcribe` | B | the coordinator for Roshan, with this spec | - | Choice 3. A route that does not fit the setting is refused. Taken back for `transcribe` by the next line |
+| 2026-12-24 | VI-R402, VI-R419 (new); VI1 `NodeVoice` | B | the coordinator for Roshan, 2026-12-24 20:33Z | - | From VI5. Live needs a second model, for recordings, so that nothing said is lost when live stops. New field `recordModel`, chosen by the coordinator, not by Roshan himself |
+| 2026-12-24 | VI-R420 (new); VI-R11 | B | the coordinator for Roshan, 2026-12-24 20:33Z | - | From VI5. The day limit does not block the recording of a dropped live call |
 | 2026-12-24 | VI-R407 | B | the coordinator for Roshan, with this spec | - | Choice 4. Up to 300 seconds of the day are held while a person speaks |
 | 2026-12-24 | VI-R416 | B | the coordinator for Roshan, with this spec | - | Choice 5. Cancelled live calls are in the usage report |
 | 2026-12-24 | VI-R411 | B | the coordinator for Roshan, with this spec | - | Choice 6. A renewed or ended login ends the connection |
