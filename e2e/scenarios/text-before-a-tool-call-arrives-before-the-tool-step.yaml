@@ -2,12 +2,11 @@ id: text-before-a-tool-call-arrives-before-the-tool-step
 title: The text written before a tool call arrives in full before the tool step
 tags: [chat]
 needs: process
-status: pending
-expectFail: { step: then.1, class: product }
+status: active
 description: >
   The model writes a sentence and then calls write_file. The whole sentence is on the stream before
   the tool.invoked event, the answer after the tool has a larger reply number, and neither the call's
-  name nor its arguments are live text. Red today: no reply.delta exists.
+  name nor its arguments are live text.
 given:
   - { piece: org-member, as: member }
   - agent-with-builtins

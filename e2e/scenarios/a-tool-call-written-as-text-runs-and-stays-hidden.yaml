@@ -2,12 +2,11 @@ id: a-tool-call-written-as-text-runs-and-stays-hidden
 title: A tool call written as JSON text runs and never arrives live
 tags: [chat, workspace]
 needs: process
-status: pending
-expectFail: { step: then.1, class: product }
+status: active
 description: >
   The model writes a sentence and then a write_file call as JSON in its answer text, cut inside the
   JSON. The file is written, the sentence and the final answer are live, and no live piece holds the
-  JSON. Red today: no reply.delta exists.
+  JSON.
 given:
   - { piece: org-member, as: member }
   - agent-with-write-file

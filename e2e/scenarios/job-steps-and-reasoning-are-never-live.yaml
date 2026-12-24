@@ -2,12 +2,10 @@ id: job-steps-and-reasoning-are-never-live
 title: In job mode only the main answer is live, with no step text and no reasoning
 tags: [chat]
 needs: process
-status: pending
-expectFail: { step: then.1, class: product }
+status: active
 description: >
   A run with job mode on writes a two-step plan; each step runs as its own request that writes text
-  and reasoning. The main answer arrives live, and no live piece holds step text or reasoning. Red
-  today: no reply.delta exists.
+  and reasoning. The main answer arrives live, and no live piece holds step text or reasoning.
 given:
   - { piece: org-member, as: member }
   - agent-with-todo-list
