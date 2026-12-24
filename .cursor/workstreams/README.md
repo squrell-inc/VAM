@@ -40,7 +40,7 @@ New tracker: copy `_template.md` to `<slug>.md` and add a row below. Team norms 
 | `background-agents` | Background agents (harness lane 7): a job on a hidden copy Space, review gate on the approvals queue, host apply (`design/background-agents.md`, specs in `spec/features/background-agents/`); branch `feat/background-agents` | shipped | BG1-BG3 verified 2026-12-10; released to main with this release |
 | `read-threads` | Read earlier threads: agents say at once that they can't read other threads (ET1), then every agent gets `read_threads` (ET2) (`design/read-threads.md`, specs in `spec/features/read-threads/`); branch `feat/read-threads` | active | ET1 and ET2 verified 2026-12-24 on local runs, not released; ships with the other open VAM lanes |
 | `always-allow` | Always allow: saved "Always allow" and "Always deny" choices per workspace on released agents, the firm rule that pauses them, list and reset (`design/always-allow.md`, specs in `spec/features/always-allow/`); branch `feat/always-allow` | active | AA1 verified 2026-12-24; AA4 built, paid run open; next AA2 |
-| `tool-use` | Tool use: one short set of rules for agents (TU1), clearer tool descriptions (TU2), true tool answers (TU3) (`design/tool-use-part-1.md` to `-3.md`, specs in `spec/features/tool-use/`); branch `fix/tool-use` | active | TU2 building |
+| `tool-use` | Tool use: one short set of rules for agents (TU1), clearer tool descriptions (TU2), true tool answers (TU3) (`design/tool-use-part-1.md` to `-3.md`, specs in `spec/features/tool-use/`); branch `fix/tool-use` | active | TU1, TU2 built; TU3 building |
 
 ## Backlog (no tracker)
 

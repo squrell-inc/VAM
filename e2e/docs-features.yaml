@@ -361,6 +361,7 @@ features:
       - an-agent-gets-one-set-of-rules-and-each-tool-once
       - an-agent-without-file-or-shell-tools-reads-nothing-about-them
       - every-agent-starts-with-an-introduction
+      - a-tool-description-names-only-tools-the-run-has
   - id: skill-package-executor
     area: "Skills"
     surface: "directory layout"

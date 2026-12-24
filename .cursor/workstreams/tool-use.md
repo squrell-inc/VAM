@@ -3,7 +3,7 @@
 ```yaml
 status: active
 slug: tool-use
-current_phase: TU2
+current_phase: TU3
 design_docs:
   - design/tool-use-part-1.md
   - design/tool-use-part-2.md
@@ -40,7 +40,7 @@ Do not re-litigate without editing this list.
 ## Phases
 
 - **TU1, one set of rules:** instructions v12. Built and verified 2026-12-24 (#525, #533).
-- **TU2, clearer tool descriptions and an introduction:** after TU1. Spec approved 2026-12-24.
+- **TU2, clearer tool descriptions and an introduction:** built and verified 2026-12-24 (#535, #WPR).
 - **TU3, clearer tool answers:** beside TU1, merges after TU2. Design approved 2026-12-24.
 - **TU4, paid before-and-after test:** the owner's decision, before the release.
 
@@ -101,7 +101,7 @@ the owner's delegation of 19:31 UTC. **Exit:** every requirement has its named p
 | Wave | Items | Turns green | Depends on | Status | PR |
 |---|---|---|---|---|---|
 | 0 | TU-2.1 | none (red for the right reason) | TU1 | [x] | #535 |
-| 1 | TU-2.2 to TU-2.5 | both | 0 | [ ] | |
+| 1 | TU-2.2 to TU-2.5 | both | 0 | [x] | #WPR |
 
 **Open questions:** none.
 

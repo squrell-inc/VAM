@@ -224,3 +224,4 @@ Changed: none. No existing scenario matches on the old texts.
 |---|---|---|---|---|---|
 | 2026-12-24 | MD-R13 | B | coordinator for Roshan | (spec approval) | "find others with memory" only when the run can look up agents (TU-R208) |
 | 2026-12-24 | TU-R201, TU-R207 | B | coordinator for Roshan | (spec approval) | Four corrections to the design's texts. HP-R14 stays: the pages skill is named in the first sentence |
+| 2026-12-24 | HP-R14 | A | inside TU-R203 | TU2 wave 1 | Found in the review, no change to behaviour: a run without `load_skill` can't load the pages skill (HP-R10 hides it too), so `page_publish` leaves that sentence out there. With `load_skill` HP-R14 holds as written |
