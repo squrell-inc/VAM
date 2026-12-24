@@ -3199,6 +3199,7 @@ impl SqliteWorkflowStore {
     pub fn remove_thread_recorder(&self, session_id: &str) {
         crate::skill_cards::forget_session(session_id);
         self.app_data.forget(session_id);
+        self.session_ends.forget_guest(session_id);
         if let Ok(mut lock) = self.thread_recorders.write() {
             lock.remove(session_id);
         }

@@ -138,6 +138,11 @@ impl SessionEnds {
         gone.insert(session_id.to_string());
     }
 
+    pub(crate) fn forget_guest(&self, session_id: &str) {
+        let mut gone = self.guests_gone.lock().unwrap_or_else(|p| p.into_inner());
+        gone.remove(session_id);
+    }
+
     pub fn guest_gone(&self, session_id: &str) -> bool {
         let gone = self.guests_gone.lock().unwrap_or_else(|p| p.into_inner());
         gone.contains(session_id)
@@ -862,6 +867,19 @@ fn save_app_data(
             }
         }
     };
+    if has_run && saves.not_saved.is_empty() {
+        // A machine that is being put to sleep is woken only with the newest data (DS-R240).
+        let recorded = session
+            .held()
+            .ok()
+            .map(|held| crate::suspend::record_app_data(store, run_id, &held));
+        if !matches!(recorded, Some(Ok(_))) {
+            tracing::warn!(
+                session = session_id,
+                "the versions of app data not recorded"
+            );
+        }
+    }
     for (set, reason) in &saves.not_saved {
         emit_run_event(
             store,

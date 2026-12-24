@@ -225,6 +225,9 @@ pub struct SuspendRow {
     /// Set when the memory file is a `Diff` snapshot (SU-R27): the golden key of the golden
     /// snapshot whose memory it is a diff of. `None` for a full snapshot.
     pub diff_base: Option<String>,
+    /// The versions of the apps' data on the kept disk, as `app-data.json` had them after the
+    /// settle (DS-R240). `None` in a row of an older VAM, and when some data was not saved.
+    pub app_data: Option<String>,
 }
 
 /// What a caller gives to open a snapshot (`created_at` is the call's `now`).
@@ -254,6 +257,9 @@ const SU2_COLUMNS: [(&str, &str); 5] = [
 /// The column SU3 added to `run_suspend` (SU-R27): the golden key a diff snapshot is a diff of,
 /// `NULL` for a full one. A table SU1 or SU2 made gets it by `ALTER TABLE`.
 const SU3_COLUMNS: [(&str, &str); 1] = [("diff_base", "TEXT")];
+
+/// The column for the versions of the apps' data on the kept disk (DS-R240).
+const APP_DATA_COLUMNS: [(&str, &str); 1] = [("app_data", "TEXT")];
 
 pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), OrchestratorError> {
     connection.execute_batch(
@@ -286,7 +292,11 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
             have.insert(name?);
         }
     }
-    for (name, definition) in SU2_COLUMNS.into_iter().chain(SU3_COLUMNS) {
+    for (name, definition) in SU2_COLUMNS
+        .into_iter()
+        .chain(SU3_COLUMNS)
+        .chain(APP_DATA_COLUMNS)
+    {
         if !have.contains(name) {
             connection.execute(
                 &format!("ALTER TABLE run_suspend ADD COLUMN {name} {definition}"),
@@ -356,6 +366,7 @@ fn row_from(row: &rusqlite::Row<'_>) -> rusqlite::Result<(SuspendRow, String, St
             expires_at: row.get(7)?,
             created_at: row.get(8)?,
             diff_base: row.get(14)?,
+            app_data: row.get(15)?,
         },
         state,
         kind,
@@ -363,7 +374,8 @@ fn row_from(row: &rusqlite::Row<'_>) -> rusqlite::Result<(SuspendRow, String, St
 }
 
 const ROW_COLUMNS: &str = "run_id, state, golden_key, workspace_head, vm_size, dir, bytes, \
-     expires_at, created_at, kind, thread_ref, agent_id, workspace_id, person_id, diff_base";
+     expires_at, created_at, kind, thread_ref, agent_id, workspace_id, person_id, diff_base, \
+     app_data";
 
 fn lock(
     store: &SqliteWorkflowStore,
@@ -924,6 +936,22 @@ pub fn record_head(
     Ok(changed == 1)
 }
 
+/// Notes the versions of the apps' data with a snapshot that is being written, if the run has one
+/// (DS-R240).
+pub fn record_app_data(
+    store: &SqliteWorkflowStore,
+    run_id: &str,
+    held: &vam_storage::app_data_state::HeldData,
+) -> Result<bool, OrchestratorError> {
+    let held = serde_json::to_string(held).map_err(|e| OrchestratorError::Core(e.to_string()))?;
+    let connection = lock(store)?;
+    let changed = connection.execute(
+        "UPDATE run_suspend SET app_data = ?2 WHERE run_id = ?1 AND state = 'WRITING'",
+        params![run_id, held],
+    )?;
+    Ok(changed == 1)
+}
+
 /// The end of a between-runs write (SU-R18): records the workspace HEAD the run's end left and
 /// marks the row `SUSPENDED` with the size of what was kept. False when the run has no `WRITING`
 /// row (it was dropped meanwhile).
@@ -1034,6 +1062,8 @@ pub enum Refusal {
     Expired,
     GoldenKeyChanged,
     HeadMoved,
+    /// The kept disk does not have the newest version of every app's data (DS-R240).
+    AppDataMoved,
     FileMissing(&'static str),
     /// Wrong key (the node's master key changed) or a damaged file.
     CannotDecrypt,
@@ -1070,6 +1100,10 @@ impl std::fmt::Display for Refusal {
                 "the node's image, kernel or VM size changed since the park (golden key differs)"
             ),
             Refusal::HeadMoved => write!(f, "the workspace moved since the park (HEAD differs)"),
+            Refusal::AppDataMoved => write!(
+                f,
+                "the kept disk does not have the newest data of the workspace's apps"
+            ),
             Refusal::FileMissing(name) => write!(f, "snapshot file missing ({name})"),
             Refusal::CannotDecrypt => write!(
                 f,
@@ -1103,6 +1137,8 @@ impl std::fmt::Display for Refusal {
 pub struct ResumeChecks<'a> {
     pub golden_key: &'a str,
     pub workspace_head: &'a str,
+    /// The workspace the run works in.
+    pub workspace_id: &'a str,
     pub now: i64,
 }
 
@@ -1158,6 +1194,11 @@ pub fn prepare_resume(
     }
     if row.workspace_head != checks.workspace_head {
         return Err(Refusal::HeadMoved);
+    }
+    let layout = vam_storage::Drive9Layout::new(drive9_root.to_path_buf());
+    let recorded = row.app_data.as_deref();
+    if !crate::data_sets::sleeping::may_wake(store, &layout, checks.workspace_id, recorded) {
+        return Err(Refusal::AppDataMoved);
     }
     let dir = snapshot_dir(drive9_root, run_id);
     for role in FileRole::ALL {

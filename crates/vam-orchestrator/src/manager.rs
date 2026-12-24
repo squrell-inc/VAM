@@ -127,9 +127,47 @@ struct SuspendedBoot {
     /// Set once the boot used the snapshot ([`finish_suspended_resume`]) or gave it up
     /// ([`abandon_suspended_boot`]).
     settled: std::sync::atomic::AtomicBool,
+    /// The session that boots from it.
+    session_id: String,
+    /// What `app-data.json` said about the session's own image, while the kept disk is in its
+    /// place.
+    fresh_app_data: std::sync::Mutex<Option<vam_storage::app_data_state::HeldData>>,
 }
 
 impl SuspendedBoot {
+    /// Puts the kept disk in the place of the session's image, and its versions of the apps' data
+    /// in the place of the fresh ones (DS-R241).
+    fn place_disk(&self, image: &std::path::Path) -> Result<Option<std::path::PathBuf>, String> {
+        let layout = vam_storage::Drive9Layout::new(self.drive9_root.clone());
+        let fresh = crate::data_sets::sleeping::take_over(
+            &layout,
+            &self.session_id,
+            self.prepared.row.app_data.as_deref(),
+        )
+        .map_err(|reason| format!("app-data.json of the kept disk: {}", reason.as_str()))?;
+        *self
+            .fresh_app_data
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(fresh);
+        place_kept_disk(&self.prepared.disk, image).inspect_err(|_| self.put_app_data_back())
+    }
+
+    fn put_app_data_back(&self) {
+        let fresh = self
+            .fresh_app_data
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        let Some(fresh) = fresh else { return };
+        let layout = vam_storage::Drive9Layout::new(self.drive9_root.clone());
+        let written =
+            vam_storage::app_data_state::write_held_data(&layout, &self.session_id, &fresh);
+        if let Err(e) = written {
+            // Saves of this session are then refused as `version_moved`, never put over newer data.
+            tracing::error!(session = %self.session_id, "app-data.json not put back: {e}");
+        }
+    }
+
     fn settle(&self) {
         self.settled
             .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -317,6 +355,7 @@ async fn prepare_suspended_boot(
         .unwrap_or(0);
     let prepared = {
         let (store, run, memory_dir) = (store.clone(), run_id.clone(), mem_dir.clone());
+        let workspace = workspace_id.to_string();
         let root = root.clone();
         tokio::task::spawn_blocking(move || {
             crate::suspend::prepare_resume(
@@ -327,6 +366,7 @@ async fn prepare_suspended_boot(
                 crate::suspend::ResumeChecks {
                     golden_key: &golden_key,
                     workspace_head: &head,
+                    workspace_id: &workspace,
                     now,
                 },
                 &memory_dir,
@@ -344,6 +384,8 @@ async fn prepare_suspended_boot(
             store: store.clone(),
             drive9_root: root.clone(),
             settled: std::sync::atomic::AtomicBool::new(false),
+            session_id: session_id.to_string(),
+            fresh_app_data: std::sync::Mutex::new(None),
         }),
         Ok(Ok(None)) => None,
         // Another run claimed the thread's snapshot first: it is theirs, and this run boots as
@@ -396,6 +438,7 @@ fn abandon_suspended_boot(
     why: &crate::suspend::Refusal,
 ) {
     boot.settle();
+    boot.put_app_data_back();
     if let Some(aside) = placed {
         let _ = std::fs::remove_file(image);
         if let Some(aside) = aside {
@@ -3044,7 +3087,7 @@ async fn handle_create_session(
             RestoreSource::Suspended(boot) => {
                 // The kept disk becomes the session's data drive, unchanged; the image
                 // `materialize` built goes aside until the restore has worked.
-                match place_kept_disk(&boot.prepared.disk, &drive9_image_path) {
+                match boot.place_disk(&drive9_image_path) {
                     Err(e) => {
                         eprintln!("[orchestrator] session '{session_id}' suspended resume: {e}");
                         refusal_override = Some(crate::suspend::Refusal::DiskNotPlaced);
@@ -4191,6 +4234,44 @@ fn committed_files_hash(
     }
 }
 
+/// Whether the data folders of a paused machine are what its versions hold, after saving what the
+/// newest turn commit has (DS-R242). Data that can't be saved ends the run the old way, which
+/// tries again and keeps the files.
+fn app_data_may_sleep(
+    store: &SqliteWorkflowStore,
+    wm: &vam_storage::WorkspaceManager,
+    run_id: &str,
+    session_id: &str,
+    workspace_id: &str,
+) -> bool {
+    use crate::data_sets::saving::{DataSession, Why};
+    let newest = match store.last_complete_turn_commit(run_id, session_id) {
+        Ok(newest) => newest.map(|commit| vam_storage::app_data_state::LastSave {
+            run: run_id.to_string(),
+            round: commit.round,
+        }),
+        Err(_) => return false,
+    };
+    let session = DataSession {
+        store,
+        wm,
+        space_id: workspace_id,
+        session_id,
+    };
+    let why = Why {
+        cause: vam_storage::Cause::AgentEdit,
+        who: run_id.to_string(),
+        press: None,
+    };
+    session
+        .ready_to_sleep(newest, &why)
+        .unwrap_or_else(|reason| {
+            let reason = reason.as_str();
+            tracing::warn!(session = session_id, reason, "app data not ready to sleep");
+            false
+        })
+}
+
 /// The VM part of a run's end that keeps its machine (SU-R18, SU-R25). See
 /// [`SessionManager::suspend_run_end`].
 #[allow(clippy::too_many_arguments)] // flat parameter list is the established call shape
@@ -4249,7 +4330,9 @@ async fn handle_suspend_run_end(
     let compared = tokio::task::spawn_blocking(move || {
         let live = wm.live_files_hash(&session, &workspace)?;
         let committed = committed_files_hash(&db, &wm, &run, &session, &workspace)?;
-        Ok::<bool, vam_storage::Drive9Error>(live == committed)
+        Ok::<bool, vam_storage::Drive9Error>(
+            live == committed && app_data_may_sleep(&db, &wm, &run, &session, &workspace),
+        )
     })
     .await;
     match compared {
@@ -4468,6 +4551,8 @@ mod tests {
             store: store.clone(),
             drive9_root: dir.path().to_path_buf(),
             settled: std::sync::atomic::AtomicBool::new(false),
+            session_id: "s-new".to_string(),
+            fresh_app_data: Default::default(),
         };
         // A sealed file in the snapshot's own folder, under the fixture's root.
         let snapshot = crate::suspend::snapshot_dir(dir.path(), "run-y");
@@ -4521,6 +4606,7 @@ mod tests {
                     expires_at: 0,
                     created_at: 0,
                     diff_base: None,
+                    app_data: None,
                 },
                 memory: dir.path().join("mem/vm_mem.bin"),
                 state: dir.path().join("vm_state.bin"),
@@ -4532,6 +4618,8 @@ mod tests {
             store: store.clone(),
             drive9_root: dir.path().to_path_buf(),
             settled: std::sync::atomic::AtomicBool::new(false),
+            session_id: "s-new".to_string(),
+            fresh_app_data: Default::default(),
         };
         std::fs::create_dir_all(&boot.mem_dir).unwrap();
         std::fs::write(&boot.prepared.memory, b"plain").unwrap();

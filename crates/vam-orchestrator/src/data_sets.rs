@@ -14,6 +14,7 @@ pub mod moving;
 pub mod pressing;
 pub mod publishing;
 pub mod saving;
+pub mod sleeping;
 pub mod starting;
 
 #[cfg(test)]

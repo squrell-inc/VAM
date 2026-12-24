@@ -133,6 +133,21 @@ impl DataSession<'_> {
         })
     }
 
+    /// [`DataSession::save`] that notes nothing: for a caller whose `may_finish` says no.
+    pub(super) fn compare(&self, id: &str, save: &Save<'_>) -> Result<Option<SaveOutcome>, Reason> {
+        self.alone(|| {
+            let mut held = self.held()?;
+            if self.store.data_set_of_page(id)?.is_none() {
+                return Ok(None);
+            }
+            let Some(version) = held.get(id).ok_or(Reason::StorageFailed)?.version else {
+                return Ok(None);
+            };
+            let saved = self.save_held(&mut held, id, version, save)?;
+            Ok(Some(saved.outcome))
+        })
+    }
+
     /// Writes a data set's state. Only a log line when that fails: the save itself stands.
     pub fn note(&self, id: &str, failed: Option<Reason>) {
         let state = match failed {
