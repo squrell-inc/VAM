@@ -2238,15 +2238,16 @@ mod tests {
 
     #[test]
     fn zero_catalog_prices_change_nothing() {
-        let today = ModelCatalog::new();
-        let mut zero = ModelCatalog::new();
-        for e in today.entries() {
-            zero.add_entry(ModelCatalogEntry {
-                price_prompt_micro: 0,
-                price_completion_micro: 0,
-                price_cache_read_micro: 0,
-                price_cache_write_micro: 0,
-                price_cache_write_long_micro: 0,
+        // The built-in list holds no price; the other list has one on every entry.
+        let zero = ModelCatalog::new();
+        let mut today = ModelCatalog::new();
+        for e in zero.entries() {
+            today.add_entry(ModelCatalogEntry {
+                price_prompt_micro: 1_000_000,
+                price_completion_micro: 3_000_000,
+                price_cache_read_micro: 100_000,
+                price_cache_write_micro: 1_250_000,
+                price_cache_write_long_micro: 2_000_000,
                 ..e.clone()
             });
         }

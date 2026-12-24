@@ -187,6 +187,25 @@ fn no_profile_name_means_base_never_a_pending_profile() {
 }
 
 #[test]
+fn an_own_record_keeps_the_makers_catalog_profile() {
+    let mut catalog = vam_inference::ModelCatalog::new();
+    let entry =
+        |provider: &str, name: &str, profile: Option<&str>| vam_inference::ModelCatalogEntry {
+            provider: provider.into(),
+            model_name: name.into(),
+            profile: profile.map(str::to_string),
+            ..Default::default()
+        };
+    // `base` stands in for a profile that is not pending.
+    catalog.add_entry(entry("zai", "fixture", Some("base")));
+    catalog.add_entry(entry("vercel", "zai/fixture", None));
+    assert_eq!(
+        catalog_profile_for(&catalog, "zai/fixture").as_deref(),
+        Some("base")
+    );
+}
+
+#[test]
 fn a_pending_catalog_profile_is_never_taken_implicitly() {
     // Both open-model profiles are pending today: every catalog model resolves to base.
     for model in [

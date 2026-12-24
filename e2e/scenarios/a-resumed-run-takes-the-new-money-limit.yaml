@@ -1,0 +1,42 @@
+# Proves: MS-R24
+id: a-resumed-run-takes-the-new-money-limit
+title: A run resumed after a restart takes the new money limit and counts what it already spent
+description: >
+  The admin prices mock-model at one USD per million input tokens. A run spends 20,000 micro-USD and
+  parks on an approval, well under the default limit of 5 USD. vamd restarts and the limit is set to
+  10,000 micro-USD. Approve runs the tool, and the next model call is refused with the money limit
+  message.
+tags: [approval]
+needs: process
+given:
+  - { piece: org-admin, as: admin }
+  - agent-with-guarded-tool
+when:
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/models/mock-model, status: 200, body: { provider: mock, modelName: mock-model, inputModalities: [text], outputModalities: [text], contextWindow: 8000, prices: { inputMicro: 1000000, outputMicro: 0, cacheReadMicro: 0, cacheWriteMicro: 0 }, enabled: true } }
+  - chat: { text: "e2e-step:ask Write the note", model: mock-model, as: admin }
+  - expect: { approval: pending, tool: write_file }
+  - restart-vamd: {}
+  - expect: { approval: pending, tool: write_file }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/allowed-models, status: 200, body: { models: [mock-model], runCostLimitMicro: 10000 }, fields: { runCostLimitMicro: "10000" } }
+  - approve: { as: admin }
+then:
+  - expect: { run: failed }
+  - expect: { event: run.completed, fields: { error: { matches: "^Stopped: this run reached its money limit of \\$0\\.01\\." } } }
+  - expect: { event: tool.completed, tool: write_file }
+  - expect:
+      receipt:
+        fields:
+          receipt.metering.costMicro: 20000
+          receipt.model.0.calls: 1
+guards:
+  - vam:crates/vam-orchestrator/src/brokers.rs
+  - vam:crates/vam-orchestrator/src/allowed_models.rs
+  - vam:crates/vam-orchestrator/src/run_checkpoint.rs
+  - vam:crates/vam-inference/src/budget.rs
+mock:
+  - when: { afterTool: write_file }
+    reply: { text: "This answer must never be reached." }
+  - when: { step: ask }
+    reply: { toolCall: { name: write_file, args: { path: note.txt, content: e2e } }, usage: { promptTokens: 20000 } }
+status: pending
+expectFail: { step: when.5, class: product }

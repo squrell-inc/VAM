@@ -90,6 +90,7 @@ fn record(enabled: bool) -> vam_orchestrator::model_records::ModelRow {
         price_output_micro: 0,
         price_cache_read_micro: 0,
         price_cache_write_micro: 0,
+        price_cache_write_long_micro: 0,
         context_window: 0,
         embedding_dimensions: 1536,
         supports_tools: false,

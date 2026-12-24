@@ -1,3 +1,4 @@
+# Proves: MS-R18
 id: an-operator-manages-models-from-the-cli
 title: An operator manages models from the CLI
 description: >
@@ -7,10 +8,12 @@ needs: process
 given:
   - { piece: org-admin, as: admin }
 when:
-  - cli: { as: admin, args: [node, models, add, team-haiku, --provider, anthropic, --model-name, team-haiku, --output, text], root: { from: version/empty }, exit: ok, contains: ["team-haiku"] }
+  - cli: { as: admin, args: [node, models, add, team-haiku, --provider, anthropic, --model-name, team-haiku, --price-cache-write-long, "1.6", --output, text], root: { from: version/empty }, exit: ok, contains: ["team-haiku"] }
 then:
+  - identity-request: { as: admin, credential: key, method: get, path: /v1/models, status: 200, fields: { models.id=team-haiku.prices.cacheWriteLongMicro: "1600000" } }
   - cli: { as: admin, args: [node, models], root: { from: version/empty }, exit: ok, contains: ["team-haiku", "operator"] }
   - cli: { as: admin, args: [node, models, disable, team-haiku], root: { from: version/empty }, exit: ok, contains: ["team-haiku", "no"] }
+  - identity-request: { as: admin, credential: key, method: get, path: /v1/models, status: 200, fields: { models.id=team-haiku.prices.cacheWriteLongMicro: "1600000" } }
   - cli: { as: admin, args: [node, models, remove, team-haiku], root: { from: version/empty }, exit: ok, contains: ["team-haiku"] }
   - cli: { as: admin, args: [node, models, add, bad, --provider, acme, --model-name, x, --output, text], root: { from: version/empty }, exit: fail, contains: ["provider"] }
 guards:

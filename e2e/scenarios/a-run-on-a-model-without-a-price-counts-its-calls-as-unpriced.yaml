@@ -1,0 +1,29 @@
+# Proves: MS-R14
+id: a-run-on-a-model-without-a-price-counts-its-calls-as-unpriced
+title: A run on a model without a price costs nothing and counts its calls as unpriced
+description: >
+  The admin saves mock-model with every price 0. A chat on it succeeds, and the receipt shows a cost
+  of 0 and one unpriced call.
+tags: [chat]
+needs: process
+given:
+  - { piece: org-admin, as: admin }
+  - agent-plain
+when:
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/models/mock-model, status: 200, body: { provider: mock, modelName: mock-model, inputModalities: [text], outputModalities: [text], contextWindow: 8000, prices: { inputMicro: 0, outputMicro: 0, cacheReadMicro: 0, cacheWriteMicro: 0 }, enabled: true } }
+  - chat: { text: "e2e-step:free Say hi", model: mock-model, as: admin }
+  - expect: { run: succeeded }
+then:
+  - expect:
+      receipt:
+        fields:
+          receipt.metering.costMicro: 0
+          receipt.metering.unpricedCalls: 1
+guards:
+  - vam:crates/vam-inference/src/catalog.rs
+  - vam:crates/vam-orchestrator/src/receipt.rs
+  - vam:crates/vam-orchestrator/src/run_facts.rs
+mock:
+  - when: { step: free }
+    reply: { text: hi, usage: { promptTokens: 20000 } }
+status: active

@@ -49,8 +49,9 @@ Each agent has an access policy, `(visibility, mode)`, set by an admin of the ag
 What a version's runs added up to is one read away: `GET /v1/agents/{urn}/outcomes` (see the API
 page). Runs are grouped by the version their receipt pins; a draft's runs are grouped by the
 digest of the draft content, so an edit to the draft starts a new group, and the `draft` entry
-is the content a release would freeze. Cost uses the model maker's list price, so a gateway
-never sets the price; an unpriced model (the mock) leaves the cost out and is named.
+is the content a release would freeze. Cost uses the prices the model records hold when you read
+it ([Prices](/runtime/inference/#prices)); a model without a price leaves the cost out and is
+named.
 
 `vam agent stats <agent> [--version X.Y.Z|draft] [--k N] [--diff] [--json]` prints these numbers;
 without `--version` it lists the versions that have runs, and `--diff` compares the version (the

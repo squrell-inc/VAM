@@ -51,14 +51,14 @@ a setting, 5 USD by default, and a run that reaches it stops with a clear messag
 **MS-R10** WHEN VAM's built-in model list is read THE SYSTEM SHALL hold no price: all five prices of every
 entry are 0. Names, endpoints, context sizes, types, output caps and thinking settings stay.
 Proves: (Rust unit test: `catalog.rs` `no_built_in_entry_has_a_price`)
-Status: pending
+Status: met
 
 **MS-R11** WHEN vamd starts THE SYSTEM SHALL refresh its built-in rows as today but leave the price columns
 of a row that already exists untouched, and SHALL insert a new row with prices 0. So a server keeps the prices
 it has after the update, and a fresh server starts unpriced.
 Proves: (Rust unit tests: `model_records.rs` `a_restart_keeps_the_prices_in_the_database`,
 `a_fresh_node_starts_unpriced`)
-Status: pending
+Status: met
 
 **MS-R12** WHEN a call is priced THE SYSTEM SHALL use the record whose `modelName` is exactly the call's
 model name; else, for a gateway name, the maker's record, matched as today (`anthropic/claude-haiku-5.5`
@@ -69,7 +69,7 @@ Proves: (Rust unit tests: `catalog.rs` `the_exact_record_prices_a_vercel_call`,
 `a_name_without_a_record_uses_the_makers_price`, `an_openrouter_name_uses_the_makers_price_and_keeps_its_route`,
 `usage_names_the_record_that_priced_the_call`; `model_records.rs`
 `an_own_record_beats_a_built_in_one_with_the_same_name`)
-Status: pending
+Status: met
 
 **MS-R13** WHEN a call goes to Vercel and a record has its exact name THE SYSTEM SHALL take the context size,
 types and support flags from that record, and the thinking settings and harness profile from the maker's entry
@@ -77,7 +77,7 @@ in the code, whatever provider the record names. The record SHALL not change the
 seeded for OpenRouter, still goes to Vercel when the host chose Vercel. This holds for every role.
 Proves: (Rust unit tests: `catalog.rs` `an_own_vercel_record_keeps_the_makers_thinking_settings`,
 `a_record_of_another_provider_does_not_move_a_vercel_call`)
-Status: pending
+Status: met
 
 **MS-R14** WHEN the chosen record's input and output prices are both 0 THE SYSTEM SHALL treat the call as
 unpriced, whatever its cache prices are, and SHALL not look at the maker's record: cost 0, no record id on the
@@ -88,7 +88,7 @@ Proves: a-run-on-a-model-without-a-price-counts-its-calls-as-unpriced (new); a-r
 (existing, unchanged); (Rust unit tests: `catalog.rs` `a_record_without_a_price_prices_nothing`, which includes
 `openai/gpt-4o` on Vercel beside a priced `gpt-4o`;
 `memory_embedding.rs` `an_embedding_record_without_a_price_is_unpriced`)
-Status: pending
+Status: met
 
 **MS-R15** WHEN the outcomes of an agent version are read THE SYSTEM SHALL work out
 `costPerSuccessMicroUsd` as today, on each read from the receipts' tokens, with the prices the records hold
@@ -97,7 +97,7 @@ at that moment, chosen by MS-R12 and MS-R14; a model without a price SHALL be na
 Proves: agent-version-stats-sum-its-receipts (existing, unchanged); (Rust unit test: `outcomes.rs`
 `cost_is_priced_from_the_records_and_absent_when_any_model_is_unpriced`, with an own Vercel record)
 Contract: openapi `GET /v1/agents/{urn}/outcomes` (description), `outcomes.proto` (comment)
-Status: pending
+Status: met
 
 ### Long cache price
 
@@ -110,19 +110,19 @@ a-bad-model-record-is-refused-and-nothing-is-saved (both existing, extended); (R
 `model_records.rs` `rows_from_before_get_no_long_cache_price`,
 `a_left_out_long_cache_price_is_zero`, `a_long_cache_price_change_is_audited`)
 Contract: openapi `ModelPrices`; proto `ModelPrices.cache_write_long_micro = 5`
-Status: pending
+Status: met
 
 **MS-R17** WHEN a call writes to the one-hour cache THE SYSTEM SHALL charge those tokens at the record's long
 cache price; WHEN that is 0, at its cache write price; WHEN that is 0 too, at its input price.
 Proves: (Rust unit test: `catalog.rs` `one_hour_writes_cost_the_records_long_price_or_the_normal_one`)
-Status: pending
+Status: met
 
 **MS-R18** WHEN an operator runs `vam node models add` or `set` with `--price-cache-write-long <dollars>` THE SYSTEM
 SHALL send it as `cacheWriteLongMicro`; WHEN `set`, `disable` or `enable` runs without it THE SYSTEM SHALL
 keep the stored value.
 Proves: an-operator-manages-models-from-the-cli (existing, extended); (Rust unit test: `vam-cli` `node.rs`
 `the_long_cache_price_is_sent_and_kept`)
-Status: pending
+Status: met
 
 ### Money limit per run
 
