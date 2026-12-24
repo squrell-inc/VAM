@@ -24,7 +24,7 @@ locked_decisions_relied_on:
   - bench.yml is dispatch-only; a key is in the environment of one step and the key grep covers all output.
   - Committed cards and findings notes are never edited (BB-R49), so Check 1 keeps its old scores.
   - Existing stop route ends a parked run and a follow-up may continue the thread (scenarios stop-denies-a-pending-approval, follow-up-continues-after-stop).
-  - The gateway is transport only; the model list holds the price (catalog.rs, gateway_entry).
+  - The gateway is transport only. The model list holds the price (catalog.rs, gateway_entry), except for BB-R67's four models, priced by bench/prices.json (BB-R72).
   - Paid runs need Roshan's word; pass runs are covered by the approved plan.
 ---
 
