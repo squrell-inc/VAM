@@ -4,7 +4,7 @@ code: MS (MS1 used MS-R1 to MS-R9; MS2 uses MS-R10 to MS-R25)
 lane: feat/models-screen
 phase: MS2
 title: Prices only from records
-status: approved
+status: verified
 approved_by: Roshan (decision card in thread "Spec prices only from records (MS2)", 2026-12-24 06:30Z, as recommended)
 approved_at: 2026-12-24
 spec_page: https://claude.ai/artifact/YLwgLG2NE2jiijubS5JrNP

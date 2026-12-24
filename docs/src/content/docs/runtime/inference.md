@@ -131,7 +131,7 @@ recorded events are checked on recorded smoke runs by `crates/vam-e2e/tests/usag
 
 ## Money limit per run
 
-Every run has a money limit. The node's is `runCostLimitMicro` on `GET` and `PUT /v1/node/allowed-models`
+A run stops at its money limit. The node's is `runCostLimitMicro` on `GET` and `PUT /v1/node/allowed-models`
 ([API](/orchestrator/api/#money-limit-per-run)): 5 USD until an operator sets one, 0 for no limit. A run whose
 spec has its own `maxFinancialBudget` uses that amount alone, higher or lower than the node's, also when the node
 has no limit; 0 lets no call through. A run started by delegation gets the node's limit, as does a session with no
