@@ -1104,7 +1104,7 @@ export interface paths {
                         "application/json": components["schemas"]["NodeVoice"];
                     };
                 };
-                /** @description The Idempotency-Key, `enabled` or `hearAs` is missing, a field is unknown, a model is not in the form of a record id, `hearAs` is not `recording`, or voice would be on with a `hearModel` that can't hear or a `fixModel` that is not an enabled model that reads and makes text. The message names the field or the model. Nothing is changed. */
+                /** @description The Idempotency-Key, `enabled` or `hearAs` is missing, a field is unknown, a model is not in the form of a record id, `hearAs` is not `recording` or `live`, or voice would be on with a `hearModel` that can't hear (or can't hear live), without a working `recordModel` while `hearAs` is `live`, or with a `fixModel` that is not an enabled model that reads and makes text. The message names the field or the model. Nothing is changed. */
                 400: {
                     headers: {
                         [name: string]: unknown;
@@ -1151,6 +1151,9 @@ export interface paths {
          *     The sound and the words are not stored or logged. The checks run in this order: draining
          *     (503), scope (403), voice ready (412), size of the body (413), WAV (400), length (413),
          *     limits (429).
+         *
+         *     While `hearAs` is `live` the recording goes to `recordModel` instead, with the key and the
+         *     price of that model. An app uses this when a live connection stopped before its end.
          *
          *     A person may send 10 recordings in 60 seconds and 60 minutes of sound in a UTC day;
          *     `VAMD_RATE_LIMIT=off` does not turn these two limits off. A failed call counts for the
@@ -14335,15 +14338,17 @@ export interface components {
             /** @description Record id of the model that hears; empty for none. */
             hearModel: string;
             /**
-             * @description How it listens.
+             * @description How it listens: to a whole recording, or while the person speaks.
              * @enum {string}
              */
-            hearAs: "recording";
+            hearAs: "recording" | "live";
             /** @description Record id of the model that fixes the words; empty for no fixing. Stored only in this version. */
             fixModel: string;
-            /** @description The caller can send a recording now. */
+            /** @description Record id of the model that takes recordings while `hearAs` is `live`. Always empty with another `hearAs`. */
+            recordModel: string;
+            /** @description The caller can use voice now: send a recording, and with `hearAs` `live` also open a live connection. */
             ready: boolean;
-            /** @description Why voice is not ready for this caller, as a sentence to show as it is; empty when it is. The first that holds: `Voice is off.`, `No voice model is chosen.`, `The voice model '<id>' is no longer in the model list.`, `The voice model '<id>' is turned off.`, `The model '<id>' can't turn sound into text.`, `Voice does not work with <provider> yet.`, `There is no key for <provider>.` */
+            /** @description Why voice is not ready for this caller, as a sentence to show as it is; empty when it is. The first that holds: `Voice is off.`, `No voice model is chosen.`, `The voice model '<id>' is no longer in the model list.`, `The voice model '<id>' is turned off.`, `The model '<id>' can't turn sound into text.`, `Voice does not work with <provider> yet.` (for the live model `Live words do not work with <provider> yet.`), `There is no key for <provider>.` While `hearAs` is `live` those of `recordModel` follow, where an empty one gives `Choose a model for recordings too.` */
             problem: string;
             /**
              * Format: int32
@@ -14366,9 +14371,11 @@ export interface components {
             /** @description Record id */
             hearModel?: string;
             /** @enum {string} */
-            hearAs: "recording";
+            hearAs: "recording" | "live";
             /** @description Record id */
             fixModel?: string;
+            /** @description Record id, not a model name. Needed to turn voice on with `hearAs` `live`; it may be the same record as `hearModel`. Saved as empty with another `hearAs`. */
+            recordModel?: string;
         };
         VoiceTranscript: {
             /** @description Empty when nothing was said. */

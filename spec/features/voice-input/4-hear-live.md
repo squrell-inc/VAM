@@ -114,7 +114,7 @@ key. It may use another provider than the live model, and it may be the same rec
 `ready` means that both can be used.
 Proves: a-recording-is-taken-while-live (new); (Rust unit test: `node_voice.rs` `live_needs_a_model_for_recordings`)
 Contract: openapi and proto `NodeVoice.recordModel`, `PutNodeVoiceRequest.recordModel` (new)
-Status: pending
+Status: met
 
 **VI-R420** WHEN the day limit is checked for a recording while `hearAs` is `live` THE SYSTEM SHALL not count (a) the seconds
 an open live connection of the same person holds, and (b) the seconds of that person's last live connection when it ended
