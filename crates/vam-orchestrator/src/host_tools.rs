@@ -1100,6 +1100,33 @@ impl SessionSecurityContext {
                     };
                 }
             }
+        } else if adapter_id == crate::read_threads::TOOL {
+            // A skill may not borrow the adapter: its rule would stand in for the one on
+            // `builtin:read_threads`.
+            if tool_name != crate::read_threads::TOOL {
+                return tool_error_response("this tool may not use the read_threads adapter");
+            }
+            // Run, owner, Space and current thread come from the leased run, never from the
+            // arguments. A typed `threads_` refusal goes back as is, and a result is returned
+            // whole: a page and its fence are over the general host tool limit.
+            let outcome = crate::read_threads::answer(store, &run_id, &args).await;
+            crate::trajectory::emit_guest_tool_outcome(
+                store,
+                &run_id,
+                &serde_json::json!({
+                    "tool_name": tool_name,
+                    "exit_code": i32::from(outcome.is_err()),
+                    "host": true,
+                }),
+                outcome.is_err(),
+            );
+            return ExecuteHostToolResponse {
+                text_result: outcome.unwrap_or_else(|refusal| refusal),
+                artifact_relpath: String::new(),
+                artifact_bytes: Vec::new(),
+                extra_artifacts: Vec::new(),
+                error: None,
+            };
         } else if adapter_id == crate::delegation::TOOL || tool_name == crate::delegation::TOOL {
             // Reached only after the policy allowed it or the person allowed it on the card.
             // Run, owner and source come from the leased run, never from the arguments.
@@ -2689,7 +2716,7 @@ pub(crate) fn new_fence_nonce() -> vam_security::vendor_text::FenceNonce {
 
 /// Scan redacted vendor text and emit the flag event once. The text is still
 /// delivered (owner answer Q5).
-fn scan_and_flag(
+pub(crate) fn scan_and_flag(
     store: &SqliteWorkflowStore,
     run_id: &str,
     source: &str,

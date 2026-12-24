@@ -1,0 +1,38 @@
+# Proves: ET-R9
+id: an-agent-that-may-not-read-threads-is-not-offered-the-tool
+title: An agent with a rule against read_threads is not offered it
+description: >
+  Two agents differ by one deny rule on builtin:read_threads. The one with the rule is not offered
+  the tool and is told it cannot read other threads; the other is offered it.
+tags: [chat, permissions]
+needs: process
+given:
+  - org-admin
+  - { piece: agent-with-builtins, as: may }
+  - { piece: agent-that-may-not-read-threads, as: blocked }
+when:
+  - chat: { text: "e2e-step:blocked What can you read?", agent: blocked }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:may What can you read?", agent: may, thread: new }
+  - expect: { run: succeeded }
+then:
+  - expect: { of: 1, thread: { role: assistant, contains: "Offered the tool." } }
+  - expect: { of: 0, thread: { role: assistant, contains: "Not offered, and told so." } }
+guards:
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+  - vam:crates/vam-orchestrator/src/session_targets.rs
+  - vam:crates/vam-runtime/src/instruction.rs
+  - vam:crates/vam-runtime/src/skills.rs
+  - vam:crates/vam-runtime/src/agent.rs
+mock:
+  - when: { step: blocked, offersTool: read_threads }
+    reply: { text: "Offered despite the rule." }
+  - when: { step: blocked, systemAt: { index: 0, contains: "You can't read other threads. Say so at once and ask for a short recap. Don't search the disk for them. What you saved in files or memory is still yours to use.", lacks: "Earlier threads in this Space" } }
+    reply: { text: "Not offered, and told so." }
+  - when: { step: blocked }
+    reply: { text: "Not offered, but told the wrong thing." }
+  - when: { step: may, offersTool: read_threads, systemAt: { index: 0, contains: "## Other threads\n\nEarlier threads in this Space: use read_threads. If more than one fits, ask which. Say which thread you used.", lacks: "You can't read other threads." } }
+    reply: { text: "Offered the tool." }
+  - when: { step: may }
+    reply: { text: "No tool to read threads." }
+status: active

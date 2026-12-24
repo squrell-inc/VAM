@@ -53,6 +53,11 @@ proves:
   - space-memory-is-shared-within-its-space-only
   - memory-kinds-are-absent-without-the-memory-broker
   - an-empty-memory-search-says-it-covers-this-conversation-only
+  - a-new-thread-continues-an-earlier-one
+  - a-long-earlier-thread-opens-at-its-newest-page
+  - only-your-own-threads-in-this-space-are-found
+  - a-scheduled-run-cannot-read-other-threads-but-its-thread-can-be-read
+  - an-agent-that-may-not-read-threads-is-not-offered-the-tool
 ---
 
 A tool call goes from the model to the guest loop, then to the host for a policy check, then runs either
@@ -463,6 +468,49 @@ cannot be read, the receipt is not issued yet, so it is never signed without the
 
 `vamd` and the rebuilt guest image roll out together. A new `vamd` with an old image has no `memory` tool in the
 guest, and a new image with an old `vamd` is not offered it.
+
+## Earlier threads
+
+`read_threads` is a read-only built-in that lists, searches and opens the person's own earlier threads in the same
+Space. `vamd` answers it from the thread logs it already keeps.
+
+**Who gets it.** A run that the person's own message started, in a Space, not in a shared App, in a thread that a
+person or a schedule started. It is kept under `default: deny` and `default: ask` and runs without an approval card. A
+rule that names `builtin:read_threads` wins (see [Permissions](/security/permissions/)). Runs started by a schedule,
+another trigger, another agent, a report, a colleague's request, a card refresh or a background job don't get it, and
+neither do request, sub-agent and background threads or the steps of a plan job. `vamd` checks this again on every
+call. A guest gets the tool only when `vamd` advertises it, so it needs a new `vamd` and a rebuilt guest image.
+
+**Which threads.** Only threads of the same person and Space, started by a person or a schedule, other than the current
+one and with at least one message to show. Threads started by a webhook or another trigger can't be read.
+
+**Calls.**
+
+| Arguments | Answer |
+|---|---|
+| none, or `limit` (1 to 10, default 5) | `{"threads": [...]}`, latest message first: `thread`, `title`, `started`, `lastMessage`, `messages` |
+| `query`, and `limit` | the same list, only threads whose title and messages hold every word, in any letter case, each with a `snippet` of at most 200 characters |
+| `open` (a thread id), and `offset` | the title, the dates and one page of at most 16 KB, the newest one without `offset` |
+
+A page starts with `[earlier: offset N]` when text comes before it and ends with `[more: offset M]` when text follows.
+Pass the number back as `offset`; no text is skipped, and two pages may overlap.
+
+**What a thread shows.** The person's messages, the agent's written answers (with the summary it finished with),
+sub-agent reports and colleague replies, and the names of the tools used. Tool arguments and results, cards, form
+answers, images, reasoning and automatic summaries are never shown. A scheduled thread's first message is shown as
+"Schedule". Messages that the person typed while a run was working are not shown if the run was before the release
+that added this tool.
+
+The answer is fenced as data with source `vam:threads`, is not cut by `calls.resultCap`, and is scanned like other
+outside text: after a hit, `remember` asks first in that run. As with run recall, web addresses in an opened thread
+join the ones the run may fetch.
+
+**Limits and errors.** A call reads at most 64 MB of logs, for at most 15 seconds, newest threads first. It then answers
+with what it has and says so: `"more": true` in a list (also when more threads fit than `limit`, or one could not be
+read), or `[more: true, older messages were not read]` as the first line of a page. Errors start with a fixed prefix:
+`threads_not_found:` (one text for any id that may not be opened), `threads_unavailable_here:` (this run may not read),
+`threads_bad_request:` (an unknown field, a bad value or combination, or an offset past the end) and
+`threads_unavailable:` (no answer in 20 seconds, `vamd` restarted, or the thread could not be read). The run goes on.
 
 ## Host tools
 

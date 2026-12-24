@@ -563,11 +563,14 @@ fn insert_string_input(inputs: &mut prost_types::Struct, key: &str, value: &str)
     );
 }
 
+/// The prompt of a run that was given none.
+pub(crate) const DEFAULT_RUN_PROMPT: &str = "Execute the assigned run task.";
+
 pub fn extract_prompt_from_inputs(spec: &RunSpec) -> String {
     spec.inputs
         .as_ref()
         .and_then(string_from_inputs_field("prompt"))
-        .unwrap_or_else(|| "Execute the assigned run task.".to_string())
+        .unwrap_or_else(|| DEFAULT_RUN_PROMPT.to_string())
 }
 
 fn string_from_inputs_field(key: &str) -> impl Fn(&prost_types::Struct) -> Option<String> + '_ {

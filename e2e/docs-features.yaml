@@ -333,6 +333,17 @@ features:
       - repeated-identical-call-is-caught-and-observed
       - todo-is-recited-each-turn-when-enabled
     pending_page: true
+  - id: read-earlier-threads
+    area: "Tools"
+    surface: "built-in tool read_threads; permission rule builtin:read_threads"
+    dev: [runtime/tools]
+    arch: [runtime/agent, security/permissions]
+    proves:
+      - a-new-thread-continues-an-earlier-one
+      - a-long-earlier-thread-opens-at-its-newest-page
+      - only-your-own-threads-in-this-space-are-found
+      - a-scheduled-run-cannot-read-other-threads-but-its-thread-can-be-read
+      - an-agent-that-may-not-read-threads-is-not-offered-the-tool
   - id: context-compaction
     area: "Agents and specs"
     surface: "agent context policy"

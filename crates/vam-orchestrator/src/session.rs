@@ -1203,6 +1203,20 @@ pub fn gate_triage(
     }
 }
 
+/// Adds `read_threads` to a session's catalog only when the session's run may read the person's
+/// earlier threads (ET-R7, ET-R8): with no catalog row the tool is not advertised, the guest does
+/// not offer it, and the PEP denies a call to it.
+pub fn gate_read_threads(
+    builtins: &mut Vec<ToolCatalogEntry>,
+    store: &SqliteWorkflowStore,
+    session_id: &str,
+) {
+    let run = store.find_run_id_for_session(session_id).ok().flatten();
+    if run.is_some_and(|run| crate::read_threads::may_read(store, &run)) {
+        builtins.push(crate::read_threads::catalog_entry());
+    }
+}
+
 /// Merge runtime builtins with skill and hosted tools; fail-closed on name collision.
 pub fn merge_tool_catalog(
     builtins: Vec<ToolCatalogEntry>,
@@ -1584,6 +1598,23 @@ mod tests {
             approval_required: false,
         }];
         assert!(merge_tool_catalog(builtins, skills, vec![]).is_err());
+    }
+
+    #[test]
+    fn a_skill_named_read_threads_is_refused() {
+        let mut builtins = builtin_tool_catalog();
+        builtins.push(crate::read_threads::catalog_entry());
+        let clash = ToolCatalogEntry {
+            command: "bun".to_string(),
+            skill_name: "notes".to_string(),
+            ..crate::read_threads::catalog_entry()
+        };
+        for (skills, hosted) in [(vec![clash.clone()], vec![]), (vec![], vec![clash])] {
+            let refused = merge_tool_catalog(builtins.clone(), skills, hosted).unwrap_err();
+            assert!(refused
+                .to_string()
+                .contains("name collision: 'read_threads'"));
+        }
     }
 
     #[test]

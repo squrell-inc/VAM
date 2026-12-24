@@ -68,6 +68,7 @@ pub fn is_internal_adapter(name: &str) -> bool {
             | "notifications_list"
             | "page_publish"
             | "memory"
+            | "read_threads"
     )
 }
 
@@ -1047,6 +1048,16 @@ mod tests {
         assert_eq!(adapter_kind("hosted:broker:tool"), "hsp");
         assert_eq!(adapter_kind("mcp:conn:tool"), "mcp");
         assert_eq!(adapter_kind("echo"), "host");
+    }
+
+    #[test]
+    fn read_threads_is_never_journaled() {
+        let entry = crate::read_threads::catalog_entry();
+        assert!(!is_journaled(
+            &entry.command,
+            &entry.entrypoint,
+            &entry.tool_name
+        ));
     }
 
     #[test]

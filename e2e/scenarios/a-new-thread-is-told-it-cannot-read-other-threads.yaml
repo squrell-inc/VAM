@@ -9,7 +9,7 @@ tags: [chat, context]
 needs: process
 given:
   - org-admin
-  - agent-with-builtins
+  - agent-that-may-not-read-threads
 when:
   - chat: { text: "e2e-step:first Plan the harbour trip" }
   - expect: { run: succeeded }

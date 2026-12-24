@@ -341,7 +341,7 @@ pub fn agents_answer(host: Result<String, String>) -> String {
     host_answer(Kind::Agents, host)
 }
 
-fn fence_nonce() -> vam_security::vendor_text::FenceNonce {
+pub(crate) fn fence_nonce() -> vam_security::vendor_text::FenceNonce {
     // std's hasher keys are random per instance; two of them give 16 bytes.
     use std::hash::{BuildHasher, Hasher};
     let mut bytes = [0u8; 16];

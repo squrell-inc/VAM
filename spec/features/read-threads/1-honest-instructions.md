@@ -107,3 +107,4 @@ The build updates it to allow the ET-R1 text; it must still prove that nothing a
 
 | Date | Requirement | Class | Approved by | PR | Note |
 |---|---|---|---|---|---|
+| 2026-12-24 | ET-R1, ET-R2 | B | Roshan (design section 4, with the ET2 spec) | none | Narrowed by ET-R10: the text goes to runs whose tool list lacks `read_threads`. The text is unchanged |

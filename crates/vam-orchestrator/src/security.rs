@@ -162,7 +162,8 @@ permit (
 );
 "#;
 
-/// Cedar overlay that permits the outbox tools `post_message`, `show` and `ask_user` (AR-3.9, AR-3.10).
+/// Cedar overlay that permits the outbox tools `post_message`, `show` and `ask_user` (AR-3.9, AR-3.10),
+/// and `choose_route` and `read_threads`, which are offered only to the runs that may use them.
 ///
 /// Always composed: an agent whose own policy or tool defaults would deny a tool it
 /// never named keeps these two, as `start_playbook` is kept. A forbid in the agent's
@@ -194,6 +195,12 @@ permit (
     principal,
     action == Action::"ExecuteTool",
     resource == Tool::"choose_route"
+);
+
+permit (
+    principal,
+    action == Action::"ExecuteTool",
+    resource == Tool::"read_threads"
 );
 "#;
 
@@ -4415,6 +4422,63 @@ permit (
             },
         );
         assert_eq!(gated.disposition, Disposition::Suspended as i32);
+    }
+
+    #[test]
+    fn an_old_format_policy_permits_read_threads() {
+        let store = SqliteWorkflowStore::in_memory().expect("store");
+        store.initialize_catalog_schema().expect("catalog");
+        let session_id = "sess-old-threads";
+        let agent_urn = "urn:vam:agent:local.vam.dev/acme/old-threads";
+        let run_id = "urn:vam:run:local.vam.dev/acme/old-threads";
+        let entry = crate::read_threads::catalog_entry();
+        seed_session(&store, session_id, std::slice::from_ref(&entry), run_id);
+        store
+            .put_agent(&test_agent(agent_urn, None, &[]))
+            .expect("agent");
+        bind_run(&store, session_id, run_id, agent_urn);
+
+        let call = |policy: &str| {
+            let ctx = test_security_ctx(session_id, agent_urn, policy);
+            let advertised = ctx.advertised_tool_names(&store);
+            let resp = ctx.handle_tool_intent_request(
+                &store,
+                ToolIntentRequest {
+                    lease: Some(test_lease(session_id, run_id)),
+                    tool_name: entry.tool_name.clone(),
+                    arguments: None,
+                    arguments_digest: None,
+                    script_digest: Some(vam_spec::v1::Digest {
+                        algorithm: 1,
+                        hex_hash: entry.digest.clone(),
+                    }),
+                    call_id: String::new(),
+                },
+            );
+            (advertised.contains(&entry.tool_name), resp.disposition)
+        };
+        let resolved = resolve_session_policy(&store, session_id, Some(agent_urn)).unwrap();
+        assert_eq!(resolved.mode, SessionPolicyMode::Legacy);
+        assert_eq!(
+            call(&resolved.cedar),
+            (true, Disposition::Authorized as i32)
+        );
+        // The overlay is what permits it, and a forbid in the agent's policy beats it.
+        assert_eq!(
+            call(DEFAULT_BUILTIN_FALLBACK_POLICY),
+            (false, Disposition::Denied as i32)
+        );
+        let forbid = r#"
+forbid (
+    principal,
+    action == Action::"ExecuteTool",
+    resource == Tool::"read_threads"
+);
+"#;
+        assert_eq!(
+            call(&compose_policy(&resolved.cedar, forbid)),
+            (false, Disposition::Denied as i32)
+        );
     }
 
     #[test]
