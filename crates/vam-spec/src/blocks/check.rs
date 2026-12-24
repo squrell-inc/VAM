@@ -134,6 +134,11 @@ fn has_scheme(v: &str) -> bool {
     }
 }
 
+/// An input of type `list`: rows, which only an agent can send (UA-R8).
+fn is_list(field: &Value) -> bool {
+    field.get("type").and_then(Value::as_str) == Some("list")
+}
+
 fn is_str(e: &Expr) -> Option<&str> {
     match &e.kind {
         ExprKind::Str(s) => Some(s),
@@ -361,7 +366,12 @@ impl<'a> Checker<'a> {
                 );
             }
             for a in acts {
-                if !self.used_actions.contains(&a) {
+                // Only an agent can press an action with a list (UA-R8), so no page needs it.
+                let takes_rows = m
+                    .get("actions")
+                    .and_then(|o| o.get(&a)?.get("input")?.as_object())
+                    .is_some_and(|fields| fields.values().any(is_list));
+                if !takes_rows && !self.used_actions.contains(&a) {
                     self.warn(
                         Code::UnusedAction,
                         "/",
@@ -2132,6 +2142,16 @@ impl<'a> Checker<'a> {
                 );
                 continue;
             };
+            if is_list(spec) {
+                self.err(
+                    Code::FieldType,
+                    p,
+                    *at,
+                    format!("input '{fname}' is a list, and only an agent can send rows"),
+                    format!("do not send {fname} from the page"),
+                );
+                continue;
+            }
             let want = spec.get("type").and_then(Value::as_str).unwrap_or("");
             match src {
                 Src::Field(fc) => {
@@ -2277,6 +2297,16 @@ impl<'a> Checker<'a> {
             if spec.get("required").and_then(Value::as_bool) == Some(true)
                 && !sent.iter().any(|(k, ..)| k == fname)
             {
+                if is_list(spec) {
+                    self.err(
+                        Code::MissingField,
+                        &apath,
+                        at,
+                        format!("action '{aname}' needs rows in '{fname}', and only an agent can send rows"),
+                        "use another action on the page, or take required off the list",
+                    );
+                    continue;
+                }
                 let how = if name == "Form" {
                     format!("add a field named \"{fname}\" or values: {{{fname}: ...}}")
                 } else if ctx.item.is_some() {
