@@ -39,7 +39,7 @@ Do not re-litigate without editing this list.
 
 ## Phases
 
-- **TU1, one set of rules:** instructions v12. Planned below.
+- **TU1, one set of rules:** instructions v12. Built and verified 2026-12-24 (#525, #533).
 - **TU2, clearer tool descriptions and an introduction:** after TU1. Spec approved 2026-12-24.
 - **TU3, clearer tool answers:** beside TU1, merges after TU2. Design approved 2026-12-24.
 - **TU4, paid before-and-after test:** the owner's decision, before the release.
@@ -66,7 +66,7 @@ the owner's delegation of 19:31 UTC. **Exit:** every requirement has its named p
 | Wave | Items | Turns green | Depends on | Status | PR |
 |---|---|---|---|---|---|
 | 0 | TU-1.1 | none (red for the right reason) | — | [x] | #525 |
-| 1 | TU-1.2 to TU-1.6 | all three | 0 | [~] | |
+| 1 | TU-1.2 to TU-1.6 | all three | 0 | [x] | #533 |
 
 One build wave: the template version ties the node, the guest and the record together.
 
