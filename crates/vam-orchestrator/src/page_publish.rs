@@ -469,6 +469,22 @@ impl FileSource for AppFolder<'_> {
     }
 }
 
+/// The files a version is about to pin, as a print style may use them: a file that is not pinned
+/// (in the data folder, say) would be gone when the page is opened (CO-R209).
+struct PinnedNow<'a>(&'a [(String, Result<Vec<u8>, ReadError>)]);
+
+impl FileSource for PinnedNow<'_> {
+    fn read(&self, path: &str, max_bytes: usize) -> Result<Vec<u8>, ReadError> {
+        match self.0.iter().find(|(rel, _)| rel == path) {
+            Some((_, Ok(b))) if b.len() > max_bytes => Err(ReadError::TooLarge {
+                bytes: b.len() as u64,
+            }),
+            Some((_, read)) => read.clone(),
+            None => Err(ReadError::Missing),
+        }
+    }
+}
+
 /// What a checked app folder hands the store.
 struct AppOut {
     /// Paths relative to the app folder, bytes.
@@ -558,7 +574,7 @@ fn check_app(entry: &str, files: &dyn PageFiles) -> Result<AppOut, PublishError>
 
     let print_check = print_file
         .as_deref()
-        .map(|name| (name, vam_spec::blocks::print_css(name, &folder)));
+        .map(|name| (name, vam_spec::blocks::print_css(name, &PinnedNow(&pinned))));
 
     let program = program.map_err(|e| {
         invalid_at(
@@ -2980,6 +2996,21 @@ mod tests {
             ),
             (json!(7), Some("p {}"), "manifest_invalid: /printCss"),
             (
+                json!("./ print.css"),
+                Some("p {}"),
+                "manifest_invalid: /printCss",
+            ),
+            (
+                json!("print.css?.css"),
+                Some("p {}"),
+                "manifest_invalid: /printCss",
+            ),
+            (
+                json!("print.css"),
+                Some("p { background: url(data/logo.png) }"),
+                "page_refused: print.css:1:",
+            ),
+            (
                 json!("print.css"),
                 Some("p {}\n}"),
                 "page_refused: print.css:2:",
@@ -2992,10 +3023,12 @@ mod tests {
         ] {
             let mut m = app_manifest();
             m["printCss"] = name.clone();
-            let files: Vec<(&str, &[u8])> = file
+            let mut files: Vec<(&str, &[u8])> = file
                 .iter()
                 .map(|css| ("apps/c/print.css", css.as_bytes()))
                 .collect();
+            // There, but in the data folder, which a version does not pin.
+            files.push(("apps/c/data/logo.png", b"\x89PNG\r\n\x1a\n"));
             let (f, out) = publish_app(&m, APP_PAGE, &files).await;
             let text = text_of(out);
             assert!(text.starts_with(want), "{name} gave {text}");

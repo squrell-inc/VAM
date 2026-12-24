@@ -255,6 +255,16 @@ fn print_css_field(
     if !file.to_ascii_lowercase().ends_with(".css") {
         return Err(invalid("/printCss", "printCss must name a .css file"));
     }
+    // The name goes into the page as a link: plain characters mean the same file everywhere.
+    if !file
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/'))
+    {
+        return Err(invalid(
+            "/printCss",
+            "printCss may hold only letters, digits, `.`, `_`, `-` and `/`",
+        ));
+    }
     if data_folder.is_some_and(|d| file.starts_with(&format!("{d}/"))) {
         return Err(invalid(
             "/printCss",

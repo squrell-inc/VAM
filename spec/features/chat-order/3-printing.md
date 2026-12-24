@@ -135,7 +135,8 @@ and CO2.
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
 | 2026-12-24 | AP-R1 (page-apps) | B | Roshan 2026-12-24 03:37Z | | `page.json` gains the optional `printCss`; the same row is in the page-apps spec. |
-| 2026-12-24 | CO-R201 | A | - | this PR | Wording: the Blocks check allows buttons in a table only in the actions column, so the sentence about other columns had nothing to cover. |
+| 2026-12-24 | CO-R205 | A | - | VAM 501 | The file name may hold only letters, digits, `.`, `_`, `-` and `/`, so the checked file and the linked file are always the same one. |
+| 2026-12-24 | CO-R201 | A | - | VAM 501 | Wording: the Blocks check allows buttons in a table only in the actions column, so the sentence about other columns had nothing to cover. |
 
 ## Questions to the owner (answered 2026-12-24: as recommended)
 
