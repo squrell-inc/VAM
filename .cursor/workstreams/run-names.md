@@ -3,7 +3,7 @@
 ```yaml
 status: active
 slug: run-names
-current_phase: RN3 (breakdown waits for the owner's OK); RN1 is specced in its own session
+current_phase: RN3 (building); RN1 is specced in its own session
 branch: fix/run-names
 design_docs:
   - design/run-names.md                                         # approved 2026-12-24
@@ -31,7 +31,7 @@ thread's past (RN3). Done means the phases are released to `main` with their sce
 |---|---|---|---|---|
 | RN1 | Saved-again turns keep their first run | S | none | own session |
 | RN2 | Squrell App uses it | S | RN1 | not planned |
-| RN3 | A run stops when its past can't load; a gate decision keeps the past | S | none | drafted 2026-12-24 |
+| RN3 | A run stops when its past can't load; a gate decision keeps the past | S | none | approved 2026-12-24 |
 
 ### Phase RN3: Stop when the thread's past can't be loaded
 
@@ -95,6 +95,8 @@ Guards to run beside them: `gate-decided-finishes-the-run`, `decision-on-a-warm-
 Then a read-only spec review, Sonnet medium. At most two fix cycles. No CI (locked decision 5): the session runs
 `cargo fmt`, clippy for both feature sets, the `vam-orchestrator` and `vam-e2e` unit tests, and the scenarios above.
 RN1 works on the same branch in other functions; whoever merges second takes in the lane and re-runs its tests.
+
+**Plan approved** (Roshan, 2026-12-24, decision card). Both open questions take their defaults.
 
 #### Open questions (each with its default)
 
