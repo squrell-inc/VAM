@@ -51,7 +51,7 @@ Do not re-litigate without editing this list. All by Roshan, 2026-12-24.
 ## Phases
 
 - **AA1, saved choices (VAM):** Always allow and Always deny work on released agents, follow the firm rule, can be listed and reset. **Verified 2026-12-24**, in the lane.
-- **AA2, this run and ask every time (VAM):** both new values work. After AA1. Spec approved 2026-12-24 (`2-this-run-and-ask-every-time.md`). Planned below, waits for Roshan's OK.
+- **AA2, this run and ask every time (VAM):** both new values work. After AA1. Spec approved 2026-12-24 (`2-this-run-and-ask-every-time.md`). Plan approved 2026-12-24, building.
 - **AA3, the app:** new button, correct cards, saved choices with reset. After AA2. Not planned.
 - **AA4, richer question card (VAM and app):** depends on nothing, runs beside AA1. Planned below.
 - **AA5, the agent raises its hand (VAM):** after AA1 and AA4. Not planned.
@@ -350,7 +350,7 @@ whole phase reviewed by a separate read-only agent (in place of `/code-review`).
 
 ### Phase AA2: this run and ask every time
 
-**Spec:** approved 2026-12-24 (AA-R200 to AA-R223). **Plan:** waits for Roshan's OK. **Exit:** every requirement has
+**Spec:** approved 2026-12-24 (AA-R200 to AA-R223). **Plan:** approved by Roshan 2026-12-24 19:13Z, with the new trigger and all defaults below. **Exit:** every requirement has
 its named proof green, the must-stay-green list of the spec is green, docs are right.
 
 Words, on top of AA1's: "this-run choice" = a `tool_choices` row with its `run_id` filled in; "one-call pass" = a
@@ -555,7 +555,7 @@ must be rebuilt at release (the lane needs that already, for AA4).
 8. **The lane `live-stream`** also edits `workflow.rs`, `lib.rs`, `openapi.yaml`, `openapi.d.ts` and `docs-features.yaml`. Small, separate
    hunks; never merge `openapi.d.ts` by hand, make it again. The lane that releases later re-runs its checks.
 
-#### Questions, each with its default
+#### Questions, all answered with the default (Roshan, 2026-12-24 19:13Z)
 
 1. **OWNER, a new trigger.** May the cleanup be one new database trigger? The spec counts on `runs_ended_at`, but that one
    skips a run whose `ended_at` is already set, and a change to it never reaches an existing database (`CREATE TRIGGER IF

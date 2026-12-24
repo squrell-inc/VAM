@@ -325,3 +325,9 @@ Known limits:
 |---|---|---|---|---|---|
 | 2026-12-24 | AA-R7, AA1 answer 1 | B | Roshan, 2026-12-24 18:57Z | | on the owner's own draft, "Always" is not offered in a paused chat or when the ask is not a plain ask |
 | 2026-12-24 | AA1 definition of "saved choice" | A | Roshan, 2026-12-24 18:57Z | | means an "Always" row only; a this-run row has its own name |
+| 2026-12-24 | AA-R205 | A | Roshan, 2026-12-24 19:13Z | | one new internal trigger deletes a run's choices when it ends; `runs_ended_at` alone misses a run whose `ended_at` is already set. No new table or column |
+| 2026-12-24 | AA-R200, AA-R208 | A | Roshan, 2026-12-24 19:13Z | | after "Always deny", the waiting call gets a pass for that one call, only while the deny stands and the chat is not paused at the press |
+| 2026-12-24 | AA-R203, AA-R209, AA-R212 | A | Roshan, 2026-12-24 19:13Z | | paused between card and press: on the owner's draft the waiting call runs once; on a released agent VAM asks once more |
+| 2026-12-24 | AA-R219 | A | Roshan, 2026-12-24 19:13Z | | `run_step` with filled-in arguments keeps its two cards, one for the rule and one for the arguments |
+| 2026-12-24 | AA-R216 | A | Roshan, 2026-12-24 19:13Z | | the order of reasons applies to ask-every-time tools only |
+| 2026-12-24 | AA-R200, AA-R209 | A | Roshan, 2026-12-24 19:13Z | | "Allow once" on another card while a this-run choice stands is a pass for that one call |
