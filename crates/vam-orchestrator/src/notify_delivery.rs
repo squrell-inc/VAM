@@ -59,6 +59,8 @@ pub const RETRY_TAIL_SECS: i64 = 3600;
 pub const GIVE_UP_SECS: i64 = 86_400;
 /// Agent-written text in a rendering (open question 5).
 pub const AGENT_TEXT_MAX_BYTES: usize = 1024;
+/// A question with new fields (background, points, options) may be longer.
+pub const QUESTION_TEXT_MAX_BYTES: usize = 2500;
 /// Sections in a folded message before "and N more".
 pub const SUMMARY_MAX_SECTIONS: usize = 10;
 /// A Select with more options than this is not native in Slack.
@@ -1341,12 +1343,19 @@ fn clip_bytes(s: &str, max: usize) -> &str {
 /// Agent-written text as a rendering may carry it: at most [`AGENT_TEXT_MAX_BYTES`], no control
 /// characters but newline, and no run of backticks that could close the adapter's fence.
 pub fn agent_text(label: &str, text: &str) -> Option<AgentText> {
-    let cleaned: String = text
-        .chars()
+    agent_text_capped(label, text, AGENT_TEXT_MAX_BYTES)
+}
+
+fn clean_agent_text(text: &str) -> String {
+    text.chars()
         .filter(|c| *c == '\n' || !c.is_control())
         .collect::<String>()
-        .replace("```", "'''");
-    let cleaned = clip_bytes(cleaned.trim(), AGENT_TEXT_MAX_BYTES).to_string();
+        .replace("```", "'''")
+}
+
+fn agent_text_capped(label: &str, text: &str, max_bytes: usize) -> Option<AgentText> {
+    let cleaned = clean_agent_text(text);
+    let cleaned = clip_bytes(cleaned.trim(), max_bytes).to_string();
     if cleaned.is_empty() {
         return None;
     }
@@ -1477,7 +1486,8 @@ fn approve_ir(tool: &str) -> Option<Value> {
     renders_natively(&ir).then_some(ir)
 }
 
-/// The question jig, without the question text (agent-written, so in `agent_text`).
+/// The question jig, without the question text (agent-written, so in `agent_text`). `choices`
+/// are the answers offered to pick from: the card's `choices`, or its options' labels.
 fn question_ir(choices: &[String]) -> Option<Value> {
     let mut ir = vam_spec::jig::builtin("vam.question").ok()?.ir();
     drop_nodes(&mut ir, &["q".into()]);
@@ -1540,16 +1550,28 @@ pub fn build_rendering(
         (Kind::QuestionAsked, "question") => {
             let data = args.get("data").unwrap_or(&Value::Null);
             let question = data.get("question").and_then(Value::as_str).unwrap_or("");
-            let choices: Vec<String> = data
-                .get("choices")
-                .and_then(Value::as_array)
-                .map(|c| {
-                    c.iter()
-                        .filter_map(|x| x.as_str().map(str::to_string))
-                        .collect()
-                })
-                .unwrap_or_default();
-            r.agent_text = agent_text(&written_by(&f.agent_label), question);
+            let choices: Vec<String> = match data.get("options").and_then(Value::as_array) {
+                Some(options) => options
+                    .iter()
+                    .filter_map(|o| o.get("label").and_then(Value::as_str))
+                    .map(str::to_string)
+                    .collect(),
+                None => data
+                    .get("choices")
+                    .and_then(Value::as_array)
+                    .map(|c| {
+                        c.iter()
+                            .filter_map(|x| x.as_str().map(str::to_string))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+            };
+            let label = written_by(&f.agent_label);
+            r.agent_text = if question_text::has_new_fields(data) {
+                question_text::agent_question(&label, data)
+            } else {
+                agent_text(&label, question)
+            };
             if let Some(ir) = question_ir(&choices) {
                 r.jig_ir = to_struct(&ir);
                 r.actions = vec![action(
@@ -1648,6 +1670,8 @@ pub fn build_summary(members: &[Facts], app_url: Option<&str>) -> NotificationRe
         ..Default::default()
     }
 }
+
+mod question_text;
 
 #[cfg(test)]
 mod tests;
