@@ -3,11 +3,12 @@
 ```yaml
 status: active
 slug: run-names
-current_phase: RN3 (building); RN1 is specced in its own session
+current_phase: RN3 verified on local runs, not released; RN1 is next (spec approved, not built)
 branch: fix/run-names
 design_docs:
   - design/run-names.md                                         # approved 2026-12-24
 specs:
+  - spec/features/run-names/1-keep-the-origin.md                # RN1, approved 2026-12-24 (RN-R1 to RN-R20)
   - spec/features/run-names/3-stop-when-the-past-cannot-load.md # RN3, approved 2026-12-24 (RN-R51 to RN-R60)
 ```
 
@@ -29,9 +30,9 @@ thread's past (RN3). Done means the phases are released to `main` with their sce
 
 | Phase | Outcome | Size | Depends on | Plan |
 |---|---|---|---|---|
-| RN1 | Saved-again turns keep their first run | S | none | own session |
+| RN1 | Saved-again turns keep their first run | S | none | spec approved, not planned |
 | RN2 | Squrell App uses it | S | RN1 | not planned |
-| RN3 | A run stops when its past can't load; a gate decision keeps the past | S | none | approved 2026-12-24 |
+| RN3 | A run stops when its past can't load; a gate decision keeps the past | S | none | merged into the lane, verified on local runs |
 
 ### Phase RN3: Stop when the thread's past can't be loaded
 
@@ -104,9 +105,32 @@ RN1 works on the same branch in other functions; whoever merges second takes in 
    decision. Default: **leave it**, as today's resume message is built that way and removing it needs a guest change.
 2. One PR for both waves? Default: **yes**.
 
+#### Phase close
+
+**Spec review** (read-only, Sonnet medium): RN-R51 to R60 met. Its finding that a failed resume kept the session's recorder
+in memory is fixed.
+
+**Not run anywhere yet:** CI, microVM mode, the smoke set, the `vam-runtime` tests. The release PR must be green in CI.
+
+**Known limits, not fixed:**
+
+- A run parked at a gate that still holds an old `run_checkpoints` row (parked by an old guest) resumes as before (RN-R60's wording).
+- A gate resume on a damaged log that still shows an earlier `suspend` of that run goes on from the part before the damage,
+  without a `log_warning` event.
+- A gate that times out uses the same resume code; no test covers it with the past.
+
+**Team checklist** (after the release)
+
+- Setup: roll out vamd. No env var. RN3 itself needs no new guest image.
+1. In a new chat, start a playbook that has a gate, and let it reach the gate. The gate card shows.
+2. Decide the gate. The run goes on and finishes.
+3. In the same chat ask "What did you do before the gate?". The agent describes the step it did before your decision.
+- Report: pass, or the step number with a screenshot.
+
 ## Progress log
 
 | Date | Phase | What landed |
 |---|---|---|
 | 2026-12-24 | RN3 | Tracker opened, breakdown drafted, gate finding confirmed by a trial run |
 | 2026-12-24 | RN3 | W0 (`3855369`) and W1: a run stops when its past cannot be loaded, and a gate decision keeps it; three scenarios `active`, RN-R51 to R60 `met` |
+| 2026-12-24 | RN3 | Spec review 10/10 met, recorder clean-up, lane taken in. Scenarios: 14 green, 0 red; fix cycles: 0 |
