@@ -77,6 +77,13 @@ impl MerkleManifest {
         }
     }
 
+    /// Takes out every file at or under one of `folders`. Answers whether there was one.
+    pub fn leave_out(&mut self, folders: &[String]) -> bool {
+        let before = self.files.len();
+        self.files.retain(|f| !at_or_under_any(&f.path, folders));
+        self.files.len() != before
+    }
+
     pub fn serialize(&self) -> Result<String, Drive9Error> {
         serde_json::to_string_pretty(self).map_err(|e| Drive9Error::Serialization(e.to_string()))
     }
@@ -172,18 +179,20 @@ impl ManifestManager {
         dir_path: &Path,
         parent_hash: Option<String>,
     ) -> Result<MerkleManifest, Drive9Error> {
-        self.build_from_dir_excluding(workspace_id, dir_path, parent_hash, &[])
+        self.build_from_dir_excluding(workspace_id, dir_path, parent_hash, &[], &[])
     }
 
     /// Like [`Self::build_from_dir`], leaving out the entries directly under
     /// `dir_path` whose name is in `skip_top` (a turn commit leaves out the
-    /// host's `.vam/`, which a commit composes in separately).
+    /// host's `.vam/`, which a commit composes in separately) and everything at or under
+    /// `leave_out` (app data, which has its own history).
     pub fn build_from_dir_excluding(
         &self,
         workspace_id: &str,
         dir_path: &Path,
         parent_hash: Option<String>,
         skip_top: &[&str],
+        leave_out: &[String],
     ) -> Result<MerkleManifest, Drive9Error> {
         if !dir_path.is_dir() {
             return Err(Drive9Error::WorkspaceNotDirectory(dir_path.to_path_buf()));
@@ -191,7 +200,7 @@ impl ManifestManager {
 
         let mut manifest = MerkleManifest::new(workspace_id.to_string(), parent_hash);
         let mut files = Vec::new();
-        self.collect_files_recursive(dir_path, dir_path, skip_top, &mut files)?;
+        self.collect_files_recursive(dir_path, dir_path, skip_top, leave_out, &mut files)?;
         files.sort_by(|a, b| a.path.cmp(&b.path));
         manifest.files = files;
 
@@ -202,7 +211,7 @@ impl ManifestManager {
     /// reading it through the safe reader: the top-level host `.vam/` is never
     /// read, symlinks and devices are not held (the report lists them), and no
     /// host path is built from an image name. Content goes straight to the chunk
-    /// store.
+    /// store. What is at or under `leave_out` is not read.
     pub fn build_from_image(
         &self,
         workspace_id: &str,
@@ -210,14 +219,18 @@ impl ManifestManager {
         image: &Path,
         parent_hash: Option<String>,
         limits: &ImageLimits,
+        leave_out: &[String],
     ) -> Result<(MerkleManifest, WalkReport), Drive9Error> {
         struct Collect<'a> {
             store: &'a ChunkStore,
+            leave_out: &'a [String],
             files: Vec<ManifestFile>,
         }
         impl ImageVisitor for Collect<'_> {
             fn wants_content(&mut self, entry: &ImageEntry) -> bool {
-                entry.kind == ImageEntryKind::File && !is_derived_package_rel(&entry.path)
+                entry.kind == ImageEntryKind::File
+                    && !is_derived_package_rel(&entry.path)
+                    && !at_or_under_any(&entry.path, self.leave_out)
             }
             fn visit(
                 &mut self,
@@ -227,7 +240,9 @@ impl ManifestManager {
                 let (ImageEntryKind::File, Some(content)) = (entry.kind, content) else {
                     return Ok(());
                 };
-                if is_derived_package_rel(&entry.path) {
+                if is_derived_package_rel(&entry.path)
+                    || at_or_under_any(&entry.path, self.leave_out)
+                {
                     return Ok(());
                 }
                 validate_manifest_path(&entry.path)?;
@@ -253,6 +268,7 @@ impl ManifestManager {
         }
         let mut collect = Collect {
             store: &self.chunk_store,
+            leave_out,
             files: Vec::new(),
         };
         let report = image_io.walk_image(image, limits, &mut collect)?;
@@ -292,7 +308,7 @@ impl ManifestManager {
             .map(|m| m.file_type().is_dir())
             .unwrap_or(false);
         if plain {
-            self.collect_files_recursive(tree, &host_path, &[], &mut files)?;
+            self.collect_files_recursive(tree, &host_path, &[], &[], &mut files)?;
         }
         files.sort_by(|a, b| a.path.cmp(&b.path));
         manifest.files = files;
@@ -554,6 +570,7 @@ impl ManifestManager {
         root: &Path,
         current: &Path,
         skip_top: &[&str],
+        leave_out: &[String],
         files: &mut Vec<ManifestFile>,
     ) -> Result<(), Drive9Error> {
         for entry in fs::read_dir(current)? {
@@ -566,9 +583,12 @@ impl ManifestManager {
             if is_derived_package_path(root, &path) {
                 continue;
             }
+            if leave_out.iter().any(|folder| path == root.join(folder)) {
+                continue;
+            }
 
             if metadata.is_dir() {
-                self.collect_files_recursive(root, &path, skip_top, files)?;
+                self.collect_files_recursive(root, &path, skip_top, leave_out, files)?;
             } else if metadata.is_file() {
                 let relative = path.strip_prefix(root).map_err(std::io::Error::other)?;
                 let rel_str = relative.to_string_lossy().replace('\\', "/");
@@ -801,11 +821,16 @@ fn checked_subtrees(dirs: &[String]) -> Result<Vec<String>, Drive9Error> {
     Ok(out)
 }
 
-fn under_any(path: &str, dirs: &[String]) -> bool {
+pub(crate) fn under_any(path: &str, dirs: &[String]) -> bool {
     dirs.iter().any(|d| {
         path.strip_prefix(d.as_str())
             .is_some_and(|r| r.starts_with('/'))
     })
+}
+
+/// Whether `path` is one of `folders` or lies in one.
+pub fn at_or_under_any(path: &str, folders: &[String]) -> bool {
+    folders.iter().any(|f| path == f) || under_any(path, folders)
 }
 
 /// Reads a data-folder file without following a symlink swapped in after the

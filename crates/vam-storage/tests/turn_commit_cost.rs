@@ -95,6 +95,7 @@ fn turn_commit_cost() {
             &copy,
             None,
             &ImageLimits::from_env(),
+            &[],
         )
         .expect("extract");
     let extract_ms = started.elapsed().as_millis();
