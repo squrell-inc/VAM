@@ -19,7 +19,7 @@ mod report;
 #[cfg(test)]
 mod tests;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -52,8 +52,6 @@ const MAX_PRESSES: usize = 40;
 const MAX_TIMEOUT_SECS: u64 = 120;
 /// Most input of one press, as a real press (AP-R15).
 const MAX_INPUT_BYTES: usize = 64 * 1024;
-/// Largest `page.blocks`, as publishing reads it.
-const MAX_PROGRAM_BYTES: u64 = 1024 * 1024;
 /// A round with less than this left starts no test (UA-R52).
 const LEAST_ROUND_TIME: Duration = Duration::from_secs(15);
 /// What a test leaves of the round's time, so that it can still answer (UA-R52).
@@ -71,6 +69,9 @@ pub(crate) fn allowed_for(mut names: Vec<String>) -> Vec<String> {
     }
     names
 }
+
+/// How long a test waits for the copies of a crash to be deleted.
+const SWEEP_WAIT: Duration = Duration::from_secs(1);
 
 /// The time limits of a call. Tests shorten them.
 #[derive(Debug, Clone, Copy)]
@@ -154,9 +155,21 @@ async fn run_in(
     let manifest = read_manifest(&folder)?;
     let mut report = Report::new(&manifest);
 
+    // From here on a stopped run is seen, also while this waits.
+    let lease = LeaseSlot::take(setting.lease);
+    // What a crash left. No press waits for it, and a large one does not take the test's time:
+    // it is deleted on its own thread, whether or not this waits for the end.
+    let scratch = setting.scratch.clone();
+    let swept = tokio::task::spawn_blocking(move || copy::sweep(&scratch));
+    let _ = tokio::time::timeout(SWEEP_WAIT, swept).await;
+
     // The copy, while no app's logic runs. The hold is given back as soon as it is made.
     let wait = setting.limits.busy.min(left(deadline));
-    let Some(hold) = setting.files.copying(wait).await else {
+    let hold = tokio::select! {
+        hold = setting.files.copying(wait) => hold,
+        () = lease.until_cancelled() => return Err("the run was stopped".to_string()),
+    };
+    let Some(hold) = hold else {
         if left(deadline).is_zero() {
             report.out_of_time(&args.presses);
             return Ok(report.text());
@@ -173,9 +186,7 @@ async fn run_in(
             deadline.min(Instant::now() + setting.limits.copy),
         );
         tokio::task::spawn_blocking(move || {
-            let made = AppCopy::make(&folder, &manifest, with_data, &scratch, stop_at);
-            drop(hold);
-            made
+            AppCopy::make(&folder, &manifest, with_data, &scratch, stop_at, hold)
         })
         .await
         .map_err(|e| machine_unavailable(&format!("the copy stopped ({e})")))?
@@ -190,20 +201,14 @@ async fn run_in(
     };
     report.left_out = copy.left_out.clone();
 
-    let lease = LeaseSlot::take(setting.lease);
     let mut test = Test {
         setting,
         manifest: &manifest,
-        program: read_program(&copy.app.join(&manifest.page), &manifest.page),
         copy: &copy,
         deadline,
         lease: &lease,
     };
-    report.state = if args.with_data {
-        copy.snapshot(&manifest)
-    } else {
-        None
-    };
+    report.state = copy.snapshot.clone();
     let page = test.draw(report.state.clone()).await;
     report.first_page(page);
     for (number, press) in args.presses.iter().enumerate() {
@@ -291,8 +296,8 @@ impl WantedPress {
     }
 }
 
-/// The app folder a `path` names. The permission check read the same text as a workspace path, so
-/// nothing is stripped here but the workspace's own mount.
+/// The app folder a `path` names. The permission check reads the text in the same way
+/// ([`vam_spec::validation::entry_path`]); it also takes the workspace's own mount.
 fn app_dir(path: &str) -> Result<Vec<String>, String> {
     let bad = || {
         format!(
@@ -300,10 +305,11 @@ fn app_dir(path: &str) -> Result<Vec<String>, String> {
             clip_chars(path, MAX_MESSAGE_CHARS)
         )
     };
-    let relative = path
+    let relative = vam_spec::validation::entry_path(path);
+    let relative = relative
         .strip_prefix(crate::landlock::DEFAULT_WORKSPACE_ROOT)
         .and_then(|rest| rest.strip_prefix('/'))
-        .unwrap_or(path);
+        .unwrap_or(relative);
     if relative.starts_with('/') || relative.contains('\0') {
         return Err(bad());
     }
@@ -345,18 +351,6 @@ fn read_manifest(folder: &AppFolder) -> Result<AppManifest, String> {
     app_manifest::validate(&value, MAX_TIMEOUT_SECS).map_err(|e| e.text())
 }
 
-/// The Blocks program in the copy, or the page fault it stands for.
-fn read_program(path: &Path, name: &str) -> Result<String, String> {
-    let size = std::fs::metadata(path)
-        .map_err(|_| format!("{name} is missing"))?
-        .len();
-    if size > MAX_PROGRAM_BYTES {
-        return Err(format!("{name}: the file is {size} bytes, over its limit"));
-    }
-    let bytes = std::fs::read(path).map_err(|e| format!("{name}: {e}"))?;
-    String::from_utf8(bytes).map_err(|_| format!("{name} is not UTF-8 text"))
-}
-
 // ---- the test ---------------------------------------------------------------------------------
 
 /// One look at the page.
@@ -370,7 +364,6 @@ enum PageCheck {
 struct Test<'a> {
     setting: &'a Setting<'a>,
     manifest: &'a AppManifest,
-    program: Result<String, String>,
     copy: &'a AppCopy,
     deadline: Instant,
     lease: &'a LeaseSlot,
@@ -382,7 +375,7 @@ impl Test<'_> {
         let Some(reader) = self.setting.reader.clone() else {
             return PageCheck::NotChecked;
         };
-        let program = match &self.program {
+        let program = match &self.copy.program {
             Ok(program) => program.clone(),
             Err(fault) => return PageCheck::Fault(fault.clone()),
         };
@@ -518,6 +511,7 @@ impl Test<'_> {
                 &self.copy.tmp,
             ])),
             tmpdir: &self.copy.tmp,
+            read_only: Some(&self.setting.workspace),
             started: &started,
         };
         let answer = run_app_handler_with(&request, &self.copy.root, setup).await;
@@ -582,6 +576,12 @@ impl LeaseSlot {
 
     fn cancelled(&self) -> bool {
         !self.running(0)
+    }
+
+    async fn until_cancelled(&self) {
+        while !self.cancelled() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
     }
 }
 

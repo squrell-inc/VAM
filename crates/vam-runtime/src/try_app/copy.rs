@@ -18,8 +18,11 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use vam_spec::app_manifest::{AppManifest, MAX_PINNED_BYTES, MAX_SNAPSHOT_BYTES};
 
+use super::Hold;
 use crate::primitives::{AGENT_GID, AGENT_UID};
 
+/// Largest `page.blocks`, as publishing reads it.
+const MAX_PROGRAM_BYTES: u64 = 1024 * 1024;
 /// Most bytes of the app's data (UA-R46). The files without it have the limit of publishing.
 const MAX_DATA_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_FILES: usize = 10_000;
@@ -185,18 +188,23 @@ pub(super) struct AppCopy {
     pub(super) pinned: Vec<String>,
     /// The first things that are not in the copy.
     pub(super) left_out: Vec<String>,
+    /// The Blocks program, or the page fault it stands for.
+    pub(super) program: Result<String, String>,
+    /// The data the page opens with: the snapshot, when it is a JSON object of a fair size.
+    pub(super) snapshot: Option<Value>,
 }
 
 impl AppCopy {
-    /// Copies the folder. Stops at `stop_at`; a copy that is not complete is deleted.
+    /// Copies the folder. Stops at `stop_at`; a copy that is not complete is deleted. `hold` keeps
+    /// real presses waiting, so it is given back before anything else is done.
     pub(super) fn make(
         folder: &AppFolder,
         manifest: &AppManifest,
         with_data: bool,
         scratch: &Path,
         stop_at: Instant,
+        hold: Hold,
     ) -> Result<Self, CopyStop> {
-        sweep(scratch);
         let mut copy = Self::empty(scratch)?;
         let mut walk = Walk {
             manifest,
@@ -209,11 +217,17 @@ impl AppCopy {
             left_out: Vec::new(),
         };
         let folder_stat = stat_of(&folder.0)?;
-        walk.folder(&folder.0, "", &copy.app, 0)?;
+        let walked = walk.folder(&folder.0, "", &copy.app, 0);
+        drop(hold);
+        walked?;
         settle(&copy.app, &folder_stat, 0o700)?;
         copy.pinned = walk.pinned;
         copy.left_out = walk.left_out;
-        // Only now can the app's user reach the folder, so nothing changed a half-made copy.
+        // Read while the copy is closed and holds only plain files. Once it is open, a program of
+        // the agent could put a link in it, and this process reads as root.
+        copy.program = read_program(&copy.app.join(&manifest.page), &manifest.page);
+        copy.snapshot = read_snapshot(&copy.app, manifest);
+        // Only now can the app's user reach the folder.
         std::fs::set_permissions(&copy.root, std::fs::Permissions::from_mode(0o755))?;
         Ok(copy)
     }
@@ -244,6 +258,8 @@ impl AppCopy {
             id,
             pinned: Vec::new(),
             left_out: Vec::new(),
+            program: Err(String::new()),
+            snapshot: None,
         };
         closed(&copy.app)?;
         closed(&copy.tmp)?;
@@ -252,16 +268,28 @@ impl AppCopy {
         }
         Ok(copy)
     }
+}
 
-    /// The data the page opens with: the snapshot, when it is a JSON object of a fair size.
-    pub(super) fn snapshot(&self, manifest: &AppManifest) -> Option<Value> {
-        let path = self.app.join(manifest.snapshot.as_deref()?);
-        if std::fs::metadata(&path).ok()?.len() > MAX_SNAPSHOT_BYTES as u64 {
-            return None;
-        }
-        let value: Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
-        value.is_object().then_some(value)
+/// The snapshot of a copy that is still closed.
+fn read_snapshot(app: &Path, manifest: &AppManifest) -> Option<Value> {
+    let path = app.join(manifest.snapshot.as_deref()?);
+    if std::fs::metadata(&path).ok()?.len() > MAX_SNAPSHOT_BYTES as u64 {
+        return None;
     }
+    let value: Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    value.is_object().then_some(value)
+}
+
+/// The Blocks program of a copy that is still closed, or the page fault it stands for.
+fn read_program(path: &Path, name: &str) -> Result<String, String> {
+    let size = std::fs::metadata(path)
+        .map_err(|_| format!("{name} is missing"))?
+        .len();
+    if size > MAX_PROGRAM_BYTES {
+        return Err(format!("{name}: the file is {size} bytes, over its limit"));
+    }
+    let bytes = std::fs::read(path).map_err(|e| format!("{name}: {e}"))?;
+    String::from_utf8(bytes).map_err(|_| format!("{name} is not UTF-8 text"))
 }
 
 impl Drop for AppCopy {
@@ -287,7 +315,7 @@ fn delete(root: &Path) {
 
 /// Deletes the copies that a crash left: those of a process that is gone, or of this one but not
 /// in use.
-fn sweep(scratch: &Path) {
+pub(super) fn sweep(scratch: &Path) {
     let Ok(entries) = std::fs::read_dir(scratch) else {
         return;
     };

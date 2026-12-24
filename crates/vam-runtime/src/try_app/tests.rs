@@ -52,6 +52,8 @@ elif action == "slow":
     time.sleep(30)
 elif action == "write":
     answer(tried(lambda: write(inp["to"])))
+elif action == "touch":
+    answer(tried(lambda: os.chmod(inp["to"], 0)) + ", " + tried(lambda: os.utime(inp["to"], (1, 1))))
 elif action == "connect":
     answer(tried(lambda: socket.socket(socket.AF_INET, socket.SOCK_STREAM)))
 elif action == "echo":
@@ -66,9 +68,9 @@ elif action == "leave":
     answer("Left one")
 "#;
 
-const ACTIONS: [&str; 12] = [
+const ACTIONS: [&str; 13] = [
     "add", "babble", "connect", "crash", "echo", "flood", "large", "leave", "refuse", "slow",
-    "write", "zero",
+    "touch", "write", "zero",
 ];
 
 struct App {
@@ -98,6 +100,7 @@ fn manifest() -> Value {
         actions.insert(action.into(), json!({"input": {}}));
     }
     actions["add"] = json!({"input": {"by": {"type": "integer", "max": 9}}});
+    actions["touch"] = json!({"input": {"to": {"type": "string"}}});
     actions["write"] = json!({"input": {"to": {"type": "string"}}});
     json!({
         "v": 1, "format": "blocks/1", "page": "page.blocks",
@@ -268,6 +271,12 @@ fn a_bad_argument_is_named() {
         let error = read.unwrap_err();
         assert!(error.contains(name), "{args}: {error}");
     }
+    for written in [
+        "workspace/apps/counter/page.json",
+        "./apps/counter/page.json",
+    ] {
+        assert_eq!(app_dir(written).unwrap(), ["apps", "counter"]);
+    }
     let mounted = "/mnt/drive9/workspace/apps/./counter/page.json";
     assert_eq!(app_dir(mounted).unwrap(), ["apps", "counter"]);
 }
@@ -432,6 +441,40 @@ async fn a_real_press_waits_for_the_copying_and_never_for_the_test() {
 }
 
 #[tokio::test]
+async fn a_real_press_takes_its_turn() {
+    let app = App::new();
+    let copying = APP_FILES.copying(PLENTY).await.unwrap();
+    let request = RunAppHandlerRequest {
+        argv: vec!["true".into()],
+        cwd: app.folder.to_string_lossy().into_owned(),
+        ..Default::default()
+    };
+    let press = crate::app_handler::run_app_handler(&request);
+    tokio::pin!(press);
+    let soon = Duration::from_millis(200);
+    assert!(tokio::time::timeout(soon, &mut press).await.is_err());
+    drop(copying);
+    // It is outside this machine's workspace, so it ends with a refusal; it no longer waits.
+    let ended = tokio::time::timeout(Duration::from_secs(5), press).await;
+    assert!(ended.unwrap().is_err());
+}
+
+#[tokio::test]
+async fn a_run_stopped_while_the_test_waits_presses_nothing() {
+    let app = App::new();
+    let _press = app.files.press().await;
+    let args = json!({"path": "apps/counter/page.json", "presses": [button("add")]});
+    let lease = "urn:vam:lease:try-app-waits";
+    let stop = async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        crate::exec::cancel_active_lease(lease)
+    };
+    let (answer, stopped) = tokio::join!(app.call_for(args, PLENTY, Some(lease)), stop);
+    assert!(stopped);
+    assert_eq!(answer.unwrap_err(), "the run was stopped");
+}
+
+#[tokio::test]
 async fn copies_a_crash_left_are_deleted_and_others_stay() {
     let app = App::new();
     let make = |name: &str| std::fs::create_dir_all(app.scratch.join(name).join("app")).unwrap();
@@ -565,8 +608,13 @@ async fn the_logic_writes_only_to_the_copy_and_reaches_no_network() {
         ]))
         .await;
     let said = |i: usize| answer["presses"][i]["message"].as_str().unwrap();
-    for i in [0, 1, 3, 6] {
+    for i in [3, 6] {
         assert_eq!(said(i), "Permission denied", "press {i}");
+    }
+    // The workspace has a second lock, a read-only mount, where the test runs as root.
+    for i in [0, 1] {
+        let refused = ["Permission denied", "Read-only file system"].contains(&said(i));
+        assert!(refused, "press {i}: {}", said(i));
     }
     // Not there at all on a machine without `/work`.
     assert_ne!(said(2), "allowed");
@@ -576,6 +624,23 @@ async fn the_logic_writes_only_to_the_copy_and_reaches_no_network() {
     // The message is cut to 200 characters: enough for `by` and `callId`.
     assert!(said(7).starts_with(r#"{"by": {"kind": "agent", "name": "Builder"}, "callId": "try_"#));
     assert!(said(7).contains("/tmp"), "{}", said(7));
+}
+
+#[tokio::test]
+async fn the_logic_cannot_change_the_mode_or_the_times_of_the_real_files() {
+    // SAFETY: geteuid has no preconditions.
+    if unsafe { libc::geteuid() } != 0 {
+        return;
+    }
+    let app = App::new();
+    let before = app.contents();
+    let real = app.folder.join("data/count.txt");
+    let answer = app
+        .press(json!([{"button": "touch", "values": {"to": real.display().to_string()}}]))
+        .await;
+    let refused = "Read-only file system, Read-only file system";
+    assert_eq!(answer["presses"][0]["message"], refused);
+    assert_eq!(app.contents(), before);
 }
 
 // ---- the page (UA-R51) ------------------------------------------------------------------------
@@ -784,7 +849,8 @@ fn a_long_answer_loses_error_output_first_and_stays_json() {
     let mut report = Report::new(&manifest);
     report.first_page(PageCheck::Fault("\"漢".repeat(5000)));
     for i in 0..MAX_PRESSES {
-        report.push(broken(&"\"漢".repeat(500), &"\"漢".repeat(500)).field(&"漢".repeat(90)));
+        let texts = "\"漢".repeat(500);
+        report.push(broken(&texts, &texts).error(&texts).field(&texts));
         report.page_after_press(PageCheck::Fault(format!("{i}{}", "\"漢".repeat(900))));
     }
     let text = report.text();

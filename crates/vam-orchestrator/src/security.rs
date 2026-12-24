@@ -660,6 +660,9 @@ fn resolve_fs_path_for_tool(tool_name: &str, args: &serde_json::Value) -> Result
                     tool_name
                 )
             })?;
+            if tool_name == TRY_APP_TOOL {
+                return normalize_cedar_path(vam_spec::validation::entry_path(&raw));
+            }
             normalize_cedar_path(&raw)
         }
         other => Err(format!("tool '{}' is not a filesystem primitive", other)),
@@ -8030,6 +8033,14 @@ pub(crate) mod permissions_mode_tests {
         let rules = ["page_publish", "run", "try_app"]
             .map(|tool| (format!("builtin:{tool}"), PermissionDecision::Allow));
         let rules: Vec<_> = rules.iter().map(|(t, d)| (t.as_str(), *d)).collect();
+        for written in [
+            "workspace/apps/todo/page.json",
+            "/workspace/apps/todo/page.json",
+        ] {
+            let args = serde_json::json!({ "path": written });
+            let read = resolve_fs_path_for_tool(TRY_APP_TOOL, &args).unwrap();
+            assert_eq!(read, format!("{WORKSPACE_MOUNT}/{APP_PATH}"));
+        }
         let store = setup(Some(deny_default(&rules)), draft_ver());
         // The read is refused outside the workspace, though the tool itself is allowed.
         let ctx = context(&store);

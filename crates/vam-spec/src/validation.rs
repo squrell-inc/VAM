@@ -3758,6 +3758,17 @@ pub const TRY_APP_TOOL: &str = "try_app";
 /// before publishing, and it runs the app's own code.
 pub const TRY_APP_NEEDS: [&str; 2] = ["page_publish", "run"];
 
+/// The `path` of `page_publish` and `try_app` as written from the workspace: agents also write it
+/// as `./x`, `workspace/x` or `/workspace/x`. The permission check of `try_app` and the tool
+/// itself both read it through here, so they mean the same file.
+pub fn entry_path(raw: &str) -> &str {
+    let trimmed = raw.trim().trim_start_matches("./");
+    trimmed
+        .strip_prefix("/workspace/")
+        .or_else(|| trimmed.strip_prefix("workspace/"))
+        .unwrap_or(trimmed)
+}
+
 /// Reserved tool names owned by the runtime builtin primitive set (M1).
 pub fn reserved_builtin_tool_names() -> &'static [&'static str] {
     &[

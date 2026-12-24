@@ -21,7 +21,7 @@ when:
   - expect: { run: succeeded }
 then:
   - expect: { thread: { role: tool, contains: "{\"button\":\"add\",\"result\":\"worked\",\"message\":\"Added\"}" } }
-  - expect: { thread: { role: tool, contains: "{\"button\":\"real\",\"result\":\"worked\",\"message\":\"Real data refused: PermissionError\"}" } }
+  - expect: { thread: { role: tool, contains: "{\"button\":\"real\",\"result\":\"worked\",\"message\":\"Real data refused:  } }
   - expect: { thread: { role: tool, contains: "\"state\":{\"count\":2}" } }
   - expect: { receipt: { fields: { receipt.appCalls: { absent: true } } } }
   - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: r2, body: {"action": "add", "input": {"by": "1"}}, fields: { status: ok, state.count: 2 } }
@@ -126,7 +126,7 @@ mock:
     reply: { text: Published. }
   - when: { step: test, stepStart: true }
     reply: { toolCall: { name: run, args: { command: "pwd > apps/counter/where.txt" } } }
-  - when: { step: test, toolName: run }
+  - when: { step: test, lastRole: user, contains: "Human approval was granted" }
     reply: { toolCall: {"name": "try_app", "args": {"path": "apps/counter/page.json", "presses": [{"button": "add", "values": {"by": 1}}, {"button": "real", "values": {}}]}} }
   - when: { step: test, toolName: try_app }
     reply: { text: Tested. }

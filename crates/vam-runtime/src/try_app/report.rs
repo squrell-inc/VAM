@@ -241,6 +241,7 @@ impl Report {
             |press| press.message = None,
             |press| {
                 press.field = None;
+                press.error = press.error.take().map(|e| clip_chars(&e, 40));
                 if press.page.as_deref().is_some_and(|p| p.len() > 40) {
                     press.page = Some("a fault; its text is left out".to_string());
                 }

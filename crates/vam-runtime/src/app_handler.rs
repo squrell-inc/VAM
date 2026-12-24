@@ -134,6 +134,10 @@ pub(crate) struct HandlerSetup<'a> {
     /// The folders the handler may write to; `None` is the rules of a real press.
     pub policy: Option<crate::landlock::LandlockPolicy>,
     pub tmpdir: &'a Path,
+    /// A folder the handler sees read-only. Landlock stops writes but not a change of a file's
+    /// mode or times; a read-only mount of the handler's own does. Best effort: it needs root and
+    /// a kernel with mount namespaces.
+    pub read_only: Option<&'a Path>,
     /// Told the handler's process group once it runs; `false` stops it at once.
     pub started: &'a (dyn Fn(u32) -> bool + Send + Sync),
 }
@@ -143,6 +147,7 @@ impl HandlerSetup<'_> {
         HandlerSetup {
             policy: None,
             tmpdir: Path::new(HANDLER_TMPDIR),
+            read_only: None,
             started: &|_| true,
         }
     }
@@ -584,6 +589,32 @@ fn kill_group_if_alive(pgid: u32) {
     }
 }
 
+/// Gives the calling process a mount namespace of its own in which `folder` is read-only. Only
+/// system calls on prepared strings, for a `pre_exec` closure; Landlock refuses mounts, so before it.
+#[cfg(target_os = "linux")]
+fn see_read_only(folder: &CString) {
+    let none = std::ptr::null();
+    // SAFETY: valid C strings and null pointers where mount(2) takes them. A failure changes
+    // nothing outside this process.
+    unsafe {
+        let private = libc::MS_REC | libc::MS_PRIVATE;
+        if libc::unshare(libc::CLONE_NEWNS) != 0
+            || libc::mount(none, c"/".as_ptr(), none, private, none.cast()) != 0
+            || libc::mount(
+                folder.as_ptr(),
+                folder.as_ptr(),
+                none,
+                libc::MS_BIND,
+                none.cast(),
+            ) != 0
+        {
+            return;
+        }
+        let read_only = libc::MS_BIND | libc::MS_REMOUNT | libc::MS_RDONLY;
+        libc::mount(none, folder.as_ptr(), none, read_only, none.cast());
+    }
+}
+
 /// Kills the handler's whole group when its call is dropped half way; `kill_on_drop` reaches the
 /// handler alone.
 struct GroupGuard(Option<u32>);
@@ -647,6 +678,8 @@ async fn spawn_and_capture(
             max_files: 256,
             max_fsize: 100 * 1024 * 1024,
         };
+        let read_only = setup.read_only.map(|p| cstring(p.as_os_str().as_bytes()));
+        let read_only = read_only.transpose()?;
         // Built before the fork: the closure must not allocate.
         let socket_filter = crate::seccomp::SocketFilter::new();
         // SAFETY: the closure allocates nothing and reads no env: the policy and the filter
@@ -664,6 +697,9 @@ async fn spawn_and_capture(
                     u32::MAX,
                     4u32, /* CLOEXEC */
                 );
+                if let Some(folder) = &read_only {
+                    see_read_only(folder);
+                }
                 crate::exec::apply_rlimits(&limits)?;
                 // Fail closed: no network, or no handler. A failure here reaches the parent
                 // as `ENOSYS` (`NO_CONFINEMENT_ERRNO`), which it reports as machine_unavailable.
