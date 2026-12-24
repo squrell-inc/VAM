@@ -1,6 +1,7 @@
-//! The node's voice setting: on or off, the model that hears, how it listens and the model that
-//! fixes the words (VI-R6), and why voice is not ready for a caller (VI-R7). One row in
-//! `node_voice`; no row is voice off.
+//! The node's voice setting: on or off, the model that hears, how it listens, the model for
+//! recordings while it listens live, and the model that fixes the words (VI-R6, VI-R400, VI-R419),
+//! and why voice is not ready for a caller (VI-R7, VI-R401). One row in `node_voice`; no row is
+//! voice off.
 
 use rusqlite::{params, Connection, OptionalExtension};
 
@@ -8,10 +9,12 @@ use crate::error::OrchestratorError;
 use crate::model_records::{valid_model_id, ModelRow};
 use crate::workflow::SqliteWorkflowStore;
 
-/// The one way of listening this version has: the whole recording, after Stop.
+/// The whole recording, after Stop.
 pub const HEAR_AS_RECORDING: &str = "recording";
+/// The sound while the person speaks. Recordings then go to `record_model`.
+pub const HEAR_AS_LIVE: &str = "live";
 /// Ways of listening that later versions add.
-const HEAR_AS_LATER: [&str; 2] = ["live", "chat"];
+const HEAR_AS_LATER: [&str; 1] = ["chat"];
 
 const VOICE_OFF: &str = "Voice is off.";
 
@@ -23,6 +26,8 @@ pub struct VoiceSetting {
     pub hear_as: String,
     /// Record id of the model that fixes the words; empty for no fixing.
     pub fix_model: String,
+    /// Record id of the model that takes recordings while `hear_as` is `live`; empty otherwise.
+    pub record_model: String,
 }
 
 impl Default for VoiceSetting {
@@ -32,6 +37,7 @@ impl Default for VoiceSetting {
             hear_model: String::new(),
             hear_as: HEAR_AS_RECORDING.to_string(),
             fix_model: String::new(),
+            record_model: String::new(),
         }
     }
 }
@@ -43,6 +49,7 @@ impl VoiceSetting {
             ("hearModel", self.hear_model != before.hear_model),
             ("hearAs", self.hear_as != before.hear_as),
             ("fixModel", self.fix_model != before.fix_model),
+            ("recordModel", self.record_model != before.record_model),
         ]
         .into_iter()
         .filter_map(|(name, changed)| changed.then_some(name))
@@ -60,16 +67,17 @@ impl VoiceSetting {
         let refuse = |message: String| Err(OrchestratorError::InvalidContract(message));
         if HEAR_AS_LATER.contains(&self.hear_as.as_str()) {
             return refuse(format!(
-                "hearAs '{}' is not available yet: use recording",
+                "hearAs '{}' is not available yet: use recording or live",
                 self.hear_as
             ));
         }
-        if self.hear_as != HEAR_AS_RECORDING {
-            return refuse("hearAs must be recording".to_string());
+        if self.hear_as != HEAR_AS_RECORDING && !self.is_live() {
+            return refuse("hearAs must be recording or live".to_string());
         }
         for (field, id) in [
             ("hearModel", &self.hear_model),
             ("fixModel", &self.fix_model),
+            ("recordModel", &self.record_model),
         ] {
             if !id.is_empty() && !valid_model_id(id) {
                 return refuse(format!("{field} must be the id of a model record"));
@@ -81,6 +89,12 @@ impl VoiceSetting {
         let find = |id: &str| records.iter().find(|r| r.id == id);
         if let Some(problem) = self.problem(find(&self.hear_model), scripted_mocks, true) {
             return refuse(problem);
+        }
+        if self.is_live() {
+            let record = find(&self.record_model);
+            if let Some(problem) = self.record_problem(record, scripted_mocks, true) {
+                return refuse(problem);
+            }
         }
         if !self.fix_model.is_empty() {
             if let Some(problem) = self.fix_problem(find(&self.fix_model), scripted_mocks, true) {
@@ -128,21 +142,69 @@ impl VoiceSetting {
         None
     }
 
-    /// Why voice does not work now, in a sentence a person can read: the first that holds, `None`
-    /// when voice is ready. `record` is the effective record of `hear_model`; `has_key` says that
-    /// the caller or the organization has the provider's key.
+    pub fn is_live(&self) -> bool {
+        self.hear_as == HEAR_AS_LIVE
+    }
+
+    /// Record id of the model a recording goes to (VI-R402).
+    pub fn recordings_model(&self) -> &str {
+        if self.is_live() {
+            &self.record_model
+        } else {
+            &self.hear_model
+        }
+    }
+
+    /// Why `hear_model` does not work now, in a sentence a person can read: the first that holds,
+    /// `None` when it is ready. `record` is its effective record; `has_key` says that the caller
+    /// or the organization has the provider's key.
     pub fn problem(
         &self,
         record: Option<&ModelRow>,
         scripted_mocks: bool,
         has_key: bool,
     ) -> Option<String> {
-        let id = &self.hear_model;
+        self.model_problem(
+            &self.hear_model,
+            "No voice model is chosen.",
+            self.is_live(),
+            record,
+            scripted_mocks,
+            has_key,
+        )
+    }
+
+    /// As [`Self::problem`], for `record_model` while `hear_as` is `live` (VI-R419).
+    pub fn record_problem(
+        &self,
+        record: Option<&ModelRow>,
+        scripted_mocks: bool,
+        has_key: bool,
+    ) -> Option<String> {
+        self.model_problem(
+            &self.record_model,
+            "Choose a model for recordings too.",
+            false,
+            record,
+            scripted_mocks,
+            has_key,
+        )
+    }
+
+    fn model_problem(
+        &self,
+        id: &str,
+        none_chosen: &str,
+        live: bool,
+        record: Option<&ModelRow>,
+        scripted_mocks: bool,
+        has_key: bool,
+    ) -> Option<String> {
         if !self.enabled {
             return Some(VOICE_OFF.to_string());
         }
         if id.is_empty() {
-            return Some("No voice model is chosen.".to_string());
+            return Some(none_chosen.to_string());
         }
         let Some(record) = record else {
             return Some(format!(
@@ -157,6 +219,9 @@ impl VoiceSetting {
         }
         let provider = record.provider.as_str();
         let mock = is_mock(record) && scripted_mocks;
+        if live && !mock && !vam_inference::voice::hears_live(provider) {
+            return Some(format!("Live words do not work with {provider} yet."));
+        }
         if !mock && !vam_inference::voice::hears_recordings(provider) {
             return Some(format!("Voice does not work with {provider} yet."));
         }
@@ -179,7 +244,8 @@ pub fn missing_key(provider: &str) -> String {
 fn read(connection: &Connection) -> Result<VoiceSetting, OrchestratorError> {
     Ok(connection
         .query_row(
-            "SELECT enabled, hear_model, hear_as, fix_model FROM node_voice WHERE id = 1",
+            "SELECT enabled, hear_model, hear_as, fix_model, record_model
+             FROM node_voice WHERE id = 1",
             [],
             |row| {
                 Ok(VoiceSetting {
@@ -187,6 +253,7 @@ fn read(connection: &Connection) -> Result<VoiceSetting, OrchestratorError> {
                     hear_model: row.get(1)?,
                     hear_as: row.get(2)?,
                     fix_model: row.get(3)?,
+                    record_model: row.get(4)?,
                 })
             },
         )
@@ -220,19 +287,22 @@ impl SqliteWorkflowStore {
             let before = read(&connection)?;
             connection.execute(
                 "INSERT INTO node_voice
-                    (id, enabled, hear_model, hear_as, fix_model, updated_at, updated_by)
-                 VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6)
+                    (id, enabled, hear_model, hear_as, fix_model, updated_at, updated_by,
+                     record_model)
+                 VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7)
                  ON CONFLICT(id) DO UPDATE SET
                     enabled = excluded.enabled, hear_model = excluded.hear_model,
                     hear_as = excluded.hear_as, fix_model = excluded.fix_model,
-                    updated_at = excluded.updated_at, updated_by = excluded.updated_by",
+                    updated_at = excluded.updated_at, updated_by = excluded.updated_by,
+                    record_model = excluded.record_model",
                 params![
                     setting.enabled as i64,
                     setting.hear_model,
                     setting.hear_as,
                     setting.fix_model,
                     now,
-                    by
+                    by,
+                    setting.record_model
                 ],
             )?;
             setting.changed_fields(&before)
@@ -392,5 +462,79 @@ mod tests {
         // The form of an id is checked even then.
         off.fix_model = "Not An Id".into();
         off.validate(&records, false).unwrap_err();
+    }
+
+    fn live(hear: &str, record: &str) -> VoiceSetting {
+        VoiceSetting {
+            hear_as: HEAR_AS_LIVE.into(),
+            record_model: record.into(),
+            ..on(hear)
+        }
+    }
+
+    #[test]
+    fn live_works_with_vercel_only() {
+        let setting = live("ears", "ears");
+        for provider in ["openai", "openrouter", "anthropic", "mock"] {
+            assert_eq!(
+                setting.problem(Some(&ears(provider)), false, false),
+                Some(format!("Live words do not work with {provider} yet.")),
+            );
+        }
+        // The key comes after the provider; the mock works on a scripted node only.
+        assert_eq!(
+            setting.problem(Some(&ears("vercel")), false, false),
+            Some("There is no key for vercel.".into())
+        );
+        assert_eq!(setting.problem(Some(&ears("vercel")), false, true), None);
+        assert_eq!(setting.problem(Some(&ears("mock")), true, false), None);
+        // A save with voice on is refused with the same sentence; with voice off it is not.
+        let mut setting = live("ears", "ears");
+        let error = setting.validate(&[ears("openai")], false).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("Live words do not work with openai yet."),
+            "{error}"
+        );
+        setting.enabled = false;
+        setting.validate(&[ears("openai")], false).unwrap();
+    }
+
+    #[test]
+    fn live_needs_a_model_for_recordings() {
+        let mut other = ears("openai");
+        other.id = "tape".into();
+        let mut off = ears("openai");
+        off.id = "off".into();
+        off.enabled = false;
+        let mut far = ears("anthropic");
+        far.id = "far".into();
+        let records = [ears("vercel"), other, off, far];
+        for (id, want) in [
+            ("", "Choose a model for recordings too."),
+            (
+                "gone",
+                "The voice model 'gone' is no longer in the model list.",
+            ),
+            ("off", "The voice model 'off' is turned off."),
+            ("far", "Voice does not work with anthropic yet."),
+            ("Bad Id", "recordModel must be the id of a model record"),
+        ] {
+            let error = live("ears", id).validate(&records, false).unwrap_err();
+            assert!(error.to_string().contains(want), "{id}: {error}");
+        }
+        // Another provider than the live one, or the same record.
+        live("ears", "tape").validate(&records, false).unwrap();
+        live("ears", "ears").validate(&records, false).unwrap();
+        // The live model's problem comes first, and off is not checked.
+        let error = live("off", "").validate(&records, false).unwrap_err();
+        assert!(error.to_string().contains("'off' is turned off"), "{error}");
+        let mut quiet = live("ears", "");
+        quiet.enabled = false;
+        quiet.validate(&records, false).unwrap();
+        // Which model a recording goes to.
+        assert_eq!(live("ears", "tape").recordings_model(), "tape");
+        assert_eq!(on("ears").recordings_model(), "ears");
     }
 }

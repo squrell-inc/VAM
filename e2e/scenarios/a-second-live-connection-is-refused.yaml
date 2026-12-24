@@ -1,0 +1,26 @@
+# Proves: VI-R406
+id: a-second-live-connection-is-refused
+title: A second live connection is refused
+description: >
+  While a member speaks, a second connection of the same member is refused with a sentence, and another person can speak. After the first has ended, the member can open one again.
+tags: [permissions]
+needs: process
+given:
+  - { piece: org-admin, as: operator }
+  - { piece: org-administrator, as: admin }
+  - { piece: org-member, as: member }
+when:
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/models/mock-voice, status: 200, body: { provider: mock, modelName: mock-voice, inputModalities: [audio], outputModalities: [text], unitPrices: [{ unit: audio_minute, micro: 6402 }], enabled: true } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/voice, status: 200, body: { enabled: true, hearModel: mock-voice, hearAs: live, recordModel: mock-voice } }
+  - voice-live: { as: member, seconds: 1, end: hold, name: first, messages: [{ type: ready }] }
+then:
+  - voice-live: { as: member, code: 1011, messages: [{ type: error, code: live_already_open, message: You are already speaking in another window or device. }] }
+  - voice-live: { as: admin, seconds: 1, code: 1000, messages: [{ type: done }] }
+  - voice-live-end: { name: first, end: stop, code: 1000, messages: [{ type: done, seconds: 1 }] }
+  - voice-live: { as: member, seconds: 1, code: 1000, messages: [{ type: done }] }
+guards:
+  - vam:crates/vam-orchestrator/src/api/voice_live.rs
+  - vam:crates/vam-orchestrator/src/voice_live.rs
+  - vam:crates/vam-inference/src/voice/live.rs
+status: pending
+expectFail: { step: when.2, class: product }

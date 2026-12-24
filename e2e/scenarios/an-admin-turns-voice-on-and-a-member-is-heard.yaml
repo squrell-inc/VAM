@@ -10,7 +10,7 @@ given:
   - { piece: org-administrator, as: admin }
   - { piece: org-member, as: member }
 when:
-  - identity-request: { as: member, credential: key, method: get, path: /v1/node/voice, status: 200, fields: { enabled: false, hearModel: "", hearAs: recording, fixModel: "", ready: false, problem: Voice is off., maxSeconds: 300, last30Days: { absent: true } } }
+  - identity-request: { as: member, credential: key, method: get, path: /v1/node/voice, status: 200, fields: { enabled: false, hearModel: "", hearAs: recording, fixModel: "", recordModel: "", ready: false, problem: Voice is off., maxSeconds: 300, last30Days: { absent: true } } }
   - identity-request: { as: admin, credential: key, method: put, path: /v1/node/models/mock-voice, status: 200, body: { provider: mock, modelName: mock-voice, inputModalities: [audio], outputModalities: [text], unitPrices: [{ unit: audio_minute, micro: 6402 }], enabled: true } }
   - identity-request: { as: admin, credential: key, method: put, path: /v1/node/voice, status: 200, body: { enabled: true, hearModel: mock-voice, hearAs: recording }, fields: { enabled: true, hearModel: mock-voice, hearAs: recording, fixModel: "", ready: true, problem: "", maxSeconds: 300, last30Days: { present: true } } }
   - identity-request: { as: member, credential: key, method: post, path: /v1/voice/transcribe, status: 200, bodyFile: voice/one-second.wav, contentType: audio/wav, fields: { text: { matches: "[A-Za-z]" }, seconds: 1 } }

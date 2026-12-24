@@ -38,6 +38,11 @@ pub fn hears_recordings(provider: &str) -> bool {
     origin_and_path(provider).is_some()
 }
 
+/// Providers that can hear while a person speaks.
+pub fn hears_live(provider: &str) -> bool {
+    provider == "vercel"
+}
+
 fn origin_and_path(provider: &str) -> Option<(&'static str, &'static str)> {
     match provider {
         "vercel" => Some(("https://ai-gateway.vercel.sh", "/v4/ai/transcription-model")),

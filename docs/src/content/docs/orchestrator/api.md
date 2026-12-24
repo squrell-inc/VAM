@@ -247,7 +247,9 @@ run's own `maxFinancialBudget` replaces it: [Money limit per run](/runtime/infer
 `GET /v1/node/voice` (`node:read`) answers the voice setting: `enabled`, `hearModel`, `hearAs`, `fixModel`,
 `maxSeconds`, and for this caller `ready` and `problem`, a sentence that says why voice is not ready. A caller with
 `users:admin` or `brokers:admin` also gets `last30Days` and may replace the setting with `PUT` and an
-`Idempotency-Key`. The models are record ids. `hearAs` is `recording`; `fixModel` is stored and not used yet. Voice is
+`Idempotency-Key`. The models are record ids. `hearAs` is `recording` or `live`; `fixModel` is stored and not used yet.
+`live` works with Vercel models only, and voice can be on with it only when `recordModel` names a model for
+recordings too: `POST /v1/voice/transcribe` uses that one while `hearAs` is `live`. Voice is
 off until it is set. A change writes the audit event `vam.v1.voice.put`.
 
 `POST /v1/voice/transcribe` (`runs:write`) takes a WAV file as its body (PCM, one channel, 16 kHz, 16 bit) and answers

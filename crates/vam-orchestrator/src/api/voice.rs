@@ -25,7 +25,7 @@ use crate::api::{ensure_ready, json_http_response, AppState};
 use crate::catalog::unix_timestamp;
 use crate::error::OrchestratorError;
 use crate::model_records::ModelRow;
-use crate::node_voice::{is_mock, missing_key, VoiceSetting};
+use crate::node_voice::{is_mock, missing_key, VoiceSetting, HEAR_AS_LIVE};
 use crate::page_calls::Reply;
 use crate::voice_fix::{self, KnownSecrets, ThreadPlace};
 use crate::voice_use::{
@@ -47,33 +47,69 @@ pub fn fix_route() -> axum::routing::MethodRouter<AppState> {
 /// The setting as it is for this caller now.
 struct Voice {
     setting: VoiceSetting,
+    hears: ModelForCaller,
+    /// The model that takes recordings, when it is not the one that hears: while `hearAs` is
+    /// `live` (VI-R419).
+    records: Option<ModelForCaller>,
+}
+
+struct ModelForCaller {
     record: Option<ModelRow>,
     problem: Option<String>,
 }
 
+impl Voice {
+    /// Why voice is not ready; `None` means that every chosen model can be used.
+    fn problem(&self) -> Option<&String> {
+        let records = self.records.as_ref();
+        (self.hears.problem.as_ref()).or_else(|| records.and_then(|m| m.problem.as_ref()))
+    }
+
+    /// The model a recording goes to, whatever the live one is doing (VI-R402).
+    fn for_recordings(self) -> ModelForCaller {
+        self.records.unwrap_or(self.hears)
+    }
+}
+
 fn voice_for(state: &AppState, auth: &AuthContext) -> Result<Voice, OrchestratorError> {
     let setting = state.store.node_voice()?;
-    let record = state.store.effective_model(&setting.hear_model)?;
-    let has_key = has_key(state, auth, record.as_ref())?;
-    let problem = setting.problem(record.as_ref(), state.e2e_mock_scripts, has_key);
+    let find = |id: &str| record_and_key(state, auth, id);
+    let mocks = state.e2e_mock_scripts;
+    let (record, has_key) = find(&setting.hear_model)?;
+    let hears = ModelForCaller {
+        problem: setting.problem(record.as_ref(), mocks, has_key),
+        record,
+    };
+    let records = if setting.is_live() {
+        let (record, has_key) = find(&setting.record_model)?;
+        Some(ModelForCaller {
+            problem: setting.record_problem(record.as_ref(), mocks, has_key),
+            record,
+        })
+    } else {
+        None
+    };
     Ok(Voice {
         setting,
-        record,
-        problem,
+        hears,
+        records,
     })
 }
 
-fn has_key(
+/// The effective record with this id, and whether the caller has the key of its provider.
+fn record_and_key(
     state: &AppState,
     auth: &AuthContext,
-    record: Option<&ModelRow>,
-) -> Result<bool, OrchestratorError> {
-    match record {
+    id: &str,
+) -> Result<(Option<ModelRow>, bool), OrchestratorError> {
+    let record = state.store.effective_model(id)?;
+    let has_key = match &record {
         Some(r) => state
             .vault
-            .has_secret_for_caller(auth.owner_user_id(), &r.secret_ref),
-        None => Ok(false),
-    }
+            .has_secret_for_caller(auth.owner_user_id(), &r.secret_ref)?,
+        None => false,
+    };
+    Ok((record, has_key))
 }
 
 /// The provider's key for this caller; `Err` holds the 412 of a key that was removed since the
@@ -114,13 +150,15 @@ fn answer_node_voice(state: &AppState, auth: &AuthContext) -> Result<Response, A
         }
         false => None,
     };
+    let problem = voice.problem().cloned();
     let body = NodeVoice {
         enabled: voice.setting.enabled,
         hear_model: voice.setting.hear_model,
         hear_as: voice.setting.hear_as,
         fix_model: voice.setting.fix_model,
-        ready: voice.problem.is_none(),
-        problem: voice.problem.unwrap_or_default(),
+        record_model: voice.setting.record_model,
+        ready: problem.is_none(),
+        problem: problem.unwrap_or_default(),
         max_seconds: wav::MAX_SECONDS,
         last_30_days,
     };
@@ -145,7 +183,7 @@ async fn get_node_voice(
 fn parse_put_voice(body: &str) -> Result<PutNodeVoiceRequest, ApiError> {
     parse_json_body("vam.v1.PutNodeVoiceRequest", body).map_err(|mut error: ApiError| {
         let body: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
-        let wrong = ["enabled", "hearModel", "hearAs", "fixModel"]
+        let wrong = ["enabled", "hearModel", "hearAs", "fixModel", "recordModel"]
             .into_iter()
             .find(|field| match &body[*field] {
                 serde_json::Value::Null => false,
@@ -173,11 +211,17 @@ async fn put_node_voice(
     if request.hear_as.is_empty() {
         return Err(required("hearAs").into());
     }
+    let live = request.hear_as == HEAR_AS_LIVE;
     let setting = VoiceSetting {
         enabled: request.enabled.ok_or_else(|| required("enabled"))?,
         hear_model: request.hear_model,
         hear_as: request.hear_as,
         fix_model: request.fix_model,
+        // Only live needs one (VI-R419).
+        record_model: match live {
+            true => request.record_model,
+            false => String::new(),
+        },
     };
     setting.validate(&state.store.effective_models()?, state.e2e_mock_scripts)?;
     state
@@ -231,8 +275,8 @@ async fn transcribe(
         .pdp
         .authorize(&auth, "TranscribeVoice", "runs:write")?;
     let user = auth.owner_user_id();
-    let voice = voice_for(&state, &auth)?;
-    let record = match (voice.problem, voice.record) {
+    let model = voice_for(&state, &auth)?.for_recordings();
+    let record = match (model.problem, model.record) {
         (Some(problem), _) => return Ok(not_ready(problem)),
         (None, Some(record)) => record,
         // `problem` is never empty without a record.
@@ -441,8 +485,7 @@ async fn fix(
     ensure_ready(&state, true)?;
     state.pdp.authorize(&auth, "FixVoice", "runs:write")?;
     let setting = state.store.node_voice()?;
-    let record = state.store.effective_model(&setting.fix_model)?;
-    let has_key = has_key(&state, &auth, record.as_ref())?;
+    let (record, has_key) = record_and_key(&state, &auth, &setting.fix_model)?;
     let problem = setting.fix_problem(record.as_ref(), state.e2e_mock_scripts, has_key);
     let record = match (problem, record) {
         (Some(problem), _) => return Ok(not_ready(problem)),

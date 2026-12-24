@@ -724,7 +724,7 @@ async fn the_sound_words_and_key_are_in_no_log_and_no_table() {
         voice,
         json!({
             "enabled": true, "hearModel": "ears", "hearAs": "recording", "fixModel": "pen",
-            "ready": true, "problem": "", "maxSeconds": 300,
+            "recordModel": "", "ready": true, "problem": "", "maxSeconds": 300,
             "last30Days": { "seconds": "1", "costMicro": "580" },
         })
     );

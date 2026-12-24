@@ -1104,7 +1104,7 @@ export interface paths {
                         "application/json": components["schemas"]["NodeVoice"];
                     };
                 };
-                /** @description The Idempotency-Key, `enabled` or `hearAs` is missing, a field is unknown, a model is not in the form of a record id, `hearAs` is not `recording`, or voice would be on with a `hearModel` that can't hear or a `fixModel` that is not an enabled model that reads and makes text. The message names the field or the model. Nothing is changed. */
+                /** @description The Idempotency-Key, `enabled` or `hearAs` is missing, a field is unknown, a model is not in the form of a record id, `hearAs` is not `recording` or `live`, or voice would be on with a `hearModel` that can't hear (or can't hear live), without a working `recordModel` while `hearAs` is `live`, or with a `fixModel` that can't fix (the sentences of the 412 of `POST /v1/voice/fix`, but for the missing key). The message names the field or the model. Nothing is changed. */
                 400: {
                     headers: {
                         [name: string]: unknown;
@@ -1151,6 +1151,9 @@ export interface paths {
          *     The sound and the words are not stored or logged. The checks run in this order: draining
          *     (503), scope (403), voice ready (412), size of the body (413), WAV (400), length (413),
          *     limits (429).
+         *
+         *     While `hearAs` is `live` the recording goes to `recordModel` instead, with the key and the
+         *     price of that model. An app uses this when a live connection stopped before its end.
          *
          *     A person may send 10 recordings in 60 seconds and 60 minutes of sound in a UTC day;
          *     `VAMD_RATE_LIMIT=off` does not turn these two limits off. A failed call counts for the
@@ -1257,6 +1260,121 @@ export interface paths {
                     content: {
                         "application/json": components["schemas"]["VoiceError"];
                     };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/voice/fix": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Correct misheard names in dictated words
+         * @description Asks the `fixModel` of `/v1/node/voice` once to correct speech-to-text mistakes in `text`,
+         *     with the caller's own provider key, else the organization's. With `spaceId` and `threadId`
+         *     the model also gets the last 10 messages of that thread, at most 6,000 characters, with the
+         *     known secrets of the organization and the caller masked. Fixed words come back only when
+         *     they are still the caller's own words; in every other case the text comes back as it was
+         *     sent. The text and the thread are not stored or logged.
+         *
+         *     A fix that fails is a 200 with `outcome` `kept`, never a 502 or 504. It takes at most 5
+         *     seconds. The checks run in this order: draining (503), scope (403), fixing ready (412), body
+         *     (400), thread (404), limits (429). A person may ask for 10 fixes in 60 seconds and 300 in a
+         *     UTC day, failed ones included; `VAMD_RATE_LIMIT=off` does not turn these two limits off, and
+         *     recordings are counted apart. `Idempotency-Key` is not needed and does nothing. Requires
+         *     `runs:write`; an App key is refused (403) and a run grant is a 401.
+         *
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["VoiceFixRequest"];
+                };
+            };
+            responses: {
+                /** @description The fixed words, or the text as it was sent. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["VoiceFixed"];
+                    };
+                };
+                /** @description `bad_text`: a body that can't be read, an unknown field, a text over 8,000 characters or without a word. `bad_thread`: one id without the other, or a malformed `threadId`. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["VoiceError"];
+                    };
+                };
+                /** @description Missing or invalid bearer token */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `runs:write`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description `thread_not_found`: no such thread, or not one of the caller. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["VoiceError"];
+                    };
+                };
+                /** @description `voice_not_ready`, with the first message that holds: `Voice is off.`, `No fixing model is chosen.`, `The fixing model '<id>' is no longer in the model list.`, `The fixing model '<id>' is turned off.`, `The model '<id>' can't fix text.`, `Fixing does not work with <provider> yet.`, `There is no key for <provider>.` The model that hears plays no part. */
+                412: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["VoiceError"];
+                    };
+                };
+                /** @description `fix_minute_limit` or `fix_day_limit`. The key's own rate limit is also a 429, in the usual error shape without `errorCode`. */
+                429: {
+                    headers: {
+                        /** @description Whole seconds until there is room again. */
+                        "Retry-After"?: number;
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["VoiceError"];
+                    };
+                };
+                /** @description The node is draining */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
                 };
             };
         };
@@ -14335,15 +14453,17 @@ export interface components {
             /** @description Record id of the model that hears; empty for none. */
             hearModel: string;
             /**
-             * @description How it listens.
+             * @description How it listens: to a whole recording, or while the person speaks.
              * @enum {string}
              */
-            hearAs: "recording";
-            /** @description Record id of the model that fixes the words; empty for no fixing. Stored only in this version. */
+            hearAs: "recording" | "live";
+            /** @description Record id of the model that fixes the words; empty for no fixing. `ready` and `problem` say nothing about it. */
             fixModel: string;
-            /** @description The caller can send a recording now. */
+            /** @description Record id of the model that takes recordings while `hearAs` is `live`. Always empty with another `hearAs`. */
+            recordModel: string;
+            /** @description The caller can use voice now: send a recording, and with `hearAs` `live` also open a live connection. */
             ready: boolean;
-            /** @description Why voice is not ready for this caller, as a sentence to show as it is; empty when it is. The first that holds: `Voice is off.`, `No voice model is chosen.`, `The voice model '<id>' is no longer in the model list.`, `The voice model '<id>' is turned off.`, `The model '<id>' can't turn sound into text.`, `Voice does not work with <provider> yet.`, `There is no key for <provider>.` */
+            /** @description Why voice is not ready for this caller, as a sentence to show as it is; empty when it is. The first that holds: `Voice is off.`, `No voice model is chosen.`, `The voice model '<id>' is no longer in the model list.`, `The voice model '<id>' is turned off.`, `The model '<id>' can't turn sound into text.`, `Voice does not work with <provider> yet.` (for the live model `Live words do not work with <provider> yet.`), `There is no key for <provider>.` While `hearAs` is `live` those of `recordModel` follow, where an empty one gives `Choose a model for recordings too.` */
             problem: string;
             /**
              * Format: int32
@@ -14366,9 +14486,11 @@ export interface components {
             /** @description Record id */
             hearModel?: string;
             /** @enum {string} */
-            hearAs: "recording";
+            hearAs: "recording" | "live";
             /** @description Record id */
             fixModel?: string;
+            /** @description Record id, not a model name. Needed to turn voice on with `hearAs` `live`; it may be the same record as `hearModel`. Saved as empty with another `hearAs`. */
+            recordModel?: string;
         };
         VoiceTranscript: {
             /** @description Empty when nothing was said. */
@@ -14379,14 +14501,36 @@ export interface components {
              */
             seconds: number;
         };
+        VoiceFixRequest: {
+            /** @description The words to correct. */
+            text: string;
+            /** @description The Space of the thread. Goes with `threadId`; empty counts as left out. */
+            spaceId?: string;
+            /** @description The thread that may hold the right names. */
+            threadId?: string;
+        };
+        VoiceFixed: {
+            /** @description The fixed words, or the text as it was sent. */
+            text: string;
+            /**
+             * @description `same`: the model had nothing to correct. `kept`: its answer was not used.
+             * @enum {string}
+             */
+            outcome: "fixed" | "same" | "kept";
+            /**
+             * @description Only with `kept`. `not_your_words`: the answer is not a correction of the text. `secret`: the text holds a known secret, so no model was called.
+             * @enum {string}
+             */
+            reason?: "not_your_words" | "too_slow" | "failed" | "secret";
+        };
         VoiceError: {
             code: string;
             /** @description A sentence a person can read. */
             message: string;
-            /** @description True for the two limits only. */
+            /** @description True for the limits only. */
             retryable: boolean;
             /** @enum {string} */
-            errorCode: "voice_not_ready" | "bad_recording" | "empty_recording" | "recording_too_long" | "voice_minute_limit" | "voice_day_limit" | "voice_provider_failed" | "voice_too_slow";
+            errorCode: "voice_not_ready" | "bad_recording" | "empty_recording" | "recording_too_long" | "voice_minute_limit" | "voice_day_limit" | "bad_text" | "bad_thread" | "thread_not_found" | "fix_minute_limit" | "fix_day_limit" | "voice_provider_failed" | "voice_too_slow";
         };
         /** @description The whole record. `id` is the path; `source` and `allowed` are not sent. */
         PutNodeModelRequest: {

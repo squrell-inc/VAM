@@ -254,6 +254,8 @@ struct Ctx {
     mkt: marketplace::MktState,
     /// Open `stream-open` connections by name (`stream.rs`); dropped with the scenario.
     streams: HashMap<String, stream::Handle>,
+    /// Held `voice-live` connections by name (`voice_live.rs`); dropped with the scenario.
+    voice_lives: HashMap<String, voice_live::Live>,
 }
 
 type Check = Box<dyn Fn(&mut Engine) -> Result<Probe, Fail>>;
@@ -308,6 +310,8 @@ pub mod steer;
 pub mod stream;
 #[path = "triggers.rs"]
 pub mod triggers;
+#[path = "voice_live.rs"]
+pub mod voice_live;
 
 pub struct Engine {
     key_seq: u32,
@@ -3333,6 +3337,8 @@ impl Engine {
             Step::StreamOpen(x) => self.stream_open(x),
             Step::StreamExpect(x) => self.stream_expect(x),
             Step::StreamClose(x) => self.stream_close(x),
+            Step::VoiceLive(x) => self.voice_live(x),
+            Step::VoiceLiveEnd(x) => self.voice_live_end(x),
             Step::StopBroker(x) => self.stop_broker(x),
             Step::StartBroker(x) => self.start_broker(x),
             Step::NotificationMark(m) => self.notification_mark(m),
