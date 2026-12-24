@@ -56,14 +56,14 @@ structured-output support and cache mode. It holds no price: prices live in the 
 | `claude-sonnet-5-5`, `claude-haiku-5-5` | anthropic | none (`base`) |
 | `gpt-4o` | openai | none |
 | `openai/gpt-4o`, `openai/gpt-4o-mini` | openrouter | none |
-| gateway entry (`GATEWAY_ENDPOINT`, `catalog.rs:7`) | vercel | none |
+| gateway entry (`GATEWAY_ENDPOINT`) | vercel | none |
 | `glm-5`, `deepseek-v4-pro` | zai, deepseek | `open-strong` |
 | `qwen3.6-27b` | alibaba | `open-small` |
 | `mock-model` | mock | none |
 
-The profile column is the harness profile that belongs to the model (`catalog.rs:308,336,366`). It applies only when a
+The profile column is the harness profile that belongs to the model (`catalog.rs`). It applies only when a
 run or the benchmark names it ([Agent loop](/runtime/agent/)). An open-weight entry also carries an adapter spec for
-the model boundary, for example the name of the reasoning field, whether thinking is stripped, kept or turned off, and whether `tool_choice` is accepted (`catalog.rs:21`). The Claude 5.5 entries and the unchanged default are
+the model boundary, for example the name of the reasoning field, whether thinking is stripped, kept or turned off, and whether `tool_choice` is accepted (`catalog.rs`). The Claude 5.5 entries and the unchanged default are
 checked by `claude_5_5_models_are_in_the_catalog_and_the_default_is_unchanged`.
 
 An operator can limit which models a node accepts (`/v1/node/allowed-models`); see
@@ -117,7 +117,7 @@ from the maker's entry in the code.
 
 ## Cost
 
-`ModelCatalogEntry::cost_micro` (`catalog.rs:71`) prices one call as the uncached input, the cache reads, the cache
+`ModelCatalogEntry::cost_micro` (`catalog.rs`) prices one call as the uncached input, the cache reads, the cache
 writes and the output, summed and divided once. Cache usage a provider does not report is charged at the full input
 price. A one-hour cache write costs the record's long cache price, else its cache write price, else its input
 price. `SessionBudget` (`budget.rs:41`) adds up the cost and refuses the

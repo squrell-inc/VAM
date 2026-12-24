@@ -1,6 +1,7 @@
 use crate::cache::{default_cache_mode, CacheMode, CacheRetention};
 use crate::error::VamInferenceError;
 use std::collections::HashMap;
+use std::sync::OnceLock;
 use vam_spec::v1::{ModelPreference, ModelRequirements};
 
 /// The Vercel AI Gateway (OpenAI-compatible) endpoint and its credential binding.
@@ -561,6 +562,35 @@ impl ModelCatalog {
         })
     }
 
+    /// The record with this exact name, ready to be called on its own provider: how a role
+    /// model (helper, advisor, reader) and a fallback model are looked up.
+    pub fn callable_entry(&self, model_name: &str) -> Option<ModelCatalogEntry> {
+        let mut entry = self.get(model_name)?.clone();
+        self.apply_maker_behaviour(&mut entry);
+        Some(entry)
+    }
+
+    /// A model sent to Vercel behaves as its maker's model does (thinking, harness profile),
+    /// whatever its own record says. The maker's entry is the one in the code when an operator
+    /// moved the maker's record to another provider.
+    fn apply_maker_behaviour(&self, entry: &mut ModelCatalogEntry) {
+        static BUILT_IN: OnceLock<ModelCatalog> = OnceLock::new();
+        if entry.provider != "vercel" {
+            return;
+        }
+        if let Some(maker) = self
+            .direct_entry_for_gateway(&entry.model_name)
+            .or_else(|| {
+                BUILT_IN
+                    .get_or_init(ModelCatalog::new)
+                    .direct_entry_for_gateway(&entry.model_name)
+            })
+        {
+            entry.adapter = maker.adapter.clone();
+            entry.profile = maker.profile.clone();
+        }
+    }
+
     /// A gateway entry for `gateway_id` with the maker's record: what a gateway id with no
     /// record of its own gets. `None` when no direct entry covers it.
     pub fn gateway_entry(&self, gateway_id: &str) -> Option<ModelCatalogEntry> {
@@ -664,7 +694,7 @@ impl ModelCatalog {
                         ..Default::default()
                     }),
             }
-        } else if let Some(e) = self.entries.get(model_name).cloned() {
+        } else if let Some(e) = self.get(model_name).cloned() {
             e
         } else if pref.map(|p| p.provider.as_str()) == Some("openrouter") {
             // Dynamic OpenRouter model, only when the host said so. The host always sets the
@@ -701,13 +731,7 @@ impl ModelCatalog {
             });
         };
 
-        // A model sent to Vercel behaves as its maker's model does (thinking, harness profile).
-        if entry.provider == "vercel" {
-            if let Some(maker) = self.direct_entry_for_gateway(&entry.model_name) {
-                entry.adapter = maker.adapter.clone();
-                entry.profile = maker.profile.clone();
-            }
-        }
+        self.apply_maker_behaviour(&mut entry);
 
         // 2. Validate against requirements if present
         if let Some(reqs) = requirements {
@@ -902,7 +926,30 @@ mod tests {
                 assert_eq!(e.adapter, maker.adapter, "{name}");
                 assert_eq!(e.profile, maker.profile, "{name}");
             }
+            // A role or fallback model is looked up by name alone.
+            let role = catalog.callable_entry(name).unwrap();
+            assert_eq!(prices(&role), OWN, "{name}");
+            assert_eq!(role.adapter, maker.adapter, "{name}");
+            assert_eq!(role.profile, maker.profile, "{name}");
         }
+        assert!(catalog.callable_entry("no-such-model").is_none());
+    }
+
+    #[test]
+    fn a_makers_record_moved_to_another_provider_keeps_the_thinking_settings() {
+        let mut records = records_of_builtins();
+        for (_, e) in records.iter_mut() {
+            if e.model_name == "deepseek-v4-pro" {
+                e.provider = "vercel".to_string();
+            }
+        }
+        let name = "deepseek/deepseek-v4-pro";
+        records.push(own_record("vercel", name, OWN));
+        let catalog = ModelCatalog::from_records(records);
+        let builtin = ModelCatalog::new();
+        let e = catalog.resolve(Some(&pref("vercel", name)), None).unwrap();
+        assert!(e.adapter.is_some());
+        assert_eq!(e.adapter, builtin.get("deepseek-v4-pro").unwrap().adapter);
     }
 
     #[test]

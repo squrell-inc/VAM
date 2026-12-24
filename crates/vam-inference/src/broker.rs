@@ -592,7 +592,7 @@ fn reader_request(
 /// made is told to `on_usage` with role `reader`, charged to the budget (JA-R34); a failed one
 /// with 0 tokens.
 async fn read_page(part: &vam_spec::v1::ImagePart, call: &ReaderCall<'_>) -> Option<String> {
-    let mut entry = call.catalog.get(call.model)?.clone();
+    let mut entry = call.catalog.callable_entry(call.model)?;
     if call.as_mock {
         entry.provider = "mock".to_string();
     }
@@ -742,7 +742,7 @@ fn pick_fallback(
         if name == failed {
             continue;
         }
-        let Some(mut entry) = catalog.get(name).cloned() else {
+        let Some(mut entry) = catalog.callable_entry(name) else {
             continue;
         };
         if plan.serve_as_mock {
@@ -1275,7 +1275,7 @@ impl InferenceBrokerServer {
                 });
             let resolved = match run_pref {
                 Some(pref) => catalog.resolve(Some(&pref), None).ok(),
-                None => catalog.get(&model).cloned(),
+                None => catalog.callable_entry(&model),
             };
             let Some(mut found) = resolved else {
                 Self::send_error(
@@ -1351,8 +1351,7 @@ impl InferenceBrokerServer {
             .filter(|_| side_entry.is_none())
         {
             if switched.from == entry.model_name {
-                if let Some(next) = catalog.get(&switched.to) {
-                    let mut next = next.clone();
+                if let Some(mut next) = catalog.callable_entry(&switched.to) {
                     if switched.as_mock {
                         next.provider = "mock".to_string();
                     }
@@ -1722,7 +1721,7 @@ impl InferenceBrokerServer {
                         cb(&h_entry.model_name, &h_entry.provider, ROLE_HELPER);
                     }
                 };
-                if let Some(mut h_entry) = catalog.get(&helper).cloned() {
+                if let Some(mut h_entry) = catalog.callable_entry(&helper) {
                     if plan_roles.serve_as_mock {
                         h_entry.provider = "mock".to_string();
                     }
