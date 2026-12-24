@@ -4,7 +4,7 @@ code: AA
 lane: always-allow (branch feat/always-allow)
 phase: AA1
 title: Saved choices on released agents
-status: approved
+status: verified
 approved_by: Roshan, 2026-12-24, with all recommended answers
 design: design/always-allow.md (sections 2, 5 to 10, "The one firm rule" in section 3, phase line AA1 in section 11)
 depends_on: none
@@ -331,6 +331,10 @@ Known limits:
 - A saved "Always deny" answers only an ask. If a new version allows the tool, that rule wins.
 - On a playbook that itself asks before it starts, "Always allow" on the tool still leaves the playbook's own card.
 - A choice for a connected app's tool covers every connection to that server.
+- A run that was already going when the node was updated pauses choices in its chat for good, as AA-R19
+  says. A new chat starts clean.
+- If a tool's connection needs a sign-in, that card comes first, also over a saved "Always deny". The
+  refusal follows after the sign-in.
 
 ## Spec changes
 

@@ -137,10 +137,13 @@ messages made in that chat. A new chat in the same workspace starts clean
 `a-shared-app-run-never-offers-always`).
 
 Other once only cards say `an attached policy asks every time`, `a card refresh asks every time`,
-`a page button asks every time`, `a question is asked each time`, `a proposed change is decided each
-time`, `a background job is approved each time`, `legacy policy`, the name of the skill or connection
-that asks. A few asks with nothing more exact to say, such as replying to a colleague, still carry the
-older text `released version: approvals are once only`. It is about that one card, not the agent.
+`a page button asks every time`, `a question is asked each time`, `a change the agent proposes is
+decided each time`, `a request to a colleague is approved each time`, `an answer to a colleague is
+approved each time`, `a background job is approved each time`, `a memory change after flagged web or
+tool text is confirmed each time`, `an identical call that may already have taken effect is confirmed
+each time`, `legacy policy`, or the name of the skill or connection that asks. A card with nothing more
+exact to say carries `released version: approvals are once only`. It is about that one card, not the
+agent.
 
 ### List and reset
 
@@ -161,6 +164,10 @@ writes `vam.v1.permission.choice_reset` to the audit ledger ([Event catalog](/te
 
 ### Known limits
 
+* A run that was already going when the node was updated to this version pauses choices in its chat for
+  good. A new chat starts clean.
+* If a tool's connection needs a sign-in, that card comes first, also when the tool has a saved "Always
+  deny". The refusal follows after the sign-in.
 * "Always allow" on `run` covers every command.
 * On a playbook that itself asks before it starts, "Always allow" on the tool still leaves the
   playbook's own card.

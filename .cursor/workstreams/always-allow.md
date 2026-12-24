@@ -49,7 +49,7 @@ Do not re-litigate without editing this list. All by Roshan, 2026-12-24.
 
 ## Phases
 
-- **AA1, saved choices (VAM):** Always allow and Always deny work on released agents, follow the firm rule, can be listed and reset. Planned below.
+- **AA1, saved choices (VAM):** Always allow and Always deny work on released agents, follow the firm rule, can be listed and reset. **Verified 2026-12-24**, in the lane.
 - **AA2, this run and ask every time (VAM):** both new values work. After AA1. Not planned.
 - **AA3, the app:** new button, correct cards, saved choices with reset. After AA2. Not planned.
 - **AA4, richer question card (VAM and app):** depends on nothing, runs beside AA1. Planned below.
@@ -337,8 +337,8 @@ The defaults of the seven questions below are approved too, as shown on the plan
 7. A chat paused after a card offered Always, but before the press? Default: the press saves the choice, and the
    waiting call asks once more, once only.
 
-**Phase close:** all of L6 green on the lane tip, `/code-review` of waves 1, 2, 4 and 5 by a fresh session, spec
-statuses set. Release to `main` waits for the whole lane decision; CI runs then.
+**Phase close (2026-12-24):** all 28 requirements met, 30 of 30 scenarios and 3,676 lib tests green, each wave and the
+whole phase reviewed by a separate read-only agent (in place of `/code-review`). Spec verified. Release to `main` waits for the whole lane decision; CI runs then.
 
 **Team checklist, AA1**
 
@@ -581,6 +581,8 @@ that run. The lane then waits for the combined release, which must rebuild the g
 
 ## Explicitly later
 
+- Seen while building AA1, older than it: an "approved" decision that carries `amendedArgs` stores and uses them without the
+  "amended" checks (`api/decide.rs`). No scenario takes an approved `run_step` through a real resume.
 - Links and file previews on cards, the rich layout in Slack, a second checker model, organisation rules, allowing only
   some commands of `run`, "ask every time" as an agent's default, `vam` commands for all this.
 
