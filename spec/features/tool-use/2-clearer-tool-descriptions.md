@@ -207,7 +207,7 @@ New, mock model, `needs: process`:
   `edit_file` gets the `edit_file` text that names `write_file`. A second agent has `read_file` and
   `edit_file` only, and its text doesn't name it. (Uses the mock's `toolDescribed`; one new world piece
   for the second agent.)
-- `every-agent-starts-with-an-introduction`: a plain agent has the introduction without the line on
+- `every-agent-starts-with-an-introduction`: an agent that may not publish has the introduction without the line on
   pages. An agent that may publish has the line. (Uses `systemAt`, index 0.)
 
 Changed: none. No existing scenario matches on the old texts.
@@ -225,3 +225,4 @@ Changed: none. No existing scenario matches on the old texts.
 | 2026-12-24 | MD-R13 | B | coordinator for Roshan | (spec approval) | "find others with memory" only when the run can look up agents (TU-R208) |
 | 2026-12-24 | TU-R201, TU-R207 | B | coordinator for Roshan | (spec approval) | Four corrections to the design's texts. HP-R14 stays: the pages skill is named in the first sentence |
 | 2026-12-24 | HP-R14 | A | inside TU-R203 | TU2 wave 1 | Found in the review, no change to behaviour: a run without `load_skill` can't load the pages skill (HP-R10 hides it too), so `page_publish` leaves that sentence out there. With `load_skill` HP-R14 holds as written |
+| 2026-12-24 | TU-R211, TU-R212 | A | inside the plan | TU2 wave 1 | Scenario setup only: its first agent is one that may not publish. The plain test agent has no rules, so it is offered `page_publish`. What the scenario expects is unchanged |
