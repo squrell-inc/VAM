@@ -38,10 +38,15 @@ deleted is gone. Branch `feat/data-sets`; one release PR to `main` when DS1 to D
   writes `block` rows must go through `add_version`.
 - DS4: thinning trusts the time it is given. A clock that jumps far ahead would remove all but the newest version.
 - A rebuild that is killed leaves its folder `.rebuild-*` beside the target. The caller's clean-up owns it.
+- A rebuild is not forced to disk. If a caller needs the folder to survive a power cut, it must sync it.
+- Deleting a history (DS3, DS4) must also remove `<id>.db-journal`: SQLite would replay a left-over journal into a
+  new file of the same id.
+- Speed in a release build, on a cloud machine: a save takes 25 ms for a 10 MB app and 0.44 s for a 200 MB app; 500 saves
+  on 10 MB take 33 MB; a rebuild takes 19 ms and 0.37 s.
 - Only Linux was built and run; the macOS branches (`renamex_np`, plain paths for folders) were not.
 
 ## Progress log
 
 | Date | What | Scoreboard |
 |---|---|---|
-| 2026-12-24 | DS1 W1: history file built | 60 unit tests and the kill test (220 kills) green; no scenarios; no CI run |
+| 2026-12-24 | DS1 W1: history file built | 61 unit tests, the kill test (220 kills) and a test with several processes green; spec review found 4 faults, all fixed; no scenarios; no CI run |

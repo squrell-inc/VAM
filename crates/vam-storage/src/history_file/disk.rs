@@ -1,6 +1,5 @@
 //! Folders, locks, syncs and renames around the history files.
 
-use std::collections::HashSet;
 use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
 use std::io;
 use std::os::unix::ffi::OsStrExt;
@@ -238,40 +237,83 @@ fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
-/// Writes the files of a rebuild into its work folder.
+/// An open folder. On Linux the names in it are reached through the descriptor: a folder that is
+/// swapped for a link after it was opened is not followed, and deep folders can't make a path that
+/// is too long for the system.
 #[derive(Debug)]
-pub(super) struct TargetWriter<'a> {
-    root: &'a Path,
-    made: HashSet<PathBuf>,
+pub(super) struct OpenDir {
+    names: PathBuf,
+    _file: File,
 }
 
-impl<'a> TargetWriter<'a> {
-    pub(super) fn new(root: &'a Path) -> Self {
-        Self {
+impl OpenDir {
+    /// The last name of `path` must not be a link.
+    pub(super) fn open(path: &Path) -> io::Result<Self> {
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(path)?;
+        #[cfg(target_os = "linux")]
+        let names = PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()));
+        #[cfg(not(target_os = "linux"))]
+        let names = path.to_path_buf();
+        Ok(Self { names, _file: file })
+    }
+
+    /// The path to join a name in this folder to, while the folder is open.
+    pub(super) fn names(&self) -> &Path {
+        &self.names
+    }
+}
+
+/// Writes the files of a rebuild into its work folder. Paths come sorted, so the files of one
+/// folder follow each other and only the folders on the way to the current file stay open.
+#[derive(Debug)]
+pub(super) struct TargetWriter {
+    root: OpenDir,
+    open: Vec<(String, OpenDir)>,
+}
+
+impl TargetWriter {
+    const STEP: &'static str = "make a rebuilt file";
+
+    pub(super) fn new(root: &Path) -> Result<Self, Kind> {
+        let root = OpenDir::open(root).map_err(|e| Kind::io(Self::STEP, &e))?;
+        Ok(Self {
             root,
-            made: HashSet::new(),
-        }
+            open: Vec::new(),
+        })
+    }
+
+    fn current(&self) -> &Path {
+        self.open.last().map_or(&self.root, |o| &o.1).names()
     }
 
     /// `path` holds only checked components.
     pub(super) fn create(&mut self, path: &str, mode: u32) -> Result<File, Kind> {
-        const STEP: &str = "make a rebuilt file";
-        let mut dir = self.root.to_path_buf();
+        let failed = |e: io::Error| Kind::io(Self::STEP, &e);
         let (folders, name) = path.rsplit_once('/').unwrap_or(("", path));
-        for part in folders.split('/').filter(|p| !p.is_empty()) {
-            dir.push(part);
-            if self.made.insert(dir.clone()) {
-                fs::create_dir(&dir).map_err(|e| Kind::io(STEP, &e))?;
-                set_mode(&dir, 0o755, STEP)?;
-            }
+        let folders: Vec<&str> = folders.split('/').filter(|p| !p.is_empty()).collect();
+        let shared = folders
+            .iter()
+            .zip(&self.open)
+            .take_while(|(want, have)| **want == have.0)
+            .count();
+        self.open.truncate(shared);
+        for part in &folders[shared..] {
+            let dir = self.current().join(part);
+            fs::create_dir(&dir).map_err(failed)?;
+            set_mode(&dir, 0o755, Self::STEP)?;
+            let dir = OpenDir::open(&dir).map_err(failed)?;
+            self.open.push((part.to_string(), dir));
         }
         let file = OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(dir.join(name))
-            .map_err(|e| Kind::io(STEP, &e))?;
+            .open(self.current().join(name))
+            .map_err(failed)?;
         file.set_permissions(Permissions::from_mode(mode))
-            .map_err(|e| Kind::io(STEP, &e))?;
+            .map_err(failed)?;
         Ok(file)
     }
 }

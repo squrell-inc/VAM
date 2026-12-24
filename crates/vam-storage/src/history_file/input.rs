@@ -5,10 +5,9 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-#[cfg(target_os = "linux")]
-use std::os::unix::io::AsRawFd;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
+use super::disk::OpenDir;
 use super::error::Kind;
 use crate::disk::Drive9ImageIo;
 use crate::error::Drive9Error;
@@ -100,7 +99,7 @@ impl DataInput<'_> {
                 let mut dir = open_dir(workspace)?;
                 let mut depth = 0;
                 for part in folder.split('/') {
-                    dir = open_dir(&inside(&dir).join(part))?;
+                    dir = open_dir(&dir.names().join(part))?;
                     depth += 1;
                 }
                 FromFolder {
@@ -230,26 +229,10 @@ impl ImageVisitor for FromImage<'_, '_> {
     }
 }
 
-/// The path to use for names inside an open folder. On Linux it goes through the descriptor, so a
-/// folder that is swapped for a link after it was opened is not followed.
-#[cfg(target_os = "linux")]
-fn inside(dir: &(File, PathBuf)) -> PathBuf {
-    PathBuf::from(format!("/proc/self/fd/{}", dir.0.as_raw_fd()))
-}
-
-#[cfg(not(target_os = "linux"))]
-fn inside(dir: &(File, PathBuf)) -> PathBuf {
-    dir.1.clone()
-}
-
 /// Opens a folder of the input; its last name must not be a link.
-fn open_dir(path: &Path) -> Result<(File, PathBuf), Kind> {
-    let opened = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-        .open(path);
-    match opened {
-        Ok(file) => Ok((file, path.to_path_buf())),
+fn open_dir(path: &Path) -> Result<OpenDir, Kind> {
+    match OpenDir::open(path) {
+        Ok(dir) => Ok(dir),
         Err(e) => Err(match e.raw_os_error() {
             Some(libc::ENOENT | libc::ENOTDIR | libc::ELOOP) => Kind::InputMissing,
             code => Kind::unreadable("open the data folder", code),
@@ -265,15 +248,15 @@ struct FromFolder<'a, 'b> {
 impl FromFolder<'_, '_> {
     /// `rel` is the folder's path inside the data folder, `depth` its depth in the workspace, which
     /// is limited as in an image.
-    fn walk(&mut self, dir: &(File, PathBuf), rel: &str, depth: usize) -> Result<(), Kind> {
+    fn walk(&mut self, dir: &OpenDir, rel: &str, depth: usize) -> Result<(), Kind> {
         const STEP: &str = "list the data folder";
         let failed = |e: io::Error| Kind::unreadable(STEP, e.raw_os_error());
         if depth > ImageLimits::default().max_depth {
             return Err(Kind::unreadable("list folders this deep", None));
         }
-        let base = inside(dir);
+        let base = dir.names();
         let mut names = Vec::new();
-        for entry in fs::read_dir(&base).map_err(failed)? {
+        for entry in fs::read_dir(base).map_err(failed)? {
             let name = entry.map_err(failed)?.file_name();
             self.meter.entry()?;
             match name.to_str() {

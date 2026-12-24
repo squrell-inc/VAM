@@ -351,12 +351,16 @@ impl HistoryStore {
             result?
         };
         disk::sync(&new, Step::SyncFile)?;
+        if let Some(parent) = dir.parent() {
+            disk::sync(parent, Step::SyncParent)?;
+        }
         disk::rename_new(&new, &path, Kind::AlreadyExists)?;
         // Removes the empty work folder. A kill before this leaves it to the next create.
         drop(unfinished);
-        disk::sync(&dir, Step::SyncFolder)?;
-        if let Some(parent) = dir.parent() {
-            disk::sync(parent, Step::SyncParent)?;
+        if let Err(kind) = disk::sync(&dir, Step::SyncFolder) {
+            // The name may not be on disk, so this history was not made.
+            let _ = std::fs::remove_file(&path);
+            return Err(kind);
         }
         Ok(SaveReport {
             outcome: SaveOutcome::Added(1),
@@ -669,7 +673,8 @@ fn version_rows(conn: &Connection) -> Result<Vec<(Version, Sha)>, Kind> {
 fn load_version(conn: &Connection, number: u64) -> Result<(Version, Content), Kind> {
     const STEP: &str = "read a version";
     let damaged = || Kind::damaged_version(number, STEP);
-    let n = to_sql(number)?;
+    // A number that SQLite can't hold is not kept either.
+    let n = i64::try_from(number).map_err(|_| Kind::VersionGone { version: number })?;
     let sql = format!("SELECT {VERSION_COLUMNS} FROM version WHERE n = ?1");
     let (version, checksum) = conn
         .query_row(&sql, [n], version_row)
@@ -767,7 +772,20 @@ fn read_blocks(
 
 /// The newest version, with every row and every block's bytes checked.
 fn load_newest(conn: &Connection) -> Result<(Version, Content), Kind> {
+    const STEP: &str = "check the newest version";
     let number = newest_number(conn)?;
+    // Rows of a later version whose record is lost would mix into the next one.
+    let later: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM file WHERE from_n > ?1)
+                 OR EXISTS(SELECT 1 FROM place WHERE from_n > ?1)",
+            [to_sql(number)?],
+            |r| r.get(0),
+        )
+        .at(STEP)?;
+    if later {
+        return Err(Kind::damaged(STEP));
+    }
     let (version, content) = load_version(conn, number)?;
     for file in content.values() {
         read_blocks(conn, number, file, &mut |_| Ok(()))?;
@@ -846,7 +864,7 @@ impl HistoryFile {
             let tx = h.conn.transaction().at("read a version")?;
             let (version, content) = load_version(&tx, number)?;
             let unfinished = Unfinished::beside(target)?;
-            let mut writer = disk::TargetWriter::new(unfinished.path());
+            let mut writer = disk::TargetWriter::new(unfinished.path())?;
             for (path, file) in &content {
                 let mut out = writer.create(path, file.mode)?;
                 read_blocks(&tx, number, file, &mut |bytes| {

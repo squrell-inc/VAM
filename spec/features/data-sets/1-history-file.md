@@ -147,7 +147,7 @@ Status: met
 ### Rebuild and list
 
 **DS-R16** WHEN a kept version is rebuilt THE SYSTEM SHALL give exactly the names, bytes, sizes and rights that were saved, also for files that were deleted and made again, shrunk and grown again, renamed, empty, or not a multiple of 4 KiB long.
-Proves: history_file::tests::every_version_of_a_random_history_rebuilds_exactly; history_file::tests::deleted_then_made_again_shows_no_old_bytes; history_file::tests::shrunk_then_grown_shows_no_old_bytes
+Proves: history_file::tests::every_version_of_a_random_history_rebuilds_exactly; history_file::tests::a_very_deep_and_long_path_comes_back; history_file::tests::deleted_then_made_again_shows_no_old_bytes; history_file::tests::shrunk_then_grown_shows_no_old_bytes
 Status: met
 
 **DS-R17** WHEN a version is rebuilt THE SYSTEM SHALL write it to a target folder that must not exist yet, which appears under its own name only when the version is complete and checked and never replaces a folder made meanwhile, and remove its unfinished work on any error, with `DiskFull` for a full disk.
@@ -201,7 +201,7 @@ Status: met
 ### Together, and killed
 
 **DS-R25** WHEN several callers, in one process or several, use one history at the same time THE SYSTEM SHALL let writers go one after the other, each new version with its own number, give every reader one whole version, and answer `Busy` when the wait passes the time the caller gave.
-Proves: history_file::tests::two_writers_never_share_a_number; history_file::tests::reading_an_old_version_while_saving_and_thinning_is_exact; history_file::tests::a_wait_that_is_too_long_is_busy
+Proves: history_file::tests::two_writers_never_share_a_number; history_file::tests::reading_an_old_version_while_saving_and_thinning_is_exact; history_file::tests::a_wait_that_is_too_long_is_busy; two_processes_never_share_a_number (tests/history_file_kill.rs)
 Status: met
 
 **DS-R26** WHEN a process that saves or thins is killed with SIGKILL at a random moment THE SYSTEM SHALL, on the next open, have every version it had reported as saved, exact, and have a killed thinning either whole or not at all.
@@ -238,3 +238,4 @@ A sixth cause, "new app"; a missing data folder refuses the save; the size cap m
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
 | 2026-12-24 | DS-R24 | A | - | W1 | No change to the requirement. How it is met: 512-byte pages, the columns `lead` and `pad` in `block`, and small rows written anew by a thinning, because `secure_delete=ON` leaves stale copies of moved rows. Two proofs added (DS-R22, DS-R24). |
+| 2026-12-24 | DS-R2 | A (wording) | - | W1 | "Leave no file" holds for every failure and for a kill before the finished file gets its name. A kill in the moment after that leaves a complete, sound version 1 that was never reported, as DS-R26 allows for a save. No code can close that gap. The kill test accepts exactly these two results. |

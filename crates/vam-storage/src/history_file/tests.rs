@@ -1131,14 +1131,14 @@ fn every_connection_uses_the_safe_settings() {
 
 #[test]
 fn create_syncs_the_file_and_both_folders_before_it_answers() {
-    let all = [Step::SyncFile, Step::SyncFolder, Step::SyncParent];
+    let all = [Step::SyncFile, Step::SyncParent, Step::SyncFolder];
     let steps = std::rc::Rc::new(RefCell::new(Vec::new()));
     let seen = steps.clone();
     let lab = Lab::new();
     let path = lab.path();
     let hook = move |s| {
-        // The name appears only after the file is forced, and before its folder is.
-        assert_eq!(path.exists(), s != Step::SyncFile);
+        // The name appears once everything but its own entry is forced.
+        assert_eq!(path.exists(), s == Step::SyncFolder);
         seen.borrow_mut().push(s);
         Ok(())
     };
@@ -1151,6 +1151,8 @@ fn create_syncs_the_file_and_both_folders_before_it_answers() {
         };
         let lab = Lab::new();
         with_hook(hook, || lab.create(&files(&[]))).unwrap_err();
+        assert!(lab.names().is_empty(), "{bad:?}: nothing is left");
+        lab.create(&files(&[])).unwrap();
     }
 }
 
@@ -1256,7 +1258,9 @@ fn a_save_over_a_damaged_newest_version_is_refused() {
     let sound = damageable();
     let same = files(&[("a", &noise(1, 10_000)), ("b", b"1")]);
     let table = |t: &str| format!("DROP TABLE {t}");
-    let all = DAMAGE.iter().map(|s| s.to_string());
+    // Without its record, version 2's rows would mix into the next version 2.
+    let lost = "DELETE FROM version WHERE n = 2".to_string();
+    let all = DAMAGE.iter().map(|s| s.to_string()).chain([lost]);
     let all = all.chain([
         FLIPPED.to_string(),
         table("place"),
@@ -1360,6 +1364,27 @@ fn every_version_of_a_random_history_rebuilds_exactly() {
         assert!(held.len() > 25);
         assert_exact(&lab, &mut lab.open(), &held);
     }
+}
+
+#[test]
+fn a_very_deep_and_long_path_comes_back() {
+    // Longer than the 4096 bytes that Linux takes as one path.
+    let deep = vec!["d".repeat(250); 20].join("/");
+    let mut data = files(&[("a", b"1"), ("z", b"3")]);
+    data.insert(format!("{deep}/end"), (b"2".to_vec(), 0o755));
+    data.insert(format!("{}/other", &deep[..501]), (b"4".to_vec(), 0o644));
+    let lab = Lab::with(std::slice::from_ref(&data));
+    let mut h = lab.open();
+    let target = lab.root.path().join("ws").join(FOLDER);
+    fs::create_dir_all(target.parent().unwrap()).unwrap();
+    h.rebuild(1, &target).unwrap();
+    // The library's own reader finds the same files there.
+    let input = DataInput::Folder {
+        workspace: &lab.root.path().join("ws"),
+        folder: FOLDER,
+    };
+    let report = h.save(&input, &LIMITS, &facts(T0 + 1)).unwrap();
+    assert_eq!(report.outcome, SaveOutcome::Unchanged(1));
 }
 
 #[test]
@@ -1599,7 +1624,7 @@ fn a_version_that_is_not_kept_is_gone() {
     let lab = Lab::with(&[files(&[("a", b"1")]), files(&[("a", b"2")])]);
     let mut h = lab.open();
     h.thin(T0 + 60 * DAY, u64::MAX).unwrap();
-    for n in [0, 1, 3, u64::MAX >> 1] {
+    for n in [0, 1, 3, u64::MAX >> 1, u64::MAX] {
         let e = h.rebuild(n, &lab.target()).unwrap_err();
         assert_eq!(e.kind, HistoryErrorKind::VersionGone { version: n });
     }

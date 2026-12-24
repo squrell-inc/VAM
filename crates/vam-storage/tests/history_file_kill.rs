@@ -146,7 +146,8 @@ fn killed_child() {
     let root = PathBuf::from(std::env::var(ROOT).unwrap());
     let seed: u64 = std::env::var(SEED).unwrap().parse().unwrap();
     let store = HistoryStore::new(Drive9Layout::new(&root));
-    let mut ws = Workspace::new(&root.join("ws"), seed);
+    let name = std::env::var("VAM_KILL_WS").unwrap_or_else(|_| "ws".to_string());
+    let mut ws = Workspace::new(&root.join(name), seed);
     if mode == "create" {
         for i in 0.. {
             ws.change();
@@ -159,6 +160,13 @@ fn killed_child() {
     }
     let mut h = store.open("h", WAIT).unwrap();
     say("ready");
+    if mode == "ten" {
+        for i in 0..10 {
+            ws.change();
+            save(&mut h, &ws, NOW + i);
+        }
+        return;
+    }
     if mode == "save" {
         for i in 0.. {
             ws.change();
@@ -444,4 +452,48 @@ fn a_killed_create_leaves_no_history() {
         }
         inside
     });
+}
+
+/// DS-R25 across processes; the threads of one process are tested beside the library.
+#[test]
+fn two_processes_never_share_a_number() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (store, _, first) = start(root, &mut Rng(seed()));
+    let children: Vec<_> = (1..=3)
+        .map(|seed| {
+            Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "killed_child", "--nocapture"])
+                .env(MODE, "ten")
+                .env(ROOT, root)
+                .env(SEED, (seed * 7919).to_string())
+                .env("VAM_KILL_WS", format!("ws{seed}"))
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap()
+        })
+        .collect();
+    // This process reads the first version meanwhile.
+    let mut h = store.open("h", WAIT).unwrap();
+    for _ in 0..10 {
+        assert_eq!(rebuilt(&mut h, 1, root), first);
+    }
+    let mut saved = BTreeMap::new();
+    for child in children {
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success());
+        for line in String::from_utf8(out.stdout).unwrap().lines() {
+            let line = line.split_once('@').map(|(_, line)| line);
+            if let Some((n, _, digest)) = line.and_then(parse_saved) {
+                assert!(saved.insert(n, digest).is_none(), "{n} was given twice");
+            }
+        }
+    }
+    assert_eq!(
+        saved.keys().copied().collect::<Vec<_>>(),
+        (2..=31).collect::<Vec<_>>()
+    );
+    for (n, digest) in saved {
+        assert_eq!(rebuilt(&mut h, n, root), digest, "version {n}");
+    }
 }
