@@ -15,6 +15,7 @@ mod issue;
 mod lex;
 mod model;
 mod parse;
+mod print;
 mod render;
 mod schema;
 mod svg;
@@ -30,7 +31,8 @@ pub use check::Limits;
 pub use issue::{Code, Failed, Issue, Severity, MAX_ISSUES};
 pub use model::{Call, Expr, ExprKind, MapEntry, Named, PathRoot, Program, Stmt};
 pub use parse::parse;
-pub use render::{render, Theme, HOST_CSS};
+pub use print::{print_css, PrintCssError, MAX_PRINT_CSS_BYTES};
+pub use render::{render, render_with_print, Theme, HOST_CSS};
 pub use schema::infer_schema;
 pub use vam_page::FileSource;
 

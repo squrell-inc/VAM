@@ -121,3 +121,21 @@ In `page.blocks`: `Button("File issue", "file_issue", values: {title: item.title
   call (`linear__save_issue`) is not always exact: capitals become small letters, and any
   character other than a letter, a digit or `_` becomes `_`. If the tool is not there, do not make
   the button.
+
+## Printing
+
+The app's Print button leaves out buttons, tab bars and search boxes and prints the open tab. For
+another paper layout, add `"printCss": "print.css"` to `page.json`, write the file in the app folder
+(not in the data folder) and publish again. It is for the whole page, works only on paper, never
+changes the screen, and is at most 32 KB. Do not wrap it in `@media print`.
+
+`apps/todo/print.css` (A4 landscape, every tab printed, each on a new page)
+```css
+@page { size: A4 landscape; margin: 12mm; }
+.vam-b-tabpanel { display: block; }
+.vam-b-tabpanel + .vam-b-tabpanel { break-before: page; }
+[data-block="Form"] { display: none; }
+```
+
+Pick parts with `[data-block="Table"]`, or any other block name, and with `.vam-b-tablist` (tab bar),
+`.vam-b-tabpanel` (one tab's content), `.vam-b-search` and `.vam-b-actions` (a table's buttons).
