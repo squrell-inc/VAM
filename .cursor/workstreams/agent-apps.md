@@ -58,8 +58,13 @@ The mark was added to the given `page.json` of 36 scenarios and the counter fixt
 | Wave | Items | Repo | Status | PR |
 |---|---|---|---|---|
 | 1 | UA-1.2 | VAM | [x] | #523 |
-| 2 | UA-1.1, UA-1.3 to UA-1.6 | VAM | [ ] | |
-| 3 | UA-1.7 | vam-marketplace | [ ] | vam-marketplace #40 |
+| 2 | UA-1.1, UA-1.3 to UA-1.6 | VAM | [x] | #526 |
+| 3 | UA-1.7 | vam-marketplace | [x] | vam-marketplace #40 |
+
+Verified 2026-12-24: 37 process scenarios, the unit tests of `vam-spec` and of the app, page and skill code, and
+the page API tests pass; the whole-phase review passed after one fix (buttons written through named statements).
+Older gap left as it was, because fixing it could stop pages already published from opening: `check_action` does
+not check an action or `values` that comes from a named statement against `page.json`.
 
 CI: none on lanes; each wave runs its tests in the thread.
 
