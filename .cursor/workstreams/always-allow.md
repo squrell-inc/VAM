@@ -7,6 +7,7 @@ current_phase: AA1 and AA4, side by side
 design_docs:
   - design/always-allow.md
   - spec/features/always-allow/1-saved-choices.md
+  - spec/features/always-allow/2-this-run-and-ask-every-time.md
   - spec/features/always-allow/4-richer-question-card.md
 branch: feat/always-allow (VAM and Squrell-App)
 ```
@@ -50,7 +51,7 @@ Do not re-litigate without editing this list. All by Roshan, 2026-12-24.
 ## Phases
 
 - **AA1, saved choices (VAM):** Always allow and Always deny work on released agents, follow the firm rule, can be listed and reset. **Verified 2026-12-24**, in the lane.
-- **AA2, this run and ask every time (VAM):** both new values work. After AA1. Not planned.
+- **AA2, this run and ask every time (VAM):** both new values work. After AA1. Spec approved 2026-12-24 (`2-this-run-and-ask-every-time.md`). Not planned.
 - **AA3, the app:** new button, correct cards, saved choices with reset. After AA2. Not planned.
 - **AA4, richer question card (VAM and app):** depends on nothing, runs beside AA1. Planned below.
 - **AA5, the agent raises its hand (VAM):** after AA1 and AA4. Not planned.

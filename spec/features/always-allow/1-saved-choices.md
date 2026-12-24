@@ -74,7 +74,7 @@ Roshan approved all six recommended answers on 2026-12-24.
 ## Requirements
 
 "The owner" is the owner of the workspace. A "plain ask" is an ask that comes only from the agent's
-own rule or its default. A "saved choice" is one row in `tool_choices`. "Not the owner's words" means
+own rule or its default. A "saved choice" is one row in `tool_choices` with an empty `run_id`. "Not the owner's words" means
 any cause in AA-R17 to AA-R20. "Paused" means that saved choices do not count. "Once only" means the card has `alwaysOffered` false and offers only
 "Allow once" and "Deny".
 
@@ -123,7 +123,8 @@ Status: met
 
 **AA-R7** WHEN a draft run calls a tool or "Always" is pressed on its card THE SYSTEM SHALL behave as
 today: the owner's "Always" is written into the draft, someone else's draft run is once only, and
-saved choices are neither read nor written. (Answer 1)
+saved choices are neither read nor written. AA2 narrows this for the owner's own draft (AA-R212,
+AA-R213). (Answer 1)
 Proves: always-allow-and-always-deny-are-remembered; unit test `draft_run_ignores_saved_choices`
 Status: met
 
@@ -341,3 +342,4 @@ Known limits:
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
 | 2026-12-24 | AA-R18 | B | Roshan, 2026-12-24 07:12Z | wave 2 | a skill's own web calls are scanned too, only for the pause; memory added to the known limits |
+| 2026-12-24 | AA-R7, answer 1 | B | Roshan, 2026-12-24 18:57Z | AA2 spec | takes effect when AA2 is built: a draft card offers "Always" only for a plain ask in a chat that is not paused |
