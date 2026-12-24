@@ -1,0 +1,77 @@
+# Workstream: Agents test and use apps
+
+```yaml
+status: active
+slug: agent-apps
+current_phase: UA1
+design: design/agent-apps.md
+spec: spec/features/agent-apps/1-button-settings.md
+```
+
+## Goal
+
+An agent tests every button of an app it builds on a throwaway copy, then uses the real app like its owner,
+with its own name on each press. Lane `feat/agent-apps` in VAM, Squrell-App and vam-marketplace.
+
+## Out of scope
+
+As in the design and each spec.
+
+## Locked decisions
+
+- A new app states `askFirst` on every button. A button with no mark, in an app published earlier, asks.
+- VAM decides from the version pinned at publish, never from the live file or the app's logic.
+- The `page.json` and press value checks live in `vam-spec`, outside the `blocks` feature, so the host and the
+  agent's machine use the same code.
+
+## Phases
+
+### Phase UA1: Button settings
+
+**Depends on:** `feat/always-allow`, `fix/app-repairs`, `fix/chat-order` (merged into the lane)
+**Plan:** inside the approved spec; approved with it by the coordinator under Roshan's delegation, 2026-12-24
+**Exit:** UA-R1 to UA-R17 `met`, the four scenarios active and green.
+
+**Scenario delta**
+
+| Scenario | Change | Layer | Given | Why |
+|---|---|---|---|---|
+| `an-app-with-unmarked-or-contradicting-buttons-is-not-published` | new | process | two apps, one unmarked and one against its own page | UA-R1, UA-R2 |
+| `a-free-button-with-a-risky-name-is-published-with-a-warning` | new | process | an app with a free `delete_row` | UA-R5 |
+| `a-press-with-many-rows-runs-once-or-names-the-bad-row` | new | process | an app whose action takes a `list` | UA-R9 to UA-R11 |
+| `an-apps-logic-is-told-who-pressed` | new | process | an app that keeps `by` in its data | UA-R12, UA-R13 |
+
+The mark was added to the given `page.json` of 36 scenarios and the counter fixture. No `then` changed.
+
+**Items**
+
+- [x] `UA-1.1` the four scenarios, `pending`, red for the right reason
+- [x] `UA-1.2` the checks move into `vam-spec` (`app_manifest`, `app_input`); the time limit is an argument
+- [x] `UA-1.3` lists, rows, whole numbers, reading a mark (UA-R6 to UA-R11)
+- [x] `UA-1.4` `by` (`vam_spec::app_press`) (UA-R12, UA-R13)
+- [x] `UA-1.5` the publish rules, the warnings, the test data (UA-R1 to UA-R5)
+- [x] `UA-1.6` `apps.md`, `openapi.yaml`, SDK types (UA-R14 to UA-R16)
+- [x] `UA-1.7` Squrell PA's guide in vam-marketplace (UA-R17)
+
+**Waves**
+
+| Wave | Items | Repo | Status | PR |
+|---|---|---|---|---|
+| 1 | UA-1.2 | VAM | [x] | #523 |
+| 2 | UA-1.1, UA-1.3 to UA-1.6 | VAM | [ ] | |
+| 3 | UA-1.7 | vam-marketplace | [ ] | vam-marketplace #40 |
+
+CI: none on lanes; each wave runs its tests in the thread.
+
+### Phase UA4: "Fix this" and the app tag
+
+Squrell App only; spec `4-fix-this.md` in the Squrell-App repository, `verified`, UA-R61 to UA-R77 met.
+
+- [x] `UA-4` Squrell-App PR #133, merge a7d72e1 on `feat/agent-apps`
+
+## Team checklist (before the release to main)
+
+- [ ] UA1: run the three scenarios that need a microVM (`an-app-call-in-a-live-run-cannot-dial-the-guest-proxy`, `an-app-handler-cannot-reach-the-network-or-secrets`, `app-data-survives-a-guest-crash-from-its-last-checkpoint`)
+- [ ] UA1: with a real model, ask for an app that deletes rows, and check that the agent marks each button sensibly and says in its reply which buttons ask first
+- [ ] UA4: phone size, the desktop app, and a real node (break a button, press Fix this, send, check that the agent sees the app line)
+- [ ] Already broken on the lane, not from UA4: chat-steer-stop "keyboard enter submission", citations-sources "playbook activation", and `spaces-threads-schedule.spec.ts` cannot load

@@ -287,6 +287,7 @@ Squrell-App `e2e/pages.spec.ts`, Desktop Web, vamd mocked:
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
+| 2026-12-24 | PG-R20 | B | coordinator 2026-12-24 19:42Z (UA1 spec) | feat/agent-apps (UA1) | The publish answer for an app gains the optional `warnings` (UA-R5). |
 | 2026-12-08 | PG-R29, PG-R30, PG-R32, PG-R37, PG-R51 | B | coordinator for Roshan (his message 18:47Z: open pages in a side panel beside the chat, like Claude, never replacing the app) | none (docs) | viewer becomes a side panel beside the chat; `/pages/:pageId` stays as a deep link inside the signed-in layout; 2b DB-R52 "open" uses the same panel; no route or data change |
 | 2026-12-08 | PG-R23 | A | coordinator for Roshan (18:56Z) | this PR | `GET /v1/pages/{id}` returns `version.clean` (the lane 1 CleanPage) beside `html`, and the page manifest stores `clean.json` beside `index.html`: PageFrame takes a CleanPage, not an HTML string (workstream question 1) |
 | 2026-12-08 | PG-R22 | A | W1 agent, within the approved route set | this PR | the `pages` table carries an internal `seq` column (not in the design list) so the list is exactly newest first and paged by a one-number cursor; no field or route change |

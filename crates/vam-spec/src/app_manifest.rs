@@ -98,6 +98,106 @@ impl AppManifest {
     }
 }
 
+/// Longest `description` of an action, in characters.
+pub const MAX_DESCRIPTION_CHARS: usize = 200;
+
+/// Words in an action's name that often mean a press can't be undone or reaches other people.
+const RISKY_WORDS: [&str; 5] = ["delete", "remove", "send", "approve", "pay"];
+
+/// The rules a manifest must also meet to be published (UA-R1 to UA-R4). [`validate`] does not
+/// apply them, so an app published before they existed still opens and runs. `asking` names the
+/// actions the page itself asks about. The error names every fault, one per line, with the
+/// pointer of the first.
+pub fn check_publish_rules(app: &AppManifest, asking: &[String]) -> Result<(), ManifestError> {
+    let empty = Map::new();
+    let actions = app
+        .value
+        .get("actions")
+        .and_then(Value::as_object)
+        .unwrap_or(&empty);
+    let page_asks = |name: &str| asking.iter().any(|a| a == name);
+    let mut unmarked: Vec<&str> = Vec::new();
+    let mut contradicting: Vec<&str> = Vec::new();
+    let mut descriptions: Vec<(String, String)> = Vec::new();
+    for (name, def) in actions {
+        match def.get("askFirst").and_then(Value::as_bool) {
+            None => unmarked.push(name),
+            Some(false) if page_asks(name) => contradicting.push(name),
+            Some(_) => {}
+        }
+        if !valid_description(def.get("description")) {
+            descriptions.push((
+                format!("/actions/{}/description", pointer_segment(name)),
+                format!(
+                    "the description of {name} must be one line of text, 1 to {MAX_DESCRIPTION_CHARS} characters"
+                ),
+            ));
+        }
+    }
+    let mark_at = |name: &str| format!("/actions/{}/askFirst", pointer_segment(name));
+    let mut faults: Vec<(String, String)> = Vec::new();
+    if let Some(first) = unmarked.first() {
+        let mut text = format!(
+            "set askFirst to true or false on: {}. True means an agent must ask the person before it presses",
+            unmarked.join(", ")
+        );
+        let must: Vec<&str> = unmarked.iter().copied().filter(|n| page_asks(n)).collect();
+        if !must.is_empty() {
+            text.push_str(&format!(
+                ". It must be true on: {}, because the page asks the person there (confirm, or tone danger)",
+                must.join(", ")
+            ));
+        }
+        faults.push((mark_at(first), text));
+    }
+    if let Some(first) = contradicting.first() {
+        faults.push((
+            mark_at(first),
+            format!(
+                "set askFirst to true on: {}, because the page asks the person there (confirm, or tone danger)",
+                contradicting.join(", ")
+            ),
+        ));
+    }
+    faults.extend(descriptions);
+    let Some((pointer, _)) = faults.first() else {
+        return Ok(());
+    };
+    let pointer = pointer.clone();
+    let lines: Vec<String> = faults.into_iter().map(|(_, text)| text).collect();
+    Err(invalid(pointer, lines.join("\n")))
+}
+
+/// Missing, null, or one line of 1 to 200 characters (UA-R3).
+fn valid_description(description: Option<&Value>) -> bool {
+    match description {
+        None | Some(Value::Null) => true,
+        Some(Value::String(s)) => {
+            (1..=MAX_DESCRIPTION_CHARS).contains(&s.trim().chars().count())
+                && !s.contains(['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}'])
+        }
+        Some(_) => false,
+    }
+}
+
+/// `(pointer, message)` for each action that is free to press and has a name like delete or
+/// send (UA-R5). A warning, never a refusal.
+pub fn risky_name_warnings(app: &AppManifest) -> Vec<(String, String)> {
+    app.actions
+        .iter()
+        .filter(|name| !app.asks_first(name))
+        .filter(|name| name.split('_').any(|word| RISKY_WORDS.contains(&word)))
+        .map(|name| {
+            (
+                format!("/actions/{}/askFirst", pointer_segment(name)),
+                format!(
+                    "action {name} has askFirst false; set it to true if the press can't be undone or reaches other people"
+                ),
+            )
+        })
+        .collect()
+}
+
 /// Whether an entry of `actions` asks the person first: only `askFirst` false means free, and
 /// anything else, a missing mark of an older app included, means ask (UA-R6).
 pub fn asks_first(action: &Value) -> bool {
@@ -997,5 +1097,129 @@ mod tests {
             assert_eq!(parsed.asks_first("add"), asks, "{mark:?}");
         }
         assert!(validate(&good()).unwrap().asks_first("no_such_action"));
+    }
+
+    fn publish(actions: Value, asking: &[&str]) -> Result<(), (String, String)> {
+        let mut m = good();
+        m["actions"] = actions;
+        let asking: Vec<String> = asking.iter().map(|a| a.to_string()).collect();
+        check_publish_rules(&validate(&m).unwrap(), &asking)
+            .map_err(|ManifestError::Invalid { pointer, message }| (pointer, message))
+    }
+
+    /// UA-R1.
+    #[test]
+    fn every_unmarked_action_is_named_in_one_message() {
+        let actions = json!({
+            "add": {}, "clear": { "askFirst": "no" }, "wipe": { "askFirst": null },
+            "count": { "askFirst": false }, "zap": { "askFirst": true }
+        });
+        let (pointer, message) = publish(actions, &["wipe"]).unwrap_err();
+        assert_eq!(pointer, "/actions/add/askFirst");
+        assert_eq!(
+            message,
+            "set askFirst to true or false on: add, clear, wipe. True means an agent must ask the person before it presses. It must be true on: wipe, because the page asks the person there (confirm, or tone danger)"
+        );
+        let marked = json!({ "add": { "askFirst": false }, "zap": { "askFirst": true } });
+        assert_eq!(publish(marked, &["zap"]), Ok(()));
+    }
+
+    /// UA-R2.
+    #[test]
+    fn a_free_action_the_page_asks_about_is_refused() {
+        let free = json!({ "a": { "askFirst": false }, "b": { "askFirst": false },
+            "c": { "askFirst": false } });
+        let (pointer, message) = publish(free, &["c", "b"]).unwrap_err();
+        assert_eq!(pointer, "/actions/b/askFirst");
+        assert!(
+            message.starts_with("set askFirst to true on: b, c,"),
+            "{message}"
+        );
+        assert!(
+            !message.contains("remove") && !message.contains('\n'),
+            "{message}"
+        );
+    }
+
+    /// UA-R3.
+    #[test]
+    fn a_description_is_one_line_of_1_to_200_characters() {
+        let with = |d: Value| {
+            publish(
+                json!({ "add": { "askFirst": false, "description": d } }),
+                &[],
+            )
+        };
+        for ok in [
+            json!(null),
+            json!("x"),
+            json!("é".repeat(200)),
+            json!(format!(" {} ", "x".repeat(200))),
+        ] {
+            assert_eq!(with(ok.clone()), Ok(()), "{ok}");
+        }
+        for bad in [
+            json!(""),
+            json!("  "),
+            json!("x".repeat(201)),
+            json!("a\nb"),
+            json!("a\r"),
+            json!(3),
+            json!(["x"]),
+            json!({}),
+        ] {
+            let (pointer, message) = with(bad.clone()).unwrap_err();
+            assert_eq!(pointer, "/actions/add/description", "{bad}");
+            assert!(message.contains("description of add"), "{message}");
+        }
+    }
+
+    /// UA-R4.
+    #[test]
+    fn all_setting_faults_come_in_one_answer_one_per_line() {
+        let actions = json!({
+            "a": { "askFirst": false, "description": 3 }, "b": {}, "c": { "askFirst": true, "description": "" }
+        });
+        let (pointer, message) = publish(actions, &["a"]).unwrap_err();
+        assert_eq!(pointer, "/actions/b/askFirst");
+        let lines: Vec<&str> = message.lines().collect();
+        assert_eq!(lines.len(), 4, "{message}");
+        assert!(lines[0].starts_with("set askFirst to true or false on: b."));
+        assert!(lines[1].starts_with("set askFirst to true on: a,"));
+        assert!(lines[2].contains("description of a ") && lines[3].contains("description of c "));
+    }
+
+    /// UA-R5.
+    #[test]
+    fn a_free_action_with_a_risky_word_in_its_name_is_warned_about() {
+        let mut m = good();
+        m["actions"] = json!({
+            "delete_row": { "askFirst": false }, "row_remove": { "askFirst": false },
+            "send": { "askFirst": false }, "approve_it": { "askFirst": false }, "pay": { "askFirst": false },
+            // Not whole words, or asks first.
+            "payment": { "askFirst": false }, "resend": { "askFirst": false },
+            "undelete": { "askFirst": false }, "add": { "askFirst": false },
+            "delete_all": { "askFirst": true }
+        });
+        let got = risky_name_warnings(&validate(&m).unwrap());
+        let mut paths: Vec<&str> = got.iter().map(|(p, _)| p.as_str()).collect();
+        paths.sort_unstable();
+        assert_eq!(
+            paths,
+            [
+                "/actions/approve_it/askFirst",
+                "/actions/delete_row/askFirst",
+                "/actions/pay/askFirst",
+                "/actions/row_remove/askFirst",
+                "/actions/send/askFirst"
+            ]
+        );
+        for (path, message) in &got {
+            let name = path.split('/').nth(2).unwrap();
+            assert!(
+                message.contains(name) && message.contains("set it to true"),
+                "{message}"
+            );
+        }
     }
 }

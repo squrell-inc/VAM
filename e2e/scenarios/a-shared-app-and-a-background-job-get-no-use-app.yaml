@@ -19,14 +19,14 @@ when:
   - chat: { text: "e2e-step:shared What can you use?", app: shared-app-that-uses-apps, space: "{{sp}}", wait: true }
   - expect: { run: succeeded }
 then:
-  - expect: { thread: { role: assistant, contains: "No use_app here." } }
+  - expect: { event: run.completed, fields: { answer: "No use_app here." } }
   - chat: { text: "e2e-step:start Start a background job", agent: agent-that-uses-apps, as: member }
   - expect: { approval: pending, tool: background_start }
   - approve: { as: member }
   - expect: { run: succeeded }
   - wait-run: { agent: agent-that-uses-apps, label: bg }
   - expect: { run: succeeded }
-  - expect: { thread: { role: assistant, contains: "No use_app here." } }
+  - expect: { event: run.completed, fields: { answer: "No use_app here." } }
 guards:
   - vam:crates/vam-orchestrator/src/use_app.rs
   - vam:crates/vam-orchestrator/src/app_call.rs

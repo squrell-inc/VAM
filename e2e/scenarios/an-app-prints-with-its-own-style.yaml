@@ -55,6 +55,7 @@ mock:
               },
               "actions": {
                 "add": {
+                  "askFirst": false,
                   "input": {
                     "by": {
                       "type": "integer",
@@ -65,21 +66,27 @@ mock:
                   }
                 },
                 "fail": {
+                  "askFirst": false,
                   "input": {}
                 },
                 "crash": {
+                  "askFirst": false,
                   "input": {}
                 },
                 "junk": {
+                  "askFirst": false,
                   "input": {}
                 },
                 "sleep": {
+                  "askFirst": false,
                   "input": {}
                 },
                 "slow": {
+                  "askFirst": false,
                   "input": {}
                 },
                 "probe": {
+                  "askFirst": false,
                   "input": {}
                 }
               },
@@ -127,6 +134,7 @@ mock:
               },
               "actions": {
                 "add": {
+                  "askFirst": false,
                   "input": {
                     "by": {
                       "type": "integer",
@@ -137,21 +145,27 @@ mock:
                   }
                 },
                 "fail": {
+                  "askFirst": false,
                   "input": {}
                 },
                 "crash": {
+                  "askFirst": false,
                   "input": {}
                 },
                 "junk": {
+                  "askFirst": false,
                   "input": {}
                 },
                 "sleep": {
+                  "askFirst": false,
                   "input": {}
                 },
                 "slow": {
+                  "askFirst": false,
                   "input": {}
                 },
                 "probe": {
+                  "askFirst": false,
                   "input": {}
                 }
               },

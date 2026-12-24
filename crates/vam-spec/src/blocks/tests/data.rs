@@ -320,6 +320,44 @@ mod list_inputs {
     }
 }
 
+/// UA-R2 (agent-apps): which actions the page asks the person about.
+mod asking_actions {
+    use super::*;
+
+    #[test]
+    fn a_confirm_or_the_danger_tone_on_a_form_a_button_or_a_row_button_asks() {
+        let m = json!({ "format": "blocks/1",
+            "actions": { "go": { "input": {} }, "fill": { "input": { "name": { "type": "string" } } } },
+            "schema": { "type": "object", "properties": {
+                "rows": { "type": "array", "items": { "type": "object", "properties": {
+                    "id": { "type": "integer" } } } } } } });
+        let page = |part: &str| format!("root = Page(\"T\", [{part}])\n");
+        let row = |button: &str| {
+            page(&format!(
+                r#"Table(data.rows, [Col("Id", item.id)], actions: [{button}])"#
+            ))
+        };
+        let asking = |src: &str| app(src, &m).expect("passes").asking_actions;
+        for extra in [r#"confirm: "Sure?""#, r#"tone: "danger""#] {
+            let button = format!(r#"Button("Go", "go", {extra})"#);
+            assert_eq!(asking(&page(&button)), ["go"], "{extra}");
+            assert_eq!(asking(&row(&button)), ["go"], "{extra}");
+            let form = format!(r#"Form("fill", [Input("name", "Name")], {extra})"#);
+            assert_eq!(asking(&page(&form)), ["fill"], "{extra}");
+        }
+        // One of two buttons is enough.
+        let two = r#"Button("Go", "go"), Button("Sure", "go", confirm: "Sure?")"#;
+        assert_eq!(asking(&page(two)), ["go"]);
+        for quiet in [
+            r#"Button("Go", "go")"#,
+            r#"Button("Go", "go", tone: "neutral")"#,
+        ] {
+            assert!(asking(&page(quiet)).is_empty(), "{quiet}");
+            assert!(asking(&row(quiet)).is_empty(), "{quiet}");
+        }
+    }
+}
+
 /// BK-R56
 mod action_fields {
     use super::*;
