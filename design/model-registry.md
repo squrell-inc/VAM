@@ -106,8 +106,8 @@ route. No guest or broker protocol change.
 | Route | Scope | Request → response | Errors |
 |---|---|---|---|
 | `GET /v1/models` | `node:read` | Optional `?output=<modality>` → `{models:[{id, provider, modelName, displayName, inputModalities, outputModalities, contextWindow, embeddingDimensions, supportsTools, supportsStructuredOutput, prices:{inputMicro, outputMicro, cacheReadMicro, cacheWriteMicro}, enabled, allowed, source}]}`. No endpoint or secret name. | 400 unknown modality; 401; 403 |
-| `PUT /v1/node/models/{id}` | `brokers:admin` | `Idempotency-Key`. Whole record (fields above minus `source`, `allowed`) → 200 record. New id adds; a built-in id is overridden. | 400 bad id, unknown provider or modality, negative or too-large price, embedding without dimensions, `modelName` used by another id; 403 |
-| `DELETE /v1/node/models/{id}` | `brokers:admin` | `Idempotency-Key` → 200 with the record now in effect (the built-in one again), or 204 when the id is gone | 404 unknown id; 409 built-in only ("disable it instead"); 403 |
+| `PUT /v1/node/models/{id}` | `users:admin` or `brokers:admin` | `Idempotency-Key`. Whole record (fields above minus `source`, `allowed`) → 200 record. New id adds; a built-in id is overridden. | 400 bad id, unknown provider or modality, negative or too-large price, embedding without dimensions, `modelName` used by another id; 403 |
+| `DELETE /v1/node/models/{id}` | `users:admin` or `brokers:admin` | `Idempotency-Key` → 200 with the record now in effect (the built-in one again), or 204 when the id is gone | 404 unknown id; 409 built-in only ("disable it instead"); 403 |
 | `GET /v1/node/model-usage` | `brokers:admin` | `?from=&to=` (UTC days, default last 30, at most 366) `&by=provider\|model` → `{from, to, by, rows:[{provider, modelId, model, calls, promptTokens, completionTokens, costMicro}], totals, unpricedCalls}` | 400 bad date, range or `by`; 403 |
 
 CLI: `vam node models` (list), `vam node models add|set <id> ...`, `vam node models
@@ -122,8 +122,8 @@ naming models by name.
 
 ## 5. Permissions and safety
 
-- Reading records: `node:read`, as allowed models today. Changing records and reading
-  node-wide usage: `brokers:admin`, since usage covers every user's spend.
+- Reading records: `node:read`, as allowed models today. Changing records: `users:admin` or
+  `brokers:admin` (MS-R50). Reading node-wide usage: `brokers:admin`, since usage covers every user's spend.
 - Provider must be one the broker can call: `anthropic`, `openai`, `openrouter`, `vercel`.
   Endpoint and secret name come from the provider, not the request, so an operator can't send
   a user's API key to a new host. No new egress.

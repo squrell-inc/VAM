@@ -13872,7 +13872,7 @@ export interface components {
             documentReaderModel?: string;
             /**
              * Format: int64
-             * @description The money limit per run a new session gets, in micro-USD. Always present: 5000000 (5 USD) until the operator sets one, 0 for no limit. A run's own `maxFinancialBudget` replaces it.
+             * @description The money limit per run a new session gets, in micro-USD. Always present: 5000000 (5 USD) until one is set, 0 for no limit. A run's own `maxFinancialBudget` replaces it.
              * @example 5000000
              */
             runCostLimitMicro?: number;

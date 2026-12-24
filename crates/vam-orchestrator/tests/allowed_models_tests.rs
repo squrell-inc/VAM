@@ -245,6 +245,7 @@ async fn an_org_admin_sets_models_and_the_limit_but_no_other_node_setting() {
     // The gateway and the document reader stay with the operator, and nothing sent with them is saved.
     for (field, value) in [
         ("defaultGateway", "openrouter"),
+        ("defaultGateway", ""),
         ("documentReaderModel", ""),
     ] {
         let mut body = serde_json::json!({ "models": ["other/model"] });

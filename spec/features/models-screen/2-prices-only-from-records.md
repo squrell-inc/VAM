@@ -40,7 +40,7 @@ a setting, 5 USD by default, and a run that reaches it stops with a clear messag
 
 - The app screen (MS3). Bench costs, which come from `bench/prices.json` (MS1). Paid runs.
 - Price tiers, price history, filling in prices on a server.
-- The token ceilings, the allowed list rules, and who may read or change settings.
+- The token ceilings, the allowed list rules, and who may read settings. Who may change them: MS-R50.
 - Counting memory embedding calls toward the money limit. They are not counted today either.
 - A command-line way to set the money limit.
 
