@@ -351,8 +351,9 @@ paths:
     put:
       summary: Replace operator-allowed models
       description: |
-        Replace the node model allowlist. Requires `brokers:admin` (operator
-        only; org admin is 403). Idempotency-Key is required. When the list is
+        Replace the node model allowlist. Requires `users:admin` (org admin) or
+        `brokers:admin` (operator); a request with `defaultGateway` or
+        `documentReaderModel` needs `brokers:admin`. Idempotency-Key is required. When the list is
         non-empty, a model named in CreateRun `inputs.model` must match an entry
         or the run is 400 InvalidArgument (the answer names the allowed models).
         That is the only refusal: an agent's preferred models never block a run.
@@ -386,7 +387,7 @@ paths:
         "401":
           description: Missing or invalid bearer token.
         "403":
-          description: Authenticated caller is missing `brokers:admin`.
+          description: Authenticated caller is missing `users:admin` and `brokers:admin`, or sent a field only the operator may change.
 
   /v1/models:
     get:
@@ -427,7 +428,7 @@ paths:
         Saves one operator record, the whole record. A new id adds a model; a built-in
         id overrides that model (also how a built-in is disabled). The endpoint and
         secret name come from the provider's built-in values, never from the request.
-        Requires `brokers:admin` (operator only). Idempotency-Key is required.
+        Requires `users:admin` (org admin) or `brokers:admin` (operator). Idempotency-Key is required.
       parameters:
         - $ref: "#/components/parameters/IdempotencyKeyHeader"
         - name: id
@@ -460,14 +461,14 @@ paths:
         "401":
           description: Missing or invalid bearer token.
         "403":
-          description: Authenticated caller is missing `brokers:admin`.
+          description: Authenticated caller is missing `users:admin` and `brokers:admin`.
     delete:
       summary: Remove an operator model record
       description: |
         Removes the operator record with this id. When it overrode a built-in record,
         the answer is that built-in record, now in effect again. A built-in record
         with no operator record can't be removed: disable it with PUT instead.
-        Requires `brokers:admin`. Idempotency-Key is required.
+        Requires `users:admin` or `brokers:admin`. Idempotency-Key is required.
       parameters:
         - $ref: "#/components/parameters/IdempotencyKeyHeader"
         - name: id
@@ -488,7 +489,7 @@ paths:
         "401":
           description: Missing or invalid bearer token.
         "403":
-          description: Authenticated caller is missing `brokers:admin`.
+          description: Authenticated caller is missing `users:admin` and `brokers:admin`.
         "404":
           description: No record has this id.
         "409":

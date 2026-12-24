@@ -58,6 +58,10 @@ Only a catalog writer has `catalog:write`, and `catalog:write` never implies `pu
 | `agents:draft` | yes | yes | yes | yes |
 | `sessions:write`, `runs:write`, `approvals:write`, `notifications:read`, `notifications:write`, `node:read`, `secrets:write` | yes | yes | yes | yes |
 
+`users:admin` also lets an org admin change model records (`PUT` and `DELETE /v1/node/models/{id}`), the
+allowed models, the default model and the money limit per run. The default gateway and the document reader need
+`brokers:admin`. Proved by `an-organization-admin-manages-models-and-the-money-limit`.
+
 The bootstrap key also holds all of the above. A draft agent runs on released parts only when
 the agent row's owner is a member; the operator bootstrap owner always authors. The member rules
 are on [Member agents](/orchestrator/member-agents/). Proved by

@@ -59,10 +59,15 @@ async fn put_allowed_models(
     ensure_ready(&state, true)?;
     state
         .pdp
-        .authorize(&auth, "PutOperatorAllowedModels", BROKERS_ADMIN_SCOPE)?;
+        .authorize_model_change(&auth, "PutOperatorAllowedModels")?;
     let _idempotency = require_idempotency_key(&headers).map_err(ApiError::from)?;
     let req: PutOperatorAllowedModelsRequest =
         parse_json_body("vam.v1.PutOperatorAllowedModelsRequest", &body)?;
+    if req.default_gateway.is_some() || req.document_reader_model.is_some() {
+        state
+            .pdp
+            .authorize(&auth, "PutOperatorAllowedModels", BROKERS_ADMIN_SCOPE)?;
+    }
     for model in &req.models {
         require_scripted_mode_for_model(model, state.e2e_mock_scripts)?;
     }
