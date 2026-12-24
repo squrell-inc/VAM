@@ -178,6 +178,7 @@ pub mod thread_context;
 pub mod thread_recorder;
 pub mod timing;
 pub mod tls;
+pub mod tool_failure;
 pub mod trajectory;
 pub mod turn_commit;
 pub mod users;

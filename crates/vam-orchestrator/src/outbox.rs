@@ -36,12 +36,12 @@ use crate::events::{TYPE_CARD_SKIPPED, TYPE_OUTBOX_CARD, TYPE_OUTBOX_MESSAGE};
 use crate::run_checkpoint::bind_checkpoint_lease;
 use crate::security::SessionSecurityContext;
 use crate::session::ToolCatalogEntry;
+use crate::tool_failure::{self, ToolFailure};
 use crate::workflow::SqliteWorkflowStore;
 
 const INVALID_ARGUMENT: i32 = 3;
 const PERMISSION_DENIED: i32 = 7;
 const RESOURCE_EXHAUSTED: i32 = 8;
-const INTERNAL: i32 = 13;
 
 const RATE_WINDOW: Duration = Duration::from_secs(60);
 
@@ -111,6 +111,13 @@ fn reply(code: i32, message: impl Into<String>) -> PostOutboxResponse {
     }
 }
 
+/// The answer to a post that VAM failed to handle.
+fn post_fault(tool: &str, why: &str) -> PostOutboxResponse {
+    PostOutboxResponse {
+        error: tool_failure::run_fault(tool, why).error,
+    }
+}
+
 /// Check an `ask_user` call before any approval exists. Returns the jig and the
 /// data, or the message the model sees. Nothing is written here.
 pub(crate) fn plan_ask_user(
@@ -170,14 +177,19 @@ fn verify_intent(
     request: &PostOutboxRequest,
     tool: &str,
     args: &prost_types::Struct,
-) -> Result<(), String> {
+) -> Result<(), ToolFailure> {
     const REFUSED: &str = "PostOutbox needs an authorized intent for exactly this call";
     let Some(token) = request.capability_token.as_ref() else {
-        return Err(format!("{REFUSED}: no capability token"));
+        return Err(format!("{REFUSED}: no capability token").into());
     };
     let entry = match store.get_tool(&ctx.session_id, tool) {
         Ok(Some(entry)) if entry.command == "builtin" => entry,
-        _ => return Err(format!("{tool} is not an outbox tool of this session")),
+        Ok(_) => return Err(format!("{tool} is not an outbox tool of this session").into()),
+        Err(e) => {
+            return Err(ToolFailure::Fault(format!(
+                "the tool catalog could not be read: {e}"
+            )))
+        }
     };
     let digest = vam_spec::canonical_args_digest(Some(args))
         .map_err(|e| format!("the arguments cannot be canonicalized: {e}"))?;
@@ -206,7 +218,10 @@ fn verify_intent(
         ctx.replay_store.as_ref(),
     )
     .map(|_| ())
-    .map_err(|e| format!("{REFUSED}: {e}"))
+    .map_err(|e| match e {
+        vam_security::SecurityError::ReplayStoreUnavailable => ToolFailure::fault(e),
+        refused => format!("{REFUSED}: {refused}").into(),
+    })
 }
 
 /// The first few problems of a data check, as the model reads them.
@@ -290,8 +305,10 @@ fn post_outbox_at(
     };
 
     // 2. The intent for exactly this call.
-    if let Err(message) = verify_intent(ctx, store, request, tool, &args) {
-        return reply(PERMISSION_DENIED, message);
+    match verify_intent(ctx, store, request, tool, &args) {
+        Ok(()) => {}
+        Err(ToolFailure::Refused(words)) => return reply(PERMISSION_DENIED, words),
+        Err(ToolFailure::Fault(why)) => return post_fault(tool, &why),
     }
 
     // 3. `show` only on a run that turned `human.jig` on.
@@ -376,16 +393,10 @@ fn post_outbox_at(
     match crate::events::outbox_event_json(event_type, &bound.run_id, payload) {
         Ok(event) => {
             if let Err(err) = store.append_outbox_event(&bound.run_id, event_type, &event) {
-                tracing::warn!("outbox event for {} was not recorded: {err}", bound.run_id);
-                return reply(INTERNAL, "the host could not record the post");
+                return post_fault(tool, &format!("the post was not recorded: {err}"));
             }
         }
-        Err(err) => {
-            return reply(
-                INTERNAL,
-                format!("the host could not build the event: {err}"),
-            )
-        }
+        Err(err) => return post_fault(tool, &format!("the event could not be built: {err}")),
     }
     PostOutboxResponse { error: None }
 }
@@ -672,4 +683,4 @@ pub mod data_card;
 mod trim;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

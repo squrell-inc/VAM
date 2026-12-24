@@ -754,6 +754,16 @@ impl LiveHost {
     }
 }
 
+/// The stored reason of an action the security check stopped: a fault of VAM's own is never
+/// recorded as a refusal (TU-R334).
+fn stopped_reason(response: &vam_spec::v1::ToolIntentResponse) -> &'static str {
+    match response.error.as_ref().map(|e| e.code) {
+        Some(14) => "effect_journal_unavailable",
+        Some(crate::tool_failure::FAULT | crate::tool_failure::UNSENT) => "tool_failed",
+        _ => "policy_denied",
+    }
+}
+
 impl ActionHost for LiveHost {
     type Call = LiveCall;
 
@@ -921,14 +931,7 @@ impl ActionHost for LiveHost {
                 Some(id) if !id.urn.is_empty() => Intent::Suspended(id.urn),
                 _ => Intent::Denied("no_approval".to_string()),
             },
-            _ => Intent::Denied(
-                if response.error.as_ref().is_some_and(|e| e.code == 14) {
-                    "effect_journal_unavailable"
-                } else {
-                    "policy_denied"
-                }
-                .to_string(),
-            ),
+            _ => Intent::Denied(stopped_reason(&response).to_string()),
         }
     }
 
@@ -1420,6 +1423,27 @@ mod tests {
             .unwrap());
     }
 
+    /// TU-R334: a check that failed inside VAM is not stored as the policy's refusal.
+    #[test]
+    fn a_vam_fault_is_not_policy_denied() {
+        let reason = |broken: &str| {
+            let (store, ctx, call) = crate::security::tests::allowed_call();
+            store
+                .connection
+                .lock()
+                .unwrap()
+                .execute_batch(broken)
+                .unwrap();
+            stopped_reason(&ctx.handle_tool_intent_request(&store, call))
+        };
+        assert_eq!(reason("DROP TABLE session_tool_targets"), "tool_failed");
+        assert_eq!(
+            reason("DROP TABLE effect_journal"),
+            "effect_journal_unavailable"
+        );
+        assert_eq!(reason("DELETE FROM session_tool_targets"), "policy_denied");
+    }
+
     /// OA-R19 (security): after a confirm seeded the owner's connector tools onto an app
     /// session and bound a system run to it, guest code in that session (a page-app handler)
     /// that asks port 52 for one of those tools is refused, even under a policy that allows it.
@@ -1492,17 +1516,9 @@ mod tests {
         let guest = crate::brokers::guest_tool_intent(&ctx(app), &w.store, request("g-1"), clear());
         assert_eq!(disposition(&guest), Disposition::Denied);
         assert!(guest.capability_token.is_none());
-        assert!(crate::brokers::app_session_refuses(
-            &w.store,
-            app,
-            "linear__save_issue"
-        ));
+        assert!(crate::brokers::app_session_refuses(&w.store, app, "linear__save_issue").is_some());
         // A built-in tool of the app session is decided as before.
-        assert!(!crate::brokers::app_session_refuses(
-            &w.store,
-            app,
-            "read_file"
-        ));
+        assert!(crate::brokers::app_session_refuses(&w.store, app, "read_file").is_none());
 
         // The same policy authorizes vamd's own call after the owner confirmed (the leak the
         // guard closes), and a run's session is unchanged.
@@ -1511,11 +1527,10 @@ mod tests {
         let run =
             crate::brokers::guest_tool_intent(&ctx(run_session), &w.store, request("r-1"), clear());
         assert_eq!(disposition(&run), Disposition::Authorized);
-        assert!(!crate::brokers::app_session_refuses(
-            &w.store,
-            run_session,
-            "linear__save_issue"
-        ));
+        assert!(
+            crate::brokers::app_session_refuses(&w.store, run_session, "linear__save_issue")
+                .is_none()
+        );
     }
 
     /// OA-R27: once the journal row of a confirm is `sent`, a later execute with its token is

@@ -19,6 +19,8 @@ use vam_spec::v1::{
 use crate::connection_egress::DEFAULT_TOOL_TIMEOUT;
 use crate::connectors::{self, ConnectionStatus, Freshness, RestRefresher};
 use crate::secrets::{SecretScope, SecretsVault};
+use crate::security::denied_intent;
+use crate::tool_failure;
 use crate::workflow::SqliteWorkflowStore;
 
 /// What the broker worked out for one intent.
@@ -29,6 +31,9 @@ pub enum ConnectorGate {
     /// Refused with this fixed text; no park. The kind says which refusal it is, so the typed
     /// denial is built from it and never from the text.
     Refuse(String, RefuseKind),
+    /// The connector could not be read: a fault of VAM's own. The words are for the host log; the
+    /// kind is the denial the run's record shows.
+    Fault(String, RefuseKind),
     /// Parked until `connector_id` is connected (`reconnect`: it was connected and is not now).
     Park {
         connector_id: String,
@@ -102,6 +107,7 @@ struct Needed {
 enum Lookup {
     None,
     Refuse(String, RefuseKind),
+    Fault(String, RefuseKind),
     Needed(Needed),
 }
 
@@ -114,10 +120,13 @@ fn lookup(store: &SqliteWorkflowStore, session_id: &str, owner: &str, tool: &str
     else {
         return Lookup::None;
     };
-    let Some(def) = store
-        .connector_entries()
-        .ok()
-        .and_then(|all| all.into_iter().find(|e| e.def.urn == urn))
+    let entries = match store.connector_entries() {
+        Ok(entries) => entries,
+        Err(e) => return Lookup::Fault(e.to_string(), RefuseKind::Unknown),
+    };
+    let Some(def) = entries
+        .into_iter()
+        .find(|e| e.def.urn == urn)
         .map(|e| e.def)
     else {
         return Lookup::Refuse(
@@ -134,11 +143,12 @@ fn lookup(store: &SqliteWorkflowStore, session_id: &str, owner: &str, tool: &str
     // The admin's consent is asked for only when the connector's sign-in needs it (Microsoft 365);
     // an `oauth` connector with `orgConsent: none` has none to record (CN-6.4).
     let needs_consent = connectors::needs_admin_consent(&def);
-    let enabled = store
-        .node_connector(&id)
-        .ok()
-        .flatten()
-        .is_some_and(|n| n.enabled && (!needs_consent || n.consent_tenant_id.is_some()));
+    let node = match store.node_connector(&id) {
+        Ok(node) => node,
+        Err(e) => return Lookup::Fault(e.to_string(), RefuseKind::NotEnabled { id }),
+    };
+    let enabled =
+        node.is_some_and(|n| n.enabled && (!needs_consent || n.consent_tenant_id.is_some()));
     if !enabled {
         return Lookup::Refuse(
             format!(
@@ -210,6 +220,7 @@ fn gate_for(
     match lookup(store, session_id, owner, tool) {
         Lookup::None => ConnectorGate::Clear,
         Lookup::Refuse(t, k) => ConnectorGate::Refuse(t, k),
+        Lookup::Fault(t, k) => ConnectorGate::Fault(t, k),
         Lookup::Needed(n) => state_of(store, &n),
     }
 }
@@ -268,6 +279,7 @@ pub(crate) async fn precheck_with_outcome(
     let n = match lookup(store, session_id, owner, tool) {
         Lookup::None => return (ConnectorGate::Clear, false),
         Lookup::Refuse(t, k) => return (ConnectorGate::Refuse(t, k), false),
+        Lookup::Fault(t, k) => return (ConnectorGate::Fault(t, k), false),
         Lookup::Needed(n) => n,
     };
     let first = state_of(store, &n);
@@ -312,9 +324,10 @@ impl crate::security::SessionSecurityContext {
             resource_envelope: None,
             replayed: None,
         };
+        let faulted = matches!(gate, ConnectorGate::Fault(..));
         match gate {
             ConnectorGate::Clear => None,
-            ConnectorGate::Refuse(text, kind) => {
+            ConnectorGate::Refuse(text, kind) | ConnectorGate::Fault(text, kind) => {
                 let denial = match &kind {
                     RefuseKind::Unknown => crate::denials::connector_unknown_denial(),
                     RefuseKind::NotEnabled { id } => crate::denials::connector_disabled_denial(
@@ -336,7 +349,11 @@ impl crate::security::SessionSecurityContext {
                     None,
                     on_event.as_ref(),
                 );
-                Some(refuse(text, Some(denial)))
+                Some(if faulted {
+                    denied_intent(tool_failure::check_fault(&request.tool_name, &text))
+                } else {
+                    refuse(text, Some(denial))
+                })
             }
             ConnectorGate::Park {
                 connector_id,
@@ -351,8 +368,15 @@ impl crate::security::SessionSecurityContext {
                     d
                 };
                 let not_connected = || Some(offered.clone());
-                let Ok(owner) = store.session_secret_principal(&self.session_id) else {
-                    return Some(refuse(message, not_connected()));
+                let owner = match store.session_secret_principal(&self.session_id) {
+                    Ok(owner) => owner,
+                    Err(e) => {
+                        let why = format!("the session's owner could not be read: {e}");
+                        return Some(denied_intent(tool_failure::check_fault(
+                            &request.tool_name,
+                            &why,
+                        )));
+                    }
                 };
                 if run_id.is_empty() {
                     return Some(refuse(message, not_connected()));

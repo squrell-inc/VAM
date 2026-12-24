@@ -8,6 +8,7 @@
 use serde_json::{json, Value};
 
 use crate::session::ToolCatalogEntry;
+use crate::tool_failure::ToolFailure;
 use crate::workflow::SqliteWorkflowStore;
 
 pub const TOOL: &str = "notifications_list";
@@ -58,9 +59,9 @@ pub fn run(
     store: &SqliteWorkflowStore,
     run_id: &str,
     args: &prost_types::Struct,
-) -> Result<String, String> {
+) -> Result<String, ToolFailure> {
     if run_id.trim().is_empty() {
-        return Err("notifications_list needs a run".to_string());
+        return Err("notifications_list needs a run".into());
     }
     // Read on every call; a missing run fails closed.
     match store.run_source(run_id) {
@@ -69,10 +70,14 @@ pub fn run(
             return Err(
                 "notifications_list is refused here: only a run a person started may read the \
                  notification list"
-                    .to_string(),
+                    .into(),
             )
         }
-        Err(_) => return Err("notifications_list: the run could not be checked".to_string()),
+        Err(e) => {
+            return Err(ToolFailure::Fault(format!(
+                "notifications_list: the run could not be checked: {e}"
+            )))
+        }
     }
     // The list is the owner's own. A run of a shared App is the App's: its callers are not the
     // owner, so it never reads it.
@@ -82,21 +87,33 @@ pub fn run(
             return Err(
                 "notifications_list is refused here: a shared App's run cannot read its \
                  owner's notifications"
-                    .to_string(),
+                    .into(),
             )
         }
-        Err(_) => return Err("notifications_list: the run could not be checked".to_string()),
+        Err(e) => {
+            return Err(ToolFailure::Fault(format!(
+                "notifications_list: the run could not be checked: {e}"
+            )))
+        }
     }
-    let owner = store
-        .run_owner_user_id(run_id)
-        .map_err(|_| "notifications_list: the run's owner could not be found".to_string())?;
+    let owner = store.run_owner_user_id(run_id).map_err(|e| {
+        ToolFailure::Fault(format!(
+            "notifications_list: the run's owner could not be found: {e}"
+        ))
+    })?;
     if owner.trim().is_empty() {
-        return Err("notifications_list: the run has no owner".to_string());
+        return Err(ToolFailure::fault(
+            "notifications_list: the run has no owner",
+        ));
     }
     let (kinds, limit) = parse_args(args)?;
     let rows = store
         .peek_waiting_notifications(&owner, &kinds, limit)
-        .map_err(|_| "notifications_list: the list could not be read".to_string())?;
+        .map_err(|e| {
+            ToolFailure::Fault(format!(
+                "notifications_list: the list could not be read: {e}"
+            ))
+        })?;
     Ok(render(rows.iter().map(host_fields).collect()))
 }
 

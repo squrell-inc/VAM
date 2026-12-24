@@ -431,7 +431,15 @@ fn answer_from_row(row: &EffectRow) -> ExecuteHostToolResponse {
         EffectState::Failed => tool_error(format!(
             "{} was already tried and failed ({}); it is not sent again under this call",
             row.tool,
-            row.detail.as_deref().unwrap_or("failed")
+            // A detail an earlier VAM kept can say "not sent"; a replay never promises that.
+            row.detail
+                .as_deref()
+                .map(|detail| if detail.starts_with(UNAVAILABLE_MARKER) {
+                    crate::tool_failure::JOURNAL_DETAIL
+                } else {
+                    detail
+                })
+                .unwrap_or("failed")
         )),
         _ => tool_error(if row.reconciled_by.is_some() {
             not_found_text(&row.tool)
@@ -641,7 +649,9 @@ impl EffectCall<'_> {
         match self.phase.load(Ordering::SeqCst) {
             SETTLED => {}
             OPEN => {
-                if is_error_response(response) {
+                if crate::tool_failure::is_run_fault(response) {
+                    self.settle_failed(crate::tool_failure::JOURNAL_DETAIL);
+                } else if is_error_response(response) {
                     let detail = response
                         .error
                         .as_ref()
@@ -1146,6 +1156,98 @@ mod tests {
             panic!("a confirmed row answers");
         };
         assert_eq!(again.text_result, "T-1");
+    }
+
+    /// TU-R304: the row moved on, so marking it as sent fails. The answer may not promise that
+    /// nothing was sent, not even when the row went back to `intended`.
+    #[test]
+    fn a_row_already_sent_never_reads_as_not_sent() {
+        let k = secret();
+        let digest = "abcdef0123456789";
+        for (moved, state, attempts, code) in [
+            ("never tried", "intended", 0, crate::tool_failure::UNSENT),
+            ("sent", "sent", 1, crate::tool_failure::FAULT),
+            ("unknown", "unknown", 1, crate::tool_failure::FAULT),
+            ("put back", "intended", 1, crate::tool_failure::FAULT),
+        ] {
+            let (s, _d) = store();
+            record_intent(&facts(&s, &k, "c1")).unwrap();
+            let Ok(ExecuteOpen::Proceed(call)) =
+                open_execute(&s, Some(&k), "run_1", "c1", "c1", "t", digest, 1)
+            else {
+                panic!("an intended row proceeds");
+            };
+            s.connection
+                .lock()
+                .unwrap()
+                .execute_batch(&format!(
+                    "UPDATE effect_journal SET state = '{state}', attempts = {attempts};
+                     CREATE TRIGGER full BEFORE UPDATE ON effect_journal
+                     WHEN NEW.state = 'sent' BEGIN SELECT RAISE(ABORT, 'disk full'); END;"
+                ))
+                .unwrap();
+            let why = call.mark_sent().expect_err(moved);
+            let mut answer = crate::tool_failure::run_fault("t", &why);
+            crate::tool_failure::settle_code(&s, "run_1", "c1", "t", digest, &mut answer);
+            assert_eq!(answer.error.as_ref().unwrap().code, code, "{moved}");
+            drop(call);
+        }
+        // Without the node's key secret the row can't be checked: a fault, never a send.
+        let (s, _d) = store();
+        record_intent(&facts(&s, &k, "c1")).unwrap();
+        assert!(matches!(
+            open_execute(&s, None, "run_1", "c1", "c1", "t", digest, 1),
+            Err(ExecuteRefusal::Unavailable)
+        ));
+    }
+
+    /// TU-R308: whatever the row holds, its replay never says that nothing was sent.
+    #[test]
+    fn a_replay_never_promises_nothing_was_sent() {
+        let k = secret();
+        let digest = "abcdef0123456789";
+        let faults = [
+            crate::tool_failure::run_fault("t", "disk full"),
+            ExecuteHostToolResponse {
+                error: Some(unavailable_status()),
+                ..Default::default()
+            },
+            ExecuteHostToolResponse {
+                text_result: "tool_error: refused by the service".into(),
+                ..Default::default()
+            },
+        ];
+        for mark in [false, true] {
+            for fault in &faults {
+                let (s, _d) = store();
+                record_intent(&facts(&s, &k, "c1")).unwrap();
+                let Ok(ExecuteOpen::Proceed(call)) =
+                    open_execute(&s, Some(&k), "run_1", "c1", "c1", "t", digest, 1)
+                else {
+                    panic!("an intended row proceeds");
+                };
+                if mark {
+                    call.mark_sent().unwrap();
+                }
+                call.finish(fault);
+                drop(call);
+                let row = s.effect_get("run_1", "c1").unwrap().unwrap();
+                let text = format!("{:?}", replay_answer(&row));
+                for promise in ["Nothing was sent", "nothing left", "disk full"] {
+                    assert!(!text.contains(promise), "{text}");
+                }
+                let detail = row.detail.unwrap_or_default();
+                assert!(!detail.contains("disk full"), "{detail}");
+            }
+        }
+        // A row an older version left with the journal's own words.
+        let (s, _d) = store();
+        record_intent(&facts(&s, &k, "c1")).unwrap();
+        s.effect_mark_failed("run_1", "c1", UNAVAILABLE_MESSAGE, None)
+            .unwrap();
+        let row = s.effect_get("run_1", "c1").unwrap().unwrap();
+        let text = format!("{:?}", replay_answer(&row));
+        assert!(!text.contains("nothing left"), "{text}");
     }
 
     #[tokio::test]

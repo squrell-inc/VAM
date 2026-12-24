@@ -833,7 +833,7 @@ fn note_gap_is_refused_with_the_lever_off() {
         let store = note_store(lever);
         let err = note_gap(&store, RUN, &note("a CRM tool", "missing_tool", "")).unwrap_err();
         assert_eq!(
-            err,
+            err.to_string(),
             "note_gap is not enabled for this run (the harness switch tools.noteGap is off)."
         );
         assert!(stored(&store).is_empty());

@@ -19,6 +19,7 @@ use serde_json::json;
 
 use crate::error::OrchestratorError;
 use crate::session::ToolCatalogEntry;
+use crate::tool_failure::ToolFailure;
 use crate::workflow::SqliteWorkflowStore;
 
 mod apply;
@@ -80,11 +81,11 @@ fn refuse(code: &str, advice: impl std::fmt::Display) -> String {
 }
 
 /// A run, or its place, that could not be read: the call fails closed.
-fn unchecked(what: &str) -> String {
-    refuse(
+fn unchecked(what: &str) -> ToolFailure {
+    ToolFailure::Fault(refuse(
         "background_unchecked",
         format!("{what} could not be checked, so nothing was started"),
-    )
+    ))
 }
 
 /// The `background_not_here` refusal (BG-R3).
@@ -306,36 +307,29 @@ pub struct Checked {
     pub caller: crate::inbox::QueuedCaller,
 }
 
-fn string_arg(args: &Struct, key: &str) -> Result<Option<String>, String> {
+fn string_arg(args: &Struct, key: &str) -> Result<Option<String>, ToolFailure> {
     match args.fields.get(key).and_then(|v| v.kind.as_ref()) {
         None | Some(Kind::NullValue(_)) => Ok(None),
         Some(Kind::StringValue(text)) => Ok(Some(text.clone())),
-        Some(_) => Err(refuse(
-            "background_invalid",
-            format!("{key} must be a string"),
-        )),
+        Some(_) => Err(refuse("background_invalid", format!("{key} must be a string")).into()),
     }
 }
 
 /// The argument shape (BG-R2): `title` 1 to 120 characters with no control characters,
 /// `message` 1 byte to 8 KiB, `step` at most 64 characters. `(title, message, step)`.
-fn check_shape(args: &Struct) -> Result<(String, String, Option<String>), String> {
+fn check_shape(args: &Struct) -> Result<(String, String, Option<String>), ToolFailure> {
     let invalid = |advice: String| refuse("background_invalid", advice);
     let title = string_arg(args, "title")?.unwrap_or_default();
     let title = title.trim();
     if title.is_empty() || title.chars().count() > MAX_TITLE_CHARS {
-        return Err(invalid(format!(
-            "title must be 1 to {MAX_TITLE_CHARS} characters"
-        )));
+        return Err(invalid(format!("title must be 1 to {MAX_TITLE_CHARS} characters")).into());
     }
     if title.chars().any(char::is_control) {
-        return Err(invalid("title must not contain control characters".into()));
+        return Err(invalid("title must not contain control characters".into()).into());
     }
     let message = string_arg(args, "message")?.unwrap_or_default();
     if message.trim().is_empty() || message.len() > MAX_MESSAGE_BYTES {
-        return Err(invalid(format!(
-            "message must be 1 to {MAX_MESSAGE_BYTES} bytes"
-        )));
+        return Err(invalid(format!("message must be 1 to {MAX_MESSAGE_BYTES} bytes")).into());
     }
     let step = string_arg(args, "step")?
         .map(|s| s.trim().to_string())
@@ -347,7 +341,8 @@ fn check_shape(args: &Struct) -> Result<(String, String, Option<String>), String
         return Err(invalid(format!(
             "step must be at most {} characters",
             crate::task_board::STEP_REF_MAX_CHARS
-        )));
+        ))
+        .into());
     }
     Ok((title.to_string(), message, step))
 }
@@ -357,7 +352,7 @@ fn check_shape(args: &Struct) -> Result<(String, String, Option<String>), String
 /// schedule) or a shared App's run. The refusal is read from the run's host rows alone, so the
 /// gate can give it before Cedar's own answer, whatever the policy says. A row that cannot be
 /// read refuses too (fail closed).
-pub fn not_here_refusal(store: &SqliteWorkflowStore, run_id: &str) -> Option<String> {
+pub fn not_here_refusal(store: &SqliteWorkflowStore, run_id: &str) -> Option<ToolFailure> {
     if run_id.trim().is_empty() {
         return Some(unchecked("the run"));
     }
@@ -367,13 +362,18 @@ pub fn not_here_refusal(store: &SqliteWorkflowStore, run_id: &str) -> Option<Str
     let Ok(shared_app) = store.run_shared_app_id(run_id) else {
         return Some(unchecked("the run"));
     };
-    (!crate::delegation::may_hand_off(source.as_deref(), shared_app.is_some())).then(not_here)
+    (!crate::delegation::may_hand_off(source.as_deref(), shared_app.is_some()))
+        .then(|| not_here().into())
 }
 
 /// Every refusal of `background_start` before the card and again after it, in the approved
 /// order: run source, argument shape, Space, limit (BG-R2 to R4). It only reads: a refusal
 /// records no Space, thread, run, job, card or event.
-pub fn check(store: &SqliteWorkflowStore, run_id: &str, args: &Struct) -> Result<Checked, String> {
+pub fn check(
+    store: &SqliteWorkflowStore,
+    run_id: &str,
+    args: &Struct,
+) -> Result<Checked, ToolFailure> {
     check_with_limits(store, run_id, args, MAX_OPEN_PER_SPACE, MAX_OPEN_PER_PERSON)
 }
 
@@ -383,10 +383,10 @@ pub(crate) fn check_with_limits(
     args: &Struct,
     per_space: u32,
     per_person: u32,
-) -> Result<Checked, String> {
+) -> Result<Checked, ToolFailure> {
     // 1. Run source (BG-R3): only a person's own task, as `delegate_run`'s rule reads it.
     if let Some(refusal) = not_here_refusal(store, run_id) {
-        return Err(refusal);
+        return Err(refusal.into());
     }
     let owner = store
         .run_owner_user_id(run_id)
@@ -402,16 +402,16 @@ pub(crate) fn check_with_limits(
         .flatten()
         .ok_or_else(|| unchecked("the person who started the run"))?;
     let live = stored_caller.to_caller(store).map_err(|e| {
-        refuse(
+        ToolFailure::from(e).map(|e| refuse(
             "background_unchecked",
             format!("the person who started this run could not be checked ({e}), so nothing was started"),
-        )
+        ))
     })?;
     if crate::owner::resolved_owner(&live.owner_user_id) != owner {
         return Err(unchecked("the person who started the run"));
     }
     if live.app_id.is_some() {
-        return Err(not_here());
+        return Err(not_here().into());
     }
     // 2. Argument shape (BG-R2).
     let (title, message, step) = check_shape(args)?;
@@ -436,7 +436,7 @@ pub(crate) fn check_with_limits(
         .get_space(&owner, &main_space_id)
         .map_err(|_| unchecked("the run's Space"))?;
     if space.hidden_for_job.is_some() || store.is_shared_app_space(&space) {
-        return Err(not_here());
+        return Err(not_here().into());
     }
     // 4. Limit (BG-R4): open jobs of this Space and of this person.
     let (in_space, for_person) = {
@@ -447,7 +447,7 @@ pub(crate) fn check_with_limits(
         open_counts(&c, &owner, &main_space_id).map_err(|_| unchecked("the open jobs"))?
     };
     if let Some(over) = limit_refusal(in_space, for_person, per_space, per_person) {
-        return Err(over);
+        return Err(over.into());
     }
     Ok(Checked {
         owner_user_id: owner,
@@ -599,7 +599,7 @@ fn replay(
     owner: &str,
     parent_run_id: &str,
     call: &str,
-) -> Result<Option<Answer>, String> {
+) -> Result<Option<Answer>, ToolFailure> {
     let c = store
         .connection
         .lock()
@@ -612,7 +612,7 @@ fn replay_on(
     owner: &str,
     parent_run_id: &str,
     call: &str,
-) -> Result<Option<Answer>, String> {
+) -> Result<Option<Answer>, ToolFailure> {
     let earlier: Option<(String, String)> = c
         .query_row(
             "SELECT j.job_id, j.copy_thread_id FROM runs r \
@@ -702,7 +702,7 @@ pub fn run(
     run_id: &str,
     args: &Struct,
     call_id: &str,
-) -> Result<String, String> {
+) -> Result<String, ToolFailure> {
     run_with(store, &drive9_layout(), run_id, args, call_id)
 }
 
@@ -712,10 +712,10 @@ pub(crate) fn run_with(
     run_id: &str,
     args: &Struct,
     call_id: &str,
-) -> Result<String, String> {
+) -> Result<String, ToolFailure> {
     let call = call_id.trim();
     if call.is_empty() {
-        return Err(missing_call_id());
+        return Err(missing_call_id().into());
     }
     if let Ok(owner) = store.run_owner_user_id(run_id) {
         let owner = crate::owner::resolved_owner(&owner).to_string();
@@ -748,7 +748,7 @@ pub(crate) fn record(
     call: &str,
     per_space: u32,
     per_person: u32,
-) -> Result<Answer, String> {
+) -> Result<Answer, ToolFailure> {
     let owner = crate::owner::resolved_owner(&checked.owner_user_id).to_string();
     let job_id = crate::spaces::mint_id(JOB_PREFIX);
     let copy_space_id = crate::spaces::mint_id(crate::spaces::SPACE_PREFIX);
@@ -837,7 +837,7 @@ fn record_in_store(
     start_key: &str,
     per_space: u32,
     per_person: u32,
-) -> Result<Recorded, String> {
+) -> Result<Recorded, ToolFailure> {
     let c = store
         .connection
         .lock()
@@ -857,7 +857,7 @@ fn record_in_store(
     // The caps again, under the same lock as the insert (BG-R4).
     let (in_space, for_person) = open_counts(&tx, owner, &checked.main_space_id).map_err(db)?;
     if let Some(over) = limit_refusal(in_space, for_person, per_space, per_person) {
-        return Err(over);
+        return Err(over.into());
     }
 
     let space = crate::spaces::create_hidden_space_in(

@@ -14,6 +14,7 @@ use vam_spec::v1::{
 };
 
 use crate::error::OrchestratorError;
+use crate::tool_failure::ToolFailure;
 use crate::workflow::SqliteWorkflowStore;
 
 /// Run-input field carrying the playbooks offered to the model (a JSON array
@@ -185,15 +186,15 @@ pub fn plan_start_playbook(
     session_id: &str,
     run_id: &str,
     args: &Struct,
-) -> Result<StartPlan, String> {
+) -> Result<StartPlan, ToolFailure> {
     if run_id.is_empty() {
-        return Err("start_playbook needs a run. This session has none.".to_string());
+        return Err("start_playbook needs a run. This session has none.".into());
     }
     let urn = match args.fields.get("urn").and_then(|v| v.kind.as_ref()) {
         Some(Kind::StringValue(text)) if !text.trim().is_empty() => text.trim().to_string(),
         _ => {
             return Err(
-                "start_playbook requires a non-empty 'urn' string. Use one of the playbook urns listed in your instructions.".to_string(),
+                "start_playbook requires a non-empty 'urn' string. Use one of the playbook urns listed in your instructions.".into(),
             )
         }
     };
@@ -209,33 +210,38 @@ pub fn plan_start_playbook(
         return Err(format!(
             "This task already follows playbook '{}'. A task runs one playbook. Continue with its steps, or finish it.",
             bound.urn
-        ));
+        )
+        .into());
     }
+    // An unreadable run spec lists no playbooks: a fault, not "not attached".
+    let run_spec: Option<RunSpec> = match store.get_run_spec_context(run_id) {
+        Ok((Some(json), _, _)) => Some(
+            vam_spec::encoding::json_to_proto("vam.v1.RunSpec", &json)
+                .map_err(|e| ToolFailure::Fault(format!("run spec unavailable: {e}")))?,
+        ),
+        Err(e) if e.is_host_fault() => return Err(e.into()),
+        _ => None,
+    };
     let Some(entry) = attached.iter().find(|p| p.urn == urn) else {
-        return Err(if attached.is_empty() {
+        return Err(ToolFailure::Refused(if attached.is_empty() {
             format!("Playbook '{urn}' is not attached to this agent, and no playbooks are attached. Continue without a playbook.")
         } else {
             format!(
                 "Playbook '{urn}' is not attached to this agent. Attached playbooks: {}. Pick one of these, or continue without a playbook.",
                 attached_list()
             )
-        });
+        }));
     };
     let inputs = match args.fields.get("inputs").and_then(|v| v.kind.as_ref()) {
         None | Some(Kind::NullValue(_)) => Struct::default(),
         Some(Kind::StructValue(inputs)) => inputs.clone(),
         Some(_) => return Err(
             "start_playbook 'inputs' must be an object (use {} when the playbook takes no inputs)."
-                .to_string(),
+                .into(),
         ),
     };
 
-    let (spec_json, _, _) = store
-        .get_run_spec_context(run_id)
-        .map_err(|e| e.to_string())?;
-    let run_spec: RunSpec =
-        vam_spec::encoding::json_to_proto("vam.v1.RunSpec", &spec_json.unwrap_or_default())
-            .map_err(|e| format!("run spec unavailable: {e}"))?;
+    let run_spec = run_spec.ok_or_else(|| ToolFailure::fault("run spec unavailable"))?;
     let pin = pin_for(&run_spec, &urn).ok_or_else(|| {
         format!("Playbook '{urn}' is not pinned for this run. Continue without a playbook.")
     })?;
@@ -248,9 +254,7 @@ pub fn plan_start_playbook(
         .version
         .as_ref()
         .ok_or_else(|| format!("Playbook '{urn}' is not pinned to a version."))?;
-    let playbook = store
-        .get_playbook_at_version(&urn, version, &owner, true)
-        .map_err(|e| e.to_string())?;
+    let playbook = store.get_playbook_at_version(&urn, version, &owner, true)?;
     let schema_json = playbook
         .input_schema
         .as_ref()
@@ -261,17 +265,18 @@ pub fn plan_start_playbook(
         return Err(format!(
             "Playbook '{}' takes no inputs. Call start_playbook with just the urn (inputs omitted or {{}}).",
             entry.name
-        ));
+        )
+        .into());
     }
     let prepared = crate::run_context::prepare_playbook_for_ref(
         store, pin, Some(&inputs), &owner, true,
     )
     .map_err(|e| match e {
-        OrchestratorError::InvalidContract(msg) => format!(
+        OrchestratorError::InvalidContract(msg) => ToolFailure::Refused(format!(
             "Inputs do not match the input schema of '{}': {msg}. Fix them and call start_playbook again.",
             entry.name
-        ),
-        other => other.to_string(),
+        )),
+        other => other.into(),
     })?;
 
     let ask = needs_ask(store, session_id, run_id, &playbook);
@@ -348,33 +353,29 @@ pub fn bind_playbook(
     store: &SqliteWorkflowStore,
     run_id: &str,
     plan: &StartPlan,
-) -> Result<String, String> {
+) -> Result<String, ToolFailure> {
     let guidance_only = plan.prepared.is_guidance_only();
     if !guidance_only {
         store
             .init_playbook_run(run_id, &plan.prepared.pin, &plan.prepared.spec)
             .map_err(|err| match err {
                 OrchestratorError::Conflict(_) => {
-                    "This task already follows a playbook. A task runs one playbook. Continue with its steps, or finish it.".to_string()
+                    ToolFailure::refused("This task already follows a playbook. A task runs one playbook. Continue with its steps, or finish it.")
                 }
-                other => other.to_string(),
+                other => other.into(),
             })?;
-        store
-            .set_run_input_string(
-                run_id,
-                crate::run_context::PLAYBOOK_PROCEDURE_FIELD,
-                &plan.prepared.procedure,
-            )
-            .map_err(|e| e.to_string())?;
+        store.set_run_input_string(
+            run_id,
+            crate::run_context::PLAYBOOK_PROCEDURE_FIELD,
+            &plan.prepared.procedure,
+        )?;
         // The validated start inputs, so `{{inputs.x}}` in gates and bound
         // arguments resolves for the rest of the run.
-        store
-            .set_run_input_json(
-                run_id,
-                crate::run_context::PLAYBOOK_INPUTS_FIELD,
-                struct_to_json(&plan.inputs),
-            )
-            .map_err(|e| e.to_string())?;
+        store.set_run_input_json(
+            run_id,
+            crate::run_context::PLAYBOOK_INPUTS_FIELD,
+            struct_to_json(&plan.inputs),
+        )?;
     }
     let payload = serde_json::json!({
         "urn": plan.urn,
@@ -443,7 +444,7 @@ pub(crate) fn json_to_struct(value: &serde_json::Value) -> Option<Struct> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::security::{resolve_session_policy, SessionSecurityContext};
     use crate::session::{builtin_tool_catalog, ToolCatalogEntry};
@@ -706,7 +707,7 @@ mod tests {
         out.text_result
     }
 
-    fn plan(fx: &Fx, args: &Struct) -> Result<StartPlan, String> {
+    fn plan(fx: &Fx, args: &Struct) -> Result<StartPlan, ToolFailure> {
         plan_start_playbook(&fx.store, SESSION, RUN, args)
     }
 
@@ -1637,5 +1638,48 @@ mod tests {
         assert!(!text.starts_with(vam_spec::playbook::PLAYBOOK_STARTED_PREFIX));
         assert!(fx.store.get_playbook_run(RUN).expect("row").is_none());
         assert!(crate::playbook_flight::status_block(&fx.store, RUN).is_none());
+    }
+
+    type Asked = (
+        Arc<SqliteWorkflowStore>,
+        SessionSecurityContext,
+        ToolIntentRequest,
+    );
+
+    fn asked(fx: Fx, tool: &str, args: Struct) -> Asked {
+        let request = ToolIntentRequest {
+            lease: Some(lease()),
+            tool_name: tool.to_string(),
+            arguments: Some(args),
+            arguments_digest: None,
+            script_digest: Some(vam_spec::v1::Digest {
+                algorithm: 1,
+                hex_hash: vam_spec::validation::host_tool_digest(tool),
+            }),
+            call_id: String::new(),
+        };
+        (Arc::new(fx.store), fx.ctx, request)
+    }
+
+    /// A `start_playbook` call that waits for a person.
+    pub(crate) fn start_that_asks() -> Asked {
+        let fx = fixture(one_task(ActivationMode::Ask, false, None), vec![]);
+        asked(fx, START_PLAYBOOK_TOOL, start_args(PB, None))
+    }
+
+    /// A `run_step` call that waits for a person.
+    pub(crate) fn step_that_asks() -> Asked {
+        let fx = with_tools(
+            fixture(vec![chain("changer", StepMode::Agentic)], vec![]),
+            &[("changer", "echo", 3)],
+        );
+        bind(&fx, PB, None);
+        let done = crate::workflow::PlaybookStepCompletion {
+            outcome: "done".to_string(),
+            output_json: Some(r#"{"id":"M7"}"#.to_string()),
+            agent_summary: None,
+        };
+        fx.store.complete_playbook_step(RUN, "s1", &done).unwrap();
+        asked(fx, "run_step", run_step_args("s2"))
     }
 }

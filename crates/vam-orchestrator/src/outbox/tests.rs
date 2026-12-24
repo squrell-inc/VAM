@@ -1618,22 +1618,14 @@ fn an_installed_agent_has_no_fix_and_the_text_names_its_publisher() {
 }
 
 #[test]
-fn a_tool_the_catalog_does_not_have_gets_a_denial_with_no_subject_and_no_fix() {
+fn a_tool_the_catalog_does_not_have_is_not_called_a_refusal() {
     let fx = default_deny();
     let resp = intent(&fx, "made_up_tool", &prost_types::Struct::default());
     assert_eq!(resp.disposition, Disposition::Denied as i32);
-    let d = denial_of(&resp).expect("a denial");
-    assert_eq!(
-        d.subject, "",
-        "a model-chosen name is never trusted as a subject"
-    );
-    assert!(d.fix.is_none());
-    assert!(resp
-        .error
-        .as_ref()
-        .unwrap()
-        .message
-        .starts_with("Tool 'made_up_tool' is not present"));
+    let error = resp.error.as_ref().unwrap();
+    assert_eq!(error.code, crate::tool_failure::NOT_FOUND);
+    assert_eq!(error.message, "Tool 'made_up_tool' isn't available here.");
+    assert!(denial_of(&resp).is_none(), "it is not a refusal: no fix");
 }
 
 #[test]
@@ -2439,7 +2431,7 @@ fn task_fx(perms: Perms) -> Fx {
 fn plan_task_host(
     fx: &Fx,
     permissions_mode: bool,
-) -> Result<crate::change_proposal::Checked, String> {
+) -> Result<crate::change_proposal::Checked, crate::tool_failure::ToolFailure> {
     crate::change_proposal::plan(
         &fx.store,
         SESSION,
@@ -2477,17 +2469,20 @@ fn a_task_only_ask_is_refused_for_app_legacy_and_permissionless_sessions() {
             [SESSION],
         )
         .unwrap();
-    assert_eq!(plan_task_host(&app, true).unwrap_err(), TEXT);
+    assert_eq!(plan_task_host(&app, true).unwrap_err().to_string(), TEXT);
     assert_eq!(proposal_rows(&app), 0);
 
     // A legacy session (no permissions on the agent; the gate is not in permissions mode).
     let legacy = task_fx(Perms::Legacy);
-    assert_eq!(plan_task_host(&legacy, false).unwrap_err(), TEXT);
+    assert_eq!(
+        plan_task_host(&legacy, false).unwrap_err().to_string(),
+        TEXT
+    );
     assert_eq!(proposal_rows(&legacy), 0);
 
     // A session that does not run under permissions, whatever its agent says.
     let none = task_fx(Perms::NoInternet);
-    assert_eq!(plan_task_host(&none, false).unwrap_err(), TEXT);
+    assert_eq!(plan_task_host(&none, false).unwrap_err().to_string(), TEXT);
     assert_eq!(proposal_rows(&none), 0);
 
     // Through the gate: a denial with the text and no approval parked.
@@ -2518,7 +2513,7 @@ fn a_task_only_ask_for_a_host_an_app_limit_forbids_says_a_rule_refuses() {
     fx.store
         .stamp_run_place(&fx.run, Some(&id), "space")
         .unwrap();
-    let err = plan_task_host(&fx, true).unwrap_err();
+    let err = plan_task_host(&fx, true).unwrap_err().to_string();
     assert_eq!(
         err,
         format!("propose_change: a rule refuses '{TASK_HOST}' for this agent, and a task-only allow cannot override it.")
@@ -2534,4 +2529,38 @@ fn a_task_only_ask_for_a_host_an_app_limit_forbids_says_a_rule_refuses() {
         true,
     );
     assert!(other.is_ok(), "{other:?}");
+}
+
+type Asked = (
+    Arc<SqliteWorkflowStore>,
+    SessionSecurityContext,
+    ToolIntentRequest,
+);
+
+fn asked(fx: Fx, tool: &str, args: prost_types::Struct) -> Asked {
+    let request = ToolIntentRequest {
+        lease: Some(fx.lease()),
+        tool_name: tool.to_string(),
+        arguments: Some(args),
+        arguments_digest: None,
+        script_digest: Some(vam_spec::v1::Digest {
+            algorithm: 1,
+            hex_hash: vam_spec::outbox::tool_digest(tool),
+        }),
+        call_id: String::new(),
+    };
+    (fx.store, fx.ctx, request)
+}
+
+/// An `ask_user` call that waits for a person.
+pub(crate) fn question_that_asks() -> Asked {
+    let data = json!({"question": "Which name should I use?"});
+    asked(ask_fx(false), "ask_user", ask_args("vam.question", data))
+}
+
+/// A `propose_change` call that waits for a person.
+pub(crate) fn proposal_that_asks() -> Asked {
+    let fx = task_fx(Perms::Rules(ToolDefault::Deny, vec![]));
+    let args = propose_args("ALLOW_TOOL", "read_file", "needs the price list");
+    asked(fx, "propose_change", args)
 }

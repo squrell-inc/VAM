@@ -15,6 +15,7 @@ use vam_spec::outbox::{
 };
 
 use crate::error::OrchestratorError;
+use crate::tool_failure::ToolFailure;
 use crate::workflow::SqliteWorkflowStore;
 
 pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), OrchestratorError> {
@@ -108,14 +109,22 @@ fn normalize_host(host: &str) -> String {
 pub(crate) fn declared(
     store: &SqliteWorkflowStore,
     session_id: &str,
-) -> Result<(Declared, String), String> {
-    let loaded = crate::policy_legacy::load_session_agent(store, session_id, None)
-        .map_err(|e| format!("propose_change could not read this agent: {e}"))?;
+) -> Result<(Declared, String), ToolFailure> {
+    let loaded =
+        crate::policy_legacy::load_session_agent(store, session_id, None).map_err(|e| {
+            ToolFailure::Fault(format!("propose_change could not read this agent: {e}"))
+        })?;
     let Some(agent) = loaded.agent else {
-        return Err("propose_change could not find this run's agent.".to_string());
+        return Err(ToolFailure::fault(
+            "propose_change could not find this run's agent.",
+        ));
     };
     let skills = crate::permissions_migrate::load_skills(store, &agent, &loaded.resolve_owner)
-        .map_err(|e| format!("propose_change could not read this agent's skills: {e}"))?;
+        .map_err(|e| {
+            ToolFailure::Fault(format!(
+                "propose_change could not read this agent's skills: {e}"
+            ))
+        })?;
     let mut d = Declared::default();
     let mut required: BTreeSet<String> = BTreeSet::new();
     for skill in &skills {
@@ -140,7 +149,9 @@ pub(crate) fn declared(
     }
     d.tools = store
         .get_tool_catalog(session_id)
-        .map_err(|e| format!("propose_change could not read the tool list: {e}"))?
+        .map_err(|e| {
+            ToolFailure::Fault(format!("propose_change could not read the tool list: {e}"))
+        })?
         .into_iter()
         .map(|t| t.tool_name)
         .collect();
@@ -418,11 +429,11 @@ impl SqliteWorkflowStore {
         change: &str,
         target: &str,
         now: i64,
-    ) -> Result<(), String> {
+    ) -> Result<(), ToolFailure> {
         let conn = self
             .proposals_conn()
-            .map_err(|_| "propose_change is unavailable right now.".to_string())?;
-        let unavailable = |_| "propose_change is unavailable right now.".to_string();
+            .map_err(|_| ToolFailure::fault("propose_change is unavailable right now."))?;
+        let unavailable = |_| ToolFailure::fault("propose_change is unavailable right now.");
         let in_run: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM change_proposals WHERE run_id = ?1",
@@ -433,7 +444,8 @@ impl SqliteWorkflowStore {
         if in_run >= MAX_PROPOSALS_PER_RUN as i64 {
             return Err(format!(
                 "propose_change: rate limited. A run may make {MAX_PROPOSALS_PER_RUN} proposals."
-            ));
+            )
+            .into());
         }
         let waiting: i64 = conn
             .query_row(
@@ -457,7 +469,7 @@ impl SqliteWorkflowStore {
             )
             .map_err(unavailable)?;
         if waiting > 0 {
-            return Err("propose_change: this change is already waiting for a person.".to_string());
+            return Err("propose_change: this change is already waiting for a person.".into());
         }
         let refused: i64 = conn
             .query_row(
@@ -478,7 +490,7 @@ impl SqliteWorkflowStore {
         if refused > 0 {
             return Err(
                 "propose_change: a person refused this change in this thread recently. Do not propose it again; tell the user what you need instead."
-                    .to_string(),
+                    .into(),
             );
         }
         Ok(())
@@ -938,14 +950,14 @@ impl SqliteWorkflowStore {
         requester: &str,
         agent_urn: &str,
         now: i64,
-    ) -> Result<(), String> {
+    ) -> Result<(), ToolFailure> {
         let n = self
             .host_asks_sent(requester, agent_urn, now)
-            .map_err(|_| "propose_change is unavailable right now.".to_string())?;
+            .map_err(|_| ToolFailure::fault("propose_change is unavailable right now."))?;
         if n >= crate::denial_fix::HOST_REQUESTS_PER_DAY {
             return Err(
                 "propose_change: rate limited. Too many site requests for this agent in the last 24 hours; try again later."
-                    .to_string(),
+                    .into(),
             );
         }
         Ok(())
@@ -1317,16 +1329,16 @@ fn check_reachability(
     session_id: &str,
     agent_urn: &str,
     host: &str,
-) -> Result<(), String> {
+) -> Result<(), ToolFailure> {
     use vam_network::EgressAuthorizer;
-    let unavailable = || "propose_change is unavailable right now.".to_string();
+    let unavailable = || ToolFailure::fault("propose_change is unavailable right now.");
     let refused = || {
         format!("propose_change: a rule refuses '{host}' for this agent, and a task-only allow cannot override it.")
     };
     let app_limit =
         crate::brokers::app_limit_for_session(store, session_id).map_err(|_| unavailable())?;
     if app_limit.as_ref().is_some_and(|g| g.forbids_egress(host)) {
-        return Err(refused());
+        return Err(refused().into());
     }
     let authorizer = crate::brokers::SessionEgressAuthorizer::build(
         store,
@@ -1339,12 +1351,13 @@ fn check_reachability(
     match authorizer.authorize(host) {
         vam_network::EgressAuthorization::Allow { .. } => Err(format!(
             "propose_change: this agent can already reach '{host}'; nothing to ask."
-        )),
+        )
+        .into()),
         vam_network::EgressAuthorization::Deny { rule, .. } => match rule.as_str() {
             // Only the agent's own default refusal is one a task allow may widen.
             "agent rule internet:*" | "no egress rule matched" => Ok(()),
             "egress policy unavailable" | "egress policy error" => Err(unavailable()),
-            _ => Err(refused()),
+            _ => Err(refused().into()),
         },
     }
 }
@@ -1358,12 +1371,13 @@ pub fn plan(
     args: &prost_types::Struct,
     now: i64,
     permissions_mode: bool,
-) -> Result<Checked, String> {
+) -> Result<Checked, ToolFailure> {
     if !run_has_propose_change(store, run_id) {
         return Err(format!(
             "propose_change is not enabled for this run (the harness switch {} is off).",
             vam_spec::outbox::PROPOSE_CHANGE_SWITCH
-        ));
+        )
+        .into());
     }
     let mut planned = plan_args(&crate::playbook_activation::struct_to_json(args))?;
     let (declared, agent_urn) = declared(store, session_id)?;
@@ -1374,7 +1388,7 @@ pub fn plan(
         if !task_session_ok(store, session_id, permissions_mode) {
             return Err(
                 "propose_change: a site for this task can only be asked in an agent's own chat."
-                    .to_string(),
+                    .into(),
             );
         }
         check_reachability(store, session_id, &agent_urn, &planned.target)?;

@@ -8,6 +8,7 @@ use crate::error::OrchestratorError;
 use crate::guest_stream::GuestStreamReceiver;
 use crate::manager::{resolve_session_identity, AgentIdentity};
 use crate::timing::{mark_shared, SharedPhaseTimer};
+use crate::tool_failure::{self, ToolFailure};
 use crate::workflow::SqliteWorkflowStore;
 use prost::Message;
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -420,26 +421,33 @@ pub(crate) fn app_session_refuses(
     store: &SqliteWorkflowStore,
     session_id: &str,
     tool_name: &str,
-) -> bool {
+) -> Option<ToolFailure> {
+    let refused = || Some(ToolFailure::refused(APP_SESSION_CONNECTOR_REFUSAL));
     // A host session (`host_session.rs`) has no VM and no guest: nothing that arrives on a guest
     // path may speak for one, for any tool.
     if crate::host_session::is_host_session(store, session_id) {
-        return true;
+        return refused();
     }
-    let app = store
-        .session_origin(session_id)
-        .map(|origin| origin == "app")
-        .unwrap_or(true);
-    if !app {
-        return false;
+    let origin = store.session_origin(session_id);
+    if origin.as_ref().is_ok_and(|origin| origin != "app") {
+        return None;
     }
     match store.get_tool(session_id, tool_name) {
-        Ok(Some(entry)) => {
-            entry.entrypoint.starts_with("mcp:") || entry.entrypoint.starts_with("hosted:")
+        Ok(Some(entry))
+            if entry.entrypoint.starts_with("mcp:") || entry.entrypoint.starts_with("hosted:") =>
+        {
+            match origin {
+                Ok(_) => refused(),
+                Err(e) => Some(ToolFailure::Fault(format!(
+                    "the session's origin could not be read: {e}"
+                ))),
+            }
         }
-        // Not in the catalog: the PEP denies it.
-        Ok(None) => false,
-        Err(_) => true,
+        // Any other tool, or one that is not in the catalog: the PEP decides.
+        Ok(_) => None,
+        Err(e) => Some(ToolFailure::Fault(format!(
+            "the session's tools could not be read: {e}"
+        ))),
     }
 }
 
@@ -456,7 +464,7 @@ pub(crate) fn lease_run_refusal(
     store: &SqliteWorkflowStore,
     session_id: &str,
     lease: Option<&vam_spec::v1::ExecutionLease>,
-) -> Option<String> {
+) -> Option<ToolFailure> {
     let named = lease
         .and_then(|l| l.run_id.as_ref())
         .map(|r| r.urn.as_str())
@@ -466,14 +474,36 @@ pub(crate) fn lease_run_refusal(
     }
     match store.find_run_id_for_session(session_id) {
         Ok(Some(bound)) if bound == named => None,
-        Ok(Some(_)) => Some(LEASE_RUN_REFUSAL.to_string()),
-        Ok(None) => Some("the lease names a run, but this session has no run".to_string()),
-        Err(_) => Some("the session's run could not be read, so the call was refused".to_string()),
+        Ok(Some(_)) => Some(LEASE_RUN_REFUSAL.into()),
+        Ok(None) => Some("the lease names a run, but this session has no run".into()),
+        Err(e) => Some(ToolFailure::Fault(format!(
+            "the session's run could not be read: {e}"
+        ))),
     }
 }
 
 /// The refusal of a tool call whose lease names a run that is not the session's (TC-R1).
 pub(crate) const LEASE_RUN_REFUSAL: &str = "the lease's run does not match this session";
+
+/// The answer of the security check to a call stopped before the PEP.
+fn intent_stopped(tool: &str, failure: &ToolFailure) -> vam_spec::v1::ToolIntentResponse {
+    crate::security::denied_intent(if failure.is_fault() {
+        tool_failure::check_fault(tool, failure)
+    } else {
+        port52_error_status(PORT52_PERMISSION_DENIED, failure.to_string())
+    })
+}
+
+/// The answer of the run step to a call stopped before the host tool.
+fn execute_stopped(tool: &str, failure: &ToolFailure) -> vam_spec::v1::ExecuteHostToolResponse {
+    if failure.is_fault() {
+        return tool_failure::run_fault(tool, failure);
+    }
+    tool_failure::error_response(port52_error_status(
+        PORT52_PERMISSION_DENIED,
+        failure.to_string(),
+    ))
+}
 
 /// The guest's `RequestToolAuthorization` on port 52: [`app_session_refuses`], then the
 /// session's policy.
@@ -483,15 +513,8 @@ pub(crate) fn guest_tool_intent(
     req: vam_spec::v1::ToolIntentRequest,
     gate: crate::connector_park::ConnectorGate,
 ) -> vam_spec::v1::ToolIntentResponse {
-    if app_session_refuses(store, &sec_ctx.session_id, &req.tool_name) {
-        return vam_spec::v1::ToolIntentResponse {
-            disposition: vam_spec::v1::tool_intent_response::Disposition::Denied as i32,
-            error: Some(port52_error_status(
-                PORT52_PERMISSION_DENIED,
-                APP_SESSION_CONNECTOR_REFUSAL,
-            )),
-            ..Default::default()
-        };
+    if let Some(failure) = app_session_refuses(store, &sec_ctx.session_id, &req.tool_name) {
+        return intent_stopped(&req.tool_name, &failure);
     }
     sec_ctx.handle_tool_intent_request_gated(store, req, gate)
 }
@@ -546,14 +569,10 @@ impl Port52Dispatch for Port52Session {
                     return malformed_tool_intent_reply(&env);
                 };
                 // TC-R1: the lease's run is the session's own, before anything reads it.
-                if let Some(reason) =
+                if let Some(failure) =
                     lease_run_refusal(&self.store, &self.sec_ctx.session_id, req.lease.as_ref())
                 {
-                    let resp = vam_spec::v1::ToolIntentResponse {
-                        disposition: vam_spec::v1::tool_intent_response::Disposition::Denied as i32,
-                        error: Some(port52_error_status(PORT52_PERMISSION_DENIED, reason)),
-                        ..Default::default()
-                    };
+                    let resp = intent_stopped(&req.tool_name, &failure);
                     return port52_typed_reply(&env, "RequestToolAuthorizationResponse", &resp);
                 }
                 // A resumed call whose answer was lost is settled first (a verify read, or a
@@ -609,23 +628,16 @@ impl Port52Dispatch for Port52Session {
                     return malformed_execute_reply(&env);
                 };
                 // TC-R2: the same binding on the execute half of the call.
-                if let Some(reason) =
+                if let Some(failure) =
                     lease_run_refusal(&self.store, &self.sec_ctx.session_id, req.lease.as_ref())
                 {
-                    let resp = vam_spec::v1::ExecuteHostToolResponse {
-                        error: Some(port52_error_status(PORT52_PERMISSION_DENIED, reason)),
-                        ..Default::default()
-                    };
+                    let resp = execute_stopped(&req.tool_name, &failure);
                     return port52_typed_reply(&env, "ExecuteHostToolResponse", &resp);
                 }
-                if app_session_refuses(&self.store, &self.sec_ctx.session_id, &req.tool_name) {
-                    let resp = vam_spec::v1::ExecuteHostToolResponse {
-                        error: Some(port52_error_status(
-                            PORT52_PERMISSION_DENIED,
-                            APP_SESSION_CONNECTOR_REFUSAL,
-                        )),
-                        ..Default::default()
-                    };
+                if let Some(failure) =
+                    app_session_refuses(&self.store, &self.sec_ctx.session_id, &req.tool_name)
+                {
+                    let resp = execute_stopped(&req.tool_name, &failure);
                     return port52_typed_reply(&env, "ExecuteHostToolResponse", &resp);
                 }
                 let resp = self

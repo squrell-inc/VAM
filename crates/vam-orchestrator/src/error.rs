@@ -250,6 +250,22 @@ pub enum OrchestratorError {
     InvalidPasswordHash,
 }
 
+impl OrchestratorError {
+    /// VAM could not read, write or build something it needs: not an answer about the request.
+    pub(crate) fn is_host_fault(&self) -> bool {
+        matches!(
+            self,
+            Self::StorageUnavailable
+                | Self::Database(_)
+                | Self::CorruptState(_)
+                | Self::Io(_)
+                | Self::Core(_)
+                | Self::SecretsMasterKey(_)
+                | Self::SecretDecryptFailed(_)
+        )
+    }
+}
+
 /// Operator command that cancels a run and releases a parked workspace.
 pub fn cancel_run_command(run_id: &str) -> String {
     format!("vam run cancel {run_id}")
