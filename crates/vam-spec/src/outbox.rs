@@ -60,8 +60,8 @@ pub const DECLINED_ANSWER: &str = "the user declined to answer";
 /// Starts the host's refusal of a question the person will not be asked again. The guest takes
 /// it off, so the agent reads the refusal text alone; a guest that does not know it shows it.
 pub const QUESTION_SKIPPED_MARKER: &str = "question_skipped: ";
-/// Input of a task resumed from a gate: the person skipped a question earlier in the run. That
-/// task starts from a new conversation, so it cannot read the skip there.
+/// Task input the host sets on a resume after a skipped question: how many required steps the
+/// run's last finish try since the skip lacked, 0 before one.
 pub const QUESTION_SKIPPED_INPUT: &str = "hitl_question_skipped";
 /// The built-in jigs `show` may display. Ask jigs wait for an answer and belong
 /// to `ask_user`.

@@ -1087,6 +1087,7 @@ fn only_a_press_is_a_skip() {
     assert_eq!(fx.store.get_run_state(&fx.run).unwrap(), "FAILED");
     decide(&fx, &id, "REJECTED", None, None, None, LOCAL_USER_ID).expect_err("too late");
     assert!(!crate::question_skips::any_skipped(&fx.store, &fx.run));
+    assert_no_resume(&fx, &id);
 
     // The person stopped the run.
     let (fx, id) = parked_question(false);
@@ -1099,6 +1100,15 @@ fn only_a_press_is_a_skip() {
     let stored = fx.store.get_approval(&id).unwrap();
     assert_eq!(stored.decision.as_deref(), Some("CANCELLED"));
     assert!(!crate::question_skips::any_skipped(&fx.store, &fx.run));
+    assert!(fx.store.has_stop_rejection(&fx.run));
+    assert_no_resume(&fx, &id);
+}
+
+/// Neither an expiry nor a stop gives the task anything to resume with.
+fn assert_no_resume(fx: &Fx, id: &str) {
+    let stored = fx.store.get_approval(id).expect("row");
+    let record = crate::api::resume_decisions::record_of(&stored);
+    crate::api::resume_inputs_for(&fx.store, &stored, &record).expect_err("no resume");
 }
 
 #[test]

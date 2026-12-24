@@ -176,7 +176,7 @@ fn summary(s: &StoredApproval) -> serde_json::Value {
     })
 }
 
-fn record_of(s: &StoredApproval) -> ApprovalRecord {
+pub(crate) fn record_of(s: &StoredApproval) -> ApprovalRecord {
     ApprovalRecord {
         request_id: s.request_id.clone(),
         run_id: s.run_id.clone(),

@@ -1,11 +1,21 @@
 //! Questions the person skipped in a run, read from the run's saved questions: a skipped
 //! question is not asked again, and after three skips in a row the run asks no more. Counting
 //! from the store means a pause or a restart changes nothing.
+//!
+//! A resumed task is also told what its last finish try lacked, read from the run's saved
+//! messages: a new or compacted conversation may no longer hold it.
 
 use serde_json::Value;
 use vam_spec::jig::text_key;
+use vam_storage::thread_log::{records_without_rollbacks, Record, WireMessage, MAIN_LANE};
 
 use crate::workflow::SqliteWorkflowStore;
+
+/// How the finish check's observation starts, and the line that names the missing steps.
+const INCOMPLETE: &str = "Playbook finish is incomplete";
+const MISSING_LINE: &str = "Missing required steps: ";
+/// How a resume note tells of a skip that no `ask_user` result carries.
+const SKIP_NOTE_LINE: &str = "The person skipped your question";
 
 /// What the agent is told instead of a card.
 pub(crate) const REFUSAL: &str =
@@ -30,6 +40,84 @@ pub(crate) fn refusal(store: &SqliteWorkflowStore, run_id: &str, data: &Value) -
     let in_a_row = decided.iter().rev().take_while(|(skipped, _)| *skipped);
     (skipped_before || in_a_row.count() >= SKIPS_IN_A_ROW)
         .then(|| format!("{}{REFUSAL}", vam_spec::outbox::QUESTION_SKIPPED_MARKER))
+}
+
+/// After a skip, sets [`vam_spec::outbox::QUESTION_SKIPPED_INPUT`] on a resumed task's
+/// `inputs`: how many steps the last finish try since the skip lacked, 0 before one.
+pub(crate) fn add_resume_input(
+    store: &SqliteWorkflowStore,
+    run_id: &str,
+    inputs: &mut prost_types::Struct,
+) {
+    if !any_skipped(store, run_id) {
+        return;
+    }
+    let records = crate::memory_tool::run_thread_records(store, run_id).unwrap_or_else(|e| {
+        tracing::warn!(run = %run_id, "could not read the run's messages: {e}");
+        None
+    });
+    let missing = missing_at_last_try(&records.unwrap_or_default(), run_id);
+    inputs.fields.insert(
+        vam_spec::outbox::QUESTION_SKIPPED_INPUT.to_string(),
+        prost_types::Value {
+            kind: Some(prost_types::value::Kind::NumberValue(missing as f64)),
+        },
+    );
+}
+
+/// The number of missing steps named by the last finish check after the skip, or 0. Only this
+/// run's messages count: the thread also holds earlier runs.
+fn missing_at_last_try(records: &[Record], run_id: &str) -> usize {
+    let messages: Vec<WireMessage> = records_without_rollbacks(records, MAIN_LANE)
+        .into_iter()
+        .filter(|record| record.run == run_id)
+        .filter_map(|record| Some(record.message()?.to_wire()))
+        .collect();
+    let Some(skip) = (0..messages.len()).find(|&i| is_skip(&messages, i)) else {
+        return 0;
+    };
+    (skip + 1..messages.len())
+        .rev()
+        .find_map(|i| finish_try(&messages, i))
+        .unwrap_or(0)
+}
+
+/// The name of the tool whose call the message at `index` answers.
+fn answered_tool(messages: &[WireMessage], index: usize) -> Option<&str> {
+    let message = messages.get(index).filter(|m| m.role == "tool")?;
+    messages[..index]
+        .iter()
+        .rev()
+        .flat_map(|m| m.tool_calls.iter())
+        .find(|(id, _, _)| *id == message.tool_call_id)
+        .map(|(_, name, _)| name.as_str())
+}
+
+/// Whether the message at `index` tells the task of a skip.
+fn is_skip(messages: &[WireMessage], index: usize) -> bool {
+    let message = &messages[index];
+    if message.role == "user" {
+        return message.content.contains(SKIP_NOTE_LINE);
+    }
+    answered_tool(messages, index) == Some(vam_spec::outbox::ASK_USER_TOOL)
+        && serde_json::from_str::<Value>(&message.content)
+            .is_ok_and(|result| result.get("skipped") == Some(&Value::Bool(true)))
+}
+
+/// The number of missing steps named by the finish check at `index`, when that message is one:
+/// a user message after a text reply, or the result of `task_complete`.
+fn finish_try(messages: &[WireMessage], index: usize) -> Option<usize> {
+    let message = &messages[index];
+    let from_check =
+        message.role == "user" || answered_tool(messages, index) == Some("task_complete");
+    if !from_check || !message.content.starts_with(INCOMPLETE) {
+        return None;
+    }
+    let steps = message
+        .content
+        .lines()
+        .find_map(|line| line.strip_prefix(MISSING_LINE))?;
+    Some(steps.trim_end_matches('.').split(", ").count())
 }
 
 /// Whether the person skipped any question of this run.
@@ -70,6 +158,9 @@ fn decided_questions(store: &SqliteWorkflowStore, run_id: &str) -> Vec<(bool, St
 mod tests {
     use super::*;
     use serde_json::json;
+    use vam_storage::thread_log::{
+        kind, message_body, read_all_records, LogMessage, NewRecord, ThreadStore, TreeThreadStore,
+    };
 
     const RUN: &str = "urn:vam:run:local.vam.dev/acme/run-skips";
 
@@ -159,5 +250,73 @@ mod tests {
         // Another run's skips are not this run's.
         let store = store_with(&three);
         assert!(refusal(&store, "urn:vam:run:other", &json!({"question": "a"})).is_none());
+    }
+
+    /// A logged message of `run`: a role, text, the calls it makes and the call it answers.
+    fn logged(run: &str, role: &str, content: &str, call: &str, answers: &str) -> NewRecord {
+        let message = LogMessage::from_wire(&WireMessage {
+            role: role.into(),
+            content: content.into(),
+            tool_calls: match call.split_once(':') {
+                Some((id, name)) => vec![(id.into(), name.into(), "{}".into())],
+                None => Vec::new(),
+            },
+            tool_call_id: answers.into(),
+            images: Vec::new(),
+            tool_references: Vec::new(),
+        });
+        let mut record = NewRecord::new(kind::MESSAGE, "broker", message_body(&message, None));
+        record.run = run.into();
+        record
+    }
+
+    fn lacked(records: Vec<NewRecord>) -> usize {
+        let dir = tempfile::tempdir().expect("dir");
+        let tree = TreeThreadStore::new(dir.path());
+        tree.append("main", records).expect("append");
+        let (records, _) = read_all_records(&tree, "main").expect("read");
+        missing_at_last_try(&records, "run")
+    }
+
+    #[test]
+    fn the_last_try_since_this_runs_skip_is_read() {
+        const TRY: &str = "Playbook finish is incomplete. Do not end the task yet.\n\
+                           Missing required steps: a, b.";
+        let said = |run, content| logged(run, "user", content, "", "");
+        let asked = |run| logged(run, "assistant", "", "c1:ask_user", "");
+        let skipped = |run| logged(run, "tool", r#"{"skipped":true}"#, "", "c1");
+        assert_eq!(lacked(vec![asked("run"), skipped("run")]), 0);
+        assert_eq!(
+            lacked(vec![asked("run"), skipped("run"), said("run", TRY)]),
+            2
+        );
+        // The result of `task_complete` is a try too, and the last one counts.
+        assert_eq!(
+            lacked(vec![
+                asked("run"),
+                skipped("run"),
+                said("run", TRY),
+                logged("run", "assistant", "", "c2:task_complete", ""),
+                logged("run", "tool", &TRY.replace("a, b", "b"), "", "c2"),
+            ]),
+            1
+        );
+        // A try before the skip does not count, nor does anything of an earlier run.
+        assert_eq!(
+            lacked(vec![said("run", TRY), asked("run"), skipped("run")]),
+            0
+        );
+        assert_eq!(
+            lacked(vec![
+                asked("old"),
+                skipped("old"),
+                said("old", TRY),
+                said("run", TRY)
+            ]),
+            0
+        );
+        // A skip told only by a resume note counts, and a try is read past that note.
+        let note = "Gate 'approve' was decided.\nThe person skipped your question \"a\".";
+        assert_eq!(lacked(vec![said("run", note), said("run", TRY)]), 2);
     }
 }

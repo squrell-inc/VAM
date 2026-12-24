@@ -37,7 +37,6 @@ pub mod review;
 pub mod seccomp;
 pub mod skill_index;
 pub mod skills;
-mod skip_finish;
 pub mod telemetry;
 pub mod tool_examples;
 pub mod tool_search;
