@@ -258,6 +258,11 @@ pub enum Step {
     StreamExpect(crate::engine::stream::StreamExpect),
     /// `stream-close: { name }`: drops the connection.
     StreamClose(crate::engine::stream::StreamClose),
+    /// `voice-live: { as, signIn, status, seconds, send, end, messages, code }`: one live speech
+    /// connection.
+    VoiceLive(crate::engine::voice_live::VoiceLive),
+    /// `voice-live-end: { name, end, messages, code }`: ends a held one.
+    VoiceLiveEnd(crate::engine::voice_live::VoiceLiveEnd),
     /// `stop-broker: { broker }`: stops a broker process (default the schedule broker).
     StopBroker(crate::engine::schedule::BrokerStep),
     /// `start-broker: {}`: starts it again with the same dir and sockets.
@@ -622,6 +627,8 @@ impl<'de> Deserialize<'de> for Step {
             "stream-open" => Step::StreamOpen(val(v)?),
             "stream-expect" => Step::StreamExpect(val(v)?),
             "stream-close" => Step::StreamClose(val(v)?),
+            "voice-live" => Step::VoiceLive(val(v)?),
+            "voice-live-end" => Step::VoiceLiveEnd(val(v)?),
             "stop-broker" => Step::StopBroker(val(v)?),
             "start-broker" => Step::StartBroker(val(v)?),
             "notification-mark" => Step::NotificationMark(val(v)?),

@@ -307,6 +307,7 @@ features:
     proves:
       - an-admin-turns-voice-on-and-a-member-is-heard
       - an-eleventh-recording-in-a-minute-is-told-to-wait
+      - a-recording-is-taken-while-live
       - crates/vam-orchestrator/tests/voice_tests.rs
   - id: a-workspace-pins-its-agent-version
     area: "Agents and specs"

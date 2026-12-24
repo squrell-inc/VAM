@@ -1,0 +1,23 @@
+# Proves: VI-R400, VI-R408, VI-R409, VI-R412, VI-R413
+id: a-person-sees-words-while-speaking
+title: A person sees words while speaking
+description: >
+  An admin sets voice to live. A member opens the connection, gets `ready` with the longest length, sends two seconds of sound, sees words with an uncertain end, stops, and gets the whole text with its seconds.
+tags: [permissions]
+needs: process
+given:
+  - { piece: org-admin, as: operator }
+  - { piece: org-administrator, as: admin }
+  - { piece: org-member, as: member }
+when:
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/models/mock-voice, status: 200, body: { provider: mock, modelName: mock-voice, inputModalities: [audio], outputModalities: [text], unitPrices: [{ unit: audio_minute, micro: 6402 }], enabled: true } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/voice, status: 200, body: { enabled: true, hearModel: mock-voice, hearAs: live, recordModel: mock-voice }, fields: { hearAs: live, recordModel: mock-voice, ready: true, problem: "" } }
+  - voice-live: { as: member, seconds: 2, code: 1000, messages: [{ type: ready, maxSeconds: 300 }, { type: text, text: Please check the deploy, tail: " for ser" }, { type: done, text: Please check the deploy for Seraphs today., seconds: 2 }] }
+then:
+  - identity-request: { as: admin, credential: key, method: get, path: /v1/node/voice, status: 200, fields: { hearAs: live, last30Days.seconds: { matches: "^[1-9][0-9]*$" } } }
+guards:
+  - vam:crates/vam-orchestrator/src/api/voice_live.rs
+  - vam:crates/vam-orchestrator/src/voice_live.rs
+  - vam:crates/vam-inference/src/voice/live.rs
+status: pending
+expectFail: { step: when.2, class: product }

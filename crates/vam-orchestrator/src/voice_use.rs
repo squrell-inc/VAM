@@ -5,6 +5,7 @@ use rusqlite::{params, Connection};
 
 use crate::error::OrchestratorError;
 use crate::model_records::{ModelRow, UNIT_AUDIO_MINUTE};
+use crate::spaces::add_column_if_missing;
 use crate::workflow::SqliteWorkflowStore;
 
 /// Recordings a person may send in [`MINUTE_SECONDS`].
@@ -45,6 +46,12 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
         CREATE INDEX IF NOT EXISTS idx_voice_use_user_at ON voice_use(user_id, at);
         CREATE INDEX IF NOT EXISTS idx_voice_use_at ON voice_use(at);
         ",
+    )?;
+    add_column_if_missing(
+        connection,
+        "node_voice",
+        "record_model",
+        "record_model TEXT NOT NULL DEFAULT ''",
     )?;
     Ok(())
 }

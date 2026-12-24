@@ -1,0 +1,33 @@
+# Proves: VI-R407
+id: live-and-recordings-share-the-minute-limit
+title: Live and recordings share the minute limit
+description: >
+  A member makes five live calls and five recordings. An eleventh call of either kind in the same minute is refused, and the live one says how long to wait.
+tags: [permissions]
+needs: process
+given:
+  - { piece: org-admin, as: operator }
+  - { piece: org-administrator, as: admin }
+  - { piece: org-member, as: member }
+when:
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/models/mock-voice, status: 200, body: { provider: mock, modelName: mock-voice, inputModalities: [audio], outputModalities: [text], unitPrices: [{ unit: audio_minute, micro: 6402 }], enabled: true } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/voice, status: 200, body: { enabled: true, hearModel: mock-voice, hearAs: live, recordModel: mock-voice } }
+  - voice-live: { as: member, seconds: 1, code: 1000, messages: [{ type: done, seconds: 1 }] }
+  - voice-live: { as: member, seconds: 1, code: 1000, messages: [{ type: done, seconds: 1 }] }
+  - voice-live: { as: member, seconds: 1, code: 1000, messages: [{ type: done, seconds: 1 }] }
+  - voice-live: { as: member, seconds: 1, code: 1000, messages: [{ type: done, seconds: 1 }] }
+  - voice-live: { as: member, seconds: 1, code: 1000, messages: [{ type: done, seconds: 1 }] }
+  - identity-request: { as: member, credential: key, method: post, path: /v1/voice/transcribe, bodyFile: voice/one-second.wav, contentType: audio/wav, status: 200 }
+  - identity-request: { as: member, credential: key, method: post, path: /v1/voice/transcribe, bodyFile: voice/one-second.wav, contentType: audio/wav, status: 200 }
+  - identity-request: { as: member, credential: key, method: post, path: /v1/voice/transcribe, bodyFile: voice/one-second.wav, contentType: audio/wav, status: 200 }
+  - identity-request: { as: member, credential: key, method: post, path: /v1/voice/transcribe, bodyFile: voice/one-second.wav, contentType: audio/wav, status: 200 }
+  - identity-request: { as: member, credential: key, method: post, path: /v1/voice/transcribe, bodyFile: voice/one-second.wav, contentType: audio/wav, status: 200 }
+then:
+  - voice-live: { as: member, code: 1011, messages: [{ type: error, code: voice_minute_limit, message: You have made 10 recordings in the last minute. Try again in a moment., retryAfterSeconds: { matches: "^([1-9]|[1-5][0-9]|60)$" } }] }
+  - identity-request: { as: member, credential: key, method: post, path: /v1/voice/transcribe, bodyFile: voice/one-second.wav, contentType: audio/wav, status: 429, fields: { errorCode: voice_minute_limit } }
+guards:
+  - vam:crates/vam-orchestrator/src/api/voice_live.rs
+  - vam:crates/vam-orchestrator/src/voice_live.rs
+  - vam:crates/vam-orchestrator/src/voice_use.rs
+status: pending
+expectFail: { step: when.2, class: product }

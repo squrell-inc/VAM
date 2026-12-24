@@ -386,7 +386,7 @@ message NodeVoice {
   bool enabled = 1;
   // Record id of the model that hears; empty for none.
   string hear_model = 2;
-  // `recording`.
+  // `recording`, or `live`: words while the person speaks.
   string hear_as = 3;
   // Record id of the model that fixes the words; empty for no fixing.
   string fix_model = 4;
@@ -396,6 +396,8 @@ message NodeVoice {
   int32 max_seconds = 7;
   // Only for a caller who may change the setting.
   VoiceTotals last_30_days = 8;
+  // Record id of the model that takes recordings while `hear_as` is `live`; empty otherwise.
+  string record_model = 9;
 }
 
 // Voice calls that were answered.
@@ -413,6 +415,8 @@ message PutNodeVoiceRequest {
   // Required.
   string hear_as = 3;
   string fix_model = 4;
+  // Needed to turn `live` on. Saved as empty with any other `hear_as`.
+  string record_model = 5;
 }
 
 // The answer of `POST /v1/voice/transcribe`.
