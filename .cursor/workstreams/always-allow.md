@@ -203,7 +203,7 @@ Paths are under `crates/vam-orchestrator/src/` unless they say otherwise. Lines 
   are at hand in `register_hitl_suspend_inner`. `choice_workspace` wants the workspace's owner and
   agent to be the run's: confirm chat, job, hand-off and schedule runs all pass it.
 
-- [ ] **AA-1.12 Offer and press** (R1 to R8, R27 R28). The switch-on. Offer Always on clear plain asks
+- [x] **AA-1.12 Offer and press** (R1 to R8, R27 R28). The switch-on. Offer Always on clear plain asks
   (`session_targets.rs:436`, `:721`). Save choice, decision and `approvals.remember` in one transaction inside
   `decide_approval_with_surface`; today `api/decide.rs:133` and `:154` are two steps. "Always allow" makes no
   pass: the resumed call (`crates/vam-runtime/src/agent.rs:3536`) goes through because of the saved choice, so a
@@ -216,10 +216,16 @@ Paths are under `crates/vam-orchestrator/src/` unless they say otherwise. Lines 
   "once only" ones in `session_targets.rs` and `tests/api_tests.rs:1244`.
   `Decide: NOW — proof 3, cost 3, line security floor`
 
-- [ ] **AA-1.13 Turn the scenarios on** (all scenario proofs). The other 10 new ones go `active`; edit the two changed
+- [~] **AA-1.13 Turn the scenarios on** (all scenario proofs). The other 10 new ones go `active`; edit the two changed
   ones; retire the old one and drop its name from `e2e/docs-features.yaml:261,487`, `security/permissions.md`,
   `runtime/workflow.md` and `orchestrator/catalog.md`, so `vam-e2e check` stays green.
   `Decide: NOW — proof 3, cost 1, line launch proof`
+
+  Open: 8 of the 10 are `active`. Two hold a line that cannot pass as written and stay `pending`; each passed
+  with only that line changed in a temporary copy. `a-saved-choice-is-only-the-owners` when.2 reads
+  `approvals.0.requestId.urn`, but a listed approval holds its id at `approvals.0.claims.requestId.urn`.
+  `a-saved-choice-pauses-after-the-chat-reads-flagged-text` when.6 expects `two.txt` while the run waits on its
+  next card, before its files are committed. Spec R5, R6, R18, R19, R21, R22 and R27 wait for these two.
 
 - [ ] **AA-1.14 Docs and full check** (R26). `docs/src/content/docs/`: `security/permissions.md:7,59-61`,
   `runtime/workflow.md:15,116-117`, `orchestrator/catalog.md:6,40-41`, `orchestrator/member-agents.md:130`;
@@ -259,7 +265,7 @@ One after another, each on the lane tip. A wave that fails twice stops and comes
 | 2 | 1.5 1.6 | unit tests only | Sonnet 5.5 high: security boundary across runs | 90 min | 1 | L2 | [x] |
 | 3 | 1.7 1.8 1.9 | unit tests only | Sonnet 5.5 medium: adds a route and API field | 75 min | 2 | L3 | [x] |
 | 4 | 1.10 1.11 | unit tests only | Sonnet 5.5 high: security boundary | 110 min | 3 | L4 | [x] |
-| 5 | 1.12 1.13 | the other 10 new, 2 changed | Sonnet 5.5 high: security boundary, one-step save under races | 110 min | 4 | L5 | [ ] |
+| 5 | 1.12 1.13 | the other 10 new, 2 changed | Sonnet 5.5 high: security boundary, one-step save under races | 110 min | 4 | L5 | [~] two scenario lines, see AA-1.13 |
 | 6 | 1.14 | the stay-green list | Sonnet 5.5 low | 60 min | 5 | L6 | [ ] |
 
 **Why the lane is safe after every wave.** Until wave 5 every "Always" press on a released run still
@@ -575,3 +581,4 @@ Default in each case: build as written here; no spec edit unless the owner wants
 | 2026-12-24 | AA1 | W3: list, reset with audit record, receipt words; no scenario due, 1 checked green; 141 tests; spec review: no defect, 3 test gaps go to W4; 0 fix cycles; 16 min |
 | 2026-12-24 | AA1 | W4: a saved choice answers a plain ask, one-use pass, deny text, card reasons, W3 test gaps (a failing audit write cannot be forced in the ledger, so no test); nothing saves or offers yet; no scenario due, 8 checked green; 398 unit tests; six rules each shown to fail a test when removed |
 | 2026-12-24 | AA1 | W4: saved choices are read and used, one-use pass, card reasons; no scenario due, 8 checked green; 455 unit tests; review found 2 gaps (a paused chat honoured an old Allow once past a saved deny; run_step), both fixed; 1 fix cycle; 100 min |
+| 2026-12-24 | AA1 | W5: offer and press, the switch-on; 17 spec requirements newly met; 11 of the 13 wave scenarios green, 2 pending on a scenario line each, all 17 stay-green ones green; 425 unit tests; seven rules each shown to fail a test when removed; no CI |
