@@ -179,7 +179,7 @@ Rules: ids, files and fixtures hold no plan numbers. Build waves only remove `pe
 | Wave | Items | Turns green | Repo | Model | Budget | Depends on | CI: (none; local checks) | Status | PR |
 |---|---|---|---|---|---|---|---|---|---|
 | W0 | LS-1.0 | none (seven pending, red for the right reason) | VAM | Sonnet low | 75 min | none | A; B with the seven; C with `-p vam-inference -p vam-e2e` | [x] | #521 |
-| W1 | LS-1.1 to 1.4 | none (unit tests) | VAM | Sonnet **high**: secret boundary, exact equality under any cut | 120 min | W0 | A; B with the four guards; C with `-p vam-security -p vam-orchestrator` | [ ] | |
+| W1 | LS-1.1 to 1.4 | none (unit tests) | VAM | Sonnet **high**: secret boundary, exact equality under any cut | 120 min | W0 | A; B with the four guards; C with `-p vam-security -p vam-orchestrator` | [x] | #529 |
 | W2 | LS-1.5 to 1.8 | all seven | VAM | Sonnet **high**: decides whose text may be sent; ordering and concurrency | 120 min | W1 | A; B with the seven and the four guards; C with `-p vam-inference -p vam-orchestrator`; D | [ ] | |
 
 - **A** `cargo run -p vam-e2e -- check`
@@ -265,3 +265,4 @@ wave PRs stay drafts until #504; docs and SDK types in W2.
 - 2026-12-24: W0 merged (#521): seven scenarios red at `stream-text`, 0 green, 0 fix cycles; three review fixes (order scenario pieces, `absent` across a reset, a panic in a report).
 - 2026-12-24: LS-1.1 to 1.4 built, unit tests only; nothing is wired, so no requirement is met yet. Release build, 40
   secrets of 2 KB: prepared in about 90 to 150 ms, about 22 MB peak.
+- 2026-12-24: W1 merged (#529): unit tests only, 0 scenarios moved. The review found one gap in the JSON gate (a stray `{"` hid the calls after it from the gate); fixed with a JSON reader that starts over at the first impossible character.
