@@ -1,0 +1,47 @@
+id: an-approved-action-does-not-run-when-the-past-cannot-be-loaded
+title: An approved action does not run when the thread's past cannot be loaded
+tags: [chat, approval]
+needs: process
+description: >
+  The agent asks to write a file and waits. Loading the thread's past is made to fail and the person approves.
+  The run ends FAILED in plain words and the file is not written. Loading works again, and the next message
+  sees the earlier conversation.
+given:
+  - org-admin
+  - agent-with-guarded-write
+when:
+  - chat: { text: "e2e-step:first My word is teal-lantern" }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:write Write the note", thread: continue }
+  - expect: { approval: pending, tool: write_file }
+  - thread-context: { fail: true }
+  - approve: latest
+  - expect: { run: failed }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/runs?pageSize=1", status: 200, remember: { field: statuses.0.runId.urn, as: stopped } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/runs/{{stopped}}", status: 200, fields: { status.finalOutputs.error: "Could not load this conversation. Nothing was lost, please try again.", status.finalOutputs.reason: thread_context_unavailable } }
+  - expect: { event: vam.v1.thread.context_unavailable, fields: { error: { present: true } } }
+  - expect: { file: { path: note.txt, absent: true } }
+  - expect: { thread-records: { kind: rollback, absent: true } }
+  - expect: { thread-records: { kind: compaction, absent: true } }
+  - thread-context: { fail: false }
+then:
+  - chat: { text: "e2e-step:ask Which word did I give you?", thread: continue }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: assistant, contains: "You gave me teal-lantern" } }
+  - expect: { thread-records: { kind: rollback, absent: true } }
+guards:
+  - vam:crates/vam-orchestrator/src/api/mod.rs
+  - vam:crates/vam-orchestrator/src/thread_context.rs
+mock:
+  - when: { step: first }
+    reply: { text: noted }
+  - when: { step: write, stepStart: true }
+    reply: { toolCall: { name: write_file, args: { path: note.txt, content: e2e } } }
+  - when: { step: write }
+    reply: { text: write handled }
+  - when: { step: ask, anyContains: teal-lantern }
+    reply: { text: You gave me teal-lantern }
+  - when: { step: ask }
+    reply: { text: I see no earlier message }
+status: pending
+expectFail: { step: when.6, class: product }

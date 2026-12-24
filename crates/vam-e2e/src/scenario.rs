@@ -205,6 +205,10 @@ pub enum Step {
     RestartVamd(Reserved),
     /// `sleep: { secs }`: waits that long (1 to 60), for a timer on the node (an idle sweep).
     Sleep(Sleep),
+    /// `thread-context: { fail }`: while `true`, the node cannot stage a thread's past for a run
+    /// (a marker file in its state dir, read only by a `process-guest` build). The runner removes
+    /// it when the scenario ends.
+    ThreadContext(ThreadContext),
     /// `verify-receipt: { tamper, pack, file, trustedKeys }`: runs the built `vam` (`VAM_E2E_CLI`) offline over the
     /// latest run's receipt, or over its evidence pack with `pack: true`.
     VerifyReceipt(VerifyReceipt),
@@ -599,6 +603,7 @@ impl<'de> Deserialize<'de> for Step {
             "stop-session" => Step::StopSession(val(v)?),
             "restart-vamd" => Step::RestartVamd(val(v)?),
             "sleep" => Step::Sleep(val(v)?),
+            "thread-context" => Step::ThreadContext(val(v)?),
             "verify-receipt" => Step::VerifyReceipt(val(v)?),
             "send" => Step::Send(val(v)?),
             "stop" => Step::Stop(val(v)?),
@@ -1157,6 +1162,9 @@ pub struct ThreadRecordsExpect {
     /// `true`: `fields` select records (the ones that match are counted against `min`/`max`)
     /// instead of every selected record having to match them.
     pub any: Option<bool>,
+    /// `true`: no record matches (`kind`, `role`, `contains` and `fields` all select), read once
+    /// the run has ended. Takes no `min` or `max`.
+    pub absent: Option<bool>,
     /// Dotted paths into each record; exact, `contains`, `matches`, `present`, `absent`.
     #[serde(default)]
     pub fields: std::collections::BTreeMap<String, serde_yaml::Value>,
@@ -1312,6 +1320,12 @@ pub struct NodeScript {
 #[serde(deny_unknown_fields)]
 pub struct Sleep {
     pub secs: u64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ThreadContext {
+    pub fail: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1534,6 +1548,25 @@ mod harness_tests {
         assert!(
             serde_yaml::from_str::<Step>("expect: { thread-info: { fields: {}, x: 1 } }").is_err()
         );
+    }
+
+    #[test]
+    fn thread_context_and_absent_records_parse() {
+        let Step::ThreadContext(c) =
+            serde_yaml::from_str::<Step>("thread-context: { fail: true }").unwrap()
+        else {
+            panic!("a thread-context step")
+        };
+        assert!(c.fail);
+        assert!(serde_yaml::from_str::<Step>("thread-context: {}").is_err());
+        assert!(serde_yaml::from_str::<Step>("thread-context: { fail: true, x: 1 }").is_err());
+        let Step::Expect(e) = serde_yaml::from_str::<Step>(
+            "expect: { thread-records: { kind: rollback, absent: true } }",
+        )
+        .unwrap() else {
+            panic!("an expect")
+        };
+        assert_eq!(e.thread_records.and_then(|t| t.absent), Some(true));
     }
 
     #[test]

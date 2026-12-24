@@ -3858,6 +3858,11 @@ fn stage_context(
     session_id: &str,
     built: &crate::thread_context::BuiltContext,
 ) -> Result<(), String> {
+    // Test seam (runner step `thread-context`): staging fails while the marker is there.
+    #[cfg(feature = "process-guest")]
+    if drive9_root().join(".e2e-fail-thread-context").exists() {
+        return Err("test-only thread context load failure".to_string());
+    }
     crate::thread_context::write_context(layout, session_id, built)
         .map_err(|e| e.to_string())
         .and_then(|_| {

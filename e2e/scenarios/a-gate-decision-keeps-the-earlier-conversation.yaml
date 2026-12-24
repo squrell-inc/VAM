@@ -14,10 +14,19 @@ when:
   - expect: { run: succeeded }
 then:
   - expect: { thread-records: { kind: message, view: context, contains: prepared-before-the-gate, min: 1, fields: { kind: message } } }
+  - expect: { thread-records: { kind: rollback, absent: true } }
+  - chat: { text: "e2e-step:after What did you do before the gate?", thread: continue }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: assistant, contains: "I remember the step before the gate" } }
+  - expect: { thread-records: { kind: rollback, absent: true } }
 guards:
   - vam:crates/vam-orchestrator/src/api/mod.rs
   - vam:crates/vam-runtime/src/agent.rs
 mock:
+  - when: { step: after, anyContains: prepared-before-the-gate }
+    reply: { text: I remember the step before the gate }
+  - when: { step: after }
+    reply: { text: I see no step before the gate }
   - when: { step: run, lastRole: user, contains: "was decided with outcome" }
     reply: { toolCall: { name: step_complete, args: { step_id: finish, outcome: done } } }
   - when: { step: run, lastRole: user, contains: "Missing required steps: finish" }

@@ -1,0 +1,42 @@
+id: a-run-stops-when-its-past-cannot-be-loaded
+title: A run stops before it starts when the thread's past cannot be loaded, and hides nothing
+tags: [chat]
+needs: process
+description: >
+  A person chats. Loading the thread's past is made to fail. The next message ends FAILED in plain words, with no
+  model request and nothing hidden. Loading works again, the same message succeeds and sees the first one.
+given:
+  - org-admin
+  - agent-plain
+when:
+  - chat: { text: "e2e-step:first My word is teal-lantern" }
+  - expect: { run: succeeded }
+  - thread-context: { fail: true }
+  - chat: { text: "e2e-step:ask Which word did I give you?", thread: continue }
+  - expect: { run: failed }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/runs?pageSize=1", status: 200, remember: { field: statuses.0.runId.urn, as: stopped } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/runs/{{stopped}}", status: 200, fields: { status.finalOutputs.error: "Could not load this conversation. Nothing was lost, please try again.", status.finalOutputs.reason: thread_context_unavailable } }
+  - expect: { event: vam.v1.thread.context_unavailable, fields: { error: { present: true } } }
+  - expect: { event: inference.completed, absent: true }
+  - expect: { thread-records: { kind: task_start, min: 1, max: 1, fields: { kind: task_start } } }
+  - expect: { thread-records: { kind: message, contains: "Which word did I give you?", absent: true } }
+  - expect: { thread-records: { kind: rollback, absent: true } }
+  - expect: { thread-records: { kind: compaction, absent: true } }
+  - thread-context: { fail: false }
+then:
+  - chat: { text: "e2e-step:ask Which word did I give you?", thread: continue }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: assistant, contains: "You gave me teal-lantern" } }
+  - expect: { thread-records: { kind: rollback, absent: true } }
+guards:
+  - vam:crates/vam-orchestrator/src/api/mod.rs
+  - vam:crates/vam-orchestrator/src/thread_context.rs
+mock:
+  - when: { step: first }
+    reply: { text: noted }
+  - when: { step: ask, anyContains: teal-lantern }
+    reply: { text: You gave me teal-lantern }
+  - when: { step: ask }
+    reply: { text: I see no earlier message }
+status: pending
+expectFail: { step: when.4, class: product }
