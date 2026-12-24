@@ -191,7 +191,7 @@ Status: met
 - Files: `e2e/public/bfcl_bridge.py` and its tests, `crates/vam-e2e/src/bench_slice.rs`, `crates/vam-e2e/src/bench.rs`,
   `crates/vam-e2e/src/bench_card.rs`, `crates/vam-e2e/src/steer.rs` (its stop helper), `crates/vam-inference/src/catalog.rs`,
   `.github/workflows/bench.yml`, `scripts/ci/check-bench-inputs.sh`, `scripts/ci/bench-meta.sh`,
-  `scripts/ci/bench-key.sh` (new), `bench/prices.json` (new), `scripts/ci/test-bench-inputs.sh`, `bench/baselines/README.md`,
+  `scripts/ci/bench-key.sh` (new), `scripts/ci/bench-key-scan.sh` (new), `bench/prices.json` (new), `scripts/ci/test-bench-inputs.sh`, `bench/baselines/README.md`,
   `e2e/README.md`.
 - The GitHub `a && b || c` form falls through to `c` when `b` is an empty secret. For BB-R68 that would
   send pass runs to the paid key.
@@ -236,3 +236,4 @@ Status: met
 | 2026-12-24 | BB-R72 | A | build | - | Tokens are the case line's own, from the runs' `inference.completed` events (what a receipt sums up), since a parked run has no receipt. A called model that reports no tokens has an unknown cost, which stops a capped run. |
 | 2026-12-24 | BB-R67 | A | build | - | A provider-only preference picks the provider's first model by name, for every provider (it was the map's random order). Other benches refuse an entry with no price, as they refused an unlisted model. |
 | 2026-12-24 | BB-R70, BB-R71 | A | build | - | bench.yml fails a mock slice run without the repeat or the question. A card from a log without the new fields says its pass rate counts all calls. |
+| 2026-12-24 | BB-R68 | A | build | - | The bench step also searches all its output for the exact key it used, on every way it can end, so the key grep covers a key of any shape. Without a clean scan the output is dropped and the job fails. Script test: a made-up key with neither known prefix. |

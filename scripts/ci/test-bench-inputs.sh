@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests check-bench-inputs.sh (BB-R40, BB-R69), bench-key.sh (BB-R68) and bench-meta.sh (BB-R41, BB-R71). Offline. Run by rust.yml's checks job.
+# Tests check-bench-inputs.sh (BB-R40, BB-R69), bench-key.sh and bench-key-scan.sh (BB-R68) and bench-meta.sh (BB-R41, BB-R71). Offline. Run by rust.yml's checks job.
 set -uo pipefail
 ci="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 pass=0 fail=0
@@ -44,6 +44,22 @@ n="$(grep -oE 'secrets(\.|\[)[^ }]*' "$wf" | sort -u)"
 [ "$n" = 'secrets[steps.key.outputs.secret]' ] && ok "bench.yml reads only the chosen secret" || bad "bench.yml reads: $n"
 
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
+
+# bench-key-scan.sh: finds the exact key whatever its shape, and prints file names only.
+fake='made.up+KEY/with[no]known*prefix'
+mkdir -p "$tmp/clean/sub" "$tmp/leak/sub"
+echo "a clean line" > "$tmp/clean/sub/a.log"
+echo "{\"auth\":\"Bearer $fake\"}" > "$tmp/leak/sub/node.log"
+scan() { out="$(printf '%s\n' "$1" | "$ci/bench-key-scan.sh" "${@:2}" 2>&1)"; rc=$?; }
+grep -qEf "$ci/key-pattern.txt" "$tmp/leak/sub/node.log" && bad "made-up key has a known shape" || ok "made-up key has no known shape"
+scan "$fake" "$tmp/clean"; [ "$rc" = 0 ] && ok "key scan clean" || bad "key scan clean -> $rc ($out)"
+scan "$fake" "$tmp/clean" "$tmp/leak"; [ "$rc" = 1 ] && ok "key scan match fails" || bad "key scan match -> $rc"
+case "$out" in *"$fake"*) bad "key scan printed the key" ;; *node.log*) ok "key scan names the file only" ;; *) bad "key scan names no file" ;; esac
+scan "" "$tmp/clean"; [ "$rc" = 1 ] && ok "key scan refuses an empty key" || bad "key scan empty key -> $rc"
+scan "$fake" "$tmp/absent"; [ "$rc" = 1 ] && ok "key scan fails on a missing folder" || bad "key scan missing folder -> $rc"
+grep -qF '"$VERCEL_AI_GATEWAY_KEY" | sudo scripts/ci/bench-key-scan.sh "$OUT" "$RUNNER_TEMP/vmlogs" || exit 1; echo "KEY_SCAN=clean"' "$wf" \
+  && grep -qF '[ "${KEY_SCAN:-}" = clean ] || exact=no' "$wf" && ok "bench.yml needs a clean key scan" || bad "bench.yml does not need the key scan"
+
 printf 'bfclVersion: "2026.3.23"\nseed: 1\nsliceVersion: bfcl-2026.3.23-s1\n' > "$tmp/slice.yaml"
 line="$(SLICE_FILE="$tmp/slice.yaml" SHA=abc REF=refs/heads/main RUN_ID=7 RUN_ATTEMPT=2 JOB_URL=https://x/job/9 \
   MODEL=anthropic/claude-haiku-5.5 PROFILE=base BENCH_KEY=credits MAX_USD=0.10 CASES=3 IS_MOCK=false \

@@ -287,6 +287,9 @@ jobs:
             sudo env "PATH=$PATH" "${VENV[@]}" VAM_E2E_SKIP_BUILD=1 VAM_E2E_VAMD="$VAMD_BIN" VAM_E2E_TEST_BROKER="$(dirname "$VAMD_BIN")/hsp-echo-broker" VAM_E2E_CLI="$(dirname "$VAMD_BIN")/vam" \
               scripts/e2e/run.sh "${args[@]}" --mock 2>&1 | tee "$RUNNER_TEMP/vmlogs/bench.log" || rc=${PIPESTATUS[0]}
           else
+            # However this step ends, search the output for this exact key (on stdin; as root, who owns the
+            # files). Only a clean scan sets KEY_SCAN, and the Key grep step drops the output without it.
+            trap 'printf "%s" "$VERCEL_AI_GATEWAY_KEY" | sudo scripts/ci/bench-key-scan.sh "$OUT" "$RUNNER_TEMP/vmlogs" || exit 1; echo "KEY_SCAN=clean" >> "$GITHUB_ENV"' EXIT
             # A throwaway vault: fresh master key for this job, masked, never written to a file.
             MASTER=$(openssl rand -hex 32)
             echo "::add-mask::$MASTER"
@@ -334,8 +337,11 @@ jobs:
           [ "${#dirs[@]}" -gt 0 ] || { echo "key grep: nothing to scan"; exit 0; }
           rc=0
           grep -rlEI -f scripts/ci/key-pattern.txt "${dirs[@]}" || rc=$?
-          if [ "$rc" != 1 ]; then
-            if [ "$rc" = 0 ]; then echo "::error::a key-shaped string is in the bench output; not uploading"
+          # A real run also needs the Bench step's scan for the exact key to have passed.
+          exact=ok; [ "$IS_MOCK" = "true" ] || [ "${KEY_SCAN:-}" = clean ] || exact=no
+          if [ "$rc" != 1 ] || [ "$exact" != ok ]; then
+            if [ "$exact" != ok ]; then echo "::error::the exact key scan did not pass; not uploading"
+            elif [ "$rc" = 0 ]; then echo "::error::a key-shaped string is in the bench output; not uploading"
             else echo "::error::the key scan failed (grep exit $rc); not uploading"; fi
             rm -rf "$RUNNER_TEMP/bench" "$RUNNER_TEMP/vmlogs"
             exit 1
