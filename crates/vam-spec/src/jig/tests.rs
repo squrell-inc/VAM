@@ -332,6 +332,95 @@ fn question_data_and_result_rules() {
     assert!(check_result("vam.question", &offered, &json!({})).is_err());
 }
 
+/// The cases the app's checker runs too (its `parity.json` takes them as is).
+const QUESTION_PARITY: &str = include_str!("fixtures/question_parity.json");
+
+/// Run the parity cases of one call; returns their names.
+fn run_question_parity(call: &str) -> Vec<String> {
+    let file: Value = serde_json::from_str(QUESTION_PARITY).unwrap();
+    let mut ran = Vec::new();
+    for case in file["cases"].as_array().unwrap() {
+        if case["call"] != call {
+            continue;
+        }
+        let name = case["name"].as_str().unwrap();
+        let jig = case["jig"].as_str().unwrap();
+        let got = match call {
+            "check_data" => check_data(jig, &case["data"]),
+            _ => check_result(jig, &case["data"], &case["result"]),
+        };
+        let mut got: Vec<String> = kinds(got)
+            .into_iter()
+            .map(|(path, kind)| format!("{path} {kind:?}"))
+            .collect();
+        let mut want: Vec<String> = case["expect"]["errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| format!("{} {}", e[0].as_str().unwrap(), e[1].as_str().unwrap()))
+            .collect();
+        got.sort();
+        want.sort();
+        assert_eq!(got, want, "{name}");
+        ran.push(name.to_string());
+    }
+    ran
+}
+
+#[test]
+fn question_data_takes_the_new_fields() {
+    let data = json!({
+        "question": "What should I do with the old report?",
+        "context": "Two teams still link to it.",
+        "points": ["Last changed in March."],
+        "options": [
+            {"label": "Rewrite it", "detail": "I replace the text.", "good": "Links work", "bad": "Old text goes"},
+            {"label": "Keep it", "detail": "I leave it."}
+        ],
+        "recommended": "Keep it",
+        "recommendedReason": "Nothing is lost."
+    });
+    assert_eq!(check_data("vam.question", &data), Ok(()));
+    let ran = run_question_parity("check_data");
+    assert!(ran
+        .iter()
+        .any(|n| n == "question new fields at their limits"));
+}
+
+#[test]
+fn question_data_rules() {
+    let ran = run_question_parity("check_data");
+    for rule in [
+        "choices and options",
+        "same label but for case and outer spaces",
+        "recommends an option it does not have",
+        "recommended without a reason",
+        "reason without recommended",
+        "blank context",
+        "option label too long",
+    ] {
+        assert!(ran.contains(&format!("question {rule}")), "{rule}");
+    }
+    let data = json!({"question": "q", "recommended": "a", "recommendedReason": "b"});
+    let errs = check_data("vam.question", &data).unwrap_err();
+    assert_eq!(errs[0].path, "/recommended");
+    assert_eq!(text_key(" \u{feff}\u{c9}t\u{c9}\u{85}"), "\u{e9}t\u{e9}");
+    assert!(is_blank("") && is_blank("\u{85}\u{feff}") && !is_blank("\u{200b}"));
+}
+
+#[test]
+fn options_take_a_label_or_own_words() {
+    let ran = run_question_parity("check_result");
+    for case in [
+        "option label answer",
+        "own words answer",
+        "own words too long",
+        "blank answer to options",
+    ] {
+        assert!(ran.contains(&format!("question {case}")), "{case}");
+    }
+}
+
 #[test]
 fn approve_result() {
     assert!(check_result(

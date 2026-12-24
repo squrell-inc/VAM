@@ -367,7 +367,7 @@ pub fn agents_facts(events: &[crate::error::OutboxEvent], facts: &mut crate::rec
 /// up), else the workspace's committed head. `None` for a run with no session or thread; a read
 /// of the committed head that fails is an error. Shared by the receipt (MC-R13) and run recall
 /// (RC-R6).
-fn run_thread_records(
+pub(crate) fn run_thread_records(
     store: &SqliteWorkflowStore,
     run_id: &str,
 ) -> Result<Option<Vec<Record>>, OrchestratorError> {

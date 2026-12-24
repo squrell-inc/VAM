@@ -146,13 +146,13 @@ pub enum RunCmd {
         #[arg(long)]
         idempotency_key: Option<String>,
     },
-    /// Answer a question the agent asked (`--json`), or decline it (`--decline`).
+    /// Answer a question the agent asked (`--json`), or skip it (`--decline`).
     Answer {
         approval: String,
         /// The answer, a JSON object matching the question's schema.
         #[arg(long, conflicts_with = "decline")]
         json: Option<String>,
-        /// Decline to answer; the task is told the question was declined.
+        /// Skip the question; the task carries on without an answer.
         #[arg(long)]
         decline: bool,
         /// Reuse this idempotency key (default: mint a fresh key).

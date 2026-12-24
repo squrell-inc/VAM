@@ -31,6 +31,7 @@ use crate::error::OrchestratorError;
 use crate::mcp_registry::{
     mcp_tool_side_effect, mcp_tool_source_rule, plan_mcp_tools, McpConnection,
 };
+use crate::saved_choices::ListedChoice;
 use crate::secrets::SecretScope;
 use crate::security::{
     capability_policy_urn, compose_policy, derive_hitl_overlay, monitored_tools_from_agent,
@@ -63,6 +64,8 @@ pub struct EffectivePermissions {
     pub internet: Option<EffectiveInternet>,
     /// Web search and fetch (AR-1.7): on or off for this agent.
     pub web: EffectiveWeb,
+    /// The caller's own saved choices for this agent, whatever the version shown holds.
+    pub saved_choices: Vec<ListedChoice>,
 }
 
 /// `permissions.web` as the session would see it.
@@ -191,6 +194,7 @@ pub fn effective_permissions(
         )
     };
     let web = effective_web(store, &loaded.spec, legacy);
+    let saved_choices = store.list_saved_choices(caller_user_id, urn)?;
     Ok(EffectivePermissions {
         urn: urn.to_string(),
         version: loaded.version_label,
@@ -198,6 +202,7 @@ pub fn effective_permissions(
         tools,
         internet,
         web,
+        saved_choices,
     })
 }
 

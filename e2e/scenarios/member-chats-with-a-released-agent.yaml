@@ -1,5 +1,5 @@
 id: member-chats-with-a-released-agent
-title: A member's chat on a released agent replies, runs an allowed tool, and gets Allow once only on a guarded one
+title: A member's chat on a released agent replies, runs an allowed tool, and is asked, with Always offered, on a guarded one
 tags: [members, chat, approval]
 needs: process
 given:
@@ -8,7 +8,7 @@ given:
   - agent-with-guarded-write-and-delete
 when:
   - chat: { text: "e2e-step:mw Write note", as: member }
-  - expect: { approval: pending, tool: write_file, fields: { lockedReason: { contains: "once only" } } }
+  - expect: { approval: pending, tool: write_file, fields: { alwaysOffered: true, lockedReason: { absent: true } } }
   - approve: latest
   - expect: { run: succeeded }
   - expect: { file: { path: note.txt, present: true } }

@@ -176,7 +176,7 @@ fn summary(s: &StoredApproval) -> serde_json::Value {
     })
 }
 
-fn record_of(s: &StoredApproval) -> ApprovalRecord {
+pub(crate) fn record_of(s: &StoredApproval) -> ApprovalRecord {
     ApprovalRecord {
         request_id: s.request_id.clone(),
         run_id: s.run_id.clone(),
@@ -233,7 +233,7 @@ fn describe(store: &SqliteWorkflowStore, s: &StoredApproval) -> String {
                 "The user answered {question}: {}",
                 s.amended_args_json.as_deref().unwrap_or("{}")
             ),
-            _ => format!("The user turned down {question}."),
+            _ => format!("The person skipped {question}."),
         };
     }
     match decision {
@@ -253,9 +253,11 @@ fn describe(store: &SqliteWorkflowStore, s: &StoredApproval) -> String {
 /// question, or at the end of the resume note it already has.
 fn attach_note(inputs: &mut prost_types::Struct, primary: &StoredApproval, note: &str) {
     use prost_types::value::Kind;
-    let key = if crate::hitl::is_answer_kind(&primary.kind)
-        && primary.decision.as_deref() == Some("SUBMITTED")
-    {
+    let skipped = primary.kind == crate::hitl::APPROVAL_KIND_QUESTION
+        && primary.decision.as_deref() == Some("REJECTED");
+    let answered = crate::hitl::is_answer_kind(&primary.kind)
+        && primary.decision.as_deref() == Some("SUBMITTED");
+    let key = if answered || skipped {
         "hitl_decisions_note"
     } else if primary.decision.as_deref() == Some("REJECTED")
         && primary.kind != crate::hitl::APPROVAL_KIND_GATE
@@ -285,6 +287,77 @@ mod tests {
     use vam_spec::v1::ResourceId;
 
     const RUN: &str = "urn:vam:run:local.vam.dev/acme/run-late-decision";
+
+    /// A run parked on a gate and a question, both decided: the gate submitted, the question
+    /// skipped.
+    fn skip_and_gate() -> Arc<SqliteWorkflowStore> {
+        let store = Arc::new(SqliteWorkflowStore::in_memory().expect("store"));
+        store
+            .create_run(&ResourceId {
+                urn: RUN.to_string(),
+            })
+            .expect("run");
+        let connection = store.connection.lock().expect("connection");
+        for (id, kind, tool, decision) in [
+            ("g-1", "gate", "", "SUBMITTED"),
+            ("q-1", "question", "ask_user", "REJECTED"),
+        ] {
+            connection
+                .execute(
+                    "INSERT INTO approvals (
+                        request_id, run_id, step_id, attempt_id, checkpoint_digest,
+                        continuation_generation, decision, published, kind, tool_name,
+                        approval_message, requested_args_json, rejection_reason, session_id,
+                        owner_user_id, approver_user_id, decided_at, created_at
+                     ) VALUES (?1, ?2, 'approve', 'attempt', 'digest', 1, ?5, 1, ?3, ?4,
+                        'Delete it?', '{\"jig\":\"vam.question\",\"data\":{\"question\":\"Delete it?\"}}',
+                        'the user declined to answer', 'sess', 'local', 'local', 100, 100)",
+                    params![id, RUN, kind, tool, decision],
+                )
+                .expect("insert");
+        }
+        drop(connection);
+        store
+    }
+
+    #[tokio::test]
+    async fn a_skip_and_a_gate_are_one_resume() {
+        for owner in ["g-1", "q-1"] {
+            let store = skip_and_gate();
+            let record = record_of(&store.get_approval(owner).expect("owner"));
+            let own = crate::api::resume_inputs_for(
+                &store,
+                &store.get_approval(owner).expect("owner"),
+                &record,
+            )
+            .expect("own inputs");
+            let inputs = compose_resume_inputs(&store, &record, own.clone()).await;
+            let inputs = vam_spec::harness::struct_to_json(&inputs);
+            assert_eq!(inputs["approved_tool"], "ask_user", "{owner}");
+            assert_eq!(inputs["hitl_answer"]["skipped"], true, "{owner}");
+            let note = inputs["hitl_decisions_note"].as_str().expect("note");
+            assert!(
+                note.contains("Gate 'approve' was decided"),
+                "{owner}: {note}"
+            );
+            let text = inputs.to_string().to_lowercase();
+            assert!(inputs.get("hitl_denied_note").is_none(), "{owner}: {text}");
+            assert!(
+                !note.contains("turned down") && !note.contains("denied"),
+                "{owner}: {note}"
+            );
+            // Nothing is left for a second resume.
+            assert_eq!(
+                compose_resume_inputs(&store, &record, own.clone()).await,
+                own
+            );
+        }
+
+        // A skip that lands after the resume read its decisions is told at the next one.
+        let store = skip_and_gate();
+        let line = describe(&store, &store.get_approval("q-1").expect("question"));
+        assert_eq!(line, "The person skipped your question \"Delete it?\".");
+    }
 
     /// A decision that lands after the resume read its decisions starts nothing; when the
     /// resumed task ends, the decision is marked late, the run's events say so, and the next

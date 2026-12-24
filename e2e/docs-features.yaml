@@ -258,7 +258,6 @@ features:
     arch: [orchestrator/catalog]
     proves:
       - crates/vam-orchestrator/tests/api_tests.rs
-      - released-agent-approvals-are-once-only
   - id: urn-origin-and-reserved-domains
     area: "Agents and specs"
     surface: "config VAMD_REGISTRY_DOMAIN, VAMD_MARKETPLACE_DOMAIN"
@@ -489,13 +488,14 @@ features:
     arch: [security/permissions]
     proves:
       - always-allow-and-always-deny-are-remembered
-  - id: a-released-agent-s-approvals-are-once
+  - id: a-released-agent-s-saved-choice
     area: "Approvals"
     surface: "behaviour"
     dev: []
     arch: [security/permissions]
     proves:
-      - released-agent-approvals-are-once-only
+      - always-allow-on-a-released-agent-stops-the-asking
+      - always-deny-on-a-released-agent-blocks-later-calls
   - id: parked-approvals-survive-a-restart-long-threads
     area: "Approvals"
     surface: "behaviour"

@@ -354,6 +354,16 @@ pub(crate) fn erase_space_rows(
     crate::gap_notes::delete_rows_of_space(conn, space_id)?;
     // The task boards of the Space's threads (TB-R14).
     crate::task_board::delete_rows_of_space(conn, space_id)?;
+    // The saved tool choices and the chat pauses. Run and grant marks stay: ids and a cause,
+    // which other runs may lead back to.
+    conn.execute(
+        "DELETE FROM tool_choices WHERE space_id = ?1",
+        params![space_id],
+    )?;
+    conn.execute(
+        "DELETE FROM paused_marks WHERE kind = 'chat' AND key1 = ?1",
+        params![space_id],
+    )?;
     conn.execute(
         "UPDATE runs SET spec_json = NULL, result_json = NULL WHERE space_id = ?1",
         params![space_id],
@@ -500,5 +510,42 @@ mod tests {
         assert_eq!(count("page_reads", &ids[0]), 0);
         assert_eq!(count("page_audience_users", &ids[1]), 1);
         assert_eq!(count("page_reads", &ids[1]), 1);
+    }
+
+    #[test]
+    fn erasing_a_space_deletes_its_choices() {
+        use crate::whose_words::testing::Chat;
+        use crate::whose_words::{check_session, note_flagged};
+
+        let gone = Chat::new();
+        let kept = gone.elsewhere();
+        for (chat, run, session) in [(&gone, "run-1", "sess-1"), (&kept, "run-2", "sess-2")] {
+            chat.clear_run(run, session);
+            note_flagged(&chat.store, session, run);
+            chat.sql(
+                "INSERT INTO tool_choices \
+                 (choice_id, space_id, target, decision, created_at, approval_id) \
+                 VALUES (?1, ?1, 'builtin:write_file', 'allow', 0, 'a')",
+                [&chat.space],
+            );
+        }
+        let conn = gone.store.connection.lock().unwrap();
+        erase_space_rows(&conn, &gone.space).unwrap();
+        let count =
+            |sql: &str, key: &str| -> i64 { conn.query_row(sql, [key], |row| row.get(0)).unwrap() };
+        let choices = "SELECT COUNT(*) FROM tool_choices WHERE space_id = ?1";
+        let chats = "SELECT COUNT(*) FROM paused_marks WHERE kind = 'chat' AND key1 = ?1";
+        let runs = "SELECT COUNT(*) FROM paused_marks WHERE kind = 'run' AND key1 = ?1";
+        assert_eq!(count(choices, &gone.space), 0);
+        assert_eq!(count(chats, &gone.space), 0);
+        assert_eq!(count(choices, &kept.space), 1);
+        assert_eq!(count(chats, &kept.space), 1);
+        // Other runs may lead back to a run's mark.
+        assert_eq!(count(runs, "run-1"), 1);
+        drop(conn);
+        assert!(!matches!(
+            check_session(&gone.store, "sess-1"),
+            crate::whose_words::Verdict::Clear(_)
+        ));
     }
 }

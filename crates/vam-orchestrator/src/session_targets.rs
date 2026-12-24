@@ -735,10 +735,11 @@ impl SqliteWorkflowStore {
             ));
         }
         let session = crate::policy_legacy::load_session_agent(self, &approval.session_id, None)?;
+        // A released run keeps its choice for the workspace (`saved_choices`), never in a draft.
         if !session.draft_run {
             return Err(remember_conflict(
-                "approvals on a released version are once only. Choose Allow once, or \
-                 change the rule on the agent's draft and release it.",
+                "this approval is not from a draft run, so no rule is written into a draft. \
+                 Choose Allow once.",
             ));
         }
         let session_owner = self.session_owner_user_id(&approval.session_id)?;
@@ -1727,7 +1728,7 @@ mod tests {
     }
 
     #[test]
-    fn released_version_is_once_only_and_saves_nothing() {
+    fn a_released_version_writes_no_draft_rule() {
         let store = remember_store(false, false);
         let before = draft_rules(&store);
         let message = conflict_text(store.plan_remember(
@@ -1735,8 +1736,7 @@ mod tests {
             LOCAL_USER_ID,
             ScopeRule::Allow,
         ));
-        assert!(message.contains("released version"), "{message}");
-        assert!(message.contains("once only"), "{message}");
+        assert!(message.contains("not from a draft run"), "{message}");
         assert_eq!(draft_rules(&store), before);
     }
 

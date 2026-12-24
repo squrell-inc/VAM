@@ -1,4 +1,5 @@
 use crate::error::OrchestratorError;
+use crate::saved_choices::Decision;
 use crate::trajectory::{
     emit_policy_decided, emit_skill_loaded, emit_tool_invoked, extract_skill_id,
     extract_workspace_path,
@@ -863,6 +864,7 @@ impl SessionSecurityContext {
         guard_reason: Option<&str>,
         args_digest: &str,
         constraint_rule: Option<String>,
+        used: Option<Decision>,
     ) {
         let (disposition, approval_request_id) = match outcome {
             DecisionOutcome::Allow { .. } => ("allowed", None),
@@ -881,30 +883,39 @@ impl SessionSecurityContext {
                 without.context.hitl_approved = None;
                 matches!(self.pdp.evaluate(&without), DecisionOutcome::Deny { .. })
             };
-        self.record_decision_row(
-            store,
-            crate::run_facts::NewRunDecision {
-                session_id: self.session_id.clone(),
-                tool_name: catalog_entry.tool_name.clone(),
-                target: target_row
-                    .map(|row| row.target.clone())
-                    .unwrap_or_else(|| catalog_entry.tool_name.clone()),
-                side_effect: catalog_entry.side_effect as i64,
-                disposition,
-                decided_by,
-                deciding_scope,
-                deciding_rule,
-                args_digest: args_digest.to_string(),
-                approval_request_id,
-                via_grant,
-                // Only a call that went through names the guard it passed.
-                constraint_rule: if outcome.is_allowed() {
-                    constraint_rule
-                } else {
-                    None
-                },
+        let mut row = crate::run_facts::NewRunDecision {
+            session_id: self.session_id.clone(),
+            tool_name: catalog_entry.tool_name.clone(),
+            target: target_row
+                .map(|row| row.target.clone())
+                .unwrap_or_else(|| catalog_entry.tool_name.clone()),
+            side_effect: catalog_entry.side_effect as i64,
+            disposition,
+            decided_by,
+            deciding_scope,
+            deciding_rule,
+            args_digest: args_digest.to_string(),
+            approval_request_id,
+            via_grant,
+            // Only a call that went through names the guard it passed.
+            constraint_rule: if outcome.is_allowed() {
+                constraint_rule
+            } else {
+                None
             },
-        );
+        };
+        // A saved choice is named only when its answer is what came out: a later gate or check
+        // that parked or refused the call is what decided it.
+        if let Some(choice) = used {
+            let stands = match choice {
+                Decision::Allow => outcome.is_allowed(),
+                Decision::Deny => outcome.is_denied(),
+            };
+            if stands {
+                choice.record_on(&mut row);
+            }
+        }
+        self.record_decision_row(store, row);
     }
 
     /// Stores a decision on the run bound to this session. Evidence only: the
@@ -1506,10 +1517,6 @@ impl SessionSecurityContext {
         });
         eval_context.lifecycle_generation = request.lease.as_ref().map(|l| l.lifecycle_generation);
 
-        if self.store_has_grant(store, &tool_name, &computed_digest) {
-            eval_context.hitl_approved = Some(true);
-        }
-
         // PB-2.2 / PB-2.3: step rows are Cedar context.
         // Guards stay outside Cedar and are applied after the decision below.
         // `args_within` is part of that deny-only pass, after `allowed_when`.
@@ -1626,7 +1633,7 @@ impl SessionSecurityContext {
             .map(|row| vec![row.entity()])
             .unwrap_or_default();
 
-        let eval_request = EvaluationRequest {
+        let mut eval_request = EvaluationRequest {
             principal: format!("Agent::\"{}\"", self.agent_urn),
             action: "Action::\"ExecuteTool\"".to_string(),
             resource: format!("Tool::\"{}\"", tool_name),
@@ -1634,10 +1641,68 @@ impl SessionSecurityContext {
             entities,
         };
 
+        // The waiting call's own answer, and whether a saved choice may answer the ask. A saved
+        // "Always deny" is decided before the grants, so an earlier "Allow once" of the same
+        // call does not beat it; only a pass made over that very choice does.
+        let ask = crate::choice_use::ask_kind(
+            self.pdp.as_ref(),
+            target_row.as_ref(),
+            &catalog_entry,
+            &eval_request,
+        );
+        // A bound step's approved arguments are needed again where the step runs, so for the
+        // call that carries them the pass is only looked at here and used up there.
+        let step_arguments = tool_name == crate::playbook_flight::RUN_STEP_TOOL
+            && planned_step(store, &self.session_id, &request).is_some_and(|plan| {
+                plan.templated && plan.ask && plan.grant_digest == computed_digest
+            });
+        let pass = if step_arguments {
+            store.peek_pass(&self.session_id, &tool_name, &computed_digest)
+        } else {
+            store.take_pass(&self.session_id, &tool_name, &computed_digest)
+        };
+        let consulted = crate::choice_use::consult(
+            store,
+            &self.session_id,
+            request.lease.as_ref(),
+            target_row.as_ref(),
+            ask,
+        );
+        let unread = consulted.is_err();
+        let choice = consulted.ok().flatten();
+        let held = pass.is_some();
+        let saved_deny = choice.as_ref().is_some_and(|choice| {
+            choice.decision == Decision::Deny && pass.as_deref() != Some(choice.id.as_str())
+        });
+        let granted = !unread && self.store_has_grant(store, &tool_name, &computed_digest);
+        if !saved_deny && (held || granted) {
+            eval_context.hitl_approved = Some(true);
+            eval_request.context.hitl_approved = Some(true);
+        }
+        // The saved choice that decided the call, if one did.
+        let mut used: Option<Decision> = None;
+
         // 4. Evaluate ExecuteTool through PDP, then dual-eval ReadFile/WriteFile for FS primitives.
-        let mut outcome = self.pdp.evaluate(&eval_request);
         // What made the decision, for the run's record. Evidence only.
         let mut decided_by = crate::run_facts::decided_by::CEDAR_RULE;
+        let mut outcome = if saved_deny {
+            let diagnostic_message = match guard_denial.as_ref() {
+                Some(reason) => {
+                    decided_by = crate::run_facts::decided_by::PLAYBOOK_GUARD;
+                    reason.clone()
+                }
+                None => {
+                    used = Some(Decision::Deny);
+                    crate::choice_use::saved_deny_text()
+                }
+            };
+            DecisionOutcome::Deny {
+                diagnostic_message,
+                matching_policies: vec![],
+            }
+        } else {
+            self.pdp.evaluate(&eval_request)
+        };
         if matches!(&outcome, DecisionOutcome::Deny { matching_policies, .. }
             if matching_policies.iter().any(|p| p == vam_security::app_limit::APP_LIMIT_POLICY_ID
                 || p == vam_security::app_limit::APP_SWITCH_POLICY_ID))
@@ -1646,7 +1711,8 @@ impl SessionSecurityContext {
         }
 
         // Two-pass Cedar Suspend: Deny without hitl_approved, shadow Allow with hitl_approved → Suspend.
-        if matches!(outcome, DecisionOutcome::Deny { .. }) {
+        // A saved deny has answered the ask already.
+        if matches!(outcome, DecisionOutcome::Deny { .. }) && !saved_deny {
             let mut shadow_ctx = eval_context.clone();
             shadow_ctx.hitl_approved = Some(true);
             let shadow_request = EvaluationRequest {
@@ -1697,6 +1763,14 @@ impl SessionSecurityContext {
                     outcome = DecisionOutcome::Allow {
                         matching_policies: vec![],
                     };
+                } else if choice
+                    .as_ref()
+                    .is_some_and(|choice| choice.decision == Decision::Allow)
+                {
+                    // A saved "Always allow" answers the ask and nothing else: every later gate
+                    // and check still runs.
+                    used = Some(Decision::Allow);
+                    outcome = shadow.clone();
                 } else {
                     let request_id = self.allocate_hitl_request_id();
                     if let Some(key) = lease_attempt_key(request.lease.as_ref()) {
@@ -1714,7 +1788,7 @@ impl SessionSecurityContext {
                             &tool_name,
                             &canonical_args_json,
                         );
-                        if let Err(e) = store.register_hitl_suspend_card(
+                        if let Err(e) = store.register_hitl_suspend_asked(
                             &key,
                             &self.session_id,
                             &ResourceId {
@@ -1725,6 +1799,7 @@ impl SessionSecurityContext {
                             &computed_digest,
                             Some(expires_at),
                             card.as_ref(),
+                            ask,
                         ) {
                             decided_by = crate::run_facts::decided_by::HOST_ERROR;
                             outcome = DecisionOutcome::Deny {
@@ -1805,6 +1880,7 @@ impl SessionSecurityContext {
                 &computed_digest,
                 outcome,
                 approvals_refused.as_deref(),
+                held,
             );
             if !outcome.is_allowed() {
                 decided_by = crate::run_facts::decided_by::GATE;
@@ -1881,7 +1957,13 @@ impl SessionSecurityContext {
         // resolved arguments first. This only adds a step; it never allows what
         // Cedar refused.
         if tool_name == crate::playbook_flight::RUN_STEP_TOOL && outcome.is_allowed() {
-            outcome = self.gate_run_step(store, &request, outcome, approvals_refused.as_deref());
+            outcome = self.gate_run_step(
+                store,
+                &request,
+                outcome,
+                approvals_refused.as_deref(),
+                held.then_some(computed_digest.as_str()),
+            );
             if !outcome.is_allowed() {
                 decided_by = crate::run_facts::decided_by::GATE;
             }
@@ -1899,6 +1981,7 @@ impl SessionSecurityContext {
                 &computed_digest,
                 run_id,
                 outcome,
+                held,
             );
             if !outcome.is_allowed() {
                 decided_by = crate::run_facts::decided_by::GATE;
@@ -1917,6 +2000,7 @@ impl SessionSecurityContext {
                 run_id,
                 outcome,
                 approvals_refused.as_deref(),
+                held,
             );
             if !outcome.is_allowed() {
                 decided_by = crate::run_facts::decided_by::GATE;
@@ -1981,6 +2065,11 @@ impl SessionSecurityContext {
                     matching_policies: vec![],
                 };
             }
+        }
+
+        // A call that does not go through leaves no pass behind.
+        if step_arguments && !outcome.is_allowed() {
+            let _ = store.take_pass(&self.session_id, &tool_name, &computed_digest);
         }
 
         let decision_str = match &outcome {
@@ -2080,6 +2169,11 @@ impl SessionSecurityContext {
                         d.text = diagnostic_message.clone();
                     }
                 }
+                // The person chose this, so there is no fix to offer.
+                if used == Some(Decision::Deny) {
+                    d.text = crate::choice_use::saved_deny_text();
+                    d.fix = None;
+                }
                 d
             });
         let denial_event = denial
@@ -2104,6 +2198,7 @@ impl SessionSecurityContext {
             guard_rule.as_deref().or(guard_denial.as_deref()),
             &computed_digest,
             guard_constraint,
+            used,
         );
         if tool_name == "load_skill" && decision_str == "ALLOW" {
             if let Some(skill_id) = extract_skill_id(&canonical_args_json) {
@@ -2474,6 +2569,7 @@ impl SessionSecurityContext {
         run_id: &str,
         allowed: DecisionOutcome,
         refuse_park: Option<&str>,
+        held: bool,
     ) -> DecisionOutcome {
         if run_id.is_empty() {
             return allowed;
@@ -2494,7 +2590,7 @@ impl SessionSecurityContext {
         else {
             return allowed;
         };
-        if self.store_has_grant(store, tool, args_digest) {
+        if held || self.store_has_grant(store, tool, args_digest) {
             crate::effect_reconcile::emit_person_allowed(store, run_id, &request.call_id, tool);
             return allowed;
         }
@@ -2556,6 +2652,7 @@ impl SessionSecurityContext {
     /// card (one card, MS-R19); the card's Allow mints the grant for this tool and digest, which
     /// this gate reads, so the resumed call runs once. A grant for these exact arguments skips the
     /// ask; a clean run never reaches the card (MS-R20). Never allows what Cedar refused.
+    #[allow(clippy::too_many_arguments)]
     fn gate_remember_after_flagged_text(
         &self,
         store: &SqliteWorkflowStore,
@@ -2564,13 +2661,14 @@ impl SessionSecurityContext {
         args_digest: &str,
         run_id: &str,
         allowed: DecisionOutcome,
+        held: bool,
     ) -> DecisionOutcome {
         let flagged = run_id.is_empty() || crate::host_tools::run_untrusted_seen(store, run_id);
         if !flagged {
             return allowed;
         }
         let tool = request.tool_name.as_str();
-        if self.store_has_grant(store, tool, args_digest) {
+        if held || self.store_has_grant(store, tool, args_digest) {
             return allowed;
         }
         let deny = |message: String| DecisionOutcome::Deny {
@@ -2617,6 +2715,7 @@ impl SessionSecurityContext {
 
     /// Decide a `start_playbook` call after Cedar allowed it: refuse (with a
     /// message the model can act on), ask a person, or let it run.
+    #[allow(clippy::too_many_arguments)]
     fn gate_start_playbook(
         &self,
         store: &SqliteWorkflowStore,
@@ -2625,6 +2724,7 @@ impl SessionSecurityContext {
         args_digest: &str,
         allowed: DecisionOutcome,
         refuse_park: Option<&str>,
+        held: bool,
     ) -> DecisionOutcome {
         let deny = |message: String| DecisionOutcome::Deny {
             diagnostic_message: message,
@@ -2647,6 +2747,7 @@ impl SessionSecurityContext {
             Err(message) => return deny(message),
         };
         if !plan.ask
+            || held
             || self.store_has_grant(
                 store,
                 crate::playbook_activation::START_PLAYBOOK_TOOL,
@@ -2813,6 +2914,9 @@ impl SessionSecurityContext {
             Ok(planned) => planned,
             Err(message) => return deny(message),
         };
+        if let Some(message) = crate::question_skips::refusal(store, run_id, &data) {
+            return deny(message);
+        }
         let Some(approval) = crate::hitl::question_approval(&jig, &data) else {
             return deny(format!("ask_user cannot ask with '{jig}'"));
         };
@@ -3231,34 +3335,21 @@ impl SessionSecurityContext {
         request: &ToolIntentRequest,
         allowed: DecisionOutcome,
         refuse_park: Option<&str>,
+        held: Option<&str>,
     ) -> DecisionOutcome {
-        let run_id = request
-            .lease
-            .as_ref()
-            .and_then(|l| l.run_id.as_ref())
-            .map(|r| r.urn.as_str())
-            .unwrap_or("");
-        let step_id = request
-            .arguments
-            .as_ref()
-            .and_then(|args| args.fields.get("step_id"))
-            .and_then(|v| match v.kind.as_ref() {
-                Some(prost_types::value::Kind::StringValue(text)) => Some(text.clone()),
-                _ => None,
-            })
-            .unwrap_or_default();
         // A step that cannot be planned fails at execution with a message for the model.
-        let Ok(plan) =
-            crate::playbook_flight::plan_bound_step(store, &self.session_id, run_id, &step_id)
-        else {
+        let Some(plan) = planned_step(store, &self.session_id, request) else {
             return allowed;
         };
+        // `held` is the digest of the call a pass answers: only a pass for these very arguments
+        // answers for them.
         if !plan.ask
-            || self.store_has_grant(
+            || held == Some(plan.grant_digest.as_str())
+            || (self.store_has_grant(
                 store,
                 crate::playbook_flight::RUN_STEP_TOOL,
                 &plan.grant_digest,
-            )
+            ) && !self.run_step_denied_since(store, None))
         {
             return allowed;
         }
@@ -3321,6 +3412,21 @@ impl SessionSecurityContext {
         }
     }
 
+    /// Whether a saved "Always deny" of `run_step` came after the answer to a bound step's
+    /// arguments (`made_over`: the pass's choice, `None` for a session grant).
+    pub(crate) fn run_step_denied_since(
+        &self,
+        store: &SqliteWorkflowStore,
+        made_over: Option<&str>,
+    ) -> bool {
+        match self.target_row_for(store, crate::playbook_flight::RUN_STEP_TOOL) {
+            Ok(row) => {
+                crate::choice_use::denied_since(store, &self.session_id, row.as_ref(), made_over)
+            }
+            Err(_) => true,
+        }
+    }
+
     fn store_has_grant(
         &self,
         store: &SqliteWorkflowStore,
@@ -3340,6 +3446,30 @@ impl SessionSecurityContext {
         let seq = HITL_COUNTER.fetch_add(1, Ordering::SeqCst);
         format!("urn:vam:hitl:local.vam.dev/acme/req-{now}-{seq}")
     }
+}
+
+/// The bound step a `run_step` call names, `None` when it cannot be planned.
+fn planned_step(
+    store: &SqliteWorkflowStore,
+    session_id: &str,
+    request: &ToolIntentRequest,
+) -> Option<crate::playbook_flight::BoundStepPlan> {
+    let run_id = request
+        .lease
+        .as_ref()
+        .and_then(|l| l.run_id.as_ref())
+        .map(|r| r.urn.as_str())
+        .unwrap_or("");
+    let step_id = request
+        .arguments
+        .as_ref()
+        .and_then(|args| args.fields.get("step_id"))
+        .and_then(|v| match v.kind.as_ref() {
+            Some(prost_types::value::Kind::StringValue(text)) => Some(text.as_str()),
+            _ => None,
+        })
+        .unwrap_or_default();
+    crate::playbook_flight::plan_bound_step(store, session_id, run_id, step_id).ok()
 }
 
 pub(crate) fn lease_attempt_key(
@@ -6193,9 +6323,7 @@ forbid (
 pub(crate) mod permissions_mode_tests {
     use super::*;
     use crate::session::{builtin_tool_catalog, ToolCatalogEntry};
-    use crate::session_targets::{
-        assemble_session_targets, PlannedMcpTool, LEGACY_LOCKED_REASON, RELEASED_LOCKED_REASON,
-    };
+    use crate::session_targets::{assemble_session_targets, PlannedMcpTool, LEGACY_LOCKED_REASON};
     use crate::users::LOCAL_USER_ID;
     use vam_security::{CedarPolicyEngine, PolicyMode};
     use vam_spec::v1::{
@@ -6204,18 +6332,18 @@ pub(crate) mod permissions_mode_tests {
         ToolIntentRequest, ToolPermissions, Version,
     };
 
-    const AGENT: &str = "urn:vam:agent:local.vam.dev/acme/perm-agent";
-    const SESSION: &str = "sess-perm";
-    const RUN: &str = "urn:vam:run:local.vam.dev/acme/perm-run";
-    const MCP_TOOL: &str = "atlassian__create_issue";
+    pub(crate) const AGENT: &str = "urn:vam:agent:local.vam.dev/acme/perm-agent";
+    pub(crate) const SESSION: &str = "sess-perm";
+    pub(crate) const RUN: &str = "urn:vam:run:local.vam.dev/acme/perm-run";
+    pub(crate) const MCP_TOOL: &str = "atlassian__create_issue";
 
-    fn rid(urn: &str) -> ResourceId {
+    pub(crate) fn rid(urn: &str) -> ResourceId {
         ResourceId {
             urn: urn.to_string(),
         }
     }
 
-    fn release_ver() -> Version {
+    pub(crate) fn release_ver() -> Version {
         Version {
             major: 1,
             minor: 1,
@@ -6223,7 +6351,7 @@ pub(crate) mod permissions_mode_tests {
         }
     }
 
-    fn draft_ver() -> Version {
+    pub(crate) fn draft_ver() -> Version {
         Version {
             major: 1,
             prerelease: "draft".to_string(),
@@ -6231,7 +6359,7 @@ pub(crate) mod permissions_mode_tests {
         }
     }
 
-    fn permissions(rules: &[(&str, PermissionDecision)]) -> AgentPermissions {
+    pub(crate) fn permissions(rules: &[(&str, PermissionDecision)]) -> AgentPermissions {
         AgentPermissions {
             tools: Some(ToolPermissions {
                 default: ToolDefault::BySideEffect as i32,
@@ -6327,7 +6455,7 @@ pub(crate) mod permissions_mode_tests {
         }]
     }
 
-    fn lease() -> ExecutionLease {
+    pub(crate) fn lease() -> ExecutionLease {
         ExecutionLease {
             run_id: Some(rid(RUN)),
             step_id: "step-1".to_string(),
@@ -6344,7 +6472,10 @@ pub(crate) mod permissions_mode_tests {
     }
 
     /// A session whose run pins `pinned` (draft or release) of an agent with `permissions`.
-    fn setup(permissions: Option<AgentPermissions>, pinned: Version) -> SqliteWorkflowStore {
+    pub(crate) fn setup(
+        permissions: Option<AgentPermissions>,
+        pinned: Version,
+    ) -> SqliteWorkflowStore {
         let store = SqliteWorkflowStore::in_memory().expect("store");
         store
             .create_session(SESSION, None, "vm", "ws", "storage-default")
@@ -6384,12 +6515,42 @@ pub(crate) mod permissions_mode_tests {
         store
     }
 
-    fn context(store: &SqliteWorkflowStore) -> SessionSecurityContext {
-        let resolved = resolve_session_policy(store, SESSION, Some(AGENT)).expect("resolve");
+    /// Puts the run in the owner's chat and screens it, as a start does.
+    pub(crate) fn screen_in_own_chat(store: &SqliteWorkflowStore) {
+        let space = store
+            .create_space(LOCAL_USER_ID, Some(AGENT), "s", "run", None)
+            .expect("space")
+            .space_id;
+        let thread = store
+            .create_thread(LOCAL_USER_ID, &space, "t", "run")
+            .expect("thread")
+            .thread_id;
+        store
+            .connection
+            .lock()
+            .expect("lock")
+            .execute(
+                "UPDATE runs SET spec_json = \
+                 json_set(spec_json, '$.spaceId', ?1, '$.threadId', ?2) WHERE run_id = ?3",
+                rusqlite::params![space, thread, RUN],
+            )
+            .expect("spec");
+        crate::whose_words::screen_run(store, RUN, &[], true);
+    }
+
+    pub(crate) fn context(store: &SqliteWorkflowStore) -> SessionSecurityContext {
+        context_of(store, SESSION)
+    }
+
+    pub(crate) fn context_of(
+        store: &SqliteWorkflowStore,
+        session_id: &str,
+    ) -> SessionSecurityContext {
+        let resolved = resolve_session_policy(store, session_id, Some(AGENT)).expect("resolve");
         CedarPolicyEngine::from_default_schema(&resolved.cedar, PolicyMode::Enforce, 1)
             .expect("composed policy compiles");
         SessionSecurityContext::new(
-            SESSION.to_string(),
+            session_id.to_string(),
             AGENT.to_string(),
             &resolved.cedar,
             PolicyMode::Enforce,
@@ -6402,7 +6563,7 @@ pub(crate) mod permissions_mode_tests {
         .with_policy_mode(resolved.mode)
     }
 
-    fn call(
+    pub(crate) fn call(
         ctx: &SessionSecurityContext,
         store: &SqliteWorkflowStore,
         name: &str,
@@ -6472,7 +6633,7 @@ pub(crate) mod permissions_mode_tests {
         )
     }
 
-    fn pending_stamp(store: &SqliteWorkflowStore) -> (String, i64, String) {
+    pub(crate) fn pending_stamp(store: &SqliteWorkflowStore) -> (String, i64, String) {
         let connection = store.connection.lock().unwrap();
         connection
             .query_row(
@@ -7333,8 +7494,9 @@ pub(crate) mod permissions_mode_tests {
     }
 
     #[test]
-    fn released_run_stamps_always_off_with_the_released_reason() {
+    fn released_run_offers_always_for_a_plain_ask() {
         let store = setup(Some(permissions(&[])), release_ver());
+        screen_in_own_chat(&store);
         let ctx = context(&store);
         assert_eq!(
             call(&ctx, &store, MCP_TOOL).disposition,
@@ -7342,8 +7504,8 @@ pub(crate) mod permissions_mode_tests {
         );
         let (target, always, reason) = pending_stamp(&store);
         assert_eq!(target, "mcp:mcp.atlassian.com/create_issue");
-        assert_eq!(always, 0);
-        assert_eq!(reason, RELEASED_LOCKED_REASON);
+        assert_eq!(always, 1);
+        assert_eq!(reason, "");
     }
 
     #[test]
@@ -7360,11 +7522,11 @@ pub(crate) mod permissions_mode_tests {
         );
     }
 
-    fn rows(store: &SqliteWorkflowStore) -> Vec<crate::run_facts::RunDecision> {
+    pub(crate) fn rows(store: &SqliteWorkflowStore) -> Vec<crate::run_facts::RunDecision> {
         store.run_decisions(RUN).expect("decisions")
     }
 
-    fn call_with_args(
+    pub(crate) fn call_with_args(
         ctx: &SessionSecurityContext,
         store: &SqliteWorkflowStore,
         name: &str,
@@ -7979,6 +8141,7 @@ pub(crate) mod permissions_mode_tests {
             "digest-1",
             "",
             allowed.clone(),
+            false,
         );
         assert!(
             matches!(outcome, DecisionOutcome::Suspend { .. }),
@@ -8000,6 +8163,7 @@ pub(crate) mod permissions_mode_tests {
             "digest-2",
             RUN,
             allowed.clone(),
+            false,
         );
         assert!(
             matches!(outcome, DecisionOutcome::Suspend { .. }),
@@ -8017,6 +8181,7 @@ pub(crate) mod permissions_mode_tests {
             "digest-3",
             "",
             allowed,
+            false,
         );
         assert!(
             matches!(outcome, DecisionOutcome::Deny { .. }),

@@ -480,7 +480,7 @@ service HostedNotificationChannel {
 
 message AgentText {
   string label = 1;                        // "written by <agent>, not verified by the host"
-  string text = 2;                         // at most 1 KiB, assembled at delivery time
+  string text = 2;                         // at most 1 KiB (2,500 bytes for a question with background or options), assembled at delivery time
 }
 
 enum ActionStyle {
