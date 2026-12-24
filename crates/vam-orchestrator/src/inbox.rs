@@ -470,7 +470,9 @@ pub fn logged_user_messages_in(
     let mut messages: Vec<String> = page
         .records
         .iter()
+        // A copy of an older message is never a delivery (RN-R12).
         .filter(|r| r.run == run_id && r.lane == vam_storage::thread_log::MAIN_LANE)
+        .filter(|r| r.origin.is_none())
         .filter_map(|r| r.message())
         .filter(|m| m.role == "user")
         .map(|m| m.to_wire().content)
@@ -792,6 +794,78 @@ mod tests {
         assert!(request.run_id.is_none());
         assert_eq!(request.inbox_mode, 0);
         assert_eq!(join_steers(["a", "b"]), "a\n\nb");
+    }
+
+    /// The user messages the host reads for `run` from a committed log of
+    /// `(run, origin run, role, text)` records.
+    fn logged(records: &[(&str, Option<&str>, &str, &str)], run: &str) -> Vec<String> {
+        use vam_storage::thread_log::{
+            LogMessage, NewRecord, Origin, ThreadStore, TreeThreadStore, WireMessage,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let wm = vam_storage::open_workspace_manager_with(
+            dir.path(),
+            vam_storage::Drive9Backend::Directory,
+        )
+        .unwrap();
+        let profile = vam_storage::StorageProfile::new("t".into(), 8 * 1024 * 1024);
+        let tree = wm
+            .materialize("s1", "ws", &profile, None, None, None)
+            .unwrap();
+        let records = records
+            .iter()
+            .zip(1..)
+            .map(|((by, origin, role, text), seq)| {
+                let wire = WireMessage {
+                    role: (*role).into(),
+                    content: (*text).into(),
+                    tool_calls: vec![],
+                    tool_call_id: String::new(),
+                    images: Vec::new(),
+                    tool_references: Vec::new(),
+                };
+                let body = serde_json::json!({ "msg": LogMessage::from_wire(&wire) });
+                let mut rec = NewRecord::new("message", "guest", body);
+                rec.run = (*by).into();
+                rec.origin = origin.map(|run| Origin {
+                    run: run.into(),
+                    ts: "t".into(),
+                    seq,
+                });
+                rec
+            });
+        TreeThreadStore::new(&tree)
+            .append("main", records.collect())
+            .unwrap();
+        wm.commit_and_release("s1", "ws").unwrap();
+        logged_user_messages_in(wm.layout(), "ws", "main", run)
+    }
+
+    #[test]
+    fn an_old_message_with_the_same_words_is_not_a_delivery() {
+        let records = [
+            ("run-a", None, "user", "add a title"),
+            // Run B saves run A's message again, before and after its own prompt.
+            ("run-b", Some("run-a"), "user", "add a title"),
+            ("run-b", None, "user", "the task"),
+            ("run-b", Some("run-a"), "user", "add a title"),
+        ];
+        let found = logged(&records, "run-b");
+        assert!(found.is_empty(), "{found:?}");
+        assert!(steers_in_log(&found, &[(7, "add a title".into())]).is_empty());
+    }
+
+    #[test]
+    fn a_steer_delivered_before_it_was_copied_still_counts() {
+        let records = [
+            ("run-a", None, "user", "the task"),
+            ("run-a", None, "user", "add a title"),
+            ("run-a", Some("run-a"), "user", "the task"),
+            ("run-a", Some("run-a"), "user", "add a title"),
+        ];
+        let found = logged(&records, "run-a");
+        assert_eq!(found, ["add a title"]);
+        assert_eq!(steers_in_log(&found, &[(7, "add a title".into())]), [7]);
     }
 
     #[test]

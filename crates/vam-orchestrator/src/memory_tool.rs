@@ -194,8 +194,13 @@ pub fn memory_facts(records: &[Record], run_id: &str) -> crate::receipt::MemoryF
     let mut calls: BTreeMap<String, Option<String>> = BTreeMap::new();
     let mut remember_calls: BTreeSet<String> = BTreeSet::new();
     let mut facts = crate::receipt::MemoryFacts::default();
+    // A call and its copy have the same first place: they count once (RN-R11).
+    let mut counted: BTreeSet<(u64, String)> = BTreeSet::new();
     for record in records_without_rollbacks(records, MAIN_LANE) {
-        if record.run != run_id || record.kind != record_kind::MESSAGE {
+        let (run, seq) = record
+            .first_place()
+            .map_or((record.run.clone(), record.seq), |p| (p.run, p.seq));
+        if run != run_id || record.kind != record_kind::MESSAGE {
             continue;
         }
         let Some(message) = record.message() else {
@@ -208,10 +213,16 @@ pub fn memory_facts(records: &[Record], run_id: &str) -> crate::receipt::MemoryF
                     name,
                     arguments,
                 } if name == TOOL => {
+                    if !counted.insert((seq, id.clone())) {
+                        continue;
+                    }
                     calls.insert(id.clone(), call_kind(arguments));
                 }
                 // The name is the session catalog's `tool_name`, the bare export name.
                 Part::ToolUse { id, name, .. } if name == REMEMBER_TOOL => {
+                    if !counted.insert((seq, id.clone())) {
+                        continue;
+                    }
                     remember_calls.insert(id.clone());
                 }
                 Part::ToolResult {
@@ -3296,6 +3307,73 @@ mod tests {
                 content: vec![Part::Text { text: text.into() }],
             }],
         )
+    }
+
+    /// `record` saved again by another write: its first place is `run` at `seq`.
+    fn copy_of(mut record: NewRecord, run: &str, seq: u64) -> NewRecord {
+        record.origin = Some(vam_storage::thread_log::Origin {
+            run: run.into(),
+            ts: "t".into(),
+            seq,
+        });
+        record
+    }
+
+    fn lookup(run: &str, id: &str) -> NewRecord {
+        record(run, "assistant", "", &[(id, r#"{"kind":"messages"}"#)], "")
+    }
+
+    fn found(run: &str, id: &str) -> NewRecord {
+        record(run, "tool", "one match", &[], id)
+    }
+
+    fn lookups(records: &[Record], run: &str) -> u64 {
+        memory_facts(records, run).reads.values().sum()
+    }
+
+    #[test]
+    fn a_copied_lookup_counts_for_its_first_run() {
+        let mut hide = NewRecord::new(record_kind::ROLLBACK, "broker", json!({"to": 0}));
+        hide.run = "r2".into();
+        let records = log(vec![
+            lookup("r1", "c1"),
+            found("r1", "c1"),
+            hide,
+            copy_of(lookup("r2", "c1"), "r1", 1),
+            copy_of(found("r2", "c1"), "r1", 2),
+        ]);
+        assert_eq!(lookups(&records, "r1"), 1);
+        assert_eq!(lookups(&records, "r2"), 0);
+    }
+
+    #[test]
+    fn a_turn_and_its_copy_count_once() {
+        // A save-again after a summary hides nothing: both are visible.
+        let records = log(vec![
+            lookup("r1", "c1"),
+            found("r1", "c1"),
+            copy_of(lookup("r1", "c1"), "r1", 1),
+            copy_of(found("r1", "c1"), "r1", 2),
+            copy_of(lookup("r2", "c1"), "r1", 1),
+            copy_of(found("r2", "c1"), "r1", 2),
+        ]);
+        assert_eq!(lookups(&records, "r1"), 1);
+        assert_eq!(lookups(&records, "r2"), 0);
+    }
+
+    #[test]
+    fn two_lookups_with_one_id_count_twice() {
+        let records = log(vec![
+            lookup("r1", "call_0"),
+            found("r1", "call_0"),
+            lookup("r1", "call_0"),
+            found("r1", "call_0"),
+            copy_of(lookup("r1", "call_0"), "r1", 1),
+            copy_of(found("r1", "call_0"), "r1", 2),
+            copy_of(lookup("r1", "call_0"), "r1", 3),
+            copy_of(found("r1", "call_0"), "r1", 4),
+        ]);
+        assert_eq!(lookups(&records, "r1"), 2);
     }
 
     fn log(records: Vec<NewRecord>) -> Vec<Record> {

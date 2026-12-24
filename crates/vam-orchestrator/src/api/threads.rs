@@ -19,7 +19,8 @@ use serde_json::{json, Map, Value};
 use vam_spec::v1::VamErrorCode;
 use vam_storage::thread_log::{
     assemble_context, kind, records_without_rollbacks, HeadThreadReader, Integrity, LogMessage,
-    Part, Record, ThreadLogError, ThreadLogReader, ThreadSummary, TreeThreadStore, MAIN_LANE,
+    Origin, Part, Record, ThreadLogError, ThreadLogReader, ThreadSummary, TreeThreadStore,
+    MAIN_LANE,
 };
 use vam_storage::vam_dir::{THREADS_DIR, VAM_DIR};
 use vam_storage::{sanitize_thread_id, ChunkStore, Drive9Layout, ManifestManager, TurnRecord};
@@ -197,14 +198,49 @@ fn you_author() -> Value {
     json!({"kind": "you", "label": "You"})
 }
 
-/// The main-lane user messages of a log as `(seq, run id)`, in log order.
+/// The record a copy was first saved as: `None` for a record that is not a readable copy.
+fn first_copy(record: &Record) -> Option<&Origin> {
+    record.origin.as_ref().filter(|o| o.is_readable())
+}
+
+/// The main-lane user messages of a log as `(seq, run id)`, in log order. Copies are left
+/// out, so one never stands for the first message of the run that wrote it (RN-R15).
 fn main_user_messages(records: &[Record]) -> impl Iterator<Item = (u64, &str)> {
     records.iter().filter_map(|r| {
-        (r.lane == MAIN_LANE
+        (first_copy(r).is_none()
+            && r.lane == MAIN_LANE
             && r.kind == kind::MESSAGE
             && r.message().is_some_and(|m| m.role == "user"))
         .then_some((r.seq, r.run.as_str()))
     })
+}
+
+/// The agent authors of the records in `page`, by seq. A copy reads as its first copy, which
+/// may be on another page or hidden (RN-R15).
+fn page_authors(
+    store: &crate::workflow::SqliteWorkflowStore,
+    owner: &str,
+    org_admin: bool,
+    records: &[Record],
+    page: &HashSet<u64>,
+) -> HashMap<u64, Value> {
+    let first_seqs: HashMap<u64, u64> = records
+        .iter()
+        .filter(|r| page.contains(&r.seq))
+        .map(|r| (r.seq, first_copy(r).map_or(r.seq, |o| o.seq)))
+        .collect();
+    let wanted: HashSet<u64> = first_seqs.values().copied().collect();
+    let found = crate::delegation::agent_authors(
+        store,
+        owner,
+        org_admin,
+        main_user_messages(records),
+        |seq| wanted.contains(&seq),
+    );
+    first_seqs
+        .into_iter()
+        .filter_map(|(seq, first)| Some((seq, found.get(&first)?.clone())))
+        .collect()
 }
 
 /// Replaces the `author` of the entries whose seq has one in `authors` (only user messages
@@ -239,7 +275,9 @@ fn mentions_by_seq(
         let is_user = r.lane == MAIN_LANE
             && r.kind == kind::MESSAGE
             && r.message().is_some_and(|m| m.role == "user");
-        if !is_user || r.run.is_empty() || !wanted(r.seq) {
+        // A copy's tags are those of the run it first came from (RN-R15).
+        let run = first_copy(r).map_or(r.run.as_str(), |o| o.run.as_str());
+        if !is_user || run.is_empty() || !wanted(r.seq) {
             continue;
         }
         let Some(message) = r.message() else { continue };
@@ -247,9 +285,9 @@ fn mentions_by_seq(
         if named.is_empty() {
             continue;
         }
-        let stored = allowed.entry(r.run.as_str()).or_insert_with(|| {
-            let mut all = store.run_mentions(&r.run).unwrap_or_default();
-            for row in store.list_inbox_messages(&r.run).unwrap_or_default() {
+        let stored = allowed.entry(run).or_insert_with(|| {
+            let mut all = store.run_mentions(run).unwrap_or_default();
+            for row in store.list_inbox_messages(run).unwrap_or_default() {
                 all.extend(row.mention_ids());
             }
             crate::mentions::dedupe(all)
@@ -291,6 +329,9 @@ fn record_json(record: &Record) -> Value {
     out.insert("id".into(), json!(record.id));
     out.insert("ts".into(), json!(record.ts));
     out.insert("run".into(), json!(record.run));
+    if let Some(origin) = record.origin.as_ref().filter(|o| o.is_readable()) {
+        out.insert("origin".into(), json!(origin));
+    }
     out.insert("lane".into(), json!(record.lane));
     out.insert("agent".into(), json!(record.agent));
     if let Some(parent) = &record.parent_lane {
@@ -845,12 +886,12 @@ async fn list_messages(
             .take(query.limit)
             .map(|(seq, _)| *seq)
             .collect();
-        let authors = crate::delegation::agent_authors(
+        let authors = page_authors(
             &state.store,
             auth.owner_user_id(),
             auth.has_users_admin(),
-            main_user_messages(&loaded.records),
-            |seq| page.contains(&seq),
+            &loaded.records,
+            &page,
         );
         apply_authors(&mut candidates, &authors);
         let mentions = mentions_by_seq(&state.store, &loaded.records, |seq| page.contains(&seq));
@@ -1101,6 +1142,7 @@ mod author_tests {
             src: "test".into(),
             kind: kind_name.into(),
             body_sha256: String::new(),
+            origin: None,
             body: Some(body),
             digest: String::new(),
         }
@@ -1145,6 +1187,34 @@ mod author_tests {
             "summarise",
         ));
         assert!(!has_author(&v));
+    }
+
+    #[test]
+    fn the_context_view_has_no_origin() {
+        // RN-R10: `view=all` names the origin of a saved-again record; nothing else does.
+        let origin = vam_storage::thread_log::Origin {
+            run: "run0".into(),
+            ts: "2023-11-14T22:13:20.123Z".into(),
+            seq: 1,
+        };
+        let mut copy = msg(2, MAIN_LANE, "user", "hi");
+        copy.origin = Some(origin.clone());
+        assert_eq!(
+            record_json(&copy)["origin"],
+            json!({"run": "run0", "ts": "2023-11-14T22:13:20.123Z", "seq": 1})
+        );
+        let records = vec![msg(1, MAIN_LANE, "assistant", "a"), copy];
+        assert!(record_json(&records[0]).get("origin").is_none());
+        let ctx = assemble_context(&records, MAIN_LANE).unwrap();
+        for (seq, m) in ctx.seqs.iter().zip(&ctx.messages) {
+            let entry = context_record_json(*seq, m);
+            assert!(entry.get("origin").is_none(), "{entry}");
+        }
+        assert_eq!(ctx.seqs, [1, 2]);
+        // One that cannot be read is left out.
+        let mut unreadable = records[1].clone();
+        unreadable.origin = Some(Default::default());
+        assert!(record_json(&unreadable).get("origin").is_none());
     }
 
     #[test]
@@ -1303,6 +1373,233 @@ mod author_tests {
             .collect();
         apply_mentions(&mut context, &found);
         assert_eq!(context[0].1["mentions"][0]["username"], "ada");
+    }
+
+    use crate::workflow::SqliteWorkflowStore;
+
+    /// `record` as `run` wrote it.
+    fn by(run: &str, mut record: Record) -> Record {
+        record.run = run.into();
+        record
+    }
+
+    /// `run`'s copy at `seq` of `first`.
+    fn copy(seq: u64, run: &str, first: &Record) -> Record {
+        let mut out = by(run, first.clone());
+        out.seq = seq;
+        out.origin = first.first_place();
+        out
+    }
+
+    /// Both views of `records`, keyed by seq; `view=context` over the records given.
+    fn both_views(records: &[Record]) -> [Vec<(u64, Value)>; 2] {
+        let all = records.iter().map(|r| (r.seq, record_json(r))).collect();
+        let ctx = assemble_context(records, MAIN_LANE).unwrap();
+        let context = ctx
+            .seqs
+            .iter()
+            .zip(&ctx.messages)
+            .map(|(s, m)| (*s, context_record_json(*s, m)))
+            .collect();
+        [all, context]
+    }
+
+    /// A store where `run-child` was delegated by `run-parent`, so its first user message
+    /// reads as the parent's agent, and `run-person` is a person's.
+    fn delegated() -> SqliteWorkflowStore {
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        for run in ["run-person", "run-parent", "run-child"] {
+            store
+                .persist_run_spec(
+                    run,
+                    r#"{"inputs":{"prompt":"go"}}"#,
+                    None,
+                    "urn:vam:agent:boss",
+                    None,
+                    "User::\"u\"",
+                )
+                .unwrap();
+        }
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE runs SET source = 'delegate:run-parent' WHERE run_id = 'run-child'",
+                [],
+            )
+            .unwrap();
+        store
+    }
+
+    fn author_kinds(
+        store: &SqliteWorkflowStore,
+        records: &[Record],
+        page: &[u64],
+    ) -> Vec<(u64, String)> {
+        let page: HashSet<u64> = page.iter().copied().collect();
+        let authors = page_authors(store, "local", false, records, &page);
+        let [all, context] = both_views(records);
+        let mut out = Vec::new();
+        for mut view in [all, context] {
+            apply_authors(&mut view, &authors);
+            let kinds: Vec<(u64, String)> = view
+                .iter()
+                .filter(|(seq, _)| page.contains(seq))
+                .filter_map(|(seq, v)| Some((*seq, v["author"]["kind"].as_str()?.to_string())))
+                .collect();
+            assert!(out.is_empty() || out == kinds, "{out:?} {kinds:?}");
+            out = kinds;
+        }
+        out
+    }
+
+    #[test]
+    fn a_copied_message_keeps_its_tags() {
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        let ada = store.create_user("ada", "ada").unwrap().user_id;
+        for run in ["run1", "run2"] {
+            store
+                .persist_run_spec(
+                    run,
+                    r#"{"inputs":{"prompt":"go"}}"#,
+                    None,
+                    "urn:vam:agent:a",
+                    None,
+                    "User::\"u\"",
+                )
+                .unwrap();
+        }
+        store
+            .set_run_mentions("run1", std::slice::from_ref(&ada))
+            .unwrap();
+        let person = crate::mentions::people_for(&store, std::slice::from_ref(&ada));
+        let first = msg(
+            1,
+            MAIN_LANE,
+            "user",
+            &crate::mentions::with_host_lines("ask her", &person),
+        );
+        let records = vec![first.clone(), copy(5, "run2", &first)];
+        // The page holds the copy only.
+        let found = mentions_by_seq(&store, &records, |s| s == 5);
+        for mut view in both_views(&records) {
+            apply_mentions(&mut view, &found);
+            assert_eq!(view[1].1["mentions"][0]["userId"], json!(ada));
+        }
+    }
+
+    #[test]
+    fn the_first_copy_may_be_on_another_page() {
+        let store = delegated();
+        let first = by("run-child", msg(2, MAIN_LANE, "user", "do this"));
+        let records = vec![first.clone(), copy(9, "run-person", &first)];
+        assert_eq!(
+            author_kinds(&store, &records, &[9]),
+            [(9, "your_agent".to_string())]
+        );
+    }
+
+    #[test]
+    fn a_copy_does_not_take_its_runs_sender() {
+        let store = delegated();
+        let old = by("run-person", msg(1, MAIN_LANE, "user", "hi"));
+        let records = vec![
+            old.clone(),
+            // The delegated run saves the person's message again before its own.
+            copy(2, "run-child", &old),
+            by("run-child", msg(3, MAIN_LANE, "user", "do this")),
+        ];
+        assert_eq!(
+            author_kinds(&store, &records, &[2, 3]),
+            [(2, "you".to_string()), (3, "your_agent".to_string())]
+        );
+    }
+
+    #[test]
+    fn copies_without_origin_read_as_before() {
+        use vam_storage::thread_log::{
+            message_body, NewRecord, ThreadStore, TreeThreadStore, WireMessage,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let wm = vam_storage::open_workspace_manager_with(
+            dir.path(),
+            vam_storage::Drive9Backend::Directory,
+        )
+        .unwrap();
+        let profile = vam_storage::StorageProfile::new("t".into(), 8 * 1024 * 1024);
+        let tree = wm
+            .materialize("s1", "ws", &profile, None, None, None)
+            .unwrap();
+        let record = |run: &str, role: &str, text: &str, call: &str| {
+            let calls = if role == "assistant" && !call.is_empty() {
+                let args = r#"{"kind":"messages"}"#.to_string();
+                vec![(call.to_string(), "memory".to_string(), args)]
+            } else {
+                Vec::new()
+            };
+            let wire = WireMessage {
+                role: role.into(),
+                content: text.into(),
+                tool_calls: calls,
+                tool_call_id: if role == "tool" {
+                    call.into()
+                } else {
+                    "".into()
+                },
+                images: Vec::new(),
+                tool_references: Vec::new(),
+            };
+            let body = message_body(&LogMessage::from_wire(&wire), None);
+            let mut rec = NewRecord::new(kind::MESSAGE, "broker", body);
+            rec.run = run.into();
+            rec
+        };
+        let warn = "Loop warning: the same call again";
+        // Run 1's turns, then run-child's copies of them from before there was an origin.
+        let turns = |run: &str| {
+            vec![
+                record(run, "user", "the task", ""),
+                record(run, "user", warn, ""),
+                record(run, "assistant", "", "c1"),
+                record(run, "tool", "one match", "c1"),
+            ]
+        };
+        let mut batch = turns("run-person");
+        batch.extend(turns("run-child"));
+        TreeThreadStore::new(&tree).append("main", batch).unwrap();
+        let records = TreeThreadStore::new(&tree)
+            .read("main", 0, usize::MAX)
+            .unwrap()
+            .records;
+
+        // Every reader credits the copies to the run that wrote them.
+        for run in ["run-person", "run-child"] {
+            let reads = crate::memory_tool::memory_facts(&records, run).reads;
+            assert_eq!(reads.values().sum::<u64>(), 1, "{run}");
+            let facts = crate::resume::log_facts(&tree, "main", run).unwrap();
+            assert_eq!(facts.model_requests, 1, "{run}");
+        }
+        let ctx = assemble_context(&records, MAIN_LANE).unwrap();
+        assert_eq!(ctx.runs, ["run-person", "run-child"]);
+        assert_eq!(
+            main_user_messages(&records).collect::<Vec<_>>(),
+            [
+                (1, "run-person"),
+                (2, "run-person"),
+                (5, "run-child"),
+                (6, "run-child")
+            ]
+        );
+        assert_eq!(
+            author_kinds(&delegated(), &records, &[1, 5]),
+            [(1, "you".to_string()), (5, "your_agent".to_string())]
+        );
+        wm.commit_and_release("s1", "ws").unwrap();
+        assert_eq!(
+            crate::inbox::logged_user_messages_in(wm.layout(), "ws", "main", "run-child"),
+            [warn]
+        );
     }
 
     #[test]

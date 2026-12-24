@@ -4,8 +4,8 @@ code: RN
 lane: run-names (branch fix/run-names)
 phase: RN1
 title: Keep the origin of saved-again turns
-status: approved
-approved_by: Roshan, 2026-12-24, with all five recommended answers
+status: verified
+approved_by: Roshan, 2026-12-24, with all five recommended answers; RN-R21 added by Roshan, 2026-12-24
 design: design/run-names.md (sections 2 to 7, phase line 1 in section 9)
 depends_on: none
 tracker: .cursor/workstreams/run-names.md (made at /build)
@@ -62,7 +62,7 @@ Roshan approved all five recommended answers on 2026-12-24.
 
 A "turn" is one saved message in the main conversation. A "copy" is a turn that VAM saved again. Its
 "first copy" is the record where that turn was saved for the first time. "Identical" means the same
-message digest (`wire_sha256`). RN-R11 to RN-R18 can only recognise a copy by its `origin`: a record
+message digest (`wire_sha256`). RN-R11 to RN-R18 and RN-R21 can only recognise a copy by its `origin`: a record
 without one is read as today (RN-R19).
 
 ### Writing the origin
@@ -72,41 +72,41 @@ save on the copy the run, time and place of the first copy, and leave `run` as t
 copy.
 Proves: saved-again-turns-name-the-run-they-came-from; unit test `a_shortened_result_and_the_turns_after_it_keep_their_origin`
 Contract: log record field `origin: {run, ts, seq}`
-Status: pending
+Status: met
 
 **RN-R2** WHEN VAM decides whether two turns are the same THE SYSTEM SHALL compare the new list with the
 turns the agent could still see, one place at a time, and accept an identical turn, a tool result with
 the same call id, or an agent turn with at least one call whose calls are the same in number, order, id,
 tool and arguments. (Answer 1)
 Proves: unit tests `a_shortened_result_matches_by_call_id`, `a_reused_call_id_with_other_arguments_is_a_new_turn`, `two_different_answers_never_match`, `turns_hidden_by_a_stop_are_never_matched`
-Status: pending
+Status: met
 
 **RN-R3** WHEN a turn does not match, or its first run or time cannot be read, THE SYSTEM SHALL save it
 without `origin`, treat every turn after the first one that does not match by RN-R2 as new, and drop, delay or refuse nothing.
 Proves: saved-again-turns-name-the-run-they-came-from (the new prompt has no origin); unit tests `matching_stops_at_the_first_turn_that_does_not_match`, `an_unreadable_origin_never_stops_the_save`
-Status: pending
+Status: met
 
 **RN-R4** WHEN VAM saves a copy again THE SYSTEM SHALL keep the origin that the copy already has, and use
 that record itself as the origin if it has none.
 Proves: saved-again-turns-keep-their-first-run-after-a-restart; unit tests `a_copy_of_a_copy_keeps_the_first_origin`, `an_old_copy_without_origin_becomes_the_origin`
-Status: pending
+Status: met
 
 **RN-R5** WHEN VAM restarts, a new run starts, or a stop hid the copies THE SYSTEM SHALL read origins back
 from the log, so the next copies get the same origins as without the break.
 Proves: saved-again-turns-keep-their-first-run-after-a-restart; unit tests `a_restarted_recorder_writes_the_same_origins`, `after_a_stop_hides_copies_the_first_run_is_kept`
-Status: pending
+Status: met
 
 **RN-R6** WHEN the list changes inside an already summarised part and VAM saves the summary and the kept turns
 again (the `rebase` path, not the making of a summary) THE SYSTEM SHALL give the turns an origin by
 RN-R2 and RN-R3 if the summary is unchanged, and never give the summary one. (Answer 2)
 Proves: unit tests `turns_saved_again_after_a_summary_keep_their_origin`, `a_changed_summary_gives_no_origins`
-Status: pending
+Status: met
 
 **RN-R7** WHEN a stop or a crash hides a finished outside action and VAM writes it into the conversation
 again THE SYSTEM SHALL give the call the origin of its hidden turn, and give its result one only if the
 log already held a result for that call. (Answer 5)
 Proves: unit tests `an_action_written_again_keeps_its_origin`, `an_answer_the_log_never_held_has_no_origin`
-Status: pending
+Status: met
 
 ### The saved log and the route
 
@@ -115,18 +115,18 @@ breaks the tamper check, while the log stays version 1 and a version that does n
 reads and verifies it.
 Proves: unit tests `changing_an_origin_breaks_the_chain`, `a_record_without_origin_is_written_as_before`, `a_record_with_an_unknown_header_field_still_verifies`
 Contract: log format version 1, one optional header field, left out when there is none
-Status: pending
+Status: met
 
 **RN-R9** WHEN a guest or an app sends anything THE SYSTEM SHALL never take an `origin` from it, and never
 add `origin` to what the agent receives.
 Proves: unit tests `an_origin_in_a_message_is_only_text`, `the_agents_context_is_the_same_with_and_without_origins`
-Status: pending
+Status: met
 
 **RN-R10** WHEN a thread's messages are read with `view=all` THE SYSTEM SHALL return `origin` on each record
 that has one, and leave the field out of every other record and out of `view=context`.
 Proves: saved-again-turns-name-the-run-they-came-from; unit test `the_context_view_has_no_origin`
 Contract: `GET /v1/workspaces/{id}/threads/{thread}/messages`: `records[].origin: {run: string, ts: date-time, seq: integer}`, optional; no new error
-Status: pending
+Status: met
 
 ### Reading the log by run
 
@@ -135,57 +135,63 @@ call once, for the run it first came from, where a call and its copy are one cal
 same first place, and two calls that only share an id stay two. (Answer 3)
 Proves: a-long-runs-receipt-leaves-out-an-earlier-runs-memory-lookups; unit tests `a_copied_lookup_counts_for_its_first_run`, `a_turn_and_its_copy_count_once`, `two_lookups_with_one_id_count_twice`
 Contract: `GET /v1/runs/{id}/receipt`, existing field `receipt.memory`
-Status: pending
+Status: met
 
 **RN-R12** WHEN VAM checks which steers a run already received THE SYSTEM SHALL skip copies, so that an old
 message with the same words never marks a new one as delivered.
 Proves: unit tests `an_old_message_with_the_same_words_is_not_a_delivery`, `a_steer_delivered_before_it_was_copied_still_counts`
-Status: pending
+Status: met
 
 **RN-R13** WHEN a run is picked up after a crash THE SYSTEM SHALL count its used steps without copies.
 Proves: unit tests `copies_are_not_steps`, `an_action_written_again_is_not_a_step`
-Status: pending
+Status: met
 
 **RN-R14** WHEN VAM counts a run's loop warnings for the gap notes THE SYSTEM SHALL skip copies.
 Proves: unit test `a_copied_loop_warning_counts_once`
-Status: pending
+Status: met
 
 **RN-R15** WHEN a copied message is read in either view THE SYSTEM SHALL show the sender and tagged people
 of its first copy, also when the first copy is on another page, and never let a copy stand for the first
 message of the run that wrote it.
 Proves: a-report-saved-again-still-names-its-agent; unit tests `a_copied_message_keeps_its_tags`, `the_first_copy_may_be_on_another_page`, `a_copy_does_not_take_its_runs_sender`
 Contract: existing fields `author` and `mentions` on the messages route
-Status: pending
+Status: met
 
 **RN-R16** WHEN a run is stopped or cut off THE SYSTEM SHALL place each copy at its first copy when it
 lists the turns since the last finished step, for everything it does with that list, so that old file
 writes hide nothing, old outside actions are not written again, and a write from the unfinished step is
 still rolled back. (Answer 4)
 Proves: unit tests `copied_old_writes_do_not_roll_back_a_stop`, `a_copied_write_from_the_unfinished_step_still_rolls_back`, `an_old_copied_action_is_not_written_again`
-Status: pending
+Status: met
 
 **RN-R17** WHEN a run is picked up after a crash before its first finished step THE SYSTEM SHALL find the
 run's own prompt without counting copies, and keep it in the conversation. (Answer 4)
 Proves: unit test `a_picked_up_run_keeps_its_own_prompt_after_copies`
-Status: pending
+Status: met
 
 **RN-R18** WHEN a new run takes over the web links that earlier runs in the conversation had seen THE SYSTEM
 SHALL name those runs by `origin`, so it takes the same links as if nothing had been saved again. (Answer 4)
 Proves: unit test `copies_name_their_first_runs_in_the_context`
-Status: pending
+Status: met
+
+**RN-R21** WHEN VAM saves a tool result again and the copy has an `origin` THE SYSTEM SHALL not treat it as a new
+result for skill cards, so a card an earlier run already showed does not show again. A copy without an
+`origin` is handled as today.
+Proves: unit test `a_result_saved_again_shows_no_second_card`
+Status: met
 
 ### Older threads and docs
 
 **RN-R19** WHEN a thread has copies from before this change, or from an older VAM, THE SYSTEM SHALL read
 those records as today and rewrite none of them.
 Proves: unit test `copies_without_origin_read_as_before`
-Status: pending
+Status: met
 
 **RN-R20** WHEN RN1 is built THE SYSTEM SHALL describe `origin` in `docs/api/openapi.yaml`, the generated
 SDK types and `docs/src/content/docs/storage/turn-commits.md`, and say that it is not the `origin` of the
 thread detail, which tells who started the thread.
 Proves: the SDK's `npm run check:gen`; the page is checked by reading
-Status: pending
+Status: met
 
 ## Every reader of the log, and what it needs
 
@@ -201,6 +207,7 @@ Status: pending
 | `thread_log/read.rs:360` the runs in the context, used by `api/mod.rs:3995` (not in the design) | RN-R18 |
 | `memory_tool.rs:1188` `originals`, `pins.rs:747` `tool_arguments` | Nothing: they go by call id, newest first, and must still see copies |
 | `task_board.rs:655` `fold_log_steps`, `api/threads.rs:378` `plan_from_records` | Nothing: they merge by step id |
+| `thread_recorder.rs:949` `attach_guest_tool_cards` (found at /build) | RN-R21 |
 | `thread_context.rs:264` `latest_suspend`, `thread_recorder.rs:829` `first_task_start_seq` | Nothing: they read records that are never copied |
 
 On `feat/read-threads`, `read_threads/view.rs` `named_copy` looks for `origin` in the record's body. When the two
@@ -246,3 +253,4 @@ copy cannot be timed in a scenario, so those cases are unit tests.
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
+| 2026-12-24 | RN-R21 (new) | B | Roshan, 2026-12-24 (decision card "Approve, add the card fix") | the RN1 PR | Old skill cards could show again in a later run |

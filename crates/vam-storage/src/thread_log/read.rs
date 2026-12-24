@@ -278,7 +278,7 @@ pub struct AssembledContext {
     pub system_sha256: Option<String>,
     pub tools_sha256: Option<String>,
     pub gaps: usize,
-    /// Distinct runs whose records are in the assembled messages, in order of
+    /// Distinct runs the assembled messages first came from, in order of
     /// first appearance.
     pub runs: Vec<String>,
     /// Seq of the latest `compaction` record the messages start from, if any.
@@ -357,7 +357,11 @@ pub fn assemble_context(
         match record.kind.as_str() {
             kind::MESSAGE => {
                 if let Some(message) = record.message() {
-                    run_of.insert(record.seq, record.run.clone());
+                    // A saved-again turn names the run it first came from (RN-R18).
+                    let run = record
+                        .first_place()
+                        .map_or_else(|| record.run.clone(), |p| p.run);
+                    run_of.insert(record.seq, run);
                     entries.push((record.seq, message));
                 }
             }
