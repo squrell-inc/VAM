@@ -92,7 +92,7 @@ pub enum NodeCmd {
         #[command(subcommand)]
         command: Option<NotifyCmd>,
     },
-    /// The model records (operator): list them, or add, set, enable, disable and remove one.
+    /// The model records (changes need an organization admin or the operator): list them, or add, set, enable, disable and remove one.
     Models {
         #[command(subcommand)]
         command: Option<ModelsCmd>,

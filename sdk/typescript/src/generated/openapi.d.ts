@@ -650,8 +650,9 @@ export interface paths {
         };
         /**
          * Replace operator-allowed models
-         * @description Replace the node model allowlist. Requires `brokers:admin` (operator
-         *     only; org admin is 403). Idempotency-Key is required. When the list is
+         * @description Replace the node model allowlist. Requires `users:admin` (org admin) or
+         *     `brokers:admin` (operator); a request with `defaultGateway` or
+         *     `documentReaderModel` needs `brokers:admin`. Idempotency-Key is required. When the list is
          *     non-empty, a model named in CreateRun `inputs.model` must match an entry
          *     or the run is 400 InvalidArgument (the answer names the allowed models).
          *     That is the only refusal: an agent's preferred models never block a run.
@@ -711,7 +712,7 @@ export interface paths {
                     };
                     content?: never;
                 };
-                /** @description Authenticated caller is missing `brokers:admin`. */
+                /** @description Authenticated caller is missing `users:admin` and `brokers:admin`, or sent a field only the operator may change. */
                 403: {
                     headers: {
                         [name: string]: unknown;
@@ -809,7 +810,7 @@ export interface paths {
          * @description Saves one operator record, the whole record. A new id adds a model; a built-in
          *     id overrides that model (also how a built-in is disabled). The endpoint and
          *     secret name come from the provider's built-in values, never from the request.
-         *     Requires `brokers:admin` (operator only). Idempotency-Key is required.
+         *     Requires `users:admin` (org admin) or `brokers:admin` (operator). Idempotency-Key is required.
          *
          */
         put: {
@@ -857,7 +858,7 @@ export interface paths {
                     };
                     content?: never;
                 };
-                /** @description Authenticated caller is missing `brokers:admin`. */
+                /** @description Authenticated caller is missing `users:admin` and `brokers:admin`. */
                 403: {
                     headers: {
                         [name: string]: unknown;
@@ -872,7 +873,7 @@ export interface paths {
          * @description Removes the operator record with this id. When it overrode a built-in record,
          *     the answer is that built-in record, now in effect again. A built-in record
          *     with no operator record can't be removed: disable it with PUT instead.
-         *     Requires `brokers:admin`. Idempotency-Key is required.
+         *     Requires `users:admin` or `brokers:admin`. Idempotency-Key is required.
          *
          */
         delete: {
@@ -916,7 +917,7 @@ export interface paths {
                     };
                     content?: never;
                 };
-                /** @description Authenticated caller is missing `brokers:admin`. */
+                /** @description Authenticated caller is missing `users:admin` and `brokers:admin`. */
                 403: {
                     headers: {
                         [name: string]: unknown;
@@ -13871,7 +13872,7 @@ export interface components {
             documentReaderModel?: string;
             /**
              * Format: int64
-             * @description The money limit per run a new session gets, in micro-USD. Always present: 5000000 (5 USD) until the operator sets one, 0 for no limit. A run's own `maxFinancialBudget` replaces it.
+             * @description The money limit per run a new session gets, in micro-USD. Always present: 5000000 (5 USD) until one is set, 0 for no limit. A run's own `maxFinancialBudget` replaces it.
              * @example 5000000
              */
             runCostLimitMicro?: number;

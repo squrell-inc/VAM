@@ -1,6 +1,6 @@
 ---
 feature: models-screen
-code: MS (MS1 used MS-R1 to MS-R9; MS2 uses MS-R10 to MS-R25)
+code: MS (MS1 used MS-R1 to MS-R9; MS2 uses MS-R10 to MS-R25 and MS-R50)
 lane: feat/models-screen
 phase: MS2
 title: Prices only from records
@@ -40,7 +40,7 @@ a setting, 5 USD by default, and a run that reaches it stops with a clear messag
 
 - The app screen (MS3). Bench costs, which come from `bench/prices.json` (MS1). Paid runs.
 - Price tiers, price history, filling in prices on a server.
-- The token ceilings, the allowed list rules, and who may read or change settings.
+- The token ceilings, the allowed list rules, and who may read settings. Who may change them: MS-R50.
 - Counting memory embedding calls toward the money limit. They are not counted today either.
 - A command-line way to set the money limit.
 
@@ -133,7 +133,7 @@ Proves: an-operator-sets-the-money-limit-per-run (new)
 Contract: openapi `GetOperatorAllowedModelsResponse`; proto field 6, `optional`, always set
 Status: met
 
-**MS-R20** WHEN a `brokers:admin` caller sends `runCostLimitMicro` on `PUT /v1/node/allowed-models` THE SYSTEM
+**MS-R20** WHEN a caller allowed by MS-R50 sends `runCostLimitMicro` on `PUT /v1/node/allowed-models` THE SYSTEM
 SHALL accept 0 (no limit) or 10,000 to 10,000,000,000 ($0.01 to $10,000), save it in
 `node_operator_settings.run_cost_limit_micro` together with the rest of the request, and answer with the
 stored value. Any other value is a 400 that names the field and saves nothing of the request. Left out means
@@ -141,6 +141,17 @@ no change. Other callers get a 403, as today, and no agent tool reads or changes
 Proves: an-operator-sets-the-money-limit-per-run (new)
 Contract: openapi and proto `PutOperatorAllowedModelsRequest`, `PutOperatorAllowedModelsResponse` (field 5 in
 both)
+Status: met
+
+**MS-R50** WHEN a caller with `users:admin` (an organization admin) or `brokers:admin` (the operator) sends `PUT` or
+`DELETE /v1/node/models/{id}`, or `PUT /v1/node/allowed-models` with only `models`, `defaultModel` and
+`runCostLimitMicro`, THE SYSTEM SHALL do it; WHEN the last one carries `defaultGateway` or `documentReaderModel`,
+also an empty one, THE SYSTEM SHALL need `brokers:admin`, else answer 403 and save nothing. Every other node
+setting and `GET /v1/node/model-usage` stay with `brokers:admin`.
+Proves: an-organization-admin-manages-models-and-the-money-limit (new); (Rust tests: `allowed_models_tests.rs`
+`an_org_admin_sets_models_and_the_limit_but_no_other_node_setting`, `model_records_tests.rs`
+`an_org_admin_changes_model_records_but_not_reads_node_usage`)
+Contract: openapi `PUT /v1/node/allowed-models`, `PUT` and `DELETE /v1/node/models/{id}`
 Status: met
 
 **MS-R21** WHEN a session starts THE SYSTEM SHALL give its run this money limit:
@@ -271,3 +282,4 @@ main calls with `mock-model` only.
 | 2026-12-24 | JA-R34 | A | Roshan, 2026-12-24, with this spec | - | "The reader's record" is chosen by MS-R12. No change for a reader, which always has a record. |
 | 2026-12-24 | BB-R67 and BB4's note that the model list holds the price | A | Roshan, 2026-12-24, with this spec | - | Already replaced for the benchmark by MS1. Now true for all of VAM. |
 | 2026-12-24 | design/model-registry.md sections 2, 3, 4, 6; design/long-work.md, money row | A | Roshan, 2026-12-24, with this spec | - | One line each that points here. |
+| 2026-12-24 | MS-R20, MS-R50, MR-R11, MR-R14, MR-R16; design/models-screen.md section 6 | B | Roshan, 2026-12-24 09:27Z, decision card in thread "Build the Models screen in the app (MS3)" | - | Organization admins may change models, the default model and the money limit. "Who may change settings" was out of scope before. |

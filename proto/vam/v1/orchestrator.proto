@@ -191,8 +191,8 @@ message GetNodeStatusResponse {
   NodeStatus status = 1;
 }
 
-// Operator-published model ids this node may use on CreateRun (`inputs.model`).
-// Empty list means unrestricted (operator has not published yet).
+// Model ids this node may use on CreateRun (`inputs.model`), set by an organization admin or the
+// operator. Empty list means unrestricted (none published yet).
 message GetOperatorAllowedModelsRequest {}
 
 message GetOperatorAllowedModelsResponse {
@@ -209,10 +209,12 @@ message GetOperatorAllowedModelsResponse {
   // model reads text only. Always present; empty when none is set.
   optional string document_reader_model = 5;
   // The money limit a new session's run gets, in micro-USD; 0 is no limit. Always present;
-  // 5000000 (5 USD) until the operator sets one. A run's own maxFinancialBudget replaces it.
+  // 5000000 (5 USD) until one is set. A run's own maxFinancialBudget replaces it.
   optional int64 run_cost_limit_micro = 6;
 }
 
+// Needs `users:admin` or `brokers:admin`; `default_gateway` and `document_reader_model` need
+// `brokers:admin`.
 message PutOperatorAllowedModelsRequest {
   repeated string models = 1;
   // Absent leaves the stored default as is; an empty string clears it. Must be on a

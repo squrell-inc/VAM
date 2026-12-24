@@ -1,5 +1,5 @@
 //! Model records HTTP: `GET /v1/models` (`node:read`), `PUT` and `DELETE /v1/node/models/{id}`
-//! (`brokers:admin`, `Idempotency-Key` required).
+//! (`users:admin` or `brokers:admin`, `Idempotency-Key` required).
 
 use std::collections::HashMap;
 
@@ -143,9 +143,7 @@ async fn put_model(
     body: String,
 ) -> Result<Response, ApiError> {
     ensure_ready(&state, true)?;
-    state
-        .pdp
-        .authorize(&auth, "PutNodeModel", BROKERS_ADMIN_SCOPE)?;
+    state.pdp.authorize_model_change(&auth, "PutNodeModel")?;
     let _idempotency = require_idempotency_key(&headers).map_err(ApiError::from)?;
     let req: PutNodeModelRequest = parse_json_body("vam.v1.PutNodeModelRequest", &body)?;
     let prices = req.prices.unwrap_or_default();
@@ -184,9 +182,7 @@ async fn delete_model(
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     ensure_ready(&state, true)?;
-    state
-        .pdp
-        .authorize(&auth, "DeleteNodeModel", BROKERS_ADMIN_SCOPE)?;
+    state.pdp.authorize_model_change(&auth, "DeleteNodeModel")?;
     let _idempotency = require_idempotency_key(&headers).map_err(ApiError::from)?;
     match state
         .store

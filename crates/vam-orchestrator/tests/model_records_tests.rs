@@ -9,7 +9,9 @@ use tower::ServiceExt;
 use vam_core::{CidAllocator, MockVmm};
 use vam_orchestrator::api::auth::ControlPlanePdp;
 use vam_orchestrator::api::{self, AppState};
-use vam_orchestrator::keys::{mint_api_key_secret, BROKERS_ADMIN_SCOPE, MEMBER_SCOPES};
+use vam_orchestrator::keys::{
+    mint_api_key_secret, BROKERS_ADMIN_SCOPE, MEMBER_SCOPES, ORG_ADMIN_SCOPES,
+};
 use vam_orchestrator::manager::SessionManager;
 use vam_orchestrator::secrets::SecretsVault;
 use vam_orchestrator::users::UserRole;
@@ -244,4 +246,30 @@ async fn models_are_written_listed_filtered_and_removed() {
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn an_org_admin_changes_model_records_but_not_reads_node_usage() {
+    let store = Arc::new(SqliteWorkflowStore::in_memory().unwrap());
+    let admin = mint_user_key(&store, "admin", UserRole::OrgAdmin, ORG_ADMIN_SCOPES);
+    let narrow = mint_user_key(&store, "narrow", UserRole::OrgAdmin, MEMBER_SCOPES);
+    let (state, _dir) = app_state_http_only(store);
+    let app = test_app(state);
+    let uri = "/v1/node/models/team-haiku";
+    let body = || Some(record("team-haiku", 800000));
+
+    let (status, text) = call(&app, "PUT", uri, Some(&admin), Some("a"), body()).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    // An admin's key without the admin scope can't.
+    let (status, text) = call(&app, "PUT", uri, Some(&narrow), Some("b"), body()).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{text}");
+    assert!(text.contains("users:admin"), "{text}");
+    let (status, _) = call(&app, "DELETE", uri, Some(&narrow), Some("c"), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = call(&app, "DELETE", uri, Some(&admin), Some("d"), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let usage = "/v1/node/model-usage";
+    let (status, _) = call(&app, "GET", usage, Some(&admin), None, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
 }

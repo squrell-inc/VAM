@@ -140,7 +140,7 @@ Exactly one role per user.
 | Profile | Who | When to use |
 |---|---|---|
 | `operator` | Bootstrap key / seeded `operator` | Host, keys, brokers. Not a tenant persona. |
-| `org_admin` | First `VAMD_BOOTSTRAP_ADMIN` user, later tenant admins | Create users, reset passwords, grant publish, org secrets, reassign catalog. Org settings in the VAM app. |
+| `org_admin` | First `VAMD_BOOTSTRAP_ADMIN` user, later tenant admins | Create users, reset passwords, grant publish, org secrets, models and the money limit per run, reassign catalog. Org settings in the VAM app. |
 | `publisher` | Member who received `publish:grant` | Write catalog and **release**. Save own draft agents with no member rules. Draft + released workspaces. |
 | `member` | Default, including seeded `local` | Run released agents, and save and run **own draft agents** built from released parts (`agents:draft`, see [Member agents](/orchestrator/member-agents/)). Own sessions, runs, user-scope secrets. No skill, playbook or policy write, no release. |
 

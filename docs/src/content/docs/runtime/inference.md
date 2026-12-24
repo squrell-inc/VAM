@@ -71,7 +71,7 @@ run or the benchmark names it ([Agent loop](/runtime/agent/)). An open-weight en
 the model boundary, for example the name of the reasoning field, whether thinking is stripped, kept or turned off, and whether `tool_choice` is accepted (`catalog.rs`). The Claude 5.5 entries and the unchanged default are
 checked by `claude_5_5_models_are_in_the_catalog_and_the_default_is_unchanged`.
 
-An operator can limit which models a node accepts (`/v1/node/allowed-models`); see
+An organization admin or the operator can limit which models a node accepts (`/v1/node/allowed-models`); see
 [Catalog](/orchestrator/catalog/). Proved by `crates/vam-orchestrator/tests/allowed_models_tests.rs`.
 
 ## Output room
@@ -132,7 +132,7 @@ recorded events are checked on recorded smoke runs by `crates/vam-e2e/tests/usag
 ## Money limit per run
 
 A run stops at its money limit. The node's is `runCostLimitMicro` on `GET` and `PUT /v1/node/allowed-models`
-([API](/orchestrator/api/#money-limit-per-run)): 5 USD until an operator sets one, 0 for no limit. A run whose
+([API](/orchestrator/api/#money-limit-per-run)): 5 USD until one is set, 0 for no limit. A run whose
 spec has its own `maxFinancialBudget` uses that amount alone, higher or lower than the node's, also when the node
 has no limit; 0 lets no call through. A run started by delegation gets the node's limit, as does a session with no
 run; a background run copies its parent's own amount.

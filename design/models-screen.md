@@ -119,7 +119,7 @@ No new route. Three routes get one field each, and old apps keep working without
 
 ## 6. Permissions and safety
 
-- Reading needs `node:read`. Every change needs `brokers:admin`, and VAM refuses others with a 403. The app now checks the same permission before it shows edit buttons.
+- Reading needs `node:read`. Every change needs `users:admin` (an organization admin) or `brokers:admin` (the operator), decided by Roshan 2026-12-24, and VAM refuses others with a 403. The app now checks the same permission before it shows edit buttons.
 - An agent can't read or change the limit.
 - Each run has its own limit. A run started by another agent gets its own too, so a chat that starts helpers can cost more than one limit.
 - The token limit of 2 million per run still applies, also to unpriced models and with "No limit".
