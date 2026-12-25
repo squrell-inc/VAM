@@ -141,7 +141,7 @@ Rules: ids, files and fixtures hold no plan numbers. Build waves only remove `pe
 
 **W2: wiring, order, end of life, docs**
 
-- [ ] `LS-1.5` **From the model to memory** (R5, R6, R7, R11, R20).
+- [x] `LS-1.5` **From the model to memory** (R5, R6, R7, R11, R20).
   - `crates/vam-inference/src/broker.rs`: `ExchangeObserver` :215 gets `on_text(&self, exchange_id, text)` with an empty default; one
     call at `accumulated_assistant.push_str` :1929. Reasoning is stripped just above and native calls never enter `delta` [V].
     Hot path: one map lookup and one push; no database, no masking.
@@ -155,7 +155,7 @@ Rules: ids, files and fixtures hold no plan numbers. Build waves only remove `pe
     `on_abort` :2725 drops it. An unreadable secret turns live text off for the run.
   - Tests: `live_text_only_for_runs_the_person_started`, `only_recorded_main_replies_are_live`,
     `reasoning_and_native_calls_are_not_live`, `a_failed_reply_is_dropped`, `unreadable_secret_means_no_live_text` (whole path).
-- [ ] `LS-1.6` **From memory to the stream** (R1, R4, R15, R16, R17, R21). `crates/vam-orchestrator/src/stream.rs`: a `Frame` for
+- [x] `LS-1.6` **From memory to the stream** (R1, R4, R15, R16, R17, R21). `crates/vam-orchestrator/src/stream.rs`: a `Frame` for
   `reply.delta` :58, `encode` :75, `Feed` ~:352.
   - Each look: read the outbox first, then live memory, so an event that was read implies its reply is already marked finished. Queue:
     rest of finished replies (previous, then current), stored events, then the open reply once the outbox is caught up.
@@ -164,13 +164,13 @@ Rules: ids, files and fixtures hold no plan numbers. Build waves only remove `pe
     run still the caller's, person-started and not ended.
   - Tests: `reply_delta_has_no_id`, `finished_text_then_events_then_new_text`, `reset_sends_the_reply_again`,
     `slow_stream_gets_previous_then_current`, `no_live_text_after_the_token_ends`.
-- [ ] `LS-1.7` **End of a run; nothing stored** (R8, R19).
+- [x] `LS-1.7` **End of a run; nothing stored** (R8, R19).
   - The state check in LS-1.6 is the guarantee that nothing is sent afterwards. Memory is dropped where `write_gap_notes`
     (`gap_notes.rs:527`) is called after a run ends, in `expire_over_active_budget` (`workflow.rs:2866`), which does not call it [V],
     and by a sweep of ended runs when a reply starts.
   - Tests: `an_ended_run_has_no_live_text` (finished, failed, stopped, expired, background job stopped by revoked access, run row gone),
     `live_text_is_never_stored` (marker in a reply that fails halfway; search every table, captured logs, receipt, usage).
-- [ ] `LS-1.8` **Docs and closing** (R22, R14). `docs/api/openapi.yaml` ~:5839; `docs/src/content/docs/orchestrator/stream.md` (table and
+- [x] `LS-1.8` **Docs and closing** (R22, R14). `docs/api/openapi.yaml` ~:5839; `docs/src/content/docs/orchestrator/stream.md` (table and
   `proves`); `e2e/docs-features.yaml` ~:920; regenerate `sdk/typescript/src/generated/openapi.d.ts`; the seven scenarios to active; spec
   `Status` lines. R14: existing parser and recorder tests unchanged; no diff in `crates/vam-runtime` or `text_tool_calls.rs`.
 
@@ -266,3 +266,5 @@ wave PRs stay drafts until #504; docs and SDK types in W2.
 - 2026-12-24: LS-1.1 to 1.4 built, unit tests only; nothing is wired, so no requirement is met yet. Release build, 40
   secrets of 2 KB: prepared in about 90 to 150 ms, about 22 MB peak.
 - 2026-12-24: W1 merged (#529): unit tests only, 0 scenarios moved. The review found one gap in the JSON gate (a stray `{"` hid the calls after it from the gate); fixed with a JSON reader that starts over at the first impossible character.
+- 2026-12-25: LS-1.5 to 1.8 built on `claude/ls1-w2`: the seven scenarios are active and green three times in a row. Open
+  streams mask new text before each look; the end of a reply masks the rest (at most 2 s). Not yet reviewed or merged.
