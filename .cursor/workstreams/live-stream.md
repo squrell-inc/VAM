@@ -39,7 +39,7 @@ By pointer; do not re-litigate here.
 
 | Phase | Name | Repo | Depends on | Plan |
 |---|---|---|---|---|
-| LS1 | VAM sends live answer text | VAM | none | approved 2026-12-24, below |
+| LS1 | VAM sends live answer text | VAM | none | built and verified 2026-12-25, not released |
 | LS2 | The web app shows it | app | LS1 | not drafted |
 | LS3 | The desktop app shows it | app | LS2 | not drafted |
 
@@ -141,7 +141,7 @@ Rules: ids, files and fixtures hold no plan numbers. Build waves only remove `pe
 
 **W2: wiring, order, end of life, docs**
 
-- [ ] `LS-1.5` **From the model to memory** (R5, R6, R7, R11, R20).
+- [x] `LS-1.5` **From the model to memory** (R5, R6, R7, R11, R20).
   - `crates/vam-inference/src/broker.rs`: `ExchangeObserver` :215 gets `on_text(&self, exchange_id, text)` with an empty default; one
     call at `accumulated_assistant.push_str` :1929. Reasoning is stripped just above and native calls never enter `delta` [V].
     Hot path: one map lookup and one push; no database, no masking.
@@ -155,7 +155,7 @@ Rules: ids, files and fixtures hold no plan numbers. Build waves only remove `pe
     `on_abort` :2725 drops it. An unreadable secret turns live text off for the run.
   - Tests: `live_text_only_for_runs_the_person_started`, `only_recorded_main_replies_are_live`,
     `reasoning_and_native_calls_are_not_live`, `a_failed_reply_is_dropped`, `unreadable_secret_means_no_live_text` (whole path).
-- [ ] `LS-1.6` **From memory to the stream** (R1, R4, R15, R16, R17, R21). `crates/vam-orchestrator/src/stream.rs`: a `Frame` for
+- [x] `LS-1.6` **From memory to the stream** (R1, R4, R15, R16, R17, R21). `crates/vam-orchestrator/src/stream.rs`: a `Frame` for
   `reply.delta` :58, `encode` :75, `Feed` ~:352.
   - Each look: read the outbox first, then live memory, so an event that was read implies its reply is already marked finished. Queue:
     rest of finished replies (previous, then current), stored events, then the open reply once the outbox is caught up.
@@ -164,13 +164,13 @@ Rules: ids, files and fixtures hold no plan numbers. Build waves only remove `pe
     run still the caller's, person-started and not ended.
   - Tests: `reply_delta_has_no_id`, `finished_text_then_events_then_new_text`, `reset_sends_the_reply_again`,
     `slow_stream_gets_previous_then_current`, `no_live_text_after_the_token_ends`.
-- [ ] `LS-1.7` **End of a run; nothing stored** (R8, R19).
+- [x] `LS-1.7` **End of a run; nothing stored** (R8, R19).
   - The state check in LS-1.6 is the guarantee that nothing is sent afterwards. Memory is dropped where `write_gap_notes`
     (`gap_notes.rs:527`) is called after a run ends, in `expire_over_active_budget` (`workflow.rs:2866`), which does not call it [V],
     and by a sweep of ended runs when a reply starts.
   - Tests: `an_ended_run_has_no_live_text` (finished, failed, stopped, expired, background job stopped by revoked access, run row gone),
     `live_text_is_never_stored` (marker in a reply that fails halfway; search every table, captured logs, receipt, usage).
-- [ ] `LS-1.8` **Docs and closing** (R22, R14). `docs/api/openapi.yaml` ~:5839; `docs/src/content/docs/orchestrator/stream.md` (table and
+- [x] `LS-1.8` **Docs and closing** (R22, R14). `docs/api/openapi.yaml` ~:5839; `docs/src/content/docs/orchestrator/stream.md` (table and
   `proves`); `e2e/docs-features.yaml` ~:920; regenerate `sdk/typescript/src/generated/openapi.d.ts`; the seven scenarios to active; spec
   `Status` lines. R14: existing parser and recorder tests unchanged; no diff in `crates/vam-runtime` or `text_tool_calls.rs`.
 
@@ -180,7 +180,7 @@ Rules: ids, files and fixtures hold no plan numbers. Build waves only remove `pe
 |---|---|---|---|---|---|---|---|---|---|
 | W0 | LS-1.0 | none (seven pending, red for the right reason) | VAM | Sonnet low | 75 min | none | A; B with the seven; C with `-p vam-inference -p vam-e2e` | [x] | #521 |
 | W1 | LS-1.1 to 1.4 | none (unit tests) | VAM | Sonnet **high**: secret boundary, exact equality under any cut | 120 min | W0 | A; B with the four guards; C with `-p vam-security -p vam-orchestrator` | [x] | #529 |
-| W2 | LS-1.5 to 1.8 | all seven | VAM | Sonnet **high**: decides whose text may be sent; ordering and concurrency | 120 min | W1 | A; B with the seven and the four guards; C with `-p vam-inference -p vam-orchestrator`; D | [ ] | |
+| W2 | LS-1.5 to 1.8 | all seven | VAM | Sonnet **high**: decides whose text may be sent; ordering and concurrency | 120 min | W1 | A; B with the seven and the four guards; C with `-p vam-inference -p vam-orchestrator`; D | [x] | #545 |
 
 - **A** `cargo run -p vam-e2e -- check`
 - **B** `scripts/ci/local.sh --fast --base origin/feat/live-stream --scenarios <list, comma separated>`. W1 edits `vam-security`, so there
@@ -255,9 +255,26 @@ wave PRs stay drafts until #504; docs and SDK types in W2.
 
 #### Phase close
 
-- [ ] Every requirement `verified` in the spec with its proof; "Spec changes" table true.
-- [ ] Merge `main` into the lane, re-run B with the eleven scenarios.
-- [ ] Release notes from the spec, with mismatch 4 in plain words; no benchmark line moves.
+- [x] All 22 requirements met with their proofs; spec `verified`; no spec change.
+- [x] The seven scenarios and the four guards green on the lane head. `main` had nothing new to merge (`51058d0`).
+- [x] A separate review of the whole phase: nothing to fix before merging.
+- [ ] Release: one VAM release with the other lanes, on the owner's word. Merge `main` in, then re-run B with the eleven scenarios.
+
+Release note, beyond the spec's list: a link or word that shares 12 or more characters with a stored secret or a stored address
+shows partly as `***` while the answer is live, and in full once it is saved.
+
+Follow-ups, not needed for the release: up to 8 prepared secret sets stay in memory until newer ones push them out; an open stream
+waits for its own masking with no time limit (the model path has 2 s).
+
+**Team checklist** (after the node is upgraded; the app shows live text only from LS2)
+
+1. Setup: a member's API token in `T`, the node's address in `N`.
+2. Run `curl -N -H "Authorization: Bearer $T" -H "Accept: text/event-stream" $N/v1/stream` and leave it open.
+3. In the app, as the same person, ask an agent for a 300-word story. Expect several `reply.delta` messages before the run ends.
+4. Ask the agent to say a sentence and then write a file. Expect the sentence before the tool step, and no file content in `reply.delta`.
+5. Open a second stream in the middle of an answer. Expect the answer from its beginning (`"at":0`).
+6. As another person, open a stream while the first person chats. Expect none of the first person's text.
+7. Report: pass, or the step number with the output.
 
 ## Progress log
 
@@ -266,3 +283,6 @@ wave PRs stay drafts until #504; docs and SDK types in W2.
 - 2026-12-24: LS-1.1 to 1.4 built, unit tests only; nothing is wired, so no requirement is met yet. Release build, 40
   secrets of 2 KB: prepared in about 90 to 150 ms, about 22 MB peak.
 - 2026-12-24: W1 merged (#529): unit tests only, 0 scenarios moved. The review found one gap in the JSON gate (a stray `{"` hid the calls after it from the gate); fixed with a JSON reader that starts over at the first impossible character.
+- 2026-12-25: LS-1.5 to 1.8 built on `claude/ls1-w2`: the seven scenarios are active and green three times in a row. Open
+  streams mask new text before each look; the end of a reply masks the rest (at most 2 s). Not yet reviewed or merged.
+- 2026-12-25: W2 merged (#545): 7 scenarios green, 4 guards green, 0 fix cycles. Phase LS1 verified. Next: LS2 (web app).

@@ -928,6 +928,19 @@ features:
       - a-stream-never-shows-another-persons-run
       - crates/vam-orchestrator/src/stream/tests.rs::replay_then_live_has_no_gap
       - crates/vam-orchestrator/tests/stream_api_tests.rs::stream_refuses_app_keys
+  - id: live-answer-text
+    area: "Notifications"
+    surface: "API GET /v1/stream (reply.delta: the answer while the model writes it, secrets masked)"
+    dev: [orchestrator/stream]
+    arch: []
+    proves:
+      - an-answer-arrives-live-while-it-is-written
+      - text-before-a-tool-call-arrives-before-the-tool-step
+      - a-reopened-stream-gets-the-answer-from-its-beginning
+      - a-helper-agents-text-is-not-live
+      - job-steps-and-reasoning-are-never-live
+      - a-stored-secret-in-a-live-answer-is-masked
+      - a-tool-call-written-as-text-runs-and-stays-hidden
   - id: typed-denials-and-fix-requests
     area: "Notifications"
     surface: "Denial in error bodies, policy.decided, egress.decided; Jig vam.fix card; POST /v1/change-requests/{decisionRef}/decide; CLI Fix:/Ask: lines, vam change-requests approve"

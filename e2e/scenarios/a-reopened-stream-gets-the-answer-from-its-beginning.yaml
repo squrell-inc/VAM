@@ -2,12 +2,10 @@ id: a-reopened-stream-gets-the-answer-from-its-beginning
 title: A stream reopened during an answer gets that answer from its beginning
 tags: [chat]
 needs: process
-status: pending
-expectFail: { step: then.0, class: product }
+status: active
 description: >
   The member's stream drops after the first words of a slow answer. The stream they open next sends
-  the same reply from offset 0, and it goes on to the end before the run ends. Red today: no
-  reply.delta exists.
+  the same reply from offset 0, and it goes on to the end before the run ends.
 given:
   - { piece: org-member, as: member }
   - agent-plain
