@@ -19,7 +19,6 @@ use vam_storage::{
 };
 
 use super::{erase_space_rows, erase_space_rows_except, remove_tree, space_blocked_in};
-use crate::cleanup::pieces::MarkFiles;
 use crate::cleanup::{note_lists, write_list};
 use crate::data_sets::moving::Mover;
 use crate::data_sets::pressing::{unreadable_word, DELETING};
@@ -212,7 +211,9 @@ impl<'a> Remover<'a> {
                 || files.iter().any(|name| name.starts_with(&aside));
             let with_data = match &set {
                 Some(set) => set.state == State::NotSaved || !self.is_one_empty_version(id),
-                None => has_file || self.has_unmoved_files(&page),
+                None => {
+                    has_file || self.has_unmoved_files(&page) || self.is_in_another(&page, &sets)
+                }
             };
             let folder = match &set {
                 Some(set) => Some(set.folder.clone()),
@@ -244,6 +245,27 @@ impl<'a> Remover<'a> {
             })
         };
         look().unwrap_or(false)
+    }
+
+    /// Whether another app's history holds files of this one, whose folder is inside its folder.
+    fn is_in_another(&self, page: &AppPage, sets: &[DataSet]) -> bool {
+        let Ok(Some(folder)) = page_folder(self.layout, page) else {
+            return false;
+        };
+        let holds = |set: &DataSet| {
+            let mut history = histories(self.layout).open(&set.id, HISTORY_WAIT)?;
+            let Some(newest) = history.versions()?.into_iter().map(|v| v.number).max() else {
+                return Ok(false);
+            };
+            let files = history.files(newest)?.1;
+            Ok::<_, vam_storage::HistoryError>(files.iter().any(|file| {
+                let path = format!("{}/{}", set.folder, file.path);
+                vam_storage::at_or_under_any(&path, std::slice::from_ref(&folder))
+            }))
+        };
+        sets.iter()
+            .filter(|set| vam_storage::at_or_under_any(&folder, std::slice::from_ref(&set.folder)))
+            .any(|set| holds(set).unwrap_or(true))
     }
 
     fn has_unmoved_files(&self, page: &AppPage) -> bool {
@@ -471,7 +493,13 @@ impl<'a> Remover<'a> {
         erased?;
         (self.watch)(Step::RowsGone);
         self.remove_copies(mark)?;
-        remove_tree(self.store, self.layout, &space, Some(mark.id))?;
+        // An upload that asked before the mark was there ends first.
+        let lock = match self.layout.workspace_dir(&space).exists() {
+            true => Some(self.manifests().lock_head(&space)?),
+            false => None,
+        };
+        remove_tree(self.store, self.layout, &space, Some(mark))?;
+        drop(lock);
         (self.watch)(Step::FolderGone);
         Ok(Removed::Deleted)
     }
@@ -525,7 +553,7 @@ impl<'a> Remover<'a> {
 
     fn remove_copies(&self, mark: &SpaceMark) -> Result<(), Why> {
         for copy in &mark.facts.copies {
-            remove_tree(self.store, self.layout, copy, Some(mark.id))?;
+            remove_tree(self.store, self.layout, copy, Some(mark))?;
             (self.watch)(Step::CopyGone);
         }
         Ok(())
@@ -540,8 +568,14 @@ impl<'a> Remover<'a> {
             reason,
         };
         let moved = Mover::new(self.store, self.layout).move_space(space_id)?;
+        let apps = self.apps(space_id)?;
+        let with_data = |id: &str| apps.iter().any(|a| a.with_data && a.page.page_id == id);
         for app in &moved.apps {
             if let Err(reason) = app.result {
+                // One without data goes, whatever stopped its move.
+                if !with_data(&app.page_id) {
+                    continue;
+                }
                 let reason = match reason.is_unreadable() {
                     true => unreadable_word(Some(reason.as_str())),
                     false if reason == Reason::Overlap => "overlap",
@@ -557,7 +591,7 @@ impl<'a> Remover<'a> {
             lists: BTreeSet::new(),
             head: MerkleManifest::new(space_id.to_string(), None),
         };
-        for app in self.apps(space_id)?.into_iter().filter(|a| a.with_data) {
+        for app in apps.iter().filter(|a| a.with_data) {
             let id = app.page.page_id.as_str();
             let mut history = histories(self.layout)
                 .open(id, HISTORY_WAIT)
@@ -661,7 +695,8 @@ impl<'a> Remover<'a> {
             return Ok(());
         }
         let lists: Vec<&MerkleManifest> = old.iter().map(|(_, list)| list).collect();
-        note_lists(self.store, self.layout, &lists, &[MarkFiles::All(mark.id)])?;
+        let marks = super::marks_of_lists(self.store, space, Some(mark))?;
+        note_lists(self.store, self.layout, &lists, &marks)?;
         (self.watch)(Step::Noted);
         for (name, _) in &old {
             std::fs::remove_file(self.layout.manifest_path(space, name))?;
@@ -705,6 +740,20 @@ impl SqliteWorkflowStore {
     pub fn refuse_if_space_is_going(&self, space_id: &str) -> Result<(), OrchestratorError> {
         match self.space_is_going(space_id)? {
             true => Err(space_is_going_error()),
+            false => Ok(()),
+        }
+    }
+
+    /// 404 for a workspace that was deleted. Without its mark any more, its row is missing too.
+    pub fn refuse_if_space_is_gone(&self, space_id: &str) -> Result<(), OrchestratorError> {
+        let gone: bool = self.pages_conn()?.query_row(
+            "SELECT EXISTS (SELECT 1 FROM data_removals
+                 WHERE space_id = ?1 AND kind = 'workspace' AND state = 'done')",
+            [space_id],
+            |r| r.get(0),
+        )?;
+        match gone {
+            true => Err(OrchestratorError::NotFound("space not found".into())),
             false => Ok(()),
         }
     }

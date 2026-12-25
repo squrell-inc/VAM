@@ -1255,3 +1255,82 @@ fn a_mark_goes_when_other_files_share_its_pieces() {
     assert_eq!(bench.marks(), 0);
     assert!(bench.has_piece(SECRET));
 }
+
+/// Deletes the workspace with everything in it.
+fn delete_workspace(bench: &Bench) {
+    let alice = Asker {
+        user_id: "alice".into(),
+        as_admin: false,
+    };
+    let (store, layout) = (&bench.node.lab.store, &bench.node.lab.layout);
+    let remover = crate::app_retention::removing::Remover::new(store, layout);
+    remover.delete(SPACE, "alice", &alice, "").unwrap();
+}
+
+#[test]
+fn a_deleted_workspace_is_cleaned_until_nothing_is_left() {
+    // Without an app, only the workspace's own mark tells of it.
+    for with_app in [true, false] {
+        let bench = Bench::new();
+        if !with_app {
+            bench.delete(&bench.page, RemovalKind::App);
+            bench.sql("DELETE FROM data_removals");
+        }
+        bench.sql(&format!(
+            "INSERT INTO spaces (space_id, owner_user_id, agent_urn, label, created_via, created_at,
+                last_active_at) VALUES ('{SPACE}', 'alice', '', 's', 'api', 1, 1)"
+        ));
+        let disk = bench.disk_copy("snap-1");
+        delete_workspace(&bench);
+        assert!(bench.marks() > 0);
+        bench.pass();
+        assert!(!disk.exists(), "{with_app}");
+        bench.days(3);
+        assert_eq!(bench.marks(), 0, "{with_app}");
+        assert!(!bench.has_piece(SECRET), "{with_app}");
+        let waiting = "SELECT COUNT(*) FROM cleanup_items WHERE kind = 'list'";
+        assert_eq!(bench.count(waiting), 0, "{with_app}");
+    }
+}
+
+#[test]
+fn a_mark_stays_while_head_is_bad_and_a_copy_holds_the_folder() {
+    let bench = Bench::new();
+    let head = bench.list_in(COPY, &files(&[("apps/bills/data/a", SECRET)]));
+    bench.manifests().write_head(COPY, &head).unwrap();
+    job(&bench, "review", &head, "");
+    bench.delete(&bench.page, RemovalKind::Data);
+    std::fs::remove_file(bench.layout.manifest_path(SPACE, &bench.old_list)).unwrap();
+    bench.sql("DELETE FROM cleanup_items");
+    std::fs::write(bench.layout.head_path(SPACE), "").unwrap();
+    bench.days(3);
+    assert_eq!(bench.marks(), 1);
+}
+
+#[test]
+fn saved_work_stays_while_a_delete_is_not_finished() {
+    let bench = Bench::new();
+    bench.add_session(S, None);
+    bench.close(S);
+    let kept = bench.kept_folder(S);
+    bench.delete(&bench.page, RemovalKind::Data);
+    bench.sql("UPDATE data_removals SET state = 'started'");
+    bench.days(40);
+    assert!(kept.exists());
+    bench.sql("UPDATE data_removals SET state = 'done'");
+    bench.days(1);
+    assert!(!kept.exists());
+}
+
+#[test]
+fn a_record_behind_a_linked_folder_is_found() {
+    let mut bench = Bench::new();
+    let link = bench.places.spool.with_file_name("linked");
+    std::os::unix::fs::symlink(&bench.places.spool, &link).unwrap();
+    let name = vam_storage::sha256_hex(SECRET);
+    std::fs::write(bench.places.spool.join("events"), format!("{name}\n")).unwrap();
+    bench.places.spool = link;
+    bench.delete(&bench.page, RemovalKind::Data);
+    bench.days(5);
+    assert!(bench.has_piece(SECRET));
+}

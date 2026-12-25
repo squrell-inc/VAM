@@ -92,7 +92,8 @@ impl Search<'_> {
             ErrorKind::NotFound => Ok(()),
             _ => Err(e),
         };
-        let meta = match std::fs::symlink_metadata(path) {
+        // Links are followed: the folder may be one. A circle of them ends in an error.
+        let meta = match std::fs::metadata(path) {
             Ok(meta) => meta,
             Err(e) => return gone(e),
         };

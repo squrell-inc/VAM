@@ -104,8 +104,8 @@ impl Cleaner<'_> {
         )?)
     }
 
-    /// Whether an app of the folder's workspace has data that isn't safe. Without knowing the
-    /// workspace, whether any app has.
+    /// Whether an app of the folder's workspace has data that isn't safe, or a delete there has
+    /// begun and isn't finished (DS-R443). Without knowing the workspace, whether any app has.
     fn may_be_the_only_copy(&self, kept_id: &str) -> Result<bool, OrchestratorError> {
         let conn = self.store.pages_conn()?;
         // `<session id>`, or `<session id>-<n>` when that name was taken.
@@ -126,7 +126,9 @@ impl Cleaner<'_> {
         Ok(conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM data_sets d
                  WHERE d.state <> 'safe' AND (?1 IS NULL OR d.space_id = ?1 OR d.space_id IN
-                     (SELECT main_space_id FROM background_jobs WHERE copy_space_id = ?1)))",
+                     (SELECT main_space_id FROM background_jobs WHERE copy_space_id = ?1)))
+                 OR EXISTS (SELECT 1 FROM data_removals m
+                 WHERE m.state = 'started' AND (?1 IS NULL OR m.space_id = ?1))",
             [space],
             |r| r.get(0),
         )?)

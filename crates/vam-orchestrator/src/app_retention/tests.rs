@@ -708,7 +708,7 @@ fn which_apps_count_as_apps_with_data() {
     world.set_head(&files(&[("apps/bills/data/sub/in/x", b"x")]));
     world.move_all();
     // The older one's history has the files of both.
-    assert_eq!(counts(&world), "another");
+    assert_eq!(counts(&world), "another another");
     let stopped = world.remove(SpaceRemovalKind::Emptied).unwrap_err();
     assert_eq!(stopped.why.word(), "overlap");
     // Unreadable.
@@ -780,6 +780,10 @@ async fn an_unreadable_app_stops_the_emptying() {
         ("unreadable", &|w| w.damage(&w.bills)),
         ("overlap", &|w| {
             w.publish("bills/data/sub", Some("in"));
+            w.add_version(
+                &w.bills,
+                &files(&[("a", DATA), ("sub/in/x", b"of the other")]),
+            );
         }),
     ];
     for (reason, breaks) in cases {
@@ -1320,4 +1324,49 @@ fn disk_images_go_with_the_workspace_and_with_a_copy() {
         world.remove(kind).unwrap();
         assert!(!world.layout.workspace_templates_dir(SPACE).exists());
     }
+}
+
+#[test]
+fn an_app_without_data_never_stops_the_emptying() {
+    let world = World::without_apps();
+    let bills = world.publish("bills", Some("data"));
+    world.set_head(&files(&[("apps/bills/data/a", DATA)]));
+    world.move_all();
+    // Its folder overlaps the one of `bills`, so it can't be moved.
+    let other = world.publish("bills/data/sub", Some("in"));
+    let emptied = world.remove(SpaceRemovalKind::Emptied);
+    assert_eq!(emptied, Ok(Removed::Emptied { apps_kept: 1 }));
+    assert_eq!(world.newest(&bills), [("a".into(), DATA.to_vec())]);
+    assert!(world.store.get_page_any_owner(&other).unwrap().is_none());
+}
+
+#[test]
+fn a_list_that_cant_be_read_now_keeps_the_folder() {
+    let world = World::new();
+    // A folder in its place: the read fails, and not because the list is damaged.
+    let list = world.layout.manifests_dir(COPY).join("ab");
+    std::fs::create_dir(&list).unwrap();
+    remove_space_tree_in(&world.store, &world.layout, COPY);
+    assert!(world.layout.workspace_dir(COPY).exists());
+    std::fs::remove_dir(&list).unwrap();
+    remove_space_tree_in(&world.store, &world.layout, COPY);
+    assert!(!world.layout.workspace_dir(COPY).exists());
+    assert!(is_noted(&world, COPIED));
+}
+
+#[test]
+fn pieces_of_deleted_data_belong_to_its_mark_too() {
+    let world = World::unmoved();
+    world.move_all();
+    let changer = Changer::new(&world.node.lab.store, &world.layout);
+    changer
+        .delete(&world.bills, RemovalKind::Data, &alice())
+        .unwrap();
+    world.remove(SpaceRemovalKind::Emptied).unwrap();
+    let marks = world.count(&format!(
+        "SELECT COUNT(*) FROM cleanup_items i JOIN data_removals m ON m.id = i.mark_id
+         WHERE i.kind = 'piece' AND i.name = '{}' AND m.kind = 'data'",
+        vam_storage::sha256_hex(DATA)
+    ));
+    assert_eq!(marks, 1);
 }
