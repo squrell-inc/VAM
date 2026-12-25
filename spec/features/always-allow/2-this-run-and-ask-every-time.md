@@ -4,7 +4,7 @@ code: AA
 lane: always-allow (branch feat/always-allow)
 phase: AA2
 title: Allow for this run, and ask every time
-status: approved
+status: verified
 approved_by: Roshan, 2026-12-24, with all recommended answers
 design: design/always-allow.md (sections 2, 5 to 10, phase line AA2 in section 11)
 depends_on: AA1
@@ -84,14 +84,14 @@ that run through with no card, without giving the exact waiting call any pass th
 choice.
 Proves: allow-for-this-run-holds-until-the-run-ends; unit test `this_run_press_grants_only_the_waiting_call`
 Contract: `POST /v1/approvals/{id}/decide` with `remember: REMEMBER_THIS_RUN`; answer as today
-Status: pending
+Status: met
 
 **AA-R201** WHEN `REMEMBER_THIS_RUN` comes with a decision other than approved, or with changed
 arguments, THE SYSTEM SHALL answer 400, save nothing, and leave the card open.
 Proves: unit tests `this_run_with_another_decision_is_400`, `this_run_with_amended_args_is_400`
 Contract: 400 with `HITL_DECISION_REJECTED`, `_AMENDED` or `_SUBMITTED`, or with `amendedArgs`. A missing
 decision counts as approved. All of this is how "Always allow" works today
-Status: pending
+Status: met
 
 **AA-R202** WHEN "Allow for this run" is pressed THE SYSTEM SHALL follow the rules of AA-R3 to AA-R5
 and AA-R27: the choice, the decision and the button are stored in one step, a second press keeps one
@@ -99,7 +99,7 @@ row, only the owner can press it, and no agent, App key, trigger or Slack press 
 open cards for the same tool stay open, and each still needs its own answer.
 Proves: unit tests `other_open_card_still_needs_its_answer_after_this_run`, `losing_this_run_press_saves_nothing`, `same_this_run_press_keeps_one_row`, `only_the_owner_can_allow_for_this_run`, `slack_press_cannot_allow_for_this_run`
 Contract: 409 "already decided" for the losing press, 404 for another person, 403 for an App key
-Status: pending
+Status: met
 
 **AA-R203** WHEN a card has `alwaysOffered` true THE SYSTEM SHALL accept all three extra answers on it,
 and otherwise refuse "Allow for this run" as AA-R6 refuses "Always", which also holds for a card that
@@ -107,7 +107,7 @@ was opened before the node was updated to AA2. If such a draft card is in a paus
 its waiting call run and AA-R213 makes the next call ask.
 Proves: an-ask-every-time-tool-asks-for-each-call (refused, card still open); unit tests `this_run_not_offered_is_409_with_the_reason`, `card_from_before_aa2_takes_this_run_if_it_offers_always`
 Contract: 409 with the card's `lockedReason`; existing approval fields `alwaysOffered`, `lockedReason`
-Status: pending
+Status: met
 
 ### How long it holds
 
@@ -115,19 +115,19 @@ Status: pending
 node restarts, or gets a message while it is working THE SYSTEM SHALL keep using its this-run choice,
 because the run is still the same one.
 Proves: allow-for-this-run-holds-until-the-run-ends (after a node restart and a steer message); unit test `this_run_choice_survives_a_new_session`
-Status: pending
+Status: met
 
 **AA-R205** WHEN a run ends, however it ends, or its workspace is erased, THE SYSTEM SHALL delete its
 this-run choices, keep saved choices as they are, and give a leftover row no effect.
 Proves: allow-for-this-run-holds-until-the-run-ends (the next message in that chat asks); unit tests `every_way_a_run_ends_deletes_its_choices`, `leftover_this_run_row_does_nothing`, `erasing_a_space_deletes_this_run_choices`
-Status: pending
+Status: met
 
 **AA-R206** WHEN a run with a this-run choice hands work over, starts a background job, sends a report
 or creates a schedule THE SYSTEM SHALL not use that choice in the runs this starts, so each of them
 asks on its own card, and a press there counts only for that run.
 Proves: a-this-run-choice-does-not-reach-a-background-job; unit tests `this_run_choice_does_not_reach_a_hand_off`, `job_card_saves_for_the_jobs_own_run`
 Contract: a job's press is stored with the main workspace (AA-R14) and the job's own run id
-Status: pending
+Status: met
 
 ### What it answers
 
@@ -135,31 +135,31 @@ Status: pending
 AA-R9, AA-R10, AA-R12 and AA-R16: it answers only a plain ask, the agent's own allow or deny rule comes
 first, every safety check still applies, and VAM asks when it cannot read the choices.
 Proves: unit tests `this_run_choice_answers_only_a_plain_ask`, `this_run_choice_still_meets_the_safety_checks`, `unreadable_this_run_choice_asks`
-Status: pending
+Status: met
 
 **AA-R208** WHEN a tool has both a saved "Always deny" and a this-run choice THE SYSTEM SHALL refuse
 later calls with the text of AA-R11, whichever was pressed last, and let only the call that waits on a
 card follow the press on that card. (Answer 2)
 Proves: unit tests `saved_deny_beats_a_this_run_allow`, `this_run_press_after_always_deny_runs_one_call`
-Status: pending
+Status: met
 
 **AA-R209** WHEN a run with a this-run choice is paused by the firm rule (AA-R16 to AA-R20) THE SYSTEM
 SHALL ask with a once only card from the next call to the end of that run, also for the exact call on
 which "Allow for this run" was pressed.
 Proves: a-this-run-choice-pauses-after-the-run-reads-flagged-text; unit test `pause_between_card_and_this_run_press_asks_once_more`
 Contract: existing approval fields `alwaysOffered`, `lockedReason`, with the AA1 reasons
-Status: pending
+Status: met
 
 **AA-R210** WHEN a saved choice is reset THE SYSTEM SHALL also delete every this-run choice for that
 tool in that workspace, so that AA-R23 holds in every run that is going. (Answer 3)
 Proves: unit tests `reset_also_ends_this_run_choices`, `reset_leaves_other_tools_and_workspaces_alone`
-Status: pending
+Status: met
 
 **AA-R211** WHEN a person reads the effective permissions or resets by id THE SYSTEM SHALL leave
 this-run choices out of `savedChoices` and answer 404 for their ids. (Answer 4)
 Proves: allow-for-this-run-holds-until-the-run-ends (`savedChoices` is empty during the run); unit test `this_run_row_is_not_listed_and_not_resettable`
 Contract: `savedChoices` and the reset route keep their AA1 shape
-Status: pending
+Status: met
 
 ### Drafts
 
@@ -169,14 +169,14 @@ written into the draft, saved choices are still not used in draft runs, and some
 stays once only. A draft card offers the extra buttons only for a plain ask, and otherwise is once only
 with the reason. (Answer 1)
 Proves: allow-for-this-run-works-on-your-own-draft; unit tests `draft_card_for_an_attached_policy_ask_is_once_only`, `this_run_press_leaves_the_draft_unchanged`, `draft_run_ignores_saved_choices` (narrowed to "Always" rows)
-Status: pending
+Status: met
 
 **AA-R213** WHEN the words driving the owner's own draft run are not the owner's, or VAM cannot tell,
 THE SYSTEM SHALL show once only cards with the AA1 reasons and not use a this-run choice, while rules
 already written in the draft keep working. (Answer 1)
 Proves: unit tests `paused_draft_card_is_once_only`, `paused_draft_ignores_a_this_run_choice`, `paused_draft_keeps_its_own_allow_rule`
 Contract: existing approval fields `alwaysOffered`, `lockedReason`
-Status: pending
+Status: met
 
 ### The rule "ask every time"
 
@@ -186,14 +186,14 @@ in the release, and refuse it anywhere else.
 Proves: an-ask-every-time-tool-asks-for-each-call (draft and release); unit tests `ask_every_time_round_trips`, `ask_every_time_is_refused_as_a_default_and_on_a_website`
 Contract: `{"target": "builtin:run", "decision": "askEveryTime"}` in `permissions.tools.rules`. 400 that
 names the field on `tools.default`, on target `tools:*`, and on any `internet` rule
-Status: pending
+Status: met
 
 **AA-R215** WHEN several rules match a tool THE SYSTEM SHALL pick the deciding rule as today, with
 `askEveryTime` stricter than `ask` and weaker than `deny`: inside the agent the most specific rule
 wins, and a deny from a skill, connection or organisation still wins over it.
 Proves: unit tests `exact_rule_beats_a_skill_wide_ask_every_time`, `ask_every_time_beats_the_default`, `a_source_deny_beats_ask_every_time`, `cedar_sees_ask_for_ask_every_time`
 Contract: the Cedar policy and its inputs do not change. It sees `ask`
-Status: pending
+Status: met
 
 **AA-R216** WHEN an ask-every-time tool is called, in a draft or a released run, THE SYSTEM SHALL show
 a once only card with the reason, and not use any saved choice, this-run choice or earlier "Allow
@@ -202,20 +202,20 @@ Proves: an-ask-every-time-tool-asks-for-each-call; unit tests `ask_every_time_re
 Contract: `alwaysOffered` false, `lockedReason` = `the agent's rule: asks every time`. When another reason
 also applies, one is shown, in this order: the AA1 "whose words" reason, then the reason of a safety
 check, skill, connection or policy, then this one
-Status: pending
+Status: met
 
 **AA-R217** WHEN a call of an ask-every-time tool is approved THE SYSTEM SHALL let exactly one call run,
 with the arguments as approved or as changed on the card, so that the same call made again gets a new
 card, also when both calls came in one turn.
 Proves: an-ask-every-time-tool-asks-for-each-call; unit tests `ask_every_time_pass_is_used_by_one_call`, `two_identical_calls_get_two_cards`, `amended_call_uses_the_pass_once`
-Status: pending
+Status: met
 
 **AA-R218** WHEN an approved call of an ask-every-time tool has not run yet THE SYSTEM SHALL keep its
 approval through a pause or a restart; once the call has started, a failure or an interruption does not
 give the approval back, and a denied call leaves none, so the next try asks.
 Proves: an-ask-every-time-tool-asks-for-each-call (node restart while the card waits); unit tests `unused_pass_survives_a_new_session`, `failed_call_does_not_return_its_pass`, `denied_call_leaves_no_pass`
 Contract: a call that VAM already recorded as sent is replayed from the record, as today, with no card
-Status: pending
+Status: met
 
 **AA-R219** WHEN a tool that has its own confirmation or its own check of the agent's rule is marked
 `askEveryTime` THE SYSTEM SHALL treat it as it treats `ask` today, so it is not lost and never asks
@@ -224,7 +224,7 @@ Proves: unit tests `opt_in_tools_treat_ask_every_time_as_ask`, `ask_person_with_
 Contract: covers `ask_person`, the reply and decline tools, hand-offs, background starts, publishing a
 page and `notifications_list` (not offered under `ask` today, and so not here). Page buttons ask every time
 already and do not change
-Status: pending
+Status: met
 
 **AA-R220** WHEN a person reads the effective permissions of an ask-every-time tool, or asks why it
 asks, THE SYSTEM SHALL answer `ask` with the reason beside it, and keep the row open to edit.
@@ -232,14 +232,14 @@ asks, THE SYSTEM SHALL answer `ask` with the reason beside it, and keep the row 
 Proves: an-ask-every-time-tool-asks-for-each-call; unit test `effective_and_explain_read_ask_with_the_reason`
 Contract: `GET /v1/agents/{urn}/permissions/effective`: `decision: "ask"`, `locked: false`, `lockedReason` =
 the text of AA-R216. `GET .../permissions/explain`: `decision: "ask"`, with the reason in `text`. No new field
-Status: pending
+Status: met
 
 **AA-R221** WHEN a release changes a tool to or from `askEveryTime` THE SYSTEM SHALL suggest a minor
 version, and call it stricter from allow, ask or by side effect, and looser towards them. A change to
 deny stays major. (Answer 5)
 Proves: unit tests `ask_to_ask_every_time_is_stricter_and_minor`, `ask_every_time_to_ask_is_looser_and_minor`, `ask_every_time_to_deny_is_major`
 Contract: existing release suggestion fields. The sentence starts `Now asks every time:`
-Status: pending
+Status: met
 
 ### Record and docs
 
@@ -249,12 +249,12 @@ call as decided by a saved choice, and keep both after the choice is deleted. (A
 Proves: allow-for-this-run-holds-until-the-run-ends (receipt after the run); unit test `this_run_receipt_survives_the_cleanup`
 Contract: run receipt: `resolution` gains `approved-for-run`; later calls have `decidedBy: saved_choice`; the
 button is stored in the existing column `approvals.remember`; no new field
-Status: pending
+Status: met
 
 **AA-R223** WHEN AA2 is built THE SYSTEM SHALL describe both values, their limits and the three-button
 meaning of `alwaysOffered` in the docs, `docs/api/openapi.yaml` and the TypeScript types.
 Proves: Unproven: checked by reading `security/permissions.md`, `security/hitl-lifecycle.md`, `security/run-receipt.md`, `runtime/workflow.md`, `authoring/agent-spec.md` and `openapi.yaml`; `vam-e2e check` proves only the pages' scenario links
-Status: pending
+Status: met
 
 ## Scenarios (new)
 
@@ -318,6 +318,9 @@ Known limits:
 - On tools that are only `ask`, the exact same call can still run again in that run after "Allow once",
   as today.
 - If an approved call fails, trying it again needs a new answer.
+- A saved "Always deny" does not refuse an ask-every-time tool: no saved choice answers it (AA-R216), so it shows a card.
+- A fixed playbook step (`run_step`) cannot run a tool that asks every time: the step ends with an error and no card.
+  A tool that is only `ask` has the same limit today, unless that exact call was allowed once before in the session.
 
 ## Spec changes
 
@@ -331,3 +334,4 @@ Known limits:
 | 2026-12-24 | AA-R219 | A | Roshan, 2026-12-24 19:13Z | | `run_step` with filled-in arguments keeps its two cards, one for the rule and one for the arguments |
 | 2026-12-24 | AA-R216 | A | Roshan, 2026-12-24 19:13Z | | the order of reasons applies to ask-every-time tools only |
 | 2026-12-24 | AA-R200, AA-R209 | A | Roshan, 2026-12-24 19:13Z | | "Allow once" on another card while a this-run choice stands is a pass for that one call |
+| 2026-12-24 | AA-R212, AA-R213 | A | Roshan, 2026-12-24 19:13Z | | a draft run in a place that can't hold a choice (for example a workspace with no agent, or no chat of its own) is once only, with "could not check" |

@@ -1802,6 +1802,49 @@ mod tests {
     }
 
     #[test]
+    fn ask_every_time_round_trips() {
+        let store = store();
+        let urn = "urn:vam:agent:local.vam.dev/acme/every-time";
+        let rules: Vec<_> = ["builtin:run", "skill:jira/*", "mcp:x.example/*"]
+            .iter()
+            .map(|target| PermissionRule {
+                target: (*target).into(),
+                decision: PermissionDecision::AskEveryTime as i32,
+            })
+            .collect();
+        let mut spec = test_agent(urn, "a");
+        spec.permissions = Some(AgentPermissions {
+            tools: Some(ToolPermissions {
+                default: ToolDefault::BySideEffect as i32,
+                rules: rules.clone(),
+            }),
+            ..Default::default()
+        });
+        let same = |spec: &AgentSpec| {
+            let tools = spec.permissions.as_ref().and_then(|p| p.tools.as_ref());
+            assert_eq!(tools.expect("tool rules").rules, rules);
+        };
+
+        let owner = crate::users::LOCAL_USER_ID;
+        same(
+            &store
+                .publish_agent_draft_with_owner(&spec, owner)
+                .expect("draft"),
+        );
+        same(&load_agent_draft(&store, urn, owner, false).expect("load"));
+        same(
+            &store
+                .release_agent(urn, &version(1, 0, 0))
+                .expect("release"),
+        );
+        let released = store
+            .get_agent_at_version(urn, &version(1, 0, 0))
+            .expect("released");
+        same(&released);
+        same(&vam_spec::package::agent_ready_for_publish(&released).expect("package"));
+    }
+
+    #[test]
     fn agent_draft_replace_increments_revision_on_new_digest() {
         let store = store();
         let urn = "urn:vam:agent:local.vam.dev/acme/draft-replace";

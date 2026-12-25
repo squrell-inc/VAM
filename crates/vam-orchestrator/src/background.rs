@@ -1780,6 +1780,81 @@ mod tests {
     }
 
     #[test]
+    fn job_card_saves_for_the_jobs_own_run() {
+        use crate::saved_choices::Button;
+        use crate::whose_words::{check_session, screen_run, Clear, Verdict};
+        const WRITE: &str = "builtin:write_file";
+
+        let (store, space) = world();
+        let dir = tempfile::tempdir().unwrap();
+        let (layout, _, _) = layout_with_files(dir.path(), &space);
+        let start = |run_id: &str, session: &str| -> Clear {
+            store
+                .connection
+                .lock()
+                .unwrap()
+                .execute(
+                    "UPDATE runs SET session_id = ?2 WHERE run_id = ?1",
+                    params![run_id, session],
+                )
+                .unwrap();
+            screen_run(&store, run_id, &[], true);
+            match check_session(&store, session) {
+                Verdict::Clear(clear) => clear,
+                other => panic!("{run_id}: {other:?}"),
+            }
+        };
+        let main = start(MAIN_RUN, "sess-main");
+        run_with(&store, &layout, MAIN_RUN, &good(), "call-1").unwrap();
+        let job = store
+            .get_background_job(&jobs_to_start(&store)[0])
+            .unwrap()
+            .unwrap();
+        let clear = start(&job.run_id, "sess-job");
+
+        store
+            .record_published_approval("appr-job", &job.run_id, "u1", "{}")
+            .unwrap();
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE approvals SET always_offered = 1, target = ?1, tool_name = 'write_file', \
+                 args_digest = 'aa', session_id = 'sess-job' WHERE request_id = 'appr-job'",
+                [WRITE],
+            )
+            .unwrap();
+        let urn = |urn: &str| ResourceId {
+            urn: urn.to_string(),
+        };
+        store
+            .decide_approval_remembering(
+                &urn("appr-job"),
+                &urn("urn:vam:token:local.vam.dev/acme/job"),
+                Button::ThisRun,
+                "reviewer",
+                "u1",
+                None,
+                None,
+                "app",
+            )
+            .expect("press");
+
+        let row: (String, String) = store
+            .connection
+            .lock()
+            .unwrap()
+            .query_row("SELECT space_id, run_id FROM tool_choices", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(row, (space.clone(), job.run_id.clone()));
+        assert!(store.run_choice(&clear, WRITE).unwrap().is_some());
+        assert_eq!(store.run_choice(&main, WRITE).unwrap(), None);
+    }
+
+    #[test]
     fn background_start_replay_starts_one_job() {
         let (store, space) = world();
         let dir = tempfile::tempdir().unwrap();

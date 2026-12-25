@@ -4,6 +4,7 @@ description: The signed record of what the host observed during a run, how to ve
 status: shipped
 proves:
   - receipt-separates-host-facts-from-model-text
+  - allow-for-this-run-holds-until-the-run-ends
   - receipt-verifies-offline-and-fails-on-tamper
   - old-receipt-still-verifies
   - receipt-lists-each-external-effect-once
@@ -45,6 +46,10 @@ The signature covers the host tier, and through the digest it binds the appendix
 Tool calls that a playbook guard constrained on a gate (`args_within` or
 `allowed_when`) name the gate in `gateStep`, whether the call was allowed or
 denied. Effects come from the host's effect journal (see below).
+
+An approval line says how it was answered in `resolution`. A press of "Allow for this run" is
+`approved-for-run`; "Always" is `approved-always` or `rejected-always`. A later call that such a choice
+let through has `decidedBy: saved_choice`. Both lines stay after the choice is deleted.
 
 ## Effects
 

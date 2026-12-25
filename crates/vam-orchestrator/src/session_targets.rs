@@ -484,7 +484,8 @@ fn label_text(rule: &str, origin: &str) -> String {
 /// agent), as `classify_scoped_tools` does.
 fn deciding(scoped: &ScopedTool) -> (String, String) {
     let rank = |rule: ScopeRule| match rule {
-        ScopeRule::Deny => 3,
+        ScopeRule::Deny => 4,
+        ScopeRule::AskEveryTime => 3,
         ScopeRule::Ask => 2,
         ScopeRule::Allow => 1,
         ScopeRule::None => 0,
@@ -544,8 +545,10 @@ fn scope_rule_from(text: &str) -> ScopeRule {
     match text {
         "allow" => ScopeRule::Allow,
         "ask" => ScopeRule::Ask,
-        "deny" => ScopeRule::Deny,
-        _ => ScopeRule::None,
+        "askEveryTime" => ScopeRule::AskEveryTime,
+        "none" => ScopeRule::None,
+        // "deny", and any word this build does not know, such as a newer node's.
+        _ => ScopeRule::Deny,
     }
 }
 
@@ -993,6 +996,40 @@ mod tests {
                 rules: vec![],
             }),
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn deciding_ranks_ask_every_time_between_ask_and_deny() {
+        let label = |rule: ScopeRule, name: &str| ScopeLabel::new(rule, name, "test");
+        let winner = |org: ScopeRule, agent: ScopeRule| {
+            deciding(&ScopedTool {
+                name: "run".into(),
+                side_effect: None,
+                target: "builtin:run".into(),
+                org: label(org, "org"),
+                source: label(ScopeRule::None, "source"),
+                agent: label(agent, "agent"),
+            })
+            .1
+        };
+        assert_eq!(winner(ScopeRule::Ask, ScopeRule::AskEveryTime), "agent");
+        assert_eq!(winner(ScopeRule::Deny, ScopeRule::AskEveryTime), "org");
+    }
+
+    #[test]
+    fn an_unknown_rule_word_is_deny() {
+        for rule in [
+            ScopeRule::Allow,
+            ScopeRule::Ask,
+            ScopeRule::AskEveryTime,
+            ScopeRule::Deny,
+            ScopeRule::None,
+        ] {
+            assert_eq!(scope_rule_from(rule.as_str()), rule);
+        }
+        for word in ["", "askEveryTurn", "askeverytime", "ALLOW"] {
+            assert_eq!(scope_rule_from(word), ScopeRule::Deny, "{word:?}");
         }
     }
 

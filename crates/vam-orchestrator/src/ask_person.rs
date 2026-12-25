@@ -110,18 +110,19 @@ pub fn init_limits_from_env() -> Limits {
 // ---------------------------------------------------------------------------------------------
 
 /// True when the agent has a tools rule that names exactly `builtin:ask_person` with the
-/// decision `ask`. An `allow`, a default or a wildcard never offers it (compare
+/// decision `ask` or `askEveryTime`. An `allow`, a default or a wildcard never offers it (compare
 /// `delegation::offers`, which also takes `allow`).
 pub fn offers(permissions: Option<&vam_spec::v1::AgentPermissions>) -> bool {
     let Ok(want) = vam_spec::permissions::Target::parse(TARGET) else {
         return false;
     };
     let ask = vam_spec::v1::PermissionDecision::Ask as i32;
+    let every_time = vam_spec::v1::PermissionDecision::AskEveryTime as i32;
     permissions
         .and_then(|p| p.tools.as_ref())
         .is_some_and(|tools| {
             tools.rules.iter().any(|rule| {
-                rule.decision == ask
+                (rule.decision == ask || rule.decision == every_time)
                     && vam_spec::permissions::Target::parse(&rule.target).is_ok_and(|t| t == want)
             })
         })
