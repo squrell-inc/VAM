@@ -1,5 +1,8 @@
 //! Saved "Always allow" and "Always deny" choices: one per workspace and tool.
 //!
+//! A row with a run id is instead a "this run" choice: it allows one tool in one run, and ends
+//! with that run. The person's list and reset by id never see it.
+//!
 //! A call uses a choice only through a [`Clear`], which only
 //! [`check_session`](crate::whose_words::check_session) can make, so no code can use a choice
 //! before the words driving the run were checked. The person's own list and reset show and remove
@@ -48,6 +51,28 @@ impl Decision {
     }
 }
 
+/// The word of "Allow for this run" in `approvals.remember`.
+const THIS_RUN: &str = "this_run";
+
+/// The button pressed on a card that keeps a choice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Button {
+    /// "Always allow" or "Always deny".
+    Always(Decision),
+    /// "Allow for this run".
+    ThisRun,
+}
+
+impl Button {
+    /// The stored word, in `approvals.remember`.
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Button::Always(decision) => decision.as_str(),
+            Button::ThisRun => THIS_RUN,
+        }
+    }
+}
+
 /// One of a person's saved choices, as an agent's effective permissions list it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -73,6 +98,14 @@ macro_rules! own_choices {
     };
 }
 
+/// The run `r` has not ended. The states are [`crate::receipt::TERMINAL_STATES`].
+macro_rules! live_run {
+    () => {
+        "r.ended_at IS NULL \
+         AND r.state NOT IN ('SUCCEEDED','FAILED','CANCELLED','TIMED_OUT','EXPIRED','REJECTED')"
+    };
+}
+
 /// The audit event of one reset.
 const RESET_EVENT: &str = "vam.v1.permission.choice_reset";
 
@@ -90,19 +123,7 @@ pub(crate) fn save_choice_tx(
     decision: Decision,
     approval_id: &str,
 ) -> Result<(), OrchestratorError> {
-    let listable = connection
-        .query_row(
-            "SELECT 1 FROM spaces WHERE space_id = ?1 AND owner_user_id = ?2 \
-             AND agent_urn IS NOT NULL AND hidden_for_job IS NULL",
-            params![workspace, owner],
-            |_| Ok(()),
-        )
-        .optional()?;
-    if listable.is_none() {
-        return Err(OrchestratorError::NotFound(
-            "no workspace of yours to keep this choice in".into(),
-        ));
-    }
+    require_listable(connection, owner, workspace)?;
     connection.execute(
         "INSERT INTO tool_choices \
          (choice_id, space_id, run_id, target, decision, created_at, approval_id) \
@@ -132,9 +153,73 @@ pub(crate) fn save_choice_tx(
     Ok(())
 }
 
+/// Choices are kept only in a main workspace of `owner`'s own that belongs to an agent.
+fn require_listable(
+    connection: &Connection,
+    owner: &str,
+    workspace: &str,
+) -> Result<(), OrchestratorError> {
+    let listable = connection
+        .query_row(
+            "SELECT 1 FROM spaces WHERE space_id = ?1 AND owner_user_id = ?2 \
+             AND agent_urn IS NOT NULL AND hidden_for_job IS NULL",
+            params![workspace, owner],
+            |_| Ok(()),
+        )
+        .optional()?;
+    match listable {
+        Some(()) => Ok(()),
+        None => Err(OrchestratorError::NotFound(
+            "no workspace of yours to keep this choice in".into(),
+        )),
+    }
+}
+
+/// Saves "Allow for this run", in the deciding transaction. The same choice again changes
+/// nothing. No run, or one that has ended, is [`OrchestratorError::NotFound`]: without a run the
+/// row would be an "Always allow".
+pub(crate) fn save_run_choice_tx(
+    connection: &Connection,
+    owner: &str,
+    workspace: &str,
+    run_id: &str,
+    target: &str,
+    approval_id: &str,
+) -> Result<(), OrchestratorError> {
+    require_listable(connection, owner, workspace)?;
+    let live = connection
+        .query_row(
+            concat!("SELECT 1 FROM runs r WHERE r.run_id = ?1 AND ", live_run!()),
+            params![run_id],
+            |_| Ok(()),
+        )
+        .optional()?;
+    if run_id.is_empty() || live.is_none() {
+        return Err(OrchestratorError::NotFound(
+            "no run that is going to keep this choice for".into(),
+        ));
+    }
+    connection.execute(
+        "INSERT INTO tool_choices \
+         (choice_id, space_id, run_id, target, decision, created_at, approval_id) \
+         VALUES (?1, ?2, ?3, ?4, 'allow', ?5, ?6) \
+         ON CONFLICT (space_id, run_id, target) DO NOTHING",
+        params![
+            crate::spaces::mint_id("chc_"),
+            workspace,
+            run_id,
+            target,
+            crate::catalog::unix_timestamp(),
+            approval_id
+        ],
+    )?;
+    Ok(())
+}
+
 pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), OrchestratorError> {
-    // `space_id` is always the main workspace. `run_id` is for choices that last one run; a row
-    // that has one is not a workspace choice and is never read as one.
+    // `space_id` is always the main workspace. A row with a `run_id` is a this-run choice: it is
+    // not a workspace choice and is never read as one. The trigger deletes it in the statement
+    // that ends its run, also when that run had ended before. It runs after `runs` is made.
     connection.execute_batch(
         "CREATE TABLE IF NOT EXISTS tool_choices (
             choice_id TEXT PRIMARY KEY NOT NULL,
@@ -145,7 +230,13 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
             created_at INTEGER NOT NULL,
             approval_id TEXT NOT NULL,
             UNIQUE (space_id, run_id, target)
-        );",
+        );
+        CREATE TRIGGER IF NOT EXISTS runs_end_run_choices
+        AFTER UPDATE OF state ON runs
+        WHEN NEW.state IN ('SUCCEEDED','FAILED','CANCELLED','TIMED_OUT','EXPIRED','REJECTED')
+        BEGIN
+            DELETE FROM tool_choices WHERE run_id = NEW.run_id AND run_id <> '';
+        END;",
     )?;
     Ok(())
 }
@@ -211,6 +302,11 @@ impl SqliteWorkflowStore {
             "DELETE FROM tool_choices WHERE choice_id = ?1",
             params![choice_id],
         )?;
+        // The tool asks again in every run that is going, too.
+        tx.execute(
+            "DELETE FROM tool_choices WHERE space_id = ?1 AND target = ?2 AND run_id <> ''",
+            params![space_id, target],
+        )?;
         let record = json!({
             "userId": owner,
             "choiceId": choice_id,
@@ -256,6 +352,41 @@ impl SqliteWorkflowStore {
             )),
         }
     }
+
+    /// The this-run choice for `target` in the checked run, with its id. Only "allow" is ever
+    /// written; an error means the caller asks.
+    pub(crate) fn run_choice(
+        &self,
+        clear: &Clear,
+        target: &str,
+    ) -> Result<Option<(Decision, String)>, OrchestratorError> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        let row: Option<(String, String)> = connection
+            .query_row(
+                concat!(
+                    "SELECT c.decision, c.choice_id FROM tool_choices c \
+                     JOIN runs r ON r.run_id = c.run_id \
+                     WHERE c.space_id = ?1 AND c.run_id = ?2 AND c.run_id <> '' \
+                     AND c.target = ?3 AND ",
+                    live_run!()
+                ),
+                params![clear.workspace(), clear.run_id(), target],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let Some((decision, choice_id)) = row else {
+            return Ok(None);
+        };
+        match decision.as_str() {
+            "allow" => Ok(Some((Decision::Allow, choice_id))),
+            _ => Err(OrchestratorError::Core(
+                "a this-run tool choice does not allow".into(),
+            )),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -297,6 +428,7 @@ mod tests {
         save(&chat, "", "maybe");
         assert!(chat.store.saved_choice(&clear, TARGET).is_err());
 
+        chat.sql("DROP TRIGGER runs_end_run_choices", []);
         chat.sql("DROP TABLE tool_choices", []);
         assert!(chat.store.saved_choice(&clear, TARGET).is_err());
     }
@@ -465,6 +597,170 @@ mod tests {
         }
     }
 
+    /// A row of `space` for one tool; `run_id` `""` makes it an "Always allow".
+    fn row(store: &SqliteWorkflowStore, space: &str, run_id: &str, target: &str) -> String {
+        let id = format!("{space}/{run_id}/{target}");
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO tool_choices \
+                 (choice_id, space_id, run_id, target, decision, created_at, approval_id) \
+                 VALUES (?1, ?2, ?3, ?4, 'allow', 0, 'a')",
+                params![id, space, run_id, target],
+            )
+            .unwrap();
+        id
+    }
+
+    fn workspace(store: &SqliteWorkflowStore, label: &str) -> String {
+        store
+            .create_space(OWNER, Some(AGENT), label, "run", None)
+            .unwrap()
+            .space_id
+    }
+
+    fn rows_of(store: &SqliteWorkflowStore, space: &str, target: &str) -> i64 {
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM tool_choices WHERE space_id = ?1 AND target = ?2",
+                params![space, target],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn reset_also_ends_this_run_choices() {
+        let store = people();
+        let space = workspace(&store, "Finance");
+        let always = row(&store, &space, "", TARGET);
+        row(&store, &space, "run-a", TARGET);
+        row(&store, &space, "run-b", TARGET);
+        store.reset_saved_choice(OWNER, AGENT, &always).unwrap();
+        assert_eq!(rows_of(&store, &space, TARGET), 0);
+    }
+
+    #[test]
+    fn reset_leaves_other_tools_and_workspaces_alone() {
+        let store = people();
+        let space = workspace(&store, "Finance");
+        let other = workspace(&store, "Sales");
+        let always = row(&store, &space, "", TARGET);
+        for (space, run_id, target) in [
+            (&space, "", "builtin:read_file"),
+            (&space, "run-a", "builtin:read_file"),
+            (&other, "", TARGET),
+            (&other, "run-a", TARGET),
+        ] {
+            row(&store, space, run_id, target);
+        }
+        store.reset_saved_choice(OWNER, AGENT, &always).unwrap();
+        assert_eq!(rows_of(&store, &space, TARGET), 0);
+        assert_eq!(rows_of(&store, &space, "builtin:read_file"), 2);
+        assert_eq!(rows_of(&store, &other, TARGET), 2);
+    }
+
+    #[test]
+    fn this_run_row_is_not_listed_and_not_resettable() {
+        let store = people();
+        let space = workspace(&store, "Finance");
+        let id = row(&store, &space, "run-a", TARGET);
+        assert!(store.list_saved_choices(OWNER, AGENT).unwrap().is_empty());
+        let view = effective_permissions(&store, OWNER, false, AGENT, None).expect("effective");
+        assert_eq!(
+            serde_json::to_value(view).unwrap()["savedChoices"],
+            json!([])
+        );
+        assert!(matches!(
+            store.reset_saved_choice(OWNER, AGENT, &id),
+            Err(OrchestratorError::NotFound(_))
+        ));
+        assert_eq!(rows_of(&store, &space, TARGET), 1);
+    }
+
+    #[test]
+    fn leftover_this_run_row_does_nothing() {
+        let chat = Chat::new();
+        let clear = chat.clear_run("run-1", "sess-1");
+        let found = || chat.store.run_choice(&clear, TARGET).expect("read");
+        let restate = |state: &str| {
+            chat.sql("UPDATE runs SET state = ?1 WHERE run_id = 'run-1'", [state]);
+            // `runs_ended_at` stamps an end; take it away so each guard is seen alone.
+            chat.sql("UPDATE runs SET ended_at = NULL WHERE run_id = 'run-1'", []);
+        };
+        let insert = || {
+            chat.sql("DELETE FROM tool_choices", []);
+            save(&chat, "run-1", "allow");
+        };
+        insert();
+        assert!(matches!(found(), Some((Decision::Allow, _))));
+
+        // A row that the trigger missed, however its run ended.
+        for end in crate::receipt::TERMINAL_STATES {
+            restate(end);
+            insert();
+            assert_eq!(found(), None, "{end}");
+        }
+        restate("RUNNING");
+        insert();
+        assert!(found().is_some(), "control");
+        chat.sql("UPDATE runs SET ended_at = 5 WHERE run_id = 'run-1'", []);
+        assert_eq!(found(), None, "ended_at");
+        chat.sql("UPDATE runs SET ended_at = NULL WHERE run_id = 'run-1'", []);
+        assert!(found().is_some(), "control");
+        chat.sql("DELETE FROM runs WHERE run_id = 'run-1'", []);
+        assert_eq!(found(), None, "no run");
+    }
+
+    #[test]
+    fn this_run_save_refuses_no_run_and_an_ended_run() {
+        let chat = Chat::new();
+        chat.clear_run("run-1", "sess-1");
+        let write = |owner: &str, run_id: &str| {
+            let connection = chat.store.connection.lock().unwrap();
+            save_run_choice_tx(&connection, owner, &chat.space, run_id, TARGET, "a")
+        };
+        let rows = || rows_of(&chat.store, &chat.space, TARGET);
+        let refused = |result: Result<(), OrchestratorError>, why: &str| {
+            assert!(
+                matches!(result, Err(OrchestratorError::NotFound(_))),
+                "{why}: {result:?}"
+            );
+            assert_eq!(rows(), 0, "{why}");
+        };
+        // Even a run row with no id takes no choice: it would be an "Always allow".
+        chat.sql(
+            "INSERT INTO runs (run_id, state, revision) VALUES ('', 'RUNNING', 0)",
+            [],
+        );
+        refused(write(OWNER, ""), "no run");
+        refused(write(OWNER, "run-gone"), "missing run");
+        refused(write("bob", "run-1"), "not their workspace");
+        for end in crate::receipt::TERMINAL_STATES {
+            chat.sql("UPDATE runs SET state = ?1 WHERE run_id = 'run-1'", [end]);
+            chat.sql("UPDATE runs SET ended_at = NULL WHERE run_id = 'run-1'", []);
+            refused(write(OWNER, "run-1"), end);
+        }
+        chat.sql(
+            "UPDATE runs SET state = 'RUNNING', ended_at = 5 WHERE run_id = 'run-1'",
+            [],
+        );
+        refused(write(OWNER, "run-1"), "ended_at");
+        chat.sql("UPDATE runs SET ended_at = NULL WHERE run_id = 'run-1'", []);
+        write(OWNER, "run-1").expect("a run that is going");
+        write(OWNER, "run-1").expect("the same choice again");
+        assert_eq!(rows(), 1);
+        // The end of that run with no id takes no "Always" row with it.
+        save(&chat, "", "allow");
+        chat.sql("UPDATE runs SET state = 'FAILED' WHERE run_id = ''", []);
+        assert_eq!(rows(), 2);
+    }
+
     fn app(store: &Arc<SqliteWorkflowStore>) -> axum::Router {
         let (manager, _events) = SessionManager::new(
             store.clone(),
@@ -614,6 +910,14 @@ mod tests {
     }
 
     /// A trigger's or a run's credential is a grant, which is no HTTP credential at all.
+    #[tokio::test]
+    async fn a_key_without_the_approvals_scope_cannot_press() {
+        let store = people();
+        key(&store, OWNER, "app-key", &["runs:write"]);
+        let status = send(&app(&store), "POST", "/v1/approvals/any/decide", "app-key").await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+
     #[tokio::test]
     async fn trigger_credential_cannot_save_or_reset() {
         let store = people();

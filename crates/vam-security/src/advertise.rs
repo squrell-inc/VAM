@@ -438,7 +438,8 @@ fn deciding_scope(tool: &ScopedTool) -> (DecidingScope, String) {
 
 fn strictness(rule: ScopeRule) -> u8 {
     match rule {
-        ScopeRule::Deny => 3,
+        ScopeRule::Deny => 4,
+        ScopeRule::AskEveryTime => 3,
         ScopeRule::Ask => 2,
         ScopeRule::Allow => 1,
         ScopeRule::None => 0,
@@ -476,6 +477,12 @@ mod tests {
             name: name.to_string(),
             side_effect: None,
         }
+    }
+
+    #[test]
+    fn ask_every_time_ranks_between_ask_and_deny() {
+        assert!(strictness(ScopeRule::Ask) < strictness(ScopeRule::AskEveryTime));
+        assert!(strictness(ScopeRule::AskEveryTime) < strictness(ScopeRule::Deny));
     }
 
     #[test]

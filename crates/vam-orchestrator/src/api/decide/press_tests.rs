@@ -1,5 +1,5 @@
-//! "Always allow" and "Always deny" pressed on a released run's card: what is saved, what the
-//! waiting call gets, and every way a press saves nothing.
+//! "Always allow", "Always deny" and "Allow for this run" pressed on a card: what is saved, what
+//! the waiting call gets, and every way a press saves nothing.
 
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -13,16 +13,16 @@ use vam_spec::v1::{
 use super::*;
 use crate::api::auth::ControlPlanePdp;
 use crate::choice_use::tests::{
-    approve, asking, assert_asks, assert_refused, assert_runs, card, card_reason, count, flag,
-    grants, last_record, recorded, reset, space, sql, text, world, write, World, DENIED_BY_CHOICE,
-    FILE_A, FILE_B, WRITE,
+    approve, asking, assert_asks, assert_refused, assert_runs, card, card_reason, count,
+    every_time, flag, grants, last_record, recorded, reset, space, sql, text, world, write, World,
+    DENIED_BY_CHOICE, FILE_A, FILE_B, WRITE,
 };
 use crate::manager::SessionManager;
 use crate::secrets::SecretsVault;
 use crate::security::permissions_mode_tests::{
     context, context_of, draft_ver, permissions, screen_in_own_chat, setup, AGENT, RUN, SESSION,
 };
-use crate::session_targets::RELEASED_LOCKED_REASON;
+use crate::session_targets::{NOT_OWNER_DRAFT_LOCKED_REASON, RELEASED_LOCKED_REASON};
 use crate::users::LOCAL_USER_ID;
 
 const FILE_C: &str = "/mnt/drive9/workspace/c.txt";
@@ -72,7 +72,11 @@ fn input(rule: ScopeRule) -> DecideInput {
         } else {
             "REJECTED"
         },
-        remember: Some(rule),
+        remember: Some(Button::Always(if rule == ScopeRule::Allow {
+            Decision::Allow
+        } else {
+            Decision::Deny
+        })),
         rejection_reason: String::new(),
         amended_args_json: None,
         response_json: None,
@@ -314,7 +318,7 @@ async fn losing_always_press_saves_nothing() {
                         let pressed = store.decide_approval_remembering(
                             &id(asked),
                             &id(&format!("urn:vam:token:local.vam.dev/acme/race{n}")),
-                            choice,
+                            Button::Always(choice),
                             "reviewer",
                             LOCAL_USER_ID,
                             Some("no"),
@@ -432,14 +436,10 @@ async fn an_always_press_deletes_the_calls_grants_in_every_session_of_the_run() 
     }
 }
 
-#[tokio::test]
-async fn the_waiting_call_runs_from_a_resumed_session() {
-    let p = state_of(asking());
-    let asked = card(&p.w, &write(&p.w, FILE_A));
-    always(&p, &asked, ScopeRule::Allow).await;
-
-    resume(&p.w, SESSION, "sess-resumed");
-    let store = &p.w.store;
+/// The run after a cold resume: its new session holds the catalog, the rules and the grants.
+fn resumed_world(w: &World) -> World {
+    resume(w, SESSION, "sess-resumed");
+    let store = &w.store;
     let catalog = store.get_tool_catalog(SESSION).expect("catalog");
     store
         .record_tool_catalog("sess-resumed", &catalog)
@@ -449,10 +449,19 @@ async fn the_waiting_call_runs_from_a_resumed_session() {
     store
         .copy_session_hitl_grants(SESSION, "sess-resumed")
         .expect("copy");
-    let resumed = World {
+    World {
         store: store.clone(),
         ctx: context_of(store, "sess-resumed"),
-    };
+    }
+}
+
+#[tokio::test]
+async fn the_waiting_call_runs_from_a_resumed_session() {
+    let p = state_of(asking());
+    let asked = card(&p.w, &write(&p.w, FILE_A));
+    always(&p, &asked, ScopeRule::Allow).await;
+
+    let resumed = resumed_world(&p.w);
     assert_runs(&write(&resumed, FILE_A));
     assert_eq!(
         last_record(&resumed),
@@ -754,6 +763,672 @@ async fn a_question_card_saves_nothing() {
         .await
         .expect_err("a question");
     assert_nothing_saved(&p.w, "appr-q");
+}
+
+fn this_run_input() -> DecideInput {
+    DecideInput {
+        remember: Some(Button::ThisRun),
+        ..input(ScopeRule::Allow)
+    }
+}
+
+async fn press_this_run(p: &Press, request_id: &str) -> Result<Decided, OrchestratorError> {
+    decide_as(&p.state, owner(), id(request_id), this_run_input()).await
+}
+
+async fn this_run(p: &Press, request_id: &str) {
+    press_this_run(p, request_id).await.expect("press");
+}
+
+/// The run of every stored choice; `""` for a saved one.
+fn choice_runs(w: &World) -> Vec<String> {
+    let connection = w.store.connection.lock().unwrap();
+    let mut statement = connection
+        .prepare("SELECT run_id FROM tool_choices ORDER BY run_id")
+        .unwrap();
+    let rows = statement.query_map([], |row| row.get(0)).unwrap();
+    rows.collect::<Result<_, _>>().unwrap()
+}
+
+/// The owner's own draft run, in their own chat.
+fn draft_asking() -> Press {
+    let store = setup(Some(permissions(&[(WRITE, AskRule)])), draft_ver());
+    screen_in_own_chat(&store);
+    let ctx = context(&store);
+    state_of(World {
+        store: Arc::new(store),
+        ctx,
+    })
+}
+
+/// A second run: a copy of the run's row under another id and session.
+fn second_run(w: &World, run_id: &str, session: &str) {
+    sql(
+        w,
+        "CREATE TEMP TABLE second AS SELECT * FROM runs WHERE run_id = ?1",
+        [RUN],
+    );
+    sql(
+        w,
+        "UPDATE second SET run_id = ?1, session_id = ?2",
+        [run_id, session],
+    );
+    sql(w, "INSERT INTO runs SELECT * FROM second", []);
+    sql(w, "DROP TABLE second", []);
+}
+
+#[tokio::test]
+async fn this_run_press_grants_only_the_waiting_call() {
+    let p = state_of(asking());
+    // Two cards of the very same call. The first is allowed once, which leaves a session grant,
+    // and a resume copies it to the session that carries the run on.
+    let first = card(&p.w, &write(&p.w, FILE_A));
+    let second = card(&p.w, &write(&p.w, FILE_A));
+    approve(&p.w, &first);
+    p.w.store
+        .create_session("sess-resumed", None, "vm2", "ws", "storage-default")
+        .unwrap();
+    p.w.store.set_run_session_id(RUN, "sess-resumed").unwrap();
+    p.w.store
+        .copy_session_hitl_grants(SESSION, "sess-resumed")
+        .unwrap();
+    assert_eq!(grants(&p.w), vec![None, None]);
+
+    this_run(&p, &second).await;
+    assert_eq!(
+        grants(&p.w),
+        Vec::<Option<String>>::new(),
+        "no grant and no pass, and the older one is gone"
+    );
+    assert_eq!(choice_runs(&p.w), vec![RUN.to_string()]);
+    let saved = choices(&p.w);
+    assert_eq!(saved[0].1, space(&p.w));
+    assert_eq!((saved[0].2.as_str(), saved[0].3.as_str()), (WRITE, "allow"));
+    assert_eq!(saved[0].4, second);
+    assert_eq!(
+        decided(&p.w, &second),
+        (Some("APPROVED".to_string()), Some("this_run".to_string()))
+    );
+
+    // The waiting call runs because of the choice, not because of the press.
+    p.w.store.set_run_session_id(RUN, SESSION).unwrap();
+    assert_runs(&write(&p.w, FILE_A));
+    assert_eq!(
+        last_record(&p.w),
+        recorded("allowed", "saved_choice", false)
+    );
+    assert_eq!(grants(&p.w), Vec::<Option<String>>::new());
+    sql(&p.w, "DELETE FROM tool_choices", []);
+    assert_asks(&write(&p.w, FILE_A));
+}
+
+#[tokio::test]
+async fn this_run_with_another_decision_is_refused_by_decide_as() {
+    // A caller that is not the HTTP route, which checks this itself.
+    let p = state_of(asking());
+    let asked = card(&p.w, &write(&p.w, FILE_A));
+    for decision in ["REJECTED", "AMENDED", "SUBMITTED"] {
+        let mut wrong = this_run_input();
+        wrong.decision = decision;
+        let err = decide_as(&p.state, owner(), id(&asked), wrong)
+            .await
+            .expect_err(decision);
+        assert!(
+            matches!(err, OrchestratorError::InvalidContract(_)),
+            "{err:?}"
+        );
+        assert_nothing_saved(&p.w, &asked);
+    }
+}
+
+#[tokio::test]
+async fn this_run_with_amended_args_is_400() {
+    for p in [state_of(asking()), draft_asking()] {
+        let asked = card(&p.w, &write(&p.w, FILE_A));
+        let rule = draft_rule(&p, WRITE);
+        let mut edited = this_run_input();
+        edited.amended_args_json = Some(r#"{"path":"/mnt/drive9/workspace/b.txt"}"#.to_string());
+        let err = decide_as(&p.state, owner(), id(&asked), edited)
+            .await
+            .expect_err("edits would be dropped");
+        assert!(
+            matches!(err, OrchestratorError::InvalidContract(_)),
+            "{err:?}"
+        );
+        assert_nothing_saved(&p.w, &asked);
+        assert_eq!(draft_rule(&p, WRITE), rule);
+    }
+}
+
+#[tokio::test]
+async fn other_open_card_still_needs_its_answer_after_this_run() {
+    let p = state_of(asking());
+    let first = card(&p.w, &write(&p.w, FILE_A));
+    let second = card(&p.w, &write(&p.w, FILE_B));
+    let pressed = card(&p.w, &write(&p.w, FILE_C));
+    this_run(&p, &pressed).await;
+    assert_eq!(decided(&p.w, &first), (None, None));
+    assert_eq!(decided(&p.w, &second), (None, None));
+
+    approve(&p.w, &first);
+    this_run(&p, &second).await;
+    assert_eq!(decided(&p.w, &first).0.as_deref(), Some("APPROVED"));
+    assert_eq!(decided(&p.w, &second).1.as_deref(), Some("this_run"));
+}
+
+#[tokio::test]
+async fn losing_this_run_press_saves_nothing() {
+    let p = state_of(asking());
+    let asked = card(&p.w, &write(&p.w, FILE_A));
+    approve(&p.w, &asked);
+    let err = press_this_run(&p, &asked)
+        .await
+        .expect_err("already decided");
+    assert!(
+        matches!(err, OrchestratorError::ApprovalAlreadyDecided(_)),
+        "{err:?}"
+    );
+    assert_eq!(choices(&p.w), vec![]);
+    assert_eq!(decided(&p.w, &asked), (Some("APPROVED".to_string()), None));
+    assert_eq!(grants(&p.w), vec![None], "the winner's grant stays");
+
+    // "Allow for this run" and "Always deny" at once on one card: one wins.
+    for _ in 0..8 {
+        let p = state_of(asking());
+        let asked = card(&p.w, &write(&p.w, FILE_A));
+        let results: Vec<(Button, bool)> = std::thread::scope(|scope| {
+            let pressers: Vec<_> = [Button::ThisRun, Button::Always(Decision::Deny)]
+                .into_iter()
+                .enumerate()
+                .map(|(n, button)| {
+                    let (store, asked) = (&p.state.store, &asked);
+                    scope.spawn(move || {
+                        let pressed = store.decide_approval_remembering(
+                            &id(asked),
+                            &id(&format!("urn:vam:token:local.vam.dev/acme/race{n}")),
+                            button,
+                            "reviewer",
+                            LOCAL_USER_ID,
+                            Some("no"),
+                            None,
+                            "app",
+                        );
+                        (button, pressed.is_ok())
+                    })
+                })
+                .collect();
+            pressers.into_iter().map(|t| t.join().unwrap()).collect()
+        });
+        let winners: Vec<Button> = results
+            .iter()
+            .filter(|(_, won)| *won)
+            .map(|(button, _)| *button)
+            .collect();
+        assert_eq!(winners.len(), 1, "{results:?}");
+        let (run, decision) = match winners[0] {
+            Button::ThisRun => (RUN, "allow"),
+            Button::Always(_) => ("", "deny"),
+        };
+        assert_eq!(choice_runs(&p.w), vec![run.to_string()]);
+        assert_eq!(choices(&p.w)[0].3, decision);
+        assert_eq!(
+            decided(&p.w, &asked).1.as_deref(),
+            Some(winners[0].as_str())
+        );
+    }
+}
+
+#[tokio::test]
+async fn failed_this_run_press_saves_nothing() {
+    let p = state_of(asking());
+    // An earlier "Allow once" of the same call, and a saved deny, so that the press would also
+    // leave a pass.
+    let first = card(&p.w, &write(&p.w, FILE_A));
+    let asked = card(&p.w, &write(&p.w, FILE_A));
+    let other = card(&p.w, &write(&p.w, FILE_B));
+    approve(&p.w, &first);
+    always(&p, &other, ScopeRule::Deny).await;
+    let saved = choices(&p.w);
+    let unchanged = |w: &World| {
+        assert_eq!(choices(w), saved, "no choice");
+        assert_eq!(grants(w), vec![None], "no pass, and the older grant");
+        assert_eq!(decided(w, &asked), (None, None), "an open card");
+    };
+
+    // A stale revision.
+    let mut stale = this_run_input();
+    stale.expected_revision = Some(7);
+    let err = decide_as(&p.state, owner(), id(&asked), stale)
+        .await
+        .expect_err("stale");
+    assert!(
+        matches!(err, OrchestratorError::StaleDecisionRevision { .. }),
+        "{err:?}"
+    );
+    unchanged(&p.w);
+
+    // Past the deadline.
+    sql(&p.w, "UPDATE approvals SET expires_at = 1", []);
+    let message = conflict(press_this_run(&p, &asked).await);
+    assert!(message.contains("passed its deadline"), "{message}");
+    unchanged(&p.w);
+    sql(&p.w, "UPDATE approvals SET expires_at = NULL", []);
+
+    // The choice, or the write after the pass, fails.
+    for table in ["tool_choices", "workflow_outbox"] {
+        sql(
+            &p.w,
+            &format!(
+                "CREATE TRIGGER no_write BEFORE INSERT ON {table} \
+                 BEGIN SELECT RAISE(ABORT, 'no'); END"
+            ),
+            [],
+        );
+        press_this_run(&p, &asked)
+            .await
+            .expect_err("the write refuses");
+        unchanged(&p.w);
+        sql(&p.w, "DROP TRIGGER no_write", []);
+    }
+
+    // A run that has ended, whatever its state says, and then a finished one.
+    sql(&p.w, "UPDATE runs SET ended_at = 1", []);
+    let err = press_this_run(&p, &asked).await.expect_err("ended");
+    assert!(matches!(err, OrchestratorError::NotFound(_)), "{err:?}");
+    unchanged(&p.w);
+    sql(
+        &p.w,
+        "UPDATE runs SET ended_at = NULL, state = 'SUCCEEDED'",
+        [],
+    );
+    let message = conflict(press_this_run(&p, &asked).await);
+    assert!(message.contains("finished"), "{message}");
+    unchanged(&p.w);
+}
+
+#[tokio::test]
+async fn same_this_run_press_keeps_one_row() {
+    let p = state_of(asking());
+    let first = card(&p.w, &write(&p.w, FILE_A));
+    let second = card(&p.w, &write(&p.w, FILE_B));
+    this_run(&p, &first).await;
+    let saved = choices(&p.w);
+    assert_eq!(saved.len(), 1, "{saved:?}");
+    this_run(&p, &second).await;
+    assert_eq!(choices(&p.w), saved, "the same id, from the first press");
+    assert_eq!(saved[0].4, first);
+    for asked in [&first, &second] {
+        assert_eq!(decided(&p.w, asked).1.as_deref(), Some("this_run"));
+    }
+}
+
+#[tokio::test]
+async fn only_the_owner_can_allow_for_this_run() {
+    let p = state_of(asking());
+    let asked = card(&p.w, &write(&p.w, FILE_A));
+    p.w.store.create_user("root", "root").unwrap();
+    let admin = DeciderCaller {
+        user_id: "root".to_string(),
+        users_admin: true,
+        ..owner()
+    };
+    let err = decide_as(&p.state, admin.clone(), id(&asked), this_run_input())
+        .await
+        .expect_err("not the owner");
+    assert!(
+        matches!(err, OrchestratorError::ApprovalNotFound(_)),
+        "{err:?}"
+    );
+    assert_nothing_saved(&p.w, &asked);
+
+    // Even an approval that names somebody else saves nothing in the owner's workspace.
+    sql(
+        &p.w,
+        "UPDATE approvals SET owner_user_id = 'root', approver_user_id = 'root' \
+         WHERE request_id = ?1",
+        [&asked],
+    );
+    let err = decide_as(&p.state, admin, id(&asked), this_run_input())
+        .await
+        .expect_err("not their workspace");
+    assert!(matches!(err, OrchestratorError::NotFound(_)), "{err:?}");
+    assert_nothing_saved(&p.w, &asked);
+
+    // Another person's draft run offers no button.
+    let p = draft_asking();
+    sql(
+        &p.w,
+        "UPDATE session_tool_targets SET always_offered = 0, locked_reason = ?1",
+        [NOT_OWNER_DRAFT_LOCKED_REASON],
+    );
+    let asked = card(&p.w, &write(&p.w, FILE_A));
+    let message = conflict(press_this_run(&p, &asked).await);
+    assert!(message.contains(NOT_OWNER_DRAFT_LOCKED_REASON), "{message}");
+    assert_nothing_saved(&p.w, &asked);
+}
+
+#[tokio::test]
+async fn slack_press_cannot_allow_for_this_run() {
+    let p = state_of(asking());
+    let asked = card(&p.w, &write(&p.w, FILE_A));
+    let slack = DeciderCaller {
+        surface: "slack".to_string(),
+        allow_remember: false,
+        ..owner()
+    };
+    let err = decide_as(&p.state, slack, id(&asked), this_run_input())
+        .await
+        .expect_err("once only from a channel");
+    assert!(
+        matches!(err, OrchestratorError::PermissionDenied(_)),
+        "{err:?}"
+    );
+    assert_nothing_saved(&p.w, &asked);
+}
+
+#[tokio::test]
+async fn this_run_not_offered_is_409_with_the_reason() {
+    for p in [state_of(asking()), draft_asking()] {
+        flag(&p.w);
+        let asked = card(&p.w, &write(&p.w, FILE_A));
+        let reason = card_reason(&p.w, &asked);
+        assert!(reason.starts_with("suspicious text"), "{reason}");
+        let message = conflict(press_this_run(&p, &asked).await);
+        assert_eq!(
+            message,
+            format!("{NOT_OFFERED}{reason}. Only Allow once is possible.")
+        );
+        assert_nothing_saved(&p.w, &asked);
+        approve(&p.w, &asked);
+        assert_runs(&write(&p.w, FILE_A));
+    }
+}
+
+#[tokio::test]
+async fn always_on_an_ask_every_time_draft_is_409() {
+    let p = draft_asking();
+    every_time(&p.w, "write_file");
+    let asked = card(&p.w, &write(&p.w, FILE_A));
+    let every = crate::choice_use::EVERY_TIME_LOCKED_REASON;
+    assert_eq!(card_reason(&p.w, &asked), every);
+    let refused = format!("{NOT_OFFERED}{every}. Only Allow once is possible.");
+    for rule in [ScopeRule::Allow, ScopeRule::Deny] {
+        let message = conflict(press_as(&p, owner(), &asked, rule).await);
+        assert_eq!(message, refused);
+        assert_nothing_saved(&p.w, &asked);
+    }
+    assert_eq!(conflict(press_this_run(&p, &asked).await), refused);
+    assert_nothing_saved(&p.w, &asked);
+    assert_eq!(draft_rule(&p, WRITE), Some(AskRule as i32));
+    approve(&p.w, &asked);
+    assert_eq!(grants(&p.w), vec![Some(String::new())]);
+    assert_runs(&write(&p.w, FILE_A));
+    assert_asks(&write(&p.w, FILE_A));
+}
+
+#[tokio::test]
+async fn always_on_an_ask_every_time_released_card_is_409() {
+    let p = state_of(asking());
+    every_time(&p.w, "write_file");
+    let asked = card(&p.w, &write(&p.w, FILE_A));
+    let every = crate::choice_use::EVERY_TIME_LOCKED_REASON;
+    assert_eq!(card_reason(&p.w, &asked), every);
+    let refused = format!("{NOT_OFFERED}{every}. Only Allow once is possible.");
+    for rule in [ScopeRule::Allow, ScopeRule::Deny] {
+        let message = conflict(press_as(&p, owner(), &asked, rule).await);
+        assert_eq!(message, refused);
+        assert_nothing_saved(&p.w, &asked);
+    }
+    assert_eq!(conflict(press_this_run(&p, &asked).await), refused);
+    assert_nothing_saved(&p.w, &asked);
+    assert_eq!(choice_runs(&p.w), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn card_from_before_aa2_takes_this_run_if_it_offers_always() {
+    let p = state_of(asking());
+    let offered = card(&p.w, &write(&p.w, FILE_A));
+    this_run(&p, &offered).await;
+    assert_eq!(choice_runs(&p.w), vec![RUN.to_string()]);
+
+    let p = state_of(asking());
+    let asked = card(&p.w, &write(&p.w, FILE_A));
+    sql(
+        &p.w,
+        "UPDATE approvals SET always_offered = 0, locked_reason = ?2 WHERE request_id = ?1",
+        [asked.as_str(), RELEASED_LOCKED_REASON],
+    );
+    let message = conflict(press_this_run(&p, &asked).await);
+    assert!(message.contains(RELEASED_LOCKED_REASON), "{message}");
+    assert_nothing_saved(&p.w, &asked);
+
+    // A draft card that was offered, in a chat that is paused by the time of the press: no
+    // this-run row is read there, so the person's answer is a pass for the one call.
+    let p = draft_asking();
+    let asked = card(&p.w, &write(&p.w, FILE_A));
+    flag(&p.w);
+    this_run(&p, &asked).await;
+    assert_eq!(grants(&p.w), vec![Some(String::new())]);
+    assert_runs(&write(&p.w, FILE_A));
+    let again = card(&p.w, &write(&p.w, FILE_A));
+    assert_eq!(
+        card_reason(&p.w, &again),
+        "suspicious text in this chat: asks every time, a new chat starts clean"
+    );
+}
+
+#[tokio::test]
+async fn this_run_press_after_always_deny_runs_one_call() {
+    // The waiting call runs in the same session, or in the one the run resumes in.
+    for cold in [false, true] {
+        let p = state_of(asking());
+        let waiting = card(&p.w, &write(&p.w, FILE_A));
+        let other = card(&p.w, &write(&p.w, FILE_B));
+        always(&p, &other, ScopeRule::Deny).await;
+        let deny = choices(&p.w)[0].0.clone();
+        this_run(&p, &waiting).await;
+        assert_eq!(grants(&p.w), vec![Some(deny)]);
+        let w = if cold { resumed_world(&p.w) } else { p.w };
+        assert_runs(&write(&w, FILE_A));
+        assert_eq!(
+            last_record(&w),
+            recorded("allowed", "cedar_rule", true),
+            "the person's own answer, not the choice"
+        );
+        assert_refused(&write(&w, FILE_A), DENIED_BY_CHOICE);
+        assert_refused(&write(&w, FILE_B), DENIED_BY_CHOICE);
+    }
+
+    // Paused before the press: nothing is left behind, and the call asks.
+    let p = state_of(asking());
+    let waiting = card(&p.w, &write(&p.w, FILE_A));
+    let other = card(&p.w, &write(&p.w, FILE_B));
+    always(&p, &other, ScopeRule::Deny).await;
+    flag(&p.w);
+    this_run(&p, &waiting).await;
+    assert_eq!(grants(&p.w), Vec::<Option<String>>::new());
+    assert_asks(&write(&p.w, FILE_A));
+
+    // A draft run reads no saved deny, so there is nothing to get past.
+    let p = draft_asking();
+    let asked = card(&p.w, &write(&p.w, FILE_A));
+    let home = space(&p.w);
+    sql(
+        &p.w,
+        "INSERT INTO tool_choices \
+         (choice_id, space_id, run_id, target, decision, created_at, approval_id) \
+         VALUES ('chc_deny', ?1, '', ?2, 'deny', 0, 'a')",
+        [home.as_str(), WRITE],
+    );
+    this_run(&p, &asked).await;
+    assert_eq!(grants(&p.w), Vec::<Option<String>>::new());
+    assert_runs(&write(&p.w, FILE_A));
+}
+
+#[tokio::test]
+async fn pause_between_card_and_this_run_press_asks_once_more() {
+    const SUSPICIOUS: &str =
+        "suspicious text in this chat: asks every time, a new chat starts clean";
+    // Released, paused before the press.
+    let p = state_of(asking());
+    let asked = card(&p.w, &write(&p.w, FILE_A));
+    flag(&p.w);
+    this_run(&p, &asked).await;
+    assert_eq!(grants(&p.w), Vec::<Option<String>>::new());
+    assert_eq!(choice_runs(&p.w), vec![RUN.to_string()]);
+    let again = card(&p.w, &write(&p.w, FILE_A));
+    assert_eq!(card_reason(&p.w, &again), SUSPICIOUS);
+
+    // Released, paused after it.
+    let p = state_of(asking());
+    let asked = card(&p.w, &write(&p.w, FILE_A));
+    this_run(&p, &asked).await;
+    flag(&p.w);
+    assert_asks(&write(&p.w, FILE_A));
+
+    // Draft, paused before the press: the waiting call runs once.
+    let p = draft_asking();
+    let asked = card(&p.w, &write(&p.w, FILE_A));
+    flag(&p.w);
+    this_run(&p, &asked).await;
+    assert_runs(&write(&p.w, FILE_A));
+    assert_asks(&write(&p.w, FILE_A));
+}
+
+#[tokio::test]
+async fn allow_once_beside_a_this_run_row_is_one_call() {
+    for p in [state_of(asking()), draft_asking()] {
+        let pressed = card(&p.w, &write(&p.w, FILE_A));
+        let once = card(&p.w, &write(&p.w, FILE_B));
+        let amended = card(&p.w, &write(&p.w, FILE_A));
+        this_run(&p, &pressed).await;
+        let row = choices(&p.w)[0].0.clone();
+
+        approve(&p.w, &once);
+        assert_eq!(grants(&p.w), vec![Some(row.clone())]);
+        assert_runs(&write(&p.w, FILE_B));
+        assert_eq!(last_record(&p.w), recorded("allowed", "cedar_rule", true));
+        assert_eq!(grants(&p.w), Vec::<Option<String>>::new());
+
+        // Sorted keys, as the API writes them.
+        let edited = format!(r#"{{"content":"x","path":"{FILE_C}"}}"#);
+        p.w.store
+            .decide_approval(
+                &id(&amended),
+                &id("urn:vam:token:local.vam.dev/acme/amended"),
+                "AMENDED",
+                "reviewer",
+                LOCAL_USER_ID,
+                None,
+                Some(&edited),
+                None,
+                None,
+            )
+            .expect("amend");
+        assert_eq!(grants(&p.w), vec![Some(row)]);
+        assert_runs(&write(&p.w, FILE_C));
+        assert_eq!(grants(&p.w), Vec::<Option<String>>::new());
+
+        // Once the choice is paused, the very calls allowed once ask.
+        flag(&p.w);
+        card(&p.w, &write(&p.w, FILE_B));
+        assert_asks(&write(&p.w, FILE_C));
+    }
+
+    // "Always allow" in a draft writes the draft's rule, and leaves this run a pass, not a grant.
+    let p = draft_asking();
+    let pressed = card(&p.w, &write(&p.w, FILE_A));
+    let other = card(&p.w, &write(&p.w, FILE_B));
+    this_run(&p, &pressed).await;
+    let row = choices(&p.w)[0].0.clone();
+    always(&p, &other, ScopeRule::Allow).await;
+    assert_eq!(grants(&p.w), vec![Some(row)]);
+
+    // A saved deny beside the row: the pass is made over the deny, so the call runs.
+    let p = state_of(asking());
+    let denied = card(&p.w, &write(&p.w, FILE_A));
+    let pressed = card(&p.w, &write(&p.w, FILE_B));
+    let once = card(&p.w, &write(&p.w, FILE_C));
+    always(&p, &denied, ScopeRule::Deny).await;
+    let deny = choices(&p.w)[0].0.clone();
+    this_run(&p, &pressed).await;
+    assert_runs(&write(&p.w, FILE_B));
+    approve(&p.w, &once);
+    assert_eq!(grants(&p.w), vec![Some(deny)]);
+    assert_runs(&write(&p.w, FILE_C));
+    assert_refused(&write(&p.w, FILE_C), DENIED_BY_CHOICE);
+}
+
+#[tokio::test]
+async fn this_run_press_leaves_the_draft_unchanged() {
+    let p = draft_asking();
+    let draft = || {
+        crate::catalog_publish::load_agent_draft(&p.w.store, AGENT, LOCAL_USER_ID, false)
+            .expect("draft")
+            .permissions
+    };
+    let before = draft();
+    let asked = card(&p.w, &write(&p.w, FILE_A));
+    this_run(&p, &asked).await;
+    assert_eq!(draft(), before);
+    assert_eq!(
+        text(
+            &p.w,
+            "SELECT agent_rule FROM session_tool_targets \
+             WHERE session_id = ?1 AND tool_name = 'write_file'",
+            [SESSION]
+        )
+        .as_deref(),
+        Some("ask")
+    );
+    assert_eq!(grants(&p.w), Vec::<Option<String>>::new());
+    assert_eq!(choice_runs(&p.w), vec![RUN.to_string()]);
+    assert_runs(&write(&p.w, FILE_B));
+    assert_eq!(
+        last_record(&p.w),
+        recorded("allowed", "saved_choice", false)
+    );
+
+    // The run ends, and the choice with it.
+    sql(&p.w, "UPDATE runs SET state = 'SUCCEEDED'", []);
+    assert_eq!(choices(&p.w), vec![]);
+    assert_asks(&write(&p.w, FILE_B));
+}
+
+#[tokio::test]
+async fn a_this_run_press_from_a_session_of_another_run_is_409() {
+    const OTHER: &str = "urn:vam:run:local.vam.dev/acme/other";
+    let p = state_of(asking());
+    let asked = card(&p.w, &write(&p.w, FILE_A));
+    // The card names a run that its session does not carry, as a forged lease would.
+    second_run(&p.w, OTHER, "sess-other");
+    sql(
+        &p.w,
+        "UPDATE approvals SET run_id = ?2 WHERE request_id = ?1",
+        [asked.as_str(), OTHER],
+    );
+    let message = conflict(press_this_run(&p, &asked).await);
+    assert!(message.contains("could not check"), "{message}");
+    assert_nothing_saved(&p.w, &asked);
+}
+
+#[tokio::test]
+async fn this_run_receipt_survives_the_cleanup() {
+    let p = state_of(asking());
+    let asked = card(&p.w, &write(&p.w, FILE_A));
+    this_run(&p, &asked).await;
+    assert_runs(&write(&p.w, FILE_A));
+    assert_runs(&write(&p.w, FILE_B));
+    p.w.store.update_run_state(RUN, "SUCCEEDED").unwrap();
+    assert_eq!(count(&p.w, "SELECT COUNT(*) FROM tool_choices"), 0);
+
+    let input = crate::receipt::gather(&p.w.store, RUN, None).unwrap();
+    let receipt = crate::receipt::build(&input).unwrap().0;
+    let lines = receipt["toolCalls"]["lines"].as_array().unwrap();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert_eq!(lines[0]["resolution"], "approved-for-run");
+    assert_eq!(lines[0]["approvedBy"], LOCAL_USER_ID);
+    assert_eq!(lines[1]["decidedBy"], "saved_choice");
 }
 
 #[test]

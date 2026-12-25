@@ -6977,6 +6977,8 @@ export interface paths {
          *     bytes leave the revision as it is. The response is the stored block,
          *     with tool and host targets in canonical spelling.
          *
+         *     400 names the field for `askEveryTime` on `tools.default`, `tools:*` or an internet rule.
+         *
          */
         put: {
             parameters: {
@@ -7215,6 +7217,10 @@ export interface paths {
          *     `permissions`) returns rows from the legacy Cedar with
          *     `decidingScope` and `lockedReason` `legacy policy`, and `internet` null.
          *
+         *     An `askEveryTime` tool reads `ask`, `locked` false, `lockedReason`
+         *     `the agent's rule: asks every time`. If its skill or connection also asks, `locked` is true
+         *     and `lockedReason` names that one.
+         *
          */
         get: {
             parameters: {
@@ -7338,6 +7344,8 @@ export interface paths {
          *     deciding row. `text` is the CLI rendering. `version` follows the same
          *     rule as the effective view. A legacy agent can explain a tool
          *     (`deciding.scope` is `legacy policy`) and rejects a host.
+         *
+         *     An `askEveryTime` tool reads `ask`, and `text` says `the agent's rule: asks every time`.
          *
          */
         get: {
@@ -12019,7 +12027,7 @@ export interface paths {
          *     saved in one step, and only for the workspace's owner. 409 when the card did not offer "Always" (the
          *     message carries its `lockedReason`), when the card is past its deadline, already decided or its run
          *     has finished: nothing is saved. 400 when `amendedArgs` is sent too: nothing is saved and the card
-         *     stays open.
+         *     stays open. "Allow for this run" follows the same rules.
          *
          */
         post: {
@@ -14552,7 +14560,7 @@ export interface components {
             presets: components["schemas"]["PermissionPreset"][];
         };
         /** @description Author JSON from design §IV.2. Enums use the short spelling
-         *     (`bySideEffect`, `allow`, `ask`, `deny`), not the proto names.
+         *     (`bySideEffect`, `allow`, `ask`, `askEveryTime`, `deny`), not the proto names.
          *      */
         AgentPermissions: {
             tools?: components["schemas"]["ToolPermissions"];
@@ -14579,8 +14587,13 @@ export interface components {
         };
         PermissionRule: {
             target: string;
-            /** @enum {string} */
-            decision: "allow" | "ask" | "deny";
+            /**
+             * @description `askEveryTime` is for tool rules only (one tool, or `skill:…/*`, `mcp:…/*`): 400 on `tools:*`
+             *     and on internet rules. Each call then gets a card and each Allow once runs one call.
+             *
+             * @enum {string}
+             */
+            decision: "allow" | "ask" | "askEveryTime" | "deny";
         };
         PermissionPreset: {
             id: string;
@@ -15379,16 +15392,19 @@ export interface components {
                 [key: string]: unknown;
             };
             /**
-             * @description Remember the decision. ALWAYS_ALLOW is an approval, ALWAYS_DENY a rejection; `decision` may be
-             *     left unset, and one that disagrees is a 400. On a run of the owner's own draft it writes a rule
-             *     into the draft. On a released run it saves a choice for that agent in that workspace, until the
-             *     owner resets it (`DELETE /v1/agents/{urn}/permissions/choices/{choice_id}`). Offered only where
-             *     the card has `alwaysOffered`. A saved choice pauses, and the call asks once only, while the
+             * @description Remember the decision. `alwaysOffered` true means all three are offered. THIS_RUN and
+             *     ALWAYS_ALLOW are approvals, ALWAYS_DENY a rejection; `decision` may be left unset, and one that
+             *     disagrees is a 400. THIS_RUN holds until the run ends and is never written into a draft; it
+             *     is a 400 with another decision or `amendedArgs`, and a 409 with `lockedReason` when not offered.
+             *     On a run of the owner's own draft "Always" writes a rule into the draft. On a released run it
+             *     saves a choice for that agent in that workspace, until the owner resets it
+             *     (`DELETE /v1/agents/{urn}/permissions/choices/{choice_id}`). Offered only where the card has
+             *     `alwaysOffered`. A saved or this-run choice pauses, and the call asks once only, while the
              *     words driving the run may not be the owner's (see Permissions in the docs).
              *
              * @enum {string}
              */
-            remember?: "REMEMBER_UNSPECIFIED" | "REMEMBER_ALWAYS_ALLOW" | "REMEMBER_ALWAYS_DENY";
+            remember?: "REMEMBER_UNSPECIFIED" | "REMEMBER_THIS_RUN" | "REMEMBER_ALWAYS_ALLOW" | "REMEMBER_ALWAYS_DENY";
             /** @example  */
             rejectionReason?: string;
             idempotencyKey?: string;

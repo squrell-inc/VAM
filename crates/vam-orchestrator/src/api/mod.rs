@@ -84,13 +84,13 @@ use crate::hsp_registry::HspRegistry;
 use crate::hsp_store::HspBrokerToolSnapshot;
 use crate::keys::{mint_api_key_secret, ApiKeyRecord, BOOTSTRAP_SCOPES, BROKERS_ADMIN_SCOPE};
 use crate::manager::{SessionManager, SnapshotKind};
+use crate::saved_choices::{Button, Decision};
 use crate::secrets::{
     authorize_org_secret_write, resolve_secret_scope, vault_owner_user_id,
     HostSecretMetadata as StoreSecretMetadata, SecretKind, SecretScope, SecretsVault,
 };
 use crate::session::{DesiredState, ObservedState, SessionRecord};
 use crate::workflow::{PlaybookStepRecord, PlaybookStepState, SqliteWorkflowStore};
-use vam_security::ScopeRule;
 use vam_spec::v1::{
     ApiKeyRecord as ProtoApiKeyRecord, ApprovalRequest, ApprovalStatus, CreateApiKeyRequest,
     CreateApiKeyResponse, CreateRunRequest, CreateRunResponse, CreateSessionRequest,
@@ -2036,16 +2036,19 @@ async fn decide_approval(
     let _idempotency = require_idempotency_key(&headers).map_err(ApiError::from)?;
     let req: DecideApprovalRequest = parse_json_body("vam.v1.DecideApprovalRequest", &body)?;
     let remember = Remember::try_from(req.remember).map_err(|_| {
-        OrchestratorError::InvalidContract("remember must be ALWAYS_ALLOW or ALWAYS_DENY".into())
+        OrchestratorError::InvalidContract(
+            "remember must be ALWAYS_ALLOW, ALWAYS_DENY or THIS_RUN".into(),
+        )
     })?;
-    // "Always allow" is an approval and "Always deny" a rejection; the decision
-    // field, when set, must agree.
-    let remembered_rule = match remember {
+    // "Always allow" and "Allow for this run" are approvals and "Always deny" a rejection; the
+    // decision field, when set, must agree.
+    let remembered = match remember {
         Remember::Unspecified => None,
-        Remember::AlwaysAllow => Some((ScopeRule::Allow, 1, "APPROVED")),
-        Remember::AlwaysDeny => Some((ScopeRule::Deny, 2, "REJECTED")),
+        Remember::AlwaysAllow => Some((Button::Always(Decision::Allow), 1, "APPROVED")),
+        Remember::AlwaysDeny => Some((Button::Always(Decision::Deny), 2, "REJECTED")),
+        Remember::ThisRun => Some((Button::ThisRun, 1, "APPROVED")),
     };
-    let decision = match (req.decision, remembered_rule) {
+    let decision = match (req.decision, remembered) {
         (0, Some((_, _, forced))) => forced,
         (given, Some((_, wanted, forced))) if given == wanted => forced,
         (_, Some((_, _, forced))) => {
@@ -2099,7 +2102,7 @@ async fn decide_approval(
         request_id,
         decide::DecideInput {
             decision,
-            remember: remembered_rule.map(|(rule, _, _)| rule),
+            remember: remembered.map(|(button, _, _)| button),
             rejection_reason: req.rejection_reason.clone(),
             amended_args_json: amended_json,
             response_json,

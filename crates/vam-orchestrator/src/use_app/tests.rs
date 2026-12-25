@@ -9,7 +9,8 @@ use vam_spec::v1::{ToolIntentRequest, ToolIntentResponse};
 
 use super::*;
 use crate::choice_use::tests::{
-    approve, assert_asks, card, card_reason, count, grants, save, space, sql, text, world, World,
+    approve, assert_asks, card, card_reason, count, every_time, flag, grants, save, save_run,
+    space, sql, text, world, World,
 };
 use crate::page_calls::{status, Begun, Finish, NewCall};
 use crate::security::permissions_mode_tests::{context, lease, permissions, AGENT, RUN, SESSION};
@@ -796,6 +797,60 @@ fn a_saved_choice_stands_in_for_nothing() {
     let w = with_cash(&[(RULE, Ask)]);
     save(&w, RULE, "allow");
     assert_asks(&intent(&w, "c1", add(1)));
+}
+
+#[test]
+fn allow_for_this_run_stands_in_for_nothing() {
+    // A marked button, the agent's rule, and other people's words in the chat.
+    let w = with_cash(&[]);
+    save_run(&w, RULE);
+    assert_asks(&intent(&w, "c1", delete(1)));
+    let w = with_cash(&[(RULE, Ask)]);
+    save_run(&w, RULE);
+    assert_asks(&intent(&w, "c1", add(1)));
+    let w = with_cash(&[(RULE, Allow)]);
+    save_run(&w, RULE);
+    flag(&w);
+    assert_asks(&intent(&w, "c1", add(1)));
+}
+
+#[test]
+fn the_card_refuses_allow_for_this_run() {
+    let w = with_cash(&[]);
+    let id = card(&w, &intent(&w, "c1", delete(1)));
+    let urn = |urn: &str| vam_spec::v1::ResourceId { urn: urn.into() };
+    let pressed = w.store.decide_approval_remembering(
+        &urn(&id),
+        &urn("urn:vam:token:local.vam.dev/acme/this-run"),
+        crate::saved_choices::Button::ThisRun,
+        "reviewer",
+        LOCAL_USER_ID,
+        None,
+        None,
+        "app",
+    );
+    assert!(pressed.is_err(), "{pressed:?}");
+    assert_eq!(count(&w, "SELECT COUNT(*) FROM tool_choices"), 0);
+    // The card is still open and takes its one answer.
+    approve(&w, &id);
+    assert_allowed(&intent(&w, "c1", delete(1)));
+    assert_asks(&intent(&w, "c2", delete(1)));
+}
+
+#[test]
+fn a_rule_that_asks_every_time_takes_one_yes_for_one_press() {
+    for args in [add(1), delete(1)] {
+        let w = with_cash(&[(RULE, Ask)]);
+        every_time(&w, TOOL);
+        save_run(&w, RULE);
+        let id = card(&w, &intent(&w, "c1", args.clone()));
+        assert!(!card_reason(&w, &id).is_empty());
+        approve(&w, &id);
+        assert_eq!(grants(&w), vec![Some(String::new())]);
+        assert_allowed(&intent(&w, "c1", args.clone()));
+        assert!(grants(&w).is_empty());
+        assert_asks(&intent(&w, "c2", args));
+    }
 }
 
 #[test]

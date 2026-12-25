@@ -26,6 +26,9 @@ As in the design and each spec.
 
 ## Phases
 
+`feat/always-allow` is merged in up to 8950b94 (AA2, 2026-12-25). A press by an agent still asks each time: neither
+"Allow for this run" nor a saved choice stands in for its card (UA-R27).
+
 ### Phase UA1: Button settings
 
 **Depends on:** `feat/always-allow`, `fix/app-repairs`, `fix/chat-order` (merged into the lane)

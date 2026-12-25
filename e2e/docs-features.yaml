@@ -485,6 +485,23 @@ features:
     proves:
       - always-allow-on-a-released-agent-stops-the-asking
       - always-deny-on-a-released-agent-blocks-later-calls
+  - id: allow-for-this-run
+    area: "Approvals"
+    surface: "API remember: REMEMBER_THIS_RUN"
+    dev: [security/hitl-lifecycle]
+    arch: [security/permissions]
+    proves:
+      - allow-for-this-run-holds-until-the-run-ends
+      - a-this-run-choice-pauses-after-the-run-reads-flagged-text
+      - a-this-run-choice-does-not-reach-a-background-job
+      - allow-for-this-run-works-on-your-own-draft
+  - id: ask-every-time
+    area: "Approvals"
+    surface: "permissions rule askEveryTime"
+    dev: [authoring/agent-spec]
+    arch: [security/permissions]
+    proves:
+      - an-ask-every-time-tool-asks-for-each-call
   - id: parked-approvals-survive-a-restart-long-threads
     area: "Approvals"
     surface: "behaviour"

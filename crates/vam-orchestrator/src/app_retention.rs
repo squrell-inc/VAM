@@ -513,6 +513,35 @@ mod tests {
     }
 
     #[test]
+    fn erasing_a_space_deletes_this_run_choices() {
+        use crate::whose_words::testing::Chat;
+
+        let gone = Chat::new();
+        let kept = gone.elsewhere();
+        for (chat, run, session) in [(&gone, "run-1", "sess-1"), (&kept, "run-2", "sess-2")] {
+            chat.clear_run(run, session);
+            chat.sql(
+                "INSERT INTO tool_choices \
+                 (choice_id, space_id, run_id, target, decision, created_at, approval_id) \
+                 VALUES (?1, ?1, ?2, 'builtin:write_file', 'allow', 0, 'a')",
+                [chat.space.as_str(), run],
+            );
+        }
+        let conn = gone.store.connection.lock().unwrap();
+        erase_space_rows(&conn, &gone.space).unwrap();
+        let count = |space: &str| -> i64 {
+            conn.query_row(
+                "SELECT COUNT(*) FROM tool_choices WHERE space_id = ?1 AND run_id <> ''",
+                [space],
+                |row| row.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(count(&gone.space), 0);
+        assert_eq!(count(&kept.space), 1);
+    }
+
+    #[test]
     fn erasing_a_space_deletes_its_choices() {
         use crate::whose_words::testing::Chat;
         use crate::whose_words::{check_session, note_flagged};

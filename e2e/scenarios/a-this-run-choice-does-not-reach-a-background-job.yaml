@@ -68,5 +68,4 @@ mock:
   # The job's report comes back to the chat.
   - when: {}
     reply: { text: Noted. }
-status: pending
-expectFail: { step: when.3, class: product }
+status: active
