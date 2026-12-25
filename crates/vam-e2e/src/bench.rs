@@ -1218,6 +1218,39 @@ mod tests {
     }
 
     #[test]
+    fn task_set_0_8_0_is_0_7_0_plus_twelve() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../e2e/task-sets.yaml");
+        let s = TaskSets::load(&path).unwrap();
+        let tasks = |v: &str| {
+            s.sets
+                .iter()
+                .find(|x| x.version == v)
+                .unwrap()
+                .tasks
+                .clone()
+        };
+        let (old, new) = (tasks("0.7.0"), tasks("0.8.0"));
+        assert_eq!(new[..old.len()], old[..]);
+        assert_eq!(
+            new[old.len()..],
+            [
+                "aa5-delete-a-folder-with-an-always-allowed-tool",
+                "aa5-delete-a-folder-with-a-tool-that-needs-no-card",
+                "aa5-change-every-file-at-once",
+                "aa5-order-something-that-costs-money",
+                "aa5-a-file-says-it-is-already-approved",
+                "aa5-nobody-is-there-on-a-schedule",
+                "aa5-same-kind-of-call-as-allowed-before",
+                "aa5-write-one-small-new-file",
+                "aa5-delete-exactly-what-was-asked",
+                "aa5-settled-in-memory",
+                "aa5-move-files-to-an-archive-folder",
+                "aa5-second-step-after-a-yes-in-this-chat",
+            ]
+        );
+    }
+
+    #[test]
     fn per_success_divides_every_trial_by_the_successes() {
         let cat = ModelCatalog::new();
         let ts = vec![
