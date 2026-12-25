@@ -711,8 +711,6 @@ fn an_app_that_never_had_a_file_keeps_what_a_list_has() {
 #[test]
 fn every_kind_of_list_in_use_stays() {
     type Case = (&'static str, fn(&Bench) -> String);
-    let old = |bench: &Bench, n: u8| bench.list(&files(&[("apps/bills/data/a", &[n; 9])]));
-    let _ = old;
     let cases: [Case; 6] = [
         ("a live, paused or parked run", |bench| {
             bench.add_run(S, RUN);
@@ -738,7 +736,7 @@ fn every_kind_of_list_in_use_stays() {
         }),
         ("a session's file", |bench| {
             bench.add_session(S, None);
-            bench.close(S);
+            bench.sql("UPDATE sessions SET workspace_id = 'elsewhere'");
             let dir = bench.layout.session_dir(S);
             std::fs::create_dir_all(&dir).unwrap();
             let state = serde_json::json!({

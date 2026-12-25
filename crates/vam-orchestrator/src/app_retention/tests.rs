@@ -1285,3 +1285,39 @@ fn fill_every_table(world: &World) {
         }
     }
 }
+
+/// Whether a clean-up will look at the piece with these bytes.
+fn is_noted(world: &World, bytes: &[u8]) -> bool {
+    world.count(&format!(
+        "SELECT COUNT(*) FROM cleanup_items WHERE kind = 'piece' AND name = '{}'",
+        vam_storage::sha256_hex(bytes)
+    )) > 0
+}
+
+#[test]
+fn every_way_a_workspace_goes_notes_its_pieces() {
+    for kind in BOTH {
+        let world = World::new();
+        world.remove(kind).unwrap();
+        assert!(is_noted(&world, NOTES), "{kind:?}");
+        assert!(is_noted(&world, COPIED), "{kind:?}: the background copy");
+    }
+    // How a job's end removes its copy, and how a workspace without apps goes.
+    let world = World::new();
+    remove_space_tree_in(&world.store, &world.layout, COPY);
+    assert!(is_noted(&world, COPIED) && !is_noted(&world, NOTES));
+}
+
+#[test]
+fn disk_images_go_with_the_workspace_and_with_a_copy() {
+    let world = World::new();
+    let images = |space: &str| world.layout.workspace_templates_dir(space);
+    std::fs::create_dir_all(images(COPY).join("tpl")).unwrap();
+    remove_space_tree_in(&world.store, &world.layout, COPY);
+    assert!(!images(COPY).exists() && images(SPACE).exists());
+    for kind in BOTH {
+        let world = World::new();
+        world.remove(kind).unwrap();
+        assert!(!world.layout.workspace_templates_dir(SPACE).exists());
+    }
+}

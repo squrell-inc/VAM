@@ -72,7 +72,7 @@ Two rules carry the phase: **nothing is removed because of a date alone (DS-R400
 | Pieces in `chunks/`, whole files in `cache/files/` | Pieces: when nothing uses them in two passes in a row. Whole files: next pass, when no list has that file any more | The same |
 | Disk images `templates/<id>/` | Those not made for today's HEAD: next pass | Next pass, all of them. With a workspace's folder: at once |
 | Copies that background agents work on | When the job is decided, as today | Lists that aren't in use: next pass. The copy itself: when its job is decided |
-| `sessions/<id>/`, also `turns/` | When the session ends, as today | The same. A delete is refused while a run is live or paused |
+| `sessions/<id>/`, also `turns/` | When the session ends, an app's session included. A folder that an ended session left there: 30 counted days, as for `kept/` | The same. A delete is refused while a run is live or paused |
 | `data-sets/work/` of a move that was killed | Next pass, if nothing that makes a history runs (move, publish, copy, take back) | The same |
 | Disk copies `snapshots/<id>/disk.ext4` made through the API | 30 counted days | Next pass |
 | `kept/` (saved work of failed or stopped runs) | 30 counted days, longer while an app's data is `not_saved` or `unreadable` (DS-R422) | The same |
@@ -191,8 +191,8 @@ Status: pending
 Proves: cleanup::tests::a_restore_works_after_its_disk_copy_went
 Status: pending
 
-**DS-R422** WHEN a folder in `kept/` has been there for 30 counted days THE SYSTEM SHALL remove it, for every workspace, unless an app of that workspace has state `not_saved` or `unreadable`, with or without a mark, because the folder may hold its only newest data (DS-R237). The workspace is known from the session id in the folder's name; if it isn't, the folder SHALL stay while any app on the node has such a state. It SHALL set the `workspace_kept` row, if there is one, to `removed`, and log the id.
-Proves: cleanup::tests::saved_work_of_failed_runs_goes_after_thirty_days; cleanup::tests::saved_work_stays_while_an_app_is_not_saved (also unreadable, and for data entered after a delete); cleanup::tests::a_kept_folder_without_a_row_or_workspace_is_handled
+**DS-R422** WHEN a folder in `kept/` has been there for 30 counted days THE SYSTEM SHALL remove it, for every workspace, unless an app of that workspace has state `not_saved` or `unreadable`, with or without a mark, because the folder may hold its only newest data (DS-R237). The workspace is known from the session id in the folder's name; if it isn't, the folder SHALL stay while any app on the node has such a state. It SHALL set the `workspace_kept` row, if there is one, to `removed`, and log the id. The same goes for a folder in `sessions/` whose session has ended. WHEN an app's session ends and its files are saved THE SYSTEM SHALL remove its folder at once, as for a run.
+Proves: cleanup::tests::the_folder_of_an_ended_session_goes_after_thirty_days; session_end::tests::the_files_of_an_app_session_go_when_it_ends; cleanup::tests::saved_work_of_failed_runs_goes_after_thirty_days; cleanup::tests::saved_work_stays_while_an_app_is_not_saved (also unreadable, and for data entered after a delete); cleanup::tests::a_kept_folder_without_a_row_or_workspace_is_handled
 Status: pending
 
 **DS-R423** WHEN a set-aside history (`<id>.aside-<time>`, DS-R210) has been there for 30 counted days and its app's history is readable THE SYSTEM SHALL remove it.
@@ -241,7 +241,7 @@ Contract: DELETE /v1/apps/{id}/spaces/{space}, 409
 Status: pending
 
 **DS-R433** WHEN `appData` is anything but `keep` or `delete` THE SYSTEM SHALL answer 400, and check in this order: allowed, found, 400, still in use (409 as today; with an app with data also the cases of DS-R319), choice needed.
-Proves: api::app_spaces::tests::the_order_of_refusals
+Proves: the_order_of_refusals (tests/apps_api.rs)
 Contract: DELETE /v1/apps/{id}/spaces/{space}, 400
 Status: pending
 
@@ -282,7 +282,7 @@ Contract: DELETE /v1/apps/{id}/spaces/{space}, 200, 409 and 503; POST /v1/admin/
 Status: pending
 
 **DS-R446** WHEN deleting a workspace answers 503 because of an app THE SYSTEM SHALL name in the answer the apps already deleted (`deletedPageIds`, empty if none) and the one that failed (`failedPageId`), beside `errorCode` and `reason`, and the CLI and the SDK's typed error SHALL show both.
-Proves: api::app_spaces::tests::a_failed_delete_names_what_went_and_what_failed; vam-cli cli_tests::a_failed_space_delete_lists_the_apps; sdk client tests "deleteSpace gives the apps of a failed delete"
+Proves: a_failed_delete_names_what_went_and_what_failed (tests/apps_api.rs); vam-cli cli_tests::a_failed_space_delete_lists_the_apps; sdk client tests "deleteSpace gives the apps of a failed delete"
 Contract: DELETE /v1/apps/{id}/spaces/{space}, 503
 Status: pending
 
@@ -321,8 +321,8 @@ The size limit (DS-R22) ignores the list, and now keeps the newest two versions,
   with random date jumps, restarts and pauses, runs the passes, and compares with the true age: no version may go before the design's table allows it. It prints its seed.
 - `tests/cleanup_kill.rs`: a real child process with a real database and store. After each kill, every HEAD, page and kept version opens and every run record resolves.
 - `emptying_removes_all_a_delete_removes_except_the_apps` lists the database's tables itself, so a table added later fails the test until someone decides.
-- Two new e2e steps. `clean-up-after: { days: N }` stops vamd, adds N days to `cleanup_clock`, starts it and waits for a finished pass.
-  `node-files-lack: { text }` fails if VAM's database or any file below the node's drive9 and snapshot folders holds the text. The scenarios use a text that only a press sent, never an agent, so no run record has it. Before the delete, each scenario checks that the same search finds it.
+- Three new e2e steps. `clean-up-after: { days: N }` stops vamd, adds N days to `cleanup_clock`, starts it and waits for a finished pass.
+  `node-files-lack: { text }` fails if VAM's database or any file below the node's drive9 and snapshot folders holds the text. `space-of-app: { space, app, ref }` makes a personal workspace one of a shared agent, because a shared agent's own runs may not publish apps (AS-R22). The scenarios use a text that only a press sent, never an agent, so no run record has it. Before the delete, each scenario checks that the same search finds it.
 - **What no test here proves:** a computer that is off for months, and disk images on a microVM (build threads have no KVM; the image tests make them without a boot).
 
 ## Scenarios to add (VAM `e2e/scenarios/`, process)
@@ -382,3 +382,8 @@ Docs in the same phase: `storage/turn-commits.md` (30 days for `kept/`), `teleme
 | 2026-12-24 | DS-R433, DS-R444 to R446 | approved with the spec | the coordinator, 20:24Z and 20:29Z, for Roshan | none | Found in review: a workspace that is being removed is closed, a stuck removal gives a notice, `keep` never carries out a delete |
 | 2026-12-24 | DS-R403, R413, R416, R417, R419, R418, R431 | after approval, as the coordinator asked at 20:29Z | the coordinator, for Roshan | none | Last check for wrongful loss: 9 rare cases closed |
 | 2026-12-24 | DS-R416 | B | chosen by the coordinator, 20:36Z, under Roshan's delegation | none | The size limit keeps the newest two versions, as DS-R22 now says |
+| 2026-12-25 | DS-R422, "Where app data can still be" | A | the build | the DS4 build | Found by the first run of two scenarios: the folder of an app's session was never removed after the session ended, so deleted data stayed on the disk for good. It goes when the session ends now, and folders left from before go after 30 counted days |
+| 2026-12-25 | DS-R431 to R440 | none, a fact | the build | the DS4 build | A run of a shared agent can't publish an app since App switches exist (AS-R9, AS-R22, 2026-12-10). So today only workspaces from before that hold apps with data. The rules stay for them and for later. The scenarios make such a workspace with the step `space-of-app` |
+| 2026-12-25 | DS-R403 | A | the build | the DS4 build | A day in which the clock jumped counts as two days, so the last version before the jump and the last after it both stay |
+| 2026-12-25 | DS-R433 | A | the build | the DS4 build | The check that closes a workspace is also made where a run reserves its workspace, so a start that was already on its way waits or is refused |
+| 2026-12-25 | DS-R431, DS-R436 | A | the build | the DS4 build | Of two apps whose data folders overlap, the newer one is deleted first, as deleting an app asks. Without that the older one was refused |
