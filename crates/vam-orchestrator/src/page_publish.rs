@@ -1979,6 +1979,8 @@ pub enum AppData {
     /// The page's last good snapshot, kept at the last session end (DF-R25): used in place of
     /// reading HEAD when no session is live.
     Stored(Value),
+    /// No picture at all: the empty state.
+    Nothing,
     // Hook for lane 5 (DF): when `page.json` declares a data folder, the snapshot lives in it and
     // `Head` reads it from there (see `head_snapshot`).
 }
@@ -2078,6 +2080,19 @@ fn good_snapshot_at(
     parsed.is_object().then(|| String::from_utf8(bytes).ok())?
 }
 
+/// The picture file that an app version's pinned `page.json` names, as manifests name it.
+pub(crate) fn snapshot_path(
+    layout: &Drive9Layout,
+    page: &crate::pages::PageRow,
+    manifest_hash: &str,
+) -> Option<String> {
+    let file = crate::app_manifest::MANIFEST_FILE;
+    let raw = read_app_file(layout, &page.space_id, manifest_hash, file).ok()??;
+    let app = crate::app_manifest::validate(&serde_json::from_slice(&raw).ok()?).ok()?;
+    let rel = join_path(&root_of(&page.path), app.snapshot.as_deref()?)?;
+    Some(format!("workspace/{rel}"))
+}
+
 /// The snapshot in the newest version of an app's data, when it is a good one (DS-R253). `Err` when
 /// the app has no data set.
 pub fn data_set_snapshot(
@@ -2092,15 +2107,7 @@ pub fn data_set_snapshot(
         let version = store
             .get_page_version(&page.page_id, page.current_version)
             .ok()??;
-        let raw = read_app_file(
-            layout,
-            &page.space_id,
-            &version.manifest_hash,
-            crate::app_manifest::MANIFEST_FILE,
-        );
-        let app = crate::app_manifest::validate(&serde_json::from_slice(&raw.ok()??).ok()?).ok()?;
-        let rel = join_path(&root_of(&page.path), app.snapshot.as_deref()?)?;
-        let full = format!("workspace/{rel}");
+        let full = snapshot_path(layout, page, &version.manifest_hash)?;
         let (set, inside) = reading::set_of(std::slice::from_ref(&set), &full)?;
         let cap = crate::app_manifest::MAX_SNAPSHOT_BYTES as u64;
         let bytes = reading::newest_file(layout, set, inside, cap).ok()??;
@@ -2164,6 +2171,7 @@ pub fn read_app_rendered(
             Some(name) => head_snapshot(layout, space_id, page_path, name)?,
             None => None,
         },
+        AppData::Nothing => None,
     };
     let opts = CheckOptions {
         kind: Kind::App,

@@ -37,6 +37,10 @@ pub(crate) fn open_data(
     store: &SqliteWorkflowStore,
     page: &PageRow,
 ) -> Result<AppData, OrchestratorError> {
+    // Someone deleted it, and that is being finished (DS-R340).
+    if store.started_removal(&page.page_id)?.is_some() {
+        return Ok(AppData::Nothing);
+    }
     let live = store.live_session_on_workspace(&page.space_id)?.is_some();
     // The call state is read only while a session is live: a page open then costs one query.
     let call_state = if live {

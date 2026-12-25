@@ -535,6 +535,15 @@ impl SqliteWorkflowStore {
         Ok(n > 0)
     }
 
+    /// The name others see of a user, or nothing for one that is gone.
+    pub fn shown_name(&self, user_id: &str) -> String {
+        let Ok(user) = self.get_user(user_id) else {
+            return String::new();
+        };
+        let named = user.display_name.filter(|name| !name.trim().is_empty());
+        named.unwrap_or(user.username)
+    }
+
     /// The app pages of a Space: `(page_id, path, snapshot_manifest)`.
     pub fn app_pages_in_space(
         &self,

@@ -112,7 +112,12 @@ impl Rig {
     }
 
     async fn delete(&self, kind: RemovalKind) -> Result<(), Refusal> {
-        self.changes.delete(self.page_row(), kind, alice()).await
+        self.delete_as(&self.page, kind, alice()).await
+    }
+
+    async fn delete_as(&self, page: &str, kind: RemovalKind, who: Asker) -> Result<(), Refusal> {
+        let (page, space) = (page.to_string(), SPACE.to_string());
+        self.changes.delete(page, space, kind, who).await
     }
 
     fn sql(&self, sql: &str, values: &[&dyn ToSql]) -> usize {
@@ -698,10 +703,7 @@ async fn overlapping_apps_never_lose_each_others_files() {
         }
         let rig = Rig::of(node, older.clone());
         let head = rig.head();
-        let delete = async |page: &str, kind| {
-            let row = rig.row_of(page);
-            rig.changes.delete(row, kind, alice()).await
-        };
+        let delete = async |page: &str, kind| rig.delete_as(page, kind, alice()).await;
         for (page, kind) in [
             (&older, RemovalKind::Data),
             (&older, RemovalKind::App),
@@ -1169,8 +1171,7 @@ async fn the_mark_names_older_folders() {
 #[tokio::test]
 async fn deleting_an_app_twice_is_fine() {
     let rig = Rig::new();
-    let row = rig.page_row();
-    let delete = |kind| rig.changes.delete(row.clone(), kind, alice());
+    let delete = |kind| rig.delete(kind);
     delete(RemovalKind::App).await.unwrap();
     delete(RemovalKind::App).await.unwrap();
     assert_eq!(rig.store.removals_in_space(SPACE).unwrap().len(), 1);
@@ -1191,9 +1192,7 @@ async fn a_page_without_data_is_deleted_as_before() {
     // Also while an agent works.
     rig.add_session(S, Some(RUN));
     for page in [plain, unused] {
-        let row = rig.row_of(&page);
-        rig.changes
-            .delete(row, RemovalKind::App, alice())
+        rig.delete_as(&page, RemovalKind::App, alice())
             .await
             .unwrap();
         assert!(rig.store.get_page_any_owner(&page).unwrap().is_none());
@@ -1278,8 +1277,7 @@ async fn restore_and_delete_are_in_the_audit_log() {
         user_id: "root".into(),
         as_admin: true,
     };
-    let row = rig.page_row();
-    let delete = |kind| rig.changes.delete(row.clone(), kind, admin.clone());
+    let delete = |kind| rig.delete_as(&rig.page, kind, admin.clone());
     delete(RemovalKind::Data).await.unwrap();
     delete(RemovalKind::App).await.unwrap();
     let records = records();

@@ -10,6 +10,7 @@
 //!
 //! Spec: `spec/features/data-sets/3-history-and-going-back.md`.
 
+pub mod looking;
 pub mod turn;
 
 #[cfg(test)]
@@ -496,7 +497,7 @@ impl<'a> Changer<'a> {
         }
         let folder = match self.target(page, kind)? {
             Target::Data { folder } => folder,
-            Target::PageOnly => return self.delete_page_only(page),
+            Target::PageOnly => return self.delete_page_only(&page.page_id),
         };
         {
             let conn = self.store.pages_conn()?;
@@ -531,7 +532,10 @@ impl<'a> Changer<'a> {
         self.carry_out(&mark, true)
     }
 
-    fn delete_page_only(&self, page: &PageRow) -> Result<(), Refusal> {
+    fn delete_page_only(&self, page_id: &str) -> Result<(), Refusal> {
+        let Some(page) = self.store.get_page_any_owner(page_id)? else {
+            return Ok(());
+        };
         let gone = self.store.delete_page(&page.owner_user_id, &page.page_id)?;
         if let Some((space, hashes)) = gone {
             self.remove_manifests(&space, &hashes)?;
