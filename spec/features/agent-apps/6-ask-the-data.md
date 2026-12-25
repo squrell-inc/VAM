@@ -73,27 +73,27 @@ None new or changed.
 
 **UA-R80** WHEN the agent calls `use_app` with `query` THE SYSTEM SHALL accept it only with `app` and nothing else. It refuses with `app_bad_request`, naming the fault: `query` with `button` or `values`, `query` without `app`, an empty one, one that is not a text, and one over 8 KiB.
 Proves: Unproven (unit test: vam-orchestrator one case per fault, and 8 KiB itself passes)
-Status: pending
+Status: met
 
 **UA-R81** WHEN a question comes THE SYSTEM SHALL offer and find as UA2 does: only runs that get `use_app` can ask (UA-R18), and the app is found as in UA-R21. Arguments, app and rate are checked before any card. A question that arrives twice, or has no call id, is simply asked again: no answer is stored, and UA-R33 holds for presses only. The published version read at these checks is the one used for the whole question.
 Proves: Unproven (unit test: vam-orchestrator an app of another workspace is not found, a shared App's run is refused, the same call id twice, no call id, an app published again while the question waits)
-Status: pending
+Status: met
 
 **UA-R82** WHEN a question runs THE SYSTEM SHALL send it only to the machine of the agent's own live run, as UA-R31: `run_ended` otherwise, and no machine is started for it. Stopping the run ends the question. It starts no app logic, writes no row in `page_app_calls`, saves nothing and makes no version of the app's data. VAM's process never opens the database.
 Proves: an-agent-asks-an-apps-data-and-nothing-changes; Unproven (unit tests: vam-orchestrator a stopped run, no row, no checkpoint allowed; vam-runtime the door leaves no process behind)
-Status: pending
+Status: met
 
 **UA-R83** WHEN a question passes its checks THE SYSTEM SHALL show no card, whatever the "whose words" check says. Only when the rule for `use_app` is "ask" does the card of UA-R25 appear. It names the app and shows the query as plain text (the first 1,000 characters, all of it in the details), and offers no "Always". One yes is for one question. UA-R27 to UA-R29 hold for it.
 Proves: an-ask-rule-shows-the-query-on-the-card; Unproven (unit test: vam-orchestrator flagged text in the chat gives no card, allow, ask, deny, a long query)
-Status: pending
+Status: met
 
 **UA-R84** WHEN the agent has asked one app 30 times within a minute (10 at once) THE SYSTEM SHALL refuse the next question with `rate_limited` and the seconds to wait. This count is per owner and app, for all of the owner's agents together, and apart from presses by agents and by people. Reading does not count.
 Proves: Unproven (unit test: vam-orchestrator the three counts do not touch each other)
-Status: pending
+Status: met
 
 **UA-R85** WHEN a question is let through THE SYSTEM SHALL wait for its turn in the workspace's line, like a press (AP-R17). From its turn on it has at most 10 seconds, with all copies and repeats, and VAM stops waiting for the machine after 12. One query runs for at most 5 seconds. So one question never uses up the 15 seconds that a press next in line may wait. A waiting question or reading takes one of the line's 4 places, like a press. No turn, or no time left, answers `query_busy`. Behind four others, the agent still gets VAM's answer and not a timeout (UA-R37).
 Proves: Unproven (unit tests: vam-orchestrator a full line, the longest wait against the guest's limit, a press behind a slow question still runs, a machine that does not answer; vam-runtime an endless query, the 10 seconds)
-Status: pending
+Status: met
 
 ### The door
 
@@ -102,29 +102,29 @@ Status: pending
 - `file` is set but is not there, or is not a SQLite file: it names the file;
 - there are several and no `file` is set, or there are over 1,000 entries to look through: "publish the app again with `database.file` set", with up to 5 names.
 Proves: Unproven (unit tests: vam-ask none, one, two, a link, a wrong name, an empty file; vam-orchestrator a bad `database` in an old version is ignored)
-Status: pending
+Status: met
 
 **UA-R87** WHEN the door opens the database THE SYSTEM SHALL make a change impossible: the file is opened read-only, SQLite is set to query only, a list allows only select, read, recursion and functions (never `load_extension`), no other file can be attached, and code stored in the file's schema is not trusted. The door runs with the child limits of RA-R10 (256 MiB, the agent's user, no environment). SQLite gets 64 MiB of memory, 1 MB per value, and temporary data in memory only. These locks hold for the agent's query. The list of tables (UA-R94) comes only from VAM's own fixed statements, on the same read-only connection.
 Proves: an-agent-asks-an-apps-data-and-nothing-changes, a-query-that-would-change-data-is-refused; Unproven (unit test: vam-ask the 28 tested attacks, with the file's hash before and after)
-Status: pending
+Status: met
 
 **UA-R88** WHEN a query is not exactly one statement that returns columns THE SYSTEM SHALL refuse it with `query_not_allowed` and the reason: two statements, a change, `PRAGMA` and the `pragma_` functions, a parameter such as `?1`, or only a comment. A last `;` or comment is fine. A search table (FTS5, R-Tree) is refused too, and the reason says that search tables can't be asked.
 Proves: a-query-that-would-change-data-is-refused; Unproven (unit test: vam-ask each kind; and views, generated columns, window functions, recursion, `json_each` and dates work)
-Status: pending
+Status: met
 
 **UA-R89** WHEN the database, its `-wal` or its `-journal` file has another size or time after the query than before it THE SYSTEM SHALL throw the answer away, an error too, because "malformed" may only mean that someone was writing. It tries again, three times in all, and then answers `query_busy`: "the data kept changing". It does the same for the list of tables.
 Proves: Unproven (unit test: vam-ask a writer beside it never gives a wrong total; an error during a change is not shown)
-Status: pending
+Status: met
 
 **UA-R90** WHEN the `-wal` or `-journal` file is not empty THE SYSTEM SHALL copy the three files to a private folder outside the workspace, check that they did not change meanwhile, let SQLite repair the copy, and ask the copy. The app's own files stay as they are. The copy lies on the machine's data disk, not in `/tmp`, which is the machine's memory. The machine removes the folder when the door ends in any way, and the next question removes one left by a crash. If the three files together are over 256 MiB, which is the default limit of a data folder, or there is no room, nothing is copied and the answer is `query_failed` with the advice to press a button first, which lets SQLite repair the file.
 Proves: Unproven (unit tests: vam-ask a killed writer in both journal modes, files unchanged; vam-runtime the folder is gone after success, error, time-out and a crash; the size limit)
-Status: pending
+Status: met
 
 ### The answer
 
 **UA-R91** WHEN a query works THE SYSTEM SHALL answer `query`, `columns`, `rows` (lists, in column order) and `cut`. It gives whole rows only, at most 200 and 16 KiB of JSON. `cut` is true if there was more, with the line "do not add up this list: let the query count and add". If the first row alone is too big, `rows` is empty, `cut` is true and a line says to choose fewer or shorter columns. A blob reads `"<n bytes>"`, large whole numbers stay exact, and an infinite number reads null.
 Proves: an-agent-asks-an-apps-data-and-nothing-changes; Unproven (unit test: vam-ask 200 and 201 rows, both sides of 16 KiB, one big row, no rows, two columns with one name, each value type)
-Status: pending
+Status: met
 
 **UA-R92** WHEN a question fails THE SYSTEM SHALL answer a tool result that starts with the code, then the reason and "nothing was changed":
 - `query_not_allowed`, `query_busy`, `app_no_database`, `app_bad_request`: from above.
@@ -134,42 +134,42 @@ Status: pending
 - `machine_unavailable`: when the machine does not know the request, or has no `vam-ask`, it says that the machine image must be updated.
 VAM never changes the query by itself.
 Proves: an-agent-corrects-a-query-from-sqlites-message; Unproven (unit tests: vam-orchestrator each code with its line, an "unimplemented" answer; vam-runtime no `vam-ask`)
-Status: pending
+Status: met
 
 **UA-R93** WHEN an answer holds rows, table or column names, notes or SQLite's message THE SYSTEM SHALL mark it as data and scan it with the source `vam:app`, as in UA-R36, which holds in full. The query is kept in the run's record and steps, and the receipt lists the call like any tool call. VAM's and the machine's logs never hold the query or the rows.
 Proves: Unproven (unit tests: vam-orchestrator a match in a row, a table name and an error text; no query in the logs)
-Status: pending
+Status: met
 
 ### Tables and notes
 
 **UA-R94** WHEN the agent reads an app THE SYSTEM SHALL add `tables` to the answer of UA-R22: each table and view with its name, its note, and its columns with name, type and note. Names match in any letter case. A note for a table or column that is gone is left out, and one without a note is shown without it. SQLite's own tables, search tables and their helper tables are left out. A view that can't be read is given by name only.
 Proves: an-agent-reads-an-apps-tables-and-notes; Unproven (unit test: vam-ask no notes, a stale note, letter case, a generated column, a broken view, a search table)
-Status: pending
+Status: met
 
 **UA-R95** WHEN the tables are over 30, or over 8 KiB of JSON, THE SYSTEM SHALL list whole tables first, those with notes before the others and each group by name, then the rest by name only as far as they fit, and say how many are missing and that `SELECT name, sql FROM sqlite_schema` shows all. If the whole answer would not fit in one message (60 KiB), the tables give way first.
 Proves: Unproven (unit tests: vam-ask 31 tables, one very wide table; vam-orchestrator the largest buttons, data and tables together)
-Status: pending
+Status: met
 
 **UA-R96** WHEN the tables can't be listed THE SYSTEM SHALL still give the rest of UA-R22's answer, with one line that says why: busy, no database yet, several files, a damaged file, the run has ended, or an image that must be updated. Waiting in line and listing get 5 seconds together, and then the call leaves the line. An app with no `dataFolder` gets no `tables` and no line, and the machine is not asked.
 Proves: Unproven (unit test: vam-orchestrator each reason, a press that takes longer than 5 seconds, no `dataFolder`)
-Status: pending
+Status: met
 
 **UA-R97** WHEN `page_publish` gets a `page.json` with `database` THE SYSTEM SHALL refuse with `manifest_invalid` and a pointer: a `database` that is not a map or is there without `dataFolder`; a `file` that is not a plain relative path inside `dataFolder`; a table that is not a map; a note that is not a text of 1 to 200 characters on one line; a key other than `file`, `tables`, `note` and `columns` in its place; and names and notes over 6 KiB together (question 2). These rules run at publish only, together with those of UA-R4. A version published earlier still opens, is pressed and is copied, and a `database` there that breaks a rule counts as missing. `try_app` leaves them to `page_publish`. VAM does not compare the notes with the real tables.
 Proves: Unproven (unit tests: vam-orchestrator one case per rule; an old version with junk in `database` opens, passes the press gate, is copied and can be asked)
-Status: pending
+Status: met
 
 ### Guide and build
 
 **UA-R98** WHEN an agent has `use_app` THE SYSTEM SHALL tell it in the tool's description, which may now have 1,000 characters, to: ask with one SQL query when the person wants a number or a list from an app's data, read the app first for its tables, let the query count and add, and put the query at the end of its answer when it gives a number from the data. `apps.md` gets at most 400 bytes on how to write `database`: units, meanings and date form. It stays within 8 KiB with the text of UA1, UA2 and UA3. `docs/src/content/docs/runtime/tools.md` describes the input, the limits and the errors.
 Proves: Unproven (review: `tools.md`; unit tests: vam-runtime the description and its size; `vam_pages_stays_within_its_size` (existing); vam-orchestrator the notes example passes the publish rules)
-Status: pending
+Status: met
 
 **UA-R99** WHEN VAM is built THE SYSTEM SHALL make the door a program of its own, `vam-ask`, in a workspace crate of the same name: one static file with the SQLite version that vamd uses. `vam-doc`, `vam-doc-render` and `vam-runtime` do not get SQLite, so RA-R18 stays as it is. The door reads its request, with the query and the notes, from its input, so the query is not in the list of processes, and it opens the database by its path.
 It reaches the machine as `vam-doc` does. The image build puts it at `/usr/local/bin/vam-ask` after the image's own content, the release bundle ships it, and `vam node init` hands it to the image build. A new `vam-ask` makes the base image rebuild. The runtime finds it through `VAM_ASK_BIN`, then beside its own program, then at that path. The base manifest's `tools` lists it as `vamAsk`, and `vam node check` has a row for it. It is not required: with a bundle that has none, `vam node init` goes on and says that agents can't ask an app's data, and the row reads "off".
 Proves: Unproven (tests: `scripts/release/test/package.test.sh`, `rootfs-reader.test.sh`; unit tests: vam-cli install with and without it, the rebuild, the check row; vam-runtime the order of the three places; vam-ask the request comes from its input; `cargo deny`)
-Status: pending
+Status: met
 
-## Scenarios to add (pending)
+## Scenarios (active)
 
 VAM `e2e/scenarios/` (process). The app is the small petty cash app of UA2, with a `claim` table and notes.
 
@@ -196,9 +196,8 @@ VAM `e2e/scenarios/` (process). The app is the small petty cash app of UA2, with
 
 - One pull request into `feat/agent-apps` in VAM after UA2, and one in `vam-marketplace` (question 4). No CI on lanes:
   the thread runs the tests itself.
-- First step: build `vam-ask` as a static musl program and run a query with it. Not tried yet: there is no musl compiler
-  where this was written. `rusqlite` needs its features `hooks` and `limits`. Record the program's size in the change
-  table below. If it fails, stop and tell the owner.
+- First step: build `vam-ask` as a static musl program and run a query with it. Done: `build-reader.sh ask` gives a static
+  file of 1,700,416 bytes that answers. `rusqlite` needs its features `hooks` and `limits`.
 - Packaging touches `scripts/build-rootfs.sh`, `scripts/release/build-reader.sh` and `package.sh`, `release-build.yml`,
   `scripts/e2e/run.sh` and `firecracker-assets.sh`, `NOTICE`, and `node_install.rs` and `node_check.rs` in `vam-cli`.
 - It needs a node update and a rebuilt machine image. With a new node and an old image, pressing and reading work as in UA2,
@@ -211,14 +210,16 @@ VAM `e2e/scenarios/` (process). The app is the small petty cash app of UA2, with
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
-| 2026-12-24 | UA-R19 (agent-apps) | B | coordinator 2026-12-24 20:05Z | | `use_app` also takes `query` (UA-R80; design section 4). Same row to add there. |
-| 2026-12-24 | UA-R22 (agent-apps) | B | coordinator 2026-12-24 20:05Z | | Reading an app also asks the machine for its tables (UA-R94 to UA-R96; design choice 2). The app's logic still does not run. Same row to add there. |
-| 2026-12-24 | UA-R25 (agent-apps) | B | coordinator 2026-12-24 20:05Z | | Where the rule is "ask", the card for a question shows the query (UA-R83). Same row to add there. |
-| 2026-12-24 | UA-R40 (agent-apps) | A | coordinator 2026-12-24 20:05Z | | The description may have 1,000 characters, not 700, and `apps.md` gets 400 more bytes (UA-R98). Same row to add there. |
-| 2026-12-24 | AP-R1 (page-apps) | B | coordinator 2026-12-24 20:05Z | | A publish also checks `database` in `page.json` (UA-R97; design section 3). An app that already has a key with that name for something else must rename it to publish again. Same row to add there. |
-| 2026-12-24 | AP-R17 (page-apps) | A | coordinator 2026-12-24 20:05Z | | Questions and readings wait in the same line as presses and count among its 4 places (UA-R85, UA-R96). Same row to add there. |
-| 2026-12-24 | HH-R12, HH-R13, HH-R16 (harness-hardening) | B | coordinator 2026-12-24 20:06Z | | The bundle also ships `vam-ask`, `vam node init` hands it to the image build, and a new one rebuilds the image (UA-R99). A bundle without it does not stop the install; HH-R14 stays as it is. Same row to add there. |
-| 2026-12-24 | HH-R50, HH-R51 (harness-hardening) | B | coordinator 2026-12-24 20:06Z | | The base manifest's `tools` gains `vamAsk`, and `vam node check` gains one optional row (UA-R99). Same row to add there. |
+| 2026-12-24 | UA-R19 (agent-apps) | B | coordinator 2026-12-24 20:05Z | #PRNUM | `use_app` also takes `query` (UA-R80; design section 4). Same row to add there. |
+| 2026-12-24 | UA-R22 (agent-apps) | B | coordinator 2026-12-24 20:05Z | #PRNUM | Reading an app also asks the machine for its tables (UA-R94 to UA-R96; design choice 2). The app's logic still does not run. Same row to add there. |
+| 2026-12-24 | UA-R25 (agent-apps) | B | coordinator 2026-12-24 20:05Z | #PRNUM | Where the rule is "ask", the card for a question shows the query (UA-R83). Same row to add there. |
+| 2026-12-24 | UA-R40 (agent-apps) | A | coordinator 2026-12-24 20:05Z | #PRNUM | The description may have 1,000 characters, not 700, and `apps.md` gets 400 more bytes (UA-R98). Same row to add there. |
+| 2026-12-24 | AP-R1 (page-apps) | B | coordinator 2026-12-24 20:05Z | #PRNUM | A publish also checks `database` in `page.json` (UA-R97; design section 3). An app that already has a key with that name for something else must rename it to publish again. Same row to add there. |
+| 2026-12-24 | AP-R17 (page-apps) | A | coordinator 2026-12-24 20:05Z | #PRNUM | Questions and readings wait in the same line as presses and count among its 4 places (UA-R85, UA-R96). Same row to add there. |
+| 2026-12-24 | HH-R12, HH-R13, HH-R16 (harness-hardening) | B | coordinator 2026-12-24 20:06Z | #PRNUM | The bundle also ships `vam-ask`, `vam node init` hands it to the image build, and a new one rebuilds the image (UA-R99). A bundle without it does not stop the install; HH-R14 stays as it is. Same row to add there. |
+| 2026-12-24 | HH-R50, HH-R51 (harness-hardening) | B | coordinator 2026-12-24 20:06Z | #PRNUM | The base manifest's `tools` gains `vamAsk`, and `vam node check` gains one optional row (UA-R99). Same row to add there. |
+| 2026-12-25 | UA-R93 | A | build | #PRNUM | `vamd`'s log printed every tool call with its arguments and the start of every tool answer. For `use_app` it now leaves out the query and the answer. As before, the log prints the agent's own final reply, which may repeat both. |
+| 2026-12-25 | UA-R99 | A | build | #PRNUM | `vam-ask` is 1,700,416 bytes. `package.sh` refuses to pack a node bundle without `--ask`, so a release can't leave it out by mistake; `vam node init` still takes a bundle without it. The row of `vam node check` is `app questions`. |
 
 ## Questions to the owner
 

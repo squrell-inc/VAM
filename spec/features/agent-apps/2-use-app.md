@@ -218,6 +218,10 @@ VAM `e2e/scenarios/` (process). The app is a small petty cash app: `add` is free
 | 2026-12-24 | AP-R18 (page-apps) | A | coordinator 2026-12-24 19:49Z | #538 | An agent's repeat is found by run and call id; a person's stays by key (UA-R33). |
 | 2026-12-24 | AP-R24 (page-apps) | B | coordinator 2026-12-24 19:49Z | #538 | A receipt line can say `agent`, and is found by the run too (UA-R39). Same row to add there. |
 | 2026-12-25 | UA-R29 | A | wave review | #538 | Said in words what "not use that yes" means for a version whose button no longer asks: it still asks once, and the card says why. |
+| 2026-12-24 | UA-R19 | B | coordinator 2026-12-24 20:05Z | #PRNUM | `use_app` also takes `query` (UA-R80; design section 4). From DS9, `agent-apps/6-ask-the-data.md`. |
+| 2026-12-24 | UA-R22 | B | coordinator 2026-12-24 20:05Z | #PRNUM | Reading an app also asks the machine for its tables (UA-R94 to UA-R96; design choice 2). The app's logic still does not run. From DS9, `agent-apps/6-ask-the-data.md`. |
+| 2026-12-24 | UA-R25 | B | coordinator 2026-12-24 20:05Z | #PRNUM | Where the rule is "ask", the card for a question shows the query (UA-R83). From DS9, `agent-apps/6-ask-the-data.md`. |
+| 2026-12-24 | UA-R40 | A | coordinator 2026-12-24 20:05Z | #PRNUM | The description may have 1,000 characters, not 700, and `apps.md` gets 400 more bytes (UA-R98). From DS9, `agent-apps/6-ask-the-data.md`. |
 
 ## Questions to the owner
 
