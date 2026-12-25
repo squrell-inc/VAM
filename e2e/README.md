@@ -908,9 +908,11 @@ count. Duplicates are counted here, never by the journal under test.
   operator, based on the settings of now. The first one stores the storage's password as
   `copies/storage-password` (alias `copies-password` for `secret-absent`). `storage` replaces single
   fields. Default status 200, and copies on unless `off: true`.
-- `copies-storage:` takes one of `answers: well|nothing|access-denied|no-safe-replace`,
+- `copies-storage:` takes one of `answers: well|nothing|access-denied|no-safe-replace|no-note`
+  (`no-note` stores no take-over note, so the old machine of a restore goes on),
   `damage: <page id>` (cuts the newest piece of that app's data in half),
-  `another-machine: <page id>` (replaces that app's list as a second machine with the same key would) and
+  `another-machine: <page id>` (replaces that app's list as a second machine with the same key would),
+  `another-machines-people: true` (does so with the newest set's list of people and apps) and
   `taken-over: true` (writes the signed note that a restore elsewhere leaves).
 - `expect: { copies: { key, sets, app, absent, has, owner, lacks, another-machines-list-stays, node } }`
   opens the storage with the remembered key alone, and `node` compares fields of

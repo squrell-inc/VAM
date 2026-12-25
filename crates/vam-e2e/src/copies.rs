@@ -66,15 +66,21 @@ pub enum Answers {
     AccessDenied,
     /// It replaces a file whatever the condition says.
     NoSafeReplace,
+    /// It stores no take-over note, so a restored machine can't tell the old one to stop yet.
+    NoNote,
 }
 
-/// `copies-storage: { answers }`, `{ another-machine }` or `{ taken-over }`.
+/// `copies-storage:` with one of these fields.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct CopiesStorage {
     pub answers: Option<Answers>,
     /// A page id: the list of that app is replaced as another machine with the same key would.
     pub another_machine: Option<String>,
+    /// The newest set's list of people and apps is replaced as another machine with the same key
+    /// would.
+    #[serde(default)]
+    pub another_machines_people: bool,
     /// A page id: the newest piece of that app's data is cut in half.
     pub damage: Option<String>,
     /// Writes the note that a restore on another machine leaves.
@@ -314,12 +320,20 @@ impl Engine {
             match answers {
                 Answers::Well | Answers::NoSafeReplace => {}
                 Answers::Nothing => storage.before(|_| Some(Fault::Silence)),
+                Answers::NoNote => storage.before(|request| {
+                    let note = request.method == "PUT" && request.key.ends_with("/taken-over");
+                    note.then(|| Fault::Answer(500, "InternalError".into()))
+                }),
                 Answers::AccessDenied => {
                     storage.before(|_| Some(Fault::Answer(403, "AccessDenied".into())));
                 }
             }
         }
-        if step.another_machine.is_none() && step.damage.is_none() && !step.taken_over {
+        let nothing_else = step.another_machine.is_none()
+            && !step.another_machines_people
+            && step.damage.is_none()
+            && !step.taken_over;
+        if nothing_else {
             return Ok(());
         }
         let name = self.ctx.copies.used.clone().unwrap_or_default();
@@ -342,6 +356,21 @@ impl Engine {
                 note.as_bytes(),
                 None,
             );
+        }
+        if step.another_machines_people {
+            let written = |(_, opened): &(String, OpenedSet)| opened.list.written_at.clone();
+            let (set, opened) = sets
+                .iter()
+                .filter_map(open)
+                .max_by_key(written)
+                .ok_or_else(none)?;
+            let mut list = opened.list;
+            list.list_id = "fedcba9876543210fedcba9876543210".into();
+            let bytes = list
+                .make(&key.lock_key(), &key.check_code())
+                .map_err(|e| Fail::new(Class::Harness, "another machine's list", e.to_string()))?;
+            let name = format!("{}/{set}/list", place());
+            storage.place(&name, &bytes, Some(&list.list_id));
         }
         if let Some(page) = &step.damage {
             let page = self.expand_draft_urns(page, false)?;

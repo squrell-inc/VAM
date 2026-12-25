@@ -139,10 +139,7 @@ impl Round<'_> {
         let condition = match self.set_list(name)? {
             SetHere::Nothing => Condition::New,
             SetHere::Ours { etag } => Condition::Still(etag),
-            SetHere::NotOurs => {
-                self.set_problem(name, Some(Code::ListChanged))?;
-                return Ok(false);
-            }
+            SetHere::NotOurs => return self.leave_list_alone(&set),
         };
         // The look may have found one that VAM didn't know it had written.
         let set = self.set(name)?;
@@ -192,8 +189,16 @@ impl Round<'_> {
             return Ok(true);
         }
         if !ours {
-            self.set_problem(name, Some(Code::ListChanged))?;
+            return self.leave_list_alone(&set);
         }
+        Ok(false)
+    }
+
+    /// Somebody else changed a set's list, so VAM leaves it alone (DS-R631). In the set this
+    /// machine was restored from that is no problem: VAM needs nothing from that list any more.
+    fn leave_list_alone(&self, set: &SetRow) -> Result<bool, Stop> {
+        let problem = (!set.is_restored()).then_some(Code::ListChanged);
+        self.set_problem(&set.name, problem)?;
         Ok(false)
     }
 
