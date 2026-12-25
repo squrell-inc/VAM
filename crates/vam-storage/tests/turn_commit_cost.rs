@@ -86,7 +86,7 @@ fn turn_commit_cost() {
     let layout = Drive9Config::new(dir.path().join("drive9")).layout();
     let chunks = ChunkStore::new(layout.clone());
     let manifests = ManifestManager::new(layout.clone(), chunks.clone());
-    let _cache = CacheManager::new(layout, chunks, 10 * MIB).expect("cache");
+    let _cache = CacheManager::new(layout, chunks).expect("cache");
     let started = Instant::now();
     let (manifest, walk) = manifests
         .build_from_image(

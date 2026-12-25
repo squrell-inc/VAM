@@ -675,7 +675,7 @@ impl<'a> Changer<'a> {
         for hash in hashes {
             // Another version (or page) may share the same manifest bytes: keep the file then.
             if !self.store.page_manifest_in_use(hash)? {
-                crate::page_publish::delete_manifest(self.layout, space_id, hash);
+                crate::page_publish::delete_manifest(self.store, self.layout, space_id, hash);
             }
         }
         Ok(())

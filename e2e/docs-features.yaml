@@ -719,7 +719,7 @@ features:
     arch: [storage/overview]
     proves:
       - crates/vam-storage/src/log_quota.rs::usage_is_measured_once_then_counted
-      - crates/vam-storage/src/gc.rs::gc_drops_chunk_when_no_manifest_references_remain
+      - crates/vam-storage/src/gc.rs::only_noted_pieces_can_be_removed
     pending_page: true
   - id: host-brokered-providers-openai-compatible-incl-openrouter
     area: "Inference"

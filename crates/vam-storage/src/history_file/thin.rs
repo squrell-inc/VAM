@@ -52,61 +52,107 @@ pub fn kept_versions(versions: &[(u64, i64)], now_ms: i64) -> BTreeSet<u64> {
         .collect()
 }
 
+/// How many versions the size limit never touches: a huge bad save must not cost the good version
+/// before it (DS-R22).
+const ALWAYS_KEPT: usize = 2;
+
+/// What a thinning may take.
+pub(super) struct Rules<'a> {
+    pub now_ms: i64,
+    /// The versions that may go because of their age, on top of what [`kept_versions`] says.
+    /// `None` for all of them.
+    pub may_go: Option<&'a BTreeSet<u64>>,
+    pub max_bytes: u64,
+}
+
 /// Thins in one transaction and answers the removed numbers.
-pub(super) fn thin(conn: &mut Connection, now_ms: i64, max_bytes: u64) -> Result<Vec<u64>, Kind> {
-    let tx = conn
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .at(STEP)?;
-    load_newest(&tx)?;
-    let versions = version_rows(&tx)?;
-    let rows = Rows::load(&tx)?;
-    rows.check(&versions)?;
+pub(super) fn thin(conn: &mut Connection, rules: &Rules<'_>) -> Result<Vec<u64>, Kind> {
+    let tx = begin(conn)?;
+    let removed = thin_in(&tx, rules)?;
+    end(tx, removed)
+}
 
-    let times: Vec<(u64, i64)> = versions
-        .iter()
-        .map(|(v, _)| (v.number, v.facts.at_ms))
-        .collect();
-    let kept = kept_versions(&times, now_ms);
-    let mut removed: Vec<u64> = times
-        .iter()
-        .map(|t| t.0)
-        .filter(|n| !kept.contains(n))
-        .collect();
-    let kept: Vec<u64> = kept.into_iter().collect();
-
-    for n in &removed {
-        delete_version(&tx, *n)?;
-    }
-    let mut uses = rows.last_uses(&kept);
-    rows.delete(&tx, &uses.remove(&None).unwrap_or_default())?;
-    if !removed.is_empty() {
-        rows.write_anew(&tx, &uses, &versions, &kept)?;
-    }
-    // Now the size limit: the oldest go first, and the newest never.
-    let mut oldest = 0;
-    let mut written = 0;
-    while oldest + 1 < kept.len() || written < oldest {
-        if file_bytes_after_commit(&tx)? <= max_bytes || oldest + 1 == kept.len() {
-            if written == oldest {
-                break;
-            }
-            // Writing the rows anew can change the size a little, so look again.
-            rows.write_anew(&tx, &uses, &versions, &kept[oldest..])?;
-            written = oldest;
-            continue;
+/// Removes the oldest versions of a history over `limit` until it is at most `aim`, or, when that
+/// can't be reached, only until it fits `limit` (DS-R416). Looks at no version's age.
+pub(super) fn trim(conn: &mut Connection, limit: u64, aim: u64) -> Result<Vec<u64>, Kind> {
+    let none = BTreeSet::new();
+    let rules = |max_bytes| Rules {
+        now_ms: 0,
+        may_go: Some(&none),
+        max_bytes,
+    };
+    {
+        let tx = begin(conn)?;
+        if file_bytes_after_commit(&tx)? <= limit {
+            return end(tx, Vec::new());
         }
-        let n = kept[oldest];
-        delete_version(&tx, n)?;
-        rows.delete(&tx, &uses.remove(&Some(n)).unwrap_or_default())?;
-        removed.push(n);
-        oldest += 1;
+        let removed = thin_in(&tx, &rules(aim))?;
+        if file_bytes_after_commit(&tx)? <= aim {
+            return end(tx, removed);
+        }
+        tx.rollback().at(STEP)?;
     }
+    thin(conn, &rules(limit))
+}
+
+fn begin(conn: &mut Connection) -> Result<Transaction<'_>, Kind> {
+    conn.transaction_with_behavior(TransactionBehavior::Immediate)
+        .at(STEP)
+}
+
+fn end(tx: Transaction<'_>, mut removed: Vec<u64>) -> Result<Vec<u64>, Kind> {
     if removed.is_empty() {
         tx.rollback().at(STEP)?;
     } else {
         tx.commit().at(STEP)?;
     }
     removed.sort_unstable();
+    Ok(removed)
+}
+
+fn thin_in(tx: &Transaction<'_>, rules: &Rules<'_>) -> Result<Vec<u64>, Kind> {
+    load_newest(tx)?;
+    let versions = version_rows(tx)?;
+    let rows = Rows::load(tx)?;
+    rows.check(&versions)?;
+
+    let times: Vec<(u64, i64)> = versions
+        .iter()
+        .map(|(v, _)| (v.number, v.facts.at_ms))
+        .collect();
+    let by_table = kept_versions(&times, rules.now_ms);
+    let stays =
+        |n: &u64| by_table.contains(n) || rules.may_go.is_some_and(|list| !list.contains(n));
+    let (kept, mut removed): (Vec<u64>, Vec<u64>) = times.iter().map(|t| t.0).partition(stays);
+
+    for n in &removed {
+        delete_version(tx, *n)?;
+    }
+    let mut uses = rows.last_uses(&kept);
+    rows.delete(tx, &uses.remove(&None).unwrap_or_default())?;
+    if !removed.is_empty() {
+        rows.write_anew(tx, &uses, &versions, &kept)?;
+    }
+    // Now the size limit: the oldest go first.
+    let may_go = kept.len().saturating_sub(ALWAYS_KEPT);
+    let mut oldest = 0;
+    let mut written = 0;
+    while oldest < may_go || written < oldest {
+        if file_bytes_after_commit(tx)? <= rules.max_bytes || oldest == may_go {
+            if written == oldest {
+                break;
+            }
+            // Writing the rows anew can change the size a little, so look again.
+            rows.write_anew(tx, &uses, &versions, &kept[oldest..])?;
+            written = oldest;
+            continue;
+        }
+        let n = kept[oldest];
+        delete_version(tx, n)?;
+        rows.delete(tx, &uses.remove(&Some(n)).unwrap_or_default())?;
+        removed.push(n);
+        oldest += 1;
+    }
     Ok(removed)
 }
 

@@ -5,8 +5,8 @@ status: shipped
 proves:
   - agent-workspaces-are-isolated
   - workspace-matches-conversation-after-vm-stop
-  - crates/vam-storage/src/gc.rs::gc_preserves_shared_chunk_when_one_prefixed_workspace_removed
-  - crates/vam-storage/src/gc.rs::gc_drops_chunk_when_no_manifest_references_remain
+  - crates/vam-storage/src/gc.rs::a_shared_piece_is_still_used_when_one_workspace_is_removed
+  - crates/vam-storage/src/gc.rs::only_noted_pieces_can_be_removed
   - crates/vam-storage/src/log_quota.rs::usage_is_measured_once_then_counted
   - crates/vam-storage/src/cas.rs::test_chunk_store_lifecycle
   - crates/vam-storage/src/manifest.rs::test_merkle_manifest_determinism
@@ -23,7 +23,7 @@ Storage is the `vam-storage` crate, called Drive9. It holds each workspace on th
 | Chunks (CAS) | Files are cut into chunks and stored under their SHA-256 digest, so identical chunks are stored once. | `crates/vam-storage/src/cas.rs:7`, `:68` |
 | Manifests | A manifest lists a workspace's files by chunk hash. Its own hash is deterministic and names the workspace state. | `crates/vam-storage/src/manifest.rs:23-66` |
 | Owner prefixes | A workspace id carries the owner and the agent, so two agents never share a workspace. A guest cannot choose the prefix. | `crates/vam-storage/src/owner_prefix.rs` |
-| Garbage collection | Removes a workspace tree, then deletes chunks no manifest still names. | `crates/vam-storage/src/gc.rs:17`, `:71`, `:105` |
+| Clean-up | Notes which chunks a removed file list named, and removes only noted chunks that no file list uses any more. A chunk that was never noted is never removed. | `crates/vam-storage/src/gc.rs` |
 | Thread log quota | Limits one thread to 256 MiB and one workspace to 1 GiB, with a 1 MiB reserve. | `crates/vam-storage/src/log_quota.rs:17-21` |
 | Turn commits | Saves workspace and conversation together after each round. See [Turn commits](/storage/turn-commits/). | `crates/vam-orchestrator/src/turn_commit.rs` |
 
@@ -37,7 +37,7 @@ Each agent gets its own workspace id. The `agent-workspaces-are-isolated` scenar
 
 ## Cleanup
 
-`gc_preserves_shared_chunk_when_one_prefixed_workspace_removed` shows a chunk shared by two owners survives when one workspace is removed. `gc_drops_chunk_when_no_manifest_references_remain` shows it is deleted when none is left. `usage_is_measured_once_then_counted` covers the log quota's usage count.
+`a_shared_piece_is_still_used_when_one_workspace_is_removed` shows a chunk shared by two owners survives when one workspace is removed. `only_noted_pieces_can_be_removed` shows that only a noted chunk goes. `usage_is_measured_once_then_counted` covers the log quota's usage count.
 
 ## Not built
 

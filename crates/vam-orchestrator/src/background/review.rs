@@ -824,7 +824,7 @@ pub(crate) fn settle(
         (events, before, !run_live)
     };
     if dropped {
-        crate::app_retention::remove_space_tree_in(layout, &before.copy_space_id);
+        crate::app_retention::remove_space_tree_in(store, layout, &before.copy_space_id);
     }
     publish(store, events);
     // A failed job's step was already canceled when it failed.
@@ -1053,7 +1053,7 @@ fn drop_copy_now(store: &SqliteWorkflowStore, layout: &Drive9Layout, job: &JobRo
         })
         .is_some();
     if dropped {
-        crate::app_retention::remove_space_tree_in(layout, &job.copy_space_id);
+        crate::app_retention::remove_space_tree_in(store, layout, &job.copy_space_id);
     }
 }
 
@@ -1138,7 +1138,7 @@ pub fn sweep_orphan_copies(store: &SqliteWorkflowStore, layout: &Drive9Layout) -
             .ok()
         });
         if known == Some(0) {
-            crate::app_retention::remove_space_tree_in(layout, &name);
+            crate::app_retention::remove_space_tree_in(store, layout, &name);
             removed += 1;
         }
     }

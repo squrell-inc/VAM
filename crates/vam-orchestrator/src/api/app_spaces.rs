@@ -300,9 +300,9 @@ async fn delete_app_space(
         .store
         .delete_app_space(auth.owner_user_id(), &id, &space)?;
     for copy in copies {
-        crate::app_retention::remove_space_tree(&copy);
+        crate::app_retention::remove_space_tree(&state.store, &copy);
     }
-    crate::app_retention::remove_space_tree(&space);
+    crate::app_retention::remove_space_tree(&state.store, &space);
     Ok(json_http_response(
         StatusCode::OK,
         serde_json::json!({ "spaceId": space, "deleted": true }).to_string(),

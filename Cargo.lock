@@ -5583,6 +5583,7 @@ dependencies = [
  "flate2",
  "regex",
  "reqwest",
+ "rusqlite",
  "serde",
  "serde_json",
  "serde_yaml",

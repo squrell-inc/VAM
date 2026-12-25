@@ -807,6 +807,32 @@ impl SqliteWorkflowStore {
         Ok(None)
     }
 
+    /// Makes the newest snapshot of a workspace name another file list, durably: a lost HEAD is
+    /// restored from it (DS-R419).
+    pub(crate) fn point_newest_snapshot_at(
+        &self,
+        workspace_id: &str,
+        manifest_hash: &str,
+    ) -> Result<(), OrchestratorError> {
+        let Some(mut meta) = self.find_latest_snapshot_for_workspace(workspace_id)? else {
+            return Ok(());
+        };
+        if meta.drive9_manifest_hash == manifest_hash {
+            return Ok(());
+        }
+        meta.drive9_manifest_hash = manifest_hash.to_string();
+        let text =
+            serde_json::to_string(&meta).map_err(|e| OrchestratorError::Core(e.to_string()))?;
+        self.durably(|conn| {
+            conn.execute(
+                "UPDATE snapshots SET drive9_manifest_hash = ?2, metadata_json = ?3
+                 WHERE snapshot_id = ?1",
+                params![meta.snapshot_id, manifest_hash, text],
+            )
+        })?;
+        Ok(())
+    }
+
     pub fn record_tool_catalog(
         &self,
         session_id: &str,
