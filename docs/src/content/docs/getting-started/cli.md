@@ -3,6 +3,7 @@ title: VAM CLI Command Reference
 description: Complete reference for the vam command-line client — managing runs, approvals, secrets, sessions, keys, and catalog specs.
 status: shipped
 proves:
+  - deleting-a-workspace-with-app-data-needs-a-choice
   - a-developer-creates-a-shared-app-pinned-to-a-released-version
   - an-app-cannot-be-created-for-an-agent-the-owner-may-not-use
   - a-first-run-makes-a-personal-app-and-nothing-else-changes
@@ -596,6 +597,7 @@ vam apps quota set app_01 --max-concurrent-runs 4   # per-App caps; over them a 
 vam apps usage app_01 --since 1790000000          # runs, tokens and spend per Space
 vam apps spaces keep app_01 sp_01                 # App key: this Space is never deleted for being idle
 vam apps spaces delete app_01 sp_01               # erase a Space and its workspace now
+vam apps spaces delete app_01 sp_01 --app-data keep   # its apps with data stay (or: delete)
 printf %s "$TOKEN" | vam apps secrets set app_01 api-token   # the App's own secret; its runs never read yours
 vam apps secrets list app_01                      # names and fingerprints, never values
 vam apps runs list app_01 --space sp_...           # RUN SPACE STATE of the App's runs, newest first

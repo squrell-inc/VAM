@@ -1,6 +1,7 @@
 //! The saved work of failed runs (DS-R422), and app data that nothing points to (DS-R412).
 
 use std::collections::BTreeSet;
+use std::path::Path;
 
 use rusqlite::{params, OptionalExtension};
 use vam_storage::names_in;
@@ -16,48 +17,95 @@ fn unreadable(e: vam_storage::Drive9Error) -> OrchestratorError {
 }
 
 impl Cleaner<'_> {
-    /// Removes the folders of `kept/` that have been there for 30 counted days, except where one
-    /// may hold the only newest data of an app.
+    /// Removes the folders of `kept/`, and of ended sessions in `sessions/`, that have been there
+    /// for 30 counted days, except where one may hold the only newest data of an app.
     pub(super) fn clean_kept(&self, done: &mut Cleaned) -> Result<(), OrchestratorError> {
-        let dir = self.layout.kept_dir();
-        let there = names_in(&dir).map_err(unreadable)?;
-        items::forget_gone(self.store, Kind::Kept, "", &there)?;
-        for name in there {
-            let now = self.counted.ms;
-            let since = items::first_seen(self.store, Kind::Kept, "", &name, now)?;
-            if now - since < WAIT_MS {
-                done.kept("waiting");
-                continue;
-            }
-            if self.may_be_the_only_copy(&name)? {
-                done.kept("app_data_not_safe");
-                continue;
-            }
-            let path = dir.join(&name);
-            let gone = match std::fs::symlink_metadata(&path) {
-                Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(&path),
-                Ok(_) => std::fs::remove_file(&path),
-                Err(e) => Err(e),
-            };
-            if let Err(e) = gone.and_then(|()| super::sync(&dir)) {
-                tracing::error!(kept = name, "saved work was not removed: {e}");
-                done.kept("failed");
+        let kept = names_in(&self.layout.kept_dir()).map_err(unreadable)?;
+        for name in self.due(Kind::Kept, &kept, done)? {
+            if !self.remove_folder(Kind::Kept, &self.layout.kept_dir(), &name, done)? {
                 continue;
             }
             self.store.pages_conn()?.execute(
                 "UPDATE workspace_kept SET state = 'removed' WHERE kept_id = ?1",
                 [&name],
             )?;
-            items::forget(self.store, Kind::Kept, "", &name)?;
-            tracing::info!(kept = name, "saved work of a run removed after 30 days");
             done.removed("saved_work", 1);
             (self.watch)(Step::KeptRemoved);
+        }
+        let mut ended = Vec::new();
+        for name in names_in(&self.layout.sessions_dir()).map_err(unreadable)? {
+            if self.has_ended(&name)? {
+                ended.push(name);
+            }
+        }
+        for name in self.due(Kind::Session, &ended, done)? {
+            if self.remove_folder(Kind::Session, &self.layout.sessions_dir(), &name, done)? {
+                done.removed("ended_session", 1);
+            }
         }
         Ok(())
     }
 
-    /// Whether an app of the folder's workspace has data that isn't safe. Without knowing the
-    /// workspace, whether any app has.
+    /// Which of these folders have been there for 30 counted days and hold nothing that is
+    /// missing elsewhere.
+    fn due(
+        &self,
+        kind: Kind,
+        there: &[String],
+        done: &mut Cleaned,
+    ) -> Result<Vec<String>, OrchestratorError> {
+        items::forget_gone(self.store, kind, "", there)?;
+        let mut due = Vec::new();
+        for name in there {
+            let now = self.counted.ms;
+            let since = items::first_seen(self.store, kind, "", name, now)?;
+            if now - since < WAIT_MS {
+                done.kept("waiting");
+            } else if self.may_be_the_only_copy(name)? {
+                done.kept("app_data_not_safe");
+            } else {
+                due.push(name.clone());
+            }
+        }
+        Ok(due)
+    }
+
+    /// Removes one folder of `dir`. False when it is still there.
+    fn remove_folder(
+        &self,
+        kind: Kind,
+        dir: &Path,
+        name: &str,
+        done: &mut Cleaned,
+    ) -> Result<bool, OrchestratorError> {
+        let path = dir.join(name);
+        let gone = match std::fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_dir() => vam_storage::remove_session_files(&path),
+            Ok(_) => std::fs::remove_file(&path),
+            Err(e) => Err(e),
+        };
+        if let Err(e) = gone.and_then(|()| super::sync(dir)) {
+            tracing::error!(folder = name, "files of a session were not removed: {e}");
+            done.kept("failed");
+            return Ok(false);
+        }
+        items::forget(self.store, kind, "", name)?;
+        tracing::info!(folder = name, "files of a session removed after 30 days");
+        Ok(true)
+    }
+
+    /// Whether a session is over. One without a row is: its row is written before its folder.
+    fn has_ended(&self, session_id: &str) -> Result<bool, OrchestratorError> {
+        Ok(self.store.pages_conn()?.query_row(
+            "SELECT NOT EXISTS (SELECT 1 FROM sessions WHERE session_id = ?1
+                 AND observed_state NOT IN ('TERMINATED', 'FAILED'))",
+            [session_id],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Whether an app of the folder's workspace has data that isn't safe, or a delete there has
+    /// begun and isn't finished (DS-R443). Without knowing the workspace, whether any app has.
     fn may_be_the_only_copy(&self, kept_id: &str) -> Result<bool, OrchestratorError> {
         let conn = self.store.pages_conn()?;
         // `<session id>`, or `<session id>-<n>` when that name was taken.
@@ -78,7 +126,9 @@ impl Cleaner<'_> {
         Ok(conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM data_sets d
                  WHERE d.state <> 'safe' AND (?1 IS NULL OR d.space_id = ?1 OR d.space_id IN
-                     (SELECT main_space_id FROM background_jobs WHERE copy_space_id = ?1)))",
+                     (SELECT main_space_id FROM background_jobs WHERE copy_space_id = ?1)))
+                 OR EXISTS (SELECT 1 FROM data_removals m
+                 WHERE m.state = 'started' AND (?1 IS NULL OR m.space_id = ?1))",
             [space],
             |r| r.get(0),
         )?)

@@ -91,6 +91,12 @@ fn make_writable(root: &Path) {
     make_writable_in(root, false);
 }
 
+/// Removes a folder of `sessions/` or `kept/`, whose sealed parts are read-only.
+pub fn remove_session_files(dir: &Path) -> std::io::Result<()> {
+    make_writable(dir);
+    fs::remove_dir_all(dir)
+}
+
 /// `shared`: inside a derived package tree, whose files are hard links into the node's package
 /// cache. Their mode is left alone: a chmod would reach the cache's inode, and removing a file
 /// needs only a writable directory.

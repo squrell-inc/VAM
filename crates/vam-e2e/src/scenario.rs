@@ -231,6 +231,9 @@ pub enum Step {
     /// `node-files-lack: { text }`: no file of the node holds the text: not its database, and
     /// none below its drive9 and snapshot folders. With `present: true` one must.
     NodeFilesLack(crate::engine::cleanup::NodeFilesLack),
+    /// `space-of-app: { space, app, ref }`: stops vamd, makes a personal Space the shared App's
+    /// Space of that ref, starts vamd.
+    SpaceOfApp(crate::engine::cleanup::SpaceOfApp),
     /// `suspend-dir-empty: {}`: the node's drive9 `suspend/` holds no folder (waits up to 20 s).
     SuspendDirEmpty(crate::engine::effects::SuspendDirEmpty),
     /// `wait-suspended: {}`: waits (up to 90 s) until a snapshot folder under the node's drive9
@@ -618,6 +621,7 @@ impl<'de> Deserialize<'de> for Step {
             "damage-app-data" => Step::DamageAppData(val(v)?),
             "clean-up-after" => Step::CleanUpAfter(val(v)?),
             "node-files-lack" => Step::NodeFilesLack(val(v)?),
+            "space-of-app" => Step::SpaceOfApp(val(v)?),
             "suspend-dir-empty" => Step::SuspendDirEmpty(val(v)?),
             "wait-suspended" => Step::WaitSuspended(val(v)?),
             "wait-pool" => Step::WaitPool(val(v)?),

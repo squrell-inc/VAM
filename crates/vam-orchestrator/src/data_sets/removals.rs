@@ -154,6 +154,16 @@ impl SqliteWorkflowStore {
         self.removals("state <> ?1", "")
     }
 
+    /// The workspaces that were deleted and still have their mark.
+    pub(crate) fn deleted_spaces(&self) -> Result<Vec<String>, OrchestratorError> {
+        let conn = self.pages_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT space_id FROM data_removals WHERE kind = 'workspace' AND state = 'done'",
+        )?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Every delete that has begun and is not finished.
     pub fn started_removals(&self) -> Result<Vec<Removal>, OrchestratorError> {
         self.removals("state = ?1", "started")

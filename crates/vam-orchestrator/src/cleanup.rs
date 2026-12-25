@@ -36,7 +36,7 @@ use crate::error::OrchestratorError;
 use crate::workflow::SqliteWorkflowStore;
 use clock::{Clocks, Counted, DAY_MS};
 
-pub(crate) use copies::write_list;
+pub(crate) use copies::{folders_of, write_list};
 pub(crate) use pieces::note_lists;
 
 /// How long most things wait: 30 counted days (DS-R405).
@@ -209,8 +209,12 @@ impl Cleaner<'_> {
         for space in self.spaces(&sets, &marks)? {
             self.clean_space(&space, &mut done, &mut clear);
         }
-        self.clean_kept(&mut done)?;
-        self.report_orphans(&mut done)?;
+        for step in [Self::clean_kept, Self::report_orphans] {
+            if let Err(e) = step(self, &mut done) {
+                tracing::error!("a part of the clean-up failed: {e}");
+                done.kept("failed");
+            }
+        }
         self.clean_pieces(&mut done)?;
         self.remove_marks(&clear, &mut done)?;
         self.report(&done);
@@ -249,6 +253,8 @@ impl Cleaner<'_> {
     ) -> Result<BTreeSet<String>, OrchestratorError> {
         let mut spaces: BTreeSet<String> = sets.iter().map(|set| set.space_id.clone()).collect();
         spaces.extend(marks.iter().map(|mark| mark.space_id.clone()));
+        // Of a workspace that was deleted there may be only this mark left.
+        spaces.extend(self.store.deleted_spaces()?);
         for space in items::spaces(self.store)? {
             let main = crate::background::main_space_of_copy(self.store, &space);
             spaces.insert(main.unwrap_or(space));

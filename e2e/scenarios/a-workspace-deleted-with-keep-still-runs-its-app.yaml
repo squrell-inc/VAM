@@ -13,19 +13,20 @@ given:
   - agent-that-builds-apps
   - shared-app-that-builds-apps
 when:
-  - identity-request: { as: org-publisher, credential: key, method: put, path: "/v1/apps/{{app:shared-app-that-builds-apps}}/surface", status: 200, body: { preset: agent } }
-  - identity-request: { as: shared-app-that-builds-apps, credential: app-key, method: post, path: "/v1/apps/{{app:shared-app-that-builds-apps}}/spaces", status: 201, body: { ref: customer-1 }, remember: { field: spaceId, as: sp } }
-  - chat: { text: "e2e-step:write-manifest Write the manifest", app: shared-app-that-builds-apps, space: "{{sp}}" }
+  - create-space: { label: Customer one, agent: agent-that-builds-apps, as: org-publisher }
+  - chat: { text: "e2e-step:write-manifest Write the manifest", agent: agent-that-builds-apps, as: org-publisher }
   - expect: { run: succeeded }
-  - chat: { text: "e2e-step:write-blocks Write the page", app: shared-app-that-builds-apps, space: "{{sp}}" }
+  - chat: { text: "e2e-step:write-blocks Write the page", agent: agent-that-builds-apps, as: org-publisher }
   - expect: { run: succeeded }
-  - chat: { text: "e2e-step:write-handler Write the handler", app: shared-app-that-builds-apps, space: "{{sp}}" }
+  - chat: { text: "e2e-step:write-handler Write the handler", agent: agent-that-builds-apps, as: org-publisher }
   - expect: { run: succeeded }
-  - chat: { text: "e2e-step:publish-app Publish the app", app: shared-app-that-builds-apps, space: "{{sp}}" }
+  - chat: { text: "e2e-step:publish-app Publish the app", agent: agent-that-builds-apps, as: org-publisher }
   - expect: { run: succeeded }
+  - identity-request: { as: org-publisher, credential: key, method: get, path: "/v1/pages?kind=app", status: 200, remember: { field: pages.0.spaceId, as: sp } }
   - identity-request: { as: org-publisher, credential: key, method: get, path: "/v1/pages?kind=app&spaceId={{sp}}", status: 200, remember: { field: pages.0.pageId, as: pg }, fields: { pages.0.title: Notes } }
   - identity-request: { as: org-publisher, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: k1, body: { action: add, input: { note: marker-of-a-press-52d9 } }, fields: { status: ok, durable: true, result.count: 0 } }
   - sleep: { secs: 25 }
+  - space-of-app: { space: "{{sp}}", app: shared-app-that-builds-apps, ref: customer-1 }
 then:
   - identity-request: { as: shared-app-that-builds-apps, credential: app-key, method: delete, path: "/v1/apps/{{app:shared-app-that-builds-apps}}/spaces/{{sp}}?appData=keep", status: 200, fields: { deleted: false, emptied: true, appsKept: 1 } }
   - identity-request: { as: shared-app-that-builds-apps, credential: app-key, method: get, path: "/v1/apps/{{app:shared-app-that-builds-apps}}/spaces/{{sp}}", status: 200, lacks: threadId }
@@ -61,7 +62,7 @@ mock:
         args:
           path: apps/notes/page.blocks
           content: |
-            root = Page("Notes", [Text(data.headline), Form("add", [TextInput("note", "Note", required: true)])])
+            root = Page("Notes", [Text(data.headline), Form("add", [Input("note", "Note", required: true)])])
   - when: { step: write-handler, stepStart: true }
     reply:
       toolCall:
@@ -85,5 +86,4 @@ mock:
     reply: { text: Written. }
   - when: { toolName: page_publish }
     reply: { text: Published. }
-expectFail: { step: then.0, class: product }
-status: pending
+status: active

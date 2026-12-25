@@ -899,6 +899,9 @@ count. Duplicates are counted here, never by the journal under test.
 - `node-files-lack: { text }` fails as `product` if VAM's database or any file below the node's
   drive9 and snapshot folders holds the text. Records of runs (`<state>/spool`) don't count. With
   `present: true` one file must hold it: use that before a delete, to show that the search works.
+- `space-of-app: { space, app, ref }` stops vamd, makes the personal Space the shared App's Space of
+  that ref, and starts vamd. A shared App's own runs can't publish a page, but Spaces from before
+  App switches existed hold published apps; this makes one. A Space that isn't there is `env`.
 - `wait-suspended: {}` waits (up to 90s: the keep-warm sweep runs once a minute) until a folder
   under the node's drive9 `suspend/` is sealed (its three `.enc` files there, no plaintext file
   left), so the parked run was suspended. None is `product`.

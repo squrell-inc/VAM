@@ -432,11 +432,7 @@ impl World {
             .into_iter()
             .map(|table| {
                 let mut stmt = conn.prepare(&format!("SELECT * FROM {table}")).unwrap();
-                let names: Vec<String> = stmt
-                    .column_names()
-                    .into_iter()
-                    .map(|n| n.to_string())
-                    .collect();
+                let names: Vec<String> = stmt.column_names().map(|n| n.to_string()).collect();
                 let rows = stmt
                     .query_map([], |r| {
                         let mut row = BTreeMap::new();
@@ -518,10 +514,10 @@ fn emptying_or_deleting_cut_at_every_step_is_finished_before_a_machine_starts() 
         };
         assert!(all.iter().all(|step| steps.contains(step)), "{steps:?}");
         let whole = whole.everything();
-        for at in 0..steps.len() {
+        for (at, planned) in steps.iter().enumerate() {
             let cut = world.copy();
             let step = cut.cut(kind, at);
-            assert_eq!(step, steps[at]);
+            assert_eq!(step, *planned);
             assert_eq!(cut.started(), step != Step::Finished, "{kind:?} {step:?}");
             if cut.started() {
                 let start = cut.data_session(S).move_before_start();
@@ -708,7 +704,7 @@ fn which_apps_count_as_apps_with_data() {
     world.set_head(&files(&[("apps/bills/data/sub/in/x", b"x")]));
     world.move_all();
     // The older one's history has the files of both.
-    assert_eq!(counts(&world), "another");
+    assert_eq!(counts(&world), "another another");
     let stopped = world.remove(SpaceRemovalKind::Emptied).unwrap_err();
     assert_eq!(stopped.why.word(), "overlap");
     // Unreadable.
@@ -780,6 +776,10 @@ async fn an_unreadable_app_stops_the_emptying() {
         ("unreadable", &|w| w.damage(&w.bills)),
         ("overlap", &|w| {
             w.publish("bills/data/sub", Some("in"));
+            w.add_version(
+                &w.bills,
+                &files(&[("a", DATA), ("sub/in/x", b"of the other")]),
+            );
         }),
     ];
     for (reason, breaks) in cases {
@@ -925,7 +925,7 @@ fn a_background_apply_never_writes_into_an_emptied_workspace() {
         .reserve_workspace(SPACE, "run-j", i64::MAX)
         .unwrap();
     assert_eq!(world.reap(i64::MAX / 2), Reaped::default());
-    assert!(world.disk_has(NOTES) && world.started() == false);
+    assert!(world.disk_has(NOTES) && !world.started());
 }
 
 #[test]
@@ -1284,4 +1284,85 @@ fn fill_every_table(world: &World) {
             .unwrap_or_else(|e| panic!("{table}: {e}"));
         }
     }
+}
+
+/// Whether a clean-up will look at the piece with these bytes.
+fn is_noted(world: &World, bytes: &[u8]) -> bool {
+    world.count(&format!(
+        "SELECT COUNT(*) FROM cleanup_items WHERE kind = 'piece' AND name = '{}'",
+        vam_storage::sha256_hex(bytes)
+    )) > 0
+}
+
+#[test]
+fn every_way_a_workspace_goes_notes_its_pieces() {
+    for kind in BOTH {
+        let world = World::new();
+        world.remove(kind).unwrap();
+        assert!(is_noted(&world, NOTES), "{kind:?}");
+        assert!(is_noted(&world, COPIED), "{kind:?}: the background copy");
+    }
+    // How a job's end removes its copy, and how a workspace without apps goes.
+    let world = World::new();
+    remove_space_tree_in(&world.store, &world.layout, COPY);
+    assert!(is_noted(&world, COPIED) && !is_noted(&world, NOTES));
+}
+
+#[test]
+fn disk_images_go_with_the_workspace_and_with_a_copy() {
+    let world = World::new();
+    let images = |space: &str| world.layout.workspace_templates_dir(space);
+    std::fs::create_dir_all(images(COPY).join("tpl")).unwrap();
+    remove_space_tree_in(&world.store, &world.layout, COPY);
+    assert!(!images(COPY).exists() && images(SPACE).exists());
+    for kind in BOTH {
+        let world = World::new();
+        world.remove(kind).unwrap();
+        assert!(!world.layout.workspace_templates_dir(SPACE).exists());
+    }
+}
+
+#[test]
+fn an_app_without_data_never_stops_the_emptying() {
+    let world = World::without_apps();
+    let bills = world.publish("bills", Some("data"));
+    world.set_head(&files(&[("apps/bills/data/a", DATA)]));
+    world.move_all();
+    // Its folder overlaps the one of `bills`, so it can't be moved.
+    let other = world.publish("bills/data/sub", Some("in"));
+    let emptied = world.remove(SpaceRemovalKind::Emptied);
+    assert_eq!(emptied, Ok(Removed::Emptied { apps_kept: 1 }));
+    assert_eq!(world.newest(&bills), [("a".into(), DATA.to_vec())]);
+    assert!(world.store.get_page_any_owner(&other).unwrap().is_none());
+}
+
+#[test]
+fn a_list_that_cant_be_read_now_keeps_the_folder() {
+    let world = World::new();
+    // A folder in its place: the read fails, and not because the list is damaged.
+    let list = world.layout.manifests_dir(COPY).join("ab");
+    std::fs::create_dir(&list).unwrap();
+    remove_space_tree_in(&world.store, &world.layout, COPY);
+    assert!(world.layout.workspace_dir(COPY).exists());
+    std::fs::remove_dir(&list).unwrap();
+    remove_space_tree_in(&world.store, &world.layout, COPY);
+    assert!(!world.layout.workspace_dir(COPY).exists());
+    assert!(is_noted(&world, COPIED));
+}
+
+#[test]
+fn pieces_of_deleted_data_belong_to_its_mark_too() {
+    let world = World::unmoved();
+    world.move_all();
+    let changer = Changer::new(&world.node.lab.store, &world.layout);
+    changer
+        .delete(&world.bills, RemovalKind::Data, &alice())
+        .unwrap();
+    world.remove(SpaceRemovalKind::Emptied).unwrap();
+    let marks = world.count(&format!(
+        "SELECT COUNT(*) FROM cleanup_items i JOIN data_removals m ON m.id = i.mark_id
+         WHERE i.kind = 'piece' AND i.name = '{}' AND m.kind = 'data'",
+        vam_storage::sha256_hex(DATA)
+    ));
+    assert_eq!(marks, 1);
 }

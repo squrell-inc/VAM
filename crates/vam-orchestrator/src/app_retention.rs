@@ -303,31 +303,60 @@ pub fn remove_space_tree_in(
     }
 }
 
-/// [`remove_space_tree_in`] that tells what went wrong. `mark` is the row of `data_removals` that
-/// all pieces belong to.
+/// Which marks the pieces of a workspace's lists belong to: the removal that is under way, and
+/// every app data that was deleted there or, for a background copy, in its main workspace.
+fn marks_of_lists(
+    store: &SqliteWorkflowStore,
+    space_id: &str,
+    removal: Option<&crate::data_sets::removals::SpaceMark>,
+) -> Result<Vec<crate::cleanup::pieces::MarkFiles>, OrchestratorError> {
+    use crate::cleanup::pieces::MarkFiles;
+    let main = match removal {
+        Some(mark) => mark.space_id.clone(),
+        None => crate::background::main_space_of_copy(store, space_id)
+            .unwrap_or_else(|| space_id.to_string()),
+    };
+    let mut marks: Vec<MarkFiles> = removal.map(|m| MarkFiles::All(m.id)).into_iter().collect();
+    for data in store.removals_in_space(&main)? {
+        let folders = crate::cleanup::folders_of(&data);
+        marks.push(MarkFiles::In(data.id, folders));
+    }
+    Ok(marks)
+}
+
+/// [`remove_space_tree_in`] that tells what went wrong. `mark` is the removal that all pieces
+/// belong to.
 pub(crate) fn remove_tree(
     store: &SqliteWorkflowStore,
     layout: &vam_storage::Drive9Layout,
     space_id: &str,
-    mark: Option<i64>,
+    mark: Option<&crate::data_sets::removals::SpaceMark>,
 ) -> Result<(), OrchestratorError> {
+    use std::io::ErrorKind;
     let failed = |e: vam_storage::Drive9Error| OrchestratorError::Core(e.to_string());
     let dir = layout.manifests_dir(space_id);
     let mut lists = Vec::new();
     for name in vam_storage::names_in(&dir).map_err(failed)? {
-        let text = std::fs::read_to_string(dir.join(&name));
-        // A list that can't be read names nothing. What only it had stays in the shared store.
-        match text.map(|text| vam_storage::MerkleManifest::deserialize(&text)) {
-            Ok(Ok(list)) => lists.push(list),
-            _ => tracing::warn!(space_id, "a saved file list could not be noted"),
+        let list = match std::fs::read_to_string(dir.join(&name)) {
+            Ok(text) => vam_storage::MerkleManifest::deserialize(&text).ok(),
+            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+            Err(e) if e.kind() == ErrorKind::InvalidData => None,
+            // The disk may answer next time. Until then the folder stays, to be noted then.
+            Err(e) => {
+                return Err(OrchestratorError::Core(format!(
+                    "a list can't be read: {e}"
+                )))
+            }
+        };
+        // A damaged list names nothing. What only it had stays in the shared store.
+        match list {
+            Some(list) => lists.push(list),
+            None => tracing::warn!(space_id, "a saved file list could not be noted"),
         }
     }
-    let marks: Vec<_> = mark
-        .map(crate::cleanup::pieces::MarkFiles::All)
-        .into_iter()
-        .collect();
     if !lists.is_empty() {
         let lists: Vec<&vam_storage::MerkleManifest> = lists.iter().collect();
+        let marks = marks_of_lists(store, space_id, mark)?;
         crate::cleanup::note_lists(store, layout, &lists, &marks)?;
     }
     vam_storage::remove_workspace_tree(layout, space_id).map_err(failed)

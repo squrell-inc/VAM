@@ -31,6 +31,8 @@ pub(super) enum Kind {
     List,
     DiskCopy,
     Kept,
+    /// The folder of an ended session that its end didn't remove.
+    Session,
     Aside,
     /// A work folder that no page is known for.
     Work,
@@ -46,6 +48,7 @@ impl Kind {
             Kind::List => "list",
             Kind::DiskCopy => "disk_copy",
             Kind::Kept => "kept",
+            Kind::Session => "session",
             Kind::Aside => "aside",
             Kind::Work => "work",
             Kind::Orphan => "orphan",

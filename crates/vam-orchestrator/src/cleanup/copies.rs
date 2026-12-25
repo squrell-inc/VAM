@@ -121,6 +121,15 @@ impl Cleaner<'_> {
         let deleted = space_marks.iter().any(|m| m.is_workspace());
         let apps = self.apps(space_id, &marks)?;
 
+        let copies: Vec<String> = {
+            let conn = store.pages_conn()?;
+            crate::background::copies_of(&conn, space_id)?
+        };
+        let copies: Vec<String> = copies
+            .into_iter()
+            .filter(|copy| self.layout.workspace_dir(copy).exists())
+            .collect();
+
         let mut trees = Vec::new();
         let mut all_held = true;
         let tree = held.map(|held| self.tree(space_id, held)).transpose()?;
@@ -130,9 +139,12 @@ impl Cleaner<'_> {
                 // Without a good HEAD nobody knows what to keep (DS-R419).
                 if exists {
                     done.kept("no_head");
+                } else {
+                    items::forget_gone(store, Kind::List, space_id, &[])?;
                 }
                 self.clean_copies_of_disk(space_id, &marks, deleted, done)?;
-                if !self.anything_left(space_id, &[], &marks, &apps)? {
+                // A copy's files could still be written back.
+                if copies.is_empty() && !self.anything_left(space_id, &[], &marks, &apps)? {
                     clear.extend(marks.iter().map(|m| m.id));
                     if !exists {
                         let whole = space_marks.iter().filter(|m| m.is_workspace());
@@ -143,14 +155,6 @@ impl Cleaner<'_> {
                 return Ok(true);
             }
         }
-        let copies: Vec<String> = {
-            let conn = store.pages_conn()?;
-            crate::background::copies_of(&conn, space_id)?
-        };
-        let copies: Vec<String> = copies
-            .into_iter()
-            .filter(|copy| self.layout.workspace_dir(copy).exists())
-            .collect();
         for copy in &copies {
             let held = hold_if_free(store, self.layout, self.queues, copy)?;
             match held.map(|held| self.tree(copy, held)).transpose()? {
@@ -695,7 +699,7 @@ fn as_saved(mut folders: Vec<String>) -> Vec<String> {
 }
 
 /// Every folder the deleted data was in, as file lists name them.
-fn folders_of(mark: &Removal) -> Vec<String> {
+pub(crate) fn folders_of(mark: &Removal) -> Vec<String> {
     let mut folders = mark.older_folders.clone();
     folders.push(mark.folder.clone());
     as_saved(folders)

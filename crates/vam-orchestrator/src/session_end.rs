@@ -1081,10 +1081,7 @@ pub fn plan_dead_app_session(
     session_id: &str,
     workspace_id: &str,
 ) -> Option<EndPlan> {
-    if !matches!(store.find_run_id_for_session(session_id), Ok(None)) {
-        return None;
-    }
-    if !matches!(store.session_origin(session_id).as_deref(), Ok("app")) {
+    if !is_app_session(store, session_id) {
         return None;
     }
     store.app_data.seal(session_id, CHECKPOINT_SEAL_WAIT);
@@ -1107,6 +1104,8 @@ pub fn settle_workspace(
     disposition: Disposition,
 ) -> SettleOutcome {
     let plan = store.session_ends.take_plan(session_id);
+    // Nobody plans the end of an app's session, and nothing reads its files after it.
+    let reclaim = is_app_session(store, session_id);
     settle_with_plan(
         store,
         wm,
@@ -1114,8 +1113,14 @@ pub fn settle_workspace(
         workspace_id,
         disposition,
         plan,
-        false,
+        reclaim,
     )
+}
+
+/// Whether the session served an app, not a run.
+fn is_app_session(store: &SqliteWorkflowStore, session_id: &str) -> bool {
+    matches!(store.find_run_id_for_session(session_id), Ok(None))
+        && matches!(store.session_origin(session_id).as_deref(), Ok("app"))
 }
 
 /// [`settle_workspace`] with the plan given, and `reclaim_unplanned` for an end
@@ -3098,6 +3103,17 @@ mod app_data_end_tests {
         let paths = head_paths(&r);
         assert!(has(&paths, "workspace/app/data/late.txt"), "{paths:?}");
         assert!(has(&paths, "workspace/app/data/b.txt"), "{paths:?}");
+    }
+
+    #[test]
+    fn the_files_of_an_app_session_go_when_it_ends() {
+        for guest_gone in [false, true] {
+            let r = rig();
+            session(&r, 1);
+            make_app_session(&r);
+            crate::manager::settle_and_report(&r.store, &r.wm, "s1", "ws", guest_gone);
+            assert!(!r.wm.layout().session_dir("s1").exists());
+        }
     }
 
     #[test]

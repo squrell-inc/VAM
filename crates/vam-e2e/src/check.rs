@@ -960,6 +960,15 @@ fn check_scenario(
             | Step::SuspendDirEmpty(_)
             | Step::WaitSuspended(_)
             | Step::WaitPool(_) => {}
+            Step::SpaceOfApp(a) => {
+                if !app_aliases.contains(&a.app) {
+                    errors.push(CheckError::new(
+                        p,
+                        "space-of-app",
+                        format!("{pos}: `{}` is not an `app` piece of this scenario", a.app),
+                    ));
+                }
+            }
             Step::NodeFilesLack(n) => {
                 if n.text.len() < 8 {
                     errors.push(CheckError::new(
