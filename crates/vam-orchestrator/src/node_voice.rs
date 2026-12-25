@@ -13,8 +13,8 @@ use crate::workflow::SqliteWorkflowStore;
 pub const HEAR_AS_RECORDING: &str = "recording";
 /// The sound while the person speaks. Recordings then go to `record_model`.
 pub const HEAR_AS_LIVE: &str = "live";
-/// Ways of listening that later versions add.
-const HEAR_AS_LATER: [&str; 1] = ["chat"];
+/// The whole recording, to a chat model that hears and fixes in one step (VI-R208).
+pub const HEAR_AS_CHAT: &str = "chat";
 
 const VOICE_OFF: &str = "Voice is off.";
 
@@ -65,14 +65,8 @@ impl VoiceSetting {
         scripted_mocks: bool,
     ) -> Result<(), OrchestratorError> {
         let refuse = |message: String| Err(OrchestratorError::InvalidContract(message));
-        if HEAR_AS_LATER.contains(&self.hear_as.as_str()) {
-            return refuse(format!(
-                "hearAs '{}' is not available yet: use recording or live",
-                self.hear_as
-            ));
-        }
-        if self.hear_as != HEAR_AS_RECORDING && !self.is_live() {
-            return refuse("hearAs must be recording or live".to_string());
+        if ![HEAR_AS_RECORDING, HEAR_AS_LIVE, HEAR_AS_CHAT].contains(&self.hear_as.as_str()) {
+            return refuse("hearAs must be recording, live or chat".to_string());
         }
         for (field, id) in [
             ("hearModel", &self.hear_model),
@@ -158,7 +152,7 @@ impl VoiceSetting {
         self.model_problem(
             &self.hear_model,
             "No voice model is chosen.",
-            self.is_live(),
+            &self.hear_as,
             record,
             scripted_mocks,
             has_key,
@@ -175,7 +169,7 @@ impl VoiceSetting {
         self.model_problem(
             &self.record_model,
             "Choose a model for recordings too.",
-            false,
+            HEAR_AS_RECORDING,
             record,
             scripted_mocks,
             has_key,
@@ -186,7 +180,7 @@ impl VoiceSetting {
         &self,
         id: &str,
         none_chosen: &str,
-        live: bool,
+        hear_as: &str,
         record: Option<&ModelRow>,
         scripted_mocks: bool,
         has_key: bool,
@@ -208,9 +202,14 @@ impl VoiceSetting {
         if !record.reads("audio") || !record.makes("text") {
             return Some(format!("The model '{id}' can't turn sound into text."));
         }
+        if hear_as == HEAR_AS_CHAT && !record.reads("text") {
+            return Some(format!(
+                "The model '{id}' can't read text, so it can't listen as a chat model."
+            ));
+        }
         let provider = record.provider.as_str();
         let mock = is_mock(record) && scripted_mocks;
-        if live && !mock && !vam_inference::voice::hears_live(provider) {
+        if hear_as == HEAR_AS_LIVE && !mock && !vam_inference::voice::hears_live(provider) {
             return Some(format!("Live words do not work with {provider} yet."));
         }
         if !mock && !vam_inference::voice::hears_recordings(provider) {
@@ -461,6 +460,39 @@ mod tests {
             record_model: record.into(),
             ..on(hear)
         }
+    }
+
+    #[test]
+    fn a_chat_model_that_hears_must_read_text() {
+        let mut setting = on("ears");
+        setting.hear_as = HEAR_AS_CHAT.into();
+        let mut record = ears("anthropic");
+        let deaf = "The model 'ears' can't turn sound into text.";
+        let unread = "The model 'ears' can't read text, so it can't listen as a chat model.";
+        let say = |r: &ModelRow| setting.problem(Some(r), false, false).unwrap();
+        assert_eq!(say(&record), unread);
+        let error = setting.validate(&[record.clone()], false).unwrap_err();
+        assert!(error.to_string().contains(unread), "{error}");
+        record.input_modalities = vec!["text".into()];
+        assert_eq!(say(&record), deaf);
+        record.input_modalities.push("audio".into());
+        // The same providers as for a recording.
+        assert_eq!(say(&record), "Voice does not work with anthropic yet.");
+        for provider in ["vercel", "openai", "openrouter"] {
+            record.provider = provider.into();
+            assert_eq!(say(&record), format!("There is no key for {provider}."));
+            setting.validate(&[record.clone()], false).unwrap();
+        }
+        // The other ways of listening do not ask for it.
+        assert_eq!(on("ears").problem(Some(&ears("openai")), false, true), None);
+        setting.hear_as = "shout".into();
+        let error = setting.validate(&[record], false).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("hearAs must be recording, live or chat"),
+            "{error}"
+        );
     }
 
     #[test]

@@ -19,6 +19,8 @@ proves:
   - a-voice-model-is-refused-for-chat
   - a-cancelled-live-call-is-still-counted
   - crates/vam-orchestrator/tests/voice_live_tests.rs
+  - heard-words-are-fixed-from-the-thread
+  - a-chat-model-that-hears-gives-both-texts
   - a-run-stops-at-its-money-limit
   - an-operator-sets-the-money-limit-per-run
   - a-resumed-run-takes-the-new-money-limit
@@ -152,13 +154,22 @@ call keeps the person, model, seconds, tokens and cost. An answered call costs i
 and output prices, and without either it is unpriced. Answered calls count in `GET /v1/node/model-usage`, their sound
 in `audioSeconds`.
 
-Voice is outside the money limit per run, because it belongs to no run. The two limits per person hold it instead.
+`POST /v1/voice/fix` asks a chat model (`voice/fix.rs`) to correct the words with the help of the thread. It works with
+Vercel, OpenAI, OpenRouter and Anthropic. The call has no tools and as little reasoning as the model can be told to do;
+the text and the thread sit between tags with a random id, as material to read. vamd then checks that the answer still
+is what the person said (`voice_fix.rs`): more than half of the words must be there in order, and the length must be
+close. A fix costs its tokens, never a price per minute.
 
 With `hearAs` `live`, `GET /v1/voice/live` sends the sound to Vercel's live gateway while the person speaks (`voice/live.rs`,
 `voice_live.rs`) and the words come back as they are heard. A live call is counted by the sound that was sent, also when
 the person cancels it. The log filter keeps the WebSocket library quiet at every `RUST_LOG`, because it would write keys and words.
 
-The requests to the three providers, live ones included, are checked against a stand-in server only, not yet against the real ones.
+With `hearAs` `chat` a chat model that reads `audio` and `text` hears and corrects in one call. It gets the sound and
+the thread both, and its corrected words pass the same check. That call is counted and priced as a recording.
+
+Voice is outside the money limit per run, because it belongs to no run. The limits per person hold it instead.
+
+The requests to the providers, live ones included, are checked against a stand-in server only, not yet against the real ones.
 
 ## Money limit per run
 

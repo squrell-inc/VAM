@@ -4,9 +4,11 @@
 //! The sound, the words and what is read from a thread live in memory for the call only: nothing
 //! here logs, stores or traces them (VI-R15, VI-R212).
 
+use std::collections::HashMap;
+
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
-use axum::extract::{DefaultBodyLimit, State};
+use axum::extract::{DefaultBodyLimit, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::routing::{get, post};
@@ -25,7 +27,7 @@ use crate::api::{ensure_ready, json_http_response, AppState};
 use crate::catalog::unix_timestamp;
 use crate::error::OrchestratorError;
 use crate::model_records::ModelRow;
-use crate::node_voice::{is_mock, missing_key, VoiceSetting, HEAR_AS_LIVE};
+use crate::node_voice::{is_mock, missing_key, VoiceSetting, HEAR_AS_CHAT, HEAR_AS_LIVE};
 use crate::page_calls::Reply;
 use crate::voice_fix::{self, KnownSecrets, ThreadPlace};
 use crate::voice_use::{
@@ -273,6 +275,7 @@ fn provider_failed(failure: HearFailure, provider: &str) -> Response {
 async fn transcribe(
     State(state): State<AppState>,
     auth: AuthContext,
+    Query(address): Query<HashMap<String, String>>,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Response, ApiError> {
     ensure_ready(&state, true)?;
@@ -282,6 +285,7 @@ async fn transcribe(
     let user = auth.owner_user_id();
     let voice = voice_for(&state, &auth)?;
     let live = voice.setting.is_live();
+    let as_chat = voice.setting.hear_as == HEAR_AS_CHAT;
     let model = voice.for_recordings();
     let record = match (model.problem, model.record) {
         (Some(problem), _) => return Ok(not_ready(problem)),
@@ -312,6 +316,23 @@ async fn transcribe(
         }
     };
     let seconds = wav::seconds(&sound);
+    // Only a chat model that hears gets the thread; with any other the ids do nothing (VI-R209).
+    let listens = if as_chat {
+        let id = |name| address.get(name).map_or("", String::as_str);
+        let ids = match thread_ids(id("spaceId"), id("threadId")) {
+            Ok(ids) => ids,
+            Err(refusal) => return Ok(refusal),
+        };
+        match readable_thread(&state, &auth, ids).await? {
+            Ok(place) => Listens::AsChat {
+                owner: user.to_string(),
+                place,
+            },
+            Err(refusal) => return Ok(refusal),
+        }
+    } else {
+        Listens::ToRecording
+    };
     let key = match provider_key(&state, &auth, &record)? {
         Ok(key) => key,
         Err(problem) => return Ok(not_ready(problem)),
@@ -352,7 +373,9 @@ async fn transcribe(
     };
     let provider = record.provider.clone();
     // On its own task: when the caller leaves, the call is still finished and counted (VI-R14).
-    let call = tokio::spawn(hear_and_count(state, row, record, key, sound, seconds));
+    let call = tokio::spawn(hear_and_count(
+        state, row, record, key, sound, seconds, listens,
+    ));
     let heard = call.await.unwrap_or(Err(HearFailure::Lost));
     match heard {
         Ok(heard) => answer_whole(
@@ -360,6 +383,7 @@ async fn transcribe(
             &VoiceTranscript {
                 text: heard.text,
                 seconds,
+                fixed: heard.fixed,
             },
         ),
         Err(failure) => Ok(provider_failed(failure, &provider)),
@@ -377,6 +401,16 @@ pub(crate) fn log_failure(record: &ModelRow, failure: &HearFailure) {
     );
 }
 
+/// How the model of a recording is asked.
+enum Listens {
+    ToRecording,
+    /// As a chat model, which gets the thread too and fixes the words itself (VI-R209).
+    AsChat {
+        owner: String,
+        place: Option<ThreadPlace>,
+    },
+}
+
 async fn hear_and_count(
     state: AppState,
     row: i64,
@@ -384,16 +418,28 @@ async fn hear_and_count(
     key: Option<SecretString>,
     sound: Bytes,
     seconds: i32,
+    listens: Listens,
 ) -> Result<Heard, HearFailure> {
     let store = &state.store;
-    let heard = voice::hear(
-        &store.voice_target(),
-        &record.provider,
-        &record.model_name,
-        key.as_ref(),
-        &sound,
-    )
-    .await;
+    let target = store.voice_target();
+    let nonce = crate::host_tools::new_fence_nonce();
+    let as_chat = matches!(listens, Listens::AsChat { .. });
+    let heard = match listens {
+        Listens::ToRecording => {
+            let (provider, model) = (&record.provider, &record.model_name);
+            voice::hear(&target, provider, model, key.as_ref(), &sound).await
+        }
+        Listens::AsChat { owner, place } => {
+            let thread = thread_for_hearing(&state, owner, place).await;
+            let call = ChatCall {
+                entry: &shared_entry(&state, &record),
+                key: key.as_ref(),
+                nonce: nonce.as_str(),
+                thread: &thread,
+            };
+            voice::fix::hear_as_chat(&target, &call, &sound).await
+        }
+    };
     let saved = match &heard {
         Ok(heard) => store.finish_hearing(row, &record, seconds.into(), heard.tokens),
         Err(failure) => {
@@ -408,7 +454,50 @@ async fn hear_and_count(
     if let Err(error) = saved {
         tracing::error!(model_id = %record.id, %error, "the count of a voice call was not saved");
     }
-    heard
+    match heard {
+        Ok(heard) if as_chat => Ok(only_your_words(heard, nonce.as_str()).await),
+        heard => heard,
+    }
+}
+
+/// The thread for a chat model that hears. Hearing goes on without one: a vault that can't be read
+/// means that nothing could be masked, so then nothing is sent.
+async fn thread_for_hearing(state: &AppState, owner: String, place: Option<ThreadPlace>) -> String {
+    let Some(place) = place else {
+        return String::new();
+    };
+    let state = state.clone();
+    tokio::task::spawn_blocking(move || {
+        KnownSecrets::of(&state.vault, &owner)
+            .map(|secrets| voice_fix::thread_material(&state.store, &place, &secrets))
+    })
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .unwrap_or_default()
+}
+
+/// The answer of a chat model that hears as a person gets it: a text without a word is silence, and
+/// fixed words stay only when they are still the heard ones (VI-R210).
+async fn only_your_words(heard: Heard, nonce: &str) -> Heard {
+    if !voice_fix::has_a_word(&heard.text) {
+        return Heard {
+            text: String::new(),
+            fixed: None,
+            ..heard
+        };
+    }
+    // The check is slow on a text longer than a person may have fixed.
+    let checkable = heard.text.chars().count() <= voice_fix::MAX_TEXT_CHARS;
+    let fixed = match heard.fixed {
+        Some(fixed) if checkable && !fixed.contains(nonce) => {
+            let said = heard.text.clone();
+            let check = move || voice_fix::still_your_words(&said, &fixed).then_some(fixed);
+            tokio::task::spawn_blocking(check).await.unwrap_or(None)
+        }
+        _ => None,
+    };
+    Heard { fixed, ..heard }
 }
 
 /// What a fix came to. None of these is an error for the person (VI-R205).

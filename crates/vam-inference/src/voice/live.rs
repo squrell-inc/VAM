@@ -356,6 +356,8 @@ async fn mock(pipe: DuplexStream, model: String) {
                 "mock-voice-slow" => {}
                 "mock-voice-silent" => parts.push(json!({ "type": "finish", "text": "" })),
                 _ => {
+                    // The last words take a moment, so an app sees the uncertain ones before.
+                    tokio::time::sleep(Duration::from_millis(300)).await;
                     parts
                         .push(json!({ "type": "transcript-final", "id": "1", "text": MOCK_WORDS }));
                     parts.push(json!({ "type": "finish", "text": MOCK_WORDS }));

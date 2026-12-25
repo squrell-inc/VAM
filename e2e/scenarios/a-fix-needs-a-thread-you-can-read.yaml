@@ -33,5 +33,4 @@ guards:
 mock:
   - when: { step: talk, stepStart: true }
     reply: { text: "Done." }
-status: pending
-expectFail: { class: product, step: then.3 }
+status: active

@@ -386,7 +386,8 @@ message NodeVoice {
   bool enabled = 1;
   // Record id of the model that hears; empty for none.
   string hear_model = 2;
-  // `recording`, or `live`: words while the person speaks.
+  // `recording`; `live`: words while the person speaks; or `chat`: a chat model that hears a
+  // recording and fixes the words too.
   string hear_as = 3;
   // Record id of the model that fixes the words; empty for no fixing.
   string fix_model = 4;
@@ -442,6 +443,8 @@ message VoiceTranscript {
   string text = 1;
   // Seconds of sound, rounded up.
   int32 seconds = 2;
+  // The same words corrected, only from a chat model that hears.
+  optional string fixed = 3;
 }
 
 message HealthResponse {
