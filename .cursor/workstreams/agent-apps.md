@@ -133,9 +133,9 @@ Squrell App only; spec `4-fix-this.md` in the Squrell-App repository, `verified`
 - [x] `DS-9.4` the host's side: `use_app/ask.rs`, the card, the tables of a reading, the log (UA-R80 to UA-R85, UA-R91 to UA-R96)
 - [x] `DS-9.5` the tool's text, `apps.md`, `runtime/tools.md` (UA-R98)
 - [x] `DS-9.6` the bundle, the image, `vam node init` and `vam node check` (UA-R99)
-- [x] `DS-9.7` the notes in Squrell PA's guide, vam-marketplace #MPNUM
+- [x] `DS-9.7` the notes in Squrell PA's guide, vam-marketplace #43
 
-**Verified** 2026-12-25: VAM #PRNUM. The 5 new and 105 neighbouring scenarios pass as host processes; the unit tests of
+**Verified** 2026-12-25: VAM #544. The 5 new and 105 neighbouring scenarios pass as host processes; the unit tests of
 the parts touched and the release script tests pass; `vam-ask` and `vam-runtime` build as static programs. Not run: a
 microVM with a rebuilt image, an image build with Docker, `release-build.yml`, the full workspace tests, a real model.
 `apps.md` is 8,184 of 8,192 bytes. For the merge with `fix/tool-use`: `use_app`'s description is 775 characters, so

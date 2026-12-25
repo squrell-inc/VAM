@@ -201,4 +201,4 @@ None. HH-R50 adds a manifest field; no earlier requirement's text changes.
 
 | Date | Requirement | Class | Approved by | PR | Note |
 |---|---|---|---|---|---|
-| 2026-12-24 | HH-R50, HH-R51 | B | coordinator 2026-12-24 20:06Z | #PRNUM | The base manifest's `tools` gains `vamAsk`, and `vam node check` gains one optional row (UA-R99). From DS9, `agent-apps/6-ask-the-data.md`. |
+| 2026-12-24 | HH-R50, HH-R51 | B | coordinator 2026-12-24 20:06Z | #544 | The base manifest's `tools` gains `vamAsk`, and `vam node check` gains one optional row (UA-R99). From DS9, `agent-apps/6-ask-the-data.md`. |

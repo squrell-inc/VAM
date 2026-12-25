@@ -210,16 +210,16 @@ VAM `e2e/scenarios/` (process). The app is the small petty cash app of UA2, with
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
-| 2026-12-24 | UA-R19 (agent-apps) | B | coordinator 2026-12-24 20:05Z | #PRNUM | `use_app` also takes `query` (UA-R80; design section 4). Same row to add there. |
-| 2026-12-24 | UA-R22 (agent-apps) | B | coordinator 2026-12-24 20:05Z | #PRNUM | Reading an app also asks the machine for its tables (UA-R94 to UA-R96; design choice 2). The app's logic still does not run. Same row to add there. |
-| 2026-12-24 | UA-R25 (agent-apps) | B | coordinator 2026-12-24 20:05Z | #PRNUM | Where the rule is "ask", the card for a question shows the query (UA-R83). Same row to add there. |
-| 2026-12-24 | UA-R40 (agent-apps) | A | coordinator 2026-12-24 20:05Z | #PRNUM | The description may have 1,000 characters, not 700, and `apps.md` gets 400 more bytes (UA-R98). Same row to add there. |
-| 2026-12-24 | AP-R1 (page-apps) | B | coordinator 2026-12-24 20:05Z | #PRNUM | A publish also checks `database` in `page.json` (UA-R97; design section 3). An app that already has a key with that name for something else must rename it to publish again. Same row to add there. |
-| 2026-12-24 | AP-R17 (page-apps) | A | coordinator 2026-12-24 20:05Z | #PRNUM | Questions and readings wait in the same line as presses and count among its 4 places (UA-R85, UA-R96). Same row to add there. |
-| 2026-12-24 | HH-R12, HH-R13, HH-R16 (harness-hardening) | B | coordinator 2026-12-24 20:06Z | #PRNUM | The bundle also ships `vam-ask`, `vam node init` hands it to the image build, and a new one rebuilds the image (UA-R99). A bundle without it does not stop the install; HH-R14 stays as it is. Same row to add there. |
-| 2026-12-24 | HH-R50, HH-R51 (harness-hardening) | B | coordinator 2026-12-24 20:06Z | #PRNUM | The base manifest's `tools` gains `vamAsk`, and `vam node check` gains one optional row (UA-R99). Same row to add there. |
-| 2026-12-25 | UA-R93 | A | build | #PRNUM | `vamd`'s log printed every tool call with its arguments and the start of every tool answer. For `use_app` it now leaves out the query and the answer. As before, the log prints the agent's own final reply, which may repeat both. |
-| 2026-12-25 | UA-R99 | A | build | #PRNUM | `vam-ask` is 1,700,416 bytes. `package.sh` refuses to pack a node bundle without `--ask`, so a release can't leave it out by mistake; `vam node init` still takes a bundle without it. The row of `vam node check` is `app questions`. |
+| 2026-12-24 | UA-R19 (agent-apps) | B | coordinator 2026-12-24 20:05Z | #544 | `use_app` also takes `query` (UA-R80; design section 4). Same row to add there. |
+| 2026-12-24 | UA-R22 (agent-apps) | B | coordinator 2026-12-24 20:05Z | #544 | Reading an app also asks the machine for its tables (UA-R94 to UA-R96; design choice 2). The app's logic still does not run. Same row to add there. |
+| 2026-12-24 | UA-R25 (agent-apps) | B | coordinator 2026-12-24 20:05Z | #544 | Where the rule is "ask", the card for a question shows the query (UA-R83). Same row to add there. |
+| 2026-12-24 | UA-R40 (agent-apps) | A | coordinator 2026-12-24 20:05Z | #544 | The description may have 1,000 characters, not 700, and `apps.md` gets 400 more bytes (UA-R98). Same row to add there. |
+| 2026-12-24 | AP-R1 (page-apps) | B | coordinator 2026-12-24 20:05Z | #544 | A publish also checks `database` in `page.json` (UA-R97; design section 3). An app that already has a key with that name for something else must rename it to publish again. Same row to add there. |
+| 2026-12-24 | AP-R17 (page-apps) | A | coordinator 2026-12-24 20:05Z | #544 | Questions and readings wait in the same line as presses and count among its 4 places (UA-R85, UA-R96). Same row to add there. |
+| 2026-12-24 | HH-R12, HH-R13, HH-R16 (harness-hardening) | B | coordinator 2026-12-24 20:06Z | #544 | The bundle also ships `vam-ask`, `vam node init` hands it to the image build, and a new one rebuilds the image (UA-R99). A bundle without it does not stop the install; HH-R14 stays as it is. Same row to add there. |
+| 2026-12-24 | HH-R50, HH-R51 (harness-hardening) | B | coordinator 2026-12-24 20:06Z | #544 | The base manifest's `tools` gains `vamAsk`, and `vam node check` gains one optional row (UA-R99). Same row to add there. |
+| 2026-12-25 | UA-R93 | A | build | #544 | `vamd`'s log printed every tool call with its arguments and the start of every tool answer. For `use_app` it now leaves out the query and the answer. As before, the log prints the agent's own final reply, which may repeat both. |
+| 2026-12-25 | UA-R99 | A | build | #544 | `vam-ask` is 1,700,416 bytes. `package.sh` refuses to pack a node bundle without `--ask`, so a release can't leave it out by mistake; `vam node init` still takes a bundle without it. The row of `vam node check` is `app questions`. |
 
 ## Questions to the owner
 
