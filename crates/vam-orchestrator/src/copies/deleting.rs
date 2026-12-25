@@ -535,7 +535,13 @@ impl Round<'_> {
             match done {
                 Err(Fail::Stop(stop)) => return Err(stop),
                 // An old file nobody asked to delete. No change waits for it.
-                Err(Fail::Own(Code::CantDelete)) if !row.leaving => {}
+                Err(Fail::Own(Code::CantDelete)) if !row.leaving => {
+                    let page = row.page_id.as_str();
+                    tracing::warn!(
+                        page,
+                        "copies: the storage doesn't delete an old file of an app"
+                    );
+                }
                 Err(Fail::Own(code)) if row.removal.is_none() => {
                     self.note_try(name, &row.page_id, Err(Fail::Own(code)))?;
                 }
