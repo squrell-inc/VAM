@@ -40,6 +40,9 @@ vam-spec.workspace = true
 # Opens the copies of app data with the recovery key alone (`copies_read`).
 vam-storage.workspace = true
 
+# The pseudo terminal that a restore is typed into (`terminal`).
+libc = "0.2"
+
 [dev-dependencies]
 axum = "0.8"
 tempfile = "3.8"

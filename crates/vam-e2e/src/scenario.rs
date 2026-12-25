@@ -243,6 +243,13 @@ pub enum Step {
     /// `copies-storage: { answers | another-machine | taken-over }`: what the pretend storage does,
     /// or what another machine writes there.
     CopiesStorage(crate::engine::copies::CopiesStorage),
+    /// `empty-machine: { admin }`: an empty data folder beside the node's own, for a `restore`.
+    EmptyMachine(crate::engine::restoring::EmptyMachine),
+    /// `restore: { key, on, check, answers, exit, contains, absent }`: `vamd --restore`, typed into a
+    /// terminal.
+    Restore(crate::engine::restoring::Restore),
+    /// `use-machine: { which }`: later steps talk to the restored machine, or to the first again.
+    UseMachine(crate::engine::restoring::UseMachine),
     /// `suspend-dir-empty: {}`: the node's drive9 `suspend/` holds no folder (waits up to 20 s).
     SuspendDirEmpty(crate::engine::effects::SuspendDirEmpty),
     /// `wait-suspended: {}`: waits (up to 90 s) until a snapshot folder under the node's drive9
@@ -634,6 +641,9 @@ impl<'de> Deserialize<'de> for Step {
             "copies-key" => Step::CopiesKey(val(v)?),
             "copies-settings" => Step::CopiesSettings(val(v)?),
             "copies-storage" => Step::CopiesStorage(val(v)?),
+            "empty-machine" => Step::EmptyMachine(val(v)?),
+            "restore" => Step::Restore(val(v)?),
+            "use-machine" => Step::UseMachine(val(v)?),
             "suspend-dir-empty" => Step::SuspendDirEmpty(val(v)?),
             "wait-suspended" => Step::WaitSuspended(val(v)?),
             "wait-pool" => Step::WaitPool(val(v)?),
@@ -1090,6 +1100,9 @@ pub struct Expect {
     pub connectors: Option<Box<crate::engine::connectors::ConnectorsExpect>>,
     /// `copies: { key, app, has, lacks, ... }`: what lies on the pretend storage.
     pub copies: Option<Box<crate::engine::copies::CopiesExpect>>,
+    /// `same-data: [ page ids ]`: both machines have the same histories, version by version.
+    #[serde(rename = "same-data")]
+    pub same_data: Option<Vec<String>>,
     /// `mock-requests: { piece, path, has, lacks, count }`: what a mock provider saw.
     #[serde(rename = "mock-requests")]
     pub mock_requests: Option<Box<crate::engine::connectors::MockRequestsExpect>>,
@@ -1140,6 +1153,7 @@ impl Expect {
             self.broker_state.is_some(),
             self.connectors.is_some(),
             self.copies.is_some(),
+            self.same_data.is_some(),
             self.mock_requests.is_some(),
             self.agent_stats.is_some(),
             self.release_diff.is_some(),

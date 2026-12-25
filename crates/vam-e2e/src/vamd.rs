@@ -27,12 +27,21 @@ pub trait Vamd {
     fn state_dir(&self) -> Option<PathBuf> {
         None
     }
+    /// A second vamd with the same environment and an empty data folder, not started yet.
+    fn beside(&self) -> Result<Box<dyn Vamd>, String> {
+        Err("this node can't have another one beside it".into())
+    }
+    /// The vamd binary with this node's environment, for a command that ends by itself.
+    fn one_shot(&self) -> Result<Command, String> {
+        Err("this node has no vamd of its own".into())
+    }
     /// Log files of guests, for `brief.md`.
     fn guest_logs(&self) -> Vec<PathBuf> {
         Vec::new()
     }
 }
 
+#[derive(Clone)]
 pub struct VamdConfig {
     pub bin: PathBuf,
     pub dir: PathBuf,
@@ -98,19 +107,14 @@ impl VamdProcess {
         self.cfg.dir.join("vamd.log")
     }
 
-    fn spawn(&mut self) -> Result<(), String> {
+    /// The binary with the node's folders, which it makes, and environment.
+    fn command(&self) -> Result<Command, String> {
         let d = &self.cfg.dir;
         let state = self.cfg.state();
         for sub in ["drive9", "spool", "snap"] {
             std::fs::create_dir_all(state.join(sub)).map_err(|e| e.to_string())?;
         }
         std::fs::create_dir_all(d.join("home")).map_err(|e| e.to_string())?;
-        let log = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(self.log_path())
-            .map_err(|e| e.to_string())?;
-        let err = log.try_clone().map_err(|e| e.to_string())?;
         let path = std::env::var("PATH").unwrap_or_default();
         let mut cmd = Command::new(&self.cfg.bin);
         cmd.env_clear()
@@ -147,10 +151,7 @@ impl VamdProcess {
             )
             // Run events carry a text preview of each reply (`outcomePreview`) only at this tier.
             .env("VAMD_TELEMETRY_CAPTURE", "redacted-full")
-            .env("RUST_LOG", "info")
-            .stdin(Stdio::null())
-            .stdout(Stdio::from(log))
-            .stderr(Stdio::from(err));
+            .env("RUST_LOG", "info");
         // The runner's scenarios may seed workspaces from the repo's examples; vamd has no
         // built-in examples path (IT-2.8).
         if let Ok(cwd) = std::env::current_dir() {
@@ -162,6 +163,20 @@ impl VamdProcess {
         for (k, v) in self.cfg.extra_env.iter().chain(self.overlay.iter()) {
             cmd.env(k, v);
         }
+        Ok(cmd)
+    }
+
+    fn spawn(&mut self) -> Result<(), String> {
+        let mut cmd = self.command()?;
+        let log = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.log_path())
+            .map_err(|e| e.to_string())?;
+        let err = log.try_clone().map_err(|e| e.to_string())?;
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::from(log))
+            .stderr(Stdio::from(err));
         let child = cmd
             .spawn()
             .map_err(|e| format!("spawn {}: {e}", self.cfg.bin.display()))?;
@@ -215,6 +230,24 @@ impl Vamd for VamdProcess {
 
     fn state_dir(&self) -> Option<PathBuf> {
         Some(self.cfg.state())
+    }
+
+    fn beside(&self) -> Result<Box<dyn Vamd>, String> {
+        let mut cfg = self.cfg.clone();
+        cfg.dir = self.cfg.dir.join("another-machine");
+        cfg.state_dir = None;
+        match std::fs::remove_dir_all(&cfg.dir) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
+            _ => {}
+        }
+        std::fs::create_dir_all(&cfg.dir).map_err(|e| e.to_string())?;
+        let mut other = VamdProcess::new(cfg).map_err(|e| e.to_string())?;
+        other.overlay = self.overlay.clone();
+        Ok(Box::new(other))
+    }
+
+    fn one_shot(&self) -> Result<Command, String> {
+        self.command()
     }
 
     fn alive(&mut self) -> bool {

@@ -982,6 +982,8 @@ fn check_scenario(
             | Step::KillGuest(_)
             | Step::RemoveSnapshot(_)
             | Step::DamageAppData(_)
+            | Step::EmptyMachine(_)
+            | Step::UseMachine(_)
             | Step::CleanUpAfter(_)
             | Step::SuspendDirEmpty(_)
             | Step::WaitSuspended(_)
@@ -1004,18 +1006,20 @@ fn check_scenario(
                     refer_copies_key(errors, p, &pos, &copies_keys, key);
                 }
             }
+            Step::Restore(r) => refer_copies_key(errors, p, &pos, &copies_keys, &r.key),
             Step::CopiesStorage(c) => {
                 let named = [
                     c.answers.is_some(),
                     c.another_machine.is_some(),
                     c.taken_over,
+                    c.damage.is_some(),
                 ];
                 if named.iter().filter(|n| **n).count() != 1 {
                     errors.push(CheckError::new(
                         p,
                         "copies-storage",
                         format!(
-                            "{pos}: one of `answers`, `another-machine` and `taken-over: true`"
+                            "{pos}: one of `answers`, `another-machine`, `damage` and `taken-over: true`"
                         ),
                     ));
                 }
