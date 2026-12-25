@@ -985,6 +985,7 @@ fn decision_word(value: i32) -> &'static str {
         Ok(PermissionDecision::Allow) => "allow",
         Ok(PermissionDecision::Ask) => "ask",
         Ok(PermissionDecision::Deny) => "deny",
+        Ok(PermissionDecision::AskEveryTime) => "askEveryTime",
         _ => "unspecified",
     }
 }

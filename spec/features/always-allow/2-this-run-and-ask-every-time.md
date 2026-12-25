@@ -193,7 +193,7 @@ Status: pending
 wins, and a deny from a skill, connection or organisation still wins over it.
 Proves: unit tests `exact_rule_beats_a_skill_wide_ask_every_time`, `ask_every_time_beats_the_default`, `a_source_deny_beats_ask_every_time`, `cedar_sees_ask_for_ask_every_time`
 Contract: the Cedar policy and its inputs do not change. It sees `ask`
-Status: pending
+Status: met
 
 **AA-R216** WHEN an ask-every-time tool is called, in a draft or a released run, THE SYSTEM SHALL show
 a once only card with the reason, and not use any saved choice, this-run choice or earlier "Allow
@@ -208,14 +208,14 @@ Status: pending
 with the arguments as approved or as changed on the card, so that the same call made again gets a new
 card, also when both calls came in one turn.
 Proves: an-ask-every-time-tool-asks-for-each-call; unit tests `ask_every_time_pass_is_used_by_one_call`, `two_identical_calls_get_two_cards`, `amended_call_uses_the_pass_once`
-Status: pending
+Status: met
 
 **AA-R218** WHEN an approved call of an ask-every-time tool has not run yet THE SYSTEM SHALL keep its
 approval through a pause or a restart; once the call has started, a failure or an interruption does not
 give the approval back, and a denied call leaves none, so the next try asks.
 Proves: an-ask-every-time-tool-asks-for-each-call (node restart while the card waits); unit tests `unused_pass_survives_a_new_session`, `failed_call_does_not_return_its_pass`, `denied_call_leaves_no_pass`
 Contract: a call that VAM already recorded as sent is replayed from the record, as today, with no card
-Status: pending
+Status: met
 
 **AA-R219** WHEN a tool that has its own confirmation or its own check of the agent's rule is marked
 `askEveryTime` THE SYSTEM SHALL treat it as it treats `ask` today, so it is not lost and never asks
@@ -224,7 +224,7 @@ Proves: unit tests `opt_in_tools_treat_ask_every_time_as_ask`, `ask_person_with_
 Contract: covers `ask_person`, the reply and decline tools, hand-offs, background starts, publishing a
 page and `notifications_list` (not offered under `ask` today, and so not here). Page buttons ask every time
 already and do not change
-Status: pending
+Status: met
 
 **AA-R220** WHEN a person reads the effective permissions of an ask-every-time tool, or asks why it
 asks, THE SYSTEM SHALL answer `ask` with the reason beside it, and keep the row open to edit.
@@ -318,6 +318,9 @@ Known limits:
 - On tools that are only `ask`, the exact same call can still run again in that run after "Allow once",
   as today.
 - If an approved call fails, trying it again needs a new answer.
+- A saved "Always deny" does not refuse an ask-every-time tool: no saved choice answers it (AA-R216), so it shows a card.
+- A fixed playbook step (`run_step`) cannot run a tool that asks every time: the step ends with an error and no card.
+  A tool that is only `ask` has the same limit today, unless that exact call was allowed once before in the session.
 
 ## Spec changes
 

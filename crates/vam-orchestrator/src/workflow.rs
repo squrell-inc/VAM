@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
-use vam_security::{ReplayStore, SecurityError};
+use vam_security::{ReplayStore, ScopeRule, SecurityError};
 use vam_spec::v1::{
     ArtifactRef, EvaluationResult, ExecutionLease, OutcomeTerminal, PlaybookGuard, PlaybookSpec,
     PlaybookStep, ResourceId, StepKind, StepMode, TaskOutcome, TaskOutcomeState,
@@ -1061,7 +1061,7 @@ impl SqliteWorkflowStore {
         let transaction = connection.unchecked_transaction()?;
         // The target is read from the session's own row now and stored with the
         // approval. It is never recomputed from the live connection or agent.
-        let mut stamp = session_target_stamp(&transaction, session_id, tool_name)?;
+        let (mut stamp, every_time) = session_target_stamp(&transaction, session_id, tool_name)?;
         if custom.is_some() {
             stamp.always_offered = false;
             stamp.locked_reason = if let Some(reason) = custom.and_then(|c| c.locked_reason.clone())
@@ -1079,7 +1079,17 @@ impl SqliteWorkflowStore {
         // ask in the owner's own words, and otherwise says why it asks every time. A released
         // card keeps its text when there is no more to say than that.
         let kind = crate::choice_use::run_kind(stamp.always_offered, &stamp.locked_reason);
-        if let Some(kind) = kind {
+        if custom.is_none() && every_time {
+            // Once only: no "Always" and no "This run".
+            stamp.always_offered = false;
+            stamp.locked_reason = crate::choice_use::every_time_reason(
+                ask,
+                &key.step_id,
+                &whose,
+                &stamp.locked_reason,
+            )
+            .to_string();
+        } else if let Some(kind) = kind {
             if !stamp.target.is_empty()
                 && crate::choice_use::offers_always(ask, &key.step_id, &whose, homeless)
             {
@@ -5461,22 +5471,24 @@ fn session_target_stamp(
     transaction: &Transaction<'_>,
     session_id: &str,
     tool_name: &str,
-) -> Result<crate::session_targets::ApprovalStamp, OrchestratorError> {
+) -> Result<(crate::session_targets::ApprovalStamp, bool), OrchestratorError> {
     let stamp = transaction
         .query_row(
-            "SELECT target, always_offered, locked_reason FROM session_tool_targets
+            "SELECT target, always_offered, locked_reason, agent_rule FROM session_tool_targets
              WHERE session_id = ?1 AND tool_name = ?2",
             params![session_id, tool_name],
             |row| {
-                Ok(crate::session_targets::ApprovalStamp {
+                let stamp = crate::session_targets::ApprovalStamp {
                     target: row.get(0)?,
                     always_offered: row.get::<_, i64>(1)? != 0,
                     locked_reason: row.get(2)?,
-                })
+                };
+                let rule: String = row.get(3)?;
+                Ok((stamp, rule == ScopeRule::AskEveryTime.as_str()))
             },
         )
         .optional()?;
-    Ok(stamp.unwrap_or_else(crate::session_targets::ApprovalStamp::legacy))
+    Ok(stamp.unwrap_or_else(|| (crate::session_targets::ApprovalStamp::legacy(), false)))
 }
 
 fn map_stored_approval_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredApproval> {
@@ -6193,7 +6205,6 @@ mod tests {
     #[test]
     fn approval_carries_the_target_stamped_at_suspend_time() {
         use crate::session_targets::{SessionToolTarget, SourceKind};
-        use vam_security::ScopeRule;
 
         let store = SqliteWorkflowStore::in_memory().expect("store should initialize");
         let run_id = resource("run", "run-1");
@@ -6278,7 +6289,6 @@ mod tests {
         use crate::outside_action_confirm::OUTSIDE_ACTION_STEP;
         use crate::session_targets::{SessionToolTarget, SourceKind, RELEASED_LOCKED_REASON};
         use crate::whose_words::testing::Chat;
-        use vam_security::ScopeRule;
 
         // The `lockedReason` of a card opened by a session whose run started from `source`.
         let card = |source: Option<&str>,

@@ -418,6 +418,7 @@ fn decision_sentence(target: &str, before: &str, after: &str) -> String {
         "allow" => format!("Now allowed without asking: `{target}` (was: {before})"),
         "deny" => format!("Now denied: `{target}`"),
         "ask" => format!("Now asks: `{target}` (was: {before})"),
+        "askEveryTime" => format!("Now asks every time: `{target}` (was: {before})"),
         _ => format!("Now decided by side effect: `{target}` (was: {before})"),
     }
 }
@@ -504,6 +505,7 @@ fn decision_label(decision: PermissionDecision) -> &'static str {
     match decision {
         PermissionDecision::Allow => "allow",
         PermissionDecision::Ask => "ask",
+        PermissionDecision::AskEveryTime => "askEveryTime",
         PermissionDecision::Deny => "deny",
         PermissionDecision::Unspecified => "allow",
     }

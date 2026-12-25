@@ -431,14 +431,17 @@ impl Strictness {
     pub const BY_SIDE_EFFECT: Self = Self(2);
     /// Stricter than `bySideEffect` and `allow`.
     pub const ASK: Self = Self(3);
+    /// Decisions only. Stricter than `ask`.
+    pub const ASK_EVERY_TIME: Self = Self(4);
     /// Strictest.
-    pub const DENY: Self = Self(4);
+    pub const DENY: Self = Self(5);
 }
 
-/// `deny > ask > allow`. Unspecified has no rank.
+/// `deny > askEveryTime > ask > allow`. Unspecified has no rank.
 pub fn decision_strictness(decision: PermissionDecision) -> Option<Strictness> {
     match decision {
         PermissionDecision::Deny => Some(Strictness::DENY),
+        PermissionDecision::AskEveryTime => Some(Strictness::ASK_EVERY_TIME),
         PermissionDecision::Ask => Some(Strictness::ASK),
         PermissionDecision::Allow => Some(Strictness::ALLOW),
         PermissionDecision::Unspecified => None,
@@ -570,14 +573,19 @@ fn validate_decision(
             format!("host rules are allow or deny; decision 'ask' is not valid for '{target}'"),
             "host_decision",
         ),
-        (RuleList::Tools, Ok(PermissionDecision::Unspecified) | Err(_)) => errors.push(
+        // Not open to authors yet.
+        (
+            RuleList::Tools,
+            Ok(PermissionDecision::AskEveryTime | PermissionDecision::Unspecified) | Err(_),
+        ) => errors.push(
             path,
             "tool rule decision must be allow, ask, or deny",
             "decision",
         ),
-        (RuleList::Internet, Ok(PermissionDecision::Unspecified) | Err(_)) => {
-            errors.push(path, "host rule decision must be allow or deny", "decision")
-        }
+        (
+            RuleList::Internet,
+            Ok(PermissionDecision::AskEveryTime | PermissionDecision::Unspecified) | Err(_),
+        ) => errors.push(path, "host rule decision must be allow or deny", "decision"),
     }
 }
 
@@ -1319,6 +1327,39 @@ mod tests {
         assert!(!match_host("*.example.com", "fake-example.com"));
         assert!(match_host("example.com", "example.com"));
         assert!(match_host("Example.COM", "example.com"));
+    }
+
+    #[test]
+    fn ask_every_time_is_still_refused_on_save() {
+        // The only permission word in the JSON, so the short spelling must be expanded for it.
+        let permissions: AgentPermissions = json_to_proto(
+            "vam.v1.AgentPermissions",
+            r#"{"tools":{"rules":[{"target":"builtin:run","decision":"askEveryTime"}]},
+                "internet":{"rules":[{"target":"api.github.com","decision":"askEveryTime"}]}}"#,
+        )
+        .expect("decodes");
+        let tool = &permissions.tools.as_ref().expect("tools").rules[0];
+        assert_eq!(tool.decision, PermissionDecision::AskEveryTime as i32);
+        assert_eq!(tool.decision, 4);
+        let json = proto_to_json("vam.v1.AgentPermissions", &permissions).expect("encodes");
+        assert!(json.contains("\"askEveryTime\""), "{json}");
+        let err = validate_agent_permissions(&permissions).unwrap_err();
+        let paths: Vec<_> = err
+            .field_violations
+            .iter()
+            .map(|violation| violation.field_path.as_str())
+            .collect();
+        assert_eq!(
+            paths,
+            [
+                "permissions.tools.rules[0].decision",
+                "permissions.internet.rules[0].decision"
+            ]
+        );
+        let ask = decision_strictness(PermissionDecision::Ask).unwrap();
+        let every = decision_strictness(PermissionDecision::AskEveryTime).unwrap();
+        let deny = decision_strictness(PermissionDecision::Deny).unwrap();
+        assert!(ask < every && every < deny);
     }
 
     #[test]

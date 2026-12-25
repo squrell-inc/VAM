@@ -288,16 +288,18 @@ fn permission_decision(rule: ScopeRule) -> PermissionDecision {
     match rule {
         ScopeRule::Allow => PermissionDecision::Allow,
         ScopeRule::Ask => PermissionDecision::Ask,
+        ScopeRule::AskEveryTime => PermissionDecision::AskEveryTime,
         ScopeRule::Deny | ScopeRule::None => PermissionDecision::Deny,
     }
 }
 
-/// Two names that land on one target: deny wins, then ask, then allow.
+/// Two names that land on one target: deny wins, then askEveryTime, ask, allow.
 /// Monitored tools have already turned an allow into ask.
 fn stricter_rule(left: ScopeRule, right: ScopeRule) -> ScopeRule {
     fn rank(rule: ScopeRule) -> u8 {
         match rule {
-            ScopeRule::Deny => 3,
+            ScopeRule::Deny => 4,
+            ScopeRule::AskEveryTime => 3,
             ScopeRule::Ask => 2,
             ScopeRule::Allow => 1,
             ScopeRule::None => 0,

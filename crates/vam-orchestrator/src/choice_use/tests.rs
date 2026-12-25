@@ -1283,8 +1283,8 @@ fn a_connections_demand_is_once_only() {
     assert!(reason.contains("atlassian"), "{reason}");
 }
 
-#[test]
-fn a_background_start_is_once_only() {
+/// A world in which a person asked for the run, so the host shows a background job's card.
+pub(crate) fn background_world() -> World {
     let target = format!("builtin:{}", crate::background::TOOL);
     let store = setup(Some(permissions(&[(&target, AskRule)])), release_ver());
     screen_in_own_chat(&store);
@@ -1299,7 +1299,6 @@ fn a_background_start_is_once_only() {
         ctx: context(&store),
         store: Arc::new(store),
     };
-    save(&w, &target, "allow");
     // The host shows the card only where a job may start: a run a person started.
     let person = crate::inbox::QueuedCaller {
         key_id: String::new(),
@@ -1321,13 +1320,24 @@ fn a_background_start_is_once_only() {
         "UPDATE run_requests SET caller_json = ?2 WHERE run_id = ?1",
         params![RUN, serde_json::to_string(&person).unwrap()],
     );
+    w
+}
+
+pub(crate) fn start_job(w: &World) -> ToolIntentResponse {
     let args = serde_json::json!({ "title": "Look it up", "message": "Find the answer." });
     let mut start = request(lease(), crate::background::TOOL, args);
     start.script_digest = Some(Digest {
         algorithm: 1,
         hex_hash: crate::background::catalog_entry().digest,
     });
-    let asked = assert_asks(&send(&w, start));
+    send(w, start)
+}
+
+#[test]
+fn a_background_start_is_once_only() {
+    let w = background_world();
+    save(&w, &format!("builtin:{}", crate::background::TOOL), "allow");
+    let asked = assert_asks(&start_job(&w));
     assert_eq!(card_reason(&w, &asked), crate::background::LOCKED_REASON);
 }
 
@@ -1751,4 +1761,350 @@ fn a_draft_card_with_no_other_reason_still_says_why() {
         .register_hitl_suspend(&key, SESSION, &request, "write_file", "{}", "abc123", None)
         .expect("register");
     assert_eq!(card_reason(&w, &request.urn), DRAFT_ONCE_ONLY_REASON);
+}
+
+const EVERY: &str = EVERY_TIME_LOCKED_REASON;
+
+/// The session row of `tool` says `askEveryTime`. No author can save the value yet, so the row
+/// is written here.
+pub(crate) fn every_time(w: &World, tool: &str) {
+    sql(
+        w,
+        "UPDATE session_tool_targets SET agent_rule = 'askEveryTime' WHERE tool_name = ?1",
+        [tool],
+    );
+}
+
+/// [`asking`], with `write_file` asking every time.
+fn asking_every_time() -> World {
+    let w = asking();
+    every_time(&w, "write_file");
+    w
+}
+
+fn write_content(w: &World, content: &str) -> ToolIntentResponse {
+    let args = serde_json::json!({ "path": FILE_A, "content": content });
+    send(w, request(lease(), "write_file", args))
+}
+
+fn decide(
+    w: &World,
+    request_id: &str,
+    decision: &str,
+    reason: Option<&str>,
+    amended: Option<&str>,
+) {
+    let n = count(w, "SELECT total_changes()");
+    w.store
+        .decide_approval(
+            &ResourceId {
+                urn: request_id.to_string(),
+            },
+            &ResourceId {
+                urn: format!("urn:vam:token:local.vam.dev/acme/t{n}"),
+            },
+            decision,
+            "reviewer",
+            LOCAL_USER_ID,
+            reason,
+            amended,
+            None,
+            None,
+        )
+        .expect("decide");
+}
+
+/// The connection's `ask_tools` names the MCP tool, so the row carries its label.
+fn connection_demands(w: World) -> World {
+    let catalog = w.store.get_tool_catalog(SESSION).expect("catalog");
+    let planned = [crate::session_targets::PlannedMcpTool {
+        connection_id: "atlassian".to_string(),
+        server_url: "https://mcp.atlassian.com/".to_string(),
+        vendor_tool: "create_issue".to_string(),
+        guest_name: MCP_TOOL.to_string(),
+        side_effect: 3,
+        ask: true,
+    }];
+    crate::session_targets::assemble_session_targets(&w.store, SESSION, &catalog, &planned)
+        .expect("assemble");
+    World {
+        ctx: context(&w.store),
+        store: w.store,
+    }
+}
+
+#[test]
+fn ask_every_time_reason_order() {
+    let w = asking_every_time();
+    let asked = assert_asks(&write(&w, FILE_A));
+    assert_eq!(card_reason(&w, &asked), EVERY);
+
+    let w = asking_every_time();
+    flag(&w);
+    let asked = assert_asks(&write(&w, FILE_A));
+    assert_eq!(card_reason(&w, &asked), SUSPICIOUS);
+
+    for (flagged, reason) in [(false, ATTACHED_POLICY_LOCKED_REASON), (true, SUSPICIOUS)] {
+        let w = asking_every_time();
+        let w = World {
+            ctx: context_with(&w.store, &attached("ask")),
+            store: w.store,
+        };
+        if flagged {
+            flag(&w);
+        }
+        let asked = assert_asks(&write(&w, FILE_A));
+        assert_eq!(card_reason(&w, &asked), reason);
+    }
+
+    for flagged in [false, true] {
+        let w = connection_demands(world(&[("mcp:mcp.atlassian.com/create_issue", AskRule)]));
+        every_time(&w, MCP_TOOL);
+        if flagged {
+            flag(&w);
+        }
+        let asked = assert_asks(&create_issue(&w, "call-1"));
+        let reason = card_reason(&w, &asked);
+        if flagged {
+            assert_eq!(reason, SUSPICIOUS);
+        } else {
+            assert!(reason.contains("atlassian"), "{reason}");
+        }
+    }
+
+    let w = draft_world(&[(WRITE, AskRule)]);
+    every_time(&w, "write_file");
+    let asked = assert_asks(&write(&w, FILE_A));
+    assert_eq!(card_reason(&w, &asked), EVERY);
+
+    // Calls judged on their own say so first.
+    let w = asking_every_time();
+    let mut button = lease();
+    button.step_id = OUTSIDE_ACTION_STEP.to_string();
+    w.store.issue_lease(&button).expect("lease");
+    let args = serde_json::json!({ "path": FILE_A, "content": "x" });
+    let asked = assert_asks(&send(&w, request(button, "write_file", args)));
+    assert_eq!(card_reason(&w, &asked), PAGE_BUTTON_LOCKED_REASON);
+
+    // Another kind of ask keeps the old order: the attached policy before whose words.
+    let w = asking();
+    let w = World {
+        ctx: context_with(&w.store, &attached("ask")),
+        store: w.store,
+    };
+    flag(&w);
+    let asked = assert_asks(&write(&w, FILE_A));
+    assert_eq!(card_reason(&w, &asked), ATTACHED_POLICY_LOCKED_REASON);
+}
+
+#[test]
+fn a_row_that_cannot_be_read_asks_every_time() {
+    let w = asking();
+    assert!(!super::every_time(&w.store, SESSION, "write_file"));
+    assert!(!super::every_time(&w.store, SESSION, "no_such_tool"));
+    every_time(&w, "write_file");
+    assert!(super::every_time(&w.store, SESSION, "write_file"));
+    sql(&w, "ALTER TABLE session_tool_targets RENAME TO gone", []);
+    assert!(super::every_time(&w.store, SESSION, "write_file"));
+}
+
+#[test]
+fn ask_every_time_ignores_choices() {
+    let w = asking_every_time();
+    save(&w, WRITE, "allow");
+    save_run(&w, WRITE);
+    let asked = card(&w, &write(&w, FILE_A));
+    assert_eq!(card_reason(&w, &asked), EVERY);
+
+    // A saved deny is not used either: the person is asked, and an approve runs the call once.
+    save(&w, WRITE, "deny");
+    let asked = card(&w, &write(&w, FILE_A));
+    assert_eq!(card_reason(&w, &asked), EVERY);
+    approve(&w, &asked);
+    assert_eq!(grants(&w), vec![Some(String::new())]);
+    assert_runs(&write(&w, FILE_A));
+    assert_asks(&write(&w, FILE_A));
+    assert_eq!(
+        count(&w, "SELECT COUNT(*) FROM tool_choices"),
+        2,
+        "the saved and this-run rows stay"
+    );
+}
+
+#[test]
+fn ask_every_time_ignores_an_earlier_session_grant() {
+    let w = allowed_once_earlier();
+    every_time(&w, "write_file");
+    let asked = card(&w, &write(&w, FILE_A));
+
+    // A session grant of another call, as an older node would leave it.
+    let other = serde_json::json!({ "path": FILE_B, "content": "x" });
+    let digest =
+        vam_spec::canonical_args_digest(request(lease(), "write_file", other).arguments.as_ref())
+            .expect("digest");
+    sql(
+        &w,
+        "INSERT INTO hitl_grants (session_id, tool_name, args_digest) \
+         VALUES (?1, 'write_file', ?2)",
+        params![SESSION, digest],
+    );
+    assert_asks(&write(&w, FILE_B));
+
+    // Allow once turns the old grant of the same call into a pass.
+    run_again(&w);
+    approve(&w, &asked);
+    assert!(grants(&w).contains(&Some(String::new())));
+    assert_runs(&write(&w, FILE_A));
+    assert_asks(&write(&w, FILE_A));
+}
+
+#[test]
+fn ask_every_time_pass_is_used_by_one_call() {
+    use crate::security::permissions_mode_tests::{catalog, mcp_plan};
+    let w = asking();
+    // The rows a session start makes of the agent's own rule.
+    let session =
+        crate::policy_legacy::load_session_agent(&w.store, SESSION, Some(AGENT)).expect("session");
+    let provenance = crate::security::run_provenance(&w.store, SESSION, &session);
+    let every = permissions(&[(WRITE, PermissionDecision::AskEveryTime)]);
+    let (targets, _) = crate::session_targets::targets_for_agent(
+        Some(&every),
+        &provenance,
+        &catalog(),
+        &mcp_plan(),
+    );
+    w.store
+        .record_session_tool_targets(SESSION, &targets)
+        .expect("rows");
+    assert_eq!(write_row(&w).agent_rule, ScopeRule::AskEveryTime);
+    let w = World {
+        ctx: context(&w.store),
+        store: w.store,
+    };
+
+    let asked = card(&w, &write(&w, FILE_A));
+    assert_eq!(card_reason(&w, &asked), EVERY);
+    approve(&w, &asked);
+    assert_eq!(grants(&w), vec![Some(String::new())]);
+    assert_runs(&write(&w, FILE_A));
+    assert_eq!(last_record(&w), recorded("allowed", "cedar_rule", true));
+    assert_eq!(grants(&w), Vec::<Option<String>>::new());
+    assert_asks(&write(&w, FILE_A));
+}
+
+#[test]
+fn two_identical_calls_get_two_cards() {
+    let w = asking_every_time();
+    let first = card(&w, &write(&w, FILE_A));
+    let second = card(&w, &write(&w, FILE_A));
+    assert_ne!(first, second);
+    approve(&w, &first);
+    approve(&w, &second);
+    assert_eq!(grants(&w), vec![Some(String::new())], "one pass");
+    assert_runs(&write(&w, FILE_A));
+    assert_asks(&write(&w, FILE_A));
+}
+
+#[test]
+fn amended_call_uses_the_pass_once() {
+    let w = asking_every_time();
+    let asked = card(&w, &write(&w, FILE_A));
+    // Sorted keys, as the API writes amended arguments.
+    let amended = format!(r#"{{"content":"y","path":"{FILE_A}"}}"#);
+    decide(&w, &asked, "AMENDED", None, Some(&amended));
+    assert_eq!(grants(&w), vec![Some(String::new())]);
+    // The arguments as first asked are not what was approved.
+    card(&w, &write(&w, FILE_A));
+    assert_runs(&write_content(&w, "y"));
+    assert_asks(&write_content(&w, "y"));
+}
+
+#[test]
+fn unused_pass_survives_a_new_session() {
+    use crate::security::permissions_mode_tests::{context_of, mcp_plan};
+    const RESUMED: &str = "sess-resumed";
+    let w = asking_every_time();
+    let asked = card(&w, &write(&w, FILE_A));
+    approve(&w, &asked);
+
+    w.store
+        .create_session(RESUMED, None, "vm2", "ws", "storage-default")
+        .expect("session");
+    w.store.set_run_session_id(RUN, RESUMED).expect("run");
+    let catalog = w.store.get_tool_catalog(SESSION).expect("catalog");
+    w.store
+        .record_tool_catalog(RESUMED, &catalog)
+        .expect("catalog");
+    crate::session_targets::assemble_session_targets(&w.store, RESUMED, &catalog, &mcp_plan())
+        .expect("assemble");
+    every_time(&w, "write_file");
+    w.store
+        .copy_session_hitl_grants(SESSION, RESUMED)
+        .expect("copy");
+    assert_eq!(
+        text(&w, "SELECT MAX(session_id) FROM hitl_grants", []).as_deref(),
+        Some(RESUMED)
+    );
+    assert_eq!(grants(&w), vec![Some(String::new())], "moved, not copied");
+
+    let resumed = World {
+        ctx: context_of(&w.store, RESUMED),
+        store: w.store,
+    };
+    assert_runs(&write(&resumed, FILE_A));
+    assert_asks(&write(&resumed, FILE_A));
+}
+
+#[test]
+fn failed_call_does_not_return_its_pass() {
+    let w = world(&[("mcp:mcp.atlassian.com/create_issue", AskRule)]);
+    every_time(&w, MCP_TOOL);
+    let asked = card(&w, &create_issue(&w, "call-1"));
+    approve(&w, &asked);
+    // Authorized and never executed: the call failed.
+    assert_runs(&create_issue(&w, "call-1"));
+    assert_eq!(grants(&w), Vec::<Option<String>>::new());
+    assert_asks(&create_issue(&w, "call-2"));
+}
+
+#[test]
+fn denied_call_leaves_no_pass() {
+    let w = asking_every_time();
+    let asked = card(&w, &write(&w, FILE_A));
+    decide(&w, &asked, "REJECTED", Some("not now"), None);
+    assert_eq!(grants(&w), Vec::<Option<String>>::new());
+    assert_asks(&write(&w, FILE_A));
+}
+
+#[tokio::test]
+async fn run_step_uses_an_ask_every_time_pass_once() {
+    let w = bound_step();
+    every_time(&w, "run_step");
+    approve_both_cards(&w);
+    assert_eq!(grants(&w), vec![Some(String::new())], "one pass");
+
+    let first = step_intent(&w, resolved());
+    let second = step_intent(&w, resolved());
+    let third = step_intent(&w, resolved());
+    assert_runs(&second);
+    assert_runs(&third);
+    execute(&w, &first, resolved()).await.expect("runs");
+    assert_eq!(grants(&w), Vec::<Option<String>>::new());
+    step_again(&w);
+    let refused = execute(&w, &second, resolved()).await.unwrap_err();
+    assert!(refused.contains(NEEDS_APPROVAL), "{refused}");
+
+    // A session grant of the arguments, as an older approval would leave, counts for nothing
+    // where the step runs.
+    let digest = crate::playbook_flight::plan_bound_step(&w.store, SESSION, RUN, "send")
+        .expect("plan")
+        .grant_digest;
+    sql(
+        &w,
+        "INSERT INTO hitl_grants (session_id, tool_name, args_digest) VALUES (?1, 'run_step', ?2)",
+        params![SESSION, digest],
+    );
+    step_again(&w);
+    let refused = execute(&w, &third, resolved()).await.unwrap_err();
+    assert!(refused.contains(NEEDS_APPROVAL), "{refused}");
 }
