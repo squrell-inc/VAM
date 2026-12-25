@@ -106,6 +106,71 @@ pub fn run_cases(
     }
 }
 
+/// The finished cases of a stopped run, read from its case lines: what a resumed run keeps and
+/// does not run again. A fault case, and a real case that used no tokens (the model was never
+/// reached), is left out, so it runs again. `Err` when a line can't be read or is not from the
+/// same slice, model and scoring.
+pub fn resume_lines(
+    path: &Path,
+    slice: &SliceFile,
+    model: &str,
+    mock: bool,
+) -> Result<Vec<Value>, String> {
+    let at = path.display();
+    let text = std::fs::read_to_string(path).map_err(|e| format!("--resume {at}: {e}"))?;
+    let beside = path.with_file_name(crate::bench::RESULTS_FILE);
+    if let Ok(raw) = std::fs::read(&beside) {
+        let v: Value = serde_json::from_slice(&raw)
+            .map_err(|e| format!("--resume {}: {e}", beside.display()))?;
+        if v["sliceVersion"] != json!(slice.slice_version) {
+            return Err(format!(
+                "--resume {at}: the run used slice {}, not {}",
+                v["sliceVersion"], slice.slice_version
+            ));
+        }
+    }
+    let mut seen = HashSet::new();
+    let mut kept = Vec::new();
+    for (i, raw) in text.lines().enumerate() {
+        let n = i + 1;
+        let l: Value =
+            serde_json::from_str(raw).map_err(|e| format!("--resume {at} line {n}: {e}"))?;
+        let id = l["case"].as_str().unwrap_or_default();
+        if !slice.cases.iter().any(|c| c.id == id) {
+            return Err(format!(
+                "--resume {at} line {n}: `{id}` is not a case of this slice"
+            ));
+        }
+        if l["model"] != json!(model) {
+            return Err(format!(
+                "--resume {at} line {n}: the case ran on {}, not {model}",
+                l["model"]
+            ));
+        }
+        if !l["passAllCalls"].is_boolean() {
+            return Err(format!(
+                "--resume {at} line {n}: the case was scored the old way (no passAllCalls)"
+            ));
+        }
+        if !seen.insert(id.to_string()) {
+            return Err(format!("--resume {at} line {n}: `{id}` is there twice"));
+        }
+        let reached = mock || l["tokensIn"].as_i64().unwrap_or(0) > 0;
+        if l["failureClass"] == json!("agent") && reached {
+            kept.push(l);
+        }
+    }
+    Ok(kept)
+}
+
+/// The cost of kept case lines, in micro-USD.
+pub fn lines_micro(lines: &[Value]) -> i64 {
+    lines
+        .iter()
+        .map(|l| (l["usd"].as_f64().unwrap_or(0.0) * 1_000_000.0).round() as i64)
+        .sum()
+}
+
 // ---- the text a model sees ------------------------------------------------------------------
 
 /// A chat step's text is `e2e-step:t<n> <case text>`. The mock gets it with the script id after
@@ -598,6 +663,8 @@ pub struct ResultsHead {
     pub cases: Value,
     pub mock: bool,
     pub run_tag: String,
+    /// Cases kept from the run this one resumes.
+    pub resumed: usize,
 }
 
 pub fn results(
@@ -619,6 +686,9 @@ pub fn results(
         "runTag": head.run_tag,
         "rows": rows(lines),
     });
+    if head.resumed > 0 {
+        v["resumedCases"] = json!(head.resumed);
+    }
     if let Some(c) = cap {
         v["maxUsd"] = json!(c as f64 / 1_000_000.0);
         v["spendMicro"] = json!(spent_micro);
@@ -886,6 +956,16 @@ pub fn run_slice(o: RunOpts, so: SliceOpts) -> i32 {
             return EXIT_USAGE;
         }
     };
+    let kept = match &so.resume {
+        None => Vec::new(),
+        Some(p) => match resume_lines(p, &slice, &so.model, so.mock) {
+            Ok(l) => l,
+            Err(e) => {
+                fail_line(&e);
+                return EXIT_USAGE;
+            }
+        },
+    };
     if o.state_dir.is_some() {
         if let Err(e) = crate::bench::persistent_master_key(
             std::env::var("VAMD_SECRETS_MASTER_KEY").ok().as_deref(),
@@ -916,7 +996,15 @@ pub fn run_slice(o: RunOpts, so: SliceOpts) -> i32 {
         return EXIT_USAGE;
     }
     let out = std::fs::canonicalize(&out).unwrap_or(out);
-    let _ = std::fs::remove_file(out.join(CASES_FILE));
+    let cases_file = out.join(CASES_FILE);
+    if let Some(from) = &so.resume {
+        // The new run writes its own case lines: never over the ones it resumes.
+        if std::fs::canonicalize(from).ok() == std::fs::canonicalize(&cases_file).ok() {
+            fail_line("--resume names this run's own --out folder; give the new run another one");
+            return EXIT_USAGE;
+        }
+    }
+    let _ = std::fs::remove_file(&cases_file);
     let vamd_bin = crate::run_cmd::vamd_binary(&o.bin_dir);
     if !vamd_bin.is_file() {
         fail_line(&format!(
@@ -955,7 +1043,20 @@ pub fn run_slice(o: RunOpts, so: SliceOpts) -> i32 {
         let _ = std::fs::create_dir_all(&scripts);
         None
     };
-    let cases = run_cases(&slice.cases, so.cases, scripted.as_ref());
+    let mut cases = run_cases(&slice.cases, so.cases, scripted.as_ref());
+    // A kept case outside `--cases` is not part of this run.
+    let mut lines: Vec<Value> = kept
+        .into_iter()
+        .filter(|l| cases.iter().any(|c| l["case"] == json!(c.id)))
+        .collect();
+    cases.retain(|c| !lines.iter().any(|l| l["case"] == json!(c.id)));
+    let resumed = lines.len();
+    let kept_micro = lines_micro(&lines);
+    let kept_text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    if let Err(e) = std::fs::write(&cases_file, kept_text) {
+        fail_line(&format!("{}: {e}", cases_file.display()));
+        return EXIT_ERROR;
+    }
     if let Err(e) = bridge.start() {
         fail_line(&e);
         return EXIT_ERROR;
@@ -1064,20 +1165,25 @@ pub fn run_slice(o: RunOpts, so: SliceOpts) -> i32 {
         cases: so.cases.map_or(json!("all"), |n| json!(n)),
         mock: so.mock,
         run_tag: tag.clone(),
+        resumed,
     };
     println!(
-        "bfcl slice {} (bfcl-eval {}): {} case(s) on {}",
+        "bfcl slice {} (bfcl-eval {}): {} case(s) on {}{}",
         slice.slice_version,
         slice.bfcl_version,
         cases.len(),
-        so.model
+        so.model,
+        if resumed > 0 {
+            format!(", {resumed} kept from the resumed run")
+        } else {
+            String::new()
+        }
     );
     let mut cap = CaseCap {
         cap_micro: b.max_usd_micro,
         spent: 0,
     };
     let mut row = FaultRow::default();
-    let mut lines: Vec<Value> = Vec::new();
     let mut stopped: Option<&'static str> = None;
     let mut restart = false;
     let started = Instant::now();
@@ -1276,7 +1382,8 @@ pub fn run_slice(o: RunOpts, so: SliceOpts) -> i32 {
         } else if cap_stop.is_some() {
             stopped = Some("cap");
         }
-        let res = results(&head, &lines, stopped, cap.spent, cap.cap_micro);
+        let spent = kept_micro + cap.spent;
+        let res = results(&head, &lines, stopped, spent, cap.cap_micro);
         if let Err(e) = write_case(&out, &line, &lines, &res) {
             // Case lines and rows must agree: stop rather than run on with a lost line.
             fail_line(&format!("{}: {e}", out.display()));
@@ -1290,7 +1397,8 @@ pub fn run_slice(o: RunOpts, so: SliceOpts) -> i32 {
     }
     engine.vamd.stop();
     bridge.stop();
-    let res = results(&head, &lines, stopped, cap.spent, cap.cap_micro);
+    let spent = kept_micro + cap.spent;
+    let res = results(&head, &lines, stopped, spent, cap.cap_micro);
     if let Err(e) = std::fs::write(
         out.join(crate::bench::RESULTS_FILE),
         serde_json::to_vec_pretty(&res).unwrap_or_default(),
@@ -1837,6 +1945,65 @@ mod tests {
     }
 
     #[test]
+    fn resume_keeps_finished_cases_only() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../e2e");
+        let slice = load_slice(&root.join(SLICE_FILE)).unwrap();
+        let of = |i: usize, class: &'static str, pass: bool| {
+            let mut l = line("x", "m", class, pass);
+            l["case"] = json!(slice.cases[i].id);
+            l
+        };
+        let mut unreached = of(4, "agent", false);
+        unreached["tokensIn"] = json!(0);
+        let all = [
+            of(0, "agent", true),
+            of(1, "agent", false),
+            of(2, "bench", false),
+            of(3, "infra", false),
+            unreached,
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join(CASES_FILE);
+        let write = |ls: &[Value]| {
+            let text: String = ls.iter().map(|l| format!("{l}\n")).collect();
+            std::fs::write(&p, text).unwrap();
+        };
+        write(&all);
+        // A pass and a fail stay; faults and a case that never reached the model run again.
+        let kept = resume_lines(&p, &slice, "m", false).unwrap();
+        assert_eq!(kept, all[..2]);
+        assert_eq!(lines_micro(&kept), 4000);
+        assert_eq!(resume_lines(&p, &slice, "m", true).unwrap().len(), 3);
+
+        let refused = |why: &str| {
+            let e = resume_lines(&p, &slice, "m", false).unwrap_err();
+            assert!(e.contains(why), "{e}");
+        };
+        assert!(resume_lines(&p, &slice, "other", false)
+            .unwrap_err()
+            .contains("not other"));
+        write(&[all[0].clone(), all[0].clone()]);
+        refused("twice");
+        let mut old = all[0].clone();
+        old.as_object_mut().unwrap().remove("passAllCalls");
+        write(&[old]);
+        refused("the old way");
+        let mut stranger = all[0].clone();
+        stranger["case"] = json!("nope");
+        write(&[stranger]);
+        refused("not a case of this slice");
+        std::fs::write(&p, "{\"case\":").unwrap();
+        refused("line 1");
+        write(&all);
+        std::fs::write(
+            dir.path().join(crate::bench::RESULTS_FILE),
+            r#"{"sliceVersion":"s0"}"#,
+        )
+        .unwrap();
+        refused("used slice");
+    }
+
+    #[test]
     fn results_rewritten_after_each_case() {
         let dir = tempfile::tempdir().unwrap();
         let head = ResultsHead {
@@ -1845,6 +2012,7 @@ mod tests {
             cases: json!("all"),
             mock: true,
             run_tag: "t".into(),
+            resumed: 0,
         };
         let mut lines = Vec::new();
         for (i, pass) in [true, false].into_iter().enumerate() {
@@ -1927,6 +2095,7 @@ mod tests {
             cases: json!(100),
             mock: false,
             run_tag: "t".into(),
+            resumed: 0,
         };
         let v = results(
             &head,

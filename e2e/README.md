@@ -172,6 +172,8 @@ overlap (`concurrency: bench`, no cancel).
   one case's tools over MCP at `https://bench-bridge.invalid/mcp` and grades it with BFCL's own checker. Each case is one
   trial, once: one line in `bench-cases.jsonl`, rows per (slice, category, model) in `bench-results.json` (never
   publishable; `bench-merge` refuses them). `--cases N` takes the first N; `--mock` runs one scripted case per category.
+  `--resume <bench-cases.jsonl>` keeps a stopped run's finished cases and runs the rest (same model and slice, a new
+  `--out`; `--max-usd` then covers only the cases it runs). `bench.yml` does not take it yet.
   Exit 3 at the cap, 4 after three bench or three infra faults in a row. The job prints the case lines between
   `BENCH-CASES-JSONL-BEGIN`/`-END`. Free dry run: `gh workflow run bench.yml --ref <branch> -f mock=true -f slices=bfcl`.
 - **Fair scoring (BB4).** A single-turn case passes or fails on the model's first step (the bench calls of its first
