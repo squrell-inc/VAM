@@ -956,9 +956,19 @@ fn check_scenario(
             | Step::KillGuest(_)
             | Step::RemoveSnapshot(_)
             | Step::DamageAppData(_)
+            | Step::CleanUpAfter(_)
             | Step::SuspendDirEmpty(_)
             | Step::WaitSuspended(_)
             | Step::WaitPool(_) => {}
+            Step::NodeFilesLack(n) => {
+                if n.text.len() < 8 {
+                    errors.push(CheckError::new(
+                        p,
+                        "node-files-lack",
+                        format!("{pos}: `text` has at least 8 bytes, or other data may hold it"),
+                    ));
+                }
+            }
             Step::NotificationMark(m) => {
                 for msg in crate::engine::notifications::check_mark(m, &org_aliases) {
                     errors.push(CheckError::new(
