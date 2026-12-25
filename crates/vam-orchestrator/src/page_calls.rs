@@ -185,6 +185,8 @@ pub struct CallRow {
     pub cold_start: bool,
     pub created_at: i64,
     pub finished_at: Option<i64>,
+    /// `true` for a press by an agent (`pressed_by`); a row from before the column is a person's.
+    pub by_agent: bool,
 }
 
 impl CallRow {
@@ -194,12 +196,15 @@ impl CallRow {
     }
 }
 
+/// `pressed_by` of a press by an agent; a person's is `person`, the column's default (UA-R38).
+const PRESSED_BY_AGENT: &str = "agent";
+
 /// Longest action name kept on a call row.
 const MAX_ACTION_CHARS: usize = 128;
 
 const CALL_COLUMNS: &str = "call_id, page_id, version, space_id, session_id, user_id, action, \
      idempotency_key, input_sha256, input_bytes, status, error_code, exit_code, response_json, \
-     stderr_tail, cold_start, created_at, finished_at";
+     stderr_tail, cold_start, created_at, finished_at, pressed_by";
 
 fn call_from_row(r: &Row<'_>) -> rusqlite::Result<CallRow> {
     Ok(CallRow {
@@ -221,6 +226,7 @@ fn call_from_row(r: &Row<'_>) -> rusqlite::Result<CallRow> {
         cold_start: r.get::<_, i64>(15)? != 0,
         created_at: r.get(16)?,
         finished_at: r.get(17)?,
+        by_agent: r.get::<_, String>(18)? == PRESSED_BY_AGENT,
     })
 }
 
@@ -235,6 +241,8 @@ pub struct NewCall<'a> {
     pub key: Option<&'a str>,
     pub input_sha256: &'a str,
     pub input_bytes: i64,
+    /// The run whose agent presses, `None` for a person (UA-R38).
+    pub agent_run: Option<&'a str>,
 }
 
 /// What [`SqliteWorkflowStore::begin_app_call`] found.
@@ -293,8 +301,10 @@ impl SqliteWorkflowStore {
         let action: String = call.action.chars().take(MAX_ACTION_CHARS).collect();
         conn.execute(
             "INSERT INTO page_app_calls (call_id, kind, page_id, version, space_id, user_id, \
-             action, idempotency_key, input_sha256, input_bytes, status, cold_start, created_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'running', 0, ?11)",
+             action, idempotency_key, input_sha256, input_bytes, status, cold_start, created_at, \
+             pressed_by, run_id) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'running', 0, ?11, \
+             CASE WHEN ?12 IS NULL THEN 'person' ELSE 'agent' END, ?12)",
             params![
                 call_id,
                 KIND_APP_CALL,
@@ -307,9 +317,45 @@ impl SqliteWorkflowStore {
                 call.input_sha256,
                 call.input_bytes,
                 now_secs(),
+                call.agent_run,
             ],
         )?;
         Ok(Begun::New { call_id })
+    }
+
+    /// The press an agent's run made with this key, whichever app it was on (UA-R33).
+    pub(crate) fn agent_app_call(
+        &self,
+        run_id: &str,
+        key: &str,
+    ) -> Result<Option<CallRow>, OrchestratorError> {
+        let conn = self.spaces_conn()?;
+        Ok(conn
+            .query_row(
+                &format!(
+                    "SELECT {CALL_COLUMNS} FROM page_app_calls \
+                     WHERE run_id = ?1 AND idempotency_key = ?2 AND pressed_by = 'agent'"
+                ),
+                params![run_id, key],
+                call_from_row,
+            )
+            .optional()?)
+    }
+
+    /// Notes the machine an agent's press is handed to, or takes it back when the press never
+    /// left (UA-R35).
+    pub(crate) fn set_agent_press_session(
+        &self,
+        call_id: &str,
+        session_id: Option<&str>,
+    ) -> Result<(), OrchestratorError> {
+        let conn = self.spaces_conn()?;
+        conn.execute(
+            "UPDATE page_app_calls SET session_id = ?2 \
+             WHERE call_id = ?1 AND pressed_by = 'agent' AND status = 'running'",
+            params![call_id, session_id],
+        )?;
+        Ok(())
     }
 
     /// The row a caller made with this key on this page.
@@ -722,17 +768,21 @@ impl SqliteWorkflowStore {
         Ok(None)
     }
 
-    /// The calls that ran on a session, oldest first (a run's receipt lists them, AP-R24).
-    pub fn app_calls_for_session(
+    /// The presses a run's receipt lists, oldest first: a person's that ran on its session
+    /// (AP-R24), and its own agent's that were handed to any machine of the run (UA-R39).
+    pub fn app_calls_for_receipt(
         &self,
         session_id: &str,
+        run_id: &str,
     ) -> Result<Vec<CallRow>, OrchestratorError> {
         let conn = self.spaces_conn()?;
         let mut stmt = conn.prepare(&format!(
-            "SELECT {CALL_COLUMNS} FROM page_app_calls WHERE session_id = ?1 AND kind = ?2 \
+            "SELECT {CALL_COLUMNS} FROM page_app_calls WHERE kind = ?3 AND \
+             ((session_id = ?1 AND pressed_by <> 'agent') \
+              OR (run_id = ?2 AND pressed_by = 'agent' AND session_id IS NOT NULL)) \
              ORDER BY created_at, rowid"
         ))?;
-        let rows = stmt.query_map(params![session_id, KIND_APP_CALL], call_from_row)?;
+        let rows = stmt.query_map(params![session_id, run_id, KIND_APP_CALL], call_from_row)?;
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(OrchestratorError::Database)
     }
@@ -788,6 +838,7 @@ mod tests {
                 key: Some(key),
                 input_sha256: "h",
                 input_bytes: 2,
+                agent_run: None,
             })
             .unwrap();
         match begun {
@@ -962,9 +1013,12 @@ mod tests {
         let a = new_row(&store, "a");
         let _b = new_row(&store, "b");
         end_with_tail(&store, &a);
-        let rows = store.app_calls_for_session("sess-1").unwrap();
+        let rows = store.app_calls_for_receipt("sess-1", "run-1").unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].call_id, a);
-        assert!(store.app_calls_for_session("sess-2").unwrap().is_empty());
+        assert!(store
+            .app_calls_for_receipt("sess-2", "run-1")
+            .unwrap()
+            .is_empty());
     }
 }

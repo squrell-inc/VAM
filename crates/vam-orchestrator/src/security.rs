@@ -1279,10 +1279,14 @@ impl SessionSecurityContext {
                     approval_request_id: None,
                     error: Some(ErrorStatus {
                         code: 7, // PERMISSION_DENIED
-                        message: format!(
-                            "Tool '{}' is not present in the host-authoritative tool catalog",
-                            tool_name
-                        ),
+                        message: if tool_name == crate::use_app::TOOL {
+                            crate::use_app::not_here()
+                        } else {
+                            format!(
+                                "Tool '{}' is not present in the host-authoritative tool catalog",
+                                tool_name
+                            )
+                        },
                         // The name is the model's; no subject is trusted.
                         details: vec![crate::denials::pack_any(&crate::denials::plain_denial(
                             "",
@@ -1791,6 +1795,7 @@ impl SessionSecurityContext {
                     };
                 } else if tool_name == crate::ask_person::TOOL
                     || tool_name == crate::background::TOOL
+                    || tool_name == crate::use_app::TOOL
                     || crate::request_reply::is_reply_tool(&tool_name)
                 {
                     // Cedar's generic suspend would stamp an "always" choice on the card. The
@@ -1971,6 +1976,41 @@ impl SessionSecurityContext {
                 &canonical_args_json,
                 &computed_digest,
                 outcome,
+            );
+            if !outcome.is_allowed() {
+                decided_by = crate::run_facts::decided_by::GATE;
+            }
+        }
+
+        // use_app: Cedar allowed the call (or answered `ask`). The host checks the call, and asks
+        // on its own card when the button, the words in the chat or the agent's rule want it. It
+        // never allows what Cedar refused.
+        // A yes is spent on sight, also by a call that is refused: it never waits for a later one.
+        let app_yes =
+            tool_name == crate::use_app::TOOL && self.spend_use_app_grant(store, &computed_digest);
+        if tool_name == crate::use_app::TOOL && outcome.is_allowed() {
+            let mut unapproved = eval_context.clone();
+            unapproved.hitl_approved = None;
+            let rule_asks = !self
+                .pdp
+                .evaluate(&EvaluationRequest {
+                    principal: eval_request.principal.clone(),
+                    action: eval_request.action.clone(),
+                    resource: eval_request.resource.clone(),
+                    context: unapproved,
+                    entities: eval_request.entities.clone(),
+                })
+                .is_allowed();
+            outcome = self.gate_use_app(
+                store,
+                &request,
+                &bound_run,
+                &canonical_args_json,
+                &computed_digest,
+                rule_asks,
+                outcome,
+                approvals_refused.as_deref(),
+                app_yes || held,
             );
             if !outcome.is_allowed() {
                 decided_by = crate::run_facts::decided_by::GATE;
@@ -3160,6 +3200,106 @@ impl SessionSecurityContext {
                     "Starting the background job \"{}\" needs the person's approval",
                     checked.title
                 ),
+            },
+            Err(e) => deny(format!("failed to register HITL suspend: {e}")),
+        }
+    }
+
+    /// Uses up the person's yes to this exact `use_app` call. Whether there was one.
+    fn spend_use_app_grant(&self, store: &SqliteWorkflowStore, args_digest: &str) -> bool {
+        let granted = self.store_has_grant(store, crate::use_app::TOOL, args_digest);
+        if granted {
+            store.delete_hitl_grant(&self.session_id, crate::use_app::TOOL, args_digest);
+        }
+        granted
+    }
+
+    /// Decide a `use_app` call after Cedar allowed it (or answered `ask`).
+    ///
+    /// 1. [`crate::use_app::plan`] looks for the press this call already made, then checks the
+    ///    call against the published version. A fault or a repeat goes on with no card: the tool
+    ///    answers with the fault, or with the first answer (UA-R24, UA-R33).
+    /// 2. `said_yes`: the person allowed this exact call, and that yes is spent already. It counts
+    ///    only for the version it was given to (UA-R27, UA-R29); for another one even a free button
+    ///    asks.
+    /// 3. A call that must ask parks on the host's own card, with no "always" and nothing to amend.
+    ///
+    /// What was checked is kept for the call that follows: the tool presses nothing else.
+    #[allow(clippy::too_many_arguments)]
+    fn gate_use_app(
+        &self,
+        store: &SqliteWorkflowStore,
+        request: &ToolIntentRequest,
+        run_id: &str,
+        canonical_args: &serde_json::Value,
+        args_digest: &str,
+        rule_asks: bool,
+        allowed: DecisionOutcome,
+        refuse_park: Option<&str>,
+        said_yes: bool,
+    ) -> DecisionOutcome {
+        let deny = |message: String| DecisionOutcome::Deny {
+            diagnostic_message: message,
+            matching_policies: vec![],
+        };
+        let Some(place) = crate::use_app::place(store, run_id) else {
+            return deny(crate::use_app::not_here());
+        };
+        let args = request.arguments.clone().unwrap_or_default();
+        let plan = crate::use_app::plan(store, &place, &request.call_id, &args, rule_asks, || {
+            crate::whose_words::check_session(store, &self.session_id)
+        });
+        let card = match (&plan.card, said_yes) {
+            (card, false) => card.clone(),
+            (_, true) if crate::use_app::yes_stands(store, run_id, args_digest, &plan) => None,
+            // The yes was for another version or app, so even a free button asks (UA-R29).
+            (card, true) => card
+                .clone()
+                .or_else(|| crate::use_app::card::Card::not_the_one_asked(&plan.cleared)),
+        };
+        let Some(card) = card else {
+            store.use_app.keep(
+                &self.session_id,
+                &request.call_id,
+                args_digest,
+                plan.cleared,
+            );
+            return allowed;
+        };
+        // An App that denies approvals never parks a call for a person (AS-R28).
+        if let Some(text) = refuse_park {
+            return deny(text.to_string());
+        }
+        let Some(key) = lease_attempt_key(request.lease.as_ref()) else {
+            return deny("HITL suspend requires an active execution lease".to_string());
+        };
+        let approval = crate::hitl::StartPlaybookApproval {
+            // Nothing can be edited: the person approves exactly this call.
+            amendable_schema: serde_json::json!({}),
+            message: card.message.clone(),
+            locked_reason: Some(card.locked_reason.to_string()),
+        };
+        let request_id = self.allocate_hitl_request_id();
+        let timeout_secs = store
+            .tool_hitl_timeout_secs()
+            .unwrap_or(crate::allowed_models::DEFAULT_TOOL_HITL_TIMEOUT_SECS);
+        let expires_at = unix_timestamp().saturating_add(timeout_secs);
+        match store.register_hitl_suspend_custom(
+            &key,
+            &self.session_id,
+            &ResourceId {
+                urn: request_id.clone(),
+            },
+            crate::use_app::TOOL,
+            // The resumed call is made from these args, so they are the call's own.
+            &canonical_args.to_string(),
+            args_digest,
+            Some(expires_at),
+            Some(&approval),
+        ) {
+            Ok(()) => DecisionOutcome::Suspend {
+                approval_request_id: request_id,
+                diagnostic_message: "Using the app needs the person's approval".to_string(),
             },
             Err(e) => deny(format!("failed to register HITL suspend: {e}")),
         }

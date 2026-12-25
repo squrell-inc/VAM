@@ -386,14 +386,14 @@ pub(crate) fn fit_response_to_frame(
     response
 }
 
-fn struct_to_json(s: &Struct) -> String {
+pub(crate) fn struct_to_json(s: &Struct) -> String {
     value_kind_to_json(&prost_types::Value {
         kind: Some(prost_types::value::Kind::StructValue(s.clone())),
     })
     .to_string()
 }
 
-fn value_kind_to_json(value: &prost_types::Value) -> serde_json::Value {
+pub(crate) fn value_kind_to_json(value: &prost_types::Value) -> serde_json::Value {
     match value.kind.as_ref() {
         Some(prost_types::value::Kind::NullValue(_)) | None => serde_json::Value::Null,
         Some(prost_types::value::Kind::NumberValue(n)) => serde_json::Number::from_f64(*n)
@@ -1165,6 +1165,44 @@ impl SessionSecurityContext {
                 },
                 Err(msg) => return tool_error_response(msg),
             }
+        } else if adapter_id == crate::use_app::TOOL && tool_name != crate::use_app::TOOL {
+            // The adapter is reserved to the tool the gate checks.
+            return tool_error_response("this tool may not use the use_app adapter".to_string());
+        } else if tool_name == crate::use_app::TOOL {
+            // The gate checked this very call and kept what it checked; without that nothing is
+            // pressed. The run is the session's own, whatever the lease says. A refusal goes back
+            // as is, and an answer whole: its own limits are over the general one (UA-R36).
+            let bound_run = store
+                .find_run_id_for_session(&self.session_id)
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            let digest = vam_spec::canonical_args_digest(Some(&args)).unwrap_or_default();
+            let call = crate::use_app::press::Call {
+                session_id: &self.session_id,
+                run_id: &bound_run,
+                call_id: &request.call_id,
+                args_digest: &digest,
+                args: &args,
+            };
+            let (text_result, failed) = crate::use_app::press::run(store, &call).await;
+            crate::trajectory::emit_guest_tool_outcome(
+                store,
+                &run_id,
+                &serde_json::json!({
+                    "tool_name": tool_name,
+                    "exit_code": i32::from(failed),
+                    "host": true,
+                }),
+                failed,
+            );
+            return ExecuteHostToolResponse {
+                text_result,
+                artifact_relpath: String::new(),
+                artifact_bytes: Vec::new(),
+                extra_artifacts: Vec::new(),
+                error: None,
+            };
         } else if adapter_id == crate::ask_person::TOOL || tool_name == crate::ask_person::TOOL {
             // Reached only after the asker allowed the exact text on the card. Run, asker and
             // recipient checks come from the leased run and the host's rows, never from the
@@ -2725,7 +2763,7 @@ pub(crate) fn new_fence_nonce() -> vam_security::vendor_text::FenceNonce {
 
 /// Scan redacted vendor text and emit the flag event once. The text is still
 /// delivered (owner answer Q5).
-fn scan_and_flag(
+pub(crate) fn scan_and_flag(
     store: &SqliteWorkflowStore,
     session_id: &str,
     run_id: &str,
@@ -2755,7 +2793,7 @@ fn scan_and_flag(
 /// included. The body is cut first and the fence added after; neutralising
 /// marker-like text can grow the body, so the size is checked and the body
 /// shrunk again until it fits.
-fn fit_fenced(
+pub(crate) fn fit_fenced(
     source: &str,
     kind: vam_security::vendor_text::VendorTextKind,
     findings: &[vam_security::vendor_text::Finding],

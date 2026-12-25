@@ -1821,6 +1821,34 @@ impl AppData {
             _ => AppData::Head,
         }
     }
+
+    /// The value itself, `None` when there is none yet. `snapshot` is the file the app's
+    /// `page.json` names.
+    fn read(
+        &self,
+        layout: &Drive9Layout,
+        space_id: &str,
+        page_path: &str,
+        snapshot: Option<&str>,
+    ) -> Result<Option<Value>, DrawError> {
+        match (self, snapshot) {
+            (AppData::Call(state) | AppData::Stored(state), _) => Ok(Some(state.clone())),
+            (AppData::Head, Some(name)) => head_snapshot(layout, space_id, page_path, name),
+            (AppData::Head, None) => Ok(None),
+        }
+    }
+}
+
+/// The data an app page would open with (AP-R35), the empty state when there is none.
+pub(crate) fn app_data_value(
+    layout: &Drive9Layout,
+    page: &crate::pages::PageRow,
+    snapshot: Option<&str>,
+    data: AppData,
+) -> Result<Value, String> {
+    data.read(layout, &page.space_id, &page.path, snapshot)
+        .map(|value| value.unwrap_or_else(|| Value::Object(Default::default())))
+        .map_err(String::from)
 }
 
 /// The pinned files of an app version as the renderer asks for them: a path relative to the app
@@ -1938,13 +1966,7 @@ pub fn read_app_rendered(
     let program =
         read_file(&chunks, &manifest, &app.page)?.ok_or_else(|| format!("{} missing", app.page))?;
     let program = String::from_utf8(program).map_err(|e| DrawError::Page(e.to_string()))?;
-    let snapshot = match data {
-        AppData::Call(state) | AppData::Stored(state) => Some(state.clone()),
-        AppData::Head => match app.snapshot.as_deref() {
-            Some(name) => head_snapshot(layout, space_id, page_path, name)?,
-            None => None,
-        },
-    };
+    let snapshot = data.read(layout, space_id, page_path, app.snapshot.as_deref())?;
     // The print style reads through its own source, so a fault in it never counts against the page.
     let print_files = PinnedFiles(Listed::new(&chunks, &manifest));
     let draw = || {

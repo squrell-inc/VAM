@@ -317,6 +317,10 @@ Squrell-App `e2e/page-apps.spec.ts`, Desktop Web, vamd mocked:
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
+| 2026-12-24 | AP-R12 | B | coordinator 2026-12-24 19:49Z (for Roshan) | UA2 (agent-apps) | The owner's agent may press too, only through the `use_app` tool in a run of the owner in that Space (UA-R18 to UA-R31). |
+| 2026-12-24 | AP-R16 | B | coordinator 2026-12-24 19:49Z (for Roshan) | UA2 (agent-apps) | Presses by the owner's agents have their own count, with the same limits (UA-R32). |
+| 2026-12-24 | AP-R18 | A | coordinator 2026-12-24 19:49Z (for Roshan) | UA2 (agent-apps) | A repeat of an agent's press is found by its run and call id; a person's stays by its key (UA-R33). |
+| 2026-12-24 | AP-R24 | B | coordinator 2026-12-24 19:49Z (for Roshan) | UA2 (agent-apps) | A receipt line's `by` can be `agent`, with its own `note`, and is found by the run too (UA-R39). |
 | 2026-12-24 | AP-R1, AP-R2 | B | coordinator 2026-12-24 19:42Z (UA1 spec) | #526 | `actions` entries gain `description`, `askFirst` (needed at publish) and the value type `list` (UA-R1 to UA-R4, UA-R7). |
 | 2026-12-24 | AP-R10, AP-R11 | B | coordinator 2026-12-24 19:42Z (UA1 spec) | #526 | Whole numbers such as `5.0` pass, and a bad row is named in `message` (UA-R9 to UA-R11). A date is a real day written as YYYY-MM-DD, nothing looser. |
 | 2026-12-24 | AP-R27 | B | coordinator 2026-12-24 19:42Z (UA1 spec) | #526 | The handler's input gains `by`, who pressed (UA-R12, UA-R13). |

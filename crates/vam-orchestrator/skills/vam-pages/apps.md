@@ -29,7 +29,8 @@ Steps:
 4. Reply in one or two lines: the app is ready, they can press **Pin** to keep it, and which buttons
    you may press freely and which ask them first.
 
-Only the person who owns the app can press its buttons. Every action the page uses must be in
+Only the owner can press its buttons, and you with `use_app`. When a button does it, never change
+the app's data by running its handler or editing its files. Every action the page uses must be in
 `page.json` `actions` or `effects`, with each field it sends listed in `input` or `values` with the
 right type (`string`, `number`, `integer`, `boolean`, `date`).
 

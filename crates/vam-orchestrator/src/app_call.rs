@@ -116,6 +116,10 @@ pub struct CallContext {
     pub started: Instant,
 }
 
+fn by_agent(ctx: &CallContext) -> bool {
+    matches!(ctx.by, PressedBy::Agent { .. })
+}
+
 /// A handler that said `ok: true`.
 pub struct CallOk {
     pub result: Value,
@@ -202,6 +206,7 @@ fn begin(job: &CallJob) -> Result<Begun, Reply> {
             key: job.key.as_deref(),
             input_sha256: &hash,
             input_bytes: bytes,
+            agent_run: None,
         })
         .map_err(|e| {
             tracing::warn!("app call row not written: {e}");
@@ -216,7 +221,7 @@ fn end(store: &SqliteWorkflowStore, call_id: &str, finish: &Finish<'_>, reply: &
 }
 
 /// Ends the row of a call the gate refused.
-fn refuse(store: &SqliteWorkflowStore, call_id: &str, reply: Reply) -> Reply {
+pub(crate) fn refuse(store: &SqliteWorkflowStore, call_id: &str, reply: Reply) -> Reply {
     end(
         store,
         call_id,
@@ -334,31 +339,7 @@ async fn gate(job: &CallJob, call_id: &str) -> Result<CallContext, Reply> {
         }
         Err(_) => return Err(storage_unavailable()),
     };
-    let agent_urn = space
-        .agent_urn
-        .clone()
-        .filter(|u| !u.is_empty())
-        .or_else(|| Some(page.agent_urn.clone()).filter(|u| !u.is_empty()));
-    let not_runnable = || {
-        Reply::error(
-            403,
-            "PermissionDenied",
-            "agent_not_runnable",
-            "you can no longer run this Space's agent",
-        )
-    };
-    let Some(agent_urn) = agent_urn else {
-        return Err(not_runnable());
-    };
-    let agent = match job.store.get_agent_visible(&agent_urn, &owner, false) {
-        Ok(agent) => agent,
-        Err(
-            OrchestratorError::NotFound(_)
-            | OrchestratorError::PermissionDenied(_)
-            | OrchestratorError::AgentAccessRequired { .. },
-        ) => return Err(not_runnable()),
-        Err(_) => return Err(storage_unavailable()),
-    };
+    let agent = runnable_agent_of(&job.store, page, &space)?;
 
     let manifest = pinned_manifest(&job.store, page).await?;
     if !manifest.actions.iter().any(|a| a == &job.action) {
@@ -405,9 +386,52 @@ async fn gate(job: &CallJob, call_id: &str) -> Result<CallContext, Reply> {
     })
 }
 
+/// The agent of the page's Space, when the page's owner may still run it.
+pub(crate) fn runnable_agent(
+    store: &SqliteWorkflowStore,
+    page: &PageRow,
+) -> Result<vam_spec::v1::AgentSpec, Reply> {
+    let space = store
+        .get_space(&page.owner_user_id, &page.space_id)
+        .map_err(|_| storage_unavailable())?;
+    runnable_agent_of(store, page, &space)
+}
+
+fn runnable_agent_of(
+    store: &SqliteWorkflowStore,
+    page: &PageRow,
+    space: &crate::spaces::SpaceRow,
+) -> Result<vam_spec::v1::AgentSpec, Reply> {
+    let agent_urn = space
+        .agent_urn
+        .clone()
+        .filter(|u| !u.is_empty())
+        .or_else(|| Some(page.agent_urn.clone()).filter(|u| !u.is_empty()));
+    let not_runnable = || {
+        Reply::error(
+            403,
+            "PermissionDenied",
+            "agent_not_runnable",
+            "you can no longer run this Space's agent",
+        )
+    };
+    let Some(agent_urn) = agent_urn else {
+        return Err(not_runnable());
+    };
+    match store.get_agent_visible(&agent_urn, &page.owner_user_id, false) {
+        Ok(agent) => Ok(agent),
+        Err(
+            OrchestratorError::NotFound(_)
+            | OrchestratorError::PermissionDenied(_)
+            | OrchestratorError::AgentAccessRequired { .. },
+        ) => Err(not_runnable()),
+        Err(_) => Err(storage_unavailable()),
+    }
+}
+
 /// 413 `input_too_large` over 64 KiB of input (AP-R15). The output side (256 KiB) is
 /// [`interpret`]'s `output_too_large`.
-fn check_input_cap(input_bytes: i64) -> Result<(), Reply> {
+pub(crate) fn check_input_cap(input_bytes: i64) -> Result<(), Reply> {
     if input_bytes > MAX_INPUT_BYTES as i64 {
         return Err(Reply::error(
             413,
@@ -469,13 +493,31 @@ pub(crate) async fn pinned_manifest(
         }
         Err(_) => return Err(storage_unavailable()),
     };
-    let layout = crate::manager::drive9_layout();
-    let (space, hash) = (page.space_id.clone(), version.manifest_hash);
-    let bytes = tokio::task::spawn_blocking(move || {
-        crate::page_publish::read_app_file(&layout, &space, &hash, app_manifest::MANIFEST_FILE)
+    let page = page.clone();
+    tokio::task::spawn_blocking(move || {
+        read_pinned_manifest(
+            &crate::manager::drive9_layout(),
+            &page,
+            &version.manifest_hash,
+        )
     })
     .await
     .map_err(|_| storage_unavailable())?
+}
+
+/// The `page.json` that the version stored as `manifest_hash` holds. Reads files: call it off
+/// the executor, or where a short read is fine.
+pub(crate) fn read_pinned_manifest(
+    layout: &vam_storage::Drive9Layout,
+    page: &PageRow,
+    manifest_hash: &str,
+) -> Result<AppManifest, Reply> {
+    let bytes = crate::page_publish::read_app_file(
+        layout,
+        &page.space_id,
+        manifest_hash,
+        app_manifest::MANIFEST_FILE,
+    )
     .map_err(|e| {
         tracing::warn!("page {} manifest not readable: {e}", page.page_id);
         storage_unavailable()
@@ -510,12 +552,8 @@ async fn admit(job: &CallJob, ctx: &CallContext) -> Reply {
     let _turn: Turn = match queues().call_turn(&ctx.space_id).await {
         Ok(turn) => turn,
         Err(busy) => {
-            let message = match busy {
-                Busy::Full => "this app already has calls waiting, try again soon",
-                Busy::Timeout => "the app stayed busy for too long, try again soon",
-            };
             // Never ran: a refusal. The row keeps its key, so a retry replays this answer.
-            return refuse(&job.store, &ctx.call_id, app_busy(message));
+            return refuse(&job.store, &ctx.call_id, busy_reply(busy));
         }
     };
     let target = match ensure_session(job, ctx).await {
@@ -524,7 +562,15 @@ async fn admit(job: &CallJob, ctx: &CallContext) -> Reply {
             return finish_capacity(&job.store, ctx, None, false, reply);
         }
     };
-    forward(job, ctx, &target).await
+    forward(&job.store, ctx, &target).await
+}
+
+/// The `app_busy` answer of a press that did not get the Space's turn (AP-R17).
+pub(crate) fn busy_reply(busy: Busy) -> Reply {
+    app_busy(match busy {
+        Busy::Full => "this app already has calls waiting, try again soon",
+        Busy::Timeout => "the app stayed busy for too long, try again soon",
+    })
 }
 
 /// Ends the row of a call that never reached a handler for want of a machine.
@@ -556,7 +602,7 @@ fn machine_unavailable(message: impl Into<String>) -> Reply {
     Reply::error(503, "Unavailable", "machine_unavailable", message).retry_after(RETRY_AFTER_SECS)
 }
 
-fn app_busy(message: impl Into<String>) -> Reply {
+pub(crate) fn app_busy(message: impl Into<String>) -> Reply {
     Reply::error(429, "ResourceExhausted", "app_busy", message).retry_after(RETRY_AFTER_SECS)
 }
 
@@ -652,7 +698,7 @@ async fn join_run_session(
 }
 
 /// A run of this session is over, or being stopped or finalized: its machine goes away.
-fn run_is_ending(store: &SqliteWorkflowStore, session_id: &str) -> bool {
+pub(crate) fn run_is_ending(store: &SqliteWorkflowStore, session_id: &str) -> bool {
     if store.session_ends.is_finalizing(session_id) {
         return true;
     }
@@ -833,13 +879,25 @@ pub fn handler_request(
     }
 }
 
-async fn forward(job: &CallJob, ctx: &CallContext, target: &Target) -> Reply {
-    let store = &job.store;
+/// Runs the handler on `target` and ends the call's row. The caller holds the Space's turn.
+pub(crate) async fn forward(
+    store: &SqliteWorkflowStore,
+    ctx: &CallContext,
+    target: &Target,
+) -> Reply {
     let req = handler_request(ctx, &guest_workspace_root(&target.session_id));
     // The guest checkpoints the data folders after the handler, before it answers (DF-R7,
     // DF-R30). vamd allows that one checkpoint now, and forgets the previous call's outcome, so
     // the outcome read after the answer is this call's (DF-R10, DF-R13).
     store.app_data.mark_handler_ran(&target.session_id);
+    // The row of a press by the agent names the machine from here on: what the agent is told when
+    // the press fails, after a restart too, and the receipt go by that (UA-R35, UA-R39).
+    if by_agent(ctx) {
+        if let Err(e) = store.set_agent_press_session(&ctx.call_id, Some(&target.session_id)) {
+            tracing::warn!("press {} not marked as sent: {e}", ctx.call_id);
+            return finish_capacity(store, ctx, None, false, storage_unavailable());
+        }
+    }
     let vsock = vam_core::jail::vsock_uds_path(&target.vm_id);
     let wait = Duration::from_secs(ctx.manifest.timeout_secs) + GUEST_GRACE;
     // A dial that fails sent nothing, so it may be tried again while the guest settles.
@@ -850,6 +908,10 @@ async fn forward(job: &CallJob, ctx: &CallContext, target: &Target) -> Reply {
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
         answer = driver::run_app_handler_on_guest(&vsock, &req, wait).await;
+    }
+    let unsent_press = by_agent(ctx) && matches!(answer, Err(AppHandlerCallError::Dial(_)));
+    if unsent_press {
+        let _ = store.set_agent_press_session(&ctx.call_id, None);
     }
     let verdict = match answer {
         Ok(resp) => interpret(ctx, target.cold_start, &resp),
@@ -875,7 +937,7 @@ async fn forward(job: &CallJob, ctx: &CallContext, target: &Target) -> Reply {
             error_code: reply.error_code(),
             exit_code: verdict.exit_code,
             stderr_tail: verdict.stderr_tail.as_deref(),
-            session_id: Some(&target.session_id),
+            session_id: (!unsent_press).then_some(target.session_id.as_str()),
             cold_start: target.cold_start,
             release_key: verdict.release_key,
         },
@@ -903,33 +965,37 @@ fn error_verdict(err: AppHandlerCallError) -> Verdict {
     }
 }
 
-/// The receipt lines of a run (AP-R24): one per app call that ran in the run's session, oldest
-/// first, as `{callId, pageId, version, action, status, by, reportedBy, note}`. The call is the
-/// owner's, and the guest ran it and reported the result: the receipt says so and does not
-/// vouch for what the handler did. Never the input. Empty (the receipt has no `appCalls`) when
-/// the run took no call.
+/// The receipt lines of a run (AP-R24, UA-R39), oldest first, as `{callId, pageId, version,
+/// action, status, by, reportedBy, note}`: one per press by the owner that ran in the run's
+/// session, and one per press by the run's agent that was handed to a machine of the run, an
+/// earlier one included. The guest ran it and reported the result: the receipt says so and does
+/// not vouch for what the handler did. Never the input. Empty (the receipt has no `appCalls`)
+/// when there is neither.
 pub fn receipt_lines(store: &SqliteWorkflowStore, run_id: &str) -> Vec<Value> {
-    let Some(session_id) = store
+    let session_id = store
         .get_run_spec_context(run_id)
         .ok()
         .and_then(|(_, session, _)| session)
-    else {
-        return Vec::new();
-    };
+        .unwrap_or_default();
     store
-        .app_calls_for_session(&session_id)
+        .app_calls_for_receipt(&session_id, run_id)
         .unwrap_or_default()
         .iter()
         .map(|c| {
+            let (by, note) = if c.by_agent {
+                ("agent", AGENT_RECEIPT_NOTE)
+            } else {
+                ("owner", RECEIPT_NOTE)
+            };
             json!({
                 "callId": c.call_id,
                 "pageId": c.page_id,
                 "version": c.version,
                 "action": c.action,
                 "status": c.status,
-                "by": "owner",
+                "by": by,
                 "reportedBy": "guest",
-                "note": RECEIPT_NOTE,
+                "note": note,
             })
         })
         .collect()
@@ -937,6 +1003,8 @@ pub fn receipt_lines(store: &SqliteWorkflowStore, run_id: &str) -> Vec<Value> {
 
 /// How a receipt line reads (AP-R24).
 pub const RECEIPT_NOTE: &str = "app call by owner, reported by the guest";
+/// How the line of a press by the agent reads (UA-R39).
+pub const AGENT_RECEIPT_NOTE: &str = "pressed by the agent, reported by the guest";
 
 /// The one function that runs after a handler returned `ok: true` and before the answer is
 /// stored, inside the Space's turn. It reads vamd's own record of the data checkpoint the guest

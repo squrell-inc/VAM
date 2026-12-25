@@ -3,7 +3,7 @@
 ```yaml
 status: active
 slug: agent-apps
-current_phase: UA3
+current_phase: UA2
 design: design/agent-apps.md
 spec: spec/features/agent-apps/
 ```
@@ -68,6 +68,24 @@ not check an action or `values` that comes from a named statement against `page.
 
 CI: none on lanes; each wave runs its tests in the thread.
 
+### Phase UA2: `use_app`
+
+**Depends on:** UA1
+**Plan:** inside the approved spec `2-use-app.md`; approved with it by the coordinator under Roshan's delegation, 2026-12-24
+**Exit:** UA-R18 to UA-R40 `met`, the six scenarios active and green.
+
+- [x] `UA-2.1` six scenarios, red first: `an-agent-finds-reads-and-presses-an-app`, `an-agent-press-asks-where-the-app-is-marked`, `an-agent-press-with-bad-values-shows-no-card`, `an-agent-press-asks-after-the-chat-reads-flagged-text`, `an-agent-sees-why-a-press-failed`, `a-shared-app-and-a-background-job-get-no-use-app`
+- [x] `UA-2.2` the host tool: `use_app.rs` (who gets it, arguments, finding, checks, the kept check), `use_app/card.rs`, `use_app/answer.rs`, `use_app/press.rs`, the gate in `security.rs` (UA-R18 to UA-R37)
+- [x] `UA-2.3` the record: `page_app_calls.pressed_by` and `run_id`, the receipt line (UA-R38, UA-R39)
+- [x] `UA-2.4` the machine's side: the tool's text, the size check, no second cut (UA-R36, UA-R37, UA-R40)
+- [x] `UA-2.5` `apps.md`, `runtime/tools.md`, `security/run-receipt.md` (UA-R40)
+- [x] `UA-2.6` Squrell PA's rule and sentence in vam-marketplace (UA-R40)
+
+**Verified** 2026-12-25: VAM #538, vam-marketplace #42. The 6 new and 141 neighbouring scenarios pass as host processes;
+unit tests of `vam-orchestrator`, `vam-runtime`, `vam-spec` and `vam-security` pass. Not run: a microVM, a musl build, a
+real model. Left as is: field names in `input_invalid` are not marked as data, and `yes_stands` compares the card's
+first line, so two folders whose names differ only in invisible characters look the same to it.
+
 ### Phase UA3: Agents test apps on a copy
 
 **Depends on:** UA1 (the shared `page.json` and value checks)
@@ -112,3 +130,4 @@ Squrell App only; spec `4-fix-this.md` in the Squrell-App repository, `verified`
 - [ ] UA3: merge vam-marketplace #41 only when every node runs this VAM
 - [ ] UA4: phone size, the desktop app, and a real node (break a button, press Fix this, send, check that the agent sees the app line)
 - [ ] Already broken on the lane, not from UA4: chat-steer-stop "keyboard enter submission", citations-sources "playbook activation", and `spaces-threads-schedule.spec.ts` cannot load
+- [ ] UA2: on a node with a rebuilt machine image and a real model, ask Squrell PA to use an app: it reads first, presses a free button with no card, and asks on a card for a marked one

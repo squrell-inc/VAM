@@ -95,9 +95,19 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
     for (column, ty) in CALL_RECORD_COLUMNS {
         crate::spaces::add_column_if_missing(connection, "page_app_calls", column, ty)?;
     }
+    // UA-R38: who pressed, and the run of a press by an agent.
+    crate::spaces::add_column_if_missing(
+        connection,
+        "page_app_calls",
+        "pressed_by",
+        "TEXT NOT NULL DEFAULT 'person'",
+    )?;
+    crate::spaces::add_column_if_missing(connection, "page_app_calls", "run_id", "TEXT")?;
     connection.execute_batch(
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_page_app_calls_confirm
-             ON page_app_calls(confirm_id) WHERE confirm_id IS NOT NULL;",
+             ON page_app_calls(confirm_id) WHERE confirm_id IS NOT NULL;
+         CREATE INDEX IF NOT EXISTS idx_page_app_calls_run
+             ON page_app_calls(run_id) WHERE run_id IS NOT NULL;",
     )?;
     add_audience_columns(connection)?;
     // DF-R22: the last good app snapshot (its JSON text) and when it was taken, in ms.

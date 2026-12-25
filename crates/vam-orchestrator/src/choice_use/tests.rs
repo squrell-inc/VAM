@@ -173,7 +173,7 @@ pub(crate) fn space(w: &World) -> String {
 }
 
 /// Saves a choice for the run's workspace, replacing one for the target; returns its id.
-fn save(w: &World, target: &str, decision: &str) -> String {
+pub(crate) fn save(w: &World, target: &str, decision: &str) -> String {
     let space = space(w);
     let n = count(w, "SELECT total_changes()");
     let id = format!("choice-{n}");

@@ -420,6 +420,8 @@ pub struct SqliteWorkflowStore {
     pub(crate) effect_inflight: Mutex<std::collections::HashMap<String, usize>>,
     /// Paused marks that did not save yet (`whose_words`): every check reads them.
     pub(crate) unsaved_marks: crate::whose_words::UnsavedMarks,
+    /// `use_app` calls the gate cleared and the tool has not run yet (UA-R30).
+    pub(crate) use_app: crate::use_app::Clearances,
     /// Woken when a run reaches a terminal state: a queued message may be able to
     /// start (AR-3.8). A permit is kept, so a wake with no waiter is not lost.
     pub queue_wake: tokio::sync::Notify,
@@ -660,6 +662,7 @@ impl SqliteWorkflowStore {
             deferred_runs: Mutex::new(std::collections::HashMap::new()),
             effect_inflight: Mutex::new(std::collections::HashMap::new()),
             unsaved_marks: Default::default(),
+            use_app: Default::default(),
             queue_wake: tokio::sync::Notify::new(),
             resume_wake: tokio::sync::Notify::new(),
             queue_starting: Mutex::new(HashSet::new()),
@@ -2075,16 +2078,17 @@ impl SqliteWorkflowStore {
              SELECT ?1, tool_name, args_digest FROM hitl_grants WHERE session_id = ?2",
             params![to_session, from_session],
         )?;
-        // An `ask_person`, `request_reply` or `request_decline` grant is a one-time approval of
-        // one send or one end: it moves to the resumed session and never lives in two, so a
+        // An `ask_person`, `request_reply`, `request_decline` or `use_app` grant is a one-time
+        // approval of one send, one end or one press: it moves to the resumed session and never lives in two, so a
         // second resume of the same parked session cannot hand the same approval out again.
         transaction.execute(
-            "DELETE FROM hitl_grants WHERE session_id = ?1 AND tool_name IN (?2, ?3, ?4)",
+            "DELETE FROM hitl_grants WHERE session_id = ?1 AND tool_name IN (?2, ?3, ?4, ?5)",
             params![
                 from_session,
                 crate::ask_person::TOOL,
                 crate::request_reply::REPLY_TOOL,
-                crate::request_reply::DECLINE_TOOL
+                crate::request_reply::DECLINE_TOOL,
+                crate::use_app::TOOL,
             ],
         )?;
         transaction.commit()?;

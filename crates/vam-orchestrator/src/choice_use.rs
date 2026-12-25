@@ -68,6 +68,7 @@ pub(crate) fn ask_kind(
     }
     if is(crate::ask_person::TOOL)
         || is(crate::background::TOOL)
+        || is(crate::use_app::TOOL)
         || is(crate::request_reply::REPLY_TOOL)
         || is(crate::request_reply::DECLINE_TOOL)
     {
