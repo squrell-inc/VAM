@@ -4,7 +4,7 @@ code: TU
 lane: tool-use (branch fix/tool-use)
 phase: TU3
 title: Honest answers
-status: approved
+status: verified
 approved_by: coordinator, under Roshan's message of 2026-12-24 19:31 UTC (approve recommendations overnight), with all recommended answers
 approved_at: 2026-12-24
 design: design/tool-use-part-3.md (all sections; the wordings in section 2 are the contract, as corrected by Q1, Q2, Q3 and Q9)
@@ -359,6 +359,6 @@ size note and changes with TU-R322.
 |---|---|---|---|---|---|
 | 2026-12-24 | TU-R314 | A | builder | TU3 | An approved call that ends in a tool's or service's own error: the note no longer says the action did not happen. It says to check first if that error says so, and otherwise to tell the user it was not done and why |
 | 2026-12-24 | TU-R322 | A | builder | TU3 | A line that only fails to fit after a cut reads `[Truncated: line N is too long to show whole here. …]`. Both one-line notes name the next offset when lines follow (TU-R321) |
-| 2026-12-24 | TU-R300 | A | builder | TU3 | `start_playbook` and `request_reply` with a run spec that can't be read are faults; both were hidden as a refusal |
+| 2026-12-24 | TU-R300 | A | builder | TU3 | `start_playbook`, `request_reply`, `choose_route` and the harness switches with a run spec that can't be read are faults; both were hidden as a refusal |
 | 2026-12-24 | TU-R333 | A | builder | TU3 | A post is a VAM fault for codes 9, 13 and 14; the rate limit (8) and refusals keep today's words |
 | 2026-12-25 | TU-R303 | A | builder, after the review | TU3 | VAM's own journaled tools (hand-off, background job, ask, reply, decline, gap note) never mark their row as sent, so their row proves nothing: a fault is always code 13 |

@@ -2086,12 +2086,9 @@ impl SessionSecurityContext {
         // the pick come last, so a row is kept only for a call that goes through (TR-R9, TR-R11).
         // It only adds a refusal; it never allows what an earlier step refused.
         if tool_name == vam_spec::triage::CHOOSE_ROUTE_TOOL && outcome.is_allowed() {
-            if let Some(reason) = self.refuse_or_keep_route(store, &canonical_args_json) {
+            if let Err(failure) = self.refuse_or_keep_route(store, &canonical_args_json) {
                 decided_by = crate::run_facts::decided_by::GATE;
-                outcome = DecisionOutcome::Deny {
-                    diagnostic_message: reason,
-                    matching_policies: vec![],
-                };
+                outcome = decided(Err(failure), &mut fault);
             }
         }
 
@@ -2839,7 +2836,7 @@ impl SessionSecurityContext {
     /// The host check of `choose_route` and the record of an allowed pick (TR-R9 to R13). The
     /// guest has already checked the same things; this is the backstop behind it.
     ///
-    /// `Some(message)` refuses the call: the run's `loop.triage` is off, the route is not one of
+    /// `Err` stops the call: the run's `loop.triage` is off, the route is not one of
     /// the six, `why` is missing or over 160 characters, or the run already has 5 rows. Otherwise
     /// the pick is kept as one `run_routes` row (route and counts only, never the why), and the
     /// count for the cap and the insert are one transaction, so parallel picks stop at five.
@@ -2849,30 +2846,37 @@ impl SessionSecurityContext {
         &self,
         store: &SqliteWorkflowStore,
         args: &serde_json::Value,
-    ) -> Option<String> {
-        let on = crate::thread_recorder::session_harness(store, &self.session_id)
-            .is_some_and(|h| h.loop_.triage);
+    ) -> Result<(), ToolFailure> {
+        let run_id = store
+            .find_run_id_for_session(&self.session_id)
+            .map_err(ToolFailure::fault)?;
+        let harness = match &run_id {
+            Some(run_id) => crate::tool_failure::run_harness(store, run_id)?,
+            None => None,
+        };
+        let on = harness.is_some_and(|h| h.loop_.triage);
         if !on {
-            return Some(format!(
+            return Err(format!(
                 "{} is not enabled for this run (the harness switch {} is off).",
                 vam_spec::triage::CHOOSE_ROUTE_TOOL,
                 vam_spec::triage::TRIAGE_SWITCH
-            ));
+            )
+            .into());
         }
         // The closed list of six; the run's own narrower list is the guest's check.
         if let Err(message) = vam_spec::triage::check_pick(args, &vam_spec::triage::ROUTES, 0) {
-            return Some(message);
+            return Err(message.into());
         }
         let route = args.get("route").and_then(|r| r.as_str()).unwrap_or("");
-        let Ok(Some(run_id)) = store.find_run_id_for_session(&self.session_id) else {
-            return None;
+        let Some(run_id) = run_id else {
+            return Ok(());
         };
         match store.record_run_route(&run_id, route) {
-            Ok(Some(_)) => None,
-            Ok(None) => Some(vam_spec::triage::cap_error()),
+            Ok(Some(_)) => Ok(()),
+            Ok(None) => Err(vam_spec::triage::cap_error().into()),
             Err(e) => {
                 tracing::warn!(session = %self.session_id, "route not recorded: {e:?}");
-                None
+                Ok(())
             }
         }
     }
@@ -8841,6 +8845,22 @@ mod route_tests {
         let ctx = ctx();
         let resp = pick(&ctx, &store, "do");
         assert_gate_refusal(&resp, &store, "loop.triage");
+        assert!(rows(&store).is_empty());
+    }
+
+    /// TU-R300: a switch that can't be read is VAM's fault, not a switch that is off.
+    #[test]
+    fn choose_route_with_an_unreadable_run_spec_is_a_fault() {
+        let store = store(true);
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute_batch("UPDATE runs SET spec_json = '{'")
+            .unwrap();
+        let resp = pick(&ctx(), &store, "do");
+        assert_eq!(resp.disposition, Disposition::Denied as i32);
+        assert_eq!(resp.error.expect("an error").code, 13);
         assert!(rows(&store).is_empty());
     }
 

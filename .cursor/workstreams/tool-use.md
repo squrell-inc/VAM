@@ -42,7 +42,7 @@ Do not re-litigate without editing this list.
 
 - **TU1, one set of rules:** instructions v12. Built and verified 2026-12-24 (#525, #533).
 - **TU2, clearer tool descriptions and an introduction:** built and verified 2026-12-24 (#535, #539).
-- **TU3, clearer tool answers:** beside TU1, merges after TU2. Design approved 2026-12-24.
+- **TU3, clearer tool answers:** built and verified 2026-12-25 (#541).
 - **TU4, paid before-and-after test:** the owner's decision, before the release.
 
 ### Phase TU1: one set of rules
@@ -133,10 +133,10 @@ mock Linear server now logs the arguments it is sent.
 
 | Wave | Items | Turns green | Depends on | Status | PR |
 |---|---|---|---|---|---|
-| 0 | TU-3.1 | none (red for the right reason) | none | [x] | #PRNUM |
-| 1 | TU-3.2 | four | 0 | [x] | #PRNUM |
-| 2 | TU-3.3 | none alone | 0 | [x] | #PRNUM |
-| 3 | TU-3.4, TU-3.5 | the last one | 2, TU2 | [x] | #PRNUM |
+| 0 | TU-3.1 | none (red for the right reason) | none | [x] | #541 |
+| 1 | TU-3.2 | four | 0 | [x] | #541 |
+| 2 | TU-3.3 | none alone | 0 | [x] | #541 |
+| 3 | TU-3.4, TU-3.5 | the last one | 2, TU2 | [x] | #541 |
 
 All waves are commits of one PR, because no CI runs on the lane.
 
@@ -157,3 +157,4 @@ All waves are commits of one PR, because no CI runs on the lane.
 | 2026-12-24 | TU1 | Built and verified: 23 of 23 requirements met. A plain agent's instructions go from 8,944 characters to about 3,100. Not run: microVM lane, the full workspace tests, real models |
 | 2026-12-24 | TU2 | Plan written and started |
 | 2026-12-24 | TU2 | Built and verified: 16 of 16 requirements met. A plain agent's instructions are 3,787 characters, 8,994 with its tools. Found: the `agent-plain` test agent has no rules, so it may publish pages. Not run: microVM lane, the full workspace tests, real models |
+| 2026-12-25 | TU3 | Built and verified: 35 of 35 requirements met. Found and fixed in review: a hand-off cut off by a crash could say nothing was sent. Not run: microVM lane, about 300 other process scenarios, the full workspace tests, the musl build, real models |
