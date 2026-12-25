@@ -162,26 +162,26 @@ fn delete_version(tx: &Transaction<'_>, number: u64) -> Result<(), Kind> {
     Ok(())
 }
 
-struct FileRow {
-    path: usize,
-    from: u64,
+pub(super) struct FileRow {
+    pub path: usize,
+    pub from: u64,
     /// Size and rights, or `None` for "gone from this version on".
-    state: Option<(u64, u32)>,
+    pub state: Option<(u64, u32)>,
 }
 
-struct PlaceRow {
-    path: usize,
-    idx: u64,
-    from: u64,
-    block: i64,
+pub(super) struct PlaceRow {
+    pub path: usize,
+    pub idx: u64,
+    pub from: u64,
+    pub block: i64,
 }
 
 /// Every row that says what a version holds, sorted as in the file: by path, position, version.
-struct Rows {
-    paths: Vec<String>,
-    files: Vec<FileRow>,
-    places: Vec<PlaceRow>,
-    shas: HashMap<i64, Sha>,
+pub(super) struct Rows {
+    pub paths: Vec<String>,
+    pub files: Vec<FileRow>,
+    pub places: Vec<PlaceRow>,
+    pub shas: HashMap<i64, Sha>,
 }
 
 impl Rows {
@@ -244,7 +244,7 @@ impl Rows {
 
     /// Checks every version's checksum, so that no wrong time or row decides what goes. Plays the
     /// rows back version by version instead of asking SQLite for each version anew.
-    fn check(&self, versions: &[(Version, Sha)]) -> Result<(), Kind> {
+    pub(super) fn check(&self, versions: &[(Version, Sha)]) -> Result<(), Kind> {
         let mut files: Vec<&FileRow> = self.files.iter().collect();
         let mut places: Vec<&PlaceRow> = self.places.iter().collect();
         files.sort_by_key(|r| r.from);

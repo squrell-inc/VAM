@@ -5937,6 +5937,7 @@ dependencies = [
  "async-trait",
  "bytes",
  "ext4-view",
+ "hmac",
  "libc",
  "prost",
  "prost-types",
