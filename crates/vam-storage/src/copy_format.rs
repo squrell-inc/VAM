@@ -83,7 +83,7 @@ pub fn unhex<const N: usize>(text: &str) -> Option<[u8; N]> {
         return None;
     }
     let mut out = [0u8; N];
-    for (to, pair) in out.iter_mut().zip(text.chunks_exact(2)) {
+    for (to, pair) in out.iter_mut().zip(text.as_chunks::<2>().0) {
         *to = digit(pair[0])? << 4 | digit(pair[1])?;
     }
     Some(out)
