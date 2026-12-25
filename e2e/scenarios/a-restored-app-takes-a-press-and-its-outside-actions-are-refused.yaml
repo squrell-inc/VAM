@@ -1,0 +1,136 @@
+id: a-restored-app-takes-a-press-and-its-outside-actions-are-refused
+title: A restored app takes a press, and its outside actions are refused
+description: >
+  The agent of a restored app isn't installed on the new machine. The owner's buttons work all the same.
+  What would send something out is refused, and nothing reaches the other service. The list at the end names
+  the agent.
+tags: [workspace, apps, connectors]
+needs: process
+nodeEnv:
+  VAMD_PROCESS_COPIES_EVERY_SECS: "1"
+given:
+  - org-admin
+  - org-administrator
+  - org-member
+  - mock-linear-server
+  - agent-that-builds-outside-action-apps
+  - mock-object-storage
+when:
+  - connector-node: { id: linear, enabled: true, as: org-administrator }
+  - connector-connect: { id: linear, piece: mock-linear-server, as: org-member }
+  - chat: { as: org-member, text: "e2e-step:write-manifest Write the manifest" }
+  - expect: { run: succeeded }
+  - chat: { as: org-member, text: "e2e-step:write-blocks Write the page", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { as: org-member, text: "e2e-step:write-handler Write the handler", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { as: org-member, text: "e2e-step:publish-app Publish the app", thread: continue }
+  - expect: { run: succeeded }
+  - identity-request: { as: org-member, credential: key, method: get, path: "/v1/pages?kind=app", status: 200, remember: { field: pages.0.pageId, as: pg }, fields: { pages.0.title: Tickets } }
+  - copies-key: { as: first }
+  - copies-settings: { key: first, fields: { enabled: true, state: working, key.recipient: "{{first}}" } }
+  - identity-request: { as: org-member, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: k0, body: { action: add, input: { by: 5 } }, fields: { status: ok, durable: true, result.count: 1 } }
+  - expect: { copies: { key: first, sets: 1, app: "{{pg}}", node: { state: working, appsWaiting: 0 } } }
+  - empty-machine: {}
+  - restore: { key: first, contains: ["Install again to chat", "Until then apps send nothing out"] }
+  - use-machine: { which: empty }
+  - login: { as: org-member }
+then:
+  - identity-request: { as: org-member, credential: session, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: k1, body: { action: add, input: { by: 1 } }, fields: { status: ok, durable: true, result.count: 2 } }
+  - identity-request: { as: org-member, credential: session, method: post, path: "/v1/pages/{{pg}}/actions/mark_done/start", status: 403, body: { values: { ticket: "ENG-12" }, idempotency_key: k2 }, contains: agent_not_runnable }
+  - expect: { mock-requests: { piece: mock-linear-server, path: /mcp, with: "tool=save_issue", count: 0 } }
+guards:
+  - vam:crates/vam-orchestrator/src/copies/restored.rs
+  - vam:crates/vam-orchestrator/src/app_call.rs
+  - vam:crates/vam-orchestrator/src/outside_action.rs
+mock:
+  - when: { step: write-manifest, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/tickets/page.json
+          content: |
+              {
+                "v": 1,
+                "format": "blocks/1",
+                "page": "page.blocks",
+                "handler": {
+                  "command": [
+                    "python3",
+                    "handler.py"
+                  ],
+                  "timeoutSecs": 10
+                },
+                "actions": {
+                  "add": {
+                    "input": {
+                      "by": {
+                        "type": "integer",
+                        "required": true,
+                        "min": 0,
+                        "max": 1000
+                      }
+                    }
+                  }
+                },
+                "effects": {
+                  "mark_done": {
+                    "label": "Mark the ticket done",
+                    "tool": {
+                      "connection": "linear",
+                      "name": "save_issue"
+                    },
+                    "args": {
+                      "id": "{ticket}",
+                      "state": "Done"
+                    },
+                    "values": {
+                      "ticket": {
+                        "type": "string",
+                        "required": true
+                      }
+                    }
+                  }
+                },
+                "dataFolder": "data/",
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "headline": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+  - when: { step: write-blocks, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/tickets/page.blocks
+          content: |
+              root = Page("Tickets", [Text(data.headline), Form("mark_done", [Input("ticket", "Ticket", required: true)])])
+  - when: { step: write-handler, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/tickets/handler.py
+          content: |
+              import json, os, sys
+
+              req = json.load(sys.stdin)
+              os.makedirs("data", exist_ok=True)
+              with open("data/numbers.txt", "a") as f:
+                  f.write(str(req["input"]["by"]) + "\n")
+              count = len(open("data/numbers.txt").readlines())
+              result = {"message": "Saved", "count": count}
+              sys.stdout.write(json.dumps({"ok": True, "result": result, "state": {"headline": "Tickets"}}))
+  - when: { step: publish-app, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/tickets/page.json, kind: app, title: Tickets } } }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+status: active

@@ -90,7 +90,8 @@ fn env(want: &str, found: impl Into<String>) -> Fail {
     Fail::new(Class::Env, want, found.into())
 }
 
-/// Every file below a folder, by its path.
+/// Every file below a folder, by its path, without SQLite's `-shm`: that one is memory which
+/// programs share, no data, and reading the database already changes it.
 fn files(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     let mut all = BTreeMap::new();
     let mut dirs = vec![dir.to_path_buf()];
@@ -99,6 +100,8 @@ fn files(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
             let path = entry.path();
             if path.is_dir() {
                 dirs.push(path);
+            } else if path.to_string_lossy().ends_with("-shm") {
+                continue;
             } else if let Ok(bytes) = std::fs::read(&path) {
                 all.insert(path, bytes);
             }
