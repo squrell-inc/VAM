@@ -139,18 +139,24 @@ pub enum PublishError {
     Field(String),
     /// A typed answer (`page_not_saved`, `page_refused: ...`): the tool result text.
     Typed(String),
+    /// VAM could not read or write something it needs. The words are for the host log.
+    Fault(String),
 }
 
 impl PublishError {
     pub fn text(&self) -> &str {
         match self {
-            PublishError::Field(t) | PublishError::Typed(t) => t,
+            PublishError::Field(t) | PublishError::Typed(t) | PublishError::Fault(t) => t,
         }
     }
 }
 
 fn typed(text: impl Into<String>) -> PublishError {
     PublishError::Typed(text.into())
+}
+
+fn fault(text: impl Into<String>) -> PublishError {
+    PublishError::Fault(text.into())
 }
 
 fn field(text: impl Into<String>) -> PublishError {
@@ -791,7 +797,7 @@ fn run_context(
     session_id: &str,
     run_id: &str,
 ) -> Result<RunContext, PublishError> {
-    let unreadable = || typed("page_not_saved: the run could not be read");
+    let unreadable = || fault("page_not_saved: the run could not be read");
     if run_id.trim().is_empty() {
         return Err(typed("page_publish needs a run"));
     }
@@ -859,7 +865,7 @@ pub async fn run(
     // The newest complete commit of the Space (PG-R2).
     let commit = store
         .newest_complete_turn_commit_for_space(&ctx.space_id)
-        .map_err(|_| typed("page_not_saved: the saved files could not be read"))?
+        .map_err(|_| fault("page_not_saved: the saved files could not be read"))?
         .ok_or_else(|| {
             typed(format!(
                 "page_not_saved: `{}` is not saved yet; publish in a later step",
@@ -893,7 +899,7 @@ pub async fn run(
             "too_large: a version holds at most {MAX_ASSETS} files and {MAX_VERSION_BYTES} bytes"
         )));
     }
-    let recorded = || typed("page_not_saved: the page could not be recorded");
+    let recorded = || fault("page_not_saved: the page could not be recorded");
     let known = store
         .page_exists(&ctx.space_id, &args.path)
         .map_err(|_| recorded())?;
@@ -913,9 +919,9 @@ pub async fn run(
         let (files, count) = (prepared.files, prepared.asset_count as i64);
         tokio::task::spawn_blocking(move || store_files(&layout, &space, &files, count))
             .await
-            .map_err(|_| typed("page_not_saved: the page could not be stored"))?
+            .map_err(|_| fault("page_not_saved: the page could not be stored"))?
             .map_err(|e| {
-                typed(format!(
+                fault(format!(
                     "page_not_saved: the page could not be stored ({e})"
                 ))
             })?
@@ -943,7 +949,7 @@ pub async fn run(
             asset_count: stored.asset_count,
             clean_report: &clean_report,
         })
-        .map_err(|_| typed("page_not_saved: the page could not be recorded"))?;
+        .map_err(|_| fault("page_not_saved: the page could not be recorded"))?;
 
     // A card refresh run that publishes the pin's page settles the pin (DB-R29).
     if let Err(e) = store.mark_pin_refreshed(run_id, &published.page_id) {
@@ -1085,9 +1091,9 @@ async fn read_from_manifest<T: Send + 'static>(
         let (space, hash) = (space_id.to_string(), manifest_hash.to_string());
         tokio::task::spawn_blocking(move || manager.get_manifest(&space, &hash))
             .await
-            .map_err(|_| typed("page_not_saved: the saved files could not be read"))?
+            .map_err(|_| fault("page_not_saved: the saved files could not be read"))?
             .map_err(|e| {
-                typed(format!(
+                fault(format!(
                     "page_not_saved: the saved copy cannot be read ({e})"
                 ))
             })?
@@ -1109,7 +1115,7 @@ async fn read_from_manifest<T: Send + 'static>(
     let value = run_job(job, files).await?;
     let files = read
         .lock()
-        .map_err(|_| typed("page_refused: the page files could not be read"))?
+        .map_err(|_| fault("page_refused: the page files could not be read"))?
         .clone();
     Ok(Read { value, files })
 }
@@ -1194,7 +1200,7 @@ async fn image_pass(
 ) -> Result<HashSet<String>, PublishError> {
     let unreadable = |why: String| {
         tracing::debug!(why, "page publish: image copy not read");
-        typed("page_not_saved: the saved copy of this workspace cannot be read")
+        fault("page_not_saved: the saved copy of this workspace cannot be read")
     };
     let (image, to_walk) = (image.to_path_buf(), wanted.clone());
     let reader = tokio::task::spawn_blocking(move || {
@@ -1243,7 +1249,7 @@ async fn read_from_image<T: Send + 'static>(
     )
     .await?;
     {
-        let state = state.lock().map_err(|_| typed("page_not_saved: state"))?;
+        let state = state.lock().map_err(|_| fault("page_not_saved: state"))?;
         if !state.files.contains_key(&entry_full) && !state.too_large.contains_key(&entry_full) {
             return Err(not_in_commit(entry, dirs.contains(&entry_full)));
         }
@@ -1251,12 +1257,12 @@ async fn read_from_image<T: Send + 'static>(
     for _ in 0..IMAGE_PASSES {
         let result = run_job(job.clone(), ImageFiles(state.clone())).await;
         let wanted: HashSet<String> = {
-            let mut state = state.lock().map_err(|_| typed("page_not_saved: state"))?;
+            let mut state = state.lock().map_err(|_| fault("page_not_saved: state"))?;
             std::mem::take(&mut state.requested).into_iter().collect()
         };
         if wanted.is_empty() {
             let value = result?;
-            let state = state.lock().map_err(|_| typed("page_not_saved: state"))?;
+            let state = state.lock().map_err(|_| fault("page_not_saved: state"))?;
             let files = state
                 .files
                 .iter()
@@ -1476,7 +1482,7 @@ fn prepare_document(read: Read<CleanPage>, entry: &str) -> Result<Prepared, Publ
         (
             CLEAN_FILE.to_string(),
             serde_json::to_vec(&page)
-                .map_err(|_| typed("page_not_saved: the page could not be stored"))?,
+                .map_err(|_| fault("page_not_saved: the page could not be stored"))?,
         ),
     ];
     let asset_bytes = assets.iter().map(|(_, b)| b.len()).sum();

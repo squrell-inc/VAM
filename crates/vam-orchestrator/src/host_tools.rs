@@ -13,6 +13,7 @@ use crate::hsp::HspClient;
 use crate::hsp_registry::HspRegistry;
 use crate::secrets::SecretsVault;
 use crate::security::SessionSecurityContext;
+use crate::tool_failure::{self, ToolFailure};
 use crate::trajectory::emit_host_tool_completed;
 use crate::workflow::{PlaybookStepCompletion, PlaybookStepState, SqliteWorkflowStore};
 use prost_types::Struct;
@@ -242,18 +243,30 @@ pub fn cap_output(text: &str, max_bytes: u64) -> String {
 /// Room kept for the "[truncated: kept N of M bytes]" note.
 const TRUNCATION_NOTE_RESERVE: u64 = 64;
 
+/// Added to the note under a cut result when no file holds the rest (TU-R325).
+const ASK_FOR_LESS: &str = ". Ask for less, such as a filter or a smaller page.";
+
 /// [`cap_output`] that says so when it cut: the result ends with
 /// "[truncated: kept N of M bytes]" and is never longer than `max_bytes`.
 pub fn cap_output_noted(text: &str, max_bytes: u64) -> String {
+    cap_output_advised(text, max_bytes, "")
+}
+
+/// [`cap_output_noted`] with `advice` at the end of its note.
+fn cap_output_advised(text: &str, max_bytes: u64, advice: &str) -> String {
     if max_bytes == 0 {
         return String::new();
     }
     if text.len() as u64 <= max_bytes {
         return text.to_string();
     }
-    let room = max_bytes.saturating_sub(TRUNCATION_NOTE_RESERVE);
+    let room = max_bytes.saturating_sub(TRUNCATION_NOTE_RESERVE + advice.len() as u64);
     let kept = cap_output(text, room);
-    let note = format!("\n[truncated: kept {} of {} bytes]", kept.len(), text.len());
+    let note = format!(
+        "\n[truncated: kept {} of {} bytes{advice}]",
+        kept.len(),
+        text.len()
+    );
     if note.len() as u64 > max_bytes {
         return cap_output(text, max_bytes);
     }
@@ -290,7 +303,8 @@ fn fit_text_and_file(
         return (text, file.unwrap_or_default());
     }
     let Some(mut file) = file else {
-        return (cap_output_noted(&text, budget as u64), Vec::new());
+        let text = cap_output_advised(&text, budget as u64, ASK_FOR_LESS);
+        return (text, Vec::new());
     };
     let total = file.len();
     let text_floor = text.len().min(budget / 2);
@@ -380,7 +394,9 @@ pub(crate) fn fit_response_to_frame(
     }
     let used = response_size(&response) - response.text_result.len() + notes.len();
     let text_room = budget.saturating_sub(used);
-    let mut text = cap_output_noted(&response.text_result, text_room as u64);
+    let saved = !response.artifact_relpath.is_empty() || !response.extra_artifacts.is_empty();
+    let advice = if saved { "" } else { ASK_FOR_LESS };
+    let mut text = cap_output_advised(&response.text_result, text_room as u64, advice);
     text.push_str(&notes);
     response.text_result = text;
     response
@@ -459,11 +475,11 @@ struct AdapterCall {
 /// Runs a host adapter on a blocking thread. `HostToolAdapter::invoke` is synchronous and some
 /// adapters do socket I/O for seconds; run on an async worker it starves the tasks that serve the
 /// session's proxy and health checks. `spawn_blocking` (not `block_in_place`) so it also works on
-/// a current-thread runtime. A panic in the adapter comes back as an error, not a panic here.
+/// a current-thread runtime. A panic in the adapter comes back as a fault, not a panic here.
 async fn invoke_adapter_off_the_runtime(
     adapter: Arc<dyn HostToolAdapter>,
     call: AdapterCall,
-) -> Result<HostToolOutput, String> {
+) -> Result<HostToolOutput, ToolFailure> {
     let adapter_id = adapter.adapter_id().to_string();
     tokio::task::spawn_blocking(move || {
         let ctx = HostToolContext {
@@ -480,12 +496,13 @@ async fn invoke_adapter_off_the_runtime(
         adapter.invoke(&ctx)
     })
     .await
+    .map(|invoked| invoked.map_err(ToolFailure::Refused))
     .unwrap_or_else(|join_error| {
-        Err(if join_error.is_panic() {
+        Err(ToolFailure::Fault(if join_error.is_panic() {
             format!("host adapter '{adapter_id}' panicked")
         } else {
             format!("host adapter '{adapter_id}' was cancelled")
-        })
+        }))
     })
 }
 
@@ -571,29 +588,36 @@ fn parse_host_exec_from_manifest(
     None
 }
 
-/// The typed answer when the journal cannot record a call: nothing was sent.
-fn journal_unavailable_response() -> ExecuteHostToolResponse {
-    ExecuteHostToolResponse {
-        text_result: String::new(),
-        artifact_relpath: String::new(),
-        artifact_bytes: Vec::new(),
-        extra_artifacts: Vec::new(),
-        error: Some(crate::effect_path::unavailable_status()),
+/// `text`, the error of a service that gave no clear answer, then what to do about it (TU-R305).
+fn check_first(text: &str) -> String {
+    let text = text.trim_end();
+    let stop = if text.ends_with(['.', '>', ']']) {
+        ""
+    } else {
+        "."
+    };
+    format!("{text}{stop} {}", tool_failure::CHECK_FIRST)
+}
+
+/// Why a bound step did not run or was not recorded.
+enum StepFailure {
+    /// `run_step` itself: a refusal, a bad input or a fault of VAM's own.
+    Step(ToolFailure),
+    /// The step's own call was stopped or failed: its code and words, unchanged (TU-R306).
+    Inner(ErrorStatus),
+}
+
+impl<T: Into<ToolFailure>> From<T> for StepFailure {
+    fn from(failure: T) -> Self {
+        Self::Step(failure.into())
     }
 }
 
-fn denied_response(message: impl Into<String>) -> ExecuteHostToolResponse {
-    ExecuteHostToolResponse {
-        text_result: String::new(),
-        artifact_relpath: String::new(),
-        artifact_bytes: Vec::new(),
-        extra_artifacts: Vec::new(),
-        error: Some(ErrorStatus {
-            code: 7,
-            message: message.into(),
-            details: vec![],
-            retryable: false,
-        }),
+/// The answer of one of VAM's own tools that did not do its work.
+fn own_tool_failed(tool: &str, failure: ToolFailure) -> ExecuteHostToolResponse {
+    match failure {
+        ToolFailure::Refused(words) => tool_error_response(words),
+        ToolFailure::Fault(why) => tool_failure::run_fault(tool, &why),
     }
 }
 
@@ -622,9 +646,18 @@ impl SessionSecurityContext {
             request.call_id.clone(),
             request.tool_name.clone(),
         );
-        let response = self
+        let mut response = self
             .execute_host_tool_inner(store, vault, registry, skills_dir, request, &mut journal)
             .await;
+        tool_failure::settle_code(
+            store,
+            &self.session_id,
+            &run_id,
+            &verify_call_id,
+            &verify_tool,
+            &compute_args_digest(verify_args.as_ref()),
+            &mut response,
+        );
         let mut response = fit_response_to_frame(response, HOST_TOOL_FRAME_BUDGET_BYTES);
         // The skill's `show` card for a successful result (CN-3.4); the result is unchanged.
         if response.error.is_none() && !response.text_result.starts_with("tool_error:") {
@@ -706,24 +739,22 @@ impl SessionSecurityContext {
         let tool_name = request.tool_name.clone();
 
         let Some(token) = request.capability_token else {
-            return denied_response("ExecuteHostTool requires a capability token");
+            return tool_failure::run_fault(&tool_name, "the call has no capability token");
         };
 
         let catalog_entry = match store.get_tool(&self.session_id, &tool_name) {
             Ok(Some(entry)) => entry,
             Ok(None) => {
-                return denied_response(format!(
-                    "Tool '{}' is not present in the host-authoritative tool catalog",
-                    tool_name
-                ));
+                return tool_failure::error_response(tool_failure::not_in_catalog(&tool_name));
             }
             Err(e) => {
-                return denied_response(format!("Storage error querying tool catalog: {}", e));
+                let why = format!("the tool catalog could not be read: {e}");
+                return tool_failure::run_fault(&tool_name, &why);
             }
         };
 
         if catalog_entry.command != "host" {
-            return denied_response(format!("Tool '{}' is not a host-backed tool", tool_name));
+            return tool_failure::run_fault(&tool_name, "the tool is not run by the host");
         }
 
         let adapter_id = catalog_entry.entrypoint.clone();
@@ -739,7 +770,7 @@ impl SessionSecurityContext {
             request.lease.as_ref(),
         ) {
             Ok(c) => c,
-            Err(msg) => return denied_response(msg),
+            Err(why) => return tool_failure::run_fault(&tool_name, &why),
         };
 
         // Decide, persist, act: the row the intent wrote must match this request, and only an
@@ -772,10 +803,10 @@ impl SessionSecurityContext {
                 }
                 Ok(crate::effect_path::ExecuteOpen::Answer(response)) => return response,
                 Err(crate::effect_path::ExecuteRefusal::Unavailable) => {
-                    return journal_unavailable_response()
+                    return tool_failure::run_fault(&tool_name, "the journal could not be used")
                 }
-                Err(crate::effect_path::ExecuteRefusal::Mismatch(message)) => {
-                    return denied_response(message)
+                Err(crate::effect_path::ExecuteRefusal::Mismatch(why)) => {
+                    return tool_failure::run_fault(&tool_name, &why)
                 }
             }
         }
@@ -799,10 +830,8 @@ impl SessionSecurityContext {
                 .unwrap_or_else(|| (adapter_id.clone(), HashMap::new(), Vec::new()));
 
         if manifest_adapter != adapter_id {
-            return denied_response(format!(
-                "Adapter id mismatch: catalog={}, manifest={}",
-                adapter_id, manifest_adapter
-            ));
+            let why = format!("adapter id mismatch: {adapter_id} and {manifest_adapter}");
+            return tool_failure::run_fault(&tool_name, &why);
         }
 
         // Tool call: fail closed with a typed missing-binding error
@@ -813,7 +842,7 @@ impl SessionSecurityContext {
                 if let Err(e) =
                     crate::secret_requirements::admit_requirements(vault, &owner, &required_secrets)
                 {
-                    return tool_error_response(e);
+                    return own_tool_failed(&tool_name, e.into());
                 }
             }
         }
@@ -835,7 +864,10 @@ impl SessionSecurityContext {
             None,
         ) {
             Ok(caller) => caller,
-            Err(err) => return tool_error_response(err),
+            Err(err) => {
+                let why = format!("the caller could not be stamped: {err}");
+                return tool_failure::run_fault(&tool_name, &why);
+            }
         };
 
         let output = if adapter_id == STEP_COMPLETE_ADAPTER_ID
@@ -843,7 +875,7 @@ impl SessionSecurityContext {
         {
             match invoke_step_complete(store, &run_id, &args) {
                 Ok(out) => out,
-                Err(msg) => return tool_error_response(msg),
+                Err(failure) => return own_tool_failed(&tool_name, failure),
             }
         } else if adapter_id == START_PLAYBOOK_ADAPTER_ID || tool_name == START_PLAYBOOK_ADAPTER_ID
         {
@@ -861,29 +893,32 @@ impl SessionSecurityContext {
                     text: procedure,
                     artifact: None,
                 },
-                Err(msg) => return tool_error_response(msg),
+                Err(failure) => return own_tool_failed(&tool_name, failure),
             }
         } else if adapter_id == CHECK_PLAYBOOK_FINISH_ADAPTER_ID
             || tool_name == CHECK_PLAYBOOK_FINISH_ADAPTER_ID
         {
             match invoke_check_playbook_finish(store, &run_id, &args) {
                 Ok(out) => out,
-                Err(msg) => return tool_error_response(msg),
+                Err(failure) => return own_tool_failed(&tool_name, failure),
             }
         } else if adapter_id == crate::notifications_tool::TOOL
             || tool_name == crate::notifications_tool::TOOL
         {
             // Read-only. Run, owner and source come from the leased run (`run_id` above),
             // never from the arguments.
-            let outcome = if crate::notifications_tool::session_opted_in(store, &self.session_id) {
-                crate::notifications_tool::run(store, &run_id, &args)
-            } else {
-                Err(
-                    "notifications_list is refused: the agent has no rule that allows \
+            let outcome = crate::notifications_tool::session_opted_in(store, &self.session_id)
+                .and_then(|offered| {
+                    if offered {
+                        crate::notifications_tool::run(store, &run_id, &args)
+                    } else {
+                        Err(
+                            "notifications_list is refused: the agent has no rule that allows \
                      builtin:notifications_list"
-                        .to_string(),
-                )
-            };
+                                .into(),
+                        )
+                    }
+                });
             crate::trajectory::emit_guest_tool_outcome(
                 store,
                 &run_id,
@@ -899,7 +934,7 @@ impl SessionSecurityContext {
                     text,
                     artifact: None,
                 },
-                Err(msg) => return tool_error_response(msg),
+                Err(failure) => return own_tool_failed(&tool_name, failure),
             }
         } else if adapter_id == crate::gap_notes::NOTE_GAP_TOOL
             || tool_name == crate::gap_notes::NOTE_GAP_TOOL
@@ -922,7 +957,7 @@ impl SessionSecurityContext {
                     text,
                     artifact: None,
                 },
-                Err(msg) => return tool_error_response(msg),
+                Err(failure) => return own_tool_failed(&tool_name, failure),
             }
         } else if adapter_id == crate::page_publish::TOOL || tool_name == crate::page_publish::TOOL
         {
@@ -968,6 +1003,9 @@ impl SessionSecurityContext {
                 }
                 Err(crate::page_publish::PublishError::Field(msg)) => {
                     return tool_error_response(msg)
+                }
+                Err(crate::page_publish::PublishError::Fault(why)) => {
+                    return tool_failure::run_fault(&tool_name, &why)
                 }
             }
         } else if adapter_id == crate::memory_tool::TOOL
@@ -1063,7 +1101,7 @@ impl SessionSecurityContext {
             let outcome = crate::memory_tool::answer_agents(
                 store,
                 &run_id,
-                crate::delegation::session_opted_in(store, &self.session_id),
+                crate::delegation::session_opted_in(store, &self.session_id).unwrap_or(false),
                 &args,
             );
             crate::trajectory::emit_guest_tool_outcome(
@@ -1137,13 +1175,16 @@ impl SessionSecurityContext {
         } else if adapter_id == crate::delegation::TOOL || tool_name == crate::delegation::TOOL {
             // Reached only after the policy allowed it or the person allowed it on the card.
             // Run, owner and source come from the leased run, never from the arguments.
-            let outcome = if crate::delegation::session_opted_in(store, &self.session_id) {
-                crate::delegation::run(store, &run_id, &args, &request.call_id)
-            } else {
-                Err("delegate_run is refused: the agent has no rule that names \
+            let outcome =
+                crate::delegation::session_opted_in(store, &self.session_id).and_then(|offered| {
+                    if offered {
+                        crate::delegation::run(store, &run_id, &args, &request.call_id)
+                    } else {
+                        Err("delegate_run is refused: the agent has no rule that names \
                      builtin:delegate_run"
-                    .to_string())
-            };
+                            .into())
+                    }
+                });
             crate::trajectory::emit_guest_tool_outcome(
                 store,
                 &run_id,
@@ -1159,7 +1200,7 @@ impl SessionSecurityContext {
                     text,
                     artifact: None,
                 },
-                Err(msg) => return tool_error_response(msg),
+                Err(failure) => return own_tool_failed(&tool_name, failure),
             }
         } else if adapter_id == crate::background::TOOL && tool_name != crate::background::TOOL {
             // The adapter is reserved to the tool that carries the owner's locked approval.
@@ -1190,21 +1231,24 @@ impl SessionSecurityContext {
                     text,
                     artifact: None,
                 },
-                Err(msg) => return tool_error_response(msg),
+                Err(failure) => return own_tool_failed(&tool_name, failure),
             }
         } else if adapter_id == crate::ask_person::TOOL || tool_name == crate::ask_person::TOOL {
             // Reached only after the asker allowed the exact text on the card. Run, asker and
             // recipient checks come from the leased run and the host's rows, never from the
             // arguments, and run again here whatever the card showed.
-            let outcome = if crate::ask_person::session_opted_in(store, &self.session_id) {
-                crate::ask_person::run(store, &run_id, &args)
-            } else {
-                Err(
-                    "ask_person is refused: the agent has no rule that asks for \
+            let outcome =
+                crate::ask_person::session_opted_in(store, &self.session_id).and_then(|offered| {
+                    if offered {
+                        crate::ask_person::run(store, &run_id, &args)
+                    } else {
+                        Err(
+                            "ask_person is refused: the agent has no rule that asks for \
                      builtin:ask_person"
-                        .to_string(),
-                )
-            };
+                                .into(),
+                        )
+                    }
+                });
             // The approval covers this one call: the grant is spent, so the same text sent
             // again is a new decision (a duplicate within 24 hours answers the first request
             // without asking).
@@ -1226,7 +1270,7 @@ impl SessionSecurityContext {
                     text,
                     artifact: None,
                 },
-                Err(msg) => return tool_error_response(msg),
+                Err(failure) => return own_tool_failed(&tool_name, failure),
             }
         } else if let Some(reply_tool) = crate::request_reply::Tool::from_name(&adapter_id)
             .or_else(|| crate::request_reply::Tool::from_name(&tool_name))
@@ -1235,15 +1279,19 @@ impl SessionSecurityContext {
             // comes from the leased run's thread, never from the arguments, and every check
             // runs again here whatever the card showed. The tool answers after the commit.
             let outcome =
-                if crate::request_reply::session_opted_in(store, &self.session_id, reply_tool) {
-                    crate::request_reply::run(store, &run_id, reply_tool, &args)
-                } else {
-                    Err(format!(
-                        "{} is refused: the agent has no rule that asks for {}",
-                        reply_tool.name(),
-                        reply_tool.target()
-                    ))
-                };
+                crate::request_reply::session_opted_in(store, &self.session_id, reply_tool)
+                    .and_then(|offered| {
+                        if offered {
+                            crate::request_reply::run(store, &run_id, reply_tool, &args)
+                        } else {
+                            Err(format!(
+                                "{} is refused: the agent has no rule that asks for {}",
+                                reply_tool.name(),
+                                reply_tool.target()
+                            )
+                            .into())
+                        }
+                    });
             // The approval covers this one call: the grant is spent.
             if let Ok(digest) = vam_spec::canonical_args_digest(Some(&args)) {
                 store.delete_hitl_grant(&self.session_id, reply_tool.name(), &digest);
@@ -1263,7 +1311,7 @@ impl SessionSecurityContext {
                     text,
                     artifact: None,
                 },
-                Err(msg) => return tool_error_response(msg),
+                Err(failure) => return own_tool_failed(&tool_name, failure),
             }
         } else if adapter_id == RUN_STEP_ADAPTER_ID || tool_name == RUN_STEP_ADAPTER_ID {
             match self
@@ -1280,7 +1328,8 @@ impl SessionSecurityContext {
                 .await
             {
                 Ok(out) => out,
-                Err(msg) => return tool_error_response(msg),
+                Err(StepFailure::Step(failure)) => return own_tool_failed(&tool_name, failure),
+                Err(StepFailure::Inner(error)) => return tool_failure::error_response(error),
             }
         } else if let Some((broker_id, export_tool_name)) = parse_hosted_adapter_id(&adapter_id) {
             // Redaction, scan, fence, sizing, sources and events all happen in
@@ -1357,18 +1406,19 @@ impl SessionSecurityContext {
                             .collect(),
                     }
                 }
-                Err(message) => tool_error_response(message),
+                Err(failure) => own_tool_failed(&tool_name, failure),
             };
         } else {
             let Some(adapter) = registry.get(&adapter_id) else {
-                return denied_response(format!("Unknown host adapter '{}'", adapter_id));
+                let why = format!("unknown host adapter '{adapter_id}'");
+                return tool_failure::run_fault(&tool_name, &why);
             };
 
             // `sent` is written immediately before the adapter sees the request. If it cannot
             // be written, nothing is sent (R1).
             if let Some(call) = journal_slot.as_ref() {
-                if call.mark_sent().is_err() {
-                    return journal_unavailable_response();
+                if let Err(why) = call.mark_sent() {
+                    return tool_failure::run_fault(&tool_name, &why);
                 }
             }
             let invoked = invoke_adapter_off_the_runtime(
@@ -1388,25 +1438,32 @@ impl SessionSecurityContext {
             .await;
 
             if adapter.returns_web_text() {
-                let text = match &invoked {
+                let text: &str = match &invoked {
                     Ok(out) => &out.text,
-                    Err(msg) => msg,
+                    Err(failure) => failure,
                 };
                 crate::whose_words::note_web_text(store, &self.session_id, &run_id, text);
             }
             match invoked {
                 Ok(out) => out,
-                Err(msg) => {
+                Err(failure) => {
+                    let lost = failure.is_fault() || !adapter.failure_is_definite(&failure);
                     if let Some(call) = journal_slot.as_ref() {
                         // An untyped error on a call that may mutate leaves the outcome unknown.
-                        if call.class() == crate::effect_class::EffectClass::NonIdempotent
-                            && !adapter.failure_is_definite(&msg)
-                        {
+                        if call.class() == crate::effect_class::EffectClass::NonIdempotent && lost {
                             call.settle_unknown();
+                        } else if failure.is_fault() {
+                            call.settle_failed(tool_failure::JOURNAL_DETAIL);
                         } else {
-                            call.settle_failed(&msg);
+                            call.settle_failed(&failure);
                         }
                     }
+                    let msg = match failure {
+                        ToolFailure::Refused(msg) => msg,
+                        ToolFailure::Fault(why) => {
+                            return tool_failure::run_fault(&tool_name, &why)
+                        }
+                    };
                     // An adapter's error text can echo what it was given: redact, then cap.
                     let secret_values = self.gather_secret_values(
                         store,
@@ -1416,10 +1473,9 @@ impl SessionSecurityContext {
                         &required_secrets,
                         false,
                     );
-                    return tool_error_response(cap_output_noted(
-                        &redact_secrets(msg, &secret_values),
-                        max_output_bytes,
-                    ));
+                    let text =
+                        cap_output_noted(&redact_secrets(msg, &secret_values), max_output_bytes);
+                    return tool_error_response(if lost { check_first(&text) } else { text });
                 }
             }
         };
@@ -1597,7 +1653,11 @@ impl SessionSecurityContext {
                 web_used("error", Some(code), message.len(), 0);
                 tool_error_response(message)
             }
-            Err(HspFailure::Broker(raw)) => {
+            Err(HspFailure::Fault(why)) => {
+                web_used("error", None, why.len(), 0);
+                tool_failure::run_fault(call.tool_name, &why)
+            }
+            Err(HspFailure::Broker { text: raw, lost }) => {
                 let McpCallError::Vendor {
                     message,
                     audit_body,
@@ -1637,6 +1697,8 @@ impl SessionSecurityContext {
                          this tool's export.\n{fenced}",
                         call.export_tool_name, call.export_tool_name
                     )),
+                    // Outside the fence: these are VAM's own words.
+                    None if lost => tool_error_response(check_first(&fenced)),
                     None => tool_error_response(fenced),
                 }
             }
@@ -1688,23 +1750,22 @@ impl SessionSecurityContext {
         lease: Option<&vam_spec::v1::ExecutionLease>,
         guest_args: &Struct,
         outer_call_id: &str,
-    ) -> Result<HostToolOutput, String> {
+    ) -> Result<HostToolOutput, StepFailure> {
         if run_id.is_empty() {
-            return Err("run_step requires a non-empty run_id on the lease".to_string());
+            return Err("run_step requires a non-empty run_id on the lease".into());
         }
         match store.get_playbook_run(run_id) {
             Ok(Some(_)) => {}
             Ok(None) => {
                 return Err(format!(
                     "run_step: no playbook run is active for '{run_id}'. Call start_playbook first."
-                ));
+                )
+                .into());
             }
-            Err(err) => return Err(err.to_string()),
+            Err(err) => return Err(err.into()),
         }
         let step_id = required_run_step_id(guest_args)?;
-        let spec = store
-            .get_playbook_spec(run_id)
-            .map_err(|err| err.to_string())?;
+        let spec = store.get_playbook_spec(run_id)?;
         let spec_step = spec
             .steps
             .iter()
@@ -1713,11 +1774,9 @@ impl SessionSecurityContext {
         if vam_spec::v1::StepKind::try_from(spec_step.kind) == Ok(vam_spec::v1::StepKind::Gate) {
             return Err(format!(
                 "run_step rejects gate step '{step_id}'. Submit the human decision on the gate approval."
-            ));
+            ).into());
         }
-        let steps = store
-            .list_playbook_steps(run_id)
-            .map_err(|err| err.to_string())?;
+        let steps = store.list_playbook_steps(run_id)?;
         let record = steps
             .iter()
             .find(|step| step.step_id == step_id)
@@ -1726,12 +1785,13 @@ impl SessionSecurityContext {
             return Err(format!(
                 "run_step: step '{step_id}' is {}, expected available",
                 record.state.as_str()
-            ));
+            )
+            .into());
         }
         let mode = vam_spec::v1::StepMode::try_from(spec_step.mode)
             .unwrap_or(vam_spec::v1::StepMode::Unspecified);
         if mode == vam_spec::v1::StepMode::Assisted {
-            return Err(format!("run_step rejects assisted step '{step_id}'"));
+            return Err(format!("run_step rejects assisted step '{step_id}'").into());
         }
         let binding = spec_step.binding.as_ref().ok_or_else(|| {
             format!("run_step only executes bound steps; '{step_id}' has no binding")
@@ -1755,10 +1815,10 @@ impl SessionSecurityContext {
                     return Err(format!(
                         "run_step: step '{step_id}' needs the user's approval of its arguments first. {}",
                         plan.ask_reason
-                    ));
+                    ).into());
                 }
                 if self.run_step_denied_since(store, pass.as_deref()) {
-                    return Err(crate::choice_use::saved_deny_text());
+                    return Err(crate::choice_use::saved_deny_text().into());
                 }
             }
             vam_spec::canonical_args_digest(Some(&plan.arguments))
@@ -1773,7 +1833,7 @@ impl SessionSecurityContext {
             if executed_digest != publish_digest {
                 return Err(format!(
                     "run_step refused step '{step_id}': arguments digest {executed_digest} is not the publish-time digest {publish_digest}"
-                ));
+                ).into());
             }
             publish_digest
         };
@@ -1782,12 +1842,11 @@ impl SessionSecurityContext {
             return Err(format!(
                 "run_step cannot execute tool '{}' for step '{step_id}'",
                 binding.tool_name
-            ));
+            )
+            .into());
         }
 
-        let catalog_entry = store
-            .get_tool(&self.session_id, &binding.tool_name)
-            .map_err(|err| err.to_string())?;
+        let catalog_entry = store.get_tool(&self.session_id, &binding.tool_name)?;
         let script_hash = catalog_entry
             .as_ref()
             .map(|entry| entry.digest.clone())
@@ -1822,19 +1881,23 @@ impl SessionSecurityContext {
             },
         );
         if intent.disposition != Disposition::Authorized as i32 {
-            let message = intent
-                .error
-                .as_ref()
-                .map(|err| err.message.clone())
-                .filter(|message| !message.is_empty())
-                .unwrap_or_else(|| format!("run_step: '{}' was not authorized", binding.tool_name));
-            return Err(message);
+            let error = intent.error.unwrap_or_default();
+            // The step waits for a person: that is today's text, not an error of the call.
+            if intent.disposition == Disposition::Suspended as i32 || error.message.is_empty() {
+                let text = if error.message.is_empty() {
+                    format!("run_step: '{}' was not authorized", binding.tool_name)
+                } else {
+                    error.message
+                };
+                return Err(text.into());
+            }
+            return Err(StepFailure::Inner(error));
         }
         let token = intent.capability_token.ok_or_else(|| {
-            format!(
+            ToolFailure::Fault(format!(
                 "run_step: authorization of '{}' did not mint a capability token",
                 binding.tool_name
-            )
+            ))
         })?;
         let executed = Box::pin(self.handle_execute_host_tool(
             store,
@@ -1850,9 +1913,16 @@ impl SessionSecurityContext {
             },
         ))
         .await;
-        if let Some(err) = executed.error.as_ref() {
-            return Err(err.message.clone());
+        if let Some(error) = executed.error {
+            return Err(StepFailure::Inner(error));
         }
+        // The step's call ran, so a record that fails, whatever the reason, is a fault: the model
+        // must not take the step for one that did nothing (TU-R306).
+        let record = |completion: PlaybookStepCompletion| {
+            store
+                .complete_playbook_step(run_id, &step_id, &completion)
+                .map_err(|e| ToolFailure::fault(format!("step '{step_id}' was not recorded: {e}")))
+        };
         // A typed `memory_` refusal is not wrapped in `tool_error:` (MD-R10), but a step bound to
         // `memory` that got one did not do its work.
         let failed = executed
@@ -1864,51 +1934,34 @@ impl SessionSecurityContext {
                 .then_some(executed.text_result.as_str())
             });
         if let Some(message) = failed {
-            store
-                .complete_playbook_step(
-                    run_id,
-                    &step_id,
-                    &PlaybookStepCompletion {
-                        outcome: "failed".to_string(),
-                        output_json: None,
-                        agent_summary: None,
-                    },
-                )
-                .map_err(|err| err.to_string())?;
-            return Err(message.trim().to_string());
+            record(PlaybookStepCompletion {
+                outcome: "failed".to_string(),
+                output_json: None,
+                agent_summary: None,
+            })?;
+            return Err(message.trim().into());
         }
         let output_json = crate::playbook_flight::captured_output_json(&executed.text_result);
         if let Err(err) = vam_spec::validate_playbook_step_output(
             spec_step.output_schema.as_ref(),
             Some(&output_json),
         ) {
-            store
-                .complete_playbook_step(
-                    run_id,
-                    &step_id,
-                    &PlaybookStepCompletion {
-                        outcome: "failed".to_string(),
-                        output_json: None,
-                        agent_summary: None,
-                    },
-                )
-                .map_err(|err| err.to_string())?;
+            record(PlaybookStepCompletion {
+                outcome: "failed".to_string(),
+                output_json: None,
+                agent_summary: None,
+            })?;
             return Err(format!(
                 "run_step: the result of '{}' does not match step '{step_id}' output_schema: {}",
                 binding.tool_name, err.message
-            ));
-        }
-        let steps = store
-            .complete_playbook_step(
-                run_id,
-                &step_id,
-                &PlaybookStepCompletion {
-                    outcome: "done".to_string(),
-                    output_json: Some(output_json),
-                    agent_summary: None,
-                },
             )
-            .map_err(|err| err.to_string())?;
+            .into());
+        }
+        let steps = record(PlaybookStepCompletion {
+            outcome: "done".to_string(),
+            output_json: Some(output_json),
+            agent_summary: None,
+        })?;
         let outcome = steps
             .iter()
             .find(|step| step.step_id == step_id)
@@ -1942,14 +1995,12 @@ fn invoke_check_playbook_finish(
     store: &SqliteWorkflowStore,
     run_id: &str,
     args: &Struct,
-) -> Result<HostToolOutput, String> {
+) -> Result<HostToolOutput, ToolFailure> {
     if run_id.is_empty() {
-        return Err("check_playbook_finish requires a non-empty run_id on the lease".to_string());
+        return Err("check_playbook_finish requires a non-empty run_id on the lease".into());
     }
     let output_json = finish_output_json_arg(args)?;
-    let check = store
-        .check_playbook_finish(run_id, output_json.as_deref())
-        .map_err(|err| err.to_string())?;
+    let check = store.check_playbook_finish(run_id, output_json.as_deref())?;
     let (complete, missing_steps, open_gates, schema_error, observation) = match check {
         None | Some(crate::workflow::PlaybookFinishCheck::Complete) => {
             (true, Vec::new(), Vec::new(), None, String::new())
@@ -1959,12 +2010,8 @@ fn invoke_check_playbook_finish(
             open_gates,
             schema_error,
         }) => {
-            let spec = store
-                .get_playbook_spec(run_id)
-                .map_err(|err| err.to_string())?;
-            let records = store
-                .list_playbook_steps(run_id)
-                .map_err(|err| err.to_string())?;
+            let spec = store.get_playbook_spec(run_id)?;
+            let records = store.list_playbook_steps(run_id)?;
             let decided_gates = crate::workflow::decided_gate_outcomes(&spec.steps, &records);
             let mut observation = crate::workflow::playbook_finish_observation(
                 &missing_steps,
@@ -1982,10 +2029,7 @@ fn invoke_check_playbook_finish(
     };
     // Only open gates are left: the run needs a human, not another model turn. The
     // guest ends its turn and the host parks the run (`park_for_open_gates`).
-    let parkable = !complete
-        && store
-            .playbook_waits_only_on_gates(run_id)
-            .map_err(|err| err.to_string())?;
+    let parkable = !complete && store.playbook_waits_only_on_gates(run_id)?;
     let text = serde_json::json!({
         "complete": complete,
         "parkable": parkable,
@@ -2017,18 +2061,18 @@ fn invoke_step_complete(
     store: &SqliteWorkflowStore,
     run_id: &str,
     args: &Struct,
-) -> Result<HostToolOutput, String> {
+) -> Result<HostToolOutput, ToolFailure> {
     if run_id.is_empty() {
-        return Err("step_complete requires a non-empty run_id on the lease".to_string());
+        return Err("step_complete requires a non-empty run_id on the lease".into());
     }
     match store.get_playbook_run(run_id) {
         Ok(Some(_)) => {}
         Ok(None) => {
             return Err(format!(
                 "step_complete: no playbook run is active for '{run_id}'. Call start_playbook first."
-            ));
+            ).into());
         }
-        Err(err) => return Err(err.to_string()),
+        Err(err) => return Err(err.into()),
     }
 
     let step_id = required_string_arg(args, "step_id")?;
@@ -2036,17 +2080,15 @@ fn invoke_step_complete(
     let output_json = optional_output_json_arg(args)?;
     let agent_summary = optional_string_arg(args, "agent_summary");
 
-    let steps = store
-        .complete_playbook_step(
-            run_id,
-            &step_id,
-            &PlaybookStepCompletion {
-                outcome,
-                output_json,
-                agent_summary,
-            },
-        )
-        .map_err(|err| err.to_string())?;
+    let steps = store.complete_playbook_step(
+        run_id,
+        &step_id,
+        &PlaybookStepCompletion {
+            outcome,
+            output_json,
+            agent_summary,
+        },
+    )?;
 
     let available_steps: Vec<String> = steps
         .iter()
@@ -2281,7 +2323,6 @@ const MCP_PREVIEW_BODY_BYTES: usize = 2048;
 /// text and the framing too, so Phase 0 keeps files under it and cuts larger
 /// ones with a note (H1-1's chunked transfer is checkpoint-only).
 const MCP_ARTIFACT_MAX_BYTES: u64 = 48 * 1024;
-const OUTCOME_UNKNOWN: &str = "; outcome unknown, check before retrying";
 
 /// Outbox event for vendor text that matched an injection rule. It carries
 /// rule ids and counts, never the text.
@@ -2296,12 +2337,14 @@ pub(crate) enum McpCallError {
     /// (fenced by the caller); `audit_body` is the longer redacted form for the
     /// host audit log only.
     Vendor { message: String, audit_body: String },
+    /// VAM could not read, write or build something it needs. For the host log only.
+    Fault(String),
 }
 
 impl McpCallError {
     pub(crate) fn message(&self) -> &str {
         match self {
-            Self::Host(message) | Self::Vendor { message, .. } => message,
+            Self::Host(message) | Self::Vendor { message, .. } | Self::Fault(message) => message,
         }
     }
 }
@@ -2328,7 +2371,7 @@ impl From<&str> for McpCallError {
 pub(crate) struct McpRunResult {
     /// `Ok`: the final, redacted, fenced result text. `Err`: the message for
     /// `tool_error` (fenced when it carries vendor text).
-    pub(crate) result: Result<String, String>,
+    pub(crate) result: Result<String, ToolFailure>,
     /// Redacted vendor error body for the host audit log. Never sent to the
     /// guest.
     pub(crate) vendor_audit_body: Option<String>,
@@ -2451,7 +2494,7 @@ async fn invoke_mcp_tool(
             Ok(conn) => conn,
             Err(err) => {
                 return McpRunResult {
-                    result: Err(err.to_string()),
+                    result: Err(err.into()),
                     vendor_audit_body: None,
                     artifacts: Vec::new(),
                 }
@@ -2539,7 +2582,9 @@ pub(crate) async fn stored_mcp_call_with(
             };
             Ok(text)
         }
-        Err(McpCallError::Host(_)) => Err("mcp call failed in the host".to_string()),
+        Err(McpCallError::Host(_) | McpCallError::Fault(_)) => {
+            Err("mcp call failed in the host".to_string())
+        }
         Err(McpCallError::Vendor { .. }) => Err("mcp server answered an error".to_string()),
     }
 }
@@ -2593,7 +2638,8 @@ pub(crate) async fn stored_broker_call(
         &caller.user_id,
         &bindings,
         &approval.manifest.egress_domains,
-    )?;
+    )
+    .map_err(|e| e.to_string())?;
     let secrets: Vec<String> = resolved.values().cloned().collect();
     let request = InvokeRequest {
         session_id: String::new(),
@@ -2718,8 +2764,13 @@ async fn run_mcp_call_journaled(
                 artifacts,
             }
         }
+        Err(McpCallError::Fault(why)) => McpRunResult {
+            result: Err(ToolFailure::Fault(why)),
+            vendor_audit_body: None,
+            artifacts: Vec::new(),
+        },
         Err(McpCallError::Host(message)) => McpRunResult {
-            result: Err(message),
+            result: Err(message.into()),
             vendor_audit_body: None,
             artifacts: Vec::new(),
         },
@@ -2736,7 +2787,8 @@ async fn run_mcp_call_journaled(
                 VendorTextKind::ToolError,
                 &message,
                 max_output_bytes,
-            )),
+            )
+            .into()),
             vendor_audit_body: Some(audit_body),
             artifacts: Vec::new(),
         },
@@ -2781,13 +2833,14 @@ pub(crate) fn scan_and_flag(
 /// Fence `body` so the whole block is at most `max_bytes`, closing marker
 /// included. The body is cut first and the fence added after; neutralising
 /// marker-like text can grow the body, so the size is checked and the body
-/// shrunk again until it fits.
+/// shrunk again until it fits. `advice` ends the note of a cut.
 fn fit_fenced(
     source: &str,
     kind: vam_security::vendor_text::VendorTextKind,
     findings: &[vam_security::vendor_text::Finding],
     body: &str,
     max_bytes: usize,
+    advice: &str,
 ) -> String {
     use vam_security::vendor_text::{fence_with_findings, MAX_FENCE_OVERHEAD};
 
@@ -2795,15 +2848,15 @@ fn fit_fenced(
         let mut text = kept.to_string();
         if kept.len() < body.len() {
             text.push_str(&format!(
-                "\n[truncated: kept {} of {} bytes]",
+                "\n[truncated: kept {} of {} bytes{advice}]",
                 kept.len(),
                 body.len()
             ));
         }
         fence_with_findings(source, kind, &new_fence_nonce(), &text, findings.to_vec()).text
     };
-    let mut room =
-        max_bytes.saturating_sub(MAX_FENCE_OVERHEAD + FENCE_TRUNCATION_NOTE_RESERVE as usize);
+    let mut room = max_bytes
+        .saturating_sub(MAX_FENCE_OVERHEAD + FENCE_TRUNCATION_NOTE_RESERVE as usize + advice.len());
     for _ in 0..8 {
         let kept = cap_output(body, room as u64);
         let fenced = build(&kept);
@@ -2838,7 +2891,7 @@ fn fence_vendor_text(
         return String::new();
     }
     let findings = scan_and_flag(store, session_id, run_id, source, tool_name, kind, text);
-    fit_fenced(source, kind, &findings, text, max_output_bytes as usize)
+    fit_fenced(source, kind, &findings, text, max_output_bytes as usize, "")
 }
 
 fn file_name_part(raw: &str, max: usize) -> String {
@@ -2955,6 +3008,7 @@ fn package_mcp_result(
                     &findings,
                     &text,
                     budget as usize,
+                    "",
                 )
                 .into_bytes(),
             ),
@@ -3031,7 +3085,15 @@ fn package_mcp_result(
     let room = (max_output_bytes as usize)
         .min((HOST_TOOL_FRAME_BUDGET_BYTES as usize).saturating_sub(file_bytes))
         .saturating_sub(host_notes.len());
-    let mut out = fit_fenced(&source, VendorTextKind::ToolResult, &findings, &body, room);
+    let advice = if files.is_empty() { ASK_FOR_LESS } else { "" };
+    let mut out = fit_fenced(
+        &source,
+        VendorTextKind::ToolResult,
+        &findings,
+        &body,
+        room,
+        advice,
+    );
     out.push_str(&host_notes);
     (out, files)
 }
@@ -3178,18 +3240,14 @@ fn vendor_error(raw: String, secrets: &[String]) -> McpCallError {
 fn mcp_call_error(
     err: crate::mcp_client::McpClientError,
     oauth: bool,
-    mutating: bool,
     secrets: &[String],
 ) -> McpCallError {
     use crate::mcp_client::McpClientError;
 
-    let unknown = |server_side: bool| {
-        if server_side && mutating {
-            OUTCOME_UNKNOWN
-        } else {
-            ""
-        }
-    };
+    // The answer was lost or cannot be read: the call may have gone through, whatever the
+    // tool's effect class (TU-R305).
+    let lost = !mcp_error_is_definite(&err);
+    let ending = |text: String| McpCallError::Host(if lost { check_first(&text) } else { text });
     match err {
         McpClientError::JsonRpc { code, message, .. } => vendor_error(
             format!("mcp server returned error {code}: {message}"),
@@ -3207,7 +3265,7 @@ fn mcp_call_error(
             } else {
                 format!("mcp transport failure: HTTP {status} from MCP server")
             };
-            McpCallError::Host(format!("{base}{}", unknown(status >= 500)))
+            ending(base)
         }
         McpClientError::Transport(detail) => {
             // reqwest text can carry URLs; keep it generic for OAuth.
@@ -3219,13 +3277,13 @@ fn mcp_call_error(
                     MCP_ERROR_VISIBLE_MAX_BYTES,
                 )
             };
-            McpCallError::Host(format!("{base}{}", unknown(true)))
+            ending(base)
         }
         other => {
             if oauth {
-                McpCallError::Host("mcp call failed".to_string())
+                ending("mcp call failed".to_string())
             } else {
-                McpCallError::Host(cap_output(
+                ending(cap_output(
                     &redact_vendor_text(other.to_string(), secrets),
                     MCP_ERROR_VISIBLE_MAX_BYTES,
                 ))
@@ -3503,11 +3561,13 @@ async fn invoke_mcp_tool_inner(
             format!("mcp denied: '{export_tool_name}' is not in the pinned tool snapshot").into(),
         );
     };
-    let arguments = value_kind_to_json(&prost_types::Value {
+    let mut arguments = value_kind_to_json(&prost_types::Value {
         kind: Some(prost_types::value::Kind::StructValue(args.clone())),
     });
     // A bad argument is the model's mistake to repair, not a vendor call.
     check_mcp_arguments(tool, &arguments)?;
+    // This copy goes to the service; the digest was made from the call's own numbers.
+    vam_spec::whole_numbers::restore(&mut arguments);
     let read_class = crate::mcp_registry::mcp_tool_side_effect(conn, export_tool_name) == 1;
     let oauth = conn.auth_mode == McpAuthMode::Oauth;
     if oauth && mcp_connection_needs_reauth(conn) {
@@ -3515,7 +3575,7 @@ async fn invoke_mcp_tool_inner(
         return Err(mcp_needs_reauth_error(&conn.connection_id).into());
     }
     let gate = if oauth {
-        Some(mcp_refresh_gate(store, conn)?)
+        Some(mcp_refresh_gate(store, conn).map_err(McpCallError::Fault)?)
     } else {
         None
     };
@@ -3532,14 +3592,20 @@ async fn invoke_mcp_tool_inner(
         let vault = vault.ok_or_else(|| "mcp denied: vault is not available".to_string())?;
         crate::mcp_registry::resolve_mcp_connection_headers(vault, caller_user_id, conn).map_err(
             |err| {
-                if oauth && !matches!(err, crate::error::OrchestratorError::PermissionDenied(_)) {
-                    "mcp denied: credential unavailable".to_string()
-                } else {
-                    // A refused credential (not the connection's own, not a `connection` row, or
-                    // not pinned to this host) names the binding id and asks for a reconnect;
-                    // the value is never read, so it cannot be in the text.
-                    format!("mcp denied: {err}")
+                if err.is_host_fault() {
+                    return McpCallError::Fault(err.to_string());
                 }
+                McpCallError::Host(
+                    if oauth && !matches!(err, crate::error::OrchestratorError::PermissionDenied(_))
+                    {
+                        "mcp denied: credential unavailable".to_string()
+                    } else {
+                        // A refused credential (not the connection's own, not a `connection` row, or
+                        // not pinned to this host) names the binding id and asks for a reconnect;
+                        // the value is never read, so it cannot be in the text.
+                        format!("mcp denied: {err}")
+                    },
+                )
             },
         )?
     } else {
@@ -3563,7 +3629,7 @@ async fn invoke_mcp_tool_inner(
     // server never sees the call (R1).
     let idempotency_key = journal.map(|call| call.key().to_string());
     if let Some(call) = journal {
-        call.mark_sent().map_err(McpCallError::Host)?;
+        call.mark_sent().map_err(McpCallError::Fault)?;
     }
     let result = call_mcp_repaired(
         conn,
@@ -3674,7 +3740,7 @@ async fn invoke_mcp_tool_inner(
             trace.verdict(mcp_error_is_definite(&err));
             let mut secrets = attempt_secrets.clone();
             secrets.extend(mcp_connection_secret_values(vault, conn));
-            return Err(mcp_call_error(err, oauth, !read_class, &secrets));
+            return Err(mcp_call_error(err, oauth, &secrets));
         }
     };
     if result.is_error {
@@ -4155,8 +4221,20 @@ enum HspFailure {
     /// Composed by VAM like `Host`, with the code kept for the `web.used` event.
     Refused { code: &'static str, message: String },
     /// Text the broker (or the wire to it) produced: `error.message`, a gRPC
-    /// status message, a timeout. Redacted, scanned and fenced.
-    Broker(String),
+    /// status message, a timeout. Redacted, scanned and fenced. `lost`: no definite answer came,
+    /// so the call may have gone through.
+    Broker { text: String, lost: bool },
+    /// VAM could not read, write or reach something it needs. For the host log only.
+    Fault(String),
+}
+
+impl From<ToolFailure> for HspFailure {
+    fn from(failure: ToolFailure) -> Self {
+        match failure {
+            ToolFailure::Refused(words) => Self::Host(words),
+            ToolFailure::Fault(why) => Self::Fault(why),
+        }
+    }
 }
 
 /// What the call learned on the way, kept even when it fails.
@@ -4186,7 +4264,7 @@ async fn invoke_hosted_tool(
     let host_err = |message: String| HspFailure::Host(message);
     let approval = store
         .get_hsp_broker_approval(broker_id)
-        .map_err(|e| host_err(format!("hsp denied: storage error: {e}")))?
+        .map_err(|e| HspFailure::Fault(format!("storage error: {e}")))?
         .filter(|a| a.enabled)
         .ok_or_else(|| host_err("hsp denied: unapproved broker".to_string()))?;
 
@@ -4223,12 +4301,11 @@ async fn invoke_hosted_tool(
         &approval.manifest,
         &grant_facts,
         call.args.fields.get("run").map(value_kind_to_json),
-    )
-    .map_err(host_err)?;
+    )?;
 
     let endpoint = store
         .get_hsp_broker_endpoint(broker_id)
-        .map_err(|e| host_err(format!("hsp denied: storage error: {e}")))?
+        .map_err(|e| HspFailure::Fault(format!("storage error: {e}")))?
         .ok_or_else(|| host_err("hsp denied: no endpoint".to_string()))?;
 
     let trace_context = Some(vam_telemetry::create_trace_context(Some(call.run_id), None));
@@ -4258,7 +4335,9 @@ async fn invoke_hosted_tool(
         .preflight_invoke(broker_id, &endpoint, &request, &ctx.web_admission_env())
         .await
         .map_err(|err| match err {
-            crate::hsp_registry::PreflightError::Denied(err) => host_err(format!("{err}")),
+            crate::hsp_registry::PreflightError::Denied(err) => {
+                HspFailure::from(ToolFailure::from(err))
+            }
             crate::hsp_registry::PreflightError::Refused(refusal) => HspFailure::Refused {
                 code: refusal.code,
                 message: refusal.message(call.export_tool_name),
@@ -4298,8 +4377,7 @@ async fn invoke_hosted_tool(
             &bindings,
             &approval.manifest.egress_domains,
         )
-    }
-    .map_err(host_err)?;
+    }?;
     trace.dispatched = true;
     trace.secrets = resolved_secrets.values().cloned().collect();
     request.resolved_secrets = resolved_secrets;
@@ -4326,14 +4404,16 @@ async fn invoke_hosted_tool(
                 1,
                 &[("broker_id", broker_id), ("error_category", "transport")],
             );
-            return Err(host_err(format!("{err}")));
+            return Err(HspFailure::Fault(format!(
+                "the broker could not be reached: {err}"
+            )));
         }
     };
 
     // The journal row is `sent` before the grant exists and before the broker is called. If it
     // cannot be written, nothing is minted and nothing leaves the host (R1).
     if let Some(journal) = call.journal {
-        journal.mark_sent().map_err(HspFailure::Host)?;
+        journal.mark_sent().map_err(HspFailure::Fault)?;
         request.idempotency_key = journal.key().to_string();
     }
 
@@ -4354,9 +4434,9 @@ async fn invoke_hosted_tool(
             Err(message) => {
                 // Nothing left the host.
                 if let Some(journal) = call.journal {
-                    journal.settle_failed(&message);
+                    journal.settle_failed(tool_failure::JOURNAL_DETAIL);
                 }
-                return Err(host_err(message));
+                return Err(HspFailure::Fault(message));
             }
         }
     }
@@ -4365,13 +4445,10 @@ async fn invoke_hosted_tool(
     let once = call
         .journal
         .is_some_and(|j| j.class() != crate::effect_class::EffectClass::Read);
-    let (response_result, fate) = if once {
-        match client.invoke_once(request).await {
-            Ok(response) => (Ok(response), None),
-            Err((err, fate)) => (Err(err), Some(fate)),
-        }
+    let response_result = if once {
+        client.invoke_once(request).await
     } else {
-        (client.invoke(request).await, None)
+        client.invoke_with_retry(request).await
     };
     let duration_ms = start.elapsed().as_secs_f64() * 1000.0;
 
@@ -4384,7 +4461,7 @@ async fn invoke_hosted_tool(
             );
             res
         }
-        Err(err) => {
+        Err((err, fate)) => {
             let category = if err.to_string().contains("timed out") {
                 "timeout"
             } else {
@@ -4392,11 +4469,10 @@ async fn invoke_hosted_tool(
             };
             if let Some(journal) = call.journal {
                 // The request left. Only an answer from the broker is definite.
-                match fate {
-                    Some(crate::hsp::InvokeFate::NotSent | crate::hsp::InvokeFate::Answered) => {
-                        journal.settle_failed(&err.to_string())
-                    }
-                    _ => journal.settle_unknown(),
+                if once && fate != crate::hsp::InvokeFate::Lost {
+                    journal.settle_failed(&err.to_string());
+                } else {
+                    journal.settle_unknown();
                 }
             }
             let _ = metrics.record_histogram(
@@ -4409,7 +4485,10 @@ async fn invoke_hosted_tool(
                 1,
                 &[("broker_id", broker_id), ("error_category", category)],
             );
-            return Err(HspFailure::Broker(format!("{err}")));
+            return Err(HspFailure::Broker {
+                text: format!("{err}"),
+                lost: fate == crate::hsp::InvokeFate::Lost,
+            });
         }
     };
 
@@ -4423,7 +4502,10 @@ async fn invoke_hosted_tool(
             if let Some(journal) = call.journal {
                 journal.settle_failed(&error.message);
             }
-            return Err(HspFailure::Broker(error.message.clone()));
+            return Err(HspFailure::Broker {
+                text: error.message.clone(),
+                lost: false,
+            });
         }
     }
 
@@ -4681,6 +4763,7 @@ fn package_hsp_result(
                     &findings,
                     &text,
                     artifact_budget as usize,
+                    "",
                 )
                 .into_bytes()
             } else {
@@ -4708,7 +4791,19 @@ fn package_hsp_result(
         .max_output_bytes
         .min(HOST_TOOL_FRAME_BUDGET_BYTES.saturating_sub(artifact_bytes.len() as u64));
     let room = (text_budget as usize).saturating_sub(host_notes.len());
-    let mut text = fit_fenced(source, VendorTextKind::ToolResult, &findings, &body, room);
+    let advice = if artifact_name.is_empty() {
+        ASK_FOR_LESS
+    } else {
+        ""
+    };
+    let mut text = fit_fenced(
+        source,
+        VendorTextKind::ToolResult,
+        &findings,
+        &body,
+        room,
+        advice,
+    );
     text.push_str(&host_notes);
 
     PackagedHsp {
@@ -4881,7 +4976,8 @@ mod tests {
             Ok(_) => panic!("a panicking adapter must not succeed"),
             Err(err) => err,
         };
-        assert_eq!(err, "host adapter 'panicking' panicked");
+        assert!(err.is_fault());
+        assert_eq!(err.to_string(), "host adapter 'panicking' panicked");
         assert!(!err.contains("adapter bug"));
     }
 
@@ -5012,6 +5108,18 @@ permit (
         adapter_id: &str,
         lease: Option<ExecutionLease>,
     ) -> SignedEnvelope {
+        authorize_call("", ctx, store, tool_name, args, adapter_id, lease)
+    }
+
+    fn authorize_call(
+        call_id: &str,
+        ctx: &SessionSecurityContext,
+        store: &SqliteWorkflowStore,
+        tool_name: &str,
+        args: Struct,
+        adapter_id: &str,
+        lease: Option<ExecutionLease>,
+    ) -> SignedEnvelope {
         let resp = ctx.handle_tool_intent_request(
             store,
             ToolIntentRequest {
@@ -5023,7 +5131,7 @@ permit (
                     algorithm: 1,
                     hex_hash: host_tool_digest(adapter_id),
                 }),
-                call_id: String::new(),
+                call_id: call_id.to_string(),
             },
         );
         assert_eq!(
@@ -5090,8 +5198,9 @@ permit (
                 },
             )
             .await;
-        assert!(resp.error.is_some());
-        assert!(resp.error.unwrap().message.contains("capability token"));
+        // No journal row proves that it never left, so nothing is promised.
+        assert_eq!(resp.error.expect("a fault").code, tool_failure::FAULT);
+        assert!(resp.text_result.is_empty());
     }
 
     #[tokio::test]
@@ -5468,7 +5577,8 @@ permit (
             .next()
             .expect("note");
         assert!(
-            resp.text_result.ends_with(']') && note.contains(" of 300000 bytes]"),
+            resp.text_result.ends_with(&format!("{ASK_FOR_LESS}]"))
+                && note.contains(" of 300000 bytes"),
             "the reply must end with the host's note naming the original size"
         );
     }
@@ -7175,9 +7285,21 @@ permit (
         policy: &str,
         args: Struct,
     ) -> ExecuteHostToolResponse {
+        execute_run_step_call_as("", store, session_id, run_id, policy, args).await
+    }
+
+    async fn execute_run_step_call_as(
+        call_id: &str,
+        store: &SqliteWorkflowStore,
+        session_id: &str,
+        run_id: &str,
+        policy: &str,
+        args: Struct,
+    ) -> ExecuteHostToolResponse {
         let ctx = policy_ctx(session_id, policy);
         let lease = test_lease(session_id, run_id);
-        let token = authorize_tool_with_lease(
+        let token = authorize_call(
+            call_id,
             &ctx,
             store,
             "run_step",
@@ -7198,7 +7320,7 @@ permit (
                 tool_name: "run_step".to_string(),
                 arguments: Some(args),
                 capability_token: Some(token),
-                call_id: String::new(),
+                call_id: call_id.to_string(),
             },
         )
         .await
@@ -7378,11 +7500,7 @@ permit (principal, action == Action::"ExecuteTool", resource == Tool::"run_step"
             run_step_guest_args("send"),
         )
         .await;
-        assert!(
-            resp.text_result.contains("tool_error"),
-            "{}",
-            resp.text_result
-        );
+        assert_eq!(resp.error.as_ref().expect("the inner refusal").code, 7);
         assert!(!resp.text_result.contains("from-publish"));
         assert_eq!(host_completion_count(&store, run_id, "echo"), 0);
         let steps = store.list_playbook_steps(run_id).expect("steps");
@@ -7436,10 +7554,11 @@ permit (principal, action == Action::"ExecuteTool", resource == Tool::"echo");
             run_step_guest_args("send"),
         )
         .await;
+        let error = resp.error.as_ref().expect("the inner refusal");
+        assert_eq!(error.code, 7);
         assert!(
-            resp.text_result.contains("blocked until step `prep`"),
-            "{}",
-            resp.text_result
+            error.message.contains("blocked until step `prep`"),
+            "{error:?}"
         );
         assert_eq!(host_completion_count(&store, run_id, "echo"), 0);
         let steps = store.list_playbook_steps(run_id).expect("steps");
@@ -7496,6 +7615,556 @@ permit (principal, action == Action::"ExecuteTool", resource == Tool::"fail");
             crate::workflow::PlaybookStepState::Completed
         );
         assert_eq!(host_completion_count(&store, run_id, "fail"), 0);
+    }
+
+    // ---- Honest answers (tool use TU3): a fault of VAM's own is told apart from a refusal, and
+    // "nothing was sent" is said only where the journal proves it. ----
+
+    use super::effect_journal_tests as journal;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// Counts the calls that reach it.
+    #[derive(Default)]
+    struct Counted(AtomicUsize);
+
+    impl HostToolAdapter for Counted {
+        fn adapter_id(&self) -> &str {
+            "counted"
+        }
+        fn invoke(&self, _ctx: &HostToolContext<'_>) -> Result<HostToolOutput, String> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(HostToolOutput {
+                text: "T-1".to_string(),
+                artifact: None,
+            })
+        }
+    }
+
+    /// One allowed call, ready for the run step.
+    struct Ready {
+        store: Arc<SqliteWorkflowStore>,
+        ctx: SessionSecurityContext,
+        registry: HostToolRegistry,
+        counted: Arc<Counted>,
+        skills: std::path::PathBuf,
+        request: ExecuteHostToolRequest,
+        _dir: Option<tempfile::TempDir>,
+    }
+
+    impl Ready {
+        fn on(
+            store: Arc<SqliteWorkflowStore>,
+            tool: &str,
+            adapter: &str,
+            dir: Option<tempfile::TempDir>,
+        ) -> Self {
+            let ctx = journal::ctx(tool);
+            let resp = journal::intent(&ctx, &store, tool, adapter, "call-1");
+            let counted = Arc::new(Counted::default());
+            let mut registry = HostToolRegistry::with_test_adapters();
+            registry.register(counted.clone());
+            Self {
+                store,
+                ctx,
+                registry,
+                counted,
+                skills: "/nonexistent-skills".into(),
+                request: ExecuteHostToolRequest {
+                    lease: Some(journal::lease()),
+                    tool_name: tool.to_string(),
+                    arguments: Some(journal::args("Q4 plan")),
+                    capability_token: Some(resp.capability_token.expect("an allowed call")),
+                    call_id: "call-1".to_string(),
+                },
+                _dir: dir,
+            }
+        }
+
+        fn host(adapter: &str) -> Self {
+            let store = Arc::new(SqliteWorkflowStore::in_memory().unwrap());
+            journal::seed(&store, "make_ticket", adapter);
+            Self::on(store, "make_ticket", adapter, None)
+        }
+
+        async fn hosted() -> Self {
+            let (store, _seen, dir) = journal::hsp_world().await;
+            let adapter = vam_spec::validation::hosted_adapter_id("echo", "echo.ping");
+            Self::on(store, "echo_ping", &adapter, Some(dir))
+        }
+
+        fn sql(&self, batch: &str) {
+            self.store
+                .connection
+                .lock()
+                .unwrap()
+                .execute_batch(batch)
+                .unwrap();
+        }
+
+        async fn run(&self) -> ExecuteHostToolResponse {
+            self.ctx
+                .handle_execute_host_tool(
+                    &self.store,
+                    None,
+                    &self.registry,
+                    &self.skills,
+                    self.request.clone(),
+                )
+                .await
+        }
+    }
+
+    const RAW: [&str; 6] = [
+        "disk full",
+        "no such table",
+        "adapter bug",
+        "storage",
+        "effect_journal",
+        "SQL",
+    ];
+
+    #[track_caller]
+    fn assert_run_fault(site: &str, response: &ExecuteHostToolResponse, code: i32) {
+        let error = response
+            .error
+            .as_ref()
+            .unwrap_or_else(|| panic!("{site}: no typed error: {response:?}"));
+        assert_eq!(error.code, code, "{site}: {error:?}");
+        assert!(response.text_result.is_empty(), "{site}: {response:?}");
+        assert!(error.details.is_empty(), "{site}: a fault has no fix line");
+        let unsent = error.message.contains("Nothing was sent");
+        assert_eq!(unsent, code == tool_failure::UNSENT, "{site}: {error:?}");
+        for raw in RAW {
+            assert!(!error.message.contains(raw), "{site}: {error:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unknown_tool_answers_not_found() {
+        let mut ready = Ready::host("counted");
+        let check = ready.ctx.handle_tool_intent_request(
+            &ready.store,
+            ToolIntentRequest {
+                lease: Some(journal::lease()),
+                tool_name: "no_such_tool".into(),
+                arguments: None,
+                arguments_digest: None,
+                script_digest: None,
+                call_id: "call-2".into(),
+            },
+        );
+        ready.request.tool_name = "no_such_tool".into();
+        let run = ready.run().await;
+        for error in [check.error.unwrap(), run.error.unwrap()] {
+            assert_eq!(error.code, tool_failure::NOT_FOUND);
+            assert_eq!(error.message, "Tool 'no_such_tool' isn't available here.");
+        }
+    }
+
+    #[tokio::test]
+    async fn only_an_unsent_row_promises_nothing_was_sent() {
+        const SENT_FAILS: &str = "CREATE TRIGGER full BEFORE UPDATE ON effect_journal
+             WHEN NEW.state = 'sent' BEGIN SELECT RAISE(ABORT, 'disk full'); END;";
+        type Break = fn(&mut Ready);
+        // Faults before the send: the row alone decides.
+        let host: [(&str, Break); 9] = [
+            ("no token", |r| r.request.capability_token = None),
+            ("the catalog can't be read", |r| {
+                r.sql("DROP TABLE session_tool_catalog")
+            }),
+            ("not run by vamd", |r| {
+                r.sql("UPDATE session_tool_catalog SET command = 'bun' WHERE tool_name = 'make_ticket'")
+            }),
+            ("a malformed token", |r| {
+                r.request.capability_token.as_mut().unwrap().signature = None;
+            }),
+            ("a token for another call", |r| {
+                r.request.lease.as_mut().unwrap().lifecycle_generation = 7;
+            }),
+            ("the adapter does not match", |r| {
+                let dir = tempfile::tempdir().unwrap();
+                r.skills = write_host_manifest(dir.path(), "make_ticket", "echo", None);
+                r._dir = Some(dir);
+            }),
+            ("an unknown adapter", |r| {
+                r.registry = HostToolRegistry::with_test_adapters();
+            }),
+            ("the caller can't be stamped", |r| r.sql("DROP TABLE runs")),
+            ("marking as sent fails", |r| r.sql(SENT_FAILS)),
+        ];
+        for (site, break_it) in host {
+            let mut ready = Ready::host("counted");
+            break_it(&mut ready);
+            assert_run_fault(site, &ready.run().await, tool_failure::UNSENT);
+            assert_eq!(ready.counted.0.load(Ordering::SeqCst), 0, "{site}");
+
+            // The same fault for a row that was put back to `intended` after a send.
+            let mut ready = Ready::host("counted");
+            break_it(&mut ready);
+            ready.sql("UPDATE effect_journal SET attempts = 1");
+            let site = format!("{site}, tried before");
+            assert_run_fault(&site, &ready.run().await, tool_failure::FAULT);
+            assert_eq!(ready.counted.0.load(Ordering::SeqCst), 0, "{site}");
+        }
+        // A service call that never left.
+        let hosted: [(&str, Break); 3] = [
+            ("the service's record can't be read", |r| {
+                r.sql("DROP TABLE hsp_broker_approvals")
+            }),
+            ("the service can't be reached", |r| {
+                let gone = crate::hsp::HspEndpoint::Unix("/nonexistent/broker.sock".into());
+                r.store.set_hsp_broker_endpoint("echo", &gone).unwrap();
+            }),
+            ("marking a service call as sent fails", |r| {
+                r.sql(SENT_FAILS)
+            }),
+        ];
+        for (site, break_it) in hosted {
+            let mut ready = Ready::hosted().await;
+            break_it(&mut ready);
+            assert_run_fault(site, &ready.run().await, tool_failure::UNSENT);
+
+            let mut ready = Ready::hosted().await;
+            break_it(&mut ready);
+            ready.sql("UPDATE effect_journal SET attempts = 1");
+            let site = format!("{site}, tried before");
+            assert_run_fault(&site, &ready.run().await, tool_failure::FAULT);
+        }
+        // Nothing to prove it with.
+        let unproven: [(&str, Break); 3] = [
+            ("the journal can't be read", |r| {
+                r.sql("DROP TABLE effect_journal")
+            }),
+            ("the row is missing", |r| {
+                r.sql("DELETE FROM effect_journal")
+            }),
+            ("the row is another call's", |r| {
+                r.sql("UPDATE effect_journal SET args_digest = 'other'")
+            }),
+        ];
+        for (site, break_it) in unproven {
+            let mut ready = Ready::host("counted");
+            break_it(&mut ready);
+            assert_run_fault(site, &ready.run().await, tool_failure::FAULT);
+            assert_eq!(ready.counted.0.load(Ordering::SeqCst), 0, "{site}");
+        }
+        // VAM's own tools work without marking the row as sent, so it proves nothing.
+        for tool in [
+            "delegate_run",
+            "background_start",
+            "ask_person",
+            "request_reply",
+            "request_decline",
+            "note_gap",
+        ] {
+            assert!(crate::effect_path::is_journaled("host", tool, tool));
+            for sql in [
+                format!("UPDATE effect_journal SET tool = '{tool}'"),
+                format!(
+                    "UPDATE session_tool_catalog SET entrypoint = '{tool}' \
+                     WHERE tool_name = 'make_ticket'"
+                ),
+            ] {
+                let mut ready = Ready::host("counted");
+                ready.request.capability_token = None;
+                if !sql.contains("make_ticket") {
+                    ready.request.tool_name = tool.to_string();
+                }
+                ready.sql(&sql);
+                assert_run_fault(&sql, &ready.run().await, tool_failure::FAULT);
+            }
+        }
+        // A token that was used already: the first call may have gone through.
+        let ready = Ready::host("counted");
+        assert_eq!(ready.run().await.text_result, "T-1");
+        assert_run_fault("a used token", &ready.run().await, tool_failure::FAULT);
+        assert_eq!(ready.counted.0.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_crashed_adapter_says_it_may_have_gone_through() {
+        // Read only, idempotent and mutating: the words are the same.
+        for side_effect in [1, 2, 3] {
+            let store = Arc::new(SqliteWorkflowStore::in_memory().unwrap());
+            journal::seed(&store, "make_ticket", "panicking");
+            store
+                .connection
+                .lock()
+                .unwrap()
+                .execute(
+                    "UPDATE session_tool_catalog SET side_effect = ?1 WHERE tool_name = 'make_ticket'",
+                    [side_effect],
+                )
+                .unwrap();
+            let mut ready = Ready::on(store, "make_ticket", "panicking", None);
+            ready.registry.register(Arc::new(PanickingAdapter));
+            let out = ready.run().await;
+            assert_run_fault("a crash", &out, tool_failure::FAULT);
+            let message = out.error.unwrap().message;
+            assert!(message.contains(tool_failure::CHECK_FIRST), "{message}");
+            // The replay shows the journal's detail to the model.
+            let row = ready.store.effect_get(journal::RUN, "call-1").unwrap();
+            let row = format!("{:?}", row.unwrap());
+            assert!(!row.contains("adapter bug"), "{row}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_lost_service_answer_says_check_first() {
+        for side_effect in [1, 3] {
+            let store = Arc::new(SqliteWorkflowStore::in_memory().unwrap());
+            journal::seed(&store, "make_ticket", "times_out");
+            store
+                .connection
+                .lock()
+                .unwrap()
+                .execute(
+                    "UPDATE session_tool_catalog SET side_effect = ?1 WHERE tool_name = 'make_ticket'",
+                    [side_effect],
+                )
+                .unwrap();
+            let mut ready = Ready::on(store, "make_ticket", "times_out", None);
+            ready.registry.register(Arc::new(journal::TimesOut));
+            let out = ready.run().await;
+            assert!(out.error.is_none(), "the service's words stay: {out:?}");
+            assert_eq!(
+                out.text_result,
+                format!(
+                    "tool_error: SSRF/HTTP Execution Thread Timed Out. {}",
+                    tool_failure::CHECK_FIRST
+                )
+            );
+        }
+        // A broker that went away says it too; one that answered "no" does not.
+        let (_, lost) = journal::hosted_call(|| Err(tonic::Status::unavailable("gone"))).await;
+        assert!(
+            lost.text_result.ends_with(tool_failure::CHECK_FIRST),
+            "{lost:?}"
+        );
+        let (_, refused) =
+            journal::hosted_call(|| Err(tonic::Status::invalid_argument("bad date"))).await;
+        assert!(refused.text_result.contains("bad date"), "{refused:?}");
+        assert!(
+            !refused.text_result.contains(tool_failure::CHECK_FIRST),
+            "{refused:?}"
+        );
+    }
+
+    /// A run with one bound `echo` step, run through `run_step` under `policy` after `broken`.
+    async fn step_call(name: &str, tools: &[&str], policy: &str, broken: &str) -> StepRun {
+        let store = SqliteWorkflowStore::in_memory().expect("store");
+        let session_id = format!("sess-{name}");
+        let run_id = format!("urn:vam:run:local.vam.dev/acme/{name}");
+        store
+            .create_run(&ResourceId {
+                urn: run_id.clone(),
+            })
+            .expect("run");
+        let spec = PlaybookSpec {
+            steps: vec![bound_echo_step("send", "from-publish")],
+            ..Default::default()
+        };
+        store
+            .init_playbook_run(&run_id, &playbook_pin(), &spec)
+            .expect("init");
+        seed_named_host_tools(&store, &session_id, tools);
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute_batch(broken)
+            .unwrap();
+        let args = run_step_guest_args("send");
+        let out =
+            execute_run_step_call_as("call-1", &store, &session_id, &run_id, policy, args).await;
+        StepRun { store, run_id, out }
+    }
+
+    struct StepRun {
+        store: SqliteWorkflowStore,
+        run_id: String,
+        out: ExecuteHostToolResponse,
+    }
+
+    #[tokio::test]
+    async fn run_step_keeps_the_inner_reason() {
+        const STEP_ONLY: &str = r#"
+permit (principal, action == Action::"ExecuteTool", resource == Tool::"run_step");
+"#;
+        const BOTH: &str = r#"
+permit (principal, action == Action::"ExecuteTool", resource == Tool::"run_step");
+permit (principal, action == Action::"ExecuteTool", resource == Tool::"echo");
+"#;
+        // The policy refuses the step's own call: its code, words and fix line.
+        let denied = step_call("inner-denied", &["run_step", "echo"], STEP_ONLY, "").await;
+        let error = denied.out.error.expect("the inner refusal");
+        assert_eq!(error.code, 7, "{error:?}");
+        assert!(!error.details.is_empty(), "the fix line stays: {error:?}");
+
+        // The step's tool is not here.
+        let absent = step_call("inner-absent", &["run_step"], BOTH, "").await;
+        let error = absent.out.error.expect("not found");
+        assert_eq!(error.code, tool_failure::NOT_FOUND, "{error:?}");
+        assert_eq!(error.message, "Tool 'echo' isn't available here.");
+
+        // The step's call fails inside VAM.
+        let faulted = step_call(
+            "inner-fault",
+            &["run_step", "echo"],
+            BOTH,
+            "CREATE TRIGGER full BEFORE UPDATE ON effect_journal
+             WHEN NEW.state = 'sent' BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+        )
+        .await;
+        assert_run_fault("inner fault", &faulted.out, tool_failure::UNSENT);
+        assert_eq!(
+            host_completion_count(&faulted.store, &faulted.run_id, "echo"),
+            0
+        );
+
+        // The call ran and only the step's record fails.
+        let unrecorded = step_call(
+            "inner-ran",
+            &["run_step", "echo"],
+            BOTH,
+            "CREATE TRIGGER full BEFORE UPDATE ON run_playbook_steps
+             BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+        )
+        .await;
+        assert_eq!(
+            host_completion_count(&unrecorded.store, &unrecorded.run_id, "echo"),
+            1
+        );
+        assert_run_fault("the step's record", &unrecorded.out, tool_failure::FAULT);
+
+        // The same when the playbook ended while the step's call ran.
+        let ended = step_call(
+            "inner-ended",
+            &["run_step", "echo"],
+            BOTH,
+            "CREATE TRIGGER ends AFTER UPDATE ON effect_journal WHEN NEW.state = 'confirmed'
+             BEGIN UPDATE run_playbook SET state = 'failed'; END;",
+        )
+        .await;
+        assert_eq!(
+            host_completion_count(&ended.store, &ended.run_id, "echo"),
+            1
+        );
+        assert_run_fault("the ended playbook", &ended.out, tool_failure::FAULT);
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_vault_is_a_fault_and_not_a_missing_secret() {
+        for (broken, code) in [
+            ("", None),
+            ("DROP TABLE host_secrets", Some(tool_failure::UNSENT)),
+        ] {
+            let mut ready = Ready::host("counted");
+            let dir = tempfile::tempdir().unwrap();
+            ready.skills = write_host_manifest(dir.path(), "make_ticket", "counted", Some("KEY"));
+            ready.store.create_user("alice", "Alice").unwrap();
+            ready.sql("UPDATE sessions SET owner_user_id = 'alice'");
+            let vault = SecretsVault::for_tests(ready.store.clone());
+            ready.sql(broken);
+            let request = ready.request.clone();
+            let out = ready
+                .ctx
+                .handle_execute_host_tool(
+                    &ready.store,
+                    Some(&vault),
+                    &ready.registry,
+                    &ready.skills,
+                    request,
+                )
+                .await;
+            match code {
+                Some(code) => assert_run_fault("the vault", &out, code),
+                None => assert!(out.text_result.contains("KEY"), "{out:?}"),
+            }
+            assert_eq!(ready.counted.0.load(Ordering::SeqCst), 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn raw_storage_text_never_leaves_vamd() {
+        // One of VAM's own tools, with its table gone.
+        for (tool, args, broken) in [
+            (
+                "step_complete",
+                serde_json::json!({"step_id": "send", "outcome": "done"}),
+                "DROP TABLE run_playbook_steps",
+            ),
+            (
+                "check_playbook_finish",
+                serde_json::json!({}),
+                "DROP TABLE run_playbook_steps",
+            ),
+            (
+                "run_step",
+                serde_json::json!({"step_id": "send"}),
+                "DROP TABLE run_playbook_steps",
+            ),
+        ] {
+            let store = SqliteWorkflowStore::in_memory().expect("store");
+            let run_id = "urn:vam:run:local.vam.dev/acme/raw-text";
+            store
+                .create_run(&ResourceId { urn: run_id.into() })
+                .expect("run");
+            let spec = PlaybookSpec {
+                steps: vec![bound_echo_step("send", "from-publish")],
+                ..Default::default()
+            };
+            store
+                .init_playbook_run(run_id, &playbook_pin(), &spec)
+                .expect("init");
+            seed_named_host_tools(&store, "sess-raw", &[tool]);
+            let ctx = ctx_permitting("sess-raw", tool);
+            let lease = test_lease("sess-raw", run_id);
+            let args = crate::playbook_activation::json_to_struct(&args).unwrap();
+            let token = authorize_tool_with_lease(
+                &ctx,
+                &store,
+                tool,
+                args.clone(),
+                tool,
+                Some(lease.clone()),
+            );
+            store
+                .connection
+                .lock()
+                .unwrap()
+                .execute_batch(broken)
+                .unwrap();
+            let out = ctx
+                .handle_execute_host_tool(
+                    &store,
+                    None,
+                    &HostToolRegistry::with_test_adapters(),
+                    std::path::Path::new("/nonexistent-skills"),
+                    ExecuteHostToolRequest {
+                        lease: Some(lease),
+                        tool_name: tool.to_string(),
+                        arguments: Some(args),
+                        capability_token: Some(token),
+                        call_id: "call-raw".to_string(),
+                    },
+                )
+                .await;
+            assert_run_fault(tool, &out, tool_failure::FAULT);
+        }
+        // A journaled call: neither the answer nor the row a replay reads holds the raw words.
+        let ready = Ready::host("counted");
+        ready.sql(
+            "CREATE TRIGGER full BEFORE UPDATE ON effect_journal
+             WHEN NEW.state = 'sent' BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+        );
+        let out = ready.run().await;
+        assert_run_fault("a journaled call", &out, tool_failure::UNSENT);
+        let row = ready.store.effect_get(journal::RUN, "call-1").unwrap();
+        let detail = row.unwrap().detail.unwrap_or_default();
+        for raw in RAW {
+            assert!(!detail.contains(raw), "{detail}");
+        }
     }
 }
 
@@ -8006,7 +8675,10 @@ mod mcp_call_tests {
         let (url, _calls, _seen) = spawn_script(|_, id| result_reply(id, "  ", true));
         let fx = fixture(&url, false);
         let run = call(&fx, "create_issue", json!({ "title": "t" }), CAP).await;
-        assert_eq!(run.result.unwrap_err(), "mcp tool returned an error");
+        assert_eq!(
+            run.result.unwrap_err().to_string(),
+            "mcp tool returned an error"
+        );
     }
 
     #[test]
@@ -8117,10 +8789,7 @@ mod mcp_call_tests {
         let run = call(&fx, "create_issue", json!({ "title": "t" }), CAP).await;
         let message = run.result.unwrap_err();
         assert!(message.contains("HTTP 503"), "{message}");
-        assert!(
-            message.contains("outcome unknown, check before retrying"),
-            "{message}"
-        );
+        assert!(message.contains(tool_failure::CHECK_FIRST), "{message}");
         assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
@@ -8168,35 +8837,34 @@ mod mcp_call_tests {
     }
 
     #[test]
-    fn mcp_call_error_marks_unknown_outcome_only_for_server_side_failures_of_mutating_tools() {
+    fn a_lost_mcp_answer_says_check_first_whatever_the_class() {
         use crate::mcp_client::McpClientError;
-        for (mutating, err, expect_unknown) in [
-            (true, McpClientError::Transport("boom".into()), true),
-            (true, McpClientError::HttpStatus(502), true),
-            (true, McpClientError::HttpStatus(404), false),
+        type Make = fn() -> McpClientError;
+        let cases: [(Make, bool); 5] = [
+            (|| McpClientError::Transport("boom".into()), true),
+            (|| McpClientError::Protocol("not json".into()), true),
+            (|| McpClientError::HttpStatus(502), true),
+            (|| McpClientError::HttpStatus(404), false),
             (
-                true,
-                McpClientError::RateLimited {
+                || McpClientError::RateLimited {
                     retry_after_ms: None,
                 },
                 false,
             ),
-            (false, McpClientError::Transport("boom".into()), false),
-            (false, McpClientError::HttpStatus(502), false),
-        ] {
-            let message = mcp_call_error(err, false, mutating, &[]).to_string();
-            assert_eq!(
-                message.contains("outcome unknown, check before retrying"),
-                expect_unknown,
-                "{message}"
-            );
+        ];
+        for (err, lost) in cases {
+            for oauth in [false, true] {
+                let message = mcp_call_error(err(), oauth, &[]).to_string();
+                assert_eq!(
+                    message.ends_with(&format!(". {}", tool_failure::CHECK_FIRST)),
+                    lost,
+                    "{message}"
+                );
+            }
         }
         let oauth = mcp_call_error(
-            crate::mcp_client::McpClientError::Transport(
-                "https://x.example/?t=oauth-secret".into(),
-            ),
+            McpClientError::Transport("https://x.example/?t=oauth-secret".into()),
             true,
-            false,
             &[],
         )
         .to_string();
@@ -8525,6 +9193,62 @@ mod mcp_call_tests {
         assert_eq!(cap_output_noted("anything", 0), "");
     }
 
+    /// TU-R325: how to get less is said only where no file holds the rest.
+    #[test]
+    fn a_cut_without_a_file_says_ask_for_less() {
+        let long = "é".repeat(4_000);
+        let (text, _) = fit_text_and_file(long.clone(), None, 0, 500);
+        assert!(
+            text.len() <= 500 && text.ends_with(&format!("{ASK_FOR_LESS}]")),
+            "{text}"
+        );
+        let (text, _) = fit_text_and_file(long.clone(), Some(vec![0; 400]), 5, 1_000);
+        assert!(
+            text.contains("[truncated: kept ") && !text.contains(ASK_FOR_LESS),
+            "{text}"
+        );
+
+        let kind = vam_security::vendor_text::VendorTextKind::ToolResult;
+        let fenced = fit_fenced("mcp:x", kind, &[], &long, 2_000, ASK_FOR_LESS);
+        assert!(fenced.len() <= 2_000 && fenced.contains(ASK_FOR_LESS));
+
+        let mut response = ExecuteHostToolResponse {
+            text_result: long.clone(),
+            ..Default::default()
+        };
+        let cut = fit_response_to_frame(response.clone(), 1_000).text_result;
+        assert!(cut.contains(ASK_FOR_LESS), "{cut}");
+        response.artifact_relpath = "a.bin".to_string();
+        response.artifact_bytes = vec![0; 100];
+        let cut = fit_response_to_frame(response, 1_000).text_result;
+        assert!(
+            cut.contains("[truncated: kept ") && !cut.contains(ASK_FOR_LESS),
+            "{cut}"
+        );
+    }
+
+    /// TU-R329: the digests of these arguments as they were before whole numbers were restored.
+    #[test]
+    fn the_args_digest_is_unchanged() {
+        for (args, digest) in [
+            (
+                serde_json::json!({ "limit": 5.0 }),
+                "2dce2b5285991d956a0b70056bb6dca494b06d02f398cc22f352920ea4ed4673",
+            ),
+            (
+                serde_json::json!({ "limit": 5.0, "zero": -0.0, "deep": [{ "page": 2.0 }] }),
+                "a5c47eb61bd1227ff9a71935dc41ba351f96136a6000faa545826c447050b3a1",
+            ),
+        ] {
+            let args = vam_spec::harness::json_to_struct(&args).unwrap();
+            assert_eq!(compute_args_digest(Some(&args)), digest);
+            assert_eq!(
+                vam_spec::canonical_args_digest(Some(&args)).unwrap(),
+                digest
+            );
+        }
+    }
+
     #[tokio::test]
     async fn mcp_fence_marker_in_vendor_text_cannot_close_the_fence() {
         let evil =
@@ -8597,6 +9321,7 @@ mod mcp_call_tests {
             &[],
             page,
             MCP_ARTIFACT_MAX_BYTES as usize,
+            "",
         );
         assert!(
             fenced.len() <= MCP_ARTIFACT_MAX_BYTES as usize,
@@ -8771,10 +9496,10 @@ mod effect_journal_tests {
     use vam_spec::v1::{ExecutionLease, ResourceId, ToolIntentRequest};
     use vam_spec::validation::host_tool_digest;
 
-    const SESSION: &str = "s-journal";
-    const RUN: &str = "urn:vam:run:local.vam.dev/acme/run-journal";
+    pub(super) const SESSION: &str = "s-journal";
+    pub(super) const RUN: &str = "urn:vam:run:local.vam.dev/acme/run-journal";
 
-    fn ctx(tool: &str) -> SessionSecurityContext {
+    pub(super) fn ctx(tool: &str) -> SessionSecurityContext {
         let policy = format!(
             "permit (principal, action == Action::\"ExecuteTool\", resource == Tool::\"{tool}\");"
         );
@@ -8792,7 +9517,7 @@ mod effect_journal_tests {
         .with_effect_key_secret(crate::signing::NodeKeys::ephemeral().effect_key_secret())
     }
 
-    fn lease() -> ExecutionLease {
+    pub(super) fn lease() -> ExecutionLease {
         ExecutionLease {
             run_id: Some(ResourceId { urn: RUN.into() }),
             step_id: "agent".into(),
@@ -8812,7 +9537,7 @@ mod effect_journal_tests {
         }
     }
 
-    fn seed(store: &SqliteWorkflowStore, tool: &str, adapter_id: &str) {
+    pub(super) fn seed(store: &SqliteWorkflowStore, tool: &str, adapter_id: &str) {
         store
             .create_session(SESSION, None, "vm-j", "ws-j", "storage-default")
             .expect("session");
@@ -8831,7 +9556,7 @@ mod effect_journal_tests {
             .expect("catalog");
     }
 
-    fn args(title: &str) -> Struct {
+    pub(super) fn args(title: &str) -> Struct {
         let mut args = Struct::default();
         args.fields.insert(
             "title".into(),
@@ -8842,7 +9567,7 @@ mod effect_journal_tests {
         args
     }
 
-    fn intent(
+    pub(super) fn intent(
         ctx: &SessionSecurityContext,
         store: &SqliteWorkflowStore,
         tool: &str,
@@ -8865,7 +9590,7 @@ mod effect_journal_tests {
         )
     }
 
-    async fn execute(
+    pub(super) async fn execute(
         ctx: &SessionSecurityContext,
         store: &SqliteWorkflowStore,
         registry: &HostToolRegistry,
@@ -8890,7 +9615,7 @@ mod effect_journal_tests {
     }
 
     /// Fails every write of `state` to the journal (a full disk, a broken file).
-    fn fail_writes_of(store: &SqliteWorkflowStore, event: &str, state: &str) {
+    pub(super) fn fail_writes_of(store: &SqliteWorkflowStore, event: &str, state: &str) {
         store
             .connection
             .lock()
@@ -8902,10 +9627,10 @@ mod effect_journal_tests {
             .unwrap();
     }
 
-    struct Probe {
+    pub(super) struct Probe {
         store: Arc<SqliteWorkflowStore>,
         call_id: &'static str,
-        calls: AtomicUsize,
+        pub(super) calls: AtomicUsize,
         seen: std::sync::Mutex<Vec<(Option<EffectState>, Option<String>)>>,
     }
 
@@ -8927,7 +9652,7 @@ mod effect_journal_tests {
         }
     }
 
-    fn probe_world() -> (Arc<SqliteWorkflowStore>, Arc<Probe>, HostToolRegistry) {
+    pub(super) fn probe_world() -> (Arc<SqliteWorkflowStore>, Arc<Probe>, HostToolRegistry) {
         let store = Arc::new(SqliteWorkflowStore::in_memory().unwrap());
         seed(&store, "make_ticket", "probe");
         let probe = Arc::new(Probe {
@@ -9072,7 +9797,7 @@ mod effect_journal_tests {
     }
 
     /// A hosted call on the echo broker's id, answered by `script`.
-    async fn hosted_call(
+    pub(super) async fn hosted_call(
         script: impl Fn() -> Result<InvokeResponse, tonic::Status> + Send + Sync + 'static,
     ) -> (Arc<SqliteWorkflowStore>, ExecuteHostToolResponse) {
         let store = Arc::new(SqliteWorkflowStore::in_memory().unwrap());
@@ -9189,9 +9914,10 @@ mod effect_journal_tests {
             resp.capability_token.unwrap(),
         )
         .await;
-        let message = out.error.expect("typed error").message;
-        assert!(message.contains("effect_journal_unavailable"), "{message}");
-        assert!(message.contains("nothing left the host"), "{message}");
+        // The row was never tried, so the answer may promise that nothing was sent.
+        let error = out.error.expect("typed error");
+        assert_eq!(error.code, tool_failure::UNSENT);
+        assert!(error.message.contains("Nothing was sent"), "{error:?}");
         assert_eq!(
             probe.calls.load(Ordering::SeqCst),
             0,
@@ -9203,7 +9929,7 @@ mod effect_journal_tests {
         );
     }
 
-    struct TimesOut;
+    pub(super) struct TimesOut;
     impl HostToolAdapter for TimesOut {
         fn adapter_id(&self) -> &str {
             "times_out"
@@ -9351,7 +10077,7 @@ mod effect_journal_tests {
         }
     }
 
-    async fn hsp_world() -> (Arc<SqliteWorkflowStore>, BrokerSeen, tempfile::TempDir) {
+    pub(super) async fn hsp_world() -> (Arc<SqliteWorkflowStore>, BrokerSeen, tempfile::TempDir) {
         hsp_world_with_labels(Default::default()).await
     }
 
@@ -9691,10 +10417,7 @@ mod effect_journal_tests {
             resp.capability_token.unwrap(),
         )
         .await;
-        assert!(
-            out.text_result.contains("effect_journal_unavailable"),
-            "{out:?}"
-        );
+        assert_eq!(out.error.expect("typed error").code, tool_failure::UNSENT);
         assert!(
             seen.lock().unwrap().is_empty(),
             "the broker saw the request"
@@ -9914,8 +10637,10 @@ mod effect_journal_tests {
         assert_eq!(other.disposition, D::Denied as i32, "{other:?}");
         assert!(other.capability_token.is_none());
         assert!(other.replayed.is_none(), "it is not the recorded answer");
-        let message = other.error.unwrap().message;
-        assert!(message.contains("already used"), "{message}");
+        let error = other.error.unwrap();
+        assert_eq!(error.code, tool_failure::UNSENT);
+        let message = error.message;
+        assert!(message.contains("not a permission problem"), "{message}");
 
         // The existing row is untouched, no second row exists, and nothing was sent.
         assert_eq!(store.effect_get(RUN, "call-1").unwrap().unwrap(), row);

@@ -9,6 +9,7 @@
 //!
 //! `show` is offered only when the run's harness has `human.jig` on.
 
+use crate::call_failure::Answer;
 use prost_types::value::Kind;
 use prost_types::Struct;
 use vam_spec::outbox::{
@@ -296,31 +297,48 @@ pub fn build_request(
 }
 
 /// Run an authorized outbox call and return the tool result for the model.
-pub async fn execute(
+pub(crate) async fn execute(
     lease: &ExecutionLease,
     tool: &str,
     args: &Struct,
     token: Option<&SignedEnvelope>,
-) -> String {
+) -> Answer {
     if parks_for_answer(tool) {
         // The host turns the call into an approval and suspends the task; only a
         // resume carries the answer. Reaching here means nothing was asked.
-        return format!("tool_error: {tool} could not ask the user");
+        return format!("tool_error: {tool} could not ask the user").into();
     }
     let Some(token) = token else {
-        return format!("tool_error: {tool} requires an authorized capability token");
+        return format!("tool_error: {tool} requires an authorized capability token").into();
     };
     let request = match build_request(tool, args, token) {
         Ok(request) => request,
-        Err(message) => return message,
+        Err(message) => return message.into(),
     };
-    match crate::pep::post_outbox(lease, request).await {
-        Ok(PostOutboxOutcome::Posted) => POSTED.to_string(),
-        Ok(PostOutboxOutcome::Refused(message)) => message,
-        Ok(PostOutboxOutcome::Unavailable) => {
-            format!("tool_error: this host cannot post to the user yet; {tool} did nothing")
+    answer(tool, crate::pep::post_outbox(lease, request).await)
+}
+
+/// What the model reads about its post (TU-R333).
+fn answer(tool: &str, outcome: Result<PostOutboxOutcome, crate::RuntimeError>) -> Answer {
+    match outcome {
+        Ok(PostOutboxOutcome::Posted) => POSTED.to_string().into(),
+        Ok(PostOutboxOutcome::Refused(message)) => message.into(),
+        Ok(PostOutboxOutcome::Failed(error)) => {
+            tracing::warn!(
+                tool,
+                code = error.code,
+                "the post failed: {}",
+                error.message
+            );
+            crate::call_failure::maybe_sent(tool)
         }
-        Err(err) => format!("tool_error: {tool} could not reach the host: {err}"),
+        Ok(PostOutboxOutcome::Unavailable) => {
+            format!("tool_error: this host cannot post to the user yet; {tool} did nothing").into()
+        }
+        Err(err) => {
+            tracing::warn!(tool, "the host did not answer the post: {err}");
+            crate::call_failure::lost(tool)
+        }
     }
 }
 
@@ -475,6 +493,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_failed_post_says_check_first() {
+        use crate::call_failure::{lost, maybe_sent};
+        let token = SignedEnvelope::default();
+        let host = shared_host(None);
+        let mut stream = connect(&host);
+        for tool in ["post_message", "show"] {
+            let request =
+                build_request("post_message", &args(json!({"text": "hi"})), &token).unwrap();
+            for (code, expected) in [
+                (9, maybe_sent(tool).text),
+                (13, maybe_sent(tool).text),
+                (14, maybe_sent(tool).text),
+                (3, "vamd's words".to_string()),
+                (7, "vamd's words".to_string()),
+                (8, "vamd's words".to_string()),
+            ] {
+                host.lock().unwrap().post_outbox_error = Some((code, "vamd's words".into()));
+                let outcome = crate::pep::post_outbox_on(&mut stream, request.clone()).await;
+                assert_eq!(answer(tool, outcome).text, expected, "{tool}, code {code}");
+            }
+            let gone = Err(crate::RuntimeError::Handler("closed".into()));
+            assert_eq!(answer(tool, gone), lost(tool));
+        }
+    }
+
+    #[tokio::test]
     async fn no_token_means_no_post() {
         let out = execute(
             &ExecutionLease::default(),
@@ -482,7 +526,8 @@ mod tests {
             &args(json!({"text": "hi"})),
             None,
         )
-        .await;
+        .await
+        .text;
         assert!(
             out.starts_with("tool_error:") && out.contains("capability token"),
             "{out}"

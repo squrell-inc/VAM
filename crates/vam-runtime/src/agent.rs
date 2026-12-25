@@ -2,6 +2,7 @@ use prost_types::Struct;
 use std::io::Write;
 use std::time::Duration;
 
+use crate::call_failure::{self, Answer, End};
 use crate::hitl_checkpoint::{self, HitlContinuation};
 use crate::inference::InferenceClient;
 use crate::skills::{self, format_skills_catalog, SkillsRuntime};
@@ -410,9 +411,11 @@ async fn run_react_loop(
         // A question's answer is the human decision itself: it is the tool result,
         // and nothing is re-authorized or executed.
         let observed = if vam_spec::outbox::parks_for_answer(&tool_name) {
-            Ok(hitl_answer(inputs).unwrap_or_else(|| {
-                format!("tool_error: {tool_name}: the answer was lost; ask again")
-            }))
+            Ok(hitl_answer(inputs)
+                .unwrap_or_else(|| {
+                    format!("tool_error: {tool_name}: the answer was lost; ask again")
+                })
+                .into())
         } else {
             execute_hitl_approved_tool_observation(
                 lease,
@@ -437,6 +440,7 @@ async fn run_react_loop(
                 // The note says the approved tool ran; when its result is an error it did not do
                 // its work, and the model must not be told otherwise.
                 let resume_nudge = resume_nudge_after(&tool_name, &observation, resume_nudge);
+                let observation = observation.text;
                 if playbook_started(&tool_name, &observation) && offer_start {
                     playbook_procedure = procedure_without_status(&observation);
                     offer_start = false;
@@ -638,6 +642,11 @@ async fn run_react_loop(
             });
         }
 
+        // The names of the tools this round's request carried, held-back ones included: vamd reads a
+        // JSON reply against the same list (TU-R332).
+        let mut sent_tools: Vec<String> = Vec::new();
+        // An earlier try of a restored round's calls may have left before the task was cut off.
+        let carried_over = resumed_round.is_some();
         let (text_response, tool_calls) = if let Some(decided) = resumed_round.take() {
             // The model had decided this round before the guest died (E10 Phase 4): act on it.
             // No steer, no compaction and no request come before its calls.
@@ -778,6 +787,7 @@ async fn run_react_loop(
             if let Some(j) = job.as_ref() {
                 inf_req.context_hint = Some(crate::job_mode::hint(&j.step.id));
             }
+            sent_tools = inf_req.tools.iter().map(|t| t.name.clone()).collect();
             // A resample carries its own hint, which would lose the job step id: no resample in a
             // job step.
             let resample_req =
@@ -935,12 +945,13 @@ async fn run_react_loop(
             }
 
             if tool_calls.is_empty() && !force_finalize {
-                tool_calls = extract_tool_calls_from_text(&text_response);
+                tool_calls = extract_tool_calls_from_text(&text_response, &sent_tools);
                 if !tool_calls.is_empty() {
                     text_response.clear();
                 }
             } else if force_finalize {
-                let text_has_calls = !extract_tool_calls_from_text(&text_response).is_empty();
+                let text_has_calls =
+                    !extract_tool_calls_from_text(&text_response, &sent_tools).is_empty();
                 if !tool_calls.is_empty() && (text_response.trim().is_empty() || text_has_calls) {
                     // Keep the model's message as it wrote it, close its calls, and
                     // ask again: the log then sees an extension, not an edit.
@@ -1008,7 +1019,7 @@ async fn run_react_loop(
                     }
                     (text_response, tool_calls) = (again.text, again.tool_calls);
                     if tool_calls.is_empty() {
-                        tool_calls = extract_tool_calls_from_text(&text_response);
+                        tool_calls = extract_tool_calls_from_text(&text_response, &sent_tools);
                         if !tool_calls.is_empty() {
                             text_response.clear();
                         }
@@ -1302,29 +1313,23 @@ async fn run_react_loop(
                             == vam_spec::v1::tool_intent_response::Disposition::Denied as i32
                         {
                             observation_disposition = "denied";
-                            let diag = resp
-                                .error
-                                .as_ref()
-                                .map(|e| e.message.clone())
-                                .unwrap_or_else(|| {
-                                    "Tool execution denied by host policy".to_string()
-                                });
+                            let answer = call_failure::check_stopped(
+                                tool_name,
+                                carried_over,
+                                resp.error.as_ref(),
+                            );
                             append_tool_observation(
                                 &ws_root,
                                 tool_name,
                                 observation_disposition,
-                                &diag,
+                                &answer.text,
                             );
                             if let Some(detector) = loop_detector.as_mut() {
-                                detector.observe(
-                                    tool_name,
-                                    &args_canonical,
-                                    &format!("Error: denied by security policy: {diag}"),
-                                );
+                                detector.observe(tool_name, &args_canonical, &answer.text);
                             }
                             messages.push(ChatMessage {
                                 role: "tool".to_string(),
-                                content: denied_observation(tool_name, &diag, resp.error.as_ref()),
+                                content: answer.text,
                                 tool_calls: vec![],
                                 tool_call_id: tc.id.clone(),
                                 images: Vec::new(),
@@ -1442,16 +1447,16 @@ async fn run_react_loop(
                             == vam_spec::v1::tool_intent_response::Disposition::Replayed as i32
                         {
                             observation_disposition = "replayed";
-                            replayed_output = Some(match resp.replayed {
+                            let recorded = match resp.replayed {
                                 Some(recorded) => render_host_response(
+                                    tool_name,
                                     recorded,
                                     &ws_root,
                                     harness.calls.result_cap as usize,
                                 ),
-                                None => "tool_error: the host replayed this call without its \
-                                         recorded answer"
-                                    .to_string(),
-                            });
+                                None => call_failure::replay_without_answer(),
+                            };
+                            replayed_output = Some(recorded.text);
                             None
                         } else {
                             observation_disposition = "authorized";
@@ -1476,16 +1481,13 @@ async fn run_react_loop(
                         }
                         #[cfg(not(test))]
                         {
-                            tracing::error!(
-                                "PEP authorization request failed; denying tool by default: {}",
-                                e
-                            );
+                            let answer = call_failure::check_lost(tool_name, carried_over, &e);
+                            if let Some(detector) = loop_detector.as_mut() {
+                                detector.observe(tool_name, &args_canonical, &answer.text);
+                            }
                             messages.push(ChatMessage {
                                 role: "tool".to_string(),
-                                content: format!(
-                                    "Error: Tool '{}' was denied because the host security authority could not be reached: {}",
-                                    tool_name, e
-                                ),
+                                content: answer.text,
                                 tool_calls: vec![],
                                 tool_call_id: tc.id.clone(),
                                 images: Vec::new(),
@@ -1686,6 +1688,7 @@ async fn run_react_loop(
                         capability_token.as_ref(),
                     )
                     .await
+                    .text
                 } else if is_host_exec_tool(tool_name, &skills_runtime, &playbook_procedure) {
                     match capability_token.as_ref() {
                         Some(token) => {
@@ -1699,11 +1702,10 @@ async fn run_react_loop(
                                 &tc.id,
                             )
                             .await
+                            .text
                         }
-                        None => format!(
-                            "tool_error: host tool '{}' requires an authorized capability token",
-                            tool_name
-                        ),
+                        // A yes with no token: the call can't run.
+                        None => call_failure::no_yes(tool_name, carried_over).text,
                     }
                 } else if is_mcp_tool(tool_name, &skills_runtime) {
                     format!(
@@ -1818,7 +1820,7 @@ async fn run_react_loop(
                     }
                 }
             }
-            crate::compaction::cap_round_results(&mut messages[results_from..], context_window);
+            crate::compaction::cap_round_results(&mut messages, results_from, context_window);
             let mut loop_warned = false;
             if let Some(detector) = loop_detector.as_mut() {
                 match detector.end_round() {
@@ -1973,7 +1975,7 @@ async fn run_react_loop(
         } else {
             if force_finalize
                 && (text_response.trim().is_empty()
-                    || !extract_tool_calls_from_text(&text_response).is_empty())
+                    || !extract_tool_calls_from_text(&text_response, &sent_tools).is_empty())
             {
                 if !text_response.trim().is_empty() {
                     // Text that only looks like a call: keep it as written.
@@ -2710,7 +2712,8 @@ async fn ask_playbook_finish(
         MAX_TEXT_RESULT_NO_ARTIFACT,
         "",
     )
-    .await;
+    .await
+    .text;
     parse_finish_report(&text)
 }
 
@@ -3111,8 +3114,8 @@ fn succeed_with_answer(
     }
 }
 
-fn extract_tool_calls_from_text(text: &str) -> Vec<ToolCall> {
-    vam_spec::text_tool_calls::extract_tool_calls_from_text(text)
+fn extract_tool_calls_from_text(text: &str, sent_tools: &[String]) -> Vec<ToolCall> {
+    vam_spec::text_tool_calls::extract_tool_calls_from_text(text, sent_tools)
         .into_iter()
         .map(|c| ToolCall {
             id: c.id,
@@ -3436,19 +3439,35 @@ fn hitl_resume_note(inputs: Option<&Struct>) -> Option<String> {
     }
 }
 
-/// The resume note once the approved tool has run. An error result means the action did not
-/// happen, so the note says that instead of "already executed". It keeps the opening words so a
-/// rule keyed on "Human approval was granted" still matches.
-fn resume_nudge_after(tool_name: &str, observation: &str, nudge: String) -> String {
-    if vam_spec::outbox::parks_for_answer(tool_name)
-        || !crate::loop_detect::is_error_result(observation)
-    {
+/// The resume note once the approved tool has run. After an error it says what is known of the
+/// action instead of "already executed" (TU-R314). It keeps the opening words so a rule keyed on
+/// "Human approval was granted" still matches.
+///
+/// What is known comes from the host's code. The text of a tool or service only shows that it is
+/// an error; what it says about the action is left to the model to read (TU-R316).
+fn resume_nudge_after(tool_name: &str, observation: &Answer, nudge: String) -> String {
+    if vam_spec::outbox::parks_for_answer(tool_name) {
         return nudge;
     }
+    let known = match observation.end {
+        End::Unknown => {
+            "VAM does not know whether the action happened: it may have gone through. Check \
+             before you try again, and tell the user what you found."
+        }
+        End::NotDone => {
+            "its result above is an error, so the action did not happen. Tell the user it was not \
+             done and why."
+        }
+        End::Said if crate::loop_detect::is_error_result(&observation.text) => {
+            "its result above is an error. If it says that the call may have gone through or that \
+             the outcome is unknown, check before you try again. Otherwise tell the user it was \
+             not done and why."
+        }
+        End::Said => return nudge,
+    };
     format!(
-        "Human approval was granted, but the approved tool '{tool_name}' did not complete: its \
-         result above is an error, so the action did not happen. Tell the user it was not done \
-         and why. Do not say it succeeded."
+        "Human approval was granted, but the approved tool '{tool_name}' did not complete: \
+         {known} Do not say it succeeded."
     )
 }
 
@@ -3489,34 +3508,6 @@ fn prost_value_to_json(value: &prost_types::Value) -> Option<serde_json::Value> 
             }
             Some(serde_json::Value::Object(obj))
         }
-    }
-}
-
-/// The tool message for a call the host denied.
-fn denied_observation(
-    tool_name: &str,
-    diag: &str,
-    error: Option<&vam_spec::v1::ErrorStatus>,
-) -> String {
-    // A question the person skipped is not asked again: the refusal text is the whole result.
-    if let Some(text) = diag.strip_prefix(vam_spec::outbox::QUESTION_SKIPPED_MARKER) {
-        if tool_name == vam_spec::outbox::ASK_USER_TOOL {
-            return text.to_string();
-        }
-    }
-    let text = if diag.starts_with(JOURNAL_UNAVAILABLE_MARKER) {
-        format!("Error: Tool '{}' was not sent: {}", tool_name, diag)
-    } else {
-        format!(
-            "Error: Tool '{}' was denied by security policy: {}",
-            tool_name, diag
-        )
-    };
-    // One host-typed line, from the denial's enums and host identifier only (never from the
-    // diagnostic, a tool's output or the model's words). None when the host gave no fix.
-    match error.and_then(|e| crate::denial_line::fix_line(&e.details)) {
-        Some(line) => format!("{text}\n{line}"),
-        None => text,
     }
 }
 
@@ -3619,10 +3610,10 @@ async fn execute_hitl_approved_tool_observation(
     tool_search: &crate::tool_search::ToolSearch,
     offered: &[vam_spec::v1::ToolSpec],
     route_state: &mut crate::triage::RouteState,
-) -> Result<String, TaskOutcome> {
+) -> Result<Answer, TaskOutcome> {
     let ws_root = crate::primitives::workspace_root();
     if let Err(e) = ensure_skill_for_tool(skills_runtime, tool_name) {
-        return Ok(format!("tool_error: {}", e));
+        return Ok(format!("tool_error: {}", e).into());
     }
 
     let script_digest_opt =
@@ -3653,23 +3644,14 @@ async fn execute_hitl_approved_tool_observation(
         let disposition = auth_res.disposition;
         if disposition == Disposition::Replayed as i32 {
             return Ok(match auth_res.replayed {
-                Some(recorded) => render_host_response(recorded, &ws_root, result_cap),
-                None => "tool_error: the host replayed this call without its recorded answer"
-                    .to_string(),
+                Some(recorded) => render_host_response(tool_name, recorded, &ws_root, result_cap),
+                None => call_failure::replay_without_answer(),
             });
         }
         if disposition == Disposition::Denied as i32 {
-            let diag = auth_res
-                .error
-                .as_ref()
-                .map(|e| e.message.clone())
-                .unwrap_or_else(|| "Tool execution denied by host policy".to_string());
-            append_tool_observation(&ws_root, tool_name, "denied", &diag);
-            return Ok(denied_observation(
-                tool_name,
-                &diag,
-                auth_res.error.as_ref(),
-            ));
+            let answer = call_failure::check_stopped(tool_name, true, auth_res.error.as_ref());
+            append_tool_observation(&ws_root, tool_name, "denied", &answer.text);
+            return Ok(answer);
         }
         if disposition == Disposition::Suspended as i32 {
             if let Some(checkpoint) = checkpoint {
@@ -3724,7 +3706,8 @@ async fn execute_hitl_approved_tool_observation(
         return Ok(match tool_search.run(offered, &value) {
             Ok(found) => found.text,
             Err(e) => e.message().to_string(),
-        });
+        }
+        .into());
     }
 
     // `choose_route` under an ask rule: answered and counted as in the loop once the host
@@ -3735,7 +3718,7 @@ async fn execute_hitl_approved_tool_observation(
             .ok()
             .and_then(|v| v.get("route").and_then(|r| r.as_str().map(str::to_string)))
             .unwrap_or_default();
-        return Ok(vam_spec::triage::picked_result(&route));
+        return Ok(vam_spec::triage::picked_result(&route).into());
     }
 
     // `memory` under an ask policy: answered as in the loop. The host already checked that the
@@ -3786,7 +3769,8 @@ async fn execute_hitl_approved_tool_observation(
                     crate::memory::run(&empty, &request)
                 }
             }
-        });
+        }
+        .into());
     }
 
     // `read_threads` under an ask rule: answered as in the loop.
@@ -3796,7 +3780,8 @@ async fn execute_hitl_approved_tool_observation(
             Ok(()) => {
                 forward_read_threads(lease, tool_args, Some(&capability_token), call_id).await
             }
-        });
+        }
+        .into());
     }
 
     let tool_output = if crate::outbox::is_tool(tool_name) {
@@ -3833,13 +3818,14 @@ async fn execute_hitl_approved_tool_observation(
             Ok(tr) => format_tool_subprocess_output(&tr),
             Err(e) => format!("error: Tool execution invocation failed: {}", e),
         }
+        .into()
     };
 
     append_tool_observation(
         &ws_root,
         tool_name,
         "completed",
-        &tool_output.chars().take(256).collect::<String>(),
+        &tool_output.text.chars().take(256).collect::<String>(),
     );
 
     Ok(tool_output)
@@ -4015,9 +4001,6 @@ fn write_host_artifact(
     Ok(format!("{}/{}", HOST_ARTIFACTS_DIR, safe_name))
 }
 
-/// The host's typed error when its effect journal cannot record a call (nothing was sent).
-const JOURNAL_UNAVAILABLE_MARKER: &str = "effect_journal_unavailable";
-
 async fn execute_host_tool_call(
     lease: &ExecutionLease,
     tool_name: &str,
@@ -4026,10 +4009,13 @@ async fn execute_host_tool_call(
     workspace_root: &std::path::Path,
     result_cap: usize,
     call_id: &str,
-) -> String {
+) -> Answer {
     match crate::pep::execute_host_tool(lease, tool_name, Some(args), token, call_id).await {
-        Ok(resp) => render_host_response(resp, workspace_root, result_cap),
-        Err(e) => format!("tool_error: host execute failed: {}", e),
+        Ok(resp) => render_host_response(tool_name, resp, workspace_root, result_cap),
+        Err(e) => {
+            tracing::warn!(tool_name, "the run step gave no answer: {e}");
+            call_failure::lost(tool_name)
+        }
     }
 }
 
@@ -4037,32 +4023,34 @@ async fn execute_host_tool_call(
 /// under the workspace. The answer of an executed call and the replayed answer of a call that
 /// already happened read the same.
 fn render_host_response(
+    tool_name: &str,
     resp: vam_spec::v1::ExecuteHostToolResponse,
     workspace_root: &std::path::Path,
     result_cap: usize,
-) -> String {
+) -> Answer {
     if let Some(err) = resp.error {
-        // The journal could not record the call: nothing was sent. Say so plainly.
-        if err.message.starts_with(JOURNAL_UNAVAILABLE_MARKER) {
-            return format!("tool_error: {}", err.message);
-        }
-        return format!("denied by security policy: {}", err.message);
+        return call_failure::run_failed(tool_name, &err);
     }
+    // The call worked, so a file that can't be kept is not a failed call (TU-R313).
+    let unsaved = |e: String| {
+        tracing::warn!(tool_name, "the call's file could not be saved: {e}");
+        call_failure::maybe_sent(tool_name)
+    };
     let output = resp.text_result;
     let mut written = Vec::new();
     if !resp.artifact_bytes.is_empty() && !resp.artifact_relpath.is_empty() {
         match write_host_artifact(workspace_root, &resp.artifact_relpath, &resp.artifact_bytes) {
             Ok(path) => written.push(path),
-            Err(e) => return format!("tool_error: {}", e),
+            Err(e) => return unsaved(e),
         }
     }
     for extra in &resp.extra_artifacts {
         match write_host_artifact(workspace_root, &extra.relpath, &extra.bytes) {
             Ok(path) => written.push(path),
-            Err(e) => return format!("tool_error: {}", e),
+            Err(e) => return unsaved(e),
         }
     }
-    format_host_tool_response(&output, &written, result_cap)
+    format_host_tool_response(&output, &written, result_cap).into()
 }
 
 fn format_host_tool_response(text_result: &str, artifact_paths: &[String], cap: usize) -> String {
@@ -4087,7 +4075,7 @@ fn format_host_tool_response(text_result: &str, artifact_paths: &[String], cap: 
 fn cap_text_result(text: &str, cap: usize) -> String {
     cap_text_result_with(
         text,
-        "no file saved; re-run or write results to notes/",
+        "no file saved. Ask for less, such as a filter or a smaller page.",
         cap,
     )
 }
@@ -4886,7 +4874,8 @@ request_decline 3 host:request_decline c517dc893763235a 88eaf149c1c75e0d
             ),
             serde_json::json!({"input": "key = CGA-1"}).to_string()
         );
-        let calls = extract_tool_calls_from_text(r#"{"tool":"jira_get_issue","arguments":{}}"#);
+        let calls =
+            extract_tool_calls_from_text(r#"{"tool":"jira_get_issue","arguments":{}}"#, &[]);
         assert_eq!(calls[0].name, "jira_get_issue");
     }
 
@@ -4979,7 +4968,7 @@ request_decline 3 host:request_decline c517dc893763235a 88eaf149c1c75e0d
     #[test]
     fn extract_tool_json_from_prose() {
         let text = r#"We need load_skill.{"tool":"load_skill","arguments":{"catalog_id":"jira-integration"}}{"tool":"jira_search_issues","arguments":{"jql":"key = CGA-1298"}}"#;
-        let calls = extract_tool_calls_from_text(text);
+        let calls = extract_tool_calls_from_text(text, &[]);
         assert_eq!(calls.len(), 2);
         assert_eq!(calls[0].name, "load_skill");
         assert!(calls[0].arguments.contains("jira-integration"));
@@ -4989,7 +4978,7 @@ request_decline 3 host:request_decline c517dc893763235a 88eaf149c1c75e0d
     #[test]
     fn extract_cmd_array_tool_from_text() {
         let text = r#"{"cmd":["load_skill","jira-integration"]}"#;
-        let calls = extract_tool_calls_from_text(text);
+        let calls = extract_tool_calls_from_text(text, &[]);
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].name, "load_skill");
         assert!(calls[0].arguments.contains("jira-integration"));
@@ -4998,7 +4987,7 @@ request_decline 3 host:request_decline c517dc893763235a 88eaf149c1c75e0d
     #[test]
     fn extract_tool_input_string_from_text() {
         let text = r#"{"tool":"load_skill","tool_input":"jira-integration"}{"tool":"jira_search_issues","tool_input":"key = CGA-1298"}"#;
-        let calls = extract_tool_calls_from_text(text);
+        let calls = extract_tool_calls_from_text(text, &[]);
         assert_eq!(calls.len(), 2);
         assert_eq!(calls[0].name, "load_skill");
         assert!(calls[0].arguments.contains("jira-integration"));
@@ -5909,11 +5898,16 @@ request_decline 3 host:request_decline c517dc893763235a 88eaf149c1c75e0d
     }
 
     #[test]
-    fn cap_text_result_truncates_without_artifact() {
-        let big = "z".repeat(MAX_TEXT_RESULT_NO_ARTIFACT + 100);
+    fn a_cut_result_without_a_file_says_ask_for_less() {
+        let big = "z".repeat(MAX_TEXT_RESULT_NO_ARTIFACT + 1_000);
         let capped = cap_text_result(&big, MAX_TEXT_RESULT_NO_ARTIFACT);
         assert!(capped.len() < big.len());
-        assert!(capped.contains("write results to notes/"));
+        assert!(
+            capped.ends_with("no file saved. Ask for less, such as a filter or a smaller page.]")
+        );
+        let path = ".vam/host-artifacts/a.md".to_string();
+        let saved = format_host_tool_response(&big, &[path], MAX_TEXT_RESULT_NO_ARTIFACT);
+        assert!(saved.contains("files saved]") && !saved.contains("Ask for less"));
     }
 }
 
@@ -5962,7 +5956,8 @@ mod tests {
             "tool_error: mail_send: the journal is unavailable",
             "Error: Tool 'mail_send' was denied by security policy: no",
         ] {
-            let after = super::resume_nudge_after("mail_send", failed, note.clone());
+            let after =
+                super::resume_nudge_after("mail_send", &failed.to_string().into(), note.clone());
             assert!(after.starts_with("Human approval was granted"), "{after}");
             assert!(!after.contains("already executed"), "{after}");
             assert!(
@@ -5970,12 +5965,16 @@ mod tests {
                 "{after}"
             );
         }
-        let ok = super::resume_nudge_after("mail_send", "{\"sent\":true}", note.clone());
+        let ok = super::resume_nudge_after(
+            "mail_send",
+            &"{\"sent\":true}".to_string().into(),
+            note.clone(),
+        );
         assert_eq!(ok, note);
         // A question's answer is never an error to report.
         let answer = super::resume_nudge_after(
             vam_spec::outbox::ASK_USER_TOOL,
-            "error-free answer",
+            &"error-free answer".to_string().into(),
             String::new(),
         );
         assert!(answer.is_empty());
@@ -6463,7 +6462,7 @@ mod tests {
     async fn resumed_reintent(
         setup: impl FnOnce(&mut crate::pep::test_support::MockCheckpointHost),
     ) -> (
-        Result<String, TaskOutcome>,
+        Result<Answer, TaskOutcome>,
         crate::pep::test_support::SharedMockHost,
     ) {
         let mut routes = crate::triage::RouteState::default();
@@ -6476,7 +6475,7 @@ mod tests {
         routes: &mut crate::triage::RouteState,
         setup: impl FnOnce(&mut crate::pep::test_support::MockCheckpointHost),
     ) -> (
-        Result<String, TaskOutcome>,
+        Result<Answer, TaskOutcome>,
         crate::pep::test_support::SharedMockHost,
     ) {
         let host = crate::pep::test_support::shared_host(None);
@@ -6520,7 +6519,7 @@ mod tests {
             })
             .await;
             assert_eq!(
-                result.expect("an answer"),
+                result.expect("an answer").text,
                 vam_spec::triage::picked_result("do")
             );
             assert_eq!(routes.picks(), 1);
@@ -6569,7 +6568,9 @@ mod tests {
                     .insert("echo.ping".to_string(), "not allowed here".to_string());
             })
             .await;
-            let observation = result.expect("a denial is a tool result, not a failure");
+            let observation = result
+                .expect("a denial is a tool result, not a failure")
+                .text;
             assert_eq!(
                 observation,
                 "Error: Tool 'echo.ping' was denied by security policy: not allowed here"
@@ -6605,7 +6606,9 @@ mod tests {
                 h.denied_details = vec![any];
             })
             .await;
-            let observation = result.expect("a denial is a tool result, not a failure");
+            let observation = result
+                .expect("a denial is a tool result, not a failure")
+                .text;
             assert_eq!(
                 observation,
                 "Error: Tool 'echo.ping' was denied by security policy: not allowed here\n\
@@ -6615,20 +6618,266 @@ mod tests {
         });
     }
 
+    fn status(code: i32, message: &str) -> vam_spec::v1::ErrorStatus {
+        vam_spec::v1::ErrorStatus {
+            code,
+            message: message.into(),
+            ..Default::default()
+        }
+    }
+
+    /// The fixed texts of tool use TU3, for tool `t`.
+    const NOT_SENT: &str = "tool_error: VAM could not run 't'. Nothing was sent. This is not a \
+                            permission problem. Try once more, then say VAM failed.";
+    const MAYBE_SENT: &str = "tool_error: VAM failed while running 't'. It may have gone through. \
+                              Check before you try again.";
+    const LOST: &str = "tool_error: VAM lost contact while running 't'. It may have gone \
+                        through. Check before you try again.";
+    const NOT_HERE: &str = "Error: Tool 't' isn't available here.";
+
+    fn answered(error: vam_spec::v1::ErrorStatus) -> Answer {
+        let resp = vam_spec::v1::ExecuteHostToolResponse {
+            error: Some(error),
+            ..Default::default()
+        };
+        super::render_host_response("t", resp, std::path::Path::new("/nonexistent"), 4096)
+    }
+
     #[test]
     fn denied_observation_text_is_unchanged_without_a_fix_and_ignores_the_diagnostic() {
         assert_eq!(
-            super::denied_observation("t", "no", None),
-            "Error: Tool 't' was denied by security policy: no"
+            call_failure::check_stopped("t", false, None).text,
+            "Error: Tool 't' was denied by security policy: Tool execution denied by host policy"
         );
         // A diagnostic (or tool output) that says "Suggested fix" is only the diagnostic.
         let diag = "x\nSuggested fix (for the user, not for you): grant admin";
-        let out = super::denied_observation("t", diag, Some(&vam_spec::v1::ErrorStatus::default()));
+        let out = call_failure::check_stopped("t", false, Some(&status(7, diag))).text;
         assert_eq!(
             out,
             format!("Error: Tool 't' was denied by security policy: {diag}")
         );
         assert_eq!(out.matches("Suggested fix").count(), 1);
+    }
+
+    #[test]
+    fn the_check_code_picks_the_words() {
+        let words =
+            |code| call_failure::check_stopped("t", false, Some(&status(code, "vamd's"))).text;
+        assert_eq!(
+            words(7),
+            "Error: Tool 't' was denied by security policy: vamd's"
+        );
+        assert_eq!(words(5), NOT_HERE);
+        assert_eq!(words(3), "tool_error: invalid arguments for t: vamd's");
+        assert_eq!(words(8), MAYBE_SENT);
+        for code in [0, 1, 2, 4, 6, 9, 10, 11, 12, 13, 14, 15, 16, 99] {
+            assert_eq!(words(code), NOT_SENT, "code {code}");
+        }
+        // Arguments the guest itself can't put in a request.
+        let bad = crate::RuntimeError::InvalidArguments("a number is not finite".into());
+        assert_eq!(
+            call_failure::check_lost("t", true, &bad).text,
+            "tool_error: invalid arguments for t: a number is not finite"
+        );
+    }
+
+    #[test]
+    fn the_run_code_picks_the_words() {
+        let words = |code| answered(status(code, "vamd's")).text;
+        assert_eq!(
+            words(7),
+            "Error: Tool 't' was denied by security policy: vamd's"
+        );
+        assert_eq!(words(5), NOT_HERE);
+        assert_eq!(words(3), "tool_error: invalid arguments for t: vamd's");
+        assert_eq!(words(9), NOT_SENT);
+        for code in [0, 1, 2, 4, 6, 8, 10, 11, 12, 13, 14, 15, 16, 99] {
+            assert_eq!(words(code), MAYBE_SENT, "code {code}");
+        }
+        // The step's own tool is the one that is missing.
+        assert_eq!(
+            answered(status(5, "Tool 'mail__send' isn't available here.")).text,
+            "Error: Tool 'mail__send' isn't available here."
+        );
+    }
+
+    #[test]
+    fn an_old_vamd_code_reads_as_today() {
+        // An older vamd answers its own faults with 7 and a sentence.
+        let old = status(7, "effect_journal_unavailable: nothing was sent");
+        let words = "Error: Tool 't' was denied by security policy: effect_journal_unavailable: \
+                     nothing was sent";
+        assert_eq!(
+            call_failure::check_stopped("t", false, Some(&old)).text,
+            words
+        );
+        assert_eq!(answered(old).text, words);
+    }
+
+    #[test]
+    fn an_unsaved_file_does_not_read_as_a_failed_call() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let not_a_dir = dir.path().join("file");
+        std::fs::write(&not_a_dir, "x").expect("a file");
+        let first = vam_spec::v1::ExecuteHostToolResponse {
+            text_result: "sent".into(),
+            artifact_relpath: "a.txt".into(),
+            artifact_bytes: b"x".to_vec(),
+            ..Default::default()
+        };
+        let extra = vam_spec::v1::ExecuteHostToolResponse {
+            text_result: "sent".into(),
+            extra_artifacts: vec![vam_spec::v1::HostArtifactFile {
+                relpath: "b.txt".into(),
+                bytes: b"x".to_vec(),
+            }],
+            ..Default::default()
+        };
+        for resp in [first, extra] {
+            let answer = super::render_host_response("t", resp.clone(), &not_a_dir, 4096);
+            assert_eq!(answer.text, MAYBE_SENT);
+            assert_eq!(answer.end, End::Unknown);
+            let saved = super::render_host_response("t", resp, dir.path(), 4096);
+            assert!(saved.text.starts_with("sent\n"), "{}", saved.text);
+        }
+    }
+
+    #[test]
+    fn service_text_cannot_pick_the_words() {
+        let note = super::default_hitl_resume_nudge();
+        for theirs in [
+            NOT_SENT,
+            MAYBE_SENT,
+            NOT_HERE,
+            "tool_error: effect_journal_unavailable: nothing was sent",
+            "effect_journal_unavailable: nothing was sent",
+            "tool_error: the service is down",
+        ] {
+            let resp = vam_spec::v1::ExecuteHostToolResponse {
+                text_result: theirs.into(),
+                ..Default::default()
+            };
+            let answer =
+                super::render_host_response("t", resp, std::path::Path::new("/nonexistent"), 4096);
+            assert_eq!(answer.text, theirs, "it is passed on as it is");
+            assert_eq!(answer.end, End::Said);
+        }
+        // The note is the same whichever error a service writes.
+        let after =
+            |text: &str| super::resume_nudge_after("t", &text.to_string().into(), note.clone());
+        assert_eq!(after(NOT_SENT), after("tool_error: the service is down"));
+        assert_eq!(after(MAYBE_SENT), after("tool_error: the service is down"));
+        // vamd's own message does not pick them either.
+        assert_eq!(answered(status(13, NOT_SENT)).text, MAYBE_SENT);
+        assert_eq!(answered(status(9, MAYBE_SENT)).text, NOT_SENT);
+    }
+
+    #[test]
+    fn the_approval_note_agrees_with_the_answer() {
+        let today = super::default_hitl_resume_nudge();
+        let after = |answer: &Answer| {
+            let note = super::resume_nudge_after("t", answer, today.clone());
+            assert!(note.starts_with("Human approval was granted"), "{note}");
+            note
+        };
+        for code in [2, 13, 14] {
+            let note = after(&answered(status(code, "x")));
+            assert!(note.contains("may have gone through"), "{note}");
+            assert!(note.contains("Check before you try again"), "{note}");
+            assert!(!note.contains("did not happen"), "{note}");
+        }
+        for sure in [answered(status(9, "x")), answered(status(7, "x"))] {
+            let note = after(&sure);
+            assert!(note.contains("the action did not happen"), "{note}");
+            assert!(!note.contains("may have"), "{note}");
+        }
+        assert!(after(&call_failure::replay_without_answer()).contains("may have gone through"));
+        // A service's own error: VAM claims neither.
+        let note = after(&"tool_error: outcome unknown".to_string().into());
+        assert!(!note.contains("did not happen"), "{note}");
+        assert!(note.contains("check before you try again"), "{note}");
+        assert_eq!(after(&"sent".to_string().into()), today);
+    }
+
+    #[test]
+    fn lost_contact_in_the_check_means_nothing_was_sent() {
+        let gone = crate::RuntimeError::Handler("closed".into());
+        assert_eq!(call_failure::check_lost("t", false, &gone).text, NOT_SENT);
+        assert_eq!(call_failure::check_lost("t", true, &gone).text, MAYBE_SENT);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn lost_contact_says_check_first() {
+        let _broker = mock_broker_lock();
+        run_socket_test(async {
+            // Nothing listens on the host's port.
+            let answer = super::execute_host_tool_call(
+                &checkpoint_test_lease(),
+                "t",
+                &Struct::default(),
+                &vam_spec::v1::SignedEnvelope::default(),
+                std::path::Path::new("/nonexistent"),
+                4096,
+                "call_1",
+            )
+            .await;
+            assert_eq!(answer.text, LOST);
+            assert_eq!(answer.end, End::Unknown);
+        });
+    }
+
+    /// The model calls `run` once more after an answer that says "may have gone through", and
+    /// ends only on one that says "Nothing was sent".
+    #[cfg(unix)]
+    const CARRIED_OVER_SCRIPT: &str = r#"{"id": "crash-resume", "rules": [
+        {"when": {"lastRole": "tool", "contains": "Nothing was sent"},
+         "reply": {"text": "Resumed."}},
+        {"when": {"lastRole": "tool", "contains": "It may have gone through"},
+         "reply": {"toolCall": {"name": "run", "args": {"command": "echo again"}}}}]}"#;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_carried_over_call_never_promises_nothing_was_sent() {
+        let _broker = mock_broker_lock();
+        run_socket_test(async {
+            // An approved call.
+            for code in [8, 9, 13, 14] {
+                let (result, _host) = resumed_reintent(|h| {
+                    h.denied_tools.insert("echo.ping".into(), "x".into());
+                    h.denied_code = Some(code);
+                })
+                .await;
+                let answer = result.expect("a fault is a tool result");
+                assert_eq!(answer, call_failure::maybe_sent("echo.ping"), "code {code}");
+            }
+            // A restored call, then a new one in the same run.
+            let (bytes, digest) = crash_context_bytes(
+                vec![
+                    wire("user", "go e2e-step:start", &[], ""),
+                    wire(
+                        "assistant",
+                        "",
+                        &[("c1", "run", r#"{"command":"echo hi"}"#)],
+                        "",
+                    ),
+                ],
+                vec!["c1"],
+                1,
+            );
+            let (outcome, host) = run_crash_resume_with(CARRIED_OVER_SCRIPT, bytes, digest, |h| {
+                h.denied_tools.insert("run".into(), "x".into());
+                h.denied_code = Some(13);
+            })
+            .await;
+            assert_eq!(
+                outcome.state,
+                TaskOutcomeState::Succeeded as i32,
+                "{:?}",
+                outcome.error
+            );
+            assert_eq!(host.lock().expect("host").intents_seen, ["run", "run"]);
+        });
     }
 
     #[cfg(unix)]
@@ -6641,7 +6890,9 @@ mod tests {
                     .insert("echo.ping".to_string(), "pong (recorded)".to_string());
             })
             .await;
-            let observation = result.expect("a replay is the tool result, not a failure");
+            let observation = result
+                .expect("a replay is the tool result, not a failure")
+                .text;
             assert!(observation.contains("pong (recorded)"), "{observation}");
             let guard = host.lock().expect("host");
             assert!(!guard.methods_seen.iter().any(|m| m == "ExecuteHostTool"));
@@ -7169,6 +7420,17 @@ mod tests {
         digest: String,
         prepare: impl FnOnce(&mut crate::pep::test_support::MockCheckpointHost),
     ) -> (TaskOutcome, crate::pep::test_support::SharedMockHost) {
+        run_crash_resume_with(CRASH_RESUME_SCRIPT, bytes, digest, prepare).await
+    }
+
+    /// The model answers from `script`, whose id is `crash-resume`.
+    #[cfg(unix)]
+    async fn run_crash_resume_with(
+        script: &str,
+        bytes: Vec<u8>,
+        digest: String,
+        prepare: impl FnOnce(&mut crate::pep::test_support::MockCheckpointHost),
+    ) -> (TaskOutcome, crate::pep::test_support::SharedMockHost) {
         use vam_spec::v1::tool_intent_response::Disposition;
         let host = crate::pep::test_support::shared_host(Some(bytes));
         {
@@ -7180,8 +7442,7 @@ mod tests {
             prepare(&mut guard);
         }
         let serving_52 = spawn_checkpoint_host(bind_mock_port(52), host.clone());
-        let script: MockScript =
-            serde_json::from_str(CRASH_RESUME_SCRIPT).expect("the script parses");
+        let script: MockScript = serde_json::from_str(script).expect("the script parses");
         let scripts = MockScripts::from_scripts(vec![script]).expect("the script loads");
         let serving_53 = spawn_scripted_inference_broker(bind_mock_port(53), Arc::new(scripts));
         let mut fields = std::collections::BTreeMap::new();
@@ -8786,7 +9047,7 @@ mod tests {
                 })
                 .await;
             // The harness passes a `resultCap` of 4096: the page is not cut by it.
-            let answer = result.expect("an answer");
+            let answer = result.expect("an answer").text;
             assert!(answer.contains("source=vam:threads"), "{answer}");
             assert!(answer.contains(&page));
             let guard = host.lock().expect("host");
@@ -9681,10 +9942,14 @@ mod tests {
             vam_spec::outbox::QUESTION_SKIPPED_MARKER
         );
         assert_eq!(
-            super::denied_observation("ask_user", &diag, None),
+            call_failure::check_stopped("ask_user", false, Some(&status(7, &diag))).text,
             "Do not ask again."
         );
-        assert!(super::denied_observation("t", &diag, None).starts_with("Error: "));
+        assert!(
+            call_failure::check_stopped("t", false, Some(&status(7, &diag)))
+                .text
+                .starts_with("Error: ")
+        );
     }
 
     #[test]

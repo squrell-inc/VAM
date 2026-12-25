@@ -27,6 +27,7 @@ use vam_spec::call_check::{LOOP_OBSERVATION_PREFIX, LOOP_STOP_PREFIX, REPAIR_BUD
 use vam_spec::v1::{Denial, DenialReason, EgressDecidedPayload, VamCloudEvent};
 
 use crate::error::{OrchestratorError, OutboxEvent};
+use crate::tool_failure::ToolFailure;
 use crate::workflow::SqliteWorkflowStore;
 
 pub const KIND_DENIAL: &str = "denial";
@@ -364,17 +365,12 @@ pub fn note_gap_catalog_entry() -> crate::session::ToolCatalogEntry {
     }
 }
 
-/// The run's `tools.noteGap` switch from its stored spec. Missing or unreadable is off.
-pub(crate) fn run_has_note_gap(store: &SqliteWorkflowStore, run_id: &str) -> bool {
-    store
-        .get_run_spec_context(run_id)
-        .ok()
-        .and_then(|(spec_json, _, _)| spec_json)
-        .and_then(|json| {
-            vam_spec::encoding::json_to_proto::<vam_spec::v1::RunSpec>("vam.v1.RunSpec", &json).ok()
-        })
-        .and_then(|spec| vam_spec::harness::Harness::from_inputs(spec.inputs.as_ref()).ok())
-        .is_some_and(|h| h.tools.note_gap)
+/// The run's `tools.noteGap` switch from its stored spec. Missing is off.
+pub(crate) fn run_has_note_gap(
+    store: &SqliteWorkflowStore,
+    run_id: &str,
+) -> Result<bool, ToolFailure> {
+    Ok(crate::tool_failure::run_harness(store, run_id)?.is_some_and(|h| h.tools.note_gap))
 }
 
 /// What a `note_gap` call carries once checked: trimmed, plain, within its caps.
@@ -442,18 +438,17 @@ pub fn note_gap(
     store: &SqliteWorkflowStore,
     run_id: &str,
     args: &prost_types::Struct,
-) -> Result<String, String> {
-    if !run_has_note_gap(store, run_id) {
+) -> Result<String, ToolFailure> {
+    if !run_has_note_gap(store, run_id)? {
         return Err(format!(
             "note_gap is not enabled for this run (the harness switch {NOTE_GAP_SWITCH} is off)."
-        ));
+        )
+        .into());
     }
     let note = check_note_args(&crate::playbook_activation::struct_to_json(args))?;
-    let unavailable = |_: &dyn std::fmt::Debug| "note_gap is unavailable right now.".to_string();
-    let connection = store
-        .connection
-        .lock()
-        .map_err(|e| unavailable(&e.to_string()))?;
+    let unavailable =
+        |e: &dyn std::fmt::Display| ToolFailure::Fault(format!("note_gap is unavailable: {e}"));
+    let connection = store.connection.lock().map_err(|e| unavailable(&e))?;
     let (space_id, agent_urn, spec_json) = connection
         .query_row(
             "SELECT space_id, agent_urn, spec_json FROM runs WHERE run_id = ?1",
@@ -483,7 +478,8 @@ pub fn note_gap(
     if spent >= MAX_AGENT_NOTES_PER_RUN {
         return Err(format!(
             "note_gap: limit reached. A run may note {MAX_AGENT_NOTES_PER_RUN} gaps; carry on with the task."
-        ));
+        )
+        .into());
     }
     let again = tx
         .execute(

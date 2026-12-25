@@ -24,6 +24,7 @@ use crate::delegation::{neutralise, request_digest};
 use crate::requests::{NewRequest, RequestRow};
 use crate::session::ToolCatalogEntry;
 use crate::spaces::DefaultKind;
+use crate::tool_failure::ToolFailure;
 use crate::workflow::SqliteWorkflowStore;
 
 /// The host tool's name.
@@ -144,11 +145,12 @@ pub fn has_allow_rule(permissions: Option<&vam_spec::v1::AgentPermissions>) -> b
 }
 
 /// Host-side lookup for a session: the agent the run is pinned to, never the tool args.
-pub fn session_opted_in(store: &SqliteWorkflowStore, session_id: &str) -> bool {
-    crate::policy_legacy::load_session_agent(store, session_id, None)
-        .ok()
-        .and_then(|s| s.agent)
-        .is_some_and(|a| offers(a.permissions.as_ref()))
+pub fn session_opted_in(
+    store: &SqliteWorkflowStore,
+    session_id: &str,
+) -> Result<bool, ToolFailure> {
+    Ok(crate::tool_failure::session_agent(store, session_id)?
+        .is_some_and(|a| offers(a.permissions.as_ref())))
 }
 
 /// Catalog entry: a host tool that acts on two people's data (PA-R202 shape).
@@ -174,11 +176,11 @@ fn refuse(code: &str, advice: impl std::fmt::Display) -> String {
 }
 
 /// A run, or its place, that could not be read: the call fails closed.
-fn unchecked(what: &str) -> String {
-    refuse(
+fn unchecked(what: &str) -> ToolFailure {
+    ToolFailure::Fault(refuse(
         "request_unchecked",
         format!("{what} could not be checked, so nothing was sent"),
-    )
+    ))
 }
 
 /// What the checks resolved. Holds no rows of its own.
@@ -206,11 +208,11 @@ pub struct Checked {
 }
 
 /// A string argument: `None` when absent or null, an error when it is another type.
-fn string_arg(args: &Struct, key: &str) -> Result<Option<String>, String> {
+fn string_arg(args: &Struct, key: &str) -> Result<Option<String>, ToolFailure> {
     match args.fields.get(key).and_then(|v| v.kind.as_ref()) {
         None | Some(Kind::NullValue(_)) => Ok(None),
         Some(Kind::StringValue(text)) => Ok(Some(text.clone())),
-        Some(_) => Err(refuse("request_invalid", format!("{key} must be a string"))),
+        Some(_) => Err(refuse("request_invalid", format!("{key} must be a string")).into()),
     }
 }
 
@@ -218,7 +220,7 @@ fn string_arg(args: &Struct, key: &str) -> Result<Option<String>, String> {
 /// counts from the moment it is accepted (`pending`: the guest may have pulled it already, and
 /// its delivery is only acknowledged on a later pull) until it is discarded. A message queued
 /// behind the task is another task's, so only `STEER` rows count.
-fn task_mentions(store: &SqliteWorkflowStore, run_id: &str) -> Result<Vec<String>, String> {
+fn task_mentions(store: &SqliteWorkflowStore, run_id: &str) -> Result<Vec<String>, ToolFailure> {
     let own = store
         .run_mentions(run_id)
         .map_err(|_| unchecked("the people tagged in this task"))?;
@@ -333,7 +335,11 @@ fn limit_refusal_on(
 /// Every refusal of `ask_person`, in the approved order (see the module doc). It only reads: a
 /// refusal records no thread, request, notification or card. It runs before the card and again
 /// after Allow. Run, asker and place come from the leased run, never from `args`.
-pub fn check(store: &SqliteWorkflowStore, run_id: &str, args: &Struct) -> Result<Checked, String> {
+pub fn check(
+    store: &SqliteWorkflowStore,
+    run_id: &str,
+    args: &Struct,
+) -> Result<Checked, ToolFailure> {
     check_with_limits(store, run_id, args, &init_limits_from_env())
 }
 
@@ -343,7 +349,7 @@ pub(crate) fn check_with_limits(
     run_id: &str,
     args: &Struct,
     limits: &Limits,
-) -> Result<Checked, String> {
+) -> Result<Checked, ToolFailure> {
     // 1. Run source: only a run a person started. A child, a report, a schedule or any other
     // trigger is refused (depth one).
     if run_id.trim().is_empty() {
@@ -355,7 +361,8 @@ pub(crate) fn check_with_limits(
             return Err(refuse(
                 "request_not_from_person",
                 "only a task a person started in person may ask a colleague",
-            ))
+            )
+            .into())
         }
         Err(_) => return Err(unchecked("the run")),
     }
@@ -368,7 +375,7 @@ pub(crate) fn check_with_limits(
     };
     match store.run_shared_app_id(run_id) {
         Ok(None) => {}
-        Ok(Some(_)) => return Err(from_app()),
+        Ok(Some(_)) => return Err(from_app().into()),
         Err(_) => return Err(unchecked("the run")),
     }
     let owner = store
@@ -384,18 +391,20 @@ pub(crate) fn check_with_limits(
         .ok_or_else(|| unchecked("the person who started the run"))?;
     // The caller as it is now: a revoked key or a deactivated user sends nothing.
     let live_caller = stored_caller.to_caller(store).map_err(|e| {
-        refuse(
-            "request_unchecked",
-            format!(
+        ToolFailure::from(e).map(|e| {
+            refuse(
+                "request_unchecked",
+                format!(
                 "the person who started this run could not be checked ({e}), so nothing was sent"
             ),
-        )
+            )
+        })
     })?;
     if crate::owner::resolved_owner(&live_caller.owner_user_id) != owner {
         return Err(unchecked("the person who started the run"));
     }
     if live_caller.app_id.is_some() {
-        return Err(from_app());
+        return Err(from_app().into());
     }
     // The asking run's place: fail closed on an unreadable spec or Space.
     let (spec_json, _, _) = store
@@ -432,7 +441,8 @@ pub(crate) fn check_with_limits(
         return Err(refuse(
             "recipient_not_mentioned",
             "that person was not tagged in this task; ask the person to tag them again, then ask",
-        ));
+        )
+        .into());
     }
     // 4. She is still an active person (never the asker, the seeded rows or a marketplace row).
     let not_found = || {
@@ -447,7 +457,7 @@ pub(crate) fn check_with_limits(
             .lock()
             .map_err(|_| unchecked("the store"))?;
         if to_user_id == owner || !crate::mentions::is_taggable_on(&c, &to_user_id) {
-            return Err(not_found());
+            return Err(not_found().into());
         }
         let person = crate::users::person_on(&c, &to_user_id).ok_or_else(not_found)?;
         drop(c);
@@ -481,7 +491,8 @@ pub(crate) fn check_with_limits(
         return Err(refuse(
             "request_invalid",
             format!("message must be 1 to {MAX_MESSAGE_BYTES} bytes"),
-        ));
+        )
+        .into());
     }
     let digest = request_digest(&message);
     let step = string_arg(args, "step")?
@@ -497,7 +508,8 @@ pub(crate) fn check_with_limits(
                 "step must be at most {} characters",
                 crate::task_board::STEP_REF_MAX_CHARS
             ),
-        ));
+        )
+        .into());
     }
 
     // 7. Duplicate, then 8. the limits (the duplicate check runs first, so a repeat is never
@@ -516,7 +528,7 @@ pub(crate) fn check_with_limits(
             if let Some(refusal) = limit_refusal_on(&c, run_id, &owner, &to_user_id, now, limits)
                 .map_err(|_| unchecked("the earlier requests"))?
             {
-                return Err(refusal);
+                return Err(refusal.into());
             }
             None
         }
@@ -624,7 +636,7 @@ pub(crate) fn record_request(
     store: &SqliteWorkflowStore,
     checked: &Checked,
     limits: &Limits,
-) -> Result<Answer, String> {
+) -> Result<Answer, ToolFailure> {
     let recipient_id = checked.recipient.user_id.clone();
     let asker_id = checked.asker.user_id.clone();
     let c = store
@@ -647,7 +659,7 @@ pub(crate) fn record_request(
     if let Some(refusal) =
         limit_refusal_on(&tx, &checked.run_id, &asker_id, &recipient_id, now, limits).map_err(db)?
     {
-        return Err(refusal);
+        return Err(refusal.into());
     }
     let space_id = match &checked.recipient_space_id {
         Some(space) => space.clone(),
@@ -821,7 +833,11 @@ pub fn receipt_requests(
 /// Answer for an `ask_person` call after the approval. `Err` is the text of a typed tool error.
 /// The checks run again here, whatever the card showed: they decide, and on a pass the request
 /// is recorded before the answer.
-pub fn run(store: &SqliteWorkflowStore, run_id: &str, args: &Struct) -> Result<String, String> {
+pub fn run(
+    store: &SqliteWorkflowStore,
+    run_id: &str,
+    args: &Struct,
+) -> Result<String, ToolFailure> {
     run_with_limits(store, run_id, args, &init_limits_from_env())
 }
 
@@ -830,7 +846,7 @@ pub(crate) fn run_with_limits(
     run_id: &str,
     args: &Struct,
     limits: &Limits,
-) -> Result<String, String> {
+) -> Result<String, ToolFailure> {
     let checked = check_with_limits(store, run_id, args, limits)?;
     if let Some(first) = &checked.duplicate {
         return Ok(Answer::Duplicate {
@@ -1036,7 +1052,7 @@ mod tests {
         let before = counts(store);
         let err = check_with_limits(store, run, a, &Limits::default()).unwrap_err();
         assert_eq!(counts(store), before, "a refusal wrote rows: {err}");
-        err
+        err.to_string()
     }
 
     #[test]

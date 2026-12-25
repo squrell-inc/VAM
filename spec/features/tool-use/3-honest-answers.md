@@ -4,7 +4,7 @@ code: TU
 lane: tool-use (branch fix/tool-use)
 phase: TU3
 title: Honest answers
-status: approved
+status: verified
 approved_by: coordinator, under Roshan's message of 2026-12-24 19:31 UTC (approve recommendations overnight), with all recommended answers
 approved_at: 2026-12-24
 design: design/tool-use-part-3.md (all sections; the wordings in section 2 are the contract, as corrected by Q1, Q2, Q3 and Q9)
@@ -77,163 +77,163 @@ Answered: the coordinator took every recommended answer (*Rec*) on 2026-12-24. A
 **TU-R300** WHEN the security check stops a call because VAM could not read, write or build something it needs, THE SYSTEM SHALL answer code 13, 14 or 9 and never 7, with the decision, its record and its events unchanged.
 Proves: `security::tests::a_storage_fault_in_the_check_is_not_a_policy_refusal` (new, one case per site in table 1)
 Contract: `ErrorStatus.code`; a fault carries no denial details. The gate plans return one text for bad input and for faults today, so they need a typed error
-Status: pending
+Status: met
 
 **TU-R301** WHEN the tool is not in the run's catalog, THE SYSTEM SHALL answer code 5 in both steps.
 Proves: a-tool-that-is-not-here-is-not-called-a-refusal (new); `host_tools::tests::an_unknown_tool_answers_not_found` (new)
-Status: pending
+Status: met
 
 **TU-R302** WHEN the security check says yes but the one-time token can't be made, THE SYSTEM SHALL answer code 13 and the tool SHALL not run.
 Proves: `security::tests::a_yes_without_a_token_is_a_fault` (new)
-Status: pending
+Status: met
 
 **TU-R303** WHEN the run step fails, THE SYSTEM SHALL answer code 9 only if the call is proven unsent, and code 13 for every other fault. (Q3)
 Proves: `host_tools::tests::only_an_unsent_row_promises_nothing_was_sent` (new, one case per site in table 2)
 Contract: one helper decides this for every site and wins over table 2. Cases include a row put back to `intended` with `attempts` 1
-Status: pending
+Status: met
 
 **TU-R304** WHEN marking a call as sent fails, THE SYSTEM SHALL send nothing in this attempt and answer by TU-R303, so a row that already moved on gives code 13. (Q3)
 Proves: `effect_path::tests::a_row_already_sent_never_reads_as_not_sent` (new)
-Status: pending
+Status: met
 
 **TU-R305** WHEN an adapter crashes, is cancelled or loses its service after the call was marked sent, THE SYSTEM SHALL give an answer that says it may have gone through, whatever the tool's effect class. (Q5)
 Proves: `host_tools::tests::a_crashed_adapter_says_it_may_have_gone_through`, `host_tools::tests::a_lost_service_answer_says_check_first` (new)
-Status: pending
+Status: met
 
 **TU-R306** WHEN a playbook step's inner call fails, THE SYSTEM SHALL keep that call's own code and words, and SHALL use code 13 if the inner call ran and only the step record failed.
 Proves: `host_tools::tests::run_step_keeps_the_inner_reason` (new)
-Status: pending
+Status: met
 
 **TU-R307** WHEN a fault comes from storage or from VAM's own code, THE SYSTEM SHALL write the raw error to the host log only, and send a fixed sentence in `ErrorStatus.message`, in a tool's error text and in the journal detail.
 Proves: `host_tools::tests::raw_storage_text_never_leaves_vamd` (new)
-Status: pending
+Status: met
 
 **TU-R308** WHEN a stored answer is replayed, THE SYSTEM SHALL give the original result, or the existing "already tried and failed" or "Outcome unknown" text, and never "Nothing was sent".
 Proves: send-interrupted-mid-call-is-not-sent-twice; effect-is-not-repeated-after-the-guest-crashes; `effect_path::tests::a_replay_never_promises_nothing_was_sent` (new)
-Status: pending
+Status: met
 
 ### B. True reasons: the agent's machine
 
 **TU-R309** WHEN the security check answers with an error, THE SYSTEM SHALL choose the words from the code: 7 as today with the fix line, 5 NOT HERE, 3 `tool_error: invalid arguments for x: …`, and any other code NOT SENT.
 Proves: denied-tool-tells-the-model-who-can-allow-it; `agent::tests::the_check_code_picks_the_words` (new)
-Status: pending
+Status: met
 
 **TU-R310** WHEN the run step answers with an error, THE SYSTEM SHALL choose the words from the code: 7, 5 and 3 as in TU-R309, 9 NOT SENT, and any other code, 14 included, MAYBE SENT. (Q3)
 Proves: `agent::tests::the_run_code_picks_the_words` (new)
 Contract: a tool's own error text, with no `ErrorStatus`, passes through as today
-Status: pending
+Status: met
 
 **TU-R311** WHEN contact with vamd is lost, THE SYSTEM SHALL answer LOST in the run step and NOT SENT in the security check. (Q4)
 Proves: `agent::tests::lost_contact_says_check_first` (new)
 Contract: also `post_message` and `show` (outbox.rs:327). The check's branch is `cfg(not(test))` today, so its text moves to a function a test can call
-Status: pending
+Status: met
 
 **TU-R312** WHEN the security check fails for a carried-over call, or answers code 8, THE SYSTEM SHALL use MAYBE SENT in place of NOT SENT. (Q1, Q2)
 Proves: `agent::tests::a_carried_over_call_never_promises_nothing_was_sent` (new, a restored and an approved call)
-Status: pending
+Status: met
 
 **TU-R313** WHEN a call worked and its file can't be saved, THE SYSTEM SHALL answer MAYBE SENT. (Q7)
 Proves: `agent::tests::an_unsaved_file_does_not_read_as_a_failed_call` (new)
-Status: pending
+Status: met
 
 **TU-R314** WHEN an approved call ends with an outcome that is not known, THE SYSTEM SHALL say in the note after the approval that it may have gone through and must be checked, not that it did not happen. (Q6)
 Proves: `agent::tests::the_approval_note_agrees_with_the_answer` (new)
-Status: pending
+Status: met
 
 **TU-R315** WHEN a person says no, a question is skipped or a call waits for approval, THE SYSTEM SHALL keep today's words and path.
 Proves: approval-suspends-and-resumes; a-skipped-question-lets-the-agent-carry-on; `agent::tests::a_skipped_questions_refusal_is_the_whole_result`
-Status: pending
+Status: met
 
 **TU-R316** WHEN a text from a service holds one of VAM's fixed sentences or markers, THE SYSTEM SHALL pass it on as that service's result or error and never use it to choose a code or words.
 Proves: `agent::tests::service_text_cannot_pick_the_words` (new)
-Status: pending
+Status: met
 
 **TU-R317** WHEN one side is older than the other, THE SYSTEM SHALL still stop the call and show readable words: an old machine shows vamd's fixed sentence, and a new machine reads code 7 as today. The one message where a JSON answer is read differently is corrected in the log on the next step, as today.
 Proves: `agent::tests::an_old_vamd_code_reads_as_today` (new); `thread_recorder::tests::a_mixed_version_json_answer_is_corrected` (new)
-Status: pending
+Status: met
 
 ### C. Readers of these texts
 
 **TU-R318** WHEN a memory read or a `remember` call ends in any of the new texts, THE SYSTEM SHALL not count it on the receipt.
 Proves: `memory_tool::tests::a_vam_fault_is_not_a_memory_read` (new)
 Contract: `memory_tool.rs:151` looks only for `Error: Tool '` today
-Status: pending
+Status: met
 
 **TU-R319** WHEN any other reader in table 3 sees a new text, THE SYSTEM SHALL count or mark it as the failure it was before, and the loop detector SHALL be given the same text as the model, so the same fault again and again still stops the run.
 Proves: `loop_detect::tests::the_new_texts_count_as_errors`, `context_window::tests::a_failed_load_skill_is_not_loaded` (new)
-Status: pending
+Status: met
 
 **TU-R333** WHEN `post_message` or `show` fails inside vamd, THE SYSTEM SHALL answer MAYBE SENT for a VAM fault and today's words for a refusal or bad input. (Q15)
 Proves: `outbox::tests::a_failed_post_says_check_first` (new, in vam-runtime)
-Status: pending
+Status: met
 
 **TU-R334** WHEN the check for a card's outside action has a VAM fault, THE SYSTEM SHALL store the reason `tool_failed`, never `policy_denied`; code 14 stays `effect_journal_unavailable`. (Q14)
 Proves: `outside_action_confirm::tests::a_vam_fault_is_not_policy_denied` (new)
-Status: pending
+Status: met
 
 ### D. How to read on
 
 **TU-R320** WHEN `read_file` stops at a `limit`, THE SYSTEM SHALL end with `[Truncated: showing lines A-B of N total. Read on with offset B+1.]`.
 Proves: a-cut-file-says-where-to-read-on (new)
-Status: pending
+Status: met
 
 **TU-R321** WHEN the lines `read_file` would return pass 256 KB, THE SYSTEM SHALL end at the last whole line that fits and give the note of TU-R320 for the lines really shown, also when `offset` or `limit` was set.
 Proves: a-cut-file-says-where-to-read-on (new); `primitives::tests::the_next_offset_is_right_with_offset_limit_and_cap` (new)
 Contract: reading on from each note gives every line once
-Status: pending
+Status: met
 
 **TU-R322** WHEN one line is longer than 256 KB, THE SYSTEM SHALL cut it between two letters, never crash, and say how to read the rest. (Q9)
 Proves: `primitives::tests::a_cut_inside_a_letter_does_not_panic` (new)
 Contract: the build first reproduces the crash in VAM with this test, run through `read_file` itself on unfixed code, records the failure in the wave PR, and only then fixes it (coordinator, 2026-12-24). If it doesn't crash, the builder reports that before changing the code
-Status: pending
+Status: met
 
 **TU-R323** WHEN `glob` or `grep` leaves matches out at 200, THE SYSTEM SHALL add `Narrow the pattern, or set path.` to its note. (Q10)
 Proves: `primitives::tests::two_hundred_and_one_matches_say_how_to_narrow` (new)
-Status: pending
+Status: met
 
 **TU-R324** WHEN the output of `run` is cut, THE SYSTEM SHALL add `Send the output to a file, then read the part you need.`, and a skill script's cut SHALL keep today's words.
 Proves: `exec::tests::a_cut_run_says_send_it_to_a_file` (new)
-Status: pending
+Status: met
 
 **TU-R325** WHEN a service's result is cut and no file was saved, THE SYSTEM SHALL say `Ask for less, such as a filter or a smaller page.`, and with a saved file SHALL add nothing.
 Proves: host-tool-output-fits-frame; `agent::tests::a_cut_result_without_a_file_says_ask_for_less` (new)
 Contract: replaces `re-run or write results to notes/`. The older note for a result cleared from the conversation (agent.rs:4146) stays
-Status: pending
+Status: met
 
 **TU-R326** WHEN several big results are cut to fit the context, THE SYSTEM SHALL add `for a file, use offset and limit` to today's note, and SHALL never leave part of another note or a wrong offset in the text. (Q11)
 Proves: `compaction::tests::a_round_cut_keeps_the_next_offset_right` (new)
-Status: pending
+Status: met
 
 ### E. Whole numbers
 
 **TU-R327** WHEN vamd sends arguments to a connected MCP service or writes the JSON body of a skill's web call, THE SYSTEM SHALL write a number with no fraction as a whole number, at any depth, if its size is 9,000,000,000,000,000 or less, and -0.0 as 0.
 Proves: a-connected-service-gets-whole-numbers (new); `host_tools_http::tests::a_web_call_sends_whole_numbers` (new)
 Contract: every other number is unchanged; covers a repeated call and a card refresh
-Status: pending
+Status: met
 
 **TU-R328** WHEN a skill's script gets its arguments on stdin, THE SYSTEM SHALL use the same rule.
 Proves: a-skill-script-gets-whole-numbers (new); `exec::tests::stdin_has_whole_numbers` (new)
-Status: pending
+Status: met
 
 **TU-R329** WHEN the fingerprint of the arguments, the effect key or a saved choice is worked out, THE SYSTEM SHALL use the numbers as before TU3.
 Proves: `host_tools::tests::the_args_digest_is_unchanged` (new, fixed digests made before the change)
 Contract: `struct_to_json` in host_tools.rs also feeds the digest, so it does not change; convert a copy at the send. `struct_to_json` in vam-spec/src/harness.rs does not change either
-Status: pending
+Status: met
 
 ### F. JSON answers
 
 **TU-R330** WHEN a reply has no real tool call and holds a JSON object whose only tool key is `name`, THE SYSTEM SHALL take it as a call only if the name is a tool sent with that request or the object has tool inputs. (Q12)
 Proves: a-json-answer-with-a-name-is-an-answer (new); `text_tool_calls::tests::a_name_alone_is_not_a_call` (new, with fenced JSON and lists)
-Status: pending
+Status: met
 
 **TU-R331** WHEN the object has the key `tool` or a `cmd` list, THE SYSTEM SHALL take it as a call, as today.
 Proves: the existing `extract_tool_calls_from_text` tests in agent.rs (~4806-4935)
-Status: pending
+Status: met
 
 **TU-R332** WHEN the agent's machine and vamd read the same reply, THE SYSTEM SHALL use one shared check with the same tool list, held-back tools included, so the saved conversation has the same calls or the same answer. (Q12)
 Proves: `thread_recorder::tests::a_json_answer_is_recorded_as_an_answer`, `thread_recorder::tests::both_sides_use_the_list_the_guest_sent` (new)
 Contract: callers are agent.rs 938, 943, 1011, 1976; thread_recorder.rs 2030; broker.rs 2116
-Status: pending
+Status: met
 
 ## Failure sites and their words
 
@@ -357,3 +357,8 @@ size note and changes with TU-R322.
 
 | Date | Requirement | Class | Approved by | PR | Note |
 |---|---|---|---|---|---|
+| 2026-12-24 | TU-R314 | A | builder | TU3 | An approved call that ends in a tool's or service's own error: the note no longer says the action did not happen. It says to check first if that error says so, and otherwise to tell the user it was not done and why |
+| 2026-12-24 | TU-R322 | A | builder | TU3 | A line that only fails to fit after a cut reads `[Truncated: line N is too long to show whole here. …]`. Both one-line notes name the next offset when lines follow (TU-R321) |
+| 2026-12-24 | TU-R300 | A | builder | TU3 | `start_playbook`, `request_reply`, `choose_route` and the harness switches with a run spec that can't be read are faults; both were hidden as a refusal |
+| 2026-12-24 | TU-R333 | A | builder | TU3 | A post is a VAM fault for codes 9, 13 and 14; the rate limit (8) and refusals keep today's words |
+| 2026-12-25 | TU-R303 | A | builder, after the review | TU3 | VAM's own journaled tools (hand-off, background job, ask, reply, decline, gap note) never mark their row as sent, so their row proves nothing: a fault is always code 13 |

@@ -158,6 +158,7 @@ fn response(id: u64, text: &str, calls: Vec<ToolCall>) -> ExchangeResponse {
         }),
         reasoning: None,
         reasoning_bytes: 0,
+        sent_tools: vec![],
     }
 }
 
@@ -353,6 +354,69 @@ async fn text_parsed_tool_calls_are_recorded_as_the_guest_sends_them() {
             wire_of(&tool_msg("text_call_0", "done"))
         ]
     );
+}
+
+/// TU-R330: an answer that is JSON with a name in it stays the answer.
+#[tokio::test]
+async fn a_json_answer_is_recorded_as_an_answer() {
+    let f = fixture();
+    let rec = &f.recorder;
+    let u = msg("user", "the contact as JSON");
+    let answer = "{\"name\": \"Asha\", \"age\": 30}";
+    rec.on_request(request(1, "SYS", vec![u.clone()], vec![]))
+        .await;
+    rec.on_response(response(1, answer, vec![])).await;
+    let said = msg("assistant", answer);
+    assert_eq!(f.assembled(), vec![wire_of(&u), wire_of(&said)]);
+}
+
+/// TU-R332: a tool the host removed from the request is still one the guest sent, so both read
+/// the reply as a call to it.
+#[tokio::test]
+async fn both_sides_use_the_list_the_guest_sent() {
+    let f = fixture();
+    let rec = &f.recorder;
+    let u = msg("user", "go");
+    let reply = "{\"name\": \"held_back\"}";
+    rec.on_request(request(1, "SYS", vec![u.clone()], vec![]))
+        .await;
+    let sent = vec!["held_back".to_string()];
+    rec.on_response(ExchangeResponse {
+        sent_tools: sent.clone(),
+        ..response(1, reply, vec![])
+    })
+    .await;
+    let guest = vam_spec::text_tool_calls::extract_tool_calls_from_text(reply, &sent);
+    let calls = guest
+        .iter()
+        .map(|c| call(&c.id, &c.name, &c.arguments))
+        .collect::<Vec<_>>();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        f.assembled(),
+        vec![wire_of(&u), wire_of(&assistant_calls("", calls))]
+    );
+}
+
+/// TU-R317: an older guest still takes the answer for a call. Its next request corrects the log.
+#[tokio::test]
+async fn a_mixed_version_json_answer_is_corrected() {
+    let f = fixture();
+    let rec = &f.recorder;
+    let u = msg("user", "the contact as JSON");
+    rec.on_request(request(1, "SYS", vec![u.clone()], vec![]))
+        .await;
+    rec.on_response(response(1, "{\"name\": \"Asha\"}", vec![]))
+        .await;
+    let sent = vec![
+        u,
+        assistant_calls("", vec![call("text_call_0", "Asha", "{}")]),
+        tool_msg("text_call_0", "Error: Tool 'Asha' isn't available."),
+    ];
+    rec.on_request(request(2, "SYS", sent.clone(), vec![]))
+        .await;
+    assert_eq!(rec.stats().rollbacks, 1);
+    assert_eq!(f.assembled(), sent.iter().map(wire_of).collect::<Vec<_>>());
 }
 
 #[tokio::test]

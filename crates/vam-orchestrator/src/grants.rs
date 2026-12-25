@@ -23,6 +23,7 @@ use crate::credentials::GrantInsert;
 use crate::error::OrchestratorError;
 use crate::keys::KeyKind;
 use crate::spaces::{self, SpaceRow, ThreadRow};
+use crate::tool_failure::ToolFailure;
 use crate::workflow::SqliteWorkflowStore;
 
 /// Largest `message` a grant binds.
@@ -245,7 +246,7 @@ pub fn check_call(
     manifest: &CapabilityManifest,
     facts: &CallFacts<'_>,
     run_arg: Option<serde_json::Value>,
-) -> Result<Option<GrantPlan>, String> {
+) -> Result<Option<GrantPlan>, ToolFailure> {
     let Some(permission) = manifest.run_request_permission.as_ref() else {
         return Ok(None);
     };
@@ -258,13 +259,13 @@ pub fn check_call(
         .any(|t| t == facts.tool)
     {
         match store.run_source(facts.run_id) {
-            Ok(Some(_)) => return Err(LOOP_GUARD_MESSAGE.to_string()),
+            Ok(Some(_)) => return Err(LOOP_GUARD_MESSAGE.into()),
             Ok(_) => {}
             Err(_) => {
-                return Err(refuse(
+                return Err(ToolFailure::Fault(refuse(
                     "loop_guard_unavailable",
                     "the run's origin could not be read, so this tool is refused",
-                ))
+                )))
             }
         }
     }
@@ -282,17 +283,18 @@ pub fn check_call(
             return Err(refuse(
                 "app_run",
                 "a shared App's run cannot start another run through a grant",
-            ))
+            )
+            .into())
         }
         Err(_) => {
-            return Err(refuse(
+            return Err(ToolFailure::Fault(refuse(
                 "app_run_unavailable",
                 "the run's App could not be read, so this grant is refused",
-            ))
+            )))
         }
     }
     if facts.owner.trim().is_empty() {
-        return Err(refuse("run_invalid", "the call has no owner"));
+        return Err(refuse("run_invalid", "the call has no owner").into());
     }
     let text = run_arg.to_string();
     let request: RunGrantRequest =
@@ -306,15 +308,12 @@ pub fn check_call(
         other => other.to_string(),
     };
     if agent_urn.is_empty() {
-        return Err(refuse("agent_not_found", "the calling agent is unknown"));
+        return Err(refuse("agent_not_found", "the calling agent is unknown").into());
     }
     if agent_urn != facts.calling_agent.trim()
         && store.get_agent_visible(&agent_urn, owner, false).is_err()
     {
-        return Err(refuse(
-            "agent_not_found",
-            "no agent with that urn that you may run",
-        ));
+        return Err(refuse("agent_not_found", "no agent with that urn that you may run").into());
     }
 
     // The calling run's place (for SAME).
@@ -332,32 +331,32 @@ pub fn check_call(
         let id = if ws_mode == PlaceMode::Id as i32 {
             let id = workspace.id.trim().to_string();
             if !spaces::is_space_id(&id) {
-                return Err(refuse(
-                    "space_not_found",
-                    "workspace.id must be an sp_ id you hold",
-                ));
+                return Err(
+                    refuse("space_not_found", "workspace.id must be an sp_ id you hold").into(),
+                );
             }
             id
         } else if ws_mode == PlaceMode::Unspecified as i32 || ws_mode == PlaceMode::Same as i32 {
             if call_space.is_empty() {
-                return Err(refuse("space_not_found", "this run has no Space to reuse"));
+                return Err(refuse("space_not_found", "this run has no Space to reuse").into());
             }
             call_space.clone()
         } else {
-            return Err(refuse("run_invalid", "unknown workspace mode"));
+            return Err(refuse("run_invalid", "unknown workspace mode").into());
         };
         let row = store
             .get_space(owner, &id)
             .map_err(|_| refuse("space_not_found", "no such Space among yours"))?;
         // An App's Spaces are the App's, not the owner's: a run grant cannot name one.
         if store.is_shared_app_space(&row) {
-            return Err(refuse("space_not_found", "no such Space among yours"));
+            return Err(refuse("space_not_found", "no such Space among yours").into());
         }
         if row.agent_urn.as_deref() != Some(agent_urn.as_str()) {
             return Err(refuse(
                 "space_agent_mismatch",
                 "that Space belongs to another agent; use a NEW Space or one bound to this agent",
-            ));
+            )
+            .into());
         }
         SpacePlan::Existing(Box::new(row))
     };
@@ -365,57 +364,51 @@ pub fn check_call(
     // Thread.
     let thread = request.thread.clone().unwrap_or_default();
     let th_mode = thread.mode;
-    let thread_plan =
-        if th_mode == PlaceMode::Unspecified as i32 || th_mode == PlaceMode::New as i32 {
-            let label = spaces::clean_label(&thread.name, spaces::UNTITLED)
-                .map_err(|e| refuse("run_invalid", e))?;
-            ThreadPlan::New { label }
-        } else if th_mode == PlaceMode::Same as i32 {
-            let SpacePlan::Existing(row) = &space else {
-                return Err(refuse(
-                    "thread_needs_space",
-                    "thread SAME needs workspace SAME",
-                ));
-            };
-            if ws_mode != PlaceMode::Same as i32 && ws_mode != PlaceMode::Unspecified as i32 {
-                return Err(refuse(
-                    "thread_needs_space",
-                    "thread SAME needs workspace SAME",
-                ));
-            }
-            if call_thread.is_empty() {
-                return Err(refuse(
-                    "thread_not_found",
-                    "this run has no thread to reuse",
-                ));
-            }
-            ThreadPlan::Existing(Box::new(
-                store
-                    .get_thread(owner, &row.space_id, &call_thread)
-                    .map_err(|_| refuse("thread_not_found", "no such thread in that Space"))?,
-            ))
-        } else if th_mode == PlaceMode::Id as i32 {
-            let SpacePlan::Existing(row) = &space else {
-                return Err(refuse(
-                    "thread_needs_space",
-                    "a thread id needs a workspace SAME or ID, not NEW",
-                ));
-            };
-            let id = thread.id.trim();
-            if !spaces::is_thread_id(id) {
-                return Err(refuse(
-                    "thread_not_found",
-                    "thread.id must be a th_ id of that Space",
-                ));
-            }
-            ThreadPlan::Existing(Box::new(
-                store
-                    .get_thread(owner, &row.space_id, id)
-                    .map_err(|_| refuse("thread_not_found", "no such thread in that Space"))?,
-            ))
-        } else {
-            return Err(refuse("run_invalid", "unknown thread mode"));
+    let thread_plan = if th_mode == PlaceMode::Unspecified as i32
+        || th_mode == PlaceMode::New as i32
+    {
+        let label = spaces::clean_label(&thread.name, spaces::UNTITLED)
+            .map_err(|e| refuse("run_invalid", e))?;
+        ThreadPlan::New { label }
+    } else if th_mode == PlaceMode::Same as i32 {
+        let SpacePlan::Existing(row) = &space else {
+            return Err(refuse("thread_needs_space", "thread SAME needs workspace SAME").into());
         };
+        if ws_mode != PlaceMode::Same as i32 && ws_mode != PlaceMode::Unspecified as i32 {
+            return Err(refuse("thread_needs_space", "thread SAME needs workspace SAME").into());
+        }
+        if call_thread.is_empty() {
+            return Err(refuse("thread_not_found", "this run has no thread to reuse").into());
+        }
+        ThreadPlan::Existing(Box::new(
+            store
+                .get_thread(owner, &row.space_id, &call_thread)
+                .map_err(|_| refuse("thread_not_found", "no such thread in that Space"))?,
+        ))
+    } else if th_mode == PlaceMode::Id as i32 {
+        let SpacePlan::Existing(row) = &space else {
+            return Err(refuse(
+                "thread_needs_space",
+                "a thread id needs a workspace SAME or ID, not NEW",
+            )
+            .into());
+        };
+        let id = thread.id.trim();
+        if !spaces::is_thread_id(id) {
+            return Err(refuse(
+                "thread_not_found",
+                "thread.id must be a th_ id of that Space",
+            )
+            .into());
+        }
+        ThreadPlan::Existing(Box::new(
+            store
+                .get_thread(owner, &row.space_id, id)
+                .map_err(|_| refuse("thread_not_found", "no such thread in that Space"))?,
+        ))
+    } else {
+        return Err(refuse("run_invalid", "unknown thread mode").into());
+    };
 
     // Playbook, inputs and message.
     let inputs_json = run_arg
@@ -457,22 +450,20 @@ pub fn check_call(
         }
         None => {
             if inputs_json.as_object().is_some_and(|m| !m.is_empty()) {
-                return Err(refuse("run_invalid", "inputs need a playbookRef"));
+                return Err(refuse("run_invalid", "inputs need a playbookRef").into());
             }
             None
         }
     };
     if playbook.is_none() && request.message.trim().is_empty() {
-        return Err(refuse(
-            "run_invalid",
-            "message is required without a playbookRef",
-        ));
+        return Err(refuse("run_invalid", "message is required without a playbookRef").into());
     }
     if request.message.len() > MAX_GRANT_MESSAGE_BYTES {
         return Err(refuse(
             "message_too_large",
             format!("message is at most {MAX_GRANT_MESSAGE_BYTES} bytes"),
-        ));
+        )
+        .into());
     }
 
     let on_busy = if request.on_busy == OnBusy::Skip as i32 {
@@ -482,7 +473,7 @@ pub fn check_call(
     {
         OnBusy::Queue
     } else {
-        return Err(refuse("run_invalid", "unknown onBusy"));
+        return Err(refuse("run_invalid", "unknown onBusy").into());
     };
 
     // Expiry (decision 13).
@@ -491,7 +482,7 @@ pub fn check_call(
         None => now + DEFAULT_GRANT_TTL_SECS,
         Some(ts) if ts.seconds == 0 && ts.nanos == 0 => now + DEFAULT_GRANT_TTL_SECS,
         Some(ts) if ts.seconds <= now => {
-            return Err(refuse("expiry_in_past", "expiresAt must be in the future"))
+            return Err(refuse("expiry_in_past", "expiresAt must be in the future").into())
         }
         Some(ts) => ts.seconds.min(now + MAX_GRANT_TTL_SECS),
     };
@@ -500,12 +491,12 @@ pub fn check_call(
     let (_, _, cap) = vam_spec::validation::effective_run_request_limits(permission);
     let live = store
         .live_grant_count(owner, facts.broker_id)
-        .map_err(|e| refuse("grant_unavailable", e))?;
+        .map_err(|e| ToolFailure::Fault(refuse("grant_unavailable", e)))?;
     if live >= usize::try_from(cap).unwrap_or(0) {
         return Err(refuse(
             "grant_limit",
             format!("you already hold {live} live grants for this broker (limit {cap}); revoke one first"),
-        ));
+        )        .into());
     }
 
     Ok(Some(GrantPlan {
@@ -982,7 +973,7 @@ mod tests {
             let refused = check_call(&s, &manifest, &facts(id), None)
                 .err()
                 .expect("refused");
-            assert_eq!(refused, LOOP_GUARD_MESSAGE, "{source}");
+            assert_eq!(refused.to_string(), LOOP_GUARD_MESSAGE, "{source}");
         }
         // A person's run passes the guard (no `run` argument: no grant to issue).
         put_run_with(&s, "person", None, None);
@@ -1019,7 +1010,9 @@ mod tests {
             session_id: session,
         };
         let run_arg = serde_json::json!({ "message": "water the plants" });
-        let plan = check_call(&chat.store, &manifest, &facts, Some(run_arg))?.expect("a plan");
+        let plan = check_call(&chat.store, &manifest, &facts, Some(run_arg))
+            .map_err(|e| e.to_string())?
+            .expect("a plan");
         let (grant, guard) = mint(&chat.store, plan, &facts)?;
         guard.disarm();
         Ok(grant.grant_id)

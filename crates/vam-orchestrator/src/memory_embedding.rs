@@ -108,7 +108,7 @@ pub fn resolve_embedding_secrets(
     caller_user_id: &str,
     bindings: &[ManifestSecretBinding],
     egress_domains: &[String],
-) -> Result<HashMap<String, String>, String> {
+) -> Result<HashMap<String, String>, crate::tool_failure::ToolFailure> {
     crate::caller_context::resolve_secrets_skipping_refused(
         vault,
         caller_user_id,

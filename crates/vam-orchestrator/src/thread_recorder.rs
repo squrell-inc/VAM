@@ -2027,7 +2027,8 @@ impl ThreadRecorder {
             .map(|c| (c.id.clone(), c.name.clone(), c.arguments.clone()))
             .collect();
         if tool_calls.is_empty() {
-            let parsed = vam_spec::text_tool_calls::extract_tool_calls_from_text(&content);
+            let parsed =
+                vam_spec::text_tool_calls::extract_tool_calls_from_text(&content, &resp.sent_tools);
             if !parsed.is_empty() {
                 // The model's own text stays in the record for audit; assembly
                 // never sends it back (only `msg` is read).

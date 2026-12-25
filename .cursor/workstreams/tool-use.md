@@ -10,6 +10,7 @@ design_docs:
   - design/tool-use-part-3.md
   - spec/features/tool-use/1-one-set-of-rules.md
   - spec/features/tool-use/2-clearer-tool-descriptions.md
+  - spec/features/tool-use/3-honest-answers.md
 branch: fix/tool-use (VAM only)
 ```
 
@@ -41,7 +42,7 @@ Do not re-litigate without editing this list.
 
 - **TU1, one set of rules:** instructions v12. Built and verified 2026-12-24 (#525, #533).
 - **TU2, clearer tool descriptions and an introduction:** built and verified 2026-12-24 (#535, #539).
-- **TU3, clearer tool answers:** beside TU1, merges after TU2. Design approved 2026-12-24.
+- **TU3, clearer tool answers:** built and verified 2026-12-25 (#541).
 - **TU4, paid before-and-after test:** the owner's decision, before the release.
 
 ### Phase TU1: one set of rules
@@ -112,6 +113,42 @@ the owner's delegation of 19:31 UTC. **Exit:** every requirement has its named p
 - [ ] When this lane meets `feat/agent-apps`, give `page_publish` a line on `use_app` and `try_app`, make both follow
   the pointer rule, and measure the sizes again.
 
+### Phase TU3: honest answers
+
+**Spec:** approved 2026-12-24 (TU-R300 to TU-R334). **Plan:** inside the spec, so it went ahead on 2026-12-24 under
+the owner's delegation of 19:31 UTC. **Exit:** every requirement has its named proof green, docs are right.
+
+**Scenario delta:** the five scenarios in the spec, all new, `needs: process`, mock model. None changed or retired. The
+mock Linear server now logs the arguments it is sent.
+
+**Items**
+
+- [x] **TU-3.1** The `read_file` crash reproduced by a test on unfixed code, then the five scenarios, `pending`.
+- [x] **TU-3.2** How to read on, whole numbers, JSON answers (R320 to R332).
+- [x] **TU-3.3** vamd: `tool_failure.rs`, one code for each kind of failure (R300 to R308, R333, R334).
+- [x] **TU-3.4** The machine: `call_failure.rs` picks the words from the code; the readers follow (R309 to R319).
+- [x] **TU-3.5** The review's findings, docs, scenarios `active`, requirements `met`.
+
+**Waves**
+
+| Wave | Items | Turns green | Depends on | Status | PR |
+|---|---|---|---|---|---|
+| 0 | TU-3.1 | none (red for the right reason) | none | [x] | #541 |
+| 1 | TU-3.2 | four | 0 | [x] | #541 |
+| 2 | TU-3.3 | none alone | 0 | [x] | #541 |
+| 3 | TU-3.4, TU-3.5 | the last one | 2, TU2 | [x] | #541 |
+
+All waves are commits of one PR, because no CI runs on the lane.
+
+**Open questions:** none.
+
+**Team checklist (at the release)**
+
+- [ ] Build the guest image from the same release as the node. With an old image agents still stop on every failure, but
+  read vamd's sentence behind "denied by security policy".
+- [ ] Ask an agent for something a rule blocks and see the refusal and its fix line, as before.
+- [ ] Ask an agent to read a long file to its end and see it go on from the offset in the note.
+
 ## Progress log
 
 | Date | Phase | Note |
@@ -120,3 +157,4 @@ the owner's delegation of 19:31 UTC. **Exit:** every requirement has its named p
 | 2026-12-24 | TU1 | Built and verified: 23 of 23 requirements met. A plain agent's instructions go from 8,944 characters to about 3,100. Not run: microVM lane, the full workspace tests, real models |
 | 2026-12-24 | TU2 | Plan written and started |
 | 2026-12-24 | TU2 | Built and verified: 16 of 16 requirements met. A plain agent's instructions are 3,787 characters, 8,994 with its tools. Found: the `agent-plain` test agent has no rules, so it may publish pages. Not run: microVM lane, the full workspace tests, real models |
+| 2026-12-25 | TU3 | Built and verified: 35 of 35 requirements met. Found and fixed in review: a hand-off cut off by a crash could say nothing was sent. Not run: microVM lane, about 300 other process scenarios, the full workspace tests, the musl build, real models |

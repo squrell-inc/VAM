@@ -195,15 +195,20 @@ pub const ROUND_RESULTS_PERCENT: u64 = 15;
 /// A result is never cut below this many bytes.
 const MIN_RESULT_BYTES: usize = 2 * 1024;
 
-/// Trims the tool results a round just added (`round`: the messages after its
-/// assistant message) so together they stay within [`ROUND_RESULTS_PERCENT`] of
-/// the window. Each oversized result keeps its first bytes and says it was
-/// cut; the thread log then records exactly what the model saw. Returns how
-/// many results were cut. Does nothing without a window.
-pub fn cap_round_results(round: &mut [ChatMessage], window: Option<u64>) -> usize {
+/// Trims the tool results a round just added (from `results_from`, right after its assistant
+/// message) so together they stay within [`ROUND_RESULTS_PERCENT`] of the window. Each oversized
+/// result keeps its first bytes and says it was cut; the thread log then records exactly what the
+/// model saw. Returns how many results were cut. Does nothing without a window.
+pub fn cap_round_results(
+    messages: &mut [ChatMessage],
+    results_from: usize,
+    window: Option<u64>,
+) -> usize {
     let Some(window) = window.filter(|w| *w > 0) else {
         return 0;
     };
+    let (before, round) = messages.split_at_mut(results_from.min(messages.len()));
+    let calls = before.last().map_or(&[][..], |m| &m.tool_calls);
     let budget = (window
         .saturating_mul(4)
         .saturating_mul(ROUND_RESULTS_PERCENT)
@@ -221,19 +226,77 @@ pub fn cap_round_results(round: &mut [ChatMessage], window: Option<u64>) -> usiz
     let share = (budget / results.len()).max(MIN_RESULT_BYTES);
     let mut cut = 0;
     for i in results {
-        let len = round[i].content.len();
-        if len > share {
-            let kept = spec::cap_str(&round[i].content, share);
-            round[i].content = format!(
-                "{kept}\n[truncated: kept {} of {len} bytes to fit the context window; \
-                 narrow the request and run it again]",
-                kept.len()
-            );
+        if round[i].content.len() > share {
+            let tool = calls
+                .iter()
+                .find(|c| c.id == round[i].tool_call_id)
+                .map_or("", |c| c.name.as_str());
+            round[i].content = cut_result(tool, &round[i].content, share);
             cut += 1;
         }
     }
     cut
 }
+
+/// Keeps the first `share` bytes of a result and says so. A note the tool ended with moves behind
+/// the cut, a file's one corrected to the lines still shown; never half a note, nor an offset
+/// that would skip lines (TU-R326).
+fn cut_result(tool: &str, content: &str, share: usize) -> String {
+    let (kept, note) = match tool {
+        "read_file" => match crate::primitives::recut_read(content, share) {
+            Some(recut) => recut,
+            None => match content.rsplit_once('\n') {
+                // A single line too long to show: its note stays right, whatever is kept of it.
+                Some((body, note)) if note.starts_with("[Truncated: line ") => {
+                    (spec::cap_str(body, share), note.to_string())
+                }
+                _ => (first_bytes(content, share), String::new()),
+            },
+        },
+        "run" => {
+            let mut body = content.to_string();
+            let mut notes = Vec::new();
+            for stream in ["Stdout", "Stderr"] {
+                let note = crate::exec::cut_note(stream, tool);
+                if let Some(at) = body.rfind(&note) {
+                    body.replace_range(at..at + note.len(), "");
+                    notes.push(note.trim_start().to_string());
+                }
+            }
+            (first_bytes(&body, share), notes.join("\n"))
+        }
+        _ => (first_bytes(content, share), String::new()),
+    };
+    let mut out = format!(
+        "{kept}\n[truncated: kept {} of {} bytes to fit the context window; \
+         narrow the request and run it again; for a file, use offset and limit]",
+        kept.len(),
+        content.len()
+    );
+    if !note.is_empty() {
+        out.push('\n');
+        out.push_str(&note);
+    }
+    out
+}
+
+/// The first `share` bytes of `text`, without a last bracketed line (a note) cut in half.
+fn first_bytes(text: &str, share: usize) -> String {
+    let mut kept = spec::cap_str(text, share);
+    let line_from = kept.rfind('\n').map_or(0, |at| at + 1);
+    let line = text[line_from..].split('\n').next().unwrap_or("");
+    let cut_in_line = line_from + line.len() > kept.len();
+    if cut_in_line && line.len() <= MAX_NOTE_BYTES && line.starts_with('[') && line.ends_with(']') {
+        kept.truncate(line_from);
+        if kept.ends_with('\n') {
+            kept.pop();
+        }
+    }
+    kept
+}
+
+/// No note VAM writes under a result is longer.
+const MAX_NOTE_BYTES: usize = 512;
 
 /// The messages after a compaction: the system messages, the summary, the tail.
 pub fn compacted_messages(
@@ -444,13 +507,68 @@ mod tests {
     fn one_huge_result_is_cut_to_the_round_budget() {
         // Window 10,000 tokens: 15% is 1,500 tokens = 6,000 bytes for the round.
         let mut round = vec![call("c0"), result("c0", &"x".repeat(2_000_000))];
-        assert_eq!(cap_round_results(&mut round, Some(10_000)), 1);
+        assert_eq!(cap_round_results(&mut round, 1, Some(10_000)), 1);
         assert!(round[1].content.len() < 6_200, "{}", round[1].content.len());
         assert!(round[1].content.contains("[truncated: kept"));
         assert!(round[1].content.contains("of 2000000 bytes"));
         // After a round of at most this size the estimate stays under 95%.
         let added_tokens = round[1].content.len() as u64 / 4;
         assert!((TRIGGER_PERCENT * 100 + added_tokens) < 9_500);
+    }
+
+    /// TU-R326: after the cut the next offset names the first line that is not shown, and no
+    /// other note is left in half or lost where it still helps.
+    #[test]
+    fn a_round_cut_keeps_the_next_offset_right() {
+        let named = |tool: &str| {
+            let mut c = call("c0");
+            c.tool_calls[0].name = tool.into();
+            c
+        };
+        let cut = |tool: &str, content: &str| {
+            let mut round = vec![named(tool), result("c0", content)];
+            assert_eq!(cap_round_results(&mut round, 1, Some(10_000)), 1);
+            assert!(round[1].content.contains(
+                "narrow the request and run it again; for a file, use offset and limit]"
+            ));
+            round.remove(1).content
+        };
+        let lines: Vec<String> = (41..=900).map(|n| format!("line {n} é")).collect();
+        let body = lines.join("\n");
+        let read = |stamp: &str| {
+            format!("{stamp}{body}\n\n[Truncated: showing lines 41-900 of 2000 total. Read on with offset 901.]")
+        };
+        for stamp in ["", "Source: skill x\n"] {
+            let out = cut("read_file", &read(stamp));
+            let shown = out.lines().filter(|l| l.starts_with("line ")).count();
+            let (from, to) = (41, 40 + shown);
+            assert!(shown > 300 && shown < 860, "{shown}");
+            assert_eq!(
+                out.lines().last().unwrap(),
+                format!(
+                    "[Truncated: showing lines {from}-{to} of 2000 total. Read on with offset {}.]",
+                    to + 1
+                )
+            );
+            assert!(out.contains(&format!("line {to} é\n[truncated: kept")));
+            assert_eq!(out.matches("Read on with offset").count(), 1);
+        }
+
+        let note =
+            "[Stdout truncated at limit. Send the output to a file, then read the part you need.]";
+        let out = cut("run", &format!("{}\n{note}", "x".repeat(9_000)));
+        assert!(out.ends_with(note));
+        assert_eq!(out.matches("[Stdout").count(), 1);
+
+        // A note the cut lands in goes whole, whoever wrote it.
+        let tail = "[Truncated: showing first 200 matches. Narrow the pattern, or set path.]";
+        let out = cut("grep", &format!("{}\n{tail}", "x".repeat(5_980)));
+        assert!(!out.contains("[Truncated"), "{out}");
+        assert!(out.starts_with(&format!("{}\n[truncated: kept 5980 of", "x".repeat(5_980))));
+
+        // A service's own words are never read as a note of `read_file`.
+        let out = cut("mcp_x_get", &read(""));
+        assert!(!out.contains("Read on with offset"));
     }
 
     #[test]
@@ -461,7 +579,7 @@ mod tests {
             result("b", "tiny"),
             result("c", &"y".repeat(100_000)),
         ];
-        assert_eq!(cap_round_results(&mut round, Some(10_000)), 2);
+        assert_eq!(cap_round_results(&mut round, 1, Some(10_000)), 2);
         assert_eq!(round[2].content, "tiny");
         let total: usize = round.iter().map(|m| m.content.len()).sum();
         assert!(total < 6_000 + 1024, "{total}");
@@ -470,9 +588,9 @@ mod tests {
     #[test]
     fn a_round_within_budget_or_without_a_window_is_left_alone() {
         let mut round = vec![call("a"), result("a", &"x".repeat(1_000))];
-        assert_eq!(cap_round_results(&mut round, Some(10_000)), 0);
+        assert_eq!(cap_round_results(&mut round, 1, Some(10_000)), 0);
         let mut big = vec![call("a"), result("a", &"x".repeat(1_000_000))];
-        assert_eq!(cap_round_results(&mut big, None), 0);
+        assert_eq!(cap_round_results(&mut big, 1, None), 0);
         assert_eq!(big[1].content.len(), 1_000_000);
     }
 

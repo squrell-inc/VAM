@@ -103,14 +103,23 @@ impl HspClient {
         &mut self,
         request: InvokeRequest,
     ) -> Result<InvokeResponse, OrchestratorError> {
-        match self.try_invoke(&request).await {
-            Ok(response) => Ok(response),
-            Err(err) if is_transport_error(&err) => {
+        self.invoke_with_retry(request)
+            .await
+            .map_err(|(err, _)| err)
+    }
+
+    /// [`Self::invoke`], with what became of the request that failed.
+    pub async fn invoke_with_retry(
+        &mut self,
+        request: InvokeRequest,
+    ) -> Result<InvokeResponse, (OrchestratorError, InvokeFate)> {
+        match self.invoke_once(request.clone()).await {
+            Err((err, fate)) if is_transport_error(&err) => {
                 self.inner = None;
-                self.reconnect().await?;
-                self.try_invoke(&request).await
+                self.reconnect().await.map_err(|err| (err, fate))?;
+                self.invoke_once(request).await
             }
-            Err(err) => Err(err),
+            answer => answer,
         }
     }
 
@@ -249,24 +258,6 @@ impl HspClient {
             Ok(Err(status)) => Err(map_status(status)),
             Err(_) => Err(OrchestratorError::Hsp(format!(
                 "register timed out after {}ms",
-                self.timeout.as_millis()
-            ))),
-        }
-    }
-
-    async fn try_invoke(
-        &mut self,
-        request: &InvokeRequest,
-    ) -> Result<InvokeResponse, OrchestratorError> {
-        self.ensure_connected().await?;
-        let Some(client) = self.inner.as_mut() else {
-            return Err(not_connected());
-        };
-        match tokio::time::timeout(self.timeout, client.invoke(request.clone())).await {
-            Ok(Ok(response)) => Ok(response.into_inner()),
-            Ok(Err(status)) => Err(map_status(status)),
-            Err(_) => Err(OrchestratorError::Hsp(format!(
-                "invoke timed out after {}ms",
                 self.timeout.as_millis()
             ))),
         }
