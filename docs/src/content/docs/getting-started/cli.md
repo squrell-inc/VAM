@@ -3,6 +3,7 @@ title: VAM CLI Command Reference
 description: Complete reference for the vam command-line client — managing runs, approvals, secrets, sessions, keys, and catalog specs.
 status: shipped
 proves:
+  - deleting-a-workspace-with-app-data-needs-a-choice
   - a-developer-creates-a-shared-app-pinned-to-a-released-version
   - an-app-cannot-be-created-for-an-agent-the-owner-may-not-use
   - a-first-run-makes-a-personal-app-and-nothing-else-changes

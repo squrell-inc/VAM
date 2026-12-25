@@ -3290,6 +3290,7 @@ impl Engine {
             Step::DamageAppData(d) => self.damage_app_data(d),
             Step::CleanUpAfter(c) => self.clean_up_after(c),
             Step::NodeFilesLack(n) => self.node_files_lack(n),
+            Step::SpaceOfApp(a) => self.space_of_app(a),
             Step::SuspendDirEmpty(c) => self.suspend_dir_empty(c),
             Step::WaitSuspended(w) => self.wait_suspended(w),
             Step::WaitPool(w) => self.wait_pool(w),

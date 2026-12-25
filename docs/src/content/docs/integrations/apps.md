@@ -3,6 +3,7 @@ title: Build on an App from TypeScript
 description: Give your own product's users an agent, one Space each, from a backend that holds an App key.
 status: shipped
 proves:
+  - deleting-a-workspace-with-app-data-needs-a-choice
   - the-sdk-creates-a-space-runs-and-follows-events
   - the-sdk-answers-an-approval-and-the-run-resumes
   - the-sdk-reads-a-spaces-usage-and-expiry

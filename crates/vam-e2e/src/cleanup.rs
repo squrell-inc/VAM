@@ -1,6 +1,6 @@
 //! The steps for the clean-up of old app data: `clean-up-after` makes the node believe it was on
-//! for some more days and waits for its next pass, and `node-files-lack` looks for a text in all
-//! the node's files.
+//! for some more days and waits for its next pass, `node-files-lack` looks for a text in all the
+//! node's files, and `space-of-app` makes a personal Space one of a shared App.
 //!
 //! This module is a child of `engine`; the shared runner files only register the steps.
 
@@ -8,6 +8,7 @@ use super::{Engine, Fail};
 use crate::scenario::Class;
 use rusqlite::{Connection, OptionalExtension};
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -29,6 +30,17 @@ pub struct NodeFilesLack {
     pub present: bool,
 }
 
+/// `space-of-app: { space, app, ref }`
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpaceOfApp {
+    pub space: String,
+    /// Alias of the `app` piece.
+    pub app: String,
+    #[serde(rename = "ref")]
+    pub ref_: String,
+}
+
 /// The first pass starts some seconds after vamd does.
 const PASS_WAIT: Duration = Duration::from_secs(90);
 
@@ -47,6 +59,28 @@ fn add_days(db: &Path, days: u32) -> rusqlite::Result<usize> {
         "UPDATE cleanup_clock SET counted_ms = counted_ms + ?1 WHERE id = 1",
         [i64::from(days) * 24 * 60 * 60 * 1000],
     )
+}
+
+/// Makes `space` the Space of `(app, raw_ref)`, as `POST /v1/apps/{id}/spaces` would have. False
+/// when there is no such Space.
+fn put_space_in_app(db: &Path, space: &str, app: &str, raw_ref: &str) -> rusqlite::Result<bool> {
+    let mut conn = Connection::open(db)?;
+    conn.busy_timeout(Duration::from_secs(5))?;
+    let tx = conn.transaction()?;
+    let key = format!("app:{app}:{:x}", Sha256::digest(raw_ref.as_bytes()));
+    let sql = "UPDATE spaces SET app_id = ?2 WHERE space_id = ?1";
+    let found = tx.execute(sql, [space, app])? == 1;
+    tx.execute(
+        "UPDATE runs SET app_id = ?2 WHERE space_id = ?1",
+        [space, app],
+    )?;
+    tx.execute(
+        "INSERT INTO space_create_keys (owner_user_id, idempotency_key, space_id)
+         SELECT owner_user_id, ?2, space_id FROM spaces WHERE space_id = ?1",
+        [space, &key],
+    )?;
+    tx.commit()?;
+    Ok(found)
 }
 
 /// Every file at or below `path`.
@@ -130,6 +164,25 @@ impl Engine {
         Ok(())
     }
 
+    /// A run of a shared App can't publish a page since App switches exist (AS-R22), but Spaces
+    /// from before hold published apps. This makes one: stops vamd, puts a personal Space in the
+    /// App, starts vamd.
+    pub(super) fn space_of_app(&mut self, step: &SpaceOfApp) -> Result<(), Fail> {
+        let space = self.expand_draft_urns(&step.space, false)?;
+        let app = self.expand_draft_urns(&format!("{{{{app:{}}}}}", step.app), false)?;
+        let want = format!("Space {space} belongs to App {app}");
+        let env = |found: String| Fail::new(Class::Env, want.as_str(), found);
+        let db = self.state_of_node(&want)?.join("vamd.db");
+        self.vamd.stop();
+        let found = put_space_in_app(&db, &space, &app, &step.ref_)
+            .map_err(|e| env(format!("the rows were not written: {e}")))?;
+        if !found {
+            return Err(env("there is no such Space".into()));
+        }
+        self.vamd.start().map_err(env)?;
+        self.wait_healthy()
+    }
+
     pub(super) fn node_files_lack(&mut self, step: &NodeFilesLack) -> Result<(), Fail> {
         let want = match step.present {
             true => format!("a file of the node holds `{}`", step.text),
@@ -169,6 +222,9 @@ mod tests {
             step,
             Step::NodeFilesLack(NodeFilesLack { present: false, .. })
         ));
+        let text = "space-of-app: { space: sp_1, app: shop, ref: customer-1 }";
+        let step: Step = serde_yaml::from_str(text).unwrap();
+        assert!(matches!(step, Step::SpaceOfApp(s) if s.ref_ == "customer-1"));
     }
 
     #[test]

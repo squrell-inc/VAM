@@ -2,6 +2,7 @@
 title: Notifications
 status: shipped
 proves:
+  - deleting-a-workspace-with-app-data-needs-a-choice
   - notifications-are-never-shown-to-another-user
   - decision-anywhere-clears-the-notification
   - approval-in-another-thread-reaches-the-list

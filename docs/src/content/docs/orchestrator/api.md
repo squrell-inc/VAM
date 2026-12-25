@@ -3,6 +3,7 @@ title: Host API
 description: The HTTP API of vamd, its auth, rate limits, paging, errors and the OpenAPI file.
 status: shipped
 proves:
+  - deleting-a-workspace-with-app-data-needs-a-choice
   - email-username-signs-in-in-any-letter-case
   - new-user-gets-a-generated-id-it-cannot-choose
   - username-differing-only-in-letter-case-is-refused
