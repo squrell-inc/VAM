@@ -322,4 +322,4 @@ And `e2e/docs-features.yaml`: `instruction-layers-template` gets its scenarios.
 | Date | Requirement | Class | Approved by | PR | Note |
 |---|---|---|---|---|---|
 | 2026-12-24 | TU-R116, TU-R123 | A | Coordinator delegation, inside the plan | TU1 wave 1 | Proof only: one more unit test for TU-R123, and TU-R116's test also checks the guest's own facts. No behaviour change |
-| 2026-12-25 | TU-R102 (W6) | B | Coordinator, under Roshan's message of 2026-12-24 19:31 UTC | PRREF | W6 no longer tells an agent to try again after an answer that says the call may have gone through (TU3's texts): it checks first, so nothing is sent twice |
+| 2026-12-25 | TU-R102 (W6) | B | Coordinator, under Roshan's message of 2026-12-24 19:31 UTC | #543 | W6 no longer tells an agent to try again after an answer that says the call may have gone through (TU3's texts): it checks first, so nothing is sent twice |
