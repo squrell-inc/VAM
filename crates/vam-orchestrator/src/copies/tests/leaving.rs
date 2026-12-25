@@ -453,6 +453,9 @@ fn an_old_piece_that_can_not_be_deleted_stops_no_copy() {
         ran(&lab);
         lab.assert_copied(&bills);
         assert_eq!(problem(&lab, &bills), Some(Code::CantDelete));
+        // Everything new is copied, so nothing waits and no notice will come.
+        assert!(lab.numbers().nothing_waits());
+        assert_eq!(lab.copy(&bills).first_failed_at, None);
     }
     lab.storage.no_hook();
     lab.good_round();
@@ -615,4 +618,111 @@ fn a_later_version_that_is_too_large_costs_nothing_after_a_delete() {
     assert_eq!(lab.opened(&page).newest()["a"], b"new and small");
     assert_eq!(problem(&lab, &page), Some(Code::TooLarge));
     assert_eq!(lab.view()["deletionsWaiting"], 0);
+}
+
+/// People emptied many apps while the storage was away. Each goes in turn, none inside another.
+#[test]
+fn many_waiting_deletes_are_done_one_after_the_other() {
+    let lab = CopiesLab::with_copies();
+    let names: Vec<String> = (0..60).map(|n| format!("app-{n}")).collect();
+    let pages: Vec<String> = names
+        .iter()
+        .map(|name| lab.app(name, &[("a", b"the deleted data")]))
+        .collect();
+    lab.good_round();
+    lab.turn_off();
+    for page in &pages {
+        lab.delete(page, Data);
+    }
+    lab.turn_on();
+    lab.good_round();
+    assert!(!lab.storage_holds("the deleted data"));
+    assert_eq!(lab.view()["deletionsWaiting"], 0);
+    let logged = lab.audit(AUDIT_REMOVED);
+    assert_eq!(logged.len(), pages.len(), "each once");
+}
+
+/// The list of a replaced set names a deleted app until it can be written (DS-R628).
+#[test]
+fn an_old_list_that_could_not_be_written_follows_later() {
+    let (mut lab, [bills, _, notes]) = three_apps();
+    let folder = lab.copy(&bills).folder.unwrap();
+    std::fs::write(lab.history_path(&notes), b"not a history").unwrap();
+    let old = lab.current().name;
+    let its = format!("{old}/{folder}/");
+    lab.storage.before(move |r| {
+        let kept = r.method == "DELETE" && r.key.contains(&its);
+        kept.then(|| Fault::Answer(403, "AccessDenied".into()))
+    });
+    let old_key = lab.new_key();
+    ran(&lab);
+    let list = format!("{old}/list");
+    lab.storage.before(move |r| {
+        let put = r.method == "PUT" && r.key.ends_with(&list);
+        put.then(|| Fault::Answer(507, "InsufficientStorage".into()))
+    });
+    lab.delete(&bills, App);
+    lab.round();
+    assert!(!lab.storage_holds("bills"));
+    let named = |lab: &CopiesLab| {
+        let list = lab.open_with(&old, &old_key).list;
+        (
+            list.apps.contains(&folder),
+            list.removed_apps.contains(&folder),
+        )
+    };
+    assert_eq!(named(&lab), (true, false));
+    lab.storage.no_hook();
+    ran(&lab);
+    assert_eq!(named(&lab), (false, true));
+}
+
+/// Like `a_list_that_vanished_costs_no_piece`, for a history of several pieces: the old ones stay
+/// until the whole of it is there again.
+#[test]
+fn a_vanished_list_is_replaced_in_one_step() {
+    let mut lab = CopiesLab::with_copies();
+    lab.sender.limits.piece_bytes = 10_000;
+    let page = lab.app("big", &[("a", b"0")]);
+    for n in 1..10u8 {
+        lab.save(&page, &[("a", &[n; 9000])]);
+    }
+    lab.good_round();
+    let pieces = pieces_of(&lab, &page);
+    assert!(pieces.len() > 3);
+    let folder = lab.copy(&page).folder.unwrap();
+    let list = format!("{}/{folder}/list", CopiesLab::path(&lab.current()));
+    lab.storage.remove(&list).unwrap();
+    lab.save(&page, &[("a", b"last")]);
+    // Three new files are taken and no more: the published one and two of the history.
+    let taken = std::sync::atomic::AtomicUsize::new(0);
+    lab.storage.before(move |r| {
+        let of_app = r.method == "PUT" && r.key.contains(&folder);
+        let refused = of_app && taken.fetch_add(1, Ordering::SeqCst) >= 3;
+        refused.then(|| Fault::Answer(400, "EntityTooLarge".into()))
+    });
+    ran(&lab);
+    let still = pieces_of(&lab, &page);
+    assert!(pieces.iter().all(|piece| still.contains(piece)));
+    lab.storage.no_hook();
+    lab.good_round();
+    lab.assert_copied(&page);
+    only_named(&lab, &page);
+}
+
+/// The daily look goes on after a file that the storage keeps (DS-R626).
+#[test]
+fn the_daily_look_goes_past_a_file_that_stays() {
+    let (lab, [bills, ..]) = three_apps();
+    let folder = lab.copy(&bills).folder.unwrap();
+    let path = format!("{}/{folder}", CopiesLab::path(&lab.current()));
+    let (first, second) = (format!("{path}/{:032x}", 1), format!("{path}/{:032x}", 2));
+    lab.storage.place(&first, b"late", None);
+    lab.storage.place(&second, b"late", None);
+    lab.a_day_passes();
+    keep(&lab, &first);
+    ran(&lab);
+    let there = lab.objects();
+    assert!(there.contains_key(&first) && !there.contains_key(&second));
+    assert_eq!(lab.view()["state"], "working");
 }

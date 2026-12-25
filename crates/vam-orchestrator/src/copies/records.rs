@@ -267,6 +267,22 @@ impl CopyRow {
             && (self.confirmed.is_some() || !self.intended.is_empty() || !self.sent.is_empty())
     }
 
+    /// The newest version that a list of this app reaches, or reached until it vanished from the
+    /// storage.
+    pub fn reached(&self) -> u64 {
+        let since = |w: &&AppWrite| w.removal_no == self.removal_no;
+        let writes = self.intended.iter().filter(since).chain(&self.confirmed);
+        writes.map(|w| w.to).max().unwrap_or(0)
+    }
+
+    /// Whether the app's list vanished from the storage and nothing took its place. Its pieces may
+    /// be the newest bytes there are.
+    pub fn list_vanished(&self) -> bool {
+        let was =
+            |w: &AppWrite| w.written.superseded_at.is_some() && w.removal_no == self.removal_no;
+        self.confirmed.is_none() && self.intended.iter().any(was)
+    }
+
     pub fn app_deleted(&self) -> bool {
         self.removal == Some(RemovalKind::App)
     }

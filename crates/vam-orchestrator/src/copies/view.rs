@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use vam_storage::history_file::copy::{Due, SummedVersion};
 use vam_storage::Drive9Layout;
 
-use super::facts::{digest, of_app};
+use super::facts::{digest, of_app, only_this_app};
 use super::records::{CopyRow, SetRow, SetState};
 use super::sending::due_since;
 use super::storage::join;
@@ -94,10 +94,12 @@ fn is_up_to_date(
     let Some(confirmed) = &row.confirmed else {
         return Ok(false);
     };
-    if row.problem.is_some() || row.removal.is_some() || confirmed.broken {
+    // An old file that can't be deleted keeps nothing new out of the copy.
+    let problem = row.problem.filter(|code| *code != Code::CantDelete);
+    if problem.is_some() || row.removal.is_some() || confirmed.broken {
         return Ok(false);
     }
-    let Some(facts) = of_app(store, &row.page_id)? else {
+    let Some(facts) = of_app(store, &row.page_id).or_else(only_this_app)? else {
         return Ok(false);
     };
     if confirmed.facts != digest(&facts)? || confirmed.page_version != facts.page.version {

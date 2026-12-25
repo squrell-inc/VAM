@@ -534,3 +534,22 @@ fn every_kind_of_fault_leaves_whole_copies() {
     lab.assert_copied(&bills);
     lab.assert_copied(&trips);
 }
+
+/// A row of one app that can't be understood is that app's own problem (DS-R639).
+#[test]
+fn an_app_with_a_damaged_row_does_not_stop_the_others() {
+    let (lab, [bills, trips, _]) = three_apps();
+    let was = list_of(&lab, &bills);
+    let before = lab.objects()[&was].clone();
+    lab.sql(&format!(
+        "UPDATE page_versions SET manifest_hash = x'00ff' WHERE page_id = '{bills}'"
+    ));
+    for text in [&b"trips two"[..], b"trips three"] {
+        lab.save(&trips, &[("t", text)]);
+        ran(&lab);
+        lab.assert_copied(&trips);
+    }
+    assert_eq!(lab.objects()[&was], before);
+    assert_eq!(problem(&lab, &bills), Some(Code::RecordsMissing));
+    assert_eq!(lab.view()["appsWaiting"], 1);
+}
