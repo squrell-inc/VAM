@@ -22,6 +22,7 @@ deleted is gone. Branch `feat/data-sets`; one release PR to `main` when DS1 to D
 | DS3 | Routes and going back | `spec/features/data-sets/3-history-and-going-back.md` | verified, on the lane; its firecracker scenario waits for the release PR |
 | DS4 | Clean-up | `spec/features/data-sets/4-cleanup.md` | verified, on the lane; what needs a real machine waits for the release PR |
 | DS5 | Squrell App: history in the app | `spec/features/data-sets/5-history-in-the-app.md` (Squrell-App) | on the App lane (#135), verified against a made-up node |
+| DS6 | Sending copies | `spec/features/data-sets/6-copies-elsewhere.md` | verified, on the lane against a stand-in storage; a real bucket waits for the release |
 | DS8 | Squrell App: the Copies card | `spec/features/data-sets/8-copies-card.md` (Squrell-App) | on the App lane (#137), verified against a made-up node |
 
 ## DS1 breakdown
@@ -70,7 +71,28 @@ All three are one change on the lane: a delete without its finishing at start wo
 
 All three are one change on the lane.
 
+## DS6 breakdown
+
+**Scenario delta:** 10 process scenarios new and active, three steps (`copies-key`, `copies-settings`, `copies-storage`), the
+check `copies`, and a stand-in S3 storage inside `vam-e2e`.
+
+| Wave | Items | Requirements |
+|---|---|---|
+| W1 | The locked format and its fixed example, reading a history for a copy | DS-R612 to R624 |
+| W2 | The storage client, the sender, deletes, sets, the notice, the kill test | DS-R611, R615 to R645 |
+| W3 | The routes, the secrets named `copies/...`, the key command, docs and scenarios | DS-R600 to R610, R614, R625, R646 |
+
+All three are one change on the lane.
+
 ## Before release
+
+From DS6:
+
+- [ ] Awaiting Roshan's look before the release: `deny.toml` ignores RUSTSEC-2026-0173 and RUSTSEC-2026-0374, both from crates that `age` brings. The coordinator allowed them for the lane, not Roshan.
+- [ ] Awaiting Roshan's look: one recovery key opens the data of every app, and people's scrambled passwords are in the copies.
+- [ ] Run against a real S3 or R2 test bucket: `If-Match` and `If-None-Match` honoured, the list id shown by HEAD, 2 GB pieces. Amazon documents all of it; for Cloudflare R2 it isn't proven.
+- [ ] `proc-macro-error2` 2.0.1 prints a future-incompatibility warning when VAM is built.
+- [ ] Known limits: on a storage that takes files and refuses to delete them, each check leaves a tiny `vam-test-*` file. A list that someone removes on the storage is noticed at the app's next change or in the daily look.
 
 From DS3:
 
@@ -160,3 +182,4 @@ From DS1:
 | 2026-12-25 | DS2 W1 to W3: app data moves in | 3,639 orchestrator, 306 storage and 146 API tests, 207 kills of a move and 1,200 of presses and ends, 10 new and 19 older process scenarios green; two spec reviews, all found faults fixed; no microVM, power cut, macOS or real upgrade; no CI run |
 | 2026-12-25 | DS3: list, look, go back, delete | 3,700 orchestrator and 328 storage tests, the API tests, more than 3,000 kills over five change flows, 9 new and 73 older process scenarios green; the kill tests found 2 faults and two spec reviews 6, all fixed; one microVM scenario pending; no microVM, power cut or macOS; no CI run |
 | 2026-12-25 | Fix: a press while a run waits for an approval was lost on a stop | 1 new process scenario, red first with `lease run_id is required`; 492 machine and 3,700 orchestrator unit tests and 160 process scenarios green; `caps_a_version_over_forty...` hits its 2 s limit on this cloud machine, with and without the fix; one independent review, two faults fixed. Known: a press in the moment after the agent's last answer says "not saved", then stays with the run as its author; no microVM; no CI run |
+| 2026-12-25 | DS6: copies of app data elsewhere | 3,918 orchestrator unit tests before the last fixes and all copies tests after them, 200 random kills of the sender and one at every step, 10 new and 169 older process scenarios green; the kill test found 1 fault and two spec reviews 25, one of which could end vamd, all fixed but one listed above; no real S3 or R2, power cut, macOS or real network; no CI run |
