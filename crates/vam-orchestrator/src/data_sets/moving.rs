@@ -403,13 +403,10 @@ impl<'a> Mover<'a> {
             false => Cause::NewApp,
         };
         let ready = match files {
-            TurnFiles::Image(image) => {
-                match self.create_from_image(page, folder, image, cause) {
-                    Err(Reason::FolderReplaced) => return Ok(None),
-                    made => made?,
-                }
-                Ok(1)
-            }
+            TurnFiles::Image(image) => match self.ready_from_image(page, folder, image, cause) {
+                Err(Reason::FolderReplaced) => return Ok(None),
+                ready => ready?,
+            },
             TurnFiles::Manifest(_) | TurnFiles::Nothing => {
                 let list = match files {
                     TurnFiles::Manifest(hash) => {
@@ -431,6 +428,38 @@ impl<'a> Mover<'a> {
         let _lock = self.manifests.lock_head(&page.space_id)?;
         self.store.add_data_set(page, folder, state, reason)?;
         Ok(Some(ready))
+    }
+
+    /// [`Mover::ready_history`] for a publish from a machine's image. A lone version 1 is what an
+    /// attempt before this one left; it is set aside and made again from the image.
+    fn ready_from_image(
+        &self,
+        page: &AppPage,
+        folder: &str,
+        image: &Path,
+        cause: Cause,
+    ) -> Result<Result<u64, Reason>, Reason> {
+        let id = &page.page_id;
+        if self.histories.exists(id) {
+            let mut history = match self.histories.open(id, super::HISTORY_WAIT) {
+                Ok(history) => history,
+                Err(e) => {
+                    let reason = Reason::from(e);
+                    return reason.is_unreadable().then_some(Err(reason)).ok_or(reason);
+                }
+            };
+            match history.newest().map_err(Reason::from) {
+                Ok(newest) if newest.number > 1 => return Ok(Ok(newest.number)),
+                Ok(_) => {}
+                Err(reason) if reason.is_unreadable() => return Ok(Err(reason)),
+                Err(reason) => return Err(reason),
+            }
+            drop(history);
+            self.histories
+                .set_aside(id, now_ms(), super::HISTORY_WAIT)?;
+        }
+        self.create_from_image(page, folder, image, cause)?;
+        Ok(Ok(1))
     }
 
     fn create_from_image(

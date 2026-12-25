@@ -317,6 +317,48 @@ fn no_head_writer_puts_app_data_back() {
     without(&node, "a restored HEAD");
 }
 
+/// An app deleted while its machine runs is no failure of the other app's presses.
+#[tokio::test]
+async fn a_press_beside_a_deleted_app_reports_nothing() {
+    let (node, bills) = Node::with_bills(&[("a", b"one")]);
+    let other = node.publish("other", Some("data"));
+    node.move_all();
+    node.start(S, Some(RUN));
+    node.store.delete_page("alice", &other).unwrap().unwrap();
+    node.write(S, A, b"two");
+    let answer = node.press(S, Some(RUN), &bills, "call").await;
+    assert!(answer.accepted, "{answer:?}");
+    assert!(node.outcome(S).unwrap().durable());
+    let failed = "vam.v1.workspace.app_data_checkpoint_failed";
+    assert!(node.events(RUN, failed).is_empty());
+    assert_eq!(node.newest(&bills), a(b"two"));
+}
+
+/// The register changed and the session's own note did not, as when a publish is cut off between
+/// the two: what the session has is in no version and no list, so its files stay (DS-R237).
+#[test]
+fn an_end_keeps_the_files_of_an_app_its_session_does_not_know() {
+    for renamed in [false, true] {
+        let (node, page) = Node::with_bills(&[("a", b"one")]);
+        node.start(S, Some(RUN));
+        let path = if renamed {
+            node.store
+                .set_data_set_folder(&page, "apps/bills/rows")
+                .unwrap();
+            "apps/bills/rows/a"
+        } else {
+            write_held_data(node.wm.layout(), S, &Default::default()).unwrap();
+            A
+        };
+        node.write(S, path, b"only here");
+        node.end(S, Disposition::Live);
+        assert_eq!(node.newest(&page), a(b"one"));
+        let kept = node.wm.layout().kept_session_dir(S);
+        let kept = kept.join("materialized/workspace").join(path);
+        assert_eq!(std::fs::read(kept).unwrap(), b"only here", "{renamed}");
+    }
+}
+
 // ---- What is never shown ----
 
 #[test]
@@ -357,7 +399,8 @@ fn events_and_logs_never_show_app_data() {
     let logs = logs.text();
     assert!(events.contains("app_data_unreadable"), "{events}");
     assert!(events.contains("app_data_checkpoint_failed"), "{events}");
-    assert!(logs.contains("app data moved"), "{logs}");
+    assert!(events.contains("app_data_moved"), "{events}");
+    assert!(logs.contains("an app's data can't be read"), "{logs}");
     for text in [&events, &logs] {
         assert!(!text.contains("very-secret"), "{text}");
     }
@@ -469,6 +512,13 @@ async fn the_daily_job_skips_a_space_in_use() {
     sql(reserve, &[&SPACE, &later]);
     assert!(!tries(&node, &queues));
     sql("DELETE FROM run_reservations", &[]);
+    // A machine that sleeps between two runs.
+    let sleeps = "INSERT INTO run_suspend (run_id, state, golden_key, workspace_head, vm_size, dir,
+                  bytes, expires_at, created_at, kind, workspace_id)
+                  VALUES ('run-slept', 'SUSPENDED', '', '', '', '', 0, 0, 0, 'between_runs', ?1)";
+    sql(sleeps, &[&SPACE]);
+    assert!(!tries(&node, &queues));
+    sql("DELETE FROM run_suspend", &[]);
     assert!(tries(&node, &queues), "now it is free");
     assert_eq!(node.wm.lock_holder(SPACE).unwrap(), None);
 }

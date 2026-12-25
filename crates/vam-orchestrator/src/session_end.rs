@@ -29,6 +29,7 @@ use vam_storage::app_data_state::{
 use vam_storage::{Cause, PreparedEnd, WorkspaceManager};
 
 use crate::data_sets::saving::{DataSession, EndFrom, EndSaves, Why};
+use crate::data_sets::Reason;
 use crate::error::OrchestratorError;
 use crate::events::{
     TYPE_WORKSPACE_APP_DATA_CHECKPOINT_FAILED, TYPE_WORKSPACE_APP_DATA_KEPT,
@@ -722,8 +723,7 @@ pub fn plan_end(
     let mut timing = StopTiming::default();
     let run_id = store
         .find_run_id_for_session(session_id)
-        .ok()
-        .flatten()
+        .map_err(|e| vam_storage::Drive9Error::Layout(e.to_string()))?
         .unwrap_or_default();
     // A save still in flight must not add a version after this end.
     store.app_data.seal(session_id, CHECKPOINT_SEAL_WAIT);
@@ -800,6 +800,38 @@ pub fn plan_end(
     ))
 }
 
+/// The answer of [`save_app_data`] when it can't tell what there is to save: the session's files
+/// stay.
+fn data_not_looked_at(
+    store: &SqliteWorkflowStore,
+    session_id: &str,
+    run_id: &str,
+    reason: Reason,
+) -> EndSaves {
+    tracing::error!(
+        session = session_id,
+        reason = reason.as_str(),
+        "the app data of an ending session was not looked at"
+    );
+    emit_run_event(
+        store,
+        run_id,
+        TYPE_WORKSPACE_APP_DATA_CHECKPOINT_FAILED,
+        &crate::app_data::end_failed_payload(&[]).to_string(),
+    );
+    let unknown = HeldSet {
+        id: String::new(),
+        folder: String::new(),
+        version: None,
+        last_save: None,
+        saving: None,
+    };
+    EndSaves {
+        not_saved: vec![(unknown, reason)],
+        kept: Vec::new(),
+    }
+}
+
 /// Saves the app data of an ending session, whose machine is down, and writes the events of it.
 fn save_app_data(
     store: &SqliteWorkflowStore,
@@ -822,8 +854,10 @@ fn save_app_data(
         let newest = || store.max_turn_commit_round(run_id).unwrap_or(0);
         EndFrom::Live(has_run.then(|| at_round(newest())))
     } else if has_run {
-        let row = store.last_complete_turn_commit(run_id, session_id);
-        EndFrom::Turn(row.ok().flatten().map(|row| at_round(row.round)))
+        match store.last_complete_turn_commit(run_id, session_id) {
+            Ok(row) => EndFrom::Turn(row.map(|row| at_round(row.round))),
+            Err(_) => return data_not_looked_at(store, session_id, run_id, Reason::StorageFailed),
+        }
     } else {
         EndFrom::Nothing
     };
@@ -848,30 +882,7 @@ fn save_app_data(
     };
     let saves = match session.save_at_end(&from, &why) {
         Ok(saves) => saves,
-        Err(reason) => {
-            tracing::error!(
-                session = session_id,
-                reason = reason.as_str(),
-                "the app data of an ending session was not looked at"
-            );
-            emit_run_event(
-                store,
-                run_id,
-                TYPE_WORKSPACE_APP_DATA_CHECKPOINT_FAILED,
-                &crate::app_data::end_failed_payload(&[]).to_string(),
-            );
-            let unknown = HeldSet {
-                id: String::new(),
-                folder: String::new(),
-                version: None,
-                last_save: None,
-                saving: None,
-            };
-            EndSaves {
-                not_saved: vec![(unknown, reason)],
-                kept: Vec::new(),
-            }
-        }
+        Err(reason) => data_not_looked_at(store, session_id, run_id, reason),
     };
     if has_run && saves.not_saved.is_empty() {
         // A machine that is being put to sleep is woken only with the newest data (DS-R240).

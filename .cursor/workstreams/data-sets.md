@@ -18,8 +18,8 @@ deleted is gone. Branch `feat/data-sets`; one release PR to `main` when DS1 to D
 | Phase | Name | Spec | State |
 |---|---|---|---|
 | DS1 | The history file | `spec/features/data-sets/1-history-file.md` | verified, on the lane (#524) |
-| DS2 | Data moves in | `spec/features/data-sets/` | spec |
-| DS3 | Routes and going back | - | after DS2 |
+| DS2 | Data moves in | `spec/features/data-sets/2-data-moves-in.md` | built, waits for its spec review |
+| DS3 | Routes and going back | `spec/features/data-sets/3-history-and-going-back.md` | spec approved, next |
 | DS4 | Clean-up | - | after DS2 |
 | DS5 | Squrell App | - | after DS3's routes |
 
@@ -31,7 +31,40 @@ deleted is gone. Branch `feat/data-sets`; one release PR to `main` when DS1 to D
 |---|---|---|
 | W1 | The library `crates/vam-storage/src/history_file.rs`, its unit tests, and the kill test `tests/history_file_kill.rs` | DS-R1 to DS-R29 |
 
+## DS2 breakdown
+
+**Scenario delta:** 10 process and 3 firecracker scenarios new, `app-data-survives-a-guest-crash-from-its-last-checkpoint`
+from pending to active, and one step, `damage-app-data`. The other app data scenarios don't change.
+
+| Wave | Items | Requirements |
+|---|---|---|
+| W1 | Additions to the history library; locks on HEAD; the register, the move and its kill test | DS-R200 to R212, R215 |
+| W2 | Starts, saves, ends, sleeping machines | DS-R213, R214, R216 to R242, R256, R257 |
+| W3 | Publishing, background copies, the Files routes, page pictures, the daily job | DS-R243 to R255, R258 to R260 |
+
+All three waves are one change on the lane: between them vamd would read app data from one place and save it to another.
+
 ## Notes for later phases
+
+From DS2, for DS3 and DS4:
+
+- The code is `crates/vam-orchestrator/src/data_sets/`. The register is the table `data_sets`; a set's id is its page id.
+- A version's `who` is the person for a press, the run id for an agent's edit and `vam` for a move. `press` is the press's
+  call id, `app_version` the published version of the page.
+- A save names the version it builds on (`SaveRules.base`). Going back adds a version, so a session that still runs is
+  refused with `version_moved` at its next save, and its files go to `kept/`. Going back must therefore refuse while a
+  session holds the app, or end it first.
+- A machine that sleeps is woken only if every version it holds is still the newest one, so going back needs nothing there.
+- Take `data_sets::HISTORY_WAIT` for opening a history, never a longer wait inside a request.
+- Locks, in this order: the workspace's write lock, a history's file lock, the lock on HEAD. Never the other way round.
+- DS4 adds its clean-up to `data_sets/daily.rs`. The job keeps a space's sessions from starting while it moves that space
+  (`SpaceMoves`); clean-up that touches files of a space should use the same guard.
+- `kept/<session>/` now also holds whole session folders whose app data could not be saved, without a `workspace_kept` row.
+- A deleted page's row and history stay (DS-R203). DS3's delete and DS4's clean-up must be in the same release as DS2.
+- A test node for all of this is `data_sets/test_node.rs`.
+
+From DS1:
+
 
 - Open a history file only through `HistoryStore`: any other open handle drops SQLite's locks when it closes.
 - A block row's layout (`lead`, `pad`, 512-byte pages) is what makes thinning remove bytes for good. Code that
@@ -50,3 +83,4 @@ deleted is gone. Branch `feat/data-sets`; one release PR to `main` when DS1 to D
 | Date | What | Scoreboard |
 |---|---|---|
 | 2026-12-24 | DS1 W1: history file built | 61 unit tests, the kill test (220 kills) and a test with several processes green; spec review found 4 faults, all fixed; no scenarios; no CI run |
+| 2026-12-25 | DS2 W1 to W3: app data moves in | SCOREBOARD |

@@ -19,6 +19,8 @@ when:
   - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, remember: { field: pages.0.pageId, as: pg }, fields: { pages.0.kind: app, pages.0.title: Counter } }
   - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: a1, body: {"action": "row", "input": {"n": "1"}}, fields: { status: ok, durable: true } }
   - chat: { text: "e2e-step:go Count the rows in the background", thread: continue }
+  - expect: { approval: pending, tool: background_start }
+  - approve: latest
   - expect: { run: succeeded }
   - wait-run: { agent: agent-that-builds-apps-and-starts-background-jobs, label: bg }
   - expect: { run: succeeded }

@@ -193,7 +193,9 @@ impl DailyJob<'_> {
         let Some(_turn) = self.queues.try_idle_turn(space_id) else {
             return Ok(false);
         };
-        if crate::api::inbox::holding_run_on(store, space_id)?.is_some() {
+        if crate::api::inbox::holding_run_on(store, space_id)?.is_some()
+            || crate::suspend::sleeps_in(store, space_id)?
+        {
             return Ok(false);
         }
         crate::manager::reclaim_stale_workspace_lock_at(store, self.layout, space_id, LOCK_HOLDER);

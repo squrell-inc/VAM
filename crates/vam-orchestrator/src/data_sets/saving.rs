@@ -243,8 +243,13 @@ impl DataSession<'_> {
     /// (DS-R230). `why` says what an unsaved change came from.
     pub fn save_at_end(&self, from: &EndFrom, why: &Why) -> Result<EndSaves, Reason> {
         let mut saves = EndSaves::default();
-        for set in self.held()?.sets {
-            if set.version.is_none() {
+        let held = match read_session_data(self.wm.layout(), self.session_id)? {
+            SessionData::Held(held) => held,
+            SessionData::Old(_) => return Ok(saves),
+        };
+        saves.not_saved = self.not_held(&held)?;
+        for set in held.sets {
+            if set.version.is_none() || saves.not_saved.iter().any(|(s, _)| s.id == set.id) {
                 continue;
             }
             let set = self.settled(&set.id)?;
@@ -284,6 +289,30 @@ impl DataSession<'_> {
             }
         }
         Ok(saves)
+    }
+
+    /// The data sets that the register has and the session's own note doesn't, or has in another
+    /// folder: a publish was cut off between the two. No file list has their files, so the
+    /// session's own must stay (DS-R237).
+    fn not_held(&self, held: &HeldData) -> Result<Vec<(HeldSet, Reason)>, Reason> {
+        let sets = self.store.data_sets_in_space(self.space_id)?.into_iter();
+        let unknown = sets.filter(|set| held.get(&set.id).is_none_or(|h| h.folder != set.folder));
+        Ok(unknown
+            .map(|set| {
+                tracing::error!(
+                    page = %set.id, folder = %set.folder,
+                    "an app's data set is not known to its ending session"
+                );
+                let set = HeldSet {
+                    id: set.id,
+                    folder: set.folder,
+                    version: None,
+                    last_save: None,
+                    saving: None,
+                };
+                (set, Reason::StorageFailed)
+            })
+            .collect())
     }
 
     /// The data set with a `saving` entry taken over or dropped.

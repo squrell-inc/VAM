@@ -1142,6 +1142,19 @@ pub struct ResumeChecks<'a> {
     pub now: i64,
 }
 
+/// Whether a machine of this workspace sleeps between two runs.
+pub fn sleeps_in(
+    store: &SqliteWorkflowStore,
+    workspace_id: &str,
+) -> Result<bool, OrchestratorError> {
+    let conn = store
+        .connection
+        .lock()
+        .map_err(|_| OrchestratorError::StorageUnavailable)?;
+    let sql = "SELECT EXISTS (SELECT 1 FROM run_suspend WHERE workspace_id = ?1)";
+    Ok(conn.query_row(sql, [workspace_id], |row| row.get(0))?)
+}
+
 /// A snapshot that passed the checks: its row is `RESUMING` and its three files are decrypted
 /// into the resume folder.
 #[derive(Debug, Clone)]

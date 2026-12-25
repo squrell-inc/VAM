@@ -908,3 +908,43 @@ impl Logs {
         String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
     }
 }
+
+/// A publish from a machine's image that finds a history an attempt before it left.
+#[test]
+fn a_publish_from_an_image_is_tried_again() {
+    let lab = Lab::new();
+    let tree = lab.root.path().join("tree");
+    let now = files(&[("a", b"now")]);
+    write_tree(&tree.join("workspace/apps/bills/data"), &now);
+    let image = lab.root.path().join("turn.ext4");
+    let made = std::process::Command::new("mke2fs")
+        .args(["-q", "-t", "ext4", "-O", "^has_journal", "-d"])
+        .args([&tree, &image])
+        .arg("8M")
+        .status();
+    assert!(made.unwrap().success(), "mke2fs is needed");
+    let publish = |id: &str| {
+        let pages = lab.store.apps_in_space(SPACE).unwrap();
+        let page = pages.iter().find(|p| p.page_id == id).unwrap();
+        let files = moving::TurnFiles::Image(image.clone());
+        Mover::new(&lab.store, &lab.layout).from_a_turn(page, "apps/bills/data", &files, false)
+    };
+    let page = lab.publish("bills", Some("data"));
+    lab.create(&page, &files(&[("a", b"cut off")]), Cause::NewApp);
+    assert_eq!(publish(&page), Ok(Some(Ok(1))));
+    assert_eq!(lab.data(&page)["a"].0, b"now");
+    assert_eq!(lab.row(&page).unwrap().state, State::Safe);
+    assert_eq!(lab.names().len(), 2, "the first file is only set aside");
+
+    // One that can't be read stays, and may hold more than the image.
+    let lab_row = "DELETE FROM data_sets";
+    lab.store
+        .connection
+        .lock()
+        .unwrap()
+        .execute(lab_row, [])
+        .unwrap();
+    std::fs::write(lab.history_path(&page), b"not a history").unwrap();
+    assert_eq!(publish(&page), Ok(Some(Err(Reason::Damaged))));
+    assert_eq!(lab.row(&page).unwrap().state, State::Unreadable);
+}

@@ -1,9 +1,11 @@
 id: an-app-deleted-and-published-again-starts-with-its-own-data
 title: An app deleted and published again starts with its own data
 description: >
-  A button writes row 1 and the app is deleted. The agent publishes it again from the same folder. The new app starts without the old app's rows, and keeps its own.
+  A button writes row 1. When the app's machine is gone the app is deleted. The agent publishes it again from the same folder. The new app starts without the old app's rows, and keeps its own.
 tags: [workspace, apps]
 needs: process
+nodeEnv:
+  VAMD_APP_IDLE_SECS: "5"
 given:
   - org-admin
   - agent-that-builds-apps
@@ -18,6 +20,7 @@ when:
   - expect: { run: succeeded }
   - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, remember: { field: pages.0.pageId, as: pg }, fields: { pages.0.kind: app, pages.0.title: Counter } }
   - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: g1, body: {"action": "row", "input": {"n": "1"}}, fields: { status: ok, durable: true } }
+  - sleep: { secs: 25 }
   - identity-request: { as: org-admin, credential: key, method: delete, path: "/v1/pages/{{pg}}", status: 204 }
   - chat: { text: "e2e-step:publish-app Publish the app", thread: continue }
   - expect: { run: succeeded }

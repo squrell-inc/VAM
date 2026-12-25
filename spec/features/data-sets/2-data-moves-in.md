@@ -92,7 +92,7 @@ Proves: data_sets::tests::the_id_is_the_page_id_and_fits_the_history_file_rule
 Status: pending
 
 **DS-R202** WHEN a page has a row THE SYSTEM SHALL take its data only from the history, whatever HEAD, an old manifest or an old disk image holds.
-Proves: data_sets::tests::an_old_copy_in_head_is_never_used_once_there_is_a_row; the-app-page-and-files-show-the-newest-data
+Proves: data_sets::session_tests::an_old_copy_in_head_is_never_used_once_there_is_a_row; the-app-page-and-files-show-the-newest-data
 Status: pending
 
 **DS-R203** WHEN a row's page no longer exists THE SYSTEM SHALL leave the row and the history alone and ignore them for starts, saves, HEAD and overlaps, so an app published again at the same path works and gets its own data set.
@@ -136,7 +136,7 @@ Status: pending
 | More than one version | Any | Take it back: write the row |
 | Only version 1 | No such folder, or equal | Take it back |
 | Only version 1 | Different | Set that file aside as `<id>.aside-<time>` and move again from HEAD |
-| Damaged | Any | Write the row, state `unreadable`. It may hold newer data than HEAD, so an admin decides |
+| Damaged | Any | Write the row, state `unreadable`. It may hold newer data than HEAD, so an admin decides. HEAD lets go of the folder as for any row; the list it had before keeps the old copy, so DS4 must keep the old lists and chunks of a Space with an `unreadable` data set |
 | A newer format | Any | Write the row, state `unreadable` |
 
 **DS-R211** WHEN a row exists and HEAD still has the folder THE SYSTEM SHALL finish step 7 before the next session's files are laid out.
@@ -152,7 +152,7 @@ Proves: data_sets::tests::a_failed_move_leaves_head_and_no_row; app_call::tests:
 Status: pending
 
 **DS-R214** WHEN vamd runs without its database (`degraded_store`, `bin/vamd.rs`) THE SYSTEM SHALL move nothing, make, change or delete no history, and, if `data-sets/` holds any history, start no machine and say why, because an empty register there does not mean "no data sets". With the marker of an unfinished restore, vamd SHALL not run without its database either, but exit (DS7, DS-R703).
-Proves: data_sets::tests::the_fallback_store_moves_and_deletes_nothing; data_sets::tests::the_fallback_store_starts_no_machine_over_moved_data
+Proves: data_sets::tests::the_fallback_store_moves_and_deletes_nothing; data_sets::session_tests::the_fallback_store_starts_no_machine_over_moved_data
 Status: pending
 
 **DS-R215** WHEN a data folder is refused today (DF-R4: not valid, outside the app, a link) THE SYSTEM SHALL make no data set and treat it as ordinary files, as today.
@@ -177,13 +177,13 @@ Proves: workspace::ext4_image_tests::no_template_holds_app_data (storage; after 
 Status: pending
 
 **DS-R219** WHEN the newest version has no files THE SYSTEM SHALL start the machine without the folder, as today, and take a folder that is still missing at a save as "unchanged".
-Proves: data_sets::tests::an_empty_version_and_a_missing_folder_are_the_same; a-template-copy-starts-with-an-empty-data-folder
+Proves: data_sets::session_tests::an_empty_version_and_a_missing_folder_are_the_same; a-template-copy-starts-with-an-empty-data-folder
 Status: pending
 
 ### A press
 
 **DS-R220** WHEN a machine asks to save after a press and a data folder changed THE SYSTEM SHALL add a version from the frozen image with cause "press", the caller, the press id and the page version, and answer the machine only when it is on disk.
-Proves: app_data::tests::a_press_adds_one_version_with_caller_press_and_app_version; an-app-call-reply-says-durable-after-the-checkpoint
+Proves: app_data::press_tests::a_press_adds_one_version_with_caller_press_and_app_version; an-app-call-reply-says-durable-after-the-checkpoint
 Unproven: on a microVM in the build thread (no KVM). The image path is tested on images made with `mke2fs`; the firecracker scenarios cover it at release.
 Status: pending
 
@@ -193,27 +193,27 @@ Contract: POST /v1/pages/{pageId}/calls, 200
 Status: pending
 
 **DS-R222** WHEN one freeze changed the data of several apps in the Space THE SYSTEM SHALL give each its own version with the same press id, and a data set that can't be saved SHALL not stop the others.
-Proves: app_data::tests::two_changed_apps_get_a_version_each; app_data::tests::one_damaged_history_does_not_stop_the_other
+Proves: app_data::press_tests::two_changed_apps_get_a_version_each; app_data::press_tests::one_damaged_history_does_not_stop_the_other
 Status: pending
 
 **DS-R223** WHEN a save after a press is over 256 MiB, 10,000 entries or 5 seconds THE SYSTEM SHALL add no version, and a read that was given up at 5 seconds SHALL never add one later, because the machine runs again.
-Proves: app_data::tests::a_read_given_up_at_the_limit_never_becomes_a_version; app_data::tests::the_limits_cover_all_folders_together
+Proves: app_data::press_tests::a_read_given_up_at_the_limit_never_becomes_a_version; app_data::press_tests::the_limits_cover_all_folders_together
 Status: pending
 
 **DS-R224** WHEN a session saves while the newest version is not the one it holds THE SYSTEM SHALL add nothing, set `not_saved` with reason `version_moved`, and write the event of DF-R12.
-Proves: data_sets::tests::an_old_machine_can_never_save_over_newer_data
+Proves: data_sets::session_tests::an_old_machine_can_never_save_over_newer_data
 Status: pending
 
 **DS-R225** WHEN vamd stops between a saved version and the note of it in `app-data.json` THE SYSTEM SHALL know the version as its own by the `saving` entry written before the save, and not as someone else's.
-Proves: data_sets::tests::a_save_cut_before_its_note_is_recognised (killed at that point); data_sets::tests::a_newer_version_from_elsewhere_is_not; data_sets::kill_tests::a_killed_save_of_a_press_is_whole_or_not_there
+Proves: data_sets::session_tests::a_save_cut_before_its_note_is_recognised (killed at that point); data_sets::session_tests::a_newer_version_from_elsewhere_is_not; data_sets::kill_tests::a_killed_save_of_a_press_is_whole_or_not_there
 Status: pending
 
 **DS-R226** WHEN a save after a press fails THE SYSTEM SHALL keep the last version, set state `not_saved` with reason and time, and try again at the next press or end, and the first save that works SHALL set `safe`.
-Proves: data_sets::tests::not_saved_becomes_safe_after_the_next_good_save; a-press-that-was-not-saved-is-saved-by-the-next-one
+Proves: data_sets::session_tests::not_saved_becomes_safe_after_the_next_good_save; a-press-that-was-not-saved-is-saved-by-the-next-one
 Status: pending
 
 **DS-R227** WHEN two saves, a save and an end, or a save and a publish meet in one session THE SYSTEM SHALL let them go one after the other, and an end SHALL close the gate first (`AppDataGate::seal`), so no save follows it.
-Proves: data_sets::tests::a_press_a_publish_and_an_end_at_once_lose_no_version
+Proves: data_sets::session_tests::a_press_a_publish_and_an_end_at_once_lose_no_version
 Status: pending
 
 **DS-R228** WHEN an app's history is unreadable or its move failed THE SYSTEM SHALL refuse its presses with 503 `app_data_unavailable` and a reason (`unreadable`, `newer_format`, `move_failed`, `overlap`), not run the handler, and let other apps in the Space work.
@@ -222,7 +222,7 @@ Contract: POST /v1/pages/{pageId}/calls, 503
 Status: pending
 
 **DS-R229** WHEN a run starts in a Space with an unreadable history THE SYSTEM SHALL start it with only a file `DATA_UNAVAILABLE.txt` in that folder, which tells the agent that the app's data exists but can't be read and that nothing written here is kept, write event `app_data_unreadable` on the run, and save nothing that is written there, neither to the history nor to HEAD.
-Proves: session_end::tests::nothing_written_over_unreadable_data_is_kept; an-app-with-damaged-data-refuses-presses-and-the-agent-still-works
+Proves: session_end::data_set_end_tests::nothing_written_over_unreadable_data_is_kept; an-app-with-damaged-data-refuses-presses-and-the-agent-still-works
 Status: pending
 
 ### Every kind of end
@@ -235,43 +235,43 @@ Status: pending
 | Dead app machine with no run | Nothing. The last save counts | The live files |
 
 **DS-R230** WHEN a session ends THE SYSTEM SHALL save app data by the table above first and move HEAD second, so a cut between the two loses nothing and doing it again adds no second version.
-Proves: session_end::tests::the_version_is_saved_before_head_moves; session_end::tests::an_end_done_twice_adds_one_version; data_sets::kill_tests::a_killed_end_adds_its_version_once; an-agents-edit-of-app-data-is-kept-when-its-run-ends
+Proves: session_end::data_set_end_tests::the_version_is_saved_before_head_moves; session_end::data_set_end_tests::an_end_done_twice_adds_one_version; data_sets::kill_tests::a_killed_end_adds_its_version_once; an-agents-edit-of-app-data-is-kept-when-its-run-ends
 Status: pending
 
 **DS-R231** WHEN a session is stopped THE SYSTEM SHALL keep every saved press, also those after the last turn commit, roll back the other files, and write `app_data_kept` as DF-R31 does.
-Proves: session_end::tests::a_stop_keeps_saved_presses_and_rolls_back_the_rest; app-data-survives-a-stop-while-the-rest-of-the-turn-rolls-back; a-data-folder-named-mid-session-is-not-kept
+Proves: session_end::data_set_end_tests::a_stop_keeps_saved_presses_and_rolls_back_the_rest; app-data-survives-a-stop-while-the-rest-of-the-turn-rolls-back; a-data-folder-named-mid-session-is-not-kept
 Status: pending
 
 **DS-R232** WHEN a guest died THE SYSTEM SHALL never save app data from its live image or folder.
-Proves: session_end::tests::a_dead_guests_live_folder_is_never_a_version; app-data-survives-a-guest-crash-from-its-last-checkpoint (firecracker); a-killed-microvm-keeps-every-press-that-said-saved (firecracker)
+Proves: session_end::data_set_end_tests::a_dead_guests_live_folder_is_never_a_version; app-data-survives-a-guest-crash-from-its-last-checkpoint (firecracker); a-killed-microvm-keeps-every-press-that-said-saved (firecracker)
 Status: pending
 
 **DS-R233** WHEN a parked session is settled a second time (`end_parked_on_host`) THE SYSTEM SHALL add no version from its old turn commit, because the last save's run and round are recorded with the park.
-Proves: session_end::tests::ending_a_parked_run_twice_adds_nothing; session_end::tests::a_follow_up_run_on_the_same_machine_keeps_its_own_edits (a save at round 7 of the first run, a stop at round 2 of the second)
+Proves: session_end::data_set_end_tests::ending_a_parked_run_twice_adds_nothing; session_end::data_set_end_tests::a_follow_up_run_on_the_same_machine_keeps_its_own_edits (a save at round 7 of the first run, a stop at round 2 of the second)
 Status: pending
 
 **DS-R234** WHEN a turn commit is taken on the process backend THE SYSTEM SHALL keep a host-only copy of the data folders beside the session, for the newest complete turn and at most two pending ones, because the turn's manifest no longer holds them.
-Proves: turn_commit::tests::a_process_turn_keeps_its_data_copy_and_prunes_old_ones
+Proves: turn_commit::tests::app_data_commit::a_process_turn_keeps_its_data_copy_and_prunes_old_ones
 Status: pending
 
 **DS-R235** WHEN anything writes a HEAD or a turn manifest (end, stop, `commit_at_manifest`, upload, apply, send back, `restore_head_from_snapshot_if_missing`, `POST` snapshot) THE SYSTEM SHALL leave out the folders of the Space's data sets, by the register and not by the session's file.
-Proves: data_sets::tests::no_head_writer_puts_app_data_back (one case per writer)
+Proves: data_sets::session_tests::no_head_writer_puts_app_data_back (one case per writer)
 Status: pending
 
 **DS-R236** WHEN an end writes its summary into the conversation THE SYSTEM SHALL list no data file as dropped or rolled back, and copy none to `kept/<id>/rolled-back/`.
-Proves: session_end::tests::data_files_are_in_neither_list; app-data-survives-a-stop-while-the-rest-of-the-turn-rolls-back
+Proves: session_end::data_set_end_tests::data_files_are_in_neither_list; app-data-survives-a-stop-while-the-rest-of-the-turn-rolls-back
 Status: pending
 
 **DS-R237** WHEN the save at an end fails THE SYSTEM SHALL still commit the other files, set `not_saved`, and move the session's files to `kept/` instead of removing them.
-Proves: session_end::tests::a_failed_save_at_the_end_keeps_the_session_files
+Proves: session_end::data_set_end_tests::a_failed_save_at_the_end_keeps_the_session_files
 Status: pending
 
 **DS-R238** WHEN the data folder was removed or turned into a link and its newest version has files THE SYSTEM SHALL add no version, set `not_saved`, and bring the folder back at the next start.
-Proves: session_end::tests::a_removed_folder_comes_back; an-agent-that-deletes-the-data-folder-does-not-delete-the-data
+Proves: session_end::data_set_end_tests::a_removed_folder_comes_back; an-agent-that-deletes-the-data-folder-does-not-delete-the-data
 Status: pending
 
 **DS-R239** WHEN data is saved at an end, from a turn copy or by the move THE SYSTEM SHALL not apply the limits of DS-R223, so an app that is over them today still moves and keeps its data.
-Proves: data_sets::tests::a_folder_over_the_press_limits_moves_and_ends
+Proves: data_sets::session_tests::a_folder_over_the_press_limits_moves_and_ends
 Status: pending
 
 ### Machines that sleep
@@ -353,26 +353,26 @@ Contract: PUT /v1/workspaces/{id}/files/{path}, 400
 Status: pending
 
 **DS-R256** WHEN an event, log line or error of DS2 names a problem THE SYSTEM SHALL give page id, folder, version number and reason, never a file name or a byte of app data.
-Proves: data_sets::tests::events_and_logs_never_show_app_data
+Proves: data_sets::session_tests::events_and_logs_never_show_app_data
 Status: pending
 
 ### Upgrade and the daily job
 
 **DS-R257** WHEN a session that an older VAM started (old `app-data.json`) is still there after the upgrade THE SYSTEM SHALL end it by today's rules (DF-R15 to DF-R19), make no data set in it, answer presses into it with 429 `app_busy`, and move its apps at the next start.
-Proves: session_end::tests::an_old_session_ends_by_the_old_rules_then_moves; app_call::tests::a_press_into_an_old_session_is_busy
+Proves: session_end::data_set_end_tests::an_old_session_ends_by_the_old_rules_then_moves; app_call::tests::a_press_into_an_old_session_is_busy
 Unproven: end to end, no scenario can run two VAM versions.
 Status: pending
 
 **DS-R258** WHEN 24 hours by the clock have passed since the last finished daily job, or none ever ran, THE SYSTEM SHALL move the apps that are left, one Space at a time, soon after a start too, so a node that restarts every day still does it.
-Proves: data_sets::tests::the_daily_job_runs_on_a_node_restarted_every_day
+Proves: data_sets::session_tests::the_daily_job_runs_on_a_node_restarted_every_day
 Status: pending
 
 **DS-R259** WHEN the daily job comes to a Space that has a live, sleeping or parked session, a reservation, a starting run or a waiting press, or that is a background copy, THE SYSTEM SHALL skip it until the next time.
-Proves: data_sets::tests::the_daily_job_skips_a_space_in_use
+Proves: data_sets::session_tests::the_daily_job_skips_a_space_in_use
 Status: pending
 
 **DS-R260** WHEN the daily job holds a Space THE SYSTEM SHALL let only one of two callers take the write lock, not let `reclaim_stale_workspace_lock` take it from a job that still runs, clear it after a crash, and let a run start in that Space wait until it is done, let a press wait 15 seconds and then answer 429 `app_busy`, and never hold up other Spaces.
-Proves: workspace::tests::two_callers_never_both_take_the_write_lock (storage); data_sets::tests::a_start_during_the_daily_move_waits_for_that_space_only; data_sets::tests::a_lock_left_by_a_dead_job_is_cleared
+Proves: workspace::tests::two_callers_never_both_take_the_write_lock (storage); data_sets::session_tests::a_start_during_the_daily_move_waits_for_that_space_only; data_sets::session_tests::a_lock_left_by_a_dead_job_is_cleared
 Status: pending
 
 ## Added to DS1's library (`history_file.rs`)

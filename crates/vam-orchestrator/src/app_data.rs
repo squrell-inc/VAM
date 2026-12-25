@@ -747,6 +747,10 @@ pub(crate) async fn handle_app_data_commit(
         if set.version.is_none() {
             continue;
         }
+        // Its app was deleted while the machine ran (DS-R203).
+        if result.is_none() && matches!(store.data_set_of_page(&set.id), Ok(None)) {
+            continue;
+        }
         let result = result.map_or(Err(missing), |(_, result)| *result);
         if let Err(reason) = result {
             first_failure.get_or_insert(reason);

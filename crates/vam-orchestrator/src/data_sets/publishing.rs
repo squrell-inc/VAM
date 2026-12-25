@@ -133,8 +133,9 @@ impl Published<'_> {
                 if let Some(set) = held.get_mut(self.page_id) {
                     set.folder = named.clone();
                 }
-                self.fill_turn_copies(&named)?;
+                // First the session's own note: without it the next save looks in the old folder.
                 write_held_data(self.layout, self.session_id, &held)?;
+                self.fill_turn_copies(&named);
             }
             return Ok(None);
         }
@@ -142,21 +143,34 @@ impl Published<'_> {
         let Some(made) = mover.from_a_turn(&page, &named, &self.files, self.known)? else {
             return Ok(None);
         };
-        self.fill_turn_copies(&named)?;
         held.sets.push(HeldSet {
             id: self.page_id.to_string(),
-            folder: named,
+            folder: named.clone(),
             version: made.ok(),
             last_save: self.at.clone(),
             saving: None,
         });
         write_held_data(self.layout, self.session_id, &held)?;
+        self.fill_turn_copies(&named);
         made.map(Some)
     }
 
     /// On the process backend the lists of the newest turn commits still name the folder's files,
-    /// and their copies of the data folders don't have it. A later save reads the copies.
-    fn fill_turn_copies(&self, folder: &str) -> Result<(), Reason> {
+    /// and their copies of the data folders don't have it. A later save reads the copies; one that
+    /// could not be filled counts as a folder that isn't there, and the newest version stays.
+    fn fill_turn_copies(&self, folder: &str) {
+        if let Err(reason) = self.fill_each_turn_copy(folder) {
+            let (page, reason) = (self.page_id, reason.as_str());
+            tracing::warn!(
+                page,
+                folder,
+                reason,
+                "a turn's copy of app data was not filled"
+            );
+        }
+    }
+
+    fn fill_each_turn_copy(&self, folder: &str) -> Result<(), Reason> {
         let at = self.at.as_ref().filter(|at| at.run == self.run_id);
         let from = at.map_or(0, |at| at.round);
         let mover = Mover::new(self.store, self.layout);

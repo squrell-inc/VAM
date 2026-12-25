@@ -5,7 +5,7 @@ body:
   spec:
     resourceId: { urn: "urn:vam:agent:local.vam.dev/e2e/{{name}}" }
     displayName: Agent that writes page apps and starts background jobs
-    description: Agent offered write_file, page_publish, run and background_start (all allowed); default deny
+    description: Agent offered write_file, page_publish, run and background_start (which always asks); default deny
     role: Tester
     systemInstructions: Use the tools when asked. Finish with task_complete.
     allowAnyPlaybook: true
