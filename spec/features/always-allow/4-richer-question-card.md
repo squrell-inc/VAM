@@ -111,7 +111,7 @@ Status: met
 to fill the card: short plain words; enough background to decide without reading the chat; two to
 four `options` for a decision, each with what happens; recommend one, with the reason, when it has a
 view; follow the person's own words; and expect a skip.
-Proves: unit test `ask_user_says_how_to_fill_the_card`. How well models follow it is Unproven here (AA5 brings the test set)
+Proves: unit tests `ask_user_says_how_to_fill_the_card`, `ask_user_declares_the_card_on_data_and_shows_a_filled_one`. How well models follow it is Unproven here (AA5 brings the test set)
 Status: met
 
 ### Skip (VAM)
@@ -277,3 +277,4 @@ The unit test `a_denied_call_ends_a_playbook_run_at_the_first_incomplete_finish`
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
 | 2026-12-24 | AA-R408 | A | build thread | AA-4 W2 | Proof line only: a stopped run ends as failed, "stopped by user", today; the requirement is unchanged |
+| 2026-12-25 | AA-R405 | A | the coordinator, for Roshan | fix/tool-use | Proof line only: the card's schema now sits on the `data` input, not in the description, and the description shows one filled card. On Haiku 5.5 (task `tr2-route-ask`, 20 tries) 11 first calls sent the pasted schema and were refused, and 6 tries passed; with this change none were refused and 17 passed. What the description must say, the accepted cards, their limits and AA-R401's refusal text are unchanged |

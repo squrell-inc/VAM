@@ -2371,16 +2371,8 @@ fn checked_tool_args(
         // The host rebuilds the authorized arguments from the post, so the fields
         // must be exactly the ones it knows; the type check follows the schema.
         if validate {
-            if let Some(spec) = crate::outbox::tool_specs()
-                .into_iter()
-                .find(|spec| spec.name == tool_name)
-            {
-                vam_spec::call_check::check_args(
-                    tool_name,
-                    &value,
-                    &spec.input_schema_json,
-                    false,
-                )?;
+            if let Some(schema) = crate::outbox::call_schema(tool_name) {
+                vam_spec::call_check::check_args(tool_name, &value, &schema, false)?;
             }
         }
         crate::outbox::validate_args(tool_name, &value)?;
@@ -5751,6 +5743,28 @@ mod tests {
         assert!(!summary
             .iter()
             .any(|m| m.content.starts_with(vam_spec::compaction::NOTE_LABEL)));
+    }
+
+    #[test]
+    fn a_wrong_card_is_left_to_vamd() {
+        // vamd names the field in one wording for every wrong card (AA-R401).
+        for data in [r#"{}"#, r#"{"question":5}"#, r#"{"type":"object"}"#] {
+            let raw = format!(r#"{{"jig":"vam.question","data":{data}}}"#);
+            assert!(
+                super::checked_tool_args("ask_user", &raw, true, &[]).is_ok(),
+                "{raw}"
+            );
+        }
+        for raw in [
+            r#"{"jig":"vam.question"}"#,
+            r#"{"jig":"vam.question","data":"Which one?"}"#,
+            r#"{"jig":"vam.progress","data":{}}"#,
+        ] {
+            assert!(
+                super::checked_tool_args("ask_user", raw, true, &[]).is_err(),
+                "{raw}"
+            );
+        }
     }
 
     #[test]
