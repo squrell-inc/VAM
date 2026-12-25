@@ -40,7 +40,7 @@ Do not re-litigate without editing this list.
 ## Phases
 
 - **TU1, one set of rules:** instructions v12. Built and verified 2026-12-24 (#525, #533).
-- **TU2, clearer tool descriptions and an introduction:** built and verified 2026-12-24 (#535, #WPR).
+- **TU2, clearer tool descriptions and an introduction:** built and verified 2026-12-24 (#535, #539).
 - **TU3, clearer tool answers:** beside TU1, merges after TU2. Design approved 2026-12-24.
 - **TU4, paid before-and-after test:** the owner's decision, before the release.
 
@@ -101,7 +101,7 @@ the owner's delegation of 19:31 UTC. **Exit:** every requirement has its named p
 | Wave | Items | Turns green | Depends on | Status | PR |
 |---|---|---|---|---|---|
 | 0 | TU-2.1 | none (red for the right reason) | TU1 | [x] | #535 |
-| 1 | TU-2.2 to TU-2.5 | both | 0 | [x] | #WPR |
+| 1 | TU-2.2 to TU-2.5 | both | 0 | [x] | #539 |
 
 **Open questions:** none.
 
@@ -119,3 +119,4 @@ the owner's delegation of 19:31 UTC. **Exit:** every requirement has its named p
 | 2026-12-24 | TU1 | Plan written and started |
 | 2026-12-24 | TU1 | Built and verified: 23 of 23 requirements met. A plain agent's instructions go from 8,944 characters to about 3,100. Not run: microVM lane, the full workspace tests, real models |
 | 2026-12-24 | TU2 | Plan written and started |
+| 2026-12-24 | TU2 | Built and verified: 16 of 16 requirements met. A plain agent's instructions are 3,787 characters, 8,994 with its tools. Found: the `agent-plain` test agent has no rules, so it may publish pages. Not run: microVM lane, the full workspace tests, real models |
