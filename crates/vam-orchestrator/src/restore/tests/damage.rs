@@ -98,13 +98,39 @@ fn good_data_comes_back_without_its_files() {
         new.round();
         let problems = new.view()["problems"].to_string();
         assert!(problems.contains(&bills), "{problems}");
-        // A publish at the same address finds the data.
-        let again = new.lab.publish("bills", Some("data"));
-        assert_eq!(again, bills);
-        assert_eq!(new.data(&bills), old.data(&bills));
-        new.good_round();
-        new.assert_copied(&bills);
     }
+}
+
+#[test]
+fn a_publish_at_the_same_path_finds_the_data() {
+    let (old, [bills, _]) = old_machine();
+    let files = old.copy(&bills).confirmed.unwrap().files.unwrap();
+    WAYS[0](&old, &format!("{}/{}", folder_path(&old, &bills), files.name));
+    let machine = NewMachine::beside(&old);
+    assert_eq!(machine.restore().exit(), Exit::NotWhole);
+    let new = machine.started();
+    assert_eq!(new.lab.publish("bills", Some("data")), bills);
+    assert_eq!(new.data(&bills), old.data(&bills));
+    new.good_round();
+    new.assert_copied(&bills);
+}
+
+/// DS-R729: several kinds of damage at once.
+#[test]
+fn check_and_restore_find_the_same_damage() {
+    let (old, [bills, trips]) = old_machine();
+    let notes = old.app("notes", &[("n", b"notes one")]);
+    let plans = old.app("plans", &[("p", b"plans one")]);
+    old.good_round();
+    let place = |page: &str, name: &str| format!("{}/{name}", folder_path(&old, page));
+    let list = |page: &str| old.copy(page).confirmed.unwrap();
+    WAYS[2](&old, &place(&bills, &list(&bills).pieces[1].name));
+    WAYS[0](&old, &place(&trips, "list"));
+    WAYS[1](&old, &place(&notes, &list(&notes).files.unwrap().name));
+    let (machine, ran) = both(&old);
+    assert_eq!(ran.exit(), Exit::NotWhole);
+    ran.says("Back: 3 apps");
+    assert_eq!(machine.started().data(&plans), old.data(&plans));
 }
 
 /// DS-R732.

@@ -15,6 +15,8 @@ use super::super::test_lab::NewMachine;
 use super::*;
 
 const CHILD: &str = "VAM_TEST_RESTORE_CHILD";
+/// The largest file, in bytes, that the child can write.
+const LIMIT: &str = "VAM_TEST_RESTORE_LIMIT";
 
 /// Not a test of its own: what the killed process runs. Without its settings it does nothing.
 #[test]
@@ -26,6 +28,18 @@ fn the_child() {
     let [root, port, key, step, nth] = parts[..] else {
         panic!("wrong settings");
     };
+    if let Ok(limit) = std::env::var(LIMIT) {
+        let limit: libc::rlim_t = limit.parse().unwrap();
+        let limit = libc::rlimit {
+            rlim_cur: limit,
+            rlim_max: limit,
+        };
+        // SAFETY: plain numbers, and `limit` outlives the call.
+        unsafe {
+            libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+            libc::setrlimit(libc::RLIMIT_FSIZE, &limit);
+        }
+    }
     let machine = NewMachine::at(Path::new(root), port.parse().unwrap(), key);
     let (step, nth) = (step.to_string(), nth.parse::<usize>().unwrap());
     let count = AtomicUsize::new(0);
@@ -46,21 +60,31 @@ fn the_child() {
 /// Runs the child. It kills itself at the `nth` time of `step`, or is killed after `after`.
 /// Answers whether it was killed.
 fn child(machine: &NewMachine, step: &str, nth: usize, after: Option<Duration>) -> bool {
-    let key = crate::copies::test_lab::secret(&machine.key);
-    let root = machine.root.display();
-    let settings = format!("{root}\n{}\n{key}\n{step}\n{nth}", machine.storage.port);
-    let mut child = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "restore::tests::kill::the_child"])
-        .env(CHILD, settings)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
+    let mut child = command(machine, step, nth).spawn().unwrap();
     if let Some(after) = after {
         std::thread::sleep(after);
         let _ = child.kill();
     }
     !child.wait().unwrap().success()
+}
+
+/// A child whose files can't grow beyond `limit` bytes. It ends by itself.
+pub(super) fn limited_child(machine: &NewMachine, limit: u64) {
+    let mut command = command(machine, "never", 1);
+    command.env(LIMIT, limit.to_string()).status().unwrap();
+}
+
+fn command(machine: &NewMachine, step: &str, nth: usize) -> Command {
+    let key = crate::copies::test_lab::secret(&machine.key);
+    let root = machine.root.display();
+    let settings = format!("{root}\n{}\n{key}\n{step}\n{nth}", machine.storage.port);
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
+        .args(["--exact", "restore::tests::kill::the_child"])
+        .env(CHILD, settings)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    command
 }
 
 /// After a kill: vamd starts only when everything is there, the storage has the whole old set, and

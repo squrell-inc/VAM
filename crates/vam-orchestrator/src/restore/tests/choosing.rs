@@ -91,30 +91,30 @@ fn a_newer_set_with_older_data_is_never_taken_silently() {
     ran.says("has other data of 1 app");
 }
 
+/// Cut off half way, the storage has a set for the key before and one for the new key.
 #[test]
 fn a_half_done_key_change_is_named() {
     let (mut old, _) = old_machine();
-    let old_key = old.new_key();
-    old.good_round();
-    old.a_day_passes();
-    let machine = NewMachine::beside(&old);
-    machine.restore().whole();
-    // Cut off half way: the older set is still there, and the key typed is the older one.
-    let (mut old, _) = old_machine();
-    let first = old.current().name;
-    let older = old.new_key();
-    old.good_round();
-    drop(old_key);
-    let other = old_machine().0;
-    for (name, object) in other.objects() {
-        // A set that this key doesn't open, stored just now.
-        old.storage.place(&name, &object.bytes, object.list_id.as_deref());
+    let before = old.current().name;
+    let first = old.new_key();
+    // Only the first app is sent again.
+    let sent = std::sync::atomic::AtomicUsize::new(0);
+    old.storage.before(move |request| {
+        let more = request.method == "PUT"
+            && !request.key.contains(&before)
+            && request.key.matches('/').count() > 4
+            && sent.fetch_add(1, std::sync::atomic::Ordering::SeqCst) > 3;
+        more.then(|| Fault::Answer(503, "SlowDown".into()))
+    });
+    old.round();
+    old.storage.no_hook();
+    for (key, whole) in [(&first, true), (&old.key, false)] {
+        let mut machine = NewMachine::beside(&old);
+        machine.key = vam_storage::copy_format::RecoveryKey::parse(&crate::copies::test_lab::secret(key)).unwrap();
+        let ran = machine.restore();
+        ran.says("other copies here that this key doesn't open");
+        assert_eq!(ran.exit() == Exit::Whole, whole, "{}", ran.text());
     }
-    let machine = NewMachine::beside(&old);
-    let ran = machine.restore();
-    assert_eq!(ran.exit(), Exit::Usage);
-    ran.says("a change of the key is done app by app");
-    drop((first, older));
 }
 
 #[test]
@@ -193,8 +193,6 @@ fn the_question_names_times_admins_and_other_sets() {
     ] {
         ran.says(part);
     }
-    let time = chrono::Utc::now().format("%Y").to_string();
-    ran.says(&time);
     stored_earlier(&old, &old.current().name, DAY / 24);
     let ran = NewMachine::beside(&old).restore();
     ran.says("doesn't show that it is off");

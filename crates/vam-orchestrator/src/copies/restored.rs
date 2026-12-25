@@ -293,7 +293,7 @@ impl crate::workflow::SqliteWorkflowStore {
     }
 }
 
-fn waiting_agent(conn: &Connection, page_id: &str) -> rusqlite::Result<Option<AgentFacts>> {
+pub(super) fn waiting_agent(conn: &Connection, page_id: &str) -> rusqlite::Result<Option<AgentFacts>> {
     let sql = "SELECT facts_json FROM restored_agents r WHERE page_id = ?1
                  AND NOT EXISTS (SELECT 1 FROM agents a
                                  WHERE a.urn = r.agent_urn AND a.channel <> 'draft')";

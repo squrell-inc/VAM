@@ -391,19 +391,23 @@ impl Round<'_> {
             return Ok(());
         }
         self.check_note(name)?;
-        match self.set_list(name)? {
-            SetHere::NotOurs => return Ok(()),
-            SetHere::Nothing => {}
-            SetHere::Ours { .. } => {
-                let inside = format!("{}/", set.path());
-                let list = format!("{inside}list");
-                let files = self.ask(self.storage.list(&inside))?;
-                let note = format!("{inside}taken-over");
-                if files.iter().any(|f| f.key != list && f.key != note) {
-                    return Ok(());
+        let inside = format!("{}/", set.path());
+        let list = format!("{inside}list");
+        let note = format!("{inside}taken-over");
+        let files = self.ask(self.storage.list(&inside))?;
+        if files.iter().any(|f| f.key != list && f.key != note) {
+            return Ok(());
+        }
+        // Without its list and without any app nothing is left: VAM was stopped right after the
+        // delete, before it could note that.
+        if files.iter().any(|f| f.key == list) {
+            match self.set_list(name)? {
+                SetHere::NotOurs => return Ok(()),
+                SetHere::Nothing => {}
+                SetHere::Ours { .. } => {
+                    self.ask(self.storage.delete(&list))?;
+                    self.did(Step::SetListDeleted);
                 }
-                self.ask(self.storage.delete(&list))?;
-                self.did(Step::SetListDeleted);
             }
         }
         self.write(|tx| {

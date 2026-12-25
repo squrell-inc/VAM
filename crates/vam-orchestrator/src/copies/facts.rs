@@ -248,6 +248,19 @@ fn agent_of(
         user_ids.dedup();
         (record, visibility, mode, user_ids)
     };
+    // After a restore the copy that was brought back knows the agent until it is installed again
+    // (DS-R718). So does the next copy, or a second restore would lose its machine.
+    if record.is_none() {
+        let known = super::restored::waiting_agent(&*store.pages_conn()?, &page.page_id)?;
+        if let Some(known) = known.filter(|known| known.urn == urn) {
+            return Ok(AgentFacts {
+                visibility: visibility.as_str().to_string(),
+                access_mode: mode.as_str().to_string(),
+                user_ids,
+                ..known
+            });
+        }
+    }
     let spec = record.as_ref().and_then(|record| record.spec.as_ref());
     let version = record.as_ref().and_then(|record| record.version.as_ref());
     let size = spec.and_then(|spec| spec.resource_requirements.as_ref());

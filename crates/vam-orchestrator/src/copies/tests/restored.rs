@@ -344,6 +344,64 @@ fn the_old_copy_of_a_damaged_app_stays() {
     assert_eq!(new.view()["olderCopies"], serde_json::json!([]));
 }
 
+/// DS-R725: a folder without a list has no row here, and keeps nobody else out of the new set.
+#[test]
+fn new_apps_are_copied_after_a_damaged_restore() {
+    let (old, pages) = super::three_apps();
+    let folder = |page: &String| {
+        let set = CopiesLab::path(&old.current());
+        format!("{set}/{}/", old.copy(page).folder.unwrap())
+    };
+    let (without_list, damaged) = (folder(&pages[0]), folder(&pages[1]));
+    old.storage.remove(&format!("{without_list}list")).unwrap();
+    old.storage.change(&format!("{damaged}list"), |list| {
+        list.bytes.truncate(40);
+    });
+    let machine = NewMachine::beside(&old);
+    assert_eq!(machine.restore().exit(), crate::restore::Exit::NotWhole);
+    let new = machine.started();
+    let set = old_set(&new);
+    let before = files_of(&new, &set);
+    let fresh = new.app("fresh", &[("f", b"a new app")]);
+    for _ in 0..3 {
+        new.good_round();
+        new.assert_copied(&fresh);
+        new.assert_copied(&pages[2]);
+        new.a_day_passes();
+    }
+    assert_eq!(new.numbers().copied, 2);
+    let left = files_of(&new, &set);
+    let kept = before.iter().filter(|name| {
+        name.starts_with(&without_list) || name.starts_with(&damaged) || name.matches('/').count() == 4
+    });
+    assert!(left.iter().eq(kept), "{left:?}");
+}
+
+/// DS-R721.
+#[test]
+fn a_password_that_can_only_read_shows_as_failing() {
+    use vam_e2e::object_storage::Fault;
+    let (old, _) = super::three_apps();
+    old.storage.before(|request| {
+        let writes = ["PUT", "DELETE", "POST"].contains(&request.method.as_str());
+        writes.then(|| Fault::Answer(403, "AccessDenied".into()))
+    });
+    let machine = NewMachine::beside(&old);
+    let ran = machine.restore();
+    ran.whole().says("the old machine couldn't be told to stop");
+    let new = machine.started();
+    assert_eq!(new.status().state, "working");
+    for _ in 0..3 {
+        assert!(matches!(new.round(), Ended::Failed(_)));
+        new.time_passes(60 * 60 * 1000);
+    }
+    let status = new.status();
+    assert!(["failing", "stopped"].contains(&status.state.as_str()), "{}", status.state);
+    assert!(status.settings.enabled && status.last_error.is_some());
+    let notices = "SELECT count(*) FROM notifications WHERE kind LIKE '%copies%'";
+    assert!(new.ask::<i64>(notices) >= 1);
+}
+
 #[test]
 fn a_restored_machine_isnt_stopped_by_its_own_note() {
     let (_, new, _) = restored();
