@@ -9,6 +9,7 @@
 
 use serde_json::{Map, Value};
 
+use crate::app_ask::{AppDatabase, TableNote};
 use crate::app_input::MAX_LIST_ROWS;
 
 pub const MANIFEST_FILE: &str = "page.json";
@@ -84,6 +85,9 @@ pub struct AppManifest {
     /// (CO-R205); drawing and calls ignore it, so a version pinned before the field had a meaning
     /// still opens (CO-R210).
     pub print_css: Result<Option<String>, ManifestError>,
+    /// Where the app's data is and what it means (agent-apps UA-R97). Publishing refuses an `Err`;
+    /// everything else takes it as no `database`.
+    pub database: Result<Option<AppDatabase>, ManifestError>,
     pub has_schema: bool,
     pub value: Value,
 }
@@ -104,7 +108,7 @@ pub const MAX_DESCRIPTION_CHARS: usize = 200;
 /// Words in an action's name that often mean a press can't be undone or reaches other people.
 const RISKY_WORDS: [&str; 5] = ["delete", "remove", "send", "approve", "pay"];
 
-/// The rules a manifest must also meet to be published (UA-R1 to UA-R4). [`validate`] does not
+/// The rules a manifest must also meet to be published (UA-R1 to UA-R4, UA-R97). [`validate`] does not
 /// apply them, so an app published before they existed still opens and runs. `asking` names the
 /// actions the page itself asks about. The error names every fault, one per line, with the
 /// pointer of the first.
@@ -160,6 +164,9 @@ pub fn check_publish_rules(app: &AppManifest, asking: &[String]) -> Result<(), M
         ));
     }
     faults.extend(descriptions);
+    if let Err(ManifestError::Invalid { pointer, message }) = &app.database {
+        faults.push((pointer.clone(), message.clone()));
+    }
     let Some((pointer, _)) = faults.first() else {
         return Ok(());
     };
@@ -172,12 +179,130 @@ pub fn check_publish_rules(app: &AppManifest, asking: &[String]) -> Result<(), M
 fn valid_description(description: Option<&Value>) -> bool {
     match description {
         None | Some(Value::Null) => true,
-        Some(Value::String(s)) => {
-            (1..=MAX_DESCRIPTION_CHARS).contains(&s.trim().chars().count())
-                && !s.contains(['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}'])
-        }
+        Some(Value::String(s)) => short_line(s),
         Some(_) => false,
     }
+}
+
+/// One line of 1 to 200 characters.
+fn short_line(text: &str) -> bool {
+    (1..=MAX_DESCRIPTION_CHARS).contains(&text.trim().chars().count())
+        && !text.contains(['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}'])
+}
+
+/// Most bytes of the notes of `database`, with the table and column names they belong to.
+pub const MAX_NOTES_BYTES: usize = 6 * 1024;
+
+/// `value` as a map that holds no key but `known`.
+fn map_of<'a>(
+    value: &'a Value,
+    at: &str,
+    known: &[&str],
+) -> Result<&'a Map<String, Value>, ManifestError> {
+    let Some(map) = value.as_object() else {
+        return Err(invalid(at, "must be a map"));
+    };
+    match map.keys().find(|k| !known.contains(&k.as_str())) {
+        Some(key) => Err(invalid(
+            format!("{at}/{}", pointer_segment(key)),
+            format!("unknown key; {at} takes only {}", known.join(" and ")),
+        )),
+        None => Ok(map),
+    }
+}
+
+fn note_text(value: &Value, at: &str) -> Result<String, ManifestError> {
+    match value.as_str() {
+        Some(note) if short_line(note) => Ok(note.trim().to_string()),
+        _ => Err(invalid(
+            at,
+            format!("a note must be one line of text, 1 to {MAX_DESCRIPTION_CHARS} characters"),
+        )),
+    }
+}
+
+/// `database`: the app's SQLite file and the notes on its tables (UA-R97).
+fn database_field(
+    obj: &Map<String, Value>,
+    data_folder: Option<&str>,
+) -> Result<Option<AppDatabase>, ManifestError> {
+    let Some(value) = obj.get("database").filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
+    let fields = map_of(value, "/database", &["file", "tables"])?;
+    let Some(folder) = data_folder else {
+        return Err(invalid(
+            "/database",
+            "database needs dataFolder, the folder its file is in",
+        ));
+    };
+    let file = match fields.get("file") {
+        None => None,
+        Some(file) => Some(
+            file.as_str()
+                .and_then(relative_path)
+                .filter(|f| {
+                    f.strip_prefix(folder)
+                        .is_some_and(|rest| rest.starts_with('/'))
+                })
+                .ok_or_else(|| {
+                    invalid(
+                        "/database/file",
+                        format!(
+                            "file must be a relative path inside dataFolder, such as {folder}/app.db"
+                        ),
+                    )
+                })?,
+        ),
+    };
+    let mut database = AppDatabase {
+        file,
+        tables: Default::default(),
+    };
+    let Some(tables) = fields.get("tables") else {
+        return Ok(Some(database));
+    };
+    let Some(tables) = tables.as_object() else {
+        return Err(invalid(
+            "/database/tables",
+            "tables must be a map of tables",
+        ));
+    };
+    let mut bytes = 0;
+    for (name, table) in tables {
+        let at = format!("/database/tables/{}", pointer_segment(name));
+        let table = map_of(table, &at, &["note", "columns"])?;
+        let mut known = TableNote::default();
+        bytes += name.len();
+        if let Some(note) = table.get("note") {
+            let note = note_text(note, &format!("{at}/note"))?;
+            bytes += note.len();
+            known.note = Some(note);
+        }
+        if let Some(columns) = table.get("columns") {
+            let Some(columns) = columns.as_object() else {
+                return Err(invalid(
+                    format!("{at}/columns"),
+                    "columns must be a map of column names and notes",
+                ));
+            };
+            for (column, note) in columns {
+                let note = note_text(note, &format!("{at}/columns/{}", pointer_segment(column)))?;
+                bytes += column.len() + note.len();
+                known.columns.insert(column.clone(), note);
+            }
+        }
+        database.tables.insert(name.clone(), known);
+    }
+    if bytes > MAX_NOTES_BYTES {
+        return Err(invalid(
+            "/database/tables",
+            format!(
+                "the names and notes are {bytes} bytes together, at most {MAX_NOTES_BYTES} fit; keep the notes that say what a reader can't guess"
+            ),
+        ));
+    }
+    Ok(Some(database))
 }
 
 /// `(pointer, message)` for each action that is free to press and has a name like delete or
@@ -595,6 +720,7 @@ pub fn validate(manifest: &Value, call_max_secs: u64) -> Result<AppManifest, Man
         }
     }
     let print_css = print_css_field(obj, data_folder.as_deref());
+    let database = database_field(obj, data_folder.as_deref());
     let has_schema = match obj.get("schema") {
         None | Some(Value::Null) => false,
         Some(Value::Object(_)) => true,
@@ -610,6 +736,7 @@ pub fn validate(manifest: &Value, call_max_secs: u64) -> Result<AppManifest, Man
         snapshot,
         data_folder,
         print_css,
+        database,
         has_schema,
         value: manifest.clone(),
     })
@@ -741,6 +868,113 @@ mod tests {
 
     fn validate(manifest: &Value) -> Result<AppManifest, ManifestError> {
         super::validate(manifest, DEFAULT_CALL_MAX_SECS)
+    }
+
+    /// UA-R97: publishing names the fault of each rule; the manifest itself stays valid.
+    #[test]
+    fn a_database_that_breaks_a_rule_is_refused_at_publish_only() {
+        let at_publish = |database: Value, folder: Option<&str>| {
+            let mut m = json!({
+                "v": 1, "format": "blocks/1", "page": "page.blocks",
+                "handler": { "command": ["python3", "handler.py"] },
+                "actions": { "add": { "askFirst": false, "input": {} } },
+                "database": database,
+            });
+            if let Some(folder) = folder {
+                m["dataFolder"] = json!(folder);
+            }
+            let app = validate(&m).expect("the app opens whatever `database` holds");
+            (check_publish_rules(&app, &[]), app.database.ok().flatten())
+        };
+        let fine = json!({ "file": "data/./app.db", "tables": { "claim": {
+            "note": " one row per claim ", "columns": { "amount": "rupees" }
+        }, "bare": {} } });
+        let (checked, database) = at_publish(fine.clone(), Some("data/"));
+        assert_eq!(checked, Ok(()));
+        let database = database.unwrap();
+        assert_eq!(database.file.as_deref(), Some("data/app.db"));
+        assert_eq!(
+            database.tables["claim"].note.as_deref(),
+            Some("one row per claim")
+        );
+        assert_eq!(database.tables["claim"].columns["amount"], "rupees");
+        assert_eq!(at_publish(json!({}), Some("data")).0, Ok(()));
+        assert_eq!(at_publish(Value::Null, None).0, Ok(()));
+
+        let note = |text: &str| json!({ "tables": { "a/b": { "note": text } } });
+        let half = "n".repeat(200);
+        let columns = |n: usize| -> Value {
+            let notes: Map<String, Value> =
+                (0..n).map(|i| (format!("c{i:03}"), json!(half))).collect();
+            json!({ "tables": { "t": { "columns": notes } } })
+        };
+        assert_eq!(at_publish(note(&half), Some("data")).0, Ok(()));
+        // 30 columns of 204 bytes and the table's name are 6,121 bytes.
+        assert_eq!(at_publish(columns(30), Some("data")).0, Ok(()));
+        for (database, folder, pointer) in [
+            (fine, None, "/database"),
+            (json!([]), Some("data"), "/database"),
+            (json!("data/app.db"), Some("data"), "/database"),
+            (json!({ "path": "x" }), Some("data"), "/database/path"),
+            (json!({ "file": 3 }), Some("data"), "/database/file"),
+            (json!({ "file": null }), Some("data"), "/database/file"),
+            (
+                json!({ "file": "/data/a.db" }),
+                Some("data"),
+                "/database/file",
+            ),
+            (
+                json!({ "file": "data/../a.db" }),
+                Some("data"),
+                "/database/file",
+            ),
+            (
+                json!({ "file": "database/a.db" }),
+                Some("data"),
+                "/database/file",
+            ),
+            (json!({ "file": "data" }), Some("data"), "/database/file"),
+            (json!({ "tables": [] }), Some("data"), "/database/tables"),
+            (
+                json!({ "tables": { "t": "x" } }),
+                Some("data"),
+                "/database/tables/t",
+            ),
+            (
+                json!({ "tables": { "t": { "type": "x" } } }),
+                Some("data"),
+                "/database/tables/t/type",
+            ),
+            (
+                json!({ "tables": { "t": { "columns": [] } } }),
+                Some("data"),
+                "/database/tables/t/columns",
+            ),
+            (
+                json!({ "tables": { "t": { "columns": { "c": 1 } } } }),
+                Some("data"),
+                "/database/tables/t/columns/c",
+            ),
+            (note(""), Some("data"), "/database/tables/a~1b/note"),
+            (
+                note("two\nlines"),
+                Some("data"),
+                "/database/tables/a~1b/note",
+            ),
+            (
+                note(&"n".repeat(201)),
+                Some("data"),
+                "/database/tables/a~1b/note",
+            ),
+            (columns(31), Some("data"), "/database/tables"),
+        ] {
+            let (checked, kept) = at_publish(database.clone(), folder);
+            let Err(ManifestError::Invalid { pointer: at, .. }) = checked else {
+                panic!("{database} was accepted");
+            };
+            assert_eq!(at, pointer, "{database}");
+            assert_eq!(kept, None);
+        }
     }
 
     fn good() -> Value {

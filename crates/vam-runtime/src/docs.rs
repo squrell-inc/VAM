@@ -43,24 +43,24 @@ pub(crate) struct IndexEntry {
 
 type Index = BTreeMap<String, IndexEntry>;
 
-/// The `vam-doc` binary: `VAM_DOC_BIN` when set (and only it), else next to this runtime's
-/// own binary, else the rootfs path (RA-R15).
-pub(crate) fn find_vam_doc() -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os("VAM_DOC_BIN").filter(|p| !p.is_empty()) {
+/// A helper binary of the guest: the one that `env` names when it is set (and only it), else next
+/// to this runtime's own binary, else the rootfs path (RA-R15, agent-apps UA-R99).
+pub(crate) fn find_helper(env: &str, name: &str, rootfs: &str) -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os(env).filter(|p| !p.is_empty()) {
         let p = PathBuf::from(p);
         return p.is_file().then_some(p);
     }
-    if let Some(dir) = std::env::current_exe()
+    let beside = std::env::current_exe()
         .ok()
-        .and_then(|e| e.parent().map(Path::to_path_buf))
-    {
-        let p = dir.join("vam-doc");
-        if p.is_file() {
-            return Some(p);
-        }
-    }
-    let p = PathBuf::from(ROOTFS_VAM_DOC);
-    p.is_file().then_some(p)
+        .and_then(|e| e.parent().map(|dir| dir.join(name)));
+    beside
+        .into_iter()
+        .chain([PathBuf::from(rootfs)])
+        .find(|p| p.is_file())
+}
+
+pub(crate) fn find_vam_doc() -> Option<PathBuf> {
+    find_helper("VAM_DOC_BIN", "vam-doc", ROOTFS_VAM_DOC)
 }
 
 /// Where the rootfs installs `vam-doc-render`, the page renderer (RA-R34).
@@ -191,6 +191,43 @@ pub(crate) fn run_vam_doc(
     (result, pgid)
 }
 
+/// The limits of RA-R10, for a `pre_exec`: own process group, address-space limit, no core file,
+/// the agent user when root.
+#[cfg(unix)]
+pub(crate) fn child_limits() -> impl FnMut() -> std::io::Result<()> + Send + Sync + 'static {
+    // SAFETY: geteuid has no preconditions.
+    let drop_to_agent = unsafe { libc::geteuid() } == 0;
+    let mem = CHILD_MEMORY_BYTES as libc::rlim_t;
+    // SAFETY: only async-signal-safe system calls on stack values.
+    move || unsafe {
+        if libc::setpgid(0, 0) != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let lim = libc::rlimit {
+            rlim_cur: mem,
+            rlim_max: mem,
+        };
+        if libc::setrlimit(libc::RLIMIT_AS, &lim) != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let none = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        if libc::setrlimit(libc::RLIMIT_CORE, &none) != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        if drop_to_agent
+            && (libc::setgroups(0, std::ptr::null()) != 0
+                || libc::setgid(crate::primitives::AGENT_GID) != 0
+                || libc::setuid(crate::primitives::AGENT_UID) != 0)
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    }
+}
+
 /// Run `bin args...` with `bytes` on stdin under the limits of RA-R10 (own process group,
 /// address-space limit, wall limit, no environment, the agent user when root) and return its
 /// stdout (at most `MAX_CHILD_OUTPUT + 1` bytes) and process group id. A timeout is
@@ -210,39 +247,10 @@ pub(crate) fn run_child(
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
-        // SAFETY: geteuid has no preconditions.
-        let drop_to_agent = unsafe { libc::geteuid() } == 0;
-        let mem = CHILD_MEMORY_BYTES as libc::rlim_t;
         // SAFETY: the closure runs between fork and exec and only makes async-signal-safe
         // system calls on stack values.
         unsafe {
-            cmd.pre_exec(move || {
-                if libc::setpgid(0, 0) != 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                let lim = libc::rlimit {
-                    rlim_cur: mem,
-                    rlim_max: mem,
-                };
-                if libc::setrlimit(libc::RLIMIT_AS, &lim) != 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                let none = libc::rlimit {
-                    rlim_cur: 0,
-                    rlim_max: 0,
-                };
-                if libc::setrlimit(libc::RLIMIT_CORE, &none) != 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                if drop_to_agent
-                    && (libc::setgroups(0, std::ptr::null()) != 0
-                        || libc::setgid(crate::primitives::AGENT_GID) != 0
-                        || libc::setuid(crate::primitives::AGENT_UID) != 0)
-                {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
+            cmd.pre_exec(child_limits());
         }
     }
     let mut child = match cmd.spawn() {

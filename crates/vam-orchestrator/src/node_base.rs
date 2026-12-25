@@ -1047,7 +1047,7 @@ mod node_base_tests {
             format!(
                 r#"{{"name": "vam/base:2", "version": "2", "digest": "sha256:{HEX}",
                 "runtimes": {{"python": "3.13.5"}},
-                "tools": {{"vamDoc": "sha256:{HEX}", "vamDocRender": "", "pdfium": ""}}}}"#
+                "tools": {{"vamDoc": "sha256:{HEX}", "vamDocRender": "", "pdfium": "", "vamAsk": ""}}}}"#
             ),
         )
         .expect("write");

@@ -63,7 +63,7 @@ vam/
 ├── proto/                     # Protocol Buffers / wire formats (vam/v1)
 ├── scripts/                   # Rootfs builds, Lima VM scripts, benchmarks
 ├── examples/                  # Example agent playbooks & manifests
-├── crates/                    # 14 workspace crates (plus vam-build, not a member): the machine (see section 3)
+├── crates/                    # 16 workspace crates (plus vam-build, not a member): the machine (see section 3)
 ├── brokers/                   # First-party HSP brokers, one crate each, own process (see section 3)
 └── docs/                      # Astro Starlight documentation site (@vam/docs)
     └── src/content/docs/      # Docs pages: what the node does today
@@ -131,6 +131,7 @@ libraries, never on `vam-orchestrator` (locked decision 22 in
 | [`crates/vam-firecracker`](crates/vam-firecracker) | Library | **Hypervisor Integration**: Firecracker REST API client, Jailer process execution, drive attachment, boot configuration. |
 | [`crates/vam-vsock`](crates/vam-vsock) | Library | **Host-Guest Protocol**: Bidirectional multiplexed communication over `AF_VSOCK` (port 52) between host and guest. |
 | [`crates/vam-runtime`](crates/vam-runtime) | Binary / Lib | **Guest PID 1 Init Process**: Compiled to static musl (`x86_64-unknown-linux-musl`), boots guest, sets up cgroups/mounts, communicates with host via vsock, executes agent workloads. |
+| [`crates/vam-ask`](crates/vam-ask) | Binary / Lib | **Read-Only Door to an App's Data**: a short-lived child of `vam-runtime` (static musl, SQLite built in) that runs one SQL query on an app's database or lists its tables, and can't change it. Spec: `spec/features/agent-apps/6-ask-the-data.md`. |
 | [`crates/vam-storage`](crates/vam-storage) | Library | **Storage Engine & Drive9 Caching**: Ephemeral overlayfs, golden base snapshots, ext4 loopback devices, volume lifecycle. |
 | [`crates/vam-network`](crates/vam-network) | Library | **Host Network & Egress**: TAP interfaces, IPAM, DNS proxy, strict security capability rules. |
 | [`crates/vam-inference`](crates/vam-inference) | Library | **Host-Side Inference Broker**: LLM gateway (OpenAI, Anthropic, Ollama, etc.) with rate-limiting and token budgets. Guest requests completions over vsock without guest ever holding API keys. |

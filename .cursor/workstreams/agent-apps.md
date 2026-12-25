@@ -3,7 +3,7 @@
 ```yaml
 status: active
 slug: agent-apps
-current_phase: UA2
+current_phase: DS9
 design: design/agent-apps.md
 spec: spec/features/agent-apps/
 ```
@@ -121,6 +121,28 @@ Squrell App only; spec `4-fix-this.md` in the Squrell-App repository, `verified`
 
 - [x] `UA-4` Squrell-App PR #133, merge a7d72e1 on `feat/agent-apps`
 
+### Phase DS9: Ask the data
+
+**Depends on:** UA2
+**Plan:** inside the approved spec `6-ask-the-data.md`; approved with it by the coordinator under Roshan's delegation, 2026-12-24
+**Exit:** UA-R80 to UA-R99 `met`, the five scenarios active and green.
+
+- [x] `DS-9.1` five scenarios, red first: `an-agent-asks-an-apps-data-and-nothing-changes`, `a-query-that-would-change-data-is-refused`, `an-agent-reads-an-apps-tables-and-notes`, `an-agent-corrects-a-query-from-sqlites-message`, `an-ask-rule-shows-the-query-on-the-card`
+- [x] `DS-9.2` `crates/vam-ask`: the read-only door; `vam_spec::app_ask`; `database` in `page.json` (UA-R86 to UA-R92, UA-R94, UA-R95, UA-R97)
+- [x] `DS-9.3` the machine's side: `AskAppData`, `vam-runtime` `app_ask.rs` (UA-R82, UA-R85, UA-R87, UA-R90)
+- [x] `DS-9.4` the host's side: `use_app/ask.rs`, the card, the tables of a reading, the log (UA-R80 to UA-R85, UA-R91 to UA-R96)
+- [x] `DS-9.5` the tool's text, `apps.md`, `runtime/tools.md` (UA-R98)
+- [x] `DS-9.6` the bundle, the image, `vam node init` and `vam node check` (UA-R99)
+- [x] `DS-9.7` the notes in Squrell PA's guide, vam-marketplace #43
+
+**Verified** 2026-12-25: VAM #544. The 5 new and 105 neighbouring scenarios pass as host processes; the unit tests of
+the parts touched and the release script tests pass; `vam-ask` and `vam-runtime` build as static programs. Not run: a
+microVM with a rebuilt image, an image build with Docker, `release-build.yml`, the full workspace tests, a real model.
+Left as is after the review: a query
+stopped by its time, or a reader that ran out of memory, is not tried again (UA-R89), and the log still prints the agent's
+own reply, which may repeat the query. `apps.md` is 8,184 of 8,192 bytes. For the merge with `fix/tool-use`: `use_app`'s description is 775 characters, so
+measure all descriptions together again.
+
 ## Team checklist (before the release to main)
 
 - [ ] UA1: run the three scenarios that need a microVM (`an-app-call-in-a-live-run-cannot-dial-the-guest-proxy`, `an-app-handler-cannot-reach-the-network-or-secrets`, `app-data-survives-a-guest-crash-from-its-last-checkpoint`)
@@ -131,3 +153,5 @@ Squrell App only; spec `4-fix-this.md` in the Squrell-App repository, `verified`
 - [ ] UA4: phone size, the desktop app, and a real node (break a button, press Fix this, send, check that the agent sees the app line)
 - [ ] Already broken on the lane, not from UA4: chat-steer-stop "keyboard enter submission", citations-sources "playbook activation", and `spaces-threads-schedule.spec.ts` cannot load
 - [ ] UA2: on a node with a rebuilt machine image and a real model, ask Squrell PA to use an app: it reads first, presses a free button with no card, and asks on a card for a marked one
+- [ ] DS9: rebuild the machine image with `vam-ask` and ask an app's data in a real microVM, also after killing a press while it writes; `vam node check` shows `app questions` as working
+- [ ] DS9: with a real model, ask for a total from an app: the agent reads the app first, lets the query add, and puts the query at the end of its answer

@@ -55,6 +55,20 @@ pub const MAX_RESPONSE_BYTES: usize = MAX_STDOUT_BYTES + 32 * 1024;
 /// `vam_vsock::frame::split_payload` chunks of the encoded envelope in `Stdout` frames (the
 /// connection carries one call, so the type is unambiguous) that the host reassembles.
 pub const RESPONSE_STREAM_FRAME: vam_vsock::frame::FrameType = vam_vsock::frame::FrameType::Stdout;
+/// The frames of an app response: one, or chunks when its envelope does not fit one frame.
+pub fn response_frames(response: &vam_spec::v1::VsockEnvelope) -> Vec<vam_vsock::frame::Frame> {
+    use prost::Message;
+    let bytes = response.encode_to_vec();
+    if bytes.len() <= vam_vsock::frame::MAX_PAYLOAD_SIZE {
+        return vec![vam_vsock::frame::Frame {
+            frame_type: vam_vsock::frame::FrameType::ControlGrpc,
+            correlation_id: response.correlation_id,
+            payload: bytes.into(),
+        }];
+    }
+    vam_vsock::frame::split_payload(&bytes, response.correlation_id, RESPONSE_STREAM_FRAME)
+}
+
 /// Wall-clock limit when the request names none.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 /// Longest wall-clock limit the guest accepts.
@@ -331,13 +345,13 @@ fn state_to_snapshot(stdout: &[u8]) -> Option<Vec<u8>> {
 /// The app folder: its canonical path (inside the workspace) and a descriptor of it opened
 /// before the handler runs. The snapshot is written relative to the descriptor, so a handler
 /// that renames the folder or swaps a path component for a symlink cannot redirect the write.
-struct AppDir {
-    path: PathBuf,
+pub(crate) struct AppDir {
+    pub(crate) path: PathBuf,
     fd: OwnedFd,
 }
 
 impl AppDir {
-    fn open(cwd: &str, workspace_root: &Path) -> Result<Self, AppHandlerError> {
+    pub(crate) fn open(cwd: &str, workspace_root: &Path) -> Result<Self, AppHandlerError> {
         if cwd.is_empty() || cwd.contains('\0') || !Path::new(cwd).is_absolute() {
             return Err(AppHandlerError::InvalidArgument(
                 "cwd must be an absolute path inside the workspace".into(),
@@ -617,7 +631,7 @@ fn see_read_only(folder: &CString) {
 
 /// Kills the handler's whole group when its call is dropped half way; `kill_on_drop` reaches the
 /// handler alone.
-struct GroupGuard(Option<u32>);
+pub(crate) struct GroupGuard(pub(crate) Option<u32>);
 
 impl Drop for GroupGuard {
     fn drop(&mut self) {

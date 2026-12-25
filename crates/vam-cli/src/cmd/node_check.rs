@@ -189,6 +189,7 @@ fn suspend(root: &Path) -> Feature {
 fn reader_rows(root: &Path) -> Vec<Feature> {
     const READER: &str = "document reader";
     const RENDERER: &str = "page renderer";
+    const ASK: &str = "app questions";
     const REBUILD: &str = "rebuild the base with vam node init from a 0.1.0-rc.8 or later bundle";
     let tools = std::fs::read_to_string(root.join(BASE_MANIFEST))
         .ok()
@@ -201,6 +202,7 @@ fn reader_rows(root: &Path) -> Vec<Feature> {
         return vec![
             row(READER, true, State::Unknown, reason, fix),
             row(RENDERER, false, State::Unknown, reason, fix),
+            row(ASK, false, State::Unknown, reason, fix),
         ];
     };
     let has = |key: &str| tools[key].as_str().is_some_and(|s| !s.is_empty());
@@ -243,7 +245,25 @@ fn reader_rows(root: &Path) -> Vec<Feature> {
             REBUILD,
         )
     };
-    vec![reader, renderer]
+    // agent-apps UA-R99.
+    let ask = if has("vamAsk") {
+        row(
+            ASK,
+            false,
+            State::Working,
+            "the base image holds vam-ask",
+            "",
+        )
+    } else {
+        row(
+            ASK,
+            false,
+            State::Off,
+            "the base image has no vam-ask, so agents can't ask an app's data",
+            "rebuild the base with vam node init from a bundle that has vam-ask",
+        )
+    };
+    vec![reader, renderer, ask]
 }
 
 // ---------------------------------------------------------------------------
@@ -1012,6 +1032,15 @@ mod tests {
         assert_eq!(rows[1].state, State::Off);
         assert!(rows[1].reason.contains("vam-doc-render"));
         assert!(!rows[1].reason.contains("PDFium"));
+        assert_eq!(rows[2].name, "app questions");
+        assert_eq!(rows[2].state, State::Off);
+        assert!(!rows[2].needed);
+        write(
+            t.path(),
+            BASE_MANIFEST,
+            r#"{"tools":{"vamAsk":"sha256:3"}}"#,
+        );
+        assert_eq!(reader_rows(t.path())[2].state, State::Working);
     }
 
     #[tokio::test]

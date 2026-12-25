@@ -11,9 +11,10 @@ use serde_json::json;
 use vam_spec::app_press::PressedBy;
 
 use super::answer::{self, Answer};
+use super::ask;
 use super::{
-    earlier_press, not_here, not_pressed, parse, place, press_hash, press_key, refused,
-    unavailable, CheckedPress, Cleared, Place, Published, Request,
+    earlier_press, is_question, not_changed, not_here, not_pressed, parse, place, press_hash,
+    press_key, refused, unavailable, CheckedPress, Cleared, Place, Published, Request,
 };
 use crate::api::rate_limit::PerUserLimiter;
 use crate::app_call::{
@@ -48,8 +49,11 @@ pub(crate) async fn run(store: &SqliteWorkflowStore, call: &Call<'_>) -> (String
 
 async fn answer(store: &SqliteWorkflowStore, call: &Call<'_>) -> Result<Answer, String> {
     let place = place(store, call.run_id).ok_or_else(not_here)?;
-    if let Some(row) = earlier_press(store, call.run_id, call.call_id).map_err(not_pressed)? {
-        return repeat(store, call, row).await;
+    let asking = is_question(call.args);
+    if !asking {
+        if let Some(row) = earlier_press(store, call.run_id, call.call_id).map_err(not_pressed)? {
+            return repeat(store, call, row).await;
+        }
     }
     let cleared = store
         .use_app
@@ -57,22 +61,32 @@ async fn answer(store: &SqliteWorkflowStore, call: &Call<'_>) -> Result<Answer, 
     match cleared {
         Some(Cleared::Fault(fault)) => Ok(fault),
         Some(Cleared::List) => Ok(answer::list(&super::apps(store, &place)?)),
-        Some(Cleared::Read(app)) => read(store, *app).await,
+        Some(Cleared::Read(app)) => read(store, call, *app).await,
+        Some(Cleared::Ask(question)) => Ok(ask::run(store, call, &place, *question).await),
         Some(Cleared::Press(press)) => Ok(run_press(store, call, &place, *press).await),
         // The gate saw a row that is gone, or VAM restarted since the check.
-        Some(Cleared::Repeat) | None => Err(changed_text()),
+        Some(Cleared::Repeat) | None => {
+            let changed = refused(
+                "app_changed",
+                "VAM no longer has the version it checked for this call, call again",
+            );
+            Err(if asking {
+                not_changed(changed)
+            } else {
+                not_pressed(changed)
+            })
+        }
     }
 }
 
-fn changed_text() -> String {
-    not_pressed(refused(
-        "app_changed",
-        "VAM no longer has the version it checked for this call, call again",
-    ))
-}
-
-/// The app with the data a page open would use now (AP-R35). Starts no app logic.
-async fn read(store: &SqliteWorkflowStore, app: Published) -> Result<Answer, String> {
+/// The app with the data a page open would use now (AP-R35) and the tables of its database
+/// (UA-R94). Starts no app logic.
+async fn read(
+    store: &SqliteWorkflowStore,
+    call: &Call<'_>,
+    app: Published,
+) -> Result<Answer, String> {
+    let tables = ask::tables(store, call, &app).await;
     let data = crate::app_call_page::open_data(store, &app.page).map_err(|_| unavailable())?;
     let layout = super::layout();
     tokio::task::spawn_blocking(move || {
@@ -86,7 +100,7 @@ async fn read(store: &SqliteWorkflowStore, app: Published) -> Result<Answer, Str
             tracing::warn!("app {} data not readable: {e}", app.page.page_id);
             unavailable()
         })?;
-        Ok(answer::read(&app, data))
+        Ok(answer::read(&app, data, tables))
     })
     .await
     .map_err(|_| unavailable())?
@@ -261,7 +275,7 @@ pub(super) fn agent_name(store: &SqliteWorkflowStore, place: &Place) -> String {
 
 /// The machine of the agent's own run, and no other (UA-R31): a run that was stopped or has ended
 /// presses nothing.
-fn own_machine(
+pub(super) fn own_machine(
     store: &SqliteWorkflowStore,
     call: &Call<'_>,
     space_id: &str,
