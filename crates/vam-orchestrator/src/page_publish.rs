@@ -926,6 +926,9 @@ pub async fn run(
 ) -> Result<String, PublishError> {
     let args = parse_args(args)?;
     let ctx = run_context(store, session_id, run_id)?;
+    store
+        .refuse_if_space_is_going(&ctx.space_id)
+        .map_err(|e| typed(format!("page_not_saved: {e}")))?;
     if !publish_rate().allow(run_id, Instant::now()) {
         return Err(typed(format!(
             "rate_limited: a run publishes at most {MAX_PUBLISHES_PER_WINDOW} pages a minute; wait and try again"

@@ -388,7 +388,7 @@ impl Cleaner<'_> {
         for (name, _, fate) in &due {
             if let Fate::Replace(rest) = fate {
                 let since = self.first_seen_of_list(space, name)?;
-                let new = self.write_list(rest)?;
+                let new = write_list(self.layout, rest)?;
                 let conn = self.store.pages_conn()?;
                 items::note_in(&conn, Kind::List, space, &new, since)?;
                 drop(conn);
@@ -416,31 +416,6 @@ impl Cleaner<'_> {
 
     fn first_seen_of_list(&self, space: &str, name: &str) -> Result<i64, OrchestratorError> {
         items::first_seen(self.store, Kind::List, space, name, self.counted.ms)
-    }
-
-    /// Writes a list and forces it, its pieces and their folders to disk.
-    fn write_list(&self, list: &MerkleManifest) -> Result<String, OrchestratorError> {
-        let name = self
-            .manifests()
-            .commit_manifest(list)
-            .map_err(unreadable_list)?;
-        let mut folders = BTreeSet::new();
-        for piece in list.files.iter().flat_map(|file| &file.chunks) {
-            let path = self.layout.chunk_path(piece);
-            match sync(&path) {
-                // It was damaged before. The rest is kept all the same.
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                synced => synced?,
-            }
-            folders.extend(path.parent().map(PathBuf::from));
-        }
-        let path = self.layout.manifest_path(&list.workspace_id, &name);
-        sync(&path)?;
-        folders.extend(path.parent().map(PathBuf::from));
-        for folder in folders.iter().filter(|folder| folder.exists()) {
-            sync(folder)?;
-        }
-        Ok(name)
     }
 
     /// The lists that something other than HEAD needs (DS-R418). Whatever looks like the name of
@@ -683,6 +658,33 @@ impl Cleaner<'_> {
         }
         Ok(false)
     }
+}
+
+/// Writes a list and forces it, its pieces and their folders to disk.
+pub(crate) fn write_list(
+    layout: &vam_storage::Drive9Layout,
+    list: &MerkleManifest,
+) -> Result<String, OrchestratorError> {
+    let name = ManifestManager::new(layout.clone(), ChunkStore::new(layout.clone()))
+        .commit_manifest(list)
+        .map_err(unreadable_list)?;
+    let mut folders = BTreeSet::new();
+    for piece in list.files.iter().flat_map(|file| &file.chunks) {
+        let path = layout.chunk_path(piece);
+        match sync(&path) {
+            // It was damaged before. The rest is kept all the same.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            synced => synced?,
+        }
+        folders.extend(path.parent().map(PathBuf::from));
+    }
+    let path = layout.manifest_path(&list.workspace_id, &name);
+    sync(&path)?;
+    folders.extend(path.parent().map(PathBuf::from));
+    for folder in folders.iter().filter(|folder| folder.exists()) {
+        sync(folder)?;
+    }
+    Ok(name)
 }
 
 fn as_saved(mut folders: Vec<String>) -> Vec<String> {

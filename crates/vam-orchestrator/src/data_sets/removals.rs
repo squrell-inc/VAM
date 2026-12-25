@@ -310,6 +310,28 @@ pub struct SpaceMark {
 }
 
 impl SpaceMark {
+    /// What the audit record of a finished removal needs.
+    pub(crate) fn for_audit(space_id: &str, owner: &str, app_id: &str, reason: &str) -> Self {
+        Self {
+            id: 0,
+            space_id: space_id.to_string(),
+            owner_user_id: owner.to_string(),
+            kind: SpaceRemovalKind::Workspace,
+            done: true,
+            asker: Asker {
+                user_id: String::new(),
+                as_admin: false,
+            },
+            failed_tries: 0,
+            last_notice_at: None,
+            facts: SpaceFacts {
+                app_id: app_id.to_string(),
+                reason: reason.to_string(),
+                ..SpaceFacts::default()
+            },
+        }
+    }
+
     pub fn is_workspace(&self) -> bool {
         self.kind == SpaceRemovalKind::Workspace
     }

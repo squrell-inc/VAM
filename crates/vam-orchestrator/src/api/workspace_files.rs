@@ -356,6 +356,7 @@ async fn put_workspace_file(
         }
         .into());
     }
+    state.store.refuse_if_space_is_going(&workspace_id)?;
     // A background apply holds the Space by a reservation while it moves HEAD; an upload then
     // could be lost or could undo the applied changes.
     let now = std::time::SystemTime::now()

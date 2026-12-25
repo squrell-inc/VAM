@@ -36,7 +36,7 @@ use vam_storage::app_data_state::{read_session_data, HeldSet, SessionData};
 use crate::api::rate_limit::PerUserLimiter;
 use crate::app_manifest::{self, AppManifest};
 use crate::app_queue::{queues, Busy, Turn};
-use crate::data_sets::pressing::PressBlock;
+use crate::data_sets::pressing::{PressBlock, DELETING};
 use crate::driver::{self, AppHandlerCallError};
 use crate::error::OrchestratorError;
 use crate::manager::SessionManager;
@@ -317,11 +317,6 @@ async fn gate(job: &CallJob, call_id: &str) -> Result<CallContext, Reply> {
         }
         Err(_) => return Err(storage_unavailable()),
     };
-    let agent_urn = space
-        .agent_urn
-        .clone()
-        .filter(|u| !u.is_empty())
-        .or_else(|| Some(page.agent_urn.clone()).filter(|u| !u.is_empty()));
     let not_runnable = || {
         Reply::error(
             403,
@@ -330,6 +325,21 @@ async fn gate(job: &CallJob, call_id: &str) -> Result<CallContext, Reply> {
             "you can no longer run this Space's agent",
         )
     };
+    match (
+        job.store.space_is_going(&page.space_id),
+        job.store
+            .space_is_retired(&page.space_id, crate::spaces::now()),
+    ) {
+        (Ok(false), Ok(false)) => {}
+        (Ok(true), _) => return Err(data_blocked(PressBlock::Unavailable(DELETING))),
+        (Ok(false), Ok(true)) => return Err(not_runnable()),
+        _ => return Err(storage_unavailable()),
+    }
+    let agent_urn = space
+        .agent_urn
+        .clone()
+        .filter(|u| !u.is_empty())
+        .or_else(|| Some(page.agent_urn.clone()).filter(|u| !u.is_empty()));
     let Some(agent_urn) = agent_urn else {
         return Err(not_runnable());
     };
@@ -551,6 +561,13 @@ async fn data_before_a_start(
     layout: &vam_storage::Drive9Layout,
     ctx: &CallContext,
 ) -> Result<(), Reply> {
+    // The removal of its workspace may have failed while this call waited (DS-R444).
+    if store
+        .space_is_going(&ctx.space_id)
+        .map_err(|_| storage_unavailable())?
+    {
+        return Err(data_blocked(PressBlock::Unavailable(DELETING)));
+    }
     if data_folder(ctx).is_none() {
         return Ok(());
     }

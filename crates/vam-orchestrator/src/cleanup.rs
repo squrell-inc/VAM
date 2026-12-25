@@ -36,6 +36,7 @@ use crate::error::OrchestratorError;
 use crate::workflow::SqliteWorkflowStore;
 use clock::{Clocks, Counted, DAY_MS};
 
+pub(crate) use copies::write_list;
 pub(crate) use pieces::note_lists;
 
 /// How long most things wait: 30 counted days (DS-R405).
