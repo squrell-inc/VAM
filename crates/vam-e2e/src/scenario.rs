@@ -234,6 +234,15 @@ pub enum Step {
     /// `space-of-app: { space, app, ref }`: stops vamd, makes a personal Space the shared App's
     /// Space of that ref, starts vamd.
     SpaceOfApp(crate::engine::cleanup::SpaceOfApp),
+    /// `copies-key: { as }`: the runner makes a recovery key for copies of app data and stores its
+    /// check code; `{{<as>}}` is the public half.
+    CopiesKey(crate::engine::copies::CopiesKey),
+    /// `copies-settings: { key, off, startOver, storage, status, fields }`: `PUT /v1/node/copies` as
+    /// the operator, with the runner's pretend storage.
+    CopiesSettings(crate::engine::copies::CopiesSettings),
+    /// `copies-storage: { answers | another-machine | taken-over }`: what the pretend storage does,
+    /// or what another machine writes there.
+    CopiesStorage(crate::engine::copies::CopiesStorage),
     /// `suspend-dir-empty: {}`: the node's drive9 `suspend/` holds no folder (waits up to 20 s).
     SuspendDirEmpty(crate::engine::effects::SuspendDirEmpty),
     /// `wait-suspended: {}`: waits (up to 90 s) until a snapshot folder under the node's drive9
@@ -622,6 +631,9 @@ impl<'de> Deserialize<'de> for Step {
             "clean-up-after" => Step::CleanUpAfter(val(v)?),
             "node-files-lack" => Step::NodeFilesLack(val(v)?),
             "space-of-app" => Step::SpaceOfApp(val(v)?),
+            "copies-key" => Step::CopiesKey(val(v)?),
+            "copies-settings" => Step::CopiesSettings(val(v)?),
+            "copies-storage" => Step::CopiesStorage(val(v)?),
             "suspend-dir-empty" => Step::SuspendDirEmpty(val(v)?),
             "wait-suspended" => Step::WaitSuspended(val(v)?),
             "wait-pool" => Step::WaitPool(val(v)?),
@@ -1076,6 +1088,8 @@ pub struct Expect {
     pub broker_state: Option<Box<crate::engine::channels::BrokerStateExpect>>,
     /// `connectors: { id, as, fields, absent }`: one connector in `GET /v1/connectors`.
     pub connectors: Option<Box<crate::engine::connectors::ConnectorsExpect>>,
+    /// `copies: { key, app, has, lacks, ... }`: what lies on the pretend storage.
+    pub copies: Option<Box<crate::engine::copies::CopiesExpect>>,
     /// `mock-requests: { piece, path, has, lacks, count }`: what a mock provider saw.
     #[serde(rename = "mock-requests")]
     pub mock_requests: Option<Box<crate::engine::connectors::MockRequestsExpect>>,
@@ -1125,6 +1139,7 @@ impl Expect {
             self.channel_messages.is_some(),
             self.broker_state.is_some(),
             self.connectors.is_some(),
+            self.copies.is_some(),
             self.mock_requests.is_some(),
             self.agent_stats.is_some(),
             self.release_diff.is_some(),

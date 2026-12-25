@@ -197,10 +197,30 @@ impl SqliteWorkflowStore {
 
     pub(crate) fn finish_removal(&self, id: i64) -> Result<(), OrchestratorError> {
         self.durably(|conn| {
-            conn.execute(
+            let tx = conn.transaction()?;
+            let begun: Option<(String, String)> = tx
+                .query_row(
+                    "SELECT page_id, kind FROM data_removals WHERE id = ?1 AND state = 'started'",
+                    [id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            // The copies elsewhere learn of it in the same step, or never (DS-R629).
+            if let Some((page_id, kind)) = begun {
+                let kind = match kind.as_str() {
+                    "data" => Some(RemovalKind::Data),
+                    "app" => Some(RemovalKind::App),
+                    _ => None,
+                };
+                if let Some(kind) = kind {
+                    crate::copies::records::note_removal_in(&tx, &page_id, kind)?;
+                }
+            }
+            tx.execute(
                 "UPDATE data_removals SET state = 'done' WHERE id = ?1",
                 [id],
-            )
+            )?;
+            tx.commit()
         })?;
         Ok(())
     }

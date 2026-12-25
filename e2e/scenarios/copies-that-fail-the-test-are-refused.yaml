@@ -1,0 +1,30 @@
+id: copies-that-fail-the-test-are-refused
+title: Copies are turned on only on a storage that passes the test
+description: >
+  A storage that refuses the access key, one that doesn't answer, and one that replaces files whatever
+  the condition says are each refused with the reason, and nothing is changed. The same settings are
+  taken once the storage does as it should.
+tags: [members]
+needs: process
+nodeEnv:
+  VAMD_PROCESS_COPIES_EVERY_SECS: "1"
+given:
+  - org-admin
+  - mock-object-storage
+when:
+  - copies-key: { as: first }
+  - copies-storage: { answers: access-denied }
+  - copies-settings: { key: first, status: 422, fields: { errorCode: copies_test_failed, reason: refused, storageCode: AccessDenied } }
+  - copies-storage: { answers: no-safe-replace }
+  - copies-settings: { key: first, status: 422, fields: { errorCode: copies_test_failed, reason: no_safe_replace } }
+  - copies-storage: { answers: nothing }
+  - copies-settings: { key: first, status: 422, fields: { errorCode: copies_test_failed, reason: unreachable } }
+  - expect: { copies: { sets: 0, node: { enabled: false, state: "off" } } }
+  - copies-storage: { answers: well }
+  - copies-settings: { key: first }
+then:
+  - expect: { copies: { key: first, sets: 1, node: { enabled: true, state: working } } }
+guards:
+  - vam:crates/vam-orchestrator/src/copies/storage.rs
+  - vam:crates/vam-orchestrator/src/node_copies.rs
+status: active

@@ -9,6 +9,7 @@ pub mod backend;
 pub mod cache;
 pub mod cas;
 pub mod config;
+pub mod copy_format;
 pub mod disk;
 pub mod error;
 pub mod frames;

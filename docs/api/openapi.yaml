@@ -1803,6 +1803,62 @@ paths:
         "422":
           description: The agent has no released version (`not_released:`).
 
+  /v1/node/copies:
+    get:
+      summary: How the copies of app data elsewhere are doing
+      description: |
+        Locked copies of every app's data on the operator's own S3 storage. Requires `users:admin`
+        (operator and org admins); an App key is refused (403). `storage`, `key`, `olderCopies` and
+        `lastError.storageCode` are for the operator only and are left out for an org admin. Before
+        any settings `enabled` is false and `state` is `off`.
+      responses:
+        "200":
+          description: The settings and the state.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/NodeCopies" }
+        "401": { description: Missing or invalid bearer token. }
+        "403": { description: "Missing `users:admin`, or an App key." }
+        "503": { description: VAM's database can't be used. }
+    put:
+      summary: Set where copies of app data go
+      description: |
+        Requires `brokers:admin` (operator only; org admin is 403). Idempotency-Key is required
+        (presence only). Replaces the settings. When `enabled` is true, the storage is tested first
+        with a small file, and nothing is changed if the test fails. The answer has the shape of the
+        GET. The recovery key itself is never taken: a body that holds one is refused (400).
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PutNodeCopiesRequest" }
+      responses:
+        "200":
+          description: The new settings and the state.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/NodeCopies" }
+        "400":
+          description: "`input_invalid` with `field`, the path in the body, like `storage.region`; or a missing Idempotency-Key."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/NodeCopiesRefusal" }
+        "401": { description: Missing or invalid bearer token. }
+        "403": { description: "Missing `brokers:admin`, or an App key." }
+        "409":
+          description: "`copies_key_missing`: `enabled` without a key; or `copies_settings_changed`: `basedOn` isn't today's `updatedAt`."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/NodeCopiesRefusal" }
+        "422":
+          description: "`copies_test_failed` with `reason` and `storageCode`. Nothing was changed."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/NodeCopiesRefusal" }
+        "503": { description: VAM's database can't be used. }
+
   /v1/keys:
     post:
       summary: Create an API key
@@ -12022,6 +12078,107 @@ components:
             field: { type: string, description: With `input_invalid`. }
             reason: { type: string, description: With `app_data_unavailable` and `app_data_not_saved`. }
             runId: { type: string, description: "With `app_in_use`, when a run holds the workspace." }
+    NodeCopies:
+      type: object
+      required: [enabled, state, stateSince, lastCopyAt, appsCopied, appsWaiting, deletionsWaiting, lastError, problems, storageKeepsOldFiles, updatedAt]
+      properties:
+        enabled: { type: boolean }
+        state:
+          type: string
+          enum: ["off", working, failing, stopped, taken_over]
+          description: "`stopped`: an hour without success. `taken_over`: the copies were restored on another machine, so this one sends nothing more."
+        stateSince: { type: string, format: date-time, nullable: true }
+        lastCopyAt: { type: string, format: date-time, nullable: true, description: The end of the last round after which nothing waited. }
+        appsCopied: { type: integer, description: Apps with a complete copy. }
+        appsWaiting: { type: integer, description: Published apps with data that aren't copied yet or have a change that isn't. }
+        deletionsWaiting: { type: integer, description: Apps that a person deleted or emptied and that are still in the copies. }
+        lastError:
+          type: object
+          nullable: true
+          required: [code, at]
+          properties:
+            code: { type: string, description: "`unreachable`, `not_trusted`, `redirected`, `refused`, `bucket_missing`, `wrong_region`, `clock_wrong`, `cant_delete`, `no_safe_replace` or `storage_error`, `password_missing`, `check_code_changed`, `disk_full`, `list_changed`, `data_went_back`, `data_unreadable`, `records_missing`, `too_large` or `newer_in_old_copy`. Treat an unknown one as no reason." }
+            at: { type: string, format: date-time }
+            storageCode: { type: string, nullable: true, description: "The storage's own short code, like `AccessDenied`. Operator only." }
+        problems:
+          type: array
+          description: At most 20 single apps that can't be copied while others can.
+          items:
+            type: object
+            required: [pageId, code, versionsNotCopied]
+            properties:
+              pageId: { type: string, nullable: true, description: Null for a copy that belongs to no app here. }
+              code: { type: string, description: "As in `lastError.code`." }
+              versionsNotCopied: { type: integer, nullable: true, description: How many versions here are newer than the copy. Null when they can't be read. }
+        storageKeepsOldFiles: { type: boolean, description: "True when an answer showed that the storage keeps old versions of files. False means not seen." }
+        storage:
+          nullable: true
+          description: Operator only.
+          allOf:
+            - $ref: "#/components/schemas/NodeCopiesStorage"
+        key:
+          type: object
+          nullable: true
+          description: Operator only.
+          required: [recipient]
+          properties:
+            recipient: { type: string, description: "The public half of the recovery key, `age1...`." }
+        olderCopies:
+          type: array
+          description: Operator only. Copies in other places or for other keys.
+          items:
+            type: object
+            required: [endpoint, bucket, path, why, since, deletedInside]
+            properties:
+              endpoint: { type: string }
+              bucket: { type: string }
+              path: { type: string }
+              why: { type: string, description: "`new_key` (VAM is removing it), `moved`, `started_over`, `taken_over`, `restored` or `unknown`." }
+              since: { type: string, format: date-time, nullable: true }
+              deletedInside: { type: integer, description: Apps that a person deleted or emptied and that are still in it. }
+        updatedAt: { type: string, format: date-time, nullable: true }
+    NodeCopiesStorage:
+      type: object
+      required: [endpoint, region, bucket, folder, accessKeyId, secretKeyRef]
+      properties:
+        endpoint: { type: string, description: "`https://host` or `https://host:port`." }
+        region: { type: string }
+        bucket: { type: string }
+        folder: { type: string }
+        accessKeyId: { type: string }
+        secretKeyRef: { type: string, description: "The name of the stored secret with the storage's password, `copies/...`." }
+    PutNodeCopiesRequest:
+      type: object
+      required: [enabled, basedOn]
+      properties:
+        enabled: { type: boolean }
+        basedOn: { type: string, format: date-time, nullable: true, description: "The `updatedAt` that you read, or null for the first time." }
+        storage:
+          nullable: true
+          allOf:
+            - $ref: "#/components/schemas/NodeCopiesStorage"
+        key:
+          type: object
+          nullable: true
+          required: [recipient]
+          properties:
+            recipient: { type: string }
+        startOver: { type: boolean, default: false, description: Send everything again into a new copy and leave the present one. }
+        forgetOlder:
+          type: array
+          items: { type: string }
+          description: "Paths out of `olderCopies` to take off the list. Not those with `why` `new_key` or `unknown`."
+    NodeCopiesRefusal:
+      allOf:
+        - $ref: "#/components/schemas/ApiError"
+        - type: object
+          properties:
+            errorCode:
+              type: string
+              enum: [input_invalid, copies_key_missing, copies_settings_changed, copies_test_failed]
+            field: { type: string, description: With `input_invalid`. }
+            reason: { type: string, description: "With `copies_test_failed`: `unreachable`, `not_trusted`, `redirected`, `refused`, `bucket_missing`, `wrong_region`, `clock_wrong`, `cant_delete`, `no_safe_replace` or `storage_error`." }
+            storageCode: { type: string, nullable: true, description: The storage's own short code. }
     SpaceRemoved:
       type: object
       required: [spaceId, deleted]

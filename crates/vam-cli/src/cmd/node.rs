@@ -92,6 +92,12 @@ pub enum NodeCmd {
         #[command(subcommand)]
         command: Option<NotifyCmd>,
     },
+    /// Locked copies of app data on a storage elsewhere (operator): how they are doing, where they
+    /// go, and the recovery key that opens them.
+    Copies {
+        #[command(subcommand)]
+        command: Option<super::node_copies::CopiesCmd>,
+    },
     /// The model records (operator): list them, or add, set, enable, disable and remove one.
     Models {
         #[command(subcommand)]
@@ -333,6 +339,10 @@ pub async fn run(host: Option<String>, token: Option<String>, cmd: NodeCmd) -> R
                 return Ok(());
             }
             client::print_json(&body);
+        }
+        NodeCmd::Copies { command } => {
+            let command = command.unwrap_or(super::node_copies::CopiesCmd::Show);
+            super::node_copies::run(&c, &cfg.host, command).await?
         }
         NodeCmd::Models { command } => run_models(&c, command.unwrap_or(ModelsCmd::List)).await?,
         NodeCmd::Notify { command } => match command.unwrap_or(NotifyCmd::Show) {

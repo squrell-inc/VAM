@@ -70,12 +70,14 @@ pub enum Kind {
     RequestDeclined,
     /// The newest change to an app's data is not saved, or the data can't be read (DS-R335).
     AppDataNotSaved,
+    /// Copies of app data elsewhere have failed for an hour, or were taken over (DS-R640).
+    CopiesStopped,
     /// A workspace, or an app's data, that someone deleted can't be removed (DS-R445).
     WorkspaceRemovalStuck,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 22] = [
+    pub const ALL: [Kind; 23] = [
         Kind::ApprovalPending,
         Kind::QuestionAsked,
         Kind::GateOpened,
@@ -97,6 +99,7 @@ impl Kind {
         Kind::RequestReplied,
         Kind::RequestDeclined,
         Kind::AppDataNotSaved,
+        Kind::CopiesStopped,
         Kind::WorkspaceRemovalStuck,
     ];
 
@@ -123,6 +126,7 @@ impl Kind {
             Kind::RequestReplied => "request.replied",
             Kind::RequestDeclined => "request.declined",
             Kind::AppDataNotSaved => "app_data.not_saved",
+            Kind::CopiesStopped => "copies.stopped",
             Kind::WorkspaceRemovalStuck => "workspace.removal_stuck",
         }
     }
@@ -155,6 +159,7 @@ impl Kind {
             | Kind::GrantExpiring
             | Kind::BudgetHit
             | Kind::AppDataNotSaved
+            | Kind::CopiesStopped
             | Kind::WorkspaceRemovalStuck
             | Kind::TriggerSkipped => Severity::Warn,
         }
@@ -235,6 +240,8 @@ pub fn render(kind: Kind, agent: &str, detail: &str, expires_at: Option<i64>) ->
             format!("{agent}: the data of an app can't be read")
         }
         Kind::AppDataNotSaved => format!("{agent}: the last change in an app was not saved"),
+        // Its `detail` is whole sentences of VAM's own (`CopiesNotice`).
+        Kind::CopiesStopped => "Copies of app data have stopped".to_string(),
         Kind::WorkspaceRemovalStuck => format!("{agent}: something can't be deleted"),
     };
     let mut body = match kind {
@@ -620,6 +627,102 @@ fn resolve_all_of(
         )?;
     }
     Ok(ids.len())
+}
+
+/// What an open `copies.stopped` record is about. There is one set of settings.
+const COPIES: &str = "copies";
+
+/// What the operator and the admins are told about the copies. No address and no app's name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CopiesNotice {
+    Stopped {
+        why: &'static str,
+        apps: i64,
+        deletions: bool,
+    },
+    TakenOver,
+}
+
+impl CopiesNotice {
+    fn text(&self) -> String {
+        match self {
+            CopiesNotice::Stopped {
+                why,
+                apps,
+                deletions,
+            } => {
+                let mut text = why.to_string();
+                match apps {
+                    0 => text.push_str(" No new changes are copied."),
+                    1 => text.push_str(" 1 app waits."),
+                    n => text.push_str(&format!(" {n} apps wait.")),
+                }
+                if *deletions {
+                    text.push_str(" Deleted app data is still in the copies.");
+                }
+                text
+            }
+            CopiesNotice::TakenOver => {
+                "This machine's copies were restored on another machine, so it sends nothing more. \
+                 If this machine should go on, start new copies in its settings. If not, turn \
+                 copies off."
+                    .to_string()
+            }
+        }
+    }
+}
+
+/// Writes one `copies.stopped` record for every active operator and org admin (DS-R640).
+pub(crate) fn record_copies_stopped(
+    tx: &Connection,
+    notice: &CopiesNotice,
+) -> Result<(), OrchestratorError> {
+    let users: Vec<String> = {
+        let mut stmt = tx.prepare(
+            "SELECT user_id FROM users
+             WHERE role IN ('operator', 'org_admin') AND deactivated_at IS NULL ORDER BY user_id",
+        )?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    let kind = Kind::CopiesStopped;
+    let (title, body) = render(kind, "", &notice.text(), None);
+    for user_id in users {
+        record(
+            tx,
+            &NewNotification {
+                user_id,
+                kind,
+                severity: kind.severity(),
+                subject_key: COPIES.to_string(),
+                run_id: None,
+                space_id: None,
+                thread_id: None,
+                approval_id: None,
+                grant_id: None,
+                receipt_digest: None,
+                agent_urn: String::new(),
+                agent_label: String::new(),
+                via: None,
+                title: title.clone(),
+                body: body.clone(),
+                action: json!({
+                    "verb": kind.action_verb(),
+                    "target": { "kind": "node_setting", "id": COPIES },
+                    "api": "GET /v1/node/copies",
+                }),
+            },
+        )?;
+    }
+    Ok(())
+}
+
+/// Resolves every open `copies.stopped` record.
+pub(crate) fn resolve_copies_stopped(
+    tx: &Connection,
+    reason: &str,
+) -> Result<usize, OrchestratorError> {
+    resolve_all_of(tx, Kind::CopiesStopped, COPIES, reason)
 }
 
 /// Inserts or updates by `(user_id, kind, subject_key)`. Call it on the transaction that
@@ -3126,7 +3229,7 @@ mod tests {
         assert!(Kind::ALL.contains(&Kind::RequestDeclined));
         assert_eq!(Kind::parse("request.replied"), Some(Kind::RequestReplied));
         assert_eq!(Kind::parse("request.declined"), Some(Kind::RequestDeclined));
-        assert_eq!(Kind::ALL.len(), 22);
+        assert_eq!(Kind::ALL.len(), 23);
         let ends = [
             (
                 End::Replied {

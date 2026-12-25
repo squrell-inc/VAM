@@ -419,6 +419,8 @@ pub struct SqliteWorkflowStore {
     pub(crate) space_moves: std::sync::Arc<crate::data_sets::daily::SpaceMoves>,
     /// The apps whose move into a history failed since vamd started (DS-R305).
     pub(crate) failed_moves: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// The requests to the storage for copies of app data go one after the other (DS-R606).
+    pub(crate) copies_line: crate::copies::line::Line,
     /// Workspaces whose removal failed, and until when it is not tried again (DS-R437, DS-R445).
     pub(crate) removals_wait: std::sync::Mutex<std::collections::HashMap<String, i64>>,
     /// The database's log file may still hold deleted bytes (DS-R327).
@@ -674,6 +676,7 @@ impl SqliteWorkflowStore {
             data_set_locks: Default::default(),
             space_moves: Default::default(),
             failed_moves: Default::default(),
+            copies_line: Default::default(),
             removals_wait: Default::default(),
             log_to_empty: std::sync::atomic::AtomicBool::new(true),
             deferred_runs: Mutex::new(std::collections::HashMap::new()),
@@ -756,6 +759,7 @@ impl SqliteWorkflowStore {
             crate::pins::initialize_schema(&connection)?;
             crate::data_sets::initialize_schema(&connection)?;
             crate::cleanup::initialize_schema(&connection)?;
+            crate::copies::initialize_schema(&connection)?;
             crate::pin_stored_calls::initialize_schema(&connection)?;
             // After every schema: a failed fill logs and never stops a start.
             if let Err(e) = crate::apps::fill_personal_apps(&connection) {

@@ -1356,3 +1356,47 @@ async fn a_living_apps_old_folder_is_an_ordinary_one_again() {
     assert!(hidden(copied).unwrap().contains(&old));
     assert!(!hidden(copied + 60).unwrap().contains(&old));
 }
+
+/// DS-R629: the copies elsewhere learn of a delete in the same step that makes it `done`.
+#[tokio::test]
+async fn a_done_delete_is_noted_for_the_copies_in_one_step() {
+    let rig = Rig::new();
+    let row = "INSERT INTO data_copies (set_name, page_id, folder) VALUES ('s', ?1, 'f')";
+    rig.sql(row, &[&rig.page]);
+    let noted = || {
+        rig.count("SELECT count(*) FROM data_copies WHERE removal IS NOT NULL")
+            + rig.count("SELECT max(removal_no) FROM data_copies")
+    };
+    let done = || rig.count("SELECT count(*) FROM data_removals WHERE state = 'done'");
+    // Either write fails: neither is there.
+    for (table, when) in [
+        ("data_copies", "NEW.removal IS NOT NULL"),
+        ("data_removals", "NEW.state = 'done'"),
+    ] {
+        let stop = format!(
+            "CREATE TRIGGER stop BEFORE UPDATE ON {table} WHEN {when}
+             BEGIN SELECT RAISE(ABORT, 'stop'); END"
+        );
+        rig.sql(&stop, &[]);
+        let _ = rig.delete(RemovalKind::Data).await;
+        assert_eq!((noted(), done()), (0, 0), "{table}");
+        rig.sql("DROP TRIGGER stop", &[]);
+    }
+    // The next try finishes it, and both are.
+    rig.delete(RemovalKind::Data).await.unwrap();
+    assert_eq!(done(), 1);
+    assert_eq!(noted(), 2);
+    // An app that is deleted after its data counts as the app.
+    rig.delete(RemovalKind::App).await.unwrap();
+    let kind = "SELECT count(*) FROM data_copies WHERE removal = 'app' AND removal_no = 2";
+    assert_eq!(rig.count(kind), 1);
+
+    // A delete that is taken back leaves nothing.
+    let rig = Rig::new();
+    rig.sql(row, &[&rig.page]);
+    block_history(&rig);
+    assert!(rig.delete(RemovalKind::Data).await.is_err());
+    unblock_history(&rig);
+    let noted = "SELECT count(*) FROM data_copies WHERE removal IS NOT NULL";
+    assert_eq!(rig.count(noted), 0);
+}

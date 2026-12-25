@@ -76,6 +76,10 @@ ignore = [
     { id = "RUSTSEC-2026-0555", reason = "chrono-tz is unmaintained (vamd and the schedule broker; pinned to =0.10.4). Review by 2027-02-18" },
     # Vulnerability, no fixed 4.x release: curve25519-dalek 4.1.3 is wrong only on the nightly AVX-512 backend; we build on stable.
     { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4.1.3 miscomputes only on the nightly AVX-512 backend; VAM builds on stable. Review by 2027-02-18" },
+    # AWAITING ROSHAN'S LOOK before feat/data-sets goes to main (chosen for the lane by the coordinator, 2026-12-25). Both come only
+    # through age 0.11 (the copies of app data), in the macros that build its messages: they run at compile time and are in no VAM binary.
+    { id = "RUSTSEC-2026-0173", reason = "proc-macro-error2 is unmaintained (age 0.11 via i18n-embed-fl, compile time only). Awaiting Roshan's look before the release. Review by 2027-02-18" },
+    { id = "RUSTSEC-2026-0374", reason = "basic-toml is unmaintained (age 0.11 via i18n-config, compile time only). Awaiting Roshan's look before the release. Review by 2027-02-18" },
 ]
 
 [bans]

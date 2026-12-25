@@ -3834,6 +3834,155 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/node/copies": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * How the copies of app data elsewhere are doing
+         * @description Locked copies of every app's data on the operator's own S3 storage. Requires `users:admin`
+         *     (operator and org admins); an App key is refused (403). `storage`, `key`, `olderCopies` and
+         *     `lastError.storageCode` are for the operator only and are left out for an org admin. Before
+         *     any settings `enabled` is false and `state` is `off`.
+         *
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The settings and the state. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["NodeCopies"];
+                    };
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `users:admin`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description VAM's database can't be used. */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        /**
+         * Set where copies of app data go
+         * @description Requires `brokers:admin` (operator only; org admin is 403). Idempotency-Key is required
+         *     (presence only). Replaces the settings. When `enabled` is true, the storage is tested first
+         *     with a small file, and nothing is changed if the test fails. The answer has the shape of the
+         *     GET. The recovery key itself is never taken: a body that holds one is refused (400).
+         *
+         */
+        put: {
+            parameters: {
+                query?: never;
+                header: {
+                    /**
+                     * @description Unique UUID for safe request retries.
+                     * @example 9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d
+                     */
+                    "Idempotency-Key": components["parameters"]["IdempotencyKeyHeader"];
+                };
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["PutNodeCopiesRequest"];
+                };
+            };
+            responses: {
+                /** @description The new settings and the state. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["NodeCopies"];
+                    };
+                };
+                /** @description `input_invalid` with `field`, the path in the body, like `storage.region`; or a missing Idempotency-Key. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["NodeCopiesRefusal"];
+                    };
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `brokers:admin`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description `copies_key_missing`: `enabled` without a key; or `copies_settings_changed`: `basedOn` isn't today's `updatedAt`. */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["NodeCopiesRefusal"];
+                    };
+                };
+                /** @description `copies_test_failed` with `reason` and `storageCode`. Nothing was changed. */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["NodeCopiesRefusal"];
+                    };
+                };
+                /** @description VAM's database can't be used. */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/keys": {
         parameters: {
             query?: never;
@@ -16781,6 +16930,106 @@ export interface components {
             reason?: string;
             /** @description With `app_in_use`, when a run holds the workspace. */
             runId?: string;
+        };
+        NodeCopies: {
+            enabled: boolean;
+            /**
+             * @description `stopped`: an hour without success. `taken_over`: the copies were restored on another machine, so this one sends nothing more.
+             * @enum {string}
+             */
+            state: "off" | "working" | "failing" | "stopped" | "taken_over";
+            /** Format: date-time */
+            stateSince: string | null;
+            /**
+             * Format: date-time
+             * @description The end of the last round after which nothing waited.
+             */
+            lastCopyAt: string | null;
+            /** @description Apps with a complete copy. */
+            appsCopied: number;
+            /** @description Published apps with data that aren't copied yet or have a change that isn't. */
+            appsWaiting: number;
+            /** @description Apps that a person deleted or emptied and that are still in the copies. */
+            deletionsWaiting: number;
+            lastError: {
+                /** @description `unreachable`, `not_trusted`, `redirected`, `refused`, `bucket_missing`, `wrong_region`, `clock_wrong`, `cant_delete`, `no_safe_replace` or `storage_error`, `password_missing`, `check_code_changed`, `disk_full`, `list_changed`, `data_went_back`, `data_unreadable`, `records_missing`, `too_large` or `newer_in_old_copy`. Treat an unknown one as no reason. */
+                code: string;
+                /** Format: date-time */
+                at: string;
+                /** @description The storage's own short code, like `AccessDenied`. Operator only. */
+                storageCode?: string | null;
+            } | null;
+            /** @description At most 20 single apps that can't be copied while others can. */
+            problems: {
+                /** @description Null for a copy that belongs to no app here. */
+                pageId: string | null;
+                /** @description As in `lastError.code`. */
+                code: string;
+                /** @description How many versions here are newer than the copy. Null when they can't be read. */
+                versionsNotCopied: number | null;
+            }[];
+            /** @description True when an answer showed that the storage keeps old versions of files. False means not seen. */
+            storageKeepsOldFiles: boolean;
+            /** @description Operator only. */
+            storage?: components["schemas"]["NodeCopiesStorage"] | null;
+            /** @description Operator only. */
+            key?: {
+                /** @description The public half of the recovery key, `age1...`. */
+                recipient: string;
+            } | null;
+            /** @description Operator only. Copies in other places or for other keys. */
+            olderCopies?: {
+                endpoint: string;
+                bucket: string;
+                path: string;
+                /** @description `new_key` (VAM is removing it), `moved`, `started_over`, `taken_over`, `restored` or `unknown`. */
+                why: string;
+                /** Format: date-time */
+                since: string | null;
+                /** @description Apps that a person deleted or emptied and that are still in it. */
+                deletedInside: number;
+            }[];
+            /** Format: date-time */
+            updatedAt: string | null;
+        };
+        NodeCopiesStorage: {
+            /** @description `https://host` or `https://host:port`. */
+            endpoint: string;
+            region: string;
+            bucket: string;
+            folder: string;
+            accessKeyId: string;
+            /** @description The name of the stored secret with the storage's password, `copies/...`. */
+            secretKeyRef: string;
+        };
+        PutNodeCopiesRequest: {
+            enabled: boolean;
+            /**
+             * Format: date-time
+             * @description The `updatedAt` that you read, or null for the first time.
+             */
+            basedOn: string | null;
+            storage?: components["schemas"]["NodeCopiesStorage"] | null;
+            key?: {
+                recipient: string;
+            } | null;
+            /**
+             * @description Send everything again into a new copy and leave the present one.
+             * @default false
+             */
+            startOver: boolean;
+            /** @description Paths out of `olderCopies` to take off the list. Not those with `why` `new_key` or `unknown`. */
+            forgetOlder?: string[];
+        };
+        NodeCopiesRefusal: components["schemas"]["ApiError"] & {
+            /** @enum {string} */
+            errorCode?: "input_invalid" | "copies_key_missing" | "copies_settings_changed" | "copies_test_failed";
+            /** @description With `input_invalid`. */
+            field?: string;
+            /** @description With `copies_test_failed`: `unreachable`, `not_trusted`, `redirected`, `refused`, `bucket_missing`, `wrong_region`, `clock_wrong`, `cant_delete`, `no_safe_replace` or `storage_error`. */
+            reason?: string;
+            /** @description The storage's own short code. */
+            storageCode?: string | null;
         };
         SpaceRemoved: {
             spaceId: string;

@@ -27,6 +27,7 @@
 //! back and emptying.
 
 mod clear;
+pub mod copy;
 mod disk;
 mod error;
 mod input;
@@ -135,7 +136,7 @@ impl Cause {
         }
     }
 
-    fn parse(text: &str) -> Option<Self> {
+    pub(crate) fn parse(text: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|c| c.as_str() == text)
     }
 }

@@ -99,7 +99,7 @@ impl Default for SnapshotLimits {
 }
 
 /// Free bytes an unprivileged writer can use on the volume holding `path`.
-fn free_bytes(path: &Path) -> std::io::Result<u64> {
+pub fn free_bytes(path: &Path) -> std::io::Result<u64> {
     use std::os::unix::ffi::OsStrExt;
     let c = std::ffi::CString::new(path.as_os_str().as_bytes())
         .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;

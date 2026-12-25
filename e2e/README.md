@@ -899,6 +899,21 @@ count. Duplicates are counted here, never by the journal under test.
 - `node-files-lack: { text }` fails as `product` if VAM's database or any file below the node's
   drive9 and snapshot folders holds the text. Records of runs (`<state>/spool`) don't count. With
   `present: true` one file must hold it: use that before a delete, to show that the search works.
+- `mock-object-storage` (kind `mock-provider`, `provider: object-storage`) is a pretend S3 storage at
+  `https://storage.example`, empty at the start of each scenario. It checks signatures and conditions.
+  Set `nodeEnv: { VAMD_PROCESS_COPIES_EVERY_SECS: "1" }` so that a round starts every second.
+- `copies-key: { as }` makes a recovery key, stores its check code and remembers the public key as
+  `{{<as>}}`. The key itself stays in the runner.
+- `copies-settings: { key, off, startOver, storage, status, fields }` is a `PUT /v1/node/copies` as the
+  operator, based on the settings of now. The first one stores the storage's password as
+  `copies/storage-password` (alias `copies-password` for `secret-absent`). `storage` replaces single
+  fields. Default status 200, and copies on unless `off: true`.
+- `copies-storage:` takes one of `answers: well|nothing|access-denied|no-safe-replace`,
+  `another-machine: <page id>` (replaces that app's list as a second machine with the same key would) and
+  `taken-over: true` (writes the signed note that a restore elsewhere leaves).
+- `expect: { copies: { key, sets, app, absent, has, owner, lacks, another-machines-list-stays, node } }`
+  opens the storage with the remembered key alone, and `node` compares fields of
+  `GET /v1/node/copies`. It is read again for up to 60s, until everything holds.
 - `space-of-app: { space, app, ref }` stops vamd, makes the personal Space the shared App's Space of
   that ref, and starts vamd. A shared App's own runs can't publish a page, but Spaces from before
   App switches existed hold published apps; this makes one. A Space that isn't there is `env`.

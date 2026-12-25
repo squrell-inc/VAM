@@ -434,6 +434,7 @@ async fn connect(
     ensure_ready(&state, true)?;
     state.pdp.authorize(&auth, "ConnectMcpServer", SCOPE)?;
     let idempotency = require_idempotency_key(&headers).map_err(ApiError::from)?;
+    crate::api::copies_secrets::refuse_recovery_key(&body)?;
     let mut req: ConnectMcpRequest = serde_json::from_str(&body)
         .map_err(|_| OrchestratorError::InvalidContract("invalid request body".into()))?;
     validate_connection_id(&req.connection_id)?;
@@ -1069,6 +1070,7 @@ async fn refresh(
     ensure_ready(&state, true)?;
     state.pdp.authorize(&auth, "RefreshMcpConnection", SCOPE)?;
     let _idempotency = require_idempotency_key(&headers).map_err(ApiError::from)?;
+    crate::api::copies_secrets::refuse_recovery_key(&body)?;
     let scope = resolve_secret_scope(parse_scope(query.scope.as_deref())?, auth.role());
     authorize_org_secret_write(scope, auth.role())?;
     let existing = state
@@ -1348,6 +1350,7 @@ async fn upsert_oauth_tokens(
     ensure_ready(&state, true)?;
     state.pdp.authorize(&auth, "ConnectMcpServer", SCOPE)?;
     let idempotency = require_idempotency_key(&headers).map_err(ApiError::from)?;
+    crate::api::copies_secrets::refuse_recovery_key(&body)?;
     let mut req: UpsertMcpOauthTokensRequest = serde_json::from_str(&body)
         .map_err(|_| OrchestratorError::InvalidContract("invalid request body".into()))?;
     let scope = resolve_secret_scope(parse_scope(query.scope.as_deref())?, auth.role());
@@ -1454,6 +1457,7 @@ async fn exchange_oauth_code(
     ensure_ready(&state, true)?;
     state.pdp.authorize(&auth, "ConnectMcpServer", SCOPE)?;
     let idempotency = require_idempotency_key(&headers).map_err(ApiError::from)?;
+    crate::api::copies_secrets::refuse_recovery_key(&body)?;
     // A fixed message: a serde error can quote the value it rejected, and this body holds a code.
     let req: crate::connector_client::CodeExchangeRequest =
         serde_json::from_str(&body).map_err(|_| {
