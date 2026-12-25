@@ -439,7 +439,7 @@ Paths are under `crates/vam-orchestrator/src/` unless they say otherwise. Lines 
   Tests: `this_run_receipt_survives_the_cleanup`.
   `Decide: NOW — proof 2, cost 1, line launch proof`
 
-- [ ] **AA-2.7 The value and the deciding rule** (R215). `proto/vam/v1/agentic_spec.proto:121`; `crates/vam-spec/src/`:
+- [x] **AA-2.7 The value and the deciding rule** (R215). `proto/vam/v1/agentic_spec.proto:121`; `crates/vam-spec/src/`:
   `encoding.rs:176-326`, `permissions.rs:418-475` (strictness between ask and deny), `package.rs:983` (falls to
   "unspecified" without an error today); `crates/vam-security/src/`: `permissions.rs:195-225, 425, 542, 594-660`,
   `pdp.rs:73-113`, `advertise.rs:436`; `session_targets.rs:479-546`. A new `ScopeRule` value is stored as a word in the
@@ -450,7 +450,7 @@ Paths are under `crates/vam-orchestrator/src/` unless they say otherwise. Lines 
   `cedar_sees_ask_for_ask_every_time`.
   `Decide: NOW — proof 3, cost 2, line security floor`
 
-- [ ] **AA-2.8 Once-only card and one-call pass** (R216 R217 R218). `choice_use.rs`: a new kind of ask, "every time", with no
+- [x] **AA-2.8 Once-only card and one-call pass** (R216 R217 R218). `choice_use.rs`: a new kind of ask, "every time", with no
   choice consulted; reason in the spec's order (question 5). `Grant::of` always gives a one-call pass, in drafts too, and
   also when the row cannot be read. A session grant counts for nothing: in `store_has_grant` (`security.rs:3423`) and
   `host_tools.rs:1722`. The pass is claimed by the one DELETE in `take_pass` (`workflow.rs:2106`), so two identical calls
@@ -461,7 +461,7 @@ Paths are under `crates/vam-orchestrator/src/` unless they say otherwise. Lines 
   `denied_call_leaves_no_pass`.
   `Decide: NOW — proof 3, cost 3, line security floor`
 
-- [ ] **AA-2.9 Tools with their own check** (R219). `security.rs:2957, 3053, 3138` (ask_person, background start, reply and
+- [x] **AA-2.9 Tools with their own check** (R219). `security.rs:2957, 3053, 3138` (ask_person, background start, reply and
   decline) get the `held` pass as an argument, as `gate_start_playbook` and three others already do; without it the card
   comes back for ever. `gate_run_step` and `host_tools.rs:1720` take the pass once. The checks for exactly `ask` also
   take the new value: `ask_person.rs:113-127`, `request_reply.rs:83-119`, `delegation.rs:312-325`, `capability_map.rs:62-76`.
@@ -515,7 +515,7 @@ One after another, each on the lane tip. A wave that fails twice stops and comes
 | 0 | 2.1 | none (pending, red for the right reason) | Sonnet 5.5 low | 50 min | | L0 | [x] |
 | 1 | 2.2 2.3 2.4 | unit tests only | Sonnet 5.5 high: security boundary | 100 min | 0, questions 1 5 6 | L1 | [x] |
 | 2 | 2.5 2.6 | the four this-run scenarios | Sonnet 5.5 high: security boundary, one-step save under races | 95 min | 1, questions 3 4 7 | L2 | [x] |
-| 3 | 2.7 2.8 2.9 | unit tests only | Sonnet 5.5 high: security boundary, one pass under concurrency | 110 min | 2, questions 2 8 | L3 | [ ] |
+| 3 | 2.7 2.8 2.9 | unit tests only | Sonnet 5.5 high: security boundary, one pass under concurrency | 110 min | 2, questions 2 8 | L3 | [x] |
 | 4 | 2.10 2.11 2.12 | `an-ask-every-time-tool-asks-for-each-call`, stay-green list | Sonnet 5.5 medium: opens the value, API docs and SDK | 80 min | 3 | L4 | [ ] |
 
 **Why the lane is safe after every wave.** After wave 1 nothing outside a unit test can write a this-run row, and its
