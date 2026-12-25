@@ -815,6 +815,13 @@ called no tool. So the card itself was never reached, and the failures are not a
 earlier real result to compare with, so this run can't say whether AA4 changed it. `fix/tool-use` (`15597873`) already contains
 this lane plus new instructions; a run there would show if they help. The spec stays `approved` until the owner decides.
 
+**Second paid run (2026-12-25): red, 6 of 20.** `fix/tool-use` `15597873`, Haiku 5.5, k=20, about 0.03 USD, same setup. 18 of 20
+asked on a card. 2 answered in text without asking. 12 asked, but took 3 or 4 turns where the check wants 2; in 9 of those the
+first `ask_user` call sent a JSON schema as `data`, was refused, and the second call was right. The other 3: one read earlier
+threads first, two are unclear from the logs. Likely cause [I]: the tool text says "Use jig with data" followed by the raw schema,
+while the `data` parameter itself says only "object". That form is on `main` too and is the same on both lanes, so neither AA4 nor
+the tool fixes brought it in. Proposed to the owner: put the schema on `data`, show a short example in the text, run again.
+
 **Team checklist, AA4** (after the nodes run the new vamd and guest image, and the app is updated)
 
 1. Ask an agent to tidy a folder and to ask before it deletes. **See:** a card with background and lettered options; perhaps a recommendation.
