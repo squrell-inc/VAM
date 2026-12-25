@@ -91,6 +91,19 @@ pub enum EndFrom {
     Nothing,
 }
 
+/// Writes a data set's state. Only a log line when that fails: the save itself stands.
+pub fn note_state(store: &SqliteWorkflowStore, id: &str, failed: Option<Reason>) {
+    let state = match failed {
+        None => State::Safe,
+        Some(reason) if reason.is_unreadable() => State::Unreadable,
+        Some(_) => State::NotSaved,
+    };
+    if store.set_data_set_state(id, state, failed).is_err() {
+        tracing::error!(page = id, "the state of an app's data could not be noted");
+    }
+    store.tell_about_app_data(id, state);
+}
+
 fn is_newer(turn: &LastSave, last: Option<&LastSave>) -> bool {
     last.is_none_or(|last| last.run != turn.run || turn.round > last.round)
 }
@@ -148,17 +161,9 @@ impl DataSession<'_> {
         })
     }
 
-    /// Writes a data set's state. Only a log line when that fails: the save itself stands.
+    /// [`note_state`] for a data set of this session.
     pub fn note(&self, id: &str, failed: Option<Reason>) {
-        let state = match failed {
-            None => State::Safe,
-            Some(reason) if reason.is_unreadable() => State::Unreadable,
-            Some(_) => State::NotSaved,
-        };
-        if self.store.set_data_set_state(id, state, failed).is_err() {
-            tracing::error!(page = id, "the state of an app's data could not be noted");
-        }
-        self.store.tell_about_app_data(id, state);
+        note_state(self.store, id, failed);
     }
 
     fn save_held(
