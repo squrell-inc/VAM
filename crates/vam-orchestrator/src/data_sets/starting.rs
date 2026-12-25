@@ -104,6 +104,7 @@ impl DataSession<'_> {
     /// its own (DS-R250).
     pub fn move_before_start(&self) -> Result<(), OrchestratorError> {
         refuse_without_register(self.store, self.wm.layout())?;
+        self.store.refuse_if_space_is_going(self.space_id)?;
         if self.store.is_degraded()
             || crate::background::main_space_of_copy(self.store, self.space_id).is_some()
         {

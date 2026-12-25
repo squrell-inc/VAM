@@ -1266,6 +1266,9 @@ pub fn decide(
     let job = store
         .get_background_job_of_gate(d.request_id)?
         .ok_or_else(|| OrchestratorError::ApprovalNotFound(d.request_id.to_string()))?;
+    if changes.is_some() || d.decision == "APPROVED" {
+        store.refuse_if_space_is_going(&job.main_space_id)?;
+    }
     if let Some(message) = changes {
         // Ask for changes: the job goes back to `running` on a fresh copy, with a new run that
         // carries the message (BG-R39 to R50).

@@ -753,6 +753,16 @@ async fn main() {
     ) {
         tracing::error!("deletes of app data that were cut off: {e}");
     }
+    // The same for whole workspaces (DS-R444).
+    if let Err(e) = vam_orchestrator::app_retention::reaping::finish_removals(
+        &store,
+        &drive9_layout(),
+        vam_orchestrator::app_queue::queues(),
+        vam_orchestrator::spaces::now(),
+        true,
+    ) {
+        tracing::error!("removals of workspaces that were cut off: {e}");
+    }
     // Suspend snapshots: files of half-written or half-resumed ones go, kept ones stay, and a
     // folder with no row goes (SU-R13).
     // On the in-memory fallback store every snapshot folder would look like an orphan: only the
@@ -1240,12 +1250,28 @@ async fn main() {
                 }
                 Err(e) => tracing::error!("[vamd] gate timeout sweeper error: {}", e),
             }
-            match store_sweeper
-                .reap_expired_spaces(vam_orchestrator::spaces::now(), &sweeper_layout)
-            {
-                Ok(reaped) if reaped.is_empty() => {}
-                Ok(reaped) => tracing::info!("[vamd] reaped {} idle Space(s)", reaped.len()),
-                Err(e) => tracing::error!("[vamd] Space reaper error: {e}"),
+            let (reaper_store, reaper_layout) = (store_sweeper.clone(), sweeper_layout.clone());
+            let round = tokio::task::spawn_blocking(move || {
+                vam_orchestrator::app_retention::reaping::reap(
+                    &reaper_store,
+                    &reaper_layout,
+                    vam_orchestrator::app_queue::queues(),
+                    vam_orchestrator::spaces::now(),
+                    false,
+                )
+            });
+            match round.await {
+                Ok(Ok(reaped)) => {
+                    if !reaped.deleted.is_empty() || !reaped.emptied.is_empty() {
+                        tracing::info!(
+                            "[vamd] reaped {} idle Space(s), emptied {}",
+                            reaped.deleted.len(),
+                            reaped.emptied.len()
+                        );
+                    }
+                }
+                Ok(Err(e)) => tracing::error!("[vamd] Space reaper error: {e}"),
+                Err(e) => tracing::error!("[vamd] Space reaper stopped: {e}"),
             }
             match sweep_expired_approvals(&store_sweeper, &manager_sweeper, &sweeper_layout).await {
                 Ok(0) => {}

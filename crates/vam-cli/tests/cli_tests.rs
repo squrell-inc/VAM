@@ -4095,3 +4095,77 @@ mod apps_tests {
         assert!(text(&out).1.contains("--keep-keys"), "{:?}", text(&out));
     }
 }
+
+/// Runs `vam apps spaces delete app_1 sp_1` against an answer; its exit code, stdout and stderr.
+fn delete_space(choice: &[&str], status: u16, body: &str) -> (bool, String, String) {
+    let server = MockServer::start();
+    let asked = server.mock(|when, then| {
+        let when = when
+            .method(httpmock::Method::DELETE)
+            .path("/v1/apps/app_1/spaces/sp_1");
+        match choice {
+            [_, value] => when.query_param("appData", *value),
+            _ => when.query_param_missing("appData"),
+        };
+        then.status(status)
+            .header("content-type", "application/json")
+            .body(body);
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let url = server.base_url();
+    let mut args = vec!["--host", &url, "--token", "vam_sk_test", "apps", "spaces"];
+    args.extend(["delete", "app_1", "sp_1"]);
+    args.extend(choice);
+    let output = run_vam(dir.path(), &args);
+    asked.assert();
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    (
+        output.status.success(),
+        text(&output.stdout),
+        text(&output.stderr),
+    )
+}
+
+#[test]
+fn deleting_a_space_with_app_data_asks_for_the_choice() {
+    let needed = r#"{"code":"Aborted","errorCode":"app_data_choice_needed","apps":2,
+        "message":"this workspace has 2 apps with data","choices":["keep","delete"]}"#;
+    let (ok, _, stderr) = delete_space(&[], 409, needed);
+    assert!(!ok);
+    for part in [
+        "2 apps with data",
+        "vam apps spaces delete app_1 sp_1 --app-data keep",
+        "vam apps spaces delete app_1 sp_1 --app-data delete",
+    ] {
+        assert!(stderr.contains(part), "{part}: {stderr}");
+    }
+    let kept = r#"{"spaceId":"sp_1","deleted":false,"emptied":true,"appsKept":2}"#;
+    let (ok, stdout, _) = delete_space(&["--app-data", "keep"], 200, kept);
+    assert!(
+        ok && stdout.contains("2 apps and their data stay"),
+        "{stdout}"
+    );
+    let gone = r#"{"spaceId":"sp_1","deleted":true}"#;
+    for choice in [&["--app-data", "delete"][..], &[]] {
+        let (ok, stdout, _) = delete_space(choice, 200, gone);
+        assert!(ok && stdout.contains("sp_1 erased"), "{stdout}");
+    }
+}
+
+#[test]
+fn a_failed_space_delete_lists_the_apps() {
+    let failed = r#"{"code":"Unavailable","errorCode":"app_data_not_saved","reason":"disk_full",
+        "message":"the workspace was not deleted","deletedPageIds":["pg_a","pg_b"],
+        "failedPageId":"pg_c"}"#;
+    let (ok, _, stderr) = delete_space(&["--app-data", "delete"], 503, failed);
+    assert!(!ok);
+    for part in ["pg_a, pg_b", "Failed at app: pg_c", "disk_full"] {
+        assert!(stderr.contains(part), "{part}: {stderr}");
+    }
+    let begun = r#"{"code":"Aborted","errorCode":"app_data_delete_begun","message":"begun",
+        "deletedPageIds":[]}"#;
+    let (ok, _, stderr) = delete_space(&["--app-data", "keep"], 409, begun);
+    assert!(!ok);
+    assert!(stderr.contains("Apps already deleted: none"), "{stderr}");
+    assert!(stderr.contains("sp_1 --app-data delete"), "{stderr}");
+}

@@ -241,7 +241,9 @@ impl<E: EndAppSession + Clone> Changes<E> {
         detached(async move {
             let target = {
                 let (me, page_id) = (me.clone(), page_id.clone());
+                let space_id = space_id.clone();
                 blocking(move || {
+                    crate::app_retention::removing::refuse_data_of(&me.store, &space_id)?;
                     if let Some(mark) = me.store.started_removal(&page_id)? {
                         return Ok(Target::Data {
                             folder: mark.folder,
@@ -260,6 +262,8 @@ impl<E: EndAppSession + Clone> Changes<E> {
                 Target::Data { .. } => Some(me.hold(&space_id, None).await?),
             };
             blocking(move || {
+                // Its removal may have failed while this waited (DS-R444).
+                crate::app_retention::removing::refuse_data_of(&me.store, &space_id)?;
                 let changer = Changer::new(&me.store, &me.layout);
                 match held {
                     Some(_held) => changer.delete(&page_id, kind, &asker),

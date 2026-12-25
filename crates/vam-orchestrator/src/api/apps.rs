@@ -892,10 +892,18 @@ async fn reap_now(State(state): State<AppState>, auth: AuthContext) -> Result<Re
         .into());
     }
     let layout = vam_storage::Drive9Layout::new(crate::api::drive9_root());
-    let reaped = state
-        .store
-        .reap_expired_spaces(crate::spaces::now(), &layout)?;
-    json_ok(serde_json::json!({ "reaped": reaped.len(), "spaceIds": reaped }))
+    let store = state.store.clone();
+    let round = tokio::task::spawn_blocking(move || {
+        let queues = crate::app_queue::queues();
+        crate::app_retention::reaping::reap(&store, &layout, queues, crate::spaces::now(), true)
+    });
+    let reaped = round
+        .await
+        .map_err(|e| OrchestratorError::Core(format!("the reaper stopped: {e}")))??;
+    json_ok(serde_json::json!({
+        "reaped": reaped.deleted.len(), "spaceIds": reaped.deleted,
+        "emptied": reaped.emptied.len(), "emptiedSpaceIds": reaped.emptied,
+    }))
 }
 
 fn quota_json(app_id: &str, q: crate::app_quota::AppQuota) -> serde_json::Value {

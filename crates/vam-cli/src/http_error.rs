@@ -25,6 +25,9 @@ pub fn explain(method: &str, path: &str, status: u16, body: &str) -> String {
     if let Some(text) = explain_denials(&parsed) {
         return strip_http_status(&text);
     }
+    if let Some(text) = explain_space_with_data(path, body) {
+        return text;
+    }
     let wrong = if parsed.message.is_empty() {
         "the request was rejected".to_string()
     } else {
@@ -38,6 +41,55 @@ pub fn explain(method: &str, path: &str, status: u16, body: &str) -> String {
         line("Fix", &fix),
     );
     strip_http_status(&text)
+}
+
+/// `vam apps spaces delete` of a Space that has apps with data: the two commands to choose from, or
+/// which apps are gone and which one could not be deleted.
+fn explain_space_with_data(path: &str, body: &str) -> Option<String> {
+    let body: Value = serde_json::from_str(body.trim()).ok()?;
+    let get = |key: &str| body.get(key).and_then(Value::as_str).unwrap_or("");
+    let path = path.split('?').next().unwrap_or(path);
+    let (app, space) = path.strip_prefix("/v1/apps/")?.split_once("/spaces/")?;
+    let (app, space) = (word_or(app, "<APP_ID>"), word_or(space, "<SPACE_ID>"));
+    let command =
+        |choice: &str| format!("vam apps spaces delete {app} {space} --app-data {choice}");
+    let mut lines = vec![line("Wrong", get("message"))];
+    let gone: Vec<&str> = body
+        .get("deletedPageIds")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(|id| word_or(id, "<PAGE_ID>"))
+        .collect();
+    let failed = get("failedPageId");
+    let gone_text = match gone.is_empty() {
+        true => "none".to_string(),
+        false => gone.join(", "),
+    };
+    match get("errorCode") {
+        "app_data_choice_needed" => {
+            lines.push(format!("Keep the apps and their data: {}", command("keep")));
+            lines.push(format!("Delete them too: {}", command("delete")));
+        }
+        "app_data_delete_begun" => {
+            lines.push(format!("Apps already deleted: {gone_text}"));
+            lines.push(format!("Finish it: {}", command("delete")));
+        }
+        "app_data_unavailable" | "app_data_not_saved" => {
+            if body.get("deletedPageIds").is_some() {
+                lines.push(format!("Apps already deleted: {gone_text}"));
+            }
+            if !failed.is_empty() {
+                lines.push(format!("Failed at app: {}", word_or(failed, "<PAGE_ID>")));
+            }
+            if !get("reason").is_empty() {
+                lines.push(format!("Reason: {}", word_or(get("reason"), "unknown")));
+            }
+        }
+        _ => return None,
+    }
+    Some(lines.join("\n"))
 }
 
 fn line(label: &str, text: &str) -> String {

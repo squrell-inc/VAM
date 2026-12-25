@@ -36,7 +36,7 @@ use vam_storage::app_data_state::{read_session_data, HeldSet, SessionData};
 use crate::api::rate_limit::PerUserLimiter;
 use crate::app_manifest::{self, AppManifest};
 use crate::app_queue::{queues, Busy, Turn};
-use crate::data_sets::pressing::PressBlock;
+use crate::data_sets::pressing::{PressBlock, DELETING};
 use crate::driver::{self, AppHandlerCallError};
 use crate::error::OrchestratorError;
 use crate::manager::SessionManager;
@@ -317,11 +317,6 @@ async fn gate(job: &CallJob, call_id: &str) -> Result<CallContext, Reply> {
         }
         Err(_) => return Err(storage_unavailable()),
     };
-    let agent_urn = space
-        .agent_urn
-        .clone()
-        .filter(|u| !u.is_empty())
-        .or_else(|| Some(page.agent_urn.clone()).filter(|u| !u.is_empty()));
     let not_runnable = || {
         Reply::error(
             403,
@@ -330,6 +325,21 @@ async fn gate(job: &CallJob, call_id: &str) -> Result<CallContext, Reply> {
             "you can no longer run this Space's agent",
         )
     };
+    match (
+        job.store.space_is_going(&page.space_id),
+        job.store
+            .space_is_retired(&page.space_id, crate::spaces::now()),
+    ) {
+        (Ok(false), Ok(false)) => {}
+        (Ok(true), _) => return Err(data_blocked(PressBlock::Unavailable(DELETING))),
+        (Ok(false), Ok(true)) => return Err(not_runnable()),
+        _ => return Err(storage_unavailable()),
+    }
+    let agent_urn = space
+        .agent_urn
+        .clone()
+        .filter(|u| !u.is_empty())
+        .or_else(|| Some(page.agent_urn.clone()).filter(|u| !u.is_empty()));
     let Some(agent_urn) = agent_urn else {
         return Err(not_runnable());
     };
@@ -551,6 +561,13 @@ async fn data_before_a_start(
     layout: &vam_storage::Drive9Layout,
     ctx: &CallContext,
 ) -> Result<(), Reply> {
+    // The removal of its workspace may have failed while this call waited (DS-R444).
+    if store
+        .space_is_going(&ctx.space_id)
+        .map_err(|_| storage_unavailable())?
+    {
+        return Err(data_blocked(PressBlock::Unavailable(DELETING)));
+    }
     if data_folder(ctx).is_none() {
         return Ok(());
     }
@@ -2047,5 +2064,82 @@ mod tests {
             .live_session_on_workspace(SPACE)
             .unwrap()
             .is_none());
+    }
+
+    /// Its apps stay for looking after 30 days, and no press runs there (DS-R439). The same for a
+    /// workspace that is being removed (DS-R444).
+    #[tokio::test]
+    async fn a_press_after_the_agent_was_switched_off_is_refused() {
+        let (node, page) = Node::with_bills(&[("a", b"one")]);
+        let (manager, _stopped) = SessionManager::new(
+            node.store.clone(),
+            Arc::new(vam_core::CidAllocator::default()),
+            Arc::new(|_, _| Box::new(vam_core::MockVmm::new())),
+        );
+        let role = crate::users::UserRole::Publisher;
+        let store = &node.store;
+        store.create_user_with_role("alice", "alice", role).unwrap();
+        let agent = "urn:vam:agent:local.vam.dev/acme/none";
+        let app = store
+            .create_shared_app_once("alice", "k", "n", agent, "1.0.0")
+            .unwrap()
+            .app_id;
+        let (space, _) = store
+            .get_or_create_app_space("alice", &app, "c", "l", true)
+            .unwrap();
+        let mut row = store.get_page_any_owner(&page).unwrap().unwrap();
+        row.space_id = space.space_id.clone();
+        let job = CallJob {
+            store: node.store.clone(),
+            manager,
+            page: row,
+            caller: "alice".into(),
+            key: None,
+            action: "add".into(),
+            input: json!({}),
+        };
+        let answer = async || {
+            let reply = gate(&job, "pc_1").await.err().unwrap();
+            let words = ["errorCode", "reason", "message"].map(|k| reply.body[k].to_string());
+            (reply.http_status, words.join(" "))
+        };
+        let off = |days: i64| {
+            let conn = store.connection.lock().unwrap();
+            let at = crate::spaces::now() - days * 24 * 3600;
+            conn.execute("UPDATE apps SET deactivated_at = ?1", [at])
+                .unwrap();
+        };
+        // Until then the press goes on to the agent itself, which this node doesn't have.
+        let as_before = answer().await;
+        off(29);
+        assert_eq!(answer().await, as_before);
+        off(30);
+        let off_for_good = answer().await;
+        assert_eq!(off_for_good.0, 403);
+        assert!(
+            off_for_good.1.contains("agent_not_runnable"),
+            "{off_for_good:?}"
+        );
+        assert!(!store.space_is_retired(&space.space_id, 0).unwrap());
+
+        off(0);
+        let mark = |id: &str| {
+            let conn = store.connection.lock().unwrap();
+            conn.execute(
+                "INSERT INTO data_removals (space_id, owner_user_id, kind, state, who, created_at)
+                 VALUES (?1, 'alice', 'workspace', 'started', 'alice', 1)",
+                [id],
+            )
+            .unwrap();
+        };
+        mark(&space.space_id);
+        let closed = answer().await;
+        assert_eq!(closed.0, 503);
+        assert!(closed.1.contains("app_data_unavailable"), "{closed:?}");
+        assert!(closed.1.contains("deleting"), "{closed:?}");
+        // The same for a press that had waited for its turn, also of an app without data.
+        mark(SPACE);
+        let call = call_of(&page, "bills", None);
+        assert_eq!(refused(before(&node, &call).await), unavailable("deleting"));
     }
 }

@@ -38,6 +38,11 @@ impl Node {
         Self::of(Lab::open(Root::At(root.to_path_buf())))
     }
 
+    /// The node in this folder.
+    pub fn of_root(root: Root) -> Self {
+        Self::of(Lab::open(root))
+    }
+
     fn of(lab: Lab) -> Self {
         let root = lab.root.path().join("drive9");
         let wm = vam_storage::open_workspace_manager_with(&root, Drive9Backend::Directory).unwrap();
