@@ -3,7 +3,7 @@
 ```yaml
 status: active
 slug: data-sets
-current_phase: DS4
+current_phase: DS7
 design_docs:
   - design/data-sets.md
 ```
@@ -23,7 +23,7 @@ deleted is gone. Branch `feat/data-sets`; one release PR to `main` when DS1 to D
 | DS4 | Clean-up | `spec/features/data-sets/4-cleanup.md` | verified, on the lane; what needs a real machine waits for the release PR |
 | DS5 | Squrell App: history in the app | `spec/features/data-sets/5-history-in-the-app.md` (Squrell-App) | on the App lane (#135), verified against a made-up node |
 | DS6 | Sending copies | `spec/features/data-sets/6-copies-elsewhere.md` | verified, on the lane against a stand-in storage; a real bucket waits for the release |
-| DS7 | Bringing back | `spec/features/data-sets/7-bringing-back.md` | built, spec review and test runs under way |
+| DS7 | Bringing back | `spec/features/data-sets/7-bringing-back.md` | verified, on the lane against a stand-in storage; a real bucket and an empty VM machine wait for the release |
 | DS8 | Squrell App: the Copies card | `spec/features/data-sets/8-copies-card.md` (Squrell-App) | on the App lane (#137), verified against a made-up node |
 
 ## DS1 breakdown
@@ -216,3 +216,4 @@ From DS1:
 | 2026-12-25 | DS3: list, look, go back, delete | 3,700 orchestrator and 328 storage tests, the API tests, more than 3,000 kills over five change flows, 9 new and 73 older process scenarios green; the kill tests found 2 faults and two spec reviews 6, all fixed; one microVM scenario pending; no microVM, power cut or macOS; no CI run |
 | 2026-12-25 | Fix: a press while a run waits for an approval was lost on a stop | 1 new process scenario, red first with `lease run_id is required`; 492 machine and 3,700 orchestrator unit tests and 160 process scenarios green; `caps_a_version_over_forty...` hits its 2 s limit on this cloud machine, with and without the fix; one independent review, two faults fixed. Known: a press in the moment after the agent's last answer says "not saved", then stays with the run as its author; no microVM; no CI run |
 | 2026-12-25 | DS6: copies of app data elsewhere | 3,918 orchestrator unit tests before the last fixes and all copies tests after them, 200 random kills of the sender and one at every step, 10 new and 169 older process scenarios green; the kill test found 1 fault and two spec reviews 25, one of which could end vamd, all fixed but one listed above; no real S3 or R2, power cut, macOS or real network; no CI run |
+| 2026-12-25 | DS7: bringing back | 3,996 orchestrator unit tests, 11 with the real vamd and a terminal, 1,344 storage, CLI and e2e tests, a restore killed at every step and 100 times at random, 9 new and 21 older app data scenarios green; the tests found 4 faults, a spec review 10 and a second look 4, all fixed; no real storage, microVM, power cut or macOS; the API tests and the other scenarios weren't run; no CI run |
