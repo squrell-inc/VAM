@@ -180,7 +180,7 @@ Rules: ids, files and fixtures hold no plan numbers. Build waves only remove `pe
 |---|---|---|---|---|---|---|---|---|---|
 | W0 | LS-1.0 | none (seven pending, red for the right reason) | VAM | Sonnet low | 75 min | none | A; B with the seven; C with `-p vam-inference -p vam-e2e` | [x] | #521 |
 | W1 | LS-1.1 to 1.4 | none (unit tests) | VAM | Sonnet **high**: secret boundary, exact equality under any cut | 120 min | W0 | A; B with the four guards; C with `-p vam-security -p vam-orchestrator` | [x] | #529 |
-| W2 | LS-1.5 to 1.8 | all seven | VAM | Sonnet **high**: decides whose text may be sent; ordering and concurrency | 120 min | W1 | A; B with the seven and the four guards; C with `-p vam-inference -p vam-orchestrator`; D | [x] | #PRN |
+| W2 | LS-1.5 to 1.8 | all seven | VAM | Sonnet **high**: decides whose text may be sent; ordering and concurrency | 120 min | W1 | A; B with the seven and the four guards; C with `-p vam-inference -p vam-orchestrator`; D | [x] | #545 |
 
 - **A** `cargo run -p vam-e2e -- check`
 - **B** `scripts/ci/local.sh --fast --base origin/feat/live-stream --scenarios <list, comma separated>`. W1 edits `vam-security`, so there
@@ -285,4 +285,4 @@ waits for its own masking with no time limit (the model path has 2 s).
 - 2026-12-24: W1 merged (#529): unit tests only, 0 scenarios moved. The review found one gap in the JSON gate (a stray `{"` hid the calls after it from the gate); fixed with a JSON reader that starts over at the first impossible character.
 - 2026-12-25: LS-1.5 to 1.8 built on `claude/ls1-w2`: the seven scenarios are active and green three times in a row. Open
   streams mask new text before each look; the end of a reply masks the rest (at most 2 s). Not yet reviewed or merged.
-- 2026-12-25: W2 merged (#PRN): 7 scenarios green, 4 guards green, 0 fix cycles. Phase LS1 verified. Next: LS2 (web app).
+- 2026-12-25: W2 merged (#545): 7 scenarios green, 4 guards green, 0 fix cycles. Phase LS1 verified. Next: LS2 (web app).
