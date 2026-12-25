@@ -135,3 +135,4 @@ From DS1:
 |---|---|---|
 | 2026-12-24 | DS1 W1: history file built | 61 unit tests, the kill test (220 kills) and a test with several processes green; spec review found 4 faults, all fixed; no scenarios; no CI run |
 | 2026-12-25 | DS2 W1 to W3: app data moves in | 3,639 orchestrator, 306 storage and 146 API tests, 207 kills of a move and 1,200 of presses and ends, 10 new and 19 older process scenarios green; two spec reviews, all found faults fixed; no microVM, power cut, macOS or real upgrade; no CI run |
+| 2026-12-25 | DS3: list, look, go back, delete | 3,700 orchestrator and 329 storage tests, the API tests, more than 3,000 kills over five change flows, 9 new and 73 older process scenarios green; the kill tests found 2 faults and two spec reviews 6, all fixed; one microVM scenario pending; no microVM, power cut or macOS; no CI run |

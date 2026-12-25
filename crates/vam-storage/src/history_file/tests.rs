@@ -2666,6 +2666,21 @@ fn marks_left(lab: &Lab) -> BTreeSet<Vec<u8>> {
     marks(&raw_bytes(lab))
 }
 
+/// A kill can leave a journal that SQLite had only begun: it is not played back, and nothing but
+/// the next write takes it away.
+#[test]
+fn emptying_again_takes_a_begun_journal_away() {
+    let lab = Lab::with(&[files(&[])]);
+    lab.store.clear(ID, &by("owner", T0 + 1), WAIT).unwrap();
+    let mut begun = vec![0; 512];
+    begun.extend(b"MARK of a page that was going to change");
+    fs::write(lab.path().with_extension("db-journal"), begun).unwrap();
+    let done = lab.store.clear(ID, &by("owner", T0 + 2), WAIT).unwrap();
+    assert!(done.unchanged);
+    assert_eq!(lab.names(), ["set-1.db"]);
+    assert_eq!(lab.open().versions().unwrap().len(), 1);
+}
+
 #[test]
 fn emptying_leaves_no_byte_and_the_next_number() {
     for seed in 1..=6 {
