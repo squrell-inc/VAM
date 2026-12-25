@@ -12,8 +12,10 @@
 //! 2. **Nothing damaged is passed on.** Each block and each version has a checksum. A
 //!    rebuild gives the exact files or an error, never a partial folder, and a damaged
 //!    history is neither saved over nor thinned.
-//! 3. **Removed means gone.** Thinning wipes removed bytes and names and shrinks the file in the
-//!    same transaction. The journal mode is not WAL because a WAL file would keep them.
+//! 3. **Removed means gone.** Thinning and emptying wipe removed bytes and names and shrink the
+//!    file in the same transaction. The journal mode is not WAL because a WAL file would keep them.
+//! 4. **A number is never used twice.** Emptying a history adds an empty version with the next
+//!    number, so a machine that slept with deleted data can't be taken for one with the newest.
 //!
 //! **Never open a history file except through SQLite.** Closing any other handle on it drops
 //! the locks SQLite holds for this process. `stat`, `chmod` and syncing the folder are safe.
@@ -21,8 +23,10 @@
 //! Errors name the data set id, version, step, limit and system error code only, never a byte,
 //! a file name or a path from the app's data.
 //!
-//! Spec: `spec/features/data-sets/1-history-file.md`.
+//! Spec: `spec/features/data-sets/1-history-file.md`, and `3-history-and-going-back.md` for going
+//! back and emptying.
 
+mod clear;
 mod disk;
 mod error;
 mod input;
@@ -50,6 +54,7 @@ use crate::manifest::{DataLimits, DataUsage};
 use disk::{Step, Unfinished};
 use error::{At, Kind};
 
+pub use clear::Cleared;
 pub use error::{HistoryError, HistoryErrorKind};
 pub use input::{DataInput, LeftOut};
 pub use thin::{kept_versions, ThinReport};
@@ -321,6 +326,13 @@ impl Patience {
     }
 }
 
+/// What a new history file does about one that has its name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Name {
+    Free,
+    Replace,
+}
+
 /// The folder of history files on this node.
 #[derive(Debug, Clone)]
 pub struct HistoryStore {
@@ -355,17 +367,38 @@ impl HistoryStore {
         wait: Duration,
     ) -> Result<SaveReport, Kind> {
         check_id(id)?;
+        let patience = Patience::new(wait);
+        let (left_out, read) = self.make_file(id, &patience, Name::Free, |conn| {
+            write_first_version(conn, input, limits, facts)
+        })?;
+        Ok(SaveReport {
+            outcome: SaveOutcome::Added(1),
+            left_out,
+            read,
+        })
+    }
+
+    /// Writes a new history in a work folder and gives it its name when it is whole and on disk.
+    fn make_file<T>(
+        &self,
+        id: &str,
+        patience: &Arc<Patience>,
+        name: Name,
+        write: impl FnOnce(&mut Connection) -> Result<T, Kind>,
+    ) -> Result<T, Kind> {
         let dir = self.layout.data_sets_dir();
         let path = self.layout.data_set_path(id);
-        let patience = Patience::new(wait);
         disk::make_private_dir(&dir)?;
         // The new file grows in a locked folder of its own and gets its name only when whole.
-        let unfinished = disk::begin_create(&dir, id, &path, &patience)?;
+        let unfinished = disk::begin_create(&dir, id, patience)?;
+        if name == Name::Free && std::fs::symlink_metadata(&path).is_ok() {
+            return Err(Kind::AlreadyExists);
+        }
         let new = unfinished.path().join("history.db");
         disk::make_private_file(&new)?;
-        let (left_out, read) = {
-            let mut conn = connect(&new, &patience)?;
-            let result = write_first_version(&mut conn, input, limits, facts);
+        let written = {
+            let mut conn = connect(&new, patience)?;
+            let result = write(&mut conn);
             let result = result.map_err(|kind| error::refine(&conn, kind));
             conn.close()
                 .map_err(|(_, e)| e)
@@ -376,6 +409,15 @@ impl HistoryStore {
         if let Some(parent) = dir.parent() {
             disk::sync(parent, Step::SyncParent)?;
         }
+        if name == Name::Replace {
+            // SQLite would play a journal that is left into the new file.
+            disk::remove_journals(&path)?;
+            disk::sync(&dir, Step::SyncFolder)?;
+            std::fs::rename(&new, &path).map_err(|e| Kind::io("rename", &e))?;
+            drop(unfinished);
+            disk::sync(&dir, Step::SyncFolder)?;
+            return Ok(written);
+        }
         disk::rename_new(&new, &path, Kind::AlreadyExists)?;
         // Removes the empty work folder. A kill before this leaves it to the next create.
         drop(unfinished);
@@ -384,11 +426,7 @@ impl HistoryStore {
             let _ = std::fs::remove_file(&path);
             return Err(kind);
         }
-        Ok(SaveReport {
-            outcome: SaveOutcome::Added(1),
-            left_out,
-            read,
-        })
+        Ok(written)
     }
 
     /// Whether something has the name of this history file, sound or not.
@@ -493,6 +531,35 @@ fn safe_settings(conn: &Connection) -> Result<(), Kind> {
     Ok(())
 }
 
+/// SQLite cuts a file that got smaller only after the commit, and doesn't force that to disk. A
+/// process killed in between leaves the removed bytes behind the end of the database. This takes
+/// them away: `now` for a cut that was just made, which the next commit forces to disk.
+fn cut_tail(conn: &mut Connection, path: &Path, now: bool) -> Result<(), Kind> {
+    const STEP: &str = "cut the file";
+    let mut more = now;
+    for _ in 0..3 {
+        let used = pragma(conn, "page_count")? as u64 * PAGE_BYTES as u64;
+        let len = std::fs::metadata(path)
+            .map_err(|e| Kind::io(STEP, &e))?
+            .len();
+        if !more && len <= used {
+            return Ok(());
+        }
+        // A commit cuts the file only when it frees a page.
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .at(STEP)?;
+        tx.execute_batch("CREATE TABLE tail(x); DROP TABLE tail;")
+            .at(STEP)?;
+        tx.commit().at(STEP)?;
+        more = false;
+    }
+    Err(Kind::Io {
+        step: STEP,
+        code: None,
+    })
+}
+
 fn pragma(conn: &Connection, name: &str) -> Result<i64, Kind> {
     conn.query_row(&format!("PRAGMA {name}"), [], |r| r.get(0))
         .at("read the header")
@@ -530,6 +597,17 @@ fn write_first_version(
     limits: &DataLimits,
     facts: &VersionFacts,
 ) -> Result<(LeftOut, DataUsage), Kind> {
+    begin_file(conn, |tx| {
+        let (_, left_out, read) = add_version(tx, 1, &Content::new(), input, limits, facts)?;
+        Ok((left_out, read))
+    })
+}
+
+/// Sets a new file up and writes its first version, in one transaction.
+fn begin_file<T>(
+    conn: &mut Connection,
+    first: impl FnOnce(&Transaction<'_>) -> Result<T, Kind>,
+) -> Result<T, Kind> {
     const STEP: &str = "make the history";
     conn.execute_batch(&format!(
         "PRAGMA page_size={PAGE_BYTES}; PRAGMA auto_vacuum=FULL;"
@@ -543,9 +621,9 @@ fn write_first_version(
         "PRAGMA application_id={APPLICATION_ID}; PRAGMA user_version={FORMAT}; {SCHEMA}"
     ))
     .at(STEP)?;
-    let (_, left_out, read) = add_version(&tx, 1, &Content::new(), input, limits, facts)?;
+    let written = first(&tx)?;
     tx.commit().at(STEP)?;
-    Ok((left_out, read))
+    Ok(written)
 }
 
 /// Reads the input into version `number`, storing what differs from `base`. Answers whether
@@ -667,6 +745,16 @@ fn put_version(tx: &Transaction<'_>, version: &Version, checksum: &Sha) -> Resul
     ])
     .at(STEP)?;
     Ok(())
+}
+
+/// Writes a version that has no files into a history that has none either.
+fn add_empty_version(tx: &Transaction<'_>, number: u64, facts: &VersionFacts) -> Result<(), Kind> {
+    let version = Version {
+        number,
+        facts: facts.clone(),
+        total_bytes: 0,
+    };
+    put_version(tx, &version, &VersionDigest::of(&version, &Content::new()))
 }
 
 /// Fills `buf` as far as the content goes, whatever piece sizes the reader hands out.
@@ -1022,6 +1110,7 @@ impl HistoryFile {
     pub fn thin(&mut self, now_ms: i64, max_bytes: u64) -> Result<ThinReport, HistoryError> {
         self.run(|h| {
             let removed = thin::thin(&mut h.conn, now_ms, max_bytes)?;
+            cut_tail(&mut h.conn, &h.path, !removed.is_empty())?;
             if removed.is_empty() {
                 disk::sync(&h.dir, Step::SyncFolder)?;
             }

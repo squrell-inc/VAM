@@ -39,8 +39,9 @@ pub use error::Drive9Error;
 pub use frames::{Drive9Client, Drive9Server};
 pub use gc::{collect_referenced_chunk_hashes, remove_workspace_tree, sweep_unreferenced_chunks};
 pub use history_file::{
-    kept_versions, Cause, DataInput, HistoryError, HistoryErrorKind, HistoryFile, HistoryStore,
-    LeftOut, SaveOutcome, SaveReport, SaveRules, ThinReport, Version, VersionFacts, VersionFile,
+    kept_versions, Cause, Cleared, DataInput, HistoryError, HistoryErrorKind, HistoryFile,
+    HistoryStore, LeftOut, SaveOutcome, SaveReport, SaveRules, ThinReport, Version, VersionFacts,
+    VersionFile,
 };
 pub use image_read::{
     valid_component, ImageEntry, ImageEntryKind, ImageLimits, ImageVisitor, MemoryReader,
