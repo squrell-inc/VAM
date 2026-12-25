@@ -253,7 +253,7 @@ pub(crate) fn found_in_words(row: &RestoreRow, name: &dyn Fn(&str) -> String) ->
 // ---- the note, and the last look ----------------------------------------------------------------
 
 /// How the old set differs from this machine, while VAM still works on that set. Apps that
-/// somebody deleted here since are left out.
+/// somebody deleted here since, or whose data, are left out.
 pub(crate) fn newer_in(conn: &Connection) -> rusqlite::Result<Option<Found>> {
     let Some(mut row) = restore_in(conn)? else {
         return Ok(None);
@@ -264,7 +264,7 @@ pub(crate) fn newer_in(conn: &Connection) -> rusqlite::Result<Option<Found>> {
         .any(|set| set.name == row.old_set && set.state == SetState::Replaced);
     let here = |page: &String| {
         let copy = super::records::copy_in(conn, &row.old_set, page)?;
-        Ok::<_, rusqlite::Error>(copy.is_some_and(|copy| !copy.app_deleted()))
+        Ok::<_, rusqlite::Error>(copy.is_some_and(|copy| !copy.app_deleted() && !copy.files_gone))
     };
     let found = &mut row.found;
     for pages in [&mut found.changed, &mut found.gone, &mut found.deleted] {

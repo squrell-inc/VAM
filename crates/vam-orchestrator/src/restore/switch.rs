@@ -323,6 +323,9 @@ impl Rows<'_> {
         let mut all: Vec<&Back> = self.plan.back().map(|(_, back)| back).collect();
         // What the newest list says of a workspace or a shared App counts.
         all.sort_by(|a, b| b.list.written_at.cmp(&a.list.written_at));
+        // Of an App also the lists of pages that don't come back.
+        let mut lists: Vec<&AppList> = self.plan.set.good_apps().collect();
+        lists.sort_by(|a, b| b.written_at.cmp(&a.written_at));
         let mut spaces = BTreeSet::new();
         let mut shared = BTreeSet::new();
         for list in all.iter().map(|back| &back.list) {
@@ -337,6 +340,12 @@ impl Rows<'_> {
             let Some(app) = &list.workspace.app else {
                 continue;
             };
+            let same = |other: &&AppList| {
+                let of = other.workspace.app.as_ref();
+                of.is_some_and(|of| of.app_id == app.app_id)
+            };
+            let newest = lists.iter().copied().find(same).unwrap_or(list);
+            let app = newest.workspace.app.as_ref().unwrap_or(app);
             if shared.insert(&app.app_id) {
                 self.tx.execute(
                     "INSERT INTO apps (app_id, owner_user_id, name, kind, agent_urn,
@@ -347,7 +356,7 @@ impl Rows<'_> {
                         app.owner_user_id,
                         app.name,
                         app.kind,
-                        list.agent.urn,
+                        newest.agent.urn,
                         app.retention.as_ref().map(ToString::to_string),
                         app.created_at,
                         app.deactivated_at,

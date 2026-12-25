@@ -198,13 +198,24 @@ impl Source<'_> {
         join(&self.folder, set)
     }
 
-    /// Opens every set that the key opens.
+    /// Opens every set that the key opens, for the first time.
     pub fn survey(&self) -> Result<Survey, Halt> {
         let prefix = inside(&self.folder);
         let folders = self.once(self.storage.folders(&prefix))?;
+        self.open_all(&prefix, &folders)
+    }
+
+    /// The same when much was read already: a request that fails is tried again (DS-R731).
+    pub fn survey_again(&self) -> Result<Survey, Halt> {
+        let prefix = inside(&self.folder);
+        let folders = self.ask(|| self.storage.folders(&prefix))?;
+        self.open_all(&prefix, &folders)
+    }
+
+    fn open_all(&self, prefix: &str, folders: &[String]) -> Result<Survey, Halt> {
         let names = folders
             .iter()
-            .filter_map(|path| path.strip_prefix(&prefix)?.strip_suffix('/'))
+            .filter_map(|path| path.strip_prefix(prefix)?.strip_suffix('/'))
             .filter(|name| valid_name(name));
         let mut survey = Survey::default();
         for name in names {

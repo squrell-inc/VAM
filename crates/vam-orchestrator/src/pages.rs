@@ -174,6 +174,11 @@ pub(crate) fn delete_page_rows(
         "DELETE FROM page_reads WHERE page_id = ?1",
         params![page_id],
     )?;
+    // What a restore brought back about its agent, with the people who may use it.
+    tx.execute(
+        "DELETE FROM restored_agents WHERE page_id = ?1",
+        params![page_id],
+    )?;
     // DB-R15: every pin of the page goes in the same transaction.
     crate::pins::delete_rows_of_page(tx, page_id)?;
     tx.execute("DELETE FROM pages WHERE page_id = ?1", params![page_id])?;

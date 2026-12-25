@@ -473,12 +473,16 @@ impl<'a> Command<'a> {
                 // Whatever came into the database meanwhile, only an empty machine is cleared.
                 let empty = self.machine.look_at_database();
                 let cleared = match empty.is_ok_and(|found| found.nothing()) {
-                    true => self.machine.clear().is_ok(),
-                    false => false,
+                    true => Some(self.machine.clear().is_ok()),
+                    false => None,
                 };
                 let text = match cleared {
-                    true => "This machine is empty again, and the copies are as they were.",
-                    false => "Run this again to clear up. Until then VAM doesn't start.",
+                    Some(true) => "This machine is empty again, and the copies are as they were.",
+                    Some(false) => "Run this again to clear up. Until then VAM doesn't start.",
+                    None => {
+                        "VAM's database can't be read or isn't empty any more, so nothing was \
+                         removed. Somebody has to look at it. Until then VAM doesn't start."
+                    }
                 };
                 return Err(Halt::new(halt.exit, format!("{} {text}", halt.text)));
             }
@@ -606,7 +610,7 @@ impl<'a> Command<'a> {
                 }
             },
         )?;
-        let survey = self.source(access).survey()?;
+        let survey = self.source(access).survey_again()?;
         // It passes the same checks as at first.
         let choice = choose(&survey, Some(&now.name), &self.build)?;
         self.show_question(access, &survey, &choice.set, &choice.reasons)?;

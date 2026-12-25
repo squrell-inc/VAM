@@ -314,7 +314,7 @@ fn a_late_look_names_what_went_and_a_delete_here_reaches_it() {
     let folder = format!("{}/", folder_path(&old, &bills));
     let left = || old.objects().keys().any(|key| key.starts_with(&folder));
     assert!(left());
-    new.delete(&bills, RemovalKind::App);
+    new.delete(&bills, RemovalKind::Data);
     new.delete(&trips, RemovalKind::App);
     for _ in 0..3 {
         new.round();
