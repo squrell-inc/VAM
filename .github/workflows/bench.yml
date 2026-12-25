@@ -453,10 +453,11 @@ jobs:
             [ -s "$c" ] || { echo "::error::the mock slice run wrote no case lines"; exit 1; }
             bad=$(jq -r 'select(.pass != true or .failureClass != "agent") | .case' "$c")
             [ -z "$bad" ] || { echo "::error::mock slice cases did not pass: $(tr '\n' ' ' <<<"$bad")"; exit 1; }
-            # BB-R70: the simple_python script repeats its call, the multi_turn_miss_param one asks the user.
-            bad=$(jq -r 'select((.category == "simple_python" and .passAllCalls != false)
+            # BB-R70: the simple_python script would repeat its call (the runner stops it first), the
+            # multi_turn_miss_param one asks the user.
+            bad=$(jq -r 'select((.category == "simple_python" and .ended != "firstStep")
               or (.category == "multi_turn_miss_param" and .questionsAsked != 1)) | .case' "$c")
-            [ -z "$bad" ] || { echo "::error::mock cases without their repeat or question: $(tr '\n' ' ' <<<"$bad")"; exit 1; }
+            [ -z "$bad" ] || { echo "::error::mock cases without their early stop or question: $(tr '\n' ' ' <<<"$bad")"; exit 1; }
             echo "mock slice: $(wc -l < "$c") case(s), all pass"
           fi
       - name: Upload results

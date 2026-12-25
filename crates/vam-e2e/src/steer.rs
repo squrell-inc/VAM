@@ -275,6 +275,45 @@ impl Engine {
         self.stop(&Stop::default())
     }
 
+    /// Watches the latest run until it ends or parks (`false`), or until `done(its thread's
+    /// messages, its events)` says so while it is still going (`true`). A thread that can't be
+    /// read yet is asked for again.
+    pub fn watch_last_run(
+        &mut self,
+        budget: std::time::Duration,
+        mut done: impl FnMut(&Value, &[Value]) -> bool,
+    ) -> Result<bool, Fail> {
+        let i = self.last_run()?;
+        let mut hit = false;
+        self.wait_for(budget, Some(i), |e| {
+            let r = &e.ctx.runs[i];
+            if is_terminal(&r.state) || r.state == "RUN_STATE_PAUSED" {
+                return Ok(Probe::Met);
+            }
+            if r.workspace_id.is_empty() || r.thread_id.is_empty() {
+                return Ok(Probe::Pending);
+            }
+            let path = format!(
+                "/v1/workspaces/{}/threads/{}/messages?view=all&limit=500",
+                seg(&r.workspace_id),
+                seg(&r.thread_id)
+            );
+            let key = e.run_key(i);
+            let read = e.api.get_as(key.as_deref(), &path).map_err(conn)?;
+            hit = read.ok() && done(&read.json(), &e.ctx.runs[i].events);
+            Ok(if hit { Probe::Met } else { Probe::Pending })
+        })
+        .map_err(|e| self.wait_fail(e, "the run is terminal or parked", Some(i)))?;
+        Ok(hit)
+    }
+
+    /// Whether the latest run has ended, read now.
+    pub fn last_run_ended(&mut self) -> Result<bool, Fail> {
+        let i = self.last_run()?;
+        self.refresh(i)?;
+        Ok(is_terminal(&self.ctx.runs[i].state))
+    }
+
     pub(super) fn answer(&mut self, a: &Answer) -> Result<(), Fail> {
         let i = self.last_run()?;
         let run_id = self.ctx.runs[i].run_id.clone();

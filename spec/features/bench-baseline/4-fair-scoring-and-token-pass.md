@@ -62,7 +62,7 @@ Proves: (Python tests: `test_bfcl_bridge.py` `test_repeat_after_first_step_passe
 `test_wrong_first_step_fails_after_a_right_retry`, `test_parallel_calls_in_one_step_pass`,
 `test_split_parallel_calls_fail`, `test_relevance_and_irrelevance_use_the_first_step`,
 `test_multi_turn_rule_unchanged`)
-Status: pending (changed 2026-12-25)
+Status: met
 
 **BB-R61** WHEN a single-turn case ends THE SYSTEM SHALL read the thread's messages (`view=all`, all
 pages), take the first assistant message with a bench tool call, and send that message's bench calls
@@ -86,16 +86,16 @@ Status: met
 `firstStepCalls` (the number of calls graded as the first step; null for multi-turn cases). There SHALL
 be one score: no all-calls score in lines or rows.
 Proves: (Rust unit test: `bench_slice.rs` `case_line_has_turn_and_first_step`)
-Status: pending (changed 2026-12-25)
+Status: met
 
 **BB-R73** WHEN the thread of a single-turn case shows its first step and the run has recorded that
 reply's usage THE SYSTEM SHALL stop the run through the existing stop route, and grade the case with
-`ended: firstStep`. Until then the bridge SHALL hold the answer to a single-turn bench call, at most 20
-seconds, so the model is not asked again. A run that ends or parks by itself first SHALL be graded as
+`ended: firstStep`. The bridge SHALL hold the answer to a single-turn bench call until 1.5 seconds after the
+runner sends the stop, at most 20 seconds in all, so the model is not asked again. A run that ends or parks by itself first SHALL be graded as
 before; a stop that fails on a run still going SHALL make the case a `bench` fault.
 Proves: (Python test: `test_single_turn_answer_is_held`; Rust unit test: `bench_slice.rs`
 `first_step_done_needs_the_reply_usage`; end to end: the BB-R70 mock run)
-Status: pending
+Status: met
 
 ### Faults and resuming
 
@@ -103,21 +103,21 @@ Status: pending
 the case got a model reply (no `inference.completed` event), however it ended, THE SYSTEM SHALL class
 the case `infra`. The bridge's own faults SHALL still come first.
 Proves: (Rust unit test: `bench_slice.rs` `failure_class_order`)
-Status: pending
+Status: met
 
 **BB-R75** WHEN a slice run is given `--resume <bench-cases.jsonl>` THE SYSTEM SHALL keep that file's
 `agent` cases, run every other case of the slice, and write one full set of lines and rows; the reported
 spend SHALL include the kept cases, the cap SHALL cover only the new ones, and the results SHALL say how
-many were kept (`resumed`).
+many were kept (`resumedCases`).
 Proves: (Rust unit test: `bench_slice.rs` `resume_keeps_finished_cases_only`; end to end: a local mock
 run resumed from part of its case lines)
-Status: pending
+Status: met
 
 **BB-R76** WHEN the resume file can't be read, is from another slice version or model, was scored by an
 older rule, names an unknown case or one case twice, or is the new run's own output, THE SYSTEM SHALL
 exit 2 before a node starts.
 Proves: (Rust unit test: `bench_slice.rs` `resume_keeps_finished_cases_only`)
-Status: pending
+Status: met
 
 ### Parked runs
 
@@ -207,14 +207,14 @@ and then ask through `ask_user` instead of replying; all 15 cases SHALL pass, wi
 `ended: firstStep` on the first (stopped before its repeat) and `questionsAsked: 1` on the second.
 Proves: (Python test: `test_mock_scripts_repeat_and_ask`; CI: one mock dispatch with `slices=bfcl` on
 the lane)
-Status: pending (the same 15 mock cases pass on a local process-mode node, 2026-12-24; the bench.yml dispatch waits for GitHub Actions)
+Status: pending (the same 15 mock cases pass on a local process-mode node, 2026-12-25; the bench.yml dispatch waits for GitHub Actions)
 
 **BB-R71** WHEN a slice job prints `BENCH-META` THE SYSTEM SHALL add `key`; WHEN `bench-card` writes a
 card THE SYSTEM SHALL say `Single-turn cases are scored on the first step, as BFCL does`, and label spend `list price, covered by Token Pass`
 for a `token-pass` job. A log without `key` SHALL show `-`, and one without first-step scores SHALL be named as such.
 Proves: (Rust unit tests: `bench_card.rs` `first_step_is_said`, `token_pass_spend_label`,
 `old_log_shows_dash`; the golden file, updated)
-Status: pending (changed 2026-12-25)
+Status: met
 
 ## Notes for the build
 
@@ -270,3 +270,4 @@ Status: pending (changed 2026-12-25)
 | 2026-12-25 | BB-R32 (BB2), BB-R74 | B | Roshan, 2026-12-25 ("you asked for approving 3 fixes, I would say yes") | - | A refused key, and a case that never got a model reply, are technical faults, not the model's misses. |
 | 2026-12-25 | BB-R60, BB-R61, BB-R63, BB-R70, BB-R71, BB-R73 | B | Roshan, 2026-12-25, same message | - | A one-turn case ends after the model's first step. The all-calls score goes away. Relevance and irrelevance also read the first step, since a refused call never reaches the bridge. |
 | 2026-12-25 | BB-R75, BB-R76 | B | Roshan, 2026-12-25, same message | - | A stopped run can continue. Was out of scope; from `bench.yml` it still is. |
+| 2026-12-25 | BB-R73 | A | build | - | A stop kills the guest first, then waits up to 10 seconds for a call left open, so the bridge lets the held answer go 1.5 seconds after the stop is sent. Seen on a local process-mode node only, not yet in a microVM. |

@@ -147,9 +147,10 @@ pub fn resume_lines(
                 l["model"]
             ));
         }
-        if !l["passAllCalls"].is_boolean() {
+        // Lines from before the one score (BB-R63) have an all-calls score, or no first step.
+        if l.get("firstStepCalls").is_none() || l.get("passAllCalls").is_some() {
             return Err(format!(
-                "--resume {at} line {n}: the case was scored the old way (no passAllCalls)"
+                "--resume {at} line {n}: the case was scored by an older rule"
             ));
         }
         if !seen.insert(id.to_string()) {
@@ -195,7 +196,9 @@ pub fn turn_text(t: &str) -> &str {
     }
 }
 
-/// One step of a case's scenario: `when.0` connects, then each turn has a refresh and a chat.
+/// One step of a case's scenario: `when.0` connects, then each turn has a refresh and a chat. A
+/// single-turn case has one step more, the refresh of a turn it does not have: the driver watches
+/// the run there and never sends it (BB-R73).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum CaseStep {
     Connect,
@@ -225,10 +228,12 @@ pub fn case_plan(turns: &[String], changed: &[bool]) -> Vec<(CaseStep, Option<St
 }
 
 /// The scenario of one case: connect the bench connection, then per turn a refresh and a chat
-/// in one thread. The driver skips a refresh when the turn's tool list did not change.
+/// in one thread. The driver skips a refresh when the turn's tool list did not change. A
+/// `single` case's chat does not wait for its run, and one refresh more follows it.
 pub fn case_scenario(
     case_id: &str,
     turns: &[String],
+    single: bool,
     step_budget: Duration,
 ) -> Result<Scenario, String> {
     let ident = IDENTITY;
@@ -236,11 +241,12 @@ pub fn case_scenario(
         "as": ident, "credential": "key", "method": "put", "path": "/v1/mcp/connections",
         "status": 200, "body": { "connectionId": CONNECTION_ID, "url": BENCH_URL } } })];
     let budget = format!("{}s", step_budget.as_secs().max(1));
+    let refresh = json!({ "identity-request": {
+        "as": ident, "credential": "key", "method": "post",
+        "path": format!("/v1/mcp/connections/{CONNECTION_ID}/refresh"),
+        "status": 200, "body": { "approveDrift": true } } });
     for (n, t) in turns.iter().enumerate() {
-        when.push(json!({ "identity-request": {
-            "as": ident, "credential": "key", "method": "post",
-            "path": format!("/v1/mcp/connections/{CONNECTION_ID}/refresh"),
-            "status": 200, "body": { "approveDrift": true } } }));
+        when.push(refresh.clone());
         let text = format!(
             "{}t{n} {}",
             vam_inference::mock_script::STEP_MARKER,
@@ -249,8 +255,11 @@ pub fn case_scenario(
         let thread = if n == 0 { "new" } else { "continue" };
         when.push(
             json!({ "chat": { "text": text, "agent": AGENT_PIECE, "as": ident,
-            "thread": thread, "budget": budget } }),
+            "thread": thread, "budget": budget, "wait": !single } }),
         );
+    }
+    if single {
+        when.push(refresh);
     }
     let v = json!({
         "id": format!("bfcl-{case_id}"),
@@ -294,7 +303,7 @@ pub fn refusal_exit(vamd_log: &str) -> Option<(Vec<String>, i32)> {
 pub struct CaseEnd {
     /// The bridge answered 5xx, was unreachable, a refresh failed, or its self-check failed.
     pub bench_fault: bool,
-    /// A run failed with a provider or gateway error (HTTP 402, 429 or 5xx).
+    /// A run failed with a provider or gateway error (HTTP 401, 402, 403, 429 or 5xx).
     pub provider_error: bool,
     /// Some run of the case had a model reply (`inference.completed`).
     pub replied: bool,
@@ -303,6 +312,8 @@ pub struct CaseEnd {
     pub vamd_down: bool,
     /// The case ended on a run parked for approval.
     pub parked: bool,
+    /// The runner stopped a single-turn case after its first step (BB-R73).
+    pub first_step: bool,
 }
 
 /// `(failureClass, timedOut, ended)`.
@@ -311,13 +322,16 @@ pub fn failure_class(e: &CaseEnd) -> (&'static str, bool, &'static str) {
         "parked"
     } else if e.timed_out {
         "timedOut"
+    } else if e.first_step {
+        "firstStep"
     } else {
         "done"
     };
     if e.bench_fault {
         return ("bench", e.timed_out, ended);
     }
-    if e.provider_error || e.vamd_down || (e.timed_out && !e.replied) {
+    // A case no model ever answered says nothing about the model (BB-R74).
+    if e.provider_error || e.vamd_down || !e.replied {
         return ("infra", e.timed_out, ended);
     }
     ("agent", e.timed_out, ended)
@@ -448,37 +462,71 @@ pub fn last_reply(thread: Option<&Value>) -> String {
 /// model's own text. A call vamd refused is in the message too. Empty when no message has a bench
 /// call; `Err` when the thread could not be read.
 pub fn first_step(thread: Option<&Value>) -> Result<Vec<Value>, String> {
-    let records = thread
-        .and_then(|t| t["records"].as_array())
+    let thread = thread
+        .filter(|t| t["records"].is_array())
         .ok_or("the thread's messages could not be read")?;
-    let prefix = format!("{CONNECTION_ID}__");
-    Ok(records
-        .iter()
-        .filter(|r| r["kind"].as_str() == Some("message"))
-        .filter(|r| r["lane"].as_str().is_none_or(|l| l == "main"))
-        .filter(|r| r["message"]["role"].as_str() == Some("assistant"))
-        .map(|r| {
-            r["message"]["parts"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|p| p["type"].as_str() == Some("tool_use"))
-                .filter_map(|p| {
-                    let name = p["name"].as_str()?.strip_prefix(&prefix)?;
-                    Some(json!({ "name": name, "arguments": p["arguments"] }))
-                })
-                .collect::<Vec<Value>>()
-        })
+    Ok(main_replies(thread)
+        .map(bench_calls)
         .find(|calls| !calls.is_empty())
         .unwrap_or_default())
 }
 
+/// The model's messages of a thread's main lane, in order.
+fn main_replies(thread: &Value) -> impl Iterator<Item = &Value> {
+    thread["records"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| r["kind"].as_str() == Some("message"))
+        .filter(|r| r["lane"].as_str().is_none_or(|l| l == "main"))
+        .filter(|r| r["message"]["role"].as_str() == Some("assistant"))
+}
+
+/// The bench calls of one message, as `first_step` gives them.
+fn bench_calls(record: &Value) -> Vec<Value> {
+    let prefix = format!("{CONNECTION_ID}__");
+    record["message"]["parts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|p| p["type"].as_str() == Some("tool_use"))
+        .filter_map(|p| {
+            let name = p["name"].as_str()?.strip_prefix(&prefix)?;
+            Some(json!({ "name": name, "arguments": p["arguments"] }))
+        })
+        .collect()
+}
+
+/// The first step is in the thread and the run has recorded the usage of every reply up to it, so
+/// stopping the run loses neither (BB-R73).
+pub fn first_step_done(thread: &Value, events: &[Value]) -> bool {
+    let Ok(calls) = first_step(Some(thread)) else {
+        return false;
+    };
+    if calls.is_empty() {
+        return false;
+    }
+    let mut replies = 0;
+    for r in main_replies(thread) {
+        replies += 1;
+        if !bench_calls(r).is_empty() {
+            break;
+        }
+    }
+    let used = events.iter().filter(|e| event_is(e, "inference.completed"));
+    used.count() >= replies
+}
+
 /// The bridge recorded calls but the thread shows no first step: a bench fault (BB-R61).
 pub fn first_step_missing(first: &[Value], grade: &Value) -> Option<String> {
-    let recorded = grade["calls"].as_array().map_or(0, Vec::len);
+    let recorded = grade["recordedCalls"].as_u64().unwrap_or(0);
     (first.is_empty() && recorded > 0)
         .then(|| format!("{recorded} recorded call(s), but no first step in the thread"))
 }
+
+/// How long after the stop is sent the bridge still holds a tool's answer: by then the guest is
+/// gone, and vamd waits only for the call it left open (BB-R73).
+const LET_GO_MS: u64 = 1500;
 
 const QUESTION: &str = "APPROVAL_KIND_QUESTION";
 
@@ -494,13 +542,19 @@ pub fn park_goes_on(parked_on: &[String]) -> bool {
 }
 
 /// A failed connect or refresh step is the bench's fault, never the model's, unless the case
-/// ended there because its run is parked for approval (BB-R65).
-pub fn step_is_bench_fault(position: &str, parked: bool) -> bool {
+/// ended there because its run is parked for approval (BB-R65). The last step of a single-turn
+/// case (a refresh past its `turns`) watches the run, so a failure there is the run's.
+pub fn step_is_bench_fault(position: &str, turns: usize, parked: bool) -> bool {
     let at = position
         .strip_prefix("when.")
         .and_then(|i| i.parse::<usize>().ok())
         .map(case_step);
-    !parked && matches!(at, Some(CaseStep::Connect | CaseStep::Refresh(_)))
+    !parked
+        && match at {
+            Some(CaseStep::Connect) => true,
+            Some(CaseStep::Refresh(n)) => n < turns,
+            _ => false,
+        }
 }
 
 /// The numbers of a case's runs; `usd` is at `bench/prices.json` for a model it lists (BB-R72).
@@ -541,7 +595,6 @@ pub fn case_line(f: &CaseFacts) -> Value {
         "category": f.category,
         "model": f.model,
         "pass": pass,
-        "passAllCalls": f.class == "agent" && b("passAllCalls"),
         "firstStepCalls": g["firstStepCalls"],
         "failureClass": f.class,
         "bfclError": if f.class == "agent" { g["bfclError"].clone() } else { Value::Null },
@@ -620,15 +673,10 @@ fn row(model: &str, category: &str, lines: &[&Value]) -> Value {
         json!(sum / n as f64)
     };
     let passes = count("pass");
-    let rate = |n: usize| match agent.len() {
+    let rate = match agent.len() {
         0 => Value::Null,
-        all => json!(n as f64 / all as f64),
+        all => json!(passes as f64 / all as f64),
     };
-    // Case lines from before BB4 have no all-calls score.
-    let all_calls = agent
-        .iter()
-        .all(|l| l["passAllCalls"].is_boolean())
-        .then(|| count("passAllCalls"));
     json!({
         "slice": SLICE_NAME,
         "category": category,
@@ -636,8 +684,7 @@ fn row(model: &str, category: &str, lines: &[&Value]) -> Value {
         "cases": n,
         "agentCases": agent.len(),
         "passes": passes,
-        "passRate": rate(passes),
-        "passRateAllCalls": all_calls.map_or(Value::Null, rate),
+        "passRate": rate,
         "benchFaults": class("bench"),
         "infraFaults": class("infra"),
         "firstCallRight": count("firstCallRight"),
@@ -886,14 +933,14 @@ fn free_port() -> Result<u16, String> {
 
 // ---- the run -----------------------------------------------------------------------------------
 
-/// A run failed with a provider or gateway status (402, 429 or 5xx).
+/// A run failed with a provider or gateway status (401, 402, 403, 429 or 5xx).
 pub fn is_provider_error(err: &str) -> bool {
-    let re = regex::Regex::new(r"\b(402|429|5\d\d)\b").expect("static regex");
+    let re = regex::Regex::new(r"\b(40[123]|429|5\d\d)\b").expect("static regex");
     re.is_match(err)
 }
 
 /// What a case's runs and scenario result say about its end.
-fn case_end(res: &ScenarioResult, bench_fault: bool, parked: bool) -> CaseEnd {
+fn case_end(res: &ScenarioResult, bench_fault: bool, parked: bool, first_step: bool) -> CaseEnd {
     let runs = &res.evidence.runs;
     let replied = runs
         .iter()
@@ -923,6 +970,7 @@ fn case_end(res: &ScenarioResult, bench_fault: bool, parked: bool) -> CaseEnd {
         timed_out: res.timed_out,
         vamd_down,
         parked: parked || runs.iter().any(|r| r.state == "RUN_STATE_PAUSED"),
+        first_step,
     }
 }
 
@@ -1221,7 +1269,8 @@ pub fn run_slice(o: RunOpts, so: SliceOpts) -> i32 {
                     .flatten()
                     .map(|t| t.as_str().unwrap_or_default().to_string())
                     .collect();
-                let sc = match case_scenario(&c.id, &turns, step_budget) {
+                let single = !c.category.starts_with("multi_turn");
+                let sc = match case_scenario(&c.id, &turns, single, step_budget) {
                     Ok(s) => s,
                     Err(e) => {
                         fail_line(&e);
@@ -1232,8 +1281,37 @@ pub fn run_slice(o: RunOpts, so: SliceOpts) -> i32 {
                 let mut bench_fault: Option<String> = None;
                 let mut parked = false;
                 let mut asked = 0;
+                let mut stopped_early = false;
                 let res = run_scenario_with(&mut engine, &sc, |e, i, _pos| match case_step(i) {
                     CaseStep::Connect | CaseStep::Refresh(0) => StepGate::Run,
+                    CaseStep::Refresh(_) if single => {
+                        match e.watch_last_run(step_budget, first_step_done) {
+                            Ok(hit) => stopped_early = hit,
+                            Err(f) => return StepGate::Fail(f),
+                        }
+                        if stopped_early {
+                            if let Err(err) =
+                                bridge.post("/control/let-go", &json!({ "afterMs": LET_GO_MS }))
+                            {
+                                return turn_fault(
+                                    "the bench bridge lets the answer go",
+                                    err.to_string(),
+                                    &mut bench_fault,
+                                );
+                            }
+                            if let Err(f) = e.stop_last_run() {
+                                // It may have ended by itself just before the stop.
+                                if !e.last_run_ended().unwrap_or(false) {
+                                    return turn_fault(
+                                        "the run stops after its first step",
+                                        f.observed,
+                                        &mut bench_fault,
+                                    );
+                                }
+                            }
+                        }
+                        StepGate::Skip
+                    }
                     CaseStep::Refresh(n) => {
                         if e.runs()
                             .last()
@@ -1279,7 +1357,7 @@ pub fn run_slice(o: RunOpts, so: SliceOpts) -> i32 {
                     CaseStep::Chat(_) => StepGate::Run,
                 });
                 if let crate::runner::Outcome::Failed { position, .. } = &res.outcome {
-                    if bench_fault.is_none() && step_is_bench_fault(position, parked) {
+                    if bench_fault.is_none() && step_is_bench_fault(position, turns.len(), parked) {
                         bench_fault = Some(format!("{} -> {}", res.expected, res.observed));
                     }
                 }
@@ -1290,14 +1368,15 @@ pub fn run_slice(o: RunOpts, so: SliceOpts) -> i32 {
                 facts.reply = last_reply(thread);
                 if bench_fault.is_none() {
                     // A provider or node fault stays one, though its thread may not be readable.
-                    let infra = failure_class(&case_end(&res, false, parked)).0 == "infra";
+                    let infra =
+                        failure_class(&case_end(&res, false, parked, stopped_early)).0 == "infra";
                     let mut body = json!({ "reply": facts.reply });
-                    let first = if c.category.starts_with("multi_turn") {
-                        Ok(None)
-                    } else {
+                    let first = if single {
                         first_step(thread)
                             .or_else(|e| if infra { Ok(Vec::new()) } else { Err(e) })
                             .map(Some)
+                    } else {
+                        Ok(None)
                     };
                     let graded = first.and_then(|first| {
                         if let Some(f) = &first {
@@ -1319,7 +1398,7 @@ pub fn run_slice(o: RunOpts, so: SliceOpts) -> i32 {
                 if let Some(f) = &bench_fault {
                     eprintln!("bfcl {}: bench fault: {}", c.id, cut(f, 400));
                 }
-                let end = case_end(&res, bench_fault.is_some(), parked);
+                let end = case_end(&res, bench_fault.is_some(), parked, stopped_early);
                 (facts.class, facts.timed_out, facts.ended) = failure_class(&end);
                 let all_events: Vec<&Value> = res
                     .evidence
@@ -1442,7 +1521,7 @@ mod tests {
             category: cat.into(),
             model: model.into(),
             grade: Some(
-                json!({ "pass": pass, "passAllCalls": pass, "firstStepCalls": 1, "bfclError": if pass { Value::Null } else { json!("value_error") },
+                json!({ "pass": pass, "firstStepCalls": 1, "bfclError": if pass { Value::Null } else { json!("value_error") },
                 "calls": [], "expected": [], "firstCallRight": pass, "wrongTool": !pass, "noCall": false,
                 "extraCalls": 1, "irrelevantCall": false }),
             ),
@@ -1526,13 +1605,17 @@ mod tests {
         );
         assert_eq!(plan[6].1.as_deref(), Some(MORE_FUNCTIONS_TEXT));
         // The scenario holds every refresh; the driver skips the unchanged ones by index.
-        let sc = case_scenario("multi_turn_miss_func_0", &turns, Duration::from_secs(180)).unwrap();
+        let budget = Duration::from_secs(180);
+        let sc = case_scenario("multi_turn_miss_func_0", &turns, false, budget).unwrap();
         assert_eq!(sc.when.len(), 1 + 2 * turns.len());
         assert_eq!(case_step(1), CaseStep::Refresh(0));
         assert_eq!(case_step(2), CaseStep::Chat(0));
         assert_eq!(case_step(7), CaseStep::Refresh(3));
         assert_eq!(case_step(8), CaseStep::Chat(3));
         assert_eq!(sc.id, "bfcl-multi_turn_miss_func_0");
+        // A single-turn case: its chat does not wait, and one step more watches the run.
+        let one = case_scenario("simple_python_0", &turns[..1], true, budget).unwrap();
+        assert_eq!(one.when.len(), 4);
     }
 
     #[test]
@@ -1584,6 +1667,16 @@ mod tests {
             }),
             ("infra", true, "timedOut")
         );
+        // No model reply is a fault however the case ended.
+        assert_eq!(c(CaseEnd::default()), ("infra", false, "done"));
+        assert_eq!(
+            c(CaseEnd {
+                replied: true,
+                first_step: true,
+                ..Default::default()
+            }),
+            ("agent", false, "firstStep")
+        );
         assert_eq!(
             c(CaseEnd {
                 timed_out: true,
@@ -1611,6 +1704,9 @@ mod tests {
             "inference failed: HTTP 402 AI Gateway requires a positive credit balance"
         ));
         assert!(is_provider_error("status 503 from gateway"));
+        assert!(is_provider_error("HTTP 401 invalid api key"));
+        assert!(is_provider_error("HTTP 403 forbidden"));
+        assert!(!is_provider_error("HTTP 400 bad request"));
         assert!(!is_provider_error("tool call failed"));
     }
 
@@ -1744,16 +1840,34 @@ mod tests {
     }
 
     #[test]
+    fn first_step_done_needs_the_reply_usage() {
+        let bench = || said("assistant", "main", json!([call("bench__a", "{}")]));
+        let run = || said("assistant", "main", json!([call("run", "{}")]));
+        let used = |n: usize| vec![json!({ "eventType": "vam.v1.inference.completed" }); n];
+        let t = |r: Vec<Value>| json!({ "records": r });
+        assert!(first_step_done(&t(vec![bench()]), &used(1)));
+        assert!(!first_step_done(&t(vec![bench()]), &[]));
+        // VAM's own tools first: the run goes on until a bench call, and both replies count.
+        assert!(!first_step_done(&t(vec![run()]), &used(1)));
+        assert!(!first_step_done(&t(vec![run(), bench()]), &used(1)));
+        assert!(first_step_done(&t(vec![run(), bench()]), &used(2)));
+        assert!(!first_step_done(&json!({}), &used(1)));
+    }
+
+    #[test]
     fn missing_first_step_is_a_bench_fault() {
         assert!(first_step(None).is_err());
         assert!(first_step(Some(&json!({ "error": "x" }))).is_err());
         let none = first_step(Some(&json!({ "records": [] }))).unwrap();
-        let recorded = json!({ "calls": [{ "name": "a", "arguments": {}, "turn": 0 }] });
+        let recorded = json!({ "recordedCalls": 1 });
         assert!(first_step_missing(&none, &recorded)
             .unwrap()
             .contains("no first step"));
         // No call at all is the model's own miss, graded as such.
-        assert_eq!(first_step_missing(&none, &json!({ "calls": [] })), None);
+        assert_eq!(
+            first_step_missing(&none, &json!({ "recordedCalls": 0 })),
+            None
+        );
     }
 
     #[test]
@@ -1762,17 +1876,13 @@ mod tests {
             class: "agent",
             ended: "done",
             questions_asked: 1,
-            grade: Some(
-                json!({ "pass": true, "passAllCalls": false, "firstStepCalls": 1, "expected": [],
-                "calls": [{ "name": "a", "arguments": {}, "turn": 0 }, { "name": "a", "arguments": {}, "turn": 2 }] }),
-            ),
+            grade: Some(json!({ "pass": true, "firstStepCalls": 1, "expected": [],
+                "calls": [{ "name": "a", "arguments": {}, "turn": 0 }, { "name": "a", "arguments": {}, "turn": 2 }] })),
             ..Default::default()
         };
         let l = case_line(&f);
-        assert_eq!(
-            (l["pass"].clone(), l["passAllCalls"].clone()),
-            (json!(true), json!(false))
-        );
+        assert_eq!(l["pass"], true);
+        assert_eq!(l.get("passAllCalls"), None);
         assert_eq!(
             (l["firstStepCalls"].clone(), l["questionsAsked"].clone()),
             (json!(1), json!(1))
@@ -1784,29 +1894,8 @@ mod tests {
         );
         f.grade.as_mut().unwrap()["firstStepCalls"] = Value::Null;
         assert_eq!(case_line(&f)["firstStepCalls"], Value::Null);
-        // A fault has neither score.
         f.class = "bench";
-        assert_eq!(case_line(&f)["passAllCalls"], false);
-    }
-
-    #[test]
-    fn rows_have_both_pass_rates() {
-        let mut lines = vec![
-            line("simple_python", "m", "agent", true),
-            line("simple_python", "m", "agent", true),
-            line("simple_python", "m", "infra", true),
-        ];
-        lines[1]["passAllCalls"] = json!(false);
-        let r = rows(&lines);
-        assert_eq!(
-            (r[0]["passRate"].clone(), r[0]["passRateAllCalls"].clone()),
-            (json!(1.0), json!(0.5))
-        );
-        // A line from before BB4 has no all-calls score: no rate rather than a guess.
-        lines[0].as_object_mut().unwrap().remove("passAllCalls");
-        assert_eq!(rows(&lines)[0]["passRateAllCalls"], Value::Null);
-        let faults = rows(&[line("parallel", "m", "bench", false)]);
-        assert_eq!(faults[0]["passRateAllCalls"], Value::Null);
+        assert_eq!(case_line(&f)["pass"], false);
     }
 
     fn kinds(k: &[&str]) -> Vec<String> {
@@ -1844,11 +1933,14 @@ mod tests {
         assert!(!park_goes_on(&kinds(&["TOOL_CALL"])));
         assert!(!park_goes_on(&kinds(&["CHANGE_PROPOSAL"])));
         // The case ends at the next turn's refresh step (when.3), parked: the agent's, not a fault.
-        assert!(!step_is_bench_fault("when.3", true));
-        assert!(step_is_bench_fault("when.3", false));
-        assert!(step_is_bench_fault("when.0", false));
-        assert!(!step_is_bench_fault("when.2", false));
-        assert!(!step_is_bench_fault("given", false));
+        assert!(!step_is_bench_fault("when.3", 2, true));
+        assert!(step_is_bench_fault("when.3", 2, false));
+        assert!(step_is_bench_fault("when.0", 2, false));
+        assert!(!step_is_bench_fault("when.2", 2, false));
+        assert!(!step_is_bench_fault("given", 2, false));
+        // A single-turn case's last step watches its run.
+        assert!(!step_is_bench_fault("when.3", 1, false));
+        assert!(step_is_bench_fault("when.1", 1, false));
     }
 
     #[test]
@@ -1866,7 +1958,6 @@ mod tests {
             "category",
             "model",
             "pass",
-            "passAllCalls",
             "firstStepCalls",
             "questionsAsked",
             "failureClass",
@@ -1985,9 +2076,14 @@ mod tests {
         write(&[all[0].clone(), all[0].clone()]);
         refused("twice");
         let mut old = all[0].clone();
-        old.as_object_mut().unwrap().remove("passAllCalls");
+        old["passAllCalls"] = json!(true);
+        write(&[old.clone()]);
+        refused("an older rule");
+        for k in ["passAllCalls", "firstStepCalls"] {
+            old.as_object_mut().unwrap().remove(k);
+        }
         write(&[old]);
-        refused("the old way");
+        refused("an older rule");
         let mut stranger = all[0].clone();
         stranger["case"] = json!("nope");
         write(&[stranger]);
