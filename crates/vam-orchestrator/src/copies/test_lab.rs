@@ -6,7 +6,7 @@ use std::sync::Arc;
 use url::Url;
 use vam_e2e::copies_read::{self, OpenedApp, OpenedSet};
 use vam_e2e::object_storage::{Object, ObjectStorage};
-use vam_storage::copy_format::{LockKey, RecoveryKey};
+use vam_storage::copy_format::RecoveryKey;
 
 use super::records::{CopyRow, SetRow, SetState, Status};
 use super::round::{Ended, Sender};
@@ -457,8 +457,4 @@ pub(crate) fn tree(dir: &Path) -> std::collections::BTreeMap<std::path::PathBuf,
         }
     }
     all
-}
-
-pub(crate) fn key_of(set: &SetRow) -> LockKey {
-    LockKey::parse(&set.recipient).unwrap()
 }

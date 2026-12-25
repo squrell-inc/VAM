@@ -119,6 +119,11 @@ impl Storage {
             .https_only(stand_in.is_none())
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
+            // Files come back as they are stored, and an answer can't unpack to something large.
+            .no_gzip()
+            .no_brotli()
+            .no_deflate()
+            .no_zstd()
             .connect_timeout(CONNECT_WITHIN)
             .build()
             .map_err(broken)?;
