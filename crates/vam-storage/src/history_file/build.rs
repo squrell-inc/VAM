@@ -21,6 +21,8 @@ use super::{
 
 const STEP: &str = "build a history";
 
+pub type SizeAndRights = (u64, u32);
+
 /// The versions a new history gets, and the rows they are made of. Rows that no version needs may
 /// be among them.
 #[derive(Debug, Default)]
@@ -28,7 +30,7 @@ pub struct NewHistory {
     /// Lowest number first.
     pub versions: Vec<SummedVersion>,
     /// Path, the version it holds from, and size and rights or `None` for "gone".
-    pub files: Vec<(String, u64, Option<(u64, u32)>)>,
+    pub files: Vec<(String, u64, Option<SizeAndRights>)>,
     /// Path, position, the version it holds from, and the block's checksum.
     pub places: Vec<(String, u64, u64, Sha)>,
 }

@@ -359,7 +359,7 @@ fn is_locked(path: &Path, start: i64, len: i64) -> io::Result<bool> {
     if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETLK, &mut lock) } == -1 {
         return Err(io::Error::last_os_error());
     }
-    Ok(i32::from(lock.l_type) != libc::F_UNLCK as i32)
+    Ok(lock.l_type != libc::F_UNLCK as libc::c_short)
 }
 
 /// The rows that no start of VAM writes, in words (DS-R700).

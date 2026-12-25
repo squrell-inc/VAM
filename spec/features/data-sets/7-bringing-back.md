@@ -4,7 +4,7 @@ code: DS (DS7 uses DS-R700 to DS-R799)
 lane: feat/data-sets
 phase: DS7
 title: Bringing back
-status: approved
+status: verified
 approved_by: the coordinator, under Roshan's delegation of 2026-12-24 19:31Z, with every item of "Beyond the design" (23:35Z) and the four last fixes (23:38Z)
 approved_at: 2026-12-24T23:38:01Z
 owner_page: https://claude.ai/artifact/JuC7gv7GxsNa7828JBqojD
@@ -115,149 +115,149 @@ Start VAM: systemctl start vamd
 
 **DS-R700** WHEN a restore starts THE SYSTEM SHALL take the machine as empty only if `data-sets/`, `workspaces/`, `sessions/` and `kept/` hold nothing and every table of VAM's database, if there is one, is empty except for what a start of VAM writes itself: `users` with `operator`, `local` and at most one more person; `api_keys` with `bootstrap` only; `models` of source `builtin`; the preconfigured row of `node_marketplaces`; `session_tokens`; `node_operator_settings`, `notification_migrations`, `receipt_effects_marker`, `thread_tool_use_since`, and DS4's `cleanup_clock` and `cleanup_passes`. Any other table, also one added later, has to be empty.
 Proves: tests/restore_bin.rs: a_fresh_vamd_is_empty (a real init, start with a bootstrap admin, and sign-in); one_row_in_any_other_table_is_not_empty (lists the tables itself)
-Status: pending
+Status: met
 
 **DS-R701** WHEN the machine isn't empty THE SYSTEM SHALL change nothing, ask for no secret, and say what it found ("3 apps, 12 people, 1 broker"), that a restore never overwrites, and the way out: stop VAM, move database and `drive9` to another place, `vam node init --no-start`, and this command again. No option SHALL skip this. One case is not a refusal: if a restore finished here and no admin key was ever shown, the command SHALL do step 10 alone.
 Proves: a-machine-with-data-is-never-restored-over; a_refusal_changes_no_byte; a_cut_before_the_key_is_shown_makes_a_new_one
-Status: pending
+Status: met
 
 **DS-R702** WHEN vamd starts to serve, or a restore starts, THE SYSTEM SHALL hold a lock on the file `vamd.lock` beside the database until it ends, and refuse with "VAM is running, stop it first" while another process holds it. A restore SHALL also be refused while any other process has the database open, which catches an older vamd that knows no lock. Today nothing locks the folder: a second vamd on another port runs beside the first, and on the same port it stops only after it changed things (`vamd.rs:405`, `:682`, `:1032`; tried on 2026-12-24).
 Proves: tests/restore_bin.rs: a_restore_is_refused_while_vamd_runs (also one without the lock), a_second_vamd_on_the_same_folder_is_refused, the_lock_goes_with_a_killed_vamd
-Status: pending
+Status: met
 
 **DS-R703** WHEN vamd starts and finds the marker THE SYSTEM SHALL go on only if the database holds that marker's id, and then do step 8 first; else it SHALL exit before it opens anything else, also with `--init` and never with the empty stand-in database (`vamd.rs:405`), and name the command to run. That command SHALL offer to start again or only to clear up. Either way it SHALL first check the database by DS-R700 again, then empty `data-sets/`, `workspaces/` and `restore-work/`, which were empty before the marker. If the database can't be opened or isn't empty then, it SHALL remove nothing and say so.
 Proves: tests/restore_bin.rs: vamd_never_starts_on_half_a_restore, a_cut_off_restore_can_be_cleared; a_marker_beside_a_database_with_data_removes_nothing
-Status: pending
+Status: met
 
 ### Asking and showing
 
 **DS-R704** WHEN the command needs the storage password or the recovery key THE SYSTEM SHALL read them only from a hidden prompt on a terminal, refuse without one or with `--json`, have no option, variable, file or pipe for them, and never print, log, send or store them, except the password in VAM's secret store at the switch. Core dumps SHALL be off in this process. The other storage settings may be options, named as in `vam node copies set`.
 Proves: tests/restore_bin.rs: the_secrets_are_nowhere (searches arguments, environment, output, files and requests), no_terminal_no_restore; an_error_never_repeats_what_was_typed
-Status: pending
+Status: met
 
 **DS-R705** WHEN copies are read THE SYSTEM SHALL list the folder, open every set's list and app lists with the key by DS-R614, and take the set whose newest list was stored last. It SHALL order sets by the storage's own times, because machine clocks differ and `writtenAt` is inside the locked list. There SHALL be no default, and the command goes on only with `--set <name>`, if another set that opens has an app (by page id) that this one lacks, a higher version of one, or another checksum for a version number that both name, or if a set that this key doesn't open was stored after this one or in the 7 days before it. It SHALL say what is different, and for a set that doesn't open that it may hold newer apps and that the other recovery key may open it, because a key change is done app by app (DS-R635). It SHALL never mix sets: an app that the newer one lacks may have been deleted. "Wrong key", "opens, but wasn't signed with this key", "no copies here" and "the people list is damaged" SHALL be told apart. A set with a valid note SHALL be shown as "already brought back on another machine", with the time.
 Proves: the_newest_set_is_taken; a_set_that_lacks_an_app_is_never_taken_silently; a_newer_set_with_older_data_is_never_taken_silently; a_half_done_key_change_is_named; each_refusal_has_its_own_words
-Status: pending
+Status: met
 
 **DS-R706** WHEN a set was chosen THE SYSTEM SHALL first show all that the text above names: the time of the people list, each app's owner and newest change, every active org admin, the operator, the other sets, what can't be read, and the four warnings; also that the old machine seems to be running if a list is younger than 15 minutes, and else that an older list doesn't show that it is off, because VAM sends a list only when something changed. It SHALL go on only after a typed `yes`.
 Proves: the_question_names_times_admins_and_other_sets; without_a_yes_nothing_changed
-Status: pending
+Status: met
 
 **DS-R707** WHEN any list has a higher `format` than this VAM knows, or a higher `vamVersion` than its own by the rules of version numbers, THE SYSTEM SHALL refuse and name the version to install. For a development build, whose number says nothing, only the format counts. A later VAM SHALL read every older format.
 Proves: an_older_vam_is_refused_with_the_version (also `rc` numbers); copy_format::tests::the_fixed_example_opens (storage, kept for good)
-Status: pending
+Status: met
 
 ### Bringing back
 
 **DS-R708** WHEN a restore writes app data THE SYSTEM SHALL do so only in `restore-work/` in VAM's own data folder (0700, files 0600) and then move it into place, and refuse before the marker if less than twice the size of the set's pieces plus 1 GiB is free. Leftovers are removed (steps 2 and 8), but not overwritten on the disk, as in DS4.
 Proves: a_full_disk_is_refused_before_anything_changed; a_disk_that_fills_up_leaves_no_half_restore; nobody_else_can_read_the_work_folder
-Status: pending
+Status: met
 
 **DS-R709** WHEN an app is brought back THE SYSTEM SHALL check each piece's size and checksum before it opens it, build a history with the same version numbers, times, causes, people and presses, then read it back, compute every version's checksum anew and compare it with the one in the list, and count the app as whole only if all are equal.
-Proves: tests/restore_equal.rs: a_restored_machine_equals_the_source; one_wrong_block_is_never_whole; an-empty-machine-gets-everything-back
-Status: pending
+Proves: restore::tests::equal: a_restored_machine_equals_the_source; one_wrong_block_is_never_whole; an-empty-machine-gets-everything-back
+Status: met
 
 **DS-R710** WHEN a piece of a history is missing or damaged, or a version doesn't fit its checksum, THE SYSTEM SHALL bring the app back up to the last version before it and name app, owner, that version, its time and what is lost. If no version is left, the app SHALL not come back, never with empty data. The other apps SHALL come back whole.
 Proves: a_bad_piece_costs_only_what_came_after_it (each piece in turn; missing, cut, one flipped byte); a-damaged-copy-costs-one-app-its-last-versions-only
-Status: pending
+Status: met
 
 **DS-R731** WHEN step 3 or 4 finds anything that isn't whole THE SYSTEM SHALL show it as in the final list, before the switch and before the old machine is stopped, and go on only after a second typed `yes`; on anything else it SHALL clear up as DS-R703 and leave machine and storage as they were. A request that failed (no answer, 5xx, refused) SHALL be tried again for 10 minutes and then end the restore with exit 8, never count as a missing piece. Only the storage's own "not there", or bytes that don't fit, are damage.
 Proves: damage_is_shown_before_the_switch; a_storage_that_fails_is_not_damage
-Status: pending
+Status: met
 
 **DS-R732** WHEN the app folders of a set are read THE SYSTEM SHALL name a folder in `apps` without a list as missing, bring back one that is in neither `apps` nor `removedApps`, because it is new, and never bring back one in `removedApps`, whatever lies in it.
 Proves: each_app_folder_is_told_apart; a-deleted-app-never-comes-back
-Status: pending
+Status: met
 
 **DS-R711** WHEN only the files piece of an app is missing or damaged THE SYSTEM SHALL bring back its page, workspace and data all the same, with a published version that has no files, say that it opens again once its agent publishes it at the same address, and count it as not whole. Until then presses answer 503, as today for a version without `page.json` (`app_call.rs:462`), and DS6 names it in `problems` (DS-R634).
 Proves: good_data_comes_back_without_its_files; a_publish_at_the_same_path_finds_the_data
-Status: pending
+Status: met
 
 **DS-R712** WHEN a list or piece changes or goes while it is read, as a running VAM does every 5 minutes, THE SYSTEM SHALL read the list again and start that app anew, at most 5 times, before it calls anything damaged. If lists changed by step 4, it SHALL say that the old machine is still sending and ask again. The look of step 9 SHALL come after the note is written, whoever writes it (DS-R722), so nothing can change unseen after it. An app whose list there is new or changed since the restore SHALL be kept there as DS-R725, be named by the command, in `problems` with the new code `newer_in_old_copy`, and in a notice, because its newest changes are only in the old copy. If its folder is in `removedApps`, it SHALL say that the app was deleted on the old machine, so a person should delete it here too. If only its list is gone, it SHALL say that it is no longer in the old copy, also why that can be (another restored machine may be clearing it), and not to delete it here before checking.
 Proves: a_list_that_is_replaced_while_read_is_not_damage; an_old_machine_that_still_sends_is_named (also when the note is written only at a later start); an_app_deleted_on_the_old_machine_meanwhile_is_named; a_missing_list_is_never_called_a_delete
-Status: pending
+Status: met
 
 **DS-R713** WHEN all is built and checked THE SYSTEM SHALL write all rows in one commit of VAM's database that is forced to disk, with the files of step 5 forced to disk before it. The same commit SHALL remove all sessions, and this machine's own person beside `operator` and `local`, but only if the restored people have at least one active org admin with a password. Else that person SHALL stay, and the question and the final list say so; if a restored person has the same id, name or namespace, the restore SHALL then be refused before the switch, with the advice to set this machine up again with another name for its admin.
-Proves: the_order_is_files_sync_rows (a hook at every step); the_first_admin_stays_when_no_restored_admin_can_sign_in (also with a name clash); tests/restore_kill.rs
+Proves: the_order_is_files_sync_rows (a hook at every step); the_first_admin_stays_when_no_restored_admin_can_sign_in (also with a name clash); restore::tests::kill
 Unproven: a real power cut. The order and the calls are checked, not the disk.
-Status: pending
+Status: met
 
 **DS-R714** WHEN a restore is killed at any moment THE SYSTEM SHALL have either a VAM that doesn't start until the command runs again, or one that starts with everything, and the storage SHALL still hold every list and piece of the old set.
-Proves: tests/restore_kill.rs: a_killed_restore_is_nothing_or_everything
-Status: pending
+Proves: restore::tests::kill: a_killed_restore_is_nothing_or_everything
+Status: met
 
 ### People and apps
 
 **DS-R715** WHEN people come back THE SYSTEM SHALL keep every field of the list: ids, names, namespaces, roles, times and scrambled passwords, so they sign in as before, once more each; someone who was switched off stays off; API keys are gone. It SHALL refuse the set if two people have the same id, name (ignoring case) or namespace, or if one has the id or role of the operator, which a sound list never has.
 Proves: people-sign-in-after-a-restore; a_clash_in_the_list_is_refused; this_machines_own_admin_goes_and_its_name_is_free
-Status: pending
+Status: met
 
 **DS-R716** WHEN apps come back THE SYSTEM SHALL give page and workspace the ids, paths, titles, owners, audience and times of the lists, make the workspace's files from the published files of its apps, keep one published version with its old number, make the register row with state `safe`, and set the workspace's last use to now, so no clean-up takes it as idle. So a page's address and the people it is shared with stay. If two lists name the same path in one workspace, the page made later comes back, and the other is named.
-Proves: tests/restore_equal.rs; two_apps_in_one_workspace_share_its_files; a_restored_workspace_is_not_idle; an-empty-machine-gets-everything-back
-Status: pending
+Proves: restore::tests::equal; two_apps_in_one_workspace_share_its_files; a_restored_workspace_is_not_idle; an-empty-machine-gets-everything-back
+Status: met
 
 **DS-R717** WHEN a shared app comes back THE SYSTEM SHALL bring back its App with id, owner, name, stage and whether it was switched off, and the key under which a program finds each workspace (`space_create_keys`), so the same customer gets the same workspace, and how long its idle workspaces are kept (`apps.retention_json`). If sharing with the whole company was switched off, it SHALL stay off. A new machine has it on (`node_sharing.rs:24`), which would open pages to everyone.
 Proves: the_same_ref_finds_the_same_workspace; company_sharing_stays_off; a_kept_app_stays_kept
-Status: pending
+Status: met
 
 **DS-R718** WHEN an app's agent isn't installed THE SYSTEM SHALL let the owner press buttons if the copy's agent entry names them, with its machine image and size, read from a table of its own and never from the catalog; chat SHALL answer as for an unknown agent, and outside actions SHALL be refused with `agent_not_runnable` at the start and at the confirm (`outside_action_confirm.rs:749`). Once a version of that agent is released here, only the catalog counts. A row in the catalog would block that: a released version can't be replaced (`catalog_publish.rs:283`).
 Proves: a-restored-app-takes-a-press-and-its-outside-actions-are-refused; app_call::tests::a_person_not_named_in_the_entry_cant_press; the_same_agent_version_can_be_installed_again
 Contract: POST /v1/pages/{pageId}/calls, 200, 403
-Status: pending
+Status: met
 
 **DS-R719** WHEN an agent entry comes back THE SYSTEM SHALL also restore who may use the agent: its visibility, its access mode and those of the app's people who may use it (all that the copy has, DS-R618), because an agent without these rows is open to everyone once it is installed again (`agent_access.rs:336`).
 Proves: a_restricted_agent_stays_restricted
-Status: pending
+Status: met
 
 **DS-R720** WHEN a restore ends THE SYSTEM SHALL list what needs a hand, by name and never with a value: agents to install, passwords, connections, missing machine images (their apps open, but presses answer 503), shared apps that need new keys and limits, and the operator's password.
 Proves: the_list_names_everything_missing_and_no_value; an_app_without_its_image_opens_and_refuses_presses
-Status: pending
+Status: met
 
 ### Copies afterwards
 
 **DS-R721** WHEN a restore switches THE SYSTEM SHALL turn copies on: a new set with the same key in the same place, the typed settings, the password as `copies/storage-password` for that host only, the check code made from the key, and `seen` (DS-R632) at each app's newest version. If the storage then refuses to write, that SHALL show as any failure of DS6 does, with its notice, never as "off".
 Proves: copies-go-on-after-a-restore-and-the-old-ones-go; a_password_that_can_only_read_shows_as_failing
 Contract: GET /v1/node/copies, 200
-Status: pending
+Status: met
 
 **DS-R722** WHEN a restore has switched, and never earlier and never by `--check`, THE SYSTEM SHALL write the note into the old set, on the condition that the one there is still the one it read. If that fails, or was cut off, the restore still counts, the command says so, and VAM SHALL send and delete nothing in any set until the note is written. A valid note whose `by` is a set of this machine counts as written, so a cut right after writing it changes nothing. The look of step 9 is due until it was done. If any other valid note is there that isn't the one it read, another machine was restored from the same set first: the state SHALL be `taken_over`, with its notice (DS-R637), instead of waiting for ever. A note whose signature doesn't fit SHALL be read again and replaced. A note that can't be written is a failed round, with DS6's waiting and notice (DS-R638, R640).
 Proves: no_note_before_the_switch; copies::tests::a_note_that_is_due_comes_before_everything_else; copies::tests::of_two_restores_one_goes_on; copies::tests::a_cut_after_the_note_is_no_takeover; the-old-machine-stops-after-a-restore
-Status: pending
+Status: met
 
 **DS-R723** WHEN VAM reads a note whose `by` is one of the sets in its own `data_copy_sets` THE SYSTEM SHALL not take it as a take-over; any other valid note stops it as DS-R637 says, also one that a second restore from the same old set wrote.
 Proves: copies::tests::a_restored_machine_isnt_stopped_by_its_own_note; copies::tests::a_second_restore_stops_the_first_one
-Status: pending
+Status: met
 
 **DS-R724** WHEN every app that came back whole has a confirmed list in the new set that reaches at least the old one's `to`, or was deleted by a person since, THE SYSTEM SHALL remove those apps from the old set one by one, each only if its list there is still the one that was restored (DS-R631), then the set's list if no app is left, and keep the note for good. "The new set" is today's set, also after a new key was made meanwhile; the old set follows only this rule, never DS-R635's app by app. Another place, `startOver`, or any new set after `taken_over` SHALL make the old set `left`, so VAM never touches it again (DS-R636). A removal SHALL be noted before its first delete, and while it is noted a missing list means "go on deleting" (as DS-R628). Before that it SHALL remove nothing there, so one set is always complete. Only a person's delete reaches the old set at once (DS-R627, R628).
 Proves: copies::tests::nothing_leaves_the_old_set_before_the_new_one_is_complete (stops after each app); copies::tests::a_delete_reaches_the_old_set_too; copies::tests::a_cut_removal_goes_on; copies::tests::a_new_key_before_the_new_set_is_complete; copies::tests::a_move_before_the_new_set_is_complete_leaves_the_old_one_alone; copies-go-on-after-a-restore-and-the-old-ones-go
-Status: pending
+Status: met
 
 **DS-R725** WHEN an app came back in part, without its files or not at all THE SYSTEM SHALL touch nothing of its folder in the old set, leftover pieces included, until a person deletes the app or its data here (DS-R627, R628; not possible for an app that didn't come back) or the operator says `forgetOlder`, which deletes nothing there; `olderCopies` and `show` SHALL name that set, with why `restored`. Such a folder SHALL never keep other or new apps from being copied into the new set: DS-R635's rule for folders without a row, and the problems it carries over, don't hold for a set with why `restored`.
 Proves: copies::tests::new_apps_are_copied_after_a_damaged_restore; copies::tests::the_old_copy_of_a_damaged_app_stays; vam-cli cli_tests::copies_show_names_older_copies
 Contract: GET /v1/node/copies, 200; PUT /v1/node/copies, 200
-Status: pending
+Status: met
 
 **DS-R726** WHEN the restore has switched and the machine has no admin key THE SYSTEM SHALL make one, show it once, and store it only after it was shown, so a cut never leaves a key that nobody saw. If `vam node init` made one here, that one stays and the command says so. The keys of the old machine never work here.
 Proves: a_cut_before_the_key_is_shown_makes_a_new_one; the_key_of_node_init_stays
-Status: pending
+Status: met
 
 **DS-R727** WHEN a restore has switched THE SYSTEM SHALL have written `vam.v1.node.restored` to the audit log in the same commit, with the old set, counts, and page ids and versions of apps that aren't whole; no log line or error SHALL hold a secret, a title or app data.
 Proves: the_audit_record_is_part_of_the_switch; logs_hold_no_secret_and_no_data
-Status: pending
+Status: met
 
 ### The rehearsal
 
 **DS-R728** WHEN `vam node restore --check` runs THE SYSTEM SHALL change nothing: it opens no database, takes no lock, writes no marker, and sends only reads. Pieces may lie on the disk only while locked, one at a time, in a file without a name, so a kill leaves nothing; what is unlocked SHALL stay in memory. So it can run beside a working VAM, and on any computer with `vam` and `vamd`.
 Proves: a-restore-rehearsal-changes-nothing (VAM runs and copies meanwhile; all files of the node and the storage are compared); tests/restore_bin.rs: a_killed_check_leaves_no_file, check_sends_only_reads
-Status: pending
+Status: met
 
 **DS-R729** WHEN `--check` ends THE SYSTEM SHALL have checked every version of every app in the set by the same code as DS-R709, and report the same as a restore would: apps, people, times, what isn't whole, what would need a hand here, and how much disk a restore needs. It SHALL say that the key fits, that the list was signed with its check code, which proves the one VAM stores (DS-R609), and that writing to the storage wasn't tried. It SHALL ask for key and password, but not for a yes.
 Proves: check_and_restore_find_the_same_damage; a_wrong_check_code_is_found_by_check; a-restore-rehearsal-changes-nothing
-Status: pending
+Status: met
 
 **DS-R730** WHEN either command ends THE SYSTEM SHALL use the exit codes that `vam` has (`output.rs:45`): 0 all whole; 9 something isn't whole; 5 not empty, running, or VAM too old; 3 wrong key, password refused, or not signed with this key; 4 no copies there; 8 storage can't be reached; 2 no terminal or a wrong option; 1 anything else, a "no" included.
 Proves: tests/restore_bin.rs: every_exit_code
-Status: pending
+Status: met
 
 ## Where the code goes
 

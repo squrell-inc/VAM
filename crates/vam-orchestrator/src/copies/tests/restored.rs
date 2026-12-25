@@ -126,7 +126,8 @@ fn a_note_that_is_due_comes_before_everything_else() {
 /// it had done there before, and also when it is killed on the way.
 #[test]
 fn a_move_before_the_new_set_is_complete_leaves_the_old_one_alone() {
-    let ways: [(&str, fn(&CopiesLab)); 3] = [
+    type Way = (&'static str, fn(&CopiesLab));
+    let ways: [Way; 3] = [
         ("moved", |new| {
             new.put(|change| {
                 change.settings.storage.as_mut().unwrap().folder = "elsewhere".into();
