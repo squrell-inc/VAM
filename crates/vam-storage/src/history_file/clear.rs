@@ -78,8 +78,12 @@ impl HistoryFile {
     fn empty(&mut self, facts: &VersionFacts) -> Result<Cleared, HistoryError> {
         const STEP: &str = "empty the history";
         self.run(|h| {
-            // Also when it is empty already: a delete that was killed may have left its bytes.
-            cut_tail(&mut h.conn, &h.path, false)?;
+            // Also when it is empty already: a delete that was killed may have left its bytes, or
+            // a journal that SQLite had only begun. SQLite takes such a journal away at the end of
+            // the next write.
+            newest_number(&h.conn)?;
+            let begun = disk::has_journal(&h.path);
+            cut_tail(&mut h.conn, &h.path, begun)?;
             let tx = h
                 .conn
                 .transaction_with_behavior(TransactionBehavior::Immediate)

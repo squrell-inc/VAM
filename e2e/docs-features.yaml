@@ -693,6 +693,18 @@ features:
     proves:
       - follow-up-continues-after-stop
       - workspace-matches-conversation-after-vm-stop
+  - id: app-data-versions
+    area: "Workspaces and storage"
+    surface: "API GET and DELETE /v1/pages/{id}/data, POST /v1/pages/{id}/data/restore, GET /v1/pages/{id}?dataVersion; notification kind app_data.not_saved"
+    dev: []
+    arch: [storage/turn-commits, orchestrator/api, orchestrator/notifications]
+    proves:
+      - an-owner-lists-the-versions-of-an-apps-data
+      - an-owner-looks-at-older-app-data-and-nothing-changes
+      - an-owner-goes-back-to-older-app-data
+      - deleted-app-data-is-gone-and-the-app-starts-empty
+      - deleting-an-app-deletes-its-data
+      - a-failed-save-tells-the-owner-once
   - id: each-agent-s-workspace-is-separate
     area: "Workspaces and storage"
     surface: "behaviour"

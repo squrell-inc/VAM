@@ -249,6 +249,7 @@ pub(super) fn sides_at(
         store,
         manifests.chunk_store(),
         &job.main_space_id,
+        job.created_at,
         &copy,
     )
     .map_err(|_| Drive9Error::Layout("the register of app data was not read".to_string()))?;

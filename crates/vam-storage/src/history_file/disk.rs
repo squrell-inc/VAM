@@ -169,6 +169,13 @@ fn remove_file(path: &Path) -> Result<bool, Kind> {
     }
 }
 
+/// Whether a journal lies beside a history file.
+pub(super) fn has_journal(history: &Path) -> bool {
+    let mut journal = history.as_os_str().to_owned();
+    journal.push("-journal");
+    Path::new(&journal).exists()
+}
+
 /// Removes what SQLite keeps beside a history file, in any journal mode.
 pub(super) fn remove_journals(history: &Path) -> Result<(), Kind> {
     for end in ["-journal", "-wal", "-shm"] {

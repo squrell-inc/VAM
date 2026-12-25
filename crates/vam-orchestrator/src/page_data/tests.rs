@@ -1228,10 +1228,6 @@ async fn no_head_writer_brings_back_a_deleted_apps_data() {
             _ => drop(rig.end(S, Disposition::Stopped)),
         }
         without(&rig, how);
-        let turn = rig.wm.snapshot_tree_manifest(S, SPACE);
-        if let Ok(turn) = turn {
-            assert!(!rig.manifest(&turn).contains(&A.to_string()));
-        }
     }
     // An upload beside an old copy, and one into the folder.
     let rig = deleted().await;
@@ -1301,4 +1297,62 @@ async fn restore_and_delete_are_in_the_audit_log() {
         let digest = vam_storage::sha256_hex(facts.to_string().as_bytes());
         assert_eq!(record.payload_digest, digest, "{facts}");
     }
+}
+
+/// A delete that is finished after a cut says the same as one in one go, and leaves no file.
+#[tokio::test]
+async fn a_delete_finished_later_leaves_nothing_and_is_recorded_whole() {
+    let rig = Rig::new();
+    let ledger = Arc::new(vam_telemetry::PartitionedAuditLedger::new());
+    rig.store.set_audit_ledger(ledger.clone());
+    rig.cut_off(RemovalKind::Data, Step::Emptied);
+    rig.changer().finish(&rig.mark().unwrap()).unwrap();
+    let key = vam_telemetry::tenant::TenantContext::partition_key(
+        vam_telemetry::current_tenant_id().as_str(),
+        crate::workflow::IDENTITY_AUDIT_PARTITION,
+    );
+    let facts = serde_json::json!({
+        "pageId": rig.page, "workspaceId": SPACE, "folder": FOLDER, "asAdmin": false,
+        "newestBefore": 2, "version": 3, "appDeleted": false,
+    });
+    let records = ledger.read_partition(&key);
+    assert_eq!(records.len(), 1);
+    let digest = vam_storage::sha256_hex(facts.to_string().as_bytes());
+    assert_eq!(records[0].payload_digest, digest);
+
+    for last in [Step::Swept, Step::Unregistered, Step::Removed] {
+        let rig = Rig::new();
+        let manifest = rig.page_row_manifest();
+        assert!(manifest.exists());
+        rig.cut_off(RemovalKind::App, last);
+        rig.changer().finish(&rig.mark().unwrap()).unwrap();
+        assert!(!manifest.exists(), "{last:?}");
+        assert!(!rig.history_path(&rig.page).exists(), "{last:?}");
+    }
+}
+
+/// An app whose data was deleted and that uses another folder now: its old folder is an ordinary
+/// one again. Only a copy made before the delete is kept from bringing the data back.
+#[tokio::test]
+async fn a_living_apps_old_folder_is_an_ordinary_one_again() {
+    let rig = Rig::new();
+    let copied = crate::catalog::unix_timestamp();
+    rig.delete(RemovalKind::Data).await.unwrap();
+    assert_eq!(rig.publish("bills", Some("db")), rig.page);
+    rig.start(S, Some(RUN));
+    let outside = rig.store.folders_outside_head(SPACE).unwrap();
+    assert_eq!(outside, ["workspace/apps/bills/db"]);
+    rig.write(S, A, b"an ordinary file");
+    rig.turn(S, RUN, 1);
+    rig.end(S, Disposition::Live);
+    assert!(rig.head().contains(&A.to_string()));
+    assert_eq!(rig.saved_file(A), b"an ordinary file");
+
+    let chunks = vam_storage::ChunkStore::new(rig.layout.clone());
+    let hidden = |copied_at| {
+        crate::data_sets::copying::hidden_folders(&rig.store, &chunks, SPACE, copied_at, &[])
+    };
+    let old = format!("workspace/{FOLDER}");
+    assert!(hidden(copied).unwrap().contains(&old));
+    assert!(!hidden(copied + 60).unwrap().contains(&old));
 }

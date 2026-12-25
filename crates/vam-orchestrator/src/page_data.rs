@@ -515,6 +515,7 @@ impl<'a> Changer<'a> {
             done: false,
             asker: asker.clone(),
             failed_tries: 0,
+            newest_before: self.history_state(&page.page_id).1,
         };
         let forgotten = durable_tx(self.store, |tx| {
             forget_picture(tx, &page.page_id)?;
@@ -584,14 +585,14 @@ impl<'a> Changer<'a> {
         let id = mark.page_id.as_str();
         let page = self.store.get_page_any_owner(id)?;
         let history = histories(self.layout);
-        let mut numbers = (None, None);
+        let mut left = None;
         // Without its page only the file of the app is left.
         if let Some(page) = &page {
             let before = self.history_state(id);
             let facts = self.facts(id, Cause::NewApp, &mark.asker.user_id)?;
             match history.clear(id, &facts, HISTORY_WAIT) {
                 Ok(cleared) => {
-                    numbers = (cleared.before, Some(cleared.version));
+                    left = Some(cleared.version);
                 }
                 Err(e) => {
                     // Nothing is deleted yet: the person gets a no, and nothing happens later.
@@ -633,17 +634,23 @@ impl<'a> Changer<'a> {
                 .set_data_set_state(id, State::Safe, None)
                 .map_err(Refusal::from)?,
             RemovalKind::App => {
-                let hashes = durable_tx(self.store, |tx| {
-                    let hashes = crate::pages::delete_page_rows(tx, id)?;
+                // The files of the versions go first: only the rows say which they are.
+                for version in self.store.list_page_versions(id)? {
+                    let hash = &version.manifest_hash;
+                    if !self.store.manifest_of_another_page(hash, id)? {
+                        crate::page_publish::delete_manifest(self.layout, &mark.space_id, hash);
+                    }
+                }
+                durable_tx(self.store, |tx| {
+                    crate::pages::delete_page_rows(tx, id)?;
                     tx.execute("DELETE FROM data_sets WHERE data_set_id = ?1", [id])?;
-                    Ok(hashes)
+                    Ok(())
                 })?;
                 (self.watch)(Step::Unregistered);
                 history
                     .remove(id, HISTORY_WAIT)
                     .map_err(|e| Refusal::not_saved(e.into()))?;
                 (self.watch)(Step::Removed);
-                self.remove_manifests(&mark.space_id, &hashes)?;
             }
         }
         self.store.clear_app_data_notice(id);
@@ -652,8 +659,8 @@ impl<'a> Changer<'a> {
             "workspaceId": mark.space_id,
             "folder": mark.folder,
             "asAdmin": mark.asker.as_admin,
-            "newestBefore": numbers.0,
-            "version": numbers.1.filter(|_| mark.kind == RemovalKind::Data),
+            "newestBefore": mark.newest_before,
+            "version": left.filter(|_| mark.kind == RemovalKind::Data),
             "appDeleted": mark.kind == RemovalKind::App,
         });
         self.audit(&mark.asker.user_id, AUDIT_DELETED, &facts);

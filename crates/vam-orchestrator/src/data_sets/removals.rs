@@ -76,10 +76,12 @@ pub struct Removal {
     pub done: bool,
     pub asker: Asker,
     pub failed_tries: i64,
+    /// The newest version before the delete, for the audit record.
+    pub newest_before: Option<u64>,
 }
 
 const COLUMNS: &str = "id, space_id, page_id, owner_user_id, folder, older_folders, kind, state, \
-                       who, as_admin, failed_tries";
+                       who, as_admin, failed_tries, facts";
 
 fn removal_row(r: &Row<'_>) -> rusqlite::Result<Removal> {
     let older: String = r.get(5)?;
@@ -100,16 +102,21 @@ fn removal_row(r: &Row<'_>) -> rusqlite::Result<Removal> {
             as_admin: r.get(9)?,
         },
         failed_tries: r.get(10)?,
+        newest_before: r
+            .get::<_, Option<String>>(11)?
+            .and_then(|facts| serde_json::from_str::<serde_json::Value>(&facts).ok())
+            .and_then(|facts| facts["newestBefore"].as_u64()),
     })
 }
 
 /// Writes a mark in state `started` in the caller's transaction and answers its id.
 pub(crate) fn begin_in(conn: &Connection, mark: &Removal) -> rusqlite::Result<i64> {
     let older = serde_json::Value::from(mark.older_folders.clone()).to_string();
+    let facts = serde_json::json!({ "newestBefore": mark.newest_before }).to_string();
     conn.execute(
         "INSERT INTO data_removals (space_id, page_id, owner_user_id, folder, older_folders, kind,
-            state, who, as_admin, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'started', ?7, ?8, ?9)",
+            state, who, as_admin, created_at, facts)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'started', ?7, ?8, ?9, ?10)",
         params![
             mark.space_id,
             mark.page_id,
@@ -119,7 +126,8 @@ pub(crate) fn begin_in(conn: &Connection, mark: &Removal) -> rusqlite::Result<i6
             mark.kind.as_str(),
             mark.asker.user_id,
             mark.asker.as_admin,
-            now_ms()
+            now_ms(),
+            facts
         ],
     )?;
     Ok(conn.last_insert_rowid())
@@ -162,6 +170,21 @@ impl SqliteWorkflowStore {
         Ok(conn.query_row(&sql, [page_id], removal_row).optional()?)
     }
 
+    /// Whether the page is gone, or a delete of its data has begun since `since` (seconds).
+    pub(crate) fn data_deleted_since(
+        &self,
+        page_id: &str,
+        since: i64,
+    ) -> Result<bool, OrchestratorError> {
+        Ok(self.pages_conn()?.query_row(
+            "SELECT NOT EXISTS (SELECT 1 FROM pages WHERE page_id = ?1)
+                 OR EXISTS (SELECT 1 FROM data_removals
+                    WHERE page_id = ?1 AND kind IN ('data', 'app') AND created_at >= ?2 * 1000)",
+            params![page_id, since],
+            |r| r.get(0),
+        )?)
+    }
+
     pub(crate) fn finish_removal(&self, id: i64) -> Result<(), OrchestratorError> {
         self.durably(|conn| {
             conn.execute(
@@ -187,12 +210,14 @@ impl SqliteWorkflowStore {
     }
 
     /// The folders of marks that still count: no data set of the Space has taken the place
-    /// (DS-R334). Relative to the workspace.
+    /// (DS-R334). An app whose data alone was deleted lives on, and its data set says which folder
+    /// it uses, so its mark counts only until the delete is done. Relative to the workspace.
     pub fn marked_folders(&self, space_id: &str) -> Result<Vec<String>, OrchestratorError> {
         let sets = self.data_sets_in_space(space_id)?;
         let mut folders: Vec<String> = self
             .removals_in_space(space_id)?
             .into_iter()
+            .filter(|mark| !mark.done || mark.kind == RemovalKind::App)
             .map(|mark| mark.folder)
             .filter(|folder| !folder.is_empty())
             .filter(|folder| !sets.iter().any(|set| overlaps(&set.folder, folder)))
@@ -200,6 +225,24 @@ impl SqliteWorkflowStore {
         folders.sort();
         folders.dedup();
         Ok(folders)
+    }
+
+    /// The folders whose data was deleted since `since` (seconds): a copy of the Space made before
+    /// may still hold it, also when the app uses another folder now. As manifests name them.
+    pub fn folders_deleted_since(
+        &self,
+        space_id: &str,
+        since: i64,
+    ) -> Result<Vec<String>, OrchestratorError> {
+        let conn = self.pages_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT folder FROM data_removals
+             WHERE kind IN ('data', 'app') AND folder <> '' AND space_id = ?1
+               AND created_at >= ?2 * 1000",
+        )?;
+        let rows = stmt.query_map(params![space_id, since], |r| r.get::<_, String>(0))?;
+        let folders = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(folders.iter().map(|folder| saved_folder(folder)).collect())
     }
 
     /// The folders that no saved file list of the Space may hold: those of its data sets, and

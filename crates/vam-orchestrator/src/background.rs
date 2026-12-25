@@ -4738,4 +4738,31 @@ mod tests {
         assert!(copy.contains_key("workspace/report.txt"));
         assert_eq!(versions(&layout, &page), 2);
     }
+
+    /// DS-R334: the app was deleted while a copy waited for its review.
+    #[test]
+    fn apply_never_brings_back_a_deleted_apps_data() {
+        use crate::data_sets::removals::{Asker, RemovalKind};
+        let (store, space) = world();
+        let dir = tempfile::tempdir().unwrap();
+        let (layout, _, _) = layout_with_files(dir.path(), &space);
+        let page = space_with_an_app(&store, &layout, &space);
+        let job = job_that_touched_the_data(&store, &layout);
+        let asker = Asker {
+            user_id: "u".into(),
+            as_admin: false,
+        };
+        crate::page_data::Changer::new(&store, &layout)
+            .delete(&page, RemovalKind::App, &asker)
+            .unwrap();
+        assert!(store.data_sets_in_space(&space).unwrap().is_empty());
+        approve_review(&store, &layout, &job);
+        let outcome = apply::apply_one(&store, &layout, &job.job_id);
+        assert!(matches!(outcome, apply::Outcome::Applied(_)), "{outcome:?}");
+        let main = head_files(&layout, &space);
+        assert!(main.contains_key("workspace/report.txt"));
+        let data = "workspace/apps/bills/data/";
+        let back: Vec<&String> = main.keys().filter(|p| p.starts_with(data)).collect();
+        assert!(back.is_empty(), "{back:?}");
+    }
 }

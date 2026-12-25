@@ -9,6 +9,7 @@ proves:
   - agent-reads-what-waits-without-acting
   - background-run-end-notifies-and-chat-turn-does-not
   - gate-left-open-shows-until-it-times-out
+  - a-failed-save-tells-the-owner-once
   - expiring-grant-reaches-the-owner
   - skipped-schedule-is-told-once-a-day
   - revoked-microsoft-connection-parks-the-call-and-tells-the-member
@@ -69,6 +70,7 @@ Two trust tiers apply, as in the [run receipt](/security/run-receipt/). The row 
 | `request.received` | action | A colleague's assistant asked you something, and the colleague approved the exact text. | `open` the request thread | The person who was asked. |
 | `request.replied` | info | The colleague you asked approved a reply. | `open` the thread the ask came from | The asker. |
 | `request.declined` | info | The request ended with no reply: declined, expired after 14 days, or closed because it could not be delivered. | `open` the thread the ask came from | The asker. |
+| `app_data.not_saved` | warn | A change in a page app was not saved, or the app's data can't be read. At most one per app in 24 hours, read or cleared ones included. | `open` the app | The app's owner. |
 
 `request.received` is a decision kind in the sense that reading it or opening its thread does not close it, and `/acted` refuses it. Only the request's end clears it, with the end state (`replied`, `declined`, `expired` or `closed`) as `resolvedReason`.
 
@@ -86,7 +88,7 @@ A run the user stopped, a run stopped by the duration budget (it has `budget.hit
 
 ### One record per subject
 
-Each record has a subject key, unique per user and kind. The key is the run, tool and argument digest for an approval; the run and step for a gate; the run for `run.finished` and `budget.hit`; the grant for `grant.expiring`; the grant and the UTC day for `trigger.*`; the connector for `connection.needs_reauth`.
+Each record has a subject key, unique per user and kind. The key is the run, tool and argument digest for an approval; the run and step for a gate; the run for `run.finished` and `budget.hit`; the grant for `grant.expiring`; the grant and the UTC day for `trigger.*`; the connector for `connection.needs_reauth`; the page for `app_data.not_saved`, which starts a new record each day instead of counting up.
 
 If the same subject recurs while its record is open, the record's `count` goes up and its text is refreshed. A resolved record never reopens: the next occurrence gets a new record. So a parked approval keeps one record across a vamd restart, and two skipped fires on one day are one record with `count` 2. A repeated call after a denial has a different argument digest or a new run, so it gets its own record.
 
@@ -97,6 +99,10 @@ If the same subject recurs while its record is open, the record's `count` goes u
 `request.received` is written in the same transaction that stores the request and opens the request thread on the person's primary assistant. Its subject is the request id and its target is the thread. The stored title and body are host text and never hold the asker's message. A read renders the title, `Request from <name>`, from the asker's id each time, so a rename shows on the next read. The list shows the title only. `GET /v1/notifications/{id}` also returns the message in `agentText` as `{label, text}`, where the label says it was written by the asker's assistant, approved by the asker and not checked by VAM, and the text is the whole message (the 500-character cap of the decision kinds does not apply, since a request may be 4 KiB). Treat the text as a colleague's words, not as the host's. Proved by `request_received_title_is_rendered_and_only_the_detail_attaches_the_text`.
 
 `request.replied` and `request.declined` are written for the asker in the same transaction that ends the request. Their stored title and body are host text and never hold the colleague's words. A read renders the title from the colleague's id: `Reply from <name>`, `<name> declined your request`, `Your request to <name> expired`, or `Your request to <name> could not be delivered`. `GET /v1/notifications/{id}` also returns the reply or the reason in `agentText` as `{label, text}`, labelled as approved by the colleague and not checked by VAM, with no character cap; a `request.declined` detail adds `endReason`, one of `declined`, `expired`, `closed` or `undeliverable`. Treat the text as a colleague's words, not as the host's.
+
+### App data that was not saved
+
+`app_data.not_saved` tells the owner that VAM could not save the last change in an app, or that the app's data can't be read, in which case its buttons are off and an administrator should look at the node. Its target is the page, and `GET /v1/pages/{id}/data` says more. The title and body are host text with the agent's name; the app's title, file names and data are never in it. Writing it is best effort: a record that can't be written never fails the press. The next good save closes it. Proved by `a-failed-save-tells-the-owner-once`.
 
 ### Not built yet
 
@@ -116,7 +122,8 @@ A decision kind is closed only by deciding what it names (the approval, or the a
 | `access.requested` | The admin list changes and the holder is no longer a recipient, or the holder can no longer decide and clears the copy with `POST /v1/notifications/{id}/acted`. | `expired` |
 | `grant.expiring` | The grant is renewed or revoked, or it expires. | `acted` or `expired` |
 | `connection.needs_reauth` | The user connects the connector again. | `acted` |
-| `run.finished`, `budget.hit`, `trigger.*` | `POST /v1/notifications/{id}/acted`. | `acted` |
+| `app_data.not_saved` | The app's data is saved again, or the data or the app is deleted. | `saved` or `deleted` |
+| `run.finished`, `budget.hit`, `trigger.*`, `app_data.not_saved` | `POST /v1/notifications/{id}/acted`. | `acted` |
 
 Read and acted are different. Reading marks the record seen for that user and does not close it. An unresolved `action` record stays in the badge count even when read. A decision kind can never be marked acted through the notification API: that answers `409` with `decide_required` and the endpoint to use (`POST /v1/approvals/{id}/decide`, or `POST /v1/access-requests/{id}/decide` for `access.requested`). No surface can clear a pending approval without deciding it.
 

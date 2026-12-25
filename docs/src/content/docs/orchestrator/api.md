@@ -11,6 +11,9 @@ proves:
   - vamd-refuses-plain-http-by-default
   - api-rate-limits-a-flood
   - member-asks-an-org-admin-from-the-fix-card
+  - an-owner-lists-the-versions-of-an-apps-data
+  - an-owner-looks-at-older-app-data-and-nothing-changes
+  - an-owner-goes-back-to-older-app-data
   - missing-secret-refusal-names-the-secret-to-set
   - node-reports-the-isolation-it-runs
   - node-status-shows-the-node-and-cli-versions
@@ -360,6 +363,19 @@ An App key lets an App's backend read its own App. It is an `http` key bound to 
 `PUT /v1/me/primary-agent` (any signed-in user) sets or clears the caller's assistant and its Space; an empty `agentUrn` clears. The answer is the resolved `primaryAgent`, omitted when none applies. A Space bound to another agent is 409 `space_agent_mismatch:`.
 
 `GET` and `PUT /v1/node/primary-agent` (`brokers:admin`) read and set the node default: `{agentUrn, label}`, or `agentUrn: null` when none. An agent with no released version is 422 `not_released:`. Both PUTs need an `Idempotency-Key` (presence only). The CLI is `vam pa` and `vam node pa`.
+
+## App data
+
+A page app with a data folder keeps numbered versions of its data ([Data checkpoints](/storage/turn-commits/#1b-data-checkpoints)). All routes have the scope `runs:write` and refuse an App key.
+
+| Route | Who | What |
+|---|---|---|
+| `GET /v1/pages/{id}/data` | The owner | The state (`safe`, `not_saved`, `unreadable`), sizes and versions, newest first, with who made each and the button. |
+| `GET /v1/pages/{id}?dataVersion=n` | The owner | The page drawn with version `n`. Nothing changes and no machine starts. |
+| `POST /v1/pages/{id}/data/restore` | The owner | Body `{"version": n}`. Adds the files of `n` as the newest version. |
+| `DELETE /v1/pages/{id}/data` | The owner, or `users:admin` | Every version, the picture and stored answers go. The app stays and starts empty. |
+
+Anyone else reads a missing page (404 `page_not_found`), an admin too on the first three. A version that isn't kept is 404 `data_version_gone`. While an agent works in the workspace, or its run is paused, a restore and both deletes answer 409 `app_in_use` with `runId`; 409 `app_busy` is worth a retry after 10 seconds. `DELETE /v1/pages/{id}` deletes an app's data with the app and answers the same refusals. A press sent again after its stored answer was cleared this way is 409 `idempotency_conflict` and never runs twice.
 
 ## Theme and brand fonts
 

@@ -864,6 +864,37 @@ mod tests {
         }
     }
 
+    /// DS-R308.
+    #[tokio::test]
+    async fn app_keys_cannot_reach_app_data() {
+        use axum::routing::{get, post};
+        let looked_up = || async { "looked up" };
+        let router = axum::Router::new()
+            .route("/v1/pages/{id}/data", get(looked_up).delete(looked_up))
+            .route("/v1/pages/{id}/data/restore", post(looked_up))
+            .layer(axum::middleware::from_fn(app_key_narrowing_layer));
+        let ctx = app_context(APP);
+        let router = router.layer(axum::middleware::from_fn(
+            move |mut req: Request<Body>, next: Next| {
+                let ctx = ctx.clone();
+                async move {
+                    req.extensions_mut().insert(ctx);
+                    next.run(req).await
+                }
+            },
+        ));
+        for (method, uri) in [
+            ("GET", "/v1/pages/pg_abc/data"),
+            ("GET", "/v1/pages/pg_abc/data?limit=1"),
+            ("DELETE", "/v1/pages/pg_abc/data"),
+            ("POST", "/v1/pages/pg_abc/data/restore"),
+        ] {
+            let (status, body) = status_of(&router, method, uri).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}");
+            assert!(body.contains(APP_KEY_REFUSAL), "{body}");
+        }
+    }
+
     #[tokio::test]
     async fn an_app_key_cannot_list_people() {
         use axum::routing::get;
