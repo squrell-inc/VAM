@@ -160,6 +160,6 @@ mod tests {
             assert!(finds(text.as_bytes(), &name), "{text}");
             assert!(!finds(text.as_bytes(), &other), "{text}");
         }
-        assert!(!finds(name[1..].as_bytes(), &name));
+        assert!(!finds(&name.as_bytes()[1..], &name));
     }
 }

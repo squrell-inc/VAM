@@ -432,11 +432,7 @@ impl World {
             .into_iter()
             .map(|table| {
                 let mut stmt = conn.prepare(&format!("SELECT * FROM {table}")).unwrap();
-                let names: Vec<String> = stmt
-                    .column_names()
-                    .into_iter()
-                    .map(|n| n.to_string())
-                    .collect();
+                let names: Vec<String> = stmt.column_names().map(|n| n.to_string()).collect();
                 let rows = stmt
                     .query_map([], |r| {
                         let mut row = BTreeMap::new();
@@ -518,10 +514,10 @@ fn emptying_or_deleting_cut_at_every_step_is_finished_before_a_machine_starts() 
         };
         assert!(all.iter().all(|step| steps.contains(step)), "{steps:?}");
         let whole = whole.everything();
-        for at in 0..steps.len() {
+        for (at, planned) in steps.iter().enumerate() {
             let cut = world.copy();
             let step = cut.cut(kind, at);
-            assert_eq!(step, steps[at]);
+            assert_eq!(step, *planned);
             assert_eq!(cut.started(), step != Step::Finished, "{kind:?} {step:?}");
             if cut.started() {
                 let start = cut.data_session(S).move_before_start();
@@ -929,7 +925,7 @@ fn a_background_apply_never_writes_into_an_emptied_workspace() {
         .reserve_workspace(SPACE, "run-j", i64::MAX)
         .unwrap();
     assert_eq!(world.reap(i64::MAX / 2), Reaped::default());
-    assert!(world.disk_has(NOTES) && world.started() == false);
+    assert!(world.disk_has(NOTES) && !world.started());
 }
 
 #[test]

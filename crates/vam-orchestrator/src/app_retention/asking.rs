@@ -151,7 +151,7 @@ fn in_use_as_before() -> OrchestratorError {
 enum Found {
     Space,
     /// Its removal has begun. The row may be gone.
-    Begun(SpaceMark),
+    Begun(Box<SpaceMark>),
 }
 
 /// A request to remove a workspace.
@@ -180,7 +180,7 @@ impl SqliteWorkflowStore {
             let owner = crate::owner::resolved_owner(&ask.owner);
             let own = crate::owner::resolved_owner(&mark.owner_user_id) == owner;
             return match own && mark.facts.app_id == ask.app_id {
-                true => Ok(Found::Begun(mark)),
+                true => Ok(Found::Begun(Box::new(mark))),
                 false => Err(not_found()),
             };
         }

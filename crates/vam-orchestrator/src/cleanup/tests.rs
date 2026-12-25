@@ -1174,7 +1174,7 @@ fn one_unreadable_list_stops_the_removal_of_pieces() {
             _ => {
                 let link = bench.places.spool.join("1.jsonl");
                 std::fs::create_dir_all(&link).unwrap();
-                std::fs::set_permissions(&link, std::fs::Permissions::from_mode(0)).unwrap();
+                std::fs::set_permissions(&link, std::fs::Permissions::from_mode(0o000)).unwrap();
                 link
             }
         };

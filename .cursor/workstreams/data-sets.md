@@ -20,7 +20,7 @@ deleted is gone. Branch `feat/data-sets`; one release PR to `main` when DS1 to D
 | DS1 | The history file | `spec/features/data-sets/1-history-file.md` | verified, on the lane (#524) |
 | DS2 | Data moves in | `spec/features/data-sets/2-data-moves-in.md` | verified, on the lane; its firecracker scenarios wait for the release PR |
 | DS3 | Routes and going back | `spec/features/data-sets/3-history-and-going-back.md` | verified, on the lane; its firecracker scenario waits for the release PR |
-| DS4 | Clean-up | `spec/features/data-sets/4-cleanup.md` | spec approved, after DS3 |
+| DS4 | Clean-up | `spec/features/data-sets/4-cleanup.md` | verified, on the lane; what needs a real machine waits for the release PR |
 | DS5 | Squrell App: history in the app | `spec/features/data-sets/5-history-in-the-app.md` (Squrell-App) | on the App lane (#135), verified against a made-up node |
 | DS8 | Squrell App: the Copies card | `spec/features/data-sets/8-copies-card.md` (Squrell-App) | on the App lane (#137), verified against a made-up node |
 
@@ -58,6 +58,18 @@ All three waves are one change on the lane: between them vamd would read app dat
 
 All three are one change on the lane: a delete without its finishing at start would leave half-deleted data.
 
+## DS4 breakdown
+
+**Scenario delta:** 6 process scenarios new and active, and three steps: `clean-up-after`, `node-files-lack`, `space-of-app`.
+
+| Wave | Items | Requirements |
+|---|---|---|
+| W1 | Counted time, the marks of whole workspaces, durable lists, the size limit that keeps two versions | DS-R400 to R405, R416, R428, R429, R444 |
+| W2 | The daily pass and its kill test | DS-R406 to R415, R417 to R427, R430, R443 |
+| W3 | Emptying, deleting, the reaper, the notice, the gates, the option `appData` | DS-R431 to R442, R444 to R446 |
+
+All three are one change on the lane.
+
 ## Before release
 
 From DS3:
@@ -81,6 +93,17 @@ From DS8 (Squrell App):
 - [ ] Known limits: a browser's password manager may offer to save the storage password. On the desktop a 400, 413 or 429 at the very first read hides the section until the next read.
 
 ## Notes for later phases
+
+From DS4, for DS6 and later:
+
+- The code is `cleanup.rs`, `cleanup/` and `app_retention/`. A pass runs once per counted day; `cleanup/clock.rs` counts.
+- A workspace goes only through `Changes::remove_space`. Anything new that starts, publishes or uploads in a workspace
+  must ask `refuse_if_space_is_going`, and ask again under the lock it writes with.
+- Whatever removes a saved file list must call `note_lists` first, or its pieces stay for good.
+- A new table with rows of a workspace fails `emptying_removes_all_a_delete_removes_except_the_apps` until someone decides.
+- A run of a shared agent can't publish an app (AS-R22), so emptying matters today only for workspaces from before
+  2026-12-10. `space-of-app` makes one for a scenario.
+- Follow-up, the first one: the idle rule of the reaper still trusts the date (`reap_expired_spaces`).
 
 From DS3, for DS4:
 
