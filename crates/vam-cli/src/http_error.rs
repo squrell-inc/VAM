@@ -28,6 +28,9 @@ pub fn explain(method: &str, path: &str, status: u16, body: &str) -> String {
     if let Some(text) = explain_space_with_data(path, body) {
         return text;
     }
+    if let Some(text) = explain_copies(path, body) {
+        return text;
+    }
     let wrong = if parsed.message.is_empty() {
         "the request was rejected".to_string()
     } else {
@@ -90,6 +93,43 @@ fn explain_space_with_data(path: &str, body: &str) -> Option<String> {
         _ => return None,
     }
     Some(lines.join("\n"))
+}
+
+/// `vam node copies`: why the settings or the key were refused. Nothing was changed then.
+fn explain_copies(path: &str, body: &str) -> Option<String> {
+    let body: Value = serde_json::from_str(body.trim()).ok()?;
+    let get = |key: &str| body.get(key).and_then(Value::as_str).unwrap_or("");
+    let code = get("errorCode");
+    if path != "/v1/node/copies" || code.is_empty() {
+        return None;
+    }
+    let (wrong, fix) = match code {
+        "copies_test_failed" => {
+            let said = match get("storageCode") {
+                "" => String::new(),
+                said => format!(" (the storage said {said})"),
+            };
+            let why = crate::cmd::node_copies::reason(get("reason"));
+            (
+                format!("VAM tried the storage and {why}{said}"),
+                "put that right, then run the command again. Nothing was changed",
+            )
+        }
+        "copies_settings_changed" => (
+            "somebody changed the settings at the same moment".to_string(),
+            "look with `vam node copies show`, then run the command again. Nothing was changed",
+        ),
+        "copies_key_missing" => (
+            "there is no recovery key yet".to_string(),
+            "vam node copies new-key",
+        ),
+        "input_invalid" => (
+            get("message").to_string(),
+            "`vam node copies set --help` says what each setting is. Nothing was changed",
+        ),
+        _ => return None,
+    };
+    Some(format!("{}\n{}", line("Wrong", &wrong), line("Fix", fix)))
 }
 
 fn line(label: &str, text: &str) -> String {
