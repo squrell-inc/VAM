@@ -92,10 +92,12 @@ fn command(machine: &NewMachine, step: &str, nth: usize) -> Command {
 type Objects = std::collections::BTreeMap<String, vam_e2e::object_storage::Object>;
 
 fn check(old: &CopiesLab, before: &Objects, machine: NewMachine, pages: &[String; 2], what: &str) {
-    let of_old = |mut all: Objects| {
+    let of_old = |all: Objects| {
         let inside = set_path(old);
-        all.retain(|name, _| name.starts_with(&inside) && !name.ends_with("taken-over"));
-        all
+        let kept = |name: &String| name.starts_with(&inside) && !name.ends_with("taken-over");
+        let all = all.into_iter().filter(|(name, _)| kept(name));
+        all.map(|(name, object)| (name, (object.bytes, object.list_id)))
+            .collect::<std::collections::BTreeMap<_, _>>()
     };
     let there = of_old(before.clone());
     assert_eq!(of_old(old.objects()), there, "{what}");

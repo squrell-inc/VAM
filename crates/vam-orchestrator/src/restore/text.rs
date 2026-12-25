@@ -340,7 +340,9 @@ impl Summary<'_> {
                     images.entry(plain(image)).or_default().insert(name);
                 }
             }
-            if let Some(app) = &back.list.workspace.app {
+            let app = back.list.workspace.app.as_ref();
+            // A person's own App has no keys of its own.
+            if let Some(app) = app.filter(|app| app.kind == "shared") {
                 shared.insert(plain(&app.name));
             }
         }

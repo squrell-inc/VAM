@@ -390,8 +390,7 @@ fn a_password_that_can_only_read_shows_as_failing() {
     });
     let machine = NewMachine::beside(&old);
     let ran = machine.restore();
-    ran.whole()
-        .says("Copies: stopped. Another machine was restored");
+    ran.whole().says("the old machine couldn't be told to stop");
     let new = machine.started();
     assert_eq!(new.status().state, "working");
     for _ in 0..3 {
@@ -450,7 +449,8 @@ fn of_two_restores_one_goes_on() {
         },
         |_| None,
     );
-    ran.whole().says("the old machine couldn't be told to stop");
+    ran.whole()
+        .says("Copies: stopped. Another machine was restored");
     let second = second.started();
     assert_eq!(second.status().state, "taken_over");
     assert!(matches!(second.round(), Ended::Idle));

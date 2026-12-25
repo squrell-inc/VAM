@@ -20,14 +20,21 @@ const BACK: [(&str, &str, &[&str]); 9] = [
         // Not in the copies. The last use is now, so that no clean-up takes it as idle.
         &["agent_urn", "created_via", "created_at", "last_active_at"],
     ),
-    // The agent of an App is the one of the newest list.
-    ("apps", "1", &["agent_urn", "create_key", "agent_version"]),
-    ("space_create_keys", "1", &["created_at"]),
+    // The agent of an App is the one of the newest list. Its limits and passwords aren't in the
+    // copies.
     (
-        "pages",
-        "1",
-        &["thread_id", "publish_seq", "last_change_seq"],
+        "apps",
+        "app_id IN (SELECT app_id FROM spaces s JOIN pages p ON p.space_id = s.space_id)",
+        &[
+            "agent_urn",
+            "agent_version",
+            "limit_policy_id",
+            "secret_bindings_json",
+            "quotas_json",
+        ],
     ),
+    ("space_create_keys", "1", &[]),
+    ("pages", "1", &["seq"]),
     (
         "page_versions",
         "version = (SELECT current_version FROM pages p WHERE p.page_id = page_versions.page_id)",
@@ -42,16 +49,35 @@ const BACK: [(&str, &str, &[&str]); 9] = [
         ],
     ),
     ("page_audience_users", "1", &["added_at"]),
-    (
-        "data_sets",
-        "1",
-        &["state_since", "updated_at", "moved_at", "checked_at"],
-    ),
-    ("node_sharing_settings", "1", &["updated_at", "updated_by"]),
+    ("data_sets", "1", &["state_since"]),
+    ("node_sharing_settings", "1", &["updated_at"]),
 ];
 
 /// Tables with rows on the old machine or the new one that don't come back, and why.
-const NOT_BACK: [&str; 0] = [];
+const NOT_BACK: [&str; 16] = [
+    // Passwords don't come back. The two of the copies are made anew.
+    "host_secrets",
+    // A start of VAM writes these itself.
+    "models",
+    "receipt_effects_marker",
+    "thread_tool_use_since",
+    "notification_migrations",
+    "node_marketplaces",
+    // What was deleted, and is in no copy.
+    "data_removals",
+    // What a machine still has to clean up on its own disk.
+    "cleanup_items",
+    // The new machine has copies of its own: `assert_copied`.
+    "node_copies_settings",
+    "data_copy_sets",
+    "data_copies",
+    // What only a restored machine has.
+    "node_restores",
+    "restored_agents",
+    "agent_access_policy",
+    "agent_access",
+    "api_keys",
+];
 
 /// Every row that a copy brings back, column by column as the database has them, so that a new
 /// table or column fails here until somebody decides.
@@ -64,13 +90,17 @@ fn rows(lab: &CopiesLab) -> BTreeMap<String, Vec<String>> {
     };
     let tables =
         texts("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'");
-    for table in &tables {
-        let known = NOT_BACK.contains(&table.as_str()) || BACK.iter().any(|t| t.0 == table);
-        let first = texts(&format!("SELECT 'row' FROM {table} LIMIT 1"));
-        assert!(known || first.is_empty(), "{table} has rows");
-    }
+    let unknown = |table: &&String| {
+        let known = NOT_BACK.contains(&table.as_str()) || BACK.iter().any(|t| t.0 == **table);
+        !known && !texts(&format!("SELECT 'row' FROM {table} LIMIT 1")).is_empty()
+    };
+    let unknown: Vec<_> = tables.iter().filter(unknown).collect();
+    assert!(unknown.is_empty(), "these tables have rows: {unknown:?}");
     let of_table = |(table, which, anew): (&str, &str, &[&str])| {
         let columns = texts(&format!("SELECT name FROM pragma_table_info('{table}')"));
+        for column in anew {
+            assert!(columns.iter().any(|c| c == column), "{table}: {column}");
+        }
         let columns: Vec<String> = columns
             .into_iter()
             .filter(|column| !anew.contains(&column.as_str()))
@@ -184,8 +214,8 @@ fn a_restored_machine_equals_the_source() {
                  VALUES ('app_1', 'alice', 'Shop', 'shared', 'urn:vam:agent:test',
                     '{{\"mode\":\"keep\"}}', 5, {off}, 'live');
                  UPDATE spaces SET app_id = 'app_1' WHERE space_id = '{SPACE}';
-                 INSERT INTO space_create_keys (owner_user_id, idempotency_key, space_id, created_at)
-                 VALUES ('alice', '{key}', '{SPACE}', 5)"
+                 INSERT INTO space_create_keys (owner_user_id, idempotency_key, space_id)
+                 VALUES ('alice', '{key}', '{SPACE}')"
             ));
         }
         if seed % 3 == 0 {
@@ -206,9 +236,13 @@ fn a_restored_machine_equals_the_source() {
         machine.restore().whole();
         let new = machine.started();
         let was = rows(&old);
+        let mut differs = String::new();
         for (table, now) in rows(&new) {
-            assert_eq!(now, was[&table], "{table}, seed {seed}");
+            if now != was[&table] {
+                differs += &format!("{table}\n  was {:?}\n  now {now:?}\n", was[&table]);
+            }
         }
+        assert!(differs.is_empty(), "seed {seed}: {differs}");
         for page in &pages {
             assert_same_data(&old, &new, page);
             assert_eq!(published(&new, page), published(&old, page));
