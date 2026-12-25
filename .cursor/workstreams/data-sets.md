@@ -18,9 +18,9 @@ deleted is gone. Branch `feat/data-sets`; one release PR to `main` when DS1 to D
 | Phase | Name | Spec | State |
 |---|---|---|---|
 | DS1 | The history file | `spec/features/data-sets/1-history-file.md` | verified, on the lane (#524) |
-| DS2 | Data moves in | `spec/features/data-sets/2-data-moves-in.md` | built, waits for its spec review |
-| DS3 | Routes and going back | `spec/features/data-sets/3-history-and-going-back.md` | spec approved, next |
-| DS4 | Clean-up | - | after DS2 |
+| DS2 | Data moves in | `spec/features/data-sets/2-data-moves-in.md` | verified, on the lane; its firecracker scenarios wait for the release PR |
+| DS3 | Routes and going back | `spec/features/data-sets/3-history-and-going-back.md` | spec approved, next: can start |
+| DS4 | Clean-up | `spec/features/data-sets/4-cleanup.md` | spec approved, after DS3 |
 | DS5 | Squrell App | - | after DS3's routes |
 
 ## DS1 breakdown
@@ -87,4 +87,4 @@ From DS1:
 | Date | What | Scoreboard |
 |---|---|---|
 | 2026-12-24 | DS1 W1: history file built | 61 unit tests, the kill test (220 kills) and a test with several processes green; spec review found 4 faults, all fixed; no scenarios; no CI run |
-| 2026-12-25 | DS2 W1 to W3: app data moves in | SCOREBOARD |
+| 2026-12-25 | DS2 W1 to W3: app data moves in | 3,639 orchestrator, 306 storage and 146 API tests, 207 kills of a move and 1,200 of presses and ends, 10 new and 19 older process scenarios green; two spec reviews, all found faults fixed; no microVM, power cut, macOS or real upgrade; no CI run |
