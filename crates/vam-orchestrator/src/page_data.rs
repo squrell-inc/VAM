@@ -638,7 +638,12 @@ impl<'a> Changer<'a> {
                 for version in self.store.list_page_versions(id)? {
                     let hash = &version.manifest_hash;
                     if !self.store.manifest_of_another_page(hash, id)? {
-                        crate::page_publish::delete_manifest(self.layout, &mark.space_id, hash);
+                        crate::page_publish::delete_manifest(
+                            self.store,
+                            self.layout,
+                            &mark.space_id,
+                            hash,
+                        );
                     }
                 }
                 durable_tx(self.store, |tx| {

@@ -86,7 +86,13 @@ fn holds(path: &Path, text: &[u8]) -> std::io::Result<bool> {
 /// folders. The records of runs (`spool/`) don't count: they stay when app data is deleted.
 fn files_with(state: &Path, text: &str) -> Vec<PathBuf> {
     let mut files = Vec::new();
-    for name in ["vamd.db", "vamd.db-wal", "vamd.db-journal", "drive9", "snap"] {
+    for name in [
+        "vamd.db",
+        "vamd.db-wal",
+        "vamd.db-journal",
+        "drive9",
+        "snap",
+    ] {
         files_below(&state.join(name), &mut files);
     }
     files.retain(|path| holds(path, text.as_bytes()).unwrap_or(false));
@@ -154,9 +160,15 @@ mod tests {
     #[test]
     fn the_steps_are_read() {
         let step: Step = serde_yaml::from_str("clean-up-after: { days: 31 }").unwrap();
-        assert!(matches!(step, Step::CleanUpAfter(CleanUpAfter { days: 31 })));
+        assert!(matches!(
+            step,
+            Step::CleanUpAfter(CleanUpAfter { days: 31 })
+        ));
         let step: Step = serde_yaml::from_str("node-files-lack: { text: abc }").unwrap();
-        assert!(matches!(step, Step::NodeFilesLack(NodeFilesLack { present: false, .. })));
+        assert!(matches!(
+            step,
+            Step::NodeFilesLack(NodeFilesLack { present: false, .. })
+        ));
     }
 
     #[test]
@@ -188,7 +200,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(passes(&db).unwrap(), None);
-        conn.execute_batch("INSERT INTO cleanup_clock VALUES (1, 5, 2)").unwrap();
+        conn.execute_batch("INSERT INTO cleanup_clock VALUES (1, 5, 2)")
+            .unwrap();
         assert_eq!(passes(&db).unwrap(), Some(2));
         assert_eq!(add_days(&db, 2).unwrap(), 1);
         let sql = "SELECT counted_ms FROM cleanup_clock";

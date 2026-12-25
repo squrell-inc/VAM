@@ -277,12 +277,12 @@ enum WaitEnd {
 
 #[path = "channels.rs"]
 pub mod channels;
+#[path = "cleanup.rs"]
+pub mod cleanup;
 #[path = "cli.rs"]
 pub mod cli;
 #[path = "connectors.rs"]
 pub mod connectors;
-#[path = "cleanup.rs"]
-pub mod cleanup;
 #[path = "delegation.rs"]
 pub mod delegation;
 #[path = "effects.rs"]
