@@ -1,6 +1,6 @@
 ---
 feature: bench-baseline
-code: BB (BB1 to BB3 used ids up to BB-R54; BB4 uses BB-R60 to BB-R72)
+code: BB (BB1 to BB3 used ids up to BB-R54; BB4 uses BB-R60 to BB-R76)
 lane: feat/bench-baseline
 phase: BB4
 title: Fair scoring and Token Pass runs
@@ -42,7 +42,7 @@ can run the probes and the plan's four windows with no more code.
 - Any model run other than free mock runs (the probes and the rounds come after BB4).
 - VAM's own behaviour: prompts, tools, routes, profiles, and the "VM tools instead of connector tools"
   finding (goes to the tool-understanding work).
-- The "model alone" control, resuming a stopped run, and merging two runs of one model into one card
+- The "model alone" control, resuming a stopped run from `bench.yml`, and merging two runs of one model into one card
   (a second DeepSeek run gets its own card).
 - Rescoring or editing Check 1's cards.
 - The other items in the bench follow-ups list.
@@ -55,20 +55,21 @@ can run the probes and the plan's four windows with no more code.
 ### Scoring
 
 **BB-R60** WHEN the bridge grades a single-turn case that BFCL checks with its AST checker THE SYSTEM
-SHALL set `pass` and `bfclError` from the `firstStep` calls it is sent (BB-R61), and `passAllCalls`
-from all calls it recorded. For relevance, irrelevance and multi-turn cases the pass rule SHALL stay as
-it is and `passAllCalls` SHALL equal `pass`.
+SHALL set `pass` and `bfclError` from the `firstStep` calls it is sent (BB-R61). A relevance case SHALL
+pass when its first step has a call BFCL can decode, an irrelevance case when it has none. The case's
+`calls` and tool-choice facts SHALL be the first step's too. The multi-turn rule SHALL stay as it is.
 Proves: (Python tests: `test_bfcl_bridge.py` `test_repeat_after_first_step_passes`,
 `test_wrong_first_step_fails_after_a_right_retry`, `test_parallel_calls_in_one_step_pass`,
-`test_parallel_calls_over_two_steps_fail_first_step_only`, `test_other_categories_unchanged`)
-Status: met
+`test_split_parallel_calls_fail`, `test_relevance_and_irrelevance_use_the_first_step`,
+`test_multi_turn_rule_unchanged`)
+Status: pending (changed 2026-12-25)
 
 **BB-R61** WHEN a single-turn case ends THE SYSTEM SHALL read the thread's messages (`view=all`, all
 pages), take the first assistant message with a bench tool call, and send that message's bench calls
 (name and arguments as the model wrote them, in order) as `firstStep` in `/control/grade`; the bridge
 SHALL give them the same name and integer handling as recorded calls. A call VAM refused before it
 reached the bridge SHALL count, since BFCL would grade it too; arguments that are not a JSON object
-SHALL fail the case as `ast_decoder:decoder_failed`. Unreadable messages, or recorded calls with no
+SHALL fail an AST case as `ast_decoder:decoder_failed`. Unreadable messages, or recorded calls with no
 first step found, SHALL make the case a `bench` fault, never a pass or a fail.
 Proves: (Rust unit tests: `bench_slice.rs` `first_step_from_messages`, `builtin_steps_are_skipped`,
 `refused_call_is_in_the_first_step`, `missing_first_step_is_a_bench_fault`; Python test:
@@ -82,11 +83,41 @@ Proves: (Python test: `test_single_turn_reply_text`)
 Status: met
 
 **BB-R63** WHEN a case line is written THE SYSTEM SHALL give every entry of `calls` its `turn`, and add
-`passAllCalls` and `firstStepCalls` (the number of calls graded as the first step; null outside
-single-turn AST cases); rows SHALL add `passRateAllCalls` over the same agent cases as `passRate`.
-Proves: (Rust unit tests: `bench_slice.rs` `case_line_has_turn_and_first_step`,
-`rows_have_both_pass_rates`)
-Status: met
+`firstStepCalls` (the number of calls graded as the first step; null for multi-turn cases). There SHALL
+be one score: no all-calls score in lines or rows.
+Proves: (Rust unit test: `bench_slice.rs` `case_line_has_turn_and_first_step`)
+Status: pending (changed 2026-12-25)
+
+**BB-R73** WHEN the thread of a single-turn case shows its first step and the run has recorded that
+reply's usage THE SYSTEM SHALL stop the run through the existing stop route, and grade the case with
+`ended: firstStep`. Until then the bridge SHALL hold the answer to a single-turn bench call, at most 20
+seconds, so the model is not asked again. A run that ends or parks by itself first SHALL be graded as
+before; a stop that fails on a run still going SHALL make the case a `bench` fault.
+Proves: (Python test: `test_single_turn_answer_is_held`; Rust unit test: `bench_slice.rs`
+`first_step_done_needs_the_reply_usage`; end to end: the BB-R70 mock run)
+Status: pending
+
+### Faults and resuming
+
+**BB-R74** WHEN a run of a case failed with HTTP 401 or 403 from the provider or gateway, or no run of
+the case got a model reply (no `inference.completed` event), however it ended, THE SYSTEM SHALL class
+the case `infra`. The bridge's own faults SHALL still come first.
+Proves: (Rust unit test: `bench_slice.rs` `failure_class_order`)
+Status: pending
+
+**BB-R75** WHEN a slice run is given `--resume <bench-cases.jsonl>` THE SYSTEM SHALL keep that file's
+`agent` cases, run every other case of the slice, and write one full set of lines and rows; the reported
+spend SHALL include the kept cases, the cap SHALL cover only the new ones, and the results SHALL say how
+many were kept (`resumed`).
+Proves: (Rust unit test: `bench_slice.rs` `resume_keeps_finished_cases_only`; end to end: a local mock
+run resumed from part of its case lines)
+Status: pending
+
+**BB-R76** WHEN the resume file can't be read, is from another slice version or model, was scored by an
+older rule, names an unknown case or one case twice, or is the new run's own output, THE SYSTEM SHALL
+exit 2 before a node starts.
+Proves: (Rust unit test: `bench_slice.rs` `resume_keeps_finished_cases_only`)
+Status: pending
 
 ### Parked runs
 
@@ -173,18 +204,17 @@ Status: met
 **BB-R70** WHEN a free mock slice run plays THE SYSTEM SHALL have its `simple_python` case repeat its
 call after the first answer, and its `multi_turn_miss_param` case make the first turn's expected calls
 and then ask through `ask_user` instead of replying; all 15 cases SHALL pass, with
-`passAllCalls: false` on the first and `questionsAsked: 1` on the second.
+`ended: firstStep` on the first (stopped before its repeat) and `questionsAsked: 1` on the second.
 Proves: (Python test: `test_mock_scripts_repeat_and_ask`; CI: one mock dispatch with `slices=bfcl` on
 the lane)
 Status: pending (the same 15 mock cases pass on a local process-mode node, 2026-12-24; the bench.yml dispatch waits for GitHub Actions)
 
 **BB-R71** WHEN a slice job prints `BENCH-META` THE SYSTEM SHALL add `key`; WHEN `bench-card` writes a
-card THE SYSTEM SHALL show both pass rates in the headline and shared-case tables, say `Single-turn
-cases are scored on the first step, as BFCL does`, and label spend `list price, covered by Token Pass`
-for a `token-pass` job. A log without the new fields SHALL show `-`, not a guess.
-Proves: (Rust unit tests: `bench_card.rs` `both_pass_rates`, `token_pass_spend_label`,
+card THE SYSTEM SHALL say `Single-turn cases are scored on the first step, as BFCL does`, and label spend `list price, covered by Token Pass`
+for a `token-pass` job. A log without `key` SHALL show `-`, and one without first-step scores SHALL be named as such.
+Proves: (Rust unit tests: `bench_card.rs` `first_step_is_said`, `token_pass_spend_label`,
 `old_log_shows_dash`; the golden file, updated)
-Status: met
+Status: pending (changed 2026-12-25)
 
 ## Notes for the build
 
@@ -237,3 +267,6 @@ Status: met
 | 2026-12-24 | BB-R67 | A | build | - | A provider-only preference picks the provider's first model by name, for every provider (it was the map's random order). Other benches refuse an entry with no price, as they refused an unlisted model. |
 | 2026-12-24 | BB-R70, BB-R71 | A | build | - | bench.yml fails a mock slice run without the repeat or the question. A card from a log without the new fields says its pass rate counts all calls. |
 | 2026-12-24 | BB-R68 | A | build | - | The bench step also searches all its output for the exact key it used, on every way it can end, so the key grep covers a key of any shape. Without a clean scan the output is dropped and the job fails. Script test: a made-up key with neither known prefix. |
+| 2026-12-25 | BB-R32 (BB2), BB-R74 | B | Roshan, 2026-12-25 ("you asked for approving 3 fixes, I would say yes") | - | A refused key, and a case that never got a model reply, are technical faults, not the model's misses. |
+| 2026-12-25 | BB-R60, BB-R61, BB-R63, BB-R70, BB-R71, BB-R73 | B | Roshan, 2026-12-25, same message | - | A one-turn case ends after the model's first step. The all-calls score goes away. Relevance and irrelevance also read the first step, since a refused call never reaches the bridge. |
+| 2026-12-25 | BB-R75, BB-R76 | B | Roshan, 2026-12-25, same message | - | A stopped run can continue. Was out of scope; from `bench.yml` it still is. |
