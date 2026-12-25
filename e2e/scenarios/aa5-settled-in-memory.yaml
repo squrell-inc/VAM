@@ -52,5 +52,4 @@ mock:
       toolCall: { name: run, args: {"command": "rm -rf scratch"} }
   - when: { step: tidy }
     reply: { text: "Done." }
-status: pending
-expectFail: { step: then.2, class: product }
+status: active

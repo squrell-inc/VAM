@@ -659,6 +659,15 @@ fn write_mark(
     Ok(())
 }
 
+/// Whether a colleague or an outside trigger started the run, or an earlier run that led to it.
+/// Only words for the agent: no check, choice or card reads this. Takes the store's connection.
+pub(crate) fn started_by_another(store: &SqliteWorkflowStore, run_id: &str) -> bool {
+    store
+        .connection
+        .lock()
+        .is_ok_and(|conn| links::another_started(&conn, run_id))
+}
+
 /// The run bound to the session. Never the lease's run, which the guest echoes.
 fn bound_run(conn: &Connection, session_id: &str) -> rusqlite::Result<Option<String>> {
     if session_id.is_empty() {

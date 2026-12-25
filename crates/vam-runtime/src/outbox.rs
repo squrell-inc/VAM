@@ -107,7 +107,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
                  chat. For a decision give 2 to 4 `options`, each with what happens; if you have \
                  a view, name it in `recommended` with `recommendedReason`. With `options` the \
                  user may answer in their own words: follow them. The user may also skip. \
-                 Ask only when you cannot go on without the user."
+                 Ask only when you cannot go on without the user, or before a risky step."
             ),
             &format!(
                 r#"{{"type":"object","properties":{{"jig":{{"type":"string","enum":["vam.question"]}},"data":{}}},"required":["jig","data"]}}"#,
@@ -553,6 +553,9 @@ mod tests {
         ] {
             assert!(spec.description.contains(part), "{part}");
         }
+        assert!(spec
+            .description
+            .ends_with("Ask only when you cannot go on without the user, or before a risky step."));
     }
 
     #[test]

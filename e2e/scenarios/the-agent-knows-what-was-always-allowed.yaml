@@ -53,5 +53,4 @@ mock:
       toolCall: { name: ask_user, args: {"jig": "vam.question", "data": {"question": "Shall I go on?"}} }
   - when: { step: look }
     reply: { text: "There is no list." }
-status: pending
-expectFail: { step: when.5, class: product }
+status: active
