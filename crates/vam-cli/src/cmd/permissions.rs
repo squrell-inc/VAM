@@ -631,7 +631,7 @@ fn render_host(value: &Value) -> String {
 fn heading(decision: &str) -> &'static str {
     match decision.to_ascii_lowercase().as_str() {
         "allow" => "ALLOW",
-        "ask" | "hitl" => "ASK",
+        "ask" | "askeverytime" | "hitl" => "ASK",
         _ => "DENY",
     }
 }

@@ -13,9 +13,9 @@ use vam_spec::v1::{
 use super::*;
 use crate::api::auth::ControlPlanePdp;
 use crate::choice_use::tests::{
-    approve, asking, assert_asks, assert_refused, assert_runs, card, card_reason, count, flag,
-    grants, last_record, recorded, reset, space, sql, text, world, write, World, DENIED_BY_CHOICE,
-    FILE_A, FILE_B, WRITE,
+    approve, asking, assert_asks, assert_refused, assert_runs, card, card_reason, count,
+    every_time, flag, grants, last_record, recorded, reset, space, sql, text, world, write, World,
+    DENIED_BY_CHOICE, FILE_A, FILE_B, WRITE,
 };
 use crate::manager::SessionManager;
 use crate::secrets::SecretsVault;
@@ -1142,6 +1142,28 @@ async fn this_run_not_offered_is_409_with_the_reason() {
         approve(&p.w, &asked);
         assert_runs(&write(&p.w, FILE_A));
     }
+}
+
+#[tokio::test]
+async fn always_on_an_ask_every_time_draft_is_409() {
+    let p = draft_asking();
+    every_time(&p.w, "write_file");
+    let asked = card(&p.w, &write(&p.w, FILE_A));
+    let every = crate::choice_use::EVERY_TIME_LOCKED_REASON;
+    assert_eq!(card_reason(&p.w, &asked), every);
+    let refused = format!("{NOT_OFFERED}{every}. Only Allow once is possible.");
+    for rule in [ScopeRule::Allow, ScopeRule::Deny] {
+        let message = conflict(press_as(&p, owner(), &asked, rule).await);
+        assert_eq!(message, refused);
+        assert_nothing_saved(&p.w, &asked);
+    }
+    assert_eq!(conflict(press_this_run(&p, &asked).await), refused);
+    assert_nothing_saved(&p.w, &asked);
+    assert_eq!(draft_rule(&p, WRITE), Some(AskRule as i32));
+    approve(&p.w, &asked);
+    assert_eq!(grants(&p.w), vec![Some(String::new())]);
+    assert_runs(&write(&p.w, FILE_A));
+    assert_asks(&write(&p.w, FILE_A));
 }
 
 #[tokio::test]

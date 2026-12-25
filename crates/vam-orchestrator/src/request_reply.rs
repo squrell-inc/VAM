@@ -78,7 +78,8 @@ pub fn is_reply_tool(name: &str) -> bool {
     Tool::from_name(name).is_some()
 }
 
-/// Whether a tools rule names exactly `target` with `decision`.
+/// Whether a tools rule names exactly `target` with `decision`. Asking for `ask` also finds
+/// `askEveryTime`.
 fn has_rule(
     permissions: Option<&vam_spec::v1::AgentPermissions>,
     target: &str,
@@ -87,11 +88,17 @@ fn has_rule(
     let Ok(want) = vam_spec::permissions::Target::parse(target) else {
         return false;
     };
+    use vam_spec::v1::PermissionDecision;
+    let matches = |found: i32| {
+        found == decision as i32
+            || (decision == PermissionDecision::Ask
+                && found == PermissionDecision::AskEveryTime as i32)
+    };
     permissions
         .and_then(|p| p.tools.as_ref())
         .is_some_and(|tools| {
             tools.rules.iter().any(|rule| {
-                rule.decision == decision as i32
+                matches(rule.decision)
                     && vam_spec::permissions::Target::parse(&rule.target).is_ok_and(|t| t == want)
             })
         })

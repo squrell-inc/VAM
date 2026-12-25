@@ -436,7 +436,8 @@ fn deciding_scope(tool: &ScopedTool) -> (DecidingScope, String) {
 
 fn strictness(rule: ScopeRule) -> u8 {
     match rule {
-        ScopeRule::Deny => 3,
+        ScopeRule::Deny => 4,
+        ScopeRule::AskEveryTime => 3,
         ScopeRule::Ask => 2,
         ScopeRule::Allow => 1,
         ScopeRule::None => 0,

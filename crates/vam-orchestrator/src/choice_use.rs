@@ -26,6 +26,7 @@ const CARD_REFRESH_LOCKED_REASON: &str = "a card refresh asks every time";
 const ATTACHED_POLICY_LOCKED_REASON: &str = "an attached policy asks every time";
 const QUESTION_LOCKED_REASON: &str = "a question is asked each time";
 const PROPOSAL_LOCKED_REASON: &str = "a proposed change is decided each time";
+pub(crate) const EVERY_TIME_LOCKED_REASON: &str = "the agent's rule: asks every time";
 /// A draft card that is once only with no other reason to show.
 pub(crate) const DRAFT_ONCE_ONLY_REASON: &str = "approvals are once only";
 
@@ -116,10 +117,16 @@ pub(crate) fn ask_kind(
     if row.agent_rule != ScopeRule::Ask {
         return Ask::Other;
     }
-    if matches!(row.source_rule, ScopeRule::Ask | ScopeRule::Deny) {
+    if matches!(
+        row.source_rule,
+        ScopeRule::Ask | ScopeRule::AskEveryTime | ScopeRule::Deny
+    ) {
         return Ask::Other;
     }
-    if matches!(row.org_rule, ScopeRule::Ask | ScopeRule::Deny) {
+    if matches!(
+        row.org_rule,
+        ScopeRule::Ask | ScopeRule::AskEveryTime | ScopeRule::Deny
+    ) {
         return Ask::Other;
     }
     // A choice stands in for the agent's rule, so the call must pass if that rule said allow.
@@ -295,6 +302,52 @@ pub(crate) fn offers_always(ask: Ask, step_id: &str, whose: &Verdict, no_workspa
     !no_workspace
 }
 
+/// Whether the tool's session row says `askEveryTime`: then no earlier approval answers a call.
+/// A row that cannot be read is yes, no row is no. Takes the store's connection.
+pub(crate) fn every_time(store: &SqliteWorkflowStore, session_id: &str, tool_name: &str) -> bool {
+    match crate::session_targets::target_for(store, session_id, tool_name) {
+        Ok(row) => row.is_some_and(|row| row.agent_rule == ScopeRule::AskEveryTime),
+        Err(err) => {
+            tracing::warn!(session_id, "tool row not read, so the call asks: {err}");
+            true
+        }
+    }
+}
+
+/// The reason on the once-only card of an ask-every-time tool: whose words first, then what a
+/// safety check, a skill, a connection or a policy says, then the agent's rule.
+pub(crate) fn every_time_reason<'a>(
+    ask: Ask,
+    step_id: &str,
+    whose: &Verdict,
+    row_reason: &'a str,
+) -> &'a str {
+    if let Some(reason) = one_call_reason(step_id, whose).or_else(|| whose.card_reason()) {
+        return reason;
+    }
+    if ask == Ask::AttachedPolicy {
+        return ATTACHED_POLICY_LOCKED_REASON;
+    }
+    if !row_reason.is_empty() && row_reason != RELEASED_LOCKED_REASON {
+        return row_reason;
+    }
+    EVERY_TIME_LOCKED_REASON
+}
+
+/// The reason of a call that is judged on its own, apart from the run it sits in.
+fn one_call_reason(step_id: &str, whose: &Verdict) -> Option<&'static str> {
+    if step_id == OUTSIDE_ACTION_STEP
+        || matches!(whose, Verdict::NotCounted(NotCounted::PageButtonRun))
+    {
+        return Some(PAGE_BUTTON_LOCKED_REASON);
+    }
+    matches!(
+        whose,
+        Verdict::NotCounted(NotCounted::CardRefresh | NotCounted::StoredCall)
+    )
+    .then_some(CARD_REFRESH_LOCKED_REASON)
+}
+
 /// Why a released card asks every time; `None` keeps the released text. A lasting cause is said
 /// before the chat's.
 pub(crate) fn locked_reason(
@@ -303,16 +356,8 @@ pub(crate) fn locked_reason(
     whose: &Verdict,
     no_workspace: bool,
 ) -> Option<&'static str> {
-    if step_id == OUTSIDE_ACTION_STEP
-        || matches!(whose, Verdict::NotCounted(NotCounted::PageButtonRun))
-    {
-        return Some(PAGE_BUTTON_LOCKED_REASON);
-    }
-    if matches!(
-        whose,
-        Verdict::NotCounted(NotCounted::CardRefresh | NotCounted::StoredCall)
-    ) {
-        return Some(CARD_REFRESH_LOCKED_REASON);
+    if let Some(reason) = one_call_reason(step_id, whose) {
+        return Some(reason);
     }
     match ask {
         Ask::AttachedPolicy => Some(ATTACHED_POLICY_LOCKED_REASON),
@@ -331,12 +376,14 @@ pub(crate) fn locked_reason(
 ///
 /// Where the workspace holds a choice for the tool, allow or deny, saved or for this run, the
 /// approval is a pass for that one call: a lasting grant would outlive a reset or the pause of a
-/// this-run choice, and would let the same call run again after "Always deny".
+/// this-run choice, and would let the same call run again after "Always deny". An ask-every-time
+/// tool only ever gets a pass.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Grant {
     /// The session grant: the same call runs again in this session.
     Session,
-    /// A pass, whatever the choices say: where they are could not be told.
+    /// A pass, whatever the choices say: the tool asks every time, or where they are could not
+    /// be told.
     Once,
     /// A pass if the workspace holds a choice for the target: this run's, and, unless the run is a
     /// draft's, a saved one.
@@ -351,6 +398,10 @@ pub(crate) enum Grant {
 impl Grant {
     /// Takes the store's connection: do not hold it.
     pub(crate) fn of(store: &SqliteWorkflowStore, approval: &StoredApproval) -> Self {
+        // Before anything that can answer `Session`.
+        if every_time(store, &approval.session_id, &approval.tool_name) {
+            return Self::Once;
+        }
         if approval.target.is_empty() {
             return Self::Session;
         }

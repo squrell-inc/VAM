@@ -426,7 +426,7 @@ fn host_effect_word(decision: ScopeRule) -> &'static str {
     match decision {
         ScopeRule::Allow => "ALLOW",
         ScopeRule::Deny => "DENY",
-        ScopeRule::Ask => "ASK",
+        ScopeRule::Ask | ScopeRule::AskEveryTime => "ASK",
         ScopeRule::None => "DENY",
     }
 }
@@ -542,7 +542,7 @@ fn org_label(org: Option<&OrgRule>) -> ScopeLabel {
 fn tighten_rank(rule: ScopeRule) -> u8 {
     match rule {
         ScopeRule::Deny => 2,
-        ScopeRule::Ask => 1,
+        ScopeRule::Ask | ScopeRule::AskEveryTime => 1,
         ScopeRule::Allow | ScopeRule::None => 0,
     }
 }
@@ -634,6 +634,7 @@ fn scope_from_decision(
         PermissionDecision::Allow => Ok(ScopeRule::Allow),
         PermissionDecision::Ask => Ok(ScopeRule::Ask),
         PermissionDecision::Deny => Ok(ScopeRule::Deny),
+        PermissionDecision::AskEveryTime => Ok(ScopeRule::AskEveryTime),
         PermissionDecision::Unspecified => Err(PermissionsError::InvalidRule(format!(
             "tool rule '{target}' decision must be allow, ask, or deny"
         ))),
@@ -647,9 +648,11 @@ fn host_decision_word(
     match decision {
         PermissionDecision::Allow => Ok("allow"),
         PermissionDecision::Deny => Ok("deny"),
-        PermissionDecision::Ask => Err(PermissionsError::InvalidRule(format!(
-            "host rules are allow or deny; decision 'ask' is not valid for '{target}'"
-        ))),
+        PermissionDecision::Ask | PermissionDecision::AskEveryTime => {
+            Err(PermissionsError::InvalidRule(format!(
+                "host rules are allow or deny; decision 'ask' is not valid for '{target}'"
+            )))
+        }
         PermissionDecision::Unspecified => Err(PermissionsError::InvalidRule(format!(
             "host rule '{target}' decision must be allow or deny"
         ))),
@@ -1312,6 +1315,175 @@ ASK   jira_create_issue  (skill:jira/create_issue)
         let resolved =
             resolve_tool(permissions, ORIGIN, query("tool", tool_target, None)).expect("resolve");
         always_offered(&resolved)
+    }
+
+    #[test]
+    fn exact_rule_beats_a_skill_wide_ask_every_time() {
+        let permissions = perms(
+            ToolDefault::Allow,
+            &[
+                ("skill:jira/*", PermissionDecision::AskEveryTime),
+                ("skill:jira/search_issues", PermissionDecision::Allow),
+            ],
+            HostDefault::Allow,
+            &[],
+        );
+        let rule_of = |permissions: &AgentPermissions, tool: &str| {
+            let tool_target = target(tool);
+            resolve_tool(permissions, ORIGIN, query("tool", &tool_target, None))
+                .expect("resolve")
+                .agent
+                .decision
+        };
+        assert_eq!(
+            rule_of(&permissions, "skill:jira/search_issues"),
+            ScopeRule::Allow
+        );
+        assert_eq!(
+            rule_of(&permissions, "skill:jira/create_issue"),
+            ScopeRule::AskEveryTime
+        );
+
+        let permissions = perms(
+            ToolDefault::Allow,
+            &[
+                ("tools:*", PermissionDecision::Allow),
+                ("builtin:run", PermissionDecision::AskEveryTime),
+            ],
+            HostDefault::Allow,
+            &[],
+        );
+        assert_eq!(
+            rule_of(&permissions, "builtin:run"),
+            ScopeRule::AskEveryTime
+        );
+    }
+
+    #[test]
+    fn ask_every_time_beats_the_default() {
+        let tool_target = target("builtin:run");
+        for default in [
+            ToolDefault::Allow,
+            ToolDefault::Deny,
+            ToolDefault::BySideEffect,
+        ] {
+            let permissions = perms(
+                default,
+                &[("builtin:run", PermissionDecision::AskEveryTime)],
+                HostDefault::Allow,
+                &[],
+            );
+            let resolved = resolve_tool(
+                &permissions,
+                ORIGIN,
+                query("run", &tool_target, Some(SideEffectClass::ReadOnly)),
+            )
+            .expect("resolve");
+            assert_eq!(
+                resolved.agent.decision,
+                ScopeRule::AskEveryTime,
+                "{default:?}"
+            );
+            // It does not tighten past the agent scope.
+            assert_eq!(always_offered(&resolved), AlwaysOffer::Offered);
+        }
+    }
+
+    fn platform() -> crate::engine::CedarPolicyEngine {
+        crate::engine::CedarPolicyEngine::from_default_schema(
+            crate::platform_policy::PLATFORM_TOOL_POLICY,
+            crate::PolicyMode::Enforce,
+            1,
+        )
+        .expect("platform policy")
+    }
+
+    fn execute(entity: ToolEntity) -> crate::EvaluationRequest {
+        crate::EvaluationRequest {
+            principal: "Agent::\"urn:vam:agent:examples.local/vam/demo\"".to_string(),
+            action: "Action::\"ExecuteTool\"".to_string(),
+            resource: format!("Tool::\"{}\"", entity.id()),
+            context: crate::EvaluationContext::default(),
+            entities: vec![entity],
+        }
+    }
+
+    #[test]
+    fn a_source_deny_beats_ask_every_time() {
+        use crate::PolicyDecisionPoint;
+        let permissions = perms(
+            ToolDefault::Allow,
+            &[("builtin:run", PermissionDecision::AskEveryTime)],
+            HostDefault::Allow,
+            &[],
+        );
+        let tool_target = target("builtin:run");
+        let org = OrgRule::deny("org-guard", "security");
+        let resolved = resolve_tool(
+            &permissions,
+            ORIGIN,
+            ToolQuery {
+                name: "run",
+                target: &tool_target,
+                side_effect: None,
+                source: None,
+                org: Some(&org),
+            },
+        )
+        .expect("resolve");
+        let by_org = tool_entity(&resolved);
+        assert_eq!(by_org.agent_rule(), ScopeRule::AskEveryTime);
+        // No resolver path makes a source deny; the policy must refuse one all the same.
+        let by_source = ToolEntity::new(
+            "run",
+            ScopeRule::AskEveryTime,
+            ScopeRule::Deny,
+            ScopeRule::None,
+            "builtin:run",
+        );
+        for entity in [by_org, by_source] {
+            let mut request = execute(entity);
+            let pdp = platform();
+            assert!(crate::evaluate_tool_decision(&pdp, &request).is_denied());
+            request.context.hitl_approved = Some(true);
+            assert!(pdp.evaluate(&request).is_denied());
+        }
+    }
+
+    #[test]
+    fn cedar_sees_ask_for_ask_every_time() {
+        use crate::PolicyDecisionPoint;
+        let every = ScopeRule::AskEveryTime;
+        let entity = ToolEntity::new("run", every, every, every, "builtin:run");
+        let attrs = &entity.cedar_entity_json()["attrs"];
+        for attr in ["agent_rule", "source_rule", "org_rule"] {
+            assert_eq!(attrs[attr], "ask", "{attr}");
+        }
+        let mut request = execute(ToolEntity::new(
+            "run",
+            every,
+            ScopeRule::None,
+            ScopeRule::None,
+            "builtin:run",
+        ));
+        let pdp = platform();
+        assert!(crate::evaluate_tool_decision(&pdp, &request).is_suspended());
+        match pdp.evaluate(&request) {
+            crate::DecisionOutcome::Deny {
+                matching_policies, ..
+            } => assert_eq!(
+                matching_policies,
+                [crate::platform_policy::PLATFORM_ASK_POLICY_ID]
+            ),
+            other => panic!("an ask is refused until approved, got {other:?}"),
+        }
+        request.context.hitl_approved = Some(true);
+        assert!(pdp.evaluate(&request).is_allowed());
+        assert_eq!(
+            serde_json::to_value(every).expect("serde"),
+            serde_json::json!("askEveryTime")
+        );
+        assert_eq!(every.as_str(), "askEveryTime");
     }
 
     trait Rows {

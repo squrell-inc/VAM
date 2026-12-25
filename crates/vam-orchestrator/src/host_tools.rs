@@ -1719,11 +1719,7 @@ impl SessionSecurityContext {
                 let pass =
                     store.take_pass(&self.session_id, RUN_STEP_ADAPTER_ID, &plan.grant_digest);
                 if pass.is_none()
-                    && !store.has_hitl_grant(
-                        &self.session_id,
-                        RUN_STEP_ADAPTER_ID,
-                        &plan.grant_digest,
-                    )
+                    && !self.store_has_grant(store, RUN_STEP_ADAPTER_ID, &plan.grant_digest)
                 {
                     return Err(format!(
                         "run_step: step '{step_id}' needs the user's approval of its arguments first. {}",

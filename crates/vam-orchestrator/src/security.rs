@@ -1910,7 +1910,7 @@ impl SessionSecurityContext {
         // with no card, and otherwise forces its own card whatever the policy says: an `allow`
         // can never skip it. It never allows what Cedar refused.
         if tool_name == crate::ask_person::TOOL && outcome.is_allowed() {
-            outcome = self.gate_ask_person(store, &request, &computed_digest, outcome);
+            outcome = self.gate_ask_person(store, &request, &computed_digest, outcome, held);
             if !outcome.is_allowed() {
                 decided_by = crate::run_facts::decided_by::GATE;
             }
@@ -1926,6 +1926,7 @@ impl SessionSecurityContext {
                 &canonical_args_json,
                 &computed_digest,
                 outcome,
+                held,
             );
             if !outcome.is_allowed() {
                 decided_by = crate::run_facts::decided_by::GATE;
@@ -1937,8 +1938,14 @@ impl SessionSecurityContext {
         // policy says. A Cedar deny stays a deny: the gate runs only on an allowed outcome.
         if let Some(reply_tool) = crate::request_reply::Tool::from_name(&tool_name) {
             if outcome.is_allowed() {
-                outcome =
-                    self.gate_reply_tools(store, &request, reply_tool, &computed_digest, outcome);
+                outcome = self.gate_reply_tools(
+                    store,
+                    &request,
+                    reply_tool,
+                    &computed_digest,
+                    outcome,
+                    held,
+                );
                 if !outcome.is_allowed() {
                     decided_by = crate::run_facts::decided_by::GATE;
                 }
@@ -2960,6 +2967,7 @@ impl SessionSecurityContext {
         request: &ToolIntentRequest,
         args_digest: &str,
         allowed: DecisionOutcome,
+        held: bool,
     ) -> DecisionOutcome {
         let deny = |message: String| DecisionOutcome::Deny {
             diagnostic_message: message,
@@ -2976,7 +2984,8 @@ impl SessionSecurityContext {
         // then decides: an allow uses it up, and a denial (a check that fails on resume, a
         // guest that dies before executing) leaves nothing behind for a later identical call
         // to ride on.
-        let granted = self.store_has_grant(store, crate::ask_person::TOOL, args_digest);
+        // `held`: the one-call pass of an ask-every-time tool, which the caller has taken.
+        let granted = held || self.store_has_grant(store, crate::ask_person::TOOL, args_digest);
         if granted {
             store.delete_hitl_grant(&self.session_id, crate::ask_person::TOOL, args_digest);
         }
@@ -3057,6 +3066,7 @@ impl SessionSecurityContext {
         canonical_args: &serde_json::Value,
         args_digest: &str,
         allowed: DecisionOutcome,
+        held: bool,
     ) -> DecisionOutcome {
         let deny = |message: String| DecisionOutcome::Deny {
             diagnostic_message: message,
@@ -3071,7 +3081,8 @@ impl SessionSecurityContext {
         let args = request.arguments.clone().unwrap_or_default();
         // The one-time approval is spent the moment the gate looks at it, whatever the gate
         // then decides.
-        let granted = self.store_has_grant(store, crate::background::TOOL, args_digest);
+        // `held`: the one-call pass of an ask-every-time tool, which the caller has taken.
+        let granted = held || self.store_has_grant(store, crate::background::TOOL, args_digest);
         if granted {
             store.delete_hitl_grant(&self.session_id, crate::background::TOOL, args_digest);
         }
@@ -3142,6 +3153,7 @@ impl SessionSecurityContext {
         tool: crate::request_reply::Tool,
         args_digest: &str,
         allowed: DecisionOutcome,
+        held: bool,
     ) -> DecisionOutcome {
         let deny = |message: String| DecisionOutcome::Deny {
             diagnostic_message: message,
@@ -3156,7 +3168,8 @@ impl SessionSecurityContext {
         let args = request.arguments.clone().unwrap_or_default();
         // Spent the moment the gate looks at it, whatever it then decides: an allow uses it up,
         // and a denial leaves nothing behind for a later identical call to ride on.
-        let granted = self.store_has_grant(store, tool.name(), args_digest);
+        // `held`: the one-call pass of an ask-every-time tool, which the caller has taken.
+        let granted = held || self.store_has_grant(store, tool.name(), args_digest);
         if granted {
             store.delete_hitl_grant(&self.session_id, tool.name(), args_digest);
         }
@@ -3420,13 +3433,16 @@ impl SessionSecurityContext {
         }
     }
 
-    fn store_has_grant(
+    /// Whether an earlier approval in this session answers the call. None does for an
+    /// ask-every-time tool: only its one-call pass counts.
+    pub(crate) fn store_has_grant(
         &self,
         store: &SqliteWorkflowStore,
         tool_name: &str,
         args_digest: &str,
     ) -> bool {
-        store.has_hitl_grant(&self.session_id, tool_name, args_digest)
+        !crate::choice_use::every_time(store, &self.session_id, tool_name)
+            && store.has_hitl_grant(&self.session_id, tool_name, args_digest)
     }
 
     pub(crate) fn allocate_hitl_request_id(&self) -> String {
@@ -6352,7 +6368,7 @@ pub(crate) mod permissions_mode_tests {
         }
     }
 
-    fn catalog() -> Vec<ToolCatalogEntry> {
+    pub(crate) fn catalog() -> Vec<ToolCatalogEntry> {
         let mut catalog = builtin_tool_catalog();
         catalog.push(tool("jira_search", "bun", "jira", 1, false));
         catalog.push(tool("jira_create_issue", "bun", "jira", 2, true));
@@ -6380,7 +6396,7 @@ pub(crate) mod permissions_mode_tests {
         }
     }
 
-    fn mcp_plan() -> Vec<PlannedMcpTool> {
+    pub(crate) fn mcp_plan() -> Vec<PlannedMcpTool> {
         vec![PlannedMcpTool {
             connection_id: "atlassian".to_string(),
             server_url: "https://mcp.atlassian.com/".to_string(),
@@ -6642,6 +6658,7 @@ pub(crate) mod permissions_mode_tests {
             DecisionOutcome::Allow {
                 matching_policies: vec![],
             },
+            false,
         );
         assert!(
             matches!(outcome, DecisionOutcome::Suspend { .. }),
@@ -6741,7 +6758,7 @@ pub(crate) mod permissions_mode_tests {
         let allowed = DecisionOutcome::Allow {
             matching_policies: vec![],
         };
-        let outcome = ctx.gate_ask_person(&store, &request, &digest, allowed.clone());
+        let outcome = ctx.gate_ask_person(&store, &request, &digest, allowed.clone(), false);
         assert!(
             matches!(outcome, DecisionOutcome::Suspend { .. }),
             "{outcome:?}"
@@ -6751,7 +6768,8 @@ pub(crate) mod permissions_mode_tests {
         // Only a one-time grant for this exact digest lets it through, and it is spendable.
         let store = ask_world(&[("builtin:ask_person", PermissionDecision::Ask)]);
         let ctx = context(&store);
-        let other = ctx.gate_ask_person(&store, &request, "not-this-digest", allowed.clone());
+        let other =
+            ctx.gate_ask_person(&store, &request, "not-this-digest", allowed.clone(), false);
         assert!(matches!(other, DecisionOutcome::Suspend { .. }));
         store
             .connection
@@ -6763,7 +6781,7 @@ pub(crate) mod permissions_mode_tests {
             )
             .unwrap();
         assert!(ctx
-            .gate_ask_person(&store, &request, &digest, allowed.clone())
+            .gate_ask_person(&store, &request, &digest, allowed.clone(), false)
             .is_allowed());
         store.delete_hitl_grant(SESSION, "ask_person", &digest);
         assert!(!store.has_hitl_grant(SESSION, "ask_person", &digest));
@@ -6870,10 +6888,10 @@ pub(crate) mod permissions_mode_tests {
         let (request, digest) = ask_grant_request("Please send the figures");
         give_ask_grant(&store, SESSION, "ask_person", &digest);
         assert!(ctx
-            .gate_ask_person(&store, &request, &digest, allow_outcome())
+            .gate_ask_person(&store, &request, &digest, allow_outcome(), false)
             .is_allowed());
         assert!(!store.has_hitl_grant(SESSION, "ask_person", &digest));
-        let again = ctx.gate_ask_person(&store, &request, &digest, allow_outcome());
+        let again = ctx.gate_ask_person(&store, &request, &digest, allow_outcome(), false);
         assert!(
             matches!(again, DecisionOutcome::Suspend { .. }),
             "{again:?}"
@@ -6891,7 +6909,7 @@ pub(crate) mod permissions_mode_tests {
         give_ask_grant(&store, SESSION, "ask_person", &digest);
         // Ada is no longer tagged when the call resumes.
         crate::ask_person::test_support::seed_run_place(&store, RUN, LOCAL_USER_ID, &["bob"]);
-        let denied = ctx.gate_ask_person(&store, &request, &digest, allow_outcome());
+        let denied = ctx.gate_ask_person(&store, &request, &digest, allow_outcome(), false);
         assert!(matches!(denied, DecisionOutcome::Deny { .. }), "{denied:?}");
         assert!(!store.has_hitl_grant(SESSION, "ask_person", &digest));
         // Tagged again, the identical call asks anew: no card is skipped.
@@ -6928,7 +6946,7 @@ pub(crate) mod permissions_mode_tests {
         let mut ctx = context(&store);
         ctx.session_id = "sess-resumed".to_string();
         assert!(ctx
-            .gate_ask_person(&store, &request, &digest, allow_outcome())
+            .gate_ask_person(&store, &request, &digest, allow_outcome(), false)
             .is_allowed());
         store
             .copy_session_hitl_grants("sess-resumed", "sess-third")
@@ -7040,7 +7058,8 @@ pub(crate) mod permissions_mode_tests {
             let (store, _) = reply_world(&BOTH_ASK);
             let ctx = context(&store);
             let (request, digest) = reply_request(tool, body);
-            let outcome = ctx.gate_reply_tools(&store, &request, tool, &digest, allow_outcome());
+            let outcome =
+                ctx.gate_reply_tools(&store, &request, tool, &digest, allow_outcome(), false);
             assert!(
                 matches!(outcome, DecisionOutcome::Suspend { .. }),
                 "{outcome:?}"
@@ -7049,8 +7068,14 @@ pub(crate) mod permissions_mode_tests {
             assert_eq!(always, 0);
             let (store, _) = reply_world(&BOTH_ASK);
             let ctx = context(&store);
-            let other =
-                ctx.gate_reply_tools(&store, &request, tool, "not-this-digest", allow_outcome());
+            let other = ctx.gate_reply_tools(
+                &store,
+                &request,
+                tool,
+                "not-this-digest",
+                allow_outcome(),
+                false,
+            );
             assert!(
                 matches!(other, DecisionOutcome::Suspend { .. }),
                 "{other:?}"
@@ -7132,7 +7157,14 @@ pub(crate) mod permissions_mode_tests {
         crate::requests::end_request(&store, &id, crate::requests::End::Closed).unwrap();
         let (request, digest) = reply_request(Tool::Reply, "Done");
         give_ask_grant(&store, SESSION, "request_reply", &digest);
-        let denied = ctx.gate_reply_tools(&store, &request, Tool::Reply, &digest, allow_outcome());
+        let denied = ctx.gate_reply_tools(
+            &store,
+            &request,
+            Tool::Reply,
+            &digest,
+            allow_outcome(),
+            false,
+        );
         assert!(matches!(denied, DecisionOutcome::Deny { .. }), "{denied:?}");
         let response = reply_call(&ctx, &store, Tool::Reply, "Done");
         assert!(denial_text(&response).starts_with("request_closed:"));
@@ -7190,10 +7222,11 @@ pub(crate) mod permissions_mode_tests {
             let (request, digest) = reply_request(tool, body);
             give_ask_grant(&store, SESSION, tool.name(), &digest);
             assert!(ctx
-                .gate_reply_tools(&store, &request, tool, &digest, allow_outcome())
+                .gate_reply_tools(&store, &request, tool, &digest, allow_outcome(), false)
                 .is_allowed());
             assert!(!store.has_hitl_grant(SESSION, tool.name(), &digest));
-            let again = ctx.gate_reply_tools(&store, &request, tool, &digest, allow_outcome());
+            let again =
+                ctx.gate_reply_tools(&store, &request, tool, &digest, allow_outcome(), false);
             assert!(
                 matches!(again, DecisionOutcome::Suspend { .. }),
                 "{again:?}"
@@ -7213,7 +7246,8 @@ pub(crate) mod permissions_mode_tests {
             give_ask_grant(&store, SESSION, tool.name(), &digest);
             // The request ended while the card waited.
             crate::requests::end_request(&store, &id, crate::requests::End::Expired).unwrap();
-            let denied = ctx.gate_reply_tools(&store, &request, tool, &digest, allow_outcome());
+            let denied =
+                ctx.gate_reply_tools(&store, &request, tool, &digest, allow_outcome(), false);
             assert!(matches!(denied, DecisionOutcome::Deny { .. }), "{denied:?}");
             assert!(!store.has_hitl_grant(SESSION, tool.name(), &digest));
             // A fresh open request in the thread asks anew: no card is skipped.
@@ -7243,7 +7277,7 @@ pub(crate) mod permissions_mode_tests {
             let mut ctx = context(&store);
             ctx.session_id = "sess-resumed".to_string();
             assert!(ctx
-                .gate_reply_tools(&store, &request, tool, &digest, allow_outcome())
+                .gate_reply_tools(&store, &request, tool, &digest, allow_outcome(), false)
                 .is_allowed());
             store
                 .copy_session_hitl_grants("sess-resumed", "sess-third")
@@ -7485,6 +7519,100 @@ pub(crate) mod permissions_mode_tests {
                 call_id: String::new(),
             },
         )
+    }
+
+    /// The one-call approval of an ask-every-time tool, for the tools with a check of their own.
+    mod ask_every_time {
+        use super::*;
+        use crate::choice_use::tests::{
+            approve, assert_asks, assert_runs, background_world, card, card_reason, every_time,
+            grants, start_job, World,
+        };
+
+        fn world_of(store: SqliteWorkflowStore) -> World {
+            let ctx = context(&store);
+            World {
+                store: Arc::new(store),
+                ctx,
+            }
+        }
+
+        fn pass() -> Vec<Option<String>> {
+            vec![Some(String::new())]
+        }
+
+        #[test]
+        fn opt_in_tools_treat_ask_every_time_as_ask() {
+            use request_reply::Tool;
+            let every = PermissionDecision::AskEveryTime;
+            let of = |target: &str| Some(permissions(&[(target, every)]));
+            assert!(crate::ask_person::offers(of("builtin:ask_person").as_ref()));
+            for tool in [Tool::Reply, Tool::Decline] {
+                assert!(request_reply::offers(tool, of(tool.target()).as_ref()));
+                assert_eq!(
+                    request_reply::allow_rule_target(of(tool.target()).as_ref()),
+                    None
+                );
+            }
+            assert!(crate::delegation::offers(
+                of(crate::delegation::TARGET).as_ref()
+            ));
+            assert!(crate::capability_map::page_publish_rule(
+                of("builtin:page_publish").as_ref()
+            ));
+            assert!(!crate::ask_person::has_allow_rule(
+                of("builtin:ask_person").as_ref()
+            ));
+            // A wildcard still opts into none of them.
+            assert!(!crate::ask_person::offers(of("tools:*").as_ref()));
+            assert!(!crate::delegation::offers(of("tools:*").as_ref()));
+        }
+
+        #[test]
+        fn ask_person_with_ask_every_time_asks_once_and_sends() {
+            let w = world_of(ask_world(&[(
+                "builtin:ask_person",
+                PermissionDecision::Ask,
+            )]));
+            every_time(&w, "ask_person");
+            let send = || ask_call(&w.ctx, &w.store, "ada", "Please send the figures");
+            let asked = card(&w, &send());
+            assert_eq!(card_reason(&w, &asked), crate::ask_person::LOCKED_REASON);
+            approve(&w, &asked);
+            assert_eq!(grants(&w), pass());
+            assert_runs(&send());
+            assert_eq!(grants(&w), Vec::<Option<String>>::new());
+            assert_asks(&send());
+        }
+
+        #[test]
+        fn reply_with_ask_every_time_sends_once() {
+            for tool in [request_reply::Tool::Reply, request_reply::Tool::Decline] {
+                let w = world_of(reply_world(&BOTH_ASK).0);
+                every_time(&w, tool.name());
+                let send = || reply_call(&w.ctx, &w.store, tool, "Done, see the folder");
+                let asked = card(&w, &send());
+                assert_eq!(card_reason(&w, &asked), request_reply::LOCKED_REASON);
+                approve(&w, &asked);
+                assert_eq!(grants(&w), pass());
+                assert_runs(&send());
+                assert_eq!(grants(&w), Vec::<Option<String>>::new());
+                assert_asks(&send());
+            }
+        }
+
+        #[test]
+        fn background_start_with_ask_every_time_starts_once() {
+            let w = background_world();
+            every_time(&w, crate::background::TOOL);
+            let asked = card(&w, &start_job(&w));
+            assert_eq!(card_reason(&w, &asked), crate::background::LOCKED_REASON);
+            approve(&w, &asked);
+            assert_eq!(grants(&w), pass());
+            assert_runs(&start_job(&w));
+            assert_eq!(grants(&w), Vec::<Option<String>>::new());
+            assert_asks(&start_job(&w));
+        }
     }
 
     /// The skill-card map is keyed by session id and these tests share `SESSION`.
