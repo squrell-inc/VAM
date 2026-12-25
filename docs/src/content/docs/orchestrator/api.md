@@ -268,7 +268,7 @@ off until it is set. A change writes the audit event `vam.v1.voice.put`.
 
 `POST /v1/voice/transcribe` (`runs:write`) takes a WAV file as its body (PCM, one channel, 16 kHz, 16 bit) and answers
 `{"text", "seconds"}`. While `hearAs` is `chat` it takes `?spaceId=` and `&threadId=` as `fix` does below, and adds
-`fixed` when the corrected words can be used. An App key is refused with 403 on all of these routes, and a run grant is a 401.
+`fixed` when the corrected words can be used; the ids can then give 400 `bad_thread` or 404 `thread_not_found`. An App key is refused with 403 on all of these routes, and a run grant is a 401.
 
 | Limit | Value | Refusal |
 |---|---|---|
