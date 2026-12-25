@@ -101,7 +101,9 @@ fn check(old: &CopiesLab, machine: NewMachine, pages: &[String; 2], what: &str) 
     let root = machine.root.join("drive9");
     let switched = std::fs::exists(&db).unwrap()
         && machine.machine().read_database(|conn| {
-            conn.query_row("SELECT count(*) FROM node_restores", [], |r| r.get::<_, i64>(0))
+            conn.query_row("SELECT count(*) FROM node_restores", [], |r| {
+                r.get::<_, i64>(0)
+            })
         }) == Ok(Some(1));
     let marked = machine.machine().has_marker().unwrap();
     let starts = hold_for_vamd(&db, &root, true).map(drop);
@@ -128,12 +130,16 @@ fn check(old: &CopiesLab, machine: NewMachine, pages: &[String; 2], what: &str) 
 }
 
 /// The old machine's files on the storage as a start for one more case.
-fn put_back(old: &CopiesLab, objects: &std::collections::BTreeMap<String, vam_e2e::object_storage::Object>) {
+fn put_back(
+    old: &CopiesLab,
+    objects: &std::collections::BTreeMap<String, vam_e2e::object_storage::Object>,
+) {
     for name in old.objects().keys() {
         old.storage.remove(name);
     }
     for (name, object) in objects {
-        old.storage.place(name, &object.bytes, object.list_id.as_deref());
+        old.storage
+            .place(name, &object.bytes, object.list_id.as_deref());
     }
 }
 
@@ -161,7 +167,9 @@ fn a_killed_restore_is_nothing_or_everything() {
                 let objects = old.objects();
                 loop {
                     let next = cases.lock().unwrap().next();
-                    let Some((step, nth, after)) = next else { break };
+                    let Some((step, nth, after)) = next else {
+                        break;
+                    };
                     let machine = NewMachine::beside(&old);
                     let killed = child(&machine, &step, nth, after);
                     let what = format!("{step} {nth} {after:?}");

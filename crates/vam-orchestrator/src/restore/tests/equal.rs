@@ -25,7 +25,10 @@ fn rows(lab: &CopiesLab) -> BTreeMap<&'static str, Vec<String>> {
             "app_id, owner_user_id, name, kind, retention_json, created_at, deactivated_at, stage
              FROM apps",
         ),
-        ("keys", "owner_user_id, idempotency_key, space_id FROM space_create_keys"),
+        (
+            "keys",
+            "owner_user_id, idempotency_key, space_id FROM space_create_keys",
+        ),
         (
             "pages",
             "page_id, owner_user_id, space_id, path, kind, title, size, refresh_note, agent_urn,
@@ -34,16 +37,21 @@ fn rows(lab: &CopiesLab) -> BTreeMap<&'static str, Vec<String>> {
         ),
         (
             "versions",
-            "v.page_id, version, manifest_hash, bytes_total, v.created_at
+            "v.page_id, version, bytes_total, asset_count, v.created_at
              FROM page_versions v JOIN pages p ON p.page_id = v.page_id
                  AND p.current_version = v.version",
         ),
         ("audience", "page_id, user_id FROM page_audience_users"),
-        ("register", "page_id, owner_user_id, space_id, folder, created_at FROM data_sets"),
+        (
+            "register",
+            "page_id, owner_user_id, space_id, folder, created_at FROM data_sets",
+        ),
     ];
     let conn = lab.store.connection.lock().unwrap();
     let read = |sql: &str| {
-        let mut stmt = conn.prepare(&format!("SELECT {sql} ORDER BY 1, 2")).unwrap();
+        let mut stmt = conn
+            .prepare(&format!("SELECT {sql} ORDER BY 1, 2"))
+            .unwrap();
         let columns = stmt.column_count();
         let rows = stmt.query_map([], |r| {
             let all = (0..columns).map(|at| r.get::<_, rusqlite::types::Value>(at));
@@ -52,6 +60,19 @@ fn rows(lab: &CopiesLab) -> BTreeMap<&'static str, Vec<String>> {
         rows.unwrap().map(Result::unwrap).collect()
     };
     tables.map(|(name, sql)| (name, read(sql))).into()
+}
+
+/// The published files of an app. The order of the list isn't part of it.
+fn published(lab: &CopiesLab, page: &str) -> Vec<vam_storage::ManifestFile> {
+    let hash: String = lab.ask(&format!(
+        "SELECT manifest_hash FROM page_versions v JOIN pages p USING (page_id)
+         WHERE page_id = '{page}' AND version = p.current_version"
+    ));
+    let space = crate::data_sets::tests::SPACE;
+    let list = crate::page_publish::load_manifest(&lab.layout, space, &hash).unwrap();
+    let mut files = list.files;
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    files
 }
 
 fn assert_same_data(old: &CopiesLab, new: &CopiesLab, page: &str) {
@@ -64,7 +85,9 @@ fn assert_same_data(old: &CopiesLab, new: &CopiesLab, page: &str) {
         assert_eq!(new.files(version.number).unwrap().1, files);
         for file in files {
             let read = |history: &mut vam_storage::HistoryFile| {
-                history.read_file(version.number, &file.path, u64::MAX).unwrap()
+                history
+                    .read_file(version.number, &file.path, u64::MAX)
+                    .unwrap()
             };
             assert_eq!(read(&mut old), read(&mut new));
         }
@@ -92,7 +115,7 @@ impl Random {
 #[test]
 fn a_restored_machine_equals_the_source() {
     for seed in 1..=8u64 {
-        let mut random = Random(seed * 0x9E37_79B9_7F4A_7C15);
+        let mut random = Random(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
         let old = CopiesLab::with_copies();
         old.sql("UPDATE users SET role = 'org_admin' WHERE user_id = 'alice'");
         for (n, name) in ["ben", "carl", "dora"].iter().enumerate() {
@@ -111,7 +134,7 @@ fn a_restored_machine_equals_the_source() {
                 old.sql(&format!(
                     "INSERT INTO page_audience_users (page_id, user_id, added_at)
                      VALUES ('{page}', 'ben', 1);
-                     UPDATE pages SET audience = 'people', size = 'wide', refresh_note = 'daily'
+                     UPDATE pages SET audience = 'users', size = 'm', refresh_note = 'daily'
                      WHERE page_id = '{page}'"
                 ));
             }
@@ -135,29 +158,20 @@ fn a_restored_machine_equals_the_source() {
         let machine = NewMachine::beside(&old).with_admin("setup", "setup");
         machine.restore().whole();
         let new = machine.started();
-        assert_eq!(rows(&new), rows(&old), "seed {seed}");
+        let was = rows(&old);
+        for (table, now) in rows(&new) {
+            assert_eq!(now, was[table], "{table}, seed {seed}");
+        }
         for page in &pages {
             assert_same_data(&old, &new, page);
-            assert!(crate::page_publish::load_manifest(
-                &new.layout,
-                crate::data_sets::tests::SPACE,
-                &new.ask::<String>(&format!(
-                    "SELECT manifest_hash FROM page_versions WHERE page_id = '{page}'"
-                )),
-            )
-            .is_ok());
+            assert_eq!(published(&new, page), published(&old, page));
         }
         assert!(new.row(&gone).is_none());
         assert_eq!(secret(&new.key), secret(&old.key));
-        // The workspace holds the published files, and new work goes on from there.
-        let head = new.head_hash().unwrap();
-        let head = crate::page_publish::load_manifest(
-            &new.layout,
-            crate::data_sets::tests::SPACE,
-            head.trim_start_matches("page-"),
-        );
-        drop(head);
         new.good_round();
+        for page in &pages {
+            new.assert_copied(page);
+        }
     }
 }
 
@@ -174,7 +188,8 @@ fn one_wrong_block_is_never_whole() {
             old.storage.change(name, |object| object.bytes[at] ^= 0x10);
             let ran = NewMachine::beside(&old).run(|c| c.options.check = true, |_| None);
             assert_eq!(ran.exit(), super::super::Exit::NotWhole, "{name} {at}");
-            old.storage.place(name, &object.bytes, object.list_id.as_deref());
+            old.storage
+                .place(name, &object.bytes, object.list_id.as_deref());
             tried += 1;
         }
     }

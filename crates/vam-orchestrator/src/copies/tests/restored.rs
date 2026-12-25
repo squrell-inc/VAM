@@ -372,7 +372,9 @@ fn new_apps_are_copied_after_a_damaged_restore() {
     assert_eq!(new.numbers().copied, 2);
     let left = files_of(&new, &set);
     let kept = before.iter().filter(|name| {
-        name.starts_with(&without_list) || name.starts_with(&damaged) || name.matches('/').count() == 4
+        name.starts_with(&without_list)
+            || name.starts_with(&damaged)
+            || name.matches('/').count() == 4
     });
     assert!(left.iter().eq(kept), "{left:?}");
 }
@@ -393,12 +395,12 @@ fn a_password_that_can_only_read_shows_as_failing() {
     assert_eq!(new.status().state, "working");
     for _ in 0..3 {
         assert!(matches!(new.round(), Ended::Failed(_)));
-        new.time_passes(60 * 60 * 1000);
+        super::super::notice::look(&new.store, 30 * 60 * 1000);
     }
     let status = new.status();
-    assert!(["failing", "stopped"].contains(&status.state.as_str()), "{}", status.state);
+    assert_eq!(status.state, "stopped");
     assert!(status.settings.enabled && status.last_error.is_some());
-    let notices = "SELECT count(*) FROM notifications WHERE kind LIKE '%copies%'";
+    let notices = "SELECT count(*) FROM notifications WHERE kind = 'copies.stopped'";
     assert!(new.ask::<i64>(notices) >= 1);
 }
 

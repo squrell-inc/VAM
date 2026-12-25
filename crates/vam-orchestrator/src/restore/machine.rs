@@ -388,6 +388,11 @@ pub(super) fn rows_of_people(conn: &Connection) -> rusqlite::Result<Vec<String>>
 
 /// The ids of the people on this machine, without VAM's built-in users.
 pub(super) fn own_people(conn: &Connection) -> rusqlite::Result<Vec<String>> {
+    // A database that was cut off while it was made has no tables yet.
+    let known = "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'users')";
+    if !conn.query_row(known, [], |r| r.get(0))? {
+        return Ok(Vec::new());
+    }
     let mut stmt = conn.prepare("SELECT user_id FROM users ORDER BY user_id")?;
     let ids = stmt.query_map([], |r| r.get(0))?;
     let mut ids = ids.collect::<rusqlite::Result<Vec<String>>>()?;

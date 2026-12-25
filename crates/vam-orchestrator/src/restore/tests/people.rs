@@ -9,7 +9,7 @@ use super::*;
 use crate::data_sets::tests::{Logs, SPACE};
 use crate::error::OrchestratorError;
 
-const AGENT: &str = "urn:vam:agent:test";
+const AGENT: &str = "urn:vam:agent:local.vam.dev/acme/helper";
 
 #[test]
 fn a_clash_in_the_list_is_refused() {
@@ -64,11 +64,13 @@ fn two_apps_in_one_workspace_share_its_files() {
     let new = machine.started();
     let head = new.head();
     for file in ["bills/page.json", "trips/page.json", "trips/trips.css"] {
-        assert!(head.contains(&format!("workspace/apps/{file}")), "{head:?}");
+        assert!(head.contains(&format!("apps/{file}")), "{head:?}");
     }
     // Two lists with one address: the page made later comes back, the other is named.
     edit_app(&old, &bills, |list| list.page.created_at += 100);
-    edit_app(&old, &trips, |list| list.page.path = "apps/bills/page.json".into());
+    edit_app(&old, &trips, |list| {
+        list.page.path = "apps/bills/page.json".into()
+    });
     let machine = NewMachine::beside(&old);
     let ran = machine.restore();
     assert_eq!(ran.exit(), Exit::NotWhole);
@@ -180,8 +182,10 @@ fn install(lab: &CopiesLab) -> Result<(), OrchestratorError> {
 /// DS-R718: what the copy knows of an agent is no row of the catalog.
 #[test]
 fn the_same_agent_version_can_be_installed_again() {
-    let (old, [bills, _]) = old_machine();
+    let (old, [bills, trips]) = old_machine();
+    edit_app(&old, &trips, |list| list.agent.urn = AGENT.into());
     edit_app(&old, &bills, |list| {
+        list.agent.urn = AGENT.into();
         list.agent.display_name = "Helper".into();
         list.agent.image_ref = Some("vam/python:3".into());
         list.agent.vm_size = json!({ "vcpuCount": 2, "memoryMib": 1024 });
@@ -222,8 +226,9 @@ fn a_restricted_agent_stays_restricted() {
         old.good_round();
         for page in [&bills, &trips] {
             edit_app(&old, page, |list| {
-                list.page.audience = "people".into();
+                list.page.audience = "users".into();
                 list.page.audience_user_ids = vec!["ben".into(), "carl".into()];
+                list.agent.urn = AGENT.into();
                 list.agent.visibility = visibility.into();
                 list.agent.access_mode = mode.into();
                 list.agent.user_ids = vec!["alice".into(), "ben".into()];
@@ -299,7 +304,12 @@ fn shown_key(ran: &super::super::test_lab::Ran) -> Option<String> {
 
 #[test]
 fn a_cut_before_the_key_is_shown_makes_a_new_one() {
-    for step in [Step::Switched, Step::Finished, Step::NoteDone, Step::KeyShown] {
+    for step in [
+        Step::Switched,
+        Step::Finished,
+        Step::NoteDone,
+        Step::KeyShown,
+    ] {
         let (old, _) = old_machine();
         let machine = NewMachine::beside(&old);
         cut_at(&machine, step);
@@ -331,7 +341,8 @@ fn the_key_of_node_init_stays() {
         crate::api::bootstrap_api_key_if_empty(&store, Some(key)).unwrap();
     }
     let ran = machine.restore();
-    ran.whole().says("the one that `vam node init` made here stays");
+    ran.whole()
+        .says("the one that `vam node init` made here stays");
     assert!(shown_key(&ran).is_none());
     assert_eq!(keys(&machine.started()), 1);
 }
@@ -395,7 +406,7 @@ fn logs_hold_no_secret_and_no_data() {
         let machine = NewMachine::beside(&old);
         for fault in [
             Fault::Answer(500, "<b>mark-data</b>".into()),
-            Fault::ChangedByte,
+            Fault::Answer(404, "NoSuchKey".into()),
             Fault::Silence,
         ] {
             old.storage.before(move |r| {

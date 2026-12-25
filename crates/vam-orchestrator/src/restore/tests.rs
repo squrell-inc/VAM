@@ -67,7 +67,10 @@ fn folder_path(old: &CopiesLab, page: &str) -> String {
 }
 
 fn read_set(old: &CopiesLab) -> SetList {
-    let there = old.objects().remove(&format!("{}/list", set_path(old))).unwrap();
+    let there = old
+        .objects()
+        .remove(&format!("{}/list", set_path(old)))
+        .unwrap();
     let stored = Stored {
         bytes: &there.bytes,
         list_id: there.list_id.as_deref().unwrap(),
@@ -79,7 +82,9 @@ fn read_set(old: &CopiesLab) -> SetList {
 fn edit_set(old: &CopiesLab, change: impl FnOnce(&mut SetList)) {
     let mut list = read_set(old);
     change(&mut list);
-    let bytes = list.make(&old.key.lock_key(), &old.key.check_code()).unwrap();
+    let bytes = list
+        .make(&old.key.lock_key(), &old.key.check_code())
+        .unwrap();
     let place = format!("{}/list", set_path(old));
     old.storage.place(&place, &bytes, Some(&list.list_id));
 }
@@ -95,7 +100,9 @@ fn edit_app(old: &CopiesLab, page: &str, change: impl FnOnce(&mut AppList)) {
     let folder = old.copy(page).folder.unwrap();
     let mut list = AppList::open(stored, &old.key, &read_set(old), &folder).unwrap();
     change(&mut list);
-    let bytes = list.make(&old.key.lock_key(), &old.key.check_code()).unwrap();
+    let bytes = list
+        .make(&old.key.lock_key(), &old.key.check_code())
+        .unwrap();
     old.storage.place(&place, &bytes, Some(&list.list_id));
 }
 

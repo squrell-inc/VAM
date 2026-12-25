@@ -220,7 +220,9 @@ fn a_disk_that_fills_up_leaves_no_half_restore() {
     old.good_round();
     let there = old.objects();
     let mut whole = 0;
-    for limit in [0, 200, 5_000, 40_000, 200_000, 500_000, 1_000_000, 4_000_000] {
+    for limit in [
+        0, 200, 5_000, 40_000, 200_000, 500_000, 1_000_000, 4_000_000,
+    ] {
         let machine = NewMachine::beside(&old);
         super::kill::limited_child(&machine, limit);
         let marked = machine.machine().has_marker().unwrap();
@@ -229,7 +231,10 @@ fn a_disk_that_fills_up_leaves_no_half_restore() {
         let nothing = machine.machine().look();
         let empty = nothing.as_ref().is_ok_and(|found| found.nothing());
         // Empty and ready, everything there, or marked so that VAM doesn't start.
-        assert!(marked || empty || !matches!(restored, Ok(true)) || db.exists(), "{limit}");
+        assert!(
+            marked || empty || !matches!(restored, Ok(true)) || db.exists(),
+            "{limit}"
+        );
         if !marked && empty {
             SqliteWorkflowStore::open(&db).unwrap();
         }

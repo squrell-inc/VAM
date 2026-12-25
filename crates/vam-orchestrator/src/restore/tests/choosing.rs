@@ -102,18 +102,21 @@ fn a_half_done_key_change_is_named() {
     old.storage.before(move |request| {
         let more = request.method == "PUT"
             && !request.key.contains(&before)
-            && request.key.matches('/').count() > 4
-            && sent.fetch_add(1, std::sync::atomic::Ordering::SeqCst) > 3;
+            && request.key.matches('/').count() > 3
+            && sent.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= 3;
         more.then(|| Fault::Answer(503, "SlowDown".into()))
     });
     old.round();
     old.storage.no_hook();
-    for (key, whole) in [(&first, true), (&old.key, false)] {
+    for key in [&first, &old.key] {
         let mut machine = NewMachine::beside(&old);
-        machine.key = vam_storage::copy_format::RecoveryKey::parse(&crate::copies::test_lab::secret(key)).unwrap();
+        machine.key =
+            vam_storage::copy_format::RecoveryKey::parse(&crate::copies::test_lab::secret(key))
+                .unwrap();
         let ran = machine.restore();
-        ran.says("other copies here that this key doesn't open");
-        assert_eq!(ran.exit() == Exit::Whole, whole, "{}", ran.text());
+        assert_eq!(ran.exit(), Exit::Usage, "{}", ran.text());
+        ran.says("may hold newer apps")
+            .says("a change of the key is done app by app");
     }
 }
 

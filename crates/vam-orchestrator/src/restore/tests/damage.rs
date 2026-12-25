@@ -16,7 +16,13 @@ fn both(old: &CopiesLab) -> (NewMachine, Ran) {
     assert_eq!(old.objects(), there);
     assert!(tree(&machine.root).is_empty());
     let ran = machine.restore();
-    assert_eq!(checked.exit(), ran.exit(), "{}\n{}", checked.text(), ran.text());
+    assert_eq!(
+        checked.exit(),
+        ran.exit(),
+        "{}\n{}",
+        checked.text(),
+        ran.text()
+    );
     let lost = |ran: &Ran| -> BTreeSet<String> {
         let text = ran.text();
         let (_, lost) = text.rsplit_once("Not whole:").unwrap_or_default();
@@ -60,7 +66,10 @@ fn a_bad_piece_costs_only_what_came_after_it() {
             let list = old.copy(&bills).confirmed.unwrap();
             assert_eq!(list.pieces.len(), pieces);
             let piece = &list.pieces[bad];
-            way(&old, &format!("{}/{}", folder_path(&old, &bills), piece.name));
+            way(
+                &old,
+                &format!("{}/{}", folder_path(&old, &bills), piece.name),
+            );
             let (machine, ran) = both(&old);
             assert_eq!(ran.exit(), Exit::NotWhole);
             ran.says("bills (alice)");
@@ -88,7 +97,10 @@ fn good_data_comes_back_without_its_files() {
     for way in WAYS {
         let (old, [bills, _]) = old_machine();
         let files = old.copy(&bills).confirmed.unwrap().files.unwrap();
-        way(&old, &format!("{}/{}", folder_path(&old, &bills), files.name));
+        way(
+            &old,
+            &format!("{}/{}", folder_path(&old, &bills), files.name),
+        );
         let (machine, ran) = both(&old);
         assert_eq!(ran.exit(), Exit::NotWhole);
         ran.says("the data is back, its published files aren't");
@@ -105,7 +117,10 @@ fn good_data_comes_back_without_its_files() {
 fn a_publish_at_the_same_path_finds_the_data() {
     let (old, [bills, _]) = old_machine();
     let files = old.copy(&bills).confirmed.unwrap().files.unwrap();
-    WAYS[0](&old, &format!("{}/{}", folder_path(&old, &bills), files.name));
+    WAYS[0](
+        &old,
+        &format!("{}/{}", folder_path(&old, &bills), files.name),
+    );
     let machine = NewMachine::beside(&old);
     assert_eq!(machine.restore().exit(), Exit::NotWhole);
     let new = machine.started();
@@ -174,7 +189,8 @@ fn damage_is_shown_before_the_switch() {
         |question| question.contains("the rest").then(|| "no".into()),
     );
     assert_eq!(ran.exit(), Exit::Failure);
-    ran.says("Not everything can come back").says("back up to version 1");
+    ran.says("Not everything can come back")
+        .says("back up to version 1");
     assert_eq!(old.objects(), there);
     let mut after = all_of(&machine);
     // The database was there before, and nothing in it changed.
@@ -296,7 +312,11 @@ fn nobody_else_can_read_the_work_folder() {
     cut_at(&machine, Step::LookedAgain);
     let work = machine.machine().work_dir();
     let mode = |path: &std::path::Path| {
-        std::fs::symlink_metadata(path).unwrap().permissions().mode() & 0o777
+        std::fs::symlink_metadata(path)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777
     };
     assert_eq!(mode(&work), 0o700);
     let histories = std::fs::read_dir(work.join("data-sets")).unwrap();
