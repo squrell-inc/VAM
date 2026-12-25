@@ -890,6 +890,9 @@ count. Duplicates are counted here, never by the journal under test.
   one folder per suspended run; a node parks one run at a time in a scenario), while the run is
   parked, so its next decision finds the snapshot gone. No folder is `product` (the run was not
   suspended); a node without a state folder of its own is `env`.
+- `damage-app-data: {}` flips the first 4 KiB of the newest history file under the node's
+  `<state>/drive9/data-sets`, the data of the app pressed last, as a failing disk would. No file is
+  `product` (the app's data was never saved there).
 - `wait-suspended: {}` waits (up to 90s: the keep-warm sweep runs once a minute) until a folder
   under the node's drive9 `suspend/` is sealed (its three `.enc` files there, no plaintext file
   left), so the parked run was suspended. None is `product`.

@@ -222,6 +222,9 @@ pub enum Step {
     /// `remove-snapshot: {}`: removes the parked run's snapshot folder under the node's drive9
     /// `suspend/` (fails as `product` when the run left none).
     RemoveSnapshot(crate::engine::effects::RemoveSnapshot),
+    /// `damage-app-data: {}`: flips the first 4 KiB of the history file of the app pressed last
+    /// (fails as `product` when the node has none).
+    DamageAppData(crate::engine::effects::DamageAppData),
     /// `suspend-dir-empty: {}`: the node's drive9 `suspend/` holds no folder (waits up to 20 s).
     SuspendDirEmpty(crate::engine::effects::SuspendDirEmpty),
     /// `wait-suspended: {}`: waits (up to 90 s) until a snapshot folder under the node's drive9
@@ -606,6 +609,7 @@ impl<'de> Deserialize<'de> for Step {
             "decide-together" => Step::DecideTogether(val(v)?),
             "kill-guest" => Step::KillGuest(val(v)?),
             "remove-snapshot" => Step::RemoveSnapshot(val(v)?),
+            "damage-app-data" => Step::DamageAppData(val(v)?),
             "suspend-dir-empty" => Step::SuspendDirEmpty(val(v)?),
             "wait-suspended" => Step::WaitSuspended(val(v)?),
             "wait-pool" => Step::WaitPool(val(v)?),

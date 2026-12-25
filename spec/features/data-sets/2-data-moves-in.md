@@ -328,7 +328,7 @@ Proves: background::tests::a_copy_has_todays_data_and_no_data_set; a-background-
 Status: pending
 
 **DS-R251** WHEN a background job is reviewed or applied THE SYSTEM SHALL ignore every path under the main Space's data folders, also a folder the copy's own `page.json` newly names for that app.
-Proves: background::tests::test_data_is_not_in_the_review; background::apply::tests::apply_never_brings_test_data; applying-a-background-job-leaves-app-data-alone
+Proves: background::tests::test_data_is_not_in_the_review; background::tests::apply_never_brings_test_data; applying-a-background-job-leaves-app-data-alone
 Status: pending
 
 **DS-R252** WHEN a background job is sent back for changes THE SYSTEM SHALL keep the copy's own data folder as the agent left it.

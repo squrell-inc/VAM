@@ -1776,7 +1776,7 @@ export interface paths {
          *     `Idempotency-Key` is required and any string of 1 to 255 printable characters: a retry with
          *     the same key and the same action and input returns the stored answer (an error after the
          *     gate included) and waits for it while the first call runs; the same key with another input
-         *     is 409. An answer after the gate is stored under its key and replayed with it, a refusal (`rate_limited`, `app_busy`) and a capacity failure (`node_full`, `machine_unavailable`) included: retry with a new key. A user may make 30 calls a minute on one page (burst 10, else 429 `rate_limited`). One call runs at a time in a Space, up to 4 wait in order (each at most 15 s once it is next), and the next gets 429 `app_busy`.
+         *     is 409. An answer after the gate is stored under its key and replayed with it, a refusal (`rate_limited`, `app_busy`) and a capacity failure (`node_full`, `machine_unavailable`) or a refusal over unusable data (`app_data_unavailable`) included: retry with a new key. A user may make 30 calls a minute on one page (burst 10, else 429 `rate_limited`). One call runs at a time in a Space, up to 4 wait in order (each at most 15 s once it is next), and the next gets 429 `app_busy`.
          *     Only the owner of the Space may call, an org admin included (403 `owner_only`). Every error
          *     body is the VamError shape plus `errorCode`. The call row keeps the input's hash and size,
          *     never the input. String input for a number, integer or boolean field is converted first.
@@ -1881,7 +1881,7 @@ export interface paths {
                         "application/json": components["schemas"]["AppCallError"];
                     };
                 };
-                /** @description `node_full` (the node runs its 64 sessions) or `machine_unavailable` (the machine did not boot or cannot deny the handler the network). `Retry-After: 10`. */
+                /** @description `node_full` (the node runs its 64 sessions) or `machine_unavailable` (the machine did not boot or cannot deny the handler the network), both with `Retry-After: 10`; or `app_data_unavailable` (with `reason`): the app's data can't be read or was not moved yet, the handler did not run and nothing was changed. */
                 503: {
                     headers: {
                         "Retry-After"?: number;
@@ -16315,7 +16315,7 @@ export interface components {
             /** @description True when this call started the app's machine. */
             coldStart: boolean;
             durationMs: number;
-            /** @description True only when the app's data folder was checkpointed after this call, so a stop, a guest crash or a node restart keeps what the call wrote there. False when the checkpoint failed (the folder is over its size limit, the read took too long) and when the app declares no data folder. The result is returned either way. vamd decides this itself; the app's machine never does. */
+            /** @description True only when a version of the app's data was saved after this call, so a stop, a guest crash or a node restart keeps what the call wrote there. False when the save failed (the folder is over its size limit, the read took too long) and when the app declares no data folder. The result is returned either way. vamd decides this itself; the app's machine never does. */
             durable: boolean;
             /** @description The app page drawn again after this call, so the app can swap the frame's content without a second read (PL-R1). Drawn after the Space's turn is released, with the same drawing, cleaner and node theme as the owner's `GET /v1/pages/{pageId}`, from the handler's `state` when it returned one, else the data a page open uses. Absent on a replay of the same `Idempotency-Key` (the stored answer), on every non-ok answer, and when the draw fails, takes over 5 s, finds the page deleted, or gives a `clean` over 1 MiB of JSON; then read the page with `GET /v1/pages/{pageId}`. */
             page?: {
@@ -16380,6 +16380,8 @@ export interface components {
             appCode?: string;
             /** @description With `app_error`; at most 1000 characters. */
             appMessage?: string;
+            /** @description With `app_data_unavailable`: `unreadable`, `newer_format`, `move_failed` or `overlap` (another app of the Space uses the same folder). */
+            reason?: string;
             /** @description With `handler_exit` and `handler_bad_output`; the last 4 KiB of stderr. */
             stderrTail?: string;
         };

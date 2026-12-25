@@ -955,6 +955,7 @@ fn check_scenario(
             Step::Stop(_)
             | Step::KillGuest(_)
             | Step::RemoveSnapshot(_)
+            | Step::DamageAppData(_)
             | Step::SuspendDirEmpty(_)
             | Step::WaitSuspended(_)
             | Step::WaitPool(_) => {}
