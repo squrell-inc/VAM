@@ -1164,6 +1164,8 @@ export interface paths {
          *     `VAMD_RATE_LIMIT=off` does not turn these two limits off. A failed call counts for the
          *     minute, and for the day unless the provider surely did not charge. `Idempotency-Key` is not
          *     needed and does nothing: each call is a new one. Voice is outside the money limit per run.
+         *     Live calls (`/v1/voice/live`) count too, but the last one that was lost does not block the
+         *     recording of the same words.
          *     Requires `runs:write`; an App key is refused (403) and a run grant is a 401.
          *
          */
@@ -1457,6 +1459,9 @@ export interface paths {
          *     and 330 seconds after `ready`, VAM takes no more sound and gives the last words. A connection
          *     that the app leaves is counted and in the usage report, because the provider charges for it.
          *     VAM never connects to the provider a second time by itself.
+         *
+         *     **A proxy in front of VAM** must pass the WebSocket upgrade on this path, and must not log the
+         *     `Sec-WebSocket-Protocol` header, because it may hold the sign-in token.
          *
          */
         get: {

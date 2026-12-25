@@ -1183,8 +1183,10 @@ async fn a_dropped_live_call_never_blocks_its_recording() {
     until("the end", || w.provider.heard_the_end()).await;
     w.provider.finishes("Unheard.");
     until("counted", || w.rows().last().unwrap().0 == 16).await;
-    assert_eq!(hear(16).await.0, 502);
     drop(app);
+    // Long enough for VAM to see that it is gone.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(hear(16).await.0, 502);
 
     // While the live connection is open: its held seconds don't count either.
     use_up(3_580);
