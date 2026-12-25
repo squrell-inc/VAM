@@ -3,7 +3,7 @@
 ```yaml
 status: active
 slug: always-allow
-current_phase: AA1 and AA4, side by side
+current_phase: AA1, AA2 and AA4 verified; next AA3
 design_docs:
   - design/always-allow.md
   - spec/features/always-allow/1-saved-choices.md
@@ -51,7 +51,7 @@ Do not re-litigate without editing this list. All by Roshan, 2026-12-24.
 ## Phases
 
 - **AA1, saved choices (VAM):** Always allow and Always deny work on released agents, follow the firm rule, can be listed and reset. **Verified 2026-12-24**, in the lane.
-- **AA2, this run and ask every time (VAM):** both new values work. After AA1. Spec approved 2026-12-24 (`2-this-run-and-ask-every-time.md`). Plan approved 2026-12-24, building.
+- **AA2, this run and ask every time (VAM):** both new values work. After AA1. Spec approved 2026-12-24 (`2-this-run-and-ask-every-time.md`). **Verified 2026-12-25**, in the lane.
 - **AA3, the app:** new button, correct cards, saved choices with reset. After AA2. Not planned.
 - **AA4, richer question card (VAM and app):** depends on nothing, runs beside AA1. Planned below.
 - **AA5, the agent raises its hand (VAM):** after AA1 and AA4. Not planned.
@@ -471,18 +471,18 @@ Paths are under `crates/vam-orchestrator/src/` unless they say otherwise. Lines 
   `run_step_uses_an_ask_every_time_pass_once`.
   `Decide: NOW — proof 3, cost 2, line security floor`
 
-- [ ] **AA-2.10 Authors can save it** (R214). `validate_decision` takes the value on a tool rule and answers 400 naming the
+- [x] **AA-2.10 Authors can save it** (R214). `validate_decision` takes the value on a tool rule and answers 400 naming the
   field on `tools.default`, on `tools:*` and on any `internet` rule. Round trip in draft, release and package.
   Tests: `ask_every_time_round_trips`, `ask_every_time_is_refused_as_a_default_and_on_a_website`.
   `Decide: NOW — proof 3, cost 1, line launch proof`
 
-- [ ] **AA-2.11 What people read** (R220 R221). `permissions_view.rs:522-572, 1030`: always the word `ask`, with the reason, row
+- [x] **AA-2.11 What people read** (R220 R221). `permissions_view.rs:522-572, 1030`: always the word `ask`, with the reason, row
   open to edit. `explain_scope` prints the raw word today, which would leak `askEveryTime`. `catalog_suggest.rs:388-423, 503`.
   Tests: `effective_and_explain_read_ask_with_the_reason`, `ask_to_ask_every_time_is_stricter_and_minor`,
   `ask_every_time_to_ask_is_looser_and_minor`, `ask_every_time_to_deny_is_major`.
   `Decide: NOW — proof 2, cost 1, line launch proof`
 
-- [ ] **AA-2.12 Docs and full check** (R223). The five pages the spec names, under `docs/src/content/docs/`;
+- [x] **AA-2.12 Docs and full check** (R223). The five pages the spec names, under `docs/src/content/docs/`;
   `docs/api/openapi.yaml:8940` (tool rules share this schema with internet rules: say where the value is refused), `:10240`,
   `:8887`; not `:8915` (`tools.default`); regenerate `sdk/typescript/src/generated/openapi.d.ts`; `e2e/docs-features.yaml:473-487`;
   the last scenario to `active`; spec statuses.
@@ -516,7 +516,7 @@ One after another, each on the lane tip. A wave that fails twice stops and comes
 | 1 | 2.2 2.3 2.4 | unit tests only | Sonnet 5.5 high: security boundary | 100 min | 0, questions 1 5 6 | L1 | [x] |
 | 2 | 2.5 2.6 | the four this-run scenarios | Sonnet 5.5 high: security boundary, one-step save under races | 95 min | 1, questions 3 4 7 | L2 | [x] |
 | 3 | 2.7 2.8 2.9 | unit tests only | Sonnet 5.5 high: security boundary, one pass under concurrency | 110 min | 2, questions 2 8 | L3 | [x] |
-| 4 | 2.10 2.11 2.12 | `an-ask-every-time-tool-asks-for-each-call`, stay-green list | Sonnet 5.5 medium: opens the value, API docs and SDK | 80 min | 3 | L4 | [ ] |
+| 4 | 2.10 2.11 2.12 | `an-ask-every-time-tool-asks-for-each-call`, stay-green list | Sonnet 5.5 medium: opens the value, API docs and SDK | 80 min | 3 | L4 | [x] |
 
 **Why the lane is safe after every wave.** After wave 1 nothing outside a unit test can write a this-run row, and its
 cleanup, firm rule and draft handling already work; people see only that some draft cards become once only, which is
@@ -577,6 +577,9 @@ must be rebuilt at release (the lane needs that already, for AA4).
 - Two cards open in one run; an answer to the first moves the run to a new session; then the second is answered. Its
   one-call pass stays with the old session, so the call asks or is refused again. "Allow once" does the same today.
 - If the waiting call never runs, a later identical call joins its receipt line, as with "Always allow".
+
+**Phase close (2026-12-25):** all 24 requirements met; 27 of 27 scenarios and 3,738 lib tests green; each wave and the whole
+phase reviewed by a separate read-only agent. No CI and no microVM run yet: both run at the release to `main`.
 
 **Team checklist, AA2**
 
@@ -839,3 +842,4 @@ that run. The lane then waits for the combined release, which must rebuild the g
 | 2026-12-24 | AA1 | W4: a saved choice answers a plain ask, one-use pass, deny text, card reasons, W3 test gaps (a failing audit write cannot be forced in the ledger, so no test); nothing saves or offers yet; no scenario due, 8 checked green; 398 unit tests; six rules each shown to fail a test when removed |
 | 2026-12-24 | AA1 | W4: saved choices are read and used, one-use pass, card reasons; no scenario due, 8 checked green; 455 unit tests; review found 2 gaps (a paused chat honoured an old Allow once past a saved deny; run_step), both fixed; 1 fix cycle; 100 min |
 | 2026-12-24 | AA1 | W5: offer and press, the switch-on; 17 spec requirements newly met; 11 of the 13 wave scenarios green, 2 pending on a scenario line each, all 17 stay-green ones green; 425 unit tests; seven rules each shown to fail a test when removed; no CI |
+| 2026-12-25 | AA2 | W0 to W4 done: 5 new scenarios active, 22 kept green; the reviews found no wrong allow; low findings closed or listed |

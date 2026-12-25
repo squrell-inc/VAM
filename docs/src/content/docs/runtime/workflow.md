@@ -108,7 +108,7 @@ When the policy answers "ask", the call becomes an approval and the run is `PAUS
 `GET /v1/approvals`, `GET /v1/approvals/:id` and `POST /v1/approvals/:id/decide` (`api/mod.rs:190-192`). A
 decision is `APPROVED`, `REJECTED`, `AMENDED` (approve with changed arguments) or `SUBMITTED` (an answer to a gate
 or a question) (`api/mod.rs:1922-1927`). The decide request can also carry `remember`: `REMEMBER_THIS_RUN` or
-`ALWAYS_ALLOW` record an approval, `ALWAYS_DENY` a rejection; a decision that disagrees is refused.
+`REMEMBER_ALWAYS_ALLOW` record an approval, `REMEMBER_ALWAYS_DENY` a rejection; a decision that disagrees is refused.
 `REMEMBER_THIS_RUN` holds until the run ends and is never written into a draft. On a draft run "Always"
 writes a rule into the draft. On a released run it saves a choice for that agent in that workspace,
 until the owner resets it; the choice pauses when the words driving the run may not be the owner's. What

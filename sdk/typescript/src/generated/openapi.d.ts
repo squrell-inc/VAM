@@ -7202,7 +7202,8 @@ export interface paths {
          *     `decidingScope` and `lockedReason` `legacy policy`, and `internet` null.
          *
          *     An `askEveryTime` tool reads `ask`, `locked` false, `lockedReason`
-         *     `the agent's rule: asks every time`.
+         *     `the agent's rule: asks every time`. If its skill or connection also asks, `locked` is true
+         *     and `lockedReason` names that one.
          *
          */
         get: {

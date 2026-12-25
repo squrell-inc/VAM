@@ -227,18 +227,18 @@ connection. It is refused (400) on `tools.default`, `tools:*` and any internet r
 
 The card offers only Allow once and Deny. Saved choices (also "Always deny"), "Allow for this run" and
 earlier answers do not answer it; saved choices stay listed. `lockedReason` is
-`the agent's rule: asks every time`, unless a reason about whose words these are, or a skill,
-connection or policy, comes first.
+`the agent's rule: asks every time`, unless another reason comes first: a page button or a card refresh,
+whose words these are, someone else's draft, or a skill, connection or policy.
 
 "Allow once" is used up by one call, with the arguments you approved or changed. It is kept through a
 pause or restart until the call starts; a failed or interrupted call does not give it back. A call VAM
 already recorded as sent is answered from the record, with no card.
 
 A tool with its own card (asking a colleague, replying, a background job) keeps that card and asks once
-per call. `run_step` with filled-in arguments still shows two cards.
+per call. If `run_step` itself is marked, a step with filled-in arguments still shows two cards.
 
-A fixed playbook step (`run_step`) cannot run a tool that asks every time: the step ends with an error
-and no card.
+A fixed playbook step cannot run a tool that is marked: `run_step` ends with an error and no card. A tool
+that is only `ask` has the same limit, unless that exact call was allowed once before in the session.
 
 Effective permissions read `ask` with the reason, and the row stays editable. A release that changes a
 tool to or from `askEveryTime` is a minor version; a change to deny is major.
