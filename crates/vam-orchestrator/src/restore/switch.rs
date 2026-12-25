@@ -80,7 +80,8 @@ fn only_named_files(layout: &Drive9Layout, plan: &Plan<'_>) -> io::Result<()> {
         let (space, hash) = (&back.list.workspace.space_id, &stored.manifest_hash);
         let list =
             crate::page_publish::load_manifest(layout, space, hash).map_err(io::Error::other)?;
-        manifests.insert(layout.manifest_path(space, hash));
+        let name = crate::page_publish::manifest_file_name(hash);
+        manifests.insert(layout.manifest_path(space, &name));
         let named = list.files.iter().flat_map(|file| &file.chunks);
         chunks.extend(named.map(|chunk| layout.chunk_path(chunk)));
     }

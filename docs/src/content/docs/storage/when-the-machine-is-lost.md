@@ -30,7 +30,7 @@ Keep these outside the VAM machine:
 vam node restore --check
 ```
 
-It reads every copy, opens it and checks every version of every app's data. It changes nothing, on this machine or on the storage, so it can run beside a working VAM or on any other Linux or Mac computer that has `vam` and `vamd`. At the end it says what would come back, what is damaged, what would need a hand here and how much disk a restore needs. It doesn't try whether the password may write.
+It reads every copy, opens it and checks every version of every app's data. It changes nothing, on this machine or on the storage, so it can run beside a working VAM or on any other Linux computer that has `vam` and `vamd`. At the end it says what would come back, what is damaged, what would need a hand here and how much disk a restore needs. It doesn't try whether the password may write.
 
 ## Bring everything back
 
@@ -64,6 +64,7 @@ If the command is cut off, for example by a power cut, VAM doesn't start on half
 |---|---|
 | This machine isn't empty | A restore never overwrites anything. Stop VAM, move its database and its `drive9` folder to another place, run `vam node init --no-start` and then the command again. |
 | VAM is running, stop it first | Stop VAM on this machine. |
+| Another machine brought these copies back | Somebody else restores from the same copies. Only one machine can go on with them, so find out first. |
 | Another copy may hold more | There is more than one copy in this folder, and it says how they differ. Choose one with `--set <NAME>`. Two copies are never mixed. |
 | Not readable with this key | It was locked with another recovery key. Try the older or the newer one. |
 | Not everything can come back | It names each app, the version it comes back with, and what is lost. Type `yes` to bring back the rest. The damaged copy stays on the storage. |
@@ -75,7 +76,7 @@ The exit code says the same for scripts: `0` all whole, `9` something isn't whol
 - **People** sign in once more, with the passwords they had. Who was switched off stays off.
 - **Apps** open at the same address, for the same people, with every kept version of their data. Their owners' buttons work.
 - **Agents** aren't in the copies. Install them again to chat with them. Until then their apps can't send anything out.
-- **Copies** go on by themselves, into a new folder on the same storage, with the same recovery key. The old copies go when the new ones are complete. If an app came back in part, its old copy stays until somebody deletes the app, or you delete the folder.
+- **Copies** go on by themselves, into a new folder on the same storage, with the same recovery key. The old copies go when the new ones are complete. If an app came back in part, or the old machine still sent something newer, its old copy stays until a person deletes the app here, or you delete the folder. `vam node copies show` names such apps.
 - **The old machine**, if it still runs, stops copying and tells the operator and the org admins.
 - **Deleted rows** stay in older versions for up to 30 days. After a restore those 30 days start again.
 

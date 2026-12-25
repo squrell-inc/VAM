@@ -144,7 +144,8 @@ From DS7:
 - **A new table of VAM's database makes a machine "not empty" as soon as a start of VAM writes a row to it.** Then
   `a_fresh_vamd_is_empty` fails. Decide whether the row is VAM's own, and add it to the list in `restore/machine.rs`.
 - A new column that a page, a workspace or a person needs after a restore must go into the lists of the copies.
-  `a_restored_machine_equals_the_source` compares every row of every table and fails until someone decides.
+  `a_restored_machine_equals_the_source` compares the rows of every table that has any, column by column, and fails for a new
+  one until someone decides.
 - `vamd.lock` lies beside the database. Two vamds on one folder are refused.
 - A second vamd beside the node of a scenario is `Vamd::beside`; `vam_e2e::terminal` types into a command.
 
