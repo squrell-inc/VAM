@@ -3,7 +3,7 @@
 ```yaml
 status: active
 slug: live-stream
-current_phase: LS1
+current_phase: LS2
 branch: feat/live-stream
 design_docs:
   - design/live-stream.md
@@ -40,7 +40,7 @@ By pointer; do not re-litigate here.
 | Phase | Name | Repo | Depends on | Plan |
 |---|---|---|---|---|
 | LS1 | VAM sends live answer text | VAM | none | built and verified 2026-12-25, not released |
-| LS2 | The web app shows it | app | LS1 | not drafted |
+| LS2 | The web app shows it | app | LS1 | built and verified 2026-12-25, not released |
 | LS3 | The desktop app shows it | app | LS2 | not drafted |
 
 ### Phase LS1: VAM sends live answer text
@@ -276,6 +276,29 @@ waits for its own masking with no time limit (the model path has 2 s).
 6. As another person, open a stream while the first person chats. Expect none of the first person's text.
 7. Report: pass, or the step number with the output.
 
+### Phase LS2: the web app shows live answers
+
+**Repo:** Squrell-App, branch `feat/live-stream`. **Spec:** `spec/features/live-stream/2-live-text-in-the-web-app.md`
+(LS-R31 to LS-R54, verified). **PRs:** App #138 (scenarios), #139 (saved notes), #140 (growing text, end of a run, Stop).
+
+Checked on a node built from `f6d0ca9` with a scripted model, in Chromium. Not checked: a real model, Safari, Firefox,
+phone sizes; a dropped connection and a message sent while the agent works were checked on a mocked server only.
+
+What the app relies on: a stopped run ends as `RUN_STATE_FAILED` with `finalOutputs.reason: "stopped"`.
+
+**Team checklist** (after the node upgrade and the new web app)
+
+1. Ask an agent for a 300-word story. Expect the text to grow above the live line, then the same answer with its copy button.
+2. Ask it to say a sentence and then read a file. Expect the sentence to turn small when the step starts. Reload: still small.
+3. During a long answer open another chat, then come back. Expect the whole text so far, still growing.
+4. During a long answer press Stop. Expect the text with "Stopped, not saved" and no red message. Leave and come back: "Run cancelled."
+5. During a long answer scroll up. Expect the page to stay where you read.
+6. Ask for something that needs your approval. Expect the agent's sentence above the card; approve, and the answer comes.
+7. During a long answer switch the network off and on. Expect "Reconnecting", the text kept, then more text.
+8. Send a second message while the agent works. Expect its answer under that message.
+9. Do 1, 4 and 5 again in Safari, in Firefox and on a phone.
+10. Report: pass, or the step number with a screenshot.
+
 ## Progress log
 
 - 2026-12-24: LS1 plan drafted against `02f5007` and approved; nothing built.
@@ -286,3 +309,4 @@ waits for its own masking with no time limit (the model path has 2 s).
 - 2026-12-25: LS-1.5 to 1.8 built on `claude/ls1-w2`: the seven scenarios are active and green three times in a row. Open
   streams mask new text before each look; the end of a reply masks the rest (at most 2 s). Not yet reviewed or merged.
 - 2026-12-25: W2 merged (#545): 7 scenarios green, 4 guards green, 0 fix cycles. Phase LS1 verified. Next: LS2 (web app).
+- 2026-12-25: LS2 built and verified in Squrell-App (#138, #139, #140). A check on a real node found that a stopped run ends as failed, not cancelled; the app handles it. Next: LS3 (desktop app).
