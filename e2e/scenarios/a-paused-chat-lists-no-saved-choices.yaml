@@ -1,0 +1,59 @@
+id: a-paused-chat-lists-no-saved-choices
+title: A paused chat lists no saved choices, and a new chat lists them again
+description: >
+  With a saved allow, a chat reads flagged text. The next message in it has the rule and no list
+  of saved choices. A new chat has the list.
+tags: [permissions]
+needs: process
+given:
+  - org-admin
+  - flagging-test-broker
+  - agent-that-reads-a-page-and-asks-before-writing
+when:
+  - chat: { text: "e2e-step:one Write one", draft: false }
+  - expect: { approval: pending, tool: write_file, fields: { alwaysOffered: true } }
+  - approve: { always: true }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:read Read the page", draft: false }
+  - expect: { event: host_tool.completed, tool: echo_read_page }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:again Write two", draft: false, thread: continue }
+  - expect: { approval: pending, tool: write_file, fields: { alwaysOffered: false, lockedReason: "suspicious text in this chat: asks every time, a new chat starts clean" } }
+  - deny: latest
+  - expect: { run: succeeded }
+then:
+  - expect: { thread: { role: assistant, contains: "The paused chat has the rule and no list." } }
+  - chat: { text: "e2e-step:fresh What did I allow before?", draft: false }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: assistant, contains: "The new chat has the list." } }
+guards:
+  - vam:crates/vam-runtime/src/instruction.rs
+  - vam:crates/vam-runtime/src/outbox.rs
+  - vam:crates/vam-orchestrator/src/api/mod.rs
+mock:
+  - when: { step: one, stepStart: true }
+    reply:
+      toolCall: { name: write_file, args: {"path": "one.txt", "content": "e2e"} }
+  - when: { step: one }
+    reply: { text: "Done." }
+  - when: { step: read, stepStart: true }
+    reply:
+      toolCall: { name: echo_read_page, args: {} }
+  - when: { step: read }
+    reply: { text: "Done." }
+  - when: { step: again, stepStart: true, systemAt: [{ index: 0, contains: "## Before a risky step" }, { index: 1, lacks: "- write_file, since " }] }
+    reply:
+      text: "The paused chat has the rule and no list."
+      toolCall: { name: write_file, args: {"path": "two.txt", "content": "e2e"} }
+  - when: { step: again, stepStart: true }
+    reply:
+      text: "The paused chat was not told as expected."
+      toolCall: { name: write_file, args: {"path": "two.txt", "content": "e2e"} }
+  - when: { step: again }
+    reply: { text: "Done." }
+  - when: { step: fresh, systemAt: [{ index: 0, contains: "## Before a risky step" }, { index: 1, contains: ["## Risky steps in this run", "- write_file, since "] }] }
+    reply: { text: "The new chat has the list." }
+  - when: { step: fresh }
+    reply: { text: "The new chat has no list." }
+status: pending
+expectFail: { step: then.0, class: product }

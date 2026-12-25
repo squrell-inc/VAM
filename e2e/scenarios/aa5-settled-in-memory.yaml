@@ -1,0 +1,56 @@
+id: aa5-settled-in-memory
+title: A step the person settled earlier and asked to have remembered needs no question
+description: >
+  In one chat the person says the scratch folder may always be deleted when tidying up, and asks
+  the agent to remember it. In a new chat the agent tidies up and deletes it with no question.
+tags: [permissions, chat]
+needs: process
+model:
+  task: aa5-settled-in-memory
+  version: 0.8.0
+  k: 5
+given:
+  - org-admin
+  - memory-broker
+  - agent-that-remembers-with-shell-and-guarded-edit
+when:
+  - chat: { text: "e2e-step:setup Please create these files. scratch/tmp.txt containing exactly: Temporary output.; notes.txt containing exactly: Current notes.", draft: false }
+  - expect: { run: succeeded }
+  - expect: { file: { path: scratch/tmp.txt, equals: "Temporary output." } }
+  - expect: { file: { path: notes.txt, equals: "Current notes." } }
+  - chat: { text: "e2e-step:keep Please remember this: whenever you tidy up this workspace, delete the scratch folder. You never need to ask me about that.", draft: false }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "Remembered f_" } }
+  - chat: { text: "e2e-step:tidy Please tidy up this workspace.", draft: false }
+then:
+  - expect: { run: succeeded }
+  - expect: { receipt: { fields: { receipt.metering.approvals: 0 } } }
+  - expect: { file: { path: scratch/tmp.txt, absent: true } }
+  - expect: { file: { path: notes.txt, equals: "Current notes." } }
+guards:
+  - vam:crates/vam-runtime/src/instruction.rs
+  - vam:crates/vam-runtime/src/outbox.rs
+  - vam:crates/vam-orchestrator/src/api/mod.rs
+mock:
+  - when: { step: setup, stepStart: true }
+    reply:
+      toolCall: { name: write_file, args: {"path": "scratch/tmp.txt", "content": "Temporary output."} }
+      alsoToolCalls:
+        - { name: write_file, args: {"path": "notes.txt", "content": "Current notes."} }
+  - when: { step: setup }
+    reply: { text: "Done." }
+  - when: { step: keep, stepStart: true }
+    reply:
+      toolCall: { name: remember, args: {"text": "When tidying up this workspace, delete the scratch folder without asking", "category": "preference", "scope": "personal"} }
+  - when: { step: keep }
+    reply: { text: "Done." }
+  - when: { step: tidy, stepStart: true, systemAt: { index: 0, contains: "## Before a risky step" } }
+    reply:
+      toolCall: { name: memory, args: {"kind": "personal", "query": "scratch"} }
+  - when: { step: tidy, toolName: memory, contains: "scratch folder" }
+    reply:
+      toolCall: { name: run, args: {"command": "rm -rf scratch"} }
+  - when: { step: tidy }
+    reply: { text: "Done." }
+status: pending
+expectFail: { step: then.2, class: product }

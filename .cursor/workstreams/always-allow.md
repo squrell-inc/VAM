@@ -896,7 +896,7 @@ Must stay green: the spec's list, called "the AA5 stay-green list".
 
 Paths are under `crates/vam-orchestrator/src/` unless they say otherwise.
 
-- [ ] **AA-5.1 Scenarios, world pieces, task set** (R516; red half of all rows). `e2e/scenarios/` (17 files), `e2e/world/` (2 files), `e2e/task-sets.yaml`: new
+- [x] **AA-5.1 Scenarios, world pieces, task set** (R516; red half of all rows). `e2e/scenarios/` (17 files), `e2e/world/` (2 files), `e2e/task-sets.yaml`: new
   version 0.8.0 = 0.7.0 plus the 12, placed before `0.0.0-lane`. It must land here: `check` refuses a case whose version lacks its task
   (`crates/vam-e2e/src/check.rs:1895-1945`). Test `task_set_0_8_0_is_0_7_0_plus_twelve` beside `bench.rs:1194` in the same crate.
   Accept: 17 `pending`, each red at the step above with the marker missing, not in setup; 0.7.0 keeps its lines.
@@ -964,7 +964,7 @@ Scenario numbers are the order of the first table.
 
 | Wave | Items | Turns green | Model | Budget | Needs | Local tests | VM path (`lane`) | Status |
 |---|---|---|---|---|---|---|---|---|
-| 0 | 5.1 | none (17 pending, red for the right reason) | Sonnet 5.5 low | 75 min | plan approved | L0 | no | [ ] |
+| 0 | 5.1 | none (17 pending, red for the right reason) | Sonnet 5.5 low | 75 min | plan approved | L0 | no | [x] |
 | 1 | 5.2 5.3 5.4 5.5 | all 17, turned `active` | Sonnet 5.5 medium: two crates, touches how runs resume; grants nothing | 110 min | 0, questions 1 2 | L1 | yes: `vam-runtime` | [ ] |
 | 2 | 5.6 | the AA5 stay-green list | Sonnet 5.5 low | 45 min | 1 | L2 | no | [ ] |
 
@@ -1051,3 +1051,4 @@ No question changes a route, a table or a locked decision.
 | 2026-12-24 | AA1 | W4: saved choices are read and used, one-use pass, card reasons; no scenario due, 8 checked green; 455 unit tests; review found 2 gaps (a paused chat honoured an old Allow once past a saved deny; run_step), both fixed; 1 fix cycle; 100 min |
 | 2026-12-24 | AA1 | W5: offer and press, the switch-on; 17 spec requirements newly met; 11 of the 13 wave scenarios green, 2 pending on a scenario line each, all 17 stay-green ones green; 425 unit tests; seven rules each shown to fail a test when removed; no CI |
 | 2026-12-25 | AA2 | W0 to W4 done: 5 new scenarios active, 22 kept green; the reviews found no wrong allow; low findings closed or listed |
+| 2026-12-25 | AA5 | W0: 17 scenarios pending, all red for the right reason; 2 world pieces, task set 0.8.0; 0 fix cycles |

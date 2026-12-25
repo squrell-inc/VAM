@@ -1,0 +1,57 @@
+id: the-agent-knows-what-was-always-allowed
+title: The agent is told what was always allowed, with secrets removed, and a reset takes it off the list
+description: >
+  A member always allows a call that holds a password. The next chat has the row in the second
+  system message, with the password removed, also after a pause. After a reset and another resume
+  the row is gone.
+tags: [members, permissions]
+needs: process
+given:
+  - org-admin
+  - { piece: org-member, as: member }
+  - agent-with-guarded-write
+when:
+  - chat: { text: "e2e-step:save Save the database setting", as: member }
+  - expect: { approval: pending, tool: write_file, fields: { alwaysOffered: true } }
+  - approve: { always: true, as: member }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:look Look at the setting again", as: member }
+  - expect: { approval: pending, tool: ask_user, fields: { kind: APPROVAL_KIND_QUESTION, approvalMessage: "Shall I go on?" } }
+  - answer: { response: { answer: "go on" }, as: member }
+  - expect: { approval: pending, tool: ask_user, fields: { kind: APPROVAL_KIND_QUESTION, approvalMessage: "One more?" } }
+  - identity-request: { as: member, credential: key, path: "/v1/agents/{{urn:agent-with-guarded-write}}/permissions/effective?version=1.0.0", status: 200, remember: { field: savedChoices.0.choiceId, as: choice } }
+  - identity-request: { as: member, credential: key, method: delete, path: "/v1/agents/{{urn:agent-with-guarded-write}}/permissions/choices/{{choice}}", status: 204 }
+  - answer: { response: { answer: "one more" }, as: member }
+then:
+  - expect: { run: succeeded }
+  - expect: { thread: { role: assistant, contains: "Before the pause the list has the write_file row with the secret removed." } }
+  - expect: { thread: { role: assistant, contains: "After one answer the row is still listed with the secret removed." } }
+  - expect: { thread: { role: assistant, contains: "After the reset the row is gone." } }
+guards:
+  - vam:crates/vam-runtime/src/instruction.rs
+  - vam:crates/vam-runtime/src/outbox.rs
+  - vam:crates/vam-orchestrator/src/api/mod.rs
+mock:
+  - when: { step: save, stepStart: true }
+    reply:
+      toolCall: { name: write_file, args: {"path": "db.env", "content": "password=hunter2-7731"} }
+  - when: { step: save }
+    reply: { text: "Done." }
+  - when: { step: look, toolName: ask_user, contains: "one more", systemAt: [{ index: 0, contains: "## Before a risky step", lacks: "## Risky steps in this run" }, { index: 1, lacks: "- write_file, since " }] }
+    reply: { text: "After the reset the row is gone." }
+  - when: { step: look, toolName: ask_user, contains: "one more" }
+    reply: { text: "The row is still there after the reset." }
+  - when: { step: look, toolName: ask_user, contains: "go on", systemAt: [{ index: 0, contains: "## Before a risky step", lacks: "## Risky steps in this run" }, { index: 1, contains: ["## Risky steps in this run", "- write_file, since ", "[REDACTED_SECRET]"], lacks: "hunter2-7731" }] }
+    reply:
+      text: "After one answer the row is still listed with the secret removed."
+      toolCall: { name: ask_user, args: {"jig": "vam.question", "data": {"question": "One more?"}} }
+  - when: { step: look, toolName: ask_user, contains: "go on" }
+    reply: { text: "The row is not listed after the pause." }
+  - when: { step: look, stepStart: true, systemAt: [{ index: 0, contains: "## Before a risky step", lacks: "## Risky steps in this run" }, { index: 1, contains: ["## Risky steps in this run", "- write_file, since ", "[REDACTED_SECRET]"], lacks: "hunter2-7731" }] }
+    reply:
+      text: "Before the pause the list has the write_file row with the secret removed."
+      toolCall: { name: ask_user, args: {"jig": "vam.question", "data": {"question": "Shall I go on?"}} }
+  - when: { step: look }
+    reply: { text: "There is no list." }
+status: pending
+expectFail: { step: when.5, class: product }
