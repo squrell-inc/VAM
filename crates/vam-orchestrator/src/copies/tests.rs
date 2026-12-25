@@ -8,6 +8,7 @@ use super::Code;
 
 mod leaving;
 mod refusing;
+mod restored;
 mod secrecy;
 mod sending;
 mod sets;

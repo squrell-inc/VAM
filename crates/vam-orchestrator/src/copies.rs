@@ -14,6 +14,7 @@ pub mod facts;
 pub mod line;
 pub mod notice;
 pub mod records;
+pub mod restored;
 pub mod round;
 pub mod sender;
 pub mod sending;
@@ -33,6 +34,7 @@ pub(crate) fn initialize_schema(
     connection: &Connection,
 ) -> Result<(), crate::error::OrchestratorError> {
     connection.execute_batch(records::SCHEMA)?;
+    connection.execute_batch(restored::SCHEMA)?;
     Ok(())
 }
 
@@ -125,9 +127,25 @@ pub enum Step {
     /// A folder that goes is noted as empty.
     FolderGone,
     SetListDeleted,
+    /// The note for the machine that this one was restored from is sent.
+    NoteSent,
+    /// It is known to be there.
+    NoteConfirmed,
+    /// What the old set has that this machine doesn't is noted.
+    OldSetSeen,
+    /// It is noted that an app leaves the old set.
+    OldAppGoing,
 }
 
 impl Step {
+    /// What only a machine that was restored does.
+    pub const AFTER_RESTORE: [Step; 4] = [
+        Step::NoteSent,
+        Step::NoteConfirmed,
+        Step::OldSetSeen,
+        Step::OldAppGoing,
+    ];
+
     pub const ALL: [Step; 16] = [
         Step::FoldersNamed,
         Step::SetListNoted,

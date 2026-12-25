@@ -98,7 +98,13 @@ fn look_in(tx: &Transaction<'_>, elapsed: i64) -> Result<(), OrchestratorError> 
         return tell(tx, since, &notice);
     }
     if state == "working" && nothing_waits(tx)? {
-        return clear(tx);
+        if !super::restored::has_newer(tx)? {
+            return clear(tx);
+        }
+        // Once: it stays open until somebody gives the old copy up.
+        if !super::restored::newer_is_told(tx)? {
+            return tell(tx, None, &CopiesNotice::NewerInOldCopy);
+        }
     }
     // The state may flicker while something still waits. The open notice then keeps its time.
     set_since(tx, since)
@@ -148,7 +154,7 @@ fn stopped(tx: &Connection, last_error: Option<String>) -> Result<CopiesNotice, 
 }
 
 /// Why, in VAM's own words.
-fn why(code: Option<Code>) -> &'static str {
+pub(crate) fn why(code: Option<Code>) -> &'static str {
     match code {
         Some(Code::Unreachable) => "The storage can't be reached.",
         Some(Code::NotTrusted) => "The storage's certificate isn't trusted.",
@@ -172,6 +178,9 @@ fn why(code: Option<Code>) -> &'static str {
         Some(Code::RecordsMissing) => {
             "VAM lost some of its own records, so it leaves the copies alone."
         }
+        Some(Code::NewerInOldCopy) => {
+            "The copy this VAM was restored from has changes that this machine doesn't have."
+        }
         Some(Code::TooLarge) => "A single change in an app is too large to copy.",
         _ => "The storage answers with an error.",
     }
@@ -187,6 +196,7 @@ fn tell(
     }
     resolve_copies_stopped(tx, "superseded")?;
     record_copies_stopped(tx, notice)?;
+    super::restored::note_told(tx, matches!(notice, CopiesNotice::NewerInOldCopy))?;
     set_since(tx, Some(0))
 }
 

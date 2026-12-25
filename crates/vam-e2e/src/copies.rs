@@ -20,8 +20,8 @@ use vam_storage::copy_format::{AppList, RecoveryKey, Stored, TakeOver};
 
 /// The address of the pretend storage. In process mode vamd reaches it on loopback.
 pub const ORIGIN: &str = "https://storage.example";
-const BUCKET: &str = "acme-vam";
-const FOLDER: &str = "vam";
+pub(super) const BUCKET: &str = "acme-vam";
+pub(super) const FOLDER: &str = "vam";
 const PASSWORD_NAME: &str = "copies/storage-password";
 /// The alias under which `secret-absent` finds the storage's password.
 pub const PASSWORD_ALIAS: &str = "copies-password";
@@ -75,6 +75,8 @@ pub struct CopiesStorage {
     pub answers: Option<Answers>,
     /// A page id: the list of that app is replaced as another machine with the same key would.
     pub another_machine: Option<String>,
+    /// A page id: the newest piece of that app's data is cut in half.
+    pub damage: Option<String>,
     /// Writes the note that a restore on another machine leaves.
     #[serde(default)]
     pub taken_over: bool,
@@ -199,7 +201,7 @@ fn problem_of(
 }
 
 impl Engine {
-    fn object_storage(&self) -> Result<ObjectStorage, Fail> {
+    pub(super) fn object_storage(&self) -> Result<ObjectStorage, Fail> {
         Ok(self.mocks()?.objects.clone())
     }
 
@@ -246,7 +248,7 @@ impl Engine {
         Ok(())
     }
 
-    fn key_named(&self, name: &str) -> Result<&RecoveryKey, Fail> {
+    pub(super) fn key_named(&self, name: &str) -> Result<&RecoveryKey, Fail> {
         let key = self.ctx.copies.keys.get(name);
         key.ok_or_else(|| {
             Fail::new(
@@ -317,7 +319,7 @@ impl Engine {
                 }
             }
         }
-        if step.another_machine.is_none() && !step.taken_over {
+        if step.another_machine.is_none() && step.damage.is_none() && !step.taken_over {
             return Ok(());
         }
         let name = self.ctx.copies.used.clone().unwrap_or_default();
@@ -340,6 +342,15 @@ impl Engine {
                 note.as_bytes(),
                 None,
             );
+        }
+        if let Some(page) = &step.damage {
+            let page = self.expand_draft_urns(page, false)?;
+            let app = opened.apps.get(&page).ok_or_else(none)?;
+            let last = app.list.history.pieces.last().ok_or_else(none)?;
+            let name = format!("{}/{set}/{}/{}", place(), app.list.app, last.name);
+            storage.change(&name, |object| {
+                object.bytes.truncate(object.bytes.len() / 2);
+            });
         }
         if let Some(page) = &step.another_machine {
             let page = self.expand_draft_urns(page, false)?;

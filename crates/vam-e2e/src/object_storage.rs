@@ -159,6 +159,16 @@ impl ObjectStorage {
         Ok(storage)
     }
 
+    /// One that another process runs. Only its address is of use here.
+    pub fn elsewhere(port: u16) -> Self {
+        Self {
+            base: format!("http://127.0.0.1:{port}"),
+            port,
+            state: Arc::new(Mutex::new(State::new())),
+            stop: Arc::default(),
+        }
+    }
+
     pub fn stop(&self) {
         self.stop.store(true, Ordering::SeqCst);
         // Wakes the accept loop.

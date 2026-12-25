@@ -215,7 +215,7 @@ impl Round<'_> {
             let mut old_apps: Vec<String> = Vec::new();
             let mut old_known = true;
             for old in sets.iter().filter(|set| is_live(set)) {
-                if old.state == SetState::Replaced {
+                if old.state == SetState::Replaced && !old.is_restored() {
                     old_known &= self.all_known_in(tx, old)?;
                     let rows = copies_in(tx, &old.name)?;
                     let with_folder = rows.into_iter().filter(|row| row.folder.is_some());
@@ -284,10 +284,26 @@ fn wanted_set_list(
             None => {}
         }
     }
+    let had = set.confirmed.clone().unwrap_or_default();
+    if set.is_restored() {
+        // Folders that didn't come back have no row here, and stay as they were (DS-R725).
+        let known = |list: &SetList, folder: &String| {
+            list.apps.contains(folder) || list.removed_apps.contains(folder)
+        };
+        for folder in &had.removed {
+            if !known(&list, folder) {
+                list.removed_apps.push(folder.clone());
+            }
+        }
+        for folder in &had.apps {
+            if !known(&list, folder) {
+                list.apps.push(folder.clone());
+            }
+        }
+    }
     list.apps.sort();
     list.removed_apps.sort();
 
-    let had = set.confirmed.clone().unwrap_or_default();
     let has_user = |id: &String| list.people.iter().any(|person| person.user_id == *id);
     let has_app = |id: &String| list.apps.contains(id) || list.removed_apps.contains(id);
     let whole =

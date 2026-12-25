@@ -27,6 +27,7 @@ mod node_check;
 pub mod node_copies;
 mod node_init;
 mod node_install;
+mod node_restore;
 pub mod notifications;
 mod outcomes;
 pub mod pa;

@@ -714,6 +714,7 @@ vam login --username local
 ```
 
 - `vam node copies` shows how the locked copies of app data on your own storage are doing (org admins and the operator). `vam node copies new-key` makes the recovery key, on your own computer, and `vam node copies set` changes the settings, for example `--on`, `--off`, `--bucket` or `--start-over` (operator only). See [Copies elsewhere](/storage/copies-elsewhere/).
+- `vam node restore` brings people, apps and their data back from those copies onto an empty machine. `--check` rehearses it and changes nothing. It asks for the storage's password and the recovery key on a terminal. See [When the machine is lost](/storage/when-the-machine-is-lost/).
 - `vam node init --broker web,schedule,notify` installs and registers the first-party brokers. See [Hosted Brokers](/hosted/overview/#install-the-brokers-with-the-node).
 
 ---

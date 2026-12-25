@@ -185,7 +185,19 @@ pub(super) struct Rows {
 }
 
 impl Rows {
-    fn load(tx: &Transaction<'_>) -> Result<Self, Kind> {
+    /// Writes a new history: the rows that `kept` need, and nothing else.
+    pub(super) fn write_new(
+        &self,
+        tx: &Transaction<'_>,
+        versions: &[(Version, Sha)],
+        kept: &[u64],
+    ) -> Result<(), Kind> {
+        let mut uses = self.last_uses(kept);
+        self.delete(tx, &uses.remove(&None).unwrap_or_default())?;
+        self.write_anew(tx, &uses, versions, kept)
+    }
+
+    pub(super) fn load(tx: &Transaction<'_>) -> Result<Self, Kind> {
         let mut paths: Vec<String> = Vec::new();
         let mut files = Vec::new();
         let mut stmt = tx

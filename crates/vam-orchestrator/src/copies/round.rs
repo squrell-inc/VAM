@@ -201,7 +201,7 @@ impl Sender {
         ended
     }
 
-    fn taken_over(&self, generation: i64) {
+    pub(super) fn taken_over(&self, generation: i64) {
         let done = self.store.copies_write(generation, |tx| {
             tx.execute(
                 "UPDATE node_copies_settings SET state = 'taken_over', state_since = ?1,
@@ -253,7 +253,7 @@ pub(super) fn is_live(set: &SetRow) -> bool {
 }
 
 impl<'s> Round<'s> {
-    fn begin(
+    pub(super) fn begin(
         sender: &'s Sender,
         rt: &tokio::runtime::Handle,
         generation: i64,
@@ -300,6 +300,8 @@ impl<'s> Round<'s> {
 
     /// Answers a reason that isn't the storage's when the set couldn't be brought up to date.
     fn run(&self) -> Result<Option<Code>, Stop> {
+        // Before anything else: the old machine has to stop first (DS-R722).
+        self.after_restore()?;
         let sets = self.live_sets()?;
         for set in &sets {
             self.check_note(&set.name)?;
@@ -487,8 +489,7 @@ impl<'s> Round<'s> {
                 Ok(())
             }
             Some(note) => {
-                let own = self.store().copy_sets()?;
-                if own.iter().any(|set| set.name == note.by) {
+                if self.is_own_set(&note.by)? {
                     Ok(())
                 } else {
                     Err(Stop::TakenOver)

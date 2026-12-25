@@ -3,7 +3,7 @@
 ```yaml
 status: active
 slug: data-sets
-current_phase: DS4
+current_phase: DS7
 design_docs:
   - design/data-sets.md
 ```
@@ -23,6 +23,7 @@ deleted is gone. Branch `feat/data-sets`; one release PR to `main` when DS1 to D
 | DS4 | Clean-up | `spec/features/data-sets/4-cleanup.md` | verified, on the lane; what needs a real machine waits for the release PR |
 | DS5 | Squrell App: history in the app | `spec/features/data-sets/5-history-in-the-app.md` (Squrell-App) | on the App lane (#135), verified against a made-up node |
 | DS6 | Sending copies | `spec/features/data-sets/6-copies-elsewhere.md` | verified, on the lane against a stand-in storage; a real bucket waits for the release |
+| DS7 | Bringing back | `spec/features/data-sets/7-bringing-back.md` | verified, on the lane against a stand-in storage; a real bucket and an empty VM machine wait for the release |
 | DS8 | Squrell App: the Copies card | `spec/features/data-sets/8-copies-card.md` (Squrell-App) | on the App lane (#137), verified against a made-up node |
 
 ## DS1 breakdown
@@ -84,6 +85,20 @@ check `copies`, and a stand-in S3 storage inside `vam-e2e`.
 
 All three are one change on the lane.
 
+## DS7 breakdown
+
+**Scenario delta:** 9 process scenarios new and active, the steps `empty-machine`, `restore` and `use-machine`, `damage` in
+`copies-storage`, and `expect: same-data`.
+
+| Wave | Items | Requirements |
+|---|---|---|
+| W1 | Tests of the four rules that weren't reviewed again, the note, removing the old set | DS-R721 to R725 |
+| W2 | Reading, checking and building; the switch; what is shown and asked | DS-R703 to R720, R726, R727, R731, R732 |
+| W3 | `vamd --restore`, the lock, `vam node restore`, `--check` | DS-R700 to R704, R728 to R730 |
+| W4 | Scenarios on two machines, docs | all |
+
+All four are one change on the lane: a restore without the rule for the old set would leave two machines on one copy.
+
 ## Before release
 
 From DS6:
@@ -93,6 +108,13 @@ From DS6:
 - [ ] Run against a real S3 or R2 test bucket: `If-Match` and `If-None-Match` honoured, the list id shown by HEAD, 2 GB pieces. Amazon documents all of it; for Cloudflare R2 it isn't proven.
 - [ ] `proc-macro-error2` 2.0.1 prints a future-incompatibility warning when VAM is built.
 - [ ] Known limits: on a storage that takes files and refuses to delete them, each check leaves a tiny `vam-test-*` file. A list that someone removes on the storage is noticed at the app's next change or in the daily look. A stray file that the daily look can't delete is in vamd's log only, not in `problems`.
+
+From DS7:
+
+- [ ] A real `vam node restore --check` and a restore from the test bucket (Roshan's) onto an empty VM machine, with a press in
+  an app there. No thread has a microVM or a real storage.
+- [ ] Release DS6, DS7 and DS8 together.
+
 
 From DS3:
 
@@ -115,6 +137,17 @@ From DS8 (Squrell App):
 - [ ] Known limits: a browser's password manager may offer to save the storage password. On the desktop a 400, 413 or 429 at the very first read hides the section until the next read.
 
 ## Notes for later phases
+
+From DS7:
+
+- The code is `restore.rs`, `restore/` and `copies/restored.rs`. The switch is one commit in `restore/switch.rs`.
+- **A new table of VAM's database makes a machine "not empty" as soon as a start of VAM writes a row to it.** Then
+  `a_fresh_vamd_is_empty` fails. Decide whether the row is VAM's own, and add it to the list in `restore/machine.rs`.
+- A new column that a page, a workspace or a person needs after a restore must go into the lists of the copies.
+  `a_restored_machine_equals_the_source` compares the rows of every table that has any, column by column, and fails for a new
+  one until someone decides.
+- `vamd.lock` lies beside the database. Two vamds on one folder are refused.
+- A second vamd beside the node of a scenario is `Vamd::beside`; `vam_e2e::terminal` types into a command.
 
 From DS4, for DS6 and later:
 
@@ -183,3 +216,4 @@ From DS1:
 | 2026-12-25 | DS3: list, look, go back, delete | 3,700 orchestrator and 328 storage tests, the API tests, more than 3,000 kills over five change flows, 9 new and 73 older process scenarios green; the kill tests found 2 faults and two spec reviews 6, all fixed; one microVM scenario pending; no microVM, power cut or macOS; no CI run |
 | 2026-12-25 | Fix: a press while a run waits for an approval was lost on a stop | 1 new process scenario, red first with `lease run_id is required`; 492 machine and 3,700 orchestrator unit tests and 160 process scenarios green; `caps_a_version_over_forty...` hits its 2 s limit on this cloud machine, with and without the fix; one independent review, two faults fixed. Known: a press in the moment after the agent's last answer says "not saved", then stays with the run as its author; no microVM; no CI run |
 | 2026-12-25 | DS6: copies of app data elsewhere | 3,918 orchestrator unit tests before the last fixes and all copies tests after them, 200 random kills of the sender and one at every step, 10 new and 169 older process scenarios green; the kill test found 1 fault and two spec reviews 25, one of which could end vamd, all fixed but one listed above; no real S3 or R2, power cut, macOS or real network; no CI run |
+| 2026-12-25 | DS7: bringing back | 3,996 orchestrator unit tests, 11 with the real vamd and a terminal, 1,336 storage, CLI and e2e tests, 233 API tests, a restore killed at every step and 100 times at random, 9 new and 21 older app data scenarios green; the tests found 4 faults, a spec review 10 and a second look 4, all fixed; no real storage, microVM, power cut or macOS; the other API test files and the other scenarios were not run; no CI run |

@@ -24,6 +24,7 @@ pub mod report;
 pub mod run_cmd;
 pub mod runner;
 pub mod scenario;
+pub mod terminal;
 pub mod usage;
 pub mod vamd;
 pub mod vmm_probe;

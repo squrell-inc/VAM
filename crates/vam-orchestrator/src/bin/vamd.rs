@@ -98,6 +98,45 @@ fn run_preflight(config: &DaemonConfig) -> ! {
     std::process::exit(i32::from(failed));
 }
 
+/// `vamd --restore`: brings everything back from the copies of app data elsewhere. The storage
+/// password and the recovery key are typed here and are in no other process.
+async fn run_restore(config: &DaemonConfig, args: &[String]) -> ! {
+    use vam_orchestrator::restore::{ask, machine::Machine, no_core_dumps, Build, Command, Exit};
+    let stop = |exit: Exit, text: &str| -> ! {
+        eprintln!("{text}");
+        std::process::exit(exit as i32)
+    };
+    no_core_dumps();
+    let options = match ask::Options::parse(&args[1..]) {
+        Ok(options) => options,
+        Err(why) => stop(Exit::Usage, &format!("vamd: {why}")),
+    };
+    let info = vam_spec::build_info!();
+    let build = Build {
+        version: info.version.to_string(),
+        dev: info.channel != "release",
+    };
+    let root = vam_orchestrator::restore::root_from_env();
+    let machine = Machine::new(&config.db_path, &root);
+    let images = vam_orchestrator::node_base::names_on_disk(vam_orchestrator::guest_mode() == "vm");
+    let rt = tokio::runtime::Handle::current();
+    // It blocks, and asks the storage on this runtime.
+    let done = tokio::task::spawn_blocking(move || {
+        let mut terminal = ask::RealTerminal;
+        let mut command = Command::new(machine, options, &mut terminal, build, rt);
+        command.images = images;
+        command.run()
+    });
+    match done.await {
+        Ok(Ok(exit)) => std::process::exit(exit as i32),
+        Ok(Err(halt)) => stop(halt.exit, &halt.text),
+        Err(_) => stop(
+            Exit::Failure,
+            "The restore stopped because of a fault in VAM.",
+        ),
+    }
+}
+
 /// `vamd --init`: the state dir is created 0700 when it does not exist (an existing one is
 /// left as the operator made it).
 fn prepare_state_dir(dir: &std::path::Path) {
@@ -199,6 +238,7 @@ async fn main() {
     if let Some(target) = &bench_bridge {
         vam_orchestrator::bench_bridge::install(target.clone());
     }
+    let restores = args.iter().skip(1).any(|a| a == "--restore");
     let config = DaemonConfig::parse();
     if config.preflight_oneshot {
         run_preflight(&config);
@@ -226,6 +266,28 @@ async fn main() {
                 eprintln!("{refusal}");
                 std::process::exit(1);
             }
+        }
+    };
+    if restores {
+        #[cfg(feature = "process-guest")]
+        if let Some(mode) = &process_mode {
+            vam_orchestrator::process_mode::install(mode.clone());
+        }
+        run_restore(&config, &args).await;
+    }
+    // One vamd at a time, and none on half a restore (DS-R702, R703). Before anything is opened.
+    let serves = config.reset_password_user.is_none()
+        && config.rename_user.is_none()
+        && !config.bootstrap_admin_oneshot;
+    let _lock = match vam_orchestrator::restore::hold_for_vamd(
+        &config.db_path,
+        &vam_orchestrator::restore::root_from_env(),
+        serves,
+    ) {
+        Ok(lock) => lock,
+        Err(why) => {
+            eprintln!("vamd: {why}");
+            std::process::exit(1);
         }
     };
     // How the API is served (TLS by default). A bad or half-set certificate pair stops
@@ -576,6 +638,9 @@ async fn main() {
 
     let audit_ledger = Arc::new(vam_telemetry::PartitionedAuditLedger::new());
     store.set_audit_ledger(audit_ledger);
+    if let Err(e) = vam_orchestrator::copies::restored::audit_what_is_owed(&store) {
+        tracing::error!("the restore of this machine isn't in the audit log yet: {e}");
+    }
     tracing::info!(
         tenant_id = tenant_id.as_str(),
         audit_dir = %tenant_ctx.tenant_audit_dir().display(),

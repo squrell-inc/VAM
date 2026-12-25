@@ -117,6 +117,16 @@ impl CopiesLab {
         }
     }
 
+    /// A machine that was restored from the copies in `storage`.
+    pub fn of_restored(root: Root, storage: ObjectStorage, key: &RecoveryKey) -> Self {
+        let mut lab = Self::on(Lab::open(root), storage);
+        let db = lab.lab.root.path().join("vam.db");
+        lab.vault = Arc::new(SecretsVault::initialize(lab.store.clone(), &db).unwrap());
+        lab.sender.vault = lab.vault.clone();
+        lab.key = RecoveryKey::parse(&secret(key)).unwrap();
+        lab
+    }
+
     /// Another machine with the same disk, as a backup of the machine would give.
     pub fn clone_machine(&self) -> Self {
         let dir = tempfile::tempdir().unwrap();

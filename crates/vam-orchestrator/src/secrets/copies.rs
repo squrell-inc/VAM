@@ -71,6 +71,28 @@ fn refuse_code_in_use(
     Ok(())
 }
 
+/// Stores a sealed secret of the copies in org scope, in the caller's transaction.
+pub(crate) fn write_sealed(
+    connection: &rusqlite::Connection,
+    name: &str,
+    sealed: &super::SealedSecret,
+    allowed_destinations: &[String],
+) -> Result<HostSecretMetadata, OrchestratorError> {
+    only_copies(name)?;
+    write_host_secret_in(
+        connection,
+        name,
+        SecretKind::Egress,
+        &sealed.nonce,
+        &sealed.ciphertext,
+        &sealed.fingerprint,
+        allowed_destinations,
+        None,
+        SecretScope::Org,
+        ORG_OWNER_USER_ID,
+    )
+}
+
 impl SqliteWorkflowStore {
     fn copies_row(
         &self,

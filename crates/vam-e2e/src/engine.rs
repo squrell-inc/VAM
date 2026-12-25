@@ -237,6 +237,8 @@ struct Ctx {
     conn: connectors::ConnState,
     /// The recovery keys and what was set up for copies of app data (`copies.rs`).
     copies: copies::CopiesState,
+    /// The machine beside the node (`restoring.rs`).
+    other: restoring::Other,
     /// The scratch tree the latest `cli` step ran on (`root: { same: true }` reuses it).
     cli_root: Option<std::path::PathBuf>,
     /// The secret a `cli` step captured (`{{secret}}` in later `cli` steps). Never printed.
@@ -303,6 +305,8 @@ pub mod node_script;
 pub mod notifications;
 #[path = "outcomes.rs"]
 pub mod outcomes;
+#[path = "restoring.rs"]
+pub mod restoring;
 #[path = "schedule.rs"]
 pub mod schedule;
 #[path = "steer.rs"]
@@ -1145,6 +1149,8 @@ impl Engine {
     /// Cancels the scenario's runs and ends their sessions. Catalog entries stay: their names are
     /// run-unique and the vamd is throwaway.
     fn cleanup_inner(&mut self) {
+        // The first machine is the one that the rest cleans up.
+        self.cleanup_other_machine();
         let runs = self.ctx.runs.clone();
         self.revoke_app_keys();
         self.stop_brokers();
@@ -2723,6 +2729,9 @@ impl Engine {
         if let Some(x) = &e.copies {
             return self.expect_copies(x);
         }
+        if let Some(pages) = &e.same_data {
+            return self.expect_same_data(pages);
+        }
         if let Some(x) = &e.mock_requests {
             return self.expect_mock_requests(x);
         }
@@ -3302,6 +3311,9 @@ impl Engine {
             Step::CopiesKey(k) => self.copies_key(k),
             Step::CopiesSettings(c) => self.copies_settings(c),
             Step::CopiesStorage(c) => self.copies_storage(c),
+            Step::EmptyMachine(m) => self.empty_machine(m),
+            Step::Restore(r) => self.restore(r),
+            Step::UseMachine(m) => self.use_machine(m),
             Step::SuspendDirEmpty(c) => self.suspend_dir_empty(c),
             Step::WaitSuspended(w) => self.wait_suspended(w),
             Step::WaitPool(w) => self.wait_pool(w),

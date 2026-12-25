@@ -345,10 +345,16 @@ async fn gate(job: &CallJob, call_id: &str) -> Result<CallContext, Reply> {
     };
     let agent = match job.store.get_agent_visible(&agent_urn, &owner, false) {
         Ok(agent) => agent,
+        // After a restore the agent may not be installed yet (DS-R718).
+        Err(OrchestratorError::NotFound(_)) => {
+            let known = job
+                .store
+                .restored_agent(&page.page_id, &agent_urn, &owner)
+                .map_err(|_| storage_unavailable())?;
+            known.ok_or_else(not_runnable)?
+        }
         Err(
-            OrchestratorError::NotFound(_)
-            | OrchestratorError::PermissionDenied(_)
-            | OrchestratorError::AgentAccessRequired { .. },
+            OrchestratorError::PermissionDenied(_) | OrchestratorError::AgentAccessRequired { .. },
         ) => return Err(not_runnable()),
         Err(_) => return Err(storage_unavailable()),
     };
@@ -2064,6 +2070,103 @@ mod tests {
             .live_session_on_workspace(SPACE)
             .unwrap()
             .is_none());
+    }
+
+    /// A press on the app that came back with these facts of its agent, which isn't installed.
+    fn restored_press(node: &Node, page: &str, facts: Value) -> CallJob {
+        let mut page = node.store.get_page_any_owner(page).unwrap().unwrap();
+        let store = &node.store;
+        let role = crate::users::UserRole::Publisher;
+        let _ = store.create_user_with_role("alice", "alice", role);
+        let urn = "urn:vam:agent:local.vam.dev/acme/helper";
+        let app = store.create_shared_app_once("alice", "k", "n", urn, "1.0.0");
+        let (space, _) = store
+            .get_or_create_app_space("alice", &app.unwrap().app_id, "c", "l", true)
+            .unwrap();
+        page.space_id = space.space_id;
+        page.agent_urn = urn.into();
+        let mut agent = json!({
+            "urn": urn,
+            "displayName": "Helper", "version": "1.4.0", "ownerUserId": "ben",
+            "imageRef": null, "vmSize": {}, "visibility": "org", "accessMode": "approval",
+            "userIds": ["alice"], "needs": { "passwords": [], "connections": [] },
+        });
+        let own = facts.as_object().unwrap().clone();
+        agent.as_object_mut().unwrap().extend(own);
+        node.store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT OR REPLACE INTO restored_agents (page_id, agent_urn, facts_json)
+                 VALUES (?1, ?2, ?3)",
+                [
+                    &page.page_id,
+                    agent["urn"].as_str().unwrap(),
+                    &agent.to_string(),
+                ],
+            )
+            .unwrap();
+        let (manager, _stopped) = SessionManager::new(
+            node.store.clone(),
+            Arc::new(vam_core::CidAllocator::default()),
+            Arc::new(|_, _| Box::new(vam_core::MockVmm::new())),
+        );
+        CallJob {
+            store: node.store.clone(),
+            manager,
+            page,
+            caller: "alice".into(),
+            key: None,
+            action: "add".into(),
+            input: json!({}),
+        }
+    }
+
+    /// DS-R718.
+    #[tokio::test]
+    async fn a_person_not_named_in_the_entry_cant_press() {
+        let (node, page) = Node::with_bills(&[("a", b"one")]);
+        let refused = async |facts| {
+            let reply = gate(&restored_press(&node, &page, facts), "pc_1").await;
+            let reply = reply.err();
+            reply.is_some_and(|r| r.body.to_string().contains("agent_not_runnable"))
+        };
+        assert!(refused(json!({ "userIds": ["ben"] })).await);
+        assert!(refused(json!({ "userIds": [] })).await);
+        assert!(refused(json!({ "urn": "urn:vam:agent:local.vam.dev/acme/other" })).await);
+        assert!(!refused(json!({ "userIds": ["ben", "alice"] })).await);
+    }
+
+    /// DS-R720: the app opens, and only what needs its machine is refused.
+    #[tokio::test]
+    async fn an_app_without_its_image_opens_and_refuses_presses() {
+        let (node, page) = Node::with_bills(&[("a", b"one")]);
+        let job = restored_press(&node, &page, json!({ "imageRef": "vam/python:3" }));
+        let agent = job
+            .store
+            .restored_agent(&page, &job.page.agent_urn, "alice");
+        let agent = agent.unwrap().unwrap();
+        let need = SessionNeed {
+            store: &job.store,
+            manager: &job.manager,
+            space_id: &job.page.space_id,
+            owner: "alice",
+            agent: &agent,
+            label: "app-call-pc_1".into(),
+        };
+        crate::node_base::hold_for_test("vam/base:2");
+        let reply = start_session(&need).await.err().unwrap();
+        assert_eq!(reply.http_status, 503);
+        assert!(reply.body.to_string().contains("vam/python:3"));
+        let opened = job.store.get_page_any_owner(&page).unwrap().unwrap();
+        assert_eq!(opened.current_version, job.page.current_version);
+
+        // With the image here, the machine is started.
+        crate::node_base::hold_for_test("vam/python:3");
+        let started = start_session(&need).await.err();
+        let missing = started.is_some_and(|r| r.body.to_string().contains("image"));
+        assert!(!missing);
     }
 
     /// Its apps stay for looking after 30 days, and no press runs there (DS-R439). The same for a
