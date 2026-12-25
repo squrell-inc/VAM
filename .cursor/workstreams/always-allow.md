@@ -815,12 +815,15 @@ called no tool. So the card itself was never reached, and the failures are not a
 earlier real result to compare with, so this run can't say whether AA4 changed it. `fix/tool-use` (`15597873`) already contains
 this lane plus new instructions; a run there would show if they help. The spec stays `approved` until the owner decides.
 
-**Second paid run (2026-12-25): red, 6 of 20.** `fix/tool-use` `15597873`, Haiku 5.5, k=20, about 0.03 USD, same setup. 18 of 20
-asked on a card. 2 answered in text without asking. 12 asked, but took 3 or 4 turns where the check wants 2; in 9 of those the
-first `ask_user` call sent a JSON schema as `data`, was refused, and the second call was right. The other 3: one read earlier
-threads first, two are unclear from the logs. Likely cause [I]: the tool text says "Use jig with data" followed by the raw schema,
-while the `data` parameter itself says only "object". That form is on `main` too and is the same on both lanes, so neither AA4 nor
-the tool fixes brought it in. Proposed to the owner: put the schema on `data`, show a short example in the text, run again.
+**Second paid run (2026-12-25): red, 6 of 20.** `fix/tool-use` `15597873`, Haiku 5.5, k=20, about 0.03 USD, same setup. Of the 14
+failures, 11 had their first `ask_user` call refused because it sent the card's JSON schema as `data`; try 8 read earlier threads
+before asking; tries 12 and 20 never asked. Every try called `choose_route`. Cause: the tool text said "Use jig with data" followed
+by the raw schema, while the `data` parameter itself said only "object". `main` has the same form, so neither AA4 nor the tool fixes brought it in.
+
+**Third paid run, with the fix (2026-12-25): 17 of 20, no refused call.** `cefbcb25` on `claude/project-thread-w35ukh`, about
+0.03 USD. The schema now sits on `data` and the text shows one filled card. The 3 failures all chose the route "do": one never asked, two
+read threads and a file before asking. That is the choice of route, not the card. The fix is not merged yet; it goes into
+`fix/tool-use`. This spec becomes `verified` when it is merged there.
 
 **Team checklist, AA4** (after the nodes run the new vamd and guest image, and the app is updated)
 
