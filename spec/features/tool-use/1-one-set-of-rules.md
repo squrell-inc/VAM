@@ -71,7 +71,7 @@ C2 and C3 name only the kind the agent has: "file tools", "shell tool" or both.
 | W3 | (same line) Look for held-back tools with `find_tools`. **[P2]** | held-back tools |
 | W4 | **Still nothing fits**: say it isn't available here, and leave that part. Don't make a stand-in, such as a file in place of a sent message. Asking, handing over or proposing a change with a tool made for it is fine. Finish the parts you can. | always; the file example only with `write_file` or shell |
 | W5 | **Blocked** (`denied by security policy`): say it is blocked, and pass on the suggested fix if there is one. Don't try another way round. | any tool |
-| W6 | **Failed** (`tool_error:` or `invalid arguments`): read the message, correct the call and try again. If it fails the same way twice, say what failed. | any tool |
+| W6 | **Failed** (`tool_error:` or `invalid arguments`): read the message, correct the call and try again, unless it says the call may have gone through: then check first. If it fails the same way twice, say what failed. | any tool |
 
 `## Your machine` and `## Working habits` replace "Environment", "Durable vs ephemeral", "Durable work product",
 "Machine facts & available runtimes", "The Write-Execute-Fix Iterative Loop", "Compose-On-Demand Capabilities" and
@@ -322,3 +322,4 @@ And `e2e/docs-features.yaml`: `instruction-layers-template` gets its scenarios.
 | Date | Requirement | Class | Approved by | PR | Note |
 |---|---|---|---|---|---|
 | 2026-12-24 | TU-R116, TU-R123 | A | Coordinator delegation, inside the plan | TU1 wave 1 | Proof only: one more unit test for TU-R123, and TU-R116's test also checks the guest's own facts. No behaviour change |
+| 2026-12-25 | TU-R102 (W6) | B | Coordinator, under Roshan's message of 2026-12-24 19:31 UTC | PRREF | W6 no longer tells an agent to try again after an answer that says the call may have gone through (TU3's texts): it checks first, so nothing is sent twice |
