@@ -221,9 +221,10 @@ fn call_text(store: &SqliteWorkflowStore, approval_id: &str) -> Option<String> {
     })
 }
 
-/// Secrets inside a text value that the shared redaction reads past, because it was made for
-/// plain `name=value` text: JSON kept in a string, quoted values with spaces, a flag with its
-/// value after a space, a login in an address, and known key shapes. Runs before it.
+/// Secrets the shared redaction reads past, because it was made for plain `name=value` text:
+/// more key names, a name and its value in a list or a pair, JSON kept in a string, quoted
+/// values with spaces, a flag with its value after a space, a login in an address, and known key
+/// shapes. Runs before it.
 fn mask_in_text(value: &mut serde_json::Value) {
     match value {
         serde_json::Value::String(text) => {
@@ -237,32 +238,86 @@ fn mask_in_text(value: &mut serde_json::Value) {
                 *text = pattern.replace_all(text, *with).into_owned();
             }
         }
-        serde_json::Value::Array(items) => items.iter_mut().for_each(mask_in_text),
-        serde_json::Value::Object(fields) => fields.values_mut().for_each(mask_in_text),
+        serde_json::Value::Array(items) => {
+            let mut after_flag = false;
+            for item in items {
+                let flag = item
+                    .as_str()
+                    .is_some_and(|text| text.starts_with('-') && names_a_secret(text));
+                if after_flag && !flag {
+                    mask(item);
+                } else {
+                    mask_in_text(item);
+                }
+                after_flag = flag;
+            }
+        }
+        serde_json::Value::Object(fields) => {
+            // `{"name": "DB_PASSWORD", "value": "…"}`
+            let pair = ["name", "key"].iter().any(|key| {
+                fields
+                    .get(*key)
+                    .and_then(|name| name.as_str())
+                    .is_some_and(names_a_secret)
+            });
+            for (key, item) in fields {
+                if names_a_secret(key) || (pair && key == "value") {
+                    mask(item);
+                } else {
+                    mask_in_text(item);
+                }
+            }
+        }
         _ => {}
     }
+}
+
+/// Hides a whole value. A number or a yes/no, such as a token limit, stays.
+fn mask(value: &mut serde_json::Value) {
+    if value.is_string() || value.is_array() || value.is_object() {
+        *value = serde_json::Value::String(MASK.to_string());
+    }
+}
+
+const MASK: &str = "[REDACTED_SECRET]";
+/// The words that make a name the name of a secret.
+const SECRET_WORDS: &str = "(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|\
+                            private[_-]?key|authorization|credential)";
+
+/// Whether a name ends in one of [`SECRET_WORDS`], such as `x-api-key` or `--db-password`.
+fn names_a_secret(name: &str) -> bool {
+    static NAME: OnceLock<Option<Regex>> = OnceLock::new();
+    NAME.get_or_init(|| Regex::new(&format!(r"(?i)^[\w-]*{SECRET_WORDS}$")).ok())
+        .as_ref()
+        .is_some_and(|pattern| pattern.is_match(name))
 }
 
 fn secret_patterns() -> &'static [(Regex, &'static str)] {
     static PATTERNS: OnceLock<Vec<(Regex, &'static str)>> = OnceLock::new();
     PATTERNS.get_or_init(|| {
-        const NAME: &str = r"[\w-]*(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|authorization|credential)[\w-]*";
-        const VALUE: &str = r#"(?:\\*"[^"]*"|\\*'[^']*'|(?:(?:basic|bearer|token)\s+)?[^\s,;"'}]+)"#;
+        // Quoted inside a quoted text, quoted, or one word.
+        const VALUE: &str = r#"(?:\\+"[^"]*"|\\+'[^']*'|"(?:\\.|[^"\\])*"|'[^']*'|[^\s,;"'}]+)"#;
         [
             (
-                r"(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*".to_string(),
+                r"(?s)-----BEGIN [A-Z ]*PRIVATE KEY.*".to_string(),
                 "[REDACTED_SECRET]",
             ),
+            // The whole header: its first word is only the kind of login.
             (
-                format!(r#"(?i)({NAME}\\*["']?\s*[:=]\s*){VALUE}"#),
+                r#"(?i)(authorization\\*["']?\s*[:=]\s*\\*["']?)[^"'\r\n]+"#.to_string(),
                 "${1}[REDACTED_SECRET]",
             ),
             (
-                format!(r"(?i)(--{NAME}\s+){VALUE}"),
+                format!(r#"(?i)([\w-]*{SECRET_WORDS}[\w-]*\\*["']?\s*[:=]\s*){VALUE}"#),
                 "${1}[REDACTED_SECRET]",
             ),
             (
-                r"://[^/\s@]*:[^/\s@]+@".to_string(),
+                format!(r"(?i)(--[\w-]*{SECRET_WORDS}\s+){VALUE}"),
+                "${1}[REDACTED_SECRET]",
+            ),
+            // To the last `@`: a password may hold one, or a slash.
+            (
+                r#"://[^/\s:"']*:[^\s"']+@"#.to_string(),
                 "://[REDACTED_SECRET]@",
             ),
             (
