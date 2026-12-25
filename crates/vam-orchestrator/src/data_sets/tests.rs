@@ -948,3 +948,33 @@ fn a_publish_from_an_image_is_tried_again() {
     assert_eq!(publish(&page), Ok(Some(Err(Reason::Damaged))));
     assert_eq!(lab.row(&page).unwrap().state, State::Unreadable);
 }
+
+/// A turn's copy that can't be finished leaves the one before it whole (DS-R246).
+#[test]
+fn a_turns_copy_of_a_folder_is_filled_whole_or_not_at_all() {
+    let lab = Lab::new();
+    let folder = "apps/bills/data";
+    let good = lab.set_head(&files(&[
+        ("apps/bills/data/a", b"one"),
+        ("apps/bills/data/b", b"two"),
+    ]));
+    let to = lab.root.path().join("3.data");
+    let mover = Mover::new(&lab.store, &lab.layout);
+    mover.copy_folder(SPACE, &good, folder, &to).unwrap();
+    let there = to.join(saved_folder(folder));
+    assert_eq!(std::fs::read(there.join("b")).unwrap(), b"two");
+
+    let bad = lab.set_head(&files(&[
+        ("apps/bills/data/a", b"new"),
+        ("apps/bills/data/b", b"gone chunk"),
+    ]));
+    let chunks = ChunkStore::new(lab.layout.clone());
+    let list = ManifestManager::new(lab.layout.clone(), chunks)
+        .get_manifest(SPACE, &bad)
+        .unwrap();
+    let gone = list.files.iter().find(|f| f.path.ends_with("/b")).unwrap();
+    std::fs::remove_file(lab.layout.chunk_path(&gone.chunks[0])).unwrap();
+    assert!(mover.copy_folder(SPACE, &bad, folder, &to).is_err());
+    assert_eq!(std::fs::read(there.join("a")).unwrap(), b"one");
+    assert_eq!(std::fs::read(there.join("b")).unwrap(), b"two");
+}

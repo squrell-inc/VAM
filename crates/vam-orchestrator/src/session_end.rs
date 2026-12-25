@@ -1139,17 +1139,21 @@ pub fn settle_with_plan(
         }
         return SettleOutcome::NoTree;
     }
-    let run_id = store
-        .find_run_id_for_session(session_id)
-        .ok()
-        .flatten()
-        .unwrap_or_default();
+    let looked_up = store.find_run_id_for_session(session_id);
 
     let stopped_rollback = disposition == Disposition::Stopped;
     // A stop nobody planned (a dead session settled at startup) is planned here,
     // the same way the finalizer plans one. If that fails the commit fails and
     // the tree is kept whole.
-    let mut planning_error = None;
+    // The same when its run can't be looked up: its turn commits hold app data.
+    let (run_id, mut planning_error) = match looked_up {
+        Ok(run_id) => (run_id.unwrap_or_default(), None),
+        Err(e) if plan.is_none() => (
+            String::new(),
+            Some(vam_storage::Drive9Error::Layout(e.to_string())),
+        ),
+        Err(_) => (String::new(), None),
+    };
     let plan = match plan {
         None if stopped_rollback => {
             match plan_end(
@@ -3963,6 +3967,33 @@ mod data_set_end_tests {
         node.end(S, Disposition::Stopped);
         assert_eq!(node.newest(&page), a(b"after turn 1"));
         assert_eq!(node.versions(&page).len(), 2);
+    }
+
+    /// The machine is gone, and its files with it: only the conversation gets an end.
+    #[tokio::test]
+    async fn a_parked_run_without_a_machine_ends_with_no_word_about_app_data() {
+        let (node, page) = running(&[("a", b"one")]);
+        node.write(S, A, b"before the wait");
+        node.end(S, Disposition::Live);
+        node.wm.discard(S, SPACE).unwrap();
+        assert!(!node.wm.layout().session_dir(S).exists());
+        let end = ParkedEnd {
+            session_id: S.into(),
+            run_id: RUN.into(),
+            user_prompt: "go".into(),
+            thread_ref: "main".into(),
+            model: "mock".into(),
+            failure: None,
+        };
+        end_parked_on_host(&node.store, &node.wm, end)
+            .await
+            .unwrap();
+        assert_eq!(node.newest(&page), a(b"before the wait"));
+        assert_eq!(node.versions(&page).len(), 2);
+        assert_eq!(node.row(&page).unwrap().state, State::Safe);
+        assert!(!node.wm.layout().kept_session_dir(S).exists());
+        let failed = "vam.v1.workspace.app_data_checkpoint_failed";
+        assert!(node.events(RUN, failed).is_empty());
     }
 
     /// Turn rounds count per run: round 2 of the second run is newer than round 7 of the first.
