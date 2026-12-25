@@ -34,6 +34,8 @@ pub(super) const SCHEMA: &str = "
         failing_ms INTEGER NOT NULL DEFAULT 0,
         -- How long ago the notice was sent, on the running clock. NULL: none is open.
         since_notice_ms INTEGER,
+        -- 1: today's set was brought back on another machine. Stays while copies are off.
+        taken_over INTEGER NOT NULL DEFAULT 0,
         keeps_old_files INTEGER NOT NULL DEFAULT 0,
         -- JSON list: sets in the same folder that no row names.
         unknown_sets TEXT NOT NULL DEFAULT '[]'
@@ -364,6 +366,8 @@ pub struct Status {
     pub failed_rounds: u32,
     pub failing_ms: i64,
     pub since_notice_ms: Option<i64>,
+    /// Today's set was brought back on another machine.
+    pub taken_over: bool,
     pub keeps_old_files: bool,
     pub unknown_sets: Vec<String>,
 }
@@ -381,7 +385,7 @@ pub(crate) fn status_in(conn: &Connection) -> rusqlite::Result<Option<Status>> {
     conn.query_row(
         "SELECT settings_json, set_name, generation, updated_at, state, state_since, last_copy_at,
                 last_error, failed_rounds, failing_ms, since_notice_ms, keeps_old_files,
-                unknown_sets
+                unknown_sets, taken_over
          FROM node_copies_settings WHERE id = 1",
         [],
         |r| {
@@ -399,6 +403,7 @@ pub(crate) fn status_in(conn: &Connection) -> rusqlite::Result<Option<Status>> {
                 since_notice_ms: r.get(10)?,
                 keeps_old_files: r.get(11)?,
                 unknown_sets: json(r, 12)?,
+                taken_over: r.get(13)?,
             })
         },
     )

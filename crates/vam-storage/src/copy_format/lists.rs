@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::lock::{lock_bytes, unlock, CheckCode, LockKey, RecoveryKey};
+use super::piece::check_path;
 use super::{hex, unhex, valid_name, CopyError, FORMAT};
 
 /// Every list is stored with this header: its `listId`.
@@ -251,6 +252,8 @@ impl AppList {
             || !valid_name(app)
             || list.list_id != stored.list_id
             || !list.piece_names().all(valid_name)
+            || check_path(&list.page.path).is_err()
+            || check_path(&list.data_set.folder).is_err()
         {
             return Err(CopyError::WrongPlace);
         }

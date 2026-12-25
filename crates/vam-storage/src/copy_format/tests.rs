@@ -509,7 +509,10 @@ fn example() -> Example {
             version: "1.4.0".into(),
             owner_user_id: "u-anna".into(),
             image_ref: Some("vam/python:3".into()),
-            vm_size: serde_json::json!({"vcpus": 1, "memoryMib": 512}),
+            vm_size: serde_json::json!({
+                "vcpuCount": 1, "memoryMib": 512, "storageGib": 10,
+                "networkMode": "NETWORK_MODE_BROKERED",
+            }),
             visibility: "org".into(),
             access_mode: "restricted".into(),
             user_ids: vec!["u-anna".into(), "u-ben".into()],
@@ -628,6 +631,15 @@ fn a_forged_swapped_cut_or_changed_file_is_refused() {
         let bytes = list.make(&lock_key, &code).unwrap();
         let opened = SetList::open(stored(&bytes, &list.list_id), &e.key, &list.set);
         assert!(matches!(opened, Err(CopyError::WrongPlace)));
+    }
+    // Whoever broke into the machine can sign a list, so its paths are checked too.
+    for bad in ["", "/etc", "../other", "apps/../../x", "apps//x"] {
+        let mut list = e.app.clone();
+        list.page.path = bad.into();
+        wrong_place(e.open_app(&list.make(&lock_key, &code).unwrap()));
+        let mut list = e.app.clone();
+        list.data_set.folder = bad.into();
+        wrong_place(e.open_app(&list.make(&lock_key, &code).unwrap()));
     }
     let later = AppList {
         format: FORMAT + 1,
@@ -771,7 +783,7 @@ fn a_recovery_key_is_never_printed_and_forgives_how_it_is_typed() {
         format!("{key:?} {:?}", key.check_code()),
         "RecoveryKey(..) CheckCode(..)"
     );
-    let typed = format!(" {} {}\n", &text[..20].to_lowercase(), &text[20..]);
+    let typed = [" ", &text[..20].to_lowercase(), " ", &text[20..], "\n"].concat();
     let again = RecoveryKey::parse(&typed).unwrap();
     assert_eq!(again.lock_key(), key.lock_key());
     assert!(RecoveryKey::parse(&text[..text.len() - 1]).is_none());

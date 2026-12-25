@@ -1,4 +1,5 @@
 use vam_e2e::object_storage::Fault;
+use vam_storage::copy_format::TakeOver;
 
 use super::super::round::Ended;
 use super::super::test_lab::{CopiesLab, BUCKET, FOLDER};
@@ -237,4 +238,34 @@ fn working_again_clears_the_notice() {
     assert_eq!(lab.view()["state"], "off");
     minutes(&lab, 120);
     assert_eq!(open(&lab), []);
+}
+
+/// A take-over is told at once, also while a notice about something else is open (DS-R637).
+#[test]
+fn a_take_over_is_told_although_a_notice_is_open() {
+    let (lab, _) = staffed();
+    fail(&lab);
+    minutes(&lab, 60);
+    assert_eq!(open(&lab).len(), 2);
+    lab.storage.no_hook();
+    let set = lab.current();
+    let note = TakeOver::new(
+        &set.name,
+        &"cd".repeat(16),
+        "2026-12-25T00:00:00Z",
+        &lab.key.check_code(),
+    );
+    let name = format!("{}/taken-over", CopiesLab::path(&set));
+    lab.storage
+        .place(&name, &serde_json::to_vec(&note).unwrap(), None);
+    assert!(matches!(lab.round(), Ended::TakenOver));
+    let now = open(&lab);
+    assert_eq!(now.len(), 2);
+    assert!(
+        now.iter().all(|told| told.body.contains("another")),
+        "{now:?}"
+    );
+    // Once, and not again with every look.
+    minutes(&lab, 60);
+    assert_eq!(open(&lab), now);
 }

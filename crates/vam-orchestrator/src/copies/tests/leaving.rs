@@ -4,12 +4,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use vam_e2e::object_storage::{Fault, Request};
-use vam_storage::copy_format::AppList;
+use vam_storage::copy_format::{AppList, RecoveryKey};
 
 use super::super::deleting::AUDIT_REMOVED;
-use super::super::test_lab::CopiesLab;
-use super::super::Code;
+use super::super::test_lab::{holds, secret, CopiesLab};
+use super::super::{Code, Step};
 use super::{problem, ran, three_apps};
+use crate::data_sets::removals::Asker;
 use crate::data_sets::removals::RemovalKind::{App, Data};
 
 /// The files of an app's folder are the list and the pieces it names.
@@ -383,4 +384,235 @@ fn a_finished_removal_is_in_the_audit_log() {
     lab.a_day_passes();
     lab.good_round();
     assert_eq!((logged(&bills), logged(&trips)), (1, 1));
+}
+
+/// The files of an app's folder but its list, with their whole names.
+fn pieces_of(lab: &CopiesLab, page: &str) -> Vec<String> {
+    let folder = lab.copy(page).folder.unwrap();
+    let path = format!("{}/{folder}/", CopiesLab::path(&lab.current()));
+    let names = lab
+        .folder_of(page)
+        .into_iter()
+        .filter(|name| name != "list");
+    names.map(|name| format!("{path}{name}")).collect()
+}
+
+/// Refuses to delete one file, as a storage does that has to keep it for a time.
+fn keep(lab: &CopiesLab, name: &str) {
+    let kept = name.to_string();
+    lab.storage.before(move |r| {
+        let kept = r.method == "DELETE" && kept.ends_with(&r.key);
+        kept.then(|| Fault::Answer(403, "AccessDenied".into()))
+    });
+}
+
+/// DS-R639, for deletes.
+#[test]
+fn one_file_that_can_not_be_deleted_holds_up_nobody() {
+    let (lab, [bills, trips, notes]) = three_apps();
+    let pieces = pieces_of(&lab, &bills);
+    assert!(pieces.len() > 1);
+    keep(&lab, &pieces[0]);
+    lab.delete(&bills, App);
+    lab.delete(&notes, Data);
+    lab.save(&trips, &[("t", b"trips two")]);
+    ran(&lab);
+    lab.assert_copied(&trips);
+    assert!(!lab.storage_holds("notes one"));
+    assert_eq!(problem(&lab, &bills), Some(Code::CantDelete));
+    let left: Vec<String> = pieces
+        .iter()
+        .filter(|p| lab.objects().contains_key(*p))
+        .cloned()
+        .collect();
+    assert_eq!(left, [pieces[0].clone()], "the others go all the same");
+    assert_eq!(lab.view()["deletionsWaiting"], 1);
+    // Also in the look at everything.
+    lab.a_day_passes();
+    lab.save(&trips, &[("t", b"trips three")]);
+    ran(&lab);
+    lab.assert_copied(&trips);
+    lab.storage.no_hook();
+    lab.good_round();
+    assert!(!lab.storage_holds("bills"));
+    assert_eq!(lab.view()["deletionsWaiting"], 0);
+}
+
+/// The same for a piece of an app that is there: its new versions go on.
+#[test]
+fn an_old_piece_that_can_not_be_deleted_stops_no_copy() {
+    let (lab, [bills, ..]) = three_apps();
+    let old = lab.opened(&bills).list.files.piece.name;
+    let kept = pieces_of(&lab, &bills)
+        .into_iter()
+        .find(|p| p.ends_with(&old));
+    keep(&lab, &kept.unwrap());
+    for look in [&b"look two"[..], b"look three"] {
+        lab.publish_again(&bills, &[("page.blocks", look)]);
+        lab.save(&bills, &[("a.db", look)]);
+        ran(&lab);
+        lab.assert_copied(&bills);
+        assert_eq!(problem(&lab, &bills), Some(Code::CantDelete));
+    }
+    lab.storage.no_hook();
+    lab.good_round();
+    only_named(&lab, &bills);
+    assert_eq!(problem(&lab, &bills), None);
+}
+
+/// A full storage takes no list, and still lets files go (DS-R628).
+#[test]
+fn a_full_storage_does_not_keep_a_deleted_app() {
+    let (lab, [bills, trips, _]) = three_apps();
+    lab.storage
+        .before(|r| (r.method == "PUT").then(|| Fault::Answer(507, "InsufficientStorage".into())));
+    lab.delete(&bills, App);
+    lab.round();
+    assert!(!lab.storage_holds("bills"));
+    assert_eq!(lab.view()["deletionsWaiting"], 0);
+    assert_eq!(lab.view()["state"], "failing");
+    lab.storage.no_hook();
+    lab.good_round();
+    assert_eq!(lab.open().list.removed_apps.len(), 1);
+    lab.assert_copied(&trips);
+}
+
+/// Somebody deleted an app's list on the storage. Its pieces may be the newest bytes there are, so
+/// they stay until a new copy is there (DS-R626, R630).
+#[test]
+fn a_list_that_vanished_costs_no_piece() {
+    let (lab, [bills, ..]) = three_apps();
+    let folder = lab.copy(&bills).folder.unwrap();
+    let list = format!("{}/{folder}/list", CopiesLab::path(&lab.current()));
+    let pieces = pieces_of(&lab, &bills);
+    let good = std::fs::read(lab.history_path(&bills)).unwrap();
+    std::fs::write(lab.history_path(&bills), b"not a history").unwrap();
+    lab.storage.remove(&list).unwrap();
+    for _ in 0..3 {
+        lab.a_day_passes();
+        ran(&lab);
+        assert_eq!(pieces_of(&lab, &bills), pieces);
+    }
+    // The new copy is refused at first.
+    std::fs::write(lab.history_path(&bills), good).unwrap();
+    let its = folder.clone();
+    lab.storage.before(move |r| {
+        let refused = r.method == "PUT" && r.key.contains(&its);
+        refused.then(|| Fault::Answer(400, "EntityTooLarge".into()))
+    });
+    ran(&lab);
+    assert_eq!(pieces_of(&lab, &bills), pieces);
+    lab.storage.no_hook();
+    lab.good_round();
+    lab.assert_copied(&bills);
+    only_named(&lab, &bills);
+}
+
+/// A piece that is ready isn't sent any more once a delete has begun (DS-R629).
+#[test]
+fn a_delete_while_a_piece_is_locked_keeps_it_here() {
+    for kind in [Data, App] {
+        let (mut lab, [bills, ..]) = three_apps();
+        lab.save(&bills, &[("a.db", b"never to be sent")]);
+        let (store, layout, id) = (lab.store.clone(), lab.layout.clone(), bills.clone());
+        let once = AtomicBool::new(false);
+        lab.sender.watch = Arc::new(move |step| {
+            if step == Step::PieceWritten && !once.swap(true, Ordering::SeqCst) {
+                let asker = Asker {
+                    user_id: "alice".into(),
+                    as_admin: false,
+                };
+                let changer = crate::page_data::Changer::new(&store, &layout);
+                changer.delete(&id, kind, &asker).unwrap();
+            }
+        });
+        // Everything that goes out.
+        let sent = vam_e2e::object_storage::ObjectStorage::start().unwrap();
+        let (all, n) = (sent.clone(), std::sync::atomic::AtomicUsize::new(0));
+        lab.storage.before(move |r| {
+            if r.method == "PUT" {
+                let n = n.fetch_add(1, Ordering::SeqCst);
+                all.place(&format!("sent-{n}"), &r.body, None);
+            }
+            None
+        });
+        lab.round();
+        lab.storage.no_hook();
+        let sent = vam_e2e::copies_read::unlocked(&sent.objects(), &lab.key);
+        let lengths: Vec<usize> = sent.iter().map(|(_, bytes)| bytes.len()).collect();
+        assert!(lengths.iter().any(|n| *n > 0), "nothing was unlocked");
+        let text = "never to be sent";
+        assert!(
+            !sent.iter().any(|(_, bytes)| holds(bytes, text)),
+            "{kind:?}"
+        );
+        lab.good_round();
+        assert!(!lab.storage_holds("bills one") && !lab.storage_holds("bills two"));
+    }
+}
+
+/// A delete waits for one file at most, not for all of a big app.
+#[test]
+fn a_delete_goes_between_the_pieces_of_a_big_app() {
+    let mut lab = CopiesLab::with_copies();
+    lab.sender.limits.piece_bytes = 10_000;
+    let small = lab.app("small", &[("a", b"small secret")]);
+    lab.good_round();
+    let big = lab.app("big", &[("a", b"0")]);
+    for n in 1..10u8 {
+        lab.save(&big, &[("a", &[n; 9000]), (&format!("f{n}"), &[n; 5000])]);
+    }
+    let (store, layout, id) = (lab.store.clone(), lab.layout.clone(), small.clone());
+    let (storage, key) = (
+        lab.storage.clone(),
+        RecoveryKey::parse(&secret(&lab.key)).unwrap(),
+    );
+    let sent = std::sync::atomic::AtomicUsize::new(0);
+    let still = Arc::new(AtomicBool::new(true));
+    let seen = still.clone();
+    lab.sender.watch = Arc::new(move |step| {
+        if step != Step::PieceSent {
+            return;
+        }
+        // The first is the published files, then come those of the history.
+        match sent.fetch_add(1, Ordering::SeqCst) {
+            1 => {
+                let asker = Asker {
+                    user_id: "alice".into(),
+                    as_admin: false,
+                };
+                let changer = crate::page_data::Changer::new(&store, &layout);
+                changer.delete(&id, App, &asker).unwrap();
+            }
+            2 => {
+                let all = vam_e2e::copies_read::unlocked(&storage.objects(), &key);
+                let there = all.iter().any(|(_, bytes)| holds(bytes, "small secret"));
+                seen.store(there, Ordering::SeqCst);
+            }
+            _ => {}
+        }
+    });
+    lab.good_round();
+    assert!(!still.load(Ordering::SeqCst), "it waited for the big app");
+    assert!(!lab.storage_holds("small secret"));
+    lab.assert_copied(&big);
+}
+
+/// The delete is done with the first version that was sent after it, whatever comes next.
+#[test]
+fn a_later_version_that_is_too_large_costs_nothing_after_a_delete() {
+    let mut lab = CopiesLab::with_copies();
+    lab.sender.limits.version_bytes = 100_000;
+    lab.sender.limits.piece_bytes = 1;
+    let page = lab.app("bills", &[("a", b"the old data")]);
+    lab.good_round();
+    lab.delete(&page, Data);
+    lab.save(&page, &[("a", b"new and small")]);
+    let big: Vec<u8> = (0..60_000u32).flat_map(u32::to_be_bytes).collect();
+    lab.save(&page, &[("a", &big)]);
+    ran(&lab);
+    assert!(!lab.storage_holds("the old data"));
+    assert_eq!(lab.opened(&page).newest()["a"], b"new and small");
+    assert_eq!(problem(&lab, &page), Some(Code::TooLarge));
+    assert_eq!(lab.view()["deletionsWaiting"], 0);
 }

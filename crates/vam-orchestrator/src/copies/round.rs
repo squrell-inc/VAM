@@ -109,6 +109,8 @@ pub(super) struct Round<'s> {
     codes: HashMap<String, Option<CheckCode>>,
     /// Deletions that failed in this round, so they aren't tried before every app again.
     pub(super) failed_deletes: RefCell<HashSet<(String, String, i64)>>,
+    /// Apps that are being copied right now.
+    pub(super) under_way: RefCell<Vec<String>>,
 }
 
 impl Sender {
@@ -202,7 +204,8 @@ impl Sender {
     fn taken_over(&self, generation: i64) {
         let done = self.store.copies_write(generation, |tx| {
             tx.execute(
-                "UPDATE node_copies_settings SET state = 'taken_over', state_since = ?1
+                "UPDATE node_copies_settings SET state = 'taken_over', state_since = ?1,
+                    taken_over = 1, since_notice_ms = NULL
                  WHERE id = 1 AND state <> 'taken_over'",
                 [now_ms()],
             )
@@ -291,6 +294,7 @@ impl<'s> Round<'s> {
             current: current.name.clone(),
             codes,
             failed_deletes: RefCell::default(),
+            under_way: RefCell::default(),
         })
     }
 

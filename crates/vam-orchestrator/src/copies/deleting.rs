@@ -13,7 +13,7 @@ use super::round::{Fail, Round, Stop, DAY_MS};
 use super::sending::{superseded, Here};
 use super::set_list::SetHere;
 use super::storage::{join, Listed};
-use super::Step;
+use super::{Code, Step};
 use crate::data_sets::now_ms;
 use crate::data_sets::removals::RemovalKind;
 
@@ -27,12 +27,20 @@ impl Round<'_> {
     pub(super) fn deletions(&self) -> Result<(), Stop> {
         for set in self.live_sets()? {
             for row in self.store().copies_of_set(&set.name)? {
-                if row.leaving && (row.files_gone || row.removal.is_none()) {
-                    self.after_delete(&set, &row)?;
-                }
-                let due = row.removal.is_some() && !row.files_gone;
                 let mark = (set.name.clone(), row.page_id.clone(), row.removal_no);
-                if !due || self.failed_deletes.borrow().contains(&mark) {
+                if self.failed_deletes.borrow().contains(&mark)
+                    || self.under_way.borrow().contains(&row.page_id)
+                {
+                    continue;
+                }
+                if row.leaving && (row.files_gone || row.removal.is_none()) {
+                    let done = self.after_delete(&set, &row);
+                    if done.is_err() {
+                        self.failed_deletes.borrow_mut().insert(mark.clone());
+                        self.note_try(&set.name, &row.page_id, done)?;
+                    }
+                }
+                if row.removal.is_none() || row.files_gone {
                     continue;
                 }
                 if self.store().started_removal(&row.page_id)?.is_some() {
@@ -49,14 +57,30 @@ impl Round<'_> {
     }
 
     /// Pieces that a finished delete left behind, and its line in the audit log.
-    fn after_delete(&self, set: &SetRow, row: &CopyRow) -> Result<(), Stop> {
-        let done = match row.files_gone {
-            true => self.has_left(&set.name, &row.page_id).map_err(Fail::Stop),
+    fn after_delete(&self, set: &SetRow, row: &CopyRow) -> Result<(), Fail> {
+        match row.files_gone {
+            true => Ok(self.has_left(&set.name, &row.page_id)?),
             false => self.delete_unnamed(&set.name, &row.page_id),
+        }
+    }
+
+    /// Deletes one file. If the storage only refuses this one, that is the app's own problem and
+    /// not the storage's (DS-R639).
+    fn remove(&self, key: &str) -> Result<(), Fail> {
+        let Err(e) = self.try_ask(self.storage.delete(key))? else {
+            return Ok(());
         };
-        match done {
-            Err(Fail::Stop(stop)) => Err(stop),
-            _ => Ok(()),
+        Err(match self.whose_fault(e) {
+            Fail::Own(_) => Fail::Own(Code::CantDelete),
+            fail => fail,
+        })
+    }
+
+    /// `delete_unnamed` before or between uploads: a file that can't be deleted holds up nothing.
+    pub(super) fn tidy_up(&self, set: &str, page: &str) -> Result<(), Fail> {
+        match self.delete_unnamed(set, page) {
+            Err(Fail::Own(Code::CantDelete)) => Ok(()),
+            done => done,
         }
     }
 
@@ -68,11 +92,18 @@ impl Round<'_> {
                 self.delete_list(name, page)?;
             }
             // Then its folder's name. If that can't be done, the files go all the same.
-            self.write_set_list(name)?;
+            let renamed = match self.write_set_list(name) {
+                Err(stop @ Stop::Failed(_)) => Err(Fail::Stop(stop)),
+                done => {
+                    done?;
+                    Ok(())
+                }
+            };
             if row.may_be_there() {
                 self.empty_folder(name, page)?;
             }
-            return self.folder_is_gone(name, page);
+            self.folder_is_gone(name, page)?;
+            return renamed;
         }
         if set.state == SetState::Current {
             return self.copy_app(page);
@@ -89,7 +120,7 @@ impl Round<'_> {
         if let Here::Ours { .. } = self.app_list(set, page)? {
             let row = self.copy(set, page)?;
             let list = join(&self.folder_path(set, &row)?, "list");
-            self.ask(self.storage.delete(&list))?;
+            self.remove(&list)?;
             self.did(Step::AppListDeleted);
         }
         Ok(())
@@ -100,15 +131,20 @@ impl Round<'_> {
         self.delete_list(set, page)?;
         let row = self.copy(set, page)?;
         let inside = format!("{}/", self.folder_path(set, &row)?);
+        let mut done = Ok(());
         for file in self.ask(self.storage.list(&inside))? {
             // Another machine's list may have come since the look, and with it its pieces.
             if file.key == format!("{inside}list") {
                 return Err(Fail::Later);
             }
-            self.ask(self.storage.delete(&file.key))?;
-            self.did(Step::FileDeleted);
+            match self.remove(&file.key) {
+                Ok(()) => self.did(Step::FileDeleted),
+                Err(Fail::Stop(stop)) => return Err(Fail::Stop(stop)),
+                // The others go all the same.
+                refused => done = refused,
+            }
         }
-        Ok(())
+        done
     }
 
     /// Notes that nothing of an app is in a set any more. What VAM ever wrote there stays known,
@@ -181,14 +217,7 @@ impl Round<'_> {
     /// Step 7: deletes the pieces that were sent and that no list names, by name (DS-R626).
     pub(super) fn delete_unnamed(&self, set: &str, page: &str) -> Result<(), Fail> {
         let unnamed = |row: &CopyRow| {
-            let live = row
-                .intended
-                .iter()
-                .filter(|w| w.written.superseded_at.is_none());
-            let named: HashSet<&str> = live
-                .chain(&row.confirmed)
-                .flat_map(AppWrite::piece_names)
-                .collect();
+            let named = pieces_that_count(row);
             let sent = row
                 .sent
                 .iter()
@@ -202,9 +231,16 @@ impl Round<'_> {
             // The look may have confirmed a list, and with it pieces.
             let row = self.copy(set, page)?;
             let path = self.folder_path(set, &row)?;
+            let mut done = Ok(());
             for name in unnamed(&row) {
-                self.ask(self.storage.delete(&join(&path, &name)))?;
-                self.did(Step::PieceDeleted);
+                match self.remove(&join(&path, &name)) {
+                    Ok(()) => self.did(Step::PieceDeleted),
+                    Err(Fail::Stop(stop)) => return Err(Fail::Stop(stop)),
+                    refused => {
+                        done = refused;
+                        continue;
+                    }
+                }
                 self.write(|tx| {
                     let Some(mut row) = copy_in(tx, set, page)? else {
                         return Ok(0);
@@ -216,6 +252,7 @@ impl Round<'_> {
                     )
                 })?;
             }
+            done?;
         }
         let row = self.copy(set, page)?;
         if row.leaving && unnamed(&row).is_empty() {
@@ -274,6 +311,7 @@ impl Round<'_> {
                 let reaches = new
                     .filter(|new| new.removal.is_none() && !new.files_gone)
                     .and_then(|new| new.confirmed)
+                    .filter(|new| !new.broken)
                     .map(|new| new.to);
                 let old = row.confirmed.as_ref().map_or(0, |old| old.to);
                 if reaches.is_none_or(|to| to < old) {
@@ -311,17 +349,22 @@ impl Round<'_> {
             return Ok(());
         }
         self.check_note(name)?;
-        match self.set_list(name)? {
+        let inside = format!("{}/", set.path());
+        let list = format!("{inside}list");
+        let note = format!("{inside}taken-over");
+        let files = self.ask(self.storage.list(&inside))?;
+        if files.iter().any(|f| f.key != list && f.key != note) {
+            return Ok(());
+        }
+        // One that isn't there was deleted here, and the answer or the note of it got lost.
+        let here = match files.iter().any(|f| f.key == list) {
+            true => self.set_list(name)?,
+            false => SetHere::Nothing,
+        };
+        match here {
             SetHere::NotOurs => return Ok(()),
             SetHere::Nothing => {}
             SetHere::Ours { .. } => {
-                let inside = format!("{}/", set.path());
-                let list = format!("{inside}list");
-                let files = self.ask(self.storage.list(&inside))?;
-                let note = format!("{inside}taken-over");
-                if files.iter().any(|f| f.key != list && f.key != note) {
-                    return Ok(());
-                }
                 self.ask(self.storage.delete(&list))?;
                 self.did(Step::SetListDeleted);
             }
@@ -432,15 +475,8 @@ impl Round<'_> {
         let here = self.app_list(set, page)?;
         let row = self.copy(set, page)?;
         let path = self.folder_path(set, &row)?;
-        let named: HashSet<String> = row
-            .confirmed
-            .iter()
-            .chain(
-                row.intended
-                    .iter()
-                    .filter(|w| w.written.superseded_at.is_none()),
-            )
-            .flat_map(AppWrite::piece_names)
+        let named: HashSet<String> = pieces_that_count(&row)
+            .into_iter()
             .map(|name| join(&path, name))
             .collect();
         if let Some(confirmed) = &row.confirmed {
@@ -462,7 +498,7 @@ impl Round<'_> {
         if !old.is_empty() {
             self.check_note(set)?;
             for file in old {
-                self.ask(self.storage.delete(&file.key))?;
+                self.remove(&file.key)?;
                 self.did(Step::FileDeleted);
             }
         }
@@ -487,6 +523,18 @@ impl Round<'_> {
         }
         Ok(())
     }
+}
+
+/// The pieces that a list names, or named until it vanished from the storage. While nothing took
+/// its place, those may be the newest bytes there are. After a delete they don't count.
+fn pieces_that_count(row: &CopyRow) -> HashSet<&str> {
+    let vanished = row.confirmed.is_none() && row.removal.is_none() && !row.files_gone;
+    let counts = |w: &&AppWrite| {
+        w.written.superseded_at.is_none() || vanished && w.removal_no == row.removal_no
+    };
+    let intended = row.intended.iter().filter(counts);
+    let writes = intended.chain(&row.confirmed);
+    writes.flat_map(AppWrite::piece_names).collect()
 }
 
 fn is_open(write: &super::records::SetWrite) -> bool {

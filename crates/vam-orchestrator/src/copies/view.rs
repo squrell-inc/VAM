@@ -244,9 +244,9 @@ fn older(
             continue;
         }
         let rows = store.copies_of_set(&set.name)?;
-        let deleted = rows
-            .iter()
-            .filter(|row| row.removal.is_some() && !row.files_gone && row.may_be_there());
+        let deleted = rows.iter().filter(|row| {
+            !row.files_gone && (row.leaving || row.removal.is_some() && row.may_be_there())
+        });
         older.push(json!({
             "endpoint": set.place.endpoint, "bucket": set.place.bucket, "path": set.path(),
             "why": why, "since": rfc3339(set.state_at), "deletedInside": deleted.count(),
