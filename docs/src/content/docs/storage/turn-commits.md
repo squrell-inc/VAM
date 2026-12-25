@@ -5,6 +5,9 @@ proves:
   - workspace-matches-conversation-after-vm-stop
   - follow-up-continues-after-stop
   - thread-history-lists-tool-results
+  - an-owner-goes-back-to-older-app-data
+  - deleted-app-data-is-gone-and-the-app-starts-empty
+  - deleting-an-app-deletes-its-data
   - crates/vam-orchestrator/tests/thread_api_tests.rs
 description: "How a workspace and its conversation stay in step: turn commits, the stop rule, kept files, the log size limit, and the thread log v1 format."
 ---
@@ -45,7 +48,13 @@ A page app may name a `dataFolder` in its `page.json` (the folder it keeps its d
 - **End.** Before HEAD moves, the data folders are saved: from the live tree after a clean end, from the last complete turn commit after a stop, unless a press saved something newer, which then stays. A machine that died is never read. A data folder that is gone is not a deletion: the last version stays and comes back at the next start.
 - **Someone else's version.** A session saves only onto the version it holds. If the newest version is another one, the save is refused and the session's files are kept under `kept/`.
 
-If a history file can't be read, presses of that app answer 503 `app_data_unavailable`, the agent finds only a note in the folder, and everything else in the workspace works.
+If a history file can't be read, presses of that app answer 503 `app_data_unavailable`, the agent finds only a note in the folder, and everything else in the workspace works. The owner gets one `app_data.not_saved` notice a day for it, and for data that could not be saved.
+
+**Older versions.** The owner lists the kept versions with `GET /v1/pages/{id}/data`, sees the app drawn with one of them with `GET /v1/pages/{id}?dataVersion=n`, and goes back with `POST /v1/pages/{id}/data/restore`. Going back adds the old files as a new version, so the versions in between stay.
+
+**Deleting.** `DELETE /v1/pages/{id}/data` empties the history, and deleting the app removes it. Both first write a row in `data_removals`, forced to disk. From then on the delete counts: if it is cut off, VAM finishes it at its next start, before any machine runs, and the app answers 503 with the reason `deleting` until then. VAM's own database overwrites what it deletes (`secure_delete`) and its log is emptied. Older copies of the files that agents' runs left in the workspace's saved lists are not removed by this step.
+
+Going back and both deletes change nothing while an agent works in the workspace: they answer 409 `app_in_use`. An idle app machine is ended first, with its data saved.
 
 ---
 

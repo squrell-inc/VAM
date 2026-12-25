@@ -415,10 +415,9 @@ fn compose(
                 MerkleManifest::new(job.main_space_id.clone(), head.map(str::to_string));
             manifest.files = files;
             // The main Space's HEAD never gets app data back (DS-R235).
-            let sets = store
-                .data_sets_in_space(&job.main_space_id)
+            let folders = store
+                .folders_outside_head(&job.main_space_id)
                 .map_err(|e| format!("the register of app data was not read: {e}"))?;
-            let folders: Vec<String> = sets.iter().map(|set| set.saved_folder()).collect();
             manifest.leave_out(&folders);
             Ok(Ok(manifest))
         }

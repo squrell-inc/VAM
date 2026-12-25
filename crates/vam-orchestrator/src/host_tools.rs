@@ -7422,6 +7422,48 @@ permit (principal, action == Action::"ExecuteTool", resource == Tool::"fail");
         );
         assert_eq!(host_completion_count(&store, run_id, "fail"), 0);
     }
+
+    /// DS-R308: only a person can list, restore or delete an app's data.
+    #[test]
+    fn no_tool_lists_restores_or_deletes_app_data() {
+        let of_an_app = [
+            "app_data",
+            "page_data",
+            "data_set",
+            "restore",
+            "delete_page",
+        ];
+        let mut names: Vec<String> = vam_spec::validation::reserved_builtin_tool_names()
+            .iter()
+            .map(|name| name.to_string())
+            .collect();
+        let mut offered = builtin_tool_catalog();
+        offered.extend(crate::outbox::catalog_entries());
+        offered.push(crate::memory_tool::catalog_entry());
+        offered.push(crate::gap_notes::note_gap_catalog_entry());
+        offered.push(crate::page_publish::catalog_entry());
+        offered.push(crate::background::catalog_entry());
+        offered.push(crate::notifications_tool::catalog_entry());
+        offered.push(crate::delegation::catalog_entry());
+        offered.push(crate::ask_person::catalog_entry());
+        names.extend(offered.into_iter().map(|t| t.tool_name));
+        assert!(names.iter().any(|name| name == "page_publish"));
+        for name in &names {
+            let named = of_an_app.iter().find(|part| name.contains(*part));
+            assert_eq!(named, None, "{name}");
+        }
+        // Nothing that serves a tool calls the code behind the three routes.
+        for (file, code) in [
+            ("host_tools.rs", include_str!("host_tools.rs")),
+            ("page_publish.rs", include_str!("page_publish.rs")),
+            ("memory_tool.rs", include_str!("memory_tool.rs")),
+        ] {
+            let code = code.split("#[cfg(test)]").next().unwrap();
+            for call in ["Changer::new", "Changes {", "looking::", "api::page_data"] {
+                assert!(!code.contains(call), "{file} has {call}");
+            }
+        }
+    }
 }
 
 #[cfg(test)]

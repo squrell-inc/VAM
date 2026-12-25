@@ -155,14 +155,64 @@ impl Unfinished {
     }
 }
 
+/// An id has no '.', so no other id's work folder starts like this.
+fn new_prefix(id: &str) -> String {
+    format!(".new-{id}.")
+}
+
+/// Removes a file that may not be there. Answers whether it was.
+fn remove_file(path: &Path) -> Result<bool, Kind> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(Kind::io("remove a file", &e)),
+    }
+}
+
+/// Whether a journal lies beside a history file.
+pub(super) fn has_journal(history: &Path) -> bool {
+    let mut journal = history.as_os_str().to_owned();
+    journal.push("-journal");
+    Path::new(&journal).exists()
+}
+
+/// Removes what SQLite keeps beside a history file, in any journal mode.
+pub(super) fn remove_journals(history: &Path) -> Result<(), Kind> {
+    for end in ["-journal", "-wal", "-shm"] {
+        let mut name = history.as_os_str().to_os_string();
+        name.push(end);
+        remove_file(Path::new(&name))?;
+    }
+    Ok(())
+}
+
+/// Removes a history file for good. Nobody may have it open for writing.
+pub(super) fn remove_history(history: &Path) -> Result<(), Kind> {
+    remove_file(history)?;
+    remove_journals(history)
+}
+
+/// Removes the histories of this id that were set aside, and what dead creates of it left.
+pub(super) fn remove_leftovers(dir: &Path, id: &str, patience: &Patience) -> Result<(), Kind> {
+    const STEP: &str = "remove set-aside histories";
+    let aside = format!("{id}.aside-");
+    let entries = match fs::read_dir(dir) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        entries => entries.map_err(|e| Kind::io(STEP, &e))?,
+    };
+    for entry in entries {
+        let entry = entry.map_err(|e| Kind::io(STEP, &e))?;
+        if entry.file_name().as_bytes().starts_with(aside.as_bytes()) {
+            remove_file(&entry.path())?;
+        }
+    }
+    drop(begin_create(dir, id, patience)?);
+    Ok(())
+}
+
 /// Clears what dead creates of this id left, and makes a locked work folder for a new one. Both
 /// happen under the lock of `data-sets/`, so a folder without its own lock has no living maker.
-pub(super) fn begin_create(
-    dir: &Path,
-    id: &str,
-    history: &Path,
-    patience: &Patience,
-) -> Result<Unfinished, Kind> {
+pub(super) fn begin_create(dir: &Path, id: &str, patience: &Patience) -> Result<Unfinished, Kind> {
     const STEP: &str = "begin a history";
     let io_kind = |e: io::Error| Kind::io(STEP, &e);
     let folder = File::open(dir).map_err(io_kind)?;
@@ -171,8 +221,7 @@ pub(super) fn begin_create(
             return Err(Kind::Busy { step: STEP });
         }
     }
-    // An id has no '.', so no other id's work folder starts like this.
-    let prefix = format!(".new-{id}.");
+    let prefix = new_prefix(id);
     for entry in fs::read_dir(dir).map_err(io_kind)? {
         let entry = entry.map_err(io_kind)?;
         if !entry.file_name().as_bytes().starts_with(prefix.as_bytes()) {
@@ -190,9 +239,6 @@ pub(super) fn begin_create(
                 _ => {}
             }
         }
-    }
-    if fs::symlink_metadata(history).is_ok() {
-        return Err(Kind::AlreadyExists);
     }
     let mut made = Unfinished::make(dir.join(format!("{prefix}{}", nonce())))?;
     let lock = File::open(&made.path).map_err(io_kind)?;

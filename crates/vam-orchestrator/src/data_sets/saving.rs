@@ -158,6 +158,7 @@ impl DataSession<'_> {
         if self.store.set_data_set_state(id, state, failed).is_err() {
             tracing::error!(page = id, "the state of an app's data could not be noted");
         }
+        self.store.tell_about_app_data(id, state);
     }
 
     fn save_held(

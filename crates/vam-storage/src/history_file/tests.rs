@@ -2480,3 +2480,427 @@ fn a_history_with_no_files_needs_no_folder() {
     assert_eq!(lab.rebuilt(&mut h, 2), some);
     assert_eq!(lab.rebuilt(&mut h, 3), Files::new());
 }
+
+// ---- Go back and empty ----
+
+fn by(who: &str, at: i64) -> VersionFacts {
+    VersionFacts {
+        who: who.into(),
+        ..facts(at)
+    }
+}
+
+/// What the tables hold, without the version list.
+fn rows(conn: &Connection) -> [i64; 3] {
+    ["file", "place", "block"].map(|t| count(conn, t))
+}
+
+#[test]
+fn going_back_adds_the_old_files_and_no_blocks() {
+    let old = files(&[("a", &noise(1, 20_000)), ("b", b"1"), ("e", b"")]);
+    let mut exec = old.clone();
+    exec.get_mut("b").unwrap().1 = 0o755;
+    let lab = Lab::with(&[
+        old.clone(),
+        files(&[("a", &noise(2, 9_000)), ("c", b"new")]),
+        exec.clone(),
+        files(&[]),
+        files(&[("a", &noise(1, 30_000))]),
+    ]);
+    let mut h = lab.open();
+    let mut want = vec![
+        old.clone(),
+        files(&[("a", &noise(2, 9_000)), ("c", b"new")]),
+    ];
+    want.extend([exec, files(&[]), files(&[("a", &noise(1, 30_000))])]);
+    let blocks = count(&h.conn, "block");
+    for (i, number) in [1u64, 4, 2, 3, 5, 1].into_iter().enumerate() {
+        let next = 6 + i as u64;
+        let before = fs::metadata(lab.path()).unwrap().len();
+        assert_eq!(h.check_go_back(number).unwrap(), SaveOutcome::Added(next));
+        let at = T0 + 60_000 + i as i64;
+        let went = h.go_back(number, &by("owner", at)).unwrap();
+        assert_eq!(went, SaveOutcome::Added(next));
+        assert_eq!(count(&h.conn, "block"), blocks, "no block is stored again");
+        let grown = fs::metadata(lab.path()).unwrap().len() - before;
+        assert!(grown <= 65_536, "{grown} bytes for one version's lists");
+        want.push(want[number as usize - 1].clone());
+        let newest = h.versions().unwrap()[0].clone();
+        assert_eq!((newest.number, newest.facts), (next, by("owner", at)));
+        for (n, files) in want.iter().enumerate() {
+            assert_eq!(
+                &lab.rebuilt(&mut h, n as u64 + 1),
+                files,
+                "version {}",
+                n + 1
+            );
+        }
+    }
+    // Saves and the cleanup go on from there.
+    let next = files(&[("a", &noise(1, 20_001)), ("z", b"1")]);
+    assert_eq!(
+        save_at(&mut h, &next, T0 + 70_000).unwrap().outcome,
+        SaveOutcome::Added(12)
+    );
+    h.thin(T0 + 400 * DAY, 0).unwrap();
+    let kept = numbers(&mut h);
+    assert_eq!(kept[0], 12);
+    assert_eq!(lab.rebuilt(&mut h, 12), next);
+}
+
+#[test]
+fn a_random_history_with_going_back_rebuilds_exactly() {
+    for seed in 1..=8 {
+        let mut rng = Rng(seed);
+        let lab = Lab::with(&[files(&[])]);
+        let mut h = lab.open();
+        let mut data = Files::new();
+        let mut want = BTreeMap::from([(1u64, Files::new())]);
+        for round in 0..60 {
+            let at = T0 + round * HOUR * 3;
+            let newest = *want.keys().last().unwrap();
+            if rng.below(3) == 0 {
+                let list: Vec<u64> = want.keys().copied().collect();
+                let number = list[rng.below(list.len() as u64) as usize];
+                data = want[&number].clone();
+                let expect = match data == want[&newest] {
+                    true => SaveOutcome::Unchanged(newest),
+                    false => SaveOutcome::Added(newest + 1),
+                };
+                assert_eq!(h.go_back(number, &facts(at)).unwrap(), expect);
+            } else {
+                for _ in 0..1 + rng.below(3) {
+                    let name = format!("f{}", rng.below(5));
+                    let body = noise(rng.below(6), rng.below(14_000) as usize);
+                    match rng.below(4) {
+                        0 => drop(data.remove(&name)),
+                        _ => drop(data.insert(name, (body, 0o644))),
+                    }
+                }
+                save_at(&mut h, &data, at).unwrap();
+            }
+            if data != want[&newest] {
+                want.insert(newest + 1, data.clone());
+            }
+            if round % 15 == 14 {
+                for n in h.thin(at, u64::MAX).unwrap().removed {
+                    want.remove(&n);
+                }
+            }
+            let kept: Vec<u64> = want.keys().rev().copied().collect();
+            assert_eq!(numbers(&mut h), kept, "seed {seed}, round {round}");
+        }
+        for (n, files) in &want {
+            assert_eq!(&lab.rebuilt(&mut h, *n), files, "seed {seed}, version {n}");
+        }
+    }
+}
+
+#[test]
+fn going_back_to_the_same_data_adds_nothing() {
+    let data = files(&[("a", &noise(1, 9_000)), ("b", b"1")]);
+    let lab = Lab::with(&[data.clone(), files(&[("a", b"2")]), data]);
+    let before = fs::read(lab.path()).unwrap();
+    let mut h = lab.open();
+    for number in [3, 1] {
+        assert_eq!(
+            h.go_back(number, &facts(T0 + 9_000)).unwrap(),
+            SaveOutcome::Unchanged(3)
+        );
+        assert_eq!(h.check_go_back(number).unwrap(), SaveOutcome::Unchanged(3));
+    }
+    drop(h);
+    assert_eq!(fs::read(lab.path()).unwrap(), before);
+}
+
+#[test]
+fn going_back_to_or_over_a_damaged_version_is_refused() {
+    let sound = damageable();
+    let all = DAMAGE.iter().copied().chain([FLIPPED]);
+    for sql in all {
+        // Version 2 is the damaged one: first as the newest, then as the one to go back to.
+        let over = sound.copy();
+        let to = Lab::with(&[
+            files(&[("b", b"1")]),
+            files(&[("a", &noise(1, 10_000)), ("b", b"1")]),
+            files(&[("b", b"3")]),
+        ]);
+        for (lab, number) in [(over, 1), (to, 2)] {
+            lab.raw().execute_batch(sql).unwrap();
+            let before = fs::read(lab.path()).unwrap();
+            let mut h = lab.open();
+            for e in [
+                h.check_go_back(number).unwrap_err(),
+                h.go_back(number, &facts(T0 + 9_000)).unwrap_err(),
+            ] {
+                assert!(is_damaged(&e, None), "{sql}: {e}");
+            }
+            drop(h);
+            assert_eq!(fs::read(lab.path()).unwrap(), before, "{sql}");
+        }
+    }
+}
+
+#[test]
+fn going_back_to_a_version_that_is_not_there_is_no_such_version() {
+    let lab = Lab::with(&[files(&[("a", b"1")]), files(&[("a", b"2")])]);
+    let before = fs::read(lab.path()).unwrap();
+    let mut h = lab.open();
+    for number in [0, 3, u64::MAX] {
+        for e in [
+            h.check_go_back(number).unwrap_err(),
+            h.go_back(number, &facts(T0)).unwrap_err(),
+        ] {
+            assert!(
+                matches!(e.kind, HistoryErrorKind::VersionGone { .. }),
+                "{e}"
+            );
+        }
+    }
+    drop(h);
+    assert_eq!(fs::read(lab.path()).unwrap(), before);
+}
+
+/// The marks anywhere under the lab's folder.
+fn marks_left(lab: &Lab) -> BTreeSet<Vec<u8>> {
+    marks(&raw_bytes(lab))
+}
+
+/// A kill can leave a journal that SQLite had only begun: it is not played back, and nothing but
+/// the next write takes it away.
+#[test]
+fn emptying_again_takes_a_begun_journal_away() {
+    let lab = Lab::with(&[files(&[])]);
+    lab.store.clear(ID, &by("owner", T0 + 1), WAIT).unwrap();
+    let mut begun = vec![0; 512];
+    begun.extend(b"MARK of a page that was going to change");
+    fs::write(lab.path().with_extension("db-journal"), begun).unwrap();
+    let done = lab.store.clear(ID, &by("owner", T0 + 2), WAIT).unwrap();
+    assert!(done.unchanged);
+    assert_eq!(lab.names(), ["set-1.db"]);
+    assert_eq!(lab.open().versions().unwrap().len(), 1);
+}
+
+#[test]
+fn emptying_leaves_no_byte_and_the_next_number() {
+    for seed in 1..=6 {
+        let mut rng = Rng(seed);
+        let mark = |rng: &mut Rng| format!("MARK{:016x}", rng.next());
+        let lab = Lab::with(&[files(&[])]);
+        let mut h = lab.open();
+        let mut data = Files::new();
+        for round in 0..25 {
+            for _ in 0..8 {
+                let mut body = mark(&mut rng).into_bytes();
+                body.resize(20 + rng.below(9000) as usize, b'.');
+                body.extend(mark(&mut rng).bytes());
+                data.insert(mark(&mut rng), (body, 0o644));
+            }
+            let gone: Vec<_> = data.keys().filter(|_| rng.below(4) == 0).cloned().collect();
+            gone.iter().for_each(|n| drop(data.remove(n)));
+            let who = VersionFacts {
+                press: Some(mark(&mut rng)),
+                ..by(&mark(&mut rng), T0 + round)
+            };
+            h.save(&FakeImage::new(&data).input(), &LIMITS, &who)
+                .unwrap();
+        }
+        drop(h);
+        assert!(marks_left(&lab).len() > 100);
+        let done = lab.store.clear(ID, &by("owner", T0 + 99), WAIT).unwrap();
+        assert_eq!(
+            done,
+            Cleared {
+                version: 27,
+                before: Some(26),
+                unchanged: false,
+                replaced: false
+            }
+        );
+        assert_eq!(marks_left(&lab), BTreeSet::new(), "seed {seed}");
+        assert_eq!(lab.names(), ["set-1.db"]);
+        assert!(fs::metadata(lab.path()).unwrap().len() < 100_000);
+        let mut h = lab.open();
+        let list = h.versions().unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!((list[0].number, list[0].total_bytes), (27, 0));
+        assert_eq!(list[0].facts, by("owner", T0 + 99));
+        assert_eq!(rows(&h.conn), [0, 0, 0]);
+        assert_eq!(lab.rebuilt(&mut h, 27), files(&[]));
+        // Emptying it again changes nothing.
+        let before = fs::read(lab.path()).unwrap();
+        let again = lab.store.clear(ID, &by("other", T0 + 100), WAIT).unwrap();
+        assert_eq!((again.version, again.unchanged), (27, true));
+        assert_eq!(fs::read(lab.path()).unwrap(), before);
+        // Saves go on, with the number after it.
+        let next = files(&[("new", b"1")]);
+        assert_eq!(
+            save_at(&mut h, &next, T0 + 101).unwrap().outcome,
+            SaveOutcome::Added(28)
+        );
+        assert_eq!(lab.rebuilt(&mut h, 28), next);
+    }
+}
+
+#[test]
+fn a_damaged_history_is_replaced_in_one_step() {
+    let marked = b"MARK0123456789abcdef and more".as_slice();
+    let sound = Lab::with(&[
+        files(&[("a", marked)]),
+        files(&[("a", marked), ("b", &noise(3, 50_000))]),
+        files(&[("b", &noise(3, 50_000))]),
+    ]);
+    type Harm = fn(&Lab);
+    let harms: [(&str, Harm, Option<u64>); 8] = [
+        (
+            "no version rows",
+            |l| l.raw().execute_batch("DELETE FROM version").unwrap(),
+            Some(3),
+        ),
+        (
+            "no version table",
+            |l| l.raw().execute_batch("DROP TABLE version").unwrap(),
+            Some(3),
+        ),
+        (
+            "a newer format",
+            |l| l.raw().execute_batch("PRAGMA user_version=99").unwrap(),
+            Some(3),
+        ),
+        (
+            "a huge number",
+            |l| {
+                let sql = "UPDATE version SET n = 9000000000000000000 WHERE n = 3";
+                l.raw().execute_batch(sql).unwrap();
+            },
+            Some(3),
+        ),
+        (
+            "cut short",
+            |l| {
+                let half = fs::read(l.path()).unwrap();
+                fs::write(l.path(), &half[..half.len() / 2]).unwrap();
+            },
+            None,
+        ),
+        (
+            "noise all over",
+            |l| fs::write(l.path(), noise(9, 70_000)).unwrap(),
+            None,
+        ),
+        ("empty", |l| fs::write(l.path(), b"").unwrap(), None),
+        ("missing", |l| fs::remove_file(l.path()).unwrap(), None),
+    ];
+    for (name, harm, before) in harms {
+        let lab = sound.copy();
+        harm(&lab);
+        // What a killed write leaves beside it must not be played into the new file.
+        fs::write(lab.dir().join("set-1.db-journal"), marked).unwrap();
+        let done = lab.store.clear(ID, &by("admin", T0 + 5), WAIT);
+        let done = done.unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(!done.unchanged, "{name}");
+        assert!(done.version >= 2, "{name}: {done:?}");
+        if let Some(before) = before {
+            assert!(done.version > before, "{name}: {done:?}");
+        }
+        assert_eq!(lab.names(), ["set-1.db"], "{name}");
+        assert_eq!(marks_left(&lab), BTreeSet::new(), "{name}");
+        let mut h = lab.open();
+        assert_eq!(numbers(&mut h), [done.version], "{name}");
+        assert_eq!(lab.rebuilt(&mut h, done.version), files(&[]), "{name}");
+        assert_eq!(
+            save_at(&mut h, &files(&[("a", b"1")]), T0 + 6)
+                .unwrap()
+                .outcome,
+            SaveOutcome::Added(done.version + 1),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_history_with_damaged_rows_is_emptied_all_the_same() {
+    let sound = damageable();
+    for sql in DAMAGE.iter().copied().chain([FLIPPED]) {
+        let lab = sound.copy();
+        lab.raw().execute_batch(sql).unwrap();
+        let done = lab.store.clear(ID, &facts(T0 + 5), WAIT).unwrap();
+        assert!(done.version > 2, "{sql}: {done:?}");
+        assert_eq!(numbers(&mut lab.open()), [done.version], "{sql}");
+    }
+}
+
+#[test]
+fn a_replace_that_fails_halfway_leaves_the_old_file_or_the_new_one() {
+    for at in 0..12 {
+        let lab = damageable();
+        lab.raw().execute_batch("DROP TABLE version").unwrap();
+        let before = fs::read(lab.path()).unwrap();
+        let mut seen = 0;
+        let hook = move |_: Step| {
+            seen += 1;
+            match seen == at + 1 {
+                true => Err(io::Error::from_raw_os_error(5)),
+                false => Ok(()),
+            }
+        };
+        let done = with_hook(hook, || lab.store.clear(ID, &facts(T0 + 5), WAIT));
+        if done.is_err() && fs::read(lab.path()).unwrap() != before {
+            assert_eq!(numbers(&mut lab.open()).len(), 1);
+        }
+        // The next try ends it.
+        lab.store.clear(ID, &facts(T0 + 6), WAIT).unwrap();
+        assert_eq!(numbers(&mut lab.open()).len(), 1);
+        assert_eq!(lab.names(), ["set-1.db"]);
+    }
+}
+
+#[test]
+fn removing_a_history_takes_all_its_files_and_no_other() {
+    let lab = Lab::with(&[files(&[("a", b"1")])]);
+    lab.create_id("set-10", &files(&[("a", b"other")])).unwrap();
+    let make = |name: &str| fs::write(lab.dir().join(name), b"MARK0123456789abcdef").unwrap();
+    make("set-1.aside-17");
+    make("set-1.db-journal");
+    make("set-10.aside-17");
+    fs::create_dir(lab.dir().join(".new-set-1.dead")).unwrap();
+    lab.store.remove_leftovers(ID, WAIT).unwrap();
+    assert_eq!(
+        lab.names(),
+        [
+            "set-1.db",
+            "set-1.db-journal",
+            "set-10.aside-17",
+            "set-10.db"
+        ]
+    );
+    lab.store.remove(ID, WAIT).unwrap();
+    assert_eq!(lab.names(), ["set-10.aside-17", "set-10.db"]);
+    lab.store.remove(ID, WAIT).unwrap();
+    assert_eq!(lab.store.file_bytes(ID), None);
+    assert!(lab.store.file_bytes("set-10").unwrap() > 0);
+    assert!(lab.store.remove("../x", WAIT).is_err());
+}
+
+#[test]
+fn what_a_killed_commit_left_behind_the_end_goes_too() {
+    // SQLite cuts the file after the commit. A kill in between leaves the removed pages there.
+    let leave = |lab: &Lab| {
+        let mut raw = fs::read(lab.path()).unwrap();
+        raw.extend(b"MARK0123456789abcdef".repeat(512));
+        fs::write(lab.path(), raw).unwrap();
+        assert_eq!(marks_left(lab).len(), 1);
+    };
+    let data = files(&[("a", &noise(1, 9_000))]);
+    let lab = Lab::with(&[files(&[]), data.clone()]);
+    leave(&lab);
+    let report = lab.open().thin(T0 + 2_000, u64::MAX).unwrap();
+    assert_eq!(report.removed, [0u64; 0]);
+    assert_eq!(marks_left(&lab), BTreeSet::new());
+    assert_eq!(lab.rebuilt(&mut lab.open(), 2), data);
+    lab.store.clear(ID, &facts(T0 + 3_000), WAIT).unwrap();
+    leave(&lab);
+    let again = lab.store.clear(ID, &facts(T0 + 4_000), WAIT).unwrap();
+    assert_eq!((again.version, again.unchanged), (3, true));
+    assert_eq!(marks_left(&lab), BTreeSet::new());
+}

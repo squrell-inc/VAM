@@ -417,6 +417,10 @@ pub struct SqliteWorkflowStore {
     pub(crate) data_set_locks: crate::data_sets::SpaceLocks,
     /// Keeps the daily move of app data and the starts of machines apart (DS-R260).
     pub(crate) space_moves: std::sync::Arc<crate::data_sets::daily::SpaceMoves>,
+    /// The apps whose move into a history failed since vamd started (DS-R305).
+    pub(crate) failed_moves: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// The database's log file may still hold deleted bytes (DS-R327).
+    pub(crate) log_to_empty: std::sync::atomic::AtomicBool,
     /// Runs whose terminal state waits for the workspace to settle: the staged
     /// `(state, result_json)` once the run has finished (Wave 3b).
     pub(crate) deferred_runs: Mutex<std::collections::HashMap<String, Option<(String, String)>>>,
@@ -487,6 +491,9 @@ impl SqliteWorkflowStore {
             PRAGMA foreign_keys = ON;
             PRAGMA journal_mode = WAL;
             PRAGMA synchronous = NORMAL;
+            -- What is removed or replaced is overwritten, so deleted app data does not stay in
+            -- the file (DS-R327).
+            PRAGMA secure_delete = ON;
 
             CREATE TABLE IF NOT EXISTS runs (
                 run_id TEXT PRIMARY KEY NOT NULL,
@@ -664,6 +671,8 @@ impl SqliteWorkflowStore {
             degraded: Default::default(),
             data_set_locks: Default::default(),
             space_moves: Default::default(),
+            failed_moves: Default::default(),
+            log_to_empty: std::sync::atomic::AtomicBool::new(true),
             deferred_runs: Mutex::new(std::collections::HashMap::new()),
             effect_inflight: Mutex::new(std::collections::HashMap::new()),
             queue_wake: tokio::sync::Notify::new(),

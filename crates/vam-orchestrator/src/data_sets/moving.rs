@@ -80,8 +80,19 @@ pub enum TurnFiles {
     Manifest(String),
     /// A microVM turn commit's copy of the disk image.
     Image(PathBuf),
+    /// A turn commit's copy of the data folders, for a folder that its list leaves out because an
+    /// app's data was deleted there (DS-R334).
+    Copy(PathBuf),
     /// The session has nothing saved.
     Nothing,
+}
+
+/// What HEAD has at a data folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InHead {
+    /// The folder or one above it is a link.
+    pub link: bool,
+    pub files: bool,
 }
 
 /// Moves the data of a Space's apps. The caller holds the Space's write lock, and no machine works
@@ -186,7 +197,10 @@ impl<'a> Mover<'a> {
             .map(|d| d.id)
             .collect();
         for page in self.store.apps_in_space(space_id)? {
-            if with_row.contains(&page.page_id) {
+            // Data that is being deleted is never moved first (DS-R325).
+            if with_row.contains(&page.page_id)
+                || self.store.started_removal(&page.page_id)?.is_some()
+            {
                 continue;
             }
             let folder = match page_folder(self.layout, &page) {
@@ -248,9 +262,11 @@ impl<'a> Mover<'a> {
         Ok(sets.into_iter().map(|d| d.folder).collect())
     }
 
-    /// Takes the folders of the register out of HEAD, where a killed move left one (DS-R211).
+    /// Takes the folders of the register and of deleted data out of HEAD, where a killed move or
+    /// delete left one (DS-R211, DS-R334).
     pub fn finish_cuts(&self, space_id: &str) -> Result<(), Reason> {
-        let folders = self.folders(space_id)?;
+        let mut folders = self.folders(space_id)?;
+        folders.extend(self.store.marked_folders(space_id)?);
         if folders.is_empty() {
             return Ok(());
         }
@@ -259,6 +275,17 @@ impl<'a> Mover<'a> {
             return Ok(());
         };
         self.cut(&lock, &hash, head, &folders)
+    }
+
+    /// What HEAD has at a data folder.
+    pub fn in_head(&self, space_id: &str, folder: &str) -> Result<InHead, Reason> {
+        let head = self.head(space_id)?;
+        let there =
+            |has: &dyn Fn(&MerkleManifest) -> bool| head.as_ref().is_some_and(|(_, h)| has(h));
+        Ok(InHead {
+            link: there(&|head| through_link(head, folder)),
+            files: there(&|head| has_folder(head, folder)),
+        })
     }
 
     fn head(&self, space_id: &str) -> Result<Option<(String, MerkleManifest)>, Reason> {
@@ -307,6 +334,7 @@ impl<'a> Mover<'a> {
                 Err(reason) => (State::Unreadable, Some(reason)),
             };
             self.store.add_data_set(page, folder, state, reason)?;
+            self.tell_if_unreadable(page, state);
             (self.watch)(Step::Registered);
             if let Some((hash, head)) = head {
                 // The row is on disk, so the next start finishes a cut that fails.
@@ -403,10 +431,12 @@ impl<'a> Mover<'a> {
             false => Cause::NewApp,
         };
         let ready = match files {
-            TurnFiles::Image(image) => match self.ready_from_image(page, folder, image, cause) {
-                Err(Reason::FolderReplaced) => return Ok(None),
-                ready => ready?,
-            },
+            TurnFiles::Image(_) | TurnFiles::Copy(_) => {
+                match self.ready_from_commit(page, folder, files, cause) {
+                    Err(Reason::FolderReplaced) => return Ok(None),
+                    ready => ready?,
+                }
+            }
             TurnFiles::Manifest(_) | TurnFiles::Nothing => {
                 let list = match files {
                     TurnFiles::Manifest(hash) => {
@@ -427,16 +457,24 @@ impl<'a> Mover<'a> {
         // An upload looks at the register under the same lock (DS-R207).
         let _lock = self.manifests.lock_head(&page.space_id)?;
         self.store.add_data_set(page, folder, state, reason)?;
+        self.tell_if_unreadable(page, state);
         Ok(Some(ready))
     }
 
-    /// [`Mover::ready_history`] for a publish from a machine's image. A lone version 1 is what an
-    /// attempt before this one left; it is set aside and made again from the image.
-    fn ready_from_image(
+    /// Presses are refused from now on, before any session could say so (DS-R336).
+    fn tell_if_unreadable(&self, page: &AppPage, state: State) {
+        if state == State::Unreadable {
+            self.store.tell_about_app_data(&page.page_id, state);
+        }
+    }
+
+    /// [`Mover::ready_history`] for a publish from a machine's image or a turn's copy. A lone
+    /// version 1 is what an attempt before this one left; it is set aside and made again.
+    fn ready_from_commit(
         &self,
         page: &AppPage,
         folder: &str,
-        image: &Path,
+        files: &TurnFiles,
         cause: Cause,
     ) -> Result<Result<u64, Reason>, Reason> {
         let id = &page.page_id;
@@ -458,23 +496,32 @@ impl<'a> Mover<'a> {
             self.histories
                 .set_aside(id, now_ms(), super::HISTORY_WAIT)?;
         }
-        self.create_from_image(page, folder, image, cause)?;
+        self.create_from_commit(page, folder, files, cause)?;
         Ok(Ok(1))
     }
 
-    fn create_from_image(
+    fn create_from_commit(
         &self,
         page: &AppPage,
         folder: &str,
-        image: &Path,
+        files: &TurnFiles,
         cause: Cause,
     ) -> Result<(), Reason> {
         let io = E2fsImageIo::new();
-        let input = DataInput::Image {
-            io: &io,
-            image,
-            limits: &ImageLimits::from_env(),
-            folder: &saved_folder(folder),
+        let limits = ImageLimits::from_env();
+        let folder = saved_folder(folder);
+        let input = match files {
+            TurnFiles::Image(image) => DataInput::Image {
+                io: &io,
+                image,
+                limits: &limits,
+                folder: &folder,
+            },
+            TurnFiles::Copy(copy) if copy.is_dir() => DataInput::Folder {
+                workspace: copy,
+                folder: &folder,
+            },
+            _ => DataInput::Empty,
         };
         let create = |input: &DataInput<'_>, cause| {
             let facts = first_version(page, cause);
@@ -523,6 +570,25 @@ impl<'a> Mover<'a> {
         missing_is_fine(fs::rename(&target, &old))?;
         fs::rename(&new, &target)?;
         let _ = fs::remove_dir_all(&work);
+        Ok(())
+    }
+
+    /// Writes the files a saved list has in `folder` under `to`, beside what is there.
+    pub fn add_missing(
+        &self,
+        space_id: &str,
+        manifest: &str,
+        folder: &str,
+        to: &Path,
+    ) -> Result<(), Reason> {
+        let list = self.manifests.get_manifest(space_id, manifest)?;
+        let target = to.join(saved_folder(folder));
+        for (rel, file) in folder_files(&list, folder) {
+            let to = target.join(rel);
+            if fs::symlink_metadata(&to).is_err() {
+                self.copy_file(file, &to)?;
+            }
+        }
         Ok(())
     }
 

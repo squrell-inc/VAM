@@ -382,7 +382,7 @@ pub struct Stored {
     pub asset_count: i64,
 }
 
-fn manifest_file_name(hash: &str) -> String {
+pub(crate) fn manifest_file_name(hash: &str) -> String {
     format!("{MANIFEST_PREFIX}{hash}")
 }
 
@@ -974,6 +974,11 @@ pub async fn run(
             .map_err(|_| typed("page_not_saved: the saved files could not be read"))?,
         },
     };
+    // Files that the commit's list leaves out because an app's data was deleted in their folder.
+    let left_out = match &source {
+        Source::Manifest { data, .. } => data.clone(),
+        Source::Image(_) => TurnData::default(),
+    };
     let prepared = if args.kind == "card" {
         let read = read_with(&layout, source, &args.path, blocks_job(&args.path)).await?;
         prepare_blocks(read)?
@@ -997,7 +1002,15 @@ pub async fn run(
         .page_exists(&ctx.space_id, &args.path)
         .map_err(|_| recorded())?;
     if let Some(data) = &prepared.data {
-        check_data_folder(store, &layout, &ctx.space_id, &args.path, data)?;
+        let has_files = data.has_files || left_out.has_files(&data.folder);
+        check_data_folder(
+            store,
+            &layout,
+            &ctx.space_id,
+            &args.path,
+            &data.folder,
+            has_files,
+        )?;
     }
     if !known
         && store
@@ -1100,7 +1113,8 @@ fn check_data_folder(
     layout: &Drive9Layout,
     space_id: &str,
     path: &str,
-    data: &DataFolder,
+    folder: &str,
+    has_files: bool,
 ) -> Result<(), PublishError> {
     let unread = |_| typed("page_not_saved: the page could not be recorded");
     let apps = store.apps_in_space(space_id).map_err(unread)?;
@@ -1110,8 +1124,8 @@ fn check_data_folder(
         layout,
         space_id,
         page.map(|page| page.page_id.as_str()),
-        &data.folder,
-        data.has_files,
+        folder,
+        has_files,
     )
     .map_err(unread)?;
     match refusal {
@@ -1965,6 +1979,8 @@ pub enum AppData {
     /// The page's last good snapshot, kept at the last session end (DF-R25): used in place of
     /// reading HEAD when no session is live.
     Stored(Value),
+    /// No picture at all: the empty state.
+    Nothing,
     // Hook for lane 5 (DF): when `page.json` declares a data folder, the snapshot lives in it and
     // `Head` reads it from there (see `head_snapshot`).
 }
@@ -2064,6 +2080,19 @@ fn good_snapshot_at(
     parsed.is_object().then(|| String::from_utf8(bytes).ok())?
 }
 
+/// The picture file that an app version's pinned `page.json` names, as manifests name it.
+pub(crate) fn snapshot_path(
+    layout: &Drive9Layout,
+    page: &crate::pages::PageRow,
+    manifest_hash: &str,
+) -> Option<String> {
+    let file = crate::app_manifest::MANIFEST_FILE;
+    let raw = read_app_file(layout, &page.space_id, manifest_hash, file).ok()??;
+    let app = crate::app_manifest::validate(&serde_json::from_slice(&raw).ok()?).ok()?;
+    let rel = join_path(&root_of(&page.path), app.snapshot.as_deref()?)?;
+    Some(format!("workspace/{rel}"))
+}
+
 /// The snapshot in the newest version of an app's data, when it is a good one (DS-R253). `Err` when
 /// the app has no data set.
 pub fn data_set_snapshot(
@@ -2078,15 +2107,7 @@ pub fn data_set_snapshot(
         let version = store
             .get_page_version(&page.page_id, page.current_version)
             .ok()??;
-        let raw = read_app_file(
-            layout,
-            &page.space_id,
-            &version.manifest_hash,
-            crate::app_manifest::MANIFEST_FILE,
-        );
-        let app = crate::app_manifest::validate(&serde_json::from_slice(&raw.ok()??).ok()?).ok()?;
-        let rel = join_path(&root_of(&page.path), app.snapshot.as_deref()?)?;
-        let full = format!("workspace/{rel}");
+        let full = snapshot_path(layout, page, &version.manifest_hash)?;
         let (set, inside) = reading::set_of(std::slice::from_ref(&set), &full)?;
         let cap = crate::app_manifest::MAX_SNAPSHOT_BYTES as u64;
         let bytes = reading::newest_file(layout, set, inside, cap).ok()??;
@@ -2150,6 +2171,7 @@ pub fn read_app_rendered(
             Some(name) => head_snapshot(layout, space_id, page_path, name)?,
             None => None,
         },
+        AppData::Nothing => None,
     };
     let opts = CheckOptions {
         kind: Kind::App,
@@ -4907,6 +4929,134 @@ mod tests {
         let bad = data_files(&[("snapshot.json", b"[1]")]);
         add_version(chat.node.wm.layout(), &page, &bad);
         assert_eq!(picture(), Ok(None));
+    }
+
+    // ---- a look at older data (DS-R309 to R311) ----
+
+    use crate::page_data::looking::{look, Look};
+
+    fn looked(node: &Node, page: &str, number: u64) -> Look {
+        let row = page_row(node, page);
+        let version = node.store.get_page_version(page, row.current_version);
+        let hash = version.unwrap().unwrap().manifest_hash;
+        look(&node.store, node.wm.layout(), &row, &hash, number).unwrap()
+    }
+
+    fn drawn(node: &Node, page: &str, picture: &AppData) -> String {
+        let row = page_row(node, page);
+        let version = node.store.get_page_version(page, row.current_version);
+        let hash = version.unwrap().unwrap().manifest_hash;
+        let theme = vam_spec::blocks::Theme::default();
+        let layout = node.wm.layout();
+        read_app_rendered(layout, &row.space_id, &hash, &row.path, picture, &theme)
+            .unwrap()
+            .html
+    }
+
+    /// The counter app, with these picture files as its versions.
+    async fn counter(pictures: &[Option<&[u8]>]) -> (Chat, String) {
+        let mut chat = Chat::new();
+        chat.write_app("c", "data");
+        let page = chat.turn_and_publish("c").await;
+        for (n, picture) in pictures.iter().enumerate() {
+            let n = n.to_string();
+            let mut files = vec![("rows", n.as_bytes())];
+            files.extend(picture.map(|bytes| ("snapshot.json", bytes)));
+            add_version(chat.node.wm.layout(), &page, &data_files(&files));
+        }
+        (chat, page)
+    }
+
+    fn count_is(n: u32) -> Vec<u8> {
+        json!({ "count": n, "headline": format!("Count is {n}") })
+            .to_string()
+            .into_bytes()
+    }
+
+    #[tokio::test]
+    async fn a_look_draws_the_old_picture_and_stores_nothing() {
+        let (one, two) = (count_is(1), count_is(2));
+        let (chat, page) = counter(&[Some(&one), Some(&two)]).await;
+        let node = &chat.node;
+        let newest = node.versions(&page).into_iter().map(|v| v.0).max().unwrap();
+        let state = || {
+            let history = std::fs::read(node.history_path(&page)).unwrap();
+            (
+                page_row(node, &page),
+                node.row(&page),
+                node.versions(&page),
+                history,
+            )
+        };
+        let before = state();
+        let old = looked(node, &page, newest - 1);
+        assert_eq!(old.data["version"], json!(newest - 1));
+        assert_eq!(old.data["hasPicture"], json!(true));
+        assert!(drawn(node, &page, &old.picture).contains("Count is 1"));
+        let now = looked(node, &page, newest);
+        assert!(drawn(node, &page, &now.picture).contains("Count is 2"));
+        assert_eq!(state(), before);
+    }
+
+    #[tokio::test]
+    async fn a_look_never_shows_the_newest_answer() {
+        let (one, two) = (count_is(1), count_is(2));
+        let (chat, page) = counter(&[Some(&one), Some(&two)]).await;
+        let node = &chat.node;
+        // The chat's session is live, a press's answer and a picture are kept.
+        let conn = node.store.connection.lock().unwrap();
+        let answer = json!({ "httpStatus": 200, "body": { "status": "ok", "state":
+            { "count": 9, "headline": "Count is 9" } } })
+        .to_string();
+        conn.execute(
+            "INSERT INTO page_app_calls (call_id, page_id, version, space_id, user_id, action,
+                kind, status, input_sha256, input_bytes, response_json, created_at)
+             VALUES ('call_9', ?1, 1, ?2, 'u', 'add', 'app_call', 'ok', 'h', 2, ?3, ?4)",
+            rusqlite::params![page, SPACE, answer, crate::catalog::unix_timestamp()],
+        )
+        .unwrap();
+        let kept = String::from_utf8(count_is(8)).unwrap();
+        let sql = "UPDATE pages SET snapshot_manifest = ?2 WHERE page_id = ?1";
+        conn.execute(sql, [&page, &kept]).unwrap();
+        drop(conn);
+        assert_eq!(
+            node.store.newest_call_state(&page).unwrap().unwrap()["count"],
+            json!(9)
+        );
+        let newest = node.versions(&page).into_iter().map(|v| v.0).max().unwrap();
+        for (number, count) in [(newest - 1, 1), (newest, 2)] {
+            let html = drawn(node, &page, &looked(node, &page, number).picture);
+            assert!(html.contains(&format!("Count is {count}")), "{html}");
+            assert!(!html.contains("Count is 9") && !html.contains("Count is 8"));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_version_without_a_picture_says_so() {
+        let good = count_is(1);
+        let long = format!(
+            r#"{{"count":3,"headline":"{}"}}"#,
+            "x".repeat(crate::app_manifest::MAX_SNAPSHOT_BYTES)
+        );
+        let pictures: [Option<&[u8]>; 6] = [
+            Some(&good),
+            None,
+            Some(b"[1]"),
+            Some(b"not json"),
+            Some(long.as_bytes()),
+            Some(&good),
+        ];
+        let (chat, page) = counter(&pictures).await;
+        let node = &chat.node;
+        let newest = node.versions(&page).into_iter().map(|v| v.0).max().unwrap();
+        for number in newest - 4..newest {
+            let look = looked(node, &page, number);
+            assert_eq!(look.data["hasPicture"], json!(false), "version {number}");
+            assert_eq!(look.picture, AppData::Nothing);
+            assert!(!drawn(node, &page, &look.picture).contains("Count is"));
+        }
+        let look = looked(node, &page, newest);
+        assert_eq!(look.data["hasPicture"], json!(true));
     }
 }
 

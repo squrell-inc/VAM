@@ -68,10 +68,12 @@ pub enum Kind {
     RequestReplied,
     /// A request ended without an answer: declined, expired or closed (ask-colleague AC2).
     RequestDeclined,
+    /// The newest change to an app's data is not saved, or the data can't be read (DS-R335).
+    AppDataNotSaved,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 20] = [
+    pub const ALL: [Kind; 21] = [
         Kind::ApprovalPending,
         Kind::QuestionAsked,
         Kind::GateOpened,
@@ -92,6 +94,7 @@ impl Kind {
         Kind::RequestReceived,
         Kind::RequestReplied,
         Kind::RequestDeclined,
+        Kind::AppDataNotSaved,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -116,6 +119,7 @@ impl Kind {
             Kind::RequestReceived => "request.received",
             Kind::RequestReplied => "request.replied",
             Kind::RequestDeclined => "request.declined",
+            Kind::AppDataNotSaved => "app_data.not_saved",
         }
     }
 
@@ -146,6 +150,7 @@ impl Kind {
             | Kind::DelegationExpired
             | Kind::GrantExpiring
             | Kind::BudgetHit
+            | Kind::AppDataNotSaved
             | Kind::TriggerSkipped => Severity::Warn,
         }
     }
@@ -220,6 +225,11 @@ pub fn render(kind: Kind, agent: &str, detail: &str, expires_at: Option<i64>) ->
         // `detail` is the colleague's label (a name the host owns), never her words.
         Kind::RequestReplied => format!("Reply from {detail}"),
         Kind::RequestDeclined => format!("{detail} declined your request"),
+        // `detail` is a state of the register (a closed list), never a name from the app.
+        Kind::AppDataNotSaved if detail == UNREADABLE => {
+            format!("{agent}: the data of an app can't be read")
+        }
+        Kind::AppDataNotSaved => format!("{agent}: the last change in an app was not saved"),
     };
     let mut body = match kind {
         Kind::ApprovalPending => format!("Tool: {detail}"),
@@ -233,6 +243,13 @@ pub fn render(kind: Kind, agent: &str, detail: &str, expires_at: Option<i64>) ->
         Kind::RequestReceived => "Open the request thread to read it and reply.".to_string(),
         Kind::RequestReplied => "Open the thread to read the reply.".to_string(),
         Kind::RequestDeclined => "Open the thread to see what happened.".to_string(),
+        Kind::AppDataNotSaved if detail == UNREADABLE => {
+            "The app's buttons are off. An administrator should look at this node.".to_string()
+        }
+        Kind::AppDataNotSaved => {
+            "The app still has its data from before that change. Open it to see what is saved."
+                .to_string()
+        }
         _ => detail.to_string(),
     };
     if let Some(at) = expires_at {
@@ -310,6 +327,8 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
             ON notifications(user_id, read_at);
         CREATE INDEX IF NOT EXISTS idx_notifications_approval
             ON notifications(approval_id);
+        CREATE INDEX IF NOT EXISTS idx_notifications_subject
+            ON notifications(kind, subject_key);
         CREATE TABLE IF NOT EXISTS notification_migrations (
             name TEXT PRIMARY KEY NOT NULL
         );
@@ -384,8 +403,103 @@ fn migrate_key_scopes(connection: &Connection) -> Result<(), OrchestratorError> 
     Ok(())
 }
 
+/// The detail of an `app_data.not_saved` record about data that can't be read.
+const UNREADABLE: &str = "unreadable";
+/// An app gets one `app_data.not_saved` record in this time (DS-R335).
+const APP_DATA_EVERY_SECS: i64 = 86_400;
+
 fn now() -> i64 {
     crate::catalog::unix_timestamp()
+}
+
+/// Writes the `app_data.not_saved` record of an app, unless it had one in the last 24 hours,
+/// read or resolved ones included (DS-R335, DS-R336).
+pub(crate) fn record_app_data_not_saved(
+    tx: &Connection,
+    page_id: &str,
+    unreadable: bool,
+) -> Result<bool, OrchestratorError> {
+    let page: Option<(String, String, String)> = tx
+        .query_row(
+            "SELECT owner_user_id, agent_urn, space_id FROM pages WHERE page_id = ?1",
+            [page_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let Some((owner, agent_urn, space_id)) = page else {
+        return Ok(false);
+    };
+    let kind = Kind::AppDataNotSaved;
+    // A resolved record keeps its subject with its id behind it (`record`).
+    let newest: Option<i64> = tx.query_row(
+        "SELECT max(created_at) FROM notifications
+         WHERE user_id = ?1 AND kind = ?2
+           AND (subject_key = ?3 OR substr(subject_key, 1, length(?3) + 1) = ?3 || '#')",
+        params![owner, kind.as_str(), page_id],
+        |r| r.get(0),
+    )?;
+    if newest.is_some_and(|at| now() - at < APP_DATA_EVERY_SECS) {
+        return Ok(false);
+    }
+    // An open one from an earlier day gives way to a new one.
+    resolve_app_data_not_saved(tx, page_id, "superseded")?;
+    let label = agent_label_of(&agent_urn);
+    let detail = if unreadable { UNREADABLE } else { "" };
+    let (title, body) = render(kind, &label, detail, None);
+    record(
+        tx,
+        &NewNotification {
+            user_id: owner,
+            kind,
+            severity: kind.severity(),
+            subject_key: page_id.to_string(),
+            run_id: None,
+            space_id: Some(space_id),
+            thread_id: None,
+            approval_id: None,
+            grant_id: None,
+            receipt_digest: None,
+            agent_urn,
+            agent_label: label,
+            via: None,
+            title,
+            body,
+            action: json!({
+                "verb": kind.action_verb(),
+                "target": { "kind": "page", "id": page_id },
+                "api": format!("GET /v1/pages/{page_id}/data"),
+            }),
+        },
+    )?;
+    Ok(true)
+}
+
+/// Resolves the open `app_data.not_saved` record of an app (DS-R337).
+pub(crate) fn resolve_app_data_not_saved(
+    tx: &Connection,
+    page_id: &str,
+    reason: &str,
+) -> Result<usize, OrchestratorError> {
+    let ids: Vec<String> = {
+        let mut stmt = tx.prepare_cached(
+            "SELECT id FROM notifications
+             WHERE kind = 'app_data.not_saved' AND subject_key = ?1 AND resolved_at IS NULL",
+        )?;
+        let rows = stmt.query_map([page_id], |r| r.get(0))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    for id in &ids {
+        tx.execute(
+            "UPDATE notifications SET resolved_at = ?2, resolved_reason = ?3, updated_at = ?2
+             WHERE id = ?1",
+            params![id, now(), reason],
+        )?;
+        crate::notify_delivery::on_resolved(
+            tx,
+            crate::notify_delivery::Resolved::Notification(id),
+        )?;
+    }
+    Ok(ids.len())
 }
 
 /// Inserts or updates by `(user_id, kind, subject_key)`. Call it on the transaction that
@@ -1263,6 +1377,42 @@ impl SqliteWorkflowStore {
                 connector_id,
                 "connection.needs_reauth not tied to its run: {e}"
             );
+        }
+    }
+
+    /// Tells the owner how an app's data is doing, or clears what they were told. Best effort: a
+    /// failure is logged and never fails the save or the press (DS-R338).
+    pub(crate) fn tell_about_app_data(&self, page_id: &str, state: crate::data_sets::State) {
+        use crate::data_sets::State;
+        self.app_data_notice(page_id, |tx| match state {
+            State::Safe => resolve_app_data_not_saved(tx, page_id, "saved").map(|_| ()),
+            bad => record_app_data_not_saved(tx, page_id, bad == State::Unreadable).map(|_| ()),
+        });
+    }
+
+    /// The data or the app is deleted: clears what its owner was told.
+    pub(crate) fn clear_app_data_notice(&self, page_id: &str) {
+        self.app_data_notice(page_id, |tx| {
+            resolve_app_data_not_saved(tx, page_id, "deleted").map(|_| ())
+        });
+    }
+
+    fn app_data_notice(
+        &self,
+        page_id: &str,
+        write: impl FnOnce(&Connection) -> Result<(), OrchestratorError>,
+    ) {
+        let done = self
+            .connection
+            .lock()
+            .map_err(|_| OrchestratorError::StorageUnavailable)
+            .and_then(|mut c| {
+                let tx = c.transaction()?;
+                write(&tx)?;
+                Ok(tx.commit()?)
+            });
+        if let Err(e) = done {
+            tracing::warn!(page_id, "app_data.not_saved not written: {e}");
         }
     }
 
@@ -2354,6 +2504,167 @@ mod tests {
         record(&c, n).unwrap()
     }
 
+    // ---- app data that was not saved (DS-R335 to R338) ----
+
+    use crate::data_sets::test_node::Node;
+    use crate::data_sets::State;
+
+    /// Every `app_data.not_saved` row, oldest first: id, body, created, resolved with.
+    fn told(node: &Node) -> Vec<(String, String, i64, Option<String>)> {
+        let c = node.store.connection.lock().unwrap();
+        let mut rows = c
+            .prepare(
+                "SELECT id, body, created_at, resolved_reason FROM notifications
+                 WHERE kind = 'app_data.not_saved' ORDER BY rowid",
+            )
+            .unwrap();
+        let rows = rows
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap();
+        rows.map(Result::unwrap).collect()
+    }
+
+    fn a_day_later(node: &Node) {
+        let c = node.store.connection.lock().unwrap();
+        c.execute(
+            "UPDATE notifications SET created_at = created_at - ?1",
+            [APP_DATA_EVERY_SECS],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn one_not_saved_notice_per_app_and_day() {
+        let (node, page) = Node::with_bills(&[("a", b"one")]);
+        let other = node.publish("other", Some("data"));
+        for _ in 0..3 {
+            node.store.tell_about_app_data(&page, State::NotSaved);
+        }
+        assert_eq!(told(&node).len(), 1);
+        // Read or cleared, it still counts for the day.
+        let c = node.store.connection.lock().unwrap();
+        c.execute("UPDATE notifications SET read_at = 1", [])
+            .unwrap();
+        drop(c);
+        node.store.tell_about_app_data(&page, State::NotSaved);
+        node.store.tell_about_app_data(&page, State::Safe);
+        node.store.tell_about_app_data(&page, State::NotSaved);
+        assert_eq!(told(&node).len(), 1);
+        // Another app has its own.
+        node.store.tell_about_app_data(&other, State::NotSaved);
+        assert_eq!(told(&node).len(), 2);
+        // Unread for a day: the next failure is told again, and only one is open.
+        a_day_later(&node);
+        node.store.tell_about_app_data(&page, State::NotSaved);
+        node.store.tell_about_app_data(&page, State::NotSaved);
+        node.store.tell_about_app_data(&other, State::NotSaved);
+        let rows = told(&node);
+        assert_eq!(rows.len(), 4);
+        let open = rows.iter().filter(|r| r.3.is_none()).count();
+        assert_eq!(open, 2);
+        let owner = node.store.get_page_any_owner(&page).unwrap().unwrap();
+        let row = node
+            .store
+            .get_notification(&owner.owner_user_id, &rows[0].0);
+        assert_eq!(row.unwrap().severity, "warn");
+    }
+
+    #[test]
+    fn unreadable_data_uses_the_same_notice() {
+        let (node, page) = Node::with_bills(&[("a", b"one")]);
+        node.store.tell_about_app_data(&page, State::Unreadable);
+        let rows = told(&node);
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].1.contains("buttons are off"), "{}", rows[0].1);
+        assert!(rows[0].1.contains("administrator should look at this node"));
+        // The same limit, whatever is wrong.
+        node.store.tell_about_app_data(&page, State::NotSaved);
+        node.store.tell_about_app_data(&page, State::Unreadable);
+        assert_eq!(told(&node).len(), 1);
+        a_day_later(&node);
+        node.store.tell_about_app_data(&page, State::NotSaved);
+        let rows = told(&node);
+        assert_eq!(rows.len(), 2);
+        assert!(!rows[1].1.contains("buttons are off"));
+
+        // Found while the data moves in, and again by a press on another day: no session starts.
+        let node = Node::new();
+        let page = node.publish("bills", Some("data"));
+        std::fs::create_dir_all(node.layout.data_sets_dir()).unwrap();
+        node.damage(&page);
+        node.move_all();
+        let set = node.row(&page).unwrap();
+        assert_eq!(set.state, State::Unreadable);
+        assert_eq!(told(&node).len(), 1);
+        a_day_later(&node);
+        for _ in 0..2 {
+            let layout = node.wm.layout();
+            crate::data_sets::pressing::before_a_start(&node.store, layout, &page, Some(&set))
+                .unwrap()
+                .unwrap();
+        }
+        assert_eq!(told(&node).len(), 2);
+    }
+
+    #[test]
+    fn a_good_save_clears_the_notice() {
+        let (node, page) = Node::with_bills(&[("a", b"one")]);
+        let other = node.publish("other", Some("data"));
+        for page in [&page, &other] {
+            node.store.tell_about_app_data(page, State::NotSaved);
+        }
+        node.store.tell_about_app_data(&page, State::Safe);
+        let reasons = || -> Vec<_> { told(&node).into_iter().map(|r| r.3).collect() };
+        assert_eq!(reasons(), [Some("saved".to_string()), None]);
+        node.store.clear_app_data_notice(&other);
+        let both = ["saved", "deleted"].map(|r| Some(r.to_string()));
+        assert_eq!(reasons(), both);
+    }
+
+    #[test]
+    fn the_notice_holds_no_app_text() {
+        let node = Node::new();
+        let page = node.publish("secret-folder", Some("private-data"));
+        let c = node.store.connection.lock().unwrap();
+        let sql = "UPDATE pages SET title = 'Salaries of everyone' WHERE page_id = ?1";
+        assert_eq!(c.execute(sql, [&page]).unwrap(), 1);
+        drop(c);
+        let owner = node.store.get_page_any_owner(&page).unwrap().unwrap();
+        for state in [State::NotSaved, State::Unreadable] {
+            node.store.tell_about_app_data(&page, state);
+            let id = told(&node).pop().unwrap().0;
+            let row = node.store.get_notification(&owner.owner_user_id, &id);
+            let row = row.unwrap().to_json();
+            let target = json!({ "kind": "page", "id": page });
+            assert_eq!(row["action"]["target"], target);
+            let text = row.to_string();
+            for word in ["Salaries", "secret-folder", "private-data"] {
+                assert!(!text.contains(word), "{text}");
+            }
+            a_day_later(&node);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_notice_never_fails_a_press() {
+        use crate::app_data::CheckpointOutcome;
+        let (node, page) = Node::with_bills(&[("a", b"one")]);
+        node.store.tell_about_app_data(&page, State::NotSaved);
+        node.start("sess-1", None);
+        // From now on no notice can be written, changed or read.
+        {
+            let c = node.store.connection.lock().unwrap();
+            c.execute("DROP TABLE notifications", []).unwrap();
+        }
+        node.write("sess-1", "apps/bills/data/a", b"two");
+        node.press("sess-1", None, &page, "call-1").await;
+        let saved = CheckpointOutcome::Durable { version: 2 };
+        assert_eq!(node.outcome("sess-1"), Some(saved));
+        assert_eq!(node.newest(&page), [("a".to_string(), b"two".to_vec())]);
+        node.store.tell_about_app_data(&page, State::Unreadable);
+        node.store.clear_app_data_notice(&page);
+    }
+
     #[test]
     fn an_unresolved_subject_recurring_counts_and_a_resolved_one_never_reopens() {
         let s = store();
@@ -2632,7 +2943,7 @@ mod tests {
         assert!(Kind::ALL.contains(&Kind::RequestDeclined));
         assert_eq!(Kind::parse("request.replied"), Some(Kind::RequestReplied));
         assert_eq!(Kind::parse("request.declined"), Some(Kind::RequestDeclined));
-        assert_eq!(Kind::ALL.len(), 20);
+        assert_eq!(Kind::ALL.len(), 21);
         let ends = [
             (
                 End::Replied {

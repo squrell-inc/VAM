@@ -1,5 +1,7 @@
-//! Kills a real process while it saves, thins and creates app data histories, and checks what is
-//! left (DS-R2, DS-R26 in `spec/features/data-sets/1-history-file.md`).
+//! Kills a real process while it saves, thins, creates, goes back in and empties app data
+//! histories, and checks what is left (DS-R2, DS-R26 in
+//! `spec/features/data-sets/1-history-file.md`, DS-R314, DS-R324 in
+//! `3-history-and-going-back.md`).
 //!
 //! Each round starts this test binary again as a child that runs the real store and prints a line
 //! only after a call has answered. The parent kills it with SIGKILL after a random wait.
@@ -30,6 +32,8 @@ const NOW: i64 = 1_798_070_400_000;
 const MODE: &str = "VAM_KILL_MODE";
 const ROOT: &str = "VAM_KILL_ROOT";
 const SEED: &str = "VAM_KILL_CHILD_SEED";
+/// In every version of the data, so that a test can look for it after the data was deleted.
+const MARK: &[u8] = b"KILL-TEST-MARK-7f3a";
 
 struct Rng(u64);
 
@@ -61,6 +65,7 @@ impl Workspace {
         let mut rng = Rng(seed | 1);
         std::fs::write(data.join("app.db"), rng.bytes(120_000)).unwrap();
         std::fs::write(data.join("snapshot.json"), rng.bytes(9_000)).unwrap();
+        std::fs::write(data.join("mark"), MARK).unwrap();
         Self {
             root: root.to_path_buf(),
             rng,
@@ -172,6 +177,50 @@ fn killed_child() {
             ws.change();
             save(&mut h, &ws, NOW + i);
         }
+    }
+    if mode == "back" {
+        let mut digests = BTreeMap::from([(1, rebuilt(&mut h, 1, &root))]);
+        let mut newest = 1;
+        for i in 0.. {
+            for _ in 0..2 {
+                ws.change();
+                save(&mut h, &ws, NOW + i);
+                newest += 1;
+                digests.insert(newest, digest(&ws.data()));
+            }
+            let to = 1 + ws.rng.below(newest - 1);
+            let old = digests[&to].clone();
+            say(&format!("going back {old}"));
+            let done = h.go_back(to, &facts(NOW + i)).unwrap();
+            newest += 1;
+            assert_eq!(done, SaveOutcome::Added(newest));
+            say(&format!("saved {newest} {} {old}", NOW + i));
+            digests.insert(newest, old);
+        }
+    }
+    if mode == "empty" {
+        drop(h);
+        for i in 0.. {
+            let mut h = store.open("h", WAIT).unwrap();
+            for _ in 0..3 {
+                ws.change();
+                save(&mut h, &ws, NOW + i);
+            }
+            drop(h);
+            if i % 2 == 1 {
+                // A damaged history gets a new file in its place.
+                rusqlite::Connection::open(root.join("data-sets/h.db"))
+                    .unwrap()
+                    .execute_batch("DROP TABLE version")
+                    .unwrap();
+                say("damaged");
+            }
+            say("emptying");
+            let done = store.clear("h", &facts(NOW + i), WAIT).unwrap();
+            assert_eq!(done.replaced, i % 2 == 1);
+            say(&format!("emptied {}", done.version));
+        }
+        return;
     }
     // Rounds of a few saves with times over the last 40 days, then a thinning.
     for _ in 0.. {
@@ -451,6 +500,110 @@ fn a_killed_create_leaves_no_history() {
             assert!(name.ends_with(".db"), "{name} was left behind");
         }
         inside
+    });
+}
+
+#[test]
+fn a_killed_going_back_is_whole_or_not_at_all() {
+    rounds(50, |rng| {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let (store, mut ws, first) = start(root, rng);
+        let lines = run_and_kill("back", "going back", root, rng, 60);
+        let journal = root.join("data-sets/h.db-journal").exists();
+        let mut exact = BTreeMap::from([(1, first)]);
+        let saved = lines.iter().filter_map(|l| parse_saved(l));
+        exact.extend(saved.map(|(n, _, d)| (n, d)));
+        let reported: BTreeSet<u64> = exact.keys().copied().collect();
+        let next = reported.last().unwrap() + 1;
+        // A going back that was running may be whole on disk: then with the old files.
+        let running = lines.last().and_then(|l| l.strip_prefix("going back "));
+        if let Some(old) = running {
+            exact.insert(next, old.to_string());
+        }
+        let mut one_more = reported.clone();
+        one_more.insert(next);
+        check(&store, root, &mut ws, &exact, &[reported, one_more]);
+        journal && running.is_some()
+    });
+}
+
+/// Whether any file under `dir` holds the mark.
+fn has_mark(dir: &Path) -> bool {
+    std::fs::read_dir(dir).unwrap().any(|e| {
+        let path = e.unwrap().path();
+        match path.is_dir() {
+            true => has_mark(&path),
+            false => {
+                let bytes = std::fs::read(&path).unwrap();
+                bytes.windows(MARK.len()).any(|w| w == MARK)
+            }
+        }
+    })
+}
+
+#[test]
+fn a_killed_emptying_is_whole_or_not_at_all() {
+    rounds(50, |rng| {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let (store, mut ws, first) = start(root, rng);
+        let lines = run_and_kill("empty", "emptying", root, rng, 60);
+        let folder = root.join("data-sets");
+        let inside = folder.join("h.db-journal").exists()
+            || std::fs::read_dir(&folder)
+                .unwrap()
+                .any(|e| e.unwrap().path().is_dir());
+        let mut exact = BTreeMap::from([(1, first)]);
+        let mut highest = 1;
+        let (mut emptying, mut damaged) = (false, false);
+        for line in &lines {
+            if let Some((n, _, digest)) = parse_saved(line) {
+                exact.insert(n, digest);
+                highest = n;
+            }
+            emptying = line == "emptying";
+            damaged |= line == "damaged";
+            if let Some(n) = line.strip_prefix("emptied ") {
+                highest = n.parse().unwrap();
+                exact.clear();
+                damaged = false;
+            }
+        }
+        let emptied = |h: &mut HistoryFile| {
+            let list = h.versions().unwrap();
+            list.len() == 1 && list[0].total_bytes == 0
+        };
+        match store.open("h", WAIT) {
+            // Damaged by the child, and not replaced yet.
+            Err(e) => assert!(matches!(e.kind, HistoryErrorKind::Damaged { .. }), "{e}"),
+            Ok(mut h) if emptying => {
+                let list = h.versions().unwrap();
+                if emptied(&mut h) {
+                    assert_eq!(list[0].number, highest + 1);
+                    drop(h);
+                } else {
+                    assert!(!damaged, "a new file that is not empty");
+                    assert_eq!(list[0].number, highest);
+                    for (n, want) in &exact {
+                        assert_eq!(rebuilt(&mut h, *n, root), *want, "version {n}");
+                    }
+                }
+            }
+            Ok(_) => {}
+        }
+        // Ending it, as the next start of VAM does.
+        store.clear("h", &facts(NOW), WAIT).unwrap();
+        store.remove_leftovers("h", WAIT).unwrap();
+        assert!(!has_mark(&folder), "deleted data is still there");
+        let mut h = store.open("h", WAIT).unwrap();
+        assert!(emptied(&mut h));
+        let number = h.versions().unwrap()[0].number;
+        assert!(number >= highest, "{number} was given out before");
+        drop(h);
+        let only = BTreeSet::from([number]);
+        check(&store, root, &mut ws, &BTreeMap::new(), &[only]);
+        inside && emptying
     });
 }
 
