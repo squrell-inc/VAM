@@ -26,6 +26,7 @@
 //! Spec: `spec/features/data-sets/1-history-file.md`, and `3-history-and-going-back.md` for going
 //! back and emptying.
 
+pub mod build;
 mod clear;
 pub mod copy;
 mod disk;
@@ -343,6 +344,11 @@ pub struct HistoryStore {
 impl HistoryStore {
     pub fn new(layout: Drive9Layout) -> Self {
         Self { layout }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn layout_for_tests(&self) -> &Drive9Layout {
+        &self.layout
     }
 
     /// Makes the history of a new data set with the given files as version 1. `AlreadyExists`

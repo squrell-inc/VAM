@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 use super::lists::{FilesPiece, ListedVersion, Piece};
 use super::lock::{unlock, LockKey, LockWriter, RecoveryKey};
 use super::{hex, unhex, CopyError, FORMAT};
+use crate::history_file::build::NewHistory;
 use crate::history_file::copy::{checksum_of, CopySink, SummedVersion};
 use crate::history_file::{Cause, Version, VersionFacts};
 use crate::image_read::valid_component;
@@ -478,6 +479,37 @@ impl HistoryReader {
     /// The version that the pieces reach.
     pub fn reached(&self) -> u64 {
         self.at
+    }
+
+    /// The versions that come out as the list names them, up to the first one that doesn't.
+    pub fn good_versions(&self, listed: &[ListedVersion]) -> Vec<SummedVersion> {
+        let good = listed.iter().map_while(|listed| {
+            let (version, _) = self.version(listed).ok()?;
+            let checksum = unhex(&listed.checksum)?;
+            Some(SummedVersion { version, checksum })
+        });
+        good.collect()
+    }
+
+    /// Everything a history with these versions is made of, apart from the blocks, which went to
+    /// `on_block`.
+    pub fn into_history(self, versions: Vec<SummedVersion>) -> NewHistory {
+        let files = self.files.into_iter().flat_map(|(path, states)| {
+            let states = states.into_iter();
+            states.map(move |(from, state)| (path.clone(), from, state))
+        });
+        let mut places = Vec::new();
+        for (path, of_path) in self.places {
+            for (idx, blocks) in of_path {
+                let blocks = blocks.into_iter();
+                places.extend(blocks.map(|(from, sha)| (path.clone(), idx, from, sha)));
+            }
+        }
+        NewHistory {
+            versions,
+            files: files.collect(),
+            places,
+        }
     }
 
     /// One version as the list names it, if it comes out with that checksum.

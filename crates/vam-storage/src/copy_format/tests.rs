@@ -237,7 +237,7 @@ fn change(files: &mut Files, rng: &mut Rng) {
 }
 
 /// One random life of an app, with copies in between.
-fn random_life(seed: u64, key: &RecoveryKey) {
+fn random_life(seed: u64, key: &RecoveryKey) -> (App, Copy) {
     let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
     let lock_key = key.lock_key();
     let (mut app, mut copy, mut files) = (App::new(), Copy::default(), Files::new());
@@ -291,6 +291,136 @@ fn random_life(seed: u64, key: &RecoveryKey) {
             }
         }
     }
+    copy.take(&app, &lock_key, limits, false);
+    (app, copy)
+}
+
+/// Every row of a history, with a block's bytes in place of its number, which may differ.
+fn rows(store: &HistoryStore) -> Vec<String> {
+    let file = store.layout_for_tests().data_set_path("a");
+    let conn = rusqlite::Connection::open(file).unwrap();
+    let queries = [
+        "SELECT 'v', n, at_ms, cause, who, press, app_version, total_bytes, hex(checksum)
+         FROM version ORDER BY n",
+        "SELECT 'f', path, from_n, size, mode, gone, '', '', '' FROM file ORDER BY path, from_n",
+        "SELECT 'p', path, idx, from_n, hex(sha), length(bytes), hex(lead), length(pad), ''
+         FROM place JOIN block ON id = block_id ORDER BY path, idx, from_n",
+        "SELECT DISTINCT 'b', hex(sha), '', '', '', '', '', '', '' FROM block ORDER BY 2",
+    ];
+    let mut all = Vec::new();
+    for sql in queries {
+        let mut stmt = conn.prepare(sql).unwrap();
+        let mut found = stmt.query([]).unwrap();
+        while let Some(r) = found.next().unwrap() {
+            let row: Vec<rusqlite::types::Value> = (0..9).map(|i| r.get(i).unwrap()).collect();
+            all.push(format!("{row:?}"));
+        }
+    }
+    all
+}
+
+/// Makes a history of a copy, in a folder of its own.
+fn built(copy: &Copy, key: &RecoveryKey) -> (App, CameBack) {
+    let app = App::new();
+    let mut fetch = |piece: &Piece| Ok(copy.pieces.get(&piece.name).map(Cursor::new));
+    let done: Result<_, BringBackError<()>> =
+        bring_back(&copy.facts, key, &mut fetch, Some((&app.store, "a")));
+    let done = done.unwrap();
+    // A rehearsal finds the same.
+    let checked: Result<_, BringBackError<()>> = bring_back(&copy.facts, key, &mut fetch, None);
+    assert_eq!(checked.unwrap(), done);
+    assert_eq!(app.store.exists("a"), !done.versions.is_empty());
+    (app, done)
+}
+
+/// What is built from a copy is the source, and after a damage an exact beginning of it
+/// (DS-R709, DS-R710).
+#[test]
+fn a_built_history_is_an_exact_beginning_of_the_source() {
+    let key = RecoveryKey::generate();
+    let next = std::sync::atomic::AtomicU64::new(1);
+    let exact = std::sync::atomic::AtomicU64::new(0);
+    let one = |seed: u64| {
+        let (app, mut copy) = random_life(seed, &key);
+        let (back, done) = built(&copy, &key);
+        assert!(done.whole, "seed {seed}");
+        // The copy keeps thinned versions until its next full one.
+        let (whole, mut source) = (back.all(), app.all());
+        if whole.len() == source.len() {
+            exact.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            assert!(rows(&back.store) == rows(&app.store), "seed {seed}");
+        }
+        let newest = *whole.keys().next_back().unwrap();
+        source.retain(|n, _| *n <= newest);
+        for (n, files) in &source {
+            assert_eq!(whole.get(n), Some(files), "seed {seed}, version {n}");
+        }
+
+        // One damage: a piece is gone, cut, or has one wrong bit.
+        let mut rng = Rng(seed << 20 | 5);
+        let at = rng.below(copy.facts.pieces.len() as u64) as usize;
+        let piece = copy.facts.pieces[at].clone();
+        let bytes = copy.pieces.get_mut(&piece.name).unwrap();
+        let place = rng.below(bytes.len() as u64) as usize;
+        match rng.below(3) {
+            0 => drop(copy.pieces.remove(&piece.name)),
+            1 => bytes.truncate(place),
+            _ => bytes[place] ^= 1 << rng.below(8),
+        }
+        let (back, done) = built(&copy, &key);
+        let listed = &copy.facts.versions;
+        let good: Vec<u64> = listed
+            .iter()
+            .map(|v| v.n)
+            .filter(|n| *n <= piece.from)
+            .collect();
+        let came: Vec<u64> = done.versions.iter().map(|v| v.version.number).collect();
+        assert_eq!(came, good, "seed {seed}");
+        assert!(!done.whole);
+        if !good.is_empty() {
+            let mut beginning = whole;
+            beginning.retain(|n, _| good.contains(n));
+            assert_eq!(back.all(), beginning, "seed {seed}");
+            // It goes on like any other history.
+            let mut history = back.open();
+            assert_eq!(history.check_all().unwrap(), done.versions);
+            let input = DataInput::Folder {
+                workspace: &back.dir.path().join("w"),
+                folder: "data",
+            };
+            history.save(&input, &LIMITS, &facts(back.at)).unwrap();
+        }
+    };
+    std::thread::scope(|s| {
+        for _ in 0..4 {
+            s.spawn(|| loop {
+                let seed = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if seed > 300 {
+                    break;
+                }
+                one(seed);
+            });
+        }
+    });
+    assert!(exact.into_inner() > 30, "too few lives compared row by row");
+}
+
+/// A machine that can't write is no damage of the copy.
+#[test]
+fn a_failure_here_is_never_called_damage() {
+    let key = RecoveryKey::generate();
+    let (mut app, mut copy) = (App::new(), Copy::default());
+    app.save(&[("a".to_string(), vec![1; 5000])].into());
+    copy.take(&app, &key.lock_key(), PieceLimits::default(), false);
+    // The name is taken.
+    let mut fetch = |piece: &Piece| Ok(copy.pieces.get(&piece.name).map(Cursor::new));
+    let done: Result<_, BringBackError<()>> =
+        bring_back(&copy.facts, &key, &mut fetch, Some((&app.store, "a")));
+    assert!(matches!(done, Err(BringBackError::History(_))));
+    // The storage doesn't answer.
+    let mut fetch = |_: &Piece| Err::<Option<Cursor<Vec<u8>>>, _>("no answer");
+    let done = bring_back(&copy.facts, &key, &mut fetch, None);
+    assert!(matches!(done, Err(BringBackError::Fetch("no answer"))));
 }
 
 #[test]

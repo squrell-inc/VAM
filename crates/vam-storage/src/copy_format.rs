@@ -8,6 +8,7 @@
 //!
 //! Spec: `spec/features/data-sets/6-copies-elsewhere.md`, "On the storage".
 
+mod bring_back;
 pub mod lists;
 pub mod lock;
 pub mod piece;
@@ -19,6 +20,7 @@ use std::io;
 
 use thiserror::Error;
 
+pub use bring_back::{bring_back, BringBackError, CameBack, Fetch};
 pub use lists::{
     AgentFacts, AppList, DataSetFacts, FilesPiece, HistoryFacts, ListedVersion, Needs, PageFacts,
     Person, Piece, PublishedFiles, SetList, SharedApp, Stored, TakeOver, WorkspaceFacts,
