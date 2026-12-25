@@ -1299,6 +1299,10 @@ async fn read_from_manifest<T: Send + 'static>(
             .files
             .iter()
             .any(|f| f.path.starts_with(&format!("{entry_full}/")));
+        // The commit's list has no app data.
+        if !is_dir && data.holds(&entry_full) {
+            return Err(in_app_data(entry));
+        }
         return Err(not_in_commit(entry, is_dir));
     }
     let read: Arc<Mutex<HashMap<String, Vec<u8>>>> = Arc::default();
@@ -1314,6 +1318,17 @@ async fn read_from_manifest<T: Send + 'static>(
         .map_err(|_| typed("page_refused: the page files could not be read"))?
         .clone();
     Ok(Read { value, files })
+}
+
+fn in_app_data(entry: &str) -> PublishError {
+    if entry.ends_with(&format!("/{}", crate::app_manifest::MANIFEST_FILE)) {
+        let refusal = crate::data_sets::publishing::FolderRefusal::Overlap;
+        return invalid_at("/dataFolder", refusal.text());
+    }
+    typed(format!(
+        "page_not_found_in_workspace: `{entry}` is in the data folder of an app; move the page out \
+         of it"
+    ))
 }
 
 fn not_in_commit(entry: &str, is_dir: bool) -> PublishError {
@@ -3618,6 +3633,10 @@ mod tests {
         if let Some(bytes) = snapshot {
             files.push(("apps/c/data/snapshot.json", bytes));
         }
+        // The app has a data set, so its data is what the history holds.
+        let page = f.store.apps_in_space(&f.space).unwrap().remove(0).page_id;
+        let data = snapshot.map_or(("other", &b""[..]), |bytes| ("snapshot.json", bytes));
+        add_version(&f.layout, &page, &data_files(&[data]));
         write_head(f, &files);
         ManifestManager::new(f.layout.clone(), ChunkStore::new(f.layout.clone()))
             .read_head(&f.space)
@@ -4399,6 +4418,7 @@ mod tests {
             &f.layout,
             "sp_one",
             &commit.manifest_hash,
+            TurnData::default(),
             "cards/a/page.blocks",
             blocks_job("cards/a/page.blocks"),
         )
@@ -4549,6 +4569,344 @@ mod tests {
         );
         let got = read_version(&f.layout, "sp_one", &v.manifest_hash).unwrap();
         assert!(got.html.contains("Sales total 7407"));
+    }
+
+    // ---- app data with a history of its own (DS-R204, DS-R243 to R248, DS-R253) ----
+
+    use crate::app_data::CheckpointOutcome;
+    use crate::data_sets::test_node::Node;
+    use crate::data_sets::tests::{add_version, files as data_files, SPACE};
+    use crate::data_sets::State;
+    use crate::events::{TYPE_WORKSPACE_APP_DATA_MOVED, TYPE_WORKSPACE_APP_DATA_MOVE_FAILED};
+    use crate::session_end::Disposition;
+
+    /// A chat whose agent writes and publishes apps, on a node with real histories.
+    struct Chat {
+        node: Node,
+        session: &'static str,
+        run: String,
+        round: u32,
+    }
+
+    impl Chat {
+        fn new() -> Self {
+            Self::on(Node::new(), SESSION)
+        }
+
+        fn on(node: Node, session: &'static str) -> Self {
+            static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let run = format!("urn:vam:run:local.vam.dev/acme/run-chat-{n}");
+            node.start(session, Some(&run));
+            Self {
+                node,
+                session,
+                run,
+                round: 0,
+            }
+        }
+
+        fn write(&self, path: &str, bytes: &[u8]) {
+            self.node.write(self.session, path, bytes);
+        }
+
+        fn write_app(&self, name: &str, data_folder: &str) {
+            let mut manifest = app_manifest();
+            manifest["dataFolder"] = json!(data_folder);
+            manifest["snapshot"] = json!(format!("{data_folder}/snapshot.json"));
+            let manifest = manifest.to_string();
+            self.write(&format!("apps/{name}/page.json"), manifest.as_bytes());
+            self.write(&format!("apps/{name}/page.blocks"), APP_PAGE.as_bytes());
+            self.write(&format!("apps/{name}/handler.py"), b"print('{}')");
+        }
+
+        fn turn(&mut self) {
+            self.round += 1;
+            self.node.turn(self.session, &self.run, self.round);
+        }
+
+        /// Publishes the newest turn's app and answers its page id.
+        async fn publish(&self, name: &str) -> Result<String, String> {
+            let path = format!("apps/{name}/page.json");
+            let list = args(&[
+                ("path", s(&path)),
+                ("kind", s("app")),
+                ("title", s("Counter")),
+            ]);
+            let layout = self.node.wm.layout().clone();
+            let call = format!("call-{}", self.round);
+            let store = &self.node.store;
+            let out = run(store, layout, self.session, &self.run, &call, &list, false).await;
+            let out = out.map_err(|e| e.text().to_string())?;
+            let out: Value = serde_json::from_str(&out).unwrap();
+            Ok(out["pageId"].as_str().unwrap().to_string())
+        }
+
+        async fn turn_and_publish(&mut self, name: &str) -> String {
+            self.turn();
+            self.publish(name).await.unwrap()
+        }
+
+        async fn press(&self, page: &str) -> Option<CheckpointOutcome> {
+            let run = Some(self.run.as_str());
+            self.node.press(self.session, run, page, "press").await;
+            self.node.outcome(self.session)
+        }
+    }
+
+    fn page_row(node: &Node, page: &str) -> crate::pages::PageRow {
+        let apps = node.store.apps_in_space(SPACE).unwrap();
+        let owner = &apps
+            .iter()
+            .find(|a| a.page_id == page)
+            .unwrap()
+            .owner_user_id;
+        node.store.get_page(owner, page).unwrap().unwrap()
+    }
+
+    fn one_file(name: &str, bytes: &[u8]) -> Vec<(String, Vec<u8>)> {
+        vec![(name.to_string(), bytes.to_vec())]
+    }
+
+    #[tokio::test]
+    async fn a_new_app_gets_version_1_from_its_own_sessions_commit() {
+        let mut chat = Chat::new();
+        chat.write_app("c", "data");
+        chat.write("apps/c/data/rows", b"1");
+        let page = chat.turn_and_publish("c").await;
+        assert_eq!(chat.node.newest(&page), one_file("rows", b"1"));
+        assert_eq!(chat.node.row(&page).unwrap().state, State::Safe);
+        let moved = chat.node.events(&chat.run, TYPE_WORKSPACE_APP_DATA_MOVED);
+        assert!(moved.is_empty(), "a new app has nothing to move");
+        // The running session uses it at once (DS-R244): the next press is version 2.
+        chat.write("apps/c/data/rows", b"2");
+        let durable = CheckpointOutcome::Durable { version: 2 };
+        assert_eq!(chat.press(&page).await, Some(durable));
+        // A stop goes back to the turn and keeps the press.
+        chat.node.end(SESSION, Disposition::Stopped);
+        assert_eq!(chat.node.newest(&page), one_file("rows", b"2"));
+        let head = chat.node.head();
+        assert!(head.contains(&"apps/c/page.json".to_string()));
+        assert!(!head.contains(&"apps/c/data/rows".to_string()), "{head:?}");
+    }
+
+    #[tokio::test]
+    async fn another_sessions_older_commit_is_never_used() {
+        // The first chat writes the app, takes a turn commit and ends with newer rows.
+        let mut first = Chat::new();
+        first.write_app("c", "data");
+        first.write("apps/c/data/rows", b"old");
+        first.turn();
+        first.write("apps/c/data/rows", b"newer");
+        first.node.end(SESSION, Disposition::Live);
+        // The second one publishes it before its own first commit is complete.
+        let second = Chat::on(first.node, "sess-second");
+        let page = second.publish("c").await.unwrap();
+        assert_eq!(second.node.newest(&page), one_file("rows", b"newer"));
+    }
+
+    #[tokio::test]
+    async fn a_failed_data_set_never_fails_the_publish() {
+        let mut chat = Chat::new();
+        chat.write_app("c", "data");
+        chat.write("apps/c/data/rows", b"1");
+        chat.turn();
+        // No history can be made: a file stands where the folder of histories should be.
+        let dir = chat.node.wm.layout().data_sets_dir();
+        std::fs::write(&dir, b"").unwrap();
+        let page = chat.publish("c").await.unwrap();
+        assert_eq!(chat.node.row(&page), None);
+        let failed = chat
+            .node
+            .events(&chat.run, TYPE_WORKSPACE_APP_DATA_MOVE_FAILED);
+        assert_eq!(failed.len(), 1);
+        assert_eq!(failed[0]["pageId"], json!(page));
+        // Its files stay in HEAD, and the next start moves them.
+        chat.node.end(SESSION, Disposition::Live);
+        let rows = "apps/c/data/rows".to_string();
+        assert!(chat.node.head().contains(&rows));
+        std::fs::remove_file(&dir).unwrap();
+        chat.node.start("sess-next", None);
+        assert_eq!(chat.node.newest(&page), one_file("rows", b"1"));
+        assert!(!chat.node.head().contains(&rows));
+    }
+
+    #[tokio::test]
+    async fn an_overlapping_data_folder_is_refused() {
+        let mut chat = Chat::new();
+        chat.write_app("a/b", "data");
+        chat.write("apps/a/b/data/rows", b"1");
+        chat.turn_and_publish("a/b").await;
+        // The folder inside the other app's, the same one, and one around it.
+        for (name, folder) in [("a/b/data/inner", "store"), ("a", "b/data"), ("a", "b")] {
+            chat.write_app(name, folder);
+            chat.write(&format!("apps/{name}/{folder}/rows"), b"2");
+            chat.turn();
+            let refused = chat.publish(name).await.unwrap_err();
+            assert!(
+                refused.starts_with("manifest_invalid: /dataFolder"),
+                "{refused}"
+            );
+        }
+        let sets = chat.node.store.data_sets_in_space(SPACE).unwrap();
+        assert_eq!(sets.len(), 1);
+        assert_eq!(chat.node.store.apps_in_space(SPACE).unwrap().len(), 1);
+    }
+
+    /// An app with one version of its data in `data`, and the agent has moved the folder.
+    async fn renamed(new: &str) -> (Chat, String) {
+        let mut chat = Chat::new();
+        chat.write_app("c", "data");
+        chat.write("apps/c/data/rows", b"1");
+        let page = chat.turn_and_publish("c").await;
+        let app = chat.node.tree(SESSION).join("apps/c");
+        std::fs::rename(app.join("data"), app.join(new)).unwrap();
+        chat.write_app("c", new);
+        (chat, page)
+    }
+
+    #[tokio::test]
+    async fn a_renamed_data_folder_keeps_the_history() {
+        let (mut chat, page) = renamed("store").await;
+        chat.write("apps/c/store/more", b"2");
+        assert_eq!(chat.turn_and_publish("c").await, page);
+        assert_eq!(chat.node.row(&page).unwrap().folder, "apps/c/store");
+        assert_eq!(chat.node.held_set(SESSION, &page).folder, "apps/c/store");
+        // The next save of the session is a further version of the same history.
+        chat.node.end(SESSION, Disposition::Live);
+        let want = [
+            ("more".to_string(), b"2".to_vec()),
+            ("rows".to_string(), b"1".to_vec()),
+        ];
+        assert_eq!(chat.node.newest(&page), want);
+        assert_eq!(chat.node.versions(&page).len(), 2);
+        let head = chat.node.head();
+        assert!(
+            head.iter()
+                .all(|p| !p.contains("/store/") && !p.contains("/data/")),
+            "{head:?}"
+        );
+        chat.node.start("sess-next", None);
+        assert_eq!(
+            chat.node.read("sess-next", "apps/c/store/rows").unwrap(),
+            b"1"
+        );
+        assert_eq!(chat.node.read("sess-next", "apps/c/data/rows"), None);
+    }
+
+    #[tokio::test]
+    async fn a_press_saved_before_a_rename_stays_the_newest() {
+        let mut chat = Chat::new();
+        chat.write_app("c", "data");
+        chat.write("apps/c/data/rows", b"1");
+        let page = chat.turn_and_publish("c").await;
+        // The agent copies the folder, and a press changes the old one after that.
+        chat.write_app("c", "store");
+        chat.write("apps/c/store/rows", b"1");
+        chat.turn();
+        chat.write("apps/c/data/rows", b"pressed");
+        let durable = CheckpointOutcome::Durable { version: 2 };
+        assert_eq!(chat.press(&page).await, Some(durable));
+        chat.publish("c").await.unwrap();
+        assert_eq!(chat.node.newest(&page), one_file("rows", b"pressed"));
+        assert_eq!(chat.node.row(&page).unwrap().folder, "apps/c/store");
+        // A stop has nothing newer than the press, and the next start brings it to the new folder.
+        chat.node.end(SESSION, Disposition::Stopped);
+        assert_eq!(chat.node.newest(&page), one_file("rows", b"pressed"));
+        chat.node.start("sess-next", None);
+        let rows = chat.node.read("sess-next", "apps/c/store/rows");
+        assert_eq!(rows.unwrap(), b"pressed");
+    }
+
+    #[tokio::test]
+    async fn a_renamed_but_empty_data_folder_is_refused() {
+        let (mut chat, page) = renamed("store").await;
+        std::fs::remove_dir_all(chat.node.tree(SESSION).join("apps/c/store")).unwrap();
+        chat.turn();
+        let refused = chat.publish("c").await.unwrap_err();
+        assert!(
+            refused.starts_with("manifest_invalid: /dataFolder"),
+            "{refused}"
+        );
+        assert_eq!(chat.node.row(&page).unwrap().folder, "apps/c/data");
+        assert_eq!(chat.node.newest(&page), one_file("rows", b"1"));
+    }
+
+    #[tokio::test]
+    async fn the_snapshot_is_checked_from_the_turns_data_copy() {
+        let mut chat = Chat::new();
+        chat.write_app("c", "data");
+        chat.write("apps/c/data/snapshot.json", GOOD);
+        chat.turn_and_publish("c").await;
+        // The turn's own copy has a bad one, the live folder a good one again.
+        chat.write("apps/c/data/snapshot.json", b"not json");
+        chat.turn();
+        chat.write("apps/c/data/snapshot.json", GOOD);
+        let refused = chat.publish("c").await.unwrap_err();
+        assert!(refused.contains("snapshot"), "{refused}");
+        // And the other way round.
+        chat.turn();
+        chat.write("apps/c/data/snapshot.json", b"not json");
+        chat.publish("c").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_copy_has_its_own_empty_history() {
+        let mut chat = Chat::new();
+        chat.write_app("c", "data");
+        chat.write("apps/c/data/rows", b"private");
+        let page = chat.turn_and_publish("c").await;
+        let layout = chat.node.wm.layout().clone();
+        let version = chat.node.store.apps_in_space(SPACE).unwrap().remove(0);
+        let template = page_row(&chat.node, &page);
+        let copy = publish_copy(
+            &chat.node.store,
+            &layout,
+            &CopyRequest {
+                template: &template,
+                manifest_hash: &version.manifest_hash,
+                owner: "bob",
+                space_id: "bob--ws",
+            },
+        )
+        .unwrap();
+        let own = chat.node.row(&copy.page_id).unwrap();
+        assert_eq!(
+            (own.space_id.as_str(), own.owner_user_id.as_str()),
+            ("bob--ws", "bob")
+        );
+        assert_eq!(own.folder, "apps/c/data");
+        assert_eq!(chat.node.newest(&copy.page_id), []);
+        assert_eq!(chat.node.versions(&copy.page_id).len(), 1);
+        assert_eq!(chat.node.newest(&page), one_file("rows", b"private"));
+    }
+
+    #[tokio::test]
+    async fn the_picture_comes_from_the_newest_version() {
+        let mut chat = Chat::new();
+        chat.write_app("c", "data");
+        chat.write("apps/c/data/snapshot.json", GOOD);
+        let page = chat.turn_and_publish("c").await;
+        let picture = || {
+            let store = &chat.node.store;
+            let row = page_row(&chat.node, &page);
+            data_set_snapshot(store, chat.node.wm.layout(), &row).unwrap()
+        };
+        let count = |n: i64| {
+            Ok(Some(
+                json!({"count": n, "headline": format!("Count is {n}")}),
+            ))
+        };
+        assert_eq!(picture(), count(1));
+        // A version is there as soon as a press is saved, before any session ends.
+        let two = br#"{"count":2,"headline":"Count is 2"}"#;
+        chat.write("apps/c/data/snapshot.json", two);
+        chat.press(&page).await;
+        assert_eq!(picture(), count(2));
+        // Going on with a bad one shows none, and the caller falls back to the last good one.
+        let bad = data_files(&[("snapshot.json", b"[1]")]);
+        add_version(chat.node.wm.layout(), &page, &bad);
+        assert_eq!(picture(), Ok(None));
     }
 }
 

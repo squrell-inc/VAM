@@ -207,7 +207,7 @@ fn read_file(
 /// Writes an upload, unless its path belongs to an app's data (DS-R255). The register is read
 /// under the lock that a move takes before it changes HEAD, so no upload is taken and lost
 /// (DS-R207).
-fn put_file(
+pub(crate) fn put_file(
     store: &SqliteWorkflowStore,
     layout: &Drive9Layout,
     workspace_id: &str,
@@ -382,4 +382,82 @@ async fn put_workspace_file(
     .map_err(|e| OrchestratorError::Core(format!("put workspace file json: {e}")))?;
 
     Ok(json_http_response(StatusCode::OK, json))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data_sets::test_node::Node;
+    use crate::data_sets::tests::SPACE;
+
+    fn paths(node: &Node, max: usize) -> (Vec<String>, bool) {
+        let listing = list_files(&node.store, &node.layout, SPACE, max).unwrap();
+        let paths = listing.files.into_iter().map(|f| f.path).collect();
+        (paths, listing.truncated)
+    }
+
+    #[test]
+    fn data_files_come_from_the_history() {
+        let (node, page) = Node::with_bills(&[("a.txt", b"one"), (".vam/x", b"hidden")]);
+        node.add_version(
+            &page,
+            &crate::data_sets::tests::files(&[("a.txt", b"three"), ("sub/b.txt", b"new")]),
+        );
+        let data = "workspace/apps/bills/data";
+        let all = [
+            format!("{data}/a.txt"),
+            format!("{data}/sub/b.txt"),
+            "workspace/apps/bills/page.json".to_string(),
+            "workspace/notes.md".to_string(),
+        ];
+        assert_eq!(paths(&node, 100), (all.to_vec(), false));
+        assert_eq!(paths(&node, 2), (all[..2].to_vec(), true));
+        let listing = list_files(&node.store, &node.layout, SPACE, 100).unwrap();
+        assert_eq!(
+            (listing.files[0].size_bytes, listing.files[0].mode),
+            (5, 0o100_644)
+        );
+        let read = |path: &str| read_file(&node.store, &node.layout, SPACE, path);
+        assert_eq!(read("workspace/apps/bills/data/a.txt").unwrap(), b"three");
+        assert_eq!(read("workspace/notes.md").unwrap(), b"notes");
+        let missing = read("workspace/apps/bills/data/nope.txt").unwrap_err();
+        assert_eq!(missing.status, StatusCode::NOT_FOUND);
+
+        // Unreadable data is never "not found", and the other files still come.
+        node.damage(&page);
+        for path in [
+            "workspace/apps/bills/data/a.txt",
+            "workspace/apps/bills/data/nope.txt",
+        ] {
+            let refused = read(path).unwrap_err();
+            assert_eq!(refused.status, StatusCode::SERVICE_UNAVAILABLE, "{path}");
+            assert!(refused.message.contains("apps/bills/data"));
+            assert!(!refused.message.contains(".txt"), "{}", refused.message);
+        }
+        assert_eq!(paths(&node, 100), (all[2..].to_vec(), false));
+        assert_eq!(read("workspace/notes.md").unwrap(), b"notes");
+    }
+
+    #[test]
+    fn an_upload_into_a_data_folder_is_refused() {
+        let (node, page) = Node::with_bills(&[("a.txt", b"one")]);
+        let head = node.head_hash();
+        let put = |path: &str| put_file(&node.store, &node.layout, SPACE, path, b"mine");
+        for path in [
+            "workspace/apps/bills/data",
+            "workspace/apps/bills/data/a.txt",
+            "workspace/apps/bills/data/new/b.txt",
+        ] {
+            let refused = put(path).unwrap_err();
+            assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{path}");
+            assert!(refused.message.contains("data folder of an app"));
+        }
+        assert_eq!(node.head_hash(), head, "nothing changed");
+        assert_eq!(node.newest(&page), [("a.txt".into(), b"one".to_vec())]);
+
+        put("workspace/apps/bills/data2.txt").unwrap();
+        put("workspace/apps/bills/logo.svg").unwrap();
+        assert_ne!(node.head_hash(), head);
+        assert!(node.head().contains(&"apps/bills/data2.txt".to_string()));
+    }
 }

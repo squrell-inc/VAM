@@ -744,7 +744,7 @@ pub fn plan_end(
         };
         timing.resolve_ms = resolving.elapsed().as_millis();
         base_round = resolved.as_ref().map(|(_, round)| *round);
-        overlay = stop_data_overlay(store, wm, session_id, &run_id, base_round);
+        overlay = stop_data_overlay(wm, session_id, base_round);
         (
             vam_storage::EndBase::TurnCommit(resolved.map(|(hash, _)| hash)),
             "turn_commit",
@@ -854,6 +854,12 @@ fn save_app_data(
                 reason = reason.as_str(),
                 "the app data of an ending session was not looked at"
             );
+            emit_run_event(
+                store,
+                run_id,
+                TYPE_WORKSPACE_APP_DATA_CHECKPOINT_FAILED,
+                &crate::app_data::end_failed_payload(&[]).to_string(),
+            );
             let unknown = HeldSet {
                 id: String::new(),
                 folder: String::new(),
@@ -880,7 +886,7 @@ fn save_app_data(
             );
         }
     }
-    for (set, reason) in &saves.not_saved {
+    for (set, reason) in saves.not_saved.iter().filter(|(set, _)| !set.id.is_empty()) {
         emit_run_event(
             store,
             run_id,
@@ -927,24 +933,17 @@ fn emit_run_event(store: &SqliteWorkflowStore, run_id: &str, event_type: &str, p
 /// is the same as an unreadable checkpoint (DF-R19): the base's copy is used, the end-phase
 /// failure event is written, and the end goes on.
 fn stop_data_overlay(
-    store: &SqliteWorkflowStore,
     wm: &WorkspaceManager,
     session_id: &str,
-    run_id: &str,
     base_round: Option<u32>,
 ) -> Option<(vam_storage::DataOverlay, u64)> {
     let state = match old_state(wm, session_id) {
         Ok(state) => state?,
         Err(e) => {
+            // [`save_app_data`] writes the event.
             tracing::error!(
                 session = session_id,
                 "app-data.json is unreadable at the end; the base's data folders are used: {e}"
-            );
-            emit_run_event(
-                store,
-                run_id,
-                TYPE_WORKSPACE_APP_DATA_CHECKPOINT_FAILED,
-                &crate::app_data::end_failed_payload(&[]).to_string(),
             );
             return None;
         }
@@ -2026,6 +2025,7 @@ mod tests {
                 },
                 disposition: Disposition::Live,
                 reclaim: true,
+                data_not_saved: false,
             },
         );
         assert_eq!(
@@ -2069,6 +2069,7 @@ mod tests {
                 prepared,
                 disposition: Disposition::Live,
                 reclaim: true,
+                data_not_saved: false,
             }),
             false,
         );
@@ -2108,6 +2109,7 @@ mod tests {
                 prepared,
                 disposition: Disposition::Stopped,
                 reclaim: true,
+                data_not_saved: false,
             }),
             false,
         );
@@ -2153,6 +2155,7 @@ mod tests {
                 prepared,
                 disposition: Disposition::Live,
                 reclaim: true,
+                data_not_saved: false,
             }),
             false,
         );
@@ -3012,7 +3015,9 @@ mod app_data_end_tests {
     fn a_stop_abandons_a_checkpoint_read_still_in_flight() {
         let r = rig();
         session(&r, 1);
-        r.store.app_data.mark_handler_ran("s1");
+        r.store
+            .app_data
+            .mark_handler_ran("s1", crate::app_data::test_press("page"));
         let ticket = r.store.app_data.begin("s1").expect("a read begins");
         let (plan, summary) =
             plan_end(&r.store, &r.wm, "s1", "ws", Disposition::Stopped, true).expect("plan");
@@ -3021,7 +3026,9 @@ mod app_data_end_tests {
             "the late read may not move the pointer"
         );
         assert_eq!(r.store.app_data.late_reads("s1"), 1);
-        r.store.app_data.mark_handler_ran("s1");
+        r.store
+            .app_data
+            .mark_handler_ran("s1", crate::app_data::test_press("page"));
         assert!(
             r.store.app_data.begin("s1").is_none(),
             "no new checkpoint after the stop read the pointer"
@@ -3132,7 +3139,9 @@ mod app_data_end_tests {
             .expect("state")
             .checkpoint
             .expect("checkpoint");
-        r.store.app_data.mark_handler_ran("s1");
+        r.store
+            .app_data
+            .mark_handler_ran("s1", crate::app_data::test_press("page"));
         let ticket = r.store.app_data.begin("s1").expect("ticket");
         assert!(plan_dead_app_session(&r.store, &r.wm, "s1", "ws").is_some());
         assert!(
@@ -3749,5 +3758,361 @@ mod ext4_stop_tests {
         let _ = child.wait();
         // Gone (reaped): immediately true.
         assert!(wait_for_vmm_exit(pid, Some(start), Duration::from_secs(5)).await);
+    }
+}
+
+/// Ends of sessions that hold app data with a history (the spec's table of ends, DS-R229 to R238).
+#[cfg(test)]
+mod data_set_end_tests {
+    use super::*;
+    use crate::data_sets::test_node::{Node, QUOTA};
+    use crate::data_sets::tests::SPACE;
+    use crate::data_sets::{Reason, State};
+
+    const S: &str = "sess-end";
+    const RUN: &str = "urn:vam:run:local.vam.dev/acme/run-end";
+    const A: &str = "apps/bills/data/a";
+
+    fn running(data: &[(&str, &[u8])]) -> (Node, String) {
+        let (node, page) = Node::with_bills(data);
+        node.start(S, Some(RUN));
+        (node, page)
+    }
+
+    fn a(bytes: &[u8]) -> Vec<(String, Vec<u8>)> {
+        vec![("a".to_string(), bytes.to_vec())]
+    }
+
+    fn causes(node: &Node, page: &str) -> Vec<Cause> {
+        node.versions(page)
+            .into_iter()
+            .map(|(_, cause)| cause)
+            .collect()
+    }
+
+    #[test]
+    fn a_run_that_ends_by_itself_saves_the_agents_edit() {
+        let (node, page) = running(&[("a", b"one")]);
+        node.write(S, A, b"by the agent");
+        node.write(S, "notes.md", b"new notes");
+        let (_, done) = node.end(S, Disposition::Live);
+        assert!(matches!(done, SettleOutcome::Committed(_)), "{done:?}");
+        assert_eq!(node.newest(&page), a(b"by the agent"));
+        let newest = node.history(&page).newest().unwrap().facts;
+        assert_eq!((newest.cause, newest.who.as_str()), (Cause::AgentEdit, RUN));
+        assert_eq!(node.head(), ["apps/bills/page.json", "notes.md"]);
+        assert!(!node.wm.layout().session_dir(S).exists());
+    }
+
+    #[test]
+    fn the_version_is_saved_before_head_moves() {
+        let (node, page) = running(&[("a", b"one")]);
+        node.write(S, A, b"two");
+        node.write(S, "notes.md", b"new notes");
+        let head = node.head_hash();
+        // Cut here: the plan is made, HEAD is not moved.
+        plan_end(&node.store, &node.wm, S, SPACE, Disposition::Live, true).unwrap();
+        assert_eq!(node.newest(&page), a(b"two"));
+        assert_eq!(node.head_hash(), head);
+        // The end done again finds the version and moves HEAD.
+        let (_, done) = node.end(S, Disposition::Live);
+        assert!(matches!(done, SettleOutcome::Committed(_)), "{done:?}");
+        assert_ne!(node.head_hash(), head);
+        assert_eq!(node.versions(&page).len(), 2);
+    }
+
+    #[test]
+    fn an_end_done_twice_adds_one_version() {
+        for how in [Disposition::Live, Disposition::Stopped] {
+            let (node, page) = running(&[("a", b"one")]);
+            node.write(S, A, b"two");
+            node.turn(S, RUN, 1);
+            for _ in 0..3 {
+                plan_end(&node.store, &node.wm, S, SPACE, how, true).unwrap();
+            }
+            node.end(S, how);
+            assert_eq!(node.versions(&page).len(), 2, "{how:?}");
+            assert_eq!(node.newest(&page), a(b"two"));
+        }
+    }
+
+    /// Presses are saved after turn commit 1, and more is written after them.
+    async fn stopped() -> (Node, String, PreparedSummary) {
+        let (node, page) = running(&[("a", b"one")]);
+        node.write(S, "notes.md", b"of turn 1");
+        node.turn(S, RUN, 1);
+        for bytes in [b"press 1", b"press 2"] {
+            node.write(S, A, bytes);
+            assert!(node.press(S, Some(RUN), &page, "call").await.accepted);
+        }
+        node.write(S, A, b"half written by the agent");
+        node.write(S, "apps/bills/data/late", b"late");
+        node.write(S, "notes.md", b"after turn 1");
+        node.write(S, "draft.md", b"draft");
+        let (summary, done) = node.end(S, Disposition::Stopped);
+        assert!(matches!(done, SettleOutcome::Committed(_)), "{done:?}");
+        (node, page, summary)
+    }
+
+    #[tokio::test]
+    async fn a_stop_keeps_saved_presses_and_rolls_back_the_rest() {
+        let (node, page, summary) = stopped().await;
+        assert_eq!(node.newest(&page), a(b"press 2"));
+        assert_eq!(
+            causes(&node, &page),
+            [Cause::Press, Cause::Press, Cause::MovedIn]
+        );
+        assert_eq!(node.head(), ["apps/bills/page.json", "notes.md"]);
+        let kept = node.events(RUN, TYPE_WORKSPACE_APP_DATA_KEPT);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0]["dir"], "workspace/apps/bills/data");
+        assert_eq!(
+            kept[0]["checkpointAt"],
+            summary.kept_data[0].checkpoint_at_ms
+        );
+        // The next start brings the presses back.
+        node.start("sess-next", None);
+        assert_eq!(node.read("sess-next", A).unwrap(), b"press 2");
+        assert_eq!(node.read("sess-next", "notes.md").unwrap(), b"of turn 1");
+    }
+
+    #[tokio::test]
+    async fn data_files_are_in_neither_list() {
+        let (node, _, summary) = stopped().await;
+        let dropped = summary.dropped.entries.iter();
+        let mut dropped: Vec<&str> = dropped.map(|e| e.path.as_str()).collect();
+        dropped.sort_unstable();
+        assert_eq!(dropped, ["workspace/draft.md", "workspace/notes.md"]);
+        assert_eq!(summary.kept_data.len(), 1);
+        let kept = node
+            .wm
+            .layout()
+            .kept_session_dir(S)
+            .join("rolled-back/workspace");
+        assert!(kept.join("draft.md").exists());
+        assert!(!kept.join("apps").exists());
+    }
+
+    /// A turn commit newer than the last press wins, and brings the agent's own edit.
+    #[tokio::test]
+    async fn a_stop_after_a_newer_turn_commit_keeps_the_turns_edit() {
+        let (node, page) = running(&[("a", b"one")]);
+        node.turn(S, RUN, 1);
+        node.write(S, A, b"press");
+        assert!(node.press(S, Some(RUN), &page, "call").await.accepted);
+        node.write(S, A, b"of turn 2");
+        node.turn(S, RUN, 2);
+        node.write(S, A, b"after turn 2");
+        node.end(S, Disposition::Stopped);
+        assert_eq!(node.newest(&page), a(b"of turn 2"));
+        assert_eq!(
+            causes(&node, &page),
+            [Cause::AgentEdit, Cause::Press, Cause::MovedIn]
+        );
+        assert!(node.events(RUN, TYPE_WORKSPACE_APP_DATA_KEPT).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_dead_guests_live_folder_is_never_a_version() {
+        // With a run: the newest complete turn commit counts.
+        let (node, page) = running(&[("a", b"one")]);
+        node.write(S, A, b"of turn 1");
+        node.turn(S, RUN, 1);
+        node.write(S, A, b"torn");
+        node.store.session_ends.mark_guest_gone(S);
+        node.end(S, Disposition::Live);
+        assert_eq!(node.newest(&page), a(b"of turn 1"));
+
+        // An app's session: only what was saved counts.
+        for pressed in [true, false] {
+            let (node, page) = Node::with_bills(&[("a", b"one")]);
+            node.start(S, None);
+            if pressed {
+                node.write(S, A, b"pressed");
+                assert!(node.press(S, None, &page, "call").await.accepted);
+            }
+            node.write(S, A, b"torn");
+            crate::manager::settle_and_report(&node.store, &node.wm, S, SPACE, true);
+            let want: &[u8] = if pressed { b"pressed" } else { b"one" };
+            assert_eq!(node.newest(&page), a(want));
+        }
+    }
+
+    #[test]
+    fn ending_a_parked_run_twice_adds_nothing() {
+        let (node, page) = running(&[("a", b"one")]);
+        node.write(S, A, b"of turn 1");
+        node.turn(S, RUN, 1);
+        node.write(S, A, b"after turn 1");
+        // Parked: the machine's own files are saved, and the tree stays.
+        let live = Disposition::Live;
+        settle_workspace(&node.store, &node.wm, S, SPACE, live);
+        assert_eq!(node.newest(&page), a(b"after turn 1"));
+        // Settled again, now as a stop with turn commit 1 as its base.
+        node.end(S, Disposition::Stopped);
+        assert_eq!(node.newest(&page), a(b"after turn 1"));
+        assert_eq!(node.versions(&page).len(), 2);
+    }
+
+    /// Turn rounds count per run: round 2 of the second run is newer than round 7 of the first.
+    #[tokio::test]
+    async fn a_follow_up_run_on_the_same_machine_keeps_its_own_edits() {
+        const SECOND: &str = "urn:vam:run:local.vam.dev/acme/run-second";
+        let (node, page) = running(&[("a", b"one")]);
+        node.turn(S, RUN, 7);
+        node.write(S, A, b"press in the first run");
+        assert!(node.press(S, Some(RUN), &page, "call").await.accepted);
+        assert_eq!(node.held_set(S, &page).last_save, Some(Node::at(RUN, 7)));
+        // The next run goes on with the same machine.
+        let unbind = "UPDATE runs SET session_id = 'before' WHERE run_id = ?1";
+        let conn = node.store.connection.lock().unwrap();
+        conn.execute(unbind, [RUN]).unwrap();
+        drop(conn);
+        node.add_run(S, SECOND);
+        node.write(S, A, b"by the second run");
+        node.turn(S, SECOND, 2);
+        node.end(S, Disposition::Stopped);
+        assert_eq!(node.newest(&page), a(b"by the second run"));
+    }
+
+    #[test]
+    fn a_failed_save_at_the_end_keeps_the_session_files() {
+        let (node, page) = running(&[("a", b"one")]);
+        node.write(S, A, b"not saved");
+        node.write(S, "notes.md", b"new notes");
+        // Another session saved meanwhile, so this one's files have no place in the history.
+        node.add_version(&page, &crate::data_sets::tests::files(&[("a", b"newer")]));
+        let (_, done) = node.end(S, Disposition::Live);
+        assert!(matches!(done, SettleOutcome::Committed(_)), "{done:?}");
+        assert_eq!(node.newest(&page), a(b"newer"));
+        let row = node.row(&page).unwrap();
+        assert_eq!(
+            (row.state, row.state_reason.as_deref()),
+            (State::NotSaved, Some("version_moved"))
+        );
+        // The other files are in HEAD, and the session's files stay whole.
+        assert_eq!(node.head(), ["apps/bills/page.json", "notes.md"]);
+        let kept = node.wm.layout().kept_session_dir(S);
+        let file = kept.join("materialized/workspace").join(A);
+        assert_eq!(std::fs::read(file).unwrap(), b"not saved");
+        let failed = node.events(RUN, TYPE_WORKSPACE_APP_DATA_CHECKPOINT_FAILED);
+        assert_eq!(failed.len(), 1);
+        assert_eq!(failed[0]["phase"], "end");
+        assert_eq!(failed[0]["reason"], "version_moved");
+    }
+
+    #[test]
+    fn a_removed_folder_comes_back() {
+        for link in [false, true] {
+            let (node, page) = running(&[("a", b"one")]);
+            let folder = node.tree(S).join("apps/bills/data");
+            std::fs::remove_dir_all(&folder).unwrap();
+            if link {
+                std::os::unix::fs::symlink("/etc", &folder).unwrap();
+            }
+            node.end(S, Disposition::Live);
+            assert_eq!(node.versions(&page).len(), 1);
+            let row = node.row(&page).unwrap();
+            assert_eq!(
+                (row.state, row.state_reason.as_deref()),
+                (State::NotSaved, Some("folder_missing"))
+            );
+            assert_eq!(node.head(), ["apps/bills/page.json", "notes.md"]);
+            // Nothing of the app's data is in the session's files, so they need not stay.
+            assert!(!node.wm.layout().session_dir(S).exists());
+            assert!(!node.wm.layout().kept_session_dir(S).exists());
+            node.start("sess-next", None);
+            assert_eq!(node.read("sess-next", A).unwrap(), b"one");
+        }
+    }
+
+    #[tokio::test]
+    async fn nothing_written_over_unreadable_data_is_kept() {
+        let (node, page) = Node::with_bills(&[("a", b"one")]);
+        node.damage(&page);
+        node.start(S, Some(RUN));
+        let folder = node.tree(S).join("apps/bills/data");
+        let names = std::fs::read_dir(&folder).unwrap();
+        let names: Vec<_> = names.map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names, [crate::data_sets::starting::NOTE_FILE]);
+        let told = node.events(RUN, crate::events::TYPE_WORKSPACE_APP_DATA_UNREADABLE);
+        assert_eq!(told.len(), 1);
+        assert_eq!(told[0]["reason"], "damaged");
+
+        node.write(S, A, b"a new database");
+        node.press(S, Some(RUN), &page, "call").await;
+        assert!(!node.outcome(S).unwrap().durable());
+        node.end(S, Disposition::Live);
+        assert_eq!(
+            std::fs::read(node.history_path(&page)).unwrap(),
+            b"not a history"
+        );
+        assert_eq!(node.row(&page).unwrap().state, State::Unreadable);
+        assert_eq!(node.head(), ["apps/bills/page.json", "notes.md"]);
+        let failed = node.events(RUN, TYPE_WORKSPACE_APP_DATA_CHECKPOINT_FAILED);
+        assert!(
+            failed.is_empty(),
+            "it was reported at the start: {failed:?}"
+        );
+    }
+
+    /// A session of an older VAM has data folders and no versions. It ends as it did then, and the
+    /// next start moves what it left in HEAD (DS-R257).
+    #[test]
+    fn an_old_session_ends_by_the_old_rules_then_moves() {
+        use vam_storage::app_data_state::{write_app_data_state, AppDataCheckpoint, AppDataState};
+        let node = Node::new();
+        let page = node.publish("bills", Some("data"));
+        node.set_head(&crate::data_sets::tests::files(&[(A, b"one")]));
+        node.add_session(S, Some(RUN));
+        let profile = vam_storage::StorageProfile::new("t".into(), QUOTA);
+        node.wm
+            .materialize(S, SPACE, &profile, None, None, None)
+            .unwrap();
+        let folder = "workspace/apps/bills/data".to_string();
+        let mut old = AppDataState {
+            dirs: vec![folder.clone()],
+            checkpoint: None,
+        };
+        node.turn(S, RUN, 1);
+        node.write(S, A, b"pressed");
+        let limits = crate::data_sets::moving::NO_LIMITS;
+        let saved = node
+            .wm
+            .checkpoint_data(S, SPACE, &[folder], &limits)
+            .unwrap();
+        old.checkpoint = Some(AppDataCheckpoint {
+            manifest_hash: saved.manifest_hash,
+            taken_at_ms: 1,
+            turn_round: 1,
+        });
+        write_app_data_state(node.wm.layout(), S, &old).unwrap();
+        node.write(S, A, b"after the press");
+        node.end(S, Disposition::Stopped);
+        assert_eq!(node.head(), [A], "in HEAD, as an older VAM leaves it");
+        assert_eq!(node.row(&page), None);
+
+        node.start("sess-next", None);
+        assert_eq!(node.newest(&page), a(b"pressed"));
+        assert_eq!(node.read("sess-next", A).unwrap(), b"pressed");
+        assert!(node.head().is_empty());
+    }
+
+    #[test]
+    fn a_reason_in_the_way_of_the_end_is_not_a_missing_folder() {
+        let set = HeldSet {
+            id: "page".into(),
+            folder: "f".into(),
+            version: Some(1),
+            last_save: None,
+            saving: None,
+        };
+        let saves = |reason| EndSaves {
+            not_saved: vec![(set.clone(), reason)],
+            kept: Vec::new(),
+        };
+        assert!(saves(Reason::DiskFull).files_must_stay());
+        assert!(!saves(Reason::FolderMissing).files_must_stay());
+        assert!(!EndSaves::default().files_must_stay());
     }
 }

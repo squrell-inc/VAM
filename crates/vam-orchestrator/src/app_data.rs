@@ -831,14 +831,21 @@ fn save_all(
     }
 }
 
+/// A press on `page_id` by alice.
+#[cfg(test)]
+pub(crate) fn test_press(page_id: &str) -> Press {
+    Press {
+        page_id: page_id.to_string(),
+        caller: "alice".to_string(),
+        call_id: "call-1".to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
-    use vam_storage::app_data_state::read_app_data_state;
-    use vam_storage::{
-        CacheManager, ChunkStore, Drive9Config, E2fsImageIo, ManifestManager, StorageProfile,
-    };
+    use vam_storage::{CacheManager, ChunkStore, Drive9Config, E2fsImageIo, ManifestManager};
 
     use super::*;
 
@@ -903,12 +910,13 @@ mod tests {
         }
 
         fn start(&self) -> Vec<Refused> {
-            start_app_data(&self.wm, WS, SESSION).expect("start")
+            refused_folders(&self.wm, WS).expect("start")
         }
 
         fn dirs(&self) -> Vec<String> {
-            read_app_data_state(self.wm.layout(), SESSION)
-                .expect("state")
+            let head = self.wm.head_manifest(WS).expect("read").expect("head");
+            head_data_dirs(&head, |f| read_capped(&self.wm, f))
+                .expect("dirs")
                 .dirs
         }
     }
@@ -1003,12 +1011,6 @@ mod tests {
                 "workspace/root-data",
             ]
         );
-        assert_eq!(
-            read_app_data_state(r.wm.layout(), SESSION)
-                .unwrap()
-                .checkpoint,
-            None
-        );
     }
 
     #[test]
@@ -1098,50 +1100,6 @@ mod tests {
         assert!(r.dirs().is_empty());
     }
 
-    #[test]
-    fn app_data_json_is_written_at_start_even_with_no_data_folders() {
-        let r = rig();
-        // No HEAD at all.
-        assert!(r.start().is_empty());
-        let path = vam_storage::app_data_state::app_data_path(r.wm.layout(), SESSION);
-        assert_eq!(
-            serde_json::from_slice::<serde_json::Value>(&std::fs::read(path).unwrap()).unwrap(),
-            serde_json::json!({"dirs": [], "checkpoint": null})
-        );
-    }
-
-    #[test]
-    fn app_data_set_is_fixed_after_start_until_the_next_session() {
-        let r = rig();
-        r.head(&[("workspace/notes/page.json", FILE, page("data"))]);
-        r.start();
-        assert_eq!(r.dirs(), ["workspace/notes/data"]);
-        // The page is edited and committed during the session: the file is not touched.
-        r.head(&[("workspace/notes/page.json", FILE, page("other"))]);
-        assert_eq!(r.dirs(), ["workspace/notes/data"]);
-        // The next session reads HEAD again.
-        start_app_data(&r.wm, WS, "sess-next").unwrap();
-        let next = read_app_data_state(r.wm.layout(), "sess-next").unwrap();
-        assert_eq!(next.dirs, ["workspace/notes/other"]);
-    }
-
-    #[test]
-    fn app_data_start_after_materialize_reads_head() {
-        let r = rig();
-        r.head(&[("workspace/notes/page.json", FILE, page("data/"))]);
-        r.wm.materialize(
-            SESSION,
-            WS,
-            &StorageProfile::new("t".into(), 8 * 1024 * 1024),
-            None,
-            None,
-            None,
-        )
-        .expect("materialize");
-        r.start();
-        assert_eq!(r.dirs(), ["workspace/notes/data"]);
-    }
-
     fn store_with_run() -> SqliteWorkflowStore {
         let store = SqliteWorkflowStore::in_memory().expect("store");
         store
@@ -1213,9 +1171,7 @@ mod checkpoint_tests {
     const S: &str = "sess-gate";
 
     fn durable() -> CheckpointOutcome {
-        CheckpointOutcome::Durable {
-            manifest_hash: "m".into(),
-        }
+        CheckpointOutcome::Durable { version: 2 }
     }
 
     #[test]
@@ -1223,7 +1179,7 @@ mod checkpoint_tests {
         let gate = AppDataGate::default();
         assert!(gate.begin(S).is_none());
         assert!(!gate.handler_ran(S));
-        gate.mark_handler_ran(S);
+        gate.mark_handler_ran(S, test_press("page"));
         assert!(gate.handler_ran(S));
         // Another session's mark is not this one's.
         assert!(gate.begin("other").is_none());
@@ -1236,7 +1192,7 @@ mod checkpoint_tests {
     #[test]
     fn the_end_abandons_a_read_in_flight_and_closes_the_gate() {
         let gate = AppDataGate::default();
-        gate.mark_handler_ran("s");
+        gate.mark_handler_ran("s", test_press("page"));
         let ticket = gate.begin("s").expect("begins");
         assert!(
             gate.seal("s", Duration::from_millis(10)),
@@ -1244,7 +1200,7 @@ mod checkpoint_tests {
         );
         assert!(!gate.claim_write("s", ticket), "its late result is dropped");
         assert_eq!(gate.late_reads("s"), 1);
-        gate.mark_handler_ran("s");
+        gate.mark_handler_ran("s", test_press("page"));
         assert!(
             gate.begin("s").is_none(),
             "no call begins after the end read the pointer"
@@ -1256,14 +1212,14 @@ mod checkpoint_tests {
     #[test]
     fn the_end_waits_for_a_pointer_write_that_has_begun() {
         let gate = Arc::new(AppDataGate::default());
-        gate.mark_handler_ran("s");
+        gate.mark_handler_ran("s", test_press("page"));
         let ticket = gate.begin("s").expect("begins");
         assert!(gate.claim_write("s", ticket));
         let writer = {
             let gate = gate.clone();
             std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_millis(80));
-                gate.write_done("s", ticket);
+                gate.next_write("s", ticket);
             })
         };
         let started = std::time::Instant::now();
@@ -1281,20 +1237,20 @@ mod checkpoint_tests {
     #[test]
     fn a_new_handler_run_drops_the_previous_outcome() {
         let gate = AppDataGate::default();
-        gate.mark_handler_ran(S);
+        gate.mark_handler_ran(S, test_press("page"));
         let ticket = gate.begin(S).unwrap();
         gate.finish(S, ticket, durable());
         assert_eq!(gate.outcome(S), Some(durable()));
-        gate.mark_handler_ran(S);
+        gate.mark_handler_ran(S, test_press("page"));
         assert_eq!(gate.outcome(S), None);
         assert!(durable().durable());
-        assert!(!CheckpointOutcome::NotDurable(NotDurable::Timeout).durable());
+        assert!(!CheckpointOutcome::NotDurable(NotDurable::Failed(Reason::Timeout)).durable());
     }
 
     #[test]
     fn an_abandoned_call_can_never_claim_the_pointer() {
         let gate = AppDataGate::default();
-        gate.mark_handler_ran(S);
+        gate.mark_handler_ran(S, test_press("page"));
         let ticket = gate.begin(S).unwrap();
         assert!(gate.abandon(S, ticket), "still reading: abandoned");
         assert!(!gate.claim_write(S, ticket), "its late read is refused");
@@ -1304,7 +1260,7 @@ mod checkpoint_tests {
     #[test]
     fn a_call_that_claimed_the_write_cannot_be_abandoned() {
         let gate = AppDataGate::default();
-        gate.mark_handler_ran(S);
+        gate.mark_handler_ran(S, test_press("page"));
         let ticket = gate.begin(S).unwrap();
         assert!(gate.claim_write(S, ticket));
         assert!(
@@ -1318,10 +1274,10 @@ mod checkpoint_tests {
     #[test]
     fn an_older_call_cannot_claim_after_a_newer_one_began() {
         let gate = AppDataGate::default();
-        gate.mark_handler_ran(S);
+        gate.mark_handler_ran(S, test_press("page"));
         let old = gate.begin(S).unwrap();
         assert!(gate.abandon(S, old));
-        gate.mark_handler_ran(S);
+        gate.mark_handler_ran(S, test_press("page"));
         let new = gate.begin(S).unwrap();
         assert_ne!(old, new);
         assert!(!gate.claim_write(S, old), "the old generation is dead");
@@ -1331,18 +1287,24 @@ mod checkpoint_tests {
     #[test]
     fn forgetting_a_session_drops_its_mark() {
         let gate = AppDataGate::default();
-        gate.mark_handler_ran(S);
+        gate.mark_handler_ran(S, test_press("page"));
         gate.forget(S);
         assert!(gate.begin(S).is_none());
     }
 
     #[test]
     fn the_failed_event_payload_names_the_reason_and_the_dirs() {
-        let payload = checkpoint_failed_payload(NotDurable::OverBytes, &["workspace/a/d".into()]);
-        assert_eq!(
-            payload,
-            serde_json::json!({"reason": "over_bytes", "dirs": ["workspace/a/d"]})
-        );
+        let set = HeldSet {
+            id: "page".into(),
+            folder: "a/d".into(),
+            version: Some(3),
+            last_save: None,
+            saving: None,
+        };
+        let want = serde_json::json!({
+            "reason": "over_bytes", "dirs": ["workspace/a/d"], "pageId": "page", "version": 3,
+        });
+        assert_eq!(checkpoint_failed_payload(Reason::OverBytes, &set), want);
     }
 
     #[test]
@@ -1350,5 +1312,170 @@ mod checkpoint_tests {
         assert_eq!(DEFAULT_MAX_BYTES, 256 * 1024 * 1024);
         assert_eq!(DEFAULT_MAX_ENTRIES, 10_000);
         assert_eq!(CHECKPOINT_TIMEOUT, Duration::from_secs(5));
+    }
+}
+
+/// Saves after presses, on a node with real histories (DS-R220 to R223).
+#[cfg(test)]
+mod press_tests {
+    use vam_storage::{Cause, DataLimits};
+
+    use super::*;
+    use crate::data_sets::test_node::Node;
+    use crate::data_sets::State;
+
+    const S: &str = "sess-press";
+    const RUN: &str = "urn:vam:run:local.vam.dev/acme/run-press";
+
+    /// Three apps, each with a file `a` in version 1, in a running session of a run.
+    fn three_apps() -> (Node, [String; 3]) {
+        let node = Node::new();
+        let pages = ["a", "b", "c"].map(|name| node.publish(name, Some("data")));
+        let one: &[u8] = b"one";
+        node.set_head(&crate::data_sets::tests::files(&[
+            ("apps/a/data/a", one),
+            ("apps/b/data/a", one),
+            ("apps/c/data/a", one),
+        ]));
+        node.start(S, Some(RUN));
+        (node, pages)
+    }
+
+    fn failures(node: &Node) -> Vec<(String, String)> {
+        let events = node.events(RUN, TYPE_WORKSPACE_APP_DATA_CHECKPOINT_FAILED);
+        let text = |v: &serde_json::Value| v.as_str().unwrap().to_string();
+        events
+            .iter()
+            .map(|e| (text(&e["pageId"]), text(&e["reason"])))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_press_adds_one_version_with_caller_press_and_app_version() {
+        let (node, page) = Node::with_bills(&[("a", b"one")]);
+        node.publish("bills", Some("data"));
+        node.start(S, Some(RUN));
+        node.write(S, "apps/bills/data/a", b"two");
+        assert!(node.press(S, Some(RUN), &page, "press-7").await.accepted);
+        let versions = node.history(&page).versions().unwrap();
+        assert_eq!(versions.len(), 2);
+        let facts = &versions[0].facts;
+        assert_eq!(facts.cause, Cause::Press);
+        assert_eq!(facts.who, "alice");
+        assert_eq!(facts.press.as_deref(), Some("press-7"));
+        assert_eq!(facts.app_version.as_deref(), Some("2"));
+        assert_eq!(node.newest(&page), [("a".to_string(), b"two".to_vec())]);
+
+        // A press that changed nothing adds none, and its data is safe all the same.
+        assert!(node.press(S, Some(RUN), &page, "press-8").await.accepted);
+        assert_eq!(node.versions(&page).len(), 2);
+        let durable = CheckpointOutcome::Durable { version: 2 };
+        assert_eq!(node.outcome(S), Some(durable));
+    }
+
+    #[tokio::test]
+    async fn two_changed_apps_get_a_version_each() {
+        let (node, [a, b, c]) = three_apps();
+        node.write(S, "apps/a/data/a", b"two");
+        node.write(S, "apps/b/data/b", b"new");
+        assert!(node.press(S, Some(RUN), &b, "press-1").await.accepted);
+        for (page, count) in [(&a, 2), (&b, 2), (&c, 1)] {
+            let versions = node.history(page).versions().unwrap();
+            assert_eq!(versions.len(), count);
+            if count == 2 {
+                assert_eq!(versions[0].facts.press.as_deref(), Some("press-1"));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn one_damaged_history_does_not_stop_the_other() {
+        let (node, [a, b, _]) = three_apps();
+        node.damage(&a);
+        node.write(S, "apps/a/data/a", b"two");
+        node.write(S, "apps/b/data/a", b"two");
+        let reply = node.press(S, Some(RUN), &b, "press-1").await;
+        assert!(!reply.accepted, "one of the apps is not saved");
+        // The pressed app is what the answer to the press is about.
+        assert!(node.outcome(S).unwrap().durable());
+        assert_eq!(node.versions(&b).len(), 2);
+        assert_eq!(node.row(&b).unwrap().state, State::Safe);
+        assert_eq!(node.row(&a).unwrap().state, State::Unreadable);
+        assert_eq!(failures(&node), [(a, "damaged".to_string())]);
+    }
+
+    /// The limits are the node's, so this test and the next one take turns.
+    static LIMITS_TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    struct Limited;
+    impl Limited {
+        fn to(max_bytes: u64, max_entries: u64) -> Self {
+            install_limits(DataLimits {
+                max_bytes,
+                max_entries,
+            });
+            Self
+        }
+    }
+    impl Drop for Limited {
+        fn drop(&mut self) {
+            install_limits(DataLimits {
+                max_bytes: DEFAULT_MAX_BYTES,
+                max_entries: DEFAULT_MAX_ENTRIES,
+            });
+        }
+    }
+
+    #[tokio::test]
+    async fn the_limits_cover_all_folders_together() {
+        let _turn = LIMITS_TURN.lock().await;
+        let (node, [a, b, c]) = three_apps();
+        // 400 KiB each: two fit into 1,000 KiB, three do not.
+        let big = vec![7; 400 * 1024];
+        for app in ["a", "b", "c"] {
+            node.write(S, &format!("apps/{app}/data/a"), &big);
+        }
+        let _limited = Limited::to(1000 * 1024, DEFAULT_MAX_ENTRIES);
+        let reply = node.press(S, Some(RUN), &c, "press-1").await;
+        assert_eq!(reply.error.unwrap().code, 8);
+        // The pressed app goes first.
+        assert!(node.outcome(S).unwrap().durable());
+        assert_eq!(node.versions(&c).len(), 2);
+        assert_eq!(node.versions(&a).len(), 2);
+        assert_eq!(node.versions(&b).len(), 1);
+        assert_eq!(failures(&node), [(b.clone(), "over_bytes".to_string())]);
+        assert_eq!(node.row(&b).unwrap().state, State::NotSaved);
+    }
+
+    /// A slow save of the pressed app is given up at the limit and adds nothing later, also when
+    /// it has read everything by then.
+    #[tokio::test]
+    async fn a_read_given_up_at_the_limit_never_becomes_a_version() {
+        let (node, page) = Node::with_bills(&[("a", b"one")]);
+        node.start(S, Some(RUN));
+        node.write(S, "apps/bills/data/a", b"two");
+        *node.store.app_data.time_limit.lock().unwrap() = Some(Duration::from_millis(150));
+        // The history file is in use, as when a disk is slow: the save waits for it.
+        let path = node.history_path(&page);
+        let busy = rusqlite::Connection::open(&path).unwrap();
+        busy.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let reply = node.press(S, Some(RUN), &page, "press-1").await;
+        assert_eq!(reply.error.unwrap().code, 4);
+        assert_eq!(failures(&node), [(page.clone(), "timeout".to_string())]);
+        busy.execute_batch("ROLLBACK").unwrap();
+        drop(busy);
+        for _ in 0..500 {
+            if node.store.app_data.late_reads(S) > 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(node.store.app_data.late_reads(S), 1);
+        assert_eq!(node.versions(&page).len(), 1);
+        // The next press saves it (DS-R226).
+        *node.store.app_data.time_limit.lock().unwrap() = None;
+        assert!(node.press(S, Some(RUN), &page, "press-2").await.accepted);
+        assert_eq!(node.newest(&page), [("a".to_string(), b"two".to_vec())]);
+        assert_eq!(node.row(&page).unwrap().state, State::Safe);
     }
 }

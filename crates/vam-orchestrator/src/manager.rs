@@ -4548,6 +4548,12 @@ mod tests {
             0,
         )
         .unwrap();
+        crate::suspend::record_app_data(
+            &store,
+            "run-y",
+            &vam_storage::app_data_state::HeldData::default(),
+        )
+        .unwrap();
         assert!(crate::suspend::mark_suspended(&store, "run-y", 1).unwrap());
         assert!(crate::suspend::mark_resuming(&store, "run-y").unwrap());
         let row = crate::suspend::get(&store, "run-y").unwrap().expect("row");
@@ -4581,6 +4587,123 @@ mod tests {
         assert!(!mem_dir.exists(), "no decrypted file is left");
         assert!(!sealed.exists(), "the sealed snapshot file is removed");
         assert!(!snapshot.exists(), "the snapshot folder is removed");
+    }
+
+    #[test]
+    fn a_woken_session_holds_the_versions_of_its_own_disk() {
+        use crate::data_sets::test_node::Node;
+        let (node, page) = Node::with_bills(&[("a.txt", b"one")]);
+        node.start("s-old", Some("run-1"));
+        node.write("s-old", "apps/bills/data/a.txt", b"two");
+        node.turn("s-old", "run-1", 1);
+        assert!(app_data_may_sleep(
+            &node.store,
+            &node.wm,
+            "run-1",
+            "s-old",
+            crate::data_sets::tests::SPACE
+        ));
+        let slept = node.held("s-old");
+        assert_eq!(
+            slept.get(&page).unwrap().last_save,
+            Some(Node::at("run-1", 1))
+        );
+        node.close("s-old");
+        node.wm
+            .release_lock(crate::data_sets::tests::SPACE, "s-old")
+            .unwrap();
+        node.start("s-new", Some("run-2"));
+        let fresh = node.held("s-new");
+        assert_ne!(fresh, slept);
+
+        let root = node.root.path().join("drive9");
+        crate::suspend::begin_write(
+            &node.store,
+            &root,
+            &crate::suspend::NewSnapshot {
+                run_id: "run-1",
+                between_runs: None,
+                golden_key: "k",
+                workspace_head: "",
+                vm_size: "2x512",
+                expires_at: i64::MAX,
+            },
+            0,
+        )
+        .unwrap();
+        crate::suspend::record_app_data(&node.store, "run-1", &slept).unwrap();
+        let files = node.root.path().join("resume");
+        std::fs::create_dir_all(&files).unwrap();
+        let boot = SuspendedBoot {
+            run_id: "run-1".to_string(),
+            receipt_run: "run-2".to_string(),
+            prepared: crate::suspend::Prepared {
+                row: crate::suspend::get(&node.store, "run-1").unwrap().unwrap(),
+                memory: files.join("vm_mem.bin"),
+                state: files.join("vm_state.bin"),
+                disk: files.join("disk.ext4"),
+                age_secs: 1,
+            },
+            mem_dir: files.join("mem"),
+            rootfs: files.join("rootfs.ext4"),
+            store: node.lab.store.clone(),
+            drive9_root: root,
+            settled: std::sync::atomic::AtomicBool::new(false),
+            session_id: "s-new".to_string(),
+            fresh_app_data: Default::default(),
+        };
+        let image = files.join("session.ext4");
+        std::fs::write(&image, b"fresh").unwrap();
+
+        // No kept disk: the session keeps its own image and what that image holds.
+        assert!(boot.place_disk(&image).is_err());
+        assert_eq!(node.held("s-new"), fresh);
+
+        std::fs::write(&boot.prepared.disk, b"kept").unwrap();
+        let aside = boot.place_disk(&image).unwrap().unwrap();
+        assert_eq!(node.held("s-new"), slept);
+
+        // A machine that does not wake after all gives the image and its versions back.
+        abandon_suspended_boot(
+            &node.store,
+            &boot,
+            Some(Some(aside.as_path())),
+            &image,
+            &crate::suspend::Refusal::LoadFailed,
+        );
+        assert_eq!(std::fs::read(&image).unwrap(), b"fresh");
+        assert_eq!(node.held("s-new"), fresh);
+    }
+
+    #[test]
+    fn a_data_only_change_is_saved_and_does_not_block_the_sleep() {
+        use crate::data_sets::{test_node::Node, tests::SPACE};
+        let (node, page) = Node::with_bills(&[("a.txt", b"one")]);
+        node.start("s-1", Some("run-1"));
+        let same_files = || {
+            let live = node.wm.live_files_hash("s-1", SPACE).unwrap();
+            live == committed_files_hash(&node.store, &node.wm, "run-1", "s-1", SPACE).unwrap()
+        };
+        let may_sleep = || app_data_may_sleep(&node.store, &node.wm, "run-1", "s-1", SPACE);
+        node.turn("s-1", "run-1", 1);
+        assert!(same_files() && may_sleep());
+        assert_eq!(node.versions(&page).len(), 1, "nothing to save");
+
+        // The agent changed only app data, and its turn has it.
+        node.write("s-1", "apps/bills/data/a.txt", b"two");
+        node.turn("s-1", "run-1", 2);
+        assert!(same_files() && may_sleep());
+        assert_eq!(node.newest(&page), [("a.txt".into(), b"two".to_vec())]);
+        assert_eq!(node.versions(&page).len(), 2);
+        assert_eq!(node.held_set("s-1", &page).version, Some(2));
+
+        // A change after the last turn may not be written out yet: no sleep, and no version.
+        node.write("s-1", "apps/bills/data/a.txt", b"three");
+        assert!(same_files(), "the data folder is left out of both");
+        assert!(!may_sleep());
+        assert_eq!(node.versions(&page).len(), 2);
+        node.write("s-1", "notes.md", b"changed");
+        assert!(!same_files(), "an ordinary file still counts");
     }
 
     #[test]

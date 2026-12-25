@@ -203,6 +203,12 @@ impl TurnData {
         })
     }
 
+    /// Whether a path, as manifests name it, is in a data folder.
+    pub fn holds(&self, path: &str) -> bool {
+        let inside = |folder: &str| path.strip_prefix(folder)?.strip_prefix('/');
+        self.folders.iter().any(|(_, f)| inside(f).is_some())
+    }
+
     /// A file of a data folder, `path` as manifests name it. `Err` with its size when it is over
     /// `max_bytes`.
     pub fn read(&self, path: &str, max_bytes: u64) -> Result<Option<Vec<u8>>, u64> {

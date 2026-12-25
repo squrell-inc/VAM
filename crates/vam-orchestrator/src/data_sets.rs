@@ -21,7 +21,11 @@ pub mod sleeping;
 pub mod starting;
 
 #[cfg(test)]
-mod tests;
+mod session_tests;
+#[cfg(test)]
+pub(crate) mod test_node;
+#[cfg(test)]
+pub(crate) mod tests;
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};

@@ -5923,6 +5923,12 @@ mod cold_resume_binding_tests {
             0,
         )
         .unwrap();
+        crate::suspend::record_app_data(
+            &store,
+            run_id,
+            &vam_storage::app_data_state::HeldData::default(),
+        )
+        .unwrap();
         assert!(crate::suspend::mark_suspended(&store, run_id, 1).unwrap());
         store
             .set_session_image(

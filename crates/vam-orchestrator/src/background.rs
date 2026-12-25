@@ -4576,4 +4576,166 @@ mod tests {
             Some("EXPIRED")
         );
     }
+    // ---- App data (DS-R250 to R252) -------------------------------------------------------------
+
+    /// A main Space whose app `bills` has one file of data, moved into its history.
+    fn space_with_an_app(
+        store: &SqliteWorkflowStore,
+        layout: &vam_storage::Drive9Layout,
+        space: &str,
+    ) -> String {
+        let page_json = crate::data_sets::tests::page_json(Some("data"));
+        write_in(layout, space, "workspace/apps/bills/page.json", &page_json);
+        write_in(layout, space, "workspace/apps/bills/data/a.txt", "one");
+        let page =
+            crate::data_sets::tests::publish_app(store, layout, space, "bills", Some("data"));
+        crate::data_sets::moving::Mover::new(store, layout)
+            .move_space(space)
+            .unwrap();
+        page
+    }
+
+    fn data_paths(layout: &vam_storage::Drive9Layout, space: &str) -> Vec<String> {
+        let files = head_files(layout, space).into_keys();
+        files.filter(|p| p.contains("/data")).collect()
+    }
+
+    fn versions(layout: &vam_storage::Drive9Layout, page: &str) -> usize {
+        let wait = crate::data_sets::HISTORY_WAIT;
+        let history = crate::data_sets::histories(layout).open(page, wait);
+        history.unwrap().versions().unwrap().len()
+    }
+
+    #[test]
+    fn a_copy_has_todays_data_and_no_data_set() {
+        let (store, space) = world();
+        let dir = tempfile::tempdir().unwrap();
+        let (layout, _, _) = layout_with_files(dir.path(), &space);
+        let page = space_with_an_app(&store, &layout, &space);
+        let today = crate::data_sets::tests::files(&[("a.txt", b"two"), ("b/c.txt", b"new")]);
+        crate::data_sets::tests::add_version(&layout, &page, &today);
+        assert!(data_paths(&layout, &space).is_empty(), "the data has moved");
+
+        let job = start_job(&store, &layout, "call-1", None);
+        let copy = head_files(&layout, &job.copy_space_id);
+        let data = "workspace/apps/bills/data";
+        assert_eq!(
+            copy[&format!("{data}/a.txt")],
+            chunk_of(&layout, "two"),
+            "the newest version"
+        );
+        assert_eq!(copy[&format!("{data}/b/c.txt")], chunk_of(&layout, "new"));
+        assert!(copy.contains_key("workspace/notes.txt"));
+
+        // No data set, and none after a start either: the copy's files are only a copy.
+        let moved = crate::data_sets::moving::Mover::new(&store, &layout)
+            .move_space(&job.copy_space_id)
+            .unwrap();
+        assert!(moved.apps.is_empty());
+        assert!(store
+            .data_sets_in_space(&job.copy_space_id)
+            .unwrap()
+            .is_empty());
+        assert_eq!(data_paths(&layout, &job.copy_space_id).len(), 2);
+        assert_eq!(versions(&layout, &page), 2);
+
+        // Unreadable data gives the copy the note and nothing else.
+        std::fs::write(layout.data_set_path(&page), b"not a history").unwrap();
+        let job = start_job(&store, &layout, "call-2", None);
+        let note = format!("{data}/{}", crate::data_sets::starting::NOTE_FILE);
+        assert_eq!(data_paths(&layout, &job.copy_space_id), [note]);
+    }
+
+    /// A job whose agent wrote a report, changed the copy's test data and made the app use
+    /// another folder.
+    fn job_that_touched_the_data(
+        store: &SqliteWorkflowStore,
+        layout: &vam_storage::Drive9Layout,
+    ) -> JobRow {
+        let job = start_job(store, layout, "call-1", None);
+        let renamed = crate::data_sets::tests::page_json(Some("data2"));
+        for (path, body) in [
+            ("workspace/report.txt", "the report"),
+            ("workspace/apps/bills/page.json", renamed.as_str()),
+            ("workspace/apps/bills/data/a.txt", "test"),
+            ("workspace/apps/bills/data/junk.txt", "test"),
+            ("workspace/apps/bills/data2/a.txt", "test"),
+        ] {
+            write_in(layout, &job.copy_space_id, path, body);
+        }
+        reach_review(store, layout, &job, "Wrote the report.")
+    }
+
+    #[test]
+    fn test_data_is_not_in_the_review() {
+        let (store, space) = world();
+        let dir = tempfile::tempdir().unwrap();
+        let (layout, _, _) = layout_with_files(dir.path(), &space);
+        space_with_an_app(&store, &layout, &space);
+        let job = job_that_touched_the_data(&store, &layout);
+        assert_eq!(job.state, STATE_REVIEW);
+        let listed: serde_json::Value =
+            serde_json::from_str(job.changed_files.as_deref().unwrap()).unwrap();
+        let mut paths: Vec<&str> = listed["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["path"].as_str().unwrap())
+            .collect();
+        paths.sort_unstable();
+        assert_eq!(
+            paths,
+            ["workspace/apps/bills/page.json", "workspace/report.txt"]
+        );
+        assert_eq!(listed["total"], 2);
+        assert_eq!(review::total_of(job.conflicts.as_deref()), 0);
+    }
+
+    #[test]
+    fn apply_never_brings_test_data() {
+        let (store, space) = world();
+        let dir = tempfile::tempdir().unwrap();
+        let (layout, _, _) = layout_with_files(dir.path(), &space);
+        let page = space_with_an_app(&store, &layout, &space);
+        let job = job_that_touched_the_data(&store, &layout);
+        // A press in the main Space while the job waits for its review: no conflict.
+        let pressed = crate::data_sets::tests::files(&[("a.txt", b"pressed")]);
+        crate::data_sets::tests::add_version(&layout, &page, &pressed);
+        approve_review(&store, &layout, &job);
+        assert_eq!(
+            apply::apply_one(&store, &layout, &job.job_id),
+            apply::Outcome::Applied(2)
+        );
+        let main = head_files(&layout, &space);
+        assert!(main.contains_key("workspace/report.txt"));
+        assert!(data_paths(&layout, &space).is_empty());
+        let wait = crate::data_sets::HISTORY_WAIT;
+        let mut history = crate::data_sets::histories(&layout)
+            .open(&page, wait)
+            .unwrap();
+        let newest = history.newest().unwrap().number;
+        assert_eq!(newest, 2, "the press, and nothing from the copy");
+        let kept = history.read_file(newest, "a.txt", 100).unwrap();
+        assert_eq!(kept.as_deref(), Some(b"pressed".as_slice()));
+    }
+
+    #[test]
+    fn sending_back_keeps_the_copys_data() {
+        let (store, space) = world();
+        let dir = tempfile::tempdir().unwrap();
+        let (layout, _, _) = layout_with_files(dir.path(), &space);
+        let page = space_with_an_app(&store, &layout, &space);
+        let job = job_that_touched_the_data(&store, &layout);
+        let pressed = crate::data_sets::tests::files(&[("a.txt", b"pressed")]);
+        crate::data_sets::tests::add_version(&layout, &page, &pressed);
+        let sent = ask_review(&store, &layout, &job, ASK);
+        changes::move_rebuilt_head(&store, &layout, &sent).unwrap();
+        let copy = head_files(&layout, &job.copy_space_id);
+        for path in ["data/a.txt", "data/junk.txt", "data2/a.txt"] {
+            let path = format!("workspace/apps/bills/{path}");
+            assert_eq!(copy[&path], chunk_of(&layout, "test"), "{path}");
+        }
+        assert!(copy.contains_key("workspace/report.txt"));
+        assert_eq!(versions(&layout, &page), 2);
+    }
 }

@@ -255,7 +255,7 @@ mod tests {
             std::thread::spawn(move || {
                 put_workspace_file_checked(&layout, "ws", "workspace/b.txt", b"b", |path| {
                     asked.send(path.to_string()).unwrap();
-                    Ok::<(), Drive9Error>(())
+                    Ok::<Vec<String>, Drive9Error>(Vec::new())
                 })
             })
         };

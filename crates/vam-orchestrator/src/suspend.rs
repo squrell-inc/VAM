@@ -2158,6 +2158,7 @@ fn decrypt_file(
 mod tests {
     use super::*;
     use std::os::unix::fs::MetadataExt;
+    use vam_storage::app_data_state::HeldData;
 
     const MARKER: &[u8] = b"PLAINTEXT-MARKER-0123456789-abcdefghij";
 
@@ -2273,6 +2274,7 @@ mod tests {
         let one = begin("run-a");
         fs::write(one.join(DISK_FILE), [0u8; 100]).unwrap();
         assert!(record_head(&store, "run-a", "head-2").unwrap());
+        record_app_data(&store, "run-a", &HeldData::default()).unwrap();
         assert!(mark_suspended(&store, "run-a", dir_bytes(&one).unwrap()).unwrap());
         assert_eq!(total_bytes(&store).unwrap(), 100);
         assert_eq!(
@@ -2521,6 +2523,7 @@ mod tests {
         fs::write(dir.join(STATE_FILE), b"diff-state").unwrap();
         fs::write(dir.join(DISK_FILE), b"diff-disk").unwrap();
         let bytes = seal_snapshot(master, run, &dir, true).unwrap();
+        record_app_data(store, run, &HeldData::default()).unwrap();
         assert!(mark_suspended(store, run, bytes).unwrap());
     }
 
@@ -2528,8 +2531,79 @@ mod tests {
         ResumeChecks {
             golden_key: "golden-1",
             workspace_head: "head-1",
+            workspace_id: "ws-1",
             now: 200,
         }
+    }
+
+    /// A machine put to sleep holding `held` of a node's workspace.
+    fn asleep(node: &crate::data_sets::test_node::Node, run: &str, held: &HeldData) {
+        let (store, root) = (&node.store, node.root.path().join("drive9"));
+        let dir = begin_write(store, &root, &snapshot(run, 10_000), 100).unwrap();
+        for file in [MEMORY_FILE, STATE_FILE, DISK_FILE] {
+            fs::write(dir.join(file), MARKER).unwrap();
+        }
+        let bytes = seal_snapshot(&[9; 32], run, &dir, false).unwrap();
+        record_app_data(store, run, held).unwrap();
+        assert!(mark_suspended(store, run, bytes).unwrap());
+    }
+
+    fn wake(
+        node: &crate::data_sets::test_node::Node,
+        run: &str,
+    ) -> Result<Option<Prepared>, Refusal> {
+        let checks = ResumeChecks {
+            workspace_id: crate::data_sets::tests::SPACE,
+            ..checks()
+        };
+        let out = node.root.path().join(format!("resume-{run}"));
+        let root = node.root.path().join("drive9");
+        prepare_resume(&node.store, &[9; 32], &root, run, checks, &out)
+    }
+
+    #[test]
+    fn a_machine_with_older_data_is_not_woken() {
+        let (node, page) = crate::data_sets::test_node::Node::with_bills(&[("a.txt", b"one")]);
+        node.start("s-1", Some("run-1"));
+        let held = node.held("s-1");
+        for run in ["same", "older"] {
+            asleep(&node, run, &held);
+        }
+        assert!(matches!(wake(&node, "same"), Ok(Some(_))));
+
+        node.add_version(
+            &page,
+            &crate::data_sets::tests::files(&[("a.txt", b"pressed")]),
+        );
+        assert_eq!(wake(&node, "older").unwrap_err(), Refusal::AppDataMoved);
+
+        // The same for an app that came after the machine slept, and for unreadable data.
+        let held = {
+            let mut held = held;
+            held.sets[0].version = Some(2);
+            held
+        };
+        for run in ["fits", "new-app", "damaged"] {
+            asleep(&node, run, &held);
+        }
+        assert!(matches!(wake(&node, "fits"), Ok(Some(_))));
+        node.publish("notes", Some("data"));
+        node.move_all();
+        assert_eq!(wake(&node, "new-app").unwrap_err(), Refusal::AppDataMoved);
+        node.damage(&page);
+        assert_eq!(wake(&node, "damaged").unwrap_err(), Refusal::AppDataMoved);
+    }
+
+    #[test]
+    fn a_record_without_versions_is_not_woken() {
+        let (node, _) = crate::data_sets::test_node::Node::with_bills(&[("a.txt", b"one")]);
+        node.start("s-1", Some("run-1"));
+        asleep(&node, "old", &node.held("s-1"));
+        let conn = node.store.connection.lock().unwrap();
+        conn.execute("UPDATE run_suspend SET app_data = NULL", [])
+            .unwrap();
+        drop(conn);
+        assert_eq!(wake(&node, "old").unwrap_err(), Refusal::AppDataMoved);
     }
 
     /// SU-R29: a diff resume builds the memory as the golden file with the diff's data written at
@@ -2601,6 +2675,7 @@ mod tests {
         fs::write(dir.join(STATE_FILE), b"s").unwrap();
         fs::write(dir.join(DISK_FILE), b"d").unwrap();
         let bytes = seal_snapshot(&master, "run-whole", &dir, false).unwrap();
+        record_app_data(&store, "run-whole", &HeldData::default()).unwrap();
         assert!(mark_suspended(&store, "run-whole", bytes).unwrap());
         let resume = root.path().join("resume-whole");
         let prepared = prepare_resume(&store, &master, root.path(), "run-whole", checks(), &resume)
@@ -2975,6 +3050,7 @@ mod tests {
             fs::write(dir.join(MEMORY_ENC_FILE), b"x").unwrap();
         }
         for run in ["old", "clamped", "fresh"] {
+            record_app_data(&store, run, &HeldData::default()).unwrap();
             mark_suspended(&store, run, 1).unwrap();
         }
 
@@ -3003,8 +3079,10 @@ mod tests {
         fs::write(resuming.join(MEMORY_ENC_FILE), b"x").unwrap();
         let kept = begin_write(&store, root.path(), &snapshot("kept", 9999), 1).unwrap();
         fs::write(kept.join(MEMORY_ENC_FILE), b"x").unwrap();
+        record_app_data(&store, "resuming", &HeldData::default()).unwrap();
         mark_suspended(&store, "resuming", 1).unwrap();
         mark_resuming(&store, "resuming").unwrap();
+        record_app_data(&store, "kept", &HeldData::default()).unwrap();
         mark_suspended(&store, "kept", 1).unwrap();
         let orphan = suspend_root(root.path()).join("orphan");
         fs::create_dir(&orphan).unwrap();
@@ -3043,6 +3121,7 @@ mod tests {
         assert!(real.join(MEMORY_ENC_FILE).exists(), "the snapshot stays");
 
         let own = begin_write(&empty, root.path(), &snapshot("own", 100), 1).unwrap();
+        record_app_data(&empty, "own", &HeldData::default()).unwrap();
         mark_suspended(&empty, "own", 1).unwrap();
         assert_eq!(sweep_degraded(&empty, root.path(), 101).unwrap(), 1);
         assert!(!own.exists(), "its own expired snapshot goes");
@@ -3104,6 +3183,7 @@ mod tests {
         let dir = begin_write(store, root, &snapshot(run_id, 9999), 1).unwrap();
         fs::write(dir.join(MEMORY_ENC_FILE), b"x").unwrap();
         fs::write(dir.join(DISK_FILE), b"d").unwrap();
+        record_app_data(store, run_id, &HeldData::default()).unwrap();
         mark_suspended(store, run_id, 2).unwrap();
         dir
     }
@@ -3259,6 +3339,7 @@ mod tests {
         .unwrap();
         fs::write(dir.join(MEMORY_ENC_FILE), b"xxxx").unwrap();
         fs::write(dir.join(DISK_FILE), b"d").unwrap();
+        record_app_data(store, run_id, &HeldData::default()).unwrap();
         mark_suspended(store, run_id, 5).unwrap();
         dir
     }

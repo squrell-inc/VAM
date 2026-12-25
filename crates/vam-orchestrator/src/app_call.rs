@@ -31,7 +31,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Map, Value};
 use vam_spec::v1::{RunAppHandlerRequest, RunAppHandlerResponse};
-use vam_storage::app_data_state::{read_session_data, SessionData};
+use vam_storage::app_data_state::{read_session_data, HeldSet, SessionData};
 
 use crate::api::rate_limit::PerUserLimiter;
 use crate::app_manifest::{self, AppManifest};
@@ -499,7 +499,8 @@ async fn admit(job: &CallJob, ctx: &CallContext) -> Reply {
             return refuse(&job.store, &ctx.call_id, app_busy(message));
         }
     };
-    if let Err(reply) = data_before_a_start(&job.store, ctx).await {
+    let layout = crate::manager::drive9_layout();
+    if let Err(reply) = data_before_a_start(&job.store, &layout, ctx).await {
         return refuse(&job.store, &ctx.call_id, reply);
     }
     let target = match ensure_session(job, ctx).await {
@@ -508,7 +509,7 @@ async fn admit(job: &CallJob, ctx: &CallContext) -> Reply {
             return finish_capacity(&job.store, ctx, None, false, reply);
         }
     };
-    if let Err(reply) = data_in_the_session(&job.store, ctx, &target).await {
+    if let Err(reply) = data_in_the_session(&job.store, &layout, ctx, &target).await {
         return refuse(&job.store, &ctx.call_id, reply);
     }
     forward(job, ctx, &target).await
@@ -538,6 +539,7 @@ fn data_folder(ctx: &CallContext) -> Option<String> {
 /// Refuses a press on unreadable data before a machine is started for it.
 async fn data_before_a_start(
     store: &Arc<SqliteWorkflowStore>,
+    layout: &vam_storage::Drive9Layout,
     ctx: &CallContext,
 ) -> Result<(), Reply> {
     if data_folder(ctx).is_none() {
@@ -546,7 +548,7 @@ async fn data_before_a_start(
     let set = store
         .data_set_of_page(&ctx.page.page_id)
         .map_err(|_| storage_unavailable())?;
-    let layout = crate::manager::drive9_layout();
+    let layout = layout.clone();
     let block = tokio::task::spawn_blocking(move || {
         crate::data_sets::pressing::before_a_start(&layout, set.as_ref())
     });
@@ -560,14 +562,15 @@ async fn data_before_a_start(
 /// Refuses a press whose app's data is not in the machine, or could not be kept.
 async fn data_in_the_session(
     store: &Arc<SqliteWorkflowStore>,
+    layout: &vam_storage::Drive9Layout,
     ctx: &CallContext,
     target: &Target,
 ) -> Result<(), Reply> {
     let folder = data_folder(ctx);
-    let (store, session_id) = (store.clone(), target.session_id.clone());
+    let (store, layout) = (store.clone(), layout.clone());
+    let session_id = target.session_id.clone();
     let (space_id, page_id) = (ctx.space_id.clone(), ctx.page.page_id.clone());
     let block = tokio::task::spawn_blocking(move || {
-        let layout = crate::manager::drive9_layout();
         let session = read_session_data(&layout, &session_id)
             .map_err(|_| OrchestratorError::StorageUnavailable)?;
         crate::data_sets::pressing::into_a_session(
@@ -1052,10 +1055,22 @@ fn write_failed_event_without_a_run(
         return;
     };
     let layout = crate::manager::drive9_layout();
-    if let Ok(SessionData::Held(held)) = read_session_data(&layout, &target.session_id) {
-        if let Some(set) = held.get(&ctx.page.page_id) {
-            crate::app_data::emit_checkpoint_failed(store, &version.run_id, reason, set);
-        }
+    let held = match read_session_data(&layout, &target.session_id) {
+        Ok(SessionData::Held(held)) => held.get(&ctx.page.page_id).cloned(),
+        _ => None,
+    };
+    let from_register = || {
+        let set = store.data_set_of_page(&ctx.page.page_id).ok().flatten()?;
+        Some(HeldSet {
+            id: set.id,
+            folder: set.folder,
+            version: None,
+            last_save: None,
+            saving: None,
+        })
+    };
+    if let Some(set) = held.or_else(from_register) {
+        crate::app_data::emit_checkpoint_failed(store, &version.run_id, reason, &set);
     }
 }
 
@@ -1523,6 +1538,7 @@ mod tests {
     // ---- the checkpoint after a call (DF-R13, DF-R14) -------------------------------------
 
     use crate::app_data::{CheckpointOutcome, NotDurable};
+    use crate::data_sets::Reason;
 
     fn target() -> Target {
         Target {
@@ -1543,7 +1559,9 @@ mod tests {
         store: &SqliteWorkflowStore,
         outcome: Option<CheckpointOutcome>,
     ) -> bool {
-        store.app_data.mark_handler_ran("sess-app-1");
+        store
+            .app_data
+            .mark_handler_ran("sess-app-1", crate::app_data::test_press("page"));
         if let Some(outcome) = outcome {
             let ticket = store.app_data.begin("sess-app-1").expect("ticket");
             store.app_data.finish("sess-app-1", ticket, outcome);
@@ -1556,20 +1574,12 @@ mod tests {
     #[tokio::test]
     async fn the_reply_is_durable_only_when_vamds_own_record_says_the_checkpoint_succeeded() {
         let store = SqliteWorkflowStore::in_memory().unwrap();
-        assert!(
-            durable_after(
-                &store,
-                Some(CheckpointOutcome::Durable {
-                    manifest_hash: "m".into()
-                })
-            )
-            .await
-        );
+        assert!(durable_after(&store, Some(CheckpointOutcome::Durable { version: 2 })).await);
         for outcome in [
-            NotDurable::OverEntries,
-            NotDurable::OverBytes,
-            NotDurable::Timeout,
-            NotDurable::ReadFailed,
+            NotDurable::Failed(Reason::OverEntries),
+            NotDurable::Failed(Reason::OverBytes),
+            NotDurable::Failed(Reason::Timeout),
+            NotDurable::Failed(Reason::ReadFailed),
             NotDurable::Unavailable,
         ] {
             assert!(
@@ -1594,15 +1604,7 @@ mod tests {
     #[tokio::test]
     async fn a_call_the_guest_never_checkpointed_is_not_durable_and_never_reads_the_previous_one() {
         let store = SqliteWorkflowStore::in_memory().unwrap();
-        assert!(
-            durable_after(
-                &store,
-                Some(CheckpointOutcome::Durable {
-                    manifest_hash: "m".into()
-                })
-            )
-            .await
-        );
+        assert!(durable_after(&store, Some(CheckpointOutcome::Durable { version: 2 })).await);
         // The next call marks a handler run, and the guest says nothing: no record.
         assert!(!durable_after(&store, None).await);
     }
@@ -1633,13 +1635,30 @@ mod tests {
             })
             .unwrap();
         c.page.page_id = published.page_id;
+        store
+            .add_data_set(
+                &crate::data_sets::AppPage {
+                    page_id: c.page.page_id.clone(),
+                    owner_user_id: "u".into(),
+                    space_id: "sp_1".into(),
+                    path: "apps/counter/page.json".into(),
+                    version: 1,
+                    manifest_hash: "mh".into(),
+                },
+                "apps/counter/data",
+                crate::data_sets::State::Safe,
+                None,
+            )
+            .unwrap();
         c.page.current_version = published.version;
-        store.app_data.mark_handler_ran("sess-app-1");
+        store
+            .app_data
+            .mark_handler_ran("sess-app-1", crate::app_data::test_press("page"));
         let ticket = store.app_data.begin("sess-app-1").unwrap();
         store.app_data.finish(
             "sess-app-1",
             ticket,
-            CheckpointOutcome::NotDurable(NotDurable::OverEntries),
+            CheckpointOutcome::NotDurable(NotDurable::Failed(Reason::OverEntries)),
         );
         let durable = after_successful_call(&store, &c, &target(), &ok())
             .await
@@ -1652,5 +1671,158 @@ mod tests {
             .collect();
         assert_eq!(failed.len(), 1);
         assert!(failed[0].payload.contains("over_entries"));
+    }
+
+    // ---- data that can't be used (DS-R213, R221, R228, R257) ----
+
+    use crate::data_sets::test_node::Node;
+    use crate::data_sets::tests::{files, SPACE};
+
+    const S: &str = "sess-app-1";
+
+    /// A call of the app at `apps/<name>/page.json` on this node.
+    fn call_of(page_id: &str, name: &str, data_folder: Option<&str>) -> CallContext {
+        let mut ctx = ctx();
+        ctx.page.page_id = page_id.to_string();
+        ctx.page.path = format!("apps/{name}/page.json");
+        ctx.page.space_id = SPACE.to_string();
+        ctx.space_id = SPACE.to_string();
+        ctx.manifest.data_folder = data_folder.map(str::to_string);
+        ctx
+    }
+
+    async fn before(node: &Node, ctx: &CallContext) -> Result<(), Reply> {
+        data_before_a_start(&node.store, node.wm.layout(), ctx).await
+    }
+
+    async fn inside(node: &Node, ctx: &CallContext) -> Result<(), Reply> {
+        data_in_the_session(&node.store, node.wm.layout(), ctx, &target()).await
+    }
+
+    fn refused(reply: Result<(), Reply>) -> (u16, String, String) {
+        let reply = reply.expect_err("refused");
+        let text = |key: &str| reply.body[key].as_str().unwrap_or_default().to_string();
+        (reply.http_status, text("errorCode"), text("reason"))
+    }
+
+    fn unavailable(reason: &str) -> (u16, String, String) {
+        (503, "app_data_unavailable".into(), reason.into())
+    }
+
+    #[tokio::test]
+    async fn a_press_on_unreadable_data_is_refused_and_runs_nothing() {
+        let (node, page) = Node::with_bills(&[("a", b"one")]);
+        let plain = node.publish("plain", None);
+        let call = call_of(&page, "bills", Some("data"));
+        before(&node, &call).await.unwrap();
+        node.damage(&page);
+        node.start(S, None);
+        // In the machine that was started, and before another one is.
+        assert_eq!(
+            refused(inside(&node, &call).await),
+            unavailable("unreadable")
+        );
+        assert_eq!(
+            refused(before(&node, &call).await),
+            unavailable("unreadable")
+        );
+        // Another app of the Space works.
+        let other = call_of(&plain, "plain", None);
+        before(&node, &other).await.unwrap();
+        inside(&node, &other).await.unwrap();
+        // A history of a newer VAM says so.
+        let conn = node.store.connection.lock().unwrap();
+        let newer = "UPDATE data_sets SET state_reason = 'newer_format'";
+        conn.execute(newer, []).unwrap();
+        drop(conn);
+        assert_eq!(
+            refused(inside(&node, &call).await),
+            unavailable("newer_format")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_press_on_an_app_that_could_not_move_is_refused() {
+        let node = Node::new();
+        let older = node.publish("a", Some("data"));
+        let newer = node.publish("a/data/inner", Some("store"));
+        let lost = node.publish("lost", Some("data"));
+        let head = [
+            ("apps/a/data/x", &b"1"[..]),
+            ("apps/a/data/inner/store/y", b"2"),
+            ("apps/lost/data/z", b"a chunk that will be gone"),
+        ];
+        let hash = node.set_head(&files(&head));
+        let chunks = vam_storage::ChunkStore::new(node.layout.clone());
+        let list = vam_storage::ManifestManager::new(node.layout.clone(), chunks)
+            .get_manifest(SPACE, &hash)
+            .unwrap();
+        let gone = list.files.iter().find(|f| f.path.ends_with("/z")).unwrap();
+        std::fs::remove_file(node.layout.chunk_path(&gone.chunks[0])).unwrap();
+        node.move_all();
+        // The machine can't be made of a HEAD with a missing chunk, so only its file is written.
+        node.add_session(S, None);
+        node.data_session(S).put_in(1 << 20).unwrap();
+        inside(&node, &call_of(&older, "a", Some("data")))
+            .await
+            .unwrap();
+        let call = call_of(&newer, "a/data/inner", Some("store"));
+        assert_eq!(refused(inside(&node, &call).await), unavailable("overlap"));
+        let call = call_of(&lost, "lost", Some("data"));
+        assert_eq!(
+            refused(inside(&node, &call).await),
+            unavailable("move_failed")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_press_into_an_old_session_is_busy() {
+        use vam_storage::app_data_state::{write_app_data_state, AppDataState};
+        let (node, page) = Node::with_bills(&[("a", b"one")]);
+        node.add_session(S, None);
+        let old = AppDataState {
+            dirs: vec!["workspace/apps/bills/data".into()],
+            checkpoint: None,
+        };
+        std::fs::create_dir_all(node.wm.layout().session_dir(S)).unwrap();
+        write_app_data_state(node.wm.layout(), S, &old).unwrap();
+        let call = call_of(&page, "bills", Some("data"));
+        let (status, code, _) = refused(inside(&node, &call).await);
+        assert_eq!((status, code.as_str()), (429, "app_busy"));
+    }
+
+    #[tokio::test]
+    async fn durable_speaks_for_the_pressed_app_only() {
+        let node = Node::new();
+        let [a, b] = ["a", "b"].map(|name| node.publish(name, Some("data")));
+        let plain = node.publish("plain", None);
+        let one: &[u8] = b"1";
+        node.set_head(&files(&[("apps/a/data/x", one), ("apps/b/data/x", one)]));
+        node.start(S, None);
+        std::fs::remove_dir_all(node.tree(S).join("apps/b/data")).unwrap();
+        let durable = |page: String, name: &'static str, folder: Option<&'static str>| {
+            let node = &node;
+            async move {
+                node.press(S, None, &page, "call").await;
+                let call = call_of(&page, name, folder);
+                after_successful_call(&node.store, &call, &target(), &ok())
+                    .await
+                    .unwrap()
+            }
+        };
+        assert!(
+            durable(a.clone(), "a", Some("data")).await,
+            "nothing changed"
+        );
+        node.write(S, "apps/a/data/x", b"2");
+        assert!(
+            durable(a, "a", Some("data")).await,
+            "b's failure is not a's"
+        );
+        assert!(!durable(b, "b", Some("data")).await);
+        assert!(
+            !durable(plain, "plain", None).await,
+            "it has no data folder"
+        );
     }
 }

@@ -48,36 +48,7 @@ impl Lab {
     }
 
     pub fn publish_in(&self, space: &str, name: &str, data_folder: Option<&str>) -> String {
-        let page = page_json(data_folder);
-        let stored = crate::page_publish::store_files(
-            &self.layout,
-            space,
-            &[("page.json".to_string(), page.into_bytes())],
-            1,
-        )
-        .unwrap();
-        self.store
-            .publish_page_version(&NewVersion {
-                owner_user_id: "alice",
-                space_id: space,
-                path: &format!("apps/{name}/page.json"),
-                kind: "app",
-                title: name,
-                size: None,
-                refresh_note: None,
-                agent_urn: "urn:vam:agent:test",
-                agent_version: "1.0.0",
-                thread_id: "",
-                manifest_hash: &stored.manifest_hash,
-                source_manifest: None,
-                run_id: "run-1",
-                call_id: "",
-                bytes_total: stored.bytes_total,
-                asset_count: stored.asset_count,
-                clean_report: "[]",
-            })
-            .unwrap()
-            .page_id
+        publish_app(&self.store, &self.layout, space, name, data_folder)
     }
 
     fn manifests(&self) -> ManifestManager {
@@ -195,17 +166,58 @@ impl Lab {
             .unwrap();
     }
 
-    fn add_version(&self, id: &str, files: &Files) {
-        let ws = tempfile::tempdir().unwrap();
-        write_tree(&ws.path().join("d"), files);
-        let input = DataInput::Folder {
-            workspace: ws.path(),
-            folder: "d",
-        };
-        self.history(id)
-            .save(&input, &NO_LIMITS, &facts(Cause::Press))
-            .unwrap();
+    pub fn add_version(&self, id: &str, files: &Files) {
+        add_version(&self.layout, id, files);
     }
+}
+
+/// Publishes `apps/<name>/page.json` of a workspace and answers the page id.
+pub(crate) fn publish_app(
+    store: &SqliteWorkflowStore,
+    layout: &Drive9Layout,
+    space: &str,
+    name: &str,
+    data_folder: Option<&str>,
+) -> String {
+    let page = page_json(data_folder).into_bytes();
+    let page = [("page.json".to_string(), page)];
+    let stored = crate::page_publish::store_files(layout, space, &page, 1).unwrap();
+    store
+        .publish_page_version(&NewVersion {
+            owner_user_id: "alice",
+            space_id: space,
+            path: &format!("apps/{name}/page.json"),
+            kind: "app",
+            title: name,
+            size: None,
+            refresh_note: None,
+            agent_urn: "urn:vam:agent:test",
+            agent_version: "1.0.0",
+            thread_id: "",
+            manifest_hash: &stored.manifest_hash,
+            source_manifest: None,
+            run_id: "run-1",
+            call_id: "",
+            bytes_total: stored.bytes_total,
+            asset_count: stored.asset_count,
+            clean_report: "[]",
+        })
+        .unwrap()
+        .page_id
+}
+
+/// Adds a version to a history as a press does.
+pub(crate) fn add_version(layout: &Drive9Layout, id: &str, files: &Files) {
+    let ws = tempfile::tempdir().unwrap();
+    write_tree(&ws.path().join("d"), files);
+    let input = DataInput::Folder {
+        workspace: ws.path(),
+        folder: "d",
+    };
+    let mut history = histories(layout).open(id, HISTORY_WAIT).unwrap();
+    history
+        .save(&input, &NO_LIMITS, &facts(Cause::Press))
+        .unwrap();
 }
 
 pub(crate) fn page_json(data_folder: Option<&str>) -> String {
