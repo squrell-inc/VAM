@@ -1873,6 +1873,159 @@ mod tests {
     use super::*;
     use secrecy::ExposeSecret;
 
+    /// Every way in and out of the vault but the operator's own refuses the names `copies/...`,
+    /// whatever kind, scope and spelling (DS-R604).
+    #[test]
+    fn copies_names_are_refused_on_every_way_out() {
+        const VALUE: &str = "a-value-nobody-gets";
+        const NAME: &str = "copies/storage-password";
+        let store = Arc::new(SqliteWorkflowStore::in_memory().unwrap());
+        let vault = SecretsVault::for_tests(store.clone());
+        let host = "storage.example";
+        let to = [host.to_string()];
+        for kind in [
+            SecretKind::Egress,
+            SecretKind::Inference,
+            SecretKind::Connection,
+        ] {
+            let meta = vault.put_copies_secret(NAME, VALUE, kind, &to, Some("first"));
+            assert_eq!(meta.unwrap().kind, kind);
+            store
+                .connection
+                .lock()
+                .unwrap()
+                .execute("UPDATE host_secrets SET idempotency_key = NULL", [])
+                .unwrap();
+            // The same row in a member's own vault, as an older VAM could have stored it.
+            let copy = "INSERT OR REPLACE INTO host_secrets SELECT * FROM host_secrets";
+            store.connection.lock().unwrap().execute(copy, []).unwrap();
+            for name in [NAME, "Copies/storage-password", " copies/storage-password"] {
+                let (org, user) = (SecretScope::Org, SecretScope::User);
+                let yes = |_: &HostSecretMetadata| Ok(());
+                let domains = [host.to_string()];
+                // Skills and tools, models, brokers, connections and the Slack settings.
+                assert!(vault.decrypt_secret(name).is_err());
+                assert!(vault.decrypt_secret_for_caller("ada", name).is_err());
+                let broker = vault.decrypt_secret_for_broker("ada", name, &domains);
+                assert!(broker.is_err());
+                assert!(vault.decrypt_secret_for_host_call("ada", name).is_err());
+                assert!(vault.decrypt_secret_for_host_call("", name).is_err());
+                assert!(vault.decrypt_secret_not_connection(name).is_err());
+                for scope in [org, user] {
+                    assert!(vault.decrypt_secret_at(scope, "ada", name).is_err());
+                    let checked = vault.decrypt_secret_at_checked(scope, "ada", name, yes);
+                    assert!(checked.is_err());
+                    let pinned = vault.decrypt_mcp_credential_pinned(scope, "ada", name, host);
+                    assert!(pinned.is_err());
+                    assert!(vault.get_metadata_at(scope, "ada", name).is_err());
+                    assert!(vault.delete_secret_at(scope, "ada", name).is_err());
+                    assert!(!vault.has_binding_at(scope, "ada", name).unwrap());
+                    let put = vault.put_secret_at(name, "x", kind, &[], None, scope, "ada");
+                    assert!(put.is_err());
+                }
+                let lookup = VaultSecretLookup::new(vault.clone());
+                assert!(lookup.get_secret(name).is_none());
+                assert!(lookup.with_caller("ada".into()).get_secret(name).is_none());
+                let provider = VaultSecretProvider::new(vault.clone());
+                assert!(provider.get_secret(name).is_err());
+                let provider = provider.with_caller("ada".into());
+                assert!(provider.get_secret(name).is_err());
+            }
+            // Nor in a list, nor in what a machine may reach.
+            let lists = [
+                vault.list_metadata().unwrap(),
+                vault.list_org_metadata().unwrap(),
+                vault.list_visible_metadata("ada").unwrap(),
+                store.list_host_secrets().unwrap(),
+                store
+                    .list_host_secrets_at(SecretScope::Org, ORG_OWNER_USER_ID)
+                    .unwrap(),
+            ];
+            assert!(lists.iter().all(Vec::is_empty), "{lists:?}");
+            assert!(vault.session_egress_bindings().unwrap().is_empty());
+            let bindings = vault.session_egress_bindings_for_caller("ada").unwrap();
+            assert!(bindings.is_empty());
+
+            // The sender's own way: org scope, for this host only.
+            let value = vault.copies_password(NAME, host).unwrap();
+            assert_eq!(value.expose_secret(), VALUE);
+            assert!(vault.copies_password(NAME, "other.example").is_err());
+        }
+        // It opens nothing else, and a check code isn't a password.
+        vault
+            .put_secret("other", "x", SecretKind::Egress, &to, Some("used"))
+            .unwrap();
+        assert!(vault.copies_password("other", host).is_err());
+        let egress = SecretKind::Egress;
+        let code = vault.put_copies_secret("copies/check-12", "x", egress, &to, None);
+        assert!(code.is_ok());
+        assert!(vault.copies_password("copies/check-12", host).is_err());
+        assert!(vault
+            .put_copies_secret("other", "x", egress, &to, None)
+            .is_err());
+        // A repeated request key never answers with another secret's row.
+        let repeated = vault.put_copies_secret("copies/new", "x", egress, &to, Some("used"));
+        assert!(matches!(repeated, Err(OrchestratorError::Conflict(_))));
+        vault
+            .put_copies_secret("copies/new", "x", egress, &to, Some("theirs"))
+            .unwrap();
+        let repeated = vault.put_secret("mine", "x", egress, &[], Some("theirs"));
+        assert!(
+            repeated.map_or(true, |meta| meta.binding_id == "mine"),
+            "a request key showed a secret of the copies"
+        );
+        // No connection can own such names.
+        assert!(crate::mcp_registry::validate_connection_id("copies").is_err());
+    }
+
+    /// DS-R610.
+    #[test]
+    fn a_check_code_in_use_stays() {
+        use vam_storage::copy_format::RecoveryKey;
+        let store = Arc::new(SqliteWorkflowStore::in_memory().unwrap());
+        let vault = SecretsVault::for_tests(store.clone());
+        let key = RecoveryKey::generate();
+        let (public, code) = (key.lock_key(), key.check_code());
+        let name = public.check_code_name();
+        let value = format!("{public}:{}", code.to_hex());
+        let put = |value: &str| {
+            let kind = SecretKind::Egress;
+            vault.put_copies_secret(&name, value, kind, &[], None)
+        };
+        let delete = || vault.delete_copies_secret(SecretScope::Org, ORG_OWNER_USER_ID, &name);
+        put(&value).unwrap();
+        let set = |state: &str| {
+            store
+                .connection
+                .lock()
+                .unwrap()
+                .execute(
+                    "INSERT OR REPLACE INTO data_copy_sets (name, endpoint, bucket, folder,
+                        recipient, check_name, check_sum, created_at, state, state_at)
+                     VALUES ('s', 'e', 'b', 'f', ?1, ?2, ?3, 1, ?4, 1)",
+                    params![public.to_string(), name, code.checksum(), state],
+                )
+                .unwrap()
+        };
+        let other = format!("{public}:{}", RecoveryKey::generate().check_code().to_hex());
+        for state in ["current", "replaced"] {
+            set(state);
+            for refused in [put(&other), put("x"), put(&code.to_hex()), delete()] {
+                let in_use = matches!(refused, Err(OrchestratorError::CopiesCheckCodeInUse));
+                assert!(in_use, "{state}: {refused:?}");
+            }
+            assert_eq!(
+                vault.copies_check_code(&public).unwrap().to_hex(),
+                code.to_hex()
+            );
+            // The same one again is no change.
+            put(&value).unwrap();
+        }
+        set("left");
+        put(&other).unwrap();
+        delete().unwrap();
+    }
+
     #[test]
     fn encrypt_decrypt_roundtrip() {
         let key = [7u8; 32];

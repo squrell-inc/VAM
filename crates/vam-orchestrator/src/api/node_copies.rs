@@ -122,3 +122,6 @@ fn refused(refusal: Refusal) -> Result<Response, ApiError> {
     };
     Ok(reply_response(reply))
 }
+
+#[cfg(test)]
+mod tests;

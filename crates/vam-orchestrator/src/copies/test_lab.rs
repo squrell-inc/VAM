@@ -368,16 +368,27 @@ impl CopiesLab {
 
     /// The checksums of what the audit log says of one kind of event. It keeps no more.
     pub fn audit(&self, event: &str) -> Vec<String> {
+        let records = self.audit_records(event).into_iter();
+        records.map(|record| record.payload_digest).collect()
+    }
+
+    /// Who did it, each once.
+    pub fn audit_users(&self, event: &str) -> Vec<String> {
+        let records = self.audit_records(event).into_iter();
+        let mut users: Vec<String> = records.filter_map(|record| record.user_id).collect();
+        users.dedup();
+        users
+    }
+
+    fn audit_records(&self, event: &str) -> Vec<vam_telemetry::AuditRecord> {
         let tenant = vam_telemetry::current_tenant_id();
         let key = vam_telemetry::tenant::TenantContext::partition_key(
             tenant.as_str(),
             crate::workflow::IDENTITY_AUDIT_PARTITION,
         );
-        let all = self.store.audit_ledger().unwrap().read_partition(&key);
-        let of_kind = all.iter().filter(|record| record.event_type == event);
-        of_kind
-            .map(|record| record.payload_digest.clone())
-            .collect()
+        let mut all = self.store.audit_ledger().unwrap().read_partition(&key);
+        all.retain(|record| record.event_type == event);
+        all
     }
 
     // ---- what is on the storage ----

@@ -349,6 +349,10 @@ pub async fn change(
     if change.based_on != today {
         return Err(Refusal::SettingsChanged);
     }
+    let sets = store.copy_sets()?;
+    for path in &change.forget_older {
+        named_older(&sets, path)?;
+    }
     let settings = &change.settings;
     let mut keeps_old_files = false;
     let mut key = None;
@@ -423,6 +427,20 @@ const TAKEN_OVER: &str = "taken_over";
 pub(crate) const RESTORED: &str = "restored";
 /// The operator took the set off the list. The row stays, so it isn't found again as unknown.
 pub(crate) const FORGOTTEN: &str = "forgotten";
+
+/// The set that `forgetOlder` names.
+fn named_older<'s>(sets: &'s [SetRow], path: &str) -> Result<&'s SetRow, Refusal> {
+    let named = sets.iter().find(|set| {
+        let why = set.why.as_deref().unwrap_or_default();
+        set.path() == path && [MOVED, STARTED_OVER, TAKEN_OVER, RESTORED].contains(&why)
+    });
+    named.ok_or_else(|| {
+        invalid(
+            "forgetOlder",
+            "names a path that isn't in olderCopies, or one that can't be forgotten",
+        )
+    })
+}
 
 struct Applying<'a> {
     tx: &'a Transaction<'a>,
@@ -532,15 +550,9 @@ impl Applying<'_> {
 
     fn forget(&self, sets: &[SetRow]) -> rusqlite::Result<Result<(), Refusal>> {
         for path in &self.change.forget_older {
-            let named = sets.iter().find(|set| {
-                let why = set.why.as_deref().unwrap_or_default();
-                &set.path() == path && [MOVED, STARTED_OVER, TAKEN_OVER, RESTORED].contains(&why)
-            });
-            let Some(set) = named else {
-                return Ok(Err(invalid(
-                    "forgetOlder",
-                    "names a path that isn't in olderCopies, or one that can't be forgotten",
-                )));
+            let set = match named_older(sets, path) {
+                Ok(set) => set,
+                Err(refusal) => return Ok(Err(refusal)),
             };
             self.leave(&set.name, FORGOTTEN)?;
         }

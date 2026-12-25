@@ -49,15 +49,20 @@ fn only_copies(name: &str) -> Result<(), OrchestratorError> {
     ))
 }
 
-/// A check code that a set of copies uses can't be changed or deleted (DS-R610).
+/// A check code that a set of copies uses can't be changed or deleted (DS-R610). `new` may be the
+/// same code again, for one that got lost.
 fn refuse_code_in_use(
     connection: &rusqlite::Connection,
     name: &str,
+    new: Option<&str>,
 ) -> Result<(), OrchestratorError> {
+    let new = new.and_then(|value| CheckCode::parse(value.split_once(':')?.1));
+    let same = new.map(|code| code.checksum()).unwrap_or_default();
     let used: bool = connection.query_row(
         "SELECT EXISTS (SELECT 1 FROM data_copy_sets
-                        WHERE check_name = ?1 AND state IN ('current', 'replaced'))",
-        [name],
+                        WHERE check_name = ?1 AND state IN ('current', 'replaced')
+                          AND check_sum <> ?2)",
+        [name, &same],
         |row| row.get(0),
     )?;
     if used {
@@ -134,7 +139,7 @@ impl SecretsVault {
                 "this Idempotency-Key was already used for another secret".into(),
             ));
         }
-        refuse_code_in_use(&connection, name)?;
+        refuse_code_in_use(&connection, name, Some(value))?;
         write_host_secret_in(
             &connection,
             name,
@@ -172,7 +177,7 @@ impl SecretsVault {
             .lock()
             .map_err(|_| OrchestratorError::StorageUnavailable)?;
         if scope == SecretScope::Org {
-            refuse_code_in_use(&connection, name)?;
+            refuse_code_in_use(&connection, name, None)?;
         }
         let gone = connection.execute(
             "DELETE FROM host_secrets

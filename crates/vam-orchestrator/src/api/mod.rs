@@ -2585,11 +2585,13 @@ async fn resolve_secret_requirements(
     for asked in &req.requirements {
         copies_secrets::is_for_operator(&state, &auth, &asked.name)?;
     }
-    let statuses = crate::secret_requirements::discover_requirements(
+    let mut statuses = crate::secret_requirements::discover_requirements(
         &state.vault,
         auth.owner_user_id(),
         &req.requirements,
     )?;
+    // Only the operator gets here with such a name.
+    copies_secrets::mark_stored(&state, &mut statuses)?;
     let missing: Vec<vam_spec::v1::SecretRequirementStatus> = statuses
         .iter()
         .filter(|s| s.required && !s.configured)
@@ -8045,3 +8047,5 @@ mod approval_card_tests {
 
 #[cfg(test)]
 mod suspend_end_tests;
+#[cfg(test)]
+mod tests;

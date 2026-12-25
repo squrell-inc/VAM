@@ -11,6 +11,7 @@ use crate::api::AppState;
 use crate::error::OrchestratorError;
 use crate::keys::BROKERS_ADMIN_SCOPE;
 use crate::page_calls::Reply;
+use crate::secret_requirements::{RequirementScope, SatisfiedScope};
 use crate::secrets::{is_copies_name, HostSecretMetadata, SecretScope};
 
 /// Refuses a body that holds a recovery key, before anything else reads it. The text is fixed, so
@@ -78,6 +79,30 @@ pub(crate) fn add_to_list(
 ) -> Result<(), ApiError> {
     if is_operator(state, auth) {
         list.extend(state.vault.list_copies_secrets(auth.owner_user_id())?);
+    }
+    Ok(())
+}
+
+/// Marks the copies' secrets that are stored. Everyone else's look at requirements says that such a
+/// name isn't there.
+pub(crate) fn mark_stored(
+    state: &AppState,
+    statuses: &mut [vam_spec::v1::SecretRequirementStatus],
+) -> Result<(), ApiError> {
+    let user = RequirementScope::User.to_proto();
+    let ours = |s: &&mut vam_spec::v1::SecretRequirementStatus| {
+        s.scope != user && is_copies_name(&s.binding_id)
+    };
+    for status in statuses.iter_mut().filter(ours) {
+        let (scope, name) = (SecretScope::Org, &status.binding_id);
+        match state.vault.copies_secret_metadata(scope, "", name) {
+            Ok(_) => {
+                status.configured = true;
+                status.satisfied_scope = SatisfiedScope::Org.to_host_scope_proto();
+            }
+            Err(OrchestratorError::NotFound(_)) => {}
+            Err(e) => return Err(e.into()),
+        }
     }
     Ok(())
 }
