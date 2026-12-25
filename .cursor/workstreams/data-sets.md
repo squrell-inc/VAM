@@ -92,7 +92,7 @@ From DS6:
 - [ ] Awaiting Roshan's look: one recovery key opens the data of every app, and people's scrambled passwords are in the copies.
 - [ ] Run against a real S3 or R2 test bucket: `If-Match` and `If-None-Match` honoured, the list id shown by HEAD, 2 GB pieces. Amazon documents all of it; for Cloudflare R2 it isn't proven.
 - [ ] `proc-macro-error2` 2.0.1 prints a future-incompatibility warning when VAM is built.
-- [ ] Known limits: on a storage that takes files and refuses to delete them, each check leaves a tiny `vam-test-*` file. A list that someone removes on the storage is noticed at the app's next change or in the daily look.
+- [ ] Known limits: on a storage that takes files and refuses to delete them, each check leaves a tiny `vam-test-*` file. A list that someone removes on the storage is noticed at the app's next change or in the daily look. A stray file that the daily look can't delete is in vamd's log only, not in `problems`.
 
 From DS3:
 
