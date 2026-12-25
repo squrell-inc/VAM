@@ -30,6 +30,13 @@ proves:
   - a-new-thread-is-told-it-cannot-read-other-threads
   - a-new-thread-continues-an-earlier-one
   - a-scheduled-run-cannot-read-other-threads-but-its-thread-can-be-read
+  - an-agent-gets-one-set-of-rules-and-each-tool-once
+  - an-agent-without-file-or-shell-tools-reads-nothing-about-them
+  - a-run-that-names-the-old-instructions-version-still-starts
+  - every-agent-starts-with-an-introduction
+  - crates/vam-runtime/src/instruction.rs::the_newer_of_two_files_is_used
+  - crates/vam-runtime/src/instruction.rs::a_plain_agents_instructions_stay_under_the_limit
+  - crates/vam-runtime/src/instruction.rs::instructions_and_tools_stay_within_10000_characters
 ---
 
 The loop runs inside the guest for each prompt task (`run_react_loop`, `crates/vam-runtime/src/agent.rs:36`).
@@ -41,12 +48,33 @@ may do; see [Tools](/runtime/tools/).
 
 The system text is built from layers:
 
-1. The embedded template `templates/SYSTEM.md`, or the workspace file `.vam/SYSTEM.md` when it exists
-   (`src/instruction.rs:9,66`).
+1. The template (version 12): the newer of the workspace file `.vam/SYSTEM.md` and the guest's own embedded
+   `templates/SYSTEM.md`. The workspace file wins when the versions are the same. A file that is missing, unreadable,
+   older or without a version is not used (`load_template_source` in `src/instruction.rs`).
 2. The agent's own instruction text, with `{{inputs.name}}` placeholders filled from the run inputs
    (`agent.rs:51-58`).
-3. Machine facts and tool guidance (`src/instruction.rs:134,187`).
-4. The skill catalog and, for a bound playbook, its procedure (`agent.rs:88-96`).
+3. A short introduction to VAM (`introduction` in `src/instruction.rs`), then VAM's rules, written for the tools this run has (`environment_guidance_with` in `src/instruction.rs`).
+4. For a bound playbook, its procedure (`agent.rs:88-96`), and the skill catalog when the run may call `load_skill`.
+
+The instructions start with the agent's name and role and then the introduction: what a Space, a thread, the person, a
+connected service and an approval are. The line on pages is there only when the agent may call `page_publish`. The text
+depends only on the tools, so two people who start the same agent get the same one.
+
+The rules have four sections. A section shows only the lines that the tool list calls for, so an agent never reads about
+a tool it lacks:
+
+| Section | What it says | Shown |
+|---|---|---|
+| Choosing a tool | Use a connected service's own tools for what it holds, and file and shell tools for the workspace; what to do when the request doesn't say where | with file, shell or connection tools |
+| When you can't do something | What to do when no tool fits, a call is blocked, or a call fails | always |
+| Your machine | The workspace, the skills folder, the system, languages and command-line tools found, packages, web requests | with file or shell tools |
+| Working habits | One line each: read first, run what you write, where steps and findings go, and the three reminders of `context.reminders` | with the tools each line is about |
+
+The machine's facts are read once per guest process, before the first tool call, so a resume or a playbook start gives
+the same text. The offered tools are not listed: each description travels only in its tool definition. Tools held back by
+tool search get one line per connection. Steps go in the to-do list; `PLAN.md` is named only when the agent can write
+files and has no `todo_write`. The instructions of an agent with the ten plain tools stay within 4,500 characters, and
+within 10,000 together with those tools' definitions. A test fails above either.
 
 Layers 1-4 and the playbook offer form the static system message. The pinned context and the memory map form a
 second, per-run system message (see [Inference](/runtime/inference/), Prompt caching).
@@ -68,7 +96,7 @@ are added after every tool already offered (`task_complete` included), sorted by
 every call. A resume or a playbook start rebuilds the system messages, with loaded skills' text in the static
 one, and the tools in boot order, which may break the cached prefix once.
 For a large documentation tree the runtime writes an `INDEX.md` (`src/skill_index.rs`) and tells the model to
-`grep` it before it globs (`src/instruction.rs:413`). MCP connections are preloaded: their tools are offered on
+search it first with `grep` (`working_habits_section` in `src/instruction.rs`). MCP connections are preloaded: their tools are offered on
 the first turn.
 
 ## Harness switches
@@ -81,9 +109,12 @@ accepts only its default.
 
 | Profile | Differs from `base` | Source |
 |---|---|---|
-| `base` (0.1.3) | the loop as it was, plus repair budget 3 and loop detection on (0.1.2); token ceilings, the same in every profile (0.1.3) | `profile_base` in `harness.rs` |
-| `open-strong` | thinking from the model catalog, one resample on an invalid call, a tool example line, repair budget 3, loop detection on, todo recitation on | `harness.rs:419-428` |
-| `open-small` | `open-strong` with repair budget 2 and compaction at 60 percent | `harness.rs:431-436` |
+| `base` (0.1.4) | the loop as it was, plus repair budget 3 and loop detection on (0.1.2); token ceilings (0.1.3) and instructions v12 (0.1.4), the same in every profile | `profile_base` in `harness.rs` |
+| `open-strong` (0.1.3) | thinking from the model catalog, one resample on an invalid call, a tool example line, repair budget 3, loop detection on, todo recitation on | `profile_open_strong` in `harness.rs` |
+| `open-small` (0.1.3) | `open-strong` with repair budget 2 and compaction at 60 percent | `profile_open_small` in `harness.rs` |
+
+`context.promptVariant` records the instructions version, `v12`. A run that still names `v11` is read as `v12`, with no
+override; any other value is refused.
 
 Only `base` applies when a run names no profile. The model catalog entry names the profile that belongs to
 a model ([Inference](/runtime/inference/)); the catalog never applies it on its own.

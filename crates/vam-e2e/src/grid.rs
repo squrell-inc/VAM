@@ -2,7 +2,7 @@
 //! chosen trial runs once as the control (the `--profile` named, else `base`) and once per grid name
 //! with that name's one switch change added to each chat's harness.
 //!
-//! The names and their changes are a fixed table. `base` 0.1.3 already has loop detection on and a
+//! The names and their changes are a fixed table. `base` 0.1.4 already has loop detection on and a
 //! repair budget of 3, so those two variants turn the switch off; the others turn one on.
 
 use serde_json::{json, Map, Value};

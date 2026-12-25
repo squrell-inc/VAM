@@ -2365,7 +2365,7 @@ mod tests {
         i.harness = harness_fact(&spec);
         let (r, _) = build(&i).unwrap();
         assert_eq!(r["harness"]["profile"], "base");
-        assert_eq!(r["harness"]["version"], "0.1.3");
+        assert_eq!(r["harness"]["version"], "0.1.4");
         assert!(r["harness"]["digest"]
             .as_str()
             .unwrap()

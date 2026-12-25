@@ -76,7 +76,7 @@ entry carries a code-only output cap, `max_output_tokens`: 64,000 for `claude-so
 The cap is harness-only. It is not stored in model records and not shown on `GET /v1/models`. A
 model record with a built-in id (exact match) gets that entry's cap; any other record, and every
 gateway entry, gets none. The harness records it as `sampling.maxOutputTokens` 0, fixed (profiles
-`base` 0.1.2, `open-strong` and `open-small` 0.1.1). Thinking tokens count inside the cap.
+`base` from 0.1.1, `open-strong` and `open-small` from 0.1.1). Thinking tokens count inside the cap.
 
 When an OpenAI-compatible provider answers 400 or 422 naming `max_tokens` to a body sent without it, the broker
 sends the same request once more with 16,000 and remembers that provider and model until vamd restarts (nothing
@@ -108,8 +108,8 @@ breakpoints for Anthropic (and Anthropic models through OpenRouter), a cache key
 Anthropic and MiniMax models through Vercel, and nothing extra for any other provider. Proved by the unit test
 `default_modes`.
 
-The guest sends its system prompt as two `system` messages: a static one (the template, the agent's
-instructions, tools and skills inventory, the playbook offer) and a per-run one (the pinned context, then the
+The guest sends its system prompt as two `system` messages: a static one (the template with VAM's
+rules, the agent's instructions, the skills list, the playbook offer; no list of the offered tools) and a per-run one (the pinned context, then the
 memory map), the second only when it has text. Joined with nothing they are the single prompt older guests sent,
 so the host's system digest is unchanged. The Anthropic provider sends each system message as its own block, in
 order. Under explicit breakpoints the first and the last system block each carry a mark with the static TTL (tools

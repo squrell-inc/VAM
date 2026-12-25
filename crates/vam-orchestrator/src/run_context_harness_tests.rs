@@ -47,9 +47,9 @@ fn a_run_without_harness_gets_the_base_record() {
     resolve_harness(&mut spec).expect("resolve");
     let rec = stored(&spec);
     assert_eq!(rec["profile"], "base");
-    // `base` 0.1.3: the default plus a repair budget of 3 and the loop detector (HH-R130), and
+    // `base` 0.1.4: the default plus a repair budget of 3 and the loop detector (HH-R130), and
     // the token ceilings (HH-R71), left out of the record.
-    assert_eq!(rec["version"], "0.1.3");
+    assert_eq!(rec["version"], "0.1.4");
     assert!(rec["digest"].as_str().unwrap().starts_with("sha256:"));
     assert!(rec.get("overrides").is_none());
     let read = vam_spec::harness::Harness::from_inputs(spec.inputs.as_ref()).expect("guest");
@@ -144,6 +144,25 @@ fn a_stored_record_survives_a_resume_unchanged() {
     assert_eq!(read.calls.repair_budget, 2);
 }
 
+/// TU-R123: a run parked before the update keeps the record it was created with.
+#[test]
+fn a_stored_v11_record_survives_a_resume_unchanged() {
+    let mut old = vam_spec::harness::profile("base").unwrap().harness();
+    old.context.prompt_variant = "v11".into();
+    let record = json!({
+        "profile": "base",
+        "version": "0.1.3",
+        "digest": old.digest("base", "0.1.3").unwrap(),
+        "switches": old.to_value().unwrap(),
+    });
+    let spec = spec_with(Some(record.clone()));
+    assert_eq!(stored(&spec), record);
+    // The updated guest reads it, and its switches still give the stored digest.
+    let read = vam_spec::harness::Harness::from_inputs(spec.inputs.as_ref()).expect("read");
+    assert_eq!(read, old);
+    assert_eq!(read.digest("base", "0.1.3").unwrap(), record["digest"]);
+}
+
 #[test]
 fn a_named_profile_is_stored_with_its_values_and_its_own_digest() {
     let mut base = spec_with(None);
@@ -152,7 +171,7 @@ fn a_named_profile_is_stored_with_its_values_and_its_own_digest() {
     resolve_harness(&mut spec).expect("resolve");
     let rec = stored(&spec);
     assert_eq!(rec["profile"], "open-small");
-    assert_eq!(rec["version"], "0.1.2");
+    assert_eq!(rec["version"], "0.1.3");
     assert!(rec.get("overrides").is_none());
     assert_ne!(rec["digest"], stored(&base)["digest"]);
     let read = vam_spec::harness::Harness::from_inputs(spec.inputs.as_ref()).expect("guest");

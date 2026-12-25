@@ -63,6 +63,8 @@ proves:
   - only-your-own-threads-in-this-space-are-found
   - a-scheduled-run-cannot-read-other-threads-but-its-thread-can-be-read
   - an-agent-that-may-not-read-threads-is-not-offered-the-tool
+  - a-tool-description-names-only-tools-the-run-has
+  - crates/vam-runtime/src/tool_words.rs::a_pointer_needs_its_tool
 ---
 
 A tool call goes from the model to the guest loop, then to the host for a policy check, then runs either
@@ -87,7 +89,14 @@ playbook may be started. Three more come from the talk-back path: `post_message`
 switch) and `ask_user` ([Jig](/runtime/jig/), [Inbox and outbox](/runtime/inbox-outbox/)). A call that names none
 of these goes to the host or to MCP.
 
-Proved by `thread-history-lists-tool-results` (results appear in the thread) and
+Twelve tools have a description that says when to use them, when not to and what to use instead
+(`crates/vam-runtime/src/tool_words.rs`): `read_file`, `edit_file`, `delete_file`, `glob`, `grep`, `run`, `load_skill`,
+`post_message`, `page_publish`, `delegate_run`, `background_start` and `ask_person`. A sentence that points to another
+tool is shown only when the run is offered that tool, so an agent that can't write files is never told to use
+`write_file`. The list of such sentences is fixed; the text is never searched for tool names. The words are worked out
+when a run starts or resumes, and stay the same until it ends or waits.
+
+Proved by `a-tool-description-names-only-tools-the-run-has`, `thread-history-lists-tool-results` (results appear in the thread) and
 `tool-call-first-try-saves-a-draft`.
 
 ## `choose_route`
@@ -330,7 +339,7 @@ An agent the owner has opted in (a permission rule naming `builtin:delegate_run`
 characters, one line), `message` (1 to 32 KiB), an optional `threadId` to continue an earlier child thread and an
 optional `step` that links a board step to the hand-off ([Hand-offs and the board](#hand-offs-and-the-board)). The
 host takes the person, the Space and the asking task from the leased run, never from the arguments; the agent list in
-the schema is a hint only: `agentUrn` accepts any URN (the schema has no `enum`), the list names at most 5 recently used agents, and the description says to find others with `memory`. A call is refused, with nothing recorded, for a bad shape, the assistant itself, an agent
+the schema is a hint only: `agentUrn` accepts any URN (the schema has no `enum`), the list names at most 5 recently used agents, and the description says to find others with `memory` when the run can look up agents there. A call is refused, with nothing recorded, for a bad shape, the assistant itself, an agent
 the person may not use, a thread that is not theirs, or a fifth delegation in one task (the limit is
 `VAMD_MAX_DELEGATIONS_PER_TASK`, default 4). A delegated agent does not get the tool.
 

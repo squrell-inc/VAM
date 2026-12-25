@@ -58,11 +58,15 @@ pub const PROFILE_OPEN_STRONG: &str = "open-strong";
 pub const PROFILE_OPEN_SMALL: &str = "open-small";
 /// Version of the `base` profile. 0.1.1 (HB1): output room is the model's cap. 0.1.2 (HH12):
 /// `calls.repairBudget` 3 and `loop.detect` on. 0.1.3 (HH7): token ceilings of 2M per run and
-/// 300k per job step.
-pub const BASE_VERSION: &str = "0.1.3";
+/// 300k per job step. 0.1.4 (TU1): instructions v12.
+pub const BASE_VERSION: &str = "0.1.4";
 /// Version of both open profiles. 0.1.1 (HB1): they start from the default sampling. 0.1.2
-/// (HH7): token ceilings of 2M per run and 300k per job step.
-pub const OPEN_VERSION: &str = "0.1.2";
+/// (HH7): token ceilings of 2M per run and 300k per job step. 0.1.3 (TU1): instructions v12.
+pub const OPEN_VERSION: &str = "0.1.3";
+/// `context.promptVariant`: the version of the instructions template a run is given.
+pub const PROMPT_VARIANT: &str = "v12";
+/// The version before it. A run input that still names it is read as [`PROMPT_VARIANT`] (TU-R121).
+const PROMPT_VARIANT_BEFORE: &str = "v11";
 /// The run-input key.
 pub const INPUT_KEY: &str = "harness";
 
@@ -228,7 +232,7 @@ fn is_true(value: &bool) -> bool {
 impl Default for Context {
     fn default() -> Self {
         Self {
-            prompt_variant: "v11".into(),
+            prompt_variant: PROMPT_VARIANT.into(),
             compaction: Compaction::default(),
             clearing: Clearing::default(),
             file_memory: false,
@@ -522,7 +526,7 @@ fn rule_for(path: &str) -> Rule {
         "context.compaction.triggerPercent" => Rule::Range(10, 75),
         "context.compaction.keepRounds" => Rule::Range(1, 50),
         "context.clearing.everyRounds" => Rule::Range(1, 200),
-        "context.promptVariant" => Rule::Only("v11"),
+        "context.promptVariant" => Rule::Only(PROMPT_VARIANT),
         "process.renderVariant" => Rule::Only("base"),
         p if p.starts_with("process.") => Rule::OnlyTrue,
         p if p.starts_with("sampling.") => Rule::Fixed,
@@ -549,7 +553,7 @@ impl Profile {
     }
 }
 
-/// `base` 0.1.3: today's behaviour plus a repair budget of 3 and the loop detector (HH-R130,
+/// `base` 0.1.4: today's behaviour plus a repair budget of 3 and the loop detector (HH-R130,
 /// approved deviation from locked decisions 2 and 3: no benchmark row). `Harness::default()`
 /// stays as it was, so a stored run with no harness record keeps its switches. The digest of
 /// this profile is pinned by test.
@@ -560,7 +564,7 @@ fn profile_base() -> Harness {
     h
 }
 
-/// `open-strong` 0.1.2: `base` plus the open-model levers (Q4).
+/// `open-strong` 0.1.3: `base` plus the open-model levers (Q4).
 fn profile_open_strong() -> Harness {
     let mut h = Harness::default();
     h.adapter.thinking = "catalog".into();
@@ -572,7 +576,7 @@ fn profile_open_strong() -> Harness {
     h
 }
 
-/// `open-small` 0.1.2: `open-strong` with a smaller repair budget and an earlier compaction.
+/// `open-small` 0.1.3: `open-strong` with a smaller repair budget and an earlier compaction.
 fn profile_open_small() -> Harness {
     let mut h = profile_open_strong();
     h.calls.repair_budget = 2;
@@ -638,6 +642,15 @@ impl Harness {
                 })
             }
         };
+        // Settings written before v12 keep starting, with no override recorded (TU-R121).
+        if let Some(variant) = given
+            .get_mut("context")
+            .and_then(|context| context.get_mut("promptVariant"))
+        {
+            if variant.as_str() == Some(PROMPT_VARIANT_BEFORE) {
+                *variant = Value::String(PROMPT_VARIANT.into());
+            }
+        }
         let given = &given;
         let chosen_harness = chosen.harness();
         let mut base = serde_json::to_value(&chosen_harness)
@@ -933,7 +946,7 @@ mod tests {
         assert!(h.calls.validate);
         assert_eq!(h.calls.repair_budget, 0);
         assert_eq!(h.calls.result_cap, 16 * 1024);
-        assert_eq!(h.context.prompt_variant, "v11");
+        assert_eq!(h.context.prompt_variant, "v12");
         assert_eq!(h.context.compaction.trigger_percent, 70);
         assert_eq!(h.context.compaction.keep_rounds, 3);
         assert_eq!(h.context.clearing.every_rounds, 8);
@@ -957,7 +970,7 @@ mod tests {
 
     #[test]
     fn no_overrides_resolve_to_default_with_none_recorded() {
-        // `base` 0.1.3 is the default plus a repair budget of 3 and the loop detector (HH-R130).
+        // `base` 0.1.4 is the default plus a repair budget of 3 and the loop detector (HH-R130).
         let r = resolve(json!({})).unwrap();
         let mut want = Harness::default();
         want.calls.repair_budget = 3;
@@ -966,7 +979,7 @@ mod tests {
         assert!(r.overrides.is_empty());
         let rec = Harness::record(&r).unwrap();
         assert_eq!(rec["profile"], "base");
-        assert_eq!(rec["version"], "0.1.3");
+        assert_eq!(rec["version"], "0.1.4");
         assert!(rec.get("overrides").is_none());
         assert!(rec["digest"].as_str().unwrap().starts_with("sha256:"));
     }
@@ -1239,9 +1252,9 @@ mod tests {
     fn variant_levers_accept_only_todays_value() {
         for (v, name, only) in [
             (
-                json!({"context": {"promptVariant": "v12"}}),
+                json!({"context": {"promptVariant": "v13"}}),
                 "context.promptVariant",
-                "v11",
+                "v12",
             ),
             (
                 json!({"process": {"renderVariant": "x"}}),
@@ -1367,7 +1380,7 @@ mod tests {
         assert_eq!(rec["version"], BASE_VERSION);
         // `base` moved to 0.1.2 with HH12 (HH-R130); every profile moved one step with HH7
         // (HH-R71), so no two different profiles share a version.
-        assert_eq!((BASE_VERSION, OPEN_VERSION), ("0.1.3", "0.1.2"));
+        assert_eq!((BASE_VERSION, OPEN_VERSION), ("0.1.4", "0.1.3"));
     }
 
     #[test]
@@ -1472,14 +1485,56 @@ mod tests {
         // `context.recallFromLog` (RC1) is left out of the record while on, so it does not move it.
         // Changed again for `base` 0.1.2 (HH-R130): repair budget 3, loop detector on, new version,
         // and for 0.1.3 (HH-R71): the token ceilings, left out of the record, move only the version.
+        // Changed for 0.1.4 (TU-R120): `context.promptVariant` is `v12`.
         let r = resolve(json!({})).unwrap();
         let rec = Harness::record(&r).unwrap();
         assert_eq!(
             rec["digest"],
-            "sha256:5f306b66e0f3b47c3f6eeac4980eb425459fb590b3abd6228fcbdb0d5802328e"
+            "sha256:d2c4be299ec382ede5f26c39ea0a6f86e192ae80b3bc1e4f3330c8cef5ef2806"
         );
         let named = resolve(json!({"profile": "base"})).unwrap();
         assert_eq!(Harness::record(&named).unwrap()["digest"], rec["digest"]);
+    }
+
+    #[test]
+    fn v11_is_read_as_v12() {
+        let digest = |v: Value| {
+            let r = resolve(v).unwrap();
+            assert_eq!(r.harness.context.prompt_variant, "v12");
+            let rec = Harness::record(&r).unwrap();
+            assert_eq!(rec["switches"]["context"]["promptVariant"], "v12");
+            (rec.get("overrides").cloned(), rec["digest"].clone())
+        };
+        let plain = digest(json!({}));
+        assert_eq!(plain.0, None);
+        assert_eq!(digest(json!({"context": {"promptVariant": "v11"}})), plain);
+        assert_eq!(digest(json!({"context": {"promptVariant": "v12"}})), plain);
+        // Beside another setting, only that one is an override.
+        let (overrides, _) =
+            digest(json!({"context": {"promptVariant": "v11", "reciteTodo": true}}));
+        assert_eq!(overrides, Some(json!({"context": {"reciteTodo": true}})));
+        let err = resolve(json!({"context": {"promptVariant": "v13"}})).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "harness switch 'context.promptVariant' accepts only 'v12' on this version"
+        );
+        assert!(resolve(json!({"context": {"promptVariant": 11}})).is_err());
+    }
+
+    #[test]
+    fn a_v11_record_is_still_read() {
+        let mut rec = Harness::record(&resolve(json!({})).unwrap()).unwrap();
+        rec["switches"]["context"]["promptVariant"] = json!("v11");
+        rec["version"] = json!("0.1.3");
+        let inputs = json_to_struct(&json!({ "harness": rec })).unwrap();
+        let read = Harness::from_inputs(Some(&inputs)).unwrap();
+        assert_eq!(read.context.prompt_variant, "v11");
+        // The digest a v11 record was stored with still matches its switches: the published
+        // `base` 0.1.3 digest.
+        assert_eq!(
+            read.digest("base", "0.1.3").unwrap(),
+            "sha256:5f306b66e0f3b47c3f6eeac4980eb425459fb590b3abd6228fcbdb0d5802328e"
+        );
     }
 
     #[test]
@@ -1491,7 +1546,7 @@ mod tests {
             assert!(r.overrides.is_empty(), "{name}");
             let rec = Harness::record(&r).unwrap();
             assert_eq!(rec["profile"], name);
-            assert_eq!(rec["version"], "0.1.2");
+            assert_eq!(rec["version"], "0.1.3");
             assert!(rec.get("overrides").is_none());
             digests.push(rec["digest"].to_string());
         }

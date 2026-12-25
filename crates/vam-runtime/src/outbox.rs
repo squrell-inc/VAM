@@ -63,11 +63,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
     vec![
         spec(
             POST_MESSAGE_TOOL,
-            format!(
-                "Post a short progress message to the user's chat while you work. Plain text, \
-                 at most {MAX_TEXT_BYTES} bytes. Use it on long tasks to say what you are doing \
-                 or what you found; it does not end the task and is not your final answer."
-            ),
+            crate::tool_words::full(POST_MESSAGE_TOOL, &[], &[]),
             r#"{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}"#,
         ),
         spec(

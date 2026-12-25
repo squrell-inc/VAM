@@ -42,6 +42,7 @@ pub mod skills;
 pub mod telemetry;
 pub mod tool_examples;
 pub mod tool_search;
+pub mod tool_words;
 pub mod triage;
 pub mod view_page;
 

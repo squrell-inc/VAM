@@ -336,7 +336,9 @@ mod tests {
         let named: Vec<&ToolSpec> = tools.iter().filter(|t| t.name == TOOL_NAME).collect();
         assert_eq!(named, [&loaded[0]]);
         assert_eq!(crate::job_mode::tools(loaded), loaded);
-        assert!(crate::instruction::environment_guidance(loaded)
-            .contains("You can't read other threads."));
+        assert!(
+            crate::instruction::environment_guidance_with(loaded, true, false, "")
+                .contains("You can't read other threads.")
+        );
     }
 }
