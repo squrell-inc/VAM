@@ -228,37 +228,43 @@ impl<E: EndAppSession + Clone> Changes<E> {
         .await
     }
 
-    /// Deletes the page's data, or the page with its data.
+    /// Deletes a page's data, or the page with its data. A delete that was cut off is finished,
+    /// also when the page itself is gone already.
     pub async fn delete(
         &self,
-        page: PageRow,
+        page_id: String,
+        space_id: String,
         kind: RemovalKind,
         asker: Asker,
     ) -> Result<(), Refusal> {
         let me = self.clone();
         detached(async move {
-            let (target, page) = {
-                let me = me.clone();
+            let target = {
+                let (me, page_id) = (me.clone(), page_id.clone());
                 blocking(move || {
-                    // A delete that was cut off is finished whatever the app looks like now.
-                    let target = match me.store.started_removal(&page.page_id)? {
-                        Some(mark) => Target::Data {
+                    if let Some(mark) = me.store.started_removal(&page_id)? {
+                        return Ok(Target::Data {
                             folder: mark.folder,
-                        },
-                        None => Changer::new(&me.store, &me.layout).target(&page, kind)?,
-                    };
-                    Ok((target, page))
+                        });
+                    }
+                    match me.store.get_page_any_owner(&page_id)? {
+                        Some(page) => Changer::new(&me.store, &me.layout).target(&page, kind),
+                        None => Ok(Target::PageOnly),
+                    }
                 })
                 .await?
             };
             let held = match target {
                 // As before there was app data: also while an agent works (DS-R333).
                 Target::PageOnly => None,
-                Target::Data { .. } => Some(me.hold(&page.space_id, None).await?),
+                Target::Data { .. } => Some(me.hold(&space_id, None).await?),
             };
             blocking(move || {
-                let _held = held;
-                Changer::new(&me.store, &me.layout).delete(&page.page_id, kind, &asker)
+                let changer = Changer::new(&me.store, &me.layout);
+                match held {
+                    Some(_held) => changer.delete(&page_id, kind, &asker),
+                    None => changer.delete_page_only(&page_id),
+                }
             })
             .await
         })
