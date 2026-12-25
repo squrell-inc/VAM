@@ -61,7 +61,7 @@ Live text is for showing only. It is kept in memory, never stored and never repl
 
 **Secrets.** Every secret stored for the organisation or for you shows as `***`. If a secret cannot be read, the run sends no more live text. Words that may be the start of a secret wait until it is clear.
 
-**Tool calls written as text.** A JSON object whose first key is `name`, `tool`, `cmd`, `tool_input`, `arguments`, `args` or `parameters` waits until it is complete. If VAM reads it as a tool call, it and the text after it are held until the reply ends, and the call is left out.
+**Tool calls written as text.** A JSON object whose first key is `name`, `tool`, `cmd`, `tool_input`, `arguments`, `args` or `parameters` waits until it is complete. If VAM reads it as a tool call, the call and everything after it in that reply are left out.
 
 **Limits you should know.**
 

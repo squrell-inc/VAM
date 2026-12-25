@@ -39,7 +39,7 @@ By pointer; do not re-litigate here.
 
 | Phase | Name | Repo | Depends on | Plan |
 |---|---|---|---|---|
-| LS1 | VAM sends live answer text | VAM | none | approved 2026-12-24, below |
+| LS1 | VAM sends live answer text | VAM | none | built and verified 2026-12-25, not released |
 | LS2 | The web app shows it | app | LS1 | not drafted |
 | LS3 | The desktop app shows it | app | LS2 | not drafted |
 
@@ -180,7 +180,7 @@ Rules: ids, files and fixtures hold no plan numbers. Build waves only remove `pe
 |---|---|---|---|---|---|---|---|---|---|
 | W0 | LS-1.0 | none (seven pending, red for the right reason) | VAM | Sonnet low | 75 min | none | A; B with the seven; C with `-p vam-inference -p vam-e2e` | [x] | #521 |
 | W1 | LS-1.1 to 1.4 | none (unit tests) | VAM | Sonnet **high**: secret boundary, exact equality under any cut | 120 min | W0 | A; B with the four guards; C with `-p vam-security -p vam-orchestrator` | [x] | #529 |
-| W2 | LS-1.5 to 1.8 | all seven | VAM | Sonnet **high**: decides whose text may be sent; ordering and concurrency | 120 min | W1 | A; B with the seven and the four guards; C with `-p vam-inference -p vam-orchestrator`; D | [ ] | |
+| W2 | LS-1.5 to 1.8 | all seven | VAM | Sonnet **high**: decides whose text may be sent; ordering and concurrency | 120 min | W1 | A; B with the seven and the four guards; C with `-p vam-inference -p vam-orchestrator`; D | [x] | #PRN |
 
 - **A** `cargo run -p vam-e2e -- check`
 - **B** `scripts/ci/local.sh --fast --base origin/feat/live-stream --scenarios <list, comma separated>`. W1 edits `vam-security`, so there
@@ -255,9 +255,26 @@ wave PRs stay drafts until #504; docs and SDK types in W2.
 
 #### Phase close
 
-- [ ] Every requirement `verified` in the spec with its proof; "Spec changes" table true.
-- [ ] Merge `main` into the lane, re-run B with the eleven scenarios.
-- [ ] Release notes from the spec, with mismatch 4 in plain words; no benchmark line moves.
+- [x] All 22 requirements met with their proofs; spec `verified`; no spec change.
+- [x] The seven scenarios and the four guards green on the lane head. `main` had nothing new to merge (`51058d0`).
+- [x] A separate review of the whole phase: nothing to fix before merging.
+- [ ] Release: one VAM release with the other lanes, on the owner's word. Merge `main` in, then re-run B with the eleven scenarios.
+
+Release note, beyond the spec's list: a link or word that shares 12 or more characters with a stored secret or a stored address
+shows partly as `***` while the answer is live, and in full once it is saved.
+
+Follow-ups, not needed for the release: up to 8 prepared secret sets stay in memory until newer ones push them out; an open stream
+waits for its own masking with no time limit (the model path has 2 s).
+
+**Team checklist** (after the node is upgraded; the app shows live text only from LS2)
+
+1. Setup: a member's API token in `T`, the node's address in `N`.
+2. Run `curl -N -H "Authorization: Bearer $T" -H "Accept: text/event-stream" $N/v1/stream` and leave it open.
+3. In the app, as the same person, ask an agent for a 300-word story. Expect several `reply.delta` messages before the run ends.
+4. Ask the agent to say a sentence and then write a file. Expect the sentence before the tool step, and no file content in `reply.delta`.
+5. Open a second stream in the middle of an answer. Expect the answer from its beginning (`"at":0`).
+6. As another person, open a stream while the first person chats. Expect none of the first person's text.
+7. Report: pass, or the step number with the output.
 
 ## Progress log
 
@@ -268,3 +285,4 @@ wave PRs stay drafts until #504; docs and SDK types in W2.
 - 2026-12-24: W1 merged (#529): unit tests only, 0 scenarios moved. The review found one gap in the JSON gate (a stray `{"` hid the calls after it from the gate); fixed with a JSON reader that starts over at the first impossible character.
 - 2026-12-25: LS-1.5 to 1.8 built on `claude/ls1-w2`: the seven scenarios are active and green three times in a row. Open
   streams mask new text before each look; the end of a reply masks the rest (at most 2 s). Not yet reviewed or merged.
+- 2026-12-25: W2 merged (#PRN): 7 scenarios green, 4 guards green, 0 fix cycles. Phase LS1 verified. Next: LS2 (web app).

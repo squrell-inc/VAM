@@ -4,7 +4,7 @@ code: LS
 lane: live-stream (branch feat/live-stream)
 phase: LS1
 title: VAM sends live answer text
-status: approved
+status: verified
 approved_by: Roshan (owner), decision card in thread "Spec live answer text in VAM (LS1)", 2026-12-24 18:45Z
 approved_at: 2026-12-24
 design: design/live-stream.md (sections 3 to 8, phase line LS1 in section 9, questions 1 to 4)
