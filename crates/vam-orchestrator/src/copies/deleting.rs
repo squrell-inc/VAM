@@ -27,6 +27,13 @@ impl Round<'_> {
     pub(super) fn deletions(&self) -> Result<(), Stop> {
         for set in self.live_sets()? {
             for row in self.store().copies_of_set(&set.name)? {
+                if !row.leaving && row.removal.is_none() {
+                    continue;
+                }
+                // Another delete, or the copy of an app before it, may have done this one.
+                let Some(row) = self.store().copy_of(&set.name, &row.page_id)? else {
+                    continue;
+                };
                 let mark = (set.name.clone(), row.page_id.clone(), row.removal_no);
                 if self.failed_deletes.borrow().contains(&mark)
                     || self.under_way.borrow().contains(&row.page_id)
@@ -37,6 +44,9 @@ impl Round<'_> {
                     let done = self.after_delete(&set, &row);
                     if done.is_err() {
                         self.failed_deletes.borrow_mut().insert(mark.clone());
+                    }
+                    // In today's set the app's own turn says whether all is well again.
+                    if done.is_err() || set.state != SetState::Current {
                         self.note_try(&set.name, &row.page_id, done)?;
                     }
                 }
@@ -51,6 +61,35 @@ impl Round<'_> {
                     self.failed_deletes.borrow_mut().insert(mark);
                 }
                 self.note_try(&set.name, &row.page_id, done)?;
+            }
+            if set.state != SetState::Current {
+                self.name_what_left(&set.name)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The list of a replaced set still names a deleted app when it couldn't be written with the
+    /// delete. It follows once it can, and is tried once a round (DS-R628).
+    fn name_what_left(&self, name: &str) -> Result<(), Stop> {
+        let mark = (name.to_string(), String::new(), 0);
+        if self.failed_deletes.borrow().contains(&mark) {
+            return Ok(());
+        }
+        let Some(list) = self.set(name)?.confirmed else {
+            return Ok(());
+        };
+        let rows = self.store().copies_of_set(name)?;
+        let still_named = rows.iter().any(|row| {
+            let folder = row.folder.as_ref();
+            row.app_deleted() && row.files_gone && folder.is_some_and(|f| list.apps.contains(f))
+        });
+        if still_named {
+            self.failed_deletes.borrow_mut().insert(mark);
+            match self.write_set_list(name) {
+                // Today's copies don't need it.
+                Ok(_) | Err(Stop::Failed(_)) => {}
+                Err(stop) => return Err(stop),
             }
         }
         Ok(())
@@ -93,6 +132,8 @@ impl Round<'_> {
             }
             // Then its folder's name. If that can't be done, the files go all the same.
             let renamed = match self.write_set_list(name) {
+                // The list of a replaced set follows (`name_what_left`). Today's copies go on.
+                Err(Stop::Failed(_)) if set.state != SetState::Current => Ok(()),
                 Err(stop @ Stop::Failed(_)) => Err(Fail::Stop(stop)),
                 done => {
                     done?;
@@ -157,7 +198,7 @@ impl Round<'_> {
             let known: Vec<AppWrite> = row.intended.into_iter().chain(row.confirmed).collect();
             let known: Vec<AppWrite> = known.into_iter().map(superseded).collect();
             tx.execute(
-                "UPDATE data_copies SET files_gone = 1, leaving = removal IS NOT NULL,
+                "UPDATE data_copies SET files_gone = 1, leaving = leaving OR removal IS NOT NULL,
                     confirmed = NULL, intended = ?3, sent = '[]', problem = NULL,
                     removal = CASE WHEN removal = 'app' THEN 'app' ELSE NULL END,
                     taken_off_at = CASE WHEN removal = 'app' THEN taken_off_at ELSE ?4 END
@@ -313,8 +354,7 @@ impl Round<'_> {
                     .and_then(|new| new.confirmed)
                     .filter(|new| !new.broken)
                     .map(|new| new.to);
-                let old = row.confirmed.as_ref().map_or(0, |old| old.to);
-                if reaches.is_none_or(|to| to < old) {
+                if reaches.is_none_or(|to| to < row.reached()) {
                     continue;
                 }
                 let done = match row.may_be_there() {
@@ -414,6 +454,8 @@ impl Round<'_> {
             };
             match done {
                 Err(Fail::Stop(stop)) => return Err(stop),
+                // An old file nobody asked to delete. No change waits for it.
+                Err(Fail::Own(Code::CantDelete)) if !row.leaving => {}
                 Err(Fail::Own(code)) if row.removal.is_none() => {
                     self.note_try(name, &row.page_id, Err(Fail::Own(code)))?;
                 }
@@ -497,10 +539,15 @@ impl Round<'_> {
         let old: Vec<&Listed> = files.iter().filter(old).collect();
         if !old.is_empty() {
             self.check_note(set)?;
+            let mut done = Ok(());
             for file in old {
-                self.remove(&file.key)?;
-                self.did(Step::FileDeleted);
+                match self.remove(&file.key) {
+                    Ok(()) => self.did(Step::FileDeleted),
+                    Err(Fail::Stop(stop)) => return Err(Fail::Stop(stop)),
+                    refused => done = refused,
+                }
             }
+            return done;
         }
         Ok(())
     }

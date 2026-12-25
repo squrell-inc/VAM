@@ -123,7 +123,7 @@ fn stopped(tx: &Connection, last_error: Option<String>) -> Result<CopiesNotice, 
     };
     let waiting = count(WAITING)?;
     let deletions = count(
-        "removal IS NOT NULL AND files_gone = 0 AND folder IS NOT NULL
+        "(removal IS NOT NULL OR leaving) AND files_gone = 0 AND folder IS NOT NULL
          AND set_name IN (SELECT name FROM data_copy_sets WHERE state <> 'left')",
     )?;
     let code = match last_error {

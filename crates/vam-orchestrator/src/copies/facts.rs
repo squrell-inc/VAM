@@ -78,6 +78,19 @@ impl AppFacts {
     }
 }
 
+/// An app whose own rows can't be understood has no facts, and the others go on (DS-R639). A
+/// database that doesn't answer stays an error.
+pub(crate) fn only_this_app(e: OrchestratorError) -> Result<Option<AppFacts>, OrchestratorError> {
+    use OrchestratorError::{Database, StorageUnavailable};
+    match e {
+        StorageUnavailable | Database(rusqlite::Error::SqliteFailure(..)) => Err(e),
+        e => {
+            tracing::warn!("copies: the rows of an app can't be read: {e}");
+            Ok(None)
+        }
+    }
+}
+
 /// The facts of an app, or `None` when a row that they need is gone.
 pub(crate) fn of_app(
     store: &SqliteWorkflowStore,

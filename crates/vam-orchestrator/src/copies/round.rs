@@ -356,12 +356,26 @@ impl<'s> Round<'s> {
             }
             Ok(()) => return Ok(self.write(|tx| Self::tried(tx, set, page, true, None))?),
             Err(Fail::Later) => None,
+            Err(Fail::Own(Code::CantDelete)) if self.nobody_waits(set, page)? => {
+                // Everything is copied, and an old file stays that nobody asked to delete.
+                tracing::warn!(
+                    page,
+                    "copies: the storage doesn't delete an old file of an app"
+                );
+                let left = Some(Code::CantDelete);
+                return Ok(self.write(|tx| Self::tried(tx, set, page, true, left))?);
+            }
             Err(Fail::Own(code)) => Some(code),
         };
         if let Some(code) = problem {
             tracing::warn!(page, code = code.as_str(), "copies: an app isn't copied");
         }
         Ok(self.write(|tx| Self::tried(tx, set, page, false, problem))?)
+    }
+
+    fn nobody_waits(&self, set: &str, page: &str) -> Result<bool, Stop> {
+        let row = self.store().copy_of(set, page)?;
+        Ok(row.is_some_and(|row| !row.leaving && row.removal.is_none()))
     }
 
     fn tried(

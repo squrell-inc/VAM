@@ -269,3 +269,23 @@ fn a_take_over_is_told_although_a_notice_is_open() {
     minutes(&lab, 60);
     assert_eq!(open(&lab), now);
 }
+
+/// The new list is there, and the storage keeps the piece with the deleted data (DS-R641).
+#[test]
+fn a_piece_with_deleted_data_that_stays_is_a_waiting_deletion() {
+    let (lab, page) = staffed();
+    lab.storage.before(|r| {
+        let piece = r.method == "DELETE" && !r.key.contains("vam-test");
+        piece.then(|| Fault::Answer(403, "AccessDenied".into()))
+    });
+    lab.delete(&page, Data);
+    lab.round();
+    assert_eq!(lab.copy(&page).removal, None);
+    assert_eq!(lab.view()["deletionsWaiting"], 1);
+    minutes(&lab, 60);
+    let body = open(&lab)[0].body.clone();
+    assert!(body.contains("Deleted app data is still"), "{body}");
+    lab.storage.no_hook();
+    lab.good_round();
+    assert_eq!(open(&lab), []);
+}

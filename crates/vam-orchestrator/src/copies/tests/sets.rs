@@ -593,3 +593,52 @@ fn a_piece_that_was_to_go_is_counted_after_a_move() {
     lab.put(|change| change.start_over = true);
     assert_eq!(lab.view()["olderCopies"][0]["deletedInside"], 1);
 }
+
+/// Somebody deleted the list of the old copy. Its pieces still count until the new copy has as
+/// much (DS-R635).
+#[test]
+fn a_vanished_old_list_does_not_end_the_old_pieces() {
+    let mut lab = CopiesLab::with_copies();
+    lab.sender.limits.piece_bytes = 10_000;
+    let page = lab.app("big", &[("a", b"0")]);
+    for n in 1..10u8 {
+        lab.save(&page, &[("a", &[n; 9000])]);
+    }
+    lab.good_round();
+    let old = lab.current().name;
+    let folder = lab.copy(&page).folder.unwrap();
+    let list = format!("{}/{folder}/list", CopiesLab::path(&lab.current()));
+    lab.storage.remove(&list).unwrap();
+    let pieces = |lab: &CopiesLab| {
+        let files = of_set(lab, &old).into_iter();
+        files.filter(|(name, _)| name.contains(&folder)).count()
+    };
+    let before = pieces(&lab);
+    // The look notes that the list is gone. Nothing new can be sent.
+    let good = std::fs::read(lab.history_path(&page)).unwrap();
+    std::fs::write(lab.history_path(&page), b"not a history").unwrap();
+    lab.a_day_passes();
+    ran(&lab);
+    std::fs::write(lab.history_path(&page), good).unwrap();
+    lab.store
+        .set_data_set_state(&page, crate::data_sets::State::Safe, None)
+        .unwrap();
+    // The new set gets the files piece, one piece of the history, and their list.
+    lab.new_key();
+    let new = lab.current().name;
+    let taken = std::sync::atomic::AtomicUsize::new(0);
+    lab.storage.before(move |r| {
+        let in_app = r.key.split_once(&format!("{new}/")).map(|(_, rest)| rest);
+        let of_app = r.method == "PUT" && in_app.is_some_and(|rest| rest.contains('/'));
+        let refused = of_app && taken.fetch_add(1, Ordering::SeqCst) >= 3;
+        refused.then(|| Fault::Answer(400, "EntityTooLarge".into()))
+    });
+    ran(&lab);
+    let reached = lab.copy(&page).confirmed.unwrap().to;
+    assert!(reached < 10, "{reached}");
+    assert_eq!(pieces(&lab), before);
+    lab.storage.no_hook();
+    lab.good_round();
+    lab.assert_copied(&page);
+    assert_eq!(pieces(&lab), 0);
+}

@@ -18,7 +18,7 @@ use vam_storage::copy_format::{
 use vam_storage::history_file::copy::{due, CopyReadError, Due, Next, SummedVersion};
 use vam_storage::{HistoryError, HistoryErrorKind};
 
-use super::facts::{digest, of_app, people_in, AppFacts};
+use super::facts::{digest, of_app, only_this_app, people_in, AppFacts};
 use super::records::{after_confirm, copy_in, signed, to_json, AppWrite, CopyRow, Written};
 use super::round::{Fail, Round, Stop, DAY_MS};
 use super::set_list::{is_it, SetHere};
@@ -177,7 +177,8 @@ impl Round<'_> {
         if row.problem == Some(Code::DataWentBack) && !removal {
             return Err(Fail::Own(Code::DataWentBack));
         }
-        let facts = of_app(self.store(), page)?.ok_or(Fail::Own(Code::RecordsMissing))?;
+        let facts = of_app(self.store(), page).or_else(only_this_app)?;
+        let facts = facts.ok_or(Fail::Own(Code::RecordsMissing))?;
         let people = people_in(&*self.store().pages_conn()?).map_err(OrchestratorError::from)?;
         let is_there = |id: &String| people.iter().any(|person| person.user_id == *id);
         let named = row.confirmed.iter().flat_map(|w| &w.people);
@@ -365,8 +366,11 @@ impl Round<'_> {
         let base = plan.base.clone().unwrap_or_default();
         let full = plan.base.is_none();
         // A full copy that takes the place of another one shows up in one step.
-        let one_step = full && matches!(here, Here::Ours { .. });
-        let had = plan.row.confirmed.as_ref().map_or(0, |w| w.to);
+        let one_step = full && (matches!(here, Here::Ours { .. }) || plan.row.list_vanished());
+        let had = match &plan.row.confirmed {
+            Some(confirmed) => confirmed.to,
+            None => plan.row.reached(),
+        };
         let mut next = AppWrite {
             removal_no: plan.row.removal_no,
             facts: plan.facts_sum.clone(),
@@ -409,8 +413,11 @@ impl Round<'_> {
                     }
                     Next::Piece { to, .. } => to,
                 };
-                // What people delete meanwhile doesn't wait for all pieces of a big app.
-                self.deletions()?;
+                // What people delete meanwhile doesn't wait for all pieces of a big app. A copy
+                // that is itself part of a delete looks for no others.
+                if self.under_way.borrow().len() == 1 {
+                    self.deletions()?;
+                }
                 self.still_wanted(&page, next.removal_no)?;
                 let from = next.to;
                 let key = self.key(&self.current)?;
