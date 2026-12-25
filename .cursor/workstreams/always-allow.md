@@ -1002,6 +1002,12 @@ Default in each case: build as written here.
 Checked and right: the rule is 1,122 characters (limit 1,300); no size or token test in this lane covers a prompt with `ask_user` (searched, not run); the `ask_user` sentence is in one place and no scenario or doc quotes
 it; no existing scenario matches words that the rule or the facts add; both start places and the strip place are as the spec says.
 
+**Known from the wave 1 review (left as they are):**
+- Mismatch 3 stands: with an extra organisation policy attached, a tool can be listed and still get VAM's card.
+- A schedule made in a colleague's or trigger's run fires with no "not the person's own" line. The owner approves a
+  schedule on a card, so its text counts as theirs (spec answer 2).
+- Building the facts runs AA1's check of whose words drive the chat, which can set its lasting pause a bit earlier.
+
 #### Risks
 
 1. **`fix/tool-use` rewrites the same prompt files** (`instruction.rs`, `agent.rs`, `run_context.rs`, `api/mod.rs`). Read at `625b49fb`: its size tests (4,500 and 10,000 characters) use an agent without `ask_user`,

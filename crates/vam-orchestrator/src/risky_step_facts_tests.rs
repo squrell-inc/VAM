@@ -169,6 +169,33 @@ fn secrets_are_removed_before_the_cut() {
     let text = listed(r#"{"command":"db --password=hunter2-7731 up"}"#);
     assert!(!text.contains("hunter2"), "{text}");
     assert!(text.contains("[REDACTED_SECRET]"));
+    // Shapes the shared redaction reads past.
+    for mut args in [
+        serde_json::json!({ "content": r#"{"db": {"password": "hunter2 7731"}}"# }),
+        serde_json::json!({ "command": r#"curl -d "{\"password\": \"hunter2 7731\"}" x"# }),
+        serde_json::json!({ "command": r#"export SECRET_KEY="hunter2 7731""# }),
+        serde_json::json!({ "command": "login --token hunter2-7731 now" }),
+        serde_json::json!({ "command": "curl -H 'Authorization: Basic hunter2-7731=='" }),
+        serde_json::json!({ "command": "curl -H 'x-api-key: hunter2-7731'" }),
+        serde_json::json!({ "command": "psql postgres://ann:hunter2-7731@db/app" }),
+        serde_json::json!({ "command": "echo ghp_hunter277310123456789" }),
+        serde_json::json!({ "content": "-----BEGIN RSA PRIVATE KEY-----\nhunter2 7731" }),
+    ] {
+        let text = listed(&args.to_string());
+        assert!(
+            !text.contains("hunter2") && !text.contains("7731"),
+            "{text}"
+        );
+        // Masked, not only left out because the scan found something in it.
+        mask_in_text(&mut args);
+        assert!(args.to_string().contains("[REDACTED_SECRET]"), "{args}");
+    }
+    // An everyday call stays readable.
+    let text = listed(r#"{"command":"npm test -- --grep 'a: b'"}"#);
+    assert!(
+        text.contains(r#"{"command":"npm test -- --grep 'a: b'"}"#),
+        "{text}"
+    );
     // One the cut would split: without redacting first, its start would be listed and no
     // longer look like a key.
     let key = "sk-abcdefghijklmnopqrstuvwxyz0123456789";
@@ -256,6 +283,30 @@ fn the_list_stays_in_its_limits() {
         assert!(call.ends_with('…'));
     }
     assert!(text.contains(" more."), "{text}");
+
+    // Very long tool names: fewer are named, and the list stays.
+    let text = compose(&Facts {
+        asked: (0..20)
+            .map(|n| format!("{n:02}{}", "z".repeat(200)))
+            .collect(),
+        rows: listed_rows(12),
+        choices: 15,
+        ..Facts::default()
+    });
+    assert!(text.len() <= MAX_BYTES, "{}", text.len());
+    assert!(text.contains("+3 older choices not shown."), "{text}");
+    assert!(text.contains(", and ") && text.contains(" more."), "{text}");
+}
+
+fn listed_rows(count: usize) -> Vec<String> {
+    (0..count)
+        .map(|n| {
+            format!(
+                "- tool_{n:02}, since 2026-11-24, first call {}",
+                "x".repeat(110)
+            )
+        })
+        .collect()
 }
 
 #[test]

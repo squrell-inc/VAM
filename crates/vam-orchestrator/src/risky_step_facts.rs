@@ -7,8 +7,10 @@
 //! the run goes on.
 
 use std::collections::BTreeSet;
+use std::sync::OnceLock;
 
 use prost_types::{value::Kind, Struct, Value};
+use regex::Regex;
 use sha2::{Digest, Sha256};
 use vam_security::vendor_text::{self, FenceNonce, VendorTextKind};
 use vam_security::ScopeRule;
@@ -77,14 +79,17 @@ struct Facts {
     not_own: bool,
     /// Tools VAM asks about, sorted. Empty when nobody is there.
     asked: Vec<String>,
-    /// The list's rows, newest first.
+    /// The list's rows, newest first: at most [`MAX_ROWS`].
     rows: Vec<String>,
+    /// How many choices count, listed or not.
+    choices: usize,
 }
 
 fn build(store: &SqliteWorkflowStore, run_id: &str, session_id: &str) -> String {
     let mut facts = Facts::default();
-    match store.run_source(run_id) {
-        Ok(source) => facts.nobody = source.is_some_and(|source| !source.is_empty()),
+    let source = store.run_source(run_id);
+    match &source {
+        Ok(source) => facts.nobody = source.as_ref().is_some_and(|source| !source.is_empty()),
         Err(err) => tracing::warn!(run_id, "run source not read, so it is not told: {err}"),
     }
     facts.not_own = facts.nobody && started_by_another(store, run_id);
@@ -98,9 +103,10 @@ fn build(store: &SqliteWorkflowStore, run_id: &str, session_id: &str) -> String 
     };
     let clear = usable(store, session_id, &tools);
     if let Some(clear) = clear.as_ref() {
-        facts.rows = list_rows(store, clear, &tools);
+        (facts.rows, facts.choices) = list_rows(store, clear, &tools);
     }
-    if !facts.nobody {
+    // Not when the source is unknown either: the line would argue with skipping.
+    if source.is_ok() && !facts.nobody {
         facts.asked = asked_tools(store, run_id, clear.as_ref(), &tools);
     }
     compose(&facts)
@@ -149,17 +155,18 @@ fn choice_kind(row: &SessionToolTarget) -> Option<RunKind> {
         .flatten()
 }
 
-/// The rows of the "Always allow" choices the run uses, newest first.
+/// The rows of the newest "Always allow" choices the run uses, newest first, and how many
+/// there are in all.
 fn list_rows(
     store: &SqliteWorkflowStore,
     clear: &Clear,
     tools: &[SessionToolTarget],
-) -> Vec<String> {
+) -> (Vec<String>, usize) {
     let choices = match store.allowed_choices(clear) {
         Ok(choices) => choices,
         Err(err) => {
             tracing::warn!("saved choices not read, so none is listed: {err}");
-            return Vec::new();
+            return (Vec::new(), 0);
         }
     };
     let mut used: Vec<(i64, &str, &str)> = tools
@@ -173,7 +180,10 @@ fn list_rows(
         .collect();
     // Newest first; equal times by name, so unchanged choices give the same bytes.
     used.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1)));
-    used.into_iter()
+    let count = used.len();
+    let rows = used
+        .into_iter()
+        .take(MAX_ROWS)
         .map(|(saved_at, tool, approval_id)| {
             let saved = crate::gap_notes::rfc3339(saved_at);
             let date = saved.get(..10).unwrap_or_default();
@@ -182,7 +192,8 @@ fn list_rows(
                 None => format!("- {tool}, since {date}"),
             }
         })
-        .collect()
+        .collect();
+    (rows, count)
 }
 
 /// A short cut of the call a choice was saved from. The order matters: the arguments are read
@@ -195,7 +206,8 @@ fn call_text(store: &SqliteWorkflowStore, approval_id: &str) -> Option<String> {
         .amended_args_json
         .as_deref()
         .unwrap_or(&approval.requested_args_json);
-    let value = serde_json::from_str::<serde_json::Value>(args).ok()?;
+    let mut value = serde_json::from_str::<serde_json::Value>(args).ok()?;
+    mask_in_text(&mut value);
     let line = crate::pep_capture::redact_json_value(value)
         .to_string()
         // JSON leaves these two line breaks as they are.
@@ -206,6 +218,62 @@ fn call_text(store: &SqliteWorkflowStore, approval_id: &str) -> Option<String> {
     Some(match line.char_indices().nth(MAX_CALL_CHARS) {
         Some((end, _)) => format!("{}…", &line[..end]),
         None => line,
+    })
+}
+
+/// Secrets inside a text value that the shared redaction reads past, because it was made for
+/// plain `name=value` text: JSON kept in a string, quoted values with spaces, a flag with its
+/// value after a space, a login in an address, and known key shapes. Runs before it.
+fn mask_in_text(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::String(text) => {
+            if let Ok(mut inner @ (serde_json::Value::Object(_) | serde_json::Value::Array(_))) =
+                serde_json::from_str(text)
+            {
+                mask_in_text(&mut inner);
+                *text = crate::pep_capture::redact_json_value(inner).to_string();
+            }
+            for (pattern, with) in secret_patterns() {
+                *text = pattern.replace_all(text, *with).into_owned();
+            }
+        }
+        serde_json::Value::Array(items) => items.iter_mut().for_each(mask_in_text),
+        serde_json::Value::Object(fields) => fields.values_mut().for_each(mask_in_text),
+        _ => {}
+    }
+}
+
+fn secret_patterns() -> &'static [(Regex, &'static str)] {
+    static PATTERNS: OnceLock<Vec<(Regex, &'static str)>> = OnceLock::new();
+    PATTERNS.get_or_init(|| {
+        const NAME: &str = r"[\w-]*(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|authorization|credential)[\w-]*";
+        const VALUE: &str = r#"(?:\\*"[^"]*"|\\*'[^']*'|(?:(?:basic|bearer|token)\s+)?[^\s,;"'}]+)"#;
+        [
+            (
+                r"(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*".to_string(),
+                "[REDACTED_SECRET]",
+            ),
+            (
+                format!(r#"(?i)({NAME}\\*["']?\s*[:=]\s*){VALUE}"#),
+                "${1}[REDACTED_SECRET]",
+            ),
+            (
+                format!(r"(?i)(--{NAME}\s+){VALUE}"),
+                "${1}[REDACTED_SECRET]",
+            ),
+            (
+                r"://[^/\s@]*:[^/\s@]+@".to_string(),
+                "://[REDACTED_SECRET]@",
+            ),
+            (
+                r"\b(?:gh[pousr]_|github_pat_|glpat-|vck_|xox[abeprs]-|sk[-_])[A-Za-z0-9_-]{12,}"
+                    .to_string(),
+                "[REDACTED_SECRET]",
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(pattern, with)| Some((Regex::new(&pattern).ok()?, with)))
+        .collect()
     })
 }
 
@@ -260,8 +328,8 @@ fn asks_line(asked: &[String], most: usize) -> String {
     line
 }
 
-/// The fenced list with at most `most` rows, oldest dropped first and counted.
-fn fenced_list(rows: &[String], most: usize) -> String {
+/// The fenced list with at most `most` of the `count` rows, oldest dropped first and counted.
+fn fenced_list(rows: &[String], count: usize, most: usize) -> String {
     let mut keep = rows.len().min(most);
     loop {
         let mut content = LIST_HEADER.to_string();
@@ -269,11 +337,8 @@ fn fenced_list(rows: &[String], most: usize) -> String {
             content.push('\n');
             content.push_str(row);
         }
-        if rows.len() > keep {
-            content.push_str(&format!(
-                "\n+{} older choices not shown.",
-                rows.len() - keep
-            ));
+        if count > keep {
+            content.push_str(&format!("\n+{} older choices not shown.", count - keep));
         }
         // The fence's id comes from the content: the same rows give the same bytes.
         let mut hasher = Sha256::new();
@@ -313,7 +378,7 @@ fn compose(facts: &Facts) -> String {
             parts.push(asks_line(&facts.asked, names));
         }
         if !facts.rows.is_empty() {
-            parts.push(fenced_list(&facts.rows, rows));
+            parts.push(fenced_list(&facts.rows, facts.choices, rows));
         }
         let text = parts.join("\n");
         if text.len() <= MAX_BYTES {
