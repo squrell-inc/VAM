@@ -13,6 +13,12 @@ proves:
   - an-admin-turns-voice-on-and-a-member-is-heard
   - an-eleventh-recording-in-a-minute-is-told-to-wait
   - an-app-key-cannot-use-voice
+  - heard-words-are-fixed-from-the-thread
+  - an-answer-in-place-of-a-fix-is-not-used
+  - a-failing-fixing-model-keeps-your-words
+  - a-fix-needs-a-thread-you-can-read
+  - an-eleventh-fix-in-a-minute-is-told-to-wait
+  - a-chat-model-that-hears-gives-both-texts
   - member-asks-an-org-admin-from-the-fix-card
   - missing-secret-refusal-names-the-secret-to-set
   - node-reports-the-isolation-it-runs
@@ -68,7 +74,7 @@ request and response shapes, is the OpenAPI file the node serves.
 | Approvals | `/v1/approvals`, `/v1/approvals/{id}/decide`. A background job's review gate takes APPROVED (Apply), REJECTED (Discard) or SUBMITTED with `response` `{choice: "changes", message}` (Ask for changes; message up to 8 KiB, response up to 16 KiB); see [Workflow](/runtime/workflow/) |
 | Secrets | `/v1/secrets`, `/v1/org/secrets` |
 | Node | `/v1/health`, `/v1/node` |
-| Voice | `/v1/node/voice`, `/v1/voice/transcribe` (see [Voice](#voice)) |
+| Voice | `/v1/node/voice`, `/v1/voice/transcribe`, `/v1/voice/fix` (see [Voice](#voice)) |
 
 The run routes sit behind one wildcard, `/v1/runs/*rest` (`api/mod.rs:221-224`), and are told apart
 by their last segment (`api/mod.rs:1396-1416`).
@@ -247,13 +253,22 @@ run's own `maxFinancialBudget` replaces it: [Money limit per run](/runtime/infer
 `GET /v1/node/voice` (`node:read`) answers the voice setting: `enabled`, `hearModel`, `hearAs`, `fixModel`,
 `maxSeconds`, and for this caller `ready` and `problem`, a sentence that says why voice is not ready. A caller with
 `users:admin` or `brokers:admin` also gets `last30Days` and may replace the setting with `PUT` and an
-`Idempotency-Key`. The models are record ids. `hearAs` is `recording` or `live`; `fixModel` is stored and not used yet.
+`Idempotency-Key`. The models are record ids. `fixModel` is the chat model that corrects words, empty for none; a
+fixing model that stopped working shows only as a 412 on `POST /v1/voice/fix`.
+
+| `hearAs` | The voice model |
+|---|---|
+| `recording` | Hears a whole recording |
+| `live` | Hears while the person speaks |
+| `chat` | A chat model that reads sound and text. It hears a whole recording and corrects the words in the same call, so sound and thread both go to it, and `fixModel` plays no part |
+
 `live` works with Vercel models only, and voice can be on with it only when `recordModel` names a model for
 recordings too: `POST /v1/voice/transcribe` uses that one while `hearAs` is `live`. Voice is
 off until it is set. A change writes the audit event `vam.v1.voice.put`.
 
 `POST /v1/voice/transcribe` (`runs:write`) takes a WAV file as its body (PCM, one channel, 16 kHz, 16 bit) and answers
-`{"text", "seconds"}`. An App key is refused with 403 on all three routes, and a run grant is a 401.
+`{"text", "seconds"}`. While `hearAs` is `chat` it takes `?spaceId=` and `&threadId=` as `fix` does below, and adds
+`fixed` when the corrected words can be used. An App key is refused with 403 on all of these routes, and a run grant is a 401.
 
 | Limit | Value | Refusal |
 |---|---|---|
@@ -266,6 +281,29 @@ off until it is set. A change writes the audit event `vam.v1.voice.put`.
 provider once, and 502 and 504 say `retryable: false`: a client must not send it again by itself, because the first
 may have been paid for. A failed call counts for the minute, and for the day unless the provider was not reached or
 answered with an error. What a call costs: [Voice](/runtime/inference/#voice).
+
+### Fixing words
+
+`POST /v1/voice/fix` (`runs:write`) takes `{"text", "spaceId", "threadId"}` and asks the fixing model once to correct
+misheard names. The two ids go together and may be left out. The answer is `{"text", "outcome", "reason"}`:
+
+| `outcome` | `reason` | Meaning |
+|---|---|---|
+| `fixed` | | `text` is corrected |
+| `same` | | There was nothing to correct |
+| `kept` | `not_your_words` | The model answered or rewrote, so its text was dropped |
+| `kept` | `too_slow` | 5 seconds were over |
+| `kept` | `failed` | The model could not be reached, or gave an error or an unusable answer |
+| `kept` | `secret` | The text holds a known secret of 8 characters or more, so no model was called |
+
+With `same` and `kept`, `text` is the text as it was sent. A failed fix is never an error status, so a client goes on
+with the words it has. Refusals are 412 `voice_not_ready`, 400 `bad_text` (over 8,000 characters, or no word in it) or
+`bad_thread`, 404 `thread_not_found`, and 429 `fix_minute_limit` or `fix_day_limit`: a person has 10 fixes in 60 seconds
+and 300 a UTC day, failed ones included, apart from the limits on recordings.
+
+What leaves the server: the text, and from the thread the last 10 messages of the person and the agent, 6,000
+characters at most, with the known secrets of the organization and the person masked. Tool calls, files and pictures
+stay. A small wrong change, such as a lost "not", can pass the check: show the person what changed.
 
 ## Outcomes per agent version
 

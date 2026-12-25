@@ -1104,7 +1104,7 @@ export interface paths {
                         "application/json": components["schemas"]["NodeVoice"];
                     };
                 };
-                /** @description The Idempotency-Key, `enabled` or `hearAs` is missing, a field is unknown, a model is not in the form of a record id, `hearAs` is not `recording` or `live`, or voice would be on with a `hearModel` that can't hear (or can't hear live), without a working `recordModel` while `hearAs` is `live`, or with a `fixModel` that can't fix (the sentences of the 412 of `POST /v1/voice/fix`, but for the missing key). The message names the field or the model. Nothing is changed. */
+                /** @description The Idempotency-Key, `enabled` or `hearAs` is missing, a field is unknown, a model is not in the form of a record id, `hearAs` is not `recording`, `live` or `chat`, or voice would be on with a `hearModel` that can't hear (or can't hear live, or as `chat` can't read text), without a working `recordModel` while `hearAs` is `live`, or with a `fixModel` that can't fix (the sentences of the 412 of `POST /v1/voice/fix`, but for the missing key). The message names the field or the model. Nothing is changed. */
                 400: {
                     headers: {
                         [name: string]: unknown;
@@ -1150,7 +1150,12 @@ export interface paths {
          *     `hearModel` of `/v1/node/voice` with the caller's own provider key, else the organization's.
          *     The sound and the words are not stored or logged. The checks run in this order: draining
          *     (503), scope (403), voice ready (412), size of the body (413), WAV (400), length (413),
-         *     limits (429).
+         *     thread (404), limits (429).
+         *
+         *     While `hearAs` is `chat` the model is a chat model that hears: it also gets the last
+         *     messages of the thread, chosen and masked as for `POST /v1/voice/fix`, and corrects the
+         *     words in the same call. The corrected words are `fixed`, there only when they are still the
+         *     caller's own words. With another `hearAs` the two ids do nothing.
          *
          *     While `hearAs` is `live` the recording goes to `recordModel` instead, with the key and the
          *     price of that model. An app uses this when a live connection stopped before its end.
@@ -1164,7 +1169,12 @@ export interface paths {
          */
         post: {
             parameters: {
-                query?: never;
+                query?: {
+                    /** @description The Space of the thread. Goes with `threadId`; empty counts as left out. */
+                    spaceId?: string;
+                    /** @description The thread that may hold the right names. */
+                    threadId?: string;
+                };
                 header?: never;
                 path?: never;
                 cookie?: never;
@@ -1184,7 +1194,7 @@ export interface paths {
                         "application/json": components["schemas"]["VoiceTranscript"];
                     };
                 };
-                /** @description `bad_recording`: not a WAV with one channel of 16 kHz, 16-bit sound. `empty_recording`: no sound in it. */
+                /** @description `bad_recording`: not a WAV with one channel of 16 kHz, 16-bit sound. `empty_recording`: no sound in it. `bad_thread`, only while `hearAs` is `chat`: one id without the other, or a malformed `threadId`. */
                 400: {
                     headers: {
                         [name: string]: unknown;
@@ -1206,6 +1216,15 @@ export interface paths {
                         [name: string]: unknown;
                     };
                     content?: never;
+                };
+                /** @description `thread_not_found`, only while `hearAs` is `chat`: no such thread, or not one of the caller. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["VoiceError"];
+                    };
                 };
                 /** @description `voice_not_ready`; the message is `problem` of `GET /v1/node/voice`. */
                 412: {
@@ -14453,17 +14472,17 @@ export interface components {
             /** @description Record id of the model that hears; empty for none. */
             hearModel: string;
             /**
-             * @description How it listens: to a whole recording, or while the person speaks.
+             * @description How it listens: to a whole recording; while the person speaks; or, as a chat model that hears, to a whole recording, fixing the words in the same call. Such a model also gets the thread the person speaks in, and `fixModel` plays no part in it.
              * @enum {string}
              */
-            hearAs: "recording" | "live";
+            hearAs: "recording" | "live" | "chat";
             /** @description Record id of the model that fixes the words; empty for no fixing. `ready` and `problem` say nothing about it. */
             fixModel: string;
             /** @description Record id of the model that takes recordings while `hearAs` is `live`. Always empty with another `hearAs`. */
             recordModel: string;
             /** @description The caller can use voice now: send a recording, and with `hearAs` `live` also open a live connection. */
             ready: boolean;
-            /** @description Why voice is not ready for this caller, as a sentence to show as it is; empty when it is. The first that holds: `Voice is off.`, `No voice model is chosen.`, `The voice model '<id>' is no longer in the model list.`, `The voice model '<id>' is turned off.`, `The model '<id>' can't turn sound into text.`, `Voice does not work with <provider> yet.` (for the live model `Live words do not work with <provider> yet.`), `There is no key for <provider>.` While `hearAs` is `live` those of `recordModel` follow, where an empty one gives `Choose a model for recordings too.` */
+            /** @description Why voice is not ready for this caller, as a sentence to show as it is; empty when it is. The first that holds: `Voice is off.`, `No voice model is chosen.`, `The voice model '<id>' is no longer in the model list.`, `The voice model '<id>' is turned off.`, `The model '<id>' can't turn sound into text.`, `The model '<id>' can't read text, so it can't listen as a chat model.` (only with `chat`), `Voice does not work with <provider> yet.` (for the live model `Live words do not work with <provider> yet.`), `There is no key for <provider>.` While `hearAs` is `live` those of `recordModel` follow, where an empty one gives `Choose a model for recordings too.` */
             problem: string;
             /**
              * Format: int32
@@ -14486,7 +14505,7 @@ export interface components {
             /** @description Record id */
             hearModel?: string;
             /** @enum {string} */
-            hearAs: "recording" | "live";
+            hearAs: "recording" | "live" | "chat";
             /** @description Record id */
             fixModel?: string;
             /** @description Record id, not a model name. Needed to turn voice on with `hearAs` `live`; it may be the same record as `hearModel`. Saved as empty with another `hearAs`. */
@@ -14500,6 +14519,8 @@ export interface components {
              * @description Seconds of sound
              */
             seconds: number;
+            /** @description The same words corrected, also when nothing changed. Only from a chat model that hears, and left out when its correction can't be used. */
+            fixed?: string;
         };
         VoiceFixRequest: {
             /** @description The words to correct. */

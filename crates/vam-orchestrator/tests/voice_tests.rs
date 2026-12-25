@@ -62,7 +62,12 @@ impl Provider {
     fn asked(&self) -> String {
         let body: Value =
             serde_json::from_slice(self.bodies.lock().unwrap().last().unwrap()).unwrap();
-        body["messages"][1]["content"].as_str().unwrap().to_string()
+        let said = &body["messages"][1]["content"];
+        // With sound it is a list, and the thread is its first part.
+        said.as_str()
+            .or_else(|| said[0]["text"].as_str())
+            .unwrap_or_default()
+            .to_string()
     }
 
     async fn start(&self) -> String {
@@ -672,6 +677,23 @@ async fn the_sound_words_and_key_are_in_no_log_and_no_table() {
         assert!(provider.asked().contains("THREAD-MARK"));
     }
 
+    // And for a chat model that hears: the sound, the thread and both texts.
+    w.listen_as_chat().await;
+    let uri = format!("/v1/voice/transcribe?spaceId={space}&threadId={thread}");
+    for (provider, status) in [
+        (hears_both(HEARD, FIXED), StatusCode::OK),
+        (writes("ANSWER-MARK"), StatusCode::BAD_GATEWAY),
+        (
+            Provider::says(500, "PROVIDER-MARK"),
+            StatusCode::BAD_GATEWAY,
+        ),
+    ] {
+        w.provider(&provider).await;
+        let a = w.send("POST", &uri, &w.ada, recording(1)).await;
+        assert_eq!(a.status, status, "{}", a.body);
+        assert!(provider.asked().contains("THREAD-MARK"));
+    }
+
     let log = log.0.lock().unwrap().clone();
     let text = String::from_utf8_lossy(&log);
     let failure = text
@@ -703,6 +725,7 @@ async fn the_sound_words_and_key_are_in_no_log_and_no_table() {
         b"THREAD-MARK".to_vec(),
         b"ANSWER-MARK".to_vec(),
         b"You correct speech".to_vec(),
+        b"You write down one".to_vec(),
         b"for Seraphs today".to_vec(),
         b"for Cerebras today".to_vec(),
     ];
@@ -718,14 +741,18 @@ async fn the_sound_words_and_key_are_in_no_log_and_no_table() {
 
     // Every call counts; only the answered ones are in the numbers.
     let fixes = [(0, 240, 1), (0, 240, 1), (0, 0, 0)];
-    assert_eq!(w.rows(), [&[(1, 100, 1), (0, 0, 0)][..], &fixes].concat());
+    let chats = [(1, 240, 1), (1, 0, 0), (0, 0, 0)];
+    assert_eq!(
+        w.rows(),
+        [&[(1, 100, 1), (0, 0, 0)][..], &fixes, &chats].concat()
+    );
     let voice = w.send("GET", "/v1/node/voice", &w.admin, "").await.body;
     assert_eq!(
         voice,
         json!({
-            "enabled": true, "hearModel": "ears", "hearAs": "recording", "fixModel": "pen",
+            "enabled": true, "hearModel": "ears", "hearAs": "chat", "fixModel": "",
             "recordModel": "", "ready": true, "problem": "", "maxSeconds": 300,
-            "last30Days": { "seconds": "1", "costMicro": "580" },
+            "last30Days": { "seconds": "2", "costMicro": "820" },
         })
     );
     let voice = w.send("GET", "/v1/node/voice", &w.ada, "").await.body;
@@ -757,6 +784,30 @@ impl World {
         }
         self.send("POST", "/v1/voice/fix", key, body.to_string())
             .await
+    }
+
+    async fn provider(&self, provider: &Provider) {
+        let mut target = self.state.store.voice_target();
+        target.origin = Some(provider.start().await);
+        self.state.store.set_voice_target_for_tests(target);
+    }
+
+    /// Makes `ears` a chat model that hears, without a price per minute: 240 micro-USD per
+    /// [`chat_answer`].
+    async fn listen_as_chat(&self) {
+        let record = json!({
+            "provider": "openai", "modelName": "ears-9", "displayName": "Ears",
+            "inputModalities": ["text", "audio"], "outputModalities": ["text"],
+            "prices": { "inputMicro": 1_000_000, "outputMicro": 2_000_000 }, "enabled": true,
+        });
+        let setting = json!({ "enabled": true, "hearModel": "ears", "hearAs": "chat" });
+        for (uri, body) in [
+            ("/v1/node/models/ears", record),
+            ("/v1/node/voice", setting),
+        ] {
+            let put = self.send("PUT", uri, &self.admin, body.to_string()).await;
+            assert!(put.status.is_success(), "{}: {}", put.status, put.body);
+        }
     }
 
     async fn put_pen(&self, enabled: bool) {
@@ -1141,4 +1192,114 @@ async fn a_fix_is_counted_when_the_caller_leaves() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     panic!("not counted: {:?}", w.rows());
+}
+
+/// What a chat model that hears answers.
+fn hears_both(heard: &str, fixed: &str) -> Provider {
+    writes(&format!("<heard>{heard}</heard><fixed>{fixed}</fixed>"))
+}
+
+#[tokio::test]
+async fn a_chat_model_that_hears_gets_the_thread() {
+    let provider = hears_both(HEARD, FIXED);
+    let w = world(&provider).await;
+    w.listen_as_chat().await;
+    let said = format!("Deploy it to Cerebras with {ORG_KEY}.");
+    let (space, thread) = w.thread("ada", &[("user", &said)]);
+    let uri = format!("/v1/voice/transcribe?spaceId={space}&threadId={thread}");
+    let a = w.send("POST", &uri, &w.ada, recording(2)).await;
+    assert_eq!(a.status, StatusCode::OK, "{}", a.body);
+    assert_eq!(
+        a.body,
+        json!({ "text": HEARD, "seconds": 2, "fixed": FIXED })
+    );
+    let asked = provider.asked();
+    assert!(
+        asked.contains(">\nPerson: Deploy it to Cerebras with ***.\n</thread-"),
+        "{asked}"
+    );
+    // Without a thread the model gets the sound alone. Each call is one that hears, by its tokens.
+    let a = w.hear(&w.ada, recording(1)).await;
+    assert_eq!(a.body["fixed"], FIXED, "{}", a.body);
+    assert_eq!(provider.asked(), "");
+    assert_eq!(w.rows(), [(2, 240, 1), (1, 240, 1)]);
+}
+
+#[tokio::test]
+async fn heard_words_stay_when_the_fixed_ones_can_not_be_used() {
+    let w = world(&heard(WORDS)).await;
+    w.listen_as_chat().await;
+    for (provider, body) in [
+        (
+            hears_both(HEARD, "The total is 42"),
+            json!({ "text": HEARD, "seconds": 1 }),
+        ),
+        (
+            hears_both(HEARD, HEARD),
+            json!({ "text": HEARD, "seconds": 1, "fixed": HEARD }),
+        ),
+        (
+            writes(&format!("<heard>{HEARD}</heard>")),
+            json!({ "text": HEARD, "seconds": 1 }),
+        ),
+        // Nothing was said.
+        (hears_both("", ""), json!({ "text": "", "seconds": 1 })),
+        (
+            hears_both("...", "Hello"),
+            json!({ "text": "", "seconds": 1 }),
+        ),
+    ] {
+        w.provider(&provider).await;
+        let a = w.hear(&w.ada, recording(1)).await;
+        assert_eq!(a.status, StatusCode::OK, "{}", a.body);
+        assert_eq!(a.body, body);
+    }
+    // No heard part is no answer.
+    w.provider(&writes(HEARD)).await;
+    let a = w.hear(&w.ada, recording(1)).await;
+    assert_eq!(a.status, StatusCode::BAD_GATEWAY, "{}", a.body);
+    assert_eq!(a.body["errorCode"], "voice_provider_failed");
+}
+
+#[tokio::test]
+async fn the_thread_of_a_recording_is_checked_after_its_length_and_before_the_limits() {
+    let provider = hears_both(HEARD, FIXED);
+    let w = world(&provider).await;
+    let (space, thread) = w.thread("orla", &[("user", "Cerebras")]);
+    let foreign = format!("?spaceId={space}&threadId={thread}");
+    let half = format!("?spaceId={space}");
+    let ask = |address: String, seconds: usize| {
+        let uri = format!("/v1/voice/transcribe{address}");
+        let w = &w;
+        async move {
+            let a = w.send("POST", &uri, &w.ada, recording(seconds)).await;
+            let code = a.body["errorCode"].as_str().unwrap_or_default().to_string();
+            (a.status.as_u16(), code)
+        }
+    };
+    // A voice model that only hears gets no thread, so the ids do nothing.
+    let plain = heard(WORDS);
+    w.provider(&plain).await;
+    assert_eq!(ask(foreign.clone(), 1).await, (200, String::new()));
+    assert_eq!(ask(half.clone(), 1).await, (200, String::new()));
+
+    w.provider(&provider).await;
+    w.listen_as_chat().await;
+    let record = w.state.store.effective_model("ears").unwrap().unwrap();
+    for _ in 0..8 {
+        let now = unix_now();
+        w.state.store.begin_hearing("ada", &record, 1, now).unwrap();
+    }
+    let refused = |status: u16, name: &str| (status, name.to_string());
+    assert_eq!(
+        ask(half.clone(), 301).await,
+        refused(413, "recording_too_long")
+    );
+    assert_eq!(ask(half, 1).await, refused(400, "bad_thread"));
+    let malformed = format!("?spaceId={space}&threadId=..%2Fx");
+    assert_eq!(ask(malformed, 1).await, refused(400, "bad_thread"));
+    assert_eq!(ask(foreign, 1).await, refused(404, "thread_not_found"));
+    let empty = "?spaceId=&threadId=".to_string();
+    assert_eq!(ask(empty, 1).await, refused(429, "voice_minute_limit"));
+    assert!(provider.keys().is_empty());
 }

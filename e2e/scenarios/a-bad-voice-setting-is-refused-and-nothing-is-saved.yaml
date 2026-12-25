@@ -2,7 +2,7 @@
 id: a-bad-voice-setting-is-refused-and-nothing-is-saved
 title: A bad voice setting is refused and nothing is saved
 description: >
-  A setting with a missing field, a bad id, a way of listening that is not built yet, or a model that is missing, disabled or can not do the job is refused with 400 and the reason. The stored setting stays. Turning voice off with a missing model is saved.
+  A setting with a missing field, a bad id, a way of listening that does not exist, or a model that is missing, disabled or can not do the job is refused with 400 and the reason. The stored setting stays. Turning voice off with a missing model is saved.
 tags: [permissions]
 needs: process
 given:
@@ -20,8 +20,8 @@ then:
   - identity-request: { as: admin, credential: key, method: put, path: /v1/node/voice, status: 400, body: { hearModel: mock-voice, hearAs: recording }, contains: "enabled", fields: { code: InvalidArgument, errorCode: { absent: true } } }
   - identity-request: { as: admin, credential: key, method: put, path: /v1/node/voice, status: 400, body: { enabled: true, hearModel: mock-voice }, contains: "hearAs", fields: { code: InvalidArgument, errorCode: { absent: true } } }
   - identity-request: { as: admin, credential: key, method: put, path: /v1/node/voice, status: 400, body: { enabled: true, hearModel: mock-voice, hearAs: live }, contains: "Choose a model for recordings too.", fields: { code: InvalidArgument, errorCode: { absent: true } } }
-  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/voice, status: 400, body: { enabled: true, hearModel: mock-voice, hearAs: chat }, contains: "hearAs 'chat' is not available yet: use recording or live", fields: { code: InvalidArgument, errorCode: { absent: true } } }
-  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/voice, status: 400, body: { enabled: true, hearModel: mock-voice, hearAs: shout }, contains: "hearAs", fields: { code: InvalidArgument, errorCode: { absent: true } } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/voice, status: 400, body: { enabled: true, hearModel: mock-voice, hearAs: chat }, contains: "The model 'mock-voice' can't read text, so it can't listen as a chat model.", fields: { code: InvalidArgument, errorCode: { absent: true } } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/voice, status: 400, body: { enabled: true, hearModel: mock-voice, hearAs: shout }, contains: "hearAs must be recording, live or chat", fields: { code: InvalidArgument, errorCode: { absent: true } } }
   - identity-request: { as: admin, credential: key, method: put, path: /v1/node/voice, status: 400, body: { enabled: true, hearModel: "Bad Id", hearAs: recording }, contains: "hearModel", fields: { code: InvalidArgument, errorCode: { absent: true } } }
   - identity-request: { as: admin, credential: key, method: put, path: /v1/node/voice, status: 400, body: { enabled: true, hearModel: mock-voice, hearAs: recording, fixModel: "Bad Id" }, contains: "fixModel", fields: { code: InvalidArgument, errorCode: { absent: true } } }
   - identity-request: { as: admin, credential: key, method: put, path: /v1/node/voice, status: 400, body: { enabled: true, hearModel: "", hearAs: recording }, contains: "No voice model is chosen.", fields: { code: InvalidArgument, errorCode: { absent: true } } }

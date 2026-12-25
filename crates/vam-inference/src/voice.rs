@@ -4,7 +4,8 @@
 //! because a second send is a second bill. What the provider writes in an error never leaves this
 //! file; a failure is one of a few kinds with a fixed sentence.
 //!
-//! [`fix`] asks a chat model to correct the words, by the same rules.
+//! [`fix`] asks a chat model to correct the words, or to hear and correct them in one call, by the
+//! same rules.
 
 pub mod fix;
 pub mod wav;
@@ -76,6 +77,9 @@ impl Default for VoiceTarget {
 pub struct Heard {
     /// The words, without blanks at both ends. Empty when nothing was said.
     pub text: String,
+    /// The same words corrected, as a chat model that hears gives them (VI-R210). Whether they may
+    /// be used is the caller's to check.
+    pub fixed: Option<String>,
     /// Input and output tokens, when the provider reported both.
     pub tokens: Option<(i64, i64)>,
 }
@@ -85,6 +89,7 @@ impl std::fmt::Debug for Heard {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Heard")
             .field("text", &"<hidden>")
+            .field("fixed", &self.fixed.as_ref().map(|_| "<hidden>"))
             .field("tokens", &self.tokens)
             .finish()
     }
@@ -203,6 +208,10 @@ async fn send(request: reqwest::RequestBuilder) -> Result<(u16, Vec<u8>), HearFa
     Ok((status, answer))
 }
 
+fn base64(bytes: &[u8]) -> String {
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
 fn request(
     target: &VoiceTarget,
     provider: &str,
@@ -219,7 +228,6 @@ fn request(
         request = request.bearer_auth(key.expose_secret());
     }
     let recording = wav::file(sound);
-    let base64 = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
     Ok(match provider {
         "vercel" => request
             .header("ai-model-id", model)
@@ -260,6 +268,7 @@ fn read_answer(provider: &str, status: u16, answer: &[u8]) -> Result<Heard, Hear
     });
     Ok(Heard {
         text: text.trim().to_string(),
+        fixed: None,
         tokens,
     })
 }
@@ -627,6 +636,153 @@ mod tests {
             VoiceTarget::default().fix_time_limit,
             Duration::from_secs(5)
         );
+    }
+
+    async fn call_chat(
+        at: &StandIn,
+        entry: &crate::ModelCatalogEntry,
+        thread: &str,
+    ) -> Result<Heard, HearFailure> {
+        let key = SecretString::new("k-123".to_string());
+        let call = fix::ChatCall {
+            entry,
+            key: Some(&key),
+            nonce: "n0",
+            thread,
+        };
+        fix::hear_as_chat(&at.target, &call, &SOUND).await
+    }
+
+    #[tokio::test]
+    async fn each_provider_gets_its_own_chat_recording() {
+        let both = "<heard>Hi Ida.</heard><fixed>Hi Ada.</fixed>";
+        let reply = json!({
+            "choices": [{ "message": { "content": both }, "finish_reason": "stop" }],
+            "usage": { "prompt_tokens": 70, "completion_tokens": 9 },
+        })
+        .to_string();
+        let audio = base64(&wav::file(&SOUND));
+        let spoken = json!({
+            "type": "input_audio", "input_audio": { "data": audio, "format": "wav" },
+        });
+        let file = json!({ "type": "file", "file": {
+            "filename": "recording.wav", "file_data": format!("data:audio/wav;base64,{audio}"),
+        }});
+        let low = json!({ "reasoning": { "effort": "low" }, "max_tokens": 8_000 });
+        let router = "https://openrouter.ai/api/v1/chat/completions";
+        for (provider, address, path, sound, own) in [
+            ("vercel", GATEWAY, "/v1/chat/completions", &file, &low),
+            (
+                "openrouter",
+                router,
+                "/api/v1/chat/completions",
+                &spoken,
+                &low,
+            ),
+            (
+                "openai",
+                OPENAI,
+                "/v1/chat/completions",
+                &spoken,
+                &json!({ "max_completion_tokens": 8_000 }),
+            ),
+        ] {
+            let at = stand_in(answer("200 OK", &reply)).await;
+            let entry = chat_entry(provider, address, "acme/ears");
+            let heard = call_chat(&at, &entry, "Person: I am Ada.").await.unwrap();
+            assert_eq!(heard.text, "Hi Ida.");
+            assert_eq!(heard.fixed.as_deref(), Some("Hi Ada."));
+            assert_eq!(heard.tokens, Some((70, 9)));
+            let (head, mut body) = sent_json(&at).await;
+            assert!(head.starts_with(&format!("post {path} http/1.1")), "{head}");
+            assert!(head.lines().any(|l| l == "authorization: bearer k-123"));
+            let messages = body["messages"].take();
+            assert_eq!(messages[0]["role"], "system");
+            let system = messages[0]["content"].as_str().unwrap();
+            assert!(system.starts_with("You write down one message"), "{system}");
+            let thread = "<thread-n0>\nPerson: I am Ada.\n</thread-n0>";
+            assert_eq!(
+                messages[1],
+                json!({ "role": "user", "content": [{ "type": "text", "text": thread }, sound] })
+            );
+            assert_eq!(messages.as_array().unwrap().len(), 2);
+            let mut want = own.clone();
+            want["model"] = json!("acme/ears");
+            want["messages"] = Value::Null;
+            assert_eq!(body, want, "{provider}");
+
+            // Without a thread there is only the sound.
+            call_chat(&at, &entry, "").await.unwrap();
+            let (_, body) = sent_json(&at).await;
+            assert_eq!(body["messages"][1]["content"], json!([sound]));
+        }
+
+        // Sent once, whatever comes back, and within the time for a recording.
+        let entry = chat_entry("openai", OPENAI, "ears");
+        for (reply, want) in [
+            (answer("503 Busy", ""), HearFailure::Status(503)),
+            (None, HearFailure::Lost),
+        ] {
+            let at = stand_in(reply).await;
+            assert_eq!(call_chat(&at, &entry, "").await.unwrap_err(), want);
+            assert_eq!(at.calls.load(Ordering::SeqCst), 1);
+        }
+        let mut at = stand_in(Some(String::new())).await;
+        at.target.time_limit = Duration::from_millis(200);
+        let late = call_chat(&at, &entry, "").await.unwrap_err();
+        assert_eq!(late, HearFailure::TooSlow);
+    }
+
+    #[tokio::test]
+    async fn one_answer_is_read_as_two_texts() {
+        let entry = chat_entry("vercel", GATEWAY, "acme/ears");
+        for (says, want) in [
+            (
+                "Sure!\n<heard> Hi Ida. </heard>\n<fixed>\nHi Ada.</fixed> Done.",
+                Some(("Hi Ida.", Some("Hi Ada."))),
+            ),
+            // The first heard part and the first fixed part after it.
+            (
+                "<fixed>No</fixed><heard>a</heard><heard>b</heard><fixed>c</fixed><fixed>d</fixed>",
+                Some(("a", Some("c"))),
+            ),
+            ("<heard></heard><fixed></fixed>", Some(("", None))),
+            ("<heard>Hi Ida.</heard>", Some(("Hi Ida.", None))),
+            ("<heard>Hi Ida.</heard><fixed>Hi A", Some(("Hi Ida.", None))),
+            (
+                "<heard>Hi Ida.</heard><fixed> </fixed>",
+                Some(("Hi Ida.", None)),
+            ),
+            (
+                "<fixed>Hi Ada.</fixed><heard>Hi Ida.</heard>",
+                Some(("Hi Ida.", None)),
+            ),
+            ("<heard>Hi Ida.", None),
+            ("Hi Ida.", None),
+            ("", None),
+        ] {
+            let choice = json!({ "message": { "content": says }, "finish_reason": "stop" });
+            let reply = json!({ "choices": [choice] }).to_string();
+            let at = stand_in(answer("200 OK", &reply)).await;
+            let got = call_chat(&at, &entry, "").await;
+            match want {
+                Some((text, fixed)) => {
+                    let got = got.unwrap();
+                    assert_eq!(
+                        (&got.text[..], got.fixed.as_deref()),
+                        (text, fixed),
+                        "{says}"
+                    );
+                    assert!(!format!("{got:?}").contains("Ida"));
+                }
+                None => assert_eq!(got.unwrap_err(), HearFailure::BadAnswer, "{says}"),
+            }
+        }
+        for reply in ["not json", r#"{"choices":[]}"#] {
+            let at = stand_in(answer("200 OK", reply)).await;
+            let got = call_chat(&at, &entry, "").await;
+            assert_eq!(got.unwrap_err(), HearFailure::BadAnswer, "{reply}");
+        }
     }
 
     #[tokio::test]
