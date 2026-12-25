@@ -205,7 +205,7 @@ Proves: data_sets::tests::an_old_machine_can_never_save_over_newer_data
 Status: pending
 
 **DS-R225** WHEN vamd stops between a saved version and the note of it in `app-data.json` THE SYSTEM SHALL know the version as its own by the `saving` entry written before the save, and not as someone else's.
-Proves: data_sets::tests::a_save_cut_before_its_note_is_recognised (killed at that point); data_sets::tests::a_newer_version_from_elsewhere_is_not
+Proves: data_sets::tests::a_save_cut_before_its_note_is_recognised (killed at that point); data_sets::tests::a_newer_version_from_elsewhere_is_not; data_sets::kill_tests::a_killed_save_of_a_press_is_whole_or_not_there
 Status: pending
 
 **DS-R226** WHEN a save after a press fails THE SYSTEM SHALL keep the last version, set state `not_saved` with reason and time, and try again at the next press or end, and the first save that works SHALL set `safe`.
@@ -235,7 +235,7 @@ Status: pending
 | Dead app machine with no run | Nothing. The last save counts | The live files |
 
 **DS-R230** WHEN a session ends THE SYSTEM SHALL save app data by the table above first and move HEAD second, so a cut between the two loses nothing and doing it again adds no second version.
-Proves: session_end::tests::the_version_is_saved_before_head_moves; session_end::tests::an_end_done_twice_adds_one_version; an-agents-edit-of-app-data-is-kept-when-its-run-ends
+Proves: session_end::tests::the_version_is_saved_before_head_moves; session_end::tests::an_end_done_twice_adds_one_version; data_sets::kill_tests::a_killed_end_adds_its_version_once; an-agents-edit-of-app-data-is-kept-when-its-run-ends
 Status: pending
 
 **DS-R231** WHEN a session is stopped THE SYSTEM SHALL keep every saved press, also those after the last turn commit, roll back the other files, and write `app_data_kept` as DF-R31 does.
@@ -403,7 +403,7 @@ Each gets unit tests beside DS1's and a row in DS1's Spec changes.
 - `tests/data_move_kill.rs`: a real child process moves a real HEAD (files of 0 bytes, 4 KiB, 4 KiB + 1 and 8 MB, old rights, names with spaces) with a real database.
   200 kills after a random wait, and one after each step of the move. After each, a second process starts the Space, and names, bytes and version count must be right.
   Until the row exists, HEAD, its list and its chunks must be byte-equal to a copy made before. The test fails if any step was never hit, and prints its seed.
-- The same test kills a session end and a press save (DS-R225, DS-R230).
+- `data_sets/kill_tests.rs` kills a session end and a press save in the same way (DS-R225, DS-R230).
 - Images are made and read with e2fsprogs, without a boot. The test fails, not skips, when `mke2fs` or `debugfs` is missing in CI (today's skip, `disk.rs:565`).
 - One new e2e step, `damage-app-data: {}`, flips bytes in the history file, as `remove-snapshot` removes a snapshot.
 - **What no test here proves:** a power cut, and the first upgrade of a node with real data. Before the release: move a copy of real data and compare.

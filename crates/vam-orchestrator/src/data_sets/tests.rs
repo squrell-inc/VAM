@@ -23,16 +23,34 @@ pub(crate) fn files(list: &[(&str, &[u8])]) -> Files {
         .collect()
 }
 
+/// The folder of a node: a fresh one that goes with it, or one that stays.
+pub(crate) enum Root {
+    Fresh(TempDir),
+    At(std::path::PathBuf),
+}
+
+impl Root {
+    pub fn path(&self) -> &Path {
+        match self {
+            Root::Fresh(dir) => dir.path(),
+            Root::At(path) => path,
+        }
+    }
+}
+
 /// A node's storage and database, with app pages and a HEAD.
 pub(crate) struct Lab {
-    pub root: TempDir,
+    pub root: Root,
     pub layout: Drive9Layout,
     pub store: Arc<SqliteWorkflowStore>,
 }
 
 impl Lab {
     pub fn new() -> Self {
-        let root = tempfile::tempdir().unwrap();
+        Self::open(Root::Fresh(tempfile::tempdir().unwrap()))
+    }
+
+    pub fn open(root: Root) -> Self {
         let layout = Drive9Layout::new(root.path().join("drive9"));
         let store = SqliteWorkflowStore::open(root.path().join("vam.db")).unwrap();
         Self {

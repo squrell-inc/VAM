@@ -9,7 +9,7 @@ use vam_storage::app_data_state::{HeldData, HeldSet, LastSave};
 use vam_storage::{Drive9Backend, StorageProfile, WorkspaceManager};
 
 use super::saving::DataSession;
-use super::tests::{Files, Lab, SPACE};
+use super::tests::{Files, Lab, Root, SPACE};
 use crate::app_data::{CheckpointOutcome, Press};
 use crate::session_end::{plan_end, settle_with_plan, Disposition, PreparedSummary, SettleOutcome};
 use crate::turn_commit::{TurnCommitRequest, TurnCommitter};
@@ -30,7 +30,15 @@ impl std::ops::Deref for Node {
 
 impl Node {
     pub fn new() -> Self {
-        let lab = Lab::new();
+        Self::of(Lab::new())
+    }
+
+    /// The node in a folder that is there already, as a started vamd finds it.
+    pub fn open(root: &std::path::Path) -> Self {
+        Self::of(Lab::open(Root::At(root.to_path_buf())))
+    }
+
+    fn of(lab: Lab) -> Self {
         let root = lab.root.path().join("drive9");
         let wm = vam_storage::open_workspace_manager_with(&root, Drive9Backend::Directory).unwrap();
         super::starting::bind(&lab.store, &wm);
@@ -188,6 +196,12 @@ impl Node {
     /// [`Node::manifest`] of HEAD.
     pub fn head(&self) -> Vec<String> {
         self.manifest(&self.head_hash().unwrap())
+    }
+
+    /// The bytes of a file in HEAD, by its path under `workspace/`.
+    pub fn saved_file(&self, path: &str) -> Vec<u8> {
+        let path = format!("workspace/{path}");
+        vam_storage::read_workspace_file_from_head(&self.layout, SPACE, &path, u64::MAX).unwrap()
     }
 
     /// The end of a session as its run's finalizer or the idle sweep makes it.

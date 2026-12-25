@@ -21,6 +21,8 @@ pub mod sleeping;
 pub mod starting;
 
 #[cfg(test)]
+mod kill_tests;
+#[cfg(test)]
 mod session_tests;
 #[cfg(test)]
 pub(crate) mod test_node;
