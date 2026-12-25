@@ -24,6 +24,7 @@ vam-telemetry.workspace = true
 tracing.workspace = true
 libc = "0.2"
 ext4-view = { version = "=1.0.0", features = ["std"] }
+age.workspace = true
 
 [dev-dependencies]
 tempfile = "3.8"

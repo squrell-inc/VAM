@@ -64,6 +64,8 @@ vam-vsock = { path = "../vam-vsock", default-features = false, features = ["host
 zip = { version = "9.9", default-features = false, features = ["deflate-flate2"] }
 toml = "0.8"
 percent-encoding = "2"
+# Signs requests to the storage for copies of app data; it opens no connection itself (BSD-2-Clause).
+rusty-s3 = { version = "0.8", default-features = false }
 
 
 [features]
