@@ -718,6 +718,18 @@ mod tests {
     }
 
     #[test]
+    fn stricter_rule_ranks_ask_every_time_between_ask_and_deny() {
+        use ScopeRule::{Ask, AskEveryTime, Deny};
+        for (left, right, stricter) in [
+            (Ask, AskEveryTime, AskEveryTime),
+            (AskEveryTime, Deny, Deny),
+        ] {
+            assert_eq!(stricter_rule(left, right), stricter);
+            assert_eq!(stricter_rule(right, left), stricter);
+        }
+    }
+
+    #[test]
     fn jira_and_sqlite_examples_match_legacy_cedar_decisions() {
         let (store, vault) = store_and_vault();
         let jira = assert_example_decisions_match(

@@ -13,6 +13,8 @@ proves:
   - approval-suspends-and-resumes
   - always-allow-and-always-deny-are-remembered
   - always-allow-on-a-released-agent-stops-the-asking
+  - allow-for-this-run-holds-until-the-run-ends
+  - an-ask-every-time-tool-asks-for-each-call
   - parked-approval-survives-a-restart
   - a-parked-run-resumes-on-its-own-machine
   - a-parked-run-falls-back-when-its-snapshot-is-gone
@@ -105,18 +107,22 @@ and can bound arguments with `argsWithin`. A guard never grants a permission. Th
 When the policy answers "ask", the call becomes an approval and the run is `PAUSED`. The routes are
 `GET /v1/approvals`, `GET /v1/approvals/:id` and `POST /v1/approvals/:id/decide` (`api/mod.rs:190-192`). A
 decision is `APPROVED`, `REJECTED`, `AMENDED` (approve with changed arguments) or `SUBMITTED` (an answer to a gate
-or a question) (`api/mod.rs:1922-1927`). The decide request can also carry `remember`: `ALWAYS_ALLOW` records an
-approval, `ALWAYS_DENY` a rejection; a decision that disagrees with `remember` is refused. On a draft run the press
-writes a rule into the draft. On a released run it saves a choice for that agent in that workspace, until the owner
-resets it; the choice pauses when the words driving the run may not be the owner's. What it covers, when it pauses,
-and how to list and reset it are on [Permissions](/security/permissions/#saved-choices-on-released-agents). The
-commands and the two-pass model are on [Approvals](/security/hitl-lifecycle/).
+or a question) (`api/mod.rs:1922-1927`). The decide request can also carry `remember`: `REMEMBER_THIS_RUN` or
+`ALWAYS_ALLOW` record an approval, `ALWAYS_DENY` a rejection; a decision that disagrees is refused.
+`REMEMBER_THIS_RUN` holds until the run ends and is never written into a draft. On a draft run "Always"
+writes a rule into the draft. On a released run it saves a choice for that agent in that workspace,
+until the owner resets it; the choice pauses when the words driving the run may not be the owner's. What
+it covers, when it pauses, and how to list and reset it are on
+[Permissions](/security/permissions/#saved-choices-on-released-agents). A tool marked `askEveryTime` asks
+for every call. The commands and the two-pass model are on [Approvals](/security/hitl-lifecycle/).
 
 | Behaviour | Proof |
 |---|---|
 | The call waits, then runs once approved | `approval-suspends-and-resumes` |
 | Always allow and always deny are remembered | `always-allow-and-always-deny-are-remembered` |
 | On a released agent, always allow holds for the workspace | `always-allow-on-a-released-agent-stops-the-asking` |
+| Allow for this run holds until the run ends | `allow-for-this-run-holds-until-the-run-ends` |
+| An ask every time tool asks for each call | `an-ask-every-time-tool-asks-for-each-call` |
 | A question waits for an answer and refuses one that breaks its schema | `question-waits-for-an-answer-and-resumes` |
 
 ## Timeout

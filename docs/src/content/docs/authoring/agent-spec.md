@@ -5,6 +5,7 @@ status: shipped
 proves:
   - crates/vam-orchestrator/tests/api_tests.rs
   - always-allow-and-always-deny-are-remembered
+  - an-ask-every-time-tool-asks-for-each-call
   - crates/vam-security/src/permissions.rs::default_deny_internet_allows_only_listed_hosts
   - member-draft-agent-refuses-a-skill-that-is-not-released
   - agent-naming-an-image-the-node-lacks-is-refused-at-release
@@ -296,7 +297,7 @@ Chains are allowed, one parent at a time, up to 8 hops. Two rules reject a merge
 
 ### 7. Permissions
 
-New agents declare what they may do as data on `permissions`. A rule is a target plus `allow`, `ask`, or `deny`. Cedar is generated from these rules. Hand-written Cedar, when you still need it, is a policy reference on `permissions.advanced`.
+New agents declare what they may do as data on `permissions`. A rule is a target plus `allow`, `ask`, `askEveryTime` (tools only), or `deny`. Cedar is generated from these rules. Hand-written Cedar, when you still need it, is a policy reference on `permissions.advanced`.
 
 `capabilityPolicy` and `hitlPolicy` are the legacy path. A spec may use those fields, or `permissions`, but not both.
 
@@ -319,7 +320,12 @@ New agents declare what they may do as data on `permissions`. A rule is a target
 }
 ```
 
-Publishing a draft that has neither `permissions` nor `capabilityPolicy` / `hitlPolicy` stores the new-agent defaults explicitly: `tools.default` is `bySideEffect` and `internet.default` is `allow`. A draft that already has `permissions` is stored as written, and a legacy draft is left unchanged until it is migrated. Released versions are not rewritten. Inside a `permissions` object, an omitted default stays unspecified and still resolves to those same values. `bySideEffect` allows read-only and mutable-local tools and asks for mutable-external or unspecified tools. Host rules are `allow` or `deny`; `ask` is rejected.
+Publishing a draft that has neither `permissions` nor `capabilityPolicy` / `hitlPolicy` stores the new-agent defaults explicitly: `tools.default` is `bySideEffect` and `internet.default` is `allow`. A draft that already has `permissions` is stored as written, and a legacy draft is left unchanged until it is migrated. Released versions are not rewritten. Inside a `permissions` object, an omitted default stays unspecified and still resolves to those same values. `bySideEffect` allows read-only and mutable-local tools and asks for mutable-external or unspecified tools. Host rules are `allow` or `deny`; `ask` and `askEveryTime` are rejected.
+
+`askEveryTime` asks for every call: no saved answer covers it, and each "Allow once" runs one call. Use
+it on one tool or on `skill:<name>/*` or `mcp:<server>/*`. It cannot be `tools.default` or `tools:*`. It
+is stricter than `ask` and weaker than `deny`; the most specific rule still wins. See
+[Permissions](/security/permissions/#ask-every-time).
 
 | Target | Form | Example |
 |---|---|---|

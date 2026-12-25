@@ -402,7 +402,7 @@ fn format_scope_row(row: &ScopeExplanation, deciding: DecidingScope) -> String {
     if row.decision == ScopeRule::None {
         return format!("  {scope} {}", row.decision.as_str());
     }
-    let decision = format!("{:<5}", row.decision.as_str());
+    let decision = format!("{:<5}", row.decision.cedar_word());
     let marker = if row.scope == deciding {
         "     <- decides"
     } else {

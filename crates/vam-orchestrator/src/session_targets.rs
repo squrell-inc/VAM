@@ -996,6 +996,24 @@ mod tests {
     }
 
     #[test]
+    fn deciding_ranks_ask_every_time_between_ask_and_deny() {
+        let label = |rule: ScopeRule, name: &str| ScopeLabel::new(rule, name, "test");
+        let winner = |org: ScopeRule, agent: ScopeRule| {
+            deciding(&ScopedTool {
+                name: "run".into(),
+                side_effect: None,
+                target: "builtin:run".into(),
+                org: label(org, "org"),
+                source: label(ScopeRule::None, "source"),
+                agent: label(agent, "agent"),
+            })
+            .1
+        };
+        assert_eq!(winner(ScopeRule::Ask, ScopeRule::AskEveryTime), "agent");
+        assert_eq!(winner(ScopeRule::Deny, ScopeRule::AskEveryTime), "org");
+    }
+
+    #[test]
     fn an_unknown_rule_word_is_deny() {
         for rule in [
             ScopeRule::Allow,

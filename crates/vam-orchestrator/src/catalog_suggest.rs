@@ -414,6 +414,11 @@ fn push_decision(m: &mut Matches, target: &str, before: Effect, after: Effect) {
 }
 
 fn decision_sentence(target: &str, before: &str, after: &str) -> String {
+    let before = if before == "askEveryTime" {
+        "ask every time"
+    } else {
+        before
+    };
     match after {
         "allow" => format!("Now allowed without asking: `{target}` (was: {before})"),
         "deny" => format!("Now denied: `{target}`"),
@@ -1543,6 +1548,77 @@ mod tests {
             assert_eq!(change.sentence, row.sentence, "{}", row.name);
             assert_ne!(row.level, Level::Patch, "{}", row.name);
         }
+    }
+
+    /// One rule change on `skill:jira/create_issue`, under the by-side-effect default.
+    fn assert_rule_change(
+        old: Option<PermissionDecision>,
+        new: PermissionDecision,
+        level: Level,
+        kind: PermissionChangeKind,
+        sentence: &str,
+    ) {
+        let jira = "skill:jira/create_issue";
+        let old: Vec<_> = old.into_iter().map(|decision| (jira, decision)).collect();
+        let old = agent_with(tools(ToolDefault::BySideEffect, &old));
+        let new = agent_with(tools(ToolDefault::BySideEffect, &[(jira, new)]));
+        let got = classify_agent(&old, &new);
+        assert_eq!(got.level, level, "{sentence}");
+        assert_eq!(got.reasons, [sentence]);
+        assert_eq!(got.permission_changes.len(), 1, "{sentence}");
+        assert_eq!(got.permission_changes[0].change, kind as i32, "{sentence}");
+    }
+
+    #[test]
+    fn ask_to_ask_every_time_is_stricter_and_minor() {
+        use PermissionDecision::{Allow, Ask, AskEveryTime};
+        for (old, was) in [
+            (Some(Ask), "ask"),
+            (Some(Allow), "allow"),
+            (None, "bySideEffect"),
+        ] {
+            assert_rule_change(
+                old,
+                AskEveryTime,
+                Level::Minor,
+                PermissionChangeKind::Tightened,
+                &format!("Now asks every time: `skill:jira/create_issue` (was: {was})"),
+            );
+        }
+    }
+
+    #[test]
+    fn ask_every_time_to_ask_is_looser_and_minor() {
+        use PermissionDecision::{Allow, Ask, AskEveryTime};
+        for (new, sentence) in [
+            (
+                Ask,
+                "Now asks: `skill:jira/create_issue` (was: ask every time)",
+            ),
+            (
+                Allow,
+                "Now allowed without asking: `skill:jira/create_issue` (was: ask every time)",
+            ),
+        ] {
+            assert_rule_change(
+                Some(AskEveryTime),
+                new,
+                Level::Minor,
+                PermissionChangeKind::Loosened,
+                sentence,
+            );
+        }
+    }
+
+    #[test]
+    fn ask_every_time_to_deny_is_major() {
+        assert_rule_change(
+            Some(PermissionDecision::AskEveryTime),
+            PermissionDecision::Deny,
+            Level::Major,
+            PermissionChangeKind::Tightened,
+            "Now denied: `skill:jira/create_issue`",
+        );
     }
 
     #[test]

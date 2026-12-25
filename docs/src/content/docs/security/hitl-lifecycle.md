@@ -133,6 +133,13 @@ vam approve decide urn:vam:approval:0198a2e1-4821-7291-a1b2-c98129e01234 \
 2. **On `rejected`**: The host returns an error result (`"Tool execution was rejected by human operator"`) to the agent, allowing the LLM to choose an alternative strategy or report back to the user.
 3. **On `amended`**: The host overrides the arguments on standard input and executes the tool with the human-corrected parameters.
 
+#### Cards with more answers
+
+When a card has `alwaysOffered: true`, the decide request also takes `remember`: `REMEMBER_THIS_RUN`,
+`REMEMBER_ALWAYS_ALLOW` or `REMEMBER_ALWAYS_DENY`. `vam approve decide --always allow|deny` sends the
+last two. When it is false, `lockedReason` says why, and only Allow once, Deny and an edit work. A tool
+marked `askEveryTime` always gives such a card. See [Permissions](/security/permissions/).
+
 ---
 
 ## Next Steps

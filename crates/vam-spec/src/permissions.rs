@@ -573,13 +573,15 @@ fn validate_decision(
             format!("host rules are allow or deny; decision 'ask' is not valid for '{target}'"),
             "host_decision",
         ),
-        // Not open to authors yet.
-        (
-            RuleList::Tools,
-            Ok(PermissionDecision::AskEveryTime | PermissionDecision::Unspecified) | Err(_),
-        ) => errors.push(
+        (RuleList::Tools, Ok(PermissionDecision::AskEveryTime)) if target != "tools:*" => {}
+        (RuleList::Tools, Ok(PermissionDecision::AskEveryTime)) => errors.push(
             path,
-            "tool rule decision must be allow, ask, or deny",
+            "askEveryTime works for one tool, or all tools of one skill or connection, not 'tools:*'",
+            "decision",
+        ),
+        (RuleList::Tools, Ok(PermissionDecision::Unspecified) | Err(_)) => errors.push(
+            path,
+            "tool rule decision must be allow, ask, askEveryTime, or deny",
             "decision",
         ),
         (
@@ -1330,19 +1332,16 @@ mod tests {
     }
 
     #[test]
-    fn ask_every_time_is_still_refused_on_save() {
-        // The only permission word in the JSON, so the short spelling must be expanded for it.
+    fn ask_every_time_is_refused_as_a_default_and_on_a_website() {
+        // No other permission word in the JSON, so the short spelling must be expanded for it.
         let permissions: AgentPermissions = json_to_proto(
             "vam.v1.AgentPermissions",
-            r#"{"tools":{"rules":[{"target":"builtin:run","decision":"askEveryTime"}]},
-                "internet":{"rules":[{"target":"api.github.com","decision":"askEveryTime"}]}}"#,
+            r#"{"tools":{"default":"askEveryTime",
+                         "rules":[{"target":"tools:*","decision":"askEveryTime"}]},
+                "internet":{"rules":[{"target":"api.github.com","decision":"askEveryTime"},
+                                     {"target":"internet:*","decision":"askEveryTime"}]}}"#,
         )
         .expect("decodes");
-        let tool = &permissions.tools.as_ref().expect("tools").rules[0];
-        assert_eq!(tool.decision, PermissionDecision::AskEveryTime as i32);
-        assert_eq!(tool.decision, 4);
-        let json = proto_to_json("vam.v1.AgentPermissions", &permissions).expect("encodes");
-        assert!(json.contains("\"askEveryTime\""), "{json}");
         let err = validate_agent_permissions(&permissions).unwrap_err();
         let paths: Vec<_> = err
             .field_violations
@@ -1352,10 +1351,28 @@ mod tests {
         assert_eq!(
             paths,
             [
+                "permissions.tools.default",
                 "permissions.tools.rules[0].decision",
-                "permissions.internet.rules[0].decision"
+                "permissions.internet.rules[0].decision",
+                "permissions.internet.rules[1].decision"
             ]
         );
+
+        let permissions: AgentPermissions = json_to_proto(
+            "vam.v1.AgentPermissions",
+            r#"{"tools":{"rules":[
+                {"target":"skill:jira/*","decision":"askEveryTime"},
+                {"target":"mcp:x.example/*","decision":"askEveryTime"},
+                {"target":"builtin:run","decision":"askEveryTime"}]}}"#,
+        )
+        .expect("decodes");
+        let tool = &permissions.tools.as_ref().expect("tools").rules[0];
+        assert_eq!(tool.decision, PermissionDecision::AskEveryTime as i32);
+        assert_eq!(tool.decision, 4);
+        let json = proto_to_json("vam.v1.AgentPermissions", &permissions).expect("encodes");
+        assert!(json.contains("\"askEveryTime\""), "{json}");
+        validate_agent_permissions(&permissions).expect("one tool, a skill, a connection");
+
         let ask = decision_strictness(PermissionDecision::Ask).unwrap();
         let every = decision_strictness(PermissionDecision::AskEveryTime).unwrap();
         let deny = decision_strictness(PermissionDecision::Deny).unwrap();

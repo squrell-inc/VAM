@@ -505,6 +505,13 @@ fn explanation_from_tool(
             origin: String::new(),
             deciding: true,
         });
+    let mut text = format_tool_explain(decision);
+    let every_time = decision.scopes.iter().any(|row| {
+        row.scope == DecidingScope::Agent && asks_every_time(row.decision, decision.effect)
+    });
+    if every_time {
+        text = format!("{text}\n  {}", crate::choice_use::EVERY_TIME_LOCKED_REASON);
+    }
     PermissionExplanation {
         urn: urn.to_string(),
         version: version.to_string(),
@@ -513,16 +520,21 @@ fn explanation_from_tool(
         target: Some(decision.target.clone()),
         host: None,
         decision: effect_word(decision.effect).to_string(),
-        text: format_tool_explain(decision),
+        text,
         deciding,
         scopes,
     }
 }
 
+/// The agent's `askEveryTime` rule stands: nothing stricter denies the tool.
+fn asks_every_time(agent: ScopeRule, effect: ToolEffect) -> bool {
+    agent == ScopeRule::AskEveryTime && effect == ToolEffect::Hitl
+}
+
 fn explain_scope(row: &ScopeExplanation, deciding: DecidingScope) -> ExplainScope {
     ExplainScope {
         scope: row.scope.as_str().to_string(),
-        decision: row.decision.as_str().to_string(),
+        decision: row.decision.cedar_word().to_string(),
         rule: row.rule.clone(),
         origin: row.origin.clone(),
         deciding: row.scope == deciding,
@@ -555,7 +567,11 @@ fn permission_rows(
             .map_err(|err| OrchestratorError::InvalidContract(err.to_string()))?;
         let explained = explain_tool(permissions, &loaded.origin, query)
             .map_err(|err| OrchestratorError::InvalidContract(err.to_string()))?;
-        let (locked, locked_reason) = always_locked(&scoped);
+        let (locked, mut locked_reason) = always_locked(&scoped);
+        // The row stays open to edit; the reason says why each call asks.
+        if !locked && asks_every_time(scoped.agent.decision, explained.effect) {
+            locked_reason = crate::choice_use::EVERY_TIME_LOCKED_REASON.into();
+        }
         let (is_default, default_label) = default_marker(&explained.deciding_rule);
         out.push(EffectiveTool {
             tool_name: row.tool_name.clone(),
