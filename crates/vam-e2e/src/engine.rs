@@ -235,6 +235,8 @@ struct Ctx {
     sched: schedule::SchedState,
     /// Connector steps and mock providers (`connectors.rs`).
     conn: connectors::ConnState,
+    /// The recovery keys and what was set up for copies of app data (`copies.rs`).
+    copies: copies::CopiesState,
     /// The scratch tree the latest `cli` step ran on (`root: { same: true }` reuses it).
     cli_root: Option<std::path::PathBuf>,
     /// The secret a `cli` step captured (`{{secret}}` in later `cli` steps). Never printed.
@@ -283,6 +285,8 @@ pub mod cleanup;
 pub mod cli;
 #[path = "connectors.rs"]
 pub mod connectors;
+#[path = "copies.rs"]
+pub mod copies;
 #[path = "delegation.rs"]
 pub mod delegation;
 #[path = "effects.rs"]
@@ -1151,6 +1155,7 @@ impl Engine {
         self.cleanup_node_primary();
         self.cleanup_node_records();
         self.cleanup_node_theme();
+        self.cleanup_copies();
         self.cleanup_pages();
         self.cleanup_node_sharing();
         self.cleanup_marketplaces();
@@ -2715,6 +2720,9 @@ impl Engine {
         if let Some(x) = &e.connectors {
             return self.expect_connectors(x);
         }
+        if let Some(x) = &e.copies {
+            return self.expect_copies(x);
+        }
         if let Some(x) = &e.mock_requests {
             return self.expect_mock_requests(x);
         }
@@ -3291,6 +3299,9 @@ impl Engine {
             Step::CleanUpAfter(c) => self.clean_up_after(c),
             Step::NodeFilesLack(n) => self.node_files_lack(n),
             Step::SpaceOfApp(a) => self.space_of_app(a),
+            Step::CopiesKey(k) => self.copies_key(k),
+            Step::CopiesSettings(c) => self.copies_settings(c),
+            Step::CopiesStorage(c) => self.copies_storage(c),
             Step::SuspendDirEmpty(c) => self.suspend_dir_empty(c),
             Step::WaitSuspended(w) => self.wait_suspended(w),
             Step::WaitPool(w) => self.wait_pool(w),

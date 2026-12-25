@@ -91,6 +91,15 @@ impl std::fmt::Debug for ObjectStorage {
     }
 }
 
+impl State {
+    fn new() -> Self {
+        Self {
+            page: 1000,
+            ..Self::default()
+        }
+    }
+}
+
 struct Answer {
     status: u16,
     headers: Vec<(&'static str, String)>,
@@ -131,10 +140,7 @@ impl ObjectStorage {
         let storage = Self {
             base: format!("http://127.0.0.1:{port}"),
             port,
-            state: Arc::new(Mutex::new(State {
-                page: 1000,
-                ..State::default()
-            })),
+            state: Arc::new(Mutex::new(State::new())),
             stop: Arc::default(),
         };
         let serving = storage.clone();
@@ -161,6 +167,11 @@ impl ObjectStorage {
 
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// As it was when it started: no files, no faults.
+    pub fn reset(&self) {
+        *self.state() = State::new();
     }
 
     /// `hook` sees each request before it is done.

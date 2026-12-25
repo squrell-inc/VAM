@@ -537,22 +537,35 @@ impl Node {
                 there.extend(self.texts.get(&(page.clone(), n)).map(String::as_str));
             }
         }
-        let mut found: BTreeSet<String> = BTreeSet::new();
+        let mut found: BTreeMap<String, String> = BTreeMap::new();
         for key in &self.keys {
-            for (_, bytes) in copies_read::unlocked(&objects, key) {
+            for (name, bytes) in copies_read::unlocked(&objects, key) {
                 let text = String::from_utf8_lossy(&bytes);
                 for part in text.split(MARK).skip(1) {
                     let end = part.find('.').expect("a text is cut off");
-                    found.insert(format!("{MARK}{}", &part[..=end]));
+                    found.insert(format!("{MARK}{}", &part[..=end]), name.clone());
                 }
             }
         }
+        // Which app and version each one was, and whether today's list still names its file.
         let left: Vec<_> = found
             .iter()
-            .filter(|t| !there.contains(t.as_str()))
+            .filter(|(text, _)| !there.contains(text.as_str()))
+            .map(|(text, file)| {
+                let was = self
+                    .texts
+                    .iter()
+                    .find(|(_, t)| *t == text)
+                    .map(|(at, _)| at);
+                let lists = opened.apps.values().map(|app| &app.list);
+                let named = lists
+                    .flat_map(|list| list.piece_names())
+                    .any(|n| file.ends_with(n));
+                (was, file, named)
+            })
             .collect();
-        assert!(left.is_empty(), "{what}: deleted texts are left: {left:?}");
-        assert!(there.iter().all(|t| found.contains(*t)), "{what}");
+        assert!(left.is_empty(), "{what}: deleted texts are left: {left:#?}");
+        assert!(there.iter().all(|t| found.contains_key(*t)), "{what}");
     }
 }
 

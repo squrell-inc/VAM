@@ -79,6 +79,14 @@ fn unread(e: &HistoryError) -> Fail {
     }
 }
 
+/// Whether the history still has every one of these versions.
+fn all_in(listed: &[ListedVersion], kept: &[SummedVersion]) -> bool {
+    listed.iter().all(|old| {
+        kept.iter()
+            .any(|v| v.version.number == old.n && hex(&v.checksum) == old.checksum)
+    })
+}
+
 /// Whether what a new list would hold differs from the confirmed one, apart from its data.
 pub(super) fn due_since(
     write: &AppWrite,
@@ -90,10 +98,8 @@ pub(super) fn due_since(
         // Rows of versions that left the history are still in the pieces. Once a day that is a
         // reason to send everything again (DS-R620).
         Due::Nothing | Due::Newer
-            if !write.versions.iter().all(|old| {
-                kept.iter()
-                    .any(|v| v.version.number == old.n && hex(&v.checksum) == old.checksum)
-            }) && last_full_at.is_none_or(|at| (now_ms() - at).abs() >= DAY_MS) =>
+            if (write.holds_gone || !all_in(&write.versions, kept))
+                && last_full_at.is_none_or(|at| (now_ms() - at).abs() >= DAY_MS) =>
         {
             Due::Full
         }
@@ -725,6 +731,7 @@ impl Round<'_> {
 
 /// `next` reaches version `to`, and names every kept version up to it.
 fn reach(next: &mut AppWrite, to: u64, kept: &[SummedVersion]) {
+    next.holds_gone |= !all_in(&next.versions, kept);
     let up_to = kept.iter().filter(|v| v.version.number <= to);
     next.versions = up_to
         .map(|v| ListedVersion {

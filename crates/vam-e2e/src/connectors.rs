@@ -23,6 +23,7 @@
 
 use super::{conn, Engine, Fail, Secret};
 use crate::api::seg;
+use crate::object_storage::ObjectStorage;
 use crate::scenario::Class;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -681,6 +682,8 @@ enum Kind {
 
 /// The providers.
 pub struct Mocks {
+    /// The storage that copies of app data go to (`provider: object-storage`).
+    pub(super) objects: ObjectStorage,
     login: Arc<Mutex<State>>,
     linear: Arc<Mutex<State>>,
     graph: Arc<Mutex<State>>,
@@ -738,6 +741,7 @@ impl Mocks {
             }
         }
         let m = Mocks {
+            objects: ObjectStorage::start()?,
             declared_addrs: dc_listeners
                 .iter()
                 .map(|(h, l)| Ok((h.clone(), l.local_addr()?)))
@@ -776,6 +780,7 @@ impl Mocks {
             "microsoft-login": format!("http://{}", self.login_addr),
             "linear-server": format!("http://{}/mcp", self.linear_addr),
         });
+        m[format!("copies:{}", super::copies::ORIGIN)] = json!(self.objects.base);
         if PASS_GRAPH_ENDPOINT {
             m["microsoft-graph"] = json!(format!("http://{}", self.graph_addr));
         }
@@ -1995,7 +2000,7 @@ pub fn declared_hosts<'a>(
     Ok(hosts.into_iter().collect())
 }
 
-fn rand_token() -> String {
+pub(super) fn rand_token() -> String {
     let mut buf = [0u8; 16];
     let ok = std::fs::File::open("/dev/urandom")
         .and_then(|mut f| f.read_exact(&mut buf))
@@ -2097,7 +2102,7 @@ fn dotted<'a>(v: &'a Value, path: &str) -> Option<&'a Value> {
 }
 
 impl Engine {
-    fn mocks(&self) -> Result<Arc<Mocks>, Fail> {
+    pub(super) fn mocks(&self) -> Result<Arc<Mocks>, Fail> {
         self.connector_mocks.clone().ok_or_else(|| {
             Fail::new(
                 Class::Harness,
@@ -2136,6 +2141,9 @@ impl Engine {
         alias: &str,
         wp: &crate::world::WorldPiece,
     ) -> Result<(), Fail> {
+        if wp.provider.as_deref() == Some("object-storage") {
+            return self.start_object_storage_piece();
+        }
         let mocks = self.mocks()?;
         if wp.provider.as_deref() == Some("filebox")
             && self

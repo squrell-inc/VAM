@@ -138,6 +138,10 @@ pub struct AppWrite {
     pub people: Vec<String>,
     /// The pieces hold everything, and nothing of an earlier list.
     pub full: bool,
+    /// The pieces also hold rows of versions that left the history before this list was written,
+    /// so nothing in `versions` shows it any more (DS-R620).
+    #[serde(default)]
+    pub holds_gone: bool,
     /// A look didn't find one of the pieces, so nothing can be added to this list.
     #[serde(default)]
     pub broken: bool,

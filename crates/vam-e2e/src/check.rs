@@ -156,12 +156,13 @@ pub fn check(root: &Path) -> Vec<CheckError> {
                             | "filebox"
                             | "ticketdesk"
                             | "declared"
+                            | "object-storage"
                     )
                 ) {
                     errors.push(CheckError::new(
                         &p,
                         "piece-body",
-                        "a mock-provider piece needs `provider: microsoft-login`, `microsoft-graph`, `linear-server`, `filebox`, `ticketdesk` or `declared`",
+                        "a mock-provider piece needs `provider: microsoft-login`, `microsoft-graph`, `linear-server`, `filebox`, `ticketdesk`, `declared` or `object-storage`",
                     ));
                 }
                 if w.provider.as_deref() == Some("declared") {
@@ -528,6 +529,7 @@ fn check_scenario(
     // (piece, identity) pairs an earlier `put-draft` wrote, for `urnOf`.
     let mut put_drafts: BTreeSet<(String, String)> = BTreeSet::new();
     let mut seen_cli_step = false;
+    let mut copies_keys = std::collections::BTreeSet::new();
     for (pos, step) in s.steps() {
         match step {
             Step::Chat(c) => {
@@ -615,6 +617,23 @@ fn check_scenario(
                 }
             }
             Step::Expect(e) => {
+                if let Some(copies) = &e.copies {
+                    if let Some(key) = &copies.key {
+                        refer_copies_key(errors, p, &pos, &copies_keys, key);
+                    }
+                    // Without the key nothing is opened, so these would say nothing.
+                    let opens = copies.app.is_some() || copies.has.is_some();
+                    let of_an_app = copies.absent || copies.has.is_some() || copies.owner.is_some();
+                    if opens && copies.key.is_none() || of_an_app && copies.app.is_none() {
+                        errors.push(CheckError::new(
+                            p,
+                            "expect-copies",
+                            format!(
+                                "{pos}: `app` needs `key`; `has`, `owner` and `absent` need `app`"
+                            ),
+                        ));
+                    }
+                }
                 for f in [
                     e.fields.as_ref(),
                     e.thread_info.as_ref().map(|t| &t.fields),
@@ -966,6 +985,31 @@ fn check_scenario(
                         p,
                         "space-of-app",
                         format!("{pos}: `{}` is not an `app` piece of this scenario", a.app),
+                    ));
+                }
+            }
+            Step::CopiesKey(k) => {
+                lint(errors, p, "copies-key", &k.as_);
+                copies_keys.insert(k.as_.clone());
+            }
+            Step::CopiesSettings(c) => {
+                if let Some(key) = &c.key {
+                    refer_copies_key(errors, p, &pos, &copies_keys, key);
+                }
+            }
+            Step::CopiesStorage(c) => {
+                let named = [
+                    c.answers.is_some(),
+                    c.another_machine.is_some(),
+                    c.taken_over,
+                ];
+                if named.iter().filter(|n| **n).count() != 1 {
+                    errors.push(CheckError::new(
+                        p,
+                        "copies-storage",
+                        format!(
+                            "{pos}: one of `answers`, `another-machine` and `taken-over: true`"
+                        ),
                     ));
                 }
             }
@@ -2068,6 +2112,22 @@ fn refer_filebox(
             p,
             "refs",
             format!("{pos}: `{what}` names `{alias}`, which is not a filebox mock-provider piece in `given`"),
+        ));
+    }
+}
+
+fn refer_copies_key(
+    errors: &mut Vec<CheckError>,
+    p: &str,
+    pos: &str,
+    made: &BTreeSet<String>,
+    name: &str,
+) {
+    if !made.contains(name) {
+        errors.push(CheckError::new(
+            p,
+            "refs",
+            format!("{pos}: no `copies-key` before this step is named `{name}`"),
         ));
     }
 }

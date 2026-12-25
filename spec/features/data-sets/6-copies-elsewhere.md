@@ -315,8 +315,8 @@ Status: pending
 Proves: copy_format::tests::every_named_version_comes_back_from_the_pieces (storage; 1,000 random histories with saves, deleted files, thinnings by age and by size, going back, emptying and copies between them); copy_format::tests::a_file_deleted_in_a_thinned_version_stays_deleted (storage); copies-open-with-the-recovery-key-alone
 Status: pending
 
-**DS-R620** WHEN an app has no copy in the set, or DS-R619 asks for it, or versions named in its list have left the history and its last full copy is 24 hours old, or its data was deleted (DS-R627), THE SYSTEM SHALL send a full copy: pieces with everything the history has now, and a list that names only those.
-Proves: copies::tests::a_full_copy_follows_a_thinning_once_a_day; copies::tests::many_thinnings_a_day_make_one_full_copy
+**DS-R620** WHEN an app has no copy in the set, or DS-R619 asks for it, or its pieces hold rows of versions that have left the history (those its list names, and those an earlier list named) and its last full copy is 24 hours old, or its data was deleted (DS-R627), THE SYSTEM SHALL send a full copy: pieces with everything the history has now, and a list that names only those.
+Proves: copies::tests::a_full_copy_follows_a_thinning_once_a_day; copies::tests::a_save_after_a_thinning_does_not_hide_the_old_rows; copies::tests::many_thinnings_a_day_make_one_full_copy
 Status: pending
 
 **DS-R621** WHEN a history is read for a copy THE SYSTEM SHALL hold its file for no longer than 100 ms at a time, take no workspace lock or turn, and never make a press, a save or a start fail or wait longer than that; if the versions up to the copied one change meanwhile, it SHALL throw the piece away and try again in the next round.
@@ -544,3 +544,4 @@ Docs in the same phase: a new page "Copies elsewhere" (setting up, the key, turn
 | 2026-12-24 | DS-R635 | approved with the spec | the coordinator, 23:17Z, for Roshan | none | Found in review: a new key must not hide an app whose record was lost |
 | 2026-12-24 | DS-R622, R639, R644, R646 | approved with the spec | asked for by the coordinator, 23:14Z, for Roshan | none | Admins see what isn't in the copies: `versionsNotCopied`, and a plain list in the command and the docs |
 | 2026-12-24 | DS-R600, R604, R608, R609, R617, R626, R630, R635, R636, R637, the route, both lists, two tables | approved with DS7's spec | the coordinator, 23:35Z, for Roshan | none | Found while DS7 and DS8 were specced: a restore needs six more facts and its own rules for the old set, and copies must be able to be turned off without a password. Text in 7-bringing-back.md, "Changes to earlier specs" |
+| 2026-12-25 | DS-R620 | A (wording) | none needed | the build's PR | Found by the kill test: after a save that follows a thinning, the list no longer names the old versions, but the pieces still hold their rows. The text now says what "When deleted data has left the copies" promises |

@@ -222,6 +222,34 @@ fn many_thinnings_a_day_make_one_full_copy() {
     assert_eq!(full, 1);
 }
 
+/// A new version right after a thinning makes a list that no longer names what was thinned out. The
+/// rows are still in the older pieces, and leave with the next full copy all the same.
+#[test]
+fn a_save_after_a_thinning_does_not_hide_the_old_rows() {
+    let lab = CopiesLab::with_copies();
+    let page = lab.app("bills", &[("a", b"version one")]);
+    lab.good_round();
+    for n in 1..4u8 {
+        lab.save(&page, &[("a", &[n; 100])]);
+    }
+    lab.good_round();
+    lab.history(&page).thin(0, 1).unwrap();
+    lab.save(&page, &[("a", b"another one")]);
+    lab.good_round();
+    // The full copy of the first round is younger than a day.
+    assert!(lab.storage_holds("version one"));
+    lab.a_day_passes();
+    assert_eq!(lab.numbers().waiting, 1);
+    lab.good_round();
+    lab.assert_copied(&page);
+    assert!(!lab.storage_holds("version one"));
+    // And it is over: no full copy a day for ever.
+    let pieces = lab.opened(&page).list.history.pieces;
+    lab.a_day_passes();
+    lab.good_round();
+    assert_eq!(lab.opened(&page).list.history.pieces, pieces);
+}
+
 /// A save is never held up for more than a moment, however big the app is (DS-R621).
 #[test]
 fn presses_go_on_during_a_big_copy() {
