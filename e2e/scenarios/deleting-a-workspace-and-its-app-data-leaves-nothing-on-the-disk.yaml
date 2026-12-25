@@ -88,5 +88,4 @@ mock:
     reply: { text: Written. }
   - when: { toolName: page_publish }
     reply: { text: Published. }
-expectFail: { step: when.15, class: product }
-status: pending
+status: active

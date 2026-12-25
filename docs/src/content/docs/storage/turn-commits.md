@@ -52,7 +52,7 @@ If a history file can't be read, presses of that app answer 503 `app_data_unavai
 
 **Older versions.** The owner lists the kept versions with `GET /v1/pages/{id}/data`, sees the app drawn with one of them with `GET /v1/pages/{id}?dataVersion=n`, and goes back with `POST /v1/pages/{id}/data/restore`. Going back adds the old files as a new version, so the versions in between stay.
 
-**Deleting.** `DELETE /v1/pages/{id}/data` empties the history, and deleting the app removes it. Both first write a row in `data_removals`, forced to disk. From then on the delete counts: if it is cut off, VAM finishes it at its next start, before any machine runs, and the app answers 503 with the reason `deleting` until then. VAM's own database overwrites what it deletes (`secure_delete`) and its log is emptied. Older copies of the files that agents' runs left in the workspace's saved lists are not removed by this step.
+**Deleting.** `DELETE /v1/pages/{id}/data` empties the history, and deleting the app removes it. Both first write a row in `data_removals`, forced to disk. From then on the delete counts: if it is cut off, VAM finishes it at its next start, before any machine runs, and the app answers 503 with the reason `deleting` until then. VAM's own database overwrites what it deletes (`secure_delete`) and its log is emptied. Older copies that the workspace's saved lists still hold go with the daily clean-up: see [What "deleted" means](/storage/deleting-app-data/).
 
 Going back and both deletes change nothing while an agent works in the workspace: they answer 409 `app_in_use`. An idle app machine is ended first, with its data saved.
 
@@ -73,7 +73,7 @@ The stop logs where its time went: `stop settled: wait_ms=… prepare_end_ms=…
 
 ### Rolled-back files
 
-Files the stopped task wrote after the last complete commit are not in HEAD. They are copied to `kept/<id>/rolled-back/` (under the node's `drive9/kept` directory), up to a **64 MiB** cap per stop; files over the cap are skipped and counted. They are for a person to recover, not part of the agent's workspace, and the guest never sees them. The session tree is removed only after HEAD reads back; sweeps that park a paused or warm session never reclaim a tree.
+Files the stopped task wrote after the last complete commit are not in HEAD. They are copied to `kept/<id>/rolled-back/` (under the node's `drive9/kept` directory), up to a **64 MiB** cap per stop; files over the cap are skipped and counted. They stay for 30 days and are for a person to recover, not part of the agent's workspace, and the guest never sees them. The session tree is removed only after HEAD reads back; sweeps that park a paused or warm session never reclaim a tree.
 
 ### `vamd` restart
 
@@ -95,7 +95,7 @@ If the end-of-task commit or a turn commit cannot be written, the host:
 * emits `vam.v1.workspace.commit_failed` with the kept id and an error that names no host path;
 * ends the run with `storage_commit_failed`.
 
-The work stays on the node until a person recovers or deletes it. Nothing is discarded to make room.
+The work stays on the node for 30 days in which the computer was on, so that a person can recover it. After that the daily clean-up removes it, unless an app's data in that workspace isn't saved yet. Nothing is discarded to make room.
 
 ---
 

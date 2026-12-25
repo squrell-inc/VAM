@@ -705,6 +705,18 @@ features:
       - deleted-app-data-is-gone-and-the-app-starts-empty
       - deleting-an-app-deletes-its-data
       - a-failed-save-tells-the-owner-once
+  - id: deleting-app-data
+    area: "Workspaces and storage"
+    surface: "API DELETE /v1/apps/{id}/spaces/{space}?appData, POST /v1/admin/reap; CLI vam apps spaces delete --app-data; notification kind workspace.removal_stuck"
+    dev: [integrations/apps, getting-started/cli]
+    arch: [storage/deleting-app-data, orchestrator/api, orchestrator/notifications]
+    proves:
+      - an-app-that-was-deleted-leaves-nothing-on-the-disk
+      - deleting-a-workspace-with-app-data-needs-a-choice
+      - deleting-a-workspace-and-its-app-data-leaves-nothing-on-the-disk
+      - a-workspace-deleted-with-keep-still-runs-its-app
+      - an-idle-workspace-with-an-app-is-emptied-and-the-app-still-works
+      - a-run-can-still-be-exported-after-its-workspace-was-cleaned
   - id: each-agent-s-workspace-is-separate
     area: "Workspaces and storage"
     surface: "behaviour"

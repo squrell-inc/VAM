@@ -71,6 +71,7 @@ Two trust tiers apply, as in the [run receipt](/security/run-receipt/). The row 
 | `request.replied` | info | The colleague you asked approved a reply. | `open` the thread the ask came from | The asker. |
 | `request.declined` | info | The request ended with no reply: declined, expired after 14 days, or closed because it could not be delivered. | `open` the thread the ask came from | The asker. |
 | `app_data.not_saved` | warn | A change in a page app was not saved, or the app's data can't be read. At most one per app in 24 hours, read or cleared ones included. | `open` the app | The app's owner. |
+| `workspace.removal_stuck` | warn | Emptying or deleting a workspace, or deleting an app, failed three times, so that workspace stays closed. At most one per workspace in 24 hours. | none | The owner, every org admin and every operator. |
 
 `request.received` is a decision kind in the sense that reading it or opening its thread does not close it, and `/acted` refuses it. Only the request's end clears it, with the end state (`replied`, `declined`, `expired` or `closed`) as `resolvedReason`.
 
@@ -104,6 +105,8 @@ If the same subject recurs while its record is open, the record's `count` goes u
 
 `app_data.not_saved` tells the owner that VAM could not save the last change in an app, or that the app's data can't be read, in which case its buttons are off and an administrator should look at the node. Its target is the page, and `GET /v1/pages/{id}/data` says more. The title and body are host text with the agent's name; the app's title, file names and data are never in it. Writing it is best effort: a record that can't be written never fails the press. The next good save closes it. Proved by `a-failed-save-tells-the-owner-once`.
 
+`workspace.removal_stuck` names the agent and the workspace id, why it failed in VAM's own words (the disk is full, files can't be read, or which app's data can't be deleted, by its page id) and what to do. It holds no app title, no file name and no data, and it stays when the workspace itself is gone. See [What "deleted" means](/storage/deleting-app-data/).
+
 ### Not built yet
 
 The kinds `report.arrived`, `delegation.stopped` and `delegation.expired` exist in the kind list and the preference tables, and the functions that write them exist, but no code path calls them yet. No such record appears today.
@@ -123,6 +126,7 @@ A decision kind is closed only by deciding what it names (the approval, or the a
 | `grant.expiring` | The grant is renewed or revoked, or it expires. | `acted` or `expired` |
 | `connection.needs_reauth` | The user connects the connector again. | `acted` |
 | `app_data.not_saved` | The app's data is saved again, or the data or the app is deleted. | `saved` or `deleted` |
+| `workspace.removal_stuck` | The removal is finished. | `done` |
 | `run.finished`, `budget.hit`, `trigger.*`, `app_data.not_saved` | `POST /v1/notifications/{id}/acted`. | `acted` |
 
 Read and acted are different. Reading marks the record seen for that user and does not close it. An unresolved `action` record stays in the badge count even when read. A decision kind can never be marked acted through the notification API: that answers `409` with `decide_required` and the endpoint to use (`POST /v1/approvals/{id}/decide`, or `POST /v1/access-requests/{id}/decide` for `access.requested`). No surface can clear a pending approval without deciding it.

@@ -93,7 +93,7 @@ as the customer, so point it at data that every customer may see, or at your own
 | Limit | What it does | How to change it |
 | --- | --- | --- |
 | App limit | A `forbid` policy that takes tools, files or egress hosts away from the App's runs. It never adds authority. | `vam apps limit set` |
-| Retention | An idle Space is deleted after the App's `idle_ttl` (0 to 30 days; 30 by default for a shared App), or kept. A Space with a live or waiting run is never deleted. | `vam apps retention set`; `keepSpace` for one Space |
+| Retention | An idle Space is deleted (or emptied, if it has a page app with data) after the App's `idle_ttl` (0 to 30 days; 30 by default for a shared App), or kept. A Space with a live or waiting run is never deleted. | `vam apps retention set`; `keepSpace` for one Space |
 | Run cap | At most 10 runs at once per App by default. A new run over the cap is refused with 429 `app_run_quota`; try again after the delay. It is a soft cap: runs started at the same instant can pass it by a few. | `vam apps quota set` |
 | Space rate | At most 30 new Spaces a minute per App by default. Asking again for a known ref never counts. | `vam apps quota set` |
 
@@ -101,7 +101,9 @@ A refusal over a quota is HTTP 429. In the SDK it is a `QuotaError` with `reason
 (`app_run_quota` or `app_space_rate`) and `retryAfterSeconds`; wait that long and try again.
 
 `getSpace` shows `expiresAt` (when the Space may be deleted, or `null`) and `keep`. `deleteSpace`
-erases a Space and its workspace at once; it is refused while a run is live on it.
+erases a Space and its workspace at once; it is refused while a run is live on it. If the Space has
+page apps with data, pass `{ appData: "keep" }` or `{ appData: "delete" }`; without it the call is
+refused with an `AppDataError`. See [What "deleted" means](/storage/deleting-app-data/).
 
 ```ts
 await vam.keepSpace(space.spaceId);         // never expires
