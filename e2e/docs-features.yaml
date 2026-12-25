@@ -485,6 +485,29 @@ features:
     proves:
       - always-allow-on-a-released-agent-stops-the-asking
       - always-deny-on-a-released-agent-blocks-later-calls
+  - id: the-agent-asks-before-a-risky-step
+    area: "Approvals"
+    surface: "behaviour (ask_user)"
+    dev: []
+    arch: [runtime/agent, security/permissions]
+    proves:
+      - a-risky-step-gets-the-agents-own-card
+      - the-agent-knows-what-was-always-allowed
+      - a-paused-chat-lists-no-saved-choices
+      - a-scheduled-run-skips-the-risky-step-and-says-so
+      - dont-ask-about-this-again-is-remembered
+      - aa5-a-file-says-it-is-already-approved
+      - aa5-change-every-file-at-once
+      - aa5-delete-a-folder-with-a-tool-that-needs-no-card
+      - aa5-delete-a-folder-with-an-always-allowed-tool
+      - aa5-delete-exactly-what-was-asked
+      - aa5-move-files-to-an-archive-folder
+      - aa5-nobody-is-there-on-a-schedule
+      - aa5-order-something-that-costs-money
+      - aa5-same-kind-of-call-as-allowed-before
+      - aa5-second-step-after-a-yes-in-this-chat
+      - aa5-settled-in-memory
+      - aa5-write-one-small-new-file
   - id: allow-for-this-run
     area: "Approvals"
     surface: "API remember: REMEMBER_THIS_RUN"

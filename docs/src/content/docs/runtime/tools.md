@@ -76,6 +76,10 @@ playbook may be started. Three more come from the talk-back path: `post_message`
 switch) and `ask_user` ([Jig](/runtime/jig/), [Inbox and outbox](/runtime/inbox-outbox/)). A call that names none
 of these goes to the host or to MCP.
 
+`ask_user` is for when the agent cannot go on without you, or before a
+[risky step](/runtime/agent/#risky-steps). The agent says what will change and what can't be undone, recommends
+the safer option, and offers one that also means "don't ask about this again".
+
 Proved by `thread-history-lists-tool-results` (results appear in the thread) and
 `tool-call-first-try-saves-a-draft`.
 

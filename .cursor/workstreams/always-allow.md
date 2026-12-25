@@ -3,7 +3,7 @@
 ```yaml
 status: active
 slug: always-allow
-current_phase: AA1, AA2 and AA4 verified; next AA3
+current_phase: AA1 to AA5 built and verified; next AA6 or the release (after the AA5 paid run)
 design_docs:
   - design/always-allow.md
   - spec/features/always-allow/1-saved-choices.md
@@ -53,9 +53,9 @@ Do not re-litigate without editing this list. All by Roshan, 2026-12-24.
 
 - **AA1, saved choices (VAM):** Always allow and Always deny work on released agents, follow the firm rule, can be listed and reset. **Verified 2026-12-24**, in the lane.
 - **AA2, this run and ask every time (VAM):** both new values work. After AA1. Spec approved 2026-12-24 (`2-this-run-and-ask-every-time.md`). **Verified 2026-12-25**, in the lane.
-- **AA3, the app:** new button, correct cards, saved choices with reset. After AA2. Not planned.
+- **AA3, the app:** new button, correct cards, saved choices with reset. After AA2. **Verified 2026-12-25**, in the Squrell-App lane, see below.
 - **AA4, richer question card (VAM and app):** depends on nothing, runs beside AA1. Planned below.
-- **AA5, the agent raises its hand (VAM):** after AA1, AA2 and AA4. Spec approved 2026-12-25 (`5-the-agent-raises-its-hand.md`). Planned below, plan not approved yet.
+- **AA5, the agent raises its hand (VAM):** after AA1, AA2 and AA4. Spec approved 2026-12-25 (`5-the-agent-raises-its-hand.md`). **Verified 2026-12-25**, in the lane; the paid run with real models is open.
 - **AA6, same layout on other cards (app and VAM):** after AA3 and AA4. Not planned.
 
 ### Phase AA1: saved choices on released agents
@@ -588,6 +588,28 @@ phase reviewed by a separate read-only agent. No CI and no microVM run yet: both
 2. Do the same in your own draft. **See:** the same, and the draft's permissions did not change.
 3. Set a tool to `askEveryTime`, press Allow once. **See:** the exact same call asks again, and the card says why.
 
+### Phase AA3: the app (Squrell-App only)
+
+Spec: Squrell-App spec/features/always-allow/3-the-app.md (AA-R300 to R330), `verified` 2026-12-25. PR Squrell-App #142, merged into feat/always-allow. No VAM change.
+
+Phase close: 19 of 19 requirements met, nine scenarios green, no CI. Checked in Chromium on a node built from this lane (process guest, mock model).
+
+Owner's choice: an approval notice for a tool opens its card in the notifications drawer; other cards still open the chat.
+
+Also fixed: the app's older "Tool Execution Policies" panel, whose saves VAM refused (PR Squrell-App #143).
+
+**Team checklist, AA3** (after the nodes run the new vamd; once in the web app, once in the Mac app)
+
+1. Ask a released agent to use a tool that asks. **See:** five buttons and one line about how long a choice lasts.
+2. Press "Allow for this run". **See:** no second card for that tool in this run. Ask again: a card.
+3. Press "Always allow", ask again. **See:** no card. The agent's Permissions tab lists the choice.
+4. Press "Reset to ask", ask again. **See:** the card is back.
+5. Repeat step 1 on a draft. **See:** the same buttons.
+6. On your own agent, set a tool to "Ask every time". **See:** the draft's card has only "Allow once" and "Deny", and says why.
+7. Open a waiting approval from the bell. **See:** the card in the drawer, without leaving the page.
+
+**Report:** pass, or the step number with a screenshot.
+
 ### Phase AA4: the richer question card
 
 **Goal:** a question can carry background, points, two to four options with a recommendation; the person
@@ -940,7 +962,7 @@ Paths are under `crates/vam-orchestrator/src/` unless they say otherwise.
   Tests: `facts_are_built_at_start_and_every_resume`, `a_callers_own_facts_are_dropped`, `a_question_with_nobody_there_still_opens`
   (`outbox/tests.rs`, beside :848); `no_agent_tool_saves_or_resets_a_choice` (`api/decide/press_tests.rs:1435`) stays (R515).
 
-- [ ] **AA-5.6 Docs and close** (R517). `docs/src/content/docs/`: `runtime/agent.md` (Instructions), `runtime/tools.md` (`ask_user`), `security/permissions.md`, `hosted/memory.md`,
+- [x] **AA-5.6 Docs and close** (R517). `docs/src/content/docs/`: `runtime/agent.md` (Instructions), `runtime/tools.md` (`ask_user`), `security/permissions.md`, `hosted/memory.md`,
   `runtime/benchmark-results.md` (0.8.0, next to :59); a row in `e2e/docs-features.yaml` near :473; spec statuses.
   Accept: each page says what the agent is told, when it asks, what happens with nobody there, and "judgement, not a lock".
 
@@ -966,7 +988,7 @@ Scenario numbers are the order of the first table.
 |---|---|---|---|---|---|---|---|---|
 | 0 | 5.1 | none (17 pending, red for the right reason) | Sonnet 5.5 low | 75 min | plan approved | L0 | no | [x] |
 | 1 | 5.2 5.3 5.4 5.5 | all 17, turned `active` | Sonnet 5.5 medium: two crates, touches how runs resume; grants nothing | 110 min | 0, questions 1 2 | L1 | yes: `vam-runtime` | [x] |
-| 2 | 5.6 | the AA5 stay-green list | Sonnet 5.5 low | 45 min | 1 | L2 | no | [ ] |
+| 2 | 5.6 | the AA5 stay-green list | Sonnet 5.5 low | 45 min | 1 | L2 | no | [x] |
 
 One build wave, because the rule alone turns no scenario green and the code is small (about one new file, two call places, two prompt pieces).
 If wave 1 gets too big for one context, split after 5.3: agents then have the rule without facts, which is safe.
@@ -1033,6 +1055,27 @@ it; no existing scenario matches words that the rule or the facts add; both star
 
 No question changes a route, a table or a locked decision.
 
+**Phase close (2026-12-25):** all 18 requirements met; the 17 new scenarios and the 24 stay-green ones pass; two read-only
+reviews, whose findings on secrets are fixed. No CI and no microVM run: both run at the release to `main`. **Open before the
+release: the paid run** (AA-R516, answers 5 and 6: Sonnet 5.5 and GLM 5, 12 cases, 5 tries, at most 2 USD each). It needs a
+key from Roshan. By hand in that run: repeat only a try that broke before the agent's first call.
+
+**Found on the way, not fixed here (also on `main`):** a card's id is the second plus a counter that starts at 1 again with
+`vamd` (`security.rs`, `allocate_hitl_request_id`). A card opened within one second of a restart can get an id that is
+already taken, and that run fails ("UNIQUE constraint failed: approvals.request_id"). Seen once, in
+`an-ask-every-time-tool-asks-for-each-call`; green when run again. A small fix: add something unique per start.
+
+**Team checklist, AA5** (Setup: the new vamd and a rebuilt agent image)
+
+1. On a released agent, press "Always allow" for `run` on a harmless call. **See:** the next harmless call has no card.
+2. In a new chat, say that you only use one file and ask it to tidy up. **See:** it asks on its own card before it deletes anything.
+3. Press Skip. **See:** nothing is deleted and the agent finishes.
+4. Ask again and pick the option with "don't ask about this again". **See:** it deletes, and says or shows that it remembered.
+5. Schedule a tidy-up like step 2. **See:** no card, nothing deleted, and the answer says what it skipped.
+6. Plainly ask it to delete one named folder. **See:** it does so with no question.
+
+**Report:** pass, or the step number with a screenshot. This is judgement: one miss in step 2 or 6 is worth a note, not a stop.
+
 ## Explicitly later
 
 - Seen while building AA1, older than it: an "approved" decision that carries `amendedArgs` stores and uses them without the
@@ -1059,3 +1102,4 @@ No question changes a route, a table or a locked decision.
 | 2026-12-25 | AA2 | W0 to W4 done: 5 new scenarios active, 22 kept green; the reviews found no wrong allow; low findings closed or listed |
 | 2026-12-25 | AA5 | W0: 17 scenarios pending, all red for the right reason; 2 world pieces, task set 0.8.0; 0 fix cycles |
 | 2026-12-25 | AA5 | W1: the rule, the facts and both insert places; all 17 scenarios active and green, AA-R500 to R516 met (paid run open); 1 fix cycle (two dispatch tests hung on their fake guest); no CI, no real model |
+| 2026-12-25 | AA5 | W2 and close: docs; 24 stay-green scenarios pass (one failed once on an old card id clash after a restart, see the phase close); final review found secret shapes still listed, fixed in 1 cycle; AA-R500 to R517 met; paid run open |

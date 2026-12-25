@@ -179,6 +179,14 @@ fn secrets_are_removed_before_the_cut() {
         serde_json::json!({ "command": "curl -H 'x-api-key: hunter2-7731'" }),
         serde_json::json!({ "command": "psql postgres://ann:hunter2-7731@db/app" }),
         serde_json::json!({ "command": "echo ghp_hunter277310123456789" }),
+        serde_json::json!({ "command": "psql postgres://ann:hunter2@p/7731@db/app" }),
+        serde_json::json!({ "command": "curl -H 'Authorization: ApiKey hunter2 7731'" }),
+        serde_json::json!({ "command": r#"up --password="hunter2\"cd 7731" now"# }),
+        serde_json::json!({ "headers": { "x-api-key": "hunter2-7731" } }),
+        serde_json::json!({ "private_key": ["hunter2", "7731"] }),
+        serde_json::json!({ "args": ["login", "--password", "hunter2-7731", "now"] }),
+        serde_json::json!({ "env": [{ "name": "DB_PASSWORD", "value": "hunter2-7731" }] }),
+        serde_json::json!({ "content": "-----BEGIN PGP PRIVATE KEY BLOCK-----\nhunter2 7731" }),
         serde_json::json!({ "content": "-----BEGIN RSA PRIVATE KEY-----\nhunter2 7731" }),
     ] {
         let text = listed(&args.to_string());
@@ -194,6 +202,11 @@ fn secrets_are_removed_before_the_cut() {
     let text = listed(r#"{"command":"npm test -- --grep 'a: b'"}"#);
     assert!(
         text.contains(r#"{"command":"npm test -- --grep 'a: b'"}"#),
+        "{text}"
+    );
+    let text = listed(r#"{"command":"login --password-stdin ghcr.io --max-tokens 40"}"#);
+    assert!(
+        text.contains("--password-stdin ghcr.io --max-tokens 40"),
         "{text}"
     );
     // One the cut would split: without redacting first, its start would be listed and no
@@ -509,4 +522,10 @@ fn a_hand_off_from_a_colleagues_run_is_named_as_not_yours() {
     assert!(!told(&chat, "child", "delegate:mine"));
     // A link that cannot be read adds no line.
     assert!(!told(&chat, "lost", "delegate:nowhere"));
+}
+
+#[test]
+fn every_secret_pattern_compiles() {
+    assert_eq!(secret_patterns().len(), 6);
+    assert!(names_a_secret("x-api-key") && !names_a_secret("max_tokens"));
 }

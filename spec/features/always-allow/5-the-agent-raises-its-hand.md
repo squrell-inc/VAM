@@ -4,7 +4,7 @@ code: AA
 lane: always-allow (branch feat/always-allow)
 phase: AA5
 title: The agent raises its hand
-status: approved
+status: verified
 approved_by: Roshan, 2026-12-25, with all recommended answers
 design: design/always-allow.md (section 3, sections 4, 6 to 12, phase line AA5 in section 11)
 depends_on: AA1, AA2 and AA4
@@ -219,7 +219,7 @@ Still open: the paid run with real models (answers 5 and 6).
 with nobody there, and that this is judgement and not a lock.
 Proves: Unproven: text, read in review
 Contract: `docs/` pages on the agent runtime, tools, permissions and memory, and the benchmark page
-Status: pending
+Status: met
 
 ## Scenarios (new)
 
