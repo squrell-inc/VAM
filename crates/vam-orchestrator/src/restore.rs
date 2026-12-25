@@ -170,8 +170,8 @@ fn disk_failure(e: &std::io::Error) -> Halt {
 }
 
 fn database_failure(e: &OrchestratorError) -> Halt {
-    tracing::error!("the restore can't use VAM's database: {e}");
-    failure("VAM's database can't be written.")
+    // SQLite's words name columns and rules, never a value.
+    failure(format!("VAM's database can't be written ({e})."))
 }
 
 const NOTHING_CHANGED: &str = "Nothing was changed.";

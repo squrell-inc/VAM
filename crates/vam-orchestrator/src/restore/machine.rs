@@ -177,7 +177,13 @@ impl Machine {
         let mut found = Found::default();
         for (folder, what) in folders {
             let count = match std::fs::read_dir(&folder) {
-                Ok(entries) => entries.count(),
+                Ok(entries) => {
+                    let mut count = 0;
+                    for entry in entries {
+                        count += usize::from(!is_empty_work_dir(&entry?)?);
+                    }
+                    count
+                }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => 0,
                 Err(e) => return Err(e),
             };
@@ -312,6 +318,15 @@ impl Machine {
         }
         self.finish()
     }
+}
+
+/// A folder that a start of VAM makes beside the histories, with nothing in it.
+fn is_empty_work_dir(entry: &std::fs::DirEntry) -> io::Result<bool> {
+    let name = entry.file_name();
+    let is_work = ["work", "copies-work"].iter().any(|work| name == *work);
+    Ok(is_work && entry.file_type()?.is_dir() && {
+        std::fs::read_dir(entry.path())?.next().is_none()
+    })
 }
 
 fn knows_restores(conn: &Connection) -> rusqlite::Result<bool> {

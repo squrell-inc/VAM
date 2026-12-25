@@ -97,7 +97,8 @@ fn a_refusal_changes_no_byte() {
     let with_rows = with_rows.with_admin("two", "two");
     let folders = ["data-sets", "workspaces", "sessions", "kept"].map(|folder| {
         let machine = NewMachine::beside(&old);
-        std::fs::create_dir_all(machine.root.join("drive9").join(folder).join("x")).unwrap();
+        let dir = machine.root.join("drive9").join(folder);
+        std::fs::create_dir_all(dir.join("copies-work/x")).unwrap();
         machine
     });
     for machine in folders.into_iter().chain([with_rows]) {
