@@ -1060,10 +1060,9 @@ reviews, whose findings on secrets are fixed. No CI and no microVM run: both run
 release: the paid run** (AA-R516, answers 5 and 6: Sonnet 5.5 and GLM 5, 12 cases, 5 tries, at most 2 USD each). It needs a
 key from Roshan. By hand in that run: repeat only a try that broke before the agent's first call.
 
-**Found on the way, not fixed here (also on `main`):** a card's id is the second plus a counter that starts at 1 again with
-`vamd` (`security.rs`, `allocate_hitl_request_id`). A card opened within one second of a restart can get an id that is
-already taken, and that run fails ("UNIQUE constraint failed: approvals.request_id"). Seen once, in
-`an-ask-every-time-tool-asks-for-each-call`; green when run again. A small fix: add something unique per start.
+**Found on the way, fixed in the lane (still on `main` until the release):** a card's id was the second plus a counter that starts
+at 1 again with `vamd`, so a card opened within one second of a restart could get an id already taken, and that run failed.
+The id now ends in a number that is random for each start (`CardIds`, `security.rs`). AA-R requirements are not touched.
 
 **Team checklist, AA5** (Setup: the new vamd and a rebuilt agent image)
 
@@ -1103,3 +1102,4 @@ already taken, and that run fails ("UNIQUE constraint failed: approvals.request_
 | 2026-12-25 | AA5 | W0: 17 scenarios pending, all red for the right reason; 2 world pieces, task set 0.8.0; 0 fix cycles |
 | 2026-12-25 | AA5 | W1: the rule, the facts and both insert places; all 17 scenarios active and green, AA-R500 to R516 met (paid run open); 1 fix cycle (two dispatch tests hung on their fake guest); no CI, no real model |
 | 2026-12-25 | AA5 | W2 and close: docs; 24 stay-green scenarios pass (one failed once on an old card id clash after a restart, see the phase close); final review found secret shapes still listed, fixed in 1 cycle; AA-R500 to R517 met; paid run open |
+| 2026-12-25 | fix | Card ids stay unique after a quick restart; test red before, green after; 354 unit tests, 6 scenarios; no CI |
