@@ -88,11 +88,9 @@ impl crate::cmd::node_copies::Terminal for Person {
 }
 
 /// Also when VAM refuses the settings, and none of the errors names the key (DS-R607, R609). The
-/// files that the command itself writes are looked at in `cli_tests::new_key_on_a_real_terminal`.
+/// files that the command writes are looked at in `cli_tests::new_key_on_a_real_terminal`.
 #[test]
-fn the_key_is_in_no_request_and_no_file() {
-    let folder = tempfile::tempdir().unwrap();
-    std::env::set_var("TMPDIR", folder.path());
+fn the_key_is_in_no_request() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     for refused in [false, true] {
         let node = common::PretendNode::start(common::working_settings());
@@ -146,5 +144,4 @@ fn the_key_is_in_no_request_and_no_file() {
             sent_public
         );
     }
-    assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 0);
 }

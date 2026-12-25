@@ -423,7 +423,8 @@ impl Engine {
         }
     }
 
-    /// Turns the copies off and forgets the ones this scenario left behind.
+    /// Turns the copies off and forgets the ones this scenario left behind, today's too, so that
+    /// the next scenario on this node finds none.
     pub(super) fn cleanup_copies(&mut self) {
         if !std::mem::take(&mut self.ctx.copies.touched) {
             return;
@@ -431,29 +432,32 @@ impl Engine {
         if let Ok(storage) = self.object_storage() {
             storage.reset();
         }
+        // Starting over without a place leaves today's copies and begins no others.
+        self.clean_up_with(
+            |_| json!({ "enabled": false, "storage": null, "key": null, "startOver": true }),
+        );
+        self.clean_up_with(|now| {
+            let left = now["olderCopies"].as_array().cloned().unwrap_or_default();
+            let of_ours = |copy: &&Value| {
+                let why = copy["why"].as_str();
+                matches!(why, Some("moved" | "started_over" | "taken_over"))
+            };
+            let paths: Vec<&Value> = left.iter().filter(of_ours).map(|c| &c["path"]).collect();
+            json!({ "enabled": false, "storage": null, "key": null, "forgetOlder": paths })
+        });
+    }
+
+    fn clean_up_with(&self, body: impl FnOnce(&Value) -> Value) {
         let Ok(now) = self.copies_view() else {
             eprintln!("vam-e2e: cleanup: the settings of the copies can't be read");
             return;
         };
-        let left = now["olderCopies"].as_array().cloned().unwrap_or_default();
-        let paths: Vec<&Value> = left
-            .iter()
-            .filter(|copy| {
-                matches!(
-                    copy["why"].as_str(),
-                    Some("moved" | "started_over" | "taken_over")
-                )
-            })
-            .map(|copy| &copy["path"])
-            .collect();
-        let body = json!({
-            "enabled": false, "storage": now["storage"], "key": now["key"],
-            "basedOn": now["updatedAt"], "forgetOlder": paths,
-        });
+        let mut body = body(&now);
+        body["basedOn"] = now["updatedAt"].clone();
         match self.api.put("/v1/node/copies", &body) {
             Ok(r) if r.ok() => {}
-            Ok(r) => eprintln!("vam-e2e: cleanup: the copies stay on ({})", r.status),
-            Err(_) => eprintln!("vam-e2e: cleanup: the copies stay on (no answer)"),
+            Ok(r) => eprintln!("vam-e2e: cleanup: the copies stay ({})", r.status),
+            Err(_) => eprintln!("vam-e2e: cleanup: the copies stay (no answer)"),
         }
     }
 }
