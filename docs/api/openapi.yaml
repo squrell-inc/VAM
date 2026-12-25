@@ -868,7 +868,7 @@ paths:
         `Idempotency-Key` is required and any string of 1 to 255 printable characters: a retry with
         the same key and the same action and input returns the stored answer (an error after the
         gate included) and waits for it while the first call runs; the same key with another input
-        is 409. An answer after the gate is stored under its key and replayed with it, a refusal (`rate_limited`, `app_busy`) and a capacity failure (`node_full`, `machine_unavailable`) included: retry with a new key. A user may make 30 calls a minute on one page (burst 10, else 429 `rate_limited`). One call runs at a time in a Space, up to 4 wait in order (each at most 15 s once it is next), and the next gets 429 `app_busy`.
+        is 409. An answer after the gate is stored under its key and replayed with it, a refusal (`rate_limited`, `app_busy`) and a capacity failure (`node_full`, `machine_unavailable`) or a refusal over unusable data (`app_data_unavailable`) included: retry with a new key. A user may make 30 calls a minute on one page (burst 10, else 429 `rate_limited`). One call runs at a time in a Space, up to 4 wait in order (each at most 15 s once it is next), and the next gets 429 `app_busy`.
         Only the owner of the Space may call, an org admin included (403 `owner_only`). Every error
         body is the VamError shape plus `errorCode`. The call row keeps the input's hash and size,
         never the input. String input for a number, integer or boolean field is converted first.
@@ -930,7 +930,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/AppCallError" }
         "503":
-          description: "`node_full` (the node runs its 64 sessions) or `machine_unavailable` (the machine did not boot or cannot deny the handler the network). `Retry-After: 10`."
+          description: "`node_full` (the node runs its 64 sessions) or `machine_unavailable` (the machine did not boot or cannot deny the handler the network), both with `Retry-After: 10`; or `app_data_unavailable` (with `reason`): the app's data can't be read or was not moved yet, the handler did not run and nothing was changed."
           headers:
             Retry-After: { schema: { type: integer } }
           content:
@@ -11785,7 +11785,7 @@ components:
         durationMs: { type: integer }
         durable:
           type: boolean
-          description: True only when the app's data folder was checkpointed after this call, so a stop, a guest crash or a node restart keeps what the call wrote there. False when the checkpoint failed (the folder is over its size limit, the read took too long) and when the app declares no data folder. The result is returned either way. vamd decides this itself; the app's machine never does.
+          description: True only when a version of the app's data was saved after this call, so a stop, a guest crash or a node restart keeps what the call wrote there. False when the save failed (the folder is over its size limit, the read took too long) and when the app declares no data folder. The result is returned either way. vamd decides this itself; the app's machine never does.
         page:
           type: object
           required: [version, clean]
@@ -11851,6 +11851,7 @@ components:
         field: { type: string, description: With `input_invalid`; empty when the body itself is wrong. }
         appCode: { type: string, description: With `app_error`. }
         appMessage: { type: string, description: With `app_error`; at most 1000 characters. }
+        reason: { type: string, description: "With `app_data_unavailable`: `unreadable`, `newer_format`, `move_failed` or `overlap` (another app of the Space uses the same folder)." }
         stderrTail: { type: string, description: With `handler_exit` and `handler_bad_output`; the last 4 KiB of stderr. }
     PageAudience:
       type: object

@@ -15,7 +15,7 @@ use crate::image_read::{
     normalised_file_mode, refuse_name, valid_component, ImageEntry, ImageEntryKind, ImageLimits,
     ImageVisitor, RESERVED_TOP_LEVEL,
 };
-use crate::manifest::DataLimits;
+use crate::manifest::{DataLimits, DataUsage};
 
 /// Where an app's data is read from. `folder` is the data folder's path inside the workspace,
 /// such as `apps/bills/data`; stored paths are relative to it.
@@ -32,6 +32,8 @@ pub enum DataInput<'a> {
         workspace: &'a Path,
         folder: &'a str,
     },
+    /// No files, and no folder to read.
+    Empty,
 }
 
 /// What was in the data folder and is not in the version.
@@ -60,8 +62,11 @@ impl DataInput<'_> {
         &self,
         limits: &DataLimits,
         on_file: &mut OnFile<'_>,
-    ) -> Result<LeftOut, Kind> {
-        let (DataInput::Image { folder, .. } | DataInput::Folder { folder, .. }) = self;
+    ) -> Result<(LeftOut, DataUsage), Kind> {
+        let folder = match self {
+            DataInput::Image { folder, .. } | DataInput::Folder { folder, .. } => folder,
+            DataInput::Empty => return Ok(Default::default()),
+        };
         let mut parts = folder.split('/');
         let reserved = parts
             .next()
@@ -76,6 +81,7 @@ impl DataInput<'_> {
             left_out: LeftOut::default(),
         };
         match self {
+            DataInput::Empty => {}
             DataInput::Image {
                 io, image, limits, ..
             } => {
@@ -84,6 +90,7 @@ impl DataInput<'_> {
                     meter: &mut meter,
                     on_file,
                     found: false,
+                    replaced: false,
                     failed: None,
                 };
                 let walked = io.walk_image(image, limits, &mut visitor);
@@ -91,6 +98,9 @@ impl DataInput<'_> {
                     return Err(kind);
                 }
                 walked.map_err(|e| unreadable_image(&e))?;
+                if visitor.replaced {
+                    return Err(Kind::InputReplaced);
+                }
                 if !visitor.found {
                     return Err(Kind::InputMissing);
                 }
@@ -109,7 +119,11 @@ impl DataInput<'_> {
                 .walk(&dir, "", depth)?;
             }
         }
-        Ok(meter.left_out)
+        let read = DataUsage {
+            bytes: meter.bytes,
+            entries: meter.entries,
+        };
+        Ok((meter.left_out, read))
     }
 }
 
@@ -160,6 +174,7 @@ struct FromImage<'a, 'b> {
     meter: &'a mut Meter,
     on_file: &'a mut OnFile<'b>,
     found: bool,
+    replaced: bool,
     failed: Option<Kind>,
 }
 
@@ -188,9 +203,15 @@ impl ImageVisitor for FromImage<'_, '_> {
         entry: &ImageEntry,
         content: Option<&mut dyn Read>,
     ) -> Result<(), Drive9Error> {
+        let is_dir = entry.kind == ImageEntryKind::Dir;
         if entry.path == self.folder {
-            self.found = entry.kind == ImageEntryKind::Dir;
+            self.found = is_dir;
         }
+        let on_the_way = self
+            .folder
+            .strip_prefix(&entry.path)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
+        self.replaced |= on_the_way && !is_dir;
         let Some(path) = self.inside(&entry.path) else {
             return Ok(());
         };
@@ -234,7 +255,8 @@ fn open_dir(path: &Path) -> Result<OpenDir, Kind> {
     match OpenDir::open(path) {
         Ok(dir) => Ok(dir),
         Err(e) => Err(match e.raw_os_error() {
-            Some(libc::ENOENT | libc::ENOTDIR | libc::ELOOP) => Kind::InputMissing,
+            Some(libc::ENOENT) => Kind::InputMissing,
+            Some(libc::ENOTDIR | libc::ELOOP) => Kind::InputReplaced,
             code => Kind::unreadable("open the data folder", code),
         }),
     }

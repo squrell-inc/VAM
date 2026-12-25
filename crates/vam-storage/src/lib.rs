@@ -40,7 +40,7 @@ pub use frames::{Drive9Client, Drive9Server};
 pub use gc::{collect_referenced_chunk_hashes, remove_workspace_tree, sweep_unreferenced_chunks};
 pub use history_file::{
     kept_versions, Cause, DataInput, HistoryError, HistoryErrorKind, HistoryFile, HistoryStore,
-    LeftOut, SaveOutcome, SaveReport, ThinReport, Version, VersionFacts,
+    LeftOut, SaveOutcome, SaveReport, SaveRules, ThinReport, Version, VersionFacts, VersionFile,
 };
 pub use image_read::{
     valid_component, ImageEntry, ImageEntryKind, ImageLimits, ImageVisitor, MemoryReader,
@@ -56,8 +56,8 @@ pub use instruction_template::{
 };
 pub use log_quota::{LogQuota, LogUsage, QuotaScope};
 pub use manifest::{
-    DataCheckpointError, DataLimits, DataUsage, ManifestFile, ManifestManager, MerkleManifest,
-    SubtreeCompose,
+    DataCheckpointError, DataLimits, DataUsage, HeadLock, ManifestFile, ManifestManager,
+    MerkleManifest, SubtreeCompose,
 };
 pub use owner_prefix::{
     agent_workspace_key, apply_agent_workspace_id, apply_owner_prefix, guest_id_suffix,
@@ -77,17 +77,19 @@ pub use vam_dir::{
     THREAD_TURN_EVENT_TYPE, VAM_SPEC_VERSION, WORKSPACE_JSON_PATH,
 };
 pub use workspace::{
-    open_workspace_manager, open_workspace_manager_with, read_workspace_lock_holder,
-    release_workspace_lock, skills_digest, skills_digest_from_dir, with_skills_writable,
-    DataCheckpoint, DataOverlay, Drive9Backend, DroppedEntry, DroppedSummary, EndBase, PreparedEnd,
-    ReclaimReport, WorkspaceManager, ROLLED_BACK_KEEP_CAP_BYTES,
+    acquire_workspace_lock, open_workspace_manager, open_workspace_manager_with,
+    read_workspace_lock_holder, release_workspace_lock, skills_digest, skills_digest_from_dir,
+    with_skills_writable, DataCheckpoint, DataFolders, DataFrom, DataIn, DataOverlay,
+    Drive9Backend, DroppedEntry, DroppedSummary, EndBase, PreparedEnd, ReclaimReport,
+    WorkspaceManager, ROLLED_BACK_KEEP_CAP_BYTES,
 };
 pub use workspace_read::{
     list_workspace_files_from_head, normalize_workspace_file_path, read_workspace_file_from_head,
     WorkspaceFileEntry, WorkspaceFilesListing, DEFAULT_MAX_LIST_FILES, MAX_DOWNLOAD_BYTES,
 };
 pub use workspace_write::{
-    normalize_workspace_write_path, put_workspace_file_to_head, PutWorkspaceFile,
+    normalize_workspace_write_path, put_workspace_file_checked, put_workspace_file_to_head,
+    PutWorkspaceFile,
 };
 
 use std::fs;

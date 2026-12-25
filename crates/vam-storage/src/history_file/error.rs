@@ -43,9 +43,12 @@ pub enum HistoryErrorKind {
         version: Option<u64>,
         step: &'static str,
     },
-    /// The data folder is not there, or it or a folder above it is a link or not a folder.
+    /// The data folder, or one above it, is not there.
     #[error("the app's data folder is missing")]
     InputMissing,
+    /// A link or a file stands where the data folder, or one above it, should be.
+    #[error("the app's data folder is not a plain folder")]
+    InputReplaced,
     #[error("the app's data is larger than {limit} bytes")]
     OverBytes { limit: u64 },
     #[error("the app's data has more than {limit} entries")]
@@ -61,6 +64,11 @@ pub enum HistoryErrorKind {
     Busy { step: &'static str },
     #[error("version {version} is not kept")]
     VersionGone { version: u64 },
+    /// The save was made from a version that is no longer the newest one.
+    #[error("version {newest} is the newest by now")]
+    Moved { newest: u64 },
+    #[error("the caller gave the save up")]
+    GivenUp,
     #[error("the target folder already exists")]
     TargetExists,
     #[error("storage failed (step: {step}, system error: {code:?})")]

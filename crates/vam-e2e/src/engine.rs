@@ -3285,6 +3285,7 @@ impl Engine {
             Step::DecideTogether(d) => self.decide_together(d),
             Step::KillGuest(k) => self.kill_guest(k),
             Step::RemoveSnapshot(r) => self.remove_snapshot(r),
+            Step::DamageAppData(d) => self.damage_app_data(d),
             Step::SuspendDirEmpty(c) => self.suspend_dir_empty(c),
             Step::WaitSuspended(w) => self.wait_suspended(w),
             Step::WaitPool(w) => self.wait_pool(w),

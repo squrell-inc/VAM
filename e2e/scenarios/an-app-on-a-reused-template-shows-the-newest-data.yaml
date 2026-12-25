@@ -1,0 +1,186 @@
+id: an-app-on-a-reused-template-shows-the-newest-data
+title: An app on a reused template shows the newest data
+description: >
+  Runs and presses take turns in one workspace, so machines start from the disk template an earlier one left. Every start has the rows of the press before it, never those the template was made with.
+tags: [workspace, apps]
+needs: firecracker
+given:
+  - org-admin
+  - agent-that-builds-apps-with-shell
+when:
+  - chat: "e2e-step:write-manifest Write the manifest"
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:write-blocks Write the page", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:write-handler Write the handler", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish-app Publish the app", thread: continue }
+  - expect: { run: succeeded }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, remember: { field: pages.0.pageId, as: pg }, fields: { pages.0.kind: app, pages.0.title: Counter } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: t1, body: {"action": "row", "input": {"n": "1"}}, fields: { status: ok, durable: true } }
+  - chat: { text: "e2e-step:look Show the rows", thread: continue }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "rows=1." } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: t2, body: {"action": "row", "input": {"n": "2"}}, fields: { status: ok, durable: true } }
+then:
+  - chat: { text: "e2e-step:look Show the rows", thread: continue }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "rows=1,2." } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: t3, body: {"action": "row", "input": {"n": "3"}}, fields: { status: ok, durable: true, result.before: "1,2" } }
+guards:
+  - vam:crates/vam-storage/src/workspace.rs
+  - vam:crates/vam-orchestrator/src/data_sets/starting.rs
+mock:
+  - when: { step: look, toolName: run }
+    reply: { text: Done. }
+  - when: { step: look, stepStart: true }
+    reply: { toolCall: { name: run, args: { command: "echo rows=$(cat apps/counter/data/rows.txt)." } } }
+  - when: { step: write-manifest, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/counter/page.json
+          content: |
+            {
+              "v": 1,
+              "format": "blocks/1",
+              "page": "page.blocks",
+              "handler": {
+                "command": [
+                  "python3",
+                  "handler.py"
+                ],
+                "timeoutSecs": 10
+              },
+              "actions": {
+                "row": {
+                  "input": {
+                    "n": {
+                      "type": "integer",
+                      "required": true,
+                      "min": 0,
+                      "max": 1000
+                    }
+                  }
+                },
+                "tidy": {
+                  "input": {
+                    "n": {
+                      "type": "integer",
+                      "required": true,
+                      "min": 0,
+                      "max": 1000
+                    }
+                  }
+                },
+                "scratch": {
+                  "input": {
+                    "n": {
+                      "type": "integer",
+                      "required": true,
+                      "min": 0,
+                      "max": 1000
+                    }
+                  }
+                },
+                "many": {
+                  "input": {
+                    "n": {
+                      "type": "integer",
+                      "required": true,
+                      "min": 0,
+                      "max": 1000
+                    }
+                  }
+                },
+                "both": {
+                  "input": {
+                    "n": {
+                      "type": "integer",
+                      "required": true,
+                      "min": 0,
+                      "max": 1000
+                    }
+                  }
+                },
+                "over": {
+                  "input": {
+                    "n": {
+                      "type": "integer",
+                      "required": true,
+                      "min": 0,
+                      "max": 1000
+                    }
+                  }
+                }
+              },
+              "snapshot": "data/snapshot.json",
+              "dataFolder": "data/",
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "count": {
+                    "type": "integer"
+                  },
+                  "headline": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+  - when: { step: write-blocks, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/counter/page.blocks
+          content: |
+            root = Page("Counter", [Text(data.headline), Form("row", [Number("n", "N", required: true)]), Button("Many", "many", values: {n: 1})])
+  - when: { step: write-handler, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/counter/handler.py
+          content: |
+            import json, os, sys
+
+            req = json.load(sys.stdin)
+            action = req["action"]
+            n = int(req["input"]["n"])
+
+
+            def put(path, text):
+                os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+                before = open(path).read() if os.path.exists(path) else ""
+                with open(path, "w") as f:
+                    f.write(before + ("," if before else "") + text)
+                return before
+
+
+            if action == "tidy":
+                for i in range(5):
+                    os.remove("data/f%d.txt" % i)
+            before = put("data/rows.txt", str(n))
+            if action == "scratch":
+                put("scratch.txt", str(n))
+            elif action == "many":
+                for i in range(5):
+                    put("data/f%d.txt" % i, "x")
+            elif action == "both":
+                put("store/rows.txt", str(n))
+            elif action == "over":
+                for i in range(4):
+                    put("data/f%d.txt" % i, "x")
+            state = {"count": n, "headline": "Row %d" % n}
+            sys.stdout.write(json.dumps({"ok": True, "result": {"message": "Saved", "before": before}, "state": state}))
+  - when: { step: publish-app, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/counter/page.json, kind: app, title: Counter } } }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+# Pending until the release PR: only its microVM job can run it, and it must pass there before the merge.
+status: pending
+expectFail: { step: then.2, class: product }

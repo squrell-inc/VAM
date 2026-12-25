@@ -45,7 +45,7 @@ use sha2::{Digest as _, Sha256};
 
 use crate::config::Drive9Layout;
 use crate::image_read::valid_component;
-use crate::manifest::DataLimits;
+use crate::manifest::{DataLimits, DataUsage};
 
 use disk::{Step, Unfinished};
 use error::{At, Kind};
@@ -167,6 +167,28 @@ pub enum SaveOutcome {
 pub struct SaveReport {
     pub outcome: SaveOutcome,
     pub left_out: LeftOut,
+    /// What the data folder held, against the caller's limits.
+    pub read: DataUsage,
+}
+
+/// What a caller asks of a save besides the data itself.
+#[derive(Default)]
+pub struct SaveRules<'a> {
+    /// The version the data was made from. When another one is the newest by now, nothing is
+    /// saved and the answer is `Moved`.
+    pub base: Option<u64>,
+    /// Asked once with the new number, when everything is written and only the commit is left.
+    /// `false` takes the version back and answers `GivenUp`. Not asked when nothing changed.
+    pub last_question: Option<&'a mut dyn FnMut(u64) -> bool>,
+}
+
+/// One file of a kept version. `path` is relative to the data folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VersionFile {
+    pub path: String,
+    pub size: u64,
+    /// `0o644` or `0o755`.
+    pub mode: u32,
 }
 
 type Sha = [u8; 32];
@@ -341,7 +363,7 @@ impl HistoryStore {
         let unfinished = disk::begin_create(&dir, id, &path, &patience)?;
         let new = unfinished.path().join("history.db");
         disk::make_private_file(&new)?;
-        let left_out = {
+        let (left_out, read) = {
             let mut conn = connect(&new, &patience)?;
             let result = write_first_version(&mut conn, input, limits, facts);
             let result = result.map_err(|kind| error::refine(&conn, kind));
@@ -365,7 +387,46 @@ impl HistoryStore {
         Ok(SaveReport {
             outcome: SaveOutcome::Added(1),
             left_out,
+            read,
         })
+    }
+
+    /// Whether something has the name of this history file, sound or not.
+    pub fn exists(&self, id: &str) -> bool {
+        check_id(id).is_ok() && std::fs::symlink_metadata(self.layout.data_set_path(id)).is_ok()
+    }
+
+    /// Whether `data-sets/` holds any history. A folder that can't be read counts as yes.
+    pub fn any(&self) -> bool {
+        match std::fs::read_dir(self.layout.data_sets_dir()) {
+            Ok(entries) => entries
+                .into_iter()
+                .any(|e| e.map_or(true, |e| e.path().extension().is_some_and(|x| x == "db"))),
+            Err(e) => e.kind() != io::ErrorKind::NotFound,
+        }
+    }
+
+    /// Gives a sound history the name `<id>.aside-<now_ms>` and answers its path, so that the id is
+    /// free for a new one. Nothing is removed. The caller makes sure nobody saves to it meanwhile.
+    pub fn set_aside(
+        &self,
+        id: &str,
+        now_ms: i64,
+        wait: Duration,
+    ) -> Result<PathBuf, HistoryError> {
+        // Opening it lets SQLite finish or undo what a killed writer left in the journal, which
+        // is found by the file's name.
+        let mut history = self.open(id, wait)?;
+        history.versions()?;
+        drop(history);
+        let rename = || -> Result<PathBuf, Kind> {
+            let dir = self.layout.data_sets_dir();
+            let aside = dir.join(format!("{id}.aside-{now_ms}"));
+            disk::rename_new(&self.layout.data_set_path(id), &aside, Kind::AlreadyExists)?;
+            disk::sync(&dir, Step::SyncFolder)?;
+            Ok(aside)
+        };
+        rename().map_err(|kind| HistoryError::new(id, kind))
     }
 
     /// Opens a history. `wait` is how long each later call may wait for other users of the file
@@ -468,7 +529,7 @@ fn write_first_version(
     input: &DataInput<'_>,
     limits: &DataLimits,
     facts: &VersionFacts,
-) -> Result<LeftOut, Kind> {
+) -> Result<(LeftOut, DataUsage), Kind> {
     const STEP: &str = "make the history";
     conn.execute_batch(&format!(
         "PRAGMA page_size={PAGE_BYTES}; PRAGMA auto_vacuum=FULL;"
@@ -482,9 +543,9 @@ fn write_first_version(
         "PRAGMA application_id={APPLICATION_ID}; PRAGMA user_version={FORMAT}; {SCHEMA}"
     ))
     .at(STEP)?;
-    let (_, left_out) = add_version(&tx, 1, &Content::new(), input, limits, facts)?;
+    let (_, left_out, read) = add_version(&tx, 1, &Content::new(), input, limits, facts)?;
     tx.commit().at(STEP)?;
-    Ok(left_out)
+    Ok((left_out, read))
 }
 
 /// Reads the input into version `number`, storing what differs from `base`. Answers whether
@@ -496,7 +557,7 @@ fn add_version(
     input: &DataInput<'_>,
     limits: &DataLimits,
     facts: &VersionFacts,
-) -> Result<(bool, LeftOut), Kind> {
+) -> Result<(bool, LeftOut, DataUsage), Kind> {
     const STEP: &str = "save";
     let n = to_sql(number)?;
     let mut new = Content::new();
@@ -512,7 +573,7 @@ fn add_version(
         .prepare("INSERT INTO file(path, from_n, size, mode, gone) VALUES (?1, ?2, ?3, ?4, ?5)")
         .at(STEP)?;
 
-    let left_out = input.read(limits, &mut |file, content| {
+    let (left_out, read) = input.read(limits, &mut |file, content| {
         if new.contains_key(file.path) {
             return Err(Kind::unreadable("read the data", None));
         }
@@ -583,7 +644,7 @@ fn add_version(
         };
         put_version(tx, &version, &VersionDigest::of(&version, &new))?;
     }
-    Ok((changed, left_out))
+    Ok((changed, left_out, read))
 }
 
 fn put_version(tx: &Transaction<'_>, version: &Version, checksum: &Sha) -> Result<(), Kind> {
@@ -825,15 +886,34 @@ impl HistoryFile {
         limits: &DataLimits,
         facts: &VersionFacts,
     ) -> Result<SaveReport, HistoryError> {
+        self.save_with(SaveRules::default(), input, limits, facts)
+    }
+
+    /// [`save`](Self::save) under the caller's [`SaveRules`].
+    pub fn save_with(
+        &mut self,
+        rules: SaveRules<'_>,
+        input: &DataInput<'_>,
+        limits: &DataLimits,
+        facts: &VersionFacts,
+    ) -> Result<SaveReport, HistoryError> {
         self.run(|h| {
             let tx = h
                 .conn
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .at("save")?;
+            let newest = newest_number(&tx)?;
+            if rules.base.is_some_and(|base| base != newest) {
+                return Err(Kind::Moved { newest });
+            }
             let (newest, base) = load_newest(&tx)?;
             let number = newest.number + 1;
-            let (changed, left_out) = add_version(&tx, number, &base, input, limits, facts)?;
+            let (changed, left_out, read) = add_version(&tx, number, &base, input, limits, facts)?;
             let outcome = if changed {
+                // Dropping the transaction takes the version back.
+                if !rules.last_question.is_none_or(|ask| ask(number)) {
+                    return Err(Kind::GivenUp);
+                }
                 tx.commit().at("save")?;
                 SaveOutcome::Added(number)
             } else {
@@ -842,7 +922,11 @@ impl HistoryFile {
                 disk::sync(&h.dir, Step::SyncFolder)?;
                 SaveOutcome::Unchanged(newest.number)
             };
-            Ok(SaveReport { outcome, left_out })
+            Ok(SaveReport {
+                outcome,
+                left_out,
+                read,
+            })
         })
     }
 
@@ -851,6 +935,61 @@ impl HistoryFile {
         self.run(|h| {
             let rows = version_rows(&h.conn)?;
             Ok(rows.into_iter().rev().map(|(version, _)| version).collect())
+        })
+    }
+
+    /// The newest version's record. Reads no block.
+    pub fn newest(&mut self) -> Result<Version, HistoryError> {
+        self.run(|h| {
+            let tx = h.conn.transaction().at("read a version")?;
+            let number = newest_number(&tx)?;
+            let sql = format!("SELECT {VERSION_COLUMNS} FROM version WHERE n = ?1");
+            let row = tx
+                .query_row(&sql, [to_sql(number)?], version_row)
+                .at("read a version")?;
+            let (version, _) = row.ok_or_else(|| Kind::damaged("read a version"))?;
+            Ok(version)
+        })
+    }
+
+    /// A kept version's record and its files in path order, checked against the version's
+    /// checksum. Reads no block.
+    pub fn files(&mut self, number: u64) -> Result<(Version, Vec<VersionFile>), HistoryError> {
+        self.run(|h| {
+            let tx = h.conn.transaction().at("read a version")?;
+            let (version, content) = load_version(&tx, number)?;
+            let files = content.into_iter().map(|(path, f)| VersionFile {
+                path,
+                size: f.size,
+                mode: f.mode,
+            });
+            Ok((version, files.collect()))
+        })
+    }
+
+    /// One file of a kept version, every block checked. `None` when that version has no such
+    /// file, `OverBytes` when it is larger than `max_bytes`.
+    pub fn read_file(
+        &mut self,
+        number: u64,
+        path: &str,
+        max_bytes: u64,
+    ) -> Result<Option<Vec<u8>>, HistoryError> {
+        self.run(|h| {
+            let tx = h.conn.transaction().at("read a version")?;
+            let (_, content) = load_version(&tx, number)?;
+            let Some(file) = content.get(path) else {
+                return Ok(None);
+            };
+            if file.size > max_bytes {
+                return Err(Kind::OverBytes { limit: max_bytes });
+            }
+            let mut out = Vec::with_capacity(usize::try_from(file.size).unwrap_or_default());
+            read_blocks(&tx, number, file, &mut |bytes| {
+                out.extend_from_slice(bytes);
+                Ok(())
+            })?;
+            Ok(Some(out))
         })
     }
 
