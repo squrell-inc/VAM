@@ -3,6 +3,7 @@
 
 use serde_json::{json, Map, Value};
 use vam_security::vendor_text::VendorTextKind;
+use vam_spec::app_ask::Tables;
 
 use super::{folder, not_pressed, refused, Published, MAX_LISTED, TOOL};
 use crate::page_calls::{status, CallRow};
@@ -18,7 +19,7 @@ pub(crate) const MAX_RESULT_BYTES: usize = 4 * 1024;
 /// Most of the button list, as JSON (UA-R22).
 pub(crate) const MAX_BUTTONS_BYTES: usize = 24 * 1024;
 /// Room for a whole answer under the limit of one message.
-const MAX_ANSWER_BYTES: usize = 56 * 1024;
+pub(super) const MAX_ANSWER_BYTES: usize = 56 * 1024;
 /// What a failed press says when it may have run (UA-R35).
 pub(crate) const MAY_HAVE_SAVED: &str =
     "it may have saved something: read the app before you press again";
@@ -39,7 +40,7 @@ impl From<String> for Answer {
 }
 
 impl Answer {
-    fn of(ours: impl Into<String>, app: impl Into<String>) -> Self {
+    pub(super) fn of(ours: impl Into<String>, app: impl Into<String>) -> Self {
         Answer {
             ours: ours.into(),
             app: app.into(),
@@ -171,7 +172,13 @@ fn buttons(app: &Published) -> Vec<Value> {
         .collect()
 }
 
-pub(crate) fn read(app: &Published, data: Value) -> Answer {
+/// `tables` is what the machine said about the app's database: its tables, or why there are none.
+/// `None` when the app keeps no data folder.
+pub(crate) fn read(
+    app: &Published,
+    data: Value,
+    tables: Option<Result<Tables, &'static str>>,
+) -> Answer {
     let mut ours = "The app, its buttons and its data now. To press a button, call use_app with \
                     `app`, `button` and its `values`."
         .to_string();
@@ -212,7 +219,38 @@ pub(crate) fn read(app: &Published, data: Value) -> Answer {
     if let Some(whole) = data.whole {
         body.insert("data".into(), whole);
     }
+    match tables {
+        None => {}
+        Some(Err(why)) => ours.push_str(&format!(" Its tables can't be listed: {why}.")),
+        Some(Ok(tables)) => {
+            ours.push_str(
+                " Under `tables` is what its database holds: for a number or a list from it, call \
+                 use_app with `app` and one SQL query as `query`.",
+            );
+            let taken = ours.len() + Value::Object(body.clone()).to_string().len() + data.cut.len();
+            let tables = fit_tables(tables, MAX_ANSWER_BYTES.saturating_sub(taken + FENCE_ROOM));
+            if tables.missing > 0 {
+                ours.push_str(&format!(
+                    " {} more tables are not listed; SELECT name, sql FROM sqlite_schema shows all.",
+                    tables.missing
+                ));
+            }
+            body.insert("tables".into(), json!(tables.tables));
+        }
+    }
     Answer::of(ours, format!("{}{}", Value::Object(body), data.cut))
+}
+
+/// Room for the fence around the app's part and for the last words of VAM's.
+const FENCE_ROOM: usize = 4 * 1024;
+
+/// Leaves the last tables out until the list has at most `room` bytes (UA-R95).
+fn fit_tables(mut tables: Tables, room: usize) -> Tables {
+    while !tables.tables.is_empty() && json!(tables.tables).to_string().len() > room {
+        tables.tables.pop();
+        tables.missing += 1;
+    }
+    tables
 }
 
 /// The answer of a press, built from its row alone, so a repeat of the call reads the same

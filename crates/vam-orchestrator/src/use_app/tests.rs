@@ -17,6 +17,8 @@ use crate::session::ObservedState;
 use crate::users::LOCAL_USER_ID;
 use crate::whose_words::{Cause, Clear, NotCounted, Unchecked};
 
+mod ask;
+
 const CASH: &str = "apps/petty-cash";
 const RULE: &str = "builtin:use_app";
 
@@ -321,7 +323,7 @@ fn the_agents_rule_decides_like_for_any_built_in() {
 // ---- the arguments (UA-R19) -------------------------------------------------------------------
 
 #[test]
-fn arguments_are_app_button_and_values_and_nothing_else() {
+fn arguments_are_app_button_values_and_query_and_nothing_else() {
     let bad = |args: Value, says: &str| {
         let fault = parse(&to_args(&args)).unwrap_err();
         assert!(fault.starts_with("app_bad_request: "), "{fault}");
@@ -504,7 +506,7 @@ fn a_long_button_list_gives_names_and_where_to_read_the_rest() {
         );
     }
     publish_app(&w, CASH, "Petty cash", &manifest(Value::Object(actions)));
-    let answer = answer::read(&cash(&w), json!({}));
+    let answer = answer::read(&cash(&w), json!({}), None);
     assert!(
         answer.ours.contains("the file under `buttonsIn`")
             && answer
@@ -527,23 +529,23 @@ fn data_over_16_kib_is_cut_and_says_where_the_rest_is() {
     let mut app = cash(&w);
     // `{"a":"…"}` is 8 bytes around the text.
     let of = |bytes: usize| json!({ "a": "x".repeat(bytes - 8) });
-    let whole = answer::read(&app, of(answer::MAX_DATA_BYTES)).app;
+    let whole = answer::read(&app, of(answer::MAX_DATA_BYTES), None).app;
     assert!(whole.contains(r#""data":{"a":"x"#) && !whole.contains("cut to"));
-    let cut = answer::read(&app, of(answer::MAX_DATA_BYTES + 1)).app;
+    let cut = answer::read(&app, of(answer::MAX_DATA_BYTES + 1), None).app;
     assert!(
         cut.contains("cut to the first 16384 of 16385 bytes"),
         "{cut}"
     );
     assert!(cut.contains("the rest is in the file apps/petty-cash/snapshot.json"));
     // A limit inside a character keeps the character out.
-    let wide = answer::read(&app, json!({ "a": format!("x{}", "é".repeat(9000)) })).app;
+    let wide = answer::read(&app, json!({ "a": format!("x{}", "é".repeat(9000)) }), None).app;
     assert!(
         wide.contains("cut to the first 16383 of"),
         "{}",
         &wide[..900]
     );
     app.manifest.snapshot = None;
-    let cut = answer::read(&app, of(20_000)).app;
+    let cut = answer::read(&app, of(20_000), None).app;
     assert!(cut.contains("no snapshot file that holds the rest"));
 }
 
@@ -1256,6 +1258,10 @@ fn the_longest_wait_is_under_what_the_machine_waits() {
     let press = Duration::from_secs(vam_spec::app_manifest::DEFAULT_CALL_MAX_SECS + 10);
     let around = Duration::from_secs(60);
     assert!(line + press + around < vam_runtime::pep::MAX_HOST_TOOL_TIMEOUT);
+    // A question ends before a press next in line gives up (UA-R85), and before the longest press.
+    assert!(vam_spec::app_ask::ASK_LIMIT < super::ask::MACHINE_WAIT);
+    assert!(super::ask::MACHINE_WAIT < HEAD_WAIT);
+    assert!(super::ask::MACHINE_WAIT < press);
 }
 
 #[tokio::test]

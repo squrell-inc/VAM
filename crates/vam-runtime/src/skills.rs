@@ -806,12 +806,14 @@ pub fn use_app_tool_spec() -> ToolSpec {
             "button": {"type": "string",
                        "description": "The button to press. Leave out to read the app."},
             "values": {"type": "object",
-                       "description": "The button's values, named as the app lists them."}
+                       "description": "The button's values, named as the app lists them."},
+            "query": {"type": "string",
+                      "description": "One SQL SELECT for SQLite on the app's data. Goes with `app` alone."}
         }
     });
     ToolSpec {
         name: USE_APP_TOOL_NAME.to_string(),
-        description: "Use an app in this workspace. When the person asks for something an app here does, use this tool and not the app's files. With nothing it lists the apps; with `app` it reads one: its buttons, the values each takes, and its data now; with `button` and `values` it presses a button. Read the app first. A press is real: it runs the app and changes its saved data, and the person may be asked to approve it. If a button takes a list, send many rows in one press. If a press fails, read the app before you press again.".to_string(),
+        description: "Use an app in this workspace. When the person asks for something an app here does, use this tool and not the app's files. With nothing it lists the apps; with `app` it reads one: its buttons, the values each takes, and its data now; with `button` and `values` it presses a button. Read the app first. A press is real: it runs the app and changes its saved data, and the person may be asked to approve it. If a button takes a list, send many rows in one press. If a press fails, read the app before you press again. When the person wants a number or a list from an app's data, ask it with one SQL query in `query`: it only reads. Read the app first for its tables, and let the query count and add. When you give a number from the data, put the query at the end of your answer.".to_string(),
         input_schema_json: schema.to_string(),
         execution_provider: Some(vam_spec::v1::tool_spec::ExecutionProvider::HostExec(
             HostExecSpec {
@@ -1751,7 +1753,8 @@ mod tests {
     #[test]
     fn use_app_schema_and_description() {
         use vam_spec::validation::Validate;
-        // UA-R40: what the description says, within 700 characters. UA-R19: three arguments.
+        // UA-R40, UA-R98: what the description says, within 1,000 characters. UA-R19, UA-R80: four
+        // arguments.
         let spec = use_app_tool_spec();
         assert_eq!(spec.name, USE_APP_TOOL_NAME);
         assert!(matches!(
@@ -1760,9 +1763,13 @@ mod tests {
                 if h.adapter_id == USE_APP_TOOL_NAME
         ));
         assert!(spec.validate().is_ok());
-        assert!(spec.description.chars().count() <= 700);
+        assert!(spec.description.chars().count() <= 1_000);
         for says in [
             "asks for something an app here does",
+            "wants a number or a list from an app's data, ask it with one SQL query",
+            "Read the app first for its tables",
+            "let the query count and add",
+            "put the query at the end of your answer",
             "Read the app first",
             "A press is real",
             "send many rows in one press",
@@ -1778,6 +1785,8 @@ mod tests {
             serde_json::json!({"app": "apps/x", "button": "add", "values": {"rows": [{"a": 1}]}})
         )
         .is_ok());
+        assert!(check(serde_json::json!({"app": "apps/x", "query": "SELECT 1"})).is_ok());
+        assert!(check(serde_json::json!({"app": "apps/x", "query": 1})).is_err());
         let boot = boot_candidate_tools(&[], "", false);
         assert!(boot.iter().any(|t| t.name == USE_APP_TOOL_NAME));
     }

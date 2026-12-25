@@ -458,21 +458,45 @@ pub(crate) fn check_rate(
 ) -> Result<(), Reply> {
     limiter
         .try_take_burst(
-            &format!("{user_id}\u{0}{page_id}"),
+            &rate_key(user_id, page_id),
             CALLS_PER_MINUTE,
             CALL_BURST,
             "app_call",
             now,
         )
-        .map_err(|refusal| {
-            Reply::error(
-                429,
-                "ResourceExhausted",
-                "rate_limited",
-                "too many calls on this page, try again soon",
-            )
-            .retry_after(refusal.retry_after_secs)
-        })
+        .map_err(rate_limited)
+}
+
+/// Whether [`check_rate`] would refuse now. Counts nothing.
+pub(crate) fn peek_rate(
+    limiter: &PerUserLimiter,
+    user_id: &str,
+    page_id: &str,
+    now: std::time::Instant,
+) -> Result<(), Reply> {
+    limiter
+        .check_burst(
+            &rate_key(user_id, page_id),
+            CALLS_PER_MINUTE,
+            CALL_BURST,
+            "app_call",
+            now,
+        )
+        .map_err(rate_limited)
+}
+
+fn rate_key(user_id: &str, page_id: &str) -> String {
+    format!("{user_id}\u{0}{page_id}")
+}
+
+fn rate_limited(refusal: crate::api::rate_limit::Refusal) -> Reply {
+    Reply::error(
+        429,
+        "ResourceExhausted",
+        "rate_limited",
+        "too many calls on this page, try again soon",
+    )
+    .retry_after(refusal.retry_after_secs)
 }
 
 /// `page.json` from the version the page points at: the manifest pinned at publish, never the
@@ -821,7 +845,7 @@ async fn fail_session(need: &SessionNeed<'_>, session_id: &str) {
 }
 
 /// The workspace root as the guest sees it (`cwd` of the request is inside it).
-fn guest_workspace_root(session_id: &str) -> PathBuf {
+pub(crate) fn guest_workspace_root(session_id: &str) -> PathBuf {
     #[cfg(feature = "process-guest")]
     if crate::process_mode::is_active() {
         return crate::manager::drive9_layout()
@@ -836,6 +860,14 @@ fn guest_workspace_root(session_id: &str) -> PathBuf {
 /// The app folder: the directory of the page's `page.json` path.
 fn app_folder(page_path: &str) -> &str {
     page_path.rsplit_once('/').map(|(dir, _)| dir).unwrap_or("")
+}
+
+/// Where the machine has the app folder.
+pub(crate) fn app_folder_in(workspace_root: &std::path::Path, page_path: &str) -> PathBuf {
+    match app_folder(page_path) {
+        "" => workspace_root.to_path_buf(),
+        folder => workspace_root.join(folder),
+    }
 }
 
 fn now_rfc3339() -> String {
@@ -854,12 +886,7 @@ pub fn handler_request(
     ctx: &CallContext,
     workspace_root: &std::path::Path,
 ) -> RunAppHandlerRequest {
-    let folder = app_folder(&ctx.page.path);
-    let cwd = if folder.is_empty() {
-        workspace_root.to_path_buf()
-    } else {
-        workspace_root.join(folder)
-    };
+    let cwd = app_folder_in(workspace_root, &ctx.page.path);
     RunAppHandlerRequest {
         argv: ctx.manifest.command.clone(),
         cwd: cwd.to_string_lossy().into_owned(),

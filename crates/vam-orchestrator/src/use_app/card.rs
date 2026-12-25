@@ -1,16 +1,20 @@
-//! The approval card of a `use_app` call (UA-R25, UA-R26): what it is about, and why it asks.
+//! The approval card of a `use_app` call (UA-R25, UA-R26, UA-R83): what it is about, and why it asks.
 
 use serde_json::Value;
 
+use super::ask::Question;
 use super::{folder, CheckedPress, Cleared, Published};
 use crate::whose_words::Verdict;
 
 /// Longest value, name or title on the card, in characters.
 const MAX_SHOWN_CHARS: usize = 200;
+/// Longest query on the card, in characters; the details have all of it.
+const MAX_QUERY_CHARS: usize = 1000;
 /// Rows of a list that the card shows.
 const MAX_SHOWN_ROWS: usize = 5;
 /// Why the card offers no "Always".
 const ONE_PRESS: &str = "asks every time: one yes is for one press";
+const ONE_QUESTION: &str = "asks every time: one yes is for one question";
 const ONE_CALL: &str = "asks every time: one yes is for one call";
 const RULE_ASKS: &str = "the agent's rule for use_app asks first";
 const NOT_THE_ONE_ASKED: &str = "this is not the version that you were asked about";
@@ -110,6 +114,10 @@ fn read_line(app: &Published) -> String {
     format!("Read the app {}", named(app))
 }
 
+fn question_line(question: &Question) -> String {
+    format!("Ask the data of the app {}", named(&question.app))
+}
+
 fn press_line(press: &CheckedPress) -> String {
     format!(
         "Press \"{}\" in the app {}",
@@ -124,6 +132,7 @@ pub(super) fn first_line(cleared: &Cleared) -> Option<String> {
         Cleared::List => Some(LIST_LINE.to_string()),
         Cleared::Read(app) => Some(read_line(app)),
         Cleared::Press(press) => Some(press_line(press)),
+        Cleared::Ask(question) => Some(question_line(question)),
         Cleared::Fault(_) | Cleared::Repeat => None,
     }
 }
@@ -138,6 +147,7 @@ impl Card {
                 message: format!("{}\nAsks because: {NOT_THE_ONE_ASKED}", read_line(app)),
                 locked_reason: ONE_CALL,
             }),
+            Cleared::Ask(question) => Some(Card::of_question(question, NOT_THE_ONE_ASKED)),
             Cleared::List | Cleared::Fault(_) | Cleared::Repeat => None,
         }
     }
@@ -153,6 +163,21 @@ impl Card {
         Card {
             message: format!("{}\nAsks because: {RULE_ASKS}", read_line(app)),
             locked_reason: ONE_CALL,
+        }
+    }
+
+    pub(super) fn question(question: &Question) -> Card {
+        Card::of_question(question, RULE_ASKS)
+    }
+
+    fn of_question(question: &Question, reason: &str) -> Card {
+        Card {
+            message: format!(
+                "{}\nQuery: {}\nAsks because: {reason}",
+                question_line(question),
+                one_line(&question.query, MAX_QUERY_CHARS)
+            ),
+            locked_reason: ONE_QUESTION,
         }
     }
 

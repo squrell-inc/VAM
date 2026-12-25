@@ -4,9 +4,11 @@ use std::path::Path;
 use std::time::Duration;
 use tokio::time::sleep;
 
+use vam_spec::app_ask::AskAnswer;
 use vam_spec::v1::{
-    ExecuteTaskRequest, ExecuteTaskResponse, ExecutionLease, PromptAction, RunAppHandlerRequest,
-    RunAppHandlerResponse, ShutdownRequest, ShutdownResponse, TaskOutcome, VsockEnvelope,
+    AskAppDataRequest, AskAppDataResponse, ExecuteTaskRequest, ExecuteTaskResponse, ExecutionLease,
+    PromptAction, RunAppHandlerRequest, RunAppHandlerResponse, ShutdownRequest, ShutdownResponse,
+    TaskOutcome, VsockEnvelope,
 };
 use vam_vsock::frame::{Frame, FrameType, MessageReassembler};
 use vam_vsock::host_dial;
@@ -239,6 +241,8 @@ pub enum AppHandlerCallError {
 const APP_HANDLER_MACHINE_UNAVAILABLE: &str = "machine_unavailable";
 /// `VamErrorCode::UNAVAILABLE`.
 const VAM_CODE_UNAVAILABLE: i32 = 14;
+/// `VamErrorCode::UNIMPLEMENTED`.
+pub(crate) const VAM_CODE_UNIMPLEMENTED: i32 = 12;
 /// The frame type of a chunked `RunAppHandler` response
 /// (`vam_runtime::app_handler::RESPONSE_STREAM_FRAME`, checked by a test below).
 const RESPONSE_STREAM_FRAME: FrameType = FrameType::Stdout;
@@ -263,8 +267,37 @@ pub async fn run_app_handler_on_guest<P: AsRef<Path>>(
     run_app_handler_over(&mut stream, req, wait).await
 }
 
-/// The `RunAppHandler` exchange over an open guest connection: one frame out, one back (or a
-/// chunked stream when the response is over one 64 KiB frame; the stdout cap is 256 KiB).
+/// Dials the guest and sends `AskAppData` (agent-apps UA-R82). A guest that does not know the
+/// request, or has no `vam-ask`, answers [`AppHandlerCallError::Guest`] with
+/// [`VAM_CODE_UNIMPLEMENTED`]. Dropping the future closes the connection, which ends the question.
+pub async fn ask_app_data_on_guest<P: AsRef<Path>>(
+    vsock_uds_path: P,
+    req: &AskAppDataRequest,
+    wait: Duration,
+) -> Result<AskAnswer, AppHandlerCallError> {
+    let mut stream = host_dial(vsock_uds_path.as_ref(), 52)
+        .await
+        .map_err(|e| AppHandlerCallError::Dial(e.to_string()))?;
+    ask_app_data_over(&mut stream, req, wait).await
+}
+
+/// The `AskAppData` exchange over an open guest connection.
+pub async fn ask_app_data_over<S>(
+    stream: &mut S,
+    req: &AskAppDataRequest,
+    wait: Duration,
+) -> Result<AskAnswer, AppHandlerCallError>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    let unreadable =
+        || AppHandlerCallError::Protocol("The guest's answer could not be read".to_string());
+    let payload = app_exchange(stream, "AskAppData", req.encode_to_vec(), wait).await?;
+    let answer = AskAppDataResponse::decode(&*payload).map_err(|_| unreadable())?;
+    serde_json::from_slice(&answer.answer_json).map_err(|_| unreadable())
+}
+
+/// The `RunAppHandler` exchange over an open guest connection.
 pub async fn run_app_handler_over<S>(
     stream: &mut S,
     req: &RunAppHandlerRequest,
@@ -273,11 +306,28 @@ pub async fn run_app_handler_over<S>(
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
+    let payload = app_exchange(stream, "RunAppHandler", req.encode_to_vec(), wait).await?;
+    RunAppHandlerResponse::decode(&*payload)
+        .map_err(|e| AppHandlerCallError::Protocol(format!("Failed to decode response: {e}")))
+}
+
+/// One request about an app over an open guest connection, and the payload of its answer: one
+/// frame out, one back (or a chunked stream when the response is over one 64 KiB frame; the
+/// handler's stdout cap is 256 KiB).
+async fn app_exchange<S>(
+    stream: &mut S,
+    method: &str,
+    payload: Vec<u8>,
+    wait: Duration,
+) -> Result<Vec<u8>, AppHandlerCallError>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
     const CORRELATION_ID: u32 = 103;
     let env = VsockEnvelope {
-        method: "RunAppHandler".to_string(),
+        method: method.to_string(),
         correlation_id: CORRELATION_ID,
-        payload: req.encode_to_vec(),
+        payload,
         error: None,
         trace_context: None,
     };
@@ -339,9 +389,10 @@ where
     }
     let env_in = VsockEnvelope::decode(&*frame_in.payload)
         .map_err(|e| AppHandlerCallError::Protocol(format!("Failed to decode envelope: {e}")))?;
-    if env_in.correlation_id != CORRELATION_ID || env_in.method != "RunAppHandlerResponse" {
+    let expected = format!("{method}Response");
+    if env_in.correlation_id != CORRELATION_ID || env_in.method != expected {
         return Err(AppHandlerCallError::Protocol(format!(
-            "Expected RunAppHandlerResponse, got '{}'",
+            "Expected {expected}, got '{}'",
             env_in.method
         )));
     }
@@ -359,8 +410,7 @@ where
             },
         );
     }
-    RunAppHandlerResponse::decode(&*env_in.payload)
-        .map_err(|e| AppHandlerCallError::Protocol(format!("Failed to decode response: {e}")))
+    Ok(env_in.payload)
 }
 
 /// Sends the guest `Shutdown` RPC and waits for the grace period so the guest can flush Drive9.
@@ -1154,6 +1204,55 @@ mod app_handler_client_tests {
             matches!(err, AppHandlerCallError::Guest { code: 3, .. }),
             "{err:?}"
         );
+    }
+
+    /// agent-apps UA-R85, UA-R92: an answer, a guest that is too old, junk and silence.
+    #[tokio::test]
+    async fn a_question_about_app_data_comes_back_or_says_why() {
+        let ask = |answer: Option<(Vec<u8>, i32)>| async move {
+            let (mut host, mut guest) = tokio::io::duplex(1 << 16);
+            let _guest = tokio::spawn(async move {
+                let frame = Frame::read_from(&mut guest).await.unwrap();
+                let env = VsockEnvelope::decode(&*frame.payload).unwrap();
+                assert_eq!(env.method, "AskAppData");
+                let Some((answer_json, code)) = answer else {
+                    return std::future::pending().await;
+                };
+                let out = VsockEnvelope {
+                    method: "AskAppDataResponse".into(),
+                    correlation_id: env.correlation_id,
+                    payload: AskAppDataResponse { answer_json }.encode_to_vec(),
+                    error: (code != 0).then(|| ErrorStatus {
+                        code,
+                        ..Default::default()
+                    }),
+                    trace_context: None,
+                };
+                for frame in vam_runtime::app_handler::response_frames(&out) {
+                    frame.write_to(&mut guest).await.unwrap();
+                }
+            });
+            let req = AskAppDataRequest::default();
+            ask_app_data_over(&mut host, &req, Duration::from_millis(500)).await
+        };
+        let rows = AskAnswer::Rows(vam_spec::app_ask::Rows {
+            columns: vec!["c".repeat(100_000)],
+            ..Default::default()
+        });
+        let whole = ask(Some((serde_json::to_vec(&rows).unwrap(), 0))).await;
+        assert_eq!(whole, Ok(rows), "over one frame");
+        assert!(matches!(
+            ask(Some((vec![], VAM_CODE_UNIMPLEMENTED))).await,
+            Err(AppHandlerCallError::Guest { code: 12, .. })
+        ));
+        assert!(matches!(
+            ask(Some((b"junk".to_vec(), 0))).await,
+            Err(AppHandlerCallError::Protocol(_))
+        ));
+        assert!(matches!(
+            ask(None).await,
+            Err(AppHandlerCallError::Timeout(_))
+        ));
     }
 
     #[tokio::test]

@@ -1,5 +1,5 @@
-//! `use_app` (agent-apps UA2, UA-R18 to UA-R39): the agent lists the page apps of its workspace,
-//! reads one, and presses its buttons as the person does.
+//! `use_app` (agent-apps UA-R18 to UA-R39, UA-R80 to UA-R96): the agent lists the page apps of its
+//! workspace, reads one, presses its buttons as the person does, and asks an app's data with SQL.
 //!
 //! A call passes through here twice. The host's gate asks [`plan`] before the call is allowed:
 //! it finds the app and the button, checks the values against the published version and says
@@ -18,6 +18,7 @@ use prost_types::value::Kind;
 use prost_types::Struct;
 use rusqlite::{params, OptionalExtension};
 use serde_json::{Map, Value};
+use vam_spec::app_ask::MAX_QUERY_BYTES;
 
 use crate::app_manifest::{self, AppManifest};
 use crate::page_calls::{check_input, input_hash, CallRow, Reply};
@@ -27,6 +28,7 @@ use crate::whose_words::Verdict;
 use crate::workflow::SqliteWorkflowStore;
 
 pub(crate) mod answer;
+pub(crate) mod ask;
 pub(crate) mod card;
 pub(crate) mod press;
 
@@ -41,6 +43,8 @@ pub const MAX_LISTED: usize = 50;
 const ALL_APPS: usize = 10_000;
 /// What a failed press says when VAM never sent it to the machine (UA-R35).
 pub(crate) const NOTHING_PRESSED: &str = "nothing was pressed";
+/// What a failed question says (UA-R92).
+pub(crate) const NOTHING_CHANGED: &str = "nothing was changed";
 
 /// Catalog entry: decided by the agent's rule on `builtin:use_app` or its default (UA-R18).
 pub fn catalog_entry() -> ToolCatalogEntry {
@@ -63,6 +67,11 @@ pub(crate) fn refused(code: &str, reason: impl std::fmt::Display) -> String {
 /// [`refused`] for a press that was sent nowhere.
 pub(crate) fn not_pressed(refusal: String) -> String {
     format!("{refusal}; {NOTHING_PRESSED}")
+}
+
+/// [`refused`] for a question.
+pub(crate) fn not_changed(refusal: String) -> String {
+    format!("{refusal}; {NOTHING_CHANGED}")
 }
 
 /// What a run that may not use the tool is told.
@@ -138,6 +147,25 @@ pub(crate) enum Request {
         button: String,
         values: Map<String, Value>,
     },
+    Ask {
+        app: String,
+        /// As the agent wrote it.
+        query: String,
+    },
+}
+
+/// The argument `name`, when it is there and not null.
+fn argument<'a>(args: &'a Struct, name: &str) -> Option<&'a Kind> {
+    args.fields
+        .get(name)?
+        .kind
+        .as_ref()
+        .filter(|kind| !matches!(kind, Kind::NullValue(_)))
+}
+
+/// Whether the call is a question about an app's data, well formed or not.
+fn is_question(args: &Struct) -> bool {
+    argument(args, "query").is_some()
 }
 
 fn json_map(map: &Struct) -> Map<String, Value> {
@@ -152,14 +180,11 @@ fn bad_request(what: impl std::fmt::Display) -> String {
 }
 
 pub(crate) fn parse(args: &Struct) -> Result<Request, String> {
-    let (mut app, mut button, mut values) = (None, None, None);
+    let (mut app, mut button, mut values, mut query) = (None, None, None, None);
     let mut names: Vec<&String> = args.fields.keys().collect();
     names.sort();
     for name in names {
-        let given = match args.fields.get(name).and_then(|v| v.kind.as_ref()) {
-            None | Some(Kind::NullValue(_)) => None,
-            given => given,
-        };
+        let given = argument(args, name);
         let text = || match given {
             None => Ok(None),
             Some(Kind::StringValue(s)) if !s.trim().is_empty() => Ok(Some(s.trim().to_string())),
@@ -168,6 +193,15 @@ pub(crate) fn parse(args: &Struct) -> Result<Request, String> {
         match name.as_str() {
             "app" => app = text()?,
             "button" => button = text()?,
+            "query" => {
+                query = match given {
+                    None => None,
+                    Some(Kind::StringValue(s)) if !s.trim().is_empty() => Some(s.clone()),
+                    Some(_) => {
+                        return Err(bad_request("`query` must be a text with one SQL query"))
+                    }
+                }
+            }
             "values" => {
                 values = match given {
                     None => None,
@@ -182,6 +216,18 @@ pub(crate) fn parse(args: &Struct) -> Result<Request, String> {
                 )))
             }
         }
+    }
+    if let Some(query) = query {
+        if button.is_some() || values.is_some() {
+            return Err(bad_request(
+                "`query` goes with `app` alone: ask and press in two calls",
+            ));
+        }
+        if query.len() > MAX_QUERY_BYTES {
+            return Err(bad_request("`query` is over 8 KiB, send a shorter one"));
+        }
+        let app = app.ok_or_else(|| bad_request("`query` needs `app`"))?;
+        return Ok(Request::Ask { app, query });
     }
     match (app, button) {
         (None, Some(_)) => Err(bad_request("`button` needs `app`")),
@@ -340,6 +386,7 @@ pub(crate) enum Cleared {
     List,
     Read(Box<Published>),
     Press(Box<CheckedPress>),
+    Ask(Box<ask::Question>),
     /// The call was made before; its row holds the answer.
     Repeat,
 }
@@ -376,6 +423,16 @@ pub(crate) fn plan(
     rule_asks: bool,
     words: impl FnOnce() -> Verdict,
 ) -> Plan {
+    if is_question(args) {
+        // No answer is kept, so one that arrives twice is asked again (UA-R81).
+        return plan_new(store, place, call_id, args, rule_asks, words).unwrap_or_else(|fault| {
+            Answer {
+                ours: not_changed(fault.ours),
+                ..fault
+            }
+            .into()
+        });
+    }
     // Before any other check: the name may lead to another app by now (UA-R33).
     match earlier_press(store, &place.run_id, call_id) {
         Ok(Some(_)) => return Cleared::Repeat.into(),
@@ -412,6 +469,15 @@ fn plan_new(
             Plan {
                 card: rule_asks.then(|| Card::read(&app)),
                 cleared: Cleared::Read(Box::new(app)),
+            }
+        }
+        // Reading never asks because of the chat's words (UA-R83).
+        Request::Ask { app, query } => {
+            let app = published(store, find(apps(store, place)?, &app)?)?;
+            let question = ask::Question::check(place, app, query)?;
+            Plan {
+                card: rule_asks.then(|| Card::question(&question)),
+                cleared: Cleared::Ask(Box::new(question)),
             }
         }
         Request::Press {
@@ -555,6 +621,7 @@ pub(crate) fn yes_stands(
     let published_at = match &plan.cleared {
         Cleared::Press(press) => press.app.version.created_at,
         Cleared::Read(app) => app.version.created_at,
+        Cleared::Ask(question) => question.app.version.created_at,
         _ => return same_card,
     };
     same_card && asked_at > published_at
@@ -577,6 +644,16 @@ struct Kept {
 #[derive(Default)]
 pub(crate) struct Clearances(Mutex<HashMap<(String, String), Kept>>);
 
+/// A call without an id is known by its arguments, so that two of them don't mix.
+fn clearance_key(session: &str, call_id: &str, args_digest: &str) -> (String, String) {
+    let call = if call_id.is_empty() {
+        args_digest
+    } else {
+        call_id
+    };
+    (session.to_string(), call.to_string())
+}
+
 impl Clearances {
     fn lock(&self) -> MutexGuard<'_, HashMap<(String, String), Kept>> {
         // Every change is one insert or remove, so a poisoned map is still whole.
@@ -597,7 +674,7 @@ impl Clearances {
             }
         }
         kept.insert(
-            (session.to_string(), call_id.to_string()),
+            clearance_key(session, call_id, args_digest),
             Kept {
                 at: now,
                 args_digest: args_digest.to_string(),
@@ -610,7 +687,7 @@ impl Clearances {
     /// arguments.
     pub(crate) fn take(&self, session: &str, call_id: &str, args_digest: &str) -> Option<Cleared> {
         self.lock()
-            .remove(&(session.to_string(), call_id.to_string()))
+            .remove(&clearance_key(session, call_id, args_digest))
             .filter(|k| k.args_digest == args_digest && k.at.elapsed() < CLEARANCE_KEEP)
             .map(|k| k.cleared)
     }
