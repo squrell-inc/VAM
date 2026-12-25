@@ -132,9 +132,8 @@ fn the_first_admin_stays_when_no_restored_admin_can_sign_in() {
             cut_at(&machine, step);
             let ran = machine.restore();
             ran.whole();
-            if step < Step::Switched {
-                ran.says("own admin \"setup\" stays");
-            }
+            // In the question or, when that was before the cut, in the final list.
+            ran.says("own admin \"setup\" stays");
             let new = machine.started();
             let hash: String = new.ask("SELECT password_hash FROM users WHERE user_id = 'setup'");
             assert_eq!(hash, "made-here", "{change}");

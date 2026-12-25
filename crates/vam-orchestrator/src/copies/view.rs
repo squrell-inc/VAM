@@ -234,8 +234,8 @@ fn problems(
     Ok(problems)
 }
 
-/// What the copy this machine was restored from has and this machine doesn't. `None`: an app that
-/// nobody knows here.
+/// Where the copy this machine was restored from differs: newer data, or an app that is no longer
+/// there. `None`: an app that nobody knows here.
 fn newer_in_old_copy(
     store: &SqliteWorkflowStore,
 ) -> Result<Vec<Option<String>>, OrchestratorError> {
@@ -247,6 +247,8 @@ fn newer_in_old_copy(
     Ok(unknown
         .into_iter()
         .chain(found.changed.into_iter().map(Some))
+        .chain(found.gone.into_iter().map(Some))
+        .chain(found.deleted.into_iter().map(Some))
         .collect())
 }
 

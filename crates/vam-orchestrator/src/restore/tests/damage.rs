@@ -293,6 +293,77 @@ fn an_old_machine_that_still_sends_is_named() {
     }
 }
 
+/// DS-R712: an app that went on the old machine is named also when VAM finds out alone, and an app
+/// with newer data there leaves the old copy with a person's delete here (DS-R725).
+#[test]
+fn a_late_look_names_what_went_and_a_delete_here_reaches_it() {
+    let (old, [bills, trips]) = old_machine();
+    let machine = NewMachine::beside(&old);
+    cut_at(&machine, Step::Switched);
+    old.save(&bills, &[("a.db", b"bills three")]);
+    old.delete(&trips, RemovalKind::App);
+    old.good_round();
+    machine.restore().whole();
+    let new = machine.started();
+    for _ in 0..3 {
+        new.round();
+        new.a_day_passes();
+    }
+    let problems = || new.view()["problems"].to_string();
+    assert!(problems().contains(&bills) && problems().contains(&trips));
+    let folder = format!("{}/", folder_path(&old, &bills));
+    let left = || old.objects().keys().any(|key| key.starts_with(&folder));
+    assert!(left());
+    new.delete(&bills, RemovalKind::App);
+    new.delete(&trips, RemovalKind::App);
+    for _ in 0..3 {
+        new.round();
+        new.a_day_passes();
+    }
+    assert!(!left());
+    assert!(!problems().contains(&bills) && !problems().contains(&trips));
+    assert_eq!(new.status().state, "working");
+}
+
+/// DS-R722: another machine that brings the same copies back meanwhile is asked about.
+#[test]
+fn a_note_that_comes_while_the_copies_are_read_is_shown() {
+    let (old, _) = old_machine();
+    let first = NewMachine::beside(&old);
+    let second = NewMachine::beside(&old);
+    let ran = restore_while(&second, Step::AppBuilt, || {
+        first.restore().whole();
+    });
+    ran.whole()
+        .says("Another machine brought these copies back while they were read")
+        .says("already brought back on another machine");
+}
+
+/// DS-R732: what was built for an app that doesn't come back after all is no file of this machine.
+#[test]
+fn an_app_that_is_left_out_leaves_no_files() {
+    let (old, [bills, trips]) = old_machine();
+    old.publish_again(&trips, &[("only-here.css", b"mark-of-trips")]);
+    old.good_round();
+    let holds = |machine: &NewMachine| {
+        let mut all = all_of(machine).into_values();
+        all.any(|bytes| crate::copies::test_lab::holds(&bytes, "mark-of-trips"))
+    };
+    let machine = NewMachine::beside(&old);
+    machine.restore().whole();
+    assert!(holds(&machine));
+    // Of two apps with one address the one made later comes back.
+    edit_app(&old, &bills, |list| list.page.created_at += 100);
+    edit_app(&old, &trips, |list| {
+        list.page.path = "apps/bills/page.json".into()
+    });
+    let machine = NewMachine::beside(&old);
+    assert_eq!(machine.restore().exit(), Exit::NotWhole);
+    assert!(!holds(&machine));
+    let new = machine.started();
+    assert_eq!(new.data(&bills), old.data(&bills));
+}
+
 // ---- the disk ----------------------------------------------------------------------------------
 
 #[test]

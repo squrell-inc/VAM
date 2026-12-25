@@ -304,6 +304,10 @@ fn parsed<T: DeserializeOwned>(text: &str, at: usize) -> rusqlite::Result<T> {
     })
 }
 
+pub(super) fn from_json<T: DeserializeOwned>(text: &str) -> rusqlite::Result<T> {
+    parsed(text, 0)
+}
+
 pub(crate) fn to_json<T: Serialize + ?Sized>(value: &T) -> rusqlite::Result<String> {
     serde_json::to_string(value).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))
 }

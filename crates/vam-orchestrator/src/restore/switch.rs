@@ -68,6 +68,43 @@ pub(super) fn only_what_is_back(layout: &Drive9Layout, plan: &Plan<'_>) -> io::R
             std::fs::remove_file(entry.path())?;
         }
     }
+    only_named_files(layout, plan)
+}
+
+/// Removes the published files of apps that don't come back after all: whatever no version that
+/// comes back names.
+fn only_named_files(layout: &Drive9Layout, plan: &Plan<'_>) -> io::Result<()> {
+    let (mut manifests, mut chunks) = (BTreeSet::new(), BTreeSet::new());
+    for (_, back) in plan.back() {
+        let Some(stored) = &back.stored else { continue };
+        let (space, hash) = (&back.list.workspace.space_id, &stored.manifest_hash);
+        let list =
+            crate::page_publish::load_manifest(layout, space, hash).map_err(io::Error::other)?;
+        manifests.insert(layout.manifest_path(space, hash));
+        let named = list.files.iter().flat_map(|file| &file.chunks);
+        chunks.extend(named.map(|chunk| layout.chunk_path(chunk)));
+    }
+    remove_others(&layout.workspaces_dir(), &manifests)?;
+    remove_others(&layout.chunks_dir(), &chunks)
+}
+
+fn remove_others(dir: &Path, keep: &BTreeSet<std::path::PathBuf>) -> io::Result<()> {
+    let entries = match std::fs::read_dir(dir) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        entries => entries?,
+    };
+    for entry in entries {
+        let entry = entry?;
+        let path = entry.path();
+        if entry.file_type()?.is_dir() {
+            remove_others(&path, keep)?;
+            if std::fs::read_dir(&path)?.next().is_none() {
+                std::fs::remove_dir(&path)?;
+            }
+        } else if !keep.contains(&path) {
+            std::fs::remove_file(&path)?;
+        }
+    }
     Ok(())
 }
 
@@ -283,14 +320,11 @@ impl Rows<'_> {
 
     fn apps(&self) -> rusqlite::Result<()> {
         let mut all: Vec<&Back> = self.plan.back().map(|(_, back)| back).collect();
-        all.sort_by(|a, b| {
-            let order = |b: &Back| (b.list.page.updated_at, b.list.page.page_id.clone());
-            order(a).cmp(&order(b))
-        });
+        // What the newest list says of a workspace or a shared App counts.
+        all.sort_by(|a, b| b.list.written_at.cmp(&a.list.written_at));
         let mut spaces = BTreeSet::new();
         let mut shared = BTreeSet::new();
-        for (at, back) in all.iter().enumerate() {
-            let list = &back.list;
+        for list in all.iter().map(|back| &back.list) {
             if spaces.insert(&list.workspace.space_id) {
                 let same: Vec<&AppList> = all
                     .iter()
@@ -299,26 +333,30 @@ impl Rows<'_> {
                     .collect();
                 self.workspace(list, &same)?;
             }
-            if let Some(app) = &list.workspace.app {
-                if shared.insert(&app.app_id) {
-                    self.tx.execute(
-                        "INSERT INTO apps (app_id, owner_user_id, name, kind, agent_urn,
-                            retention_json, created_at, deactivated_at, stage)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                        params![
-                            app.app_id,
-                            app.owner_user_id,
-                            app.name,
-                            app.kind,
-                            list.agent.urn,
-                            app.retention.as_ref().map(ToString::to_string),
-                            app.created_at,
-                            app.deactivated_at,
-                            app.stage
-                        ],
-                    )?;
-                }
+            let Some(app) = &list.workspace.app else {
+                continue;
+            };
+            if shared.insert(&app.app_id) {
+                self.tx.execute(
+                    "INSERT INTO apps (app_id, owner_user_id, name, kind, agent_urn,
+                        retention_json, created_at, deactivated_at, stage)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                    params![
+                        app.app_id,
+                        app.owner_user_id,
+                        app.name,
+                        app.kind,
+                        list.agent.urn,
+                        app.retention.as_ref().map(ToString::to_string),
+                        app.created_at,
+                        app.deactivated_at,
+                        app.stage
+                    ],
+                )?;
             }
+        }
+        all.sort_by_key(|back| (back.list.page.updated_at, &back.list.page.page_id));
+        for (at, back) in all.iter().enumerate() {
             self.page(back, at + 1)?;
         }
         Ok(())
@@ -427,7 +465,8 @@ impl Rows<'_> {
     /// Who may use each agent (DS-R719). An agent without these rows is open to everyone once it
     /// is installed again.
     fn agents(&self) -> rusqlite::Result<()> {
-        let mut lists: Vec<&AppList> = self.plan.back().map(|(_, back)| &back.list).collect();
+        // Also those of apps that didn't come back: their agent may be installed again all the same.
+        let mut lists: Vec<&AppList> = self.plan.set.good_apps().collect();
         // What the newest list says of a person or of the agent counts.
         lists.sort_by(|a, b| a.written_at.cmp(&b.written_at));
         let mut policies: BTreeMap<&str, &AgentFacts> = BTreeMap::new();

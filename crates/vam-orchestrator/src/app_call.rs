@@ -2074,10 +2074,19 @@ mod tests {
 
     /// A press on the app that came back with these facts of its agent, which isn't installed.
     fn restored_press(node: &Node, page: &str, facts: Value) -> CallJob {
-        let page = node.store.get_page_any_owner(page).unwrap().unwrap();
-        let space = node.store.get_space("alice", &page.space_id).unwrap();
+        let mut page = node.store.get_page_any_owner(page).unwrap().unwrap();
+        let store = &node.store;
+        let role = crate::users::UserRole::Publisher;
+        let _ = store.create_user_with_role("alice", "alice", role);
+        let urn = "urn:vam:agent:local.vam.dev/acme/helper";
+        let app = store.create_shared_app_once("alice", "k", "n", urn, "1.0.0");
+        let (space, _) = store
+            .get_or_create_app_space("alice", &app.unwrap().app_id, "c", "l", true)
+            .unwrap();
+        page.space_id = space.space_id;
+        page.agent_urn = urn.into();
         let mut agent = json!({
-            "urn": space.agent_urn.filter(|u| !u.is_empty()).unwrap_or(page.agent_urn.clone()),
+            "urn": urn,
             "displayName": "Helper", "version": "1.4.0", "ownerUserId": "ben",
             "imageRef": null, "vmSize": {}, "visibility": "org", "accessMode": "approval",
             "userIds": ["alice"], "needs": { "passwords": [], "connections": [] },
@@ -2141,7 +2150,7 @@ mod tests {
         let need = SessionNeed {
             store: &job.store,
             manager: &job.manager,
-            space_id: SPACE,
+            space_id: &job.page.space_id,
             owner: "alice",
             agent: &agent,
             label: "app-call-pc_1".into(),

@@ -665,8 +665,9 @@ impl CopiesNotice {
                 text
             }
             CopiesNotice::NewerInOldCopy => {
-                "Copies go on. But the machine this VAM was restored from sent newer data after \
-                 the restore. It is only in the old copy, which stays until somebody decides."
+                "Copies go on. But the copies this VAM was restored from changed after the \
+                 restore: newer data came there, or an app was deleted there. The apps are named \
+                 under Copies. The old copy stays until somebody decides."
                     .to_string()
             }
             CopiesNotice::TakenOver => {

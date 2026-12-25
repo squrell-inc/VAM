@@ -105,6 +105,7 @@ impl Workshop {
 
 /// A file without a name, which is gone when this process ends, however it ends. Only locked
 /// pieces lie in it (DS-R728).
+#[cfg(target_os = "linux")]
 fn unnamed(dir: &Path) -> io::Result<File> {
     OpenOptions::new()
         .read(true)
@@ -112,6 +113,20 @@ fn unnamed(dir: &Path) -> io::Result<File> {
         .mode(0o600)
         .custom_flags(libc::O_TMPFILE)
         .open(dir)
+}
+
+/// Other systems can't make a file without a name, so it loses its name at once.
+#[cfg(not(target_os = "linux"))]
+fn unnamed(dir: &Path) -> io::Result<File> {
+    let path = dir.join(crate::copies::random_name());
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)?;
+    std::fs::remove_file(&path)?;
+    Ok(file)
 }
 
 fn here(e: &io::Error) -> Halt {

@@ -355,6 +355,8 @@ fn only_the_named_things_are_in_the_copies() {
         "data_removals",
         "data_copies",
         "data_copy_sets",
+        "node_restores",
+        "restored_agents",
         "node_copies_settings",
         "node_sharing_settings",
     ];

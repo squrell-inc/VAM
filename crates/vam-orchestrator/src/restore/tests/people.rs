@@ -248,6 +248,57 @@ fn a_restricted_agent_stays_restricted() {
     }
 }
 
+/// Also when none of its apps came back.
+#[test]
+fn the_agent_of_a_lost_app_stays_restricted() {
+    let (old, [bills, _]) = old_machine();
+    edit_app(&old, &bills, |list| {
+        list.agent.urn = AGENT.into();
+        list.agent.visibility = "restricted".into();
+        list.agent.access_mode = "approval".into();
+        list.agent.user_ids = vec!["alice".into()];
+    });
+    let folder = folder_path(&old, &bills);
+    for piece in old.opened(&bills).list.history.pieces {
+        old.storage.remove(&format!("{folder}/{}", piece.name));
+    }
+    let machine = NewMachine::beside(&old);
+    assert_eq!(machine.restore().exit(), Exit::NotWhole);
+    let new = machine.started();
+    assert!(new.row(&bills).is_none());
+    new.store.create_user("maker", "maker").unwrap();
+    new.store.create_user("ben", "ben").unwrap();
+    install(&new).unwrap();
+    new.sql("DELETE FROM agent_admins");
+    assert!(new.store.get_agent_visible(AGENT, "alice", false).is_ok());
+    assert!(new.store.get_agent_visible(AGENT, "ben", false).is_err());
+}
+
+/// DS-R717: of two lists that disagree the one written last counts.
+#[test]
+fn the_newest_list_says_what_an_app_is() {
+    for (newest, off) in [(0, true), (1, false)] {
+        let (old, pages) = old_machine();
+        for (at, page) in pages.iter().enumerate() {
+            share(&old, page, "customer-7");
+            edit_app(&old, page, |list| {
+                let second = if at == newest { "59" } else { "01" };
+                list.written_at = format!("2026-12-25T07:00:{second}.000Z");
+                let app = list.workspace.app.as_mut().unwrap();
+                app.deactivated_at = (at == 0).then_some(99);
+                app.stage = ["test", "live"][at].into();
+            });
+        }
+        let machine = NewMachine::beside(&old);
+        machine.restore().whole();
+        let new = machine.started();
+        let is_off: bool = new.ask("SELECT deactivated_at IS NOT NULL FROM apps");
+        assert_eq!(is_off, off);
+        let stage: String = new.ask("SELECT stage FROM apps");
+        assert_eq!(stage, if off { "test" } else { "live" });
+    }
+}
+
 #[test]
 fn the_list_names_everything_missing_and_no_value() {
     let (old, [bills, trips]) = old_machine();

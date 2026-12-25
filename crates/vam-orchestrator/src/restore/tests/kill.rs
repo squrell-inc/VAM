@@ -89,14 +89,16 @@ fn command(machine: &NewMachine, step: &str, nth: usize) -> Command {
 
 /// After a kill: vamd starts only when everything is there, the storage has the whole old set, and
 /// the command run again brings everything back.
-fn check(old: &CopiesLab, machine: NewMachine, pages: &[String; 2], what: &str) {
-    let of_old = |lab: &CopiesLab| {
+type Objects = std::collections::BTreeMap<String, vam_e2e::object_storage::Object>;
+
+fn check(old: &CopiesLab, before: &Objects, machine: NewMachine, pages: &[String; 2], what: &str) {
+    let of_old = |mut all: Objects| {
         let inside = set_path(old);
-        let mut all = lab.objects();
         all.retain(|name, _| name.starts_with(&inside) && !name.ends_with("taken-over"));
         all
     };
-    let there = of_old(old);
+    let there = of_old(before.clone());
+    assert_eq!(of_old(old.objects()), there, "{what}");
     let db = machine.root.join("vam.db");
     let root = machine.root.join("drive9");
     let switched = std::fs::exists(&db).unwrap()
@@ -116,7 +118,7 @@ fn check(old: &CopiesLab, machine: NewMachine, pages: &[String; 2], what: &str) 
     let ran = machine.restore();
     let told = switched && ran.exit() == Exit::Refused;
     assert!(told || ran.exit() == Exit::Whole, "{what}: {}", ran.text());
-    assert_eq!(of_old(old), there, "{what}");
+    assert_eq!(of_old(old.objects()), there, "{what}");
     let new = machine.started();
     for page in pages {
         assert_eq!(new.data(page), old.data(page), "{what}");
@@ -130,10 +132,7 @@ fn check(old: &CopiesLab, machine: NewMachine, pages: &[String; 2], what: &str) 
 }
 
 /// The old machine's files on the storage as a start for one more case.
-fn put_back(
-    old: &CopiesLab,
-    objects: &std::collections::BTreeMap<String, vam_e2e::object_storage::Object>,
-) {
+fn put_back(old: &CopiesLab, objects: &Objects) {
     for name in old.objects().keys() {
         old.storage.remove(name);
     }
@@ -174,7 +173,7 @@ fn a_killed_restore_is_nothing_or_everything() {
                     let killed = child(&machine, &step, nth, after);
                     let what = format!("{step} {nth} {after:?}");
                     assert!(killed || after.is_some(), "{what}: never came there");
-                    check(&old, machine, &pages, &what);
+                    check(&old, &objects, machine, &pages, &what);
                     put_back(&old, &objects);
                 }
             });

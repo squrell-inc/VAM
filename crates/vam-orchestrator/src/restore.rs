@@ -470,9 +470,15 @@ impl<'a> Command<'a> {
                 if switched {
                     return Err(halt);
                 }
-                let text = match self.machine.clear() {
-                    Ok(()) => "This machine is empty again, and the copies are as they were.",
-                    Err(_) => "Run this again to clear up. Until then VAM doesn't start.",
+                // Whatever came into the database meanwhile, only an empty machine is cleared.
+                let empty = self.machine.look_at_database();
+                let cleared = match empty.is_ok_and(|found| found.nothing()) {
+                    true => self.machine.clear().is_ok(),
+                    false => false,
+                };
+                let text = match cleared {
+                    true => "This machine is empty again, and the copies are as they were.",
+                    false => "Run this again to clear up. Until then VAM doesn't start.",
                 };
                 return Err(Halt::new(halt.exit, format!("{} {text}", halt.text)));
             }
@@ -516,15 +522,21 @@ impl<'a> Command<'a> {
             let now = source.set(&set.name)?;
             self.did(Step::LookedAgain);
             let now = now.map_err(|_| failure("The copies went while they were read."))?;
-            if is_same(&now, &set) {
-                set.note = now.note;
+            let lists_changed = !is_same(&now, &set);
+            if !lists_changed && now.note == set.note {
                 break;
             }
-            set = self.changed_meanwhile(access, now)?;
+            set = self.changed_meanwhile(access, now, lists_changed)?;
         }
         one_per_address(&mut outcomes);
         let summary = self.summary(access, &set, &outcomes);
-        let (lost, report) = (summary.not_whole(), summary.text());
+        let (lost, mut report) = (summary.not_whole(), summary.text());
+        let own_admin_goes = switch::has_admin(&set.list.people);
+        if !own_admin_goes {
+            if let Some([_, name, _]) = self.own_admin()? {
+                report.push_str(&format!("\n{}", text::admin_stays(&name)));
+            }
+        }
         if !lost.is_empty() {
             show(
                 self.terminal,
@@ -536,7 +548,6 @@ impl<'a> Command<'a> {
         }
 
         let to = self.machine.layout();
-        let own_admin_goes = switch::has_admin(&set.list.people);
         let plan = switch::Plan {
             marker,
             access,
@@ -574,20 +585,31 @@ impl<'a> Command<'a> {
         Ok(store)
     }
 
-    /// The old machine sent something while its copies were read (DS-R712).
-    fn changed_meanwhile(&mut self, access: &Access, now: Set) -> Result<Set, Halt> {
+    /// The old machine sent something while its copies were read (DS-R712), or another machine
+    /// brought them back meanwhile.
+    fn changed_meanwhile(
+        &mut self,
+        access: &Access,
+        now: Set,
+        lists_changed: bool,
+    ) -> Result<Set, Halt> {
         show(
             self.terminal,
-            "The copies changed while they were read, so the old machine is still sending. Stop \
-             it now. This is what is there now:",
+            match lists_changed {
+                true => {
+                    "The copies changed while they were read, so the old machine is still \
+                     sending. Stop it now. This is what is there now:"
+                }
+                false => {
+                    "Another machine brought these copies back while they were read. This is what \
+                     is there now:"
+                }
+            },
         )?;
-        let survey = Survey {
-            open: vec![now.clone()],
-            closed: Vec::new(),
-        };
+        let survey = self.source(access).survey()?;
         // It passes the same checks as at first.
         let choice = choose(&survey, Some(&now.name), &self.build)?;
-        self.show_question(access, &survey, &choice.set, &[])?;
+        self.show_question(access, &survey, &choice.set, &choice.reasons)?;
         if !is_yes(self.terminal, "Go on with these?")? {
             return Err(failure("Not brought back."));
         }
@@ -686,11 +708,23 @@ impl<'a> Command<'a> {
             both.map_err(|e| database_failure(&e.into()))?
         };
         let row = row.ok_or_else(|| failure("VAM's database doesn't know the restore."))?;
+        let status = store.copies_status().map_err(database)?;
+        let taken_over = status.is_some_and(|status| status.state == "taken_over");
         let mut text = report;
-        for line in restored::found_in_words(&row) {
+        let titles = restored::titles(store).map_err(database)?;
+        let named = |page: &str| match titles.get(page) {
+            Some(title) => format!("{} ({page})", text::plain(title)),
+            None => page.to_string(),
+        };
+        for line in restored::found_in_words(&row, &named) {
             text.push_str(&format!("\n{line}"));
         }
         text.push_str(match row.note_written {
+            _ if taken_over => {
+                "\nCopies: stopped. Another machine was restored from the same copies at the same \
+                 time, and it goes on with them. If this machine is the right one, start new \
+                 copies here with `vam node copies set --start-over`, and turn the other one off."
+            }
             true => {
                 "\nCopies: on, in a new folder. The old copies go when the new ones are complete."
             }

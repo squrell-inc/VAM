@@ -390,7 +390,8 @@ fn a_password_that_can_only_read_shows_as_failing() {
     });
     let machine = NewMachine::beside(&old);
     let ran = machine.restore();
-    ran.whole().says("the old machine couldn't be told to stop");
+    ran.whole()
+        .says("Copies: stopped. Another machine was restored");
     let new = machine.started();
     assert_eq!(new.status().state, "working");
     for _ in 0..3 {

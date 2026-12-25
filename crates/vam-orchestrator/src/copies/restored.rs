@@ -7,7 +7,7 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use vam_spec::v1::{AgentSpec, NetworkMode, ResourceRequirements};
 use vam_storage::copy_format::{AgentFacts, TakeOver};
 
-use super::records::{to_json, SetRow, SetState};
+use super::records::{to_json, AppWrite, SetRow, SetState, Written};
 use super::round::{Round, Sender, Stop};
 use super::storage::{join, Condition, StorageError};
 use super::{rfc3339, Code, Step};
@@ -201,10 +201,23 @@ pub fn audit_what_is_owed(
     })
 }
 
+/// The title of each app, by its page.
+pub(crate) fn titles(
+    store: &crate::workflow::SqliteWorkflowStore,
+) -> Result<std::collections::BTreeMap<String, String>, OrchestratorError> {
+    let conn = store.pages_conn()?;
+    let mut stmt = conn.prepare("SELECT page_id, title FROM pages")?;
+    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 /// What the last look at the old set found, for the person at the terminal.
-pub(crate) fn found_in_words(row: &RestoreRow) -> Vec<String> {
+pub(crate) fn found_in_words(row: &RestoreRow, name: &dyn Fn(&str) -> String) -> Vec<String> {
     let set = &row.old_set;
-    let named = |pages: &[String]| pages.join(", ");
+    let named = |pages: &[String]| {
+        let names: Vec<String> = pages.iter().map(|page| name(page)).collect();
+        names.join(", ")
+    };
     let mut lines = Vec::new();
     let found = &row.found;
     if !found.changed.is_empty() {
@@ -218,7 +231,7 @@ pub(crate) fn found_in_words(row: &RestoreRow) -> Vec<String> {
         lines.push(format!(
             "The old machine sent new apps after this restore. They are only in the old copy \
              {set}, which stays: folder {}",
-            named(&found.new_folders)
+            found.new_folders.join(", ")
         ));
     }
     if !found.deleted.is_empty() {
@@ -239,16 +252,31 @@ pub(crate) fn found_in_words(row: &RestoreRow) -> Vec<String> {
 
 // ---- the note, and the last look ----------------------------------------------------------------
 
-/// What the old set has that this machine doesn't, while VAM still works on that set.
+/// How the old set differs from this machine, while VAM still works on that set. Apps that
+/// somebody deleted here since are left out.
 pub(crate) fn newer_in(conn: &Connection) -> rusqlite::Result<Option<Found>> {
-    let Some(row) = restore_in(conn)? else {
+    let Some(mut row) = restore_in(conn)? else {
         return Ok(None);
     };
     let live = super::records::sets_in(conn)?;
     let live = live
         .iter()
         .any(|set| set.name == row.old_set && set.state == SetState::Replaced);
-    let newer = !row.found.changed.is_empty() || !row.found.new_folders.is_empty();
+    let here = |page: &String| {
+        let copy = super::records::copy_in(conn, &row.old_set, page)?;
+        Ok::<_, rusqlite::Error>(copy.is_some_and(|copy| !copy.app_deleted()))
+    };
+    let found = &mut row.found;
+    for pages in [&mut found.changed, &mut found.gone, &mut found.deleted] {
+        let mut left = Vec::new();
+        for page in std::mem::take(pages) {
+            if here(&page)? {
+                left.push(page);
+            }
+        }
+        *pages = left;
+    }
+    let newer = *found != Found::default();
     Ok((live && newer).then_some(row.found))
 }
 
@@ -460,15 +488,29 @@ impl Round<'_> {
                 found.new_folders.push(folder.to_string());
             }
         }
-        let mut other: Vec<&str> = Vec::new();
+        let mut other: Vec<(&str, Option<AppWrite>)> = Vec::new();
         for app in &row.apps {
             let key = join(&join(&old.path(), &app.folder), "list");
             let look = self.ask(self.storage.look(&key))?;
-            let now = look.map(|look| look.list_id.unwrap_or_default());
+            let now = look
+                .as_ref()
+                .map(|look| look.list_id.clone().unwrap_or_default());
             if now == app.list_id {
                 continue;
             }
-            other.push(&app.folder);
+            // Nothing is written there any more, so this list is VAM's to delete once a person
+            // deletes the app here. It is never added to: no list has this number of deletes.
+            let last = look.map(|look| AppWrite {
+                written: Written {
+                    id: look.list_id.unwrap_or_default(),
+                    size: look.size,
+                    etag: look.etag,
+                    superseded_at: Some(now_ms()),
+                },
+                removal_no: -1,
+                ..AppWrite::default()
+            });
+            other.push((&app.folder, last));
             match (&app.page_id, now) {
                 (Some(page), Some(_)) => found.changed.push(page.clone()),
                 (Some(page), None) => found.gone.push(page.clone()),
@@ -484,11 +526,23 @@ impl Round<'_> {
             );
         }
         self.write(|tx| {
-            for folder in &other {
+            for (folder, last) in &other {
                 // Their old copies stay (DS-R725).
                 tx.execute(
                     "UPDATE data_copies SET restored_whole = 0 WHERE set_name = ?1 AND folder = ?2",
                     [&old.name, *folder],
+                )?;
+                let Some(last) = last else { continue };
+                let sql = "SELECT intended FROM data_copies WHERE set_name = ?1 AND folder = ?2";
+                let known: Option<String> = tx
+                    .query_row(sql, [&old.name, *folder], |r| r.get(0))
+                    .optional()?;
+                let Some(known) = known else { continue };
+                let mut intended: Vec<AppWrite> = super::records::from_json(&known)?;
+                intended.push(last.clone());
+                tx.execute(
+                    "UPDATE data_copies SET intended = ?3 WHERE set_name = ?1 AND folder = ?2",
+                    params![old.name, folder, to_json(&intended)?],
                 )?;
             }
             tx.execute(

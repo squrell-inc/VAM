@@ -5,61 +5,84 @@ use std::collections::BTreeMap;
 use super::super::test_lab::NewMachine;
 use super::*;
 use crate::copies::test_lab::secret;
+use crate::data_sets::tests::SPACE;
 
-/// Every row that a copy brings back, without what a restore sets anew.
-fn rows(lab: &CopiesLab) -> BTreeMap<&'static str, Vec<String>> {
-    let tables = [
-        (
-            "users",
-            "user_id, username, tenant_id, created_at, password_hash, password_updated_at, role,
-             deactivated_at, namespace, display_name FROM users
-             WHERE user_id NOT IN ('operator', 'local') AND user_id NOT LIKE 'marketplace:%'",
-        ),
-        (
-            "spaces",
-            "space_id, app_id, owner_user_id, label FROM spaces
-             WHERE space_id IN (SELECT space_id FROM pages)",
-        ),
-        (
-            "apps",
-            "app_id, owner_user_id, name, kind, retention_json, created_at, deactivated_at, stage
-             FROM apps",
-        ),
-        (
-            "keys",
-            "owner_user_id, idempotency_key, space_id FROM space_create_keys",
-        ),
-        (
-            "pages",
-            "page_id, owner_user_id, space_id, path, kind, title, size, refresh_note, agent_urn,
-             agent_version, current_version, created_at, updated_at, template_scope, audience
-             FROM pages",
-        ),
-        (
-            "versions",
-            "v.page_id, version, bytes_total, asset_count, v.created_at
-             FROM page_versions v JOIN pages p ON p.page_id = v.page_id
-                 AND p.current_version = v.version",
-        ),
-        ("audience", "page_id, user_id FROM page_audience_users"),
-        (
-            "register",
-            "page_id, owner_user_id, space_id, folder, created_at FROM data_sets",
-        ),
-    ];
+/// The tables that come back, which of their rows do, and the columns that a restore sets anew.
+const BACK: [(&str, &str, &[&str]); 9] = [
+    (
+        "users",
+        "user_id NOT IN ('operator', 'local') AND user_id NOT LIKE 'marketplace:%'",
+        &[],
+    ),
+    (
+        "spaces",
+        "space_id IN (SELECT space_id FROM pages)",
+        // Not in the copies. The last use is now, so that no clean-up takes it as idle.
+        &["agent_urn", "created_via", "created_at", "last_active_at"],
+    ),
+    // The agent of an App is the one of the newest list.
+    ("apps", "1", &["agent_urn", "create_key", "agent_version"]),
+    ("space_create_keys", "1", &["created_at"]),
+    (
+        "pages",
+        "1",
+        &["thread_id", "publish_seq", "last_change_seq"],
+    ),
+    (
+        "page_versions",
+        "version = (SELECT current_version FROM pages p WHERE p.page_id = page_versions.page_id)",
+        // The run that published it isn't there, and the list of its files is made anew: the test
+        // compares the files.
+        &[
+            "manifest_hash",
+            "run_id",
+            "call_id",
+            "source_manifest",
+            "clean_report",
+        ],
+    ),
+    ("page_audience_users", "1", &["added_at"]),
+    (
+        "data_sets",
+        "1",
+        &["state_since", "updated_at", "moved_at", "checked_at"],
+    ),
+    ("node_sharing_settings", "1", &["updated_at", "updated_by"]),
+];
+
+/// Tables with rows on the old machine or the new one that don't come back, and why.
+const NOT_BACK: [&str; 0] = [];
+
+/// Every row that a copy brings back, column by column as the database has them, so that a new
+/// table or column fails here until somebody decides.
+fn rows(lab: &CopiesLab) -> BTreeMap<String, Vec<String>> {
     let conn = lab.store.connection.lock().unwrap();
-    let read = |sql: &str| {
-        let mut stmt = conn
-            .prepare(&format!("SELECT {sql} ORDER BY 1, 2"))
-            .unwrap();
-        let columns = stmt.column_count();
-        let rows = stmt.query_map([], |r| {
-            let all = (0..columns).map(|at| r.get::<_, rusqlite::types::Value>(at));
-            Ok(format!("{:?}", all.collect::<rusqlite::Result<Vec<_>>>()?))
-        });
-        rows.unwrap().map(Result::unwrap).collect()
+    let texts = |sql: &str| -> Vec<String> {
+        let mut stmt = conn.prepare(sql).unwrap();
+        let rows = stmt.query_map([], |r| r.get(0)).unwrap();
+        rows.map(Result::unwrap).collect()
     };
-    tables.map(|(name, sql)| (name, read(sql))).into()
+    let tables =
+        texts("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'");
+    for table in &tables {
+        let known = NOT_BACK.contains(&table.as_str()) || BACK.iter().any(|t| t.0 == table);
+        let first = texts(&format!("SELECT 'row' FROM {table} LIMIT 1"));
+        assert!(known || first.is_empty(), "{table} has rows");
+    }
+    let of_table = |(table, which, anew): (&str, &str, &[&str])| {
+        let columns = texts(&format!("SELECT name FROM pragma_table_info('{table}')"));
+        let columns: Vec<String> = columns
+            .into_iter()
+            .filter(|column| !anew.contains(&column.as_str()))
+            .map(|column| format!("'{column}=' || quote({column})"))
+            .collect();
+        let all = columns.join(" || ', ' || ");
+        let rows = texts(&format!(
+            "SELECT {all} FROM {table} WHERE {which} ORDER BY 1"
+        ));
+        (table.to_string(), rows)
+    };
+    BACK.into_iter().map(of_table).collect()
 }
 
 /// The published files of an app. The order of the list isn't part of it.
@@ -68,8 +91,7 @@ fn published(lab: &CopiesLab, page: &str) -> Vec<vam_storage::ManifestFile> {
         "SELECT manifest_hash FROM page_versions v JOIN pages p USING (page_id)
          WHERE page_id = '{page}' AND version = p.current_version"
     ));
-    let space = crate::data_sets::tests::SPACE;
-    let list = crate::page_publish::load_manifest(&lab.layout, space, &hash).unwrap();
+    let list = crate::page_publish::load_manifest(&lab.layout, SPACE, &hash).unwrap();
     let mut files = list.files;
     files.sort_by(|a, b| a.path.cmp(&b.path));
     files
@@ -150,6 +172,31 @@ fn a_restored_machine_equals_the_source() {
                 _ => {}
             }
         }
+        let one = &pages[0];
+        old.save(one, &[("other.db", b"without the first file")]);
+        if seed % 2 == 0 {
+            // A shared App with the key of a customer, switched off in some.
+            let off = if seed % 4 == 0 { "99" } else { "NULL" };
+            let key = crate::app_spaces::ref_key("app_1", "customer-7");
+            old.sql(&format!(
+                "INSERT INTO apps (app_id, owner_user_id, name, kind, agent_urn, retention_json,
+                    created_at, deactivated_at, stage)
+                 VALUES ('app_1', 'alice', 'Shop', 'shared', 'urn:vam:agent:test',
+                    '{{\"mode\":\"keep\"}}', 5, {off}, 'live');
+                 UPDATE spaces SET app_id = 'app_1' WHERE space_id = '{SPACE}';
+                 INSERT INTO space_create_keys (owner_user_id, idempotency_key, space_id, created_at)
+                 VALUES ('alice', '{key}', '{SPACE}', 5)"
+            ));
+        }
+        if seed % 3 == 0 {
+            let changer = crate::page_data::Changer::new(&old.store, &old.layout);
+            let page = old.store.get_page_any_owner(one).unwrap().unwrap();
+            changer.go_back(&page, 1, "alice").unwrap();
+        }
+        if seed % 3 == 1 {
+            let late = crate::data_sets::now_ms() + 40 * 24 * 3600 * 1000;
+            old.history(one).thin(late, u64::MAX).unwrap();
+        }
         let gone = pages.pop().unwrap();
         old.good_round();
         old.delete(&gone, RemovalKind::App);
@@ -160,7 +207,7 @@ fn a_restored_machine_equals_the_source() {
         let new = machine.started();
         let was = rows(&old);
         for (table, now) in rows(&new) {
-            assert_eq!(now, was[table], "{table}, seed {seed}");
+            assert_eq!(now, was[&table], "{table}, seed {seed}");
         }
         for page in &pages {
             assert_same_data(&old, &new, page);

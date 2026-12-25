@@ -27,13 +27,25 @@ fn time_of(text: &str) -> String {
 }
 
 /// A name that somebody chose, without what would steer the terminal.
-fn plain(name: &str) -> String {
-    let hidden = |c: char| c.is_control() || ('\u{202a}'..='\u{202e}').contains(&c);
+pub(super) fn plain(name: &str) -> String {
+    let turns = |c: char| {
+        matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}')
+            || ('\u{202a}'..='\u{202e}').contains(&c)
+            || ('\u{2066}'..='\u{2069}').contains(&c)
+    };
+    let hidden = |c: char| c.is_control() || turns(c);
     let name: String = name.chars().filter(|c| !hidden(*c)).take(80).collect();
     match name.trim() {
         "" => "(no name)".to_string(),
         name => name.to_string(),
     }
+}
+
+pub(super) fn admin_stays(name: &str) -> String {
+    format!(
+        "This machine's own admin \"{}\" stays, because no admin in the copies can sign in.",
+        plain(name)
+    )
 }
 
 fn people(count: usize) -> String {
@@ -191,13 +203,9 @@ impl Question<'_> {
                 .to_string(),
         ];
         if let Some((name, goes)) = self.own_admin {
-            let name = plain(name);
             lines.push(match goes {
-                true => format!("- This machine's own admin \"{name}\" goes."),
-                false => format!(
-                    "- This machine's own admin \"{name}\" stays, because no admin in the copies \
-                     can sign in."
-                ),
+                true => format!("- This machine's own admin \"{}\" goes.", plain(name)),
+                false => format!("- {}", admin_stays(name)),
             });
         }
         lines
