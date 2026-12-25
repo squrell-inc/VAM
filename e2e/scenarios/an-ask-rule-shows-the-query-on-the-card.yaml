@@ -1,0 +1,140 @@
+# Proves: UA-R83
+id: an-ask-rule-shows-the-query-on-the-card
+title: An ask rule shows the query on the card
+description: >
+  The rule for use_app is ask. The card of a question shows the app and the query, and offers no Always. After a yes the answer comes, and the same question again shows a new card.
+tags: [apps]
+needs: process
+given:
+  - org-admin
+  - agent-that-asks-before-it-uses-apps
+when:
+  - chat: "e2e-step:build Write the petty cash app"
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish Publish it", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:fill Fill the book", thread: continue }
+  - expect: { approval: pending, tool: use_app }
+  - approve: latest
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:ask How much did we spend on taxis in November?", thread: continue }
+  - expect: { approval: pending, tool: use_app, fields: { alwaysOffered: false, lockedReason: { contains: "one yes is for one question" }, approvalMessage: { contains: "Petty cash" } } }
+  - expect: { approval: pending, tool: use_app, fields: { alwaysOffered: false, approvalMessage: { contains: "WHERE category = 'taxi' AND spent_on LIKE '2026-11-%'" } } }
+  - approve: latest
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: '"rows":[[245.5]]' } }
+  - chat: { text: "e2e-step:again And once more?", thread: continue }
+  - expect: { approval: pending, tool: use_app, fields: { alwaysOffered: false, approvalMessage: { contains: "WHERE category = 'taxi' AND spent_on LIKE '2026-11-%'" } } }
+  - deny: latest
+then:
+  - expect: { run: succeeded }
+guards:
+  - vam:crates/vam-ask/src/lib.rs
+  - vam:crates/vam-runtime/src/app_ask.rs
+  - vam:crates/vam-orchestrator/src/use_app.rs
+  - vam:crates/vam-orchestrator/src/use_app/ask.rs
+mock:
+  - when: { step: fill, lastRole: user, contains: "has already executed" }
+    reply: { text: Filled. }
+  - when: { step: ask, lastRole: user, contains: "has already executed" }
+    reply: { text: 245.5 rupees. }
+  - when: { step: again, lastRole: user, contains: "denied your tool request" }
+    reply: { text: No answer. }
+  - when: { step: ask, stepStart: true }
+    reply: { toolCall: { name: use_app, args: { app: apps/petty-cash, query: "SELECT sum(amount) AS total FROM claim WHERE category = 'taxi' AND spent_on LIKE '2026-11-%'" } } }
+  - when: { step: again, stepStart: true }
+    reply: { toolCall: { name: use_app, args: { app: apps/petty-cash, query: "SELECT sum(amount) AS total FROM claim WHERE category = 'taxi' AND spent_on LIKE '2026-11-%'" } } }
+  - when: { step: ask }
+    reply: { text: No answer. }
+  - when: { step: again }
+    reply: { text: No answer. }
+  - when: { step: build, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/petty-cash/page.json
+          content: |
+            {
+              "v": 1,
+              "format": "blocks/1",
+              "page": "page.blocks",
+              "handler": { "command": ["python3", "handler.py"], "timeoutSecs": 10 },
+              "actions": {
+                "fill": { "description": "Starts the book with six claims", "askFirst": false, "input": {} },
+                "check": { "description": "Says whether the book is as it was filled", "askFirst": false, "input": {} }
+              },
+              "dataFolder": "data",
+              "database": {
+                "file": "data/book.db",
+                "tables": {
+                  "claim": {
+                    "note": "one row per expense claim",
+                    "columns": {
+                      "amount": "rupees, tax included",
+                      "spent_on": "day of the expense, as 2026-11-30",
+                      "colour": "a column the table does not have"
+                    }
+                  }
+                }
+              },
+              "snapshot": "data/snapshot.json",
+              "schema": { "type": "object", "properties": { "headline": { "type": "string" }, "print": { "type": "string" } } }
+            }
+      alsoToolCalls:
+        - name: write_file
+          args:
+            path: apps/petty-cash/page.blocks
+            content: |
+              root = Page("Petty cash", [Text(data.headline), Button("Fill", "fill"), Button("Check", "check")])
+        - name: write_file
+          args:
+            path: apps/petty-cash/data/snapshot.json
+            content: |
+              { "headline": "An empty book.", "print": "" }
+        - name: write_file
+          args:
+            path: apps/petty-cash/handler.py
+            content: |
+              import hashlib, json, os, sqlite3, sys
+
+              BOOK = "data/book.db"
+              CLAIMS = [
+                  ("Asha", "taxi", 120.5, "2026-11-03"),
+                  ("Ben", "taxi", 80, "2026-11-17"),
+                  ("Asha", "taxi", 45, "2026-11-30"),
+                  ("Ben", "taxi", 300, "2026-10-31"),
+                  ("Asha", "food", 60, "2026-11-04"),
+                  ("Ben", "hotel", 900, "2026-12-01"),
+              ]
+
+              def print_of(path):
+                  return hashlib.sha256(open(path, "rb").read()).hexdigest()
+
+              req = json.load(sys.stdin)
+              state = json.load(open("data/snapshot.json"))
+              if req["action"] == "fill":
+                  book = sqlite3.connect(BOOK)
+                  book.execute("CREATE TABLE claim (id INTEGER PRIMARY KEY, who TEXT, category TEXT, amount REAL, spent_on TEXT)")
+                  book.executemany("INSERT INTO claim (who, category, amount, spent_on) VALUES (?, ?, ?, ?)", CLAIMS)
+                  book.commit()
+                  book.close()
+                  state = {"headline": "A book of %d claims." % len(CLAIMS), "print": print_of(BOOK)}
+                  message = "The book is filled"
+              else:
+                  same = print_of(BOOK) == state["print"] and sorted(os.listdir("data")) == ["book.db", "snapshot.json"]
+                  rows = sqlite3.connect(BOOK).execute("SELECT count(*) FROM claim").fetchone()[0]
+                  message = "%s, %d claims" % ("Same bytes" if same else "The book was changed", rows)
+              print(json.dumps({"ok": True, "result": {"message": message}, "state": state}))
+  - when: { step: publish, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/petty-cash/page.json, kind: app, title: Petty cash } } }
+  - when: { step: fill, stepStart: true }
+    reply: { toolCall: { name: use_app, args: { app: apps/petty-cash, button: fill } } }
+  - when: { step: fill }
+    reply: { text: Filled. }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+status: pending
+expectFail: { step: when.9, class: product }
