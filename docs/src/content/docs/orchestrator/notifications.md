@@ -24,6 +24,7 @@ proves:
   - crates/vam-orchestrator/src/requests.rs::a_reply_report_task_start_names_the_request
   - crates/vam-orchestrator/src/api/threads.rs::a_reply_report_reads_as_the_recipient_in_both_views
   - crates/vam-orchestrator/src/receipt.rs::replies_and_request_reply_are_ids_and_digests_only
+  - an-old-machine-stops-copying-after-a-takeover
 description: The per-user notification record that vamd writes when something needs a person or something they left running is done, with its API, CLI, agent tool, preferences and contacts.
 ---
 
@@ -73,6 +74,7 @@ Two trust tiers apply, as in the [run receipt](/security/run-receipt/). The row 
 | `request.declined` | info | The request ended with no reply: declined, expired after 14 days, or closed because it could not be delivered. | `open` the thread the ask came from | The asker. |
 | `app_data.not_saved` | warn | A change in a page app was not saved, or the app's data can't be read. At most one per app in 24 hours, read or cleared ones included. | `open` the app | The app's owner. |
 | `workspace.removal_stuck` | warn | Emptying or deleting a workspace, or deleting an app, failed three times, so that workspace stays closed. At most one per workspace in 24 hours. | none | The owner, every org admin and every operator. |
+| `copies.stopped` | warn | For an hour, copies of app data or deletions didn't get through to the storage elsewhere, or they were restored on another machine. Again once a day while it lasts. | none (`node_setting` `copies`) | Every org admin and every operator. |
 
 `request.received` is a decision kind in the sense that reading it or opening its thread does not close it, and `/acted` refuses it. Only the request's end clears it, with the end state (`replied`, `declined`, `expired` or `closed`) as `resolvedReason`.
 
@@ -108,6 +110,8 @@ If the same subject recurs while its record is open, the record's `count` goes u
 
 `workspace.removal_stuck` names the agent and the workspace id, why it failed in VAM's own words (the disk is full, files can't be read, or which app's data can't be deleted, by its page id) and what to do. It holds no app title, no file name and no data, and it stays when the workspace itself is gone. See [What "deleted" means](/storage/deleting-app-data/).
 
+`copies.stopped` says in VAM's own words why, how many apps wait and whether deletions wait. It never holds the storage's address, the storage's own text or an app's title. See [Copies elsewhere](/storage/copies-elsewhere/).
+
 ### Not built yet
 
 The kinds `report.arrived`, `delegation.stopped` and `delegation.expired` exist in the kind list and the preference tables, and the functions that write them exist, but no code path calls them yet. No such record appears today.
@@ -128,6 +132,7 @@ A decision kind is closed only by deciding what it names (the approval, or the a
 | `connection.needs_reauth` | The user connects the connector again. | `acted` |
 | `app_data.not_saved` | The app's data is saved again, or the data or the app is deleted. | `saved` or `deleted` |
 | `workspace.removal_stuck` | The removal is finished. | `done` |
+| `copies.stopped` | Nothing waits any more and the copies work, or they are turned off. | `working` |
 | `run.finished`, `budget.hit`, `trigger.*`, `app_data.not_saved` | `POST /v1/notifications/{id}/acted`. | `acted` |
 
 Read and acted are different. Reading marks the record seen for that user and does not close it. An unresolved `action` record stays in the badge count even when read. A decision kind can never be marked acted through the notification API: that answers `409` with `decide_required` and the endpoint to use (`POST /v1/approvals/{id}/decide`, or `POST /v1/access-requests/{id}/decide` for `access.requested`). No surface can clear a pending approval without deciding it.

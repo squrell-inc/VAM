@@ -958,6 +958,11 @@ fn the_fixed_example_opens() {
     let key = RecoveryKey::parse(&text("recovery-key.txt")).unwrap();
     let code = key.check_code();
     assert_eq!(code.to_hex(), text("check-code.txt"));
+    // The `vam` command has the same name in its own test.
+    assert_eq!(
+        key.lock_key().check_code_name(),
+        "copies/check-c113e1c14efe8c97"
+    );
     let json = |file: &str| serde_json::from_slice::<serde_json::Value>(&read(file)).unwrap();
 
     let set: SetList = serde_json::from_value(json("set-list.json")).unwrap();

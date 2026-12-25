@@ -35,6 +35,7 @@ proves:
   - an-agent-admin-decides-requests-from-the-cli
   - an-agent-admin-names-other-admins-from-the-cli
   - the-cli-tells-a-member-how-to-ask-for-an-agent
+  - copies-that-fail-the-test-are-refused
 ---
 
 The **`vam`** binary (`crates/vam-cli`) is a control-plane client that communicates exclusively with the `vamd` daemon via HTTP REST APIs. It enforces a strict security boundary by never directly touching Firecracker, cgroups, or host SQLite databases.
@@ -712,6 +713,7 @@ vam config show
 vam login --username local
 ```
 
+- `vam node copies` shows how the locked copies of app data on your own storage are doing (org admins and the operator). `vam node copies new-key` makes the recovery key, on your own computer, and `vam node copies set` changes the settings, for example `--on`, `--off`, `--bucket` or `--start-over` (operator only). See [Copies elsewhere](/storage/copies-elsewhere/).
 - `vam node init --broker web,schedule,notify` installs and registers the first-party brokers. See [Hosted Brokers](/hosted/overview/#install-the-brokers-with-the-node).
 
 ---
