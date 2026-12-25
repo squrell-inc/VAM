@@ -33,8 +33,7 @@ pub fn bind(store: &Arc<SqliteWorkflowStore>, wm: &WorkspaceManager) {
     wm.set_data_folders(Arc::new(move |space_id| {
         let gone = || vam_storage::Drive9Error::Layout("the register is not there".to_string());
         let store = store.upgrade().ok_or_else(gone)?;
-        let sets = store.data_sets_in_space(space_id).map_err(|_| gone())?;
-        Ok(sets.iter().map(DataSet::saved_folder).collect())
+        store.folders_outside_head(space_id).map_err(|_| gone())
     }));
 }
 
@@ -69,6 +68,7 @@ fn emit(store: &SqliteWorkflowStore, run_id: Option<&str>, kind: &str, payload: 
 pub fn report_moves(store: &SqliteWorkflowStore, run_id: Option<&str>, apps: &[Outcome]) {
     for app in apps {
         let (page, folder) = (app.page_id.as_str(), app.folder.as_str());
+        store.note_move(page, app.result.is_err());
         match app.result {
             Ok(version) => {
                 tracing::info!(page, folder, version, "app data moved into its history");
@@ -109,6 +109,8 @@ impl DataSession<'_> {
         {
             return Ok(());
         }
+        // A delete that was cut off is finished before the machine gets any data (DS-R340).
+        crate::page_data::finish_in_space(self.store, self.wm.layout(), self.space_id);
         match Mover::new(self.store, self.wm.layout()).move_space(self.space_id) {
             Ok(moved) => report_moves(self.store, self.run_id().as_deref(), &moved.apps),
             // The register decides what a start puts in, so the start can go on.
@@ -165,6 +167,11 @@ impl DataSession<'_> {
     /// Writes the newest version of a data set to `target`, or the note when its history can't be
     /// read. Answers the version.
     fn lay_out(&self, set: &DataSet, target: &Path) -> Result<Option<u64>, Reason> {
+        // A delete that could not be finished: neither the old data nor new data goes in.
+        if self.store.started_removal(&set.id)?.is_some() {
+            write_note(target)?;
+            return Ok(None);
+        }
         match newest_into(self.wm.layout(), &set.id, target) {
             Ok(version) => {
                 if set.state == State::Unreadable {

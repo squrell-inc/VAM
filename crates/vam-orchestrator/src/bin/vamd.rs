@@ -745,6 +745,14 @@ async fn main() {
         Ok(n) => tracing::info!("[vamd] removed {n} finished run hook context row(s)"),
         Err(e) => tracing::warn!("[vamd] hook context sweep failed: {e}"),
     }
+    // Deletes of app data that the last stop cut off, before any machine starts (DS-R340).
+    if let Err(e) = vam_orchestrator::page_data::turn::finish_where_free(
+        &store,
+        &drive9_layout(),
+        vam_orchestrator::app_queue::queues(),
+    ) {
+        tracing::error!("deletes of app data that were cut off: {e}");
+    }
     // Suspend snapshots: files of half-written or half-resumed ones go, kept ones stay, and a
     // folder with no row goes (SU-R13).
     // On the in-memory fallback store every snapshot folder would look like an orphan: only the
@@ -1091,6 +1099,12 @@ async fn main() {
 
     // App data that no start or publish has moved into its history yet (DS-R258).
     tokio::spawn(vam_orchestrator::data_sets::daily::run(
+        store.clone(),
+        drive9_layout(),
+    ));
+
+    // Deletes of app data that could not be finished yet, and the database's log (DS-R327, R340).
+    tokio::spawn(vam_orchestrator::page_data::turn::run(
         store.clone(),
         drive9_layout(),
     ));

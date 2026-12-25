@@ -515,7 +515,7 @@ pub(crate) async fn after_approval_with<H: ActionHost>(
 }
 
 /// Ends a system run of outside actions (never a person's run) and issues its receipt.
-fn end_system_run(store: &SqliteWorkflowStore, run_id: &str, ok: bool) {
+pub(crate) fn end_system_run(store: &SqliteWorkflowStore, run_id: &str, ok: bool) {
     if !run_id.starts_with(SYSTEM_RUN_PREFIX) {
         return;
     }

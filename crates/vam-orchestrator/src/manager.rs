@@ -912,8 +912,10 @@ pub(crate) fn reclaim_stale_workspace_lock_at(
     if holder == new_session_id {
         return;
     }
-    // The daily job works there (DS-R260). After a crash of vamd nothing does, and the lock goes.
-    if holder == crate::data_sets::daily::LOCK_HOLDER && store.space_moves.is_moving(workspace_id) {
+    // The daily job, going back or a delete works there (DS-R260, DS-R321). After a crash of vamd
+    // nothing does, and the lock goes.
+    if crate::data_sets::daily::is_lock_holder(&holder) && store.space_moves.is_moving(workspace_id)
+    {
         return;
     }
     // A stopped session's tree is settled by its run's finalizer; its lock is

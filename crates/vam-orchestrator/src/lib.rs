@@ -113,6 +113,7 @@ pub mod outside_action_confirm;
 pub mod owner;
 pub mod page_calls;
 pub mod page_clean;
+pub mod page_data;
 pub mod page_publish;
 pub mod page_share;
 pub mod pages;

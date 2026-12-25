@@ -16,6 +16,7 @@ pub mod moving;
 pub mod pressing;
 pub mod publishing;
 pub mod reading;
+pub mod removals;
 pub mod saving;
 pub mod sleeping;
 pub mod starting;
@@ -66,6 +67,7 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
         );
         ",
     )?;
+    connection.execute_batch(removals::SCHEMA)?;
     Ok(())
 }
 
@@ -368,13 +370,13 @@ impl SqliteWorkflowStore {
 
     /// Runs one write and answers only when it is forced to disk. The database runs with
     /// `synchronous = NORMAL`, which lets a power cut take back the newest transactions.
-    fn durably<T>(
+    pub(crate) fn durably<T>(
         &self,
-        write: impl FnOnce(&Connection) -> rusqlite::Result<T>,
+        write: impl FnOnce(&mut Connection) -> rusqlite::Result<T>,
     ) -> Result<T, OrchestratorError> {
-        let conn = self.pages_conn()?;
+        let mut conn = self.pages_conn()?;
         conn.execute_batch("PRAGMA synchronous = FULL")?;
-        let done = write(&conn);
+        let done = write(&mut conn);
         conn.execute_batch("PRAGMA synchronous = NORMAL")?;
         let done = done?;
         // The entries of a database and a log file that are new themselves.

@@ -17,6 +17,9 @@ pub enum PressBlock {
     OldSession,
 }
 
+/// The word of the API while a delete that was cut off is not finished (DS-R340).
+pub const DELETING: &str = "deleting";
+
 /// The word of the API for a history that can't be read.
 pub fn unreadable_word(reason: Option<&str>) -> &'static str {
     match reason {
@@ -29,9 +32,14 @@ pub fn unreadable_word(reason: Option<&str>) -> &'static str {
 /// that no machine is started for nothing. One that can be read again is let through, and the
 /// start puts it in.
 pub fn before_a_start(
+    store: &SqliteWorkflowStore,
     layout: &Drive9Layout,
+    page_id: &str,
     set: Option<&DataSet>,
 ) -> Result<Option<PressBlock>, Reason> {
+    if store.started_removal(page_id)?.is_some() {
+        return Ok(Some(PressBlock::Unavailable(DELETING)));
+    }
     let Some(set) = set.filter(|set| set.state == super::State::Unreadable) else {
         return Ok(None);
     };
@@ -64,6 +72,9 @@ pub fn into_a_session(
     let Some(folder) = folder else {
         return Ok(None);
     };
+    if store.started_removal(page_id)?.is_some() {
+        return Ok(Some(PressBlock::Unavailable(DELETING)));
+    }
     if held.get(page_id).is_some_and(|set| set.version.is_some()) {
         return Ok(None);
     }

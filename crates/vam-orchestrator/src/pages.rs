@@ -148,6 +148,38 @@ fn add_audience_columns(connection: &Connection) -> Result<(), OrchestratorError
     Ok(())
 }
 
+/// Deletes the rows of a page in the caller's transaction and answers the manifests its versions
+/// named.
+pub(crate) fn delete_page_rows(
+    tx: &Connection,
+    page_id: &str,
+) -> Result<Vec<String>, OrchestratorError> {
+    let hashes: Vec<String> = {
+        let mut stmt = tx.prepare("SELECT manifest_hash FROM page_versions WHERE page_id = ?1")?;
+        let rows = stmt
+            .query_map(params![page_id], |r| r.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows
+    };
+    tx.execute(
+        "DELETE FROM page_versions WHERE page_id = ?1",
+        params![page_id],
+    )?;
+    // SL-R16: the audience and the read log go with the page.
+    tx.execute(
+        "DELETE FROM page_audience_users WHERE page_id = ?1",
+        params![page_id],
+    )?;
+    tx.execute(
+        "DELETE FROM page_reads WHERE page_id = ?1",
+        params![page_id],
+    )?;
+    // DB-R15: every pin of the page goes in the same transaction.
+    crate::pins::delete_rows_of_page(tx, page_id)?;
+    tx.execute("DELETE FROM pages WHERE page_id = ?1", params![page_id])?;
+    Ok(hashes)
+}
+
 /// Nullable columns added to `page_app_calls` for kind `outside_action` (OA-R30).
 const CALL_RECORD_COLUMNS: [(&str, &str); 10] = [
     ("pin_id", "TEXT"),
@@ -663,30 +695,7 @@ impl SqliteWorkflowStore {
         let Some(space) = space else {
             return Ok(None);
         };
-        let hashes: Vec<String> = {
-            let mut stmt =
-                tx.prepare("SELECT manifest_hash FROM page_versions WHERE page_id = ?1")?;
-            let rows = stmt
-                .query_map(params![page_id], |r| r.get::<_, String>(0))?
-                .collect::<Result<Vec<_>, _>>()?;
-            rows
-        };
-        tx.execute(
-            "DELETE FROM page_versions WHERE page_id = ?1",
-            params![page_id],
-        )?;
-        // SL-R16: the audience and the read log go with the page.
-        tx.execute(
-            "DELETE FROM page_audience_users WHERE page_id = ?1",
-            params![page_id],
-        )?;
-        tx.execute(
-            "DELETE FROM page_reads WHERE page_id = ?1",
-            params![page_id],
-        )?;
-        // DB-R15: every pin of the page goes in the same transaction.
-        crate::pins::delete_rows_of_page(&tx, page_id)?;
-        tx.execute("DELETE FROM pages WHERE page_id = ?1", params![page_id])?;
+        let hashes = delete_page_rows(&tx, page_id)?;
         tx.commit()?;
         Ok(Some((space, hashes)))
     }

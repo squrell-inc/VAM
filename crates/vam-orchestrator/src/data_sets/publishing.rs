@@ -129,18 +129,34 @@ impl Published<'_> {
         *folder = named.clone();
         if let Some(set) = self.store.data_set_of_page(self.page_id)? {
             if set.folder != named {
+                let marked = self.is_marked(&named)?;
                 self.store.set_data_set_folder(self.page_id, &named)?;
                 if let Some(set) = held.get_mut(self.page_id) {
                     set.folder = named.clone();
                 }
                 // First the session's own note: without it the next save looks in the old folder.
                 write_held_data(self.layout, self.session_id, &held)?;
-                self.fill_turn_copies(&named);
+                self.fill_turn_copies(&named, marked);
             }
             return Ok(None);
         }
+        // Its data is being deleted (DS-R340).
+        if self.store.started_removal(self.page_id)?.is_some() {
+            return Ok(None);
+        }
         let mover = Mover::new(self.store, self.layout);
-        let Some(made) = mover.from_a_turn(&page, &named, &self.files, self.known)? else {
+        let marked = self.is_marked(&named)?;
+        if marked {
+            self.fill_turn_copies(&named, true);
+        }
+        let copy = match (&self.files, &self.at) {
+            (TurnFiles::Manifest(_), Some(at)) if marked => Some(TurnFiles::Copy(
+                self.layout.session_turn_data_dir(self.session_id, at.round),
+            )),
+            _ => None,
+        };
+        let files = copy.as_ref().unwrap_or(&self.files);
+        let Some(made) = mover.from_a_turn(&page, &named, files, self.known)? else {
             return Ok(None);
         };
         held.sets.push(HeldSet {
@@ -151,15 +167,25 @@ impl Published<'_> {
             saving: None,
         });
         write_held_data(self.layout, self.session_id, &held)?;
-        self.fill_turn_copies(&named);
+        if !marked {
+            self.fill_turn_copies(&named, false);
+        }
         made.map(Some)
+    }
+
+    /// Whether data was deleted in this folder and nothing has taken the place yet: the lists of
+    /// the turn commits leave it out, and their copies have it already.
+    fn is_marked(&self, folder: &str) -> Result<bool, Reason> {
+        let marked = self.store.marked_folders(self.space_id)?;
+        Ok(marked.iter().any(|m| overlaps(m, folder)))
     }
 
     /// On the process backend the lists of the newest turn commits still name the folder's files,
     /// and their copies of the data folders don't have it. A later save reads the copies; one that
     /// could not be filled counts as a folder that isn't there, and the newest version stays.
-    fn fill_turn_copies(&self, folder: &str) {
-        if let Err(reason) = self.fill_each_turn_copy(folder) {
+    /// A `marked` folder is in the copies already, except files outside the part that was marked.
+    fn fill_turn_copies(&self, folder: &str, marked: bool) {
+        if let Err(reason) = self.fill_each_turn_copy(folder, marked) {
             let (page, reason) = (self.page_id, reason.as_str());
             tracing::warn!(
                 page,
@@ -170,7 +196,7 @@ impl Published<'_> {
         }
     }
 
-    fn fill_each_turn_copy(&self, folder: &str) -> Result<(), Reason> {
+    fn fill_each_turn_copy(&self, folder: &str, marked: bool) -> Result<(), Reason> {
         let at = self.at.as_ref().filter(|at| at.run == self.run_id);
         let from = at.map_or(0, |at| at.round);
         let mover = Mover::new(self.store, self.layout);
@@ -182,7 +208,10 @@ impl Published<'_> {
             let copy = self
                 .layout
                 .session_turn_data_dir(self.session_id, row.round);
-            mover.copy_folder(self.space_id, &row.manifest_hash, folder, &copy)?;
+            match marked {
+                true => mover.add_missing(self.space_id, &row.manifest_hash, folder, &copy)?,
+                false => mover.copy_folder(self.space_id, &row.manifest_hash, folder, &copy)?,
+            }
         }
         Ok(())
     }
@@ -193,8 +222,8 @@ impl Published<'_> {
 pub struct TurnData {
     /// The commit's copy of the data folders, while its session is there.
     copy: PathBuf,
-    /// Data set id and folder, as manifests name it.
-    folders: Vec<(String, String)>,
+    /// Data set id and folder, as manifests name it. A folder without an id had its data deleted.
+    folders: Vec<(Option<String>, String)>,
     layout: Option<Drive9Layout>,
 }
 
@@ -206,12 +235,13 @@ impl TurnData {
         session_id: &str,
         round: u32,
     ) -> Result<Self, OrchestratorError> {
-        let sets = store.data_sets_in_space(space_id)?;
+        let sets = store.data_sets_in_space(space_id)?.into_iter();
+        let marked = store.marked_folders(space_id)?.into_iter();
         Ok(Self {
             copy: layout.session_turn_data_dir(session_id, round),
             folders: sets
-                .iter()
-                .map(|set| (set.id.clone(), saved_folder(&set.folder)))
+                .map(|set| (Some(set.id), saved_folder(&set.folder)))
+                .chain(marked.map(|folder| (None, saved_folder(&folder))))
                 .collect(),
             layout: Some(layout.clone()),
         })
@@ -221,6 +251,21 @@ impl TurnData {
     pub fn holds(&self, path: &str) -> bool {
         let inside = |folder: &str| path.strip_prefix(folder)?.strip_prefix('/');
         self.folders.iter().any(|(_, f)| inside(f).is_some())
+    }
+
+    /// Whether the commit has a file in this folder, relative to the workspace, that its list
+    /// leaves out.
+    pub fn has_files(&self, folder: &str) -> bool {
+        fn any_file(dir: &std::path::Path) -> bool {
+            fs::read_dir(dir).is_ok_and(|entries| {
+                entries.flatten().any(|entry| match entry.file_type() {
+                    Ok(kind) if kind.is_dir() => any_file(&entry.path()),
+                    Ok(kind) => kind.is_file(),
+                    Err(_) => false,
+                })
+            })
+        }
+        self.layout.is_some() && any_file(&self.copy.join(saved_folder(folder)))
     }
 
     /// A file of a data folder, `path` as manifests name it. `Err` with its size when it is over
@@ -250,6 +295,7 @@ impl TurnData {
             let read = file.take(max_bytes).read_to_end(&mut bytes);
             return Ok(read.is_ok().then_some(bytes));
         }
+        let Some(id) = id else { return Ok(None) };
         let read = histories(layout)
             .open(id, HISTORY_WAIT)
             .and_then(|mut history| {

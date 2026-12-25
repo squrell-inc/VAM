@@ -22,6 +22,14 @@ use crate::workflow::SqliteWorkflowStore;
 /// The holder of the write lock of a Space the job works on. A lock with this name and no such work
 /// was left by a vamd that died.
 pub const LOCK_HOLDER: &str = "daily-app-data-move";
+/// The same for going back and deleting (DS-R321).
+pub const CHANGE_LOCK_HOLDER: &str = "app-data-change";
+
+/// Whether a write lock's holder is work on a Space's app data and not a session.
+pub fn is_lock_holder(holder: &str) -> bool {
+    [LOCK_HOLDER, CHANGE_LOCK_HOLDER].contains(&holder)
+}
+
 /// The time between two finished jobs.
 const EVERY_MS: i64 = 24 * 60 * 60 * 1000;
 /// How long after its start vamd first looks whether the job is due.
@@ -33,7 +41,7 @@ pub const LOOK_EVERY: Duration = Duration::from_secs(600);
 struct Held {
     /// Machines being started, by Space.
     starting: HashMap<String, usize>,
-    /// The Spaces the job works on now.
+    /// The Spaces the job works on now, and those where a person's data goes back or is deleted.
     moving: HashSet<String>,
 }
 
@@ -63,7 +71,8 @@ impl Drop for StartGuard {
     }
 }
 
-struct MoveGuard {
+/// Work on a Space's app data. No machine is started there until this is dropped.
+pub(crate) struct MoveGuard {
     moves: Arc<SpaceMoves>,
     space_id: String,
 }
@@ -100,7 +109,7 @@ impl SpaceMoves {
         }
     }
 
-    fn begin_move(self: &Arc<Self>, space_id: &str) -> Option<MoveGuard> {
+    pub(crate) fn begin_move(self: &Arc<Self>, space_id: &str) -> Option<MoveGuard> {
         let mut held = self.lock();
         if held.starting.contains_key(space_id) || held.moving.contains(space_id) {
             return None;

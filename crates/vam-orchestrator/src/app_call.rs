@@ -548,9 +548,10 @@ async fn data_before_a_start(
     let set = store
         .data_set_of_page(&ctx.page.page_id)
         .map_err(|_| storage_unavailable())?;
-    let layout = layout.clone();
+    let (store, layout) = (store.clone(), layout.clone());
+    let page_id = ctx.page.page_id.clone();
     let block = tokio::task::spawn_blocking(move || {
-        crate::data_sets::pressing::before_a_start(&layout, set.as_ref())
+        crate::data_sets::pressing::before_a_start(&store, &layout, &page_id, set.as_ref())
     });
     match block.await {
         Ok(Ok(None)) => Ok(()),
@@ -714,7 +715,7 @@ async fn join_run_session(
 }
 
 /// A run of this session is over, or being stopped or finalized: its machine goes away.
-fn run_is_ending(store: &SqliteWorkflowStore, session_id: &str) -> bool {
+pub(crate) fn run_is_ending(store: &SqliteWorkflowStore, session_id: &str) -> bool {
     if store.session_ends.is_finalizing(session_id) {
         return true;
     }

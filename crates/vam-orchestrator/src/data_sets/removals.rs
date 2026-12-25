@@ -1,0 +1,239 @@
+//! The marks of deleted app data, table `data_removals` (DS-R334, DS-R340).
+//!
+//! A mark is forced to disk as `started` before anything is deleted, and set to `done` after the
+//! last step. A `started` one is finished later, whatever happened to vamd. A `done` one keeps the
+//! folder out of every saved file list until the last old copies are cleaned up, which also
+//! removes it.
+
+use rusqlite::{params, Connection, OptionalExtension, Row};
+use vam_storage::Drive9Layout;
+
+use super::{now_ms, overlaps, saved_folder, SqliteWorkflowStore};
+use crate::error::OrchestratorError;
+
+pub(super) const SCHEMA: &str = "
+    -- One row per delete of app data. Kinds 'workspace' and 'emptied' belong to the clean-up of
+    -- workspaces: page_id and folder are empty then, and facts holds what their rows said. They
+    -- block no folder.
+    CREATE TABLE IF NOT EXISTS data_removals (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        space_id TEXT NOT NULL,
+        page_id TEXT NOT NULL DEFAULT '',
+        owner_user_id TEXT NOT NULL,
+        folder TEXT NOT NULL DEFAULT '',
+        -- JSON list: earlier data folders of the page. They block nothing.
+        older_folders TEXT NOT NULL DEFAULT '[]',
+        kind TEXT NOT NULL CHECK (kind IN ('data', 'app', 'workspace', 'emptied')),
+        state TEXT NOT NULL CHECK (state IN ('started', 'done')),
+        who TEXT NOT NULL,
+        as_admin INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        failed_tries INTEGER NOT NULL DEFAULT 0,
+        last_notice_at INTEGER,
+        facts TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_data_removals_space ON data_removals(space_id);
+    CREATE INDEX IF NOT EXISTS idx_data_removals_page ON data_removals(page_id);
+";
+
+/// What a person asked to delete.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemovalKind {
+    /// The data. The app stays.
+    Data,
+    /// The app with its data.
+    App,
+}
+
+impl RemovalKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RemovalKind::Data => "data",
+            RemovalKind::App => "app",
+        }
+    }
+}
+
+/// Who asked for a delete.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Asker {
+    pub user_id: String,
+    /// Not the owner, but someone who may manage the node's users.
+    pub as_admin: bool,
+}
+
+/// A mark of kind `data` or `app`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Removal {
+    pub id: i64,
+    pub space_id: String,
+    pub page_id: String,
+    pub owner_user_id: String,
+    /// Relative to the workspace.
+    pub folder: String,
+    pub older_folders: Vec<String>,
+    pub kind: RemovalKind,
+    pub done: bool,
+    pub asker: Asker,
+    pub failed_tries: i64,
+}
+
+const COLUMNS: &str = "id, space_id, page_id, owner_user_id, folder, older_folders, kind, state, \
+                       who, as_admin, failed_tries";
+
+fn removal_row(r: &Row<'_>) -> rusqlite::Result<Removal> {
+    let older: String = r.get(5)?;
+    Ok(Removal {
+        id: r.get(0)?,
+        space_id: r.get(1)?,
+        page_id: r.get(2)?,
+        owner_user_id: r.get(3)?,
+        folder: r.get(4)?,
+        older_folders: serde_json::from_str(&older).unwrap_or_default(),
+        kind: match r.get::<_, String>(6)?.as_str() {
+            "app" => RemovalKind::App,
+            _ => RemovalKind::Data,
+        },
+        done: r.get::<_, String>(7)? == "done",
+        asker: Asker {
+            user_id: r.get(8)?,
+            as_admin: r.get(9)?,
+        },
+        failed_tries: r.get(10)?,
+    })
+}
+
+/// Writes a mark in state `started` in the caller's transaction and answers its id.
+pub(crate) fn begin_in(conn: &Connection, mark: &Removal) -> rusqlite::Result<i64> {
+    let older = serde_json::Value::from(mark.older_folders.clone()).to_string();
+    conn.execute(
+        "INSERT INTO data_removals (space_id, page_id, owner_user_id, folder, older_folders, kind,
+            state, who, as_admin, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'started', ?7, ?8, ?9)",
+        params![
+            mark.space_id,
+            mark.page_id,
+            mark.owner_user_id,
+            mark.folder,
+            older,
+            mark.kind.as_str(),
+            mark.asker.user_id,
+            mark.asker.as_admin,
+            now_ms()
+        ],
+    )?;
+    Ok(conn.last_insert_rowid())
+}
+
+impl SqliteWorkflowStore {
+    fn removals(&self, which: &str, value: &str) -> Result<Vec<Removal>, OrchestratorError> {
+        let conn = self.pages_conn()?;
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {COLUMNS} FROM data_removals
+             WHERE kind IN ('data', 'app') AND {which} ORDER BY id"
+        ))?;
+        let rows = stmt.query_map([value], removal_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The marks of a Space's apps, oldest first.
+    pub fn removals_in_space(&self, space_id: &str) -> Result<Vec<Removal>, OrchestratorError> {
+        self.removals("space_id = ?1", space_id)
+    }
+
+    /// Every delete that has begun and is not finished.
+    pub fn started_removals(&self) -> Result<Vec<Removal>, OrchestratorError> {
+        self.removals("state = ?1", "started")
+    }
+
+    /// The delete of a page's data that has begun and is not finished.
+    pub fn started_removal(&self, page_id: &str) -> Result<Option<Removal>, OrchestratorError> {
+        let conn = self.pages_conn()?;
+        let sql = format!(
+            "SELECT {COLUMNS} FROM data_removals
+             WHERE page_id = ?1 AND state = 'started' AND kind IN ('data', 'app')
+             ORDER BY id LIMIT 1"
+        );
+        Ok(conn.query_row(&sql, [page_id], removal_row).optional()?)
+    }
+
+    pub(crate) fn finish_removal(&self, id: i64) -> Result<(), OrchestratorError> {
+        self.durably(|conn| {
+            conn.execute(
+                "UPDATE data_removals SET state = 'done' WHERE id = ?1",
+                [id],
+            )
+        })?;
+        Ok(())
+    }
+
+    /// Takes a mark back: its delete has changed nothing.
+    pub(crate) fn take_back_removal(&self, id: i64) -> Result<(), OrchestratorError> {
+        self.durably(|conn| conn.execute("DELETE FROM data_removals WHERE id = ?1", [id]))?;
+        Ok(())
+    }
+
+    pub(crate) fn count_failed_removal(&self, id: i64) -> Result<(), OrchestratorError> {
+        self.pages_conn()?.execute(
+            "UPDATE data_removals SET failed_tries = failed_tries + 1 WHERE id = ?1",
+            [id],
+        )?;
+        Ok(())
+    }
+
+    /// The folders of marks that still count: no data set of the Space has taken the place
+    /// (DS-R334). Relative to the workspace.
+    pub fn marked_folders(&self, space_id: &str) -> Result<Vec<String>, OrchestratorError> {
+        let sets = self.data_sets_in_space(space_id)?;
+        let mut folders: Vec<String> = self
+            .removals_in_space(space_id)?
+            .into_iter()
+            .map(|mark| mark.folder)
+            .filter(|folder| !folder.is_empty())
+            .filter(|folder| !sets.iter().any(|set| overlaps(&set.folder, folder)))
+            .collect();
+        folders.sort();
+        folders.dedup();
+        Ok(folders)
+    }
+
+    /// The folders that no saved file list of the Space may hold: those of its data sets, and
+    /// those whose data was deleted (DS-R235, DS-R334). As manifests name them.
+    pub fn folders_outside_head(&self, space_id: &str) -> Result<Vec<String>, OrchestratorError> {
+        let sets = self.data_sets_in_space(space_id)?;
+        let mut folders: Vec<String> = sets.iter().map(|set| set.saved_folder()).collect();
+        let marked = self.marked_folders(space_id)?;
+        folders.extend(marked.iter().map(|folder| saved_folder(folder)));
+        Ok(folders)
+    }
+}
+
+/// The data folders that earlier versions of a page named, other than `folder`. A version that
+/// can't be read is left out.
+pub(crate) fn older_folders(
+    store: &SqliteWorkflowStore,
+    layout: &Drive9Layout,
+    page: &crate::pages::PageRow,
+    folder: &str,
+) -> Vec<String> {
+    let mut older: Vec<String> = store
+        .list_page_versions(&page.page_id)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|version| {
+            let version = super::AppPage {
+                page_id: page.page_id.clone(),
+                owner_user_id: page.owner_user_id.clone(),
+                space_id: page.space_id.clone(),
+                path: page.path.clone(),
+                version: version.version,
+                manifest_hash: version.manifest_hash,
+            };
+            super::page_folder(layout, &version).ok()?
+        })
+        .filter(|older| older != folder)
+        .collect();
+    older.sort();
+    older.dedup();
+    older
+}

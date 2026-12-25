@@ -222,7 +222,22 @@ pub(crate) fn put_file(
                 set.folder
             ))
             .into()),
-            None => Ok(sets.iter().map(DataSet::saved_folder).collect()),
+            None => {
+                let outside = store.folders_outside_head(workspace_id)?;
+                let gone = |folder: &&String| {
+                    path.strip_prefix(folder.as_str())
+                        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+                };
+                match outside.iter().find(gone) {
+                    Some(_) => Err(OrchestratorError::InvalidContract(
+                        "an app's data was deleted in this folder, and nothing is kept there; \
+                         choose another folder"
+                            .to_string(),
+                    )
+                    .into()),
+                    None => Ok(outside),
+                }
+            }
         }
     })
 }

@@ -382,7 +382,7 @@ pub struct Stored {
     pub asset_count: i64,
 }
 
-fn manifest_file_name(hash: &str) -> String {
+pub(crate) fn manifest_file_name(hash: &str) -> String {
     format!("{MANIFEST_PREFIX}{hash}")
 }
 
@@ -974,6 +974,11 @@ pub async fn run(
             .map_err(|_| typed("page_not_saved: the saved files could not be read"))?,
         },
     };
+    // Files that the commit's list leaves out because an app's data was deleted in their folder.
+    let left_out = match &source {
+        Source::Manifest { data, .. } => data.clone(),
+        Source::Image(_) => TurnData::default(),
+    };
     let prepared = if args.kind == "card" {
         let read = read_with(&layout, source, &args.path, blocks_job(&args.path)).await?;
         prepare_blocks(read)?
@@ -997,7 +1002,15 @@ pub async fn run(
         .page_exists(&ctx.space_id, &args.path)
         .map_err(|_| recorded())?;
     if let Some(data) = &prepared.data {
-        check_data_folder(store, &layout, &ctx.space_id, &args.path, data)?;
+        let has_files = data.has_files || left_out.has_files(&data.folder);
+        check_data_folder(
+            store,
+            &layout,
+            &ctx.space_id,
+            &args.path,
+            &data.folder,
+            has_files,
+        )?;
     }
     if !known
         && store
@@ -1100,7 +1113,8 @@ fn check_data_folder(
     layout: &Drive9Layout,
     space_id: &str,
     path: &str,
-    data: &DataFolder,
+    folder: &str,
+    has_files: bool,
 ) -> Result<(), PublishError> {
     let unread = |_| typed("page_not_saved: the page could not be recorded");
     let apps = store.apps_in_space(space_id).map_err(unread)?;
@@ -1110,8 +1124,8 @@ fn check_data_folder(
         layout,
         space_id,
         page.map(|page| page.page_id.as_str()),
-        &data.folder,
-        data.has_files,
+        folder,
+        has_files,
     )
     .map_err(unread)?;
     match refusal {

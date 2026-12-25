@@ -185,7 +185,12 @@ impl DirectoryTurnCommitter {
         let SessionData::Held(held) = state.map_err(failed)? else {
             return Ok(());
         };
-        if held.sets.is_empty() {
+        let mut folders: Vec<String> = held.sets.iter().map(|s| saved_folder(&s.folder)).collect();
+        // The list leaves out what an agent writes where an app's data was deleted. A publish
+        // takes it from the copy (DS-R334).
+        let marked = self.store.marked_folders(&request.workspace_id)?;
+        folders.extend(marked.iter().map(|folder| saved_folder(folder)));
+        if folders.is_empty() {
             return Ok(());
         }
         let rows = self
@@ -205,7 +210,6 @@ impl DirectoryTurnCommitter {
         self.workspaces
             .prune_turn_copies(&request.session_id, &keep)
             .map_err(failed)?;
-        let folders: Vec<String> = held.sets.iter().map(|s| saved_folder(&s.folder)).collect();
         self.workspaces
             .snapshot_turn_data(&request.session_id, request.round, &folders)
             .map_err(failed)
