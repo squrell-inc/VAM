@@ -805,8 +805,15 @@ Default in each case: build as written here; no spec edit unless the owner wants
 - **Q5. Correct `hosted/notify.md` and the proto comment in W1.** **Default:** yes (mismatch 2).
 
 **Phase close (2026-12-24):** all 25 requirements met, all six scenarios active and green, final spec review done. Open: the paid run
-of Q1. Run 51558199424 did not start, because the GitHub account is locked by a billing issue. The spec becomes `verified` after
-that run. The lane then waits for the combined release, which must rebuild the guest image.
+of Q1. Run 51558199424 did not start, because the GitHub account is locked by a billing issue. The lane waits for the combined
+release, which must rebuild the guest image.
+
+**Paid run of Q1 (2026-12-25): red, 3 of 5.** Haiku 5.5, k=5, about 0.01 USD, lane `8950b94a`, run from a cloud machine in
+process mode without a microVM (not `bench.yml`). In both failures the run ended with a text answer instead of pausing: a list of
+gift ideas with the questions written below it, and no `ask_user` call. One called `choose_route` first and got `do`; the other
+called no tool. So the card itself was never reached, and the failures are not about `turns: 2` (Q2 stays unused). There is no
+earlier real result to compare with, so this run can't say whether AA4 changed it. `fix/tool-use` (`15597873`) already contains
+this lane plus new instructions; a run there would show if they help. The spec stays `approved` until the owner decides.
 
 **Team checklist, AA4** (after the nodes run the new vamd and guest image, and the app is updated)
 
