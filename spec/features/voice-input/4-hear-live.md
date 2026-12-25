@@ -18,7 +18,7 @@ changed_routes:
   - PUT /v1/node/voice (takes `hearAs` `live`, and the new field `recordModel`)
   - GET /v1/node/voice (one more `problem`, and `recordModel`)
   - POST /v1/voice/transcribe (while `hearAs` is `live` it uses `recordModel`)
-new_dependencies: # FOR ROSHAN TO CONFIRM BEFORE RELEASE. No crate that is new to the project
+new_dependencies: # approved by Roshan, 2026-12-25 18:44Z. No crate that is new to the project
   - axum's `ws` feature in vam-orchestrator (brings tokio-tungstenite 0.29)
   - tokio-tungstenite in vam-inference, and in vam-e2e for the test step (today only in brokers/vam-notify, 0.30)
 locked_decisions_relied_on:
@@ -339,3 +339,4 @@ All `needs: process`, written first as `pending`. Voice records use provider `mo
 | 2026-12-24 | VI-R408, VI-R410, VI-R413 | B | the coordinator for Roshan, with this spec | - | Choice 8. 10 s to connect, 10 s without sound, 15 s for the last words, 330 s in total |
 | 2026-12-24 | VI-R400, VI-R401; VI-R6, VI-R7 | B | the coordinator for Roshan, with this spec | - | `live` is taken and has its own provider line, as planned in VI1 |
 | 2026-12-25 | VI-R420 | A | found in the review of PR 536; the coordinator is told | 536 | When (b) ends, made exact: `done` must have reached the app, and a try without sound does not replace the lost call |
+| 2026-12-25 | new_dependencies | - | Roshan, 2026-12-25 18:44Z | - | Choice 7 is confirmed: Roshan approved the voice libraries. For voice only; using them elsewhere is brainstormed separately |
