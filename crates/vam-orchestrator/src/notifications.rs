@@ -2672,6 +2672,41 @@ mod tests {
         rows.map(Result::unwrap).collect()
     }
 
+    /// What people were told goes with the last open removal of the workspace, not before.
+    #[test]
+    fn a_finished_removal_clears_the_notice() {
+        let store = store();
+        let sql = |sql: &str| {
+            let c = store.connection.lock().unwrap();
+            c.execute_batch(sql).unwrap();
+        };
+        let open = || -> i64 {
+            let c = store.connection.lock().unwrap();
+            let sql = "SELECT count(*) FROM notifications
+                       WHERE kind = 'workspace.removal_stuck' AND resolved_at IS NULL";
+            c.query_row(sql, [], |r| r.get(0)).unwrap()
+        };
+        let told = open();
+        for (id, space) in [(1, "sp_1"), (2, "sp_1"), (3, "sp_2")] {
+            sql(&format!(
+                "INSERT INTO data_removals (id, space_id, page_id, owner_user_id, kind, state, who,
+                    created_at, failed_tries)
+                 VALUES ({id}, '{space}', 'pg_{id}', 'alice', 'app', 'started', 'alice', 1, 3)"
+            ));
+        }
+        store.tell_of_stuck_removal("sp_1", Some("pg_1"), "disk_full");
+        let one = open() - told;
+        assert!(one > 0);
+        store.tell_of_stuck_removal("sp_2", None, "unreadable");
+        assert_eq!(open(), told + 2 * one);
+        sql("UPDATE data_removals SET state = 'done' WHERE id = 1");
+        store.resolve_stuck_removal("sp_1");
+        assert_eq!(open(), told + 2 * one);
+        sql("UPDATE data_removals SET state = 'done' WHERE id = 2");
+        store.resolve_stuck_removal("sp_1");
+        assert_eq!(open(), told + one);
+    }
+
     fn a_day_later(node: &Node) {
         let c = node.store.connection.lock().unwrap();
         c.execute(

@@ -46,6 +46,46 @@ export class LimitDeniedError extends VamError {
   }
 }
 
+/** What an `AppDataError` is about. */
+export type AppDataErrorCode =
+  | "app_data_choice_needed"
+  | "app_data_delete_begun"
+  | "app_data_unavailable"
+  | "app_data_not_saved";
+
+/** Apps with data stand in the way of what was asked, such as `deleteSpace` without a choice. */
+export class AppDataError extends VamError {
+  readonly errorCode: AppDataErrorCode;
+  /** Why data can't be read or removed, such as `disk_full` or `deleting`. */
+  readonly reason: string | undefined;
+  /** The apps that are deleted already, though the whole failed. */
+  readonly deletedPageIds: string[];
+  /** The app that could not be deleted or kept. */
+  readonly failedPageId: string | undefined;
+
+  constructor(
+    base: VamError,
+    errorCode: AppDataErrorCode,
+    more: { reason?: unknown; deletedPageIds?: unknown; failedPageId?: unknown } = {},
+  ) {
+    super(base.status, base.code, base.message, base.retryable, base.retryAfterSeconds);
+    this.name = "AppDataError";
+    this.errorCode = errorCode;
+    this.reason = typeof more.reason === "string" ? more.reason : undefined;
+    this.deletedPageIds = Array.isArray(more.deletedPageIds)
+      ? more.deletedPageIds.filter((id) => typeof id === "string")
+      : [];
+    this.failedPageId = typeof more.failedPageId === "string" ? more.failedPageId : undefined;
+  }
+}
+
+const APP_DATA: ReadonlySet<unknown> = new Set<AppDataErrorCode>([
+  "app_data_choice_needed",
+  "app_data_delete_begun",
+  "app_data_unavailable",
+  "app_data_not_saved",
+]);
+
 const QUOTA = /^(app_run_quota|app_space_rate):.*?(\d+)s\s*$/s;
 
 /** Turn an error answer into the most specific error class. */
@@ -53,8 +93,9 @@ export function toError(status: number, bodyText: string, retryAfterHeader: stri
   let code = "UNKNOWN";
   let message = bodyText.slice(0, 300) || `HTTP ${status}`;
   let retryable = status === 429 || status === 503;
+  let body: { [key: string]: unknown } = {};
   try {
-    const body = JSON.parse(bodyText) as { code?: unknown; message?: unknown; retryable?: unknown };
+    body = (JSON.parse(bodyText) ?? {}) as typeof body;
     if (typeof body.code === "string") code = body.code;
     if (typeof body.message === "string") message = body.message;
     if (typeof body.retryable === "boolean") retryable = body.retryable;
@@ -72,6 +113,9 @@ export function toError(status: number, bodyText: string, retryAfterHeader: stri
     );
   }
   const base = new VamError(status, code, message, retryable, retryAfter);
+  if (APP_DATA.has(body["errorCode"])) {
+    return new AppDataError(base, body["errorCode"] as AppDataErrorCode, body);
+  }
   if (status === 403 && /limit/i.test(message)) return new LimitDeniedError(base);
   return base;
 }

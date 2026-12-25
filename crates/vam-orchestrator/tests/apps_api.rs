@@ -1679,3 +1679,163 @@ async fn an_app_key_reads_the_status_of_its_own_apps_runs_only() {
     assert_eq!(s, StatusCode::FORBIDDEN, "{text}");
     assert!(text.contains(REFUSAL), "{text}");
 }
+
+// ---- deleting a Space with app data (DS-R432, DS-R433, DS-R446) ----
+
+/// A Space of `app` with an app `name` for each of `names` that has data in its folder.
+fn space_with_apps(w: &World, app: &str, names: &[&str]) -> (String, Vec<String>) {
+    use vam_storage::{ChunkStore, ManifestFile, ManifestManager, MerkleManifest};
+    let layout = vam_storage::Drive9Layout::new(std::env::var("VAM_DRIVE9_ROOT").unwrap());
+    let (space, _) = w
+        .store
+        .get_or_create_app_space("dev", app, &names.join("-"), "x", true)
+        .unwrap();
+    let space = space.space_id;
+    let page = r#"{"v":1,"format":"blocks/1","page":"page.blocks","dataFolder":"data"}"#;
+    let pinned = [("page.json".to_string(), page.as_bytes().to_vec())];
+    let chunks = ChunkStore::new(layout.clone());
+    let mut head = MerkleManifest::new(space.clone(), None);
+    let mut pages = Vec::new();
+    for name in names {
+        let stored =
+            vam_orchestrator::page_publish::store_files(&layout, &space, &pinned, 1).unwrap();
+        let row = w
+            .store
+            .publish_page_version(&vam_orchestrator::pages::NewVersion {
+                owner_user_id: "dev",
+                space_id: &space,
+                path: &format!("apps/{name}/page.json"),
+                kind: "app",
+                title: name,
+                size: None,
+                refresh_note: None,
+                agent_urn: "",
+                agent_version: "",
+                thread_id: "",
+                manifest_hash: &stored.manifest_hash,
+                source_manifest: None,
+                run_id: "",
+                call_id: "",
+                bytes_total: stored.bytes_total,
+                asset_count: stored.asset_count,
+                clean_report: "[]",
+            })
+            .unwrap();
+        pages.push(row.page_id);
+        head.files.push(ManifestFile {
+            path: format!("workspace/apps/{name}/data/a"),
+            size_bytes: name.len() as u64,
+            mode_permissions: 0o100_644,
+            chunks: vec![chunks.put_chunk(name.as_bytes()).unwrap()],
+        });
+    }
+    let manifests = ManifestManager::new(layout.clone(), chunks);
+    let hash = manifests.commit_manifest(&head).unwrap();
+    manifests.write_head(&space, &hash).unwrap();
+    vam_orchestrator::data_sets::moving::Mover::new(&w.store, &layout)
+        .move_space(&space)
+        .unwrap();
+    (space, pages)
+}
+
+/// Allowed, found, a good `appData`, not in use, and only then the choice.
+#[tokio::test]
+async fn the_order_of_refusals() {
+    let k = keyed();
+    let w = &k.w;
+    let (space, _) = space_with_apps(w, &k.app_id, &["bills", "plans"]);
+    let uri =
+        |app: &str, space: &str, choice: &str| format!("/v1/apps/{app}/spaces/{space}{choice}");
+    let code = async |uri: String| {
+        let (status, body, _) = call(w, "DELETE", &uri, &w.dev, None, "").await;
+        let code = body["errorCode"].as_str().unwrap_or_default().to_string();
+        (status.as_u16(), code, body)
+    };
+    let other = k.other_app.clone();
+    let bad = "?appData=maybe";
+    let (status, _) = k.app_key("DELETE", &uri(&other, &space, bad)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (theirs, ..) = call(
+        w,
+        "DELETE",
+        &uri(&k.app_id, &space, bad),
+        &w.member,
+        None,
+        "",
+    )
+    .await;
+    assert_eq!(theirs, StatusCode::NOT_FOUND);
+    assert_eq!(code(uri(&k.app_id, "sp_none", bad)).await.0, 404);
+    assert_eq!(code(uri(&other, &space, bad)).await.0, 404);
+
+    // A run works there from here on.
+    let run = "urn:vam:run:local.vam.dev/acme/run-order";
+    w.store
+        .persist_run_spec_with_owner(run, "{}", None, URN, None, "User::\"dev\"", "dev")
+        .unwrap();
+    let state = |state: &str| {
+        k.sql(&format!(
+            "UPDATE runs SET space_id = '{space}', state = '{state}' WHERE run_id = '{run}'"
+        ));
+    };
+    state("PAUSED");
+    assert_eq!(code(uri(&k.app_id, &space, bad)).await.0, 400);
+    for choice in ["", "?appData=keep", "?appData=delete"] {
+        let (status, code, _) = code(uri(&k.app_id, &space, choice)).await;
+        assert_eq!(status, 409, "{choice}");
+        assert_ne!(code, "app_data_choice_needed");
+    }
+    state("COMPLETED");
+    let (status, needed, body) = code(uri(&k.app_id, &space, "")).await;
+    assert_eq!((status, needed.as_str()), (409, "app_data_choice_needed"));
+    assert_eq!(body["apps"], 2);
+    let text = body["message"].as_str().unwrap();
+    assert!(
+        text.contains("appData=keep") && text.contains("appData=delete"),
+        "{text}"
+    );
+    assert_eq!(w.store.count_pages_in_space(&space).unwrap(), 2);
+}
+
+/// One app can't be deleted: the workspace stays, the others that went are named, and the same
+/// call goes on when the fault is gone.
+#[tokio::test]
+async fn a_failed_delete_names_what_went_and_what_failed() {
+    let k = keyed();
+    let w = &k.w;
+    let (space, pages) = space_with_apps(w, &k.app_id, &["bills", "plans"]);
+    let uri = format!("/v1/apps/{}/spaces/{space}?appData=delete", k.app_id);
+    let layout = vam_storage::Drive9Layout::new(std::env::var("VAM_DRIVE9_ROOT").unwrap());
+    let history = layout.data_set_path(&pages[0]);
+    let aside = history.with_extension("kept");
+    std::fs::rename(&history, &aside).unwrap();
+    std::fs::create_dir(&history).unwrap();
+    let (status, body, _) = call(w, "DELETE", &uri, &w.dev, None, "").await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(body["errorCode"], "app_data_not_saved");
+    assert!(body["reason"].is_string(), "{body}");
+    assert_eq!(body["deletedPageIds"], serde_json::json!([pages[1]]));
+    assert_eq!(body["failedPageId"], pages[0].as_str());
+    assert_eq!(w.store.count_pages_in_space(&space).unwrap(), 1);
+    std::fs::remove_dir(&history).unwrap();
+    std::fs::rename(&aside, &history).unwrap();
+    let (status, body, _) = call(w, "DELETE", &uri, &w.dev, None, "").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body,
+        serde_json::json!({ "spaceId": space, "deleted": true })
+    );
+    let (status, ..) = call(w, "DELETE", &uri, &w.dev, None, "").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // With `keep`, the workspace and its app stay.
+    let (space, _) = space_with_apps(w, &k.app_id, &["kept"]);
+    let uri = format!("/v1/apps/{}/spaces/{space}?appData=keep", k.app_id);
+    let (status, body, _) = call(w, "DELETE", &uri, &w.dev, None, "").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let kept = serde_json::json!({
+        "spaceId": space, "deleted": false, "emptied": true, "appsKept": 1
+    });
+    assert_eq!(body, kept);
+    assert_eq!(w.store.count_pages_in_space(&space).unwrap(), 1);
+}
