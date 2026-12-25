@@ -138,7 +138,9 @@ Squrell App only; spec `4-fix-this.md` in the Squrell-App repository, `verified`
 **Verified** 2026-12-25: VAM #544. The 5 new and 105 neighbouring scenarios pass as host processes; the unit tests of
 the parts touched and the release script tests pass; `vam-ask` and `vam-runtime` build as static programs. Not run: a
 microVM with a rebuilt image, an image build with Docker, `release-build.yml`, the full workspace tests, a real model.
-`apps.md` is 8,184 of 8,192 bytes. For the merge with `fix/tool-use`: `use_app`'s description is 775 characters, so
+Left as is after the review: a query
+stopped by its time, or a reader that ran out of memory, is not tried again (UA-R89), and the log still prints the agent's
+own reply, which may repeat the query. `apps.md` is 8,184 of 8,192 bytes. For the merge with `fix/tool-use`: `use_app`'s description is 775 characters, so
 measure all descriptions together again.
 
 ## Team checklist (before the release to main)

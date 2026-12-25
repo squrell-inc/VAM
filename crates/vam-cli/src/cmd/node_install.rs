@@ -388,6 +388,16 @@ impl Reader {
         })
     }
 
+    /// Says what a machine built from this bundle can't do, also when nothing is built.
+    fn say_what_is_missing(&self) {
+        if self.ask.is_none() {
+            println!(
+                "this bundle has no vam-ask: the image works without it, but agents can't ask an \
+                 app's data"
+            );
+        }
+    }
+
     /// Hands the reader to the kit's `build-rootfs.sh` (absolute paths).
     fn pass_to(&self, cmd: &mut Command) {
         let abs = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
@@ -396,16 +406,10 @@ impl Reader {
             .env("VAM_PDFIUM_DIR", abs(&self.pdfium));
         match &self.ask {
             Some(ask) => cmd.env("VAM_ASK_PATH", abs(ask)),
-            None => {
-                println!("{NO_ASK}");
-                cmd.env_remove("VAM_ASK_PATH")
-            }
+            None => cmd.env_remove("VAM_ASK_PATH"),
         };
     }
 }
-
-const NO_ASK: &str =
-    "this bundle has no vam-ask: the image works without it, but agents can't ask an app's data";
 
 fn no_reader(missing: &str) -> anyhow::Error {
     anyhow!(
@@ -630,6 +634,7 @@ async fn step_base(root: &Path, o: &Options) -> Result<()> {
         let kit = Kit::load(dir)?;
         let runtime = kit.runtime(exe.as_deref())?;
         let reader = kit.reader(exe.as_deref())?;
+        reader.say_what_is_missing();
         let want = kit.stamp(&sha256_path(&runtime)?, &reader.shas()?);
         let stale = have_stamp.as_deref().is_some_and(|h| h.trim() != want);
         if built && !stale {
@@ -1007,6 +1012,7 @@ fn step_images(root: &Path, o: &Options) -> Result<()> {
             let kit = Kit::load(dir)?;
             let runtime = kit.runtime(exe.as_deref())?;
             let reader = kit.reader(exe.as_deref())?;
+            reader.say_what_is_missing();
             let stamp = kit.stamp(&sha256_path(&runtime)?, &reader.shas()?);
             (kit.dir.clone(), kit.dir.join("pins"), stamp, Some(runtime), Some(reader))
         }

@@ -286,7 +286,7 @@ fn only_the_rule_asks_and_the_card_shows_the_query() {
     let card = message(&w, &id);
     assert_eq!(card.lines().count(), 3, "{card}");
     let shown = card.lines().nth(1).unwrap();
-    assert!(shown.starts_with("Query: SELECT 1 Asks because: nothing"));
+    assert!(shown.starts_with("Query: SELECT 1 ⏎ Asks because: nothing"));
     assert_eq!(shown.chars().count(), "Query: ".len() + 1000 + 1);
     let details = self::text(
         &w,
@@ -295,6 +295,14 @@ fn only_the_rule_asks_and_the_card_shows_the_query() {
     )
     .unwrap();
     assert!(details.contains(&"n".repeat(2000)));
+}
+
+#[test]
+fn a_denied_question_says_that_nothing_was_changed() {
+    use super::super::nothing_done;
+    assert_eq!(nothing_done(&ask().to_string()), "nothing was changed");
+    assert_eq!(nothing_done(&add(1).to_string()), "nothing was pressed");
+    assert_eq!(nothing_done("{}"), "nothing was pressed");
 }
 
 #[tokio::test]

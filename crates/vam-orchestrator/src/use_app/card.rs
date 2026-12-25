@@ -114,6 +114,11 @@ fn read_line(app: &Published) -> String {
     format!("Read the app {}", named(app))
 }
 
+/// A comment of SQL ends with its line, so the card's one line must show where lines end.
+fn lines_marked(query: &str) -> String {
+    query.trim().replace('\n', " ⏎ ")
+}
+
 fn question_line(question: &Question) -> String {
     format!("Ask the data of the app {}", named(&question.app))
 }
@@ -175,7 +180,7 @@ impl Card {
             message: format!(
                 "{}\nQuery: {}\nAsks because: {reason}",
                 question_line(question),
-                one_line(&question.query, MAX_QUERY_CHARS)
+                one_line(&lines_marked(&question.query), MAX_QUERY_CHARS)
             ),
             locked_reason: ONE_QUESTION,
         }

@@ -407,7 +407,7 @@ A failed question starts with its code and says that nothing was changed:
 | `query_too_slow` | Over 5 seconds |
 | `query_busy` | No turn in line, no answer in time, or the data kept changing |
 | `app_no_database` | No `dataFolder`, no SQLite file yet, or several without `database.file` |
-| `rate_limited`, `run_ended`, `app_not_found`, `app_bad_request` | As for a press |
+| `rate_limited`, `run_ended`, `app_not_found`, `app_unclear`, `app_not_here`, `app_bad_request`, `storage_unavailable` | As for a press |
 | `machine_unavailable` | The machine could not run it, or its image has no `vam-ask` and must be updated |
 
 Rows, names, notes and SQLite's messages are marked as data and scanned like any text from an app. The query is in the

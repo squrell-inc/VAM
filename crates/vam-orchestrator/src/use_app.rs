@@ -163,6 +163,16 @@ fn argument<'a>(args: &'a Struct, name: &str) -> Option<&'a Kind> {
         .filter(|kind| !matches!(kind, Kind::NullValue(_)))
 }
 
+/// What a call with these arguments did when it was denied.
+pub(crate) fn nothing_done(args_json: &str) -> &'static str {
+    let args = serde_json::from_str::<Value>(args_json).unwrap_or_default();
+    if args["query"].is_null() {
+        NOTHING_PRESSED
+    } else {
+        NOTHING_CHANGED
+    }
+}
+
 /// Whether the call is a question about an app's data, well formed or not.
 fn is_question(args: &Struct) -> bool {
     argument(args, "query").is_some()

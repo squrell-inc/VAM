@@ -156,6 +156,9 @@ const ENDINGS: [&str; 3] = ["", "-wal", "-journal"];
 pub(crate) struct Stamp {
     files: [Option<Look>; 3],
     header: Vec<u8>,
+    /// The journal holds nothing to undo: SQLite zeroes its start when it keeps the file after a
+    /// commit (`journal_mode = PERSIST`), and goes by the first byte itself.
+    journal_done: bool,
 }
 
 impl Stamp {
@@ -163,15 +166,17 @@ impl Stamp {
         Stamp {
             files: ENDINGS.map(|ending| Look::of(&beside(file, ending))),
             header: head(file).unwrap_or_default(),
+            journal_done: head(&beside(file, "-journal"))
+                .is_ok_and(|start| start.first() == Some(&0)),
         }
     }
 
     /// Whether a write was cut off, or its rows are still in the `-wal` file.
     pub(crate) fn needs_repair(&self) -> bool {
-        self.files[1..]
-            .iter()
-            .flatten()
-            .any(|look| look.size > 0 || !look.plain)
+        let holds_something = |look: &Look| look.size > 0 || !look.plain;
+        let [_, wal, journal] = &self.files;
+        wal.as_ref().is_some_and(holds_something)
+            || journal.as_ref().is_some_and(holds_something) && !self.journal_done
     }
 
     fn bytes(&self) -> u64 {

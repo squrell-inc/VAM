@@ -349,6 +349,10 @@ fn one_statement_that_reads_is_answered_however_it_is_written() {
         assert_eq!(app.first(query), json!(3000), "{query}");
     }
     assert_eq!(app.first("VALUES (1)"), json!(1));
+    let made = App::with(
+        "CREATE TABLE t (a REAL, twice REAL GENERATED ALWAYS AS (a * 2)); INSERT INTO t(a) VALUES (4)",
+    );
+    assert_eq!(made.first("SELECT twice FROM t"), json!(8.0));
     assert_eq!(
         app.first("SELECT total FROM per_person WHERE who = 'p1'"),
         json!(111075.0)
@@ -555,6 +559,23 @@ fn a_wal_database_that_was_closed_needs_no_copy() {
         ..app.input(Some("SELECT count(*) FROM claim"))
     };
     assert_eq!(rows(run(&input)).unwrap().rows, [[json!(3000)]]);
+}
+
+#[test]
+fn a_journal_that_stays_after_the_commit_needs_no_copy() {
+    let app = App::with(&format!("PRAGMA journal_mode = PERSIST; {CLAIMS}"));
+    assert!(app.path("data/book.db-journal").metadata().unwrap().len() > 0);
+    let input = AskInput {
+        copy_folder: None,
+        ..app.input(Some("SELECT count(*) FROM claim"))
+    };
+    assert_eq!(rows(run(&input)).unwrap().rows, [[json!(3000)]]);
+    // One that a cut-off write left is still undone.
+    let app = cut_off("PERSIST");
+    assert_eq!(
+        app.first("SELECT sum(amount) FROM claim"),
+        json!(4_501_501.0)
+    );
 }
 
 // ---- the answer (UA-R91) ----

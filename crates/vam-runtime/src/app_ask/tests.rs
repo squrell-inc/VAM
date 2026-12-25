@@ -214,6 +214,27 @@ fn the_program_is_looked_for_in_three_places() {
     assert_eq!(named, Some(given));
 }
 
+#[tokio::test]
+async fn a_link_to_another_app_is_not_followed() {
+    let machine = Machine::new(ANSWER);
+    assert!(matches!(ask(&machine).await, AskAnswer::Rows(_)));
+    let apps = machine.workspace().join("apps");
+    std::fs::rename(apps.join("a"), apps.join("b")).unwrap();
+    std::os::unix::fs::symlink("b", apps.join("a")).unwrap();
+    assert_eq!(ask(&machine).await, AskAnswer::Stopped(Stop::NoFile.into()));
+}
+
+#[tokio::test]
+async fn a_folder_that_others_can_write_in_is_neither_used_nor_emptied() {
+    let machine = Machine::new(ANSWER);
+    let vam = machine.dir.path().join(".vam");
+    std::fs::create_dir_all(vam.join("vam-ask-old/workspace")).unwrap();
+    std::fs::set_permissions(&vam, std::fs::Permissions::from_mode(0o777)).unwrap();
+    ask(&machine).await;
+    assert!(vam.join("vam-ask-old/workspace").is_dir());
+    assert_eq!(machine.copies(), 1);
+}
+
 #[test]
 fn a_machine_without_the_program_answers_like_one_that_does_not_know_the_request() {
     assert_eq!(AskError::NoProgram.code(), 12);

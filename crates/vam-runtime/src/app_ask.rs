@@ -8,6 +8,7 @@
 use std::collections::HashSet;
 use std::ffi::CString;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -77,6 +78,13 @@ async fn ask_with(
         .min(ASK_LIMIT);
     let app =
         AppDir::open(&req.cwd, workspace).map_err(|e| AskError::InvalidArgument(e.to_string()))?;
+    if led_by_a_link(&req.cwd, workspace, &app.path) {
+        let answer = AskAnswer::Stopped(Stop::NoFile.into());
+        return Ok(AskAppDataResponse {
+            answer_json: serde_json::to_vec(&answer)
+                .map_err(|e| AskError::Internal(e.to_string()))?,
+        });
+    }
     let text = |s: &str| (!s.is_empty()).then(|| s.to_string());
     let notes = if req.notes_json.is_empty() {
         Default::default()
@@ -103,6 +111,19 @@ async fn ask_with(
     Ok(AskAppDataResponse {
         answer_json: serde_json::to_vec(&answer).map_err(|e| AskError::Internal(e.to_string()))?,
     })
+}
+
+/// Whether a link in the workspace led from `cwd` to the folder `real` (UA-R86): it may be another
+/// app's. Links above the workspace are the machine's own.
+fn led_by_a_link(cwd: &str, workspace: &Path, real: &Path) -> bool {
+    let Ok(root) = workspace.canonicalize() else {
+        return true;
+    };
+    let asked = Path::new(cwd);
+    let asked = asked
+        .strip_prefix(workspace)
+        .or_else(|_| asked.strip_prefix(&root));
+    asked.ok() != real.strip_prefix(&root).ok()
 }
 
 async fn run(program: &Path, input: &AskInput, wall: Duration) -> Result<AskAnswer, AskError> {
@@ -222,6 +243,16 @@ impl CopyFolder {
         let workspace = workspace.canonicalize()?;
         let disk = workspace.parent().unwrap_or(&workspace);
         let parent = folder_in(&std::fs::File::open(disk)?.into(), COPIES_IN, 0o755)?;
+        // The agent can move `.vam` aside and put a folder of its own there. This runs as root and
+        // removes what it finds, so only a folder that no one else can write in will do.
+        let folder = std::fs::File::from(parent.try_clone()?);
+        let meta = folder.metadata()?;
+        // SAFETY: geteuid has no preconditions.
+        if meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o022 != 0 {
+            return Err(std::io::Error::other(".vam belongs to someone else"));
+        }
+        // Whatever the umask took away: the agent's user must get to its folder in there.
+        folder.set_permissions(std::fs::Permissions::from_mode(0o755))?;
         Self::sweep(&parent);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let name = format!("{PREFIX}{}-{n}", std::process::id());

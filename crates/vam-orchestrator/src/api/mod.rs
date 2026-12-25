@@ -4525,8 +4525,9 @@ pub(crate) fn resume_inputs_for(
             let rejection_reason = if record.tool_name == crate::background::TOOL {
                 crate::background::NOT_STARTED_REASON.to_string()
             } else if record.tool_name == crate::use_app::TOOL {
-                // A denied press says so, with the person's own reason (UA-R28).
-                format!("{rejection_reason}; {}", crate::use_app::NOTHING_PRESSED)
+                // A denied press or question says so, with the person's own reason (UA-R28).
+                let nothing = crate::use_app::nothing_done(&stored.requested_args_json);
+                format!("{rejection_reason}; {nothing}")
             } else {
                 rejection_reason.to_string()
             };

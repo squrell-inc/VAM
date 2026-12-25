@@ -4,7 +4,9 @@ use std::path::Path;
 use std::time::Duration;
 use tokio::time::sleep;
 
-use vam_spec::app_ask::AskAnswer;
+use vam_spec::app_ask::{
+    AskAnswer, MAX_ANSWER_BYTES, MAX_DETAIL_CHARS, MAX_ROWS, MAX_ROWS_BYTES, MAX_TABLES_BYTES,
+};
 use vam_spec::v1::{
     AskAppDataRequest, AskAppDataResponse, ExecuteTaskRequest, ExecuteTaskResponse, ExecutionLease,
     PromptAction, RunAppHandlerRequest, RunAppHandlerResponse, ShutdownRequest, ShutdownResponse,
@@ -294,7 +296,30 @@ where
         || AppHandlerCallError::Protocol("The guest's answer could not be read".to_string());
     let payload = app_exchange(stream, "AskAppData", req.encode_to_vec(), wait).await?;
     let answer = AskAppDataResponse::decode(&*payload).map_err(|_| unreadable())?;
-    serde_json::from_slice(&answer.answer_json).map_err(|_| unreadable())
+    if answer.answer_json.len() > MAX_ANSWER_BYTES {
+        return Err(unreadable());
+    }
+    let mut answer = serde_json::from_slice(&answer.answer_json).map_err(|_| unreadable())?;
+    if let AskAnswer::Stopped(stopped) = &mut answer {
+        if let Some((end, _)) = stopped.detail.char_indices().nth(MAX_DETAIL_CHARS) {
+            stopped.detail.truncate(end);
+        }
+    }
+    keeps_the_limits(&answer)
+        .then_some(answer)
+        .ok_or_else(unreadable)
+}
+
+/// The machine is not trusted to keep the limits of `vam-ask` (UA-R91, UA-R95).
+fn keeps_the_limits(answer: &AskAnswer) -> bool {
+    let bytes = |json: serde_json::Result<Vec<u8>>| json.map_or(usize::MAX, |json| json.len());
+    match answer {
+        AskAnswer::Rows(rows) => {
+            rows.rows.len() <= MAX_ROWS && bytes(serde_json::to_vec(&rows.rows)) <= MAX_ROWS_BYTES
+        }
+        AskAnswer::Tables(tables) => bytes(serde_json::to_vec(&tables.tables)) <= MAX_TABLES_BYTES,
+        AskAnswer::Stopped(_) => true,
+    }
 }
 
 /// The `RunAppHandler` exchange over an open guest connection.
@@ -1249,6 +1274,27 @@ mod app_handler_client_tests {
             ask(Some((b"junk".to_vec(), 0))).await,
             Err(AppHandlerCallError::Protocol(_))
         ));
+        // More than `vam-ask` ever gives.
+        let too_much = [
+            AskAnswer::Rows(vam_spec::app_ask::Rows {
+                rows: vec![vec![]; MAX_ROWS + 1],
+                ..Default::default()
+            }),
+            AskAnswer::Rows(vam_spec::app_ask::Rows {
+                rows: vec![vec!["r".repeat(MAX_ROWS_BYTES).into()]],
+                ..Default::default()
+            }),
+            AskAnswer::Tables(vam_spec::app_ask::Tables {
+                tables: vec![Default::default(); 1_000],
+                missing: usize::MAX,
+            }),
+        ];
+        for answer in too_much {
+            assert!(matches!(
+                ask(Some((serde_json::to_vec(&answer).unwrap(), 0))).await,
+                Err(AppHandlerCallError::Protocol(_))
+            ));
+        }
         assert!(matches!(
             ask(None).await,
             Err(AppHandlerCallError::Timeout(_))

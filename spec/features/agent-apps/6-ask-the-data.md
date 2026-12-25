@@ -4,7 +4,7 @@ code: UA
 lane: feat/agent-apps
 phase: DS9 (size M)
 title: Ask the data, one read-only query through use_app
-status: approved
+status: verified
 approved_by: "the coordinator, under Roshan's delegation of 2026-12-24 19:31Z: yes to questions 2 to 6; on question 1 the other way, a separate program"
 approved_at: 2026-12-24T20:06Z
 spec_page: https://claude.ai/artifact/AWg2gfML7hyMZxLTcyM4o8
@@ -220,6 +220,7 @@ VAM `e2e/scenarios/` (process). The app is the small petty cash app of UA2, with
 | 2026-12-24 | HH-R50, HH-R51 (harness-hardening) | B | coordinator 2026-12-24 20:06Z | #544 | The base manifest's `tools` gains `vamAsk`, and `vam node check` gains one optional row (UA-R99). Same row to add there. |
 | 2026-12-25 | UA-R93 | A | build | #544 | `vamd`'s log printed every tool call with its arguments and the start of every tool answer. For `use_app` it now leaves out the query and the answer. As before, the log prints the agent's own final reply, which may repeat both. |
 | 2026-12-25 | UA-R99 | A | build | #544 | `vam-ask` is 1,700,416 bytes. `package.sh` refuses to pack a node bundle without `--ask`, so a release can't leave it out by mistake; `vam node init` still takes a bundle without it. The row of `vam node check` is `app questions`. |
+| 2026-12-25 | UA-R83, UA-R86, UA-R90 | A | build, after the review | #544 | A line end in the query shows as "⏎" on the card, because an SQL comment ends with its line. An app folder that is a link is not followed. An app with no `dataFolder` is not told to press a button, which would not make a database, but to read the app. A journal whose first byte is zero holds nothing to undo (SQLite's own rule), so it needs no copy. |
 
 ## Questions to the owner
 

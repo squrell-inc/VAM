@@ -246,10 +246,17 @@ const FENCE_ROOM: usize = 4 * 1024;
 
 /// Leaves the last tables out until the list has at most `room` bytes (UA-R95).
 fn fit_tables(mut tables: Tables, room: usize) -> Tables {
-    while !tables.tables.is_empty() && json!(tables.tables).to_string().len() > room {
-        tables.tables.pop();
-        tables.missing += 1;
-    }
+    let mut bytes = "[]".len();
+    let fit = tables
+        .tables
+        .iter()
+        .take_while(|table| {
+            bytes += json!(table).to_string().len() + 1;
+            bytes <= room
+        })
+        .count();
+    tables.missing = tables.missing.saturating_add(tables.tables.len() - fit);
+    tables.tables.truncate(fit);
     tables
 }
 
