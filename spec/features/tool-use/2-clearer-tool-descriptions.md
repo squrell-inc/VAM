@@ -39,7 +39,7 @@ with a short introduction to VAM. A description never sends an agent to a tool i
 - Tool names, inputs, limits, results, permissions and approvals.
 - Every other tool's text: `write_file`, `todo_write`, `view_page`, `ask_user`, `show`, memory,
   schedule, web, and tools of connected services. The two reply tools change in one word (TU-R209).
-- The input schemas. The `step` input still mentions `todo_write` when the run has no to-do list.
+- The input schemas (`ask_user`'s changed later on this lane: see AA-R405 in the always-allow spec). The `step` input still mentions `todo_write` when the run has no to-do list.
 - The rules, the template file and version 12 (TU1), and what tools answer (TU3).
 - Measuring whether models choose better (TU4).
 - A test that a tool added later says when to use it. The spec review looks for that.
