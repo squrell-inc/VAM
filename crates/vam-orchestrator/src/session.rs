@@ -1568,7 +1568,7 @@ mod tests {
     #[test]
     fn test_builtin_tool_catalog_digest() {
         let catalog = builtin_tool_catalog();
-        assert_eq!(catalog.len(), 11);
+        assert_eq!(catalog.len(), 12);
         assert!(catalog
             .iter()
             .any(|e| e.tool_name == "read_file" && e.command == "builtin"));
@@ -1613,7 +1613,7 @@ mod tests {
             approval_required: false,
         }];
         let merged = merge_tool_catalog(builtins, skills, vec![]).unwrap();
-        assert_eq!(merged.len(), 12);
+        assert_eq!(merged.len(), 13);
     }
 
     #[test]
