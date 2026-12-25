@@ -850,6 +850,34 @@ pub fn startup() {
         }
         // start_sigchld_reaper(); // Disabled to prevent stealing child exit codes from Tokio
         register_graceful_signals();
+        vam_runtime::app_handler::set_read_only_view(see_read_only);
+    }
+}
+
+/// Gives the calling process a mount namespace of its own in which `folder` is read-only, for the
+/// logic of an app under test (`try_app`). The machine's own mounts stay as they are. It runs
+/// between fork and exec: only system calls on prepared strings. Best effort, Landlock follows.
+#[cfg(target_os = "linux")]
+fn see_read_only(folder: &std::ffi::CStr) {
+    let none = std::ptr::null();
+    // SAFETY: valid C strings and null pointers where mount(2) takes them. A failure changes
+    // nothing outside this process.
+    unsafe {
+        let private = libc::MS_REC | libc::MS_PRIVATE;
+        if libc::unshare(libc::CLONE_NEWNS) != 0
+            || libc::mount(none, c"/".as_ptr(), none, private, none.cast()) != 0
+            || libc::mount(
+                folder.as_ptr(),
+                folder.as_ptr(),
+                none,
+                libc::MS_BIND,
+                none.cast(),
+            ) != 0
+        {
+            return;
+        }
+        let read_only = libc::MS_BIND | libc::MS_REMOUNT | libc::MS_RDONLY;
+        libc::mount(none, folder.as_ptr(), none, read_only, none.cast());
     }
 }
 
@@ -917,6 +945,48 @@ mod tests {
     }
 
     use super::*;
+
+    /// UA-R50: Landlock leaves a file's mode and times open to its owner; this view does not.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_folder_is_read_only_for_one_process_alone() {
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::MetadataExt;
+        use std::os::unix::process::CommandExt;
+        // SAFETY: geteuid has no preconditions.
+        if unsafe { libc::geteuid() } != 0 {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("count.txt");
+        std::fs::write(&file, "4").unwrap();
+        let state = || {
+            let m = std::fs::metadata(&file).unwrap();
+            (m.mode(), m.mtime(), std::fs::read_to_string(&file).unwrap())
+        };
+        let before = state();
+        let folder = std::ffi::CString::new(dir.path().as_os_str().as_bytes()).unwrap();
+        let mut cmd = std::process::Command::new("/bin/sh");
+        cmd.args([
+            "-c",
+            "chmod 777 $0; touch -d 2001-01-01 $0; echo 5 > $0; cat $0",
+        ]);
+        cmd.arg(&file);
+        // SAFETY: the closure only makes system calls.
+        unsafe {
+            cmd.pre_exec(move || {
+                see_read_only(&folder);
+                Ok(())
+            });
+        }
+        let out = cmd.output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(said.matches("Read-only file system").count(), 3, "{said}");
+        assert_eq!(out.stdout, b"4");
+        assert_eq!(state(), before);
+        // This process still writes.
+        std::fs::write(&file, "6").unwrap();
+    }
 
     #[cfg(target_os = "linux")]
     mod hand_over {

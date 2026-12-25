@@ -26,12 +26,13 @@
 //!   followed; the final `renameat` replaces the directory entry itself.
 
 use std::collections::VecDeque;
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -143,14 +144,26 @@ pub async fn run_app_handler(
     run_app_handler_in(req, &crate::primitives::workspace_root()).await
 }
 
+/// Makes a folder read-only for the calling process and its children alone. It runs between fork
+/// and exec, so it may only make system calls, and before Landlock, which refuses mounts.
+pub type ReadOnlyView = fn(&CStr);
+
+static READ_ONLY_VIEW: OnceLock<ReadOnlyView> = OnceLock::new();
+
+/// Set once by the microVM's init, the only place that mounts. The test-only `process-guest`
+/// build runs on the host and sets none.
+pub fn set_read_only_view(view: ReadOnlyView) {
+    let _ = READ_ONLY_VIEW.set(view);
+}
+
 /// What differs between a real press and a press in a test (`try_app`, UA-R50).
 pub(crate) struct HandlerSetup<'a> {
     /// The folders the handler may write to; `None` is the rules of a real press.
     pub policy: Option<crate::landlock::LandlockPolicy>,
     pub tmpdir: &'a Path,
     /// A folder the handler sees read-only. Landlock stops writes but not a change of a file's
-    /// mode or times; a read-only mount of the handler's own does. Best effort: it needs root and
-    /// a kernel with mount namespaces.
+    /// mode or times; a read-only mount of the handler's own does. Only the microVM's init gives
+    /// one ([`set_read_only_view`]); without it Landlock is the only lock.
     pub read_only: Option<&'a Path>,
     /// Told the handler's process group once it runs; `false` stops it at once.
     pub started: &'a (dyn Fn(u32) -> bool + Send + Sync),
@@ -603,32 +616,6 @@ fn kill_group_if_alive(pgid: u32) {
     }
 }
 
-/// Gives the calling process a mount namespace of its own in which `folder` is read-only. Only
-/// system calls on prepared strings, for a `pre_exec` closure; Landlock refuses mounts, so before it.
-#[cfg(target_os = "linux")]
-fn see_read_only(folder: &CString) {
-    let none = std::ptr::null();
-    // SAFETY: valid C strings and null pointers where mount(2) takes them. A failure changes
-    // nothing outside this process.
-    unsafe {
-        let private = libc::MS_REC | libc::MS_PRIVATE;
-        if libc::unshare(libc::CLONE_NEWNS) != 0
-            || libc::mount(none, c"/".as_ptr(), none, private, none.cast()) != 0
-            || libc::mount(
-                folder.as_ptr(),
-                folder.as_ptr(),
-                none,
-                libc::MS_BIND,
-                none.cast(),
-            ) != 0
-        {
-            return;
-        }
-        let read_only = libc::MS_BIND | libc::MS_REMOUNT | libc::MS_RDONLY;
-        libc::mount(none, folder.as_ptr(), none, read_only, none.cast());
-    }
-}
-
 /// Kills the handler's whole group when its call is dropped half way; `kill_on_drop` reaches the
 /// handler alone.
 pub(crate) struct GroupGuard(pub(crate) Option<u32>);
@@ -693,7 +680,7 @@ async fn spawn_and_capture(
             max_fsize: 100 * 1024 * 1024,
         };
         let read_only = setup.read_only.map(|p| cstring(p.as_os_str().as_bytes()));
-        let read_only = read_only.transpose()?;
+        let read_only = read_only.transpose()?.zip(READ_ONLY_VIEW.get().copied());
         // Built before the fork: the closure must not allocate.
         let socket_filter = crate::seccomp::SocketFilter::new();
         // SAFETY: the closure allocates nothing and reads no env: the policy and the filter
@@ -711,7 +698,7 @@ async fn spawn_and_capture(
                     u32::MAX,
                     4u32, /* CLOEXEC */
                 );
-                if let Some(folder) = &read_only {
+                if let Some((folder, see_read_only)) = &read_only {
                     see_read_only(folder);
                 }
                 crate::exec::apply_rlimits(&limits)?;

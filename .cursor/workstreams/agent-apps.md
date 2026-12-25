@@ -150,7 +150,7 @@ measure all descriptions together again.
 
 - [ ] UA1: run the three scenarios that need a microVM (`an-app-call-in-a-live-run-cannot-dial-the-guest-proxy`, `an-app-handler-cannot-reach-the-network-or-secrets`, `app-data-survives-a-guest-crash-from-its-last-checkpoint`)
 - [ ] UA1: with a real model, ask for an app that deletes rows, and check that the agent marks each button sensibly and says in its reply which buttons ask first
-- [ ] UA3: rebuild the machine image (`vam-runtime`, `vam-doc`) and test an app in a real microVM: it was built and tested as host processes only. Look at the read-only workspace of a test there, and at the page check (`page` must not be `not_checked`)
+- [ ] UA3: rebuild the machine image (`vam-runtime`, `vam-doc`) and test an app in a real microVM: it was built and tested as host processes only. Check there that a test cannot `chmod` a real workspace file (the read-only mount comes from the init, so no process test covers it end to end), and at the page check (`page` must not be `not_checked`)
 - [ ] UA3: with a real model, ask for an app and check that the agent tests every button with `try_app` before it publishes
 - [ ] UA3: merge vam-marketplace #41 only when every node runs this VAM
 - [ ] UA4: phone size, the desktop app, and a real node (break a button, press Fix this, send, check that the agent sees the app line)

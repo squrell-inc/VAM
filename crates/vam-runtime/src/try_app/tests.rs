@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::ffi::CStr;
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -52,8 +53,6 @@ elif action == "slow":
     time.sleep(30)
 elif action == "write":
     answer(tried(lambda: write(inp["to"])))
-elif action == "touch":
-    answer(tried(lambda: os.chmod(inp["to"], 0)) + ", " + tried(lambda: os.utime(inp["to"], (1, 1))))
 elif action == "connect":
     answer(tried(lambda: socket.socket(socket.AF_INET, socket.SOCK_STREAM)))
 elif action == "echo":
@@ -68,9 +67,9 @@ elif action == "leave":
     answer("Left one")
 "#;
 
-const ACTIONS: [&str; 13] = [
+const ACTIONS: [&str; 12] = [
     "add", "babble", "connect", "crash", "echo", "flood", "large", "leave", "refuse", "slow",
-    "touch", "write", "zero",
+    "write", "zero",
 ];
 
 struct App {
@@ -100,7 +99,6 @@ fn manifest() -> Value {
         actions.insert(action.into(), json!({"input": {}}));
     }
     actions["add"] = json!({"input": {"by": {"type": "integer", "max": 9}}});
-    actions["touch"] = json!({"input": {"to": {"type": "string"}}});
     actions["write"] = json!({"input": {"to": {"type": "string"}}});
     json!({
         "v": 1, "format": "blocks/1", "page": "page.blocks",
@@ -608,13 +606,8 @@ async fn the_logic_writes_only_to_the_copy_and_reaches_no_network() {
         ]))
         .await;
     let said = |i: usize| answer["presses"][i]["message"].as_str().unwrap();
-    for i in [3, 6] {
+    for i in [0, 1, 3, 6] {
         assert_eq!(said(i), "Permission denied", "press {i}");
-    }
-    // The workspace has a second lock, a read-only mount, where the test runs as root.
-    for i in [0, 1] {
-        let refused = ["Permission denied", "Read-only file system"].contains(&said(i));
-        assert!(refused, "press {i}: {}", said(i));
     }
     // Not there at all on a machine without `/work`.
     assert_ne!(said(2), "allowed");
@@ -626,21 +619,23 @@ async fn the_logic_writes_only_to_the_copy_and_reaches_no_network() {
     assert!(said(7).contains("/tmp"), "{}", said(7));
 }
 
+/// Stands in for the init's read-only mount: leaves a folder beside the one it is given.
+fn mark_read_only(folder: &CStr) {
+    let mut name = [0u8; 512];
+    let (path, end) = (folder.to_bytes(), b".read-only");
+    name[..path.len()].copy_from_slice(path);
+    name[path.len()..path.len() + end.len()].copy_from_slice(end);
+    // SAFETY: `name` ends in a zero byte.
+    unsafe { libc::mkdir(name.as_ptr().cast(), 0o755) };
+}
+
+/// The view itself is tested where it is made, in the init (`guest_init/pid1.rs`).
 #[tokio::test]
-async fn the_logic_cannot_change_the_mode_or_the_times_of_the_real_files() {
-    // SAFETY: geteuid has no preconditions.
-    if unsafe { libc::geteuid() } != 0 {
-        return;
-    }
+async fn the_logic_starts_with_the_workspace_seen_read_only() {
+    crate::app_handler::set_read_only_view(mark_read_only);
     let app = App::new();
-    let before = app.contents();
-    let real = app.folder.join("data/count.txt");
-    let answer = app
-        .press(json!([{"button": "touch", "values": {"to": real.display().to_string()}}]))
-        .await;
-    let refused = "Read-only file system, Read-only file system";
-    assert_eq!(answer["presses"][0]["message"], refused);
-    assert_eq!(app.contents(), before);
+    app.press(json!([button("add")])).await;
+    assert!(app.workspace.with_extension("read-only").is_dir());
 }
 
 // ---- the page (UA-R51) ------------------------------------------------------------------------
