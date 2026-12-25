@@ -183,7 +183,7 @@ Status: met
 ### A press
 
 **DS-R220** WHEN a machine asks to save after a press and a data folder changed THE SYSTEM SHALL add a version from the frozen image with cause "press", the caller, the press id and the page version, and answer the machine only when it is on disk.
-Proves: app_data::press_tests::a_press_adds_one_version_with_caller_press_and_app_version; an-app-call-reply-says-durable-after-the-checkpoint
+Proves: app_data::press_tests::a_press_adds_one_version_with_caller_press_and_app_version; an-app-call-reply-says-durable-after-the-checkpoint; a-press-while-a-run-waits-for-approval-is-kept
 Unproven: on a microVM in the build thread (no KVM). The image path is tested on images made with `mke2fs`; the firecracker scenarios cover it at release.
 Status: met
 
@@ -209,7 +209,7 @@ Proves: data_sets::session_tests::a_save_cut_before_its_note_is_recognised (kill
 Status: met
 
 **DS-R226** WHEN a save after a press fails THE SYSTEM SHALL keep the last version, set state `not_saved` with reason and time, and try again at the next press or end, and the first save that works SHALL set `safe`.
-Proves: data_sets::session_tests::not_saved_becomes_safe_after_the_next_good_save; a-press-that-was-not-saved-is-saved-by-the-next-one
+Proves: data_sets::session_tests::not_saved_becomes_safe_after_the_next_good_save; app_call::tests::a_press_nobody_saved_is_shown_as_not_saved; a-press-that-was-not-saved-is-saved-by-the-next-one
 Status: met
 
 **DS-R227** WHEN two saves, a save and an end, or a save and a publish meet in one session THE SYSTEM SHALL let them go one after the other, and an end SHALL close the gate first (`AppDataGate::seal`), so no save follows it.
@@ -414,6 +414,7 @@ Each gets unit tests beside DS1's and a row in DS1's Spec changes.
 VAM `e2e/scenarios/` (process), new:
 - `a-press-in-the-chat-that-published-the-app-is-kept`
 - `a-press-that-was-not-saved-is-saved-by-the-next-one`
+- `a-press-while-a-run-waits-for-approval-is-kept` (added by the fix of 2026-12-25)
 - `an-agents-edit-of-app-data-is-kept-when-its-run-ends`
 - `an-agent-that-deletes-the-data-folder-does-not-delete-the-data`
 - `an-app-with-damaged-data-refuses-presses-and-the-agent-still-works`
@@ -472,3 +473,4 @@ Docs in the same phase: `storage/turn-commits.md`, `telemetry/event-catalog.md` 
 | 2026-12-25 | DS-R237 | A | the build | the DS2 build | A set in the register that the session does not hold (a publish was cut off between the two) counts as not saved at the end, so the session's files stay. |
 | 2026-12-25 | DS-R204 | A | the build | the DS2 build | On the process backend a publish is also refused when the page itself lies inside another app's data folder, because saved lists leave those files out. |
 | 2026-12-25 | none | A | the build | the DS2 build | Inside the node: a turn whose app data can't be copied is not committed; an image publish writes at most 16 MiB and 2,000 files into the machine; the manifest hash of a data save in the machine's log reads `version:N`; new table `data_set_daily_job` and column `run_suspend.app_data`. |
+| 2026-12-25 | none | A | the fix, told to the coordinator | the paused-press fix | No requirement changes. DS-R220 and DS-R226 were not met for a press into the machine of a run that waits for an approval: the machine had dropped the run's lease, so VAM refused the save, and nothing noted it. The machine now keeps the lease while its task waits, and a press after which no save began sets `not_saved` with reason `read_failed`. |

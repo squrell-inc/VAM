@@ -937,6 +937,9 @@ async fn forward(job: &CallJob, ctx: &CallContext, target: &Target) -> Reply {
         tokio::time::sleep(Duration::from_millis(200)).await;
         answer = driver::run_app_handler_on_guest(&vsock, &req, wait).await;
     }
+    if answer.is_ok() {
+        note_a_press_nobody_saved(store, ctx, target);
+    }
     let verdict = match answer {
         Ok(resp) => interpret(ctx, target.cold_start, &resp),
         Err(e) => error_verdict(e),
@@ -1064,6 +1067,13 @@ fn write_failed_event_without_a_run(
     else {
         return;
     };
+    if let Some(set) = pressed_set(store, ctx, target) {
+        crate::app_data::emit_checkpoint_failed(store, &version.run_id, reason, &set);
+    }
+}
+
+/// The pressed app's data set, as its session holds it or else from the register.
+fn pressed_set(store: &SqliteWorkflowStore, ctx: &CallContext, target: &Target) -> Option<HeldSet> {
     let layout = crate::manager::drive9_layout();
     let held = match read_session_data(&layout, &target.session_id) {
         Ok(SessionData::Held(held)) => held.get(&ctx.page.page_id).cloned(),
@@ -1079,8 +1089,55 @@ fn write_failed_event_without_a_run(
             saving: None,
         })
     };
-    if let Some(set) = held.or_else(from_register) {
-        crate::app_data::emit_checkpoint_failed(store, &version.run_id, reason, &set);
+    held.or_else(from_register)
+}
+
+/// The handler ran, and its data was not saved, but the data set doesn't say so yet: no save ever
+/// began, because the machine did not ask or vamd refused the request before it looked at the data
+/// (its lease, a run being stopped), or the save broke off before it came to this app. The press
+/// may be in the machine only, so the data is `not_saved` until a save works (DS-R226), and a
+/// request that still comes is refused.
+fn note_a_press_nobody_saved(store: &SqliteWorkflowStore, ctx: &CallContext, target: &Target) {
+    use crate::app_data::{CheckpointOutcome, NotDurable};
+    if data_folder(ctx).is_none() {
+        return;
+    }
+    let (session_id, page_id) = (&target.session_id, &ctx.page.page_id);
+    let never_began = store.app_data.begin(session_id);
+    if let Some(ticket) = never_began {
+        let failed = NotDurable::Failed(crate::data_sets::Reason::ReadFailed);
+        let outcome = CheckpointOutcome::NotDurable(failed);
+        store.app_data.finish(session_id, ticket, outcome);
+    }
+    let reason = match store.app_data.outcome(session_id) {
+        Some(CheckpointOutcome::NotDurable(NotDurable::Failed(reason))) => reason,
+        Some(CheckpointOutcome::NotDurable(NotDurable::Unavailable)) => {
+            crate::data_sets::Reason::StorageFailed
+        }
+        _ => return,
+    };
+    // An end closes the gate before it saves, and each of its saves takes this lock. So either
+    // the end saves after this and has the last word, or it has begun and this keeps quiet.
+    store.data_set_locks.with(&ctx.space_id, || {
+        if !store.app_data.is_open(session_id) {
+            return;
+        }
+        // Without a data set the app was deleted meanwhile. Any other state is noted already.
+        if let Ok(Some(set)) = store.data_set_of_page(page_id) {
+            if set.state == crate::data_sets::State::Safe {
+                tracing::warn!(page = %page_id, "no save of an app's data followed a press");
+                crate::data_sets::saving::note_state(store, page_id, Some(reason));
+            }
+        }
+    });
+    if never_began.is_none() {
+        return;
+    }
+    // A session without a run gets its event from `write_failed_event_without_a_run`.
+    if let Ok(Some(run)) = store.find_run_id_for_session(session_id) {
+        if let Some(set) = pressed_set(store, ctx, target) {
+            crate::app_data::emit_checkpoint_failed(store, &run, reason, &set);
+        }
     }
 }
 
@@ -1839,6 +1896,58 @@ mod tests {
             !durable(plain, "plain", None).await,
             "it has no data folder"
         );
+    }
+
+    /// DS-R226: vamd refused the machine's request for a save, or it never came.
+    #[tokio::test]
+    async fn a_press_nobody_saved_is_shown_as_not_saved() {
+        use crate::data_sets::State;
+        const RUN: &str = "urn:vam:run:local.vam.dev/acme/paused";
+        for run in [Some(RUN), None] {
+            let (node, page) = Node::with_bills(&[("a", b"one")]);
+            node.start(S, run);
+            let call = call_of(&page, "bills", Some("data"));
+            let state = || {
+                let set = node.store.data_set_of_page(&page).unwrap().unwrap();
+                (set.state, set.state_reason)
+            };
+            // The save was done: nothing to note.
+            node.press(S, run, &page, "saved").await;
+            note_a_press_nobody_saved(&node.store, &call, &target());
+            assert_eq!(state().0, State::Safe);
+            // No save began.
+            node.write(S, "apps/bills/data/a", b"two");
+            node.mark_press(S, &page, "lost");
+            note_a_press_nobody_saved(&node.store, &call, &target());
+            let durable = after_successful_call(&node.store, &call, &target(), &ok()).await;
+            assert!(!durable.unwrap());
+            assert_eq!(state(), (State::NotSaved, Some("read_failed".into())));
+            if run.is_some() {
+                let kind = crate::events::TYPE_WORKSPACE_APP_DATA_CHECKPOINT_FAILED;
+                assert_eq!(node.events(RUN, kind).len(), 1);
+            }
+            // The next save that works has both presses, and says so.
+            node.press(S, run, &page, "next").await;
+            assert_eq!(state().0, State::Safe);
+            assert_eq!(node.newest(&page), [("a".to_string(), b"two".to_vec())]);
+            // A save that broke off before it came to the app.
+            node.mark_press(S, &page, "cut");
+            let ticket = node.store.app_data.begin(S).unwrap();
+            let failed = NotDurable::Failed(Reason::StorageFailed);
+            let outcome = CheckpointOutcome::NotDurable(failed);
+            node.store.app_data.finish(S, ticket, outcome);
+            note_a_press_nobody_saved(&node.store, &call, &target());
+            assert_eq!(state(), (State::NotSaved, Some("storage_failed".into())));
+            node.press(S, run, &page, "again").await;
+            // The session's end has begun: what it saves counts, not this note.
+            node.mark_press(S, &page, "late");
+            node.store.app_data.seal(S, Duration::ZERO);
+            note_a_press_nobody_saved(&node.store, &call, &target());
+            assert_eq!(state().0, State::Safe);
+            node.store.app_data.forget(S);
+            note_a_press_nobody_saved(&node.store, &call, &target());
+            assert_eq!(state().0, State::Safe);
+        }
     }
 
     /// DS-R318.
