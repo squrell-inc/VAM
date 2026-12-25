@@ -66,6 +66,8 @@ toml = "0.8"
 percent-encoding = "2"
 # Signs requests to the storage for copies of app data; it opens no connection itself (BSD-2-Clause).
 rusty-s3 = { version = "0.8", default-features = false }
+# The `Content-MD5` of what is sent there: a check for damage on the way, not a protection.
+md-5 = "0.11"
 
 
 [features]

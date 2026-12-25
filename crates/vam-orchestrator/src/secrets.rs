@@ -14,6 +14,8 @@ use vam_spec::v1::{InjectionSite, InjectionSiteType, SecretBinding};
 use crate::error::OrchestratorError;
 use crate::workflow::SqliteWorkflowStore;
 
+pub(crate) mod copies;
+
 pub const MASTER_KEY_ENV: &str = "VAMD_SECRETS_MASTER_KEY";
 pub const DEFAULT_MASTER_KEY_PATH: &str = "/var/lib/vam/secrets.key";
 pub const IMPORT_ENV_SECRETS: &str = "VAMD_IMPORT_ENV_SECRETS";
@@ -110,6 +112,33 @@ pub fn destination_within_domains(destination: &str, domains: &[String]) -> bool
             && !domain.contains('*')
             && (base == domain || base.ends_with(&format!(".{domain}")))
     })
+}
+
+/// The prefix of the secrets that only the operator and the sender of copies may use (DS-R604).
+pub const COPIES_PREFIX: &str = "copies/";
+
+/// True for a name that is reserved for the copies of app data. Case and outer spaces don't hide it.
+pub fn is_copies_name(binding_id: &str) -> bool {
+    let name = binding_id.trim_start().as_bytes();
+    let start = name.get(..COPIES_PREFIX.len());
+    start.is_some_and(|start| start.eq_ignore_ascii_case(COPIES_PREFIX.as_bytes()))
+}
+
+fn refuse_copies_name(binding_id: &str) -> Result<(), OrchestratorError> {
+    if is_copies_name(binding_id) {
+        return Err(OrchestratorError::PermissionDenied(
+            "secrets named copies/... are only for the operator and the copies of app data".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn without_copies(
+    rows: Result<Vec<HostSecretMetadata>, rusqlite::Error>,
+) -> Result<Vec<HostSecretMetadata>, OrchestratorError> {
+    let mut rows = rows?;
+    rows.retain(|row| !is_copies_name(&row.binding_id));
+    Ok(rows)
 }
 
 /// True when `destinations` names exactly `host`: trimmed, trailing dot removed,
@@ -468,6 +497,12 @@ impl SecretsVault {
                 .store
                 .find_host_secret_by_idempotency(scope, owner, idem)?
             {
+                // The answer never shows another secret's row.
+                if existing.binding_id != binding_id {
+                    return Err(OrchestratorError::Conflict(
+                        "this Idempotency-Key was already used for another secret".into(),
+                    ));
+                }
                 return Ok(existing);
             }
         }
@@ -676,6 +711,7 @@ impl SecretsVault {
         owner_user_id: &str,
         binding_id: &str,
     ) -> Result<SecretString, OrchestratorError> {
+        refuse_copies_name(binding_id)?;
         let owner = vault_owner_user_id(scope, owner_user_id);
         let (nonce, ciphertext) = self
             .store
@@ -698,6 +734,7 @@ impl SecretsVault {
         binding_id: &str,
         accept: impl FnOnce(&HostSecretMetadata) -> Result<(), OrchestratorError>,
     ) -> Result<SecretString, OrchestratorError> {
+        refuse_copies_name(binding_id)?;
         let owner = vault_owner_user_id(scope, owner_user_id);
         let (meta, nonce, ciphertext) = self
             .store
@@ -825,7 +862,7 @@ impl SecretsVault {
         let egress: Vec<HostSecretMetadata> = self
             .list_org_metadata()?
             .into_iter()
-            .filter(|meta| meta.kind == SecretKind::Egress)
+            .filter(|meta| meta.kind == SecretKind::Egress && !is_copies_name(&meta.binding_id))
             .collect();
 
         let mut bindings = Vec::new();
@@ -861,7 +898,7 @@ impl SecretsVault {
         let org_egress: Vec<HostSecretMetadata> = self
             .list_org_metadata()?
             .into_iter()
-            .filter(|meta| meta.kind == SecretKind::Egress)
+            .filter(|meta| meta.kind == SecretKind::Egress && !is_copies_name(&meta.binding_id))
             .collect();
 
         // Collect user-scope egress rows for this owner
@@ -872,7 +909,7 @@ impl SecretsVault {
                 crate::owner::resolved_owner(owner_user_id),
             )?
             .into_iter()
-            .filter(|meta| meta.kind == SecretKind::Egress)
+            .filter(|meta| meta.kind == SecretKind::Egress && !is_copies_name(&meta.binding_id))
             .collect();
 
         // Merge: user-scope wins on binding_id conflict, then org fills the rest
@@ -1109,8 +1146,7 @@ impl SqliteWorkflowStore {
              FROM host_secrets ORDER BY scope ASC, owner_user_id ASC, binding_id ASC",
         )?;
         let rows = stmt.query_map([], parse_metadata_row)?;
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(OrchestratorError::Database)
+        without_copies(rows.collect::<Result<Vec<_>, _>>())
     }
 
     pub fn list_host_secrets_visible(
@@ -1131,8 +1167,7 @@ impl SqliteWorkflowStore {
              ORDER BY scope ASC, owner_user_id ASC, binding_id ASC",
         )?;
         let rows = stmt.query_map([owner], parse_metadata_row)?;
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(OrchestratorError::Database)
+        without_copies(rows.collect::<Result<Vec<_>, _>>())
     }
 
     pub fn list_host_secrets_at(
@@ -1153,8 +1188,7 @@ impl SqliteWorkflowStore {
              ORDER BY binding_id ASC",
         )?;
         let rows = stmt.query_map(params![scope.as_str(), owner], parse_metadata_row)?;
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(OrchestratorError::Database)
+        without_copies(rows.collect::<Result<Vec<_>, _>>())
     }
 
     pub fn get_host_secret_metadata(
@@ -1163,6 +1197,7 @@ impl SqliteWorkflowStore {
         owner_user_id: &str,
         binding_id: &str,
     ) -> Result<HostSecretMetadata, OrchestratorError> {
+        refuse_copies_name(binding_id)?;
         let owner = vault_owner_user_id(scope, owner_user_id);
         let connection = self
             .connection
@@ -1186,6 +1221,7 @@ impl SqliteWorkflowStore {
         owner_user_id: &str,
         binding_id: &str,
     ) -> Result<HostSecretMetadata, OrchestratorError> {
+        refuse_copies_name(binding_id)?;
         let owner = vault_owner_user_id(scope, owner_user_id);
         let meta = self.get_host_secret_metadata(scope, owner, binding_id)?;
         let connection = self
@@ -1291,6 +1327,9 @@ impl SqliteWorkflowStore {
         owner_user_id: &str,
         binding_id: &str,
     ) -> Result<bool, OrchestratorError> {
+        if is_copies_name(binding_id) {
+            return Ok(false);
+        }
         let owner = vault_owner_user_id(scope, owner_user_id);
         let connection = self
             .connection
@@ -1546,6 +1585,35 @@ fn parse_master_key_hex(hex_key: &str) -> Result<[u8; 32], OrchestratorError> {
 /// `connector_client::put_node_with_client`.
 #[allow(clippy::too_many_arguments)] // mirrors `put_host_secret`
 pub(crate) fn put_host_secret_in(
+    connection: &rusqlite::Connection,
+    binding_id: &str,
+    kind: SecretKind,
+    nonce: &[u8],
+    ciphertext: &[u8],
+    fingerprint: &str,
+    allowed_destinations: &[String],
+    idempotency_key: Option<&str>,
+    scope: SecretScope,
+    owner_user_id: &str,
+) -> Result<HostSecretMetadata, OrchestratorError> {
+    refuse_copies_name(binding_id)?;
+    write_host_secret_in(
+        connection,
+        binding_id,
+        kind,
+        nonce,
+        ciphertext,
+        fingerprint,
+        allowed_destinations,
+        idempotency_key,
+        scope,
+        owner_user_id,
+    )
+}
+
+/// The write itself. Only [`put_host_secret_in`] and `copies_secrets` call it.
+#[allow(clippy::too_many_arguments)] // mirrors `put_host_secret`
+fn write_host_secret_in(
     connection: &rusqlite::Connection,
     binding_id: &str,
     kind: SecretKind,

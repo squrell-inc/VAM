@@ -106,6 +106,13 @@ impl From<OrchestratorError> for ApiError {
                 message: msg,
                 retryable: false,
             },
+            err @ OrchestratorError::CopiesCheckCodeInUse => ApiError {
+                denials: Vec::new(),
+                status: StatusCode::CONFLICT,
+                code: VamErrorCode::FailedPrecondition,
+                message: err.to_string(),
+                retryable: false,
+            },
             // 409, not 422: the request is well formed and fixable by releasing the
             // named dependencies first, the same shape as InvalidState.
             err @ OrchestratorError::DependenciesNotReleased(_) => ApiError {

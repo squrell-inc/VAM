@@ -1030,6 +1030,7 @@ async fn main() {
     let ready = Arc::new(AtomicBool::new(true));
 
     let vault_for_delivery = vault.clone();
+    let copies_vault = vault.clone();
     let app_state = AppState {
         store: store.clone(),
         vault,
@@ -1115,6 +1116,17 @@ async fn main() {
         drive9_layout(),
         vam_orchestrator::cleanup::Places::in_node(&config.spool_dir),
     ));
+
+    // Locked copies of app data on storage the company owns (DS-R615).
+    let copies =
+        vam_orchestrator::copies::round::Sender::new(store.clone(), copies_vault, drive9_layout());
+    #[cfg(feature = "process-guest")]
+    let copies_every = vam_orchestrator::process_mode::active()
+        .and_then(|mode| mode.copies_every_secs)
+        .map(std::time::Duration::from_secs);
+    #[cfg(not(feature = "process-guest"))]
+    let copies_every = None;
+    tokio::spawn(vam_orchestrator::copies::sender::run(copies, copies_every));
 
     // Idle app sessions (AP-R26): its own short tick, touching only `origin = 'app'` sessions.
     let app_idle_secs = vam_orchestrator::app_idle::app_idle_secs();

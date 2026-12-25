@@ -1,0 +1,108 @@
+//! What the secrets routes do with the names `copies/...` and with a recovery key (DS-R604, R610,
+//! R612). Only a caller with `brokers:admin` may write, see, resolve or delete such a name.
+
+use axum::response::Response;
+use serde_json::Value;
+
+use crate::api::auth::AuthContext;
+use crate::api::error::ApiError;
+use crate::api::page_calls::reply_response;
+use crate::api::AppState;
+use crate::error::OrchestratorError;
+use crate::keys::BROKERS_ADMIN_SCOPE;
+use crate::page_calls::Reply;
+use crate::secrets::{is_copies_name, HostSecretMetadata, SecretScope};
+
+/// Refuses a body that holds a recovery key, before anything else reads it. The text is fixed, so
+/// nothing of the input is repeated.
+pub(crate) fn refuse_recovery_key(body: &str) -> Result<(), ApiError> {
+    if !holds_recovery_key(body) {
+        return Ok(());
+    }
+    Err(OrchestratorError::InvalidContract(
+        "this looks like a recovery key. VAM must never get it, so nothing was read or stored"
+            .into(),
+    )
+    .into())
+}
+
+pub(crate) fn holds_recovery_key(body: &str) -> bool {
+    // An escaped letter in the JSON doesn't hide it.
+    fn in_value(value: &Value) -> bool {
+        match value {
+            Value::String(text) => in_text(text),
+            Value::Array(items) => items.iter().any(in_value),
+            Value::Object(fields) => fields.iter().any(|(k, v)| in_text(k) || in_value(v)),
+            _ => false,
+        }
+    }
+    fn in_text(text: &str) -> bool {
+        let marker = vam_storage::copy_format::RECOVERY_KEY_PREFIX.as_bytes();
+        let mut windows = text.as_bytes().windows(marker.len());
+        windows.any(|part| part.eq_ignore_ascii_case(marker))
+    }
+    in_text(body)
+        || body.contains('\\') && serde_json::from_str(body).is_ok_and(|body| in_value(&body))
+}
+
+fn is_operator(state: &AppState, auth: &AuthContext) -> bool {
+    let asked = state
+        .pdp
+        .authorize(auth, "UseCopiesSecret", BROKERS_ADMIN_SCOPE);
+    asked.is_ok()
+}
+
+/// Whether `name` is one of the copies' secrets. 403 when it is and the caller isn't the operator.
+pub(crate) fn is_for_operator(
+    state: &AppState,
+    auth: &AuthContext,
+    name: &str,
+) -> Result<bool, ApiError> {
+    if !is_copies_name(name) {
+        return Ok(false);
+    }
+    if !is_operator(state, auth) {
+        return Err(OrchestratorError::PermissionDenied(
+            "secrets named copies/... are only for the operator".into(),
+        )
+        .into());
+    }
+    Ok(true)
+}
+
+/// Adds the copies' secrets to a list, for the operator only.
+pub(crate) fn add_to_list(
+    state: &AppState,
+    auth: &AuthContext,
+    list: &mut Vec<HostSecretMetadata>,
+) -> Result<(), ApiError> {
+    if is_operator(state, auth) {
+        list.extend(state.vault.list_copies_secrets(auth.owner_user_id())?);
+    }
+    Ok(())
+}
+
+/// Org scope is the only one that the copies use.
+pub(crate) fn org_scope_only(scope: SecretScope) -> Result<(), ApiError> {
+    if scope == SecretScope::Org {
+        return Ok(());
+    }
+    Err(
+        OrchestratorError::InvalidContract("secrets named copies/... are in org scope".into())
+            .into(),
+    )
+}
+
+/// The answer to a write or delete that the vault refused: 409 `copies_check_code_in_use`, or the
+/// error as any route gives it.
+pub(crate) fn refused(error: OrchestratorError) -> Result<Response, ApiError> {
+    if !matches!(error, OrchestratorError::CopiesCheckCodeInUse) {
+        return Err(error.into());
+    }
+    Ok(reply_response(Reply::error(
+        409,
+        "FailedPrecondition",
+        "copies_check_code_in_use",
+        error.to_string(),
+    )))
+}

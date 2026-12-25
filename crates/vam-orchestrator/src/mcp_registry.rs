@@ -422,6 +422,12 @@ pub fn validate_connection_id(id: &str) -> Result<(), OrchestratorError> {
         && id
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_');
+    if id == "copies" {
+        // Its credentials would be named `copies/...`, which only the operator may use (DS-R604).
+        return Err(OrchestratorError::InvalidContract(
+            "connection id 'copies' is reserved".into(),
+        ));
+    }
     if ok {
         Ok(())
     } else {

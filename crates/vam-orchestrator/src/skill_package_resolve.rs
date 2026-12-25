@@ -244,6 +244,20 @@ pub fn skill_required_secrets(
     skill_ref: &ResourceRef,
     owner: &str,
 ) -> Result<Option<Vec<vam_spec::v1::SecretRequirement>>, OrchestratorError> {
+    let manifest = skill_manifest_of(store, skill_ref, owner)?;
+    Ok(
+        manifest
+            .map(|manifest| crate::secret_requirements::collect_skill_requirements(&[manifest])),
+    )
+}
+
+/// The manifest of the skill `skill_ref` names, from its published package. `Ok(None)` as in
+/// [`skill_required_secrets`].
+pub(crate) fn skill_manifest_of(
+    store: &SqliteWorkflowStore,
+    skill_ref: &ResourceRef,
+    owner: &str,
+) -> Result<Option<vam_spec::v1::SkillManifest>, OrchestratorError> {
     let Some(urn) = skill_ref
         .resource_id
         .as_ref()
@@ -308,9 +322,7 @@ pub fn skill_required_secrets(
             return Ok(None);
         }
     };
-    Ok(Some(
-        crate::secret_requirements::collect_skill_requirements(&[manifest]),
-    ))
+    Ok(Some(manifest))
 }
 
 /// Unpacks a package's archive under `dest` and returns the skill root, or `None` when its blob
