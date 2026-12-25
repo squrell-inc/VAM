@@ -970,6 +970,23 @@ fn saved_work_stays_while_an_app_is_not_saved() {
 }
 
 #[test]
+fn the_folder_of_an_ended_session_goes_after_thirty_days() {
+    let bench = Bench::new();
+    bench.add_session(S, None);
+    let dir = bench.layout.session_dir(S);
+    std::fs::create_dir_all(dir.join("materialized")).unwrap();
+    bench.days(40);
+    assert!(dir.exists(), "the session is live");
+    bench.close(S);
+    bench.sql("UPDATE data_sets SET state = 'not_saved'");
+    bench.days(40);
+    assert!(dir.exists(), "it may hold the only copy");
+    bench.sql("UPDATE data_sets SET state = 'safe'");
+    bench.days(1);
+    assert!(!dir.exists());
+}
+
+#[test]
 fn a_kept_folder_without_a_row_or_workspace_is_handled() {
     let bench = Bench::new();
     let kept = bench.kept_folder("nobody-knows");

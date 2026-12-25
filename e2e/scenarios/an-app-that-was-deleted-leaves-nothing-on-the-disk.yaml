@@ -59,7 +59,7 @@ mock:
         args:
           path: apps/notes/page.blocks
           content: |
-            root = Page("Notes", [Text(data.headline), Form("add", [TextInput("note", "Note", required: true)])])
+            root = Page("Notes", [Text(data.headline), Form("add", [Input("note", "Note", required: true)])])
   - when: { step: write-handler, stepStart: true }
     reply:
       toolCall:
