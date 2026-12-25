@@ -25,6 +25,19 @@ members = [
 # Vendored third-party crate with a local patch (see third_party/ext4-view/VAM-PATCH.txt).
 exclude = ["third_party/ext4-view"]
 
+# Checksums and locking are hundreds of times slower unoptimized, and tests of app data and its
+# copies do little else.
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.dev.package.md-5]
+opt-level = 3
+[profile.dev.package.chacha20]
+opt-level = 3
+[profile.dev.package.poly1305]
+opt-level = 3
+[profile.dev.package.chacha20poly1305]
+opt-level = 3
+
 [profile.release-guest]
 inherits = "release"
 opt-level = "z"

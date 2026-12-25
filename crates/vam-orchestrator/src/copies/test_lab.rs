@@ -72,6 +72,8 @@ impl CopiesLab {
     }
 
     fn on(lab: Lab, storage: ObjectStorage) -> Self {
+        let ledger = Arc::new(vam_telemetry::PartitionedAuditLedger::new());
+        lab.store.set_audit_ledger(ledger);
         let vault = SecretsVault::for_tests(lab.store.clone());
         let mut sender = Sender::new(lab.store.clone(), vault.clone(), lab.layout.clone());
         // The disk of a test machine may be nearly full.
@@ -290,7 +292,8 @@ impl CopiesLab {
         let ended = self.round();
         assert!(matches!(ended, Ended::Done), "{ended:?}");
         let numbers = self.numbers();
-        assert!(numbers.nothing_waits(), "{numbers:?} {:#?}", self.rows());
+        let problems: Vec<_> = self.rows().iter().map(|row| row.problem).collect();
+        assert!(numbers.nothing_waits(), "{numbers:?} {problems:?}");
     }
 
     pub fn numbers(&self) -> super::view::Numbers {
@@ -361,6 +364,20 @@ impl CopiesLab {
                     .unwrap();
             }
         }
+    }
+
+    /// The checksums of what the audit log says of one kind of event. It keeps no more.
+    pub fn audit(&self, event: &str) -> Vec<String> {
+        let tenant = vam_telemetry::current_tenant_id();
+        let key = vam_telemetry::tenant::TenantContext::partition_key(
+            tenant.as_str(),
+            crate::workflow::IDENTITY_AUDIT_PARTITION,
+        );
+        let all = self.store.audit_ledger().unwrap().read_partition(&key);
+        let of_kind = all.iter().filter(|record| record.event_type == event);
+        of_kind
+            .map(|record| record.payload_digest.clone())
+            .collect()
     }
 
     // ---- what is on the storage ----

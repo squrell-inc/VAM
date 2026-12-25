@@ -152,6 +152,8 @@ impl Round<'_> {
         if plan.nothing_due() {
             return self.delete_unnamed(set, page);
         }
+        // What an earlier try left, or tries that keep failing would fill the storage.
+        self.delete_unnamed(set, page)?;
         self.send(plan, here)
     }
 
@@ -789,8 +791,20 @@ struct Tally {
     look_at: u64,
 }
 
+/// Whether the next bytes fit without eating into what stays free.
+fn has_room(dir: &Path, keep_free: u64) -> io::Result<()> {
+    let free = vam_storage::image_snapshot::free_bytes(dir)?;
+    if free < keep_free.saturating_add(LOOK_AT_DISK) {
+        return Err(io::Error::from_raw_os_error(libc::ENOSPC));
+    }
+    Ok(())
+}
+
 impl Tally {
     fn new(path: &Path, keep_free: u64) -> io::Result<Self> {
+        let dir = path.parent().unwrap_or(Path::new("/")).to_path_buf();
+        // Before the first byte, because the locking hides what error its header meets.
+        has_room(&dir, keep_free)?;
         let file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -798,12 +812,12 @@ impl Tally {
             .open(path)?;
         Ok(Self {
             out: BufWriter::with_capacity(256 * 1024, file),
-            dir: path.parent().unwrap_or(Path::new("/")).to_path_buf(),
+            dir,
             keep_free,
             sha256: Sha256::new(),
             md5: Md5::default(),
             bytes: 0,
-            look_at: 0,
+            look_at: LOOK_AT_DISK,
         })
     }
 
@@ -817,10 +831,7 @@ impl Tally {
 impl Write for Tally {
     fn write(&mut self, part: &[u8]) -> io::Result<usize> {
         if self.bytes >= self.look_at {
-            let free = vam_storage::image_snapshot::free_bytes(&self.dir)?;
-            if free < self.keep_free.saturating_add(LOOK_AT_DISK) {
-                return Err(io::Error::from_raw_os_error(libc::ENOSPC));
-            }
+            has_room(&self.dir, self.keep_free)?;
             self.look_at = self.bytes + LOOK_AT_DISK;
         }
         let written = self.out.write(part)?;

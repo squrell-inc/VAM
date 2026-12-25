@@ -2,13 +2,25 @@
 
 use std::collections::BTreeMap;
 
-use vam_e2e::object_storage::Fault;
-
 use super::round::Ended;
-use super::test_lab::{holds, secret, CopiesLab, BUCKET, FOLDER, PASSWORD};
+use super::test_lab::CopiesLab;
 use super::Code;
-use crate::data_sets::removals::RemovalKind;
-use crate::data_sets::tests::SPACE;
+
+mod leaving;
+mod refusing;
+mod secrecy;
+mod sending;
+mod sets;
+
+fn problem(lab: &CopiesLab, page: &str) -> Option<Code> {
+    lab.copy(page).problem
+}
+
+/// Whether the round ran to its end, with every app that could be copied copied.
+fn ran(lab: &CopiesLab) {
+    let ended = lab.round();
+    assert!(matches!(ended, Ended::Done), "{ended:?}");
+}
 
 /// Every file with a checksum of what it is, without its date.
 fn bytes(lab: &CopiesLab) -> BTreeMap<String, String> {
@@ -152,15 +164,4 @@ fn a_node_on_the_fallback_store_touches_nothing() {
     lab.rt.block_on(run);
     assert!(lab.storage.log().is_empty());
     assert_eq!(bytes(&lab), before);
-}
-
-#[test]
-fn placeholder() {
-    let _ = (holds(b"a", "a"), secret, BUCKET, FOLDER, PASSWORD, SPACE);
-    let _ = (
-        Fault::Silence,
-        Ended::Idle,
-        Code::Refused,
-        RemovalKind::Data,
-    );
 }
