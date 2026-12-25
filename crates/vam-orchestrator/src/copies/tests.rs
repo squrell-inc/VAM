@@ -149,19 +149,3 @@ fn a_damaged_machine_changes_nothing_on_the_storage() {
         }
     }
 }
-
-/// The database that VAM uses when its own can't be opened (DS-R642).
-#[test]
-fn a_node_on_the_fallback_store_touches_nothing() {
-    let (lab, [bills, ..]) = three_apps();
-    let before = bytes(&lab);
-    lab.save(&bills, &[("a.db", b"bills three")]);
-    lab.store.set_degraded();
-    lab.storage.clear_log();
-    assert!(matches!(lab.round(), Ended::Idle));
-    let run = super::sender::run(lab.sender.clone(), None);
-    // It ends at once instead of running until vamd stops.
-    lab.rt.block_on(run);
-    assert!(lab.storage.log().is_empty());
-    assert_eq!(bytes(&lab), before);
-}

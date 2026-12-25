@@ -98,3 +98,6 @@ async fn one_round(sender: &Sender) -> Option<Ended> {
     // A round that panicked answers nothing, and counts as failed.
     told.await.ok()
 }
+
+#[cfg(test)]
+mod tests;

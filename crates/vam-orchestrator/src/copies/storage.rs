@@ -551,14 +551,15 @@ fn etag_of(answer: &Response) -> Option<String> {
 fn failed(error: &reqwest::Error) -> StorageError {
     let mut source: Option<&(dyn std::error::Error + 'static)> = Some(error);
     while let Some(e) = source {
-        let inner = e.downcast_ref::<std::io::Error>().and_then(|e| e.get_ref());
-        let tls = inner
-            .and_then(|e| e.downcast_ref::<rustls::Error>())
-            .or_else(|| e.downcast_ref::<rustls::Error>());
-        if matches!(tls, Some(rustls::Error::InvalidCertificate(_))) {
+        if let Some(rustls::Error::InvalidCertificate(_)) = e.downcast_ref() {
             return StorageError::of(Code::NotTrusted);
         }
-        source = e.source();
+        // `source` of an I/O error skips the error inside it.
+        let inside = e.downcast_ref::<std::io::Error>().and_then(|e| e.get_ref());
+        source = match inside {
+            Some(inside) => Some(inside),
+            None => e.source(),
+        };
     }
     StorageError::of(Code::Unreachable)
 }

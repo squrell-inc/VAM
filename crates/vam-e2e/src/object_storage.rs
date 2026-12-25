@@ -485,7 +485,9 @@ fn read_request(reader: &mut BufReader<TcpStream>) -> std::io::Result<Option<Req
     };
     for pair in query.split('&').filter(|pair| !pair.is_empty()) {
         let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
-        request.query.insert(decoded(name), decoded(value));
+        // As form data: `+` is a space.
+        let value = decoded(&value.replace('+', " "));
+        request.query.insert(decoded(name), value);
     }
     loop {
         line.clear();

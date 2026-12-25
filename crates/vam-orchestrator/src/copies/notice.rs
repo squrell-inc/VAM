@@ -203,3 +203,6 @@ fn set_since(tx: &Connection, since: Option<i64>) -> Result<(), OrchestratorErro
     )?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;
