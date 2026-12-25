@@ -717,6 +717,22 @@ features:
       - a-workspace-deleted-with-keep-still-runs-its-app
       - an-idle-workspace-with-an-app-is-emptied-and-the-app-still-works
       - a-run-can-still-be-exported-after-its-workspace-was-cleaned
+  - id: copies-elsewhere
+    area: "Workspaces and storage"
+    surface: "API GET, PUT /v1/node/copies; secrets named copies/...; CLI vam node copies show|set|new-key; notification kind copies.stopped"
+    dev: [getting-started/cli]
+    arch: [storage/copies-elsewhere, orchestrator/notifications]
+    proves:
+      - copies-open-with-the-recovery-key-alone
+      - only-the-operator-sets-up-copies
+      - copies-that-fail-the-test-are-refused
+      - the-storage-password-never-reaches-an-agent
+      - deleted-app-data-leaves-the-copies
+      - a-deleted-app-leaves-the-copies
+      - copies-catch-up-after-the-storage-was-down
+      - copies-never-overwrite-another-machines
+      - a-new-recovery-key-replaces-the-copies
+      - an-old-machine-stops-copying-after-a-takeover
   - id: each-agent-s-workspace-is-separate
     area: "Workspaces and storage"
     surface: "behaviour"

@@ -208,6 +208,7 @@ export default defineConfig({
 									{ label: 'Overview', slug: 'storage/overview' },
 									{ label: 'Turn Commits & Thread Log', slug: 'storage/turn-commits' },
 									{ label: 'What "deleted" means', slug: 'storage/deleting-app-data' },
+									{ label: 'Copies elsewhere', slug: 'storage/copies-elsewhere' },
 								],
 							},
 							{

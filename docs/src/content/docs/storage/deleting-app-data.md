@@ -57,5 +57,6 @@ Once a delete has begun, only `appData=delete` finishes it. `keep` answers 409 `
 ## What stays
 
 - **Records of runs.** If an agent printed app data or got it as input, the run's events, receipt and evidence still hold it, also after the app or the Space is deleted.
+- **Copies on another storage**, if the operator set them up, lose the data a little later. See [Copies elsewhere](/storage/copies-elsewhere/#when-deleted-data-has-left-the-copies).
 - **Chats** that mention the data stay until their workspace is deleted.
 - **The disk itself.** The files are gone, but VAM doesn't overwrite the disk where they were. Use an encrypted disk if that matters.
