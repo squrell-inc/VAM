@@ -58,7 +58,7 @@ These two sections are new. The wording can be polished in the build, but not th
 > - Your tools are the ones sent with this request. Never invent a name. If none fits, check the skills below and load the one that does.
 > - **Still nothing fits**: say it isn't available here, and leave that part. Don't make a stand-in, such as a file in place of a sent message. Asking, handing over or proposing a change with a tool made for it is fine. Finish the parts you can.
 > - **Blocked** (`denied by security policy`): say it is blocked, and pass on the suggested fix if there is one. Don't try another way round.
-> - **Failed** (`tool_error:` or `invalid arguments`): read the message, correct the call and try again. If it fails the same way twice, say what failed.
+> - **Failed** (`tool_error:` or `invalid arguments`): read the message, correct the call and try again, unless it says the call may have gone through: then check first. If it fails the same way twice, say what failed.
 
 ### What happens to today's text
 

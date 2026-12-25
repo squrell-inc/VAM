@@ -396,7 +396,7 @@ fn when_you_cant_section(tools: &[ToolSpec], held_back: bool) -> String {
     );
     if held_back || !tools.is_empty() {
         out.push_str(
-            "\n- **Blocked** (`denied by security policy`): say it is blocked, and pass on the suggested fix if there is one. Don't try another way round.\n- **Failed** (`tool_error:` or `invalid arguments`): read the message, correct the call and try again. If it fails the same way twice, say what failed.",
+            "\n- **Blocked** (`denied by security policy`): say it is blocked, and pass on the suggested fix if there is one. Don't try another way round.\n- **Failed** (`tool_error:` or `invalid arguments`): read the message, correct the call and try again, unless it says the call may have gone through: then check first. If it fails the same way twice, say what failed.",
         );
     }
     out
@@ -1509,7 +1509,7 @@ mod tests {
         };
         let file = ", such as a file in place of a sent message";
         let blocked = "**Blocked** (`denied by security policy`): say it is blocked, and pass on the suggested fix if there is one. Don't try another way round.";
-        let failed = "**Failed** (`tool_error:` or `invalid arguments`): read the message, correct the call and try again. If it fails the same way twice, say what failed.";
+        let failed = "**Failed** (`tool_error:` or `invalid arguments`): read the message, correct the call and try again, unless it says the call may have gone through: then check first. If it fails the same way twice, say what failed.";
         for tools in tool_lists() {
             for held in [false, true] {
                 let text = environment_guidance_with(&tools, true, held, FACTS);
