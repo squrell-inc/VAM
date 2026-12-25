@@ -219,7 +219,7 @@ Still open: the paid run with real models (answers 5 and 6).
 with nobody there, and that this is judgement and not a lock.
 Proves: Unproven: text, read in review
 Contract: `docs/` pages on the agent runtime, tools, permissions and memory, and the benchmark page
-Status: pending
+Status: met
 
 ## Scenarios (new)
 

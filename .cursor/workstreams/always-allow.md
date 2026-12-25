@@ -940,7 +940,7 @@ Paths are under `crates/vam-orchestrator/src/` unless they say otherwise.
   Tests: `facts_are_built_at_start_and_every_resume`, `a_callers_own_facts_are_dropped`, `a_question_with_nobody_there_still_opens`
   (`outbox/tests.rs`, beside :848); `no_agent_tool_saves_or_resets_a_choice` (`api/decide/press_tests.rs:1435`) stays (R515).
 
-- [ ] **AA-5.6 Docs and close** (R517). `docs/src/content/docs/`: `runtime/agent.md` (Instructions), `runtime/tools.md` (`ask_user`), `security/permissions.md`, `hosted/memory.md`,
+- [x] **AA-5.6 Docs and close** (R517). `docs/src/content/docs/`: `runtime/agent.md` (Instructions), `runtime/tools.md` (`ask_user`), `security/permissions.md`, `hosted/memory.md`,
   `runtime/benchmark-results.md` (0.8.0, next to :59); a row in `e2e/docs-features.yaml` near :473; spec statuses.
   Accept: each page says what the agent is told, when it asks, what happens with nobody there, and "judgement, not a lock".
 
