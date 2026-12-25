@@ -7,8 +7,8 @@
 //! is how a save whose own note was lost to a kill is known again (DS-R225).
 
 use vam_storage::app_data_state::{
-    read_session_data, saved_folder, write_held_data, HeldData, HeldSet, LastSave, Saving,
-    SessionData,
+    app_data_path, read_session_data, saved_folder, write_held_data, HeldData, HeldSet, LastSave,
+    Saving, SessionData,
 };
 use vam_storage::{
     Cause, DataFrom, DataLimits, DataUsage, HistoryFile, SaveOutcome, SaveRules, VersionFacts,
@@ -247,7 +247,11 @@ impl DataSession<'_> {
             SessionData::Held(held) => held,
             SessionData::Old(_) => return Ok(saves),
         };
-        saves.not_saved = self.not_held(&held)?;
+        // Every start writes the note. A tree without one is made for the conversation of a parked
+        // run's end, and never had an app's files.
+        if app_data_path(self.wm.layout(), self.session_id).exists() {
+            saves.not_saved = self.not_held(&held)?;
+        }
         for set in held.sets {
             if set.version.is_none() || saves.not_saved.iter().any(|(s, _)| s.id == set.id) {
                 continue;

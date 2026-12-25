@@ -495,7 +495,8 @@ impl<'a> Mover<'a> {
         Ok(())
     }
 
-    /// Writes the files a saved list has in `folder` under `to`, in place of what is there.
+    /// Writes the files a saved list has in `folder` under `to`, in place of what is there. The
+    /// folder appears whole or not at all: a save may read it after a crash (DS-R246).
     pub fn copy_folder(
         &self,
         space_id: &str,
@@ -504,15 +505,24 @@ impl<'a> Mover<'a> {
         to: &Path,
     ) -> Result<(), Reason> {
         let list = self.manifests.get_manifest(space_id, manifest)?;
-        make_dir(to)?;
         let target = to.join(saved_folder(folder));
-        match fs::remove_dir_all(&target) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
-            _ => {}
-        }
+        let work = to.with_extension("filling");
+        let missing_is_fine = |done: std::io::Result<()>| match done {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        };
+        missing_is_fine(fs::remove_dir_all(&work))?;
+        let (new, old) = (work.join("new"), work.join("old"));
+        make_dir(&new)?;
         for (rel, file) in folder_files(&list, folder) {
-            self.copy_file(file, &target.join(rel))?;
+            self.copy_file(file, &new.join(rel))?;
         }
+        if let Some(parent) = target.parent() {
+            make_dir(parent)?;
+        }
+        missing_is_fine(fs::rename(&target, &old))?;
+        fs::rename(&new, &target)?;
+        let _ = fs::remove_dir_all(&work);
         Ok(())
     }
 
