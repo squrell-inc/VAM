@@ -31,7 +31,7 @@ pub use review::{
     CARD_REPLY_BYTES, EVENT_DISCARDED, EVENT_EXPIRED, EVENT_RECORD, EVENT_REVIEW_READY,
     FAILED_LINE, MAX_LISTED_PATHS, REPLY_LABEL, REVIEW_SECS, REVIEW_STEP,
 };
-pub(crate) use review::{copies_of, erase_copies_in, gate_has_job, is_host_gate};
+pub(crate) use review::{copies_of, erase_copies_in, gate_has_job, is_host_gate, mark_copy_tree};
 
 /// The tool's name, in the guest, the host catalog and the permission target.
 pub const TOOL: &str = "background_start";
@@ -762,9 +762,9 @@ pub(crate) fn record(
         .read_head(&checked.main_space_id)
         .map_err(|_| unchecked("the Space's files"))?
         .unwrap_or_default();
-    let remove_copy = || crate::app_retention::remove_space_tree_in(layout, &copy_space_id);
+    let remove_copy = || crate::app_retention::remove_space_tree_in(store, layout, &copy_space_id);
     // The marker goes first: a crash after this leaves a tree the start-up sweep may remove.
-    if review::mark_copy_tree(layout, &copy_space_id).is_err() {
+    if mark_copy_tree(layout, &copy_space_id).is_err() {
         remove_copy();
         return Err(unchecked("the Space's files"));
     }

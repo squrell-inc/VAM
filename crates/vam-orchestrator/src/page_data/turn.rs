@@ -380,6 +380,40 @@ async fn blocking<T: Send + 'static>(
     })
 }
 
+/// [`Changes::hold`] for work that nobody waits for: `None` when anyone is in the workspace, an
+/// app's idle machine included.
+pub fn hold_if_free(
+    store: &Arc<SqliteWorkflowStore>,
+    layout: &Drive9Layout,
+    queues: &SpaceQueues,
+    space_id: &str,
+) -> Result<Option<Held>, OrchestratorError> {
+    let Some(moving) = store.space_moves.begin_move(space_id) else {
+        return Ok(None);
+    };
+    let Some(turn) = queues.try_idle_turn(space_id) else {
+        return Ok(None);
+    };
+    if store.live_session_on_workspace(space_id)?.is_some()
+        || in_use(store, layout, space_id)?.is_some()
+    {
+        return Ok(None);
+    }
+    let holder = CHANGE_LOCK_HOLDER;
+    crate::manager::reclaim_stale_workspace_lock_at(store, layout, space_id, holder);
+    if vam_storage::acquire_workspace_lock(layout, space_id, holder).is_err() {
+        return Ok(None);
+    }
+    Ok(Some(Held {
+        _lock: WriteLock {
+            layout: layout.clone(),
+            space_id: space_id.to_string(),
+        },
+        _moving: moving,
+        _turn: turn,
+    }))
+}
+
 /// Finishes every delete that was cut off, in the Spaces that are free now. A Space in use keeps
 /// its app's data out of use until the next try.
 pub fn finish_where_free(
@@ -393,25 +427,8 @@ pub fn finish_where_free(
     let marks = store.started_removals()?.into_iter();
     let spaces: BTreeSet<String> = marks.map(|mark| mark.space_id).collect();
     for space_id in spaces {
-        let Some(_moving) = store.space_moves.begin_move(&space_id) else {
+        let Some(_held) = hold_if_free(store, layout, queues, &space_id)? else {
             continue;
-        };
-        let Some(_turn) = queues.try_idle_turn(&space_id) else {
-            continue;
-        };
-        if store.live_session_on_workspace(&space_id)?.is_some()
-            || in_use(store, layout, &space_id)?.is_some()
-        {
-            continue;
-        }
-        let holder = CHANGE_LOCK_HOLDER;
-        crate::manager::reclaim_stale_workspace_lock_at(store, layout, &space_id, holder);
-        if vam_storage::acquire_workspace_lock(layout, &space_id, holder).is_err() {
-            continue;
-        }
-        let _lock = WriteLock {
-            layout: layout.clone(),
-            space_id: space_id.clone(),
         };
         super::finish_in_space(store, layout, &space_id);
     }

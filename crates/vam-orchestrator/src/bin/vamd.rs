@@ -1109,6 +1109,13 @@ async fn main() {
         drive9_layout(),
     ));
 
+    // Old copies of app data, old versions and what a delete left behind (DS-R405).
+    tokio::spawn(vam_orchestrator::cleanup::run(
+        store.clone(),
+        drive9_layout(),
+        vam_orchestrator::cleanup::Places::in_node(&config.spool_dir),
+    ));
+
     // Idle app sessions (AP-R26): its own short tick, touching only `origin = 'app'` sessions.
     let app_idle_secs = vam_orchestrator::app_idle::app_idle_secs();
     tracing::info!("app sessions end after {app_idle_secs}s without a call");

@@ -623,7 +623,7 @@ fn finish(
     })();
     match result {
         Ok(Some(events)) => {
-            crate::app_retention::remove_space_tree_in(layout, &job.copy_space_id);
+            crate::app_retention::remove_space_tree_in(store, layout, &job.copy_space_id);
             publish(store, events);
             crate::task_board::on_background_state(store, job, STATE_APPLIED);
             Outcome::Applied(files)

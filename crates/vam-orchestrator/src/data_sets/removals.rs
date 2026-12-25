@@ -141,6 +141,11 @@ impl SqliteWorkflowStore {
         self.removals("space_id = ?1", space_id)
     }
 
+    /// Every mark of an app's data.
+    pub(crate) fn all_marks(&self) -> Result<Vec<Removal>, OrchestratorError> {
+        self.removals("state <> ?1", "")
+    }
+
     /// Every delete that has begun and is not finished.
     pub fn started_removals(&self) -> Result<Vec<Removal>, OrchestratorError> {
         self.removals("state = ?1", "started")
@@ -205,6 +210,165 @@ impl SqliteWorkflowStore {
         let marked = self.marked_folders(space_id)?;
         folders.extend(marked.iter().map(|folder| saved_folder(folder)));
         Ok(folders)
+    }
+}
+
+/// What was done to a whole workspace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpaceRemovalKind {
+    /// Deleted, with all its apps.
+    Workspace,
+    /// Everything went except its apps with data.
+    Emptied,
+}
+
+impl SpaceRemovalKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            SpaceRemovalKind::Workspace => "workspace",
+            SpaceRemovalKind::Emptied => "emptied",
+        }
+    }
+}
+
+/// What a mark of a whole workspace remembers, because its rows may be gone (DS-R444).
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SpaceFacts {
+    /// The shared app it belongs to.
+    pub app_id: String,
+    pub agent_urn: String,
+    pub last_active_at: i64,
+    /// Background copies whose files go too.
+    pub copies: Vec<String>,
+    /// Pages of apps with data that are deleted already.
+    pub deleted_page_ids: Vec<String>,
+    /// Apps with data that stay.
+    pub apps_kept: usize,
+    /// Why the reaper did it. Empty for a person.
+    pub reason: String,
+    /// The new HEAD, once it is written.
+    pub new_head: Option<String>,
+}
+
+/// A mark of kind `workspace` or `emptied`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpaceMark {
+    pub id: i64,
+    pub space_id: String,
+    pub owner_user_id: String,
+    pub kind: SpaceRemovalKind,
+    pub done: bool,
+    pub asker: Asker,
+    pub failed_tries: i64,
+    /// UTC, milliseconds.
+    pub last_notice_at: Option<i64>,
+    pub facts: SpaceFacts,
+}
+
+impl SpaceMark {
+    pub fn is_workspace(&self) -> bool {
+        self.kind == SpaceRemovalKind::Workspace
+    }
+}
+
+const SPACE_COLUMNS: &str = "id, space_id, owner_user_id, kind, state, who, as_admin, \
+                             failed_tries, last_notice_at, facts";
+
+fn space_mark_row(r: &Row<'_>) -> rusqlite::Result<SpaceMark> {
+    let facts: Option<String> = r.get(9)?;
+    let facts = facts.map(|facts| serde_json::from_str(&facts)).transpose();
+    let not_json =
+        |e| rusqlite::Error::FromSqlConversionFailure(9, rusqlite::types::Type::Text, Box::new(e));
+    Ok(SpaceMark {
+        id: r.get(0)?,
+        space_id: r.get(1)?,
+        owner_user_id: r.get(2)?,
+        kind: match r.get::<_, String>(3)?.as_str() {
+            "workspace" => SpaceRemovalKind::Workspace,
+            _ => SpaceRemovalKind::Emptied,
+        },
+        done: r.get::<_, String>(4)? == "done",
+        asker: Asker {
+            user_id: r.get(5)?,
+            as_admin: r.get(6)?,
+        },
+        failed_tries: r.get(7)?,
+        last_notice_at: r.get(8)?,
+        facts: facts.map_err(not_json)?.unwrap_or_default(),
+    })
+}
+
+/// The marks of whole workspaces that `which` chooses, oldest first.
+pub(crate) fn space_marks_in(
+    conn: &Connection,
+    which: &str,
+    value: &str,
+) -> rusqlite::Result<Vec<SpaceMark>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {SPACE_COLUMNS} FROM data_removals
+         WHERE kind IN ('workspace', 'emptied') AND {which} ORDER BY id"
+    ))?;
+    let rows = stmt.query_map([value], space_mark_row)?;
+    rows.collect()
+}
+
+/// Writes a mark of a whole workspace as `started` and answers its id.
+pub(crate) fn begin_space_in(conn: &Connection, mark: &SpaceMark) -> rusqlite::Result<i64> {
+    conn.execute(
+        "INSERT INTO data_removals (space_id, owner_user_id, kind, state, who, as_admin,
+            created_at, facts)
+         VALUES (?1, ?2, ?3, 'started', ?4, ?5, ?6, ?7)",
+        params![
+            mark.space_id,
+            mark.owner_user_id,
+            mark.kind.as_str(),
+            mark.asker.user_id,
+            mark.asker.as_admin,
+            now_ms(),
+            facts_text(&mark.facts)
+        ],
+    )?;
+    Ok(conn.last_insert_rowid())
+}
+
+/// Replaces what a mark remembers.
+pub(crate) fn set_space_facts_in(
+    conn: &Connection,
+    id: i64,
+    facts: &SpaceFacts,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE data_removals SET facts = ?2 WHERE id = ?1",
+        params![id, facts_text(facts)],
+    )?;
+    Ok(())
+}
+
+fn facts_text(facts: &SpaceFacts) -> String {
+    serde_json::json!(facts).to_string()
+}
+
+impl SqliteWorkflowStore {
+    /// The marks of a whole workspace, oldest first.
+    pub fn space_marks_of(&self, space_id: &str) -> Result<Vec<SpaceMark>, OrchestratorError> {
+        let conn = self.pages_conn()?;
+        Ok(space_marks_in(&conn, "space_id = ?1", space_id)?)
+    }
+
+    /// Every emptying and deleting of a workspace that has begun and is not finished.
+    pub fn started_space_marks(&self) -> Result<Vec<SpaceMark>, OrchestratorError> {
+        let conn = self.pages_conn()?;
+        Ok(space_marks_in(&conn, "state = ?1", "started")?)
+    }
+
+    /// The emptying or deleting of this workspace that has begun and is not finished.
+    pub fn started_space_mark(
+        &self,
+        space_id: &str,
+    ) -> Result<Option<SpaceMark>, OrchestratorError> {
+        let marks = self.space_marks_of(space_id)?;
+        Ok(marks.into_iter().find(|mark| !mark.done))
     }
 }
 

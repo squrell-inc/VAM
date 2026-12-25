@@ -282,9 +282,9 @@ impl SqliteWorkflowStore {
             };
             if let Some(copies) = erased {
                 for copy in copies {
-                    remove_space_tree_in(layout, &copy);
+                    remove_space_tree_in(self, layout, &copy);
                 }
-                remove_space_tree_in(layout, &space_id);
+                remove_space_tree_in(self, layout, &space_id);
                 let payload = serde_json::json!({
                     "spaceId": space_id, "appId": app_id, "ownerUserId": owner,
                     "reason": reason,
@@ -390,20 +390,56 @@ pub(crate) fn erase_space_rows(
     Ok(())
 }
 
-/// Removes the workspace tree of an erased Space. Best effort: a failure is logged, because the
-/// rows are already gone and the next storage sweep collects what is left.
-pub fn remove_space_tree(space_id: &str) {
+/// Removes the workspace tree of an erased Space.
+pub fn remove_space_tree(store: &SqliteWorkflowStore, space_id: &str) {
     let layout = vam_storage::Drive9Layout::new(crate::api::drive9_root());
-    remove_space_tree_in(&layout, space_id);
+    remove_space_tree_in(store, &layout, space_id);
 }
 
-pub fn remove_space_tree_in(layout: &vam_storage::Drive9Layout, space_id: &str) {
-    if let Err(e) = vam_storage::remove_workspace_tree(layout, space_id) {
+/// Removes a workspace's files and disk images. Its pieces are noted first, so that the daily
+/// clean-up can remove those that nothing else uses (DS-R424). Best effort: a failure is logged,
+/// and the files stay.
+pub fn remove_space_tree_in(
+    store: &SqliteWorkflowStore,
+    layout: &vam_storage::Drive9Layout,
+    space_id: &str,
+) {
+    if let Err(e) = remove_tree(store, layout, space_id, None) {
         tracing::warn!(
             space_id,
             "workspace tree of an erased Space not removed: {e}"
         );
     }
+}
+
+/// [`remove_space_tree_in`] that tells what went wrong. `mark` is the row of `data_removals` that
+/// all pieces belong to.
+pub(crate) fn remove_tree(
+    store: &SqliteWorkflowStore,
+    layout: &vam_storage::Drive9Layout,
+    space_id: &str,
+    mark: Option<i64>,
+) -> Result<(), OrchestratorError> {
+    let failed = |e: vam_storage::Drive9Error| OrchestratorError::Core(e.to_string());
+    let dir = layout.manifests_dir(space_id);
+    let mut lists = Vec::new();
+    for name in vam_storage::names_in(&dir).map_err(failed)? {
+        let text = std::fs::read_to_string(dir.join(&name));
+        // A list that can't be read names nothing. What only it had stays in the shared store.
+        match text.map(|text| vam_storage::MerkleManifest::deserialize(&text)) {
+            Ok(Ok(list)) => lists.push(list),
+            _ => tracing::warn!(space_id, "a saved file list could not be noted"),
+        }
+    }
+    let marks: Vec<_> = mark
+        .map(crate::cleanup::pieces::MarkFiles::All)
+        .into_iter()
+        .collect();
+    if !lists.is_empty() {
+        let lists: Vec<&vam_storage::MerkleManifest> = lists.iter().collect();
+        crate::cleanup::note_lists(store, layout, &lists, &marks)?;
+    }
+    vam_storage::remove_workspace_tree(layout, space_id).map_err(failed)
 }
 
 #[cfg(test)]

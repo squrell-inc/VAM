@@ -60,8 +60,8 @@ pub use instruction_template::{
 };
 pub use log_quota::{LogQuota, LogUsage, QuotaScope};
 pub use manifest::{
-    DataCheckpointError, DataLimits, DataUsage, HeadLock, ManifestFile, ManifestManager,
-    MerkleManifest, SubtreeCompose,
+    at_or_under_any, DataCheckpointError, DataLimits, DataUsage, HeadLock, ManifestFile,
+    ManifestManager, MerkleManifest, SubtreeCompose,
 };
 pub use owner_prefix::{
     agent_workspace_key, apply_agent_workspace_id, apply_owner_prefix, guest_id_suffix,

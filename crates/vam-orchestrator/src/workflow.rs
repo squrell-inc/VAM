@@ -752,6 +752,7 @@ impl SqliteWorkflowStore {
             crate::pages::initialize_schema(&connection)?;
             crate::pins::initialize_schema(&connection)?;
             crate::data_sets::initialize_schema(&connection)?;
+            crate::cleanup::initialize_schema(&connection)?;
             crate::pin_stored_calls::initialize_schema(&connection)?;
             // After every schema: a failed fill logs and never stops a start.
             if let Err(e) = crate::apps::fill_personal_apps(&connection) {

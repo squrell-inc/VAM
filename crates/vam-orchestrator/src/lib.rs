@@ -34,6 +34,7 @@ pub mod catalog_resolve;
 pub mod catalog_suggest;
 pub mod catalog_tier;
 pub mod change_proposal;
+pub mod cleanup;
 pub mod connection_egress;
 pub mod connector_client;
 pub mod connector_discovery;
