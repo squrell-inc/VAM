@@ -763,6 +763,7 @@ impl ActionHost for LiveHost {
         resume: Option<Resume>,
     ) -> Result<Prepared<LiveCall>, String> {
         let store = &self.store;
+        let asked_at = crate::catalog::unix_timestamp();
         let agent = self.agent_of(row)?;
         let agent_urn = agent
             .resource_id
@@ -774,6 +775,13 @@ impl ActionHost for LiveHost {
             .call_turn(&row.space_id)
             .await
             .map_err(|_| "app_busy".to_string())?;
+        // Its values may come from data that was deleted while this waited (DS-R330).
+        if store
+            .data_deleted_since(&row.page_id, asked_at)
+            .map_err(|_| "storage_unavailable".to_string())?
+        {
+            return Err("data_deleted".to_string());
+        }
         let (session_id, run_id, expires_at) = match resume {
             Some(resume) => {
                 // The approval was raised in this session; its grant is on it. A session that

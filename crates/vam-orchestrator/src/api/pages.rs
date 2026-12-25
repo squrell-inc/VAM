@@ -29,7 +29,7 @@ use crate::api::paging::{self, PageQuery};
 use crate::api::{ensure_ready, json_http_response, AppState};
 use crate::data_sets::removals::{Asker, RemovalKind};
 use crate::error::OrchestratorError;
-use crate::page_data::{looking, Refusal};
+use crate::page_data::{looking, page_not_found, Refusal};
 use crate::page_publish::{self, DrawError};
 use crate::page_share::{self, Access, Caller};
 use crate::pages::{PageFilter, PageRow, VersionRow};
@@ -201,6 +201,20 @@ async fn get_page(
 ) -> Result<Response, ApiError> {
     ensure_ready(&state, false)?;
     state.pdp.authorize(&auth, "GetPage", SCOPE)?;
+    let data_version = match extra.get("dataVersion") {
+        None => None,
+        Some(raw) => match raw.trim().parse::<u64>().ok().filter(|n| *n >= 1) {
+            None => return Ok(bad_version("dataVersion")),
+            number => number,
+        },
+    };
+    // Only an owner looks at older data, and only an app has any (DS-R306, DS-R312).
+    if data_version.is_some() {
+        let own = state.store.get_page(auth.owner_user_id(), &id)?;
+        if own.is_none_or(|page| page.kind != "app") {
+            return Ok(reply_response(page_not_found()));
+        }
+    }
     let (page, viewer) = match reach(&state, &auth, &id)? {
         Access::Owner(page) => (page, false),
         Access::Viewer(page) => (page, true),
@@ -216,15 +230,6 @@ async fn get_page(
     // A page is drawn here from its stored sources, with the org theme and the clock.
     let theme = crate::app_call_page::node_theme(&state.store);
     let is_app = page.kind == "app";
-    let data_version = match extra.get("dataVersion") {
-        None => None,
-        Some(raw) => match raw.trim().parse::<u64>().ok().filter(|n| *n >= 1) {
-            Some(number) if is_app && !viewer => Some(number),
-            // Only an owner looks at older data, and only an app has any (DS-R306, DS-R312).
-            Some(_) => return Err(missing()),
-            None => return Ok(bad_version("dataVersion")),
-        },
-    };
     let mut looked = None;
     // A page of kind app is the owner's: a viewer gets the missing-page 404.
     if is_app && viewer {

@@ -23,11 +23,11 @@ when:
   - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: o2, body: {"action": "row", "input": {"n": "2"}}, fields: { status: ok, durable: true } }
 then:
   - identity-request: { as: org-member, credential: key, path: "/v1/pages/{{pg}}/data", status: 404, fields: { errorCode: page_not_found } }
-  - identity-request: { as: org-member, credential: key, path: "/v1/pages/{{pg}}?dataVersion=2", status: 404 }
+  - identity-request: { as: org-member, credential: key, path: "/v1/pages/{{pg}}?dataVersion=2", status: 404, fields: { errorCode: page_not_found } }
   - identity-request: { as: org-member, credential: key, method: post, path: "/v1/pages/{{pg}}/data/restore", status: 404, body: { version: 2 }, fields: { errorCode: page_not_found } }
   - identity-request: { as: org-member, credential: key, method: delete, path: "/v1/pages/{{pg}}/data", status: 404, fields: { errorCode: page_not_found } }
   - identity-request: { as: org-administrator, credential: key, path: "/v1/pages/{{pg}}/data", status: 404, fields: { errorCode: page_not_found } }
-  - identity-request: { as: org-administrator, credential: key, path: "/v1/pages/{{pg}}?dataVersion=2", status: 404 }
+  - identity-request: { as: org-administrator, credential: key, path: "/v1/pages/{{pg}}?dataVersion=2", status: 404, fields: { errorCode: page_not_found } }
   - identity-request: { as: org-administrator, credential: key, method: post, path: "/v1/pages/{{pg}}/data/restore", status: 404, body: { version: 2 }, fields: { errorCode: page_not_found } }
   - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}/data", status: 200, fields: { currentVersion: 3 } }
   - identity-request: { as: org-administrator, credential: key, method: delete, path: "/v1/pages/{{pg}}/data", status: 204 }

@@ -2586,6 +2586,24 @@ mod tests {
         let rows = told(&node);
         assert_eq!(rows.len(), 2);
         assert!(!rows[1].1.contains("buttons are off"));
+
+        // Found while the data moves in, and again by a press on another day: no session starts.
+        let node = Node::new();
+        let page = node.publish("bills", Some("data"));
+        std::fs::create_dir_all(node.layout.data_sets_dir()).unwrap();
+        node.damage(&page);
+        node.move_all();
+        let set = node.row(&page).unwrap();
+        assert_eq!(set.state, State::Unreadable);
+        assert_eq!(told(&node).len(), 1);
+        a_day_later(&node);
+        for _ in 0..2 {
+            let layout = node.wm.layout();
+            crate::data_sets::pressing::before_a_start(&node.store, layout, &page, Some(&set))
+                .unwrap()
+                .unwrap();
+        }
+        assert_eq!(told(&node).len(), 2);
     }
 
     #[test]
@@ -2634,9 +2652,10 @@ mod tests {
         node.store.tell_about_app_data(&page, State::NotSaved);
         node.start("sess-1", None);
         // From now on no notice can be written, changed or read.
-        let c = node.store.connection.lock().unwrap();
-        c.execute("DROP TABLE notifications", []).unwrap();
-        drop(c);
+        {
+            let c = node.store.connection.lock().unwrap();
+            c.execute("DROP TABLE notifications", []).unwrap();
+        }
         node.write("sess-1", "apps/bills/data/a", b"two");
         node.press("sess-1", None, &page, "call-1").await;
         let saved = CheckpointOutcome::Durable { version: 2 };
@@ -2924,7 +2943,7 @@ mod tests {
         assert!(Kind::ALL.contains(&Kind::RequestDeclined));
         assert_eq!(Kind::parse("request.replied"), Some(Kind::RequestReplied));
         assert_eq!(Kind::parse("request.declined"), Some(Kind::RequestDeclined));
-        assert_eq!(Kind::ALL.len(), 20);
+        assert_eq!(Kind::ALL.len(), 21);
         let ends = [
             (
                 End::Replied {

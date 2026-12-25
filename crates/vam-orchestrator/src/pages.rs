@@ -721,6 +721,20 @@ impl SqliteWorkflowStore {
         Ok(n > 0)
     }
 
+    /// Whether a version of a page other than `page_id` names `manifest_hash` too.
+    pub(crate) fn manifest_of_another_page(
+        &self,
+        manifest_hash: &str,
+        page_id: &str,
+    ) -> Result<bool, OrchestratorError> {
+        Ok(self.pages_conn()?.query_row(
+            "SELECT EXISTS (SELECT 1 FROM page_versions
+                WHERE manifest_hash = ?1 AND page_id <> ?2)",
+            params![manifest_hash, page_id],
+            |r| r.get(0),
+        )?)
+    }
+
     /// The versions one run published, oldest first, with their page ids (the receipt's page
     /// lines).
     pub fn page_versions_for_run(

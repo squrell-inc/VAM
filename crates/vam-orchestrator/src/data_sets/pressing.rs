@@ -48,9 +48,12 @@ pub fn before_a_start(
         .and_then(|mut history| history.newest());
     match read.map_err(Reason::from) {
         Ok(_) => Ok(None),
-        Err(reason) if reason.is_unreadable() => Ok(Some(PressBlock::Unavailable(
-            unreadable_word(Some(reason.as_str())),
-        ))),
+        Err(reason) if reason.is_unreadable() => {
+            store.tell_about_app_data(&set.id, set.state);
+            Ok(Some(PressBlock::Unavailable(unreadable_word(Some(
+                reason.as_str(),
+            )))))
+        }
         Err(reason) => Err(reason),
     }
 }

@@ -4,12 +4,12 @@ code: DS (DS3 uses DS-R300 to DS-R399)
 lane: feat/data-sets
 phase: DS3
 title: History and going back
-status: approved
+status: verified   # the firecracker scenario runs first in the release PR
 approved_by: the coordinator on 2026-12-24 20:18Z, with the recommended answers and all 15 items of "Beyond the design", under Roshan's delegation of 2026-12-24 19:31Z
 approved_at: 2026-12-24T20:18:30Z
 design: https://claude.ai/artifact/GaqZKrjPmamacFXwAtWtUy (sections 2 to 8, phase DS3); repo copy design/data-sets.md
 owner_page: https://claude.ai/artifact/PnLNS73qBqbePdpEFa92Dv
-tracker: this file until /build opens one
+tracker: .cursor/workstreams/data-sets.md
 repos:
   - VAM           # vam-storage, vam-orchestrator, vam-e2e, e2e/, docs/, sdk/typescript (generated types)
 new_routes:       # all three are in the approved design, section 4
@@ -130,235 +130,235 @@ old copies; they block nothing. DS4 adds kinds of its own, `workspace` and `empt
 **DS-R300** WHEN the owner asks for an app's data THE SYSTEM SHALL answer the state, sizes and versions in the shape above, newest first, 50 at a time, without starting a machine or reading a block.
 Proves: api::page_data::tests::the_list_has_every_field_of_the_contract; an-owner-lists-the-versions-of-an-apps-data
 Contract: GET /v1/pages/{id}/data, 200
-Status: pending
+Status: met
 
 **DS-R301** WHEN versions are added or thinned between two pages of the list THE SYSTEM SHALL neither repeat nor skip a version that is still kept, because the token names the last number shown.
 Proves: api::page_data::tests::paging_is_stable_while_versions_come_and_go
-Status: pending
+Status: met
 
 **DS-R302** WHEN a version came from a press THE SYSTEM SHALL name the button from the press's row, only if that press was made on this app, and call the cause `failed_press` when that press did not end `ok`; when the row is gone, or the press was another app's in the same workspace, it SHALL answer `press` with `action` null.
 Proves: api::page_data::tests::a_press_is_named_and_a_failed_one_is_labelled; api::page_data::tests::another_apps_button_is_never_named; an-owner-lists-the-versions-of-an-apps-data
 Contract: GET /v1/pages/{id}/data, 200
-Status: pending
+Status: met
 
 **DS-R303** WHEN a version has cause "new app" and a number above 1 THE SYSTEM SHALL call it `emptied`, and name who deleted the data.
 Proves: api::page_data::tests::an_emptied_version_is_not_called_a_new_app
 Contract: GET /v1/pages/{id}/data, 200
-Status: pending
+Status: met
 
 **DS-R304** WHEN the history can't be opened, or the row says `unreadable` because a save or read found damage, THE SYSTEM SHALL still answer 200 with state `unreadable`, its reason, and the versions if they can be listed, else none; it SHALL not answer `safe` for a file it can't open, whatever the row says.
 Proves: api::page_data::tests::a_damaged_history_lists_what_it_can; an-app-with-damaged-data-can-be-emptied
 Contract: GET /v1/pages/{id}/data, 200
-Status: pending
+Status: met
 
 **DS-R305** WHEN an app has a data folder but no row yet THE SYSTEM SHALL answer list, look and restore with 503 `app_data_unavailable` and reason `not_moved`, `move_failed` or `overlap`, never with an empty list.
 Proves: api::page_data::tests::an_app_that_is_not_moved_yet_is_not_shown_as_empty
 Contract: GET /v1/pages/{id}/data, 503; GET /v1/pages/{id}, 503; POST /v1/pages/{id}/data/restore, 503
-Status: pending
+Status: met
 
 **DS-R341** WHEN a request has a `version`, `dataVersion`, `pageSize` or `pageToken` that isn't valid THE SYSTEM SHALL answer 400 and change nothing, with sizes and tokens as on the other lists; and an app that never had data SHALL answer 404 `page_not_found` on all three routes.
 Proves: api::page_data::tests::bad_requests_and_apps_without_data_are_refused
 Contract: GET /v1/pages/{id}/data, 400 and 404; POST /v1/pages/{id}/data/restore, 400 and 404; DELETE /v1/pages/{id}/data, 404; GET /v1/pages/{id}, 400
-Status: pending
+Status: met
 
 ### Who may
 
 **DS-R306** WHEN someone other than the owner asks to list, look or go back, an org admin or a reader of a shared page included, THE SYSTEM SHALL answer the same 404 as for a page that doesn't exist.
 Proves: only-the-owner-sees-app-data-and-an-admin-can-delete-it
 Contract: GET /v1/pages/{id}/data, 404; GET /v1/pages/{id}, 404; POST /v1/pages/{id}/data/restore, 404
-Status: pending
+Status: met
 
 **DS-R307** WHEN data is deleted by someone who is neither the owner nor a holder of `users:admin` THE SYSTEM SHALL answer 404, and an admin SHALL get 204 and see nothing of the data, neither in the answer nor in an error.
 Proves: only-the-owner-sees-app-data-and-an-admin-can-delete-it
 Contract: DELETE /v1/pages/{id}/data, 204 and 404
-Status: pending
+Status: met
 
 **DS-R308** WHEN an App key calls any of the three routes THE SYSTEM SHALL refuse with 403 before the page is looked up, and no tool for agents SHALL reach them.
 Proves: api::auth::tests::app_keys_cannot_reach_app_data; host_tools::tests::no_tool_lists_restores_or_deletes_app_data
 Contract: GET /v1/pages/{id}/data, 403; POST /v1/pages/{id}/data/restore, 403; DELETE /v1/pages/{id}/data, 403
-Status: pending
+Status: met
 
 ### Look
 
 **DS-R309** WHEN the owner opens a page with `dataVersion` THE SYSTEM SHALL draw the app version asked for (`version`, else the current one) with the picture file of that data version, and add `data` to the answer, starting no machine and changing nothing: no version, no stored picture, no state.
 Proves: page_publish::tests::a_look_draws_the_old_picture_and_stores_nothing; an-owner-looks-at-older-app-data-and-nothing-changes
 Contract: GET /v1/pages/{id}, 200
-Status: pending
+Status: met
 
 **DS-R310** WHEN a machine is live, or a press's answer is kept, THE SYSTEM SHALL still draw a look only from the version asked for.
 Proves: page_publish::tests::a_look_never_shows_the_newest_answer
 Contract: GET /v1/pages/{id}, 200
-Status: pending
+Status: met
 
 **DS-R311** WHEN that version has no picture file, or one that isn't a JSON object within its limit, THE SYSTEM SHALL draw the empty state with `hasPicture` false, never another version's picture.
 Proves: page_publish::tests::a_version_without_a_picture_says_so
 Contract: GET /v1/pages/{id}, 200
-Status: pending
+Status: met
 
 **DS-R312** WHEN `dataVersion` names a version that isn't kept THE SYSTEM SHALL answer 404 `data_version_gone`; when that version is damaged, 503 `app_data_unavailable`, reason `unreadable`; when the page is not an app with data, 404 `page_not_found`.
 Proves: api::pages::tests::a_look_at_a_gone_or_damaged_version_is_refused
 Contract: GET /v1/pages/{id}, 404 and 503
-Status: pending
+Status: met
 
 ### Go back
 
 **DS-R313** WHEN the owner goes back to a kept version THE SYSTEM SHALL add one version with exactly that version's names, bytes and rights, cause "went back", who, and the current app version, store no block again, keep every other version, and answer the new number only when it is on disk.
 Proves: history_file::tests::going_back_adds_the_old_files_and_no_blocks (storage); an-owner-goes-back-to-older-app-data
 Contract: POST /v1/pages/{id}/data/restore, 200
-Status: pending
+Status: met
 
 **DS-R314** WHEN the data already equals the version asked for THE SYSTEM SHALL add nothing and answer 200 with `changed` false, so a repeated request does no harm.
 Proves: history_file::tests::going_back_to_the_same_data_adds_nothing (storage); api::page_data::tests::a_repeated_restore_answers_the_same_version
 Contract: POST /v1/pages/{id}/data/restore, 200
-Status: pending
+Status: met
 
 **DS-R315** WHEN any row or block of the version asked for, or of the newest one, is missing or wrong THE SYSTEM SHALL answer 503 `app_data_unavailable` and add nothing.
 Proves: history_file::tests::going_back_to_or_over_a_damaged_version_is_refused (storage)
 Contract: POST /v1/pages/{id}/data/restore, 503
-Status: pending
+Status: met
 
 **DS-R342** WHEN the version asked for isn't kept THE SYSTEM SHALL answer 404 `data_version_gone`, and when the disk refuses the new version 503 `app_data_not_saved`; in both cases, and in DS-R314 and R315, the versions, the picture and the stored answers SHALL be as before, except that a refused write may cost the stored answers and picture, which are drawn again from the history.
 Proves: page_data::tests::a_refused_restore_changes_no_data; page_data::tests::a_full_disk_leaves_the_newest_version
 Contract: POST /v1/pages/{id}/data/restore, 404 and 503
-Status: pending
+Status: met
 
 **DS-R316** WHEN the app's machine is idle but still running THE SYSTEM SHALL first end it as DS-R230 does, so its unsaved changes become a version of their own; if those can't be saved it SHALL answer 503 `app_data_not_saved` and not go back, and the next request, with the machine gone, SHALL go back over the last saved version.
 Proves: page_data::tests::unsaved_changes_become_a_version_before_going_back; page_data::tests::a_failed_last_save_stops_the_first_try_only
 Contract: POST /v1/pages/{id}/data/restore, 503
-Status: pending
+Status: met
 
 **DS-R317** WHEN going back has worked THE SYSTEM SHALL show and use only that data from then on: the next page open, press and agent run get it, a sleeping machine with other data isn't woken (DS-R240), and the picture and the answers of earlier presses are gone, also when the version has no picture.
 Proves: page_data::tests::nothing_shows_data_from_before_going_back; an-owner-goes-back-to-older-app-data; going-back-does-not-wake-an-older-machine (firecracker)
 Contract: POST /v1/pages/{id}/data/restore, 200
-Status: pending
+Status: met
 
 **DS-R318** WHEN a press is sent again with the key of a press whose stored answer was cleared THE SYSTEM SHALL answer 409 `idempotency_conflict`, as for an expired answer today, and not run it again.
 Proves: app_call::tests::a_cleared_answer_is_never_run_again
 Contract: POST /v1/pages/{pageId}/calls, 409 (as today)
-Status: pending
+Status: met
 
 ### In use, busy, cut off
 
 **DS-R344** WHEN going back or a delete is refused with `app_in_use` THE SYSTEM SHALL say in `message`, in plain words, that an agent is working in this workspace, or that its run is paused, and what to do: wait until it has finished, or stop that run, then try again. It SHALL add `runId` when the caller may see that run, and none for an admin who doesn't own it.
 Proves: page_data::tests::a_refusal_says_why_and_what_to_do (a running, a paused and a just-ending run; owner and admin); going-back-is-refused-while-an-agent-works; deleting-an-app-deletes-its-data
 Contract: POST /v1/pages/{id}/data/restore, 409; DELETE /v1/pages/{id}/data, 409; DELETE /v1/pages/{id}, 409
-Status: pending
+Status: met
 
 **DS-R319** WHEN a run in the workspace is queued, starting, running, paused or waiting to be resumed, holds a reservation, or has ended but its machine or files are not settled yet, THE SYSTEM SHALL refuse going back and both deletes with 409 `app_in_use`, and change nothing; a run that is just ending SHALL get 15 seconds first, as for a press (`settled_live_session`). A machine that sleeps between runs, and a background agent on its own copy, SHALL not count.
 Proves: page_data::tests::every_kind_of_live_run_refuses (one case per state, with `space_blocked_in`, `holding_run_on` and an unsettled end); going-back-is-refused-while-an-agent-works
 Contract: POST /v1/pages/{id}/data/restore, 409; DELETE /v1/pages/{id}/data, 409; DELETE /v1/pages/{id}, 409
-Status: pending
+Status: met
 
 **DS-R320** WHEN a press runs THE SYSTEM SHALL let it finish first, and answer 409 `app_busy` by the rules of the press line (`app_queue.rs`: 15 seconds once next in line, at once when four wait); a press that comes meanwhile SHALL wait in the same line, a run that starts SHALL wait as it does for a press today, and both SHALL get the new data.
 Proves: page_data::tests::a_press_and_a_restore_go_one_after_the_other; page_data::tests::a_run_that_starts_meanwhile_gets_the_new_data
 Contract: POST /v1/pages/{id}/data/restore, 409; DELETE /v1/pages/{id}/data, 409
-Status: pending
+Status: met
 
 **DS-R321** WHEN the caller hangs up THE SYSTEM SHALL finish what has begun; the write lock of a restore or delete that still runs SHALL not be taken by a start (`reclaim_stale_workspace_lock`), and one left by a crash SHALL be cleared, both as DS-R260 does for the daily job.
 Proves: page_data::tests::a_caller_that_hangs_up_leaves_a_whole_result; page_data::tests::a_start_never_takes_the_lock_of_a_running_restore
-Status: pending
+Status: met
 
 **DS-R322** WHEN VAM is killed at any moment of going back THE SYSTEM SHALL, at the next start, have the data either as before or gone back, with every version of before still kept.
 Proves: a_killed_restore_or_delete_is_whole (tests/data_change_kill.rs)
 Unproven: a real power cut. The order and the calls that force to disk are checked, not the disk.
-Status: pending
+Status: met
 
 ### Delete the data
 
 **DS-R323** WHEN data is deleted THE SYSTEM SHALL take out every version and add one empty version with the next number, cause "new app" and who deleted it, in one commit of the history file, so that no bytes or file names of the app's data stay in the file or its journal and no machine from before can match the new number.
 Proves: history_file::tests::emptying_leaves_no_byte_and_the_next_number (storage); deleted-app-data-is-gone-and-the-app-starts-empty
 Contract: DELETE /v1/pages/{id}/data, 204
-Status: pending
+Status: met
 
 **DS-R324** WHEN the history is damaged, missing or of a newer format, or that commit fails as damaged or for want of disk space, THE SYSTEM SHALL delete all the same: build a new small history with one empty version, remove the old journal, and put the new file in the old one's place in one step. Its number SHALL be one above the highest that can still be read, and at least 2; no session or sleeping machine that held an older one is left by then (DS-R319, step 3).
 Proves: history_file::tests::a_damaged_history_is_replaced_in_one_step (storage; an unreadable file, and one with a flipped byte in a block); page_data::tests::a_full_disk_does_not_stop_a_delete; an-app-with-damaged-data-can-be-emptied
 Contract: DELETE /v1/pages/{id}/data, 204 and 503
-Status: pending
+Status: met
 
 **DS-R325** WHEN the data of an app without a row is deleted (not moved yet, or its move failed) THE SYSTEM SHALL make its row and a history with one empty version, number 2, without copying the old data, and take the folder out of HEAD, forced to disk in the order of DS-R208.
 Proves: page_data::tests::deleting_unmoved_data_never_copies_it_first
 Contract: DELETE /v1/pages/{id}/data, 204
-Status: pending
+Status: met
 
 **DS-R343** WHEN two apps' data folders overlap (DS-R204) THE SYSTEM SHALL refuse to delete the data of either with 503 `app_data_unavailable`, reason `overlap`, because the older app's history also holds files of the newer one, until one of them is published with another folder or deleted.
 Proves: page_data::tests::overlapping_apps_never_lose_each_others_files
 Contract: DELETE /v1/pages/{id}/data, 503
-Status: pending
+Status: met
 
 **DS-R326** WHEN data is deleted THE SYSTEM SHALL also remove, before it answers, this app's `data-sets/<id>.aside-*` files and unfinished work, its picture, its stored answers and the kept error text of its presses, and the workspace's sleeping machines, so that none of them can be read or woken again. Changes the app's machine had not saved go too: a last save that fails SHALL not stop a delete.
 Proves: page_data::tests::a_delete_reaches_every_place_this_phase_owns; page_data::tests::a_failed_last_save_does_not_stop_a_delete; deleted-app-data-is-gone-and-the-app-starts-empty
 Contract: DELETE /v1/pages/{id}/data, 204
-Status: pending
+Status: met
 
 **DS-R327** WHEN the picture and answers are removed THE SYSTEM SHALL overwrite their bytes in VAM's database and empty its log file before it answers. The one exception: if another reader holds the log, it SHALL answer, and empty the log at the next sweep; until then nothing in VAM can read those bytes.
 Proves: page_data::tests::no_byte_of_deleted_data_is_in_vams_database (searches the database, its log and `data-sets/` for marks put in the data, a file name, the picture, an answer and an error text)
 Unproven: bytes that VAM's database freed before this release. They go when SQLite uses the space again.
-Status: pending
+Status: met
 
 **DS-R328** WHEN data was deleted THE SYSTEM SHALL keep the app, its page, versions, pins and readers, and let the next press start with an empty data folder and state `safe`.
 Proves: deleted-app-data-is-gone-and-the-app-starts-empty
 Contract: DELETE /v1/pages/{id}/data, 204
-Status: pending
+Status: met
 
 **DS-R329** WHEN data is deleted again THE SYSTEM SHALL answer 204 and add no version only if the history holds nothing but one empty version; if the newest version is empty and older ones aren't, it SHALL delete as in DS-R323.
 Proves: page_data::tests::deleting_twice_is_fine; page_data::tests::an_empty_newest_version_does_not_save_the_older_ones
 Contract: DELETE /v1/pages/{id}/data, 204
-Status: pending
+Status: met
 
 **DS-R330** WHEN data is deleted while an outside action of the app waits for a person's confirm or approval THE SYSTEM SHALL cancel that action and forget its values, so a later yes sends nothing; going back SHALL leave it, because the person sees its exact text before saying yes.
 Proves: page_data::tests::a_waiting_outside_action_is_cancelled_by_a_delete
 Contract: DELETE /v1/pages/{id}/data, 204
-Status: pending
+Status: met
 
 **DS-R340** WHEN VAM finds a mark in state `started` at its start THE SYSTEM SHALL finish that delete from step 5 before the workspace starts a machine, and until it is done refuse the app's presses, list, look and going back with 503 `app_data_unavailable`, reason `deleting`; if finishing fails it SHALL raise the mark's number of failed tries and try again at least once an hour (as DS-R445) and at the next request to delete. After three, DS4 tells the owner and the admins (DS-R445); this phase sends nothing itself. When a delete fails without a crash and nothing was emptied, it SHALL take the mark back and answer 503.
 Proves: a_killed_restore_or_delete_is_whole (tests/data_change_kill.rs); page_data::tests::a_cut_off_delete_never_touches_newer_data; page_data::tests::a_failed_delete_takes_its_mark_back; page_data::tests::each_failed_finish_is_counted
 Contract: POST /v1/pages/{pageId}/calls, 503; GET /v1/pages/{id}/data, 503
-Status: pending
+Status: met
 
 ### Delete the app
 
 **DS-R331** WHEN the owner deletes an app that has a row, or a data folder in HEAD, THE SYSTEM SHALL empty its data first (DS-R323 to R327) and then remove page, register row and history file, and answer 204 only when all of it is done. The work SHALL be one function that takes a page id and who asked and can run twice, so DS4 can call it without the route, also when the caller already holds the workspace's turn and write lock and has checked that it isn't in use: then the function SHALL use those and take and release none itself.
 Proves: page_data::tests::an_app_goes_after_its_data; page_data::tests::an_app_is_deleted_under_the_callers_locks; page_data::tests::the_mark_names_older_folders; page_data::tests::deleting_an_app_twice_is_fine; deleting-an-app-deletes-its-data
 Contract: DELETE /v1/pages/{id}, 204
-Status: pending
+Status: met
 
 **DS-R332** WHEN such an app is deleted while its workspace is in use or busy THE SYSTEM SHALL refuse with 409 `app_in_use` or `app_busy` and delete nothing, because the running machine would put the data back when it ends.
 Proves: deleting-an-app-deletes-its-data
 Contract: DELETE /v1/pages/{id}, 409
-Status: pending
+Status: met
 
 **DS-R333** WHEN a page without app data is deleted THE SYSTEM SHALL do exactly what it does today, also while an agent works. Of two overlapping apps (DS-R204) the newer one SHALL go like that too, and its files stay where they are; the older one SHALL be refused as in DS-R343 while the newer one exists.
 Proves: page_data::tests::a_page_without_data_is_deleted_as_before; deleting-a-page-removes-its-versions
 Contract: DELETE /v1/pages/{id}, 204 and 503
-Status: pending
+Status: met
 
 **DS-R334** WHEN an app was deleted THE SYSTEM SHALL keep its data folder out of HEAD and turn manifests wherever DS-R235 and R251 do so by the register, now by the mark's data folder too (never by its `older_folders`), also in a review or apply of a background copy made before; the mark counts until DS4 removes it or an app is published with that folder again, and that app SHALL start only from files written after the delete.
 Proves: page_data::tests::no_head_writer_brings_back_a_deleted_apps_data (one case per writer); background::tests::apply_never_brings_back_a_deleted_apps_data; deleting-an-app-deletes-its-data
-Status: pending
+Status: met
 
 ### The notice
 
 **DS-R335** WHEN a save fails and the state becomes or stays `not_saved` THE SYSTEM SHALL write one notice `app_data.not_saved`, severity `warn`, to the app's owner, unless that app had one in the last 24 hours, whether or not it was read or cleared.
 Proves: notifications::tests::one_not_saved_notice_per_app_and_day; a-failed-save-tells-the-owner-once
-Status: pending
+Status: met
 
 **DS-R336** WHEN an app's history is found unreadable THE SYSTEM SHALL use the same notice and the same limit, with a text that says its buttons are off and that an admin should look at the node.
 Proves: notifications::tests::unreadable_data_uses_the_same_notice
-Status: pending
+Status: met
 
 **DS-R337** WHEN the state becomes `safe`, or the data or app is deleted, THE SYSTEM SHALL resolve the open notice, with reason `saved` or `deleted`.
 Proves: notifications::tests::a_good_save_clears_the_notice; a-failed-save-tells-the-owner-once
-Status: pending
+Status: met
 
 **DS-R338** WHEN the notice is written THE SYSTEM SHALL use VAM's own words, the agent's name and the page id (`action.target` `{kind: "page", id}`), never the app's title, a file name or a byte of its data; a notice that can't be written SHALL not fail the save or the press.
 Proves: notifications::tests::the_notice_holds_no_app_text; notifications::tests::a_failed_notice_never_fails_a_press
-Status: pending
+Status: met
 
 ### The record
 
 **DS-R339** WHEN data was restored or deleted THE SYSTEM SHALL write `app_data.restored` or `app_data.deleted` to the audit log with page id, workspace id, folder, who, whether as admin, the version numbers, and whether the app went too, and no app data; a failed audit write is logged and doesn't undo the step.
 Proves: page_data::tests::restore_and_delete_are_in_the_audit_log
-Status: pending
+Status: met
 
 ## Added to the history library (`history_file.rs`)
 
@@ -393,6 +393,16 @@ and a `wal_checkpoint(TRUNCATE)`. So `workflow.rs:480` gets that setting and DS-
 - DS1's kill test also kills "go back" and "empty", 50 times each.
 - **Measure `secure_delete`:** time a normal write (a new run event, a press row, an updated picture) with the setting off and on, on a database file of
   realistic size, 1,000 writes each, median and slowest 1%. Report the numbers in the wave PR and here. If a normal write gets more than 10% slower, tell the coordinator before the wave merges.
+  **Measured 2026-12-25** (release build, SQLite as bundled, a 234 MB database, 3,000 writes of each kind, off and on in turns, four runs):
+
+  | Write | Median off | Median on | Slowest 1% off | Slowest 1% on |
+  |---|---|---|---|---|
+  | A new run event | 11 to 13 µs | 11 to 12 µs (no difference) | 55 to 190 µs | 107 to 202 µs |
+  | A press: row and answer | 25 to 28 µs | 25 to 27 µs (no difference) | 4.7 to 5.3 ms | 0.2 to 0.8 ms |
+  | An updated picture | 13 to 14 µs | 14 to 15 µs (6 to 7% slower) | 58 to 350 µs | 140 to 455 µs |
+
+  The slowest 1% is when SQLite empties its log, which hits another write in each run; all writes together took the same time within 3%.
+  With 60 apps and 6,000 presses in one database, no byte of a cleared picture or answer was left.
 - New module `page_data.rs` with the steps, and `api/page_data.rs` with the routes.
 - `docs/api/openapi.yaml` gets the three routes and the changed ones, and the SDK's generated types follow.
 
@@ -453,3 +463,9 @@ Docs in the same phase: `orchestrator/notifications.md`, `orchestrator/api.md`, 
 | 2026-12-24 | The mark, DS-R331, DS-R334 | B (a field), rest A | the coordinator, 20:19Z, under Roshan's delegation | none | Asked by DS4: `older_folders` in the mark, one delete function that can run under the caller's locks, and DS4's own mark kinds are ignored here |
 | 2026-12-24 | DS-R344, measuring `secure_delete` | added with the approval | the coordinator, for Roshan | none | Plain words when a delete is refused; the cost of a normal write is measured in the build |
 | 2026-12-24 | DS-R332 | approved with the spec | chosen by the coordinator, for Roshan to confirm | none | Deleting an app with data is refused while an agent works there or its run is paused. Today it never is. |
+| 2026-12-25 | DS-R12, DS-R26 (DS1) | A | the build | the DS3 build | Found by the kill test: bytes stayed behind the end of a history file when a kill fell between SQLite's commit and the cut of the file. Emptying and thinning now cut that tail |
+| 2026-12-25 | DS-R334 | A | the build | the DS3 build | The mark of a finished delete of data alone doesn't block its folder: the app lives on, and its data set names the folder. The review of a background copy made before the delete still hides it |
+| 2026-12-25 | DS-R320, DS-R330 | A | the build | the DS3 build | A press or an outside action that waited while the delete ran is refused after it (404 `page_not_found`, and reason `data_deleted`) |
+| 2026-12-25 | DS-R339 | A | the build | the DS3 build | Known limit: a restore that is cut off right after its commit is not in the audit log. The version itself says who went back and when |
+| 2026-12-25 | Words | A | the build | the DS3 build | Cancelled outside actions carry the reason `data_deleted`; an upload into a deleted app's folder is refused with words that say so; `app_data_not_saved` can carry `storage_failed`; every route can answer 503 `storage_unavailable`, as elsewhere; while a delete is being finished the app opens without a picture |
+| 2026-12-25 | DS-R316 | A | the build | the DS3 build | Known limit: an approval that waits in an app session which a restore ended can't be sent afterwards |

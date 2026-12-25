@@ -3,7 +3,7 @@
 ```yaml
 status: active
 slug: data-sets
-current_phase: DS2
+current_phase: DS4
 design_docs:
   - design/data-sets.md
 ```
@@ -19,9 +19,10 @@ deleted is gone. Branch `feat/data-sets`; one release PR to `main` when DS1 to D
 |---|---|---|---|
 | DS1 | The history file | `spec/features/data-sets/1-history-file.md` | verified, on the lane (#524) |
 | DS2 | Data moves in | `spec/features/data-sets/2-data-moves-in.md` | verified, on the lane; its firecracker scenarios wait for the release PR |
-| DS3 | Routes and going back | `spec/features/data-sets/3-history-and-going-back.md` | spec approved, next: can start |
+| DS3 | Routes and going back | `spec/features/data-sets/3-history-and-going-back.md` | verified, on the lane; its firecracker scenario waits for the release PR |
 | DS4 | Clean-up | `spec/features/data-sets/4-cleanup.md` | spec approved, after DS3 |
-| DS5 | Squrell App | - | after DS3's routes |
+| DS5 | Squrell App: history in the app | `spec/features/data-sets/5-history-in-the-app.md` (Squrell-App) | on the App lane (#135), verified against a made-up node |
+| DS8 | Squrell App: the Copies card | `spec/features/data-sets/8-copies-card.md` (Squrell-App) | on the App lane (#137), verified against a made-up node |
 
 ## DS1 breakdown
 
@@ -44,7 +45,53 @@ from pending to active, and one step, `damage-app-data`. The other app data scen
 
 All three waves are one change on the lane: between them vamd would read app data from one place and save it to another.
 
+## DS3 breakdown
+
+**Scenario delta:** 9 process scenarios new and active, 1 firecracker scenario new and pending
+(`going-back-does-not-wake-an-older-machine`).
+
+| Wave | Items | Requirements |
+|---|---|---|
+| W1 | History library: go back, empty, replace, remove | DS-R313 to R315, R323 to R325 |
+| W2 | The steps, the mark, locks, what counts as in use, finishing a cut delete, the notice, the kill test | DS-R316 to R322, R326 to R340, R342 to R344 |
+| W3 | The three routes, the look, deleting an app, docs and scenarios | DS-R300 to R312, R341 |
+
+All three are one change on the lane: a delete without its finishing at start would leave half-deleted data.
+
+## Before release
+
+From DS3:
+
+- [ ] `going-back-does-not-wake-an-older-machine` must pass in the release PR's microVM job.
+- [ ] Check in the CI log that the two full-disk tests ran. Where user namespaces are refused they print `NOT CHECKED`.
+
+From DS5 (Squrell App):
+
+- [x] DS5 app data history, Squrell App only: PR #135 on feat/data-sets. Spec 5-history-in-the-app.md is `verified` against a made-up node, DS-R500 to R533 met. R533 gives `workspace.removal_stuck` (DS-R445) its words.
+- [ ] Before release, by hand on a node with DS3, on web and in the desktop app: press, not saved (over the limit), list, look, go back, press again, delete, a refusal while an agent works. Also Safari, Firefox and a phone.
+- [ ] When feat/data-sets and feat/agent-apps meet: small conflicts in PageView, AppErrorLine, usePageActions, pageApps and PinTile.
+- [ ] Older gap, not from DS5: the desktop's `page_apps_route` does not allow the start and confirm requests of outside actions, so those buttons likely fail in the desktop app.
+
+From DS8 (Squrell App):
+
+- [x] DS8 Copies card, Squrell App only: PR #137 on feat/data-sets (cb36ad6). Spec 8-copies-card.md is `verified` against a made-up node, DS-R800 to R819 met.
+- [ ] Before release, by hand on a node with DS6 and the test bucket, on web and in the desktop app: no key yet, first setup, wrong password, change settings, turn off and on, two operators at once, a stop and its notice. Also Safari, Firefox and a phone.
+- [ ] Release DS8 together with DS6, not after it: without DS8 the app opens a chat for the notice `copies.stopped`.
+- [ ] The card names `vam node restore`, which comes with DS7. Release DS6, DS7 and DS8 together.
+- [ ] Known limits: a browser's password manager may offer to save the storage password. On the desktop a 400, 413 or 429 at the very first read hides the section until the next read.
+
 ## Notes for later phases
+
+From DS3, for DS4:
+
+- The code is `page_data.rs`, `page_data/turn.rs`, `page_data/looking.rs` and `data_sets/removals.rs`.
+- A `done` mark of kind `app` keeps its folder out of HEAD and turn lists until it is removed. A `done` mark of kind `data`
+  doesn't: the app lives on and its data set names the folder. Reviews of background copies made before a delete hide the
+  folder of either kind, so remove a mark only when no job from before it is open.
+- `data_removals.facts` of kinds `data` and `app` holds `{"newestBefore": n}` for the audit record.
+- `Changes::hold` takes a workspace for a change: its turn, no agent at work, no idle app machine, its write lock.
+- Known limits: a restore that is cut off right after its commit is not in the audit log (the version itself says who and
+  when); an approval that waits in an app session ended by a restore can't be sent afterwards.
 
 From DS2, for DS3 and DS4:
 

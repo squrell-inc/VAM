@@ -334,6 +334,7 @@ impl<'a> Mover<'a> {
                 Err(reason) => (State::Unreadable, Some(reason)),
             };
             self.store.add_data_set(page, folder, state, reason)?;
+            self.tell_if_unreadable(page, state);
             (self.watch)(Step::Registered);
             if let Some((hash, head)) = head {
                 // The row is on disk, so the next start finishes a cut that fails.
@@ -456,7 +457,15 @@ impl<'a> Mover<'a> {
         // An upload looks at the register under the same lock (DS-R207).
         let _lock = self.manifests.lock_head(&page.space_id)?;
         self.store.add_data_set(page, folder, state, reason)?;
+        self.tell_if_unreadable(page, state);
         Ok(Some(ready))
+    }
+
+    /// Presses are refused from now on, before any session could say so (DS-R336).
+    fn tell_if_unreadable(&self, page: &AppPage, state: State) {
+        if state == State::Unreadable {
+            self.store.tell_about_app_data(&page.page_id, state);
+        }
     }
 
     /// [`Mover::ready_history`] for a publish from a machine's image or a turn's copy. A lone

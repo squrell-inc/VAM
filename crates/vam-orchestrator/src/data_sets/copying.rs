@@ -67,10 +67,12 @@ pub fn hidden_folders(
     store: &SqliteWorkflowStore,
     chunks: &ChunkStore,
     main_space_id: &str,
+    copied_at: i64,
     copy: &[ManifestFile],
 ) -> Result<Vec<String>, OrchestratorError> {
     let sets = store.data_sets_in_space(main_space_id)?;
     let mut folders = store.folders_outside_head(main_space_id)?;
+    folders.extend(store.folders_deleted_since(main_space_id, copied_at)?);
     for page in store.apps_in_space(main_space_id)? {
         if !sets.iter().any(|set| set.id == page.page_id) {
             continue;

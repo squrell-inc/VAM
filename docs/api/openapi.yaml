@@ -11952,7 +11952,7 @@ components:
           properties:
             errorCode:
               type: string
-              enum: [input_invalid, page_not_found, data_version_gone, app_in_use, app_busy, app_data_unavailable, app_data_not_saved]
+              enum: [input_invalid, page_not_found, data_version_gone, app_in_use, app_busy, app_data_unavailable, app_data_not_saved, storage_unavailable]
             field: { type: string, description: With `input_invalid`. }
             reason: { type: string, description: With `app_data_unavailable` and `app_data_not_saved`. }
             runId: { type: string, description: "With `app_in_use`, when a run holds the workspace." }
@@ -12049,7 +12049,7 @@ components:
         field: { type: string, description: With `input_invalid`; empty when the body itself is wrong. }
         appCode: { type: string, description: With `app_error`. }
         appMessage: { type: string, description: With `app_error`; at most 1000 characters. }
-        reason: { type: string, description: "With `app_data_unavailable`: `unreadable`, `newer_format`, `move_failed` or `overlap` (another app of the Space uses the same folder)." }
+        reason: { type: string, description: "With `app_data_unavailable`: `unreadable`, `newer_format`, `move_failed`, `overlap` (another app of the Space uses the same folder), `not_moved` or `deleting`." }
         stderrTail: { type: string, description: With `handler_exit` and `handler_bad_output`; the last 4 KiB of stderr. }
     PageAudience:
       type: object
