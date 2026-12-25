@@ -1,8 +1,8 @@
-# Proves: VI-R16, VI-R416
+# Proves: VI-R16, VI-R211, VI-R416
 id: voice-calls-are-in-the-usage-report
 title: Voice calls are in the usage report
 description: >
-  After two recordings and a live call of three seconds, usage by model shows the voice model with three calls, five seconds of sound and the cost by the minute, and the totals count the sound too.
+  After two recordings and a live call of three seconds, usage by model shows the voice model with three calls, five seconds of sound and the cost by the minute, and the totals count the sound too. A fix is there as well, priced by its tokens and without any sound.
 tags: [permissions]
 needs: process
 given:
@@ -16,9 +16,13 @@ when:
   - identity-request: { as: member, credential: key, method: post, path: /v1/voice/transcribe, status: 200, bodyFile: voice/one-second.wav, contentType: audio/wav }
   - identity-request: { as: admin, credential: key, method: put, path: /v1/node/voice, status: 200, body: { enabled: true, hearModel: mock-voice-counted, hearAs: live, recordModel: mock-voice-counted } }
   - voice-live: { as: member, seconds: 3, code: 1000, messages: [{ type: ready }, { type: done, seconds: 3 }] }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/models/mock-fix-counted, status: 200, body: { provider: mock, modelName: mock-fix-counted, inputModalities: [text], outputModalities: [text], prices: { inputMicro: 1000000, outputMicro: 2000000 }, unitPrices: [{ unit: audio_minute, micro: 6402 }], enabled: true } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/voice, status: 200, body: { enabled: true, hearModel: mock-voice-counted, hearAs: recording, fixModel: mock-fix-counted } }
+  - identity-request: { as: member, credential: key, method: post, path: /v1/voice/fix, status: 200, body: { text: Hello Seraphs }, fields: { outcome: same } }
 then:
   - identity-request: { as: operator, credential: key, method: get, path: "/v1/node/model-usage?by=model", status: 200, fields: { rows.modelId=mock-voice-counted.calls: "3", rows.modelId=mock-voice-counted.audioSeconds: "5", rows.modelId=mock-voice-counted.costMicro: "532", rows.modelId=mock-voice-counted.provider: mock, totals.audioSeconds: { matches: "^[1-9][0-9]*$" }, totals.calls: { matches: "^[1-9][0-9]*$" } } }
   - identity-request: { as: operator, credential: key, method: get, path: /v1/node/model-usage, status: 200, fields: { rows.provider=mock.audioSeconds: { matches: "^[1-9][0-9]*$" } } }
+  - identity-request: { as: operator, credential: key, method: get, path: "/v1/node/model-usage?by=model", status: 200, fields: { rows.modelId=mock-fix-counted.calls: "1", rows.modelId=mock-fix-counted.promptTokens: "200", rows.modelId=mock-fix-counted.completionTokens: "20", rows.modelId=mock-fix-counted.costMicro: "240", rows.modelId=mock-fix-counted.audioSeconds: { absent: true } } }
 guards:
   - vam:crates/vam-orchestrator/src/api/voice.rs
   - vam:crates/vam-orchestrator/src/voice_live.rs

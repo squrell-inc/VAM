@@ -1,4 +1,4 @@
-# Proves: VI-R8, VI-R405
+# Proves: VI-R8, VI-R212, VI-R405
 id: an-app-key-cannot-use-voice
 title: An App key cannot use voice
 description: >
@@ -19,6 +19,7 @@ then:
   - identity-request: { as: shared-app, credential: app-key, method: get, path: /v1/node/voice, status: 403, contains: App key }
   - identity-request: { as: shared-app, credential: app-key, method: put, path: /v1/node/voice, status: 403, body: { enabled: false, hearAs: recording }, contains: App key }
   - identity-request: { as: shared-app, credential: app-key, method: post, path: /v1/voice/transcribe, status: 403, bodyFile: voice/one-second.wav, contentType: audio/wav, contains: App key }
+  - identity-request: { as: shared-app, credential: app-key, method: post, path: /v1/voice/fix, status: 403, body: { text: Hello Seraphs }, contains: App key }
   - voice-live: { as: shared-app, credential: app-key, status: 403 }
   - identity-request: { as: member, credential: key, method: get, path: /v1/node/voice, status: 200, fields: { enabled: true } }
 guards:

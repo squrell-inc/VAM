@@ -1,7 +1,7 @@
-//! What voice cost: one row per call to a voice model, and the two limits per person that are
-//! counted from the rows (VI-R11, VI-R12, VI-R17). The sound and the words are never here.
+//! What voice cost: one row per recording and per fix, and the limits per person that are counted
+//! from the rows (VI-R11, VI-R12, VI-R17, VI-R202). The sound and the words are never here.
 
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 
 use vam_inference::voice::wav;
 
@@ -14,6 +14,9 @@ use crate::workflow::SqliteWorkflowStore;
 pub const RECORDINGS_PER_MINUTE: i64 = 10;
 /// Seconds of sound a person may send in one UTC day: 60 minutes.
 pub const SECONDS_PER_DAY: i64 = 3_600;
+/// Fixes a person may ask for in [`MINUTE_SECONDS`], and in one UTC day.
+pub const FIXES_PER_MINUTE: i64 = 10;
+pub const FIXES_PER_DAY: i64 = 300;
 const MINUTE_SECONDS: i64 = 60;
 const DAY_SECONDS: i64 = 86_400;
 
@@ -84,43 +87,69 @@ pub enum LiveLimit {
     Day(u64),
 }
 
+/// What [`SqliteWorkflowStore::begin_fix`] answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FixStart {
+    /// The fix is counted; its row.
+    Counted(i64),
+    MinuteLimit {
+        retry_after: u64,
+    },
+    DayLimit {
+        retry_after: u64,
+    },
+}
+
 /// The cost in micro-USD and whether the record priced the call: by the minute of sound, else by
 /// the tokens the provider reported, else not at all (VI-R17). Rounded down.
 pub fn cost_of(record: &ModelRow, seconds: i64, tokens: Option<(i64, i64)>) -> Option<i64> {
-    let whole = |n: i128| i64::try_from(n).unwrap_or(i64::MAX);
     if let Some(micro) = record.unit_price(UNIT_AUDIO_MINUTE) {
         return Some(whole(i128::from(seconds) * i128::from(micro) / 60));
     }
+    token_cost(record, tokens)
+}
+
+/// The cost by the tokens the provider reported; a fix is never priced by the minute (VI-R211).
+fn token_cost(record: &ModelRow, tokens: Option<(i64, i64)>) -> Option<i64> {
     let (input, output) = tokens?;
     if record.price_input_micro == 0 && record.price_output_micro == 0 {
         return None;
     }
-    Some(whole(
-        (i128::from(input) * i128::from(record.price_input_micro)
-            + i128::from(output) * i128::from(record.price_output_micro))
-            / 1_000_000,
-    ))
+    let cost = (i128::from(input) * i128::from(record.price_input_micro)
+        + i128::from(output) * i128::from(record.price_output_micro))
+        / 1_000_000;
+    Some(whole(cost))
+}
+
+/// `n`, or the largest `i64` when it does not fit.
+fn whole(n: i128) -> i64 {
+    i64::try_from(n).unwrap_or(i64::MAX)
+}
+
+/// Seconds until this person has room for one more call of `step` in the minute; `None` when there
+/// is room now.
+fn minute_wait(
+    connection: &Connection,
+    user_id: &str,
+    step: &str,
+    limit: i64,
+    now: i64,
+) -> Result<Option<u64>, OrchestratorError> {
+    // The last call that fills the window: when it leaves, there is room again.
+    let filling: Option<i64> = connection
+        .query_row(
+            "SELECT at FROM voice_use WHERE user_id = ?1 AND step = ?2 AND at > ?3
+             ORDER BY at DESC LIMIT 1 OFFSET ?4",
+            params![user_id, step, now - MINUTE_SECONDS, limit - 1],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(filling.map(|at| wait(at + MINUTE_SECONDS, now, MINUTE_SECONDS)))
 }
 
 fn wait(until: i64, now: i64, longest: i64) -> u64 {
     // At least a second, and never past the window when the clock was set back.
     (until - now).clamp(1, longest) as u64
-}
-
-/// Seconds until there is room for one more call in the minute; `None` when there is room now.
-fn minute_wait(connection: &Connection, user_id: &str, now: i64) -> rusqlite::Result<Option<u64>> {
-    // The tenth newest call of the window: when it leaves, there is room again.
-    let mut statement = connection.prepare(
-        "SELECT at FROM voice_use WHERE user_id = ?1 AND step = 'hear' AND at > ?2
-         ORDER BY at DESC LIMIT 1 OFFSET ?3",
-    )?;
-    let mut rows = statement.query(params![
-        user_id,
-        now - MINUTE_SECONDS,
-        RECORDINGS_PER_MINUTE - 1
-    ])?;
-    let tenth: Option<i64> = rows.next()?.map(|row| row.get(0)).transpose()?;
-    Ok(tenth.map(|at| wait(at + MINUTE_SECONDS, now, MINUTE_SECONDS)))
 }
 
 /// The seconds of the day that are used, without the rows `uncounted`, and the seconds until the
@@ -130,7 +159,7 @@ fn day_use(
     user_id: &str,
     now: i64,
     uncounted: [Option<i64>; 2],
-) -> rusqlite::Result<(i64, u64)> {
+) -> Result<(i64, u64), OrchestratorError> {
     let today = now - now.rem_euclid(DAY_SECONDS);
     let used = connection.query_row(
         "SELECT IFNULL(SUM(seconds), 0) FROM voice_use
@@ -147,7 +176,7 @@ fn insert_hearing(
     record: &ModelRow,
     seconds: i64,
     now: i64,
-) -> rusqlite::Result<i64> {
+) -> Result<i64, OrchestratorError> {
     connection.execute(
         "INSERT INTO voice_use (user_id, at, step, model_id, model, provider, seconds)
          VALUES (?1, ?2, 'hear', ?3, ?4, ?5, ?6)",
@@ -180,7 +209,8 @@ impl SqliteWorkflowStore {
             .connection
             .lock()
             .map_err(|_| OrchestratorError::StorageUnavailable)?;
-        if let Some(retry_after) = minute_wait(&connection, user_id, now)? {
+        let full = minute_wait(&connection, user_id, "hear", RECORDINGS_PER_MINUTE, now)?;
+        if let Some(retry_after) = full {
             return Ok(HearingStart::MinuteLimit { retry_after });
         }
         let (used, retry_after) = day_use(&connection, user_id, now, uncounted)?;
@@ -206,7 +236,8 @@ impl SqliteWorkflowStore {
             .connection
             .lock()
             .map_err(|_| OrchestratorError::StorageUnavailable)?;
-        if let Some(retry_after) = minute_wait(&connection, user_id, now)? {
+        let full = minute_wait(&connection, user_id, "hear", RECORDINGS_PER_MINUTE, now)?;
+        if let Some(retry_after) = full {
             return Ok(Err(LiveLimit::Minute(retry_after)));
         }
         let (used, retry_after) = day_use(&connection, user_id, now, [None; 2])?;
@@ -250,7 +281,61 @@ impl SqliteWorkflowStore {
         seconds: i64,
         tokens: Option<(i64, i64)>,
     ) -> Result<(), OrchestratorError> {
-        let cost = cost_of(record, seconds, tokens);
+        self.finish_call(row, record, cost_of(record, seconds, tokens), tokens)
+    }
+
+    /// Checks both limits of fixes and counts this one, in one step under the database lock, before
+    /// anything else is done for it (VI-R202). Recordings and fixes never count for each other.
+    pub fn begin_fix(
+        &self,
+        user_id: &str,
+        record: &ModelRow,
+        now: i64,
+    ) -> Result<FixStart, OrchestratorError> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        if let Some(retry_after) = minute_wait(&connection, user_id, "fix", FIXES_PER_MINUTE, now)?
+        {
+            return Ok(FixStart::MinuteLimit { retry_after });
+        }
+        let today = now - now.rem_euclid(DAY_SECONDS);
+        let used: i64 = connection.query_row(
+            "SELECT COUNT(*) FROM voice_use WHERE user_id = ?1 AND step = 'fix' AND at >= ?2",
+            params![user_id, today],
+            |row| row.get(0),
+        )?;
+        if used >= FIXES_PER_DAY {
+            return Ok(FixStart::DayLimit {
+                retry_after: wait(today + DAY_SECONDS, now, DAY_SECONDS),
+            });
+        }
+        connection.execute(
+            "INSERT INTO voice_use (user_id, at, step, model_id, model, provider)
+             VALUES (?1, ?2, 'fix', ?3, ?4, ?5)",
+            params![user_id, now, record.id, record.model_name, record.provider],
+        )?;
+        Ok(FixStart::Counted(connection.last_insert_rowid()))
+    }
+
+    /// Marks a fix as answered, with its tokens and what they cost.
+    pub fn finish_fix(
+        &self,
+        row: i64,
+        record: &ModelRow,
+        tokens: Option<(i64, i64)>,
+    ) -> Result<(), OrchestratorError> {
+        self.finish_call(row, record, token_cost(record, tokens), tokens)
+    }
+
+    fn finish_call(
+        &self,
+        row: i64,
+        record: &ModelRow,
+        cost: Option<i64>,
+        tokens: Option<(i64, i64)>,
+    ) -> Result<(), OrchestratorError> {
         let (input, output) = tokens.unwrap_or_default();
         let connection = self
             .connection
@@ -492,14 +577,15 @@ mod tests {
         store.end_live(row, &record, 12, None, true).unwrap();
         assert_eq!(begin(&store, "ada", 3_589, DAY + 100), refused(3_588));
         // A row that is left out of the day counts for the minute all the same.
-        let start = store.begin_hearing("ada", &record, 3_600, DAY + 100, [None, Some(row)]);
-        counted(start.unwrap());
-        for _ in 0..9 {
-            counted(begin(&store, "ada", 0, DAY + 100));
+        let again = |seconds| {
+            let start = store.begin_hearing("ada", &record, seconds, DAY + 50, [None, Some(row)]);
+            start.unwrap()
+        };
+        counted(again(3_600));
+        for _ in 0..8 {
+            counted(again(0));
         }
-        let start = store.begin_hearing("ada", &record, 0, DAY + 100, [None, Some(row)]);
-        let minute = HearingStart::MinuteLimit { retry_after: 60 };
-        assert_eq!(start.unwrap(), minute);
+        assert_eq!(again(0), HearingStart::MinuteLimit { retry_after: 10 });
     }
 
     #[test]
@@ -602,6 +688,99 @@ mod tests {
             rows,
             [("ears".into(), 7, 8, 1_280, 1), (String::new(), 7, 8, 0, 1)]
         );
+    }
+
+    fn fix(store: &SqliteWorkflowStore, user: &str, now: i64) -> FixStart {
+        store.begin_fix(user, &ears(None, 0, 0), now).unwrap()
+    }
+
+    #[test]
+    fn the_301st_fix_waits_for_midnight_utc() {
+        let store = store();
+        for i in 0..300 {
+            assert!(matches!(
+                fix(&store, "ada", DAY + i * 10),
+                FixStart::Counted(_)
+            ));
+        }
+        let now = DAY + 80_000;
+        assert_eq!(
+            fix(&store, "ada", now),
+            FixStart::DayLimit { retry_after: 6_400 }
+        );
+        assert!(matches!(fix(&store, "bob", now), FixStart::Counted(_)));
+        // Recordings are counted apart.
+        counted(begin(&store, "ada", 300, now));
+        assert!(matches!(
+            fix(&store, "ada", DAY + DAY_SECONDS),
+            FixStart::Counted(_)
+        ));
+    }
+
+    #[test]
+    fn fixes_and_recordings_do_not_share_a_minute() {
+        let store = store();
+        for _ in 0..10 {
+            assert!(matches!(fix(&store, "ada", DAY), FixStart::Counted(_)));
+        }
+        assert_eq!(
+            fix(&store, "ada", DAY + 20),
+            FixStart::MinuteLimit { retry_after: 40 }
+        );
+        for _ in 0..10 {
+            counted(begin(&store, "ada", 1, DAY + 20));
+        }
+        assert!(matches!(
+            begin(&store, "ada", 1, DAY + 20),
+            HearingStart::MinuteLimit { .. }
+        ));
+        assert!(matches!(fix(&store, "ada", DAY + 60), FixStart::Counted(_)));
+    }
+
+    #[test]
+    fn two_fixes_at_once_cannot_share_the_last_place() {
+        let store = Arc::new(store());
+        for _ in 0..9 {
+            fix(&store, "ada", DAY);
+        }
+        let gate = Arc::new(std::sync::Barrier::new(8));
+        let threads: Vec<_> = (0..8)
+            .map(|_| {
+                let (store, gate) = (store.clone(), gate.clone());
+                std::thread::spawn(move || {
+                    gate.wait();
+                    matches!(fix(&store, "ada", DAY), FixStart::Counted(_))
+                })
+            })
+            .collect();
+        let passed = threads.into_iter().map(|t| t.join().unwrap());
+        assert_eq!(passed.filter(|counted| *counted).count(), 1);
+    }
+
+    #[test]
+    fn a_fix_is_never_priced_by_the_minute() {
+        let store = store();
+        // A price per minute alone prices nothing; with token prices, those count.
+        for (record, tokens, cost) in [
+            (ears(Some(6_402), 0, 0), Some((1_000_000, 10)), 0),
+            (ears(Some(6_402), 3, 50_000), Some((1_500_000, 10)), 5),
+            (ears(None, 3, 50_000), None, 0),
+        ] {
+            let FixStart::Counted(row) = store.begin_fix("ada", &record, DAY).unwrap() else {
+                panic!("refused");
+            };
+            store.finish_fix(row, &record, tokens).unwrap();
+            let connection = store.connection.lock().unwrap();
+            let got: (String, i64, i64, i64, String) = connection
+                .query_row(
+                    "SELECT step, seconds, ok, cost_micro, model_id FROM voice_use WHERE id = ?1",
+                    [row],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                )
+                .unwrap();
+            let id = if cost > 0 { "ears" } else { "" };
+            assert_eq!(got, ("fix".into(), 0, 1, cost, id.into()));
+        }
     }
 
     #[test]

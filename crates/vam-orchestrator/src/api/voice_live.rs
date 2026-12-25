@@ -13,7 +13,7 @@ use axum::response::Response;
 use axum::Extension;
 
 use super::stream::{still_valid, RUN_READ_SCOPE};
-use super::voice::{day_is_used_up, key_for, voice_for};
+use super::voice::{day_is_used_up, provider_key, voice_for};
 use crate::api::auth::{extract_bearer, AuthContext};
 use crate::api::error::ApiError;
 use crate::api::{ensure_ready, AppState};
@@ -134,7 +134,7 @@ fn admit(state: &AppState, auth: &AuthContext) -> Result<Call, Refusal> {
     }
     // `problem` is never empty without a record.
     let record = voice.hears.record.ok_or_else(Refusal::unavailable)?;
-    let key = key_for(state, user, &record)
+    let key = provider_key(state, auth, &record)
         .map_err(unavailable)?
         .map_err(not_ready)?;
     let place = voice_live::take_place(&state.store, user).map_err(|none| match none {

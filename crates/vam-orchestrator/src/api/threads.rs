@@ -437,7 +437,8 @@ pub(crate) struct Loaded {
     /// Log records (empty for a legacy thread) and their integrity.
     pub(crate) records: Vec<Record>,
     integrity: Integrity,
-    turns: Vec<TurnRecord>,
+    /// The turns of a legacy thread (empty for one with a log).
+    pub(crate) turns: Vec<TurnRecord>,
 }
 
 fn load_from(

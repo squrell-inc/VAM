@@ -46,6 +46,7 @@ tonic = { version = "0.14", features = ["transport"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 http = "1"
 clap = { version = "4.5", features = ["derive"] }
+regex = "1.10"
 reqwest = { workspace = true, features = ["blocking", "json"] }
 url = "2.5.8"
 tower = "0.5"

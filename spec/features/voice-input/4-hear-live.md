@@ -118,7 +118,8 @@ Status: met
 
 **VI-R420** WHEN the day limit is checked for a recording while `hearAs` is `live` THE SYSTEM SHALL not count (a) the seconds
 an open live connection of the same person holds, and (b) the seconds of that person's last live connection when it ended
-without `done` in the last 10 minutes. (b) counts for one recording only, and is forgotten at a restart. All rows
+without `done` in the last 10 minutes. (b) counts for one recording only, and is forgotten at a restart. A `done` ends (b) only once the app has answered the
+close, so words that never reached it are forgiven too; a connection that sent no sound is not that last one. All rows
 stay, so the usage report shows everything. Without this rule a dropped live call could use up the day and block the
 recording of the same words. The minute limit has no exception, because it only makes the person wait.
 Proves: (Rust test: `voice_live_tests.rs` `a_dropped_live_call_never_blocks_its_recording`)
@@ -337,3 +338,4 @@ All `needs: process`, written first as `pending`. Voice records use provider `mo
 | 2026-12-24 | new_dependencies | B | the coordinator for Roshan, with this spec | - | Choice 7. The coordinator's pick, not Roshan's word: **Roshan confirms both before release** |
 | 2026-12-24 | VI-R408, VI-R410, VI-R413 | B | the coordinator for Roshan, with this spec | - | Choice 8. 10 s to connect, 10 s without sound, 15 s for the last words, 330 s in total |
 | 2026-12-24 | VI-R400, VI-R401; VI-R6, VI-R7 | B | the coordinator for Roshan, with this spec | - | `live` is taken and has its own provider line, as planned in VI1 |
+| 2026-12-25 | VI-R420 | A | found in the review of PR 536; the coordinator is told | 536 | When (b) ends, made exact: `done` must have reached the app, and a try without sound does not replace the lost call |
