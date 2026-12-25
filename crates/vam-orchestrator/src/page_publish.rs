@@ -4930,6 +4930,134 @@ mod tests {
         add_version(chat.node.wm.layout(), &page, &bad);
         assert_eq!(picture(), Ok(None));
     }
+
+    // ---- a look at older data (DS-R309 to R311) ----
+
+    use crate::page_data::looking::{look, Look};
+
+    fn looked(node: &Node, page: &str, number: u64) -> Look {
+        let row = page_row(node, page);
+        let version = node.store.get_page_version(page, row.current_version);
+        let hash = version.unwrap().unwrap().manifest_hash;
+        look(&node.store, node.wm.layout(), &row, &hash, number).unwrap()
+    }
+
+    fn drawn(node: &Node, page: &str, picture: &AppData) -> String {
+        let row = page_row(node, page);
+        let version = node.store.get_page_version(page, row.current_version);
+        let hash = version.unwrap().unwrap().manifest_hash;
+        let theme = vam_spec::blocks::Theme::default();
+        let layout = node.wm.layout();
+        read_app_rendered(layout, &row.space_id, &hash, &row.path, picture, &theme)
+            .unwrap()
+            .html
+    }
+
+    /// The counter app, with these picture files as its versions.
+    async fn counter(pictures: &[Option<&[u8]>]) -> (Chat, String) {
+        let mut chat = Chat::new();
+        chat.write_app("c", "data");
+        let page = chat.turn_and_publish("c").await;
+        for (n, picture) in pictures.iter().enumerate() {
+            let n = n.to_string();
+            let mut files = vec![("rows", n.as_bytes())];
+            files.extend(picture.map(|bytes| ("snapshot.json", bytes)));
+            add_version(chat.node.wm.layout(), &page, &data_files(&files));
+        }
+        (chat, page)
+    }
+
+    fn count_is(n: u32) -> Vec<u8> {
+        json!({ "count": n, "headline": format!("Count is {n}") })
+            .to_string()
+            .into_bytes()
+    }
+
+    #[tokio::test]
+    async fn a_look_draws_the_old_picture_and_stores_nothing() {
+        let (one, two) = (count_is(1), count_is(2));
+        let (chat, page) = counter(&[Some(&one), Some(&two)]).await;
+        let node = &chat.node;
+        let newest = node.versions(&page).into_iter().map(|v| v.0).max().unwrap();
+        let state = || {
+            let history = std::fs::read(node.history_path(&page)).unwrap();
+            (
+                page_row(node, &page),
+                node.row(&page),
+                node.versions(&page),
+                history,
+            )
+        };
+        let before = state();
+        let old = looked(node, &page, newest - 1);
+        assert_eq!(old.data["version"], json!(newest - 1));
+        assert_eq!(old.data["hasPicture"], json!(true));
+        assert!(drawn(node, &page, &old.picture).contains("Count is 1"));
+        let now = looked(node, &page, newest);
+        assert!(drawn(node, &page, &now.picture).contains("Count is 2"));
+        assert_eq!(state(), before);
+    }
+
+    #[tokio::test]
+    async fn a_look_never_shows_the_newest_answer() {
+        let (one, two) = (count_is(1), count_is(2));
+        let (chat, page) = counter(&[Some(&one), Some(&two)]).await;
+        let node = &chat.node;
+        // The chat's session is live, a press's answer and a picture are kept.
+        let conn = node.store.connection.lock().unwrap();
+        let answer = json!({ "httpStatus": 200, "body": { "status": "ok", "state":
+            { "count": 9, "headline": "Count is 9" } } })
+        .to_string();
+        conn.execute(
+            "INSERT INTO page_app_calls (call_id, page_id, version, space_id, user_id, action,
+                kind, status, input_sha256, input_bytes, response_json, created_at)
+             VALUES ('call_9', ?1, 1, ?2, 'u', 'add', 'app_call', 'ok', 'h', 2, ?3, ?4)",
+            rusqlite::params![page, SPACE, answer, crate::catalog::unix_timestamp()],
+        )
+        .unwrap();
+        let kept = String::from_utf8(count_is(8)).unwrap();
+        let sql = "UPDATE pages SET snapshot_manifest = ?2 WHERE page_id = ?1";
+        conn.execute(sql, [&page, &kept]).unwrap();
+        drop(conn);
+        assert_eq!(
+            node.store.newest_call_state(&page).unwrap().unwrap()["count"],
+            json!(9)
+        );
+        let newest = node.versions(&page).into_iter().map(|v| v.0).max().unwrap();
+        for (number, count) in [(newest - 1, 1), (newest, 2)] {
+            let html = drawn(node, &page, &looked(node, &page, number).picture);
+            assert!(html.contains(&format!("Count is {count}")), "{html}");
+            assert!(!html.contains("Count is 9") && !html.contains("Count is 8"));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_version_without_a_picture_says_so() {
+        let good = count_is(1);
+        let long = format!(
+            r#"{{"count":3,"headline":"{}"}}"#,
+            "x".repeat(crate::app_manifest::MAX_SNAPSHOT_BYTES)
+        );
+        let pictures: [Option<&[u8]>; 6] = [
+            Some(&good),
+            None,
+            Some(b"[1]"),
+            Some(b"not json"),
+            Some(long.as_bytes()),
+            Some(&good),
+        ];
+        let (chat, page) = counter(&pictures).await;
+        let node = &chat.node;
+        let newest = node.versions(&page).into_iter().map(|v| v.0).max().unwrap();
+        for number in newest - 4..newest {
+            let look = looked(node, &page, number);
+            assert_eq!(look.data["hasPicture"], json!(false), "version {number}");
+            assert_eq!(look.picture, AppData::Nothing);
+            assert!(!drawn(node, &page, &look.picture).contains("Count is"));
+        }
+        let look = looked(node, &page, newest);
+        assert_eq!(look.data["hasPicture"], json!(true));
+    }
 }
 
 #[cfg(test)]

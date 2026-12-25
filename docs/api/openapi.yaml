@@ -639,24 +639,30 @@ paths:
         inactive owner and a missing page all answer the same 404. The audience is read fresh
         on every call. A viewer's page read is counted once per reader per UTC day (assets are
         not), shown to the owner on `GET /v1/pages/{id}/audience`.
+
+        `?dataVersion=n`, owner only, draws an app with an older version of its data (see
+        `GET /v1/pages/{id}/data`) and adds `data`. Nothing is started, stored or changed.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
         - { name: version, in: query, required: false, schema: { type: integer, minimum: 1 } }
+        - { name: dataVersion, in: query, required: false, schema: { type: integer, minimum: 1 } }
       responses:
         "200":
           description: The page and the version.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/PageRead" }
-        "400": { description: "`version` is not a whole number from 1." }
+        "400": { description: "`version` is not a whole number from 1; or `input_invalid`: `dataVersion` is not." }
         "401": { description: Missing or invalid bearer token. }
         "403": { description: "Missing `runs:write`, or an App key." }
-        "404": { description: "No such page or version, the caller is outside its audience, or a viewer asked for a version other than the current one." }
+        "404": { description: "No such page or version, the caller is outside its audience, or a viewer asked for a version other than the current one. With `dataVersion` also `page_not_found` (not an app with data, or not the caller's) and `data_version_gone` (that version isn't kept), in `errorCode`." }
         "503":
           description: |
             The page cannot be opened now (`code` `Unavailable`, `message` "workflow storage is
             unavailable", `retryable` true). When the page itself is the cause, the owner's body
-            also has `reason`; a viewer's never does. A storage fault has no `reason`.
+            also has `reason`; a viewer's never does. A storage fault has no `reason`. With
+            `dataVersion`, `errorCode` `app_data_unavailable` and its `reason` say why the data
+            can't be read.
           content:
             application/json:
               schema:
@@ -674,7 +680,9 @@ paths:
                           or failed, a fixed text.
     delete:
       summary: Delete a page
-      description: Drops the page, all its versions and their manifest files. Scope `runs:write`.
+      description: |
+        Drops the page, all its versions and their manifest files. An app's data goes with it, for
+        good; that is refused while an agent works in the workspace. Scope `runs:write`.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
       responses:
@@ -682,6 +690,134 @@ paths:
         "401": { description: Missing or invalid bearer token. }
         "403": { description: "Missing `runs:write`, or an App key." }
         "404": { description: "No such page, or the caller does not own it." }
+        "409":
+          description: "Only for an app with data. `app_in_use`: an agent works in the workspace, or its run is paused, waits to be resumed or is just ending (`message` says which and what to do, `runId` names it); or `app_busy` (`retryable`, `Retry-After: 10`): a press or VAM's own daily job didn't finish in 15 seconds, four others already wait, or the app's machine couldn't be stopped."
+          headers:
+            Retry-After: { schema: { type: integer } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PageDataError" }
+        "503":
+          description: "`app_data_unavailable`, reason `overlap`: a newer app shares the folder; or `app_data_not_saved` with `reason`: the disk refused the write."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PageDataError" }
+
+  /v1/pages/{id}/data:
+    get:
+      summary: List the versions of an app's data
+      description: |
+        Owner only: whether the app's data is saved, its sizes, and its kept versions, newest
+        first, 50 at a time. No machine starts and no byte of the data is answered. A page that
+        isn't the caller's, an admin's included, reads as missing. Scope `runs:write`; an App key
+        is refused (403).
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: pageSize, in: query, required: false, schema: { type: integer } }
+        - { name: pageToken, in: query, required: false, schema: { type: string } }
+      responses:
+        "200":
+          description: The state and the versions.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PageData" }
+        "400": { description: "A bad pageSize or pageToken." }
+        "401": { description: Missing or invalid bearer token. }
+        "403": { description: "Missing `runs:write`, or an App key." }
+        "404":
+          description: "`page_not_found`: no such page, not the caller's, or no app with data."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PageDataError" }
+        "503":
+          description: "`app_data_unavailable` with `reason` `move_failed`, `overlap`, `not_moved` or `deleting`. Data that is only damaged is answered with 200 and `state` `unreadable`."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PageDataError" }
+    delete:
+      summary: Delete an app's data
+      description: |
+        The owner, or a caller with `users:admin`, deletes every version of the app's data, its
+        picture and the stored answers of its presses. The app stays and starts empty. It can't be
+        undone. Damaged data can be deleted too. Scope `runs:write`; an App key is refused (403).
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "204": { description: Deleted. }
+        "401": { description: Missing or invalid bearer token. }
+        "403": { description: "Missing `runs:write`, or an App key." }
+        "404":
+          description: "`page_not_found`: no such page, the caller is neither its owner nor `users:admin`, or no app with data."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PageDataError" }
+        "409":
+          description: "`app_in_use`: an agent works in the workspace, or its run is paused, waits to be resumed or is just ending (`message` says which and what to do, `runId` names it); or `app_busy` (`retryable`, `Retry-After: 10`): a press or VAM's own daily job didn't finish in 15 seconds, four others already wait, or the app's machine couldn't be stopped."
+          headers:
+            Retry-After: { schema: { type: integer } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PageDataError" }
+        "503":
+          description: "`app_data_unavailable`, reason `overlap`: two apps share the folder; or `app_data_not_saved` with `reason`: the disk refused the write."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PageDataError" }
+  /v1/pages/{id}/data/restore:
+    post:
+      summary: Go back to an older version of an app's data
+      description: |
+        Owner only. Adds the files of a kept version as the newest one, so nothing is lost and the
+        owner can go forward again. The picture and the stored answers of earlier presses go. An
+        idle app machine is ended first, with its data saved. Scope `runs:write`; an App key is
+        refused (403).
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version]
+              properties:
+                version: { type: integer, minimum: 1 }
+      responses:
+        "200":
+          description: The app uses that data now.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version, restoredFrom, changed]
+                properties:
+                  version: { type: integer, description: The newest version now. }
+                  restoredFrom: { type: integer }
+                  changed: { type: boolean, description: False when the data already equalled that version. }
+        "400":
+          description: "`input_invalid`: `version` is not a whole number from 1."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PageDataError" }
+        "401": { description: Missing or invalid bearer token. }
+        "403": { description: "Missing `runs:write`, or an App key." }
+        "404":
+          description: "`page_not_found`, or `data_version_gone`: that version isn't kept."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PageDataError" }
+        "409":
+          description: "`app_in_use`: an agent works in the workspace, or its run is paused, waits to be resumed or is just ending (`message` says which and what to do, `runId` names it); or `app_busy` (`retryable`, `Retry-After: 10`): a press or VAM's own daily job didn't finish in 15 seconds, four others already wait, or the app's machine couldn't be stopped."
+          headers:
+            Retry-After: { schema: { type: integer } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PageDataError" }
+        "503":
+          description: "`app_data_unavailable` with `reason`: the data can't be read; or `app_data_not_saved` with `reason`: the disk refused the write, or the machine's last changes couldn't be saved."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PageDataError" }
 
   /v1/pages/{id}/template:
     put:
@@ -906,7 +1042,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/AppCallError" }
         "409":
-          description: "`idempotency_conflict`: the key was used with another action or input, or its stored answer has expired."
+          description: "`idempotency_conflict`: the key was used with another action or input, or its stored answer has expired or was cleared, because the owner went back to older data or the data was deleted."
           content:
             application/json:
               schema: { $ref: "#/components/schemas/AppCallError" }
@@ -930,7 +1066,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/AppCallError" }
         "503":
-          description: "`node_full` (the node runs its 64 sessions) or `machine_unavailable` (the machine did not boot or cannot deny the handler the network), both with `Retry-After: 10`; or `app_data_unavailable` (with `reason`): the app's data can't be read or was not moved yet, the handler did not run and nothing was changed."
+          description: "`node_full` (the node runs its 64 sessions) or `machine_unavailable` (the machine did not boot or cannot deny the handler the network), both with `Retry-After: 10`; or `app_data_unavailable` (with `reason`): the app's data can't be read, was not moved yet or is being deleted (`deleting`), the handler did not run and nothing was changed."
           headers:
             Retry-After: { schema: { type: integer } }
           content:
@@ -11733,6 +11869,15 @@ components:
           nullable: true
           description: "Owner only: `<appUrl>/p/<pageId>` from the node's `appUrl`, null when none is set. Absent for a viewer."
         page: { $ref: "#/components/schemas/Page" }
+        data:
+          type: object
+          description: "Only with `dataVersion`: the version of the app's data that the page is drawn with."
+          required: [version, createdAt, cause, hasPicture]
+          properties:
+            version: { type: integer }
+            createdAt: { type: string, format: date-time }
+            cause: { type: string, enum: [press, failed_press, agent_edit, went_back, moved_in, new_app, emptied] }
+            hasPicture: { type: boolean, description: "False when that version holds no page picture: the page shows its empty state although there is data." }
         version:
           type: object
           required: [version, createdAt, html, clean, assets]
@@ -11758,6 +11903,59 @@ components:
                   contentType: { type: string }
                   bytes: { type: integer }
                   sha256: { type: string }
+    PageData:
+      type: object
+      required: [state, stateReason, stateSince, currentVersion, sizeBytes, historyBytes, versions, pagination]
+      properties:
+        state:
+          type: string
+          enum: [safe, not_saved, unreadable]
+          description: "`not_saved`: the last change was not saved, the versions are from before it. `unreadable`: the app's buttons are off."
+        stateReason:
+          type: string
+          nullable: true
+          description: "Null when `safe`. Else `over_bytes`, `over_entries`, `timeout`, `read_failed`, `disk_full`, `version_moved`, `folder_missing`, `damaged`, `newer_format` or `history_missing`. Treat an unknown one as no reason."
+        stateSince: { type: string, format: date-time }
+        currentVersion: { type: integer, nullable: true, description: "The newest version, the one the app uses. Null only when `unreadable`." }
+        sizeBytes: { type: integer, description: Size of the newest version's files. }
+        historyBytes: { type: integer, description: Size of the history file on disk. }
+        versions:
+          type: array
+          items: { $ref: "#/components/schemas/PageDataVersion" }
+        pagination:
+          type: object
+          properties:
+            nextPageToken: { type: string }
+    PageDataVersion:
+      type: object
+      required: [version, createdAt, cause, by, action, pageVersion, sizeBytes]
+      properties:
+        version: { type: integer }
+        createdAt: { type: string, format: date-time }
+        cause: { type: string, enum: [press, failed_press, agent_edit, went_back, moved_in, new_app, emptied] }
+        by:
+          type: object
+          required: [kind]
+          properties:
+            kind: { type: string, enum: [user, agent, vam] }
+            userId: { type: string, description: With `user`. }
+            displayName: { type: string, description: With `user`. }
+            runId: { type: string, description: With `agent`. }
+        action: { type: string, nullable: true, description: "The button's name in `page.json`, for a press of this app." }
+        pageVersion: { type: integer, nullable: true, description: The app version then in use. }
+        sizeBytes: { type: integer }
+    PageDataError:
+      allOf:
+        - $ref: "#/components/schemas/ApiError"
+        - type: object
+          required: [errorCode]
+          properties:
+            errorCode:
+              type: string
+              enum: [input_invalid, page_not_found, data_version_gone, app_in_use, app_busy, app_data_unavailable, app_data_not_saved]
+            field: { type: string, description: With `input_invalid`. }
+            reason: { type: string, description: With `app_data_unavailable` and `app_data_not_saved`. }
+            runId: { type: string, description: "With `app_in_use`, when a run holds the workspace." }
     AppCallRequest:
       type: object
       required: [action]

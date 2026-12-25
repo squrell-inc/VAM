@@ -1831,4 +1831,58 @@ mod tests {
             "it has no data folder"
         );
     }
+
+    /// DS-R318.
+    #[tokio::test]
+    async fn a_cleared_answer_is_never_run_again() {
+        let (node, page) = Node::with_bills(&[("a", b"one")]);
+        let (manager, _stopped) = SessionManager::new(
+            node.store.clone(),
+            Arc::new(vam_core::CidAllocator::default()),
+            Arc::new(|_, _| Box::new(vam_core::MockVmm::new())),
+        );
+        let job = CallJob {
+            store: node.store.clone(),
+            manager,
+            page: node.store.get_page_any_owner(&page).unwrap().unwrap(),
+            caller: "u".into(),
+            key: Some("key-1".into()),
+            action: "add".into(),
+            input: json!({}),
+        };
+        let Begun::New { call_id } = begin(&job).unwrap() else {
+            panic!("the first press");
+        };
+        let good = Finish {
+            status: status::OK,
+            error_code: None,
+            exit_code: Some(0),
+            stderr_tail: None,
+            session_id: Some(S),
+            cold_start: false,
+            release_key: false,
+        };
+        let answer = Reply::ok(json!({ "status": "ok", "state": { "count": 1 } }));
+        end(&node.store, &call_id, &good, &answer);
+        let again = || async {
+            let Begun::Existing(row) = begin(&job).unwrap() else {
+                panic!("the key is still taken");
+            };
+            replay(&job, *row)
+                .await
+                .expect("an answer, not a new start")
+        };
+        assert_eq!(again().await.body["state"]["count"], json!(1));
+
+        let conn = node.store.connection.lock().unwrap();
+        crate::page_calls::forget_answers_in(&conn, &page).unwrap();
+        drop(conn);
+        for _ in 0..2 {
+            let reply = again().await;
+            assert_eq!(reply.http_status, 409);
+            assert_eq!(reply.error_code(), Some("idempotency_conflict"));
+            assert!(reply.body.get("state").is_none());
+        }
+        assert_eq!(node.store.app_calls_for_page(&page).unwrap().len(), 1);
+    }
 }

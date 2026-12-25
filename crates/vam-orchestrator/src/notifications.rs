@@ -2504,6 +2504,148 @@ mod tests {
         record(&c, n).unwrap()
     }
 
+    // ---- app data that was not saved (DS-R335 to R338) ----
+
+    use crate::data_sets::test_node::Node;
+    use crate::data_sets::State;
+
+    /// Every `app_data.not_saved` row, oldest first: id, body, created, resolved with.
+    fn told(node: &Node) -> Vec<(String, String, i64, Option<String>)> {
+        let c = node.store.connection.lock().unwrap();
+        let mut rows = c
+            .prepare(
+                "SELECT id, body, created_at, resolved_reason FROM notifications
+                 WHERE kind = 'app_data.not_saved' ORDER BY rowid",
+            )
+            .unwrap();
+        let rows = rows
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap();
+        rows.map(Result::unwrap).collect()
+    }
+
+    fn a_day_later(node: &Node) {
+        let c = node.store.connection.lock().unwrap();
+        c.execute(
+            "UPDATE notifications SET created_at = created_at - ?1",
+            [APP_DATA_EVERY_SECS],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn one_not_saved_notice_per_app_and_day() {
+        let (node, page) = Node::with_bills(&[("a", b"one")]);
+        let other = node.publish("other", Some("data"));
+        for _ in 0..3 {
+            node.store.tell_about_app_data(&page, State::NotSaved);
+        }
+        assert_eq!(told(&node).len(), 1);
+        // Read or cleared, it still counts for the day.
+        let c = node.store.connection.lock().unwrap();
+        c.execute("UPDATE notifications SET read_at = 1", [])
+            .unwrap();
+        drop(c);
+        node.store.tell_about_app_data(&page, State::NotSaved);
+        node.store.tell_about_app_data(&page, State::Safe);
+        node.store.tell_about_app_data(&page, State::NotSaved);
+        assert_eq!(told(&node).len(), 1);
+        // Another app has its own.
+        node.store.tell_about_app_data(&other, State::NotSaved);
+        assert_eq!(told(&node).len(), 2);
+        // Unread for a day: the next failure is told again, and only one is open.
+        a_day_later(&node);
+        node.store.tell_about_app_data(&page, State::NotSaved);
+        node.store.tell_about_app_data(&page, State::NotSaved);
+        node.store.tell_about_app_data(&other, State::NotSaved);
+        let rows = told(&node);
+        assert_eq!(rows.len(), 4);
+        let open = rows.iter().filter(|r| r.3.is_none()).count();
+        assert_eq!(open, 2);
+        let owner = node.store.get_page_any_owner(&page).unwrap().unwrap();
+        let row = node
+            .store
+            .get_notification(&owner.owner_user_id, &rows[0].0);
+        assert_eq!(row.unwrap().severity, "warn");
+    }
+
+    #[test]
+    fn unreadable_data_uses_the_same_notice() {
+        let (node, page) = Node::with_bills(&[("a", b"one")]);
+        node.store.tell_about_app_data(&page, State::Unreadable);
+        let rows = told(&node);
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].1.contains("buttons are off"), "{}", rows[0].1);
+        assert!(rows[0].1.contains("administrator should look at this node"));
+        // The same limit, whatever is wrong.
+        node.store.tell_about_app_data(&page, State::NotSaved);
+        node.store.tell_about_app_data(&page, State::Unreadable);
+        assert_eq!(told(&node).len(), 1);
+        a_day_later(&node);
+        node.store.tell_about_app_data(&page, State::NotSaved);
+        let rows = told(&node);
+        assert_eq!(rows.len(), 2);
+        assert!(!rows[1].1.contains("buttons are off"));
+    }
+
+    #[test]
+    fn a_good_save_clears_the_notice() {
+        let (node, page) = Node::with_bills(&[("a", b"one")]);
+        let other = node.publish("other", Some("data"));
+        for page in [&page, &other] {
+            node.store.tell_about_app_data(page, State::NotSaved);
+        }
+        node.store.tell_about_app_data(&page, State::Safe);
+        let reasons = || -> Vec<_> { told(&node).into_iter().map(|r| r.3).collect() };
+        assert_eq!(reasons(), [Some("saved".to_string()), None]);
+        node.store.clear_app_data_notice(&other);
+        let both = ["saved", "deleted"].map(|r| Some(r.to_string()));
+        assert_eq!(reasons(), both);
+    }
+
+    #[test]
+    fn the_notice_holds_no_app_text() {
+        let node = Node::new();
+        let page = node.publish("secret-folder", Some("private-data"));
+        let c = node.store.connection.lock().unwrap();
+        let sql = "UPDATE pages SET title = 'Salaries of everyone' WHERE page_id = ?1";
+        assert_eq!(c.execute(sql, [&page]).unwrap(), 1);
+        drop(c);
+        let owner = node.store.get_page_any_owner(&page).unwrap().unwrap();
+        for state in [State::NotSaved, State::Unreadable] {
+            node.store.tell_about_app_data(&page, state);
+            let id = told(&node).pop().unwrap().0;
+            let row = node.store.get_notification(&owner.owner_user_id, &id);
+            let row = row.unwrap().to_json();
+            let target = json!({ "kind": "page", "id": page });
+            assert_eq!(row["action"]["target"], target);
+            let text = row.to_string();
+            for word in ["Salaries", "secret-folder", "private-data"] {
+                assert!(!text.contains(word), "{text}");
+            }
+            a_day_later(&node);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_notice_never_fails_a_press() {
+        use crate::app_data::CheckpointOutcome;
+        let (node, page) = Node::with_bills(&[("a", b"one")]);
+        node.store.tell_about_app_data(&page, State::NotSaved);
+        node.start("sess-1", None);
+        // From now on no notice can be written, changed or read.
+        let c = node.store.connection.lock().unwrap();
+        c.execute("DROP TABLE notifications", []).unwrap();
+        drop(c);
+        node.write("sess-1", "apps/bills/data/a", b"two");
+        node.press("sess-1", None, &page, "call-1").await;
+        let saved = CheckpointOutcome::Durable { version: 2 };
+        assert_eq!(node.outcome("sess-1"), Some(saved));
+        assert_eq!(node.newest(&page), [("a".to_string(), b"two".to_vec())]);
+        node.store.tell_about_app_data(&page, State::Unreadable);
+        node.store.clear_app_data_notice(&page);
+    }
+
     #[test]
     fn an_unresolved_subject_recurring_counts_and_a_resolved_one_never_reopens() {
         let s = store();

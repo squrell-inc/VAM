@@ -333,7 +333,7 @@ Contract: DELETE /v1/pages/{id}, 204 and 503
 Status: pending
 
 **DS-R334** WHEN an app was deleted THE SYSTEM SHALL keep its data folder out of HEAD and turn manifests wherever DS-R235 and R251 do so by the register, now by the mark's data folder too (never by its `older_folders`), also in a review or apply of a background copy made before; the mark counts until DS4 removes it or an app is published with that folder again, and that app SHALL start only from files written after the delete.
-Proves: page_data::tests::no_head_writer_brings_back_a_deleted_apps_data (one case per writer); background::apply::tests::apply_never_brings_back_a_deleted_apps_data; deleting-an-app-deletes-its-data
+Proves: page_data::tests::no_head_writer_brings_back_a_deleted_apps_data (one case per writer); background::tests::apply_never_brings_back_a_deleted_apps_data; deleting-an-app-deletes-its-data
 Status: pending
 
 ### The notice
