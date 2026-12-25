@@ -33,8 +33,10 @@ proves:
   - an-agent-gets-one-set-of-rules-and-each-tool-once
   - an-agent-without-file-or-shell-tools-reads-nothing-about-them
   - a-run-that-names-the-old-instructions-version-still-starts
+  - every-agent-starts-with-an-introduction
   - crates/vam-runtime/src/instruction.rs::the_newer_of_two_files_is_used
   - crates/vam-runtime/src/instruction.rs::a_plain_agents_instructions_stay_under_the_limit
+  - crates/vam-runtime/src/instruction.rs::instructions_and_tools_stay_within_10000_characters
 ---
 
 The loop runs inside the guest for each prompt task (`run_react_loop`, `crates/vam-runtime/src/agent.rs:36`).
@@ -51,8 +53,12 @@ The system text is built from layers:
    older or without a version is not used (`load_template_source` in `src/instruction.rs`).
 2. The agent's own instruction text, with `{{inputs.name}}` placeholders filled from the run inputs
    (`agent.rs:51-58`).
-3. VAM's rules, written for the tools this run has (`environment_guidance_with` in `src/instruction.rs`).
+3. A short introduction to VAM (`introduction` in `src/instruction.rs`), then VAM's rules, written for the tools this run has (`environment_guidance_with` in `src/instruction.rs`).
 4. For a bound playbook, its procedure (`agent.rs:88-96`), and the skill catalog when the run may call `load_skill`.
+
+The instructions start with the agent's name and role and then the introduction: what a Space, a thread, the person, a
+connected service and an approval are. The line on pages is there only when the agent may call `page_publish`. The text
+depends only on the tools, so two people who start the same agent get the same one.
 
 The rules have four sections. A section shows only the lines that the tool list calls for, so an agent never reads about
 a tool it lacks:
@@ -67,8 +73,8 @@ a tool it lacks:
 The machine's facts are read once per guest process, before the first tool call, so a resume or a playbook start gives
 the same text. The offered tools are not listed: each description travels only in its tool definition. Tools held back by
 tool search get one line per connection. Steps go in the to-do list; `PLAN.md` is named only when the agent can write
-files and has no `todo_write`. The instructions of an agent with the ten plain tools stay under 4,000 characters, and a
-test fails above that.
+files and has no `todo_write`. The instructions of an agent with the ten plain tools stay within 4,500 characters, and
+within 10,000 together with those tools' definitions. A test fails above either.
 
 Layers 1-4 and the playbook offer form the static system message. The pinned context and the memory map form a
 second, per-run system message (see [Inference](/runtime/inference/), Prompt caching).

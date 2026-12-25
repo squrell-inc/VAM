@@ -114,8 +114,8 @@ Proves: the-assistant-finds-a-new-agent-with-memory-and-hands-it-work, a-delegat
 Status: met
 
 **MD-R13** WHEN `delegate_run` is offered THE SYSTEM SHALL list in its description the hint agents
-(recently used, at most `delegation::MAX_AGENTS`, which is 5 (D2, Roshan 2026-12-07)) and say
-"find others with memory".
+(recently used, at most `delegation::MAX_AGENTS`, which is 5 (D2, Roshan 2026-12-07)) and, when
+`memory` can look up agents in the run, say "find others with memory" (tool-use TU-R208).
 Proves: Unproven (unit test: vam-runtime::skills::delegate_run_lists_hints_and_points_to_memory, vam-orchestrator::delegation::agent_list_leaves_out_the_caller_and_stops_at_max_agents, existing, stays green)
 Status: met
 
@@ -181,3 +181,4 @@ Status: met
 | 2026-12-07 | MD-R4, MD-R11, MD-R14 | A | orchestrator (fast-track) | spec | Settled details the design left open: word split and weights, receipt field `memory.agents`, card name only for Usable agents. |
 | 2026-12-07 | MD-R1, MD-R15 | A | orchestrator (fast-track) | spec | Kinds reach the guest through the host-written run input `memory_kinds` (`run` or `run,agents`, written beside `delegate_agents`, a caller value dropped first); the catalog `entrypoint` value from M1 is not read by the guest. |
 | 2026-12-07 | MD-R10, MD-R11 | A | Roshan ("merge, fix receipt next") | memory follow-up PR | Release review (#320): the receipt's agents facts come from vamd's own `vam.v1.memory.agents_answered` event, never the guest-written log; a storage error in the eligibility reads answers `memory_unavailable:` (an ineligible run still answers `memory_kind_unavailable:`). |
+| 2026-12-24 | MD-R13 | B | coordinator for Roshan | tool-use TU2 | "find others with memory" only when the run can look up agents (TU-R208, `spec/features/tool-use/2-clearer-tool-descriptions.md`) |

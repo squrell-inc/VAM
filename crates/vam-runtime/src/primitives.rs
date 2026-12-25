@@ -985,13 +985,15 @@ completed or canceled. Set `assignee` (self, background, agent:<name> or person:
 someone else does a step. Use `blocked` with a `note` saying what it waits on. A step's `content` \
 is at most 500 characters, its `note` at most 200, and the list holds at most 50 steps.";
 
+/// The runtime's built-in tools. A tool with an empty text here has its words in
+/// [`crate::tool_words`].
 pub fn builtin_tool_specs() -> Vec<ToolSpec> {
     reserved_builtin_tool_names()
         .iter()
         .map(|name| {
             let (description, schema, side_effect) = match *name {
                 "read_file" => (
-                    "Read a file from the workspace. Optional offset (1-based line) and limit for text files. For a PDF, Word (DOCX), PowerPoint (PPTX) or spreadsheet (XLSX, XLS, ODS) file, path alone returns a short outline card; then pages (\"7\" or \"3-9\", at most 20) reads PDF pages, slides or Word parts, and sheet with an optional A1 range (such as \"A1:H40\") reads spreadsheet cells, at most 50 rows a call.",
+                    "",
                     r#"{"type":"object","properties":{"path":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"},"pages":{"type":"string","description":"Documents only: PDF pages, PPTX slides or DOCX parts, \"7\" or \"3-9\", at most 20"},"sheet":{"type":"string","description":"Spreadsheets only: sheet name from the card"},"range":{"type":"string","description":"Spreadsheets only, with sheet: A1 range such as \"A1:H40\"; default the first 50 rows"}},"required":["path"]}"#,
                     SideEffectClass::ReadOnly as i32,
                 ),
@@ -1001,32 +1003,32 @@ pub fn builtin_tool_specs() -> Vec<ToolSpec> {
                     SideEffectClass::MutableLocal as i32,
                 ),
                 "edit_file" => (
-                    "Replace a unique old_string with new_string in a workspace file.",
+                    "",
                     r#"{"type":"object","properties":{"path":{"type":"string"},"old_string":{"type":"string"},"new_string":{"type":"string"},"replace_all":{"type":"boolean"}},"required":["path","old_string","new_string"]}"#,
                     SideEffectClass::MutableLocal as i32,
                 ),
                 "delete_file" => (
-                    "Delete a file under the workspace jail.",
+                    "",
                     r#"{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}"#,
                     SideEffectClass::MutableLocal as i32,
                 ),
                 "glob" => (
-                    "Find files matching a glob pattern (newest first, capped). Optional path scopes search to a workspace directory or skills mount.",
+                    "",
                     r#"{"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string","description":"Optional directory: workspace-relative or absolute /mnt/drive9/skills/..."}},"required":["pattern"]}"#,
                     SideEffectClass::ReadOnly as i32,
                 ),
                 "grep" => (
-                    "Search files with a regex pattern. Optional path scopes search to a workspace directory or skills mount.",
+                    "",
                     r#"{"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string","description":"Optional directory: workspace-relative or absolute /mnt/drive9/skills/..."}},"required":["pattern"]}"#,
                     SideEffectClass::ReadOnly as i32,
                 ),
                 "load_skill" => (
-                    "Load a skill by catalog id (directory name under /mnt/drive9/skills). Injects SKILLS.md instructions and registers that skill's tools.",
+                    "",
                     r#"{"type":"object","properties":{"skill":{"type":"string","description":"Skill directory name, e.g. assistant-tools"}},"required":["skill"]}"#,
                     SideEffectClass::ReadOnly as i32,
                 ),
                 "run" => (
-                    "Run a shell command in the workspace directory via sh. Don't write files with run (no heredocs or echo into files); use write_file.",
+                    "",
                     r#"{"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}"#,
                     SideEffectClass::MutableLocal as i32,
                 ),
@@ -1047,10 +1049,15 @@ pub fn builtin_tool_specs() -> Vec<ToolSpec> {
                 ),
                 _ => unreachable!(),
             };
+            let description = if description.is_empty() {
+                crate::tool_words::full(name, &[], &[])
+            } else {
+                description.to_string()
+            };
 
             ToolSpec {
                 name: (*name).to_string(),
-                description: description.to_string(),
+                description,
                 input_schema_json: schema.to_string(),
                 execution_provider: Some(vam_spec::v1::tool_spec::ExecutionProvider::Builtin(
                     vam_spec::v1::BuiltinExecSpec {
@@ -1881,9 +1888,9 @@ mod tests {
             .into_iter()
             .find(|t| t.name == "run")
             .unwrap();
-        assert!(run.description.contains(
-            "Don't write files with run (no heredocs or echo into files); use write_file."
-        ));
+        assert!(run
+            .description
+            .contains("To write a file use write_file, not a heredoc or echo."));
     }
 
     /// RA-R17: read_file's schema has the new optional selectors and keeps path, offset and

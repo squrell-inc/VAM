@@ -227,6 +227,30 @@ fn has_file_tool(tools: &[ToolSpec]) -> bool {
     FILE_TOOL_NAMES.iter().any(|name| tool_present(tools, name))
 }
 
+/// What VAM is, for every agent (TU-R211). It depends only on the tools: no name, Space or date.
+fn introduction(tools: &[ToolSpec]) -> String {
+    let page = if crate::tool_words::offers(tools, crate::skills::PAGE_PUBLISH_TOOL_NAME) {
+        INTRODUCTION_PAGE
+    } else {
+        ""
+    };
+    format!("{INTRODUCTION}{page}{INTRODUCTION_APPROVAL}")
+}
+
+const INTRODUCTION: &str = "\
+VAM runs AI agents for people and their teams. You are one of them.
+
+- **Space**: the place this work belongs to. It keeps its own files, threads and memory for later. Other people in the Space may see what you save here.
+- **Thread**: one conversation in a Space. You are in this one.
+- **The person**: who you are working for. You act for them, within what they and this agent's owner allow.
+- **Connected service**: an outside app such as mail or tickets. You reach it only through its own tools.
+";
+
+/// TU-R212: only for an agent that may publish.
+const INTRODUCTION_PAGE: &str = "- **Page**: a card, document, deck or app you publish so the person can open it again. Only they can share it.\n";
+
+const INTRODUCTION_APPROVAL: &str = "- **Approval**: some calls wait for the person's yes. VAM asks them by itself, so make the call and don't ask for the same yes in chat. If they say no, don't try another way.";
+
 /// VAM's rules for the tools this run has. The static template has no conditionals, so every line
 /// that depends on a tool is written here, and an agent never reads about a tool it lacks.
 ///
@@ -656,7 +680,13 @@ fn build_system_parts_on(
     held_back: &str,
 ) -> SystemPrompt {
     let template = load_template_source(workspace_root);
-    let guidance = environment_guidance_with(tools, reminders, !held_back.is_empty(), facts);
+    // The introduction shares the rules' slot, so the template and its version stay as they are
+    // and an older guest never meets a slot it doesn't know (TU-R214).
+    let guidance = format!(
+        "{}\n\n{}",
+        introduction(tools),
+        environment_guidance_with(tools, reminders, !held_back.is_empty(), facts)
+    );
     let ctx = RenderContext {
         display_name: &field_str(inputs, "agent_display_name"),
         role: &field_str(inputs, "agent_role"),
@@ -1879,9 +1909,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_plain_agents_instructions_stay_under_the_limit() {
-        // TU-R115: ten tools, no inputs, no skills, the standard base's facts, reminders on.
+    /// The ten tools of a plain agent (TU-R115, TU-R210), with the words they have together.
+    fn plain_tools() -> Vec<ToolSpec> {
         let plain = [
             "read_file",
             "write_file",
@@ -1894,18 +1923,141 @@ mod tests {
             "todo_write",
             "view_page",
         ];
-        let tools: Vec<ToolSpec> = crate::primitives::builtin_tool_specs()
+        let mut tools: Vec<ToolSpec> = crate::primitives::builtin_tool_specs()
             .into_iter()
             .filter(|t| plain.contains(&t.name.as_str()))
             .collect();
         assert_eq!(tools.len(), plain.len());
+        crate::tool_words::settle(&mut tools, &[], &[]);
+        tools
+    }
+
+    /// The characters of a plain agent's instructions: no inputs, no skills, the standard base's
+    /// facts, reminders on.
+    fn plain_instructions_size(tools: &[ToolSpec]) -> usize {
         let ws = Path::new("/nonexistent-workspace");
         let catalog = crate::skills::format_skills_catalog(&[]);
-        let size = build_system_parts_on(FACTS, ws, None, &tools, &catalog, "", true, "")
+        build_system_parts_on(FACTS, ws, None, tools, &catalog, "", true, "")
             .joined()
             .chars()
-            .count();
-        assert!(size < 4_000, "{size} characters");
+            .count()
+    }
+
+    #[test]
+    fn a_plain_agents_instructions_stay_under_the_limit() {
+        // TU-R115, with the limit of TU-R210.
+        let size = plain_instructions_size(&plain_tools());
+        assert!(size <= 4_500, "{size} characters");
+    }
+
+    #[test]
+    fn instructions_and_tools_stay_within_10000_characters() {
+        let tools = plain_tools();
+        let definitions: usize = tools
+            .iter()
+            .flat_map(|t| [&t.name, &t.description, &t.input_schema_json])
+            .map(|text| text.chars().count())
+            .sum();
+        let size = plain_instructions_size(&tools) + definitions;
+        assert!(size <= 10_000, "{size} characters, tools {definitions}");
+    }
+
+    /// The static text of a run with these tools and inputs, from a workspace without a file.
+    fn static_part(tools: &[ToolSpec], inputs: Option<&Struct>) -> String {
+        let ws = Path::new("/nonexistent-workspace");
+        build_system_parts_on(FACTS, ws, inputs, tools, "", "", true, "").fixed
+    }
+
+    fn text_inputs(fields: &[(&str, &str)]) -> Struct {
+        Struct {
+            fields: fields
+                .iter()
+                .map(|(key, value)| {
+                    let kind = prost_types::value::Kind::StringValue(value.to_string());
+                    (key.to_string(), prost_types::Value { kind: Some(kind) })
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn the_introduction_comes_before_the_rules() {
+        // TU-R211: the approved text, after the name and the role and before every rule.
+        let approved = "VAM runs AI agents for people and their teams. You are one of them.
+
+- **Space**: the place this work belongs to. It keeps its own files, threads and memory for later. Other people in the Space may see what you save here.
+- **Thread**: one conversation in a Space. You are in this one.
+- **The person**: who you are working for. You act for them, within what they and this agent's owner allow.
+- **Connected service**: an outside app such as mail or tickets. You reach it only through its own tools.
+- **Approval**: some calls wait for the person's yes. VAM asks them by itself, so make the call and don't ask for the same yes in chat. If they say no, don't try another way.
+
+## ";
+        let inputs = text_inputs(&[
+            ("agent_display_name", "Ada's helper"),
+            ("agent_role", "Clerk of works"),
+        ]);
+        for tools in [plain_tools(), named(&["remember"]), Vec::new()] {
+            let text = static_part(&tools, Some(&inputs));
+            assert_eq!(text.matches(approved).count(), 1, "{text}");
+            let at = text.find(approved).unwrap();
+            assert!(text.find("Ada's helper").unwrap() < at);
+            assert!(text.find("Clerk of works").unwrap() < at);
+            assert_eq!(text.find("\n## ").unwrap() + 4, at + approved.len());
+        }
+    }
+
+    #[test]
+    fn the_page_line_needs_page_publish() {
+        let line = "through its own tools.\n- **Page**: a card, document, deck or app you publish so the person can open it again. Only they can share it.\n- **Approval**";
+        let mut tools = plain_tools();
+        assert!(!static_part(&tools, None).contains("**Page**"));
+        tools.push(crate::skills::page_publish_tool_spec());
+        assert_eq!(static_part(&tools, None).matches(line).count(), 1);
+    }
+
+    #[test]
+    fn the_introduction_depends_only_on_the_tools() {
+        // TU-R213: the same bytes for two people, and nothing of either in them.
+        let intro = |person: &str, space: &str| {
+            let inputs = text_inputs(&[
+                ("agent_display_name", "Helper"),
+                ("hook_context", person),
+                ("capability_map", space),
+                ("user_name", person),
+            ]);
+            let text = static_part(&plain_tools(), Some(&inputs));
+            let end = text.find("\n\n## ").unwrap();
+            text[..end].to_string()
+        };
+        let ada = intro("Ada Rao", "Finance");
+        assert!(ada.contains("You are one of them."));
+        assert_eq!(ada, intro("Bob Lee", "Design"));
+        assert!(!ada.contains("Ada") && !ada.contains("Finance"));
+    }
+
+    #[test]
+    fn the_template_has_only_known_placeholders() {
+        // TU-R214: the slots TU1 ships, at version 12, so an older guest shows no raw slot.
+        let slots: Vec<&str> = DEFAULT_TEMPLATE
+            .split("{{")
+            .skip(1)
+            .map(|rest| rest.split("}}").next().unwrap())
+            .collect();
+        assert_eq!(
+            slots,
+            [
+                "agent.display_name",
+                "agent.role",
+                "environment.guidance",
+                "playbook.procedure",
+                "tools.inventory",
+                "skills.catalog",
+                "agent.system_instructions",
+                "skill.extensions",
+            ]
+        );
+        assert_eq!(DEFAULT_TEMPLATE_VERSION, 12);
+        assert_eq!(parse_template_version(DEFAULT_TEMPLATE), Some(12));
     }
 
     #[test]

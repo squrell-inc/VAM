@@ -2,17 +2,17 @@
 id: every-agent-starts-with-an-introduction
 title: Every agent starts with an introduction to VAM, and only one that may publish reads about pages
 description: >
-  A plain agent's first system message explains a Space, a thread, the person, a connected service and an
-  approval, before the rules. It says nothing about pages. An agent that may publish pages also reads the
-  line on pages.
+  The first system message of an agent that may only read and edit files explains a Space, a thread, the
+  person, a connected service and an approval. It says nothing about pages. An agent that may publish
+  pages also reads the line on pages.
 tags: [chat, context]
 needs: process
 given:
   - org-admin
-  - agent-plain
+  - agent-that-only-edits-files
   - agent-that-publishes-pages
 when:
-  - chat: { text: "e2e-step:intro What is a Space?", agent: agent-plain }
+  - chat: { text: "e2e-step:intro What is a Space?", agent: agent-that-only-edits-files }
   - expect: { thread: { role: assistant, contains: "introduced without pages" } }
   - chat: { text: "e2e-step:intro What is a Space?", agent: agent-that-publishes-pages }
 then:
@@ -41,5 +41,4 @@ mock:
     reply: { text: introduced without pages }
   - when: { step: intro }
     reply: { text: "The introduction is missing." }
-status: pending
-expectFail: { step: when.1, class: product }
+status: active

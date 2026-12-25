@@ -4,7 +4,7 @@ code: TU
 lane: tool-use (branch fix/tool-use, VAM only)
 phase: TU2
 title: Clearer tool descriptions and an introduction
-status: approved
+status: verified
 approved_by: coordinator, under Roshan's message of 2026-12-24 19:31 UTC (approve recommendations overnight)
 approved_at: 2026-12-24
 design: design/tool-use-part-2.md (sections 2, 4, 5, 6 and 7, phase line TU2 in section 8)
@@ -66,7 +66,7 @@ All named tests are new unless marked existing. Unit tests are in `crates/vam-ru
 **TU-R200** WHEN one of the 12 tools is offered THE SYSTEM SHALL describe it to the model with its new
 text: when to use it, when not to where a mix-up is likely, and the limits the design lists.
 Proves: a-tool-description-names-only-tools-the-run-has; unit test `the_twelve_descriptions_say_when_to_use_them` (one fixed expected text per tool, every tool offered)
-Status: pending
+Status: met
 
 **TU-R201** WHEN the new text differs from the design's table THE SYSTEM SHALL differ only as follows:
 (a) `delegate_run`: the sentence with two pointers becomes two, "For a long job you could do yourself,
@@ -77,12 +77,12 @@ service's tools." becomes "For something kept in a connected service, use that s
 Reason: (b) and (c) correct a wrong fact, and (c) keeps HP-R14. For (d), a script can call a web API that a loaded skill
 explains, and Part 1 allows that.
 Proves: unit tests `the_twelve_descriptions_say_when_to_use_them`, `test_write_file_schema_lists_content_base64` (changed: its check of the old `run` sentence, from HH-R121)
-Status: pending
+Status: met
 
 **TU-R202** WHEN TU2 ships THE SYSTEM SHALL keep the name, input schema, side effect, provider and
 digest of every tool as they are, so permission rules, open approvals and saved choices still match.
 Proves: unit tests `only_the_words_changed` (name, schema, side effect, provider and digest of the 12 and the two reply tools against fixed values)
-Status: pending
+Status: met
 
 ### Pointers
 
@@ -106,24 +106,24 @@ Contract:
 | `ask_person` | To ask the person you work for, use ask_user. | `ask_user` |
 | `delegate_run`, `background_start`, `ask_person` | For a step of your to-do list, pass its id as `step`. | `todo_write` |
 
-Status: pending
+Status: met
 
 **TU-R204** WHEN VAM decides which pointers to keep THE SYSTEM SHALL use the fixed list of TU-R203 and
 never search the text for tool names, so an agent's name, a person's name or a connected service's
 description that holds a tool's name is never cut.
 Proves: unit test `names_are_never_cut` (an agent labelled "use write_file", a tagged person "grep", an MCP tool whose text names `write_file`)
-Status: pending
+Status: met
 
 **TU-R205** WHILE a run goes on, also after `load_skill`, `find_tools` or `start_playbook`, THE SYSTEM
 SHALL keep the text of every one of the 12 tools as it was at the start. WHEN a run resumes or a
 follow-up starts THE SYSTEM SHALL work it out again from the tools offered then.
 Proves: unit tests `descriptions_stay_the_same_in_a_run`, `a_resume_works_the_descriptions_out_again`
-Status: pending
+Status: met
 
 **TU-R206** WHEN the tool examples switch is on THE SYSTEM SHALL add the same example as today after
 the last sentence that is kept.
 Proves: tool-descriptions-carry-one-example-when-enabled (existing); unit test `on_appends_exactly_one_example_and_off_is_byte_identical` (existing)
-Status: pending
+Status: met
 
 ### Pages, hand-offs and replies
 
@@ -142,7 +142,7 @@ Contract, the text:
 > cards. `refresh` is a note, up to 1000 characters, on how to refresh it. `show` (default true) posts
 > it in chat. The same path again adds a new version. Only the person can share it with others.
 
-Status: pending
+Status: met
 
 **TU-R208** WHEN `delegate_run` or `ask_person` is offered THE SYSTEM SHALL end its text with the agents
 or tagged people of the task, in the same form and with the same cleaning and limits as today, and for
@@ -150,12 +150,12 @@ or tagged people of the task, in the same form and with the same cleaning and li
 in this run THE SYSTEM SHALL leave out "find others with memory". This changes MD-R13, which shows it
 always.
 Proves: unit tests `delegate_run_lists_hints_and_points_to_memory` (changed), `ask_person_description_neutralises_labels` (existing)
-Status: pending
+Status: met
 
 **TU-R209** WHEN `request_reply` or `request_decline` is offered THE SYSTEM SHALL call the colleague
 "them", not "her", and change nothing else in the text.
 Proves: unit test `the_reply_tools_say_them`
-Status: pending
+Status: met
 
 ### Size
 
@@ -165,7 +165,7 @@ Status: pending
 4,000), and its instructions plus tool definitions at 10,000 or fewer.
 Proves: TU1's size test (changed limit); unit test `instructions_and_tools_stay_within_10000_characters`
 Contract: a definition is the name, the description and the input schema text. Today the 10 are 4,367 characters; with the new texts they are about 5,200. TU1's size test does not exist yet; TU2 is built after it
-Status: pending
+Status: met
 
 ### The introduction
 
@@ -173,23 +173,23 @@ Status: pending
 in the first system message, after the agent's name and role and before every rule of TU1, also for an
 agent with no file, shell or web tools.
 Proves: every-agent-starts-with-an-introduction; unit test `the_introduction_comes_before_the_rules`
-Status: pending
+Status: met
 
 **TU-R212** WHEN `page_publish` is offered THE SYSTEM SHALL include the introduction's line on pages, and
 leave it out otherwise.
 Proves: every-agent-starts-with-an-introduction; unit test `the_page_line_needs_page_publish`
-Status: pending
+Status: met
 
 **TU-R213** WHEN two people start the same agent with the same tools THE SYSTEM SHALL give both the same
 introduction, with no name, Space or date in it, and keep it unchanged for the whole run.
 Proves: unit test `the_introduction_depends_only_on_the_tools`
-Status: pending
+Status: met
 
 **TU-R214** WHEN the introduction is added THE SYSTEM SHALL fill it in from the agent's machine through a
 place the template already has, with no new placeholder and no new template version, so an older
 machine image never shows a raw placeholder and works as it does with TU1 alone.
 Proves: unit test `the_template_has_only_known_placeholders` (the placeholders of `templates/SYSTEM.md` are the ones TU1 ships, version 12). An older image itself is not run
-Status: pending
+Status: met
 
 ### Docs
 
@@ -197,7 +197,7 @@ Status: pending
 pointer is shown only when its tool is offered, and in `docs/src/content/docs/runtime/agent.md` that
 the instructions start with the introduction.
 Proves: Unproven (docs text; the docs build checks links)
-Status: pending
+Status: met
 
 ## Scenarios
 
@@ -207,7 +207,7 @@ New, mock model, `needs: process`:
   `edit_file` gets the `edit_file` text that names `write_file`. A second agent has `read_file` and
   `edit_file` only, and its text doesn't name it. (Uses the mock's `toolDescribed`; one new world piece
   for the second agent.)
-- `every-agent-starts-with-an-introduction`: a plain agent has the introduction without the line on
+- `every-agent-starts-with-an-introduction`: an agent that may not publish has the introduction without the line on
   pages. An agent that may publish has the line. (Uses `systemAt`, index 0.)
 
 Changed: none. No existing scenario matches on the old texts.
@@ -224,3 +224,5 @@ Changed: none. No existing scenario matches on the old texts.
 |---|---|---|---|---|---|
 | 2026-12-24 | MD-R13 | B | coordinator for Roshan | (spec approval) | "find others with memory" only when the run can look up agents (TU-R208) |
 | 2026-12-24 | TU-R201, TU-R207 | B | coordinator for Roshan | (spec approval) | Four corrections to the design's texts. HP-R14 stays: the pages skill is named in the first sentence |
+| 2026-12-24 | HP-R14 | A | inside TU-R203 | TU2 wave 1 | Found in the review, no change to behaviour: a run without `load_skill` can't load the pages skill (HP-R10 hides it too), so `page_publish` leaves that sentence out there. With `load_skill` HP-R14 holds as written |
+| 2026-12-24 | TU-R211, TU-R212 | A | inside the plan | TU2 wave 1 | Scenario setup only: its first agent is one that may not publish. The plain test agent has no rules, so it is offered `page_publish`. What the scenario expects is unchanged |

@@ -4665,7 +4665,8 @@ fn mapi_val(v: serde_json::Value) -> Option<prost_types::Value> {
     }
 }
 
-/// Keeps candidate tools whose names appear in the host-advertised allowlist.
+/// Keeps candidate tools whose names appear in the host-advertised allowlist, and settles the
+/// descriptions of VAM's own tools for that list (TU-R203, TU-R205).
 pub(crate) fn filter_tools_by_advertised(
     candidates: Vec<vam_spec::v1::ToolSpec>,
     allowed: &[String],
@@ -4689,6 +4690,12 @@ pub(crate) fn filter_tools_by_advertised(
             allowed,
         )));
     }
+    // Last, over the whole offered list: a sentence that names another tool needs that tool.
+    crate::tool_words::settle(
+        &mut tools,
+        &skills::current_delegate_agents(),
+        &skills::current_mentioned_people(),
+    );
     tools
 }
 
@@ -4697,6 +4704,67 @@ mod prompt_tests {
     use super::*;
     use crate::instruction;
     use crate::skills::{format_skills_catalog, SkillCatalogEntry, SkillsRuntime};
+
+    /// TU-R202: what a permission rule, an open approval or a saved choice binds. One line per
+    /// tool: name, side effect, provider, the digest the guest presents, SHA-256 of the input
+    /// schema. The values are those of the build before the descriptions changed.
+    #[test]
+    fn only_the_words_changed() {
+        use sha2::Digest;
+        use vam_spec::v1::tool_spec::ExecutionProvider;
+        let runtime = SkillsRuntime::default();
+        let tools = skills::boot_candidate_tools(&[], "", false);
+        let mut got = String::new();
+        for name in [
+            "read_file",
+            "edit_file",
+            "delete_file",
+            "glob",
+            "grep",
+            "run",
+            "load_skill",
+            "post_message",
+            "page_publish",
+            "delegate_run",
+            "background_start",
+            "ask_person",
+            "request_reply",
+            "request_decline",
+        ] {
+            let spec = tools.iter().find(|t| t.name == name).unwrap();
+            let provider = match spec.execution_provider.as_ref().unwrap() {
+                ExecutionProvider::Builtin(b) => format!("builtin:{}", b.version),
+                ExecutionProvider::HostExec(h) => format!("host:{}", h.adapter_id),
+                other => panic!("{name}: {other:?}"),
+            };
+            let digest = resolve_script_digest(name, &Struct::default(), &runtime, "").unwrap();
+            let schema = format!("{:x}", sha2::Sha256::digest(&spec.input_schema_json));
+            got.push_str(&format!(
+                "{name} {} {provider} {} {}\n",
+                spec.side_effect,
+                &digest[..16],
+                &schema[..16]
+            ));
+        }
+        assert_eq!(got, UNCHANGED);
+    }
+
+    const UNCHANGED: &str = "\
+read_file 1 builtin:v1 74edca0aa7d499e1 e32db32bdfee4151
+edit_file 2 builtin:v1 c0faa86832b3ca6b ba4e1a2f6f14cfb8
+delete_file 2 builtin:v1 a754072c5227c352 449c37387d457de3
+glob 1 builtin:v1 30821e80bdd9a19f efec99acd684f63a
+grep 1 builtin:v1 b6e76969d805fb86 efec99acd684f63a
+run 2 builtin:v1 7a5c034314c65841 d15d73e2986a24ba
+load_skill 1 builtin:v1 a819e7ecf6a6a48c 63c69456193ca300
+post_message 1 builtin:v1 b1efcf328169cea1 f3a1e2d34406faeb
+page_publish 2 host:page_publish f8ff89f6faf33cbc ca27503159612cc9
+delegate_run 3 host:delegate_run 681f67d81137dda0 7730738fc1be3672
+background_start 3 host:background_start 14d4f39364c706c6 7cd66cdbc16f69ee
+ask_person 3 host:ask_person ea291b741909ea5d 90a85cec740a06f7
+request_reply 3 host:request_reply e73081a9bf1886d9 839f50efd78fae87
+request_decline 3 host:request_decline c517dc893763235a 88eaf149c1c75e0d
+";
 
     #[test]
     fn a_refused_image_becomes_a_note_once_per_typed_error() {
@@ -5171,6 +5239,109 @@ mod prompt_tests {
         b.sort();
         assert_eq!(a, b);
         assert_ne!(names(&live), names(&resumed));
+    }
+
+    /// The offered text of each of the 12 tools that `tools` holds.
+    fn words_of(tools: &[vam_spec::v1::ToolSpec]) -> Vec<(&str, &str)> {
+        tools
+            .iter()
+            .filter(|t| !crate::tool_words::full(&t.name, &[], &[]).is_empty())
+            .map(|t| (t.name.as_str(), t.description.as_str()))
+            .collect()
+    }
+
+    #[test]
+    fn descriptions_stay_the_same_in_a_run() {
+        // TU-R205: a skill load, a find and a playbook start leave every text as it was, also
+        // the text of a tool whose pointer names a tool the run lacks (`edit_file`, `glob`).
+        let dir = tempfile::tempdir().unwrap();
+        let mount = skill_mount_with(dir.path());
+        let mut allowed = hb2_allowed();
+        allowed.retain(|n| n != "write_file" && n != "grep");
+        for name in [
+            "edit_file",
+            "glob",
+            "run",
+            "find_tools",
+            "ask_person",
+            "step_complete",
+        ] {
+            if !allowed.iter().any(|n| n == name) {
+                allowed.push(name.to_string());
+            }
+        }
+        let mut runtime = SkillsRuntime::default();
+        let mut started = rebuild_tools_list(&runtime, &allowed, "", true, Termination::Unset);
+        started.extend((0..10).map(|n| vam_spec::v1::ToolSpec {
+            name: format!("box__tool_{n}"),
+            description: format!("Tool {n}, not write_file."),
+            execution_provider: Some(vam_spec::v1::tool_spec::ExecutionProvider::HostExec(
+                vam_spec::v1::HostExecSpec {
+                    adapter_id: "mcp:box".into(),
+                    config: Default::default(),
+                },
+            )),
+            ..Default::default()
+        }));
+        let (offered, search) =
+            crate::tool_search::ToolSearch::plan(started, |_| Some("box".to_string()));
+        assert!(search.is_active());
+        let at_start: Vec<(String, String)> = words_of(&offered)
+            .iter()
+            .map(|(n, d)| (n.to_string(), d.to_string()))
+            .collect();
+        assert!(at_start.len() >= 5);
+        let text = |name: &str| &at_start.iter().find(|(n, _)| n == name).unwrap().1;
+        assert!(!text("edit_file").contains("write_file"));
+        assert!(!text("run").contains("write_file"));
+        assert!(!text("glob").contains("grep"));
+        let same = |tools: &[vam_spec::v1::ToolSpec]| {
+            let now = words_of(tools);
+            assert_eq!(now.len(), at_start.len());
+            for ((name, text), (was, before)) in now.iter().zip(&at_start) {
+                assert_eq!((*name, *text), (was.as_str(), before.as_str()));
+            }
+        };
+
+        runtime.load_with_mount("extra-tools", &mount).unwrap();
+        let mut tools = tools_after_skill_load(
+            &offered,
+            &runtime,
+            &allowed,
+            "",
+            true,
+            Termination::Unset,
+            &search,
+        );
+        assert!(names(&tools).contains(&"zz_tool"));
+        same(&tools);
+        let found = load_found_tools(&search, &mut tools, r#"{"query":"select:box__tool_3"}"#);
+        assert_eq!(found, ["box__tool_3"]);
+        same(&tools);
+        let bound = search.keep_loaded(
+            rebuild_tools_list(&runtime, &allowed, "1. Do it.", false, Termination::Unset),
+            &tools,
+        );
+        assert!(names(&bound).contains(&"step_complete"));
+        same(&bound);
+    }
+
+    #[test]
+    fn a_resume_works_the_descriptions_out_again() {
+        // TU-R205: each start, resume or follow-up asks the host for the tools of that moment.
+        let runtime = SkillsRuntime::default();
+        let edit_file = |allowed: &[&str]| {
+            let allowed: Vec<String> = allowed.iter().map(|n| n.to_string()).collect();
+            let tools = rebuild_tools_list(&runtime, &allowed, "", false, Termination::Unset);
+            let edit = tools.into_iter().find(|t| t.name == "edit_file");
+            edit.unwrap().description
+        };
+        let pointer = " For a new file or a full rewrite, use write_file.";
+        let before = edit_file(&["edit_file", "write_file"]);
+        assert!(before.ends_with(pointer));
+        let after = edit_file(&["edit_file"]);
+        assert_eq!(format!("{after}{pointer}"), before);
+        assert_eq!(edit_file(&["edit_file", "write_file"]), before);
     }
 
     #[test]
