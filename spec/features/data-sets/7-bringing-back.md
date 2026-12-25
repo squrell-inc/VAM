@@ -366,3 +366,7 @@ Put into both specs in the same commit as this file. DS6 isn't built yet.
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
 | 2026-12-24 | DS-R712, R713, R722, R724 | approved with the spec | the coordinator, 23:38Z, for Roshan | none | Found in the last check. Not reviewed again, so their tests are written first |
+| 2026-12-25 | DS-R700 | A | the build | see tracker | Empty folders `work` and `copies-work` in `data-sets/` count as nothing: a start of VAM makes them |
+| 2026-12-25 | DS-R727 | A | the build | see tracker | The audit log is a file, so a commit of the database can't hold its record. The commit holds what the record says, and VAM writes it at its next start, once |
+| 2026-12-25 | DS-R718 | A | the build | see tracker | Until the agent is installed again, the next copies carry the facts that came back, so a second restore keeps them too |
+| 2026-12-25 | DS-R709, R713, R714, R716 | A | the build | see tracker | `restore_equal` and `restore_kill` are the unit test modules `restore::tests::equal` and `restore::tests::kill`, because they need the inside of vamd. The 300 random histories with damage are in `vam-storage`. `use-machine` is a fourth e2e step |

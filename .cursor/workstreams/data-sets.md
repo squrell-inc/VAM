@@ -22,6 +22,7 @@ deleted is gone. Branch `feat/data-sets`; one release PR to `main` when DS1 to D
 | DS3 | Routes and going back | `spec/features/data-sets/3-history-and-going-back.md` | verified, on the lane; its firecracker scenario waits for the release PR |
 | DS4 | Clean-up | `spec/features/data-sets/4-cleanup.md` | verified, on the lane; what needs a real machine waits for the release PR |
 | DS5 | Squrell App: history in the app | `spec/features/data-sets/5-history-in-the-app.md` (Squrell-App) | on the App lane (#135), verified against a made-up node |
+| DS7 | Bringing back | `spec/features/data-sets/7-bringing-back.md` | built, needs DS6 on the lane first |
 | DS8 | Squrell App: the Copies card | `spec/features/data-sets/8-copies-card.md` (Squrell-App) | on the App lane (#137), verified against a made-up node |
 
 ## DS1 breakdown
@@ -70,7 +71,28 @@ All three are one change on the lane: a delete without its finishing at start wo
 
 All three are one change on the lane.
 
+## DS7 breakdown
+
+**Scenario delta:** 9 process scenarios new and active, the steps `empty-machine`, `restore` and `use-machine`, `damage` in
+`copies-storage`, and `expect: same-data`.
+
+| Wave | Items | Requirements |
+|---|---|---|
+| W1 | Tests of the four rules that weren't reviewed again, the note, removing the old set | DS-R721 to R725 |
+| W2 | Reading, checking and building; the switch; what is shown and asked | DS-R703 to R720, R726, R727, R731, R732 |
+| W3 | `vamd --restore`, the lock, `vam node restore`, `--check` | DS-R700 to R704, R728 to R730 |
+| W4 | Scenarios on two machines, docs | all |
+
+All four are one change on the lane: a restore without the rule for the old set would leave two machines on one copy.
+
 ## Before release
+
+From DS7:
+
+- [ ] A real `vam node restore --check` and a restore from the test bucket (Roshan's) onto an empty VM machine, with a press in
+  an app there. No thread has a microVM or a real storage.
+- [ ] Release DS6, DS7 and DS8 together.
+
 
 From DS3:
 
@@ -93,6 +115,16 @@ From DS8 (Squrell App):
 - [ ] Known limits: a browser's password manager may offer to save the storage password. On the desktop a 400, 413 or 429 at the very first read hides the section until the next read.
 
 ## Notes for later phases
+
+From DS7:
+
+- The code is `restore.rs`, `restore/` and `copies/restored.rs`. The switch is one commit in `restore/switch.rs`.
+- **A new table of VAM's database makes a machine "not empty" as soon as a start of VAM writes a row to it.** Then
+  `a_fresh_vamd_is_empty` fails. Decide whether the row is VAM's own, and add it to the list in `restore/machine.rs`.
+- A new column that a page, a workspace or a person needs after a restore must go into the lists of the copies.
+  `a_restored_machine_equals_the_source` compares every row of every table and fails until someone decides.
+- `vamd.lock` lies beside the database. Two vamds on one folder are refused.
+- A second vamd beside the node of a scenario is `Vamd::beside`; `vam_e2e::terminal` types into a command.
 
 From DS4, for DS6 and later:
 

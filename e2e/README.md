@@ -909,11 +909,23 @@ count. Duplicates are counted here, never by the journal under test.
   `copies/storage-password` (alias `copies-password` for `secret-absent`). `storage` replaces single
   fields. Default status 200, and copies on unless `off: true`.
 - `copies-storage:` takes one of `answers: well|nothing|access-denied|no-safe-replace`,
+  `damage: <page id>` (cuts the newest piece of that app's data in half),
   `another-machine: <page id>` (replaces that app's list as a second machine with the same key would) and
   `taken-over: true` (writes the signed note that a restore elsewhere leaves).
 - `expect: { copies: { key, sets, app, absent, has, owner, lacks, another-machines-list-stays, node } }`
   opens the storage with the remembered key alone, and `node` compares fields of
   `GET /v1/node/copies`. It is read again for up to 60s, until everything holds.
+- `empty-machine: { admin }` prepares a second machine beside the node: the same environment, an empty data
+  folder, not started. With `admin: true` vamd was started there once to make its first admin, `setup`.
+  The end of the scenario stops and removes it.
+- `restore: { key, on, stopped, check, answers, exit, contains, absent }` runs `vamd --restore` in a terminal and
+  types the storage's password, the remembered key and `answers` (default: `yes` to each question). `on` is
+  `empty` (default) or `first`, the node itself; `stopped` stops its vamd meanwhile. It is `product` when
+  the exit code differs (default 0), when a secret is shown, or when a rehearsal or a restore on the node changes a
+  file there or on the storage (only below `drive9` while vamd runs, and never SQLite's `-shm`).
+- `use-machine: { which: empty|first }` sends the later steps to that machine, and starts it if needed.
+- `expect: { same-data: [<page id>] }`: both machines have the same versions of those apps' data, with the same
+  numbers, checksums and files.
 - `space-of-app: { space, app, ref }` stops vamd, makes the personal Space the shared App's Space of
   that ref, and starts vamd. A shared App's own runs can't publish a page, but Spaces from before
   App switches existed hold published apps; this makes one. A Space that isn't there is `env`.

@@ -15,7 +15,7 @@ proves:
 description: "Send locked copies of every app's data to a storage of your own: setting it up, the recovery key, what is not in the copies, and when deleted data has left them."
 ---
 
-VAM can send a locked copy of every app's data to a storage that your company owns, a few minutes after each change. The copies are locked with a **recovery key** that VAM never has. If the machine is lost, the storage and the recovery key together hold the data.
+VAM can send a locked copy of every app's data to a storage that your company owns, a few minutes after each change. The copies are locked with a **recovery key** that VAM never has. If the machine is lost, the storage and the recovery key together hold the data, and [one command brings it back](/storage/when-the-machine-is-lost/).
 
 VAM never deletes or replaces a copy because something is missing, older or damaged on its own disk. Data leaves the copies only when a person deleted it, when old versions reach their age, or when you make a new recovery key and the new copy is complete.
 
@@ -121,11 +121,14 @@ One app that can't be copied never holds up the others. `problems` names it, wit
 | `records_missing` | VAM lost its own notes about this copy, so it leaves the copy alone. Use `--start-over`. |
 | `too_large` | One version is larger than 4 GiB and can't be sent. |
 | `cant_delete` | The storage refuses to delete a file of this app, for example because of a retention rule. Everything else goes on. |
+| `newer_in_old_copy` | After a restore: the old machine sent something that isn't here, or somebody deleted this app there. It is only in the older copy. |
 | `storage_error` | The storage refuses a file of this app, while other files work. |
 | `check_code_changed` | The stored check code of the recovery key is missing or was changed. Make a new recovery key. |
 | `disk_full` | The disk of the VAM machine has no room to prepare a copy. |
 
 If the copies were restored on another machine, this one stops sending and says so (`taken_over`).
+
+After a restore, `vam node copies show` lists the old copy as `restored` for as long as something in it isn't whole here.
 
 ## For org admins
 

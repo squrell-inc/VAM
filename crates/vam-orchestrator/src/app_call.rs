@@ -2072,6 +2072,94 @@ mod tests {
             .is_none());
     }
 
+    /// A press on the app that came back with these facts of its agent, which isn't installed.
+    fn restored_press(node: &Node, page: &str, facts: Value) -> CallJob {
+        let page = node.store.get_page_any_owner(page).unwrap().unwrap();
+        let space = node.store.get_space("alice", &page.space_id).unwrap();
+        let mut agent = json!({
+            "urn": space.agent_urn.filter(|u| !u.is_empty()).unwrap_or(page.agent_urn.clone()),
+            "displayName": "Helper", "version": "1.4.0", "ownerUserId": "ben",
+            "imageRef": null, "vmSize": {}, "visibility": "org", "accessMode": "approval",
+            "userIds": ["alice"], "needs": { "passwords": [], "connections": [] },
+        });
+        let own = facts.as_object().unwrap().clone();
+        agent.as_object_mut().unwrap().extend(own);
+        node.store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT OR REPLACE INTO restored_agents (page_id, agent_urn, facts_json)
+                 VALUES (?1, ?2, ?3)",
+                [
+                    &page.page_id,
+                    agent["urn"].as_str().unwrap(),
+                    &agent.to_string(),
+                ],
+            )
+            .unwrap();
+        let (manager, _stopped) = SessionManager::new(
+            node.store.clone(),
+            Arc::new(vam_core::CidAllocator::default()),
+            Arc::new(|_, _| Box::new(vam_core::MockVmm::new())),
+        );
+        CallJob {
+            store: node.store.clone(),
+            manager,
+            page,
+            caller: "alice".into(),
+            key: None,
+            action: "add".into(),
+            input: json!({}),
+        }
+    }
+
+    /// DS-R718.
+    #[tokio::test]
+    async fn a_person_not_named_in_the_entry_cant_press() {
+        let (node, page) = Node::with_bills(&[("a", b"one")]);
+        let refused = async |facts| {
+            let reply = gate(&restored_press(&node, &page, facts), "pc_1").await;
+            let reply = reply.err();
+            reply.is_some_and(|r| r.body.to_string().contains("agent_not_runnable"))
+        };
+        assert!(refused(json!({ "userIds": ["ben"] })).await);
+        assert!(refused(json!({ "userIds": [] })).await);
+        assert!(refused(json!({ "urn": "urn:vam:agent:local.vam.dev/acme/other" })).await);
+        assert!(!refused(json!({ "userIds": ["ben", "alice"] })).await);
+    }
+
+    /// DS-R720: the app opens, and only what needs its machine is refused.
+    #[tokio::test]
+    async fn an_app_without_its_image_opens_and_refuses_presses() {
+        let (node, page) = Node::with_bills(&[("a", b"one")]);
+        let job = restored_press(&node, &page, json!({ "imageRef": "vam/python:3" }));
+        let agent = job
+            .store
+            .restored_agent(&page, &job.page.agent_urn, "alice");
+        let agent = agent.unwrap().unwrap();
+        let need = SessionNeed {
+            store: &job.store,
+            manager: &job.manager,
+            space_id: SPACE,
+            owner: "alice",
+            agent: &agent,
+            label: "app-call-pc_1".into(),
+        };
+        crate::node_base::hold_for_test("vam/base:2");
+        let reply = start_session(&need).await.err().unwrap();
+        assert_eq!(reply.http_status, 503);
+        assert!(reply.body.to_string().contains("vam/python:3"));
+        let opened = job.store.get_page_any_owner(&page).unwrap().unwrap();
+        assert_eq!(opened.current_version, job.page.current_version);
+
+        // With the image here, the machine is started.
+        crate::node_base::hold_for_test("vam/python:3");
+        let started = start_session(&need).await.err();
+        let missing = started.is_some_and(|r| r.body.to_string().contains("image"));
+        assert!(!missing);
+    }
+
     /// Its apps stay for looking after 30 days, and no press runs there (DS-R439). The same for a
     /// workspace that is being removed (DS-R444).
     #[tokio::test]

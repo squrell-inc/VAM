@@ -626,8 +626,29 @@ pub fn check_requires_runtime(manifest: &SkillManifest) -> Result<(), Orchestrat
     check_any_image(|base| check_against(base, manifest))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The images that this test's node holds, in place of the process-wide ones.
+    static TEST_HELD: std::cell::RefCell<Option<Vec<LoadedBase>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The node of this test, on this thread, holds one image with this name.
+#[cfg(test)]
+pub(crate) fn hold_for_test(name: &str) {
+    let base = LoadedBase {
+        name: name.into(),
+        ..unverified_empty(true)
+    };
+    TEST_HELD.set(Some(vec![base]));
+}
+
 /// Every image the node holds: the default first, then each extra that is not the default.
 fn held_bases() -> Vec<LoadedBase> {
+    #[cfg(test)]
+    if let Some(held) = TEST_HELD.with_borrow(Clone::clone) {
+        return held;
+    }
     let extra = IMAGES.read().unwrap_or_else(|e| e.into_inner());
     let default = BASE.get();
     default
