@@ -59,6 +59,25 @@ pub struct AppFacts {
     pub manifest_hash: String,
 }
 
+impl AppFacts {
+    /// The people it names that VAM knows. One of them missing later means a lost row, because
+    /// VAM never deletes a user (DS-R634).
+    pub(super) fn people(&self, known: &[Person]) -> Vec<String> {
+        let names = |id: &String| {
+            let one = [
+                &self.page.owner_user_id,
+                &self.workspace.owner_user_id,
+                &self.agent.owner_user_id,
+            ];
+            let more = self.page.audience_user_ids.iter();
+            let mut all = one.into_iter().chain(more).chain(&self.agent.user_ids);
+            all.any(|name| name == id)
+        };
+        let ids = known.iter().map(|person| person.user_id.clone());
+        ids.filter(names).collect()
+    }
+}
+
 /// The facts of an app, or `None` when a row that they need is gone.
 pub(crate) fn of_app(
     store: &SqliteWorkflowStore,

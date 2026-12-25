@@ -16,10 +16,13 @@ name = "vam-e2e"
 path = "src/main.rs"
 
 [dependencies]
+age.workspace = true
 anyhow = "1.0"
 clap = { version = "4.5", features = ["derive"] }
 base64 = "0.22"
 flate2 = "1.0"
+# The checksum the pretend storage compares (`object_storage`).
+md-5 = "0.11"
 regex = "1"
 # The counted time of the app data clean-up (`clean-up-after`).
 rusqlite.workspace = true
@@ -34,6 +37,8 @@ tar = "0.4"
 vam-inference = { path = "../vam-inference" }
 # The stable prefixes the thread is counted by (H-0.8). No host crates.
 vam-spec.workspace = true
+# Opens the copies of app data with the recovery key alone (`copies_read`).
+vam-storage.workspace = true
 
 [dev-dependencies]
 axum = "0.8"

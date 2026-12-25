@@ -133,6 +133,9 @@ pub struct AppWrite {
     /// A checksum of the facts in the list.
     pub facts: String,
     pub set_seq: u64,
+    /// The people it names, as far as VAM's user table had them.
+    #[serde(default)]
+    pub people: Vec<String>,
     /// The pieces hold everything, and nothing of an earlier list.
     pub full: bool,
     /// A look didn't find one of the pieces, so nothing can be added to this list.

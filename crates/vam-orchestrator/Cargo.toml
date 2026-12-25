@@ -103,6 +103,8 @@ flate2 = "1.0"
 prost-types = "0.14"
 tar = "0.4"
 tempfile = "3.8"
+# The pretend storage of the copies tests.
+vam-e2e = { path = "../vam-e2e" }
 vam-runtime = { path = "../vam-runtime" }
 vam-web = { path = "../../brokers/vam-web" }
 tokio = { version = "1.34", features = ["test-util"] }

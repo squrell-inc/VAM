@@ -18,7 +18,7 @@ use vam_storage::copy_format::{
 use vam_storage::history_file::copy::{due, CopyReadError, Due, Next, SummedVersion};
 use vam_storage::{HistoryError, HistoryErrorKind};
 
-use super::facts::{digest, of_app, AppFacts};
+use super::facts::{digest, of_app, people_in, AppFacts};
 use super::records::{after_confirm, copy_in, signed, to_json, AppWrite, CopyRow, Written};
 use super::round::{Fail, Round, Stop, DAY_MS};
 use super::set_list::{is_it, SetHere};
@@ -56,6 +56,7 @@ struct Plan {
     row: CopyRow,
     facts: AppFacts,
     facts_sum: String,
+    people: Vec<String>,
     /// The write that the next one adds to. `None`: everything is sent.
     base: Option<AppWrite>,
     history: bool,
@@ -162,6 +163,13 @@ impl Round<'_> {
             return Err(Fail::Own(Code::DataWentBack));
         }
         let facts = of_app(self.store(), page)?.ok_or(Fail::Own(Code::RecordsMissing))?;
+        let people = people_in(&*self.store().pages_conn()?).map_err(OrchestratorError::from)?;
+        let is_there = |id: &String| people.iter().any(|person| person.user_id == *id);
+        let named = row.confirmed.iter().flat_map(|w| &w.people);
+        // A list without someone who was lost here would take the app away from them.
+        if !removal && !named.into_iter().all(is_there) {
+            return Err(Fail::Own(Code::RecordsMissing));
+        }
         let kept = self.kept(page)?;
         if !removal && went_back(row.seen.as_ref(), &kept) {
             return Err(Fail::Own(Code::DataWentBack));
@@ -187,6 +195,7 @@ impl Round<'_> {
         Ok(Plan {
             row,
             facts_sum: digest(&facts)?,
+            people: facts.people(&people),
             facts,
             base,
             history: history != Due::Nothing,
@@ -346,6 +355,7 @@ impl Round<'_> {
         let mut next = AppWrite {
             removal_no: plan.row.removal_no,
             facts: plan.facts_sum.clone(),
+            people: plan.people.clone(),
             page_version: plan.facts.page.version,
             full,
             written: Written::default(),

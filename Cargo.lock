@@ -5576,11 +5576,13 @@ dependencies = [
 name = "vam-e2e"
 version = "0.1.0-rc.9"
 dependencies = [
+ "age",
  "anyhow",
  "axum",
  "base64 0.22.1",
  "clap",
  "flate2",
+ "md-5",
  "regex",
  "reqwest",
  "rusqlite",
@@ -5593,6 +5595,7 @@ dependencies = [
  "tokio",
  "vam-inference",
  "vam-spec",
+ "vam-storage",
 ]
 
 [[package]]
@@ -5800,6 +5803,7 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "vam-core",
+ "vam-e2e",
  "vam-inference",
  "vam-network",
  "vam-orchestrator",
