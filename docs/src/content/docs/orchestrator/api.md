@@ -13,6 +13,9 @@ proves:
   - an-admin-turns-voice-on-and-a-member-is-heard
   - an-eleventh-recording-in-a-minute-is-told-to-wait
   - an-app-key-cannot-use-voice
+  - a-person-sees-words-while-speaking
+  - live-refusals-say-why
+  - a-browser-signs-in-to-live-and-nothing-repeats-the-token
   - heard-words-are-fixed-from-the-thread
   - an-answer-in-place-of-a-fix-is-not-used
   - a-failing-fixing-model-keeps-your-words
@@ -74,7 +77,7 @@ request and response shapes, is the OpenAPI file the node serves.
 | Approvals | `/v1/approvals`, `/v1/approvals/{id}/decide`. A background job's review gate takes APPROVED (Apply), REJECTED (Discard) or SUBMITTED with `response` `{choice: "changes", message}` (Ask for changes; message up to 8 KiB, response up to 16 KiB); see [Workflow](/runtime/workflow/) |
 | Secrets | `/v1/secrets`, `/v1/org/secrets` |
 | Node | `/v1/health`, `/v1/node` |
-| Voice | `/v1/node/voice`, `/v1/voice/transcribe`, `/v1/voice/fix` (see [Voice](#voice)) |
+| Voice | `/v1/node/voice`, `/v1/voice/transcribe`, `/v1/voice/live`, `/v1/voice/fix` (see [Voice](#voice)) |
 
 The run routes sit behind one wildcard, `/v1/runs/*rest` (`api/mod.rs:221-224`), and are told apart
 by their last segment (`api/mod.rs:1396-1416`).
@@ -251,7 +254,7 @@ run's own `maxFinancialBudget` replaces it: [Money limit per run](/runtime/infer
 ## Voice
 
 `GET /v1/node/voice` (`node:read`) answers the voice setting: `enabled`, `hearModel`, `hearAs`, `fixModel`,
-`maxSeconds`, and for this caller `ready` and `problem`, a sentence that says why voice is not ready. A caller with
+`recordModel`, `maxSeconds`, and for this caller `ready` and `problem`, a sentence that says why voice is not ready. A caller with
 `users:admin` or `brokers:admin` also gets `last30Days` and may replace the setting with `PUT` and an
 `Idempotency-Key`. The models are record ids. `fixModel` is the chat model that corrects words, empty for none; a
 fixing model that stopped working shows only as a 412 on `POST /v1/voice/fix`.
@@ -281,6 +284,27 @@ off until it is set. A change writes the audit event `vam.v1.voice.put`.
 provider once, and 502 and 504 say `retryable: false`: a client must not send it again by itself, because the first
 may have been paid for. A failed call counts for the minute, and for the day unless the provider was not reached or
 answered with an error. What a call costs: [Voice](/runtime/inference/#voice).
+
+### Live
+
+`GET /v1/voice/live` (`runs:write`) is a WebSocket for `hearAs` `live`: raw sound goes in, and `ready`, `text`, `done` or
+`error` messages come out while the person speaks. All messages, codes and time limits are in the
+[API reference](#openapi-and-docs). The limits per person are the same as above and counted together,
+with one live connection per person and 20 per node. Refusals after the sign-in are `error` messages on
+the open connection, because a browser can't read a refused WebSocket.
+
+**Browser sign-in.** A browser can't send `Authorization` with a WebSocket, so on this path only the token may come as
+a protocol: `Sec-WebSocket-Protocol: vam-voice.v1, vam-auth.<token>`. VAM takes it out before anything logs or counts
+the request, and answers with `vam-voice.v1` only. The connection ends within 30 seconds after the sign-in was removed
+or renewed.
+
+**A proxy in front of VAM** must pass the WebSocket upgrade on this path (`Upgrade` and `Connection` headers, HTTP/1.1
+to VAM), and must not log the `Sec-WebSocket-Protocol` header, because it holds the token. It should allow at least
+60 seconds without traffic.
+
+While `hearAs` is `live`, live calls and recordings count together. The day limit then leaves out what the person's open
+live call holds, and once the seconds of the last one that was lost, so a dropped connection never blocks the recording
+of the same words.
 
 ### Fixing words
 

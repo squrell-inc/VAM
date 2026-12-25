@@ -179,6 +179,7 @@ pub mod trajectory;
 pub mod turn_commit;
 pub mod users;
 pub mod voice_fix;
+pub mod voice_live;
 pub mod voice_use;
 pub mod web_admission;
 pub mod web_sources;

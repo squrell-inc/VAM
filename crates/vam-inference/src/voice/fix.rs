@@ -252,7 +252,7 @@ fn read_fix(provider: &str, answer: &[u8]) -> Answer {
             .filter(|_| !cut_off(&stop))
             .map(|t| t.trim().to_string())
             .filter(|t| !t.is_empty()),
-        tokens: super::reported_tokens(&answer),
+        tokens: super::reported_tokens(&answer["usage"]),
     }
 }
 
@@ -268,7 +268,7 @@ fn read_both(provider: &str, answer: &[u8]) -> Result<Heard, HearFailure> {
     Ok(Heard {
         text: heard.trim().to_string(),
         fixed: fixed.filter(|f| !f.is_empty()),
-        tokens: super::reported_tokens(&answer),
+        tokens: super::reported_tokens(&answer["usage"]),
     })
 }
 

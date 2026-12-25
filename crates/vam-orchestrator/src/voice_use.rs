@@ -3,6 +3,8 @@
 
 use rusqlite::{params, Connection, OptionalExtension};
 
+use vam_inference::voice::wav;
+
 use crate::error::OrchestratorError;
 use crate::model_records::{ModelRow, UNIT_AUDIO_MINUTE};
 use crate::spaces::add_column_if_missing;
@@ -70,6 +72,21 @@ pub enum HearingStart {
     DayLimit { left: i64, retry_after: u64 },
 }
 
+/// A counted live call: its row, and the most seconds it may last, which the row holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LiveRow {
+    pub row: i64,
+    pub max_seconds: i64,
+}
+
+/// Why a live call may not begin, with the seconds to wait.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LiveLimit {
+    Minute(u64),
+    /// No second is left today.
+    Day(u64),
+}
+
 /// What [`SqliteWorkflowStore::begin_fix`] answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FixStart {
@@ -135,16 +152,58 @@ fn wait(until: i64, now: i64, longest: i64) -> u64 {
     (until - now).clamp(1, longest) as u64
 }
 
+/// The seconds of the day that are used, without the rows `uncounted`, and the seconds until the
+/// next day.
+fn day_use(
+    connection: &Connection,
+    user_id: &str,
+    now: i64,
+    uncounted: [Option<i64>; 2],
+) -> Result<(i64, u64), OrchestratorError> {
+    let today = now - now.rem_euclid(DAY_SECONDS);
+    let used = connection.query_row(
+        "SELECT IFNULL(SUM(seconds), 0) FROM voice_use
+         WHERE user_id = ?1 AND step = 'hear' AND at >= ?2 AND id IS NOT ?3 AND id IS NOT ?4",
+        params![user_id, today, uncounted[0], uncounted[1]],
+        |row| row.get(0),
+    )?;
+    Ok((used, wait(today + DAY_SECONDS, now, DAY_SECONDS)))
+}
+
+fn insert_hearing(
+    connection: &Connection,
+    user_id: &str,
+    record: &ModelRow,
+    seconds: i64,
+    now: i64,
+) -> Result<i64, OrchestratorError> {
+    connection.execute(
+        "INSERT INTO voice_use (user_id, at, step, model_id, model, provider, seconds)
+         VALUES (?1, ?2, 'hear', ?3, ?4, ?5, ?6)",
+        params![
+            user_id,
+            now,
+            record.id,
+            record.model_name,
+            record.provider,
+            seconds
+        ],
+    )?;
+    Ok(connection.last_insert_rowid())
+}
+
 impl SqliteWorkflowStore {
     /// Checks both limits and counts the call, in one step under the database lock, before the
     /// provider is called: two calls at once can't share the last place, and a restart keeps the
-    /// count (VI-R12). A refused call leaves no row.
+    /// count (VI-R12). A refused call leaves no row. The rows `uncounted` are left out of the day
+    /// (VI-R420).
     pub fn begin_hearing(
         &self,
         user_id: &str,
         record: &ModelRow,
         seconds: i64,
         now: i64,
+        uncounted: [Option<i64>; 2],
     ) -> Result<HearingStart, OrchestratorError> {
         let connection = self
             .connection
@@ -154,32 +213,63 @@ impl SqliteWorkflowStore {
         if let Some(retry_after) = full {
             return Ok(HearingStart::MinuteLimit { retry_after });
         }
-        let today = now - now.rem_euclid(DAY_SECONDS);
-        let used: i64 = connection.query_row(
-            "SELECT IFNULL(SUM(seconds), 0) FROM voice_use
-             WHERE user_id = ?1 AND step = 'hear' AND at >= ?2",
-            params![user_id, today],
-            |row| row.get(0),
-        )?;
+        let (used, retry_after) = day_use(&connection, user_id, now, uncounted)?;
         if used + seconds > SECONDS_PER_DAY {
             return Ok(HearingStart::DayLimit {
                 left: (SECONDS_PER_DAY - used).max(0),
-                retry_after: wait(today + DAY_SECONDS, now, DAY_SECONDS),
+                retry_after,
             });
         }
-        connection.execute(
-            "INSERT INTO voice_use (user_id, at, step, model_id, model, provider, seconds)
-             VALUES (?1, ?2, 'hear', ?3, ?4, ?5, ?6)",
-            params![
-                user_id,
-                now,
-                record.id,
-                record.model_name,
-                record.provider,
-                seconds
-            ],
-        )?;
-        Ok(HearingStart::Counted(connection.last_insert_rowid()))
+        let row = insert_hearing(&connection, user_id, record, seconds, now)?;
+        Ok(HearingStart::Counted(row))
+    }
+
+    /// As [`Self::begin_hearing`] for a live call, whose length nobody knows yet: its row holds the
+    /// most seconds it may last until [`Self::end_live`] (VI-R407).
+    pub fn begin_live(
+        &self,
+        user_id: &str,
+        record: &ModelRow,
+        now: i64,
+    ) -> Result<Result<LiveRow, LiveLimit>, OrchestratorError> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        let full = minute_wait(&connection, user_id, "hear", RECORDINGS_PER_MINUTE, now)?;
+        if let Some(retry_after) = full {
+            return Ok(Err(LiveLimit::Minute(retry_after)));
+        }
+        let (used, retry_after) = day_use(&connection, user_id, now, [None; 2])?;
+        let max_seconds = (SECONDS_PER_DAY - used).min(wav::MAX_SECONDS.into());
+        if max_seconds <= 0 {
+            return Ok(Err(LiveLimit::Day(retry_after)));
+        }
+        let row = insert_hearing(&connection, user_id, record, max_seconds, now)?;
+        Ok(Ok(LiveRow { row, max_seconds }))
+    }
+
+    /// Gives a live call its real `seconds` (VI-R416). With `ok` it is in the usage report, with
+    /// its tokens and its cost.
+    pub fn end_live(
+        &self,
+        row: i64,
+        record: &ModelRow,
+        seconds: i64,
+        tokens: Option<(i64, i64)>,
+        ok: bool,
+    ) -> Result<(), OrchestratorError> {
+        self.connection
+            .lock()
+            .map_err(|_| OrchestratorError::StorageUnavailable)?
+            .execute(
+                "UPDATE voice_use SET seconds = ?2 WHERE id = ?1",
+                params![row, seconds],
+            )?;
+        if ok {
+            self.finish_hearing(row, record, seconds, tokens)?;
+        }
+        Ok(())
     }
 
     /// Marks a call as answered, with its tokens and its cost. A call the record can't price has
@@ -328,7 +418,7 @@ mod tests {
 
     fn begin(store: &SqliteWorkflowStore, user: &str, seconds: i64, now: i64) -> HearingStart {
         store
-            .begin_hearing(user, &ears(None, 0, 0), seconds, now)
+            .begin_hearing(user, &ears(None, 0, 0), seconds, now, [None; 2])
             .unwrap()
     }
 
@@ -464,6 +554,88 @@ mod tests {
         assert_eq!(store.voice_last_30_days(now).unwrap(), (0, 0));
     }
 
+    fn live(
+        store: &SqliteWorkflowStore,
+        record: &ModelRow,
+        now: i64,
+    ) -> Result<LiveRow, LiveLimit> {
+        store.begin_live("ada", record, now).unwrap()
+    }
+
+    #[test]
+    fn a_live_connection_holds_its_most_seconds_and_gives_back_the_rest() {
+        let store = store();
+        let record = ears(None, 0, 0);
+        let LiveRow { row, max_seconds } = live(&store, &record, DAY).unwrap();
+        assert_eq!(max_seconds, 300);
+        // 3,300 are left while it is open, 3,588 once it ended after 12 seconds.
+        let refused = |left| HearingStart::DayLimit {
+            left,
+            retry_after: 86_300,
+        };
+        assert_eq!(begin(&store, "ada", 3_301, DAY + 100), refused(3_300));
+        store.end_live(row, &record, 12, None, true).unwrap();
+        assert_eq!(begin(&store, "ada", 3_589, DAY + 100), refused(3_588));
+        // A row that is left out of the day counts for the minute all the same.
+        let again = |seconds| {
+            let start = store.begin_hearing("ada", &record, seconds, DAY + 50, [None, Some(row)]);
+            start.unwrap()
+        };
+        counted(again(3_600));
+        for _ in 0..8 {
+            counted(again(0));
+        }
+        assert_eq!(again(0), HearingStart::MinuteLimit { retry_after: 10 });
+    }
+
+    #[test]
+    fn the_last_40_seconds_of_the_day_are_the_limit() {
+        let store = store();
+        let record = ears(None, 0, 0);
+        counted(begin(&store, "ada", 3_560, DAY));
+        let LiveRow { row, max_seconds } = live(&store, &record, DAY + 1).unwrap();
+        assert_eq!(max_seconds, 40);
+        let used_up = Err(LiveLimit::Day(86_398));
+        assert_eq!(live(&store, &record, DAY + 2), used_up);
+        store.end_live(row, &record, 40, None, true).unwrap();
+        assert_eq!(live(&store, &record, DAY + 2), used_up);
+        for _ in 0..8 {
+            counted(begin(&store, "ada", 0, DAY + 2));
+        }
+        let minute = Err(LiveLimit::Minute(58));
+        assert_eq!(live(&store, &record, DAY + 2), minute);
+    }
+
+    #[test]
+    fn each_live_ending_is_counted_right() {
+        let by_minute = ears(Some(6_000), 0, 0);
+        let by_token = ears(None, 1_000_000, 2_000_000);
+        for (record, seconds, tokens, ok, want) in [
+            // (seconds, prompt tokens, completion tokens, cost, ok)
+            (&by_minute, 12, None, true, (12, 0, 0, 1_200, 1)),
+            (&by_token, 12, Some((7, 2)), true, (12, 7, 2, 11, 1)),
+            // Cancelled: no tokens came, so a price by the token gives none.
+            (&by_token, 12, None, true, (12, 0, 0, 0, 1)),
+            // The provider failed, after some sound and before any.
+            (&by_minute, 5, None, false, (5, 0, 0, 0, 0)),
+            (&by_minute, 0, None, false, (0, 0, 0, 0, 0)),
+        ] {
+            let store = store();
+            let row = live(&store, record, DAY).unwrap().row;
+            store.end_live(row, record, seconds, tokens, ok).unwrap();
+            let connection = store.connection.lock().unwrap();
+            let got: (i64, i64, i64, i64, i64) = connection
+                .query_row(
+                    "SELECT seconds, prompt_tokens, completion_tokens, cost_micro, ok
+                     FROM voice_use WHERE id = ?1",
+                    params![row],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                )
+                .unwrap();
+            assert_eq!(got, want);
+        }
+    }
+
     #[test]
     fn cost_is_by_the_minute_else_by_token_else_unpriced() {
         let tokens = Some((1_500_000, 10));
@@ -490,7 +662,11 @@ mod tests {
         // The row: a priced call keeps the record id, an unpriced one has none.
         let store = store();
         for record in [ears(Some(6_402), 0, 0), ears(None, 0, 0)] {
-            let row = counted(store.begin_hearing("ada", &record, 12, DAY).unwrap());
+            let row = counted(
+                store
+                    .begin_hearing("ada", &record, 12, DAY, [None; 2])
+                    .unwrap(),
+            );
             store
                 .finish_hearing(row, &record, 12, Some((7, 8)))
                 .unwrap();
@@ -612,7 +788,11 @@ mod tests {
         let store = store();
         let record = ears(Some(60), 0, 0);
         for at in [DAY - 29 * DAY_SECONDS - 1, DAY - 29 * DAY_SECONDS, DAY] {
-            let row = counted(store.begin_hearing("ada", &record, 10, at).unwrap());
+            let row = counted(
+                store
+                    .begin_hearing("ada", &record, 10, at, [None; 2])
+                    .unwrap(),
+            );
             store.finish_hearing(row, &record, 10, None).unwrap();
         }
         assert_eq!(store.voice_last_30_days(DAY + 50).unwrap(), (20, 20));

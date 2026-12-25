@@ -17,6 +17,8 @@ proves:
   - crates/vam-inference/src/budget.rs::no_limit_never_refuses
   - an-admin-turns-voice-on-and-a-member-is-heard
   - a-voice-model-is-refused-for-chat
+  - a-cancelled-live-call-is-still-counted
+  - crates/vam-orchestrator/tests/voice_live_tests.rs
   - heard-words-are-fixed-from-the-thread
   - a-chat-model-that-hears-gives-both-texts
   - a-run-stops-at-its-money-limit
@@ -158,12 +160,16 @@ the text and the thread sit between tags with a random id, as material to read. 
 is what the person said (`voice_fix.rs`): more than half of the words must be there in order, and the length must be
 close. A fix costs its tokens, never a price per minute.
 
+With `hearAs` `live`, `GET /v1/voice/live` sends the sound to Vercel's live gateway while the person speaks (`voice/live.rs`,
+`voice_live.rs`) and the words come back as they are heard. A live call is counted by the sound that was sent, also when
+the person cancels it. The log filter keeps the WebSocket library quiet at every `RUST_LOG`, because it would write keys and words.
+
 With `hearAs` `chat` a chat model that reads `audio` and `text` hears and corrects in one call. It gets the sound and
 the thread both, and its corrected words pass the same check. That call is counted and priced as a recording.
 
 Voice is outside the money limit per run, because it belongs to no run. The limits per person hold it instead.
 
-The requests to the providers are checked against a stand-in server only, not yet against the real ones.
+The requests to the providers, live ones included, are checked against a stand-in server only, not yet against the real ones.
 
 ## Money limit per run
 

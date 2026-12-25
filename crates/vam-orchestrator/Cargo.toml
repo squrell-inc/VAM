@@ -11,7 +11,7 @@ description = "Durable host-owned workflow orchestration for VAM"
 aes-gcm = "0.10"
 ring = "0.17"
 argon2 = { version = "0.5", features = ["std"] }
-axum = { version = "0.8", features = ["multipart"] }
+axum = { version = "0.8", features = ["multipart", "ws"] }
 axum-server = { version = "0.9", features = ["tls-rustls"] }
 rcgen = { version = "0.13", features = ["aws_lc_rs", "zeroize"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
@@ -102,4 +102,5 @@ tar = "0.4"
 tempfile = "3.8"
 vam-runtime = { path = "../vam-runtime" }
 vam-web = { path = "../../brokers/vam-web" }
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect"] }
 tokio = { version = "1.34", features = ["test-util"] }
