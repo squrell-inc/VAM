@@ -40,9 +40,10 @@ message ApprovalRequestClaims {
   // Permission target this prompt can save (for example `skill:jira/create_issue`).
   // Design Part IV §IV.7. Empty until the host fills it.
   string target = 18;
-  // True when Always allow / Always deny can take effect.
+  // True when all three extra answers are offered: Allow for this run, Always allow and
+  // Always deny.
   bool always_offered = 19;
-  // Why Always is withheld. Empty when `always_offered` is true.
+  // Why the extra answers are withheld. Empty when `always_offered` is true.
   string locked_reason = 20;
   // The skill's ask card for this call: jig name, checked IR, bound data.
   ApprovalCard card = 21;
@@ -54,8 +55,8 @@ message ApprovalCard {
   google.protobuf.Struct data = 3;
 }
 
-// How `DecideApprovalRequest` saves a decision into the owner's draft
-// (design Part IV §IV.7). Unspecified means once: allow or deny this time only.
+// How long a decision holds. Always is written into the owner's draft on a draft run, and saved for
+// the workspace on a released run. Unspecified means once: allow or deny this time only.
 enum Remember {
   REMEMBER_UNSPECIFIED = 0;
   REMEMBER_ALWAYS_ALLOW = 1;

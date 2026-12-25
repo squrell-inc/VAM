@@ -1167,6 +1167,24 @@ async fn always_on_an_ask_every_time_draft_is_409() {
 }
 
 #[tokio::test]
+async fn always_on_an_ask_every_time_released_card_is_409() {
+    let p = state_of(asking());
+    every_time(&p.w, "write_file");
+    let asked = card(&p.w, &write(&p.w, FILE_A));
+    let every = crate::choice_use::EVERY_TIME_LOCKED_REASON;
+    assert_eq!(card_reason(&p.w, &asked), every);
+    let refused = format!("{NOT_OFFERED}{every}. Only Allow once is possible.");
+    for rule in [ScopeRule::Allow, ScopeRule::Deny] {
+        let message = conflict(press_as(&p, owner(), &asked, rule).await);
+        assert_eq!(message, refused);
+        assert_nothing_saved(&p.w, &asked);
+    }
+    assert_eq!(conflict(press_this_run(&p, &asked).await), refused);
+    assert_nothing_saved(&p.w, &asked);
+    assert_eq!(choice_runs(&p.w), Vec::<String>::new());
+}
+
+#[tokio::test]
 async fn card_from_before_aa2_takes_this_run_if_it_offers_always() {
     let p = state_of(asking());
     let offered = card(&p.w, &write(&p.w, FILE_A));

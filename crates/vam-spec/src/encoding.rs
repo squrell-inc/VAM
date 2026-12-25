@@ -297,6 +297,12 @@ fn expand_enum_value(enum_name: &str, slot: &mut Value) -> bool {
     let Value::String(token) = slot else {
         return false;
     };
+    // `tools.default` has no askEveryTime value. An unknown enum number still decodes, so
+    // validation can refuse it and name the field.
+    if enum_name == "vam.v1.ToolDefault" && token == "askEveryTime" {
+        *slot = Value::from(99);
+        return true;
+    }
     let Some(proto_name) = permission_enum_proto_name(enum_name, token) else {
         return false;
     };

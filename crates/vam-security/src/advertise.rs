@@ -478,6 +478,12 @@ mod tests {
     }
 
     #[test]
+    fn ask_every_time_ranks_between_ask_and_deny() {
+        assert!(strictness(ScopeRule::Ask) < strictness(ScopeRule::AskEveryTime));
+        assert!(strictness(ScopeRule::AskEveryTime) < strictness(ScopeRule::Deny));
+    }
+
+    #[test]
     fn allow_hitl_and_deny_surface_matching_policies() {
         let policy = r#"
 permit (

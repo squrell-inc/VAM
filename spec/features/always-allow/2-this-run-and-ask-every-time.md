@@ -4,7 +4,7 @@ code: AA
 lane: always-allow (branch feat/always-allow)
 phase: AA2
 title: Allow for this run, and ask every time
-status: approved
+status: verified
 approved_by: Roshan, 2026-12-24, with all recommended answers
 design: design/always-allow.md (sections 2, 5 to 10, phase line AA2 in section 11)
 depends_on: AA1
@@ -107,7 +107,7 @@ was opened before the node was updated to AA2. If such a draft card is in a paus
 its waiting call run and AA-R213 makes the next call ask.
 Proves: an-ask-every-time-tool-asks-for-each-call (refused, card still open); unit tests `this_run_not_offered_is_409_with_the_reason`, `card_from_before_aa2_takes_this_run_if_it_offers_always`
 Contract: 409 with the card's `lockedReason`; existing approval fields `alwaysOffered`, `lockedReason`
-Status: pending
+Status: met
 
 ### How long it holds
 
@@ -186,7 +186,7 @@ in the release, and refuse it anywhere else.
 Proves: an-ask-every-time-tool-asks-for-each-call (draft and release); unit tests `ask_every_time_round_trips`, `ask_every_time_is_refused_as_a_default_and_on_a_website`
 Contract: `{"target": "builtin:run", "decision": "askEveryTime"}` in `permissions.tools.rules`. 400 that
 names the field on `tools.default`, on target `tools:*`, and on any `internet` rule
-Status: pending
+Status: met
 
 **AA-R215** WHEN several rules match a tool THE SYSTEM SHALL pick the deciding rule as today, with
 `askEveryTime` stricter than `ask` and weaker than `deny`: inside the agent the most specific rule
@@ -202,7 +202,7 @@ Proves: an-ask-every-time-tool-asks-for-each-call; unit tests `ask_every_time_re
 Contract: `alwaysOffered` false, `lockedReason` = `the agent's rule: asks every time`. When another reason
 also applies, one is shown, in this order: the AA1 "whose words" reason, then the reason of a safety
 check, skill, connection or policy, then this one
-Status: pending
+Status: met
 
 **AA-R217** WHEN a call of an ask-every-time tool is approved THE SYSTEM SHALL let exactly one call run,
 with the arguments as approved or as changed on the card, so that the same call made again gets a new
@@ -232,14 +232,14 @@ asks, THE SYSTEM SHALL answer `ask` with the reason beside it, and keep the row 
 Proves: an-ask-every-time-tool-asks-for-each-call; unit test `effective_and_explain_read_ask_with_the_reason`
 Contract: `GET /v1/agents/{urn}/permissions/effective`: `decision: "ask"`, `locked: false`, `lockedReason` =
 the text of AA-R216. `GET .../permissions/explain`: `decision: "ask"`, with the reason in `text`. No new field
-Status: pending
+Status: met
 
 **AA-R221** WHEN a release changes a tool to or from `askEveryTime` THE SYSTEM SHALL suggest a minor
 version, and call it stricter from allow, ask or by side effect, and looser towards them. A change to
 deny stays major. (Answer 5)
 Proves: unit tests `ask_to_ask_every_time_is_stricter_and_minor`, `ask_every_time_to_ask_is_looser_and_minor`, `ask_every_time_to_deny_is_major`
 Contract: existing release suggestion fields. The sentence starts `Now asks every time:`
-Status: pending
+Status: met
 
 ### Record and docs
 
@@ -254,7 +254,7 @@ Status: met
 **AA-R223** WHEN AA2 is built THE SYSTEM SHALL describe both values, their limits and the three-button
 meaning of `alwaysOffered` in the docs, `docs/api/openapi.yaml` and the TypeScript types.
 Proves: Unproven: checked by reading `security/permissions.md`, `security/hitl-lifecycle.md`, `security/run-receipt.md`, `runtime/workflow.md`, `authoring/agent-spec.md` and `openapi.yaml`; `vam-e2e check` proves only the pages' scenario links
-Status: pending
+Status: met
 
 ## Scenarios (new)
 
