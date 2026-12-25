@@ -63,6 +63,11 @@ impl Drive9Layout {
         self.root.join("cache")
     }
 
+    /// Whole files put together from pieces, each under [`crate::gc::cached_file_name`].
+    pub fn cached_files_dir(&self) -> PathBuf {
+        self.cache_dir().join("files")
+    }
+
     pub fn cache_db_path(&self) -> PathBuf {
         self.cache_dir().join("db.sqlite")
     }
@@ -75,8 +80,8 @@ impl Drive9Layout {
         self.sessions_dir().join(session_id)
     }
 
-    /// Where a session tree whose commit failed is kept. Outside `sessions/`,
-    /// which `WorkspaceManager::gc` sweeps, so nothing here is ever collected.
+    /// Where a session tree whose commit failed is kept. The daily clean-up removes what has
+    /// been here for 30 counted days, unless an app's data is not safe (DS-R422).
     pub fn kept_dir(&self) -> PathBuf {
         self.root.join("kept")
     }
@@ -85,8 +90,8 @@ impl Drive9Layout {
         self.kept_dir().join(kept_id)
     }
 
-    /// The history files of apps' data, one per data set. Nothing collects this
-    /// folder: a history goes only when its data set is deleted.
+    /// The history files of apps' data, one per data set. A history goes only
+    /// when its data set is deleted, never because nothing names it (DS-R412).
     pub fn data_sets_dir(&self) -> PathBuf {
         self.root.join("data-sets")
     }
@@ -122,6 +127,10 @@ impl Drive9Layout {
         self.root.join("templates")
     }
 
+    pub fn workspace_templates_dir(&self, workspace_id: &str) -> PathBuf {
+        self.templates_dir().join(workspace_id)
+    }
+
     /// Golden ext4 template for `(workspace_id, head_hash | "empty", skills_digest)`.
     ///
     /// `workspace_id` is the host-prefixed id (`{owner}--{suffix}`). There is
@@ -133,8 +142,7 @@ impl Drive9Layout {
         head_hash: &str,
         skills_digest: &str,
     ) -> PathBuf {
-        self.templates_dir()
-            .join(workspace_id)
+        self.workspace_templates_dir(workspace_id)
             .join(format!("{}_{}.ext4", head_hash, skills_digest))
     }
 }

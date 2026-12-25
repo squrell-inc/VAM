@@ -70,10 +70,12 @@ pub enum Kind {
     RequestDeclined,
     /// The newest change to an app's data is not saved, or the data can't be read (DS-R335).
     AppDataNotSaved,
+    /// A workspace, or an app's data, that someone deleted can't be removed (DS-R445).
+    WorkspaceRemovalStuck,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 21] = [
+    pub const ALL: [Kind; 22] = [
         Kind::ApprovalPending,
         Kind::QuestionAsked,
         Kind::GateOpened,
@@ -95,6 +97,7 @@ impl Kind {
         Kind::RequestReplied,
         Kind::RequestDeclined,
         Kind::AppDataNotSaved,
+        Kind::WorkspaceRemovalStuck,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -120,6 +123,7 @@ impl Kind {
             Kind::RequestReplied => "request.replied",
             Kind::RequestDeclined => "request.declined",
             Kind::AppDataNotSaved => "app_data.not_saved",
+            Kind::WorkspaceRemovalStuck => "workspace.removal_stuck",
         }
     }
 
@@ -151,6 +155,7 @@ impl Kind {
             | Kind::GrantExpiring
             | Kind::BudgetHit
             | Kind::AppDataNotSaved
+            | Kind::WorkspaceRemovalStuck
             | Kind::TriggerSkipped => Severity::Warn,
         }
     }
@@ -230,6 +235,7 @@ pub fn render(kind: Kind, agent: &str, detail: &str, expires_at: Option<i64>) ->
             format!("{agent}: the data of an app can't be read")
         }
         Kind::AppDataNotSaved => format!("{agent}: the last change in an app was not saved"),
+        Kind::WorkspaceRemovalStuck => format!("{agent}: something can't be deleted"),
     };
     let mut body = match kind {
         Kind::ApprovalPending => format!("Tool: {detail}"),
@@ -474,18 +480,132 @@ pub(crate) fn record_app_data_not_saved(
     Ok(true)
 }
 
+/// After this many failed tries to finish a removal, people are told (DS-R445).
+const STUCK_AFTER: i64 = 3;
+
+/// Writes `workspace.removal_stuck` for the owner, the org admins and the operators when a removal
+/// in the workspace has failed [`STUCK_AFTER`] times, at most once in 24 hours. `page_id` is the
+/// app whose data can't be deleted, and `reason` a word of the API.
+fn record_removal_stuck(
+    tx: &Connection,
+    space_id: &str,
+    page_id: Option<&str>,
+    reason: &str,
+) -> Result<(), OrchestratorError> {
+    let (tries, told): (Option<i64>, Option<i64>) = tx.query_row(
+        "SELECT max(failed_tries), max(last_notice_at) FROM data_removals
+         WHERE space_id = ?1 AND state = 'started'",
+        [space_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let now_ms = crate::data_sets::now_ms();
+    let lately = told.is_some_and(|at| (0..APP_DATA_EVERY_SECS * 1000).contains(&(now_ms - at)));
+    if tries.unwrap_or(0) < STUCK_AFTER || lately {
+        return Ok(());
+    }
+    tx.execute(
+        "UPDATE data_removals SET last_notice_at = ?2 WHERE space_id = ?1 AND state = 'started'",
+        params![space_id, now_ms],
+    )?;
+    resolve_removal_stuck(tx, space_id, "superseded")?;
+    let (owner, agent_urn): (String, String) = tx.query_row(
+        "SELECT d.owner_user_id,
+                COALESCE(NULLIF(json_extract(d.facts, '$.agentUrn'), ''),
+                         NULLIF((SELECT agent_urn FROM pages WHERE page_id = d.page_id), ''),
+                         (SELECT agent_urn FROM spaces WHERE space_id = d.space_id), '')
+         FROM data_removals d WHERE d.space_id = ?1 AND d.state = 'started'
+         ORDER BY d.page_id <> '', d.id LIMIT 1",
+        [space_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let mut people = vec![owner];
+    {
+        let mut stmt = tx.prepare(
+            "SELECT user_id FROM users
+             WHERE role IN ('org_admin', 'operator') AND deactivated_at IS NULL ORDER BY user_id",
+        )?;
+        for id in stmt.query_map([], |r| r.get::<_, String>(0))? {
+            let id = id?;
+            if !people.contains(&id) {
+                people.push(id);
+            }
+        }
+    }
+    let what = match page_id {
+        Some(page) => format!("The data of app {page} in workspace {space_id} can't be deleted"),
+        None => format!("Workspace {space_id} can't be emptied or deleted"),
+    };
+    let why = match reason {
+        "disk_full" => "the node's disk is full. Free some space on it",
+        "unreadable" | "newer_format" | "read_failed" => {
+            "some of its files can't be read. An administrator should look at the node's disk"
+        }
+        _ => "something could not be written. An administrator should look at the node's log",
+    };
+    let detail = format!("{what}: {why}. Until then it stays closed. VAM tries again every hour.");
+    let kind = Kind::WorkspaceRemovalStuck;
+    let label = agent_label_of(&agent_urn);
+    let (title, body) = render(kind, &label, &detail, None);
+    for user_id in people {
+        record(
+            tx,
+            &NewNotification {
+                user_id,
+                kind,
+                severity: kind.severity(),
+                subject_key: space_id.to_string(),
+                run_id: None,
+                space_id: Some(space_id.to_string()),
+                thread_id: None,
+                approval_id: None,
+                grant_id: None,
+                receipt_digest: None,
+                agent_urn: agent_urn.clone(),
+                agent_label: label.clone(),
+                via: None,
+                title: title.clone(),
+                body: body.clone(),
+                action: json!({
+                    "verb": kind.action_verb(),
+                    "target": { "kind": "space", "id": space_id },
+                    "api": "POST /v1/admin/reap",
+                }),
+            },
+        )?;
+    }
+    Ok(())
+}
+
+fn resolve_removal_stuck(
+    tx: &Connection,
+    space_id: &str,
+    reason: &str,
+) -> Result<usize, OrchestratorError> {
+    resolve_all_of(tx, Kind::WorkspaceRemovalStuck, space_id, reason)
+}
+
 /// Resolves the open `app_data.not_saved` record of an app (DS-R337).
 pub(crate) fn resolve_app_data_not_saved(
     tx: &Connection,
     page_id: &str,
     reason: &str,
 ) -> Result<usize, OrchestratorError> {
+    resolve_all_of(tx, Kind::AppDataNotSaved, page_id, reason)
+}
+
+/// Resolves the open records of one kind and subject, whoever has them.
+fn resolve_all_of(
+    tx: &Connection,
+    kind: Kind,
+    subject: &str,
+    reason: &str,
+) -> Result<usize, OrchestratorError> {
     let ids: Vec<String> = {
         let mut stmt = tx.prepare_cached(
             "SELECT id FROM notifications
-             WHERE kind = 'app_data.not_saved' AND subject_key = ?1 AND resolved_at IS NULL",
+             WHERE kind = ?1 AND subject_key = ?2 AND resolved_at IS NULL",
         )?;
-        let rows = stmt.query_map([page_id], |r| r.get(0))?;
+        let rows = stmt.query_map([kind.as_str(), subject], |r| r.get(0))?;
         rows.collect::<rusqlite::Result<_>>()?
     };
     for id in &ids {
@@ -1397,9 +1517,37 @@ impl SqliteWorkflowStore {
         });
     }
 
+    /// Tells the owner and the admins of a removal that keeps failing (DS-R445). Best effort.
+    pub(crate) fn tell_of_stuck_removal(
+        &self,
+        space_id: &str,
+        page_id: Option<&str>,
+        reason: &str,
+    ) {
+        self.app_data_notice(space_id, |tx| {
+            record_removal_stuck(tx, space_id, page_id, reason)
+        });
+    }
+
+    /// Clears what people were told, once no removal in the workspace is open any more.
+    pub(crate) fn resolve_stuck_removal(&self, space_id: &str) {
+        self.app_data_notice(space_id, |tx| {
+            let open: bool = tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM data_removals
+                     WHERE space_id = ?1 AND state = 'started')",
+                [space_id],
+                |r| r.get(0),
+            )?;
+            match open {
+                true => Ok(()),
+                false => resolve_removal_stuck(tx, space_id, "done").map(|_| ()),
+            }
+        });
+    }
+
     fn app_data_notice(
         &self,
-        page_id: &str,
+        subject: &str,
         write: impl FnOnce(&Connection) -> Result<(), OrchestratorError>,
     ) {
         let done = self
@@ -1412,7 +1560,7 @@ impl SqliteWorkflowStore {
                 Ok(tx.commit()?)
             });
         if let Err(e) = done {
-            tracing::warn!(page_id, "app_data.not_saved not written: {e}");
+            tracing::warn!(subject, "a notice about app data was not written: {e}");
         }
     }
 
@@ -2524,6 +2672,41 @@ mod tests {
         rows.map(Result::unwrap).collect()
     }
 
+    /// What people were told goes with the last open removal of the workspace, not before.
+    #[test]
+    fn a_finished_removal_clears_the_notice() {
+        let store = store();
+        let sql = |sql: &str| {
+            let c = store.connection.lock().unwrap();
+            c.execute_batch(sql).unwrap();
+        };
+        let open = || -> i64 {
+            let c = store.connection.lock().unwrap();
+            let sql = "SELECT count(*) FROM notifications
+                       WHERE kind = 'workspace.removal_stuck' AND resolved_at IS NULL";
+            c.query_row(sql, [], |r| r.get(0)).unwrap()
+        };
+        let told = open();
+        for (id, space) in [(1, "sp_1"), (2, "sp_1"), (3, "sp_2")] {
+            sql(&format!(
+                "INSERT INTO data_removals (id, space_id, page_id, owner_user_id, kind, state, who,
+                    created_at, failed_tries)
+                 VALUES ({id}, '{space}', 'pg_{id}', 'alice', 'app', 'started', 'alice', 1, 3)"
+            ));
+        }
+        store.tell_of_stuck_removal("sp_1", Some("pg_1"), "disk_full");
+        let one = open() - told;
+        assert!(one > 0);
+        store.tell_of_stuck_removal("sp_2", None, "unreadable");
+        assert_eq!(open(), told + 2 * one);
+        sql("UPDATE data_removals SET state = 'done' WHERE id = 1");
+        store.resolve_stuck_removal("sp_1");
+        assert_eq!(open(), told + 2 * one);
+        sql("UPDATE data_removals SET state = 'done' WHERE id = 2");
+        store.resolve_stuck_removal("sp_1");
+        assert_eq!(open(), told + one);
+    }
+
     fn a_day_later(node: &Node) {
         let c = node.store.connection.lock().unwrap();
         c.execute(
@@ -2943,7 +3126,7 @@ mod tests {
         assert!(Kind::ALL.contains(&Kind::RequestDeclined));
         assert_eq!(Kind::parse("request.replied"), Some(Kind::RequestReplied));
         assert_eq!(Kind::parse("request.declined"), Some(Kind::RequestDeclined));
-        assert_eq!(Kind::ALL.len(), 21);
+        assert_eq!(Kind::ALL.len(), 22);
         let ends = [
             (
                 End::Replied {

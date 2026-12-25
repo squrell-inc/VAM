@@ -143,7 +143,7 @@ fn the_stored_call_follows_a_space_delete() {
     put(&s, &pin, None);
     {
         let conn = s.connection.lock().unwrap();
-        crate::pins::delete_rows_of_space(&conn, "sp_a").unwrap();
+        crate::pins::delete_tool_cards_of_space(&conn, "sp_a").unwrap();
     }
     assert!(s.get_stored_call(&pin.pin_id).unwrap().is_none());
     assert!(s.get_pin("local", &pin.pin_id).unwrap().is_none());

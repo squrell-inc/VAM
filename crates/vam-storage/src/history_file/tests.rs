@@ -1785,7 +1785,7 @@ fn over_the_cap_the_oldest_go_first() {
     };
     assert!(thin(start).removed.is_empty(), "exactly at the cap");
     let mut cap = start;
-    for gone in 1..=11u64 {
+    for gone in 1..=10u64 {
         let report = thin(cap - 1);
         assert_eq!(report.removed, (1..=gone).collect::<Vec<_>>());
         assert!(report.file_bytes < cap);
@@ -1814,14 +1814,73 @@ fn the_size_before_a_commit_is_the_size_after_it() {
 }
 
 #[test]
-fn the_newest_stays_even_when_it_alone_is_over_the_cap() {
+fn the_size_cap_keeps_the_newest_two() {
     let last = files(&[("a", &noise(3, 100_000))]);
     let lab = Lab::with(&[files(&[("a", b"1")]), files(&[("a", b"2")]), last.clone()]);
     let mut h = lab.open();
-    assert_eq!(h.thin(T0 + 5000, 0).unwrap().removed, [1, 2]);
+    assert_eq!(h.thin(T0 + 5000, 0).unwrap().removed, [1]);
     assert!(h.thin(T0 + 5000, 0).unwrap().removed.is_empty());
-    assert_eq!(numbers(&mut h), [3]);
+    assert_eq!(numbers(&mut h), [3, 2]);
     assert_eq!(lab.rebuilt(&mut h, 3), last);
+    assert_eq!(lab.rebuilt(&mut h, 2), files(&[("a", b"2")]));
+    // Age still takes the second one.
+    assert_eq!(h.thin(T0 + 60 * DAY, 0).unwrap().removed, [2]);
+}
+
+#[test]
+fn a_version_that_is_not_on_the_list_stays_whatever_its_age() {
+    let versions: Vec<Files> = (0..5).map(|i| files(&[("a", &noise(i, 9000))])).collect();
+    let lab = Lab::with(&versions);
+    let mut h = lab.open();
+    let late = T0 + 90 * DAY;
+    let list = |numbers: &[u64]| numbers.iter().copied().collect::<BTreeSet<u64>>();
+    assert!(h
+        .thin_listed(late, u64::MAX, &list(&[]))
+        .unwrap()
+        .removed
+        .is_empty());
+    // The table still has its say: at T0 nothing is old, and the newest never goes.
+    let all = list(&[1, 2, 3, 4, 5, 6]);
+    assert!(h
+        .thin_listed(T0, u64::MAX, &all)
+        .unwrap()
+        .removed
+        .is_empty());
+    let report = h.thin_listed(late, u64::MAX, &list(&[2, 4, 5])).unwrap();
+    assert_eq!(report.removed, [2, 4]);
+    assert_eq!(numbers(&mut h), [5, 3, 1]);
+    // The size limit ignores the list.
+    assert_eq!(h.thin_listed(T0, 0, &list(&[])).unwrap().removed, [1]);
+}
+
+#[test]
+fn a_trim_goes_to_its_aim_or_only_as_far_as_the_limit_asks() {
+    let small = |i: u64| files(&[("a", &noise(i, 40_000))]);
+    let size = |lab: &Lab| fs::metadata(lab.path()).unwrap().len();
+    let lab = Lab::with(&(0..10).map(small).collect::<Vec<_>>());
+    let full = size(&lab);
+    let mut h = lab.open();
+    assert!(
+        h.trim(full, full / 2).unwrap().removed.is_empty(),
+        "it fits"
+    );
+    let report = h.trim(full - 1, full * 65 / 100).unwrap();
+    assert!(report.file_bytes <= full * 65 / 100);
+    assert_eq!(report.removed, [1, 2, 3, 4]);
+    drop(h);
+
+    // The newest two alone are over the aim: one version less is enough for the limit.
+    let mut versions: Vec<Files> = (0..5).map(small).collect();
+    versions.push(files(&[("a", &noise(77, 400_000))]));
+    let lab = Lab::with(&versions);
+    let full = size(&lab);
+    let report = lab.open().trim(full - 1, full / 2).unwrap();
+    assert_eq!(report.removed, [1]);
+    assert_eq!(report.file_bytes, size(&lab));
+    // Nothing helps: the newest two stay, and only they.
+    let report = lab.open().trim(1000, 800).unwrap();
+    assert_eq!(numbers(&mut lab.open()), [6, 5]);
+    assert_eq!(report.removed, [2, 3, 4]);
 }
 
 #[test]

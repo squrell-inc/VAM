@@ -35,7 +35,7 @@ mod thin;
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -1106,10 +1106,53 @@ impl HistoryFile {
     }
 
     /// Removes the versions that [`kept_versions`] does not choose at `now_ms`, then the oldest
-    /// ones until the file is at most `max_bytes`. The newest version always stays.
+    /// ones until the file is at most `max_bytes`. The newest version always stays, and the size
+    /// limit leaves the newest two.
+    ///
+    /// It trusts `now_ms`: a clock that is wrong removes versions too early. The daily clean-up
+    /// uses [`thin_listed`](Self::thin_listed).
     pub fn thin(&mut self, now_ms: i64, max_bytes: u64) -> Result<ThinReport, HistoryError> {
+        self.thin_by(|conn| {
+            let rules = thin::Rules {
+                now_ms,
+                may_go: None,
+                max_bytes,
+            };
+            thin::thin(conn, &rules)
+        })
+    }
+
+    /// [`thin`](Self::thin) that removes by age only versions on the caller's list. One that is
+    /// not on it, or was saved since the list was made, stays. The size limit ignores the list.
+    pub fn thin_listed(
+        &mut self,
+        now_ms: i64,
+        max_bytes: u64,
+        may_go: &BTreeSet<u64>,
+    ) -> Result<ThinReport, HistoryError> {
+        self.thin_by(|conn| {
+            let rules = thin::Rules {
+                now_ms,
+                may_go: Some(may_go),
+                max_bytes,
+            };
+            thin::thin(conn, &rules)
+        })
+    }
+
+    /// Removes the oldest versions of a history that is over `limit` until it is at most `aim`.
+    /// When that can't be reached it stops as soon as the file fits `limit`, or only the newest
+    /// two are left. No version goes because of its age.
+    pub fn trim(&mut self, limit: u64, aim: u64) -> Result<ThinReport, HistoryError> {
+        self.thin_by(|conn| thin::trim(conn, limit, aim))
+    }
+
+    fn thin_by(
+        &mut self,
+        thin: impl FnOnce(&mut Connection) -> Result<Vec<u64>, Kind>,
+    ) -> Result<ThinReport, HistoryError> {
         self.run(|h| {
-            let removed = thin::thin(&mut h.conn, now_ms, max_bytes)?;
+            let removed = thin(&mut h.conn)?;
             cut_tail(&mut h.conn, &h.path, !removed.is_empty())?;
             if removed.is_empty() {
                 disk::sync(&h.dir, Step::SyncFolder)?;
@@ -1121,6 +1164,14 @@ impl HistoryFile {
                 removed,
                 file_bytes,
             })
+        })
+    }
+
+    /// Reads every block of the newest version and checks it.
+    pub fn check_newest(&mut self) -> Result<Version, HistoryError> {
+        self.run(|h| {
+            let tx = h.conn.transaction().at("check the newest version")?;
+            Ok(load_newest(&tx)?.0)
         })
     }
 }

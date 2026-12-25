@@ -5061,6 +5061,72 @@ paths:
         "200": { description: The Space with its `threads`. }
         "403": { description: An App key naming another App. }
         "404": { description: Not found for this App and caller. }
+    delete:
+      summary: Erase one of an App's Spaces
+      description: |
+        Erases the Space and its workspace at once. An App key needs `spaces:create`; the App's
+        owner may also erase. When the Space has an app with data, `appData` says what becomes of
+        it: `keep` empties the Space, so that only its apps with data stay with their address, pins
+        and history, and `delete` deletes them too. Without such an app `appData` is ignored.
+        While a Space is being emptied or deleted nothing can start there. A call that was cut off
+        or failed late is finished by VAM, and the same call tries again at once.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: space, in: path, required: true, schema: { type: string } }
+        - name: appData
+          in: query
+          required: false
+          description: What becomes of the apps with data.
+          schema: { type: string, enum: [keep, delete] }
+      responses:
+        "200":
+          description: The Space is erased, or emptied.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SpaceRemoved" }
+        "400": { description: "`appData` is neither `keep` nor `delete`." }
+        "403": { description: "An App key naming another App, or without `spaces:create`." }
+        "404": { description: Not found for this App and caller. }
+        "409":
+          description: |
+            The Space is in use: a run is live or paused, or the workspace is still held. Or by
+            `errorCode`: `app_data_choice_needed` (say `appData`; `apps` is how many have data),
+            `app_data_delete_begun` (a delete has begun, only `appData=delete` finishes it),
+            `app_data_unavailable` (an app that should stay can't be moved or read: `reason`,
+            `failedPageId`; nothing changed), `app_in_use` or `app_busy`.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SpaceRemovalError" }
+        "503":
+          description: |
+            The Space could not be erased. `deletedPageIds` names the apps that are deleted
+            already, `failedPageId` the one that failed. With `reason` `deleting` the Space is
+            closed and VAM goes on by itself; otherwise the rest is as before.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SpaceRemovalError" }
+
+  /v1/admin/reap:
+    post:
+      summary: Clean up idle Spaces now
+      description: |
+        Org admin. Does at once what VAM does every minute: deletes the Spaces of shared Apps that
+        are idle for too long, or empties them when they have an app with data, and finishes
+        removals that were cut off or failed.
+      responses:
+        "200":
+          description: What was deleted and what was emptied.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [reaped, spaceIds, emptied, emptiedSpaceIds]
+                properties:
+                  reaped: { type: integer, description: How many Spaces were deleted. }
+                  spaceIds: { type: array, items: { type: string } }
+                  emptied: { type: integer, description: How many Spaces keep only their apps with data. }
+                  emptiedSpaceIds: { type: array, items: { type: string } }
+        "403": { description: Not an org admin. }
 
   /v1/apps/{id}/keys:
     post:
@@ -11955,6 +12021,28 @@ components:
               enum: [input_invalid, page_not_found, data_version_gone, app_in_use, app_busy, app_data_unavailable, app_data_not_saved, storage_unavailable]
             field: { type: string, description: With `input_invalid`. }
             reason: { type: string, description: With `app_data_unavailable` and `app_data_not_saved`. }
+            runId: { type: string, description: "With `app_in_use`, when a run holds the workspace." }
+    SpaceRemoved:
+      type: object
+      required: [spaceId, deleted]
+      properties:
+        spaceId: { type: string }
+        deleted: { type: boolean }
+        emptied: { type: boolean, description: "`true` when only the apps with data stay." }
+        appsKept: { type: integer, description: "With `emptied`: how many apps stay." }
+    SpaceRemovalError:
+      allOf:
+        - $ref: "#/components/schemas/ApiError"
+        - type: object
+          properties:
+            errorCode:
+              type: string
+              enum: [app_data_choice_needed, app_data_delete_begun, app_data_unavailable, app_data_not_saved, app_in_use, app_busy, storage_unavailable]
+            apps: { type: integer, description: "With `app_data_choice_needed`: how many apps have data." }
+            choices: { type: array, items: { type: string, enum: [keep, delete] } }
+            reason: { type: string, description: With `app_data_unavailable` and `app_data_not_saved`. }
+            deletedPageIds: { type: array, items: { type: string }, description: The apps that are deleted already. }
+            failedPageId: { type: string, nullable: true, description: The app that could not be deleted or kept. }
             runId: { type: string, description: "With `app_in_use`, when a run holds the workspace." }
     AppCallRequest:
       type: object

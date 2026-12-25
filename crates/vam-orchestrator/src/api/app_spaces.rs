@@ -12,6 +12,8 @@ use crate::api::auth::AuthContext;
 use crate::api::error::{json_response, ApiError};
 use crate::api::spaces::space_message;
 use crate::api::{ensure_ready, json_http_response, paging, AppState};
+use crate::app_retention::asking::Request;
+use crate::app_retention::removing::Removed;
 use crate::error::OrchestratorError;
 use crate::spaces::SpaceRow;
 
@@ -263,12 +265,21 @@ async fn keep_app_space(
     Ok(json_http_response(StatusCode::OK, value.to_string()))
 }
 
-/// `DELETE /v1/apps/{id}/spaces/{space}`: erases the Space at once (rows and workspace tree).
-/// The App key needs `spaces:create`; the App's owner may also erase. 409 while a run is live.
+#[derive(serde::Deserialize)]
+struct DeleteQuery {
+    #[serde(rename = "appData")]
+    app_data: Option<String>,
+}
+
+/// `DELETE /v1/apps/{id}/spaces/{space}?appData=keep|delete`: erases the Space at once (rows and
+/// workspace tree), or with `keep` everything but its apps with data. The App key needs
+/// `spaces:create`; the App's owner may also erase. 409 while a run is live, or when the Space has
+/// an app with data and the caller did not choose (DS-R432 to R435, DS-R445, DS-R446).
 async fn delete_app_space(
     State(state): State<AppState>,
     auth: AuthContext,
     Path((id, space)): Path<(String, String)>,
+    Query(q): Query<DeleteQuery>,
 ) -> Result<Response, ApiError> {
     ensure_ready(&state, true)?;
     let id = id.trim().to_string();
@@ -284,29 +295,26 @@ async fn delete_app_space(
         state.pdp.authorize(&auth, "DeleteAppSpace", OWNER_SCOPE)?;
     }
     let space = space.trim().to_string();
-    // A held workspace lock means a VM may still write (a run ended but its session is not
-    // finished): erasing now would leave a half-rebuilt tree.
-    let layout = vam_storage::Drive9Layout::new(crate::api::drive9_root());
-    if matches!(
-        vam_storage::read_workspace_lock_holder(&layout, &space),
-        Ok(Some(_)) | Err(_)
-    ) {
-        return Err(OrchestratorError::Conflict(
-            "the Space's workspace is still in use; try again in a moment".into(),
-        )
-        .into());
-    }
-    let copies = state
-        .store
-        .delete_app_space(auth.owner_user_id(), &id, &space)?;
-    for copy in copies {
-        crate::app_retention::remove_space_tree(&copy);
-    }
-    crate::app_retention::remove_space_tree(&space);
-    Ok(json_http_response(
-        StatusCode::OK,
-        serde_json::json!({ "spaceId": space, "deleted": true }).to_string(),
-    ))
+    let ask = Request {
+        owner: auth.owner_user_id().to_string(),
+        app_id: id,
+        space_id: space.clone(),
+        app_data: q.app_data,
+    };
+    let done = crate::api::page_data::changes(&state)
+        .remove_space(ask)
+        .await;
+    let body = match done {
+        Ok(Removed::Deleted) => serde_json::json!({ "spaceId": space, "deleted": true }),
+        Ok(Removed::Emptied { apps_kept }) => serde_json::json!({
+            "spaceId": space, "deleted": false, "emptied": true, "appsKept": apps_kept,
+        }),
+        Err(not_removed) => {
+            let reply = not_removed.reply(&state.store, auth.owner_user_id())?;
+            return Ok(crate::api::page_calls::reply_response(reply));
+        }
+    };
+    Ok(json_http_response(StatusCode::OK, body.to_string()))
 }
 
 #[derive(serde::Deserialize)]

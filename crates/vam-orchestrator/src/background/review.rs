@@ -824,7 +824,7 @@ pub(crate) fn settle(
         (events, before, !run_live)
     };
     if dropped {
-        crate::app_retention::remove_space_tree_in(layout, &before.copy_space_id);
+        crate::app_retention::remove_space_tree_in(store, layout, &before.copy_space_id);
     }
     publish(store, events);
     // A failed job's step was already canceled when it failed.
@@ -1053,7 +1053,7 @@ fn drop_copy_now(store: &SqliteWorkflowStore, layout: &Drive9Layout, job: &JobRo
         })
         .is_some();
     if dropped {
-        crate::app_retention::remove_space_tree_in(layout, &job.copy_space_id);
+        crate::app_retention::remove_space_tree_in(store, layout, &job.copy_space_id);
     }
 }
 
@@ -1138,7 +1138,7 @@ pub fn sweep_orphan_copies(store: &SqliteWorkflowStore, layout: &Drive9Layout) -
             .ok()
         });
         if known == Some(0) {
-            crate::app_retention::remove_space_tree_in(layout, &name);
+            crate::app_retention::remove_space_tree_in(store, layout, &name);
             removed += 1;
         }
     }
@@ -1266,6 +1266,9 @@ pub fn decide(
     let job = store
         .get_background_job_of_gate(d.request_id)?
         .ok_or_else(|| OrchestratorError::ApprovalNotFound(d.request_id.to_string()))?;
+    if changes.is_some() || d.decision == "APPROVED" {
+        store.refuse_if_space_is_going(&job.main_space_id)?;
+    }
     if let Some(message) = changes {
         // Ask for changes: the job goes back to `running` on a fresh copy, with a new run that
         // carries the message (BG-R39 to R50).

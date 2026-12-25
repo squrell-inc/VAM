@@ -926,6 +926,9 @@ pub async fn run(
 ) -> Result<String, PublishError> {
     let args = parse_args(args)?;
     let ctx = run_context(store, session_id, run_id)?;
+    store
+        .refuse_if_space_is_going(&ctx.space_id)
+        .map_err(|e| typed(format!("page_not_saved: {e}")))?;
     if !publish_rate().allow(run_id, Instant::now()) {
         return Err(typed(format!(
             "rate_limited: a run publishes at most {MAX_PUBLISHES_PER_WINDOW} pages a minute; wait and try again"
@@ -1081,7 +1084,7 @@ pub async fn run(
     // still names it (identical content shares one file).
     for hash in &published.pruned {
         if !store.page_manifest_in_use(hash).unwrap_or(true) {
-            delete_manifest(&layout, &ctx.space_id, hash);
+            delete_manifest(store, &layout, &ctx.space_id, hash);
         }
     }
 
@@ -2362,9 +2365,21 @@ pub async fn read_asset_guarded(
     .await
 }
 
-/// Removes a version's page manifest file. Chunks stay for the content sweep.
-pub fn delete_manifest(layout: &Drive9Layout, space_id: &str, manifest_hash: &str) {
+/// Removes a version's page manifest file. Its pieces are noted first: the daily clean-up removes
+/// those that nothing else uses (DS-R424). Without the note the file stays.
+pub fn delete_manifest(
+    store: &SqliteWorkflowStore,
+    layout: &Drive9Layout,
+    space_id: &str,
+    manifest_hash: &str,
+) {
     let path = layout.manifest_path(space_id, &manifest_file_name(manifest_hash));
+    if let Ok(list) = load_manifest(layout, space_id, manifest_hash) {
+        if let Err(e) = crate::cleanup::note_lists(store, layout, &[&list], &[]) {
+            tracing::warn!("page manifest {manifest_hash} not removed: {e}");
+            return;
+        }
+    }
     if let Err(e) = std::fs::remove_file(&path) {
         if e.kind() != std::io::ErrorKind::NotFound {
             tracing::warn!("page manifest {manifest_hash} not removed: {e}");
@@ -2394,7 +2409,7 @@ pub fn sweep_orphan_manifests(store: &SqliteWorkflowStore, layout: &Drive9Layout
             };
             // A failed lookup keeps the file: only a clear "no row" deletes.
             if matches!(store.page_manifest_in_use(hash), Ok(false)) {
-                delete_manifest(layout, &space_id, hash);
+                delete_manifest(store, layout, &space_id, hash);
                 removed += 1;
             }
         }
@@ -2587,7 +2602,7 @@ mod tests {
         let parsed = MerkleManifest::deserialize(&std::fs::read_to_string(path).unwrap()).unwrap();
         let names: Vec<&str> = parsed.files.iter().map(|f| f.path.as_str()).collect();
         assert_eq!(names, vec!["assets/chart.png", "clean.json", "index.html"]);
-        let live = vam_storage::collect_referenced_chunk_hashes(&layout).unwrap();
+        let live = vam_storage::uses_of_all_lists(&layout).unwrap().pieces;
         assert!(parsed
             .files
             .iter()
@@ -2609,7 +2624,8 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        delete_manifest(&layout, "sp_x", &stored.manifest_hash);
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        delete_manifest(&store, &layout, "sp_x", &stored.manifest_hash);
         assert!(read_version(&layout, "sp_x", &stored.manifest_hash).is_err());
     }
 
@@ -3843,7 +3859,7 @@ mod tests {
     async fn an_app_render_that_cannot_complete_is_an_error_not_a_page() {
         let (f, hash) = published_app().await;
         assert!(draw(&f, &hash, &AppData::Head).is_ok());
-        delete_manifest(&f.layout, &f.space, &hash);
+        delete_manifest(&f.store, &f.layout, &f.space, &hash);
         // A version whose files are gone is an error, which the page GET answers as it does for a card.
         assert!(draw(&f, &hash, &AppData::Head).is_err());
     }

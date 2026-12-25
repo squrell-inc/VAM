@@ -19,6 +19,10 @@ Calls: `space`, `getSpace`, `listSpaces`, `keepSpace`, `deleteSpace`, `usage`, `
 App key may reach; the client offers no others. Refusals are `VamError`; a 429 from an App quota is
 a `QuotaError` with `reason` (`app_run_quota` or `app_space_rate`) and `retryAfterSeconds`.
 
+`deleteSpace(id, { appData: "keep" | "delete" })` says what becomes of apps with data in that Space.
+Without it such a Space is refused with an `AppDataError` (`errorCode` `app_data_choice_needed`). When
+a delete stops half-way, the same error has `deletedPageIds` and `failedPageId`.
+
 ## Switches
 
 The App's owner sets its switches: whether its runs may ask the user, ask a person, take

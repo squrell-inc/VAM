@@ -1,5 +1,5 @@
 use crate::cache::CacheManager;
-use crate::cas::{sha256_hex, ChunkStore};
+use crate::cas::ChunkStore;
 use crate::config::{Drive9Config, Drive9Layout, StorageProfile};
 use crate::disk::{Drive9ImageIo, E2fsImageIo};
 use crate::error::{io_at, Drive9Error};
@@ -89,6 +89,12 @@ pub(crate) fn is_derived_tree_dir(
 /// Undoes [`make_read_only`] so the tree can be rewritten or removed.
 fn make_writable(root: &Path) {
     make_writable_in(root, false);
+}
+
+/// Removes a folder of `sessions/` or `kept/`, whose sealed parts are read-only.
+pub fn remove_session_files(dir: &Path) -> std::io::Result<()> {
+    make_writable(dir);
+    fs::remove_dir_all(dir)
 }
 
 /// `shared`: inside a derived package tree, whose files are hard links into the node's package
@@ -510,8 +516,7 @@ pub fn open_workspace_manager_with(
     let layout = config.layout();
     let chunk_store = ChunkStore::new(layout.clone());
     let manifest_manager = ManifestManager::new(layout.clone(), chunk_store.clone());
-    let cache_manager =
-        CacheManager::new(layout.clone(), chunk_store.clone(), 10 * 1024 * 1024 * 1024)?;
+    let cache_manager = CacheManager::new(layout.clone(), chunk_store.clone())?;
     let image_io: Box<dyn Drive9ImageIo> = match backend {
         Drive9Backend::Ext4Image => Box::new(E2fsImageIo::new()),
         Drive9Backend::Directory => Box::new(NoImageIo),
@@ -768,17 +773,9 @@ impl WorkspaceManager {
 
                 // Gather and check file content hash
                 // We'll construct the file under a cached path based on manifest's chunk sequence hash
-                let cache_file_key = sha256_hex(file.chunks.join(",").as_bytes());
-                let cached_file_path = cache_files_dir.join(&cache_file_key);
+                let cached_file_path = cache_files_dir.join(crate::gc::cached_file_name(file));
 
-                if !cached_file_path.exists() {
-                    let reg = vam_telemetry::VamMetricsRegistry::global();
-                    let _ = reg.record_counter(
-                        vam_telemetry::METRIC_DRIVE9_CACHE_MISSES_TOTAL,
-                        1,
-                        &[("subsystem", "drive9"), ("result", "miss")],
-                    );
-                    // Assemble from chunks
+                let assemble = || -> Result<(), Drive9Error> {
                     let mut file_data = Vec::new();
                     for chunk_hash in &file.chunks {
                         let chunk_bytes = self.chunk_store.get_chunk(chunk_hash)?;
@@ -788,7 +785,16 @@ impl WorkspaceManager {
                         fs::write(&cached_file_path, &file_data),
                         "materialize.write_cache_file",
                         &cached_file_path,
-                    )?;
+                    )
+                };
+                if !cached_file_path.exists() {
+                    let reg = vam_telemetry::VamMetricsRegistry::global();
+                    let _ = reg.record_counter(
+                        vam_telemetry::METRIC_DRIVE9_CACHE_MISSES_TOTAL,
+                        1,
+                        &[("subsystem", "drive9"), ("result", "miss")],
+                    );
+                    assemble()?;
                 } else {
                     let reg = vam_telemetry::VamMetricsRegistry::global();
                     let _ = reg.record_counter(
@@ -806,11 +812,16 @@ impl WorkspaceManager {
                 // truncates the inode), so a hardlink would let one session rewrite the
                 // shared cache file and every later session that materializes the same
                 // content: reflink or copy there, never a hardlink.
-                let cloned = if self.backend == Drive9Backend::Directory {
-                    self.cache_manager
-                        .clone_image(&cached_file_path, &file_path)
-                } else {
-                    self.cache_manager.clone_file(&cached_file_path, &file_path)
+                let clone = || match self.backend {
+                    Drive9Backend::Directory => self
+                        .cache_manager
+                        .clone_image(&cached_file_path, &file_path),
+                    _ => self.cache_manager.clone_file(&cached_file_path, &file_path),
+                };
+                let cloned = match clone() {
+                    // The daily clean-up took the file after the look above (DS-R425).
+                    Err(_) if !cached_file_path.exists() => assemble().and_then(|()| clone()),
+                    cloned => cloned,
                 };
                 cloned.map_err(|e| e.at("materialize.clone_cache_file", &file_path))?;
 
@@ -1873,8 +1884,8 @@ impl WorkspaceManager {
         Ok(manifest_hash)
     }
 
-    /// Moves a session tree out of `sessions/` into `kept/` (never swept by
-    /// `gc`) and releases the workspace lock. Used when a commit fails, so the
+    /// Moves a session tree out of `sessions/` into `kept/` (which only the
+    /// daily clean-up empties, DS-R422) and releases the workspace lock. Used when a commit fails, so the
     /// work survives. Returns the kept id: the session id, with a numeric
     /// suffix if that name is taken.
     pub fn keep_session(
@@ -1938,28 +1949,6 @@ impl WorkspaceManager {
             }
         });
         self.release_lock(workspace_id, session_id)?;
-        Ok(())
-    }
-
-    /// Garbage collects orphaned session folders and sweeps unreferenced CAS chunks.
-    ///
-    /// Chunk refcounts span every workspace manifest (including host-prefixed ids).
-    pub fn gc(&self) -> Result<(), Drive9Error> {
-        let sessions_dir = self.layout.sessions_dir();
-        if sessions_dir.exists() {
-            for entry in fs::read_dir(sessions_dir)? {
-                let entry = entry?;
-                let path = entry.path();
-                if path.is_dir() {
-                    // Orphaned sessions (inactive session directories) are cleaned
-                    if self.backend == Drive9Backend::Directory {
-                        make_writable(&path);
-                    }
-                    let _ = fs::remove_dir_all(path);
-                }
-            }
-        }
-        let _ = crate::gc::sweep_unreferenced_chunks(&self.layout)?;
         Ok(())
     }
 }
@@ -2092,8 +2081,7 @@ mod tests {
         let layout = config.layout();
         let chunk_store = ChunkStore::new(layout.clone());
         let manifest_manager = ManifestManager::new(layout.clone(), chunk_store.clone());
-        let cache_manager =
-            CacheManager::new(layout.clone(), chunk_store.clone(), 10 * 1024 * 1024).unwrap();
+        let cache_manager = CacheManager::new(layout.clone(), chunk_store.clone()).unwrap();
         let manager = WorkspaceManager::new(
             layout.clone(),
             chunk_store.clone(),
@@ -2159,8 +2147,7 @@ mod tests {
         let layout = config.layout();
         let chunk_store = ChunkStore::new(layout.clone());
         let manifest_manager = ManifestManager::new(layout.clone(), chunk_store.clone());
-        let cache_manager =
-            CacheManager::new(layout.clone(), chunk_store.clone(), 10 * 1024 * 1024).unwrap();
+        let cache_manager = CacheManager::new(layout.clone(), chunk_store.clone()).unwrap();
         let image_io = Box::new(MockImageIo);
 
         let manager = WorkspaceManager::new(
@@ -2199,8 +2186,7 @@ mod tests {
         let layout = config.layout();
         let chunk_store = ChunkStore::new(layout.clone());
         let manifest_manager = ManifestManager::new(layout.clone(), chunk_store.clone());
-        let cache_manager =
-            CacheManager::new(layout.clone(), chunk_store.clone(), 10 * 1024 * 1024).unwrap();
+        let cache_manager = CacheManager::new(layout.clone(), chunk_store.clone()).unwrap();
         let manager = WorkspaceManager::new(
             layout.clone(),
             chunk_store,
@@ -2387,8 +2373,7 @@ mod tests {
 
         let chunk_store = ChunkStore::new(layout.clone());
         let manifest_manager = ManifestManager::new(layout.clone(), chunk_store.clone());
-        let cache_manager =
-            CacheManager::new(layout.clone(), chunk_store.clone(), 10 * 1024 * 1024).unwrap();
+        let cache_manager = CacheManager::new(layout.clone(), chunk_store.clone()).unwrap();
         let manager = WorkspaceManager::new(
             layout,
             chunk_store,
@@ -2503,8 +2488,7 @@ mod tests {
         let config = Drive9Config::new(dir.path());
         let layout = config.layout();
         let chunk_store = ChunkStore::new(layout.clone());
-        let cache_manager =
-            CacheManager::new(layout.clone(), chunk_store.clone(), 10 * 1024 * 1024).unwrap();
+        let cache_manager = CacheManager::new(layout.clone(), chunk_store.clone()).unwrap();
         let manager = WorkspaceManager::new(
             layout.clone(),
             chunk_store.clone(),
@@ -2548,8 +2532,7 @@ mod tests {
         let layout = config.layout();
         let chunk_store = ChunkStore::new(layout.clone());
         let manifest_manager = ManifestManager::new(layout.clone(), chunk_store.clone());
-        let cache_manager =
-            CacheManager::new(layout.clone(), chunk_store.clone(), 10 * 1024 * 1024).unwrap();
+        let cache_manager = CacheManager::new(layout.clone(), chunk_store.clone()).unwrap();
         WorkspaceManager::new(
             layout,
             chunk_store,
@@ -2572,8 +2555,7 @@ mod tests {
         let layout = config.layout();
         let chunk_store = ChunkStore::new(layout.clone());
         let manifest_manager = ManifestManager::new(layout.clone(), chunk_store.clone());
-        let cache_manager =
-            CacheManager::new(layout.clone(), chunk_store.clone(), 10 * 1024 * 1024).unwrap();
+        let cache_manager = CacheManager::new(layout.clone(), chunk_store.clone()).unwrap();
         WorkspaceManager::new(
             layout,
             chunk_store,
@@ -2837,8 +2819,7 @@ mod tests {
         let layout = config.layout();
         let chunk_store = ChunkStore::new(layout.clone());
         let manifest_manager = ManifestManager::new(layout.clone(), chunk_store.clone());
-        let cache_manager =
-            CacheManager::new(layout.clone(), chunk_store.clone(), 10 * 1024 * 1024).unwrap();
+        let cache_manager = CacheManager::new(layout.clone(), chunk_store.clone()).unwrap();
         let manager = WorkspaceManager::new(
             layout.clone(),
             chunk_store,
@@ -2882,13 +2863,8 @@ mod tests {
         let dir = tempdir().unwrap();
         let layout = Drive9Layout::new(dir.path());
         let chunk_store = ChunkStore::new(layout.clone());
-        let cache = CacheManager::with_strategy_for_test(
-            layout,
-            chunk_store,
-            10 * 1024 * 1024,
-            CloneStrategy::Copy,
-        )
-        .unwrap();
+        let cache =
+            CacheManager::with_strategy_for_test(layout, chunk_store, CloneStrategy::Copy).unwrap();
 
         let src = dir.path().join("template.ext4");
         let dst = dir.path().join("session.ext4");
@@ -2923,13 +2899,8 @@ mod tests {
         let dir = tempdir().unwrap();
         let layout = Drive9Layout::new(dir.path());
         let chunk_store = ChunkStore::new(layout.clone());
-        let cache = CacheManager::with_strategy_for_test(
-            layout,
-            chunk_store,
-            10 * 1024 * 1024,
-            CloneStrategy::Copy,
-        )
-        .unwrap();
+        let cache =
+            CacheManager::with_strategy_for_test(layout, chunk_store, CloneStrategy::Copy).unwrap();
         let src = dir.path().join("template.ext4");
         let dst = dir.path().join("nested/session.ext4");
         let len: u64 = 16 * 1024 * 1024;
@@ -2985,7 +2956,7 @@ mod directory_backend_tests {
         let layout = Drive9Config::new(root).layout();
         let chunks = ChunkStore::new(layout.clone());
         let manifests = ManifestManager::new(layout.clone(), chunks.clone());
-        let cache = CacheManager::new(layout.clone(), chunks.clone(), 10 * 1024 * 1024).unwrap();
+        let cache = CacheManager::new(layout.clone(), chunks.clone()).unwrap();
         WorkspaceManager::new(layout, chunks, manifests, cache, Box::new(PanicImageIo))
             .with_backend(backend)
     }
@@ -3104,7 +3075,7 @@ mod directory_backend_tests {
         let layout = Drive9Config::new(d.path()).layout();
         let chunks = ChunkStore::new(layout.clone());
         let manifests = ManifestManager::new(layout.clone(), chunks.clone());
-        let cache = CacheManager::new(layout.clone(), chunks.clone(), 10 * 1024 * 1024).unwrap();
+        let cache = CacheManager::new(layout.clone(), chunks.clone()).unwrap();
         let m = WorkspaceManager::new(
             layout,
             chunks,
@@ -3252,7 +3223,7 @@ mod directory_backend_tests {
     }
 
     #[test]
-    fn keep_session_moves_the_tree_out_of_sessions_and_gc_leaves_it() {
+    fn keep_session_moves_the_tree_out_of_sessions() {
         let d = tempdir().unwrap();
         let (m, _) = dir_manager_with_session(d.path());
         let mat = m.layout().session_dir("s1").join("materialized");
@@ -3266,8 +3237,6 @@ mod directory_backend_tests {
             .join("materialized/workspace/work.txt");
         assert_eq!(fs::read(&kept_file).unwrap(), b"precious");
         assert_eq!(m.lock_holder("ws").unwrap(), None);
-        m.gc().unwrap();
-        assert!(kept_file.exists(), "gc must not touch kept trees");
         // a second tree with the same id gets a new kept id
         m.materialize(
             "s1",
@@ -3656,8 +3625,6 @@ mod directory_backend_tests {
         );
         assert!(!kept.join("workspace/big.bin").exists());
         assert!(!m.layout().session_dir("s1").exists());
-        m.gc().unwrap();
-        assert!(kept.join("workspace/small.txt").exists(), "gc leaves kept/");
         m.release_lock("ws", "s1").unwrap();
     }
 
@@ -3708,7 +3675,7 @@ mod ext4_image_tests {
         let layout = Drive9Config::new(root).layout();
         let chunks = ChunkStore::new(layout.clone());
         let manifests = ManifestManager::new(layout.clone(), chunks.clone());
-        let cache = CacheManager::new(layout.clone(), chunks.clone(), 10 * 1024 * 1024).unwrap();
+        let cache = CacheManager::new(layout.clone(), chunks.clone()).unwrap();
         WorkspaceManager::new(
             layout,
             chunks,
@@ -4444,7 +4411,7 @@ mod ext4_image_tests {
         let layout = Drive9Config::new(root).layout();
         let chunks = ChunkStore::new(layout.clone());
         let manifests = ManifestManager::new(layout.clone(), chunks.clone());
-        let cache = CacheManager::new(layout.clone(), chunks.clone(), 10 * 1024 * 1024).unwrap();
+        let cache = CacheManager::new(layout.clone(), chunks.clone()).unwrap();
         WorkspaceManager::new(
             layout,
             chunks,

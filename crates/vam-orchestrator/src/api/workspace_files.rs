@@ -215,6 +215,9 @@ pub(crate) fn put_file(
     bytes: &[u8],
 ) -> Result<PutWorkspaceFile, ApiError> {
     put_workspace_file_checked(layout, workspace_id, rel_path, bytes, |path| {
+        // Asked again under the lock that a removal takes after its mark.
+        store.refuse_if_space_is_going(workspace_id)?;
+        store.refuse_if_space_is_gone(workspace_id)?;
         let sets = store.data_sets_in_space(workspace_id)?;
         match reading::set_of(&sets, path) {
             Some((set, _)) => Err(OrchestratorError::InvalidContract(format!(
@@ -356,6 +359,7 @@ async fn put_workspace_file(
         }
         .into());
     }
+    state.store.refuse_if_space_is_going(&workspace_id)?;
     // A background apply holds the Space by a reservation while it moves HEAD; an upload then
     // could be lost or could undo the applied changes.
     let now = std::time::SystemTime::now()
@@ -409,6 +413,33 @@ mod tests {
         let listing = list_files(&node.store, &node.layout, SPACE, max).unwrap();
         let paths = listing.files.into_iter().map(|f| f.path).collect();
         (paths, listing.truncated)
+    }
+
+    #[test]
+    fn an_upload_that_was_on_its_way_never_reaches_a_removed_workspace() {
+        let (node, _) = Node::with_bills(&[("a.txt", b"one")]);
+        let put = || {
+            put_file(
+                &node.store,
+                &node.layout,
+                SPACE,
+                "workspace/late.txt",
+                b"late",
+            )
+        };
+        for (state, status) in [("started", 409), ("done", 404)] {
+            let conn = node.store.connection.lock().unwrap();
+            conn.execute_batch(&format!(
+                "DELETE FROM data_removals;
+                 INSERT INTO data_removals (space_id, owner_user_id, page_id, folder, kind, state,
+                     who, as_admin, created_at)
+                 VALUES ('{SPACE}', 'alice', '', '', 'workspace', '{state}', 'alice', 0, 1)"
+            ))
+            .unwrap();
+            drop(conn);
+            assert_eq!(put().unwrap_err().status.as_u16(), status);
+        }
+        assert!(!node.head().contains(&"late.txt".to_string()));
     }
 
     #[test]

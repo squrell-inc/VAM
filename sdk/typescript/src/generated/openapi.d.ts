@@ -9507,6 +9507,144 @@ export interface paths {
         };
         put?: never;
         post?: never;
+        /**
+         * Erase one of an App's Spaces
+         * @description Erases the Space and its workspace at once. An App key needs `spaces:create`; the App's
+         *     owner may also erase. When the Space has an app with data, `appData` says what becomes of
+         *     it: `keep` empties the Space, so that only its apps with data stay with their address, pins
+         *     and history, and `delete` deletes them too. Without such an app `appData` is ignored.
+         *     While a Space is being emptied or deleted nothing can start there. A call that was cut off
+         *     or failed late is finished by VAM, and the same call tries again at once.
+         *
+         */
+        delete: {
+            parameters: {
+                query?: {
+                    /** @description What becomes of the apps with data. */
+                    appData?: "keep" | "delete";
+                };
+                header?: never;
+                path: {
+                    id: string;
+                    space: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The Space is erased, or emptied. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["SpaceRemoved"];
+                    };
+                };
+                /** @description `appData` is neither `keep` nor `delete`. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description An App key naming another App, or without `spaces:create`. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Not found for this App and caller. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The Space is in use: a run is live or paused, or the workspace is still held. Or by
+                 *     `errorCode`: `app_data_choice_needed` (say `appData`; `apps` is how many have data),
+                 *     `app_data_delete_begun` (a delete has begun, only `appData=delete` finishes it),
+                 *     `app_data_unavailable` (an app that should stay can't be moved or read: `reason`,
+                 *     `failedPageId`; nothing changed), `app_in_use` or `app_busy`.
+                 *      */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["SpaceRemovalError"];
+                    };
+                };
+                /** @description The Space could not be erased. `deletedPageIds` names the apps that are deleted
+                 *     already, `failedPageId` the one that failed. With `reason` `deleting` the Space is
+                 *     closed and VAM goes on by itself; otherwise the rest is as before.
+                 *      */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["SpaceRemovalError"];
+                    };
+                };
+            };
+        };
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/reap": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Clean up idle Spaces now
+         * @description Org admin. Does at once what VAM does every minute: deletes the Spaces of shared Apps that
+         *     are idle for too long, or empties them when they have an app with data, and finishes
+         *     removals that were cut off or failed.
+         *
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description What was deleted and what was emptied. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /** @description How many Spaces were deleted. */
+                            reaped: number;
+                            spaceIds: string[];
+                            /** @description How many Spaces keep only their apps with data. */
+                            emptied: number;
+                            emptiedSpaceIds: string[];
+                        };
+                    };
+                };
+                /** @description Not an org admin. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
         delete?: never;
         options?: never;
         head?: never;
@@ -16636,11 +16774,34 @@ export interface components {
         };
         PageDataError: components["schemas"]["ApiError"] & {
             /** @enum {string} */
-            errorCode: "input_invalid" | "page_not_found" | "data_version_gone" | "app_in_use" | "app_busy" | "app_data_unavailable" | "app_data_not_saved";
+            errorCode: "input_invalid" | "page_not_found" | "data_version_gone" | "app_in_use" | "app_busy" | "app_data_unavailable" | "app_data_not_saved" | "storage_unavailable";
             /** @description With `input_invalid`. */
             field?: string;
             /** @description With `app_data_unavailable` and `app_data_not_saved`. */
             reason?: string;
+            /** @description With `app_in_use`, when a run holds the workspace. */
+            runId?: string;
+        };
+        SpaceRemoved: {
+            spaceId: string;
+            deleted: boolean;
+            /** @description `true` when only the apps with data stay. */
+            emptied?: boolean;
+            /** @description With `emptied`: how many apps stay. */
+            appsKept?: number;
+        };
+        SpaceRemovalError: components["schemas"]["ApiError"] & {
+            /** @enum {string} */
+            errorCode?: "app_data_choice_needed" | "app_data_delete_begun" | "app_data_unavailable" | "app_data_not_saved" | "app_in_use" | "app_busy" | "storage_unavailable";
+            /** @description With `app_data_choice_needed`: how many apps have data. */
+            apps?: number;
+            choices?: ("keep" | "delete")[];
+            /** @description With `app_data_unavailable` and `app_data_not_saved`. */
+            reason?: string;
+            /** @description The apps that are deleted already. */
+            deletedPageIds?: string[];
+            /** @description The app that could not be deleted or kept. */
+            failedPageId?: string | null;
             /** @description With `app_in_use`, when a run holds the workspace. */
             runId?: string;
         };
@@ -16733,7 +16894,7 @@ export interface components {
             appCode?: string;
             /** @description With `app_error`; at most 1000 characters. */
             appMessage?: string;
-            /** @description With `app_data_unavailable`: `unreadable`, `newer_format`, `move_failed` or `overlap` (another app of the Space uses the same folder). */
+            /** @description With `app_data_unavailable`: `unreadable`, `newer_format`, `move_failed`, `overlap` (another app of the Space uses the same folder), `not_moved` or `deleting`. */
             reason?: string;
             /** @description With `handler_exit` and `handler_bad_output`; the last 4 KiB of stderr. */
             stderrTail?: string;

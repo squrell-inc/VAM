@@ -133,6 +133,7 @@ pub const KINDS: &[&str] = &[
     "request.replied",
     "request.declined",
     "app_data.not_saved",
+    "workspace.removal_stuck",
 ];
 
 /// Problems with a notifications step or expect, for `vam-e2e check`. `orgs` are the aliases of

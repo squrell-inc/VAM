@@ -1081,10 +1081,7 @@ pub fn plan_dead_app_session(
     session_id: &str,
     workspace_id: &str,
 ) -> Option<EndPlan> {
-    if !matches!(store.find_run_id_for_session(session_id), Ok(None)) {
-        return None;
-    }
-    if !matches!(store.session_origin(session_id).as_deref(), Ok("app")) {
+    if !is_app_session(store, session_id) {
         return None;
     }
     store.app_data.seal(session_id, CHECKPOINT_SEAL_WAIT);
@@ -1107,6 +1104,8 @@ pub fn settle_workspace(
     disposition: Disposition,
 ) -> SettleOutcome {
     let plan = store.session_ends.take_plan(session_id);
+    // Nobody plans the end of an app's session, and nothing reads its files after it.
+    let reclaim = is_app_session(store, session_id);
     settle_with_plan(
         store,
         wm,
@@ -1114,8 +1113,14 @@ pub fn settle_workspace(
         workspace_id,
         disposition,
         plan,
-        false,
+        reclaim,
     )
+}
+
+/// Whether the session served an app, not a run.
+fn is_app_session(store: &SqliteWorkflowStore, session_id: &str) -> bool {
+    matches!(store.find_run_id_for_session(session_id), Ok(None))
+        && matches!(store.session_origin(session_id).as_deref(), Ok("app"))
 }
 
 /// [`settle_workspace`] with the plan given, and `reclaim_unplanned` for an end
@@ -1808,8 +1813,8 @@ mod tests {
                 let layout = vam_storage::Drive9Config::new(dir.path()).layout();
                 let chunks = vam_storage::ChunkStore::new(layout.clone());
                 let manifests = vam_storage::ManifestManager::new(layout.clone(), chunks.clone());
-                let cache = vam_storage::CacheManager::new(layout.clone(), chunks.clone(), 1 << 24)
-                    .expect("cache");
+                let cache =
+                    vam_storage::CacheManager::new(layout.clone(), chunks.clone()).expect("cache");
                 WorkspaceManager::new(
                     layout,
                     chunks,
@@ -2000,8 +2005,6 @@ mod tests {
         assert!(!raised[0]
             .payload
             .contains(r.wm.layout().sessions_dir().to_str().expect("utf8")));
-        // A later `gc` leaves the kept tree alone.
-        r.wm.gc().expect("gc");
         assert!(r.wm.layout().kept_session_dir("s1").exists());
     }
 
@@ -3103,6 +3106,17 @@ mod app_data_end_tests {
     }
 
     #[test]
+    fn the_files_of_an_app_session_go_when_it_ends() {
+        for guest_gone in [false, true] {
+            let r = rig();
+            session(&r, 1);
+            make_app_session(&r);
+            crate::manager::settle_and_report(&r.store, &r.wm, "s1", "ws", guest_gone);
+            assert!(!r.wm.layout().session_dir("s1").exists());
+        }
+    }
+
+    #[test]
     fn a_dead_app_session_with_no_checkpoint_commits_the_live_tree_unchanged() {
         let r = rig();
         let tree = session(&r, 1);
@@ -3309,7 +3323,7 @@ mod ext4_stop_tests {
         let layout = Drive9Config::new(dir.path()).layout();
         let chunks = ChunkStore::new(layout.clone());
         let manifests = ManifestManager::new(layout.clone(), chunks.clone());
-        let cache = CacheManager::new(layout.clone(), chunks.clone(), 1 << 24).expect("cache");
+        let cache = CacheManager::new(layout.clone(), chunks.clone()).expect("cache");
         let wm = Arc::new(WorkspaceManager::new(
             layout,
             chunks,

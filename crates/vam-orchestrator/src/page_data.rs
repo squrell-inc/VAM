@@ -277,6 +277,7 @@ impl<'a> Changer<'a> {
 
     /// Refuses an app whose data has no row, or is being deleted (DS-R305, DS-R340).
     pub fn check_readable(&self, page: &PageRow) -> Result<(), Refusal> {
+        crate::app_retention::removing::refuse_data_of(self.store, &page.space_id)?;
         if self.store.started_removal(&page.page_id)?.is_some() {
             return Err(Refusal::Unavailable(DELETING));
         }
@@ -558,6 +559,12 @@ impl<'a> Changer<'a> {
         let done = self.carry_out(mark, false);
         if done.is_err() {
             self.store.count_failed_removal(mark.id)?;
+            let word = match &done {
+                Err(Refusal::NotSaved(reason) | Refusal::Unavailable(reason)) => reason,
+                _ => Reason::StorageFailed.as_str(),
+            };
+            self.store
+                .tell_of_stuck_removal(&mark.space_id, Some(&mark.page_id), word);
             tracing::error!(
                 page = %mark.page_id,
                 space = %mark.space_id,
@@ -638,7 +645,12 @@ impl<'a> Changer<'a> {
                 for version in self.store.list_page_versions(id)? {
                     let hash = &version.manifest_hash;
                     if !self.store.manifest_of_another_page(hash, id)? {
-                        crate::page_publish::delete_manifest(self.layout, &mark.space_id, hash);
+                        crate::page_publish::delete_manifest(
+                            self.store,
+                            self.layout,
+                            &mark.space_id,
+                            hash,
+                        );
                     }
                 }
                 durable_tx(self.store, |tx| {
@@ -665,6 +677,7 @@ impl<'a> Changer<'a> {
         });
         self.audit(&mark.asker.user_id, AUDIT_DELETED, &facts);
         self.store.finish_removal(mark.id)?;
+        self.store.resolve_stuck_removal(&mark.space_id);
         (self.watch)(Step::Finished);
         self.store.empty_log();
         (self.watch)(Step::LogEmptied);
@@ -675,7 +688,7 @@ impl<'a> Changer<'a> {
         for hash in hashes {
             // Another version (or page) may share the same manifest bytes: keep the file then.
             if !self.store.page_manifest_in_use(hash)? {
-                crate::page_publish::delete_manifest(self.layout, space_id, hash);
+                crate::page_publish::delete_manifest(self.store, self.layout, space_id, hash);
             }
         }
         Ok(())

@@ -225,6 +225,15 @@ pub enum Step {
     /// `damage-app-data: {}`: flips the first 4 KiB of the history file of the app pressed last
     /// (fails as `product` when the node has none).
     DamageAppData(crate::engine::effects::DamageAppData),
+    /// `clean-up-after: { days: N }`: stops vamd, adds N days to the time it counted, starts it
+    /// and waits (up to 90 s) for a finished pass of the app data clean-up.
+    CleanUpAfter(crate::engine::cleanup::CleanUpAfter),
+    /// `node-files-lack: { text }`: no file of the node holds the text: not its database, and
+    /// none below its drive9 and snapshot folders. With `present: true` one must.
+    NodeFilesLack(crate::engine::cleanup::NodeFilesLack),
+    /// `space-of-app: { space, app, ref }`: stops vamd, makes a personal Space the shared App's
+    /// Space of that ref, starts vamd.
+    SpaceOfApp(crate::engine::cleanup::SpaceOfApp),
     /// `suspend-dir-empty: {}`: the node's drive9 `suspend/` holds no folder (waits up to 20 s).
     SuspendDirEmpty(crate::engine::effects::SuspendDirEmpty),
     /// `wait-suspended: {}`: waits (up to 90 s) until a snapshot folder under the node's drive9
@@ -610,6 +619,9 @@ impl<'de> Deserialize<'de> for Step {
             "kill-guest" => Step::KillGuest(val(v)?),
             "remove-snapshot" => Step::RemoveSnapshot(val(v)?),
             "damage-app-data" => Step::DamageAppData(val(v)?),
+            "clean-up-after" => Step::CleanUpAfter(val(v)?),
+            "node-files-lack" => Step::NodeFilesLack(val(v)?),
+            "space-of-app" => Step::SpaceOfApp(val(v)?),
             "suspend-dir-empty" => Step::SuspendDirEmpty(val(v)?),
             "wait-suspended" => Step::WaitSuspended(val(v)?),
             "wait-pool" => Step::WaitPool(val(v)?),

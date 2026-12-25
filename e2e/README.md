@@ -893,6 +893,15 @@ count. Duplicates are counted here, never by the journal under test.
 - `damage-app-data: {}` flips the first 4 KiB of the newest history file under the node's
   `<state>/drive9/data-sets`, the data of the app pressed last, as a failing disk would. No file is
   `product` (the app's data was never saved there).
+- `clean-up-after: { days: N }` stops vamd, adds N days to the time it counted (table
+  `cleanup_clock`), starts it and waits (up to 90s) until the clean-up of old app data has finished
+  a pass. No finished pass is `product`.
+- `node-files-lack: { text }` fails as `product` if VAM's database or any file below the node's
+  drive9 and snapshot folders holds the text. Records of runs (`<state>/spool`) don't count. With
+  `present: true` one file must hold it: use that before a delete, to show that the search works.
+- `space-of-app: { space, app, ref }` stops vamd, makes the personal Space the shared App's Space of
+  that ref, and starts vamd. A shared App's own runs can't publish a page, but Spaces from before
+  App switches existed hold published apps; this makes one. A Space that isn't there is `env`.
 - `wait-suspended: {}` waits (up to 90s: the keep-warm sweep runs once a minute) until a folder
   under the node's drive9 `suspend/` is sealed (its three `.enc` files there, no plaintext file
   left), so the parked run was suspended. None is `product`.

@@ -3,6 +3,12 @@
 //! keeps its Spaces. The App's owner changes the policy while the App is `staging`; once it is
 //! `prod` only an org admin does, the same rule as the limit and the App's secrets.
 
+pub mod asking;
+pub mod reaping;
+pub mod removing;
+#[cfg(test)]
+mod tests;
+
 use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
 
 use crate::apps::{get_app_in, STAGE_PROD};
@@ -163,143 +169,6 @@ impl SqliteWorkflowStore {
         )?;
         get_space_in(&conn, owner, space_id)
     }
-
-    /// Erases a Space of the App: its threads, its create-key row and the Space itself. 409
-    /// while a run is live on it. The caller removes the workspace tree afterwards, and the
-    /// trees of the returned copy Spaces (none for a shared App, which starts no jobs).
-    pub fn delete_app_space(
-        &self,
-        owner: &str,
-        app_id: &str,
-        space_id: &str,
-    ) -> Result<Vec<String>, OrchestratorError> {
-        let conn = self.spaces_conn()?;
-        let tx = Transaction::new_unchecked(&conn, TransactionBehavior::Immediate)?;
-        let app = crate::apps::get_app_in(&tx, owner, app_id, false)?;
-        if app.kind != "shared" {
-            return Err(OrchestratorError::InvalidContract(
-                "only a shared App's Spaces are erased here; a personal Space has its own rules"
-                    .into(),
-            ));
-        }
-        let row = get_space_in(&tx, owner, space_id).map_err(|_| not_found())?;
-        if row.app_id.as_deref() != Some(app_id) {
-            return Err(not_found());
-        }
-        if space_blocked_in(&tx, space_id)? {
-            return Err(OrchestratorError::Conflict(
-                "a run is still live on this Space; stop it first".into(),
-            ));
-        }
-        let copies = crate::background::copies_of(&tx, space_id)?;
-        erase_space_rows(&tx, space_id)?;
-        tx.commit()?;
-        Ok(copies)
-    }
-}
-
-impl SqliteWorkflowStore {
-    /// Deletes every Space of a shared App that is idle past its App's TTL: not kept, no live or
-    /// parked run, workspace not locked. Returns the ids erased. Each erase is its own
-    /// transaction that re-checks the Space, so a run starting meanwhile blocks it.
-    pub fn reap_expired_spaces(
-        &self,
-        now: i64,
-        layout: &vam_storage::Drive9Layout,
-    ) -> Result<Vec<String>, OrchestratorError> {
-        type Candidate = (
-            String,
-            String,
-            String,
-            i64,
-            Option<String>,
-            i64,
-            Option<i64>,
-        );
-        let candidates: Vec<Candidate> = {
-            let conn = self.spaces_conn()?;
-            let mut stmt = conn.prepare(
-                "SELECT s.space_id, s.owner_user_id, a.app_id, s.last_active_at, a.retention_json, \
-                 s.keep, a.deactivated_at \
-                 FROM spaces s JOIN apps a ON a.app_id = s.app_id WHERE a.kind = 'shared'",
-            )?;
-            let rows = stmt.query_map([], |r| {
-                Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                    r.get(5)?,
-                    r.get(6)?,
-                ))
-            })?;
-            rows.collect::<Result<_, _>>()?
-        };
-        let mut reaped = Vec::new();
-        for (space_id, owner, app_id, last_active_at, retention, keep, deactivated_at) in candidates
-        {
-            // A deactivated App's Spaces go once its grace has passed, kept or not; the Spaces
-            // of a live App go when idle past the App's TTL.
-            let reason = match deactivated_at {
-                Some(at) if at + DEACTIVATION_GRACE_SECS <= now => "app_deactivated",
-                Some(_) => continue,
-                None => {
-                    let policy = Retention::from_stored(retention.as_deref(), true);
-                    match policy.expires_at(last_active_at, keep != 0) {
-                        Some(at) if at <= now => "idle_ttl",
-                        _ => continue,
-                    }
-                }
-            };
-            match vam_storage::read_workspace_lock_holder(layout, &space_id) {
-                Ok(None) => {}
-                Ok(Some(_)) => continue,
-                Err(e) => {
-                    tracing::warn!(space_id, "reaper skipped a Space: lock unreadable: {e}");
-                    continue;
-                }
-            }
-            let erased = {
-                let conn = self.spaces_conn()?;
-                let tx = Transaction::new_unchecked(&conn, TransactionBehavior::Immediate)?;
-                let still_idle = tx
-                    .query_row(
-                        "SELECT last_active_at, keep FROM spaces WHERE space_id = ?1",
-                        params![space_id],
-                        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
-                    )
-                    .optional()?
-                    .is_some_and(|(at, keep_now)| at == last_active_at && keep_now == keep);
-                if still_idle && !space_blocked_in(&tx, &space_id)? {
-                    let copies = crate::background::copies_of(&tx, &space_id)?;
-                    erase_space_rows(&tx, &space_id)?;
-                    tx.commit()?;
-                    Some(copies)
-                } else {
-                    None
-                }
-            };
-            if let Some(copies) = erased {
-                for copy in copies {
-                    remove_space_tree_in(layout, &copy);
-                }
-                remove_space_tree_in(layout, &space_id);
-                let payload = serde_json::json!({
-                    "spaceId": space_id, "appId": app_id, "ownerUserId": owner,
-                    "reason": reason,
-                })
-                .to_string();
-                if let Err(e) =
-                    self.record_audit_event("space-retention", "space.reaped", payload.as_bytes())
-                {
-                    tracing::warn!(space_id, "audit of a reaped Space failed: {e}");
-                }
-                reaped.push(space_id);
-            }
-        }
-        Ok(reaped)
-    }
 }
 
 fn not_found() -> OrchestratorError {
@@ -331,6 +200,23 @@ pub(crate) fn erase_space_rows(
     conn: &rusqlite::Connection,
     space_id: &str,
 ) -> Result<(), OrchestratorError> {
+    erase_space_rows_except(conn, space_id, &[])?;
+    conn.execute(
+        "DELETE FROM space_create_keys WHERE space_id = ?1",
+        params![space_id],
+    )?;
+    conn.execute("DELETE FROM spaces WHERE space_id = ?1", params![space_id])?;
+    Ok(())
+}
+
+/// Deletes every row a Space owns but its own row, the caller's ref, and the pages in `kept` with
+/// what belongs to them (DS-R436). The notice of a stuck removal is not the Space's to delete
+/// (DS-R445).
+pub(crate) fn erase_space_rows_except(
+    conn: &rusqlite::Connection,
+    space_id: &str,
+    kept: &[String],
+) -> Result<(), OrchestratorError> {
     // The Space's background copies, their job rows and open review gates go in the same
     // transaction (BG-R31); the caller removes the copies' trees ([`crate::background::copies_of`]).
     crate::background::erase_copies_in(conn, space_id)?;
@@ -358,47 +244,58 @@ pub(crate) fn erase_space_rows(
         "UPDATE runs SET spec_json = NULL, result_json = NULL WHERE space_id = ?1",
         params![space_id],
     )?;
+    let notices: Vec<(String, String, String)> = {
+        let mut stmt =
+            conn.prepare("SELECT id, kind, subject_key FROM notifications WHERE space_id = ?1")?;
+        let rows = stmt.query_map(params![space_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        rows.collect::<Result<_, _>>()?
+    };
+    for (id, kind, subject) in notices {
+        // A resolved one has its id behind its subject.
+        let subject = subject.split_once('#').map_or(subject.as_str(), |(s, _)| s);
+        let stays = match crate::notifications::Kind::parse(&kind) {
+            Some(crate::notifications::Kind::WorkspaceRemovalStuck) => true,
+            Some(crate::notifications::Kind::AppDataNotSaved) => kept.iter().any(|p| p == subject),
+            _ => false,
+        };
+        if !stays {
+            conn.execute("DELETE FROM notifications WHERE id = ?1", params![id])?;
+        }
+    }
+    // The tool card pins that refresh in the Space, and its pages with their versions, pins,
+    // audience and read log (DB-R16, PG-R28, SL-R16). The manifests go with the Space's tree.
+    crate::pins::delete_tool_cards_of_space(conn, space_id)?;
+    let pages: Vec<String> = {
+        let mut stmt = conn.prepare("SELECT page_id FROM pages WHERE space_id = ?1")?;
+        let rows = stmt.query_map(params![space_id], |r| r.get(0))?;
+        rows.collect::<Result<_, _>>()?
+    };
+    for page in pages.iter().filter(|page| !kept.contains(page)) {
+        crate::pages::delete_page_rows(conn, page)?;
+    }
     conn.execute(
-        "DELETE FROM notifications WHERE space_id = ?1",
+        "UPDATE pages SET origin_thread_id = '', refresh_thread_id = NULL WHERE space_id = ?1",
         params![space_id],
     )?;
-    // Share links (SL-R16, erase half): who may read the Space's pages and who did. By subquery
-    // on `pages.space_id`, so it holds whether or not the page rows themselves are erased here.
-    conn.execute(
-        "DELETE FROM page_audience_users
-         WHERE page_id IN (SELECT page_id FROM pages WHERE space_id = ?1)",
-        params![space_id],
-    )?;
-    conn.execute(
-        "DELETE FROM page_reads WHERE page_id IN (SELECT page_id FROM pages WHERE space_id = ?1)",
-        params![space_id],
-    )?;
-    // The pins of the Space's pages and the tool card pins that refresh in it (DB-R16).
-    crate::pins::delete_rows_of_space(conn, space_id)?;
-    // The Space's pages and their versions (PG-R28); the manifests go with the Space's tree.
-    conn.execute(
-        "DELETE FROM page_versions WHERE page_id IN (SELECT page_id FROM pages WHERE space_id = ?1)",
-        params![space_id],
-    )?;
-    conn.execute("DELETE FROM pages WHERE space_id = ?1", params![space_id])?;
     conn.execute("DELETE FROM threads WHERE space_id = ?1", params![space_id])?;
-    conn.execute(
-        "DELETE FROM space_create_keys WHERE space_id = ?1",
-        params![space_id],
-    )?;
-    conn.execute("DELETE FROM spaces WHERE space_id = ?1", params![space_id])?;
     Ok(())
 }
 
-/// Removes the workspace tree of an erased Space. Best effort: a failure is logged, because the
-/// rows are already gone and the next storage sweep collects what is left.
-pub fn remove_space_tree(space_id: &str) {
+/// Removes the workspace tree of an erased Space.
+pub fn remove_space_tree(store: &SqliteWorkflowStore, space_id: &str) {
     let layout = vam_storage::Drive9Layout::new(crate::api::drive9_root());
-    remove_space_tree_in(&layout, space_id);
+    remove_space_tree_in(store, &layout, space_id);
 }
 
-pub fn remove_space_tree_in(layout: &vam_storage::Drive9Layout, space_id: &str) {
-    if let Err(e) = vam_storage::remove_workspace_tree(layout, space_id) {
+/// Removes a workspace's files and disk images. Its pieces are noted first, so that the daily
+/// clean-up can remove those that nothing else uses (DS-R424). Best effort: a failure is logged,
+/// and the files stay.
+pub fn remove_space_tree_in(
+    store: &SqliteWorkflowStore,
+    layout: &vam_storage::Drive9Layout,
+    space_id: &str,
+) {
+    if let Err(e) = remove_tree(store, layout, space_id, None) {
         tracing::warn!(
             space_id,
             "workspace tree of an erased Space not removed: {e}"
@@ -406,99 +303,61 @@ pub fn remove_space_tree_in(layout: &vam_storage::Drive9Layout, space_id: &str) 
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn idle_ttl_is_capped_at_thirty_days_and_keep_never_expires() {
-        assert!(Retention::parse("idle_ttl", Some(MAX_IDLE_TTL_SECS + 1)).is_err());
-        assert!(Retention::parse("idle_ttl", Some(-1)).is_err());
-        assert!(Retention::parse("forever", None).is_err());
-        assert_eq!(
-            Retention::parse("idle_ttl", None).unwrap(),
-            Retention::IdleTtl(MAX_IDLE_TTL_SECS)
-        );
-        assert_eq!(Retention::IdleTtl(60).expires_at(100, false), Some(160));
-        assert_eq!(Retention::IdleTtl(60).expires_at(100, true), None);
-        assert_eq!(Retention::Keep.expires_at(100, false), None);
+/// Which marks the pieces of a workspace's lists belong to: the removal that is under way, and
+/// every app data that was deleted there or, for a background copy, in its main workspace.
+fn marks_of_lists(
+    store: &SqliteWorkflowStore,
+    space_id: &str,
+    removal: Option<&crate::data_sets::removals::SpaceMark>,
+) -> Result<Vec<crate::cleanup::pieces::MarkFiles>, OrchestratorError> {
+    use crate::cleanup::pieces::MarkFiles;
+    let main = match removal {
+        Some(mark) => mark.space_id.clone(),
+        None => crate::background::main_space_of_copy(store, space_id)
+            .unwrap_or_else(|| space_id.to_string()),
+    };
+    let mut marks: Vec<MarkFiles> = removal.map(|m| MarkFiles::All(m.id)).into_iter().collect();
+    for data in store.removals_in_space(&main)? {
+        let folders = crate::cleanup::folders_of(&data);
+        marks.push(MarkFiles::In(data.id, folders));
     }
+    Ok(marks)
+}
 
-    #[test]
-    fn a_shared_app_defaults_to_thirty_days_and_a_personal_app_keeps() {
-        assert_eq!(
-            Retention::from_stored(None, true),
-            Retention::IdleTtl(MAX_IDLE_TTL_SECS)
-        );
-        assert_eq!(Retention::from_stored(None, false), Retention::Keep);
-        assert_eq!(
-            Retention::from_stored(Some("{\"mode\":\"keep\"}"), true),
-            Retention::Keep
-        );
-        assert_eq!(
-            Retention::from_stored(Some("not json"), true),
-            Retention::IdleTtl(MAX_IDLE_TTL_SECS)
-        );
-    }
-
-    /// SL-R16 (erase half): erasing a Space deletes the audience and read rows of its pages
-    /// and leaves another Space's pages alone.
-    #[test]
-    fn vam_orchestrator_space_erase_removes_audience_and_reads() {
-        use crate::pages::NewVersion;
-        use crate::workflow::SqliteWorkflowStore;
-        let store = SqliteWorkflowStore::in_memory().unwrap();
-        let mut ids = Vec::new();
-        for space in ["sp_gone", "sp_kept"] {
-            let page = store
-                .publish_page_version(&NewVersion {
-                    owner_user_id: "local",
-                    space_id: space,
-                    path: "a.html",
-                    kind: "document",
-                    title: "A",
-                    size: None,
-                    refresh_note: None,
-                    agent_urn: "urn:vam:agent:x",
-                    agent_version: "1.0.0",
-                    thread_id: "th_1",
-                    manifest_hash: "h",
-                    source_manifest: None,
-                    run_id: "run-1",
-                    call_id: "call-1",
-                    bytes_total: 1,
-                    asset_count: 0,
-                    clean_report: "[]",
-                })
-                .unwrap();
-            ids.push(page.page_id);
-        }
-        let conn = store.connection.lock().unwrap();
-        for id in &ids {
-            conn.execute(
-                "INSERT INTO page_audience_users (page_id, user_id, added_at) VALUES (?1, 'u1', 1)",
-                params![id],
-            )
-            .unwrap();
-            conn.execute(
-                "INSERT INTO page_reads (page_id, reader_user_id, day, version, count, first_at, last_at)
-                 VALUES (?1, 'u1', '2026-12-08', 1, 1, 1, 1)",
-                params![id],
-            )
-            .unwrap();
-        }
-        erase_space_rows(&conn, "sp_gone").unwrap();
-        let count = |table: &str, id: &str| -> i64 {
-            conn.query_row(
-                &format!("SELECT COUNT(*) FROM {table} WHERE page_id = ?1"),
-                params![id],
-                |r| r.get(0),
-            )
-            .unwrap()
+/// [`remove_space_tree_in`] that tells what went wrong. `mark` is the removal that all pieces
+/// belong to.
+pub(crate) fn remove_tree(
+    store: &SqliteWorkflowStore,
+    layout: &vam_storage::Drive9Layout,
+    space_id: &str,
+    mark: Option<&crate::data_sets::removals::SpaceMark>,
+) -> Result<(), OrchestratorError> {
+    use std::io::ErrorKind;
+    let failed = |e: vam_storage::Drive9Error| OrchestratorError::Core(e.to_string());
+    let dir = layout.manifests_dir(space_id);
+    let mut lists = Vec::new();
+    for name in vam_storage::names_in(&dir).map_err(failed)? {
+        let list = match std::fs::read_to_string(dir.join(&name)) {
+            Ok(text) => vam_storage::MerkleManifest::deserialize(&text).ok(),
+            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+            Err(e) if e.kind() == ErrorKind::InvalidData => None,
+            // The disk may answer next time. Until then the folder stays, to be noted then.
+            Err(e) => {
+                return Err(OrchestratorError::Core(format!(
+                    "a list can't be read: {e}"
+                )))
+            }
         };
-        assert_eq!(count("page_audience_users", &ids[0]), 0);
-        assert_eq!(count("page_reads", &ids[0]), 0);
-        assert_eq!(count("page_audience_users", &ids[1]), 1);
-        assert_eq!(count("page_reads", &ids[1]), 1);
+        // A damaged list names nothing. What only it had stays in the shared store.
+        match list {
+            Some(list) => lists.push(list),
+            None => tracing::warn!(space_id, "a saved file list could not be noted"),
+        }
     }
+    if !lists.is_empty() {
+        let lists: Vec<&vam_storage::MerkleManifest> = lists.iter().collect();
+        let marks = marks_of_lists(store, space_id, mark)?;
+        crate::cleanup::note_lists(store, layout, &lists, &marks)?;
+    }
+    vam_storage::remove_workspace_tree(layout, space_id).map_err(failed)
 }

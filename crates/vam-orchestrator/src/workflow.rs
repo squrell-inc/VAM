@@ -419,6 +419,8 @@ pub struct SqliteWorkflowStore {
     pub(crate) space_moves: std::sync::Arc<crate::data_sets::daily::SpaceMoves>,
     /// The apps whose move into a history failed since vamd started (DS-R305).
     pub(crate) failed_moves: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// Workspaces whose removal failed, and until when it is not tried again (DS-R437, DS-R445).
+    pub(crate) removals_wait: std::sync::Mutex<std::collections::HashMap<String, i64>>,
     /// The database's log file may still hold deleted bytes (DS-R327).
     pub(crate) log_to_empty: std::sync::atomic::AtomicBool,
     /// Runs whose terminal state waits for the workspace to settle: the staged
@@ -672,6 +674,7 @@ impl SqliteWorkflowStore {
             data_set_locks: Default::default(),
             space_moves: Default::default(),
             failed_moves: Default::default(),
+            removals_wait: Default::default(),
             log_to_empty: std::sync::atomic::AtomicBool::new(true),
             deferred_runs: Mutex::new(std::collections::HashMap::new()),
             effect_inflight: Mutex::new(std::collections::HashMap::new()),
@@ -752,6 +755,7 @@ impl SqliteWorkflowStore {
             crate::pages::initialize_schema(&connection)?;
             crate::pins::initialize_schema(&connection)?;
             crate::data_sets::initialize_schema(&connection)?;
+            crate::cleanup::initialize_schema(&connection)?;
             crate::pin_stored_calls::initialize_schema(&connection)?;
             // After every schema: a failed fill logs and never stops a start.
             if let Err(e) = crate::apps::fill_personal_apps(&connection) {
@@ -2645,6 +2649,10 @@ impl SqliteWorkflowStore {
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
+        // A workspace that is being emptied or deleted is reserved by that (DS-R444).
+        if crate::app_retention::removing::space_is_going_in(&transaction, workspace_id)? {
+            return Err(crate::app_retention::removing::space_is_going_error());
+        }
         match existing {
             Some((holder, _)) if holder != run_id => {
                 return Err(OrchestratorError::Conflict(format!(
