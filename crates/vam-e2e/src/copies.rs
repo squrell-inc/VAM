@@ -24,7 +24,7 @@ const BUCKET: &str = "acme-vam";
 const FOLDER: &str = "vam";
 const PASSWORD_NAME: &str = "copies/storage-password";
 /// The alias under which `secret-absent` finds the storage's password.
-const PASSWORD_ALIAS: &str = "copies-password";
+pub const PASSWORD_ALIAS: &str = "copies-password";
 /// How long the storage and the node get to look as a step wants.
 const WAIT: Duration = Duration::from_secs(60);
 

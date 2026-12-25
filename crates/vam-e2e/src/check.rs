@@ -499,6 +499,13 @@ fn check_scenario(
             {
                 secret_aliases.insert("microsoft-365".to_string());
             }
+            // The first `copies-settings` step stores a password that the runner made.
+            if cat
+                .piece(piece)
+                .is_some_and(|w| w.provider.as_deref() == Some("object-storage"))
+            {
+                secret_aliases.insert(crate::engine::copies::PASSWORD_ALIAS.to_string());
+            }
             // The filebox provider holds a client secret and issues tokens: its alias names them all.
             if cat
                 .piece(piece)
