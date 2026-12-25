@@ -81,6 +81,11 @@ CI: none on lanes; each wave runs its tests in the thread.
 - [x] `UA-2.5` `apps.md`, `runtime/tools.md`, `security/run-receipt.md` (UA-R40)
 - [x] `UA-2.6` Squrell PA's rule and sentence in vam-marketplace (UA-R40)
 
+**Verified** 2026-12-25: VAM #538, vam-marketplace #42. The 6 new and 141 neighbouring scenarios pass as host processes;
+unit tests of `vam-orchestrator`, `vam-runtime`, `vam-spec` and `vam-security` pass. Not run: a microVM, a musl build, a
+real model. Left as is: field names in `input_invalid` are not marked as data, and `yes_stands` compares the card's
+first line, so two folders whose names differ only in invisible characters look the same to it.
+
 ### Phase UA3: Agents test apps on a copy
 
 **Depends on:** UA1 (the shared `page.json` and value checks)

@@ -4,7 +4,7 @@ code: UA
 lane: feat/agent-apps
 phase: UA2 (size M)
 title: use_app, the agent lists, reads and presses
-status: approved
+status: verified
 approved_by: the coordinator, under Roshan's delegation of 2026-12-24 19:31Z, with yes to all four questions
 approved_at: 2026-12-24T19:49Z
 spec_page: https://claude.ai/artifact/1NoToPtyB2FMKZonoFwFuk
@@ -213,11 +213,11 @@ VAM `e2e/scenarios/` (process). The app is a small petty cash app: `add` is free
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
-| 2026-12-24 | AP-R12 (page-apps) | B | coordinator 2026-12-24 19:49Z | | The owner's agent may press too, through `use_app` only (approved in the scope). Same row to add there. |
-| 2026-12-24 | AP-R16 (page-apps) | B | coordinator 2026-12-24 19:49Z | | Presses by the agent have their own count (UA-R32). Same row to add there. |
-| 2026-12-24 | AP-R18 (page-apps) | A | coordinator 2026-12-24 19:49Z | | An agent's repeat is found by run and call id; a person's stays by key (UA-R33). |
-| 2026-12-24 | AP-R24 (page-apps) | B | coordinator 2026-12-24 19:49Z | | A receipt line can say `agent`, and is found by the run too (UA-R39). Same row to add there. |
-| 2026-12-25 | UA-R29 | A | wave review | | Said in words what "not use that yes" means for a version whose button no longer asks: it still asks once, and the card says why. |
+| 2026-12-24 | AP-R12 (page-apps) | B | coordinator 2026-12-24 19:49Z | #538 | The owner's agent may press too, through `use_app` only (approved in the scope). Same row to add there. |
+| 2026-12-24 | AP-R16 (page-apps) | B | coordinator 2026-12-24 19:49Z | #538 | Presses by the agent have their own count (UA-R32). Same row to add there. |
+| 2026-12-24 | AP-R18 (page-apps) | A | coordinator 2026-12-24 19:49Z | #538 | An agent's repeat is found by run and call id; a person's stays by key (UA-R33). |
+| 2026-12-24 | AP-R24 (page-apps) | B | coordinator 2026-12-24 19:49Z | #538 | A receipt line can say `agent`, and is found by the run too (UA-R39). Same row to add there. |
+| 2026-12-25 | UA-R29 | A | wave review | #538 | Said in words what "not use that yes" means for a version whose button no longer asks: it still asks once, and the card says why. |
 
 ## Questions to the owner
 
