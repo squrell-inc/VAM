@@ -2,13 +2,14 @@ id: an-old-machine-stops-copying-after-a-takeover
 title: A machine stops copying once its copies were brought back on another one
 description: >
   A restore on another machine leaves a note beside the copies. This machine then sends nothing more,
-  says so, and tells the operator. Presses here go on working. Starting over makes a new copy.
+  says so, and tells the operator and the org admins. Presses here go on working. Starting over makes a new copy.
 tags: [workspace, apps]
 needs: process
 nodeEnv:
   VAMD_PROCESS_COPIES_EVERY_SECS: "1"
 given:
   - org-admin
+  - org-administrator
   - agent-that-builds-apps
   - mock-object-storage
 when:
@@ -30,11 +31,11 @@ when:
   - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: k2, body: { action: add, input: { note: marker-after-the-note-90cd } }, fields: { status: ok, durable: true, result.count: 1 } }
   - sleep: { secs: 5 }
   - expect: { copies: { key: first, app: "{{pg}}", has: marker-before-the-note-2f47, lacks: marker-after-the-note-90cd, node: { state: taken_over } } }
-  - expect: { notifications: { kind: copies.stopped, state: open, fields: { severity: warn, action.target.kind: node_setting, action.target.id: copies } } }
+  - expect: { notifications: { as: org-administrator, kind: copies.stopped, state: open, fields: { severity: warn, action.target.kind: node_setting, action.target.id: copies } } }
   - copies-settings: { startOver: true, fields: { state: working } }
 then:
   - expect: { copies: { sets: 2, node: { state: working, appsWaiting: 0, olderCopies.0.why: taken_over } } }
-  - expect: { notifications: { kind: copies.stopped, state: open, absent: true } }
+  - expect: { notifications: { as: org-administrator, kind: copies.stopped, state: open, absent: true } }
 guards:
   - vam:crates/vam-orchestrator/src/copies/round.rs
   - vam:crates/vam-orchestrator/src/copies/notice.rs

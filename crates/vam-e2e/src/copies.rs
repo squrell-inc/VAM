@@ -225,8 +225,8 @@ impl Engine {
 
     fn put_copies_secret(&self, name: &str, value: &str, to: &[&str]) -> Result<(), Fail> {
         let body = json!({
-            "bindingId": name, "value": value, "kind": "SECRET_KIND_EGRESS",
-            "scope": "SECRET_SCOPE_ORG", "allowedDestinations": to,
+            "bindingId": name, "value": value, "kind": 2,
+            "scope": "SCOPE_ORG", "allowedDestinations": to,
         });
         let r = self.api.put("/v1/secrets", &body).map_err(super::conn)?;
         match r.ok() {
