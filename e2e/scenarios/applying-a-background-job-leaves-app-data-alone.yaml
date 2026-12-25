@@ -1,9 +1,11 @@
 id: applying-a-background-job-leaves-app-data-alone
 title: Applying a background job leaves app data alone
 description: >
-  A background job tries the app out on its own copy of the data and writes a report. Meanwhile a button is pressed in the main workspace. The review names only the report, with no conflict, and applying it leaves the app's rows as the buttons made them.
+  A background job tries the app out on its own copy of the data and writes a report. Meanwhile a button is pressed in the main workspace, and its machine ends. The review names only the report, with no conflict, and applying it leaves the app's rows as the buttons made them.
 tags: [workspace, apps, delegation]
 needs: process
+nodeEnv:
+  VAMD_APP_IDLE_SECS: "5"
 given:
   - org-admin
   - agent-that-builds-apps-and-starts-background-jobs
@@ -26,17 +28,18 @@ when:
   - expect: { run: succeeded }
   - expect: { gate: pending, step: background_review, fields: { approvalMessage: { contains: "Review ready: 1 file changed, 0 conflicts" } } }
   - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: a2, body: {"action": "row", "input": {"n": "2"}}, fields: { status: ok, durable: true } }
+  - sleep: { secs: 25 }
 then:
   - approve: { gate: background_review }
-  - expect: { file: { path: report.txt, equals: "done" } }
-  - expect: { file: { path: apps/counter/data/rows.txt, equals: "1,2" } }
+  - expect: { of: 0, file: { path: report.txt, equals: "done" } }
+  - expect: { of: 0, file: { path: apps/counter/data/rows.txt, equals: "1,2" } }
   - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: a3, body: {"action": "row", "input": {"n": "3"}}, fields: { status: ok, durable: true, result.before: "1,2" } }
 guards:
   - vam:crates/vam-orchestrator/src/data_sets/copying.rs
   - vam:crates/vam-orchestrator/src/background/review.rs
   - vam:crates/vam-orchestrator/src/background/apply.rs
 mock:
-  - when: { step: go, toolName: background_start }
+  - when: { step: go, lastRole: user, contains: "has already executed" }
     reply: { text: "Started." }
   - when: { step: go, stepStart: true }
     reply:

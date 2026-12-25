@@ -28,13 +28,13 @@ when:
   - expect: { gate: pending, step: background_review, fields: { approvalMessage: { contains: "Review ready: 1 file changed, 0 conflicts" } } }
 then:
   - approve: { gate: background_review }
-  - expect: { file: { path: seen.txt, equals: "1,2" } }
-  - expect: { file: { path: apps/counter/data/rows.txt, equals: "1,2" } }
+  - expect: { of: 0, file: { path: seen.txt, equals: "1,2" } }
+  - expect: { of: 0, file: { path: apps/counter/data/rows.txt, equals: "1,2" } }
 guards:
   - vam:crates/vam-orchestrator/src/data_sets/copying.rs
   - vam:crates/vam-orchestrator/src/background.rs
 mock:
-  - when: { step: go, toolName: background_start }
+  - when: { step: go, lastRole: user, contains: "has already executed" }
     reply: { text: "Started." }
   - when: { step: go, stepStart: true }
     reply:

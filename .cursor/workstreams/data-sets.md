@@ -61,6 +61,10 @@ From DS2, for DS3 and DS4:
   (`SpaceMoves`); clean-up that touches files of a space should use the same guard.
 - `kept/<session>/` now also holds whole session folders whose app data could not be saved, without a `workspace_kept` row.
 - A deleted page's row and history stay (DS-R203). DS3's delete and DS4's clean-up must be in the same release as DS2.
+- DS4: a space with an `unreadable` data set must keep its old manifests and their chunks. They may hold the only
+  readable copy (DS-R208, DS-R210).
+- DS3: when a page is deleted while the app's machine runs, its data folder becomes ordinary files of the space, and an
+  app published there again starts with them. Delete must end the machine first, or remove the folder.
 - A test node for all of this is `data_sets/test_node.rs`.
 
 From DS1:

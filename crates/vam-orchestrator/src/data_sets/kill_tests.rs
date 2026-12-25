@@ -198,7 +198,7 @@ fn kill_many(
         *ends.lock().unwrap().entry(at.clone()).or_default() += 1;
         let what = format!("{mode}, seed {seed}, round {n}, killed after {after:?} at '{at}'");
         let node = Node::open(&root);
-        settle_as_the_next_vamd(&node, n % 2 == 0);
+        settle_as_the_next_vamd(&node, n.is_multiple_of(2));
         check(&node, &said, &what);
         // The next session starts with exactly the newest version.
         node.start("sess-next", Some("run-next"));

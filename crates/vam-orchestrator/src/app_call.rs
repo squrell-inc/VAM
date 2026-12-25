@@ -1731,10 +1731,15 @@ mod tests {
         before(&node, &other).await.unwrap();
         inside(&node, &other).await.unwrap();
         // A history of a newer VAM says so.
-        let conn = node.store.connection.lock().unwrap();
         let newer = "UPDATE data_sets SET state_reason = 'newer_format'";
-        conn.execute(newer, []).unwrap();
-        drop(conn);
+        let changed = node
+            .store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(newer, [])
+            .unwrap();
+        assert_eq!(changed, 1);
         assert_eq!(
             refused(inside(&node, &call).await),
             unavailable("newer_format")

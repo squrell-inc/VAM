@@ -911,7 +911,7 @@ impl HistoryFile {
             let (changed, left_out, read) = add_version(&tx, number, &base, input, limits, facts)?;
             let outcome = if changed {
                 // Dropping the transaction takes the version back.
-                if !rules.last_question.map_or(true, |ask| ask(number)) {
+                if !rules.last_question.is_none_or(|ask| ask(number)) {
                     return Err(Kind::GivenUp);
                 }
                 tx.commit().at("save")?;
