@@ -641,6 +641,8 @@ pub(crate) enum CopiesNotice {
         deletions: bool,
     },
     TakenOver,
+    /// The copy this machine was restored from has changes that it doesn't have (DS-R712).
+    NewerInOldCopy,
 }
 
 impl CopiesNotice {
@@ -661,6 +663,11 @@ impl CopiesNotice {
                     text.push_str(" Deleted app data is still in the copies.");
                 }
                 text
+            }
+            CopiesNotice::NewerInOldCopy => {
+                "Copies go on. But the machine this VAM was restored from sent newer data after \
+                 the restore. It is only in the old copy, which stays until somebody decides."
+                    .to_string()
             }
             CopiesNotice::TakenOver => {
                 "This machine's copies were restored on another machine, so it sends nothing more. \
@@ -686,7 +693,10 @@ pub(crate) fn record_copies_stopped(
         rows.collect::<rusqlite::Result<_>>()?
     };
     let kind = Kind::CopiesStopped;
-    let (title, body) = render(kind, "", &notice.text(), None);
+    let (mut title, body) = render(kind, "", &notice.text(), None);
+    if matches!(notice, CopiesNotice::NewerInOldCopy) {
+        title = "Newer app data is only in an old copy".to_string();
+    }
     for user_id in users {
         record(
             tx,

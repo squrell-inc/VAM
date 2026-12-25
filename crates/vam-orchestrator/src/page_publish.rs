@@ -1510,7 +1510,7 @@ async fn read_from_image<T: Send + 'static>(
 // ---- Blocks cards ---------------------------------------------------------------------------
 
 /// The folder of an entry path, with a trailing `/` (empty at the workspace root).
-fn root_of(entry: &str) -> String {
+pub(crate) fn root_of(entry: &str) -> String {
     entry
         .rsplit_once('/')
         .map(|(dir, _)| format!("{dir}/"))
@@ -1841,7 +1841,7 @@ pub struct StoredVersion {
     pub assets: Vec<AssetMeta>,
 }
 
-fn load_manifest(
+pub(crate) fn load_manifest(
     layout: &Drive9Layout,
     space_id: &str,
     hash: &str,

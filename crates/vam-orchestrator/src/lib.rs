@@ -140,6 +140,7 @@ pub mod reconcile;
 pub mod registry;
 pub mod request_reply;
 pub mod requests;
+pub mod restore;
 pub mod resume;
 pub mod resume_decisions;
 pub mod resume_store;

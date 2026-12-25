@@ -248,7 +248,10 @@ impl Round<'_> {
         let look = self.ask(self.storage.look(&join(&path, "list")))?;
         self.did(Step::ListSeen);
         let Some(look) = look else {
-            let Some(confirmed) = row.confirmed.filter(|_| row.removal.is_none()) else {
+            let Some(confirmed) = row
+                .confirmed
+                .filter(|_| row.removal.is_none() && !row.going)
+            else {
                 return Ok(Here::Nothing);
             };
             // There was one. Either somebody emptied the folder, or this is no longer VAM's set.

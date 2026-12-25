@@ -17,6 +17,7 @@ use rusty_s3::actions::{DeleteObject, GetObject, HeadObject, PutObject, S3Action
 use rusty_s3::{Bucket, Credentials, UrlStyle};
 use tokio::io::AsyncReadExt;
 use url::Url;
+use vam_storage::copy_format::lists::MAX_LIST_BYTES;
 use vam_storage::copy_format::LIST_ID_HEADER;
 
 use super::{random_name, Code};
@@ -68,6 +69,22 @@ pub struct Look {
     pub size: u64,
     pub etag: Option<String>,
     pub list_id: Option<String>,
+}
+
+/// A list as it is stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadList {
+    pub bytes: Vec<u8>,
+    pub list_id: Option<String>,
+    pub etag: Option<String>,
+}
+
+/// Why a file wasn't fetched.
+#[derive(Debug)]
+pub enum ReadFail {
+    Storage(StorageError),
+    /// It can't be written on this machine.
+    Here(std::io::Error),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -237,32 +254,73 @@ impl Storage {
             return Ok(None);
         }
         let answer = self.good(answer).await?;
-        let text = |name: &str| {
-            let value = answer.headers().get(name)?.to_str().ok()?;
-            Some(value.to_string())
-        };
-        Ok(Some(Look {
-            size: text("content-length")
-                .and_then(|size| size.parse().ok())
-                .ok_or_else(|| StorageError::of(Code::StorageError))?,
-            etag: etag_of(&answer),
-            list_id: text(LIST_ID_HEADER),
-        }))
+        if !answer.headers().contains_key("content-length") {
+            return Err(StorageError::of(Code::StorageError));
+        }
+        Ok(Some(look_of(&answer)))
     }
 
     /// The first 64 KiB of a file, or `None` when there is none. No small file of VAM is larger.
     pub async fn read_small(&self, key: &str) -> Result<Option<Vec<u8>>, StorageError> {
+        let Some(answer) = self.get(key).await? else {
+            return Ok(None);
+        };
+        let (start, _) = read_start(answer, SMALL, self.no_progress).await?;
+        Ok(Some(start))
+    }
+
+    /// A whole list with what the storage says of it, or `None` when there is none.
+    pub async fn read_list(&self, key: &str) -> Result<Option<ReadList>, StorageError> {
+        let Some(answer) = self.get(key).await? else {
+            return Ok(None);
+        };
+        let look = look_of(&answer);
+        let most = usize::try_from(MAX_LIST_BYTES).unwrap_or(usize::MAX);
+        let (bytes, _) = read_start(answer, most, self.no_progress).await?;
+        Ok(Some(ReadList {
+            bytes,
+            list_id: look.list_id,
+            etag: look.etag,
+        }))
+    }
+
+    /// Writes a file of the storage into `out`, at most `most` bytes of it. Answers whether it is
+    /// there.
+    pub async fn read_into(
+        &self,
+        key: &str,
+        most: u64,
+        out: &mut impl std::io::Write,
+    ) -> Result<bool, ReadFail> {
+        let Some(mut answer) = self.get(key).await.map_err(ReadFail::Storage)? else {
+            return Ok(false);
+        };
+        let mut room = most;
+        loop {
+            let part = tokio::time::timeout(self.no_progress, answer.chunk()).await;
+            let Ok(Ok(part)) = part else {
+                return Err(ReadFail::Storage(StorageError::of(Code::Unreachable)));
+            };
+            let Some(part) = part else { return Ok(true) };
+            // What is longer than it should be is damaged, and its size alone shows it.
+            let fits = part.len().min(usize::try_from(room).unwrap_or(usize::MAX));
+            out.write_all(&part[..fits]).map_err(ReadFail::Here)?;
+            room -= fits as u64;
+            if fits < part.len() {
+                return Ok(true);
+            }
+        }
+    }
+
+    /// The answer with a file, or `None` when there is none. A bucket that is gone is an error.
+    async fn get(&self, key: &str) -> Result<Option<Response>, StorageError> {
         let url = GetObject::new(&self.bucket, Some(&self.credentials), key).sign(SIGNED_FOR);
         let answer = self
             .send(Method::GET, url, &[], None, &Moved::new())
             .await?;
         let missing = answer.status() == StatusCode::NOT_FOUND;
         match self.good(answer).await {
-            Ok(answer) => {
-                let (start, _) = read_start(answer, SMALL, self.no_progress).await?;
-                Ok(Some(start))
-            }
-            // A bucket that is gone answers 404 too, and that is no "there is no such file".
+            Ok(answer) => Ok(Some(answer)),
             Err(e) if missing && e.code != Code::BucketMissing => Ok(None),
             Err(e) => Err(e),
         }
@@ -538,6 +596,20 @@ impl Moved {
                 _ => return,
             }
         }
+    }
+}
+
+fn look_of(answer: &Response) -> Look {
+    let text = |name: &str| {
+        let value = answer.headers().get(name)?.to_str().ok()?;
+        Some(value.to_string())
+    };
+    Look {
+        size: text("content-length")
+            .and_then(|size| size.parse().ok())
+            .unwrap_or_default(),
+        etag: etag_of(answer),
+        list_id: text(LIST_ID_HEADER),
     }
 }
 

@@ -341,6 +341,23 @@ fn scan_images(dir: &Path, vm_node: bool) -> (Vec<HeldImage>, Vec<(usize, PathBu
     (held, to_hash)
 }
 
+/// The names of the images on this machine by their manifests, without reading an image. `None`
+/// when there are none on a process node, which then runs every agent.
+pub fn names_on_disk(vm_node: bool) -> Option<Vec<String>> {
+    let over = std::env::var(BASE_MANIFEST_VAR)
+        .ok()
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    let rootfs = crate::golden::resolve_rootfs_path();
+    let default = over.or_else(|| sibling_manifest_path(&rootfs));
+    let extra = find_images(&images_dir()).into_iter().map(|f| f.manifest);
+    let manifests = default.into_iter().chain(extra);
+    let names: Vec<String> = manifests
+        .filter_map(|path| Some(read_manifest(&path)?.name))
+        .collect();
+    (vm_node || !names.is_empty()).then_some(names)
+}
+
 /// `VAMD_IMAGES_DIR`, or the default when unset.
 pub fn images_dir() -> PathBuf {
     std::env::var(IMAGES_DIR_VAR)

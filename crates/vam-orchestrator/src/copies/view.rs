@@ -194,6 +194,8 @@ fn problems(
     for set in &live {
         let unknown = store.copies_line.looked(&set.name) == Some(super::line::Looked::Unknown);
         nobodys.extend(set.problem);
+        // A folder that didn't come back is unknown for a good reason (DS-R725).
+        let unknown = unknown && !set.is_restored();
         nobodys.extend(unknown.then_some(Code::RecordsMissing));
     }
     for (at, code) in nobodys.iter().enumerate() {
@@ -201,6 +203,14 @@ fn problems(
             let code = code.as_str();
             problems.push(json!({ "pageId": null, "code": code, "versionsNotCopied": null }));
         }
+    }
+    for page in newer_in_old_copy(store)? {
+        if problems.len() == MOST_PROBLEMS {
+            return Ok(problems);
+        }
+        named.extend(page.clone());
+        let code = Code::NewerInOldCopy.as_str();
+        problems.push(json!({ "pageId": page, "code": code, "versionsNotCopied": null }));
     }
     for set in live {
         for row in store.copies_of_set(&set.name)? {
@@ -220,6 +230,22 @@ fn problems(
         }
     }
     Ok(problems)
+}
+
+/// What the copy this machine was restored from has and this machine doesn't. `None`: an app that
+/// nobody knows here.
+fn newer_in_old_copy(
+    store: &SqliteWorkflowStore,
+) -> Result<Vec<Option<String>>, OrchestratorError> {
+    let conn = store.pages_conn()?;
+    let Some(found) = super::restored::newer_in(&conn)? else {
+        return Ok(Vec::new());
+    };
+    let unknown = (!found.new_folders.is_empty()).then_some(None);
+    Ok(unknown
+        .into_iter()
+        .chain(found.changed.into_iter().map(Some))
+        .collect())
 }
 
 /// Every set that isn't today's, and where it lies.

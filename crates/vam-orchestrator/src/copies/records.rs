@@ -96,6 +96,8 @@ pub(super) const SCHEMA: &str = "
         taken_off_at INTEGER,
         -- For a set this machine was restored from: whether the app came back whole.
         restored_whole INTEGER,
+        -- VAM has begun to remove the app from there, because today's set has it.
+        going INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (set_name, page_id)
     );
     CREATE INDEX IF NOT EXISTS idx_data_copies_page ON data_copies(page_id);
@@ -246,6 +248,14 @@ pub struct CopyRow {
     pub leaving: bool,
     pub taken_off_at: Option<i64>,
     pub restored_whole: Option<bool>,
+    pub going: bool,
+}
+
+impl SetRow {
+    /// This machine was brought back from it, so it has rules of its own (DS-R724, R725).
+    pub fn is_restored(&self) -> bool {
+        self.why.as_deref() == Some(crate::node_copies::RESTORED)
+    }
 }
 
 impl CopyRow {
@@ -318,7 +328,7 @@ fn set_row(r: &Row<'_>) -> rusqlite::Result<SetRow> {
 
 const COPY_COLUMNS: &str = "set_name, page_id, folder, confirmed, intended, sent, last_full_at, \
     last_try_at, first_failed_at, waiting_ms, problem, seen_n, seen_sum, removal, \
-    removal_no, files_gone, taken_off_at, restored_whole, leaving";
+    removal_no, files_gone, taken_off_at, restored_whole, leaving, going";
 
 fn copy_row(r: &Row<'_>) -> rusqlite::Result<CopyRow> {
     let problem: Option<String> = r.get(10)?;
@@ -346,6 +356,7 @@ fn copy_row(r: &Row<'_>) -> rusqlite::Result<CopyRow> {
         taken_off_at: r.get(16)?,
         restored_whole: r.get(17)?,
         leaving: r.get(18)?,
+        going: r.get(19)?,
     })
 }
 

@@ -312,8 +312,22 @@ pub(crate) fn open_storage(
 ) -> Result<Result<Storage, StorageError>, CopiesSecretError> {
     use secrecy::ExposeSecret;
     let password = vault.copies_password(&settings.secret_key_ref, &settings.host())?;
-    let stand_in = stand_in(&settings.endpoint);
-    Ok(Storage::new(settings, password.expose_secret(), stand_in))
+    Ok(storage_client(settings, password.expose_secret()))
+}
+
+pub(crate) fn storage_client(
+    settings: &StorageSettings,
+    password: &str,
+) -> Result<Storage, StorageError> {
+    Storage::new(settings, password, stand_in(&settings.endpoint))
+}
+
+/// The settings if they have the form that `PUT /v1/node/copies` asks for.
+pub(crate) fn checked_storage(settings: &StorageSettings) -> Result<StorageSettings, Refusal> {
+    match json!(settings) {
+        Value::Object(map) => parse_storage(&map),
+        _ => Err(invalid("storage", "is not a storage")),
+    }
 }
 
 /// The plain address that stands in for a storage: in tests for `https://127.0.0.1:<port>`, and in

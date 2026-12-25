@@ -11,11 +11,12 @@ use super::line::Looked;
 use super::records::{copy_in, to_json, AppWrite, CopyRow, SetRow, SetState};
 use super::round::{Fail, Round, Stop, DAY_MS};
 use super::sending::{superseded, Here};
-use super::set_list::SetHere;
+use super::set_list::{is_it, SetHere};
 use super::storage::{join, Listed};
 use super::Step;
 use crate::data_sets::now_ms;
 use crate::data_sets::removals::RemovalKind;
+use crate::error::OrchestratorError;
 
 pub const AUDIT_REMOVED: &str = "vam.v1.node.copies_removed";
 /// Who the audit log names for what the sender does by itself.
@@ -261,7 +262,10 @@ impl Round<'_> {
     /// (DS-R635).
     pub(super) fn retire_sets(&self) -> Result<(), Stop> {
         for set in self.live_sets()? {
-            // A set this machine was restored from has rules of its own (DS-R724).
+            if set.is_restored() {
+                self.retire_restored(&set)?;
+                continue;
+            }
             let new_key = set.why.as_deref() == Some(crate::node_copies::NEW_KEY);
             if set.state != SetState::Replaced || !new_key {
                 continue;
@@ -291,6 +295,82 @@ impl Round<'_> {
         Ok(())
     }
 
+    /// Removes the apps that came back whole from the set this machine was restored from, but none
+    /// before today's set has them all (DS-R724). What didn't come back whole stays (DS-R725).
+    fn retire_restored(&self, set: &SetRow) -> Result<(), Stop> {
+        let rows = self.store().copies_of_set(&set.name)?;
+        let whole = rows.iter().filter(|row| {
+            row.restored_whole == Some(true) && !row.files_gone && row.removal.is_none()
+        });
+        let whole: Vec<&CopyRow> = whole.collect();
+        let complete = self.has_all_of(&whole)?;
+        for row in whole {
+            // One that was begun goes on, also when a new key has made today's set empty again.
+            if !row.going && !complete {
+                continue;
+            }
+            let page = row.page_id.as_str();
+            if !row.going && !self.begin_to_go(set, row)? {
+                continue;
+            }
+            let done = self.empty_folder(&set.name, page);
+            let done = done.and_then(|()| self.folder_is_gone(&set.name, page));
+            self.note_try(&set.name, page, done)?;
+        }
+        if complete {
+            self.retire_list(&set.name)?;
+        }
+        Ok(())
+    }
+
+    /// Whether today's set is whole on the storage and reaches at least as far as these copies of
+    /// an older one.
+    fn has_all_of(&self, older: &[&CopyRow]) -> Result<bool, Stop> {
+        let today = self.set(&self.current)?;
+        if !self.store().set_list_is_current(&today)? {
+            return Ok(false);
+        }
+        for old in older {
+            let new = self.store().copy_of(&self.current, &old.page_id)?;
+            let new = new.filter(|new| new.removal.is_none() && !new.files_gone);
+            let list = new.and_then(|new| new.confirmed);
+            let to = old.confirmed.as_ref().map_or(0, |old| old.to);
+            if list.is_none_or(|list| list.broken || list.to < to) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Notes that an app goes, if its list is still the one that was restored. From then on a
+    /// missing list means that the rest has to go too.
+    fn begin_to_go(&self, set: &SetRow, row: &CopyRow) -> Result<bool, Stop> {
+        let page = row.page_id.as_str();
+        let Some(folder) = &row.folder else {
+            return Ok(false);
+        };
+        let list = join(&join(&set.path(), folder), "list");
+        let look = self.ask(self.storage.look(&list))?;
+        let restored = |write: &AppWrite| look.as_ref().is_some_and(|l| is_it(l, &write.written));
+        let same = row.confirmed.as_ref().is_some_and(restored);
+        // Somebody else changed it since: then it stays, as every copy that isn't VAM's own.
+        let column = if same {
+            "going = 1"
+        } else {
+            "restored_whole = 0"
+        };
+        self.write(|tx| {
+            tx.execute(
+                &format!("UPDATE data_copies SET {column} WHERE set_name = ?1 AND page_id = ?2"),
+                [&set.name, page],
+            )
+        })?;
+        if same {
+            self.did(Step::OldAppGoing);
+        }
+        Ok(same)
+    }
+
     /// Deletes the list of a replaced set after its last app folder.
     fn retire_list(&self, name: &str) -> Result<(), Stop> {
         let set = self.set(name)?;
@@ -305,7 +385,7 @@ impl Round<'_> {
         let known = {
             let conn = self.store().pages_conn()?;
             self.all_known_in(&conn, &set)
-                .map_err(crate::error::OrchestratorError::from)?
+                .map_err(OrchestratorError::from)?
         };
         if !known {
             return Ok(());
@@ -404,12 +484,19 @@ impl Round<'_> {
     fn note_unknown_sets(&self, set: &SetRow) -> Result<(), Stop> {
         let folder = super::storage::inside(&set.place.folder);
         let own = self.store().copy_sets()?;
+        // The note stays there for good, and with it the folder.
+        let old = {
+            let conn = self.store().pages_conn()?;
+            let row = super::restored::restore_in(&conn).map_err(OrchestratorError::from)?;
+            row.map(|row| row.old_set)
+        };
         let found = self.ask(self.storage.folders(&folder))?;
         let mut unknown: Vec<String> = found
             .iter()
             .filter_map(|path| path.strip_prefix(&folder)?.strip_suffix('/'))
             .filter(|name| vam_storage::copy_format::valid_name(name))
             .filter(|name| !own.iter().any(|set| set.name == *name))
+            .filter(|name| old.as_deref() != Some(*name))
             .map(str::to_string)
             .collect();
         unknown.sort();
@@ -426,7 +513,8 @@ impl Round<'_> {
     /// request that was cut off may have stored them late.
     fn look_at_app(&self, set: &str, row: &CopyRow, files: &[Listed]) -> Result<(), Fail> {
         let page = row.page_id.as_str();
-        if !row.may_be_there() && files.is_empty() || row.restored_whole == Some(false) {
+        // What lies in a set that this machine was restored from stays as it is (DS-R724, R725).
+        if !row.may_be_there() && files.is_empty() || row.restored_whole.is_some() {
             return Ok(());
         }
         let here = self.app_list(set, page)?;

@@ -345,10 +345,16 @@ async fn gate(job: &CallJob, call_id: &str) -> Result<CallContext, Reply> {
     };
     let agent = match job.store.get_agent_visible(&agent_urn, &owner, false) {
         Ok(agent) => agent,
+        // After a restore the agent may not be installed yet (DS-R718).
+        Err(OrchestratorError::NotFound(_)) => {
+            let known = job
+                .store
+                .restored_agent(&page.page_id, &agent_urn, &owner)
+                .map_err(|_| storage_unavailable())?;
+            known.ok_or_else(not_runnable)?
+        }
         Err(
-            OrchestratorError::NotFound(_)
-            | OrchestratorError::PermissionDenied(_)
-            | OrchestratorError::AgentAccessRequired { .. },
+            OrchestratorError::PermissionDenied(_) | OrchestratorError::AgentAccessRequired { .. },
         ) => return Err(not_runnable()),
         Err(_) => return Err(storage_unavailable()),
     };
