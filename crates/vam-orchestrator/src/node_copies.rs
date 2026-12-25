@@ -316,21 +316,20 @@ pub(crate) fn open_storage(
     Ok(Storage::new(settings, password.expose_secret(), stand_in))
 }
 
-#[cfg(all(not(test), feature = "process-guest"))]
+/// The plain address that stands in for a storage: in tests for `https://127.0.0.1:<port>`, and in
+/// process mode for the origins it names. A release build has no stand-ins.
 fn stand_in(endpoint: &str) -> Option<Url> {
-    crate::process_mode::copies_origin(endpoint)
-}
-
-/// A release build has no stand-ins.
-#[cfg(all(not(test), not(feature = "process-guest")))]
-fn stand_in(_endpoint: &str) -> Option<Url> {
-    None
-}
-
-/// In tests `https://127.0.0.1:<port>` is a pretend storage without a certificate.
-#[cfg(test)]
-fn stand_in(endpoint: &str) -> Option<Url> {
-    crate::copies::test_lab::stand_in(endpoint)
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(port) = endpoint.strip_prefix("https://127.0.0.1:") {
+        return Url::parse(&format!("http://127.0.0.1:{port}")).ok();
+    }
+    #[cfg(feature = "process-guest")]
+    return crate::process_mode::copies_origin(endpoint);
+    #[cfg(not(feature = "process-guest"))]
+    {
+        let _ = endpoint;
+        None
+    }
 }
 
 // ---- a change ----------------------------------------------------------------------------------

@@ -98,7 +98,7 @@ impl SqliteWorkflowStore {
 
 impl SecretsVault {
     /// Stores a secret of the copies, in org scope. For the operator's routes and the restore.
-    pub(crate) fn put_copies_secret(
+    pub fn put_copies_secret(
         &self,
         name: &str,
         value: &str,
