@@ -3,7 +3,7 @@
 ```yaml
 status: active
 slug: live-stream
-current_phase: LS2
+current_phase: LS3
 branch: feat/live-stream
 design_docs:
   - design/live-stream.md
@@ -41,7 +41,7 @@ By pointer; do not re-litigate here.
 |---|---|---|---|---|
 | LS1 | VAM sends live answer text | VAM | none | built and verified 2026-12-25, not released |
 | LS2 | The web app shows it | app | LS1 | built and verified 2026-12-25, not released |
-| LS3 | The desktop app shows it | app | LS2 | not drafted |
+| LS3 | The desktop app shows it | app | LS2 | built and verified, below |
 
 ### Phase LS1: VAM sends live answer text
 
@@ -299,6 +299,29 @@ What the app relies on: a stopped run ends as `RUN_STATE_FAILED` with `finalOutp
 9. Do 1, 4 and 5 again in Safari, in Firefox and on a phone.
 10. Report: pass, or the step number with a screenshot.
 
+### Phase LS3: the desktop app shows live answers
+
+**Repo:** Squrell-App, branch `feat/live-stream`. **Spec:** `spec/features/live-stream/3-live-text-in-the-desktop-app.md`
+(LS-R71 to LS-R82, verified). **PRs:** App #145 (the connection in the desktop program), #146 (the window uses it).
+
+Checked in the real desktop app on Linux against a stub node (`yarn desktop:check --stub`). Not checked: macOS, Windows, a real
+node, a real model, real computer sleep. Before the release run `cargo test --lib --features desktop-check` and the desktop check again:
+no workflow runs the new cargo tests by itself.
+
+**Merging with `feat/voice-input`:** both change `refresh_shared`, `logout`, the window-closed handler and the client builder in
+`vamd.rs`. Keep both: the session check under the lock (this lane), `IfRefused` (voice), and both closers.
+
+**Team checklist** (after the node upgrade, with the new desktop version, on a Mac and on Windows)
+
+1. Do steps 1 to 8 of the LS2 checklist in the desktop app.
+2. During a long answer let the computer sleep for a minute. Expect "Reconnecting", the text kept, then the rest.
+3. Leave the app open past a login renewal, then ask something. Expect live text and no sign-in screen.
+4. Sign out during an answer and sign in again. Expect the chat with the saved answer, and live text on the next question.
+5. Report: pass, or the step number with a screenshot.
+
+Follow-ups, not needed for the release: a sign-out during a login renewal leaves the renewed login valid on the node until it expires;
+a live line opened right after a reconnect can say "Reconnecting" until the next change (older than LS3, web too).
+
 ## Progress log
 
 - 2026-12-24: LS1 plan drafted against `02f5007` and approved; nothing built.
@@ -310,3 +333,4 @@ What the app relies on: a stopped run ends as `RUN_STATE_FAILED` with `finalOutp
   streams mask new text before each look; the end of a reply masks the rest (at most 2 s). Not yet reviewed or merged.
 - 2026-12-25: W2 merged (#545): 7 scenarios green, 4 guards green, 0 fix cycles. Phase LS1 verified. Next: LS2 (web app).
 - 2026-12-25: LS2 built and verified in Squrell-App (#138, #139, #140). A check on a real node found that a stopped run ends as failed, not cancelled; the app handles it. Next: LS3 (desktop app).
+- 2026-12-25: LS3 built and verified in Squrell-App (#145, #146). All three phases are done; the lane waits for the one VAM release.
