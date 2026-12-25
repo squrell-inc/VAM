@@ -823,8 +823,8 @@ by the raw schema, while the `data` parameter itself said only "object". `main` 
 **Third paid run, with the fix (2026-12-25): 17 of 20, no refused call.** `cefbcb25` on `claude/project-thread-w35ukh`, about
 0.03 USD. The schema now sits on `data` and the text shows one filled card. The 3 failures all chose the route "do": one never asked, two
 read threads and a file before asking. That is the choice of route, not the card. The fix is merged into
-`fix/tool-use` (625b49fb, VAM #552), not into this lane. If this lane ships first, agents
-keep the old text, as on `main`, and often waste a first try. **Spec set to `verified` 2026-12-25.**
+`fix/tool-use` (625b49fb, VAM #552), and
+copied into this lane as the same change, so whichever lane ships first has it. **Spec set to `verified` 2026-12-25.**
 
 **Team checklist, AA4** (after the nodes run the new vamd and guest image, and the app is updated)
 
