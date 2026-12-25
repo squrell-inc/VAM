@@ -651,6 +651,7 @@ impl SessionSecurityContext {
             .await;
         tool_failure::settle_code(
             store,
+            &self.session_id,
             &run_id,
             &verify_call_id,
             &verify_tool,
@@ -841,7 +842,7 @@ impl SessionSecurityContext {
                 if let Err(e) =
                     crate::secret_requirements::admit_requirements(vault, &owner, &required_secrets)
                 {
-                    return tool_error_response(e);
+                    return own_tool_failed(&tool_name, e.into());
                 }
             }
         }
@@ -906,15 +907,18 @@ impl SessionSecurityContext {
         {
             // Read-only. Run, owner and source come from the leased run (`run_id` above),
             // never from the arguments.
-            let outcome = if crate::notifications_tool::session_opted_in(store, &self.session_id) {
-                crate::notifications_tool::run(store, &run_id, &args)
-            } else {
-                Err(
-                    "notifications_list is refused: the agent has no rule that allows \
+            let outcome = crate::notifications_tool::session_opted_in(store, &self.session_id)
+                .and_then(|offered| {
+                    if offered {
+                        crate::notifications_tool::run(store, &run_id, &args)
+                    } else {
+                        Err(
+                            "notifications_list is refused: the agent has no rule that allows \
                      builtin:notifications_list"
-                        .into(),
-                )
-            };
+                                .into(),
+                        )
+                    }
+                });
             crate::trajectory::emit_guest_tool_outcome(
                 store,
                 &run_id,
@@ -1097,7 +1101,7 @@ impl SessionSecurityContext {
             let outcome = crate::memory_tool::answer_agents(
                 store,
                 &run_id,
-                crate::delegation::session_opted_in(store, &self.session_id),
+                crate::delegation::session_opted_in(store, &self.session_id).unwrap_or(false),
                 &args,
             );
             crate::trajectory::emit_guest_tool_outcome(
@@ -1171,13 +1175,16 @@ impl SessionSecurityContext {
         } else if adapter_id == crate::delegation::TOOL || tool_name == crate::delegation::TOOL {
             // Reached only after the policy allowed it or the person allowed it on the card.
             // Run, owner and source come from the leased run, never from the arguments.
-            let outcome = if crate::delegation::session_opted_in(store, &self.session_id) {
-                crate::delegation::run(store, &run_id, &args, &request.call_id)
-            } else {
-                Err("delegate_run is refused: the agent has no rule that names \
+            let outcome =
+                crate::delegation::session_opted_in(store, &self.session_id).and_then(|offered| {
+                    if offered {
+                        crate::delegation::run(store, &run_id, &args, &request.call_id)
+                    } else {
+                        Err("delegate_run is refused: the agent has no rule that names \
                      builtin:delegate_run"
-                    .into())
-            };
+                            .into())
+                    }
+                });
             crate::trajectory::emit_guest_tool_outcome(
                 store,
                 &run_id,
@@ -1230,15 +1237,18 @@ impl SessionSecurityContext {
             // Reached only after the asker allowed the exact text on the card. Run, asker and
             // recipient checks come from the leased run and the host's rows, never from the
             // arguments, and run again here whatever the card showed.
-            let outcome = if crate::ask_person::session_opted_in(store, &self.session_id) {
-                crate::ask_person::run(store, &run_id, &args)
-            } else {
-                Err(
-                    "ask_person is refused: the agent has no rule that asks for \
+            let outcome =
+                crate::ask_person::session_opted_in(store, &self.session_id).and_then(|offered| {
+                    if offered {
+                        crate::ask_person::run(store, &run_id, &args)
+                    } else {
+                        Err(
+                            "ask_person is refused: the agent has no rule that asks for \
                      builtin:ask_person"
-                        .into(),
-                )
-            };
+                                .into(),
+                        )
+                    }
+                });
             // The approval covers this one call: the grant is spent, so the same text sent
             // again is a new decision (a duplicate within 24 hours answers the first request
             // without asking).
@@ -1269,16 +1279,19 @@ impl SessionSecurityContext {
             // comes from the leased run's thread, never from the arguments, and every check
             // runs again here whatever the card showed. The tool answers after the commit.
             let outcome =
-                if crate::request_reply::session_opted_in(store, &self.session_id, reply_tool) {
-                    crate::request_reply::run(store, &run_id, reply_tool, &args)
-                } else {
-                    Err(format!(
-                        "{} is refused: the agent has no rule that asks for {}",
-                        reply_tool.name(),
-                        reply_tool.target()
-                    )
-                    .into())
-                };
+                crate::request_reply::session_opted_in(store, &self.session_id, reply_tool)
+                    .and_then(|offered| {
+                        if offered {
+                            crate::request_reply::run(store, &run_id, reply_tool, &args)
+                        } else {
+                            Err(format!(
+                                "{} is refused: the agent has no rule that asks for {}",
+                                reply_tool.name(),
+                                reply_tool.target()
+                            )
+                            .into())
+                        }
+                    });
             // The approval covers this one call: the grant is spent.
             if let Ok(digest) = vam_spec::canonical_args_digest(Some(&args)) {
                 store.delete_hitl_grant(&self.session_id, reply_tool.name(), &digest);
@@ -1903,6 +1916,13 @@ impl SessionSecurityContext {
         if let Some(error) = executed.error {
             return Err(StepFailure::Inner(error));
         }
+        // The step's call ran, so a record that fails, whatever the reason, is a fault: the model
+        // must not take the step for one that did nothing (TU-R306).
+        let record = |completion: PlaybookStepCompletion| {
+            store
+                .complete_playbook_step(run_id, &step_id, &completion)
+                .map_err(|e| ToolFailure::fault(format!("step '{step_id}' was not recorded: {e}")))
+        };
         // A typed `memory_` refusal is not wrapped in `tool_error:` (MD-R10), but a step bound to
         // `memory` that got one did not do its work.
         let failed = executed
@@ -1914,15 +1934,11 @@ impl SessionSecurityContext {
                 .then_some(executed.text_result.as_str())
             });
         if let Some(message) = failed {
-            store.complete_playbook_step(
-                run_id,
-                &step_id,
-                &PlaybookStepCompletion {
-                    outcome: "failed".to_string(),
-                    output_json: None,
-                    agent_summary: None,
-                },
-            )?;
+            record(PlaybookStepCompletion {
+                outcome: "failed".to_string(),
+                output_json: None,
+                agent_summary: None,
+            })?;
             return Err(message.trim().into());
         }
         let output_json = crate::playbook_flight::captured_output_json(&executed.text_result);
@@ -1930,30 +1946,22 @@ impl SessionSecurityContext {
             spec_step.output_schema.as_ref(),
             Some(&output_json),
         ) {
-            store.complete_playbook_step(
-                run_id,
-                &step_id,
-                &PlaybookStepCompletion {
-                    outcome: "failed".to_string(),
-                    output_json: None,
-                    agent_summary: None,
-                },
-            )?;
+            record(PlaybookStepCompletion {
+                outcome: "failed".to_string(),
+                output_json: None,
+                agent_summary: None,
+            })?;
             return Err(format!(
                 "run_step: the result of '{}' does not match step '{step_id}' output_schema: {}",
                 binding.tool_name, err.message
             )
             .into());
         }
-        let steps = store.complete_playbook_step(
-            run_id,
-            &step_id,
-            &PlaybookStepCompletion {
-                outcome: "done".to_string(),
-                output_json: Some(output_json),
-                agent_summary: None,
-            },
-        )?;
+        let steps = record(PlaybookStepCompletion {
+            outcome: "done".to_string(),
+            output_json: Some(output_json),
+            agent_summary: None,
+        })?;
         let outcome = steps
             .iter()
             .find(|step| step.step_id == step_id)
@@ -5100,6 +5108,18 @@ permit (
         adapter_id: &str,
         lease: Option<ExecutionLease>,
     ) -> SignedEnvelope {
+        authorize_call("", ctx, store, tool_name, args, adapter_id, lease)
+    }
+
+    fn authorize_call(
+        call_id: &str,
+        ctx: &SessionSecurityContext,
+        store: &SqliteWorkflowStore,
+        tool_name: &str,
+        args: Struct,
+        adapter_id: &str,
+        lease: Option<ExecutionLease>,
+    ) -> SignedEnvelope {
         let resp = ctx.handle_tool_intent_request(
             store,
             ToolIntentRequest {
@@ -5111,7 +5131,7 @@ permit (
                     algorithm: 1,
                     hex_hash: host_tool_digest(adapter_id),
                 }),
-                call_id: String::new(),
+                call_id: call_id.to_string(),
             },
         );
         assert_eq!(
@@ -7265,9 +7285,21 @@ permit (
         policy: &str,
         args: Struct,
     ) -> ExecuteHostToolResponse {
+        execute_run_step_call_as("", store, session_id, run_id, policy, args).await
+    }
+
+    async fn execute_run_step_call_as(
+        call_id: &str,
+        store: &SqliteWorkflowStore,
+        session_id: &str,
+        run_id: &str,
+        policy: &str,
+        args: Struct,
+    ) -> ExecuteHostToolResponse {
         let ctx = policy_ctx(session_id, policy);
         let lease = test_lease(session_id, run_id);
-        let token = authorize_tool_with_lease(
+        let token = authorize_call(
+            call_id,
             &ctx,
             store,
             "run_step",
@@ -7288,7 +7320,7 @@ permit (
                 tool_name: "run_step".to_string(),
                 arguments: Some(args),
                 capability_token: Some(token),
-                call_id: String::new(),
+                call_id: call_id.to_string(),
             },
         )
         .await
@@ -7816,6 +7848,32 @@ permit (principal, action == Action::"ExecuteTool", resource == Tool::"fail");
             assert_run_fault(site, &ready.run().await, tool_failure::FAULT);
             assert_eq!(ready.counted.0.load(Ordering::SeqCst), 0, "{site}");
         }
+        // VAM's own tools work without marking the row as sent, so it proves nothing.
+        for tool in [
+            "delegate_run",
+            "background_start",
+            "ask_person",
+            "request_reply",
+            "request_decline",
+            "note_gap",
+        ] {
+            assert!(crate::effect_path::is_journaled("host", tool, tool));
+            for sql in [
+                format!("UPDATE effect_journal SET tool = '{tool}'"),
+                format!(
+                    "UPDATE session_tool_catalog SET entrypoint = '{tool}' \
+                     WHERE tool_name = 'make_ticket'"
+                ),
+            ] {
+                let mut ready = Ready::host("counted");
+                ready.request.capability_token = None;
+                if !sql.contains("make_ticket") {
+                    ready.request.tool_name = tool.to_string();
+                }
+                ready.sql(&sql);
+                assert_run_fault(&sql, &ready.run().await, tool_failure::FAULT);
+            }
+        }
         // A token that was used already: the first call may have gone through.
         let ready = Ready::host("counted");
         assert_eq!(ready.run().await.text_result, "T-1");
@@ -7917,7 +7975,8 @@ permit (principal, action == Action::"ExecuteTool", resource == Tool::"fail");
             .execute_batch(broken)
             .unwrap();
         let args = run_step_guest_args("send");
-        let out = execute_run_step_call(&store, &session_id, &run_id, policy, args).await;
+        let out =
+            execute_run_step_call_as("call-1", &store, &session_id, &run_id, policy, args).await;
         StepRun { store, run_id, out }
     }
 
@@ -7957,7 +8016,7 @@ permit (principal, action == Action::"ExecuteTool", resource == Tool::"echo");
              WHEN NEW.state = 'sent' BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
         )
         .await;
-        assert_run_fault("inner fault", &faulted.out, tool_failure::FAULT);
+        assert_run_fault("inner fault", &faulted.out, tool_failure::UNSENT);
         assert_eq!(
             host_completion_count(&faulted.store, &faulted.run_id, "echo"),
             0
@@ -7977,6 +8036,53 @@ permit (principal, action == Action::"ExecuteTool", resource == Tool::"echo");
             1
         );
         assert_run_fault("the step's record", &unrecorded.out, tool_failure::FAULT);
+
+        // The same when the playbook ended while the step's call ran.
+        let ended = step_call(
+            "inner-ended",
+            &["run_step", "echo"],
+            BOTH,
+            "CREATE TRIGGER ends AFTER UPDATE ON effect_journal WHEN NEW.state = 'confirmed'
+             BEGIN UPDATE run_playbook SET state = 'failed'; END;",
+        )
+        .await;
+        assert_eq!(
+            host_completion_count(&ended.store, &ended.run_id, "echo"),
+            1
+        );
+        assert_run_fault("the ended playbook", &ended.out, tool_failure::FAULT);
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_vault_is_a_fault_and_not_a_missing_secret() {
+        for (broken, code) in [
+            ("", None),
+            ("DROP TABLE host_secrets", Some(tool_failure::UNSENT)),
+        ] {
+            let mut ready = Ready::host("counted");
+            let dir = tempfile::tempdir().unwrap();
+            ready.skills = write_host_manifest(dir.path(), "make_ticket", "counted", Some("KEY"));
+            ready.store.create_user("alice", "Alice").unwrap();
+            ready.sql("UPDATE sessions SET owner_user_id = 'alice'");
+            let vault = SecretsVault::for_tests(ready.store.clone());
+            ready.sql(broken);
+            let request = ready.request.clone();
+            let out = ready
+                .ctx
+                .handle_execute_host_tool(
+                    &ready.store,
+                    Some(&vault),
+                    &ready.registry,
+                    &ready.skills,
+                    request,
+                )
+                .await;
+            match code {
+                Some(code) => assert_run_fault("the vault", &out, code),
+                None => assert!(out.text_result.contains("KEY"), "{out:?}"),
+            }
+            assert_eq!(ready.counted.0.load(Ordering::SeqCst), 0);
+        }
     }
 
     #[tokio::test]

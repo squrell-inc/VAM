@@ -102,6 +102,41 @@ impl From<OrchestratorError> for ToolFailure {
     }
 }
 
+/// The harness switches of a run, from its stored spec. `None`: the run has no spec, or its
+/// harness is not valid, so every switch is off.
+pub(crate) fn run_harness(
+    store: &SqliteWorkflowStore,
+    run_id: &str,
+) -> Result<Option<vam_spec::harness::Harness>, ToolFailure> {
+    let unreadable = |e: &dyn std::fmt::Display| {
+        ToolFailure::fault(format!("the run's switches can't be read: {e}"))
+    };
+    let spec_json = match store.get_run_spec_context(run_id) {
+        Ok((spec_json, _, _)) => spec_json,
+        Err(OrchestratorError::NotFound(_)) => None,
+        Err(e) => return Err(unreadable(&e)),
+    };
+    let Some(spec_json) = spec_json else {
+        return Ok(None);
+    };
+    let spec: vam_spec::v1::RunSpec =
+        vam_spec::encoding::json_to_proto("vam.v1.RunSpec", &spec_json)
+            .map_err(|e| unreadable(&e))?;
+    Ok(vam_spec::harness::Harness::from_inputs(spec.inputs.as_ref()).ok())
+}
+
+/// The agent a session's run is pinned to, `None` when it has none that may be loaded.
+pub(crate) fn session_agent(
+    store: &SqliteWorkflowStore,
+    session_id: &str,
+) -> Result<Option<vam_spec::v1::AgentSpec>, ToolFailure> {
+    match crate::policy_legacy::load_session_agent(store, session_id, None) {
+        Ok(session) => Ok(session.agent),
+        Err(e) if e.is_host_fault() => Err(ToolFailure::fault(e)),
+        Err(_) => Ok(None),
+    }
+}
+
 fn status(code: i32, message: &str) -> ErrorStatus {
     ErrorStatus {
         code,
@@ -152,16 +187,23 @@ pub(crate) fn is_run_fault(response: &ExecuteHostToolResponse) -> bool {
 
 /// Whether the journal proves that this call never left: its row can be read, is `intended` and
 /// was never tried. A row can go back to `intended` after a send, so the state alone proves
-/// nothing.
+/// nothing, and neither does the row of a tool that is never marked as sent.
 fn proven_unsent(
     store: &SqliteWorkflowStore,
+    session_id: &str,
     run_id: &str,
     call_id: &str,
     tool: &str,
     args_digest: &str,
 ) -> bool {
+    let marked = |name: &str| !crate::effect_path::works_without_a_sent_mark(name);
     !run_id.is_empty()
         && !call_id.is_empty()
+        && marked(tool)
+        && !matches!(
+            store.get_tool(session_id, tool),
+            Ok(Some(entry)) if !marked(&entry.entrypoint)
+        )
         && matches!(
             store.effect_get(run_id, call_id),
             Ok(Some(row)) if row.state == crate::effect_store::EffectState::Intended
@@ -175,6 +217,7 @@ fn proven_unsent(
 /// through" (TU-R303). Called before the journal row is settled.
 pub(crate) fn settle_code(
     store: &SqliteWorkflowStore,
+    session_id: &str,
     run_id: &str,
     call_id: &str,
     tool: &str,
@@ -182,8 +225,42 @@ pub(crate) fn settle_code(
     response: &mut ExecuteHostToolResponse,
 ) {
     if let Some(error) = response.error.as_mut().filter(|e| e.code == FAULT) {
-        if proven_unsent(store, run_id, call_id, tool, args_digest) {
+        if proven_unsent(store, session_id, run_id, call_id, tool, args_digest) {
             *error = status(UNSENT, RUN_UNSENT);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A tool's rule that can't be read is a fault; only a rule that was read says no.
+    #[test]
+    fn an_unreadable_agent_or_switch_is_not_a_no() {
+        let store = SqliteWorkflowStore::in_memory().expect("store");
+        assert_eq!(
+            run_harness(&store, "no-such-run").map(|h| h.is_some()),
+            Ok(false)
+        );
+        assert_eq!(
+            crate::delegation::session_opted_in(&store, "none"),
+            Ok(false)
+        );
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute_batch("DROP TABLE sessions; DROP TABLE runs;")
+            .unwrap();
+        assert!(run_harness(&store, "r").is_err_and(|e| e.is_fault()));
+        for offered in [
+            crate::delegation::session_opted_in(&store, "s"),
+            crate::ask_person::session_opted_in(&store, "s"),
+            crate::notifications_tool::session_opted_in(&store, "s"),
+            crate::request_reply::session_opted_in(&store, "s", crate::request_reply::Tool::Reply),
+        ] {
+            assert!(offered.is_err_and(|e| e.is_fault()));
         }
     }
 }

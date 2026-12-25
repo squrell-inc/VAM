@@ -34,11 +34,12 @@ pub fn explicit_allow(permissions: Option<&vam_spec::v1::AgentPermissions>) -> b
 }
 
 /// Host-side lookup for a session: the agent the run is pinned to, never the tool args.
-pub fn session_opted_in(store: &SqliteWorkflowStore, session_id: &str) -> bool {
-    crate::policy_legacy::load_session_agent(store, session_id, None)
-        .ok()
-        .and_then(|s| s.agent)
-        .is_some_and(|a| explicit_allow(a.permissions.as_ref()))
+pub fn session_opted_in(
+    store: &SqliteWorkflowStore,
+    session_id: &str,
+) -> Result<bool, ToolFailure> {
+    Ok(crate::tool_failure::session_agent(store, session_id)?
+        .is_some_and(|a| explicit_allow(a.permissions.as_ref())))
 }
 
 /// Catalog entry: a host tool of the host's own, read-only.

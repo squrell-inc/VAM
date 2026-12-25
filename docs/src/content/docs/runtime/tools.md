@@ -90,28 +90,6 @@ of these goes to the host or to MCP.
 Proved by `thread-history-lists-tool-results` (results appear in the thread) and
 `tool-call-first-try-saves-a-draft`.
 
-## When a call fails
-
-The answer says what is known of the call. The guest picks the words from the code vamd sends
-(`crates/vam-runtime/src/call_failure.rs`), never from a text a service wrote:
-
-| What happened | What the model reads |
-|---|---|
-| A rule, a person or a limit said no | `Error: Tool 'x' was denied by security policy: …`, with a [suggested fix](/orchestrator/denials/) when vamd has one |
-| The tool isn't in this run | `Error: Tool 'x' isn't available here.` |
-| Bad arguments | `tool_error: invalid arguments for x: …` |
-| VAM failed before the call left | `tool_error: VAM could not run 'x'. Nothing was sent. …` |
-| VAM failed and the call may have left | `tool_error: VAM failed while running 'x'. It may have gone through. Check before you try again.` |
-| The guest lost vamd while the call ran | `tool_error: VAM lost contact while running 'x'. It may have gone through. …` |
-
-"Nothing was sent" is said only when it is certain: a new call that got no yes, or a call whose journal row shows no
-attempt. A call from a restored round or an approval never says it for a failed check. The raw reason goes to the
-node's log only. A service's own error passes through as written, and the note after an approval agrees with the answer.
-
-`read_file` ends a cut file with the next `offset`. `glob`, `grep` and `run` say how to get the rest. A number with
-no fraction reaches a connected service, a skill's web call and a skill's script as a whole number (`5`, not `5.0`).
-A reply that is JSON with a `name` is an answer, unless the name is a tool of that request or it carries tool inputs.
-
 ## `choose_route`
 
 With the `loop.triage` switch on ([Agent loop](/runtime/agent/)) the model is offered `choose_route {route, why}`
@@ -300,6 +278,28 @@ The guest checks the arguments against the tool's schema before anything runs (`
 Unparsable or non-object arguments are not turned into `{}`; a schema violation becomes a tool result that starts
 `invalid arguments for` and names the field and the fix. Proved by `invalid-tool-arguments-return-a-typed-error`.
 With the `adapter.resampleOnInvalid` switch the loop asks the model once more first.
+
+## When a call fails
+
+The answer says what is known of the call. The guest picks the words from the code vamd sends
+(`crates/vam-runtime/src/call_failure.rs`), never from a text a service wrote:
+
+| What happened | What the model reads |
+|---|---|
+| A rule, a person or a limit said no | `Error: Tool 'x' was denied by security policy: …`, with a [suggested fix](/orchestrator/denials/) when vamd has one |
+| The tool isn't in this run | `Error: Tool 'x' isn't available here.` |
+| Bad arguments | `tool_error: invalid arguments for x: …` |
+| VAM failed before the call left | `tool_error: VAM could not run 'x'. Nothing was sent. …` |
+| VAM failed and the call may have left | `tool_error: VAM failed while running 'x'. It may have gone through. Check before you try again.` |
+| The guest lost vamd while the call ran | `tool_error: VAM lost contact while running 'x'. It may have gone through. …` |
+
+"Nothing was sent" is said only when it is certain: a new call that got no yes, or a call whose journal row shows no
+attempt. A call from a restored round or an approval never says it for a failed check. The raw reason goes to the
+node's log only. A service's own error passes through as written, and the note after an approval agrees with the answer.
+
+`read_file` ends a cut file with the next `offset`. `glob`, `grep` and `run` say how to get the rest. A number with
+no fraction reaches a connected service, a skill's web call and a skill's script as a whole number (`5`, not `5.0`).
+A reply that is JSON with a `name` is an answer, unless the name is a tool of that request or it carries tool inputs.
 
 ## Custom tools and `run`
 

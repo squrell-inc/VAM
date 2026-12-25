@@ -124,7 +124,7 @@ pub(crate) fn plan_ask_user(
     store: &SqliteWorkflowStore,
     run_id: &str,
     args: &prost_types::Struct,
-) -> Result<(String, serde_json::Value), String> {
+) -> Result<(String, serde_json::Value), ToolFailure> {
     use vam_spec::outbox::{ASK_JIGS, ASK_JIG_ALWAYS};
     let args = crate::playbook_activation::struct_to_json(args);
     let jig = args.get("jig").and_then(|v| v.as_str()).unwrap_or("");
@@ -132,42 +132,37 @@ pub(crate) fn plan_ask_user(
         return Err(format!(
             "ask_user cannot ask with '{jig}'. Cards you can ask with: {}.",
             ASK_JIG_ALWAYS
-        ));
+        )
+        .into());
     }
-    if jig != ASK_JIG_ALWAYS && !run_has_jig(store, run_id) {
+    if jig != ASK_JIG_ALWAYS && !run_has_jig(store, run_id)? {
         return Err(format!(
             "ask_user cannot ask with '{jig}' here (the harness switch human.jig is off). \
              Use {ASK_JIG_ALWAYS}."
-        ));
+        )
+        .into());
     }
     let Some(data) = args.get("data").filter(|d| d.is_object()).cloned() else {
-        return Err("ask_user: data must be an object".to_string());
+        return Err("ask_user: data must be an object".into());
     };
     let size = data.to_string().len();
     if size > MAX_CARD_DATA_BYTES {
         return Err(format!(
             "ask_user data is {size} bytes; the limit is {MAX_CARD_DATA_BYTES}. Send less."
-        ));
+        )
+        .into());
     }
     if let Err(errors) = vam_spec::jig::check_data(jig, &data) {
-        return Err(
-            invalid_data_message(jig, &errors).replace("call show again", "call ask_user again")
-        );
+        return Err(invalid_data_message(jig, &errors)
+            .replace("call show again", "call ask_user again")
+            .into());
     }
     Ok((jig.to_string(), data))
 }
 
-/// The run's `human.jig` switch from its stored spec. Missing or unreadable is off.
-fn run_has_jig(store: &SqliteWorkflowStore, run_id: &str) -> bool {
-    store
-        .get_run_spec_context(run_id)
-        .ok()
-        .and_then(|(spec_json, _, _)| spec_json)
-        .and_then(|json| {
-            vam_spec::encoding::json_to_proto::<vam_spec::v1::RunSpec>("vam.v1.RunSpec", &json).ok()
-        })
-        .and_then(|spec| vam_spec::harness::Harness::from_inputs(spec.inputs.as_ref()).ok())
-        .is_some_and(|h| h.human.jig)
+/// The run's `human.jig` switch from its stored spec. Missing is off.
+fn run_has_jig(store: &SqliteWorkflowStore, run_id: &str) -> Result<bool, ToolFailure> {
+    Ok(crate::tool_failure::run_harness(store, run_id)?.is_some_and(|h| h.human.jig))
 }
 
 /// The signed intent for this exact call, consumed.
@@ -312,11 +307,17 @@ fn post_outbox_at(
     }
 
     // 3. `show` only on a run that turned `human.jig` on.
-    if kind == OutboxKind::Card && !run_has_jig(store, &bound.run_id) {
-        return reply(
-            PERMISSION_DENIED,
-            "show is not enabled for this run (the harness switch human.jig is off)",
-        );
+    if kind == OutboxKind::Card {
+        match run_has_jig(store, &bound.run_id) {
+            Ok(true) => {}
+            Ok(false) => {
+                return reply(
+                    PERMISSION_DENIED,
+                    "show is not enabled for this run (the harness switch human.jig is off)",
+                )
+            }
+            Err(why) => return post_fault(tool, &why),
+        }
     }
 
     // 4. Caps.

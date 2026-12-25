@@ -2456,7 +2456,9 @@ async fn handle_create_session(
             builtins.extend(crate::outbox::catalog_entries());
             // In the catalog only for an agent with an explicit allow rule (a same-name skill tool fails closed); a permission
             // rule on `builtin:notifications_list` decides whether it is offered.
-            if crate::notifications_tool::session_opted_in(&store_catalog, &session_id_catalog) {
+            if crate::notifications_tool::session_opted_in(&store_catalog, &session_id_catalog)
+                .unwrap_or(false)
+            {
                 builtins.push(crate::notifications_tool::catalog_entry());
             }
             // `memory`: read-only, decided like any built-in (a deny rule or `default: deny`
@@ -2472,12 +2474,16 @@ async fn handle_create_session(
             builtins.push(crate::background::catalog_entry());
             // `delegate_run`: only for an agent whose policy names `builtin:delegate_run` with
             // allow or ask (owner decision 3), whatever the run's source.
-            if crate::delegation::session_opted_in(&store_catalog, &session_id_catalog) {
+            if crate::delegation::session_opted_in(&store_catalog, &session_id_catalog)
+                .unwrap_or(false)
+            {
                 builtins.push(crate::delegation::catalog_entry());
             }
             // `ask_person`: only for an agent whose policy names `builtin:ask_person` with
             // exactly `ask` (an allow, a default or a wildcard never offers it).
-            if crate::ask_person::session_opted_in(&store_catalog, &session_id_catalog) {
+            if crate::ask_person::session_opted_in(&store_catalog, &session_id_catalog)
+                .unwrap_or(false)
+            {
                 builtins.push(crate::ask_person::catalog_entry());
             }
             // `request_reply` / `request_decline`: each only for an agent whose policy names its
@@ -2487,6 +2493,7 @@ async fn handle_create_session(
                 crate::request_reply::Tool::Decline,
             ] {
                 if crate::request_reply::session_opted_in(&store_catalog, &session_id_catalog, tool)
+                    .unwrap_or(false)
                 {
                     builtins.push(crate::request_reply::catalog_entry(tool));
                 }

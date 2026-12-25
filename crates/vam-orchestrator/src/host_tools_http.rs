@@ -408,9 +408,8 @@ mod tests {
         });
         let args = vam_spec::harness::json_to_struct(&json).unwrap();
         assert_eq!(
-            json_body(&args).unwrap().to_string(),
+            json_body(&args).unwrap(),
             serde_json::json!({ "limit": 5, "ratio": 0.5, "zero": 0, "deep": [{ "page": 2 }] })
-                .to_string()
         );
         let args = vam_spec::harness::json_to_struct(&serde_json::json!({ "json": "x" })).unwrap();
         assert!(json_body(&args).is_none());

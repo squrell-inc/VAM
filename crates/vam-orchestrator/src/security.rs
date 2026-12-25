@@ -7914,12 +7914,10 @@ pub(crate) mod permissions_mode_tests {
                 ctx.advertised_tool_names(&store).contains(&name),
                 "{default:?} did not offer it with the rule"
             );
-            assert!(crate::notifications_tool::session_opted_in(&store, SESSION));
+            assert!(crate::notifications_tool::session_opted_in(&store, SESSION).unwrap());
         }
         let store = setup(Some(with_default(ToolDefault::Allow, &[])), draft_ver());
-        assert!(!crate::notifications_tool::session_opted_in(
-            &store, SESSION
-        ));
+        assert!(!crate::notifications_tool::session_opted_in(&store, SESSION).unwrap());
     }
 
     #[test]
@@ -8223,7 +8221,7 @@ pub(crate) mod permissions_mode_tests {
                 Disposition::Denied as i32,
                 "{default:?}"
             );
-            assert!(!crate::delegation::session_opted_in(&store, SESSION));
+            assert!(!crate::delegation::session_opted_in(&store, SESSION).unwrap());
             // A wildcard allow and a rule on another tool do not opt in; nor does a deny.
             for (target, decision) in [
                 ("tools:*", PermissionDecision::Allow),
@@ -8256,7 +8254,7 @@ pub(crate) mod permissions_mode_tests {
                     ctx.advertised_tool_names(&store).contains(&name),
                     "{default:?} {decision:?} did not offer it with the rule"
                 );
-                assert!(crate::delegation::session_opted_in(&store, SESSION));
+                assert!(crate::delegation::session_opted_in(&store, SESSION).unwrap());
             }
         }
     }
@@ -9266,7 +9264,12 @@ pub(crate) mod tests {
         assert_fault("the proposal", &stopped, 13);
 
         // What a gate must read to plan the call.
-        let plans: [(&str, World, &str); 4] = [
+        let plans: [(&str, World, &str); 5] = [
+            (
+                "the run's switches, propose_change",
+                crate::outbox::tests::proposal_that_asks,
+                "UPDATE runs SET spec_json = '{'",
+            ),
             (
                 "the run's spec",
                 crate::playbook_activation::tests::start_that_asks,

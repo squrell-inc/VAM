@@ -365,17 +365,12 @@ pub fn note_gap_catalog_entry() -> crate::session::ToolCatalogEntry {
     }
 }
 
-/// The run's `tools.noteGap` switch from its stored spec. Missing or unreadable is off.
-pub(crate) fn run_has_note_gap(store: &SqliteWorkflowStore, run_id: &str) -> bool {
-    store
-        .get_run_spec_context(run_id)
-        .ok()
-        .and_then(|(spec_json, _, _)| spec_json)
-        .and_then(|json| {
-            vam_spec::encoding::json_to_proto::<vam_spec::v1::RunSpec>("vam.v1.RunSpec", &json).ok()
-        })
-        .and_then(|spec| vam_spec::harness::Harness::from_inputs(spec.inputs.as_ref()).ok())
-        .is_some_and(|h| h.tools.note_gap)
+/// The run's `tools.noteGap` switch from its stored spec. Missing is off.
+pub(crate) fn run_has_note_gap(
+    store: &SqliteWorkflowStore,
+    run_id: &str,
+) -> Result<bool, ToolFailure> {
+    Ok(crate::tool_failure::run_harness(store, run_id)?.is_some_and(|h| h.tools.note_gap))
 }
 
 /// What a `note_gap` call carries once checked: trimmed, plain, within its caps.
@@ -444,7 +439,7 @@ pub fn note_gap(
     run_id: &str,
     args: &prost_types::Struct,
 ) -> Result<String, ToolFailure> {
-    if !run_has_note_gap(store, run_id) {
+    if !run_has_note_gap(store, run_id)? {
         return Err(format!(
             "note_gap is not enabled for this run (the harness switch {NOTE_GAP_SWITCH} is off)."
         )

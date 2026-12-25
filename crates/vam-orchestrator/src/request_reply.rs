@@ -137,11 +137,13 @@ pub fn allow_rule_target(
 }
 
 /// Host-side lookup for a session: the agent the run is pinned to, never the tool args.
-pub fn session_opted_in(store: &SqliteWorkflowStore, session_id: &str, tool: Tool) -> bool {
-    crate::policy_legacy::load_session_agent(store, session_id, None)
-        .ok()
-        .and_then(|s| s.agent)
-        .is_some_and(|a| offers(tool, a.permissions.as_ref()))
+pub fn session_opted_in(
+    store: &SqliteWorkflowStore,
+    session_id: &str,
+    tool: Tool,
+) -> Result<bool, ToolFailure> {
+    Ok(crate::tool_failure::session_agent(store, session_id)?
+        .is_some_and(|a| offers(tool, a.permissions.as_ref())))
 }
 
 /// The version a run in a request thread starts on, when it is not the Space's pin (AC-R303):

@@ -360,9 +360,11 @@ fn read_lines(content: &str, offset: usize, limit: Option<usize>) -> String {
     };
     if first.len() > MAX_READ_BYTES {
         return format!(
-            "{}\n\n[Truncated: line {offset} is longer than 256 KB. Use run to read part of it, \
-             such as cut -c.]",
-            vam_spec::compaction::cap_str(first, MAX_READ_BYTES)
+            "{}\n\n[Truncated: line {} is longer than 256 KB. Use run to read part of it, such as \
+             cut -c.{}]",
+            vam_spec::compaction::cap_str(first, MAX_READ_BYTES),
+            start + 1,
+            after_line(start + 1, lines.len())
         );
     }
     let last = limit.map_or(lines.len(), |l| start.saturating_add(l).min(lines.len()));
@@ -391,6 +393,15 @@ fn read_on_note(from: usize, to: usize, total: usize) -> String {
         "{READ_ON_PREFIX}{from}-{to} of {total} total. Read on with offset {}.]",
         to + 1
     )
+}
+
+/// Ends the note on a line that is too long to show: where the lines after it start (TU-R321).
+fn after_line(line: usize, total: usize) -> String {
+    if line < total {
+        format!(" For the lines after it, use offset {}.", line + 1)
+    } else {
+        String::new()
+    }
 }
 
 /// [`read_on_note`] read back: the first and last line shown and the file's total.
@@ -431,7 +442,8 @@ pub(crate) fn recut_read(text: &str, room: usize) -> Option<(String, String)> {
             kept.as_str(),
             format!(
                 "[Truncated: line {from} is too long to show whole here. Use run to read part of \
-                 it, such as cut -c.]"
+                 it, such as cut -c.{}]",
+                after_line(from, total)
             ),
         ),
     };
@@ -1443,7 +1455,7 @@ mod tests {
                 let (kept, note) = out.rsplit_once('\n').unwrap();
                 assert_eq!(
                     note,
-                    "[Truncated: line 1 is longer than 256 KB. Use run to read part of it, such as cut -c.]"
+                    "[Truncated: line 1 is longer than 256 KB. Use run to read part of it, such as cut -c. For the lines after it, use offset 2.]"
                 );
                 let kept = kept.trim_end();
                 assert!(kept.len() <= MAX_READ_BYTES && line.starts_with(kept));

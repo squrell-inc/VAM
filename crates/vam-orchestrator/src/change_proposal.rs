@@ -1245,17 +1245,12 @@ pub(crate) fn looks_like_link(text: &str) -> bool {
             .any(|w| matches!((w.find('.'), w.find('/')), (Some(d), Some(sl)) if d < sl))
 }
 
-/// The run's `human.proposeChange` switch from its stored spec. Missing or unreadable is off.
-pub(crate) fn run_has_propose_change(store: &SqliteWorkflowStore, run_id: &str) -> bool {
-    store
-        .get_run_spec_context(run_id)
-        .ok()
-        .and_then(|(spec_json, _, _)| spec_json)
-        .and_then(|json| {
-            vam_spec::encoding::json_to_proto::<vam_spec::v1::RunSpec>("vam.v1.RunSpec", &json).ok()
-        })
-        .and_then(|spec| vam_spec::harness::Harness::from_inputs(spec.inputs.as_ref()).ok())
-        .is_some_and(|h| h.human.propose_change)
+/// The run's `human.proposeChange` switch from its stored spec. Missing is off.
+pub(crate) fn run_has_propose_change(
+    store: &SqliteWorkflowStore,
+    run_id: &str,
+) -> Result<bool, ToolFailure> {
+    Ok(crate::tool_failure::run_harness(store, run_id)?.is_some_and(|h| h.human.propose_change))
 }
 
 /// (title, effect, risk) for a change: host text only.
@@ -1372,7 +1367,7 @@ pub fn plan(
     now: i64,
     permissions_mode: bool,
 ) -> Result<Checked, ToolFailure> {
-    if !run_has_propose_change(store, run_id) {
+    if !run_has_propose_change(store, run_id)? {
         return Err(format!(
             "propose_change is not enabled for this run (the harness switch {} is off).",
             vam_spec::outbox::PROPOSE_CHANGE_SWITCH

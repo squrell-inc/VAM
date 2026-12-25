@@ -72,6 +72,16 @@ pub fn is_internal_adapter(name: &str) -> bool {
     )
 }
 
+/// VAM's own tools that the journal covers. They do their work in vamd without marking the row as
+/// sent, so an unsent row proves nothing about them (TU-R303).
+pub(crate) fn works_without_a_sent_mark(name: &str) -> bool {
+    name == crate::delegation::TOOL
+        || name == crate::background::TOOL
+        || name == crate::ask_person::TOOL
+        || name == crate::gap_notes::NOTE_GAP_TOOL
+        || crate::request_reply::Tool::from_name(name).is_some()
+}
+
 /// Which adapter family a catalog entry's adapter id belongs to.
 pub fn adapter_kind(adapter_id: &str) -> &'static str {
     if vam_spec::validation::parse_hosted_adapter_id(adapter_id).is_some() {
@@ -1188,7 +1198,7 @@ mod tests {
                 .unwrap();
             let why = call.mark_sent().expect_err(moved);
             let mut answer = crate::tool_failure::run_fault("t", &why);
-            crate::tool_failure::settle_code(&s, "run_1", "c1", "t", digest, &mut answer);
+            crate::tool_failure::settle_code(&s, "sess", "run_1", "c1", "t", digest, &mut answer);
             assert_eq!(answer.error.as_ref().unwrap().code, code, "{moved}");
             drop(call);
         }

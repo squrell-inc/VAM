@@ -540,6 +540,26 @@ fn show_needs_the_run_to_have_human_jig_on() {
     assert!(message_ok(&off, "still fine").error.is_none());
 }
 
+/// TU-R333: a switch that can't be read is VAM's fault, not a refusal.
+#[test]
+fn show_with_an_unreadable_run_spec_is_a_fault() {
+    let fx = fixture(Perms::Rules(ToolDefault::Deny, vec![]), true);
+    let request = card_request(
+        &fx,
+        "vam.progress",
+        json!({"label": "x", "done": 1, "total": 2}),
+    );
+    fx.store
+        .connection
+        .lock()
+        .unwrap()
+        .execute_batch("UPDATE runs SET spec_json = '{'")
+        .unwrap();
+    let resp = post(&fx, &request);
+    assert_eq!(code(&resp), 13, "{}", message(&resp));
+    assert!(outbox_events(&fx).is_empty());
+}
+
 // ---- rate ------------------------------------------------------------------
 
 #[test]
