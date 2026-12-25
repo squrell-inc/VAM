@@ -23,7 +23,7 @@ use crate::workflow::SqliteWorkflowStore;
 
 pub const AUDIT_CHANGED: &str = "vam.v1.node.copies_changed";
 /// How long the test of a storage may take.
-const TEST_WITHIN: Duration = Duration::from_secs(30);
+pub(crate) const TEST_WITHIN: Duration = Duration::from_secs(30);
 
 /// Where the copies go.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -393,10 +393,8 @@ pub async fn change(
             )
         })?;
         let client = client.map_err(Refusal::TestFailed)?;
-        tokio::time::timeout(TEST_WITHIN, client.try_out(&storage.folder))
-            .await
-            .unwrap_or_else(|_| Err(StorageError::of(Code::Unreachable)))
-            .map_err(Refusal::TestFailed)?;
+        let tested = client.try_out(&storage.folder, TEST_WITHIN).await;
+        tested.map_err(Refusal::TestFailed)?;
         keeps_old_files = client.keeps_old_files();
         key = Some((lock_key, code));
     }
@@ -480,7 +478,9 @@ impl Applying<'_> {
         }
 
         let was = self.status.map(|s| s.settings.clone()).unwrap_or_default();
-        let taken_over = self.status.is_some_and(|s| s.state == TAKEN_OVER);
+        // Turning copies off hides the state, and the set is the other machine's all the same.
+        let taken_over = self.status.is_some_and(|s| s.taken_over);
+        let stopped = self.status.is_some_and(|s| s.state == TAKEN_OVER);
         let current = sets.iter().find(|set| set.state == SetState::Current);
         let set_name = self.today(&sets, current, taken_over)?;
 
@@ -488,7 +488,7 @@ impl Applying<'_> {
         let state = match new.enabled {
             false => "off",
             // Another machine took the copies over. Only a new set ends that.
-            true if taken_over && same_set => TAKEN_OVER,
+            true if stopped && same_set => TAKEN_OVER,
             true => "working",
         };
         let old_state = self.status.map(|s| s.state.clone());
@@ -511,14 +511,17 @@ impl Applying<'_> {
         };
         tx.execute(
             "INSERT INTO node_copies_settings (id, settings_json, set_name, generation, updated_at,
-                state, state_since, last_copy_at, keeps_old_files)
-             VALUES (1, ?1, ?2, 1, ?3, ?4, ?5, ?6, ?7)
+                state, state_since, last_copy_at, keeps_old_files, taken_over)
+             VALUES (1, ?1, ?2, 1, ?3, ?4, ?5, ?6, ?7, ?8)
              ON CONFLICT(id) DO UPDATE SET settings_json = excluded.settings_json,
                 set_name = excluded.set_name, generation = generation + 1,
                 updated_at = excluded.updated_at, state = excluded.state,
                 state_since = excluded.state_since, last_copy_at = excluded.last_copy_at,
                 keeps_old_files = excluded.keeps_old_files, last_error = NULL, failed_rounds = 0,
-                failing_ms = 0",
+                failing_ms = 0, taken_over = excluded.taken_over,
+                -- The next notice is about something else.
+                since_notice_ms = CASE WHEN taken_over AND NOT excluded.taken_over THEN NULL
+                    ELSE since_notice_ms END",
             params![
                 to_json(new)?,
                 set_name,
@@ -526,7 +529,8 @@ impl Applying<'_> {
                 state,
                 state_since,
                 last_copy_at,
-                keeps
+                keeps,
+                taken_over && same_set
             ],
         )?;
 

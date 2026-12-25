@@ -4749,7 +4749,7 @@ mod tests {
                 timeout_ms: 1000,
                 idempotency_key: None,
             });
-            let error = done.err().expect("the call must be refused");
+            let error = done.expect_err("the call must be refused");
             assert!(error.starts_with("secret_"), "{adapter}: {error}");
             assert!(!error.contains(value));
         }

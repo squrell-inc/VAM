@@ -3239,7 +3239,7 @@ mod tests {
         assert!(Kind::ALL.contains(&Kind::RequestDeclined));
         assert_eq!(Kind::parse("request.replied"), Some(Kind::RequestReplied));
         assert_eq!(Kind::parse("request.declined"), Some(Kind::RequestDeclined));
-        assert_eq!(Kind::ALL.len(), 22);
+        assert_eq!(Kind::ALL.len(), 23);
         let ends = [
             (
                 End::Replied {

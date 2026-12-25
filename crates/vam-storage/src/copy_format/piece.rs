@@ -269,7 +269,7 @@ fn parse<'a, T: Deserialize<'a>>(content: &'a [u8]) -> Result<T, CopyError> {
 }
 
 /// Refuses absolute paths, `..`, and names that can't be a plain file on every machine.
-fn check_path(path: &str) -> Result<(), CopyError> {
+pub(super) fn check_path(path: &str) -> Result<(), CopyError> {
     match path.split('/').all(valid_component) {
         true => Ok(()),
         false => Err(CopyError::BadPath),

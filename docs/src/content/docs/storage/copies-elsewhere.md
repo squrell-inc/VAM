@@ -17,7 +17,7 @@ description: "Send locked copies of every app's data to a storage of your own: s
 
 VAM can send a locked copy of every app's data to a storage that your company owns, a few minutes after each change. The copies are locked with a **recovery key** that VAM never has. If the machine is lost, the storage and the recovery key together hold the data.
 
-VAM never deletes or replaces a copy because something is missing, older or damaged on its own disk. A copy goes only when a person deleted the data.
+VAM never deletes or replaces a copy because something is missing, older or damaged on its own disk. Data leaves the copies only when a person deleted it, when old versions reach their age, or when you make a new recovery key and the new copy is complete.
 
 ## What is in the copies
 
@@ -93,7 +93,7 @@ When an answer of the storage shows that old files are kept, `storageKeepsOldFil
 | Anything, while copies are off | When they are on again, or when you empty the folder yourself. |
 | Anything, in an older copy that was left | When you delete that folder on the storage. |
 
-`deletionsWaiting` counts the apps that were deleted here and are still in the copies.
+`deletionsWaiting` counts the apps that were deleted or emptied here and are still in the copies.
 
 ## Changing the settings
 
@@ -120,6 +120,9 @@ One app that can't be copied never holds up the others. `problems` names it, wit
 | `data_unreadable` | The app's data on this machine is damaged. The last good copy stays. |
 | `records_missing` | VAM lost its own notes about this copy, so it leaves the copy alone. Use `--start-over`. |
 | `too_large` | One version is larger than 4 GiB and can't be sent. |
+| `cant_delete` | The storage refuses to delete a file of this app, for example because of a retention rule. Everything else goes on. |
+| `storage_error` | The storage refuses a file of this app, while other files work. |
+| `check_code_changed` | The stored check code of the recovery key is missing or was changed. Make a new recovery key. |
 | `disk_full` | The disk of the VAM machine has no room to prepare a copy. |
 
 If the copies were restored on another machine, this one stops sending and says so (`taken_over`).

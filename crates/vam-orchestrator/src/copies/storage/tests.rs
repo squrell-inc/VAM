@@ -5,6 +5,7 @@ use vam_e2e::object_storage::{Fault, ObjectStorage};
 
 use super::*;
 use crate::copies::test_lab::{settings_for, stand_in, BUCKET, FOLDER, PASSWORD};
+use crate::node_copies::TEST_WITHIN;
 
 fn storage_at(settings: &StorageSettings) -> Storage {
     let there = stand_in(&settings.endpoint);
@@ -25,14 +26,14 @@ fn code<T: std::fmt::Debug>(done: Result<T, StorageError>) -> Code {
 #[tokio::test]
 async fn the_test_needs_write_read_list_replace_and_delete() {
     let (there, storage) = both();
-    storage.try_out(FOLDER).await.unwrap();
+    storage.try_out(FOLDER, TEST_WITHIN).await.unwrap();
     assert!(there.objects().is_empty(), "the test file stays");
     let log = there.log();
     let asked = |method: &str| log.iter().filter(|r| r.method == method).count();
     assert!(asked("PUT") == 4 && asked("GET") >= 3 && asked("HEAD") == 2 && asked("DELETE") == 1);
 
     // Whatever request fails, the test does, with a reason that fits.
-    for at in 0..log.len() {
+    for (at, asked) in log.iter().enumerate() {
         for fault in [
             Fault::Answer(403, "AccessDenied".into()),
             Fault::Answer(500, "InternalError".into()),
@@ -41,9 +42,9 @@ async fn the_test_needs_write_read_list_replace_and_delete() {
             there.clear_log();
             let (counting, named) = (there.clone(), fault.clone());
             there.before(move |_| (counting.log().len() == at + 1).then(|| named.clone()));
-            let failed = code(storage.try_out(FOLDER).await);
-            let deleting = log[at].method == "DELETE";
-            let replacing = log[at].method == "PUT" && at > 0;
+            let failed = code(storage.try_out(FOLDER, TEST_WITHIN).await);
+            let deleting = asked.method == "DELETE";
+            let replacing = asked.method == "PUT" && at > 0;
             let wanted = match &fault {
                 Fault::Silence => Code::Unreachable,
                 _ if deleting => Code::CantDelete,
@@ -61,7 +62,10 @@ async fn the_test_needs_write_read_list_replace_and_delete() {
 
     // Every request works, and the storage doesn't do what it says.
     there.ignore_conditions(true);
-    assert_eq!(code(storage.try_out(FOLDER).await), Code::NoSafeReplace);
+    assert_eq!(
+        code(storage.try_out(FOLDER, TEST_WITHIN).await),
+        Code::NoSafeReplace
+    );
     assert!(there.objects().is_empty());
     there.ignore_conditions(false);
     // "Not implemented" for a condition is no safe replace either.
@@ -69,10 +73,16 @@ async fn the_test_needs_write_read_list_replace_and_delete() {
         let conditional = r.headers.contains_key("if-match");
         conditional.then(|| Fault::Answer(501, "NotImplemented".into()))
     });
-    assert_eq!(code(storage.try_out(FOLDER).await), Code::NoSafeReplace);
+    assert_eq!(
+        code(storage.try_out(FOLDER, TEST_WITHIN).await),
+        Code::NoSafeReplace
+    );
     // It says "deleted" and keeps the file.
     there.before(|r| (r.method == "DELETE").then(|| Fault::Answer(204, String::new())));
-    assert_eq!(code(storage.try_out(FOLDER).await), Code::CantDelete);
+    assert_eq!(
+        code(storage.try_out(FOLDER, TEST_WITHIN).await),
+        Code::CantDelete
+    );
 }
 
 #[tokio::test]
@@ -87,7 +97,10 @@ async fn a_storage_without_conditions_on_a_first_write_is_refused() {
         }
         None
     });
-    assert_eq!(code(storage.try_out(FOLDER).await), Code::NoSafeReplace);
+    assert_eq!(
+        code(storage.try_out(FOLDER, TEST_WITHIN).await),
+        Code::NoSafeReplace
+    );
 }
 
 #[tokio::test]
@@ -163,7 +176,7 @@ fn no_proxy_of_the_environment_is_used() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     if std::env::var_os(INSIDE).is_some() {
         let (there, storage) = both();
-        rt.block_on(storage.try_out(FOLDER)).unwrap();
+        rt.block_on(storage.try_out(FOLDER, TEST_WITHIN)).unwrap();
         assert!(!there.log().is_empty());
         return;
     }
@@ -255,10 +268,10 @@ impl Storage {
 #[tokio::test]
 async fn a_storage_that_keeps_old_files_is_noticed() {
     let (there, storage) = both();
-    storage.try_out(FOLDER).await.unwrap();
+    storage.try_out(FOLDER, TEST_WITHIN).await.unwrap();
     assert!(!storage.keeps_old_files());
     there.keep_old_files(true);
-    storage.try_out(FOLDER).await.unwrap();
+    storage.try_out(FOLDER, TEST_WITHIN).await.unwrap();
     assert!(storage.keeps_old_files());
 }
 
@@ -353,6 +366,30 @@ async fn a_slow_upload_that_moves_is_not_cut() {
             assert!(began.elapsed() < Duration::from_secs(10));
         }
     }
+    // A long list too.
+    let port = slow_reader(256 << 10, Duration::from_millis(30), usize::MAX);
+    settings.endpoint = format!("https://127.0.0.1:{port}");
+    let storage = storage_at(&settings).gives_up_after(limit);
+    let began = Instant::now();
+    let list = vec![7; size];
+    let sent = storage.put("x", &list, Some("id"), &Condition::New).await;
+    sent.unwrap();
+    assert!(began.elapsed() > 2 * limit, "not slow");
+}
+
+/// A test that takes too long ends, and its file goes (DS-R602).
+#[tokio::test]
+async fn a_test_that_takes_too_long_leaves_no_file() {
+    let (there, storage) = both();
+    there.before(|r| {
+        if r.method == "GET" {
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        None
+    });
+    let done = storage.try_out(FOLDER, Duration::from_millis(300)).await;
+    assert_eq!(code(done), Code::Unreachable);
+    assert!(there.objects().is_empty(), "{:?}", there.objects().keys());
 }
 
 #[tokio::test]

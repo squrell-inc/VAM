@@ -3,7 +3,7 @@ use vam_e2e::object_storage::{Fault, ObjectStorage};
 use vam_storage::copy_format::RecoveryKey;
 
 use crate::api::tests::{Api, ADMIN, MEMBER, NARROW, OPERATOR};
-use crate::copies::test_lab::{BUCKET, FOLDER, PASSWORD, PASSWORD_NAME};
+use crate::copies::test_lab::{secret, BUCKET, FOLDER, PASSWORD, PASSWORD_NAME};
 use crate::secrets::SecretKind;
 
 const ROUTE: &str = "/v1/node/copies";
@@ -64,10 +64,11 @@ async fn an_org_admin_never_sees_address_bucket_key_or_storage_code() {
     assert_eq!(full["key"], body["key"]);
     // A failed round, with a word of the storage's own.
     let error = json!({ "code": "refused", "at": 1000, "storageCode": "AccessDenied" });
-    let conn = api.store.connection.lock().unwrap();
-    let set = "UPDATE node_copies_settings SET last_error = ?1";
-    conn.execute(set, [error.to_string()]).unwrap();
-    drop(conn);
+    {
+        let conn = api.store.connection.lock().unwrap();
+        let set = "UPDATE node_copies_settings SET last_error = ?1";
+        conn.execute(set, [error.to_string()]).unwrap();
+    }
     let (_, full) = api.call(OPERATOR, "GET", ROUTE, &Value::Null).await;
     assert_eq!(full["lastError"]["storageCode"], "AccessDenied");
 
@@ -120,6 +121,17 @@ async fn every_refusal_has_its_status_and_code() {
         "{answer}"
     );
     assert!(answer.to_string().contains("\"field\""), "{answer}");
+    // The recovery key itself is refused before anything else looks at the body.
+    let secret = secret(&RecoveryKey::generate());
+    let with_key = put(json!({ "surprise": secret }));
+    let (status, answer) = api.call(OPERATOR, "PUT", ROUTE, &with_key).await;
+    assert_eq!(status, 400);
+    assert!(
+        answer["errorCode"].is_null() && answer["field"].is_null(),
+        "{answer}"
+    );
+    assert!(answer.to_string().contains("recovery key"), "{answer}");
+    assert!(!answer.to_string().contains(&secret));
     let no_key = put(json!({ "key": null }));
     let (status, answer) = api.call(OPERATOR, "PUT", ROUTE, &no_key).await;
     assert_eq!(

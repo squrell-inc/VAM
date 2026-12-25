@@ -119,15 +119,21 @@ impl Round<'_> {
         if self.store().started_removal(page)?.is_some() {
             return Err(Fail::Later);
         }
-        let removal = row.removal.is_some();
+        let (removal, no) = (row.removal.is_some(), row.removal_no);
         if removal && !row.may_be_there() {
             self.nothing_was_there(set, page, row.removal_no)?;
             return self.copy_app(page);
         }
+        self.under_way.borrow_mut().push(page.to_string());
         let done = self.copy_app_now(page);
+        self.under_way.borrow_mut().pop();
+        // The delete may be done although a later version couldn't be sent.
+        let waits = |row: CopyRow| row.removal.is_some() && row.removal_no == no;
         match done {
             // A person asked for it: what can't be replaced is deleted all the same (DS-R627).
-            Err(Fail::Own(code)) if removal && code != Code::ListChanged => {
+            Err(Fail::Own(code))
+                if removal && code != Code::ListChanged && waits(self.copy(set, page)?) =>
+            {
                 self.empty_folder(set, page)?;
                 self.data_is_gone(set, page, row.removal_no)?;
                 Err(Fail::Own(code))
@@ -159,8 +165,9 @@ impl Round<'_> {
             return self.delete_unnamed(set, page);
         }
         // What an earlier try left, or tries that keep failing would fill the storage.
-        self.delete_unnamed(set, page)?;
-        self.send(plan, here)
+        self.tidy_up(set, page)?;
+        self.send(plan, here)?;
+        self.delete_unnamed(set, page)
     }
 
     /// Works out what is due. `here` is what a look at the list has shown, once there was one.
@@ -405,6 +412,8 @@ impl Round<'_> {
                     }
                     Next::Piece { to, .. } => to,
                 };
+                // What people delete meanwhile doesn't wait for all pieces of a big app.
+                self.deletions()?;
                 self.still_wanted(&page, next.removal_no)?;
                 let from = next.to;
                 let key = self.key(&self.current)?;
@@ -415,6 +424,7 @@ impl Round<'_> {
                     piece.finish().map_err(CopyReadError::Sink)
                 });
                 let locked = locked.map_err(|e| self.read_failed(&page, e))?;
+                self.still_wanted(&page, next.removal_no)?;
                 self.send_piece(&page, &locked)?;
                 next.pieces.push(Piece {
                     name: locked.name.clone(),
@@ -490,7 +500,6 @@ impl Round<'_> {
                 .ok_or(Fail::Own(Code::RecordsMissing))?;
             contents.push((path, bytes));
         }
-        self.still_wanted(page, plan.row.removal_no)?;
         let key = self.key(&self.current)?;
         let write = |out| -> io::Result<Tally> {
             let mut piece = PieceWriter::files(&key, out)?;
@@ -501,6 +510,7 @@ impl Round<'_> {
         };
         let locked = self.write_piece(|out| write(out).map_err(CopyReadError::Sink));
         let locked = locked.map_err(|e| self.read_failed(page, e))?;
+        self.still_wanted(page, plan.row.removal_no)?;
         self.send_piece(page, &locked)?;
         Ok(FilesPiece {
             name: locked.name.clone(),
@@ -562,7 +572,7 @@ impl Round<'_> {
 
     /// After a failed upload one small one decides: if that works, the failure is this app's own
     /// (DS-R639).
-    fn whose_fault(&self, e: StorageError) -> Fail {
+    pub(super) fn whose_fault(&self, e: StorageError) -> Fail {
         let folder = match self.set(&self.current) {
             Ok(set) => set.place.folder,
             Err(stop) => return Fail::Stop(stop),
@@ -664,7 +674,7 @@ impl Round<'_> {
         }
         // From the second piece on this is no longer a list that starts everything anew.
         next.full = false;
-        self.delete_unnamed(set, page)?;
+        self.tidy_up(set, page)?;
         Ok(Condition::Still(etag))
     }
 

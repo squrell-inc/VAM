@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use vam_e2e::copies_read;
+use vam_e2e::object_storage::Fault;
 use vam_storage::copy_format::{RecoveryKey, TakeOver};
 
 use super::super::records::SetState;
@@ -486,4 +487,109 @@ fn a_forged_takeover_note_is_ignored() {
         lab.status().settings.storage.unwrap().secret_key_ref,
         PASSWORD_NAME
     );
+}
+
+/// Copies are turned off after a take-over, and come back with a new key: the old set is still the
+/// other machine's.
+#[test]
+fn a_take_over_is_not_forgotten_while_copies_are_off() {
+    let (lab, [bills, ..]) = three_apps();
+    let old = lab.current().name;
+    put_note(&lab, &old, &"cd".repeat(16), &lab.key);
+    assert!(matches!(lab.round(), Ended::TakenOver));
+    lab.turn_off();
+    let mut lab = lab.restarted();
+    let before = of_set(&lab, &old);
+    lab.new_key();
+    lab.good_round();
+    lab.good_round();
+    lab.assert_copied(&bills);
+    assert_eq!(of_set(&lab, &old), before);
+    let view = lab.view();
+    assert_eq!(view["state"], "working");
+    assert_eq!(view["olderCopies"][0]["why"], "taken_over");
+    // And that is over: the next new key replaces a set as always.
+    lab.new_key();
+    lab.good_round();
+    assert_eq!(sets(&lab).len(), 2);
+}
+
+/// The last delete of a replaced set gets through, but its answer is lost, or VAM is.
+#[test]
+fn a_replaced_set_whose_last_answer_got_lost_is_gone() {
+    let (mut lab, [bills, ..]) = three_apps();
+    let old = lab.current().name;
+    lab.new_key();
+    let list = format!("{old}/list");
+    lab.storage.before(move |r| {
+        let last = r.method == "DELETE" && r.key.ends_with(&list);
+        last.then_some(Fault::DoneButSilent)
+    });
+    lab.round();
+    lab.storage.no_hook();
+    assert_eq!(of_set(&lab, &old), []);
+    lab.good_round();
+    assert_eq!(lab.view()["olderCopies"], serde_json::json!([]));
+    lab.assert_copied(&bills);
+    lab.a_day_passes();
+    lab.good_round();
+    assert_eq!(lab.sets().len(), 1);
+}
+
+/// The new copy lost a piece and can't be made again: then the old one stays.
+#[test]
+fn a_broken_new_copy_does_not_end_the_old_one() {
+    let (mut lab, [bills, ..]) = three_apps();
+    let old = lab.current().name;
+    let folder = lab.copy(&bills).folder.unwrap();
+    lab.new_key();
+    let its = folder.clone();
+    lab.storage.before(move |r| {
+        let refused = r.method == "DELETE" && r.key.contains(&its);
+        refused.then(|| Fault::Answer(403, "AccessDenied".into()))
+    });
+    ran(&lab);
+    let new = lab.copy(&bills);
+    let new_folder = format!(
+        "{}/{}",
+        CopiesLab::path(&lab.current()),
+        new.folder.unwrap()
+    );
+    let piece = new.confirmed.unwrap().pieces[0].name.clone();
+    lab.storage
+        .remove(&format!("{new_folder}/{piece}"))
+        .unwrap();
+    let good = std::fs::read(lab.history_path(&bills)).unwrap();
+    std::fs::write(lab.history_path(&bills), b"not a history").unwrap();
+    lab.storage.no_hook();
+    lab.a_day_passes();
+    let of_app = |lab: &CopiesLab| {
+        let files = of_set(lab, &old).into_iter();
+        files.filter(|(name, _)| name.contains(&folder)).count()
+    };
+    let before = of_app(&lab);
+    assert!(before > 1);
+    ran(&lab);
+    assert_eq!(of_app(&lab), before);
+    std::fs::write(lab.history_path(&bills), good).unwrap();
+    lab.good_round();
+    lab.good_round();
+    lab.assert_copied(&bills);
+    assert_eq!(of_app(&lab), 0);
+}
+
+/// A piece with deleted data couldn't be removed before the copies moved: it is still counted.
+#[test]
+fn a_piece_that_was_to_go_is_counted_after_a_move() {
+    let (lab, [bills, ..]) = three_apps();
+    lab.storage.before(|r| {
+        let piece = r.method == "DELETE" && !r.key.contains("vam-test");
+        piece.then(|| Fault::Answer(403, "AccessDenied".into()))
+    });
+    lab.delete(&bills, Data);
+    lab.round();
+    assert!(lab.storage_holds("bills one"));
+    assert_eq!(lab.view()["deletionsWaiting"], 1);
+    lab.put(|change| change.start_over = true);
+    assert_eq!(lab.view()["olderCopies"][0]["deletedInside"], 1);
 }

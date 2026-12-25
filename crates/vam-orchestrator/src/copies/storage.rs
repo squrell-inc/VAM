@@ -17,6 +17,7 @@ use rusty_s3::actions::{DeleteObject, GetObject, HeadObject, PutObject, S3Action
 use rusty_s3::{Bucket, Credentials, UrlStyle};
 use tokio::io::AsyncReadExt;
 use url::Url;
+use vam_security::tls_roots::BundledRoots;
 use vam_storage::copy_format::lists::MAX_LIST_BYTES;
 use vam_storage::copy_format::LIST_ID_HEADER;
 
@@ -133,6 +134,7 @@ impl Storage {
         )
         .map_err(|_| StorageError::of(Code::StorageError))?;
         let client = Client::builder()
+            .bundled_roots()
             .https_only(stand_in.is_none())
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
@@ -175,7 +177,14 @@ impl Storage {
         let md5 = content_md5(bytes);
         let moved = Moved::new();
         let size = bytes.len() as u64;
-        let body = Body::from(bytes.to_vec());
+        // In parts, so that a long list on a slow line counts as moving.
+        let told = moved.clone();
+        let parts: Vec<Vec<u8>> = bytes.chunks(PART).map(<[u8]>::to_vec).collect();
+        let parts = parts.into_iter().map(move |part| {
+            told.now();
+            Ok::<_, std::io::Error>(part)
+        });
+        let body = Body::wrap_stream(futures_util::stream::iter(parts));
         self.put_body(key, body, size, &md5, list_id, condition, &moved)
             .await
     }
@@ -470,12 +479,13 @@ impl Storage {
     }
 
     /// The test of a `PUT` (DS-R602): everything the sender relies on, with a file of its own.
-    pub async fn try_out(&self, folder: &str) -> Result<(), StorageError> {
+    pub async fn try_out(&self, folder: &str, within: Duration) -> Result<(), StorageError> {
         let key = join(folder, &format!("vam-test-{}", random_name()));
-        let done = self.try_out_with(folder, &key).await;
+        let done = tokio::time::timeout(within, self.try_out_with(folder, &key)).await;
+        let done = done.unwrap_or_else(|_| Err(StorageError::of(Code::Unreachable)));
         if done.is_err() {
-            // The failure is what counts, also when this fails too.
-            let _ = self.delete(&key).await;
+            // The failure is what counts, also when this fails too or takes too long.
+            let _ = tokio::time::timeout(CONNECT_WITHIN, self.delete(&key)).await;
         }
         done
     }

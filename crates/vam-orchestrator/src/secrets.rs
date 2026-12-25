@@ -497,8 +497,8 @@ impl SecretsVault {
                 .store
                 .find_host_secret_by_idempotency(scope, owner, idem)?
             {
-                // The answer never shows another secret's row.
-                if existing.binding_id != binding_id {
+                // The answer never shows a row of the operator's secrets for the copies.
+                if is_copies_name(&existing.binding_id) {
                     return Err(OrchestratorError::Conflict(
                         "this Idempotency-Key was already used for another secret".into(),
                     ));

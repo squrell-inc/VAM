@@ -230,7 +230,7 @@ Contract: GET /v1/node/copies, 200, 403; PUT /v1/node/copies, 403
 Status: pending
 
 **DS-R602** WHEN settings with `enabled` are saved THE SYSTEM SHALL first write a small file of random bytes in the folder, read it back and compare, find it in a listing, see that a replace with a wrong `If-Match` and a first write with `If-None-Match: *` over that file are both refused and a replace with the right `If-Match` works, delete it and see that it is gone, all within 30 seconds, and answer 422 with the reason if any step fails; with `enabled` false it SHALL not contact the storage.
-Proves: copies::storage::tests::the_test_needs_write_read_list_replace_and_delete; copies-that-fail-the-test-are-refused
+Proves: copies::storage::tests::the_test_needs_write_read_list_replace_and_delete; copies-that-fail-the-test-are-refused; copies::storage::tests::a_test_that_takes_too_long_leaves_no_file
 Contract: PUT /v1/node/copies, 422
 Status: pending
 
@@ -346,28 +346,28 @@ Status: pending
 Proves: copies::tests::only_named_pieces_stay; copies::tests::files_of_an_older_publish_leave_a_quiet_app; copies::tests::a_piece_that_arrives_late_is_removed
 Status: pending
 
-**DS-R627** WHEN a person deleted an app's data THE SYSTEM SHALL send, in the next round, a full copy of what the history has now, then delete the older pieces, and delete the app's folder in every set that is being replaced, so that no file there holds the deleted data. If the history can't be read then, it SHALL delete the app's list and pieces all the same, because a person asked for it. Each intended list SHALL hold the number of the `removal` it was built after. A `removal` of kind `data` SHALL end only when a list with that number is confirmed, or when list and pieces are gone (one of kind `app` ends by DS-R628), so an older list that arrives late doesn't end it, and it never counts for data entered later. The same write SHALL set `seen` to that list's `to` and checksum, or clear it, because a new history can start at a low number.
-Proves: deleted-app-data-leaves-the-copies; copies::tests::deleted_data_goes_even_when_the_history_is_damaged; copies::tests::a_finished_delete_never_costs_later_data; copies::tests::a_list_from_before_the_delete_never_ends_it; copies::tests::a_new_history_after_a_delete_is_not_going_back
+**DS-R627** WHEN a person deleted an app's data THE SYSTEM SHALL send, in the next round, a full copy of what the history has now, then delete the older pieces, and delete the app's folder in every set that is being replaced, so that no file there holds the deleted data. If the history can't be read then, or no new copy can be made for another reason of the app's own, it SHALL delete the app's list and pieces all the same, because a person asked for it. Each intended list SHALL hold the number of the `removal` it was built after. A `removal` of kind `data` SHALL end only when a list with that number is confirmed, or when list and pieces are gone (one of kind `app` ends by DS-R628), so an older list that arrives late doesn't end it, and it never counts for data entered later. The same write SHALL set `seen` to that list's `to` and checksum, or clear it, because a new history can start at a low number.
+Proves: deleted-app-data-leaves-the-copies; copies::tests::deleted_data_goes_even_when_the_history_is_damaged; copies::tests::a_finished_delete_never_costs_later_data; copies::tests::a_list_from_before_the_delete_never_ends_it; copies::tests::a_new_history_after_a_delete_is_not_going_back; copies::tests::a_later_version_that_is_too_large_costs_nothing_after_a_delete
 Status: pending
 
 **DS-R628** WHEN a person deleted an app, alone or with its workspace (`appData=delete`), THE SYSTEM SHALL, in the next round and in every set that is `current` or `replaced`, delete its list first, then move its folder from `apps` to `removedApps` in the set list, then delete all files of its folder. While a `removal` is noted, a list that isn't there means "go on deleting", and any id that VAM ever intended there counts as its own. If the set list can't be replaced, the files SHALL go all the same and the set list follow when it can. The row and its `removal` SHALL stay until a set list with the folder in `removedApps` is confirmed and a daily look, 24 hours or more after that, finds the folder empty; only then is the folder forgotten. Once its files are gone, the app no longer counts in `deletionsWaiting`.
-Proves: a-deleted-app-leaves-the-copies; copies::tests::a_deleted_app_is_gone_from_every_set; copies::tests::a_list_that_arrives_after_the_delete_is_deleted; copies::tests::a_blocked_set_list_does_not_keep_a_deleted_app (and new apps are still copied once the set list works again); a_killed_sender_leaves_whole_copies (kills during deletes)
+Proves: a-deleted-app-leaves-the-copies; copies::tests::a_deleted_app_is_gone_from_every_set; copies::tests::a_list_that_arrives_after_the_delete_is_deleted; copies::tests::a_blocked_set_list_does_not_keep_a_deleted_app (and new apps are still copied once the set list works again); a_killed_sender_leaves_whole_copies (kills during deletes); copies::tests::a_full_storage_does_not_keep_a_deleted_app
 Status: pending
 
 **DS-R629** WHEN DS3 or DS4 sets a mark of kind `data` or `app` to `done` THE SYSTEM SHALL write the `removal` of that page's rows in the same transaction, on or off, so it isn't lost when DS4 removes the mark, a delete that is taken back leaves none, and one made while a copy runs is done again after it. While a mark is `started`, nothing of that app SHALL be sent.
-Proves: page_data::tests::a_done_delete_is_noted_for_the_copies_in_one_step; copies::tests::a_delete_during_an_upload_wins; copies::tests::a_delete_while_copies_are_off_is_done_when_they_are_on
+Proves: page_data::tests::a_done_delete_is_noted_for_the_copies_in_one_step; copies::tests::a_delete_during_an_upload_wins; copies::tests::a_delete_while_copies_are_off_is_done_when_they_are_on; copies::tests::a_delete_while_a_piece_is_locked_keeps_it_here
 Status: pending
 
 ### What is never deleted or replaced
 
 **DS-R630** WHEN VAM would delete or replace something on the storage THE SYSTEM SHALL do so only for a reason in this table.
-Proves: copies::tests::a_damaged_machine_changes_nothing_on_the_storage (one case each: an empty register, page table, user table, `data_copies` or `data_copy_sets`, one lost row of each, `data-sets/` gone, every history cut, an empty database, the fallback store; all files compared byte by byte)
+Proves: copies::tests::a_damaged_machine_changes_nothing_on_the_storage (one case each: an empty register, page table, user table, `data_copies` or `data_copy_sets`, one lost row of each, `data-sets/` gone, every history cut, an empty database, the fallback store; all files compared byte by byte); copies::tests::a_list_that_vanished_costs_no_piece
 Status: pending
 
 | What | Only when |
 |---|---|
 | An app's list, replaced | It is the list VAM wrote last (DS-R631), its records are there (DS-R634), and the history went forward (DS-R632) and is whole (DS-R633), or a person deleted the data |
-| An app's pieces | A confirmed list doesn't name them any more (DS-R626), or a person deleted the data or the app |
+| An app's pieces | A confirmed list doesn't name them any more (DS-R626; pieces of a list that vanished from the storage stay until a new one is confirmed), or a person deleted the data or the app |
 | An app's folder | A person deleted the app (or its data, in a set being replaced), or the operator made a new key and the new set has the app (DS-R635), or the set was restored here, the app came back whole and the new set is complete (DS-R724) |
 | The set's list, replaced | It is the list VAM wrote last, and no person or app is missing without a reason (DS-R634) |
 | The set's list, deleted | The set is being replaced and its last app folder is gone (DS-R635, R724) |
@@ -397,17 +397,17 @@ Contract: GET /v1/node/copies, 200
 Status: pending
 
 **DS-R635** WHEN the key was changed in the same place THE SYSTEM SHALL send everything into a new set, and delete an app's folder in the old set only once the new set has a confirmed list for that app that reaches at least the old one's `to`, and the old set list after the last folder. The new rows SHALL take over `seen`, a waiting `removal`, the user ids and any stored problem of the old ones: what DS-R631 to R634 leave alone in the old set isn't written to the new one either, and its old copy stays, which only the old key opens. While the old set has a folder that no row names, or a folder in `apps` of its set list has no row (DS-R645), an app without a row in the old set SHALL get no folder in the new one either, with `records_missing`; `startOver` is the way out, which makes the old set `left`. `olderCopies` SHALL show that set until it is gone. If the place changes or `startOver` is used meanwhile, it becomes `left`. A set with why `restored` follows DS-R724 and R725 instead, but it becomes `left` in the same way, and also with any new set after a take-over.
-Proves: a-new-recovery-key-replaces-the-copies; copies::tests::a_new_key_never_costs_a_copy (went back, unreadable, lost user rows, `list_changed`); copies::tests::a_new_key_never_hides_a_lost_row
+Proves: a-new-recovery-key-replaces-the-copies; copies::tests::a_new_key_never_costs_a_copy (went back, unreadable, lost user rows, `list_changed`); copies::tests::a_new_key_never_hides_a_lost_row; copies::tests::a_replaced_set_whose_last_answer_got_lost_is_gone; copies::tests::a_broken_new_copy_does_not_end_the_old_one
 Contract: GET /v1/node/copies, 200
 Status: pending
 
 **DS-R636** WHEN the place was changed, or `startOver` was used, THE SYSTEM SHALL never touch an older set again, name it in `olderCopies` with how many deleted apps are still in it, those whose `removal` was waiting when it was left included, and have the CLI say, at that `PUT` and in `show`, that it still holds app data, how many deleted apps are among it, and that later deletes don't reach it, so the operator should delete that folder there. The entry SHALL go only when the operator says so (`forgetOlder`, also for `restored`, which makes that set `left`), never by time, and these sets SHALL not count in `deletionsWaiting`, `lastCopyAt` or the notice.
-Proves: copies::tests::an_old_place_is_left_alone_and_named; copies::tests::a_waiting_delete_is_still_counted_after_a_move; vam-cli cli_tests::copies_show_names_older_copies
+Proves: copies::tests::an_old_place_is_left_alone_and_named; copies::tests::a_waiting_delete_is_still_counted_after_a_move; vam-cli cli_tests::copies_show_names_older_copies; copies::tests::a_piece_that_was_to_go_is_counted_after_a_move
 Contract: GET /v1/node/copies, 200; PUT /v1/node/copies, 200
 Status: pending
 
 **DS-R637** WHEN a round starts, and right before each list is replaced and each group of deletes in a set, THE SYSTEM SHALL read the take-over note of that set, and if the signature of any fits and its `by` isn't a set in this machine's own `data_copy_sets`, send and delete nothing more in any set, set state `taken_over`, and send the notice of DS-R640 at once with its own text. Only a `PUT` that makes a new set or turns copies off ends this. A note whose signature doesn't fit SHALL be ignored and logged. A note that can't be looked up is a failed round.
-Proves: an-old-machine-stops-copying-after-a-takeover; copies::tests::a_note_that_comes_during_a_round_stops_it; copies::tests::a_note_in_the_set_being_replaced_counts; copies::tests::a_forged_takeover_note_is_ignored
+Proves: an-old-machine-stops-copying-after-a-takeover; copies::tests::a_note_that_comes_during_a_round_stops_it; copies::tests::a_note_in_the_set_being_replaced_counts; copies::tests::a_forged_takeover_note_is_ignored; copies::tests::a_take_over_is_not_forgotten_while_copies_are_off; copies::notice::tests::a_take_over_is_told_although_a_notice_is_open
 Contract: GET /v1/node/copies, 200
 Status: pending
 
@@ -423,8 +423,8 @@ Proves: copies-catch-up-after-the-storage-was-down; copies::sender::tests::waiti
 Contract: GET /v1/node/copies, 200
 Status: pending
 
-**DS-R639** WHEN one app can't be copied for a reason of its own THE SYSTEM SHALL go on with the others and name it in `problems`, with how many of its versions aren't in the copy. After a failed upload one small request decides: if that works, the failure is the app's own.
-Proves: copies::tests::one_damaged_app_does_not_stop_the_others; copies::sender::tests::one_upload_that_always_fails_holds_up_nobody
+**DS-R639** WHEN one app can't be copied for a reason of its own THE SYSTEM SHALL go on with the others and name it in `problems`, with how many of its versions aren't in the copy. After a failed upload or delete one small request decides: if that works, the failure is the app's own.
+Proves: copies::tests::one_damaged_app_does_not_stop_the_others; copies::sender::tests::one_upload_that_always_fails_holds_up_nobody; copies::tests::one_file_that_can_not_be_deleted_holds_up_nobody; copies::tests::an_old_piece_that_can_not_be_deleted_stops_no_copy
 Contract: GET /v1/node/copies, 200
 Status: pending
 
@@ -545,3 +545,4 @@ Docs in the same phase: a new page "Copies elsewhere" (setting up, the key, turn
 | 2026-12-24 | DS-R622, R639, R644, R646 | approved with the spec | asked for by the coordinator, 23:14Z, for Roshan | none | Admins see what isn't in the copies: `versionsNotCopied`, and a plain list in the command and the docs |
 | 2026-12-24 | DS-R600, R604, R608, R609, R617, R626, R630, R635, R636, R637, the route, both lists, two tables | approved with DS7's spec | the coordinator, 23:35Z, for Roshan | none | Found while DS7 and DS8 were specced: a restore needs six more facts and its own rules for the old set, and copies must be able to be turned off without a password. Text in 7-bringing-back.md, "Changes to earlier specs" |
 | 2026-12-25 | DS-R620 | A (wording) | none needed | the build's PR | Found by the kill test: after a save that follows a thinning, the list no longer names the old versions, but the pieces still hold their rows. The text now says what "When deleted data has left the copies" promises |
+| 2026-12-25 | DS-R627, R630, R639 | A (wording) | none needed | the build's PR | Found by the spec review: a file that the storage refuses to delete is its app's own problem, pieces of a vanished list may be the newest bytes there are, and a delete that a person asked for doesn't wait for a full disk |

@@ -48,8 +48,10 @@
     "ownerUserId": "u-anna",
     "imageRef": "vam/python:3",
     "vmSize": {
-      "vcpus": 1,
-      "memoryMib": 512
+      "vcpuCount": 1,
+      "memoryMib": 512,
+      "storageGib": 10,
+      "networkMode": "NETWORK_MODE_BROKERED"
     },
     "visibility": "org",
     "accessMode": "restricted",
@@ -85,15 +87,15 @@
     "pieces": [
       {
         "name": "00000000000000000000000000000001",
-        "bytes": 10146,
-        "sha256": "59b7c0a98a48f0d62a88adf72d91ebc9486e82f386fe9e8af4eba73176e4effd",
+        "bytes": 10244,
+        "sha256": "ffe71c07f83df2a9642574cb791a300423dcd6ae6f8c54f16ebecc1ef5c50b01",
         "from": 0,
         "to": 1
       },
       {
         "name": "00000000000000000000000000000002",
-        "bytes": 9984,
-        "sha256": "fed1f7d6edae7cb1d837cf02b37bcc429a7f0f22d3c9e2dc35f56fe7f34aaa8b",
+        "bytes": 10015,
+        "sha256": "978e9cc28f8cd256670bff8536752ca8519a42f66f85167d5000ee744df24c59",
         "from": 1,
         "to": 2
       }
@@ -103,8 +105,8 @@
     "pageVersion": 7,
     "piece": {
       "name": "00000000000000000000000000000063",
-      "bytes": 458,
-      "sha256": "65aa9dcdd053d7b0c8b2c8b8f6106f5154bc7ed34b71e826cce93bf5ff704aef"
+      "bytes": 498,
+      "sha256": "35d9ba4e52801e36e1f22791805d009cbe4e4509ae49ef2006345804935eb7d3"
     }
   }
 }

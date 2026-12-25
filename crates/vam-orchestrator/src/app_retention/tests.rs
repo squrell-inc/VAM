@@ -1142,7 +1142,7 @@ const FATES: [(Fate, &str); 3] = [
     (Fate::Space, "snapshots space_create_keys spaces"),
     (
         Fate::App,
-        "data_sets page_app_calls page_audience_users page_reads page_versions pages \
+        "data_copies data_sets page_app_calls page_audience_users page_reads page_versions pages \
          pin_stored_calls pins",
     ),
     (Fate::Same, SAME),
@@ -1151,10 +1151,10 @@ const SAME: &str = "\
     agent_access agent_access_policy agent_access_replays agent_admins agents api_keys \
     app_create_keys app_limits app_space_creates app_surfaces approvals apps attempts \
     background_jobs catalog_origins change_proposals connector_code_exchanges \
-    connector_connections connector_releases contact_link_failures contacts data_set_daily_job \
+    connector_connections connector_releases contact_link_failures contacts data_copy_sets data_set_daily_job \
     delegations denials effect_journal gap_notes hitl_grants hitl_pending host_secrets \
     hsp_broker_approvals hsp_broker_tools image_releases mcp_connections mcp_session_fence_keys \
-    models node_connector_client_revisions node_connector_clients node_enabled_connectors \
+    models node_connector_client_revisions node_connector_clients node_copies_settings node_enabled_connectors \
     node_marketplace_installs node_marketplace_tags node_marketplaces node_notify_settings \
     node_operator_settings node_sharing_settings node_theme node_theme_fonts \
     notification_deliveries notification_migrations notification_prefs notifications playbooks \
@@ -1271,6 +1271,8 @@ fn fill_every_table(world: &World) {
                     "facts" | "resolved_at" => Value::Null,
                     "state" if table == "data_removals" => Value::Text("done".into()),
                     "observed_state" => Value::Text("TERMINATED".into()),
+                    // A copy whose files are gone hears of no delete.
+                    "files_gone" => Value::Integer(0),
                     "state" if table == "runs" => Value::Text("COMPLETED".into()),
                     _ if kind.starts_with("INT") => Value::Integer(n as i64 + 1),
                     _ => Value::Text(format!("{{\"x\":{n}}}")),
