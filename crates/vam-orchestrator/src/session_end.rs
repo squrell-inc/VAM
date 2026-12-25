@@ -1808,8 +1808,8 @@ mod tests {
                 let layout = vam_storage::Drive9Config::new(dir.path()).layout();
                 let chunks = vam_storage::ChunkStore::new(layout.clone());
                 let manifests = vam_storage::ManifestManager::new(layout.clone(), chunks.clone());
-                let cache = vam_storage::CacheManager::new(layout.clone(), chunks.clone(), 1 << 24)
-                    .expect("cache");
+                let cache =
+                    vam_storage::CacheManager::new(layout.clone(), chunks.clone()).expect("cache");
                 WorkspaceManager::new(
                     layout,
                     chunks,
@@ -2000,8 +2000,6 @@ mod tests {
         assert!(!raised[0]
             .payload
             .contains(r.wm.layout().sessions_dir().to_str().expect("utf8")));
-        // A later `gc` leaves the kept tree alone.
-        r.wm.gc().expect("gc");
         assert!(r.wm.layout().kept_session_dir("s1").exists());
     }
 
@@ -3309,7 +3307,7 @@ mod ext4_stop_tests {
         let layout = Drive9Config::new(dir.path()).layout();
         let chunks = ChunkStore::new(layout.clone());
         let manifests = ManifestManager::new(layout.clone(), chunks.clone());
-        let cache = CacheManager::new(layout.clone(), chunks.clone(), 1 << 24).expect("cache");
+        let cache = CacheManager::new(layout.clone(), chunks.clone()).expect("cache");
         let wm = Arc::new(WorkspaceManager::new(
             layout,
             chunks,

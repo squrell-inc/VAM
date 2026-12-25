@@ -623,7 +623,7 @@ pub(crate) mod image {
         let layout = Drive9Config::new(dir.path()).layout();
         let chunks = ChunkStore::new(layout.clone());
         let manifests = ManifestManager::new(layout.clone(), chunks.clone());
-        let cache = CacheManager::new(layout.clone(), chunks.clone(), 1 << 24).expect("cache");
+        let cache = CacheManager::new(layout.clone(), chunks.clone()).expect("cache");
         let wm = Arc::new(WorkspaceManager::new(
             layout,
             chunks,

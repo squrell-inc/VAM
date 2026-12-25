@@ -2579,7 +2579,7 @@ mod tests {
         let parsed = MerkleManifest::deserialize(&std::fs::read_to_string(path).unwrap()).unwrap();
         let names: Vec<&str> = parsed.files.iter().map(|f| f.path.as_str()).collect();
         assert_eq!(names, vec!["assets/chart.png", "clean.json", "index.html"]);
-        let live = vam_storage::collect_referenced_chunk_hashes(&layout).unwrap();
+        let live = vam_storage::uses_of_all_lists(&layout).unwrap().pieces;
         assert!(parsed
             .files
             .iter()

@@ -37,7 +37,10 @@ pub use config::{Drive9Config, Drive9Layout, StorageProfile};
 pub use disk::{Drive9ImageIo, E2fsImageIo, MockImageIo};
 pub use error::Drive9Error;
 pub use frames::{Drive9Client, Drive9Server};
-pub use gc::{collect_referenced_chunk_hashes, remove_workspace_tree, sweep_unreferenced_chunks};
+pub use gc::{
+    cached_file_name, lists_of, names_in, piece_time, remove_cached_file, remove_noted_pieces,
+    remove_workspace_tree, uses_of_all_lists, ListUses, NotedPiece, PieceFate,
+};
 pub use history_file::{
     kept_versions, Cause, Cleared, DataInput, HistoryError, HistoryErrorKind, HistoryFile,
     HistoryStore, LeftOut, SaveOutcome, SaveReport, SaveRules, ThinReport, Version, VersionFacts,
