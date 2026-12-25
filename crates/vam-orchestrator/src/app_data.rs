@@ -532,6 +532,11 @@ impl AppDataGate {
         abandoned
     }
 
+    /// Whether a press ran in this session and its end has not begun.
+    pub fn is_open(&self, session_id: &str) -> bool {
+        self.with(session_id, |g| g.press.is_some() && !g.sealed)
+    }
+
     /// The call is over (its answer is decided).
     pub fn finish(&self, session_id: &str, ticket: Ticket, outcome: CheckpointOutcome) {
         self.with(session_id, |g| {

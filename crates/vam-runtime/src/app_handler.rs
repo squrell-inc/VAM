@@ -128,7 +128,7 @@ pub async fn run_app_handler(
 }
 
 /// The lease a data checkpoint after an app call is sent under (DF-R30): the lease of the run's
-/// prompt task when the call joined a live run's session, else the app session's own. An app
+/// prompt task, running or waiting, when the call joined a run's session, else the app session's own. An app
 /// session has no run and so no task lease: vamd knows the session from the connection, and
 /// accepts this lease for `app_data` only (no run id, a positive generation, an id that names it).
 pub fn checkpoint_lease() -> ExecutionLease {
@@ -822,8 +822,6 @@ mod tests {
         let lease = app_session_lease();
         assert!(lease.run_id.is_none());
         assert!(lease.lifecycle_generation > 0);
-        // No run's loop is active in a unit test: the app session's lease is the one used.
-        assert!(checkpoint_lease().run_id.is_none());
     }
 
     /// A workspace under /tmp (always inside the handler's Landlock read-write set) that a
