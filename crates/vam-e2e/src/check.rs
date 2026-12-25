@@ -1011,6 +1011,7 @@ fn check_scenario(
                 let named = [
                     c.answers.is_some(),
                     c.another_machine.is_some(),
+                    c.another_machines_people,
                     c.taken_over,
                     c.damage.is_some(),
                 ];
@@ -1019,7 +1020,7 @@ fn check_scenario(
                         p,
                         "copies-storage",
                         format!(
-                            "{pos}: one of `answers`, `another-machine`, `damage` and `taken-over: true`"
+                            "{pos}: one of `answers`, `another-machine`, `another-machines-people: true`, `damage` and `taken-over: true`"
                         ),
                     ));
                 }

@@ -282,6 +282,60 @@ fn a_delete_reaches_the_old_set_too() {
     assert_eq!(files_of(&new, &old), [""; 0]);
 }
 
+/// DS-R631: the old machine wrote its list of people and apps after the restore had read it. VAM
+/// leaves that list alone, and it is no problem that somebody has to end.
+#[test]
+fn a_list_the_old_machine_changed_is_no_problem() {
+    let (old, new, pages) = restored();
+    note_is_due(&new);
+    old.delete(&pages[0], RemovalKind::App);
+    old.save(&pages[2], &[("a.db", b"only there")]);
+    old.good_round();
+    new.good_round();
+    let list = format!("{}/list", CopiesLab::path(&old_set(&new)));
+    let before = new.objects().remove(&list).unwrap();
+    let newer = |page: &String| {
+        serde_json::json!({
+            "pageId": page, "code": "newer_in_old_copy", "versionsNotCopied": null,
+        })
+    };
+    let problems = new.view()["problems"].clone();
+    let problems = problems.as_array().unwrap();
+    assert_eq!(problems.len(), 2, "{problems:?}");
+    assert!(problems.contains(&newer(&pages[0])), "{problems:?}");
+    assert!(problems.contains(&newer(&pages[2])), "{problems:?}");
+
+    // One that the old machine deleted too, and one that its list still names.
+    for page in &pages[..2] {
+        new.delete(page, RemovalKind::App);
+    }
+    for _ in 0..3 {
+        new.good_round();
+        super::super::notice::look(&new.store, 60 * 60 * 1000);
+    }
+    let view = new.view();
+    // What differs there is still named, and nothing else.
+    assert_eq!(view["problems"], serde_json::json!([newer(&pages[2])]));
+    assert_eq!(view["state"], "working");
+    assert_eq!(view["deletionsWaiting"], 0);
+    assert_eq!(new.objects().get(&list), Some(&before));
+    new.assert_copied(&pages[2]);
+
+    new.delete(&pages[2], RemovalKind::App);
+    new.good_round();
+    assert_eq!(new.view()["problems"], serde_json::json!([]));
+    assert_eq!(files_of(&new, &old_set(&new)), [list]);
+
+    // Today's list is another matter: somebody has to end that.
+    let todays = format!("{}/list", CopiesLab::path(&new.current()));
+    new.storage.place(&todays, b"another machine's", Some("aa"));
+    new.app("later", &[("a", b"1")]);
+    new.round();
+    let problems = new.view()["problems"].clone();
+    assert_eq!(problems[0]["code"], "list_changed", "{problems}");
+    assert_eq!(problems[0]["pageId"], serde_json::Value::Null);
+}
+
 /// A list there that isn't the restored one any more keeps the whole folder.
 #[test]
 fn a_changed_app_stays_in_the_old_set() {
