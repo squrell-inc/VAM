@@ -840,7 +840,7 @@ copied into this lane as the same change, so whichever lane ships first has it. 
 
 ### Phase AA5: the agent raises its hand
 
-**Spec:** approved 2026-12-25 (`5-the-agent-raises-its-hand.md`, AA-R500 to AA-R517). **Plan:** draft, waits for Roshan. **Exit:** every
+**Spec:** approved 2026-12-25 (`5-the-agent-raises-its-hand.md`, AA-R500 to AA-R517). **Plan:** approved by Roshan 2026-12-25 19:07Z, Q1 and Q2 both yes (now in the spec), all other questions with the default. **Exit:** every
 requirement has its named proof green, all 17 new scenarios are active and green, the spec's must-stay-green list is green.
 The paid run is not part of the waves; it comes before the lane is released.
 

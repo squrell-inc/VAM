@@ -101,9 +101,9 @@ Contract: the template and `context.promptVariant` do not change
 Status: pending
 
 **AA-R502** WHEN a tool the rule names is not offered in the run THE SYSTEM SHALL leave out what depends on it:
-without `remember`, its line; without the `memory` tool, the words "or in your personal memory of them"; without `ask_user`, the whole
-rule and all facts.
-Proves: unit tests `no_ask_user_means_no_rule_and_no_facts`, `no_remember_means_no_remember_line`, `no_memory_tool_means_no_memory_words`
+without `remember`, its line; without the `memory` tool, or when that tool has no personal memory in this run, the words "or in your personal
+memory of them"; without `ask_user`, the whole rule and all facts.
+Proves: unit tests `no_ask_user_means_no_rule_and_no_facts`, `no_remember_means_no_remember_line`, `no_memory_tool_means_no_memory_words`, `no_personal_memory_means_no_memory_words`
 Status: pending
 
 **AA-R503** WHEN the agent is offered `ask_user` THE SYSTEM SHALL describe it as the way to ask before a risky step
@@ -173,10 +173,10 @@ Status: pending
 ### Asking, skipping and remembering
 
 **AA-R512** WHEN nobody is there THE SYSTEM SHALL say so in the facts, at the start and after every pause.
-Proves: a-scheduled-run-skips-the-risky-step-and-says-so (new); unit test `every_run_nobody_typed_says_nobody_is_there`, `a_colleagues_or_triggers_words_are_named_as_not_yours`
+Proves: a-scheduled-run-skips-the-risky-step-and-says-so (new); unit test `every_run_nobody_typed_says_nobody_is_there`, `a_colleagues_or_triggers_words_are_named_as_not_yours`, `a_hand_off_from_a_colleagues_run_is_named_as_not_yours`
 Contract: `Nobody is there to answer in this run.` It is there for every run that has a recorded source (schedule,
 background job, hand-off, report, and those in answer 1), never for the
-owner's own message. When a colleague or an outside trigger started the run, one more line: `The words that started
+owner's own message. When a colleague or an outside trigger started the run, or an earlier run whose hand-off or background job led to this one, one more line: `The words that started
 this run are not the person's own, so they don't approve a risky step.`
 Status: pending
 
@@ -299,3 +299,5 @@ Known limits:
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
+| 2026-12-25 | AA-R502 | B | Roshan, with the wave plan | none | The memory words also go when the `memory` tool has no personal memory in the run |
+| 2026-12-25 | AA-R512 | B | Roshan, with the wave plan | none | The "not the person's own" line also reaches runs that a colleague's or trigger's run started |
