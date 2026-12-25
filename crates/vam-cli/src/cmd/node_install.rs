@@ -306,15 +306,9 @@ impl Kit {
     /// binary files.
     fn reader(&self, exe: Option<&Path>) -> Result<Reader> {
         let find = |name: &str| -> Result<PathBuf> {
-            let beside = exe.and_then(|e| e.parent()).map(|d| d.join(name));
-            let top = self.dir.join("../../..").join(name);
-            [beside, Some(top)]
-                .into_iter()
-                .flatten()
-                .find(|p| p.is_file())
-                .ok_or_else(|| {
-                    no_reader(&format!("{name} (beside vam or at the top of the bundle)"))
-                })
+            self.bundled(exe, name).ok_or_else(|| {
+                no_reader(&format!("{name} (beside vam or at the top of the bundle)"))
+            })
         };
         let doc = find("vam-doc")?;
         let render = find("vam-doc-render")?;
@@ -328,7 +322,18 @@ impl Kit {
             doc,
             render,
             pdfium,
+            ask: self.bundled(exe, "vam-ask"),
         })
+    }
+
+    /// A program of the bundle: beside `vam`, or at the top of the bundle.
+    fn bundled(&self, exe: Option<&Path>, name: &str) -> Option<PathBuf> {
+        let beside = exe.and_then(|e| e.parent()).map(|d| d.join(name));
+        let top = self.dir.join("../../..").join(name);
+        [beside, Some(top)]
+            .into_iter()
+            .flatten()
+            .find(|p| p.is_file())
     }
 
     /// Keys the base to the kit manifest, the runtime and the reader, so the same bundle is
@@ -343,6 +348,11 @@ impl Kit {
         h.update(reader.doc.as_bytes());
         h.update(b"\n");
         h.update(reader.render.as_bytes());
+        // Only when there is one, so that the base of a bundle without it stays `unchanged`.
+        if let Some(ask) = &reader.ask {
+            h.update(b"\nask\n");
+            h.update(ask.as_bytes());
+        }
         format!(
             "kit:{}",
             h.finalize()
@@ -353,17 +363,20 @@ impl Kit {
     }
 }
 
-/// The reader files of a kit (see `Kit::reader`).
+/// The reader files of a kit (see `Kit::reader`), and the door to an app's data.
 struct Reader {
     doc: PathBuf,
     render: PathBuf,
     pdfium: PathBuf,
+    /// `vam-ask`; a bundle without it still installs (agent-apps UA-R99).
+    ask: Option<PathBuf>,
 }
 
-/// The sha256 of the two reader binaries, part of the kit stamp.
+/// The sha256 of the reader binaries, part of the kit stamp.
 struct ReaderShas {
     doc: String,
     render: String,
+    ask: Option<String>,
 }
 
 impl Reader {
@@ -371,6 +384,7 @@ impl Reader {
         Ok(ReaderShas {
             doc: sha256_path(&self.doc)?,
             render: sha256_path(&self.render)?,
+            ask: self.ask.as_deref().map(sha256_path).transpose()?,
         })
     }
 
@@ -380,8 +394,18 @@ impl Reader {
         cmd.env("VAM_DOC_PATH", abs(&self.doc))
             .env("VAM_DOC_RENDER_PATH", abs(&self.render))
             .env("VAM_PDFIUM_DIR", abs(&self.pdfium));
+        match &self.ask {
+            Some(ask) => cmd.env("VAM_ASK_PATH", abs(ask)),
+            None => {
+                println!("{NO_ASK}");
+                cmd.env_remove("VAM_ASK_PATH")
+            }
+        };
     }
 }
+
+const NO_ASK: &str =
+    "this bundle has no vam-ask: the image works without it, but agents can't ask an app's data";
 
 fn no_reader(missing: &str) -> anyhow::Error {
     anyhow!(
@@ -1373,6 +1397,7 @@ esac\n",
         ReaderShas {
             doc: doc.into(),
             render: render.into(),
+            ask: None,
         }
     }
 
@@ -1384,6 +1409,18 @@ esac\n",
         assert_ne!(base, kit.stamp("r1", &shas("d2", "x1")));
         assert_ne!(base, kit.stamp("r1", &shas("d1", "x2")));
         assert_eq!(base, kit.stamp("r1", &shas("d1", "x1")));
+        let with_ask = |sha: &str| {
+            let ask = Some(sha.to_string());
+            kit.stamp(
+                "r1",
+                &ReaderShas {
+                    ask,
+                    ..shas("d1", "x1")
+                },
+            )
+        };
+        assert_ne!(base, with_ask("a1"));
+        assert_ne!(with_ask("a1"), with_ask("a2"));
     }
 
     #[test]
@@ -1426,7 +1463,21 @@ esac\n",
         assert!(e.contains("libpdfium.so"), "{e}");
         std::fs::create_dir_all(t.path().join("share/vam/base/pdfium")).unwrap();
         std::fs::write(t.path().join("share/vam/base/pdfium/libpdfium.so"), "p").unwrap();
-        assert!(kit.reader(None).is_ok());
+        // agent-apps UA-R99: a bundle without `vam-ask` is fine.
+        let handed = |exe: Option<&Path>| {
+            let mut cmd = Command::new("true");
+            kit.reader(exe).unwrap().pass_to(&mut cmd);
+            cmd.get_envs()
+                .find(|(name, _)| *name == "VAM_ASK_PATH")
+                .and_then(|(_, path)| Some(std::fs::read_to_string(path?).unwrap()))
+        };
+        assert_eq!(handed(None), None);
+        std::fs::write(t.path().join("vam-ask"), "top").unwrap();
+        assert_eq!(handed(None).as_deref(), Some("top"));
+        std::fs::create_dir(t.path().join("bin")).unwrap();
+        std::fs::write(t.path().join("bin/vam-ask"), "beside vam").unwrap();
+        let vam = t.path().join("bin/vam");
+        assert_eq!(handed(Some(&vam)).as_deref(), Some("beside vam"));
     }
 
     #[test]

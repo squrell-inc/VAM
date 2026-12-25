@@ -69,16 +69,27 @@ echo "tools line with the reader"
 expect_fail "a build with every reader input reaches docker" "docker stub called" \
   run VAM_DOC_PATH="$elf" VAM_DOC_RENDER_PATH="$t_tmp/vam-doc-render" VAM_PDFIUM_DIR="$pd" -- --runtime "$elf"
 tools="$(grep '^TOOLS_JSON=' <<< "$T_OUT" || true)"
-want="TOOLS_JSON={\"vamDoc\": \"sha256:$(sha256sum "$elf" | cut -d' ' -f1)\", \"vamDocRender\": \"sha256:$(sha256sum "$t_tmp/vam-doc-render" | cut -d' ' -f1)\", \"pdfium\": \"sha256:$(sha256sum "$pd/libpdfium.so" | cut -d' ' -f1)\"}"
-expect_eq "the TOOLS_JSON line holds the three file hashes" "$want" "$tools"
+want="TOOLS_JSON={\"vamDoc\": \"sha256:$(sha256sum "$elf" | cut -d' ' -f1)\", \"vamDocRender\": \"sha256:$(sha256sum "$t_tmp/vam-doc-render" | cut -d' ' -f1)\", \"pdfium\": \"sha256:$(sha256sum "$pd/libpdfium.so" | cut -d' ' -f1)\", \"vamAsk\": \"\"}"
+expect_eq "the TOOLS_JSON line holds the three file hashes, and no vam-ask" "$want" "$tools"
 expect_eq "it comes before the docker call" "TOOLS_JSON" \
   "$(grep -oE '^TOOLS_JSON|docker stub called' <<< "$T_OUT" | head -1)"
 expect_match "the manifest block writes the same record" '"tools": %s' "$(cat "$rootfs")"
 
+echo "vam-ask"
+# agent-apps UA-R99: the image is built without it too, and says so.
+expect_match "a build without VAM_ASK_PATH says what is missing" "NOTE: VAM_ASK_PATH is not set: .*agents can't ask an app's data" "$T_OUT"
+expect_fail "a build with VAM_ASK_PATH reaches docker" "docker stub called" \
+  run VAM_DOC_PATH="$elf" VAM_DOC_RENDER_PATH="$t_tmp/vam-doc-render" VAM_PDFIUM_DIR="$pd" VAM_ASK_PATH="$elf" -- --runtime "$elf"
+expect_match "the TOOLS_JSON line holds its hash" "^TOOLS_JSON=.*\"vamAsk\": \"sha256:$(sha256sum "$elf" | cut -d' ' -f1)\"}\$" "$T_OUT"
+expect_nomatch "nothing is missing then" "VAM_ASK_PATH is not set" "$T_OUT"
+expect_fail "a VAM_ASK_PATH that is no static program stops" "not an ELF file" \
+  run VAM_DOC_PATH="$elf" VAM_DOC_RENDER_PATH="$t_tmp/vam-doc-render" VAM_PDFIUM_DIR="$pd" VAM_ASK_PATH="$t_tmp/vam-doc-render" -- --runtime "$elf"
+expect_nomatch "it stops before docker" "docker stub called" "$T_OUT"
+
 echo "tools line with --no-doc"
 expect_fail "--no-doc reaches docker" "docker stub called" run -- --runtime "$elf" --no-doc
-expect_eq "the TOOLS_JSON line holds three empty strings" \
-  'TOOLS_JSON={"vamDoc": "", "vamDocRender": "", "pdfium": ""}' "$(grep '^TOOLS_JSON=' <<< "$T_OUT" || true)"
+expect_eq "the TOOLS_JSON line holds empty strings" \
+  'TOOLS_JSON={"vamDoc": "", "vamDocRender": "", "pdfium": "", "vamAsk": ""}' "$(grep '^TOOLS_JSON=' <<< "$T_OUT" || true)"
 expect_eq "it comes before the docker call" "TOOLS_JSON" \
   "$(grep -oE '^TOOLS_JSON|docker stub called' <<< "$T_OUT" | head -1)"
 

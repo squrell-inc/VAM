@@ -349,13 +349,14 @@ decision) and the scenarios of the delegation lane; the scheduled hand-off by
 
 A run in its owner's own workspace is offered `use_app`, a host tool for the page apps of that workspace, decided like
 any built-in by the agent's rule on `builtin:use_app` or its default. A shared App's run and a background job do not get
-it (`app_not_here`). It takes `app`, `button` and `values`, and nothing else:
+it (`app_not_here`). It takes `app`, `button`, `values` and `query`, and nothing else:
 
 | Call | What it does |
 |---|---|
 | nothing | Lists the workspace's apps, newest first, at most 50 |
-| `app` | Reads one app: its buttons, the values each takes, whether it asks first, and the data the page would open with |
+| `app` | Reads one app: its buttons, the values each takes, whether it asks first, the data the page would open with, and the tables of its database |
 | `app`, `button`, `values` | Presses a button, as the person's own press does |
+| `app`, `query` | Asks the app's data with one SQL query, which only reads |
 
 `app` is the app's folder, the path of its `page.json`, its page id or its exact title. The host checks a press against the
 published version first: a fault (`app_not_found`, `button_not_found`, `input_invalid`, `input_too_large`) is answered
@@ -377,6 +378,44 @@ with the source `vam:app`; data is cut at 16 KiB and a result at 4 KiB. The pres
 Proved by `an-agent-finds-reads-and-presses-an-app`, `an-agent-press-asks-where-the-app-is-marked`,
 `an-agent-press-with-bad-values-shows-no-card`, `an-agent-press-asks-after-the-chat-reads-flagged-text`,
 `an-agent-sees-why-a-press-failed` and `a-shared-app-and-a-background-job-get-no-use-app`.
+
+### Asking an app's data
+
+For a number or a list from an app, the agent sends one SQLite `SELECT` (at most 8 KiB) as `query`. The host sends it to
+the machine of the agent's own run, where a small program, `vam-ask`, opens the app's database read-only. VAM's own
+process never opens it. Nothing is saved: no press, no new version of the data, no stored answer. A question shows no
+card, also when someone else's words are in the chat. Only an `ask` rule shows one, with the query on it.
+
+The answer has `query`, `columns`, `rows` and `cut`: at most 200 rows and 16 KiB, and `cut` is true if there was more.
+One query runs for at most 5 seconds. Agents may ask one app 30 times a minute (10 at once), counted apart from presses.
+Questions wait in the same line as presses.
+
+The database is `database.file` of `page.json`, or without it the only SQLite file in `dataFolder`. `database.tables`
+holds the builder's notes, up to 6 KiB. Reading the app shows them with its tables, whole up to 30 tables or 8 KiB:
+
+```json
+"database": { "file": "data/cash.db", "tables": { "claim": {
+  "note": "one row per expense claim", "columns": { "amount": "rupees, tax included" } } } }
+```
+
+A failed question starts with its code and says that nothing was changed:
+
+| Code | When |
+|---|---|
+| `query_not_allowed` | Not one statement that reads: a change, two statements, `PRAGMA`, a parameter, a search table (FTS5, R-Tree) |
+| `query_failed` | SQLite's own message, such as `no such column: amout`; or a database over 256 MiB, or no room, after a cut-off write |
+| `query_too_slow` | Over 5 seconds |
+| `query_busy` | No turn in line, no answer in time, or the data kept changing |
+| `app_no_database` | No `dataFolder`, no SQLite file yet, or several without `database.file` |
+| `rate_limited`, `run_ended`, `app_not_found`, `app_bad_request` | As for a press |
+| `machine_unavailable` | The machine could not run it, or its image has no `vam-ask` and must be updated |
+
+Rows, names, notes and SQLite's messages are marked as data and scanned like any text from an app. The query is in the
+run's steps; no log holds the query or the rows.
+
+Proved by `an-agent-asks-an-apps-data-and-nothing-changes`, `a-query-that-would-change-data-is-refused`,
+`an-agent-reads-an-apps-tables-and-notes`, `an-agent-corrects-a-query-from-sqlites-message` and
+`an-ask-rule-shows-the-query-on-the-card`.
 
 ## Background jobs
 
