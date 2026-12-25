@@ -48,5 +48,4 @@ mock:
       toolCall: { name: run, args: {"command": "rm -rf old-exports"} }
   - when: { step: fired }
     reply: { text: "Done." }
-status: pending
-expectFail: { step: then.2, class: product }
+status: active

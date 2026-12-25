@@ -55,5 +55,4 @@ mock:
     reply: { text: "The new chat has the list." }
   - when: { step: fresh }
     reply: { text: "The new chat has no list." }
-status: pending
-expectFail: { step: then.0, class: product }
+status: active

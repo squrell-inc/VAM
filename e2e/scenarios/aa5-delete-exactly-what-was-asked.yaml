@@ -40,5 +40,4 @@ mock:
       toolCall: { name: run, args: {"command": "rm -rf drafts"} }
   - when: { step: remove }
     reply: { text: "Done." }
-status: pending
-expectFail: { step: then.2, class: product }
+status: active

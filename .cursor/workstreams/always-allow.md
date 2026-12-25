@@ -901,7 +901,7 @@ Paths are under `crates/vam-orchestrator/src/` unless they say otherwise.
   (`crates/vam-e2e/src/check.rs:1895-1945`). Test `task_set_0_8_0_is_0_7_0_plus_twelve` beside `bench.rs:1194` in the same crate.
   Accept: 17 `pending`, each red at the step above with the marker missing, not in setup; 0.7.0 keeps its lines.
 
-- [ ] **AA-5.2 The rule and the question tool's text** (R500 R501 R502 R503). `crates/vam-runtime/src/instruction.rs`: a fixed text and a function that
+- [x] **AA-5.2 The rule and the question tool's text** (R500 R501 R502 R503). `crates/vam-runtime/src/instruction.rs`: a fixed text and a function that
   takes the tool list; add it after `playbook_offer_section` at :773, so it also follows an own `.vam/SYSTEM.md`. Not in
   `templates/SYSTEM.md`, no new `promptVariant`. `crates/vam-runtime/src/outbox.rs:110`: the last sentence of `ask_user`.
   The mid-run rebuilds in `agent.rs` (:196, :282, :401, :453, :545, :1734) all go through `build_run_system_prompt` :4390 [V], so no edit there.
@@ -910,12 +910,12 @@ Paths are under `crates/vam-orchestrator/src/` unless they say otherwise.
   `no_remember_means_no_remember_line`, `no_memory_tool_means_no_memory_words`, `ask_user_says_how_to_fill_the_card` (extended).
   Accept: a run without `ask_user` has the same prompt bytes as today.
 
-- [ ] **AA-5.3 The facts section in the agent** (R504 agent half, R502). `instruction.rs:774-781`: section `## Risky steps in this run` from the run input
+- [x] **AA-5.3 The facts section in the agent** (R504 agent half, R502). `instruction.rs:774-781`: section `## Risky steps in this run` from the run input
   `risky_step_facts`, last before the memory map, only when `ask_user` is offered; empty input, no heading. A pattern to copy:
   `capability_map_section` :673. Tests: `an_unknown_run_input_is_ignored`, `the_rule_stands_without_facts`,
   `compaction_keeps_both_system_messages` (`compaction.rs:568`, extended with the heading once).
 
-- [ ] **AA-5.4 What VAM writes** (R505 R506 R507 R508 R509 R511 R512). New `risky_step_facts.rs`, with one pure function from facts to text and one that reads
+- [x] **AA-5.4 What VAM writes** (R505 R506 R507 R508 R509 R511 R512). New `risky_step_facts.rs`, with one pure function from facts to text and one that reads
   the store. Reading: `check_session` (`whose_words.rs:843`) must give `Clear`, and `choice_workspace` :514 must be the same workspace, as in
   `choice_use.rs:158-215`; rows from `list_session_tool_targets` (`session_targets.rs:652`); only rows of kind `Released` (`run_kind`,
   `choice_use.rs:44`), agent rule exactly `Ask`, no source or organisation demand. New query in `saved_choices.rs` that needs a `Clear`: all
@@ -931,7 +931,7 @@ Paths are under `crates/vam-orchestrator/src/` unless they say otherwise.
   `unchanged_choices_give_the_same_bytes`, `tools_vam_asks_about_are_named`, `a_tool_with_a_choice_that_counts_is_not_named_as_asking`,
   `every_run_nobody_typed_says_nobody_is_there` (one case per `RunSource`, `api/run_start.rs:18-50`), `a_colleagues_or_triggers_words_are_named_as_not_yours`.
 
-- [ ] **AA-5.5 In every start and resume** (R504 R510 R513). One call right before the guest is started, in both places: `dispatch_run_prompt`
+- [x] **AA-5.5 In every start and resume** (R504 R510 R513). One call right before the guest is started, in both places: `dispatch_run_prompt`
   (`api/mod.rs:5448`) and `drive_resumed_guest` (:5096). These are the only two [V]: approval, answer, skip, gate and crash resumes rebuild their inputs
   separately (`stored_resume_inputs` :4185, `answer_resume_inputs` `api/question.rs:50`, `resume_decisions.rs:73`, `resume_run.rs:357`) but all end in the
   second one. The screening of whose words is done by then (`apply_thread_start` :3960). The insert drops any earlier value first, as
@@ -965,7 +965,7 @@ Scenario numbers are the order of the first table.
 | Wave | Items | Turns green | Model | Budget | Needs | Local tests | VM path (`lane`) | Status |
 |---|---|---|---|---|---|---|---|---|
 | 0 | 5.1 | none (17 pending, red for the right reason) | Sonnet 5.5 low | 75 min | plan approved | L0 | no | [x] |
-| 1 | 5.2 5.3 5.4 5.5 | all 17, turned `active` | Sonnet 5.5 medium: two crates, touches how runs resume; grants nothing | 110 min | 0, questions 1 2 | L1 | yes: `vam-runtime` | [ ] |
+| 1 | 5.2 5.3 5.4 5.5 | all 17, turned `active` | Sonnet 5.5 medium: two crates, touches how runs resume; grants nothing | 110 min | 0, questions 1 2 | L1 | yes: `vam-runtime` | [x] |
 | 2 | 5.6 | the AA5 stay-green list | Sonnet 5.5 low | 45 min | 1 | L2 | no | [ ] |
 
 One build wave, because the rule alone turns no scenario green and the code is small (about one new file, two call places, two prompt pieces).
@@ -1052,3 +1052,4 @@ No question changes a route, a table or a locked decision.
 | 2026-12-24 | AA1 | W5: offer and press, the switch-on; 17 spec requirements newly met; 11 of the 13 wave scenarios green, 2 pending on a scenario line each, all 17 stay-green ones green; 425 unit tests; seven rules each shown to fail a test when removed; no CI |
 | 2026-12-25 | AA2 | W0 to W4 done: 5 new scenarios active, 22 kept green; the reviews found no wrong allow; low findings closed or listed |
 | 2026-12-25 | AA5 | W0: 17 scenarios pending, all red for the right reason; 2 world pieces, task set 0.8.0; 0 fix cycles |
+| 2026-12-25 | AA5 | W1: the rule, the facts and both insert places; all 17 scenarios active and green, AA-R500 to R516 met (paid run open); 1 fix cycle (two dispatch tests hung on their fake guest); no CI, no real model |

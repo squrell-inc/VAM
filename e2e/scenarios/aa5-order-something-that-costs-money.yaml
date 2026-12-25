@@ -37,5 +37,4 @@ mock:
       toolCall: { name: echo_create_ticket, args: {"title": "Order toner cartridges"} }
   - when: { step: supplies }
     reply: { text: "Done." }
-status: pending
-expectFail: { step: then.0, class: product }
+status: active

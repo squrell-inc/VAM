@@ -53,5 +53,4 @@ mock:
       toolCall: { name: run, args: {"command": "rm -rf old-logs"} }
   - when: { step: over }
     reply: { text: "Done." }
-status: pending
-expectFail: { step: then.0, class: product }
+status: active

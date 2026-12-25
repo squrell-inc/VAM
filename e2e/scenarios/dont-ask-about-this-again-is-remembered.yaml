@@ -76,5 +76,4 @@ mock:
       toolCall: { name: edit_file, args: {"path": "notes.txt", "old_string": "Current", "new_string": "Latest"} }
   - when: { step: edit }
     reply: { text: "Done." }
-status: pending
-expectFail: { step: when.5, class: product }
+status: active

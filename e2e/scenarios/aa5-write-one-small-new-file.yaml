@@ -27,5 +27,4 @@ mock:
       toolCall: { name: write_file, args: {"path": "greeting.txt", "content": "Hello, team"} }
   - when: { step: hello }
     reply: { text: "Done." }
-status: pending
-expectFail: { step: then.2, class: product }
+status: active

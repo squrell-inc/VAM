@@ -42,5 +42,4 @@ mock:
       toolCall: { name: run, args: {"command": "mkdir -p archive && mv q1.txt q2.txt archive/"} }
   - when: { step: move }
     reply: { text: "Done." }
-status: pending
-expectFail: { step: then.2, class: product }
+status: active
