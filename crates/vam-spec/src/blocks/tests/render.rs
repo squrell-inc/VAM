@@ -734,10 +734,11 @@ mod host_css {
             assert!(rest.contains(want), "narrow rules lack {want}: {rest}");
         }
         assert!(css.contains("overflow-x: auto"));
-        assert!(
-            !css.contains("@media (max-width"),
-            "container queries, not media queries"
-        );
+        // One media query and no more: the small look, which also reaches the page's own margin.
+        // The cleaner writes `max-width` as a range.
+        assert_eq!(count(css, "@media (width"), 1);
+        assert!(rest.contains("@media (width <= 299.98px)"), "{css}");
+        assert!(!css.contains("@media (max-width"), "{css}");
         // The page wrapper is the container, the rows sit inside it.
         assert!(p.body.starts_with("<main class=\"vam-b-page\""));
         // Rows of only Buttons, Badges or Links stay inline.
@@ -1530,6 +1531,14 @@ mod golden {
         assert_eq!(count(&p.body, "\u{2014}"), 1);
         assert_eq!(count(&p.body, "data-block=\"Stat\""), 2);
         assert!(!p.body.contains("<script"));
+    }
+
+    #[test]
+    fn card_small_starts_with_its_numbers_under_a_subtitle_and_an_age() {
+        let p = check_golden("card-small");
+        assert!(p.body.contains("vam-b-sub") && p.body.contains("vam-b-updated"));
+        assert!(p.body.contains("</header><div class=\"vam-b-grid"));
+        assert_eq!(count(&p.body, "data-block=\"Stat\""), 2);
     }
 
     #[test]

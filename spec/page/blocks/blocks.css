@@ -1,6 +1,7 @@
 /* Blocks host CSS (blocks/1). The renderer emits it as the page CSS, before any Html block CSS.
  * It uses only --vam-* theme variables (read with var(), never set) and its own --b-* helpers.
- * Narrow frames (under 520 px) are done with container queries on the page wrapper (BK-R70). */
+ * Narrow frames (under 520 px) are done with container queries on the page wrapper; one media query draws
+ * the small look below 300 px (BK-R70, AH-R311). */
 .vam-b-page { container-type: inline-size; display: flex; flex-direction: column; gap: var(--vam-space-m, 16px); }
 .vam-b-head { display: flex; flex-direction: column; gap: 4px; }
 .vam-b-title { margin: 0; font-size: 1.5rem; }
@@ -150,6 +151,27 @@
   .vam-b-scroll table { width: max-content; min-width: 100%; }
   .vam-b-scroll th, .vam-b-scroll td { white-space: nowrap; }
   .vam-b-scroll th:first-child, .vam-b-scroll td:first-child { position: sticky; left: 0; background: var(--vam-surface, #fff); }
+}
+
+/* The small look, for a frame narrower than 300 px (AH-R311): the title and a first number are in view
+ * without scrolling at 136 by 136 px. It follows the frame and not the container, because the page's own
+ * margin gets smaller too. */
+@media (max-width: 299.98px) {
+  :root > body { padding: 8px; font-size: 0.875rem; line-height: 1.4; }
+  .vam-b-page, .vam-b-page .vam-b-gap-medium, .vam-b-page .vam-b-gap-large, .vam-b-section, .vam-b-section-body, .vam-b-form { gap: 6px; }
+  .vam-b-section-body { margin-top: 6px; }
+  .vam-b-title { font-size: 0.875rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .vam-b-sub, .vam-b-updated { display: none; }
+  .vam-b-section-title, .vam-b-size-large { font-size: 0.9375rem; }
+  .vam-b-grid.vam-b-allstat { grid-template-columns: minmax(0, 1fr); }
+  .vam-b-stat { gap: 0; padding: 0; border: 0; background: none; }
+  .vam-b-stat-value { font-size: 1.375rem; overflow-wrap: anywhere; }
+  .vam-b-stat-label, .vam-b-delta, .vam-b-hint, .vam-b-label { font-size: 0.75rem; }
+  .vam-b-item, .vam-b-scroll th, .vam-b-scroll td { padding: 4px; }
+  .vam-b-item { padding-left: 0; padding-right: 0; }
+  .vam-b-tablabel { padding: 4px 8px; }
+  .vam-b-tabpanel { padding-top: 6px; }
+  .vam-b-tabpanel > * + * { margin-top: 6px; }
 }
 
 /* On paper, controls mean nothing: buttons, tab bars, table search boxes and the actions column. An

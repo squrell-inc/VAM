@@ -1,0 +1,9 @@
+{
+  "open": 18420,
+  "late": 3,
+  "change": 0.124,
+  "teams": [
+    {"name": "Billing and payments", "open": 1240, "late": 2},
+    {"name": "Onboarding", "open": 17180, "late": 1}
+  ]
+}
