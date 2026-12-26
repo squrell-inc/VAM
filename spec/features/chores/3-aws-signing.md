@@ -4,7 +4,7 @@ code: KT (KT3 uses KT-R300 to KT-R399)
 lane: feat/chores
 phase: KT3 (size S to M)
 title: AWS keys
-status: approved
+status: verified
 approved_by: the coordinator, under Roshan's instruction of 2026-12-26 19:16Z and 19:20Z, with AWS's command line and libraries left for later, one secret for each region and service, key rules that also fit other storages that sign like AWS, and no release before KT-R224
 approved_at: 2026-12-26T19:44:44Z
 owner_page: https://claude.ai/artifact/LTvtRbZHUCdsBsitD9g6zL
@@ -122,22 +122,22 @@ Proves: Unproven (documentation, as KT-R117). Status: met
 The shared form of KT-R130, so both screens and Rotate get it. Tests go in KT1's `e2e/secret-key-types.spec.ts`.
 
 **KT-R330** WHEN the kind Egress is chosen THE SYSTEM SHALL also offer "AWS key" (access key id, secret access key, region, service), after the other types and before "By its name (older way)". Save stays off until all four and one website (KT-R133) are filled.
-Proves: app `an-aws-key-is-saved-from-both-forms`. Status: pending
+Proves: app `an-aws-key-is-saved-from-both-forms`. Status: met
 
 **KT-R331** WHILE "AWS key" is chosen THE SYSTEM SHALL give examples for region (`eu-west-1`) and service (`s3`, `dynamodb`, `execute-api`), and say that the access key id isn't hidden, that one secret is for one region and one service, and that AWS's command line doesn't work with it yet. If the two key fields look swapped, it SHALL say so before the save.
-Proves: app `an-aws-key-is-saved-from-both-forms`; app unit `swapped keys are noticed`. Status: pending
+Proves: app `an-aws-key-is-saved-from-both-forms`; app unit `swapped keys are noticed`. Status: met
 
 **KT-R332** WHILE the type and a name are filled in THE SYSTEM SHALL show the example of KT-R132: the agent writes `Authorization: <stand-in>`, and VAM sends the header from "The field" with dots for the signature. No part of the secret access key SHALL be in it.
-Proves: app unit `the aws example hides the signature and the key`. Status: pending
+Proves: app unit `the aws example hides the signature and the key`. Status: met
 
 **KT-R333** WHEN VAM refuses `accessKeyId`, `region`, `service` or the value THE SYSTEM SHALL follow KT-R136. WHEN the node has no AWS type yet (a 400 that begins with `auth.type:` for this type; KT1's build was asked to check the type before the other settings) it SHALL show the message of KT-R137 and save nothing.
-Proves: app `a-node-without-aws-keys-says-it-needs-an-update`; app unit `a refused aws setting is shown at its field`. Status: pending
+Proves: app `a-node-without-aws-keys-says-it-needs-an-update`; app unit `a refused aws setting is shown at its field`. Status: met
 
 **KT-R334** WHEN a secret of type `aws` is shown or rotated THE SYSTEM SHALL follow KT-R138, and ask for the secret access key again at every Rotate, because a new access key id comes with a new secret.
-Proves: app `rotating-an-aws-key-asks-for-the-secret-again`. Status: pending
+Proves: app `rotating-an-aws-key-asks-for-the-secret-again`. Status: met
 
 **KT-R335** WHILE the form is used with a keyboard, a screen reader or a phone THE SYSTEM SHALL meet KT-R140 for the new fields.
-Proves: app `the-aws-form-works-on-a-phone-and-with-the-keyboard`. Status: pending
+Proves: app `the-aws-form-works-on-a-phone-and-with-the-keyboard`. Status: met
 
 ## New scenarios
 

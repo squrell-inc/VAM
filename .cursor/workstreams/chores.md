@@ -41,7 +41,7 @@ As in the design and each spec.
 | KT1 | Bearer, Header, and User name and password | | verified 2026-12-26 |
 | CH1 | An assistant proposes a secret or an account | KT1 | spec approved |
 | KT2 | Short-lived tokens | KT1 | building |
-| KT3 | AWS signing | KT1 | building |
+| KT3 | AWS signing | KT1 | verified 2026-12-26 |
 | CH2 | The card in Squrell App | CH1 | spec approved |
 | KT4, CH3, CH4, CH5 | See `design/chores.md`, section 8 | | |
 
@@ -143,16 +143,21 @@ of 2026-12-26
 - [x] `KT-3.2` sign on both ways out, and remove the signatures from answers (KT-R310 to R318)
 - [x] `KT-3.3` sign in the host HTTP tool (KT-R319)
 - [x] `KT-3.4` `openapi.yaml` and the secrets proxy page (KT-R320)
-- [ ] `KT-3.5` the form (KT-R330 to R335)
+- [x] `KT-3.5` the form (KT-R330 to R335)
 
 **Waves**
 
 | Wave | Items | Repo | Status | PR |
 |---|---|---|---|---|
-| 1 | KT-3.1 to KT-3.4 and the scenarios | VAM | [ ] | |
-| 2 | KT-3.5 | Squrell-App | [ ] | |
+| 1 | KT-3.1 to KT-3.4 and the scenarios | VAM | [x] | #565 |
+| 2 | KT-3.5 | Squrell-App | [x] | Squrell-App #152 |
 
 CI: none on lanes; each wave runs its tests in the thread.
+
+Verified 2026-12-26: the unit tests of `vam-spec`, `vam-security`, `vam-network`, `vam-cli`, `vam-e2e` and
+`vam-orchestrator`, the five new scenarios and 161 older ones around secrets and connections, and in Squrell-App vitest
+and `e2e/secret-key-types.spec.ts` pass. The review marks every requirement met. Not run: a real AWS account, the
+microVM lane, a real node with the app, the desktop app, most integration tests of `vam-orchestrator`.
 
 ## Follow-ups
 
