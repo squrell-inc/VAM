@@ -336,8 +336,8 @@ fn held_json_that_is_no_call_is_sent_in_place() {
     assert_eq!(open, "First ");
     assert_eq!(done, raw);
     // A secret across the start of what stays hidden is masked once and not repeated.
-    let secret = r#"pa55{"name":"w0rd-9Xq2Lm"#;
-    let raw = r#"key pa55{"name":"w0rd-9Xq2Lm", "x": 1} end"#;
+    let secret = r#"pa55w0rd-9Xq2Lm{"name":"write_file"#;
+    let raw = r#"key pa55w0rd-9Xq2Lm{"name":"write_file", "x": 1} end"#;
     let (_, done) = written(&reply_with(&[secret]), raw, true);
     assert_eq!(done, "key ***");
     let (_, done) = written(&reply_with(&[secret]), raw, false);
