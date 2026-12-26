@@ -21,6 +21,7 @@ use vam_orchestrator::users::UserRole;
 use vam_orchestrator::workflow::SqliteWorkflowStore;
 use vam_orchestrator::VmmFactory;
 use vam_spec::v1::{AgentSpec, ResourceId, Version};
+use vam_spec::widget_size::WidgetSize;
 
 const URN: &str = "urn:vam:agent:local.vam.dev/acme/refresh-agent";
 
@@ -142,7 +143,7 @@ fn world() -> World {
         .insert_pin(&NewPin {
             user_id: "member",
             kind: "page",
-            size: "m",
+            size: WidgetSize::MEDIUM,
             page_id: Some(&page.page_id),
             ..Default::default()
         })
@@ -235,7 +236,7 @@ async fn the_inbox_pin_is_not_refreshable() {
         .insert_pin(&NewPin {
             user_id: "member",
             kind: "inbox",
-            size: "s",
+            size: WidgetSize::SMALL,
             ..Default::default()
         })
         .unwrap();

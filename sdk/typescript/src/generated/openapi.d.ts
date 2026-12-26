@@ -3238,8 +3238,9 @@ export interface paths {
         /**
          * Pin a page, a skill tool card or the Inbox
          * @description `{kind: "page", pageId}`, `{kind: "tool_card", runId, callId}` or `{kind: "inbox"}`, with an
-         *     optional `size`. A page pin takes the page's size, else `m`; a tool card pin `m`; the Inbox
-         *     `s`; the request's `size` wins. The pin goes after the caller's last pin. A tool card pin
+         *     optional size: `cols` (1 to 4) with `rows` (1 to 3), or an old `size`. A page pin takes the
+         *     page's size, else 2 by 1; a tool card pin 2 by 1; the Inbox 1 by 1; the request's own
+         *     size wins. The pin goes after the caller's last pin. A tool card pin
          *     copies the call's arguments from the run's thread log. Scope `runs:write`.
          *
          */
@@ -3265,7 +3266,7 @@ export interface paths {
                         "application/json": components["schemas"]["Pin"];
                     };
                 };
-                /** @description Unknown `kind`, bad `size` or a missing field. */
+                /** @description Unknown `kind`, a bad size, `cols` or `rows` alone, or a missing field. */
                 400: {
                     headers: {
                         [name: string]: unknown;
@@ -3433,7 +3434,10 @@ export interface paths {
         head?: never;
         /**
          * Resize a pin
-         * @description `{size}` of `s`, `m` or `l`. Scope `runs:write`.
+         * @description `{cols, rows}`, any whole numbers from 1 to 4 and from 1 to 3, or `{size}` with an old
+         *     name. `cols` with `rows` counts when both are sent. Only this route and the pin's own
+         *     `POST` write its size: a new version of the page never does. Scope `runs:write`.
+         *
          */
         patch: {
             parameters: {
@@ -3447,8 +3451,15 @@ export interface paths {
             requestBody: {
                 content: {
                     "application/json": {
-                        /** @enum {string} */
-                        size: "s" | "m" | "l";
+                        /** @description Columns wide. Always sent with `rows`. */
+                        cols?: number;
+                        /** @description Rows tall. Always sent with `cols`. */
+                        rows?: number;
+                        /**
+                         * @description An old name: `s` is 1 by 1, `m` 2 by 1, `l` 2 by 2. `cols` with `rows` counts when both are sent.
+                         * @enum {string}
+                         */
+                        size?: "s" | "m" | "l";
                     };
                 };
             };
@@ -3462,7 +3473,7 @@ export interface paths {
                         "application/json": components["schemas"]["Pin"];
                     };
                 };
-                /** @description `size` is not s, m or l. */
+                /** @description No size, a bad one, or `cols` or `rows` alone. Nothing is saved. */
                 400: {
                     headers: {
                         [name: string]: unknown;
@@ -17592,7 +17603,14 @@ export interface components {
             runId?: string;
             /** @description Kind `tool_card`: the card event's call id. */
             callId?: string;
-            /** @enum {string} */
+            /** @description Columns wide. Always sent with `rows`. */
+            cols?: number;
+            /** @description Rows tall. Always sent with `cols`. */
+            rows?: number;
+            /**
+             * @description An old name: `s` is 1 by 1, `m` 2 by 1, `l` 2 by 2. `cols` with `rows` counts when both are sent.
+             * @enum {string}
+             */
             size?: "s" | "m" | "l";
         };
         StoredCall: {
@@ -17621,7 +17639,14 @@ export interface components {
             pinId: string;
             /** @enum {string} */
             kind: "page" | "tool_card" | "inbox";
-            /** @enum {string} */
+            /** @description Columns wide. */
+            cols: number;
+            /** @description Rows tall. */
+            rows: number;
+            /**
+             * @description The nearest old name, for an app that knows no other: `s` for 1 by 1, `m` for any other size of 1 row, `l` for 2 or 3 rows.
+             * @enum {string}
+             */
             size: "s" | "m" | "l";
             position: number;
             /** @description Unix seconds. */

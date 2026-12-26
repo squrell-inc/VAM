@@ -27,6 +27,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use vam_page::{CleanOptions, CleanPage, FileSource, IssueKind, PageIssue, ReadError};
+use vam_spec::blocks::fit::{self, Contents};
+use vam_spec::widget_size::WidgetSize;
 use vam_storage::app_data_state::LastSave;
 use vam_storage::{
     chunk_bytes, normalize_workspace_file_path, ChunkStore, Drive9Layout, ManifestFile,
@@ -179,7 +181,7 @@ pub struct Args {
     pub path: String,
     pub kind: String,
     pub title: String,
-    pub size: Option<String>,
+    pub size: Option<WidgetSize>,
     pub refresh: Option<String>,
     pub show: bool,
 }
@@ -193,6 +195,11 @@ fn string_arg(args: &prost_types::Struct, name: &str) -> Result<Option<String>, 
     }
 }
 
+/// Whether a page of this kind has a size on the dashboard (AH-R305).
+fn has_size(kind: &str) -> bool {
+    matches!(kind, "card" | "app")
+}
+
 /// Checks the arguments (PG-R1, PG-R3 to PG-R5, PG-R33, PG-R34). Field errors name the field.
 pub fn parse_args(args: &prost_types::Struct) -> Result<Args, PublishError> {
     use prost_types::value::Kind as K;
@@ -202,12 +209,12 @@ pub fn parse_args(args: &prost_types::Struct) -> Result<Args, PublishError> {
     if n == 0 || title.chars().count() > MAX_TITLE_CHARS {
         return Err(field("page_publish: title must be 1 to 120 characters"));
     }
-    let size = string_arg(args, "size")?;
-    if let Some(size) = &size {
-        if !matches!(size.as_str(), "s" | "m" | "l") {
-            return Err(field("page_publish: size must be s, m or l"));
-        }
-    }
+    let size = match string_arg(args, "size")? {
+        None => None,
+        Some(text) => Some(WidgetSize::from_agent(&text).ok_or_else(|| {
+            field("page_publish: size must be 1x1, 2x1, 2x2, 4x2, 4x3, s, m or l")
+        })?),
+    };
     let refresh = string_arg(args, "refresh")?;
     if let Some(refresh) = &refresh {
         if refresh.chars().count() > MAX_REFRESH_CHARS {
@@ -228,8 +235,8 @@ pub fn parse_args(args: &prost_types::Struct) -> Result<Args, PublishError> {
             "kind_not_supported: kind `{kind}` cannot be published yet; use card, document, deck or app"
         )));
     }
-    if size.is_some() && kind != "card" {
-        return Err(field("page_publish: size is only for kind card"));
+    if size.is_some() && !has_size(&kind) {
+        return Err(field("page_publish: size is only for kind card or app"));
     }
     let raw = string_arg(args, "path")?.ok_or_else(|| field("page_publish: path is required"))?;
     let path = normalize_entry_path(&raw)?;
@@ -505,8 +512,11 @@ impl FileSource for PinnedNow<'_> {
 struct AppOut {
     /// Paths relative to the app folder, bytes.
     pinned: Vec<(String, Vec<u8>)>,
-    /// `(path, message)`: the settings' warnings, then the Blocks check's (UA-R5).
-    warnings: Vec<(String, String)>,
+    /// `(path, message)` from the settings (UA-R5).
+    settings_warnings: Vec<(String, String)>,
+    /// `(path, message)` from the Blocks check (UA-R5).
+    blocks_warnings: Vec<(String, String)>,
+    contents: Contents,
     data: Option<DataFolder>,
 }
 
@@ -662,13 +672,11 @@ fn check_app(entry: &str, files: &dyn PageFiles) -> Result<AppOut, PublishError>
                     .join("\n");
                 typed(format!("page_refused: {list}"))
             })?;
-    let mut warnings = am::risky_name_warnings(&manifest);
-    warnings.extend(
-        checked
-            .warnings
-            .iter()
-            .map(|w| (w.path.clone(), w.message.clone())),
-    );
+    let blocks_warnings = checked
+        .warnings
+        .iter()
+        .map(|w| (w.path.clone(), w.message.clone()))
+        .collect();
 
     // The print style is checked here, because publishing does not draw the page (CO-R206).
     match print_check {
@@ -691,19 +699,29 @@ fn check_app(entry: &str, files: &dyn PageFiles) -> Result<AppOut, PublishError>
     am::check_publish_rules(&manifest, &checked.asking_actions).map_err(manifest_error)?;
     Ok(AppOut {
         pinned: out,
-        warnings,
+        settings_warnings: am::risky_name_warnings(&manifest),
+        blocks_warnings,
+        contents: fit::contents(&checked.program),
         data,
     })
 }
 
+/// Where a fit warning stands in the stored report (AH-R310).
+const FIT_PATH: &str = "/size";
+
 /// An app version stores its pinned files as they are (no `index.html`); each counts as an asset
 /// against lane 2's caps (PG-R12).
-fn prepare_app(read: Read<AppOut>) -> Prepared {
+fn prepare_app(read: Read<AppOut>, judged_at: Option<WidgetSize>) -> Prepared {
     let AppOut {
         pinned,
-        warnings,
+        settings_warnings: mut warnings,
+        blocks_warnings,
+        contents,
         data,
     } = read.value;
+    let fit = judged_at.and_then(|size| fit::warning(&contents, size));
+    warnings.extend(fit.map(|text| (FIT_PATH.to_string(), text)));
+    warnings.extend(blocks_warnings);
     let report: Vec<Value> = warnings
         .iter()
         .map(|(path, message)| json!({ "path": path, "message": message }))
@@ -829,7 +847,7 @@ pub fn publish_copy(
             path: &template.path,
             kind: "app",
             title: &template.title,
-            size: None,
+            size: template.size,
             refresh_note: None,
             agent_urn: &template.agent_urn,
             agent_version: &template.agent_version,
@@ -933,8 +951,15 @@ fn run_context(
     })
 }
 
-/// Runs one call: `Ok` is the tool result text (`{"pageId","version","kind","title"}`, and
-/// `"warnings"` for an app that has any).
+/// Whether the run was started to refresh a pinned card. Its publish is not checked for fit, so a
+/// refresh never leads the agent to change the look of a card (AH-R308).
+fn is_card_refresh(store: &SqliteWorkflowStore, run_id: &str) -> bool {
+    let source = store.run_source(run_id).ok().flatten();
+    source.is_some_and(|source| source.starts_with(crate::card_refresh::SOURCE_PREFIX))
+}
+
+/// Runs one call: `Ok` is the tool result text (`{"pageId","version","kind","title"}`, `"size"`
+/// for a card or an app that has one, and `"warnings"` when there are any).
 pub async fn run(
     store: &SqliteWorkflowStore,
     layout: Drive9Layout,
@@ -1002,12 +1027,23 @@ pub async fn run(
         Source::Manifest { data, .. } => data.clone(),
         Source::Image(_) => TurnData::default(),
     };
+    let recorded = || fault("page_not_saved: the page could not be recorded");
+    let known = store
+        .page_at(&ctx.space_id, &args.path)
+        .map_err(|_| recorded())?;
+    // The stated size, else the one the page has. A card always has one (AH-R306).
+    let kept = known.as_ref().and_then(|page| page.size);
+    let size = args.size.or(kept).filter(|_| has_size(&args.kind));
+    let size = size.or((args.kind == "card").then_some(WidgetSize::SMALL));
+    let known = known.is_some();
+    let judged_at =
+        (!is_card_refresh(store, run_id)).then(|| size.unwrap_or(crate::pins::DEFAULT_SIZE));
     let prepared = if args.kind == "card" {
         let read = read_with(&layout, source, &args.path, blocks_job(&args.path)).await?;
-        prepare_blocks(read)?
+        prepare_blocks(read, judged_at)?
     } else if args.kind == "app" {
         let read = read_with(&layout, source, &args.path, app_job(&args.path)).await?;
-        prepare_app(read)
+        prepare_app(read, judged_at)
     } else {
         let read = read_with(&layout, source, &args.path, clean_job(&args.path)).await?;
         prepare_document(read, &args.path)?
@@ -1020,10 +1056,6 @@ pub async fn run(
             "too_large: a version holds at most {MAX_ASSETS} files and {MAX_VERSION_BYTES} bytes"
         )));
     }
-    let recorded = || fault("page_not_saved: the page could not be recorded");
-    let known = store
-        .page_exists(&ctx.space_id, &args.path)
-        .map_err(|_| recorded())?;
     if let Some(data) = &prepared.data {
         let has_files = data.has_files || left_out.has_files(&data.folder);
         check_data_folder(
@@ -1061,7 +1093,6 @@ pub async fn run(
 
     let clean_report = prepared.clean_report;
     let warnings = prepared.answer_warnings;
-    let size = (args.kind == "card").then(|| args.size.clone().unwrap_or_else(|| "s".into()));
     let published = store
         .publish_page_version(&NewVersion {
             owner_user_id: &ctx.owner,
@@ -1069,7 +1100,7 @@ pub async fn run(
             path: &args.path,
             kind: &args.kind,
             title: &args.title,
-            size: size.as_deref(),
+            size,
             refresh_note: args.refresh.as_deref(),
             agent_urn: &ctx.agent_urn,
             agent_version: &ctx.agent_version,
@@ -1117,7 +1148,7 @@ pub async fn run(
             published.version,
             &args.kind,
             &args.title,
-            size.as_deref(),
+            size,
             &page_card_offers(&args.kind, schedule_offered),
         );
     }
@@ -1127,6 +1158,9 @@ pub async fn run(
         "kind": args.kind,
         "title": args.title,
     });
+    if let Some(size) = size {
+        answer["size"] = json!(size.to_string());
+    }
     if !warnings.is_empty() {
         answer["warnings"] = json!(warnings);
     }
@@ -1569,6 +1603,7 @@ struct BlocksOut {
     assets: Vec<String>,
     /// `{catalogDigest, warnings}`, kept as the version's `clean_report`.
     report: Value,
+    contents: Contents,
     root: String,
 }
 
@@ -1673,6 +1708,7 @@ fn blocks_job(entry: &str) -> Job<BlocksOut> {
                 "catalogDigest": checked.catalog_digest,
                 "warnings": checked.warnings,
             }),
+            contents: fit::contents(&checked.program),
             root: root.clone(),
         })
     })
@@ -1684,7 +1720,8 @@ struct Prepared {
     asset_count: usize,
     asset_bytes: usize,
     clean_report: String,
-    /// The warnings the tool answer carries (UA-R5). Only an app has them.
+    /// The warnings the tool answer carries: all of an app's (UA-R5), and of a card only that its
+    /// size does not fit (AH-R310).
     answer_warnings: Vec<String>,
     /// Only for an app that names one.
     data: Option<DataFolder>,
@@ -1696,8 +1733,18 @@ fn file_of(read: &HashMap<String, Vec<u8>>, path: &str) -> Result<Vec<u8>, Publi
         .ok_or_else(|| typed(format!("page_not_saved: `{path}` could not be read")))
 }
 
-fn prepare_blocks(read: Read<BlocksOut>) -> Result<Prepared, PublishError> {
-    let Read { value: out, files } = read;
+fn prepare_blocks(
+    read: Read<BlocksOut>,
+    judged_at: Option<WidgetSize>,
+) -> Result<Prepared, PublishError> {
+    let Read {
+        value: mut out,
+        files,
+    } = read;
+    let fit = judged_at.and_then(|size| fit::warning(&out.contents, size));
+    if let (Some(text), Some(notes)) = (&fit, out.report["warnings"].as_array_mut()) {
+        notes.insert(0, json!({ "path": FIT_PATH, "message": text }));
+    }
     let mut stored = Vec::new();
     for (name, path) in &out.sources {
         stored.push((name.to_string(), file_of(&files, path)?));
@@ -1715,7 +1762,7 @@ fn prepare_blocks(read: Read<BlocksOut>) -> Result<Prepared, PublishError> {
         asset_count: out.assets.len(),
         asset_bytes,
         clean_report: out.report.to_string(),
-        answer_warnings: Vec::new(),
+        answer_warnings: fit.into_iter().collect(),
         data: None,
     })
 }
@@ -1776,7 +1823,7 @@ pub fn append_page_card(
     version: i64,
     kind: &str,
     title: &str,
-    size: Option<&str>,
+    size: Option<WidgetSize>,
     offers: &[&str],
 ) {
     crate::outbox::append_card_event(
@@ -1789,7 +1836,8 @@ pub fn append_page_card(
             "version": version,
             "kind": kind,
             "title": title,
-            "size": size,
+            // The old name: an app draws a name it does not know as M.
+            "size": size.map(WidgetSize::old_name),
             "card_id": format!("page:{page_id}"),
             "offers": offers,
         }),
@@ -2510,6 +2558,11 @@ mod tests {
             schema["properties"]["kind"]["enum"],
             json!(["card", "document", "deck", "app"])
         );
+        let sizes = schema["properties"]["size"]["enum"].as_array().unwrap();
+        assert_eq!(sizes.len(), 8);
+        for size in sizes {
+            assert!(WidgetSize::from_agent(size.as_str().unwrap()).is_some());
+        }
         assert_eq!(schema["required"], json!(["path", "kind", "title"]));
         assert!(matches!(
             spec.execution_provider,
@@ -2569,9 +2622,13 @@ mod tests {
         v.push(("size", s("m")));
         let got = parse_args(&args(&v)).unwrap();
         assert_eq!(
-            (got.kind.as_str(), got.size.as_deref()),
-            ("card", Some("m"))
+            (got.kind.as_str(), got.size),
+            ("card", Some(WidgetSize::MEDIUM))
         );
+        v[0] = ("path", s("apps/a/page.json"));
+        v[1] = ("kind", s("app"));
+        v[3] = ("size", s("4x2"));
+        assert_eq!(parse_args(&args(&v)).unwrap().size, WidgetSize::new(4, 2));
     }
 
     #[test]
@@ -2591,7 +2648,19 @@ mod tests {
         check(vec![], Some(""), "title");
         check(vec![], Some("   "), "title");
         check(vec![], Some(&"x".repeat(121)), "title");
-        check(vec![("size", s("m"))], None, "size");
+        // A document has no size (AH-R305).
+        check(
+            vec![("size", s("m"))],
+            None,
+            "size is only for kind card or app",
+        );
+        for bad in ["3x1", "1x3", "xl", "4 by 2", ""] {
+            check(
+                vec![("size", s(bad))],
+                None,
+                "size must be 1x1, 2x1, 2x2, 4x2, 4x3, s, m or l",
+            );
+        }
         check(vec![("refresh", s(&"r".repeat(1001)))], None, "refresh");
         check(
             vec![("show", Kind::StringValue("yes".into()))],
@@ -3224,6 +3293,33 @@ mod tests {
         assert_eq!(report[0]["path"], "/actions/delete_row/askFirst");
         assert_eq!(report[0]["message"], shown[0]);
         assert_eq!(report[12].as_object().unwrap().len(), 2);
+    }
+
+    /// AH-R310: the fit warning stands between the settings' and the Blocks check's.
+    #[tokio::test]
+    async fn an_apps_fit_warning_follows_its_settings_warnings() {
+        let mut m = app_manifest();
+        m["actions"]["pay"] = json!({ "askFirst": false });
+        let page = format!(
+            "{}, Html(\"\"\"<table><tr><td>1</td><td>2</td><td>3</td><td>4</td></tr></table>\"\"\")])",
+            APP_PAGE.trim_end().strip_suffix("])").unwrap()
+        );
+        let (f, out) = publish_app(&m, &page, &[]).await;
+        let answer: Value = serde_json::from_str(&out.unwrap()).unwrap();
+        assert!(answer.get("size").is_none(), "no size was stated: {answer}");
+        let shown = answer["warnings"].as_array().unwrap();
+        let fit = "A table with 4 columns does not fit 2x1. Use 4x2, or show at most 3 columns.";
+        assert!(shown[0].as_str().unwrap().starts_with("action pay"));
+        assert_eq!(shown[1], fit);
+        assert!(shown[2].as_str().unwrap().contains("is not used by any"));
+        let v = f
+            .store
+            .page_versions_for_run(&f.run)
+            .unwrap()
+            .pop()
+            .unwrap();
+        let report: Value = serde_json::from_str(&v.clean_report).unwrap();
+        assert_eq!(report[1], json!({ "path": "/size", "message": fit }));
     }
 
     /// UA-R6: a version published before the settings existed opens, and a copy keeps its marks.
@@ -4002,6 +4098,30 @@ mod tests {
 
     // ---- a template copy (DF-R26) ----
 
+    /// AH-R306.
+    #[tokio::test]
+    async fn a_template_copy_takes_the_templates_size() {
+        let (f, _) = published_app().await;
+        let mut template = page_of(&f).await;
+        for (space, size) in [("sp_a", WidgetSize::new(4, 2)), ("sp_b", None)] {
+            template.size = size;
+            let version = f
+                .store
+                .get_page_version(&template.page_id, template.current_version)
+                .unwrap()
+                .unwrap();
+            let request = CopyRequest {
+                template: &template,
+                manifest_hash: &version.manifest_hash,
+                owner: "",
+                space_id: space,
+            };
+            publish_copy(&f.store, &f.layout, &request).unwrap();
+            let copy = f.store.page_at(space, &template.path).unwrap().unwrap();
+            assert_eq!(copy.size, size);
+        }
+    }
+
     #[tokio::test]
     async fn template_copy_starts_with_no_data_file_and_null_snapshot_fields() {
         let (f, _) = published_app().await;
@@ -4628,6 +4748,61 @@ mod tests {
         assert_eq!(cards.len(), 1);
         assert_eq!(cards[0]["kind"], "card");
         assert_eq!(cards[0]["size"], "m");
+    }
+
+    /// AH-R306 to AH-R308, AH-R310.
+    #[tokio::test]
+    async fn a_card_keeps_its_size_and_hears_when_it_does_not_fit() {
+        let mut f = fixture();
+        let two: &[u8] = b"root = Page(\"T\", [Stat(\"A\", 1), Stat(\"B\", 2)])\n";
+        let html: &[u8] = b"<!doctype html><html lang=\"en\"><head><title>T</title></head><body><p>x</p></body></html>";
+        f.commit(&[("c/page.blocks", two), ("c/index.html", html)]);
+        let args = |size: Option<&'static str>| {
+            let mut args = card_args("c/page.blocks");
+            args.pop();
+            args.extend(size.map(|size| ("size", s(size))));
+            args
+        };
+        let read = |out: Result<String, PublishError>| -> Value {
+            serde_json::from_str(&out.unwrap()).unwrap()
+        };
+        let warning = json!(["2 main numbers do not fit 1x1. Use 2x1, or show one number."]);
+
+        // None to keep: a card is 1 by 1.
+        let answer = read(f.publish("c1", args(None)).await);
+        assert_eq!(
+            (&answer["size"], &answer["warnings"]),
+            (&json!("1x1"), &warning)
+        );
+        let v = f
+            .store
+            .get_page_version(answer["pageId"].as_str().unwrap(), 1)
+            .unwrap()
+            .unwrap();
+        let report: Value = serde_json::from_str(&v.clean_report).unwrap();
+        assert_eq!(report["warnings"][0]["path"], "/size");
+        assert_eq!(report["warnings"][0]["message"], warning[0]);
+        assert_eq!(report["warnings"][1]["code"], "unchecked");
+
+        let answer = read(f.publish("c2", args(Some("4x2"))).await);
+        assert_eq!(answer["size"], "4x2");
+        assert!(answer.get("warnings").is_none(), "{answer}");
+        let answer = read(f.publish("c3", args(None)).await);
+        assert_eq!(answer["size"], "4x2");
+        assert_eq!(f.cards().last().unwrap()["size"], "l");
+
+        // An old name is given back in the new form.
+        let answer = read(f.publish("c4", args(Some("l"))).await);
+        assert_eq!(answer["size"], "2x2");
+
+        // A document has none.
+        let document = vec![
+            ("path", s("c/index.html")),
+            ("kind", s("document")),
+            ("title", s("T")),
+        ];
+        let answer = read(f.publish("c5", document).await);
+        assert!(answer.get("size").is_none(), "{answer}");
     }
 
     #[tokio::test]

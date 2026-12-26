@@ -7,16 +7,16 @@
 
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde_json::Value;
+use vam_spec::widget_size::{WidgetSize, MAX_COLS, MAX_ROWS};
 
 use crate::error::OrchestratorError;
 use crate::workflow::SqliteWorkflowStore;
 
 pub const PIN_PREFIX: &str = "pn_";
 pub const KINDS: &[&str] = &["page", "tool_card", "inbox"];
-pub const SIZES: &[&str] = &["s", "m", "l"];
 /// Size of a pin whose page has none, of a tool card pin and of the Inbox tile (design question 4).
-pub const DEFAULT_SIZE: &str = "m";
-pub const INBOX_SIZE: &str = "s";
+pub const DEFAULT_SIZE: WidgetSize = WidgetSize::MEDIUM;
+pub const INBOX_SIZE: WidgetSize = WidgetSize::SMALL;
 
 pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), OrchestratorError> {
     connection.execute_batch(
@@ -49,6 +49,18 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
         CREATE INDEX IF NOT EXISTS idx_pins_space ON pins(space_id);
         ",
     )?;
+    add_size_columns(connection, "pins")
+}
+
+/// `cols` and `rows` beside `size` (AH-R300). Empty means the old size that `size` names.
+pub(crate) fn add_size_columns(
+    connection: &Connection,
+    table: &str,
+) -> Result<(), OrchestratorError> {
+    for (column, max) in [("cols", MAX_COLS), ("rows", MAX_ROWS)] {
+        let check = format!("INTEGER CHECK ({column} IS NULL OR {column} BETWEEN 1 AND {max})");
+        crate::spaces::add_column_if_missing(connection, table, column, &check)?;
+    }
     Ok(())
 }
 
@@ -96,7 +108,7 @@ pub struct PinRow {
     pub skill: Option<String>,
     pub args_json: Option<String>,
     pub space_id: Option<String>,
-    pub size: String,
+    pub size: WidgetSize,
     pub position: i64,
     pub refresh_state: String,
     pub refresh_run_id: Option<String>,
@@ -107,7 +119,7 @@ pub struct PinRow {
 
 const PIN_COLUMNS: &str = "pin_id, user_id, kind, page_id, run_id, call_id, tool, skill, \
      args_json, space_id, size, position, refresh_state, refresh_run_id, refresh_error, \
-     pinned_at, refreshed_at";
+     pinned_at, refreshed_at, cols, rows";
 
 fn pin_from_row(r: &Row<'_>) -> rusqlite::Result<PinRow> {
     Ok(PinRow {
@@ -121,7 +133,9 @@ fn pin_from_row(r: &Row<'_>) -> rusqlite::Result<PinRow> {
         skill: r.get(7)?,
         args_json: r.get(8)?,
         space_id: r.get(9)?,
-        size: r.get(10)?,
+        // The CHECK on `size` leaves no other name.
+        size: WidgetSize::stored(&r.get::<_, String>(10)?, r.get(17)?, r.get(18)?)
+            .unwrap_or(DEFAULT_SIZE),
         position: r.get(11)?,
         refresh_state: r.get(12)?,
         refresh_run_id: r.get(13)?,
@@ -136,7 +150,7 @@ fn pin_from_row(r: &Row<'_>) -> rusqlite::Result<PinRow> {
 pub struct NewPin<'a> {
     pub user_id: &'a str,
     pub kind: &'a str,
-    pub size: &'a str,
+    pub size: WidgetSize,
     pub page_id: Option<&'a str>,
     pub run_id: Option<&'a str>,
     pub call_id: Option<&'a str>,
@@ -211,8 +225,8 @@ impl SqliteWorkflowStore {
         )?;
         let inserted = tx.execute(
             "INSERT INTO pins (pin_id, user_id, kind, page_id, run_id, call_id, tool, skill,
-                args_json, space_id, size, position, refresh_state, pinned_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 'idle', ?13)",
+                args_json, space_id, size, position, refresh_state, pinned_at, cols, rows)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 'idle', ?13, ?14, ?15)",
             params![
                 id,
                 user,
@@ -224,9 +238,11 @@ impl SqliteWorkflowStore {
                 p.skill,
                 p.args_json,
                 p.space_id,
-                p.size,
+                p.size.old_name(),
                 position,
-                now_secs()
+                now_secs(),
+                p.size.cols(),
+                p.size.rows()
             ],
         );
         match inserted {
@@ -279,13 +295,20 @@ impl SqliteWorkflowStore {
         &self,
         user: &str,
         pin_id: &str,
-        size: &str,
+        size: WidgetSize,
     ) -> Result<Option<PinRow>, OrchestratorError> {
         {
             let conn = self.pins_conn()?;
             let n = conn.execute(
-                "UPDATE pins SET size = ?3 WHERE pin_id = ?1 AND user_id = ?2",
-                params![pin_id, crate::owner::resolved_owner(user), size],
+                "UPDATE pins SET size = ?3, cols = ?4, rows = ?5
+                 WHERE pin_id = ?1 AND user_id = ?2",
+                params![
+                    pin_id,
+                    crate::owner::resolved_owner(user),
+                    size.old_name(),
+                    size.cols(),
+                    size.rows()
+                ],
             )?;
             if n == 0 {
                 return Ok(None);
@@ -697,16 +720,47 @@ pub fn logged_arguments(
 pub enum CreatePin {
     Page {
         page_id: String,
-        size: Option<String>,
+        size: Option<WidgetSize>,
     },
     ToolCard {
         run_id: String,
         call_id: String,
-        size: Option<String>,
+        size: Option<WidgetSize>,
     },
     Inbox {
-        size: Option<String>,
+        size: Option<WidgetSize>,
     },
+}
+
+/// The size in a request body, checked (AH-R303): `cols` with `rows`, else an old `size`. `None`
+/// when the body has none of the three.
+pub fn parse_size(body: &Value) -> Result<Option<WidgetSize>, String> {
+    let given = |k: &str| body.get(k).filter(|v| !v.is_null());
+    let old = match given("size") {
+        None => None,
+        Some(v) => Some(
+            v.as_str()
+                .map(str::trim)
+                .and_then(WidgetSize::from_old_name)
+                .ok_or("size must be s, m or l")?,
+        ),
+    };
+    let whole = |v: &Value| {
+        v.as_f64()
+            .filter(|n| n.fract() == 0.0)
+            .map_or(0, |n| n as i64)
+    };
+    match (given("cols"), given("rows")) {
+        (None, None) => Ok(old),
+        (Some(cols), Some(rows)) => WidgetSize::new(whole(cols), whole(rows))
+            .map(Some)
+            .ok_or_else(|| {
+                format!(
+                    "cols must be a whole number from 1 to {MAX_COLS} and rows one from 1 to {MAX_ROWS}"
+                )
+            }),
+        _ => Err("cols and rows must be sent together".into()),
+    }
 }
 
 /// Checks a create body: an unknown `kind`, a bad `size` or a missing field is `Err(message)`.
@@ -720,11 +774,7 @@ pub fn parse_create(body: &Value) -> Result<CreatePin, String> {
         }
     };
     let need = |k: &str| text(k)?.ok_or_else(|| format!("{k} is required"));
-    let size = match text("size")? {
-        None => None,
-        Some(s) if SIZES.contains(&s.as_str()) => Some(s),
-        Some(_) => return Err("size must be s, m or l".into()),
-    };
+    let size = parse_size(body)?;
     match text("kind")?.as_deref() {
         Some("page") => Ok(CreatePin::Page {
             page_id: need("pageId")?,
