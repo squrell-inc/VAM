@@ -575,7 +575,7 @@ fn host_tool_calls_never_read_a_connection_row_and_get_the_pins_of_others() {
     .expect("auth header");
     for caller in ["", OWNER] {
         let err = vault
-            .decrypt_secret_for_host_call(caller, &mcp_auth_binding_id("acme"))
+            .decrypt_secret_for_host_call(caller, &mcp_auth_binding_id("acme"), false)
             .expect_err("a tool must not read an MCP credential");
         assert!(!err.to_string().contains("static-auth-value"), "{err}");
     }
@@ -589,7 +589,7 @@ fn host_tool_calls_never_read_a_connection_row_and_get_the_pins_of_others() {
         )
         .expect("jira");
     let found = vault
-        .decrypt_secret_for_host_call(OWNER, "jira/auth-header")
+        .decrypt_secret_for_host_call(OWNER, "jira/auth-header", false)
         .expect("ordinary row");
     let pins = found.allowed_destinations;
     assert_eq!(found.value.expose_secret(), "jira-secret");

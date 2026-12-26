@@ -1,0 +1,77 @@
+{
+  "madeWith": "botocore 1.45.8",
+  "accessKeyId": "AKIAIOSFODNN7EXAMPLE",
+  "secret": "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+  "cases": [
+    {
+      "name": "s3: list with a query",
+      "service": "s3",
+      "region": "eu-west-1",
+      "time": 1798761845,
+      "method": "GET",
+      "url": "https://photos.s3.eu-west-1.amazonaws.com/?prefix=a+b/c&list-type=2&delimiter=%2F&acl&marker=&tag=b&tag=a",
+      "headers": {},
+      "body": "",
+      "sent_url": "https://photos.s3.eu-west-1.amazonaws.com/?prefix=a%20b%2Fc&list-type=2&delimiter=%2F&acl&marker=&tag=b&tag=a",
+      "authorization": "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20270101/eu-west-1/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=3ebbd3dab3a013b9f83f0838704bd5996721de46c11783b17b2ee92404c3e9a8"
+    },
+    {
+      "name": "s3: save a file",
+      "service": "s3",
+      "region": "eu-west-1",
+      "time": 1798761845,
+      "method": "PUT",
+      "url": "https://photos.s3.eu-west-1.amazonaws.com//my file+1%2F2:ü.txt",
+      "headers": {
+        "Content-Type": "text/plain;  charset=\"utf-8\"",
+        "X-Amz-Meta-Owner": "  ada   lovelace ",
+        "x-amz-acl": "private"
+      },
+      "body": "héllo\n",
+      "sent_url": "https://photos.s3.eu-west-1.amazonaws.com//my%20file%2B1%2F2%3A%C3%BC.txt",
+      "authorization": "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20270101/eu-west-1/s3/aws4_request, SignedHeaders=content-type;host;x-amz-acl;x-amz-content-sha256;x-amz-date;x-amz-meta-owner, Signature=0933bacfd46983505f5ed5aa73772ea591b535ce63042e930b75f9fe04617d73"
+    },
+    {
+      "name": "dynamodb: read an item",
+      "service": "dynamodb",
+      "region": "us-east-1",
+      "time": 1798761845,
+      "method": "POST",
+      "url": "https://dynamodb.us-east-1.amazonaws.com",
+      "headers": {
+        "content-type": "application/x-amz-json-1.0",
+        "x-amz-target": "DynamoDB_20120810.GetItem"
+      },
+      "body": "{\"TableName\":\"people\",\"Key\":{\"id\":{\"S\":\"1\"}}}",
+      "sent_url": "https://dynamodb.us-east-1.amazonaws.com/",
+      "authorization": "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20270101/us-east-1/dynamodb/aws4_request, SignedHeaders=content-type;host;x-amz-content-sha256;x-amz-date;x-amz-target, Signature=b01eeb08ede27527030ceda6ceac779878e01adcfb653dd27621c1727a6908cc"
+    },
+    {
+      "name": "lambda: a path with encoded letters",
+      "service": "lambda",
+      "region": "eu-west-1",
+      "time": 1798761845,
+      "method": "POST",
+      "url": "https://lambda.eu-west-1.amazonaws.com/2015-03-31/functions/arn%3Aaws%3Alambda%3Aeu-west-1%3A123456789012%3Afunction%3Ahello/invocations?Qualifier=$LATEST",
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Amz-Invocation-Type": "RequestResponse"
+      },
+      "body": "{}",
+      "sent_url": "https://lambda.eu-west-1.amazonaws.com/2015-03-31/functions/arn%3Aaws%3Alambda%3Aeu-west-1%3A123456789012%3Afunction%3Ahello/invocations?Qualifier=%24LATEST",
+      "authorization": "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20270101/eu-west-1/lambda/aws4_request, SignedHeaders=content-type;host;x-amz-content-sha256;x-amz-date;x-amz-invocation-type, Signature=d1a65f8b6c59354256b2a4ce6ae9612ec1caee5619df060758fc13dfcba316c5"
+    },
+    {
+      "name": "execute-api: repeated slashes, another port",
+      "service": "execute-api",
+      "region": "eu-west-1",
+      "time": 1767225600,
+      "method": "DELETE",
+      "url": "https://abc123.execute-api.eu-west-1.amazonaws.com:8443/prod//items/a b%2Fc/?q=1=2&q=%C3%BC&Q=~*'",
+      "headers": {},
+      "body": "",
+      "sent_url": "https://abc123.execute-api.eu-west-1.amazonaws.com:8443/prod//items/a%20b%2Fc/?q=1%3D2&q=%C3%BC&Q=~%2A%27",
+      "authorization": "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20260101/eu-west-1/execute-api/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=5daa537803aeb8f75ba5fce3f23c458ad91814eaceecd4e1222ae5feef96729c"
+    }
+  ]
+}

@@ -41,7 +41,7 @@ As in the design and each spec.
 | KT1 | Bearer, Header, and User name and password | | verified 2026-12-26 |
 | CH1 | An assistant proposes a secret or an account | KT1 | spec approved |
 | KT2 | Short-lived tokens | KT1 | spec approved |
-| KT3 | AWS signing | KT1 | spec approved |
+| KT3 | AWS signing | KT1 | verified 2026-12-26 |
 | CH2 | The card in Squrell App | CH1 | spec approved |
 | KT4, CH3, CH4, CH5 | See `design/chores.md`, section 8 | | |
 
@@ -82,6 +82,46 @@ Verified 2026-12-26: the unit tests of `vam-spec`, `vam-security`, `vam-network`
 `vam-orchestrator`, 31 process scenarios, and in Squrell-App vitest and `e2e/secret-key-types.spec.ts` pass. The review
 marks every requirement met. Not run: the microVM lane, a real node with a real service, the desktop app.
 
+### Phase KT3: AWS keys
+
+**Plan:** inside the approved spec `3-aws-signing.md`; the coordinator approves wave plans under Roshan's instruction
+of 2026-12-26
+**Exit:** KT-R300 to KT-R335 `met`, the five scenarios active and green. Not released without KT-R224 (KT2).
+
+**Scenario delta** (all new, process lane)
+
+| Scenario | Why |
+|---|---|
+| `an-aws-key-signs-the-request-and-is-never-sent` | KT-R310, R311, R317, R318 |
+| `a-changed-aws-key-signs-the-next-request` | KT-R310 |
+| `an-aws-error-reaches-the-agent-without-the-signature` | KT-R316, R317 |
+| `an-aws-stand-in-in-the-wrong-place-is-refused` | KT-R315 |
+| `a-wrong-aws-setting-is-refused-by-name` | KT-R300, R301 |
+
+`a-wrong-key-type-setting-is-refused-by-name` (KT1) has a new answer for `aws` without settings, as KT-R300 says.
+
+**Items**
+
+- [x] `KT-3.1` save the type, check it, and never give the key out as a plain value (KT-R300 to R302)
+- [x] `KT-3.2` sign on both ways out, and remove the signatures from answers (KT-R310 to R318)
+- [x] `KT-3.3` sign in the host HTTP tool (KT-R319)
+- [x] `KT-3.4` `openapi.yaml` and the secrets proxy page (KT-R320)
+- [x] `KT-3.5` the form (KT-R330 to R335)
+
+**Waves**
+
+| Wave | Items | Repo | Status | PR |
+|---|---|---|---|---|
+| 1 | KT-3.1 to KT-3.4 and the scenarios | VAM | [x] | #565 |
+| 2 | KT-3.5 | Squrell-App | [x] | Squrell-App #152 |
+
+CI: none on lanes; each wave runs its tests in the thread.
+
+Verified 2026-12-26: the unit tests of `vam-spec`, `vam-security`, `vam-network`, `vam-cli`, `vam-e2e` and
+`vam-orchestrator`, the five new scenarios and 166 older ones around secrets and connections, and in Squrell-App vitest
+and `e2e/secret-key-types.spec.ts` pass. The review marks every requirement met. Not run: a real AWS account, the
+microVM lane, a real node with the app, the desktop app, most integration tests of `vam-orchestrator`.
+
 ## Follow-ups
 
 - A key type in `vam secrets set`.
@@ -91,5 +131,7 @@ marks every requirement met. Not run: the microVM lane, a real node with a real 
   that answer; the host HTTP tool sends a `Host` header that the agent wrote; the guest's own proxy joins two lines of
   one header, so the second counts and the request isn't refused as KT-R111 says.
 - Adding a secret "By its name" over a typed one of the same name keeps the type, and the form doesn't say so.
+- From the review of KT3, older than it and for every secret: an answer that is compressed (`Accept-Encoding` is passed
+  on) or cut with `Range` can carry a key or a signature that the cleaning doesn't see.
 - A secret with a key type of a newer version, after going back to an older one: a broker still gets its plain value, as
   for every type.

@@ -249,10 +249,10 @@ async fn handle_request(ctx: Ctx, request: Request<Incoming>) -> Response<GuestB
         );
     }
 
-    let path = path_from_url(&prepared.url).unwrap_or(path);
-    if !path.starts_with('/') {
+    // The address of the prepared request or none: a signature covers it (KT-R311).
+    let Some(path) = path_from_url(&prepared.url).filter(|path| path.starts_with('/')) else {
         return text_response(StatusCode::BAD_REQUEST, "malformed request line", true);
-    }
+    };
     lines = merge_request_headers(lines, &prepared.headers, &prepared_egress.single_headers);
     if !lines
         .iter()

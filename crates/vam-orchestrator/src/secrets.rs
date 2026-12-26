@@ -138,6 +138,18 @@ fn refuse_copies_name(binding_id: &str) -> Result<(), OrchestratorError> {
     Ok(())
 }
 
+/// Refuses a secret whose value never goes into a request itself, such as an AWS key: a reader that
+/// places the plain value would send it as if it were a token.
+fn refuse_plain_value(meta: &HostSecretMetadata) -> Result<(), OrchestratorError> {
+    if meta.auth.as_ref().is_some_and(|auth| !auth.is_plain()) {
+        return Err(OrchestratorError::PermissionDenied(format!(
+            "secret '{}' has a key type whose value VAM never gives out. Use another secret here",
+            meta.binding_id
+        )));
+    }
+    Ok(())
+}
+
 fn without_copies(
     rows: Result<Vec<HostSecretMetadata>, rusqlite::Error>,
 ) -> Result<Vec<HostSecretMetadata>, OrchestratorError> {
@@ -416,6 +428,7 @@ pub(crate) struct MaskingRow {
 pub struct SecretsVault {
     master_key: [u8; 32],
     store: Arc<SqliteWorkflowStore>,
+    signatures: vam_network::SignatureMemory,
 }
 
 impl std::fmt::Debug for SecretsVault {
@@ -426,7 +439,21 @@ impl std::fmt::Debug for SecretsVault {
 
 impl SecretsVault {
     pub fn new(store: Arc<SqliteWorkflowStore>, master_key: [u8; 32]) -> Self {
-        Self { master_key, store }
+        Self {
+            master_key,
+            store,
+            signatures: Default::default(),
+        }
+    }
+
+    /// The same vault for one session: every way a request leaves the session shares the last
+    /// signatures that were made in it, and no other session does.
+    pub(crate) fn for_session(&self) -> Self {
+        Self::new(Arc::clone(&self.store), self.master_key)
+    }
+
+    pub(crate) fn signatures(&self) -> &vam_network::SignatureMemory {
+        &self.signatures
     }
 
     pub fn for_tests(store: Arc<SqliteWorkflowStore>) -> Arc<Self> {
@@ -773,6 +800,7 @@ impl SecretsVault {
     /// but only when the broker may hold it:
     ///
     /// - a `connection` row (MCP credential) is never handed to a broker;
+    /// - a secret whose key type isn't sent as it is ([`SecretAuth::is_plain`]) isn't either;
     /// - every destination the row is pinned to must lie inside the broker's
     ///   approved `egress_domains` (a row with no pinned destination has no
     ///   host it could be sent to, so it passes).
@@ -801,7 +829,7 @@ impl SecretsVault {
                 "secret '{binding_id}' is pinned to '{outside}', outside the broker's approved egress domains"
             )));
         }
-        self.decrypt_secret_at(scope, caller_user_id, binding_id)
+        self.decrypt_secret_at_checked(scope, caller_user_id, binding_id, refuse_plain_value)
     }
 
     /// The row a caller's call resolves to: the caller's own user row, else the
@@ -824,12 +852,14 @@ impl SecretsVault {
     /// Decrypt a secret that a host tool adapter will put in an outbound
     /// request, with its key type and the hosts the row is pinned to, all from
     /// one read. An MCP connection credential is refused
-    /// ([`OrchestratorError::PermissionDenied`]) before any decryption. The
+    /// ([`OrchestratorError::PermissionDenied`]) before any decryption, and so is
+    /// a secret that is wanted `as_address` when its value never is one. The
     /// caller must then check the destination with [`destination_allows_host`].
     pub fn decrypt_secret_for_host_call(
         &self,
         caller_user_id: &str,
         binding_id: &str,
+        as_address: bool,
     ) -> Result<HostCallSecret, OrchestratorError> {
         // An empty caller reads the org row only, as the HTTP adapter always has.
         let caller = Some(caller_user_id).filter(|caller| !caller.is_empty());
@@ -838,6 +868,9 @@ impl SecretsVault {
             return Err(OrchestratorError::PermissionDenied(format!(
                 "secret '{binding_id}' is an MCP connection credential and cannot be used by a tool"
             )));
+        }
+        if as_address {
+            refuse_plain_value(&row.meta)?;
         }
         let value = self.open_row(&row)?;
         self.touch_row(&row)?;
@@ -896,7 +929,8 @@ impl SecretsVault {
     /// Org-scope decrypt for a host component that takes a vault ref from node
     /// settings (the notification adapters' Slack tokens). It refuses a
     /// `connection` row, so an operator cannot name an MCP credential as one of
-    /// those tokens and have it sent to a broker or a Slack API. Refusal is
+    /// those tokens and have it sent to a broker or a Slack API. It also refuses a
+    /// key type whose value isn't sent as it is. Refusal is
     /// [`OrchestratorError::PermissionDenied`], before any decryption.
     pub fn decrypt_secret_not_connection(
         &self,
@@ -908,7 +942,32 @@ impl SecretsVault {
                 "secret '{binding_id}' is an MCP connection credential and cannot be used here"
             )));
         }
-        self.decrypt_secret_at(SecretScope::Org, ORG_OWNER_USER_ID, binding_id)
+        self.decrypt_secret_at_checked(
+            SecretScope::Org,
+            ORG_OWNER_USER_ID,
+            binding_id,
+            refuse_plain_value,
+        )
+    }
+
+    /// The value for a component of the host that sends it as it is (a model, a voice call): the
+    /// caller's own row, else the org's. Without a caller the org's only. A key type whose value
+    /// isn't sent as it is, is refused before any decryption, and the org's row doesn't stand in.
+    pub(crate) fn decrypt_plain_value(
+        &self,
+        caller_user_id: Option<&str>,
+        binding_id: &str,
+    ) -> Result<SecretString, OrchestratorError> {
+        let at = |scope, owner: &str| {
+            self.decrypt_secret_at_checked(scope, owner, binding_id, refuse_plain_value)
+        };
+        if let Some(caller) = caller_user_id {
+            match at(SecretScope::User, caller) {
+                Err(OrchestratorError::NotFound(_)) => {}
+                found => return found,
+            }
+        }
+        at(SecretScope::Org, ORG_OWNER_USER_ID)
     }
 
     pub fn decrypt_secret_at(
@@ -1719,10 +1778,15 @@ impl VaultSecretLookup {
 
 impl SecretLookup for VaultSecretLookup {
     fn get_secret(&self, secret_ref: &str) -> Option<SecretString> {
-        let val = match &self.caller_user_id {
-            Some(uid) => self.vault.decrypt_secret_for_caller(uid, secret_ref).ok(),
-            None => self.vault.decrypt_secret(secret_ref).ok(),
-        };
+        let val = self
+            .vault
+            .decrypt_plain_value(self.caller_user_id.as_deref(), secret_ref)
+            .map_err(|err| {
+                if matches!(err, OrchestratorError::PermissionDenied(_)) {
+                    tracing::warn!(secret = secret_ref, "this secret can't be used for a model");
+                }
+            })
+            .ok();
         if val.is_some() {
             if let Some((ref store, ref session_id)) = self.audit_target {
                 if let Ok(payload) =
@@ -2268,8 +2332,10 @@ mod tests {
                 assert!(vault.decrypt_secret_for_caller("ada", name).is_err());
                 let broker = vault.decrypt_secret_for_broker("ada", name, &domains);
                 assert!(broker.is_err());
-                assert!(vault.decrypt_secret_for_host_call("ada", name).is_err());
-                assert!(vault.decrypt_secret_for_host_call("", name).is_err());
+                assert!(vault
+                    .decrypt_secret_for_host_call("ada", name, false)
+                    .is_err());
+                assert!(vault.decrypt_secret_for_host_call("", name, false).is_err());
                 assert!(vault.decrypt_secret_not_connection(name).is_err());
                 for scope in [org, user] {
                     assert!(vault.decrypt_secret_at(scope, "ada", name).is_err());

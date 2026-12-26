@@ -457,7 +457,7 @@ async fn a_key_type_of_a_newer_version_is_never_sent_and_blocks_no_other_secret(
         rusqlite::Connection::open(&path)
             .unwrap()
             .execute(
-                "UPDATE host_secrets SET auth = '{\"type\":\"aws\",\"region\":\"x\"}'
+                "UPDATE host_secrets SET auth = '{\"type\":\"later\",\"region\":\"x\"}'
                  WHERE binding_id = 'bank/token'",
                 [],
             )
@@ -466,7 +466,10 @@ async fn a_key_type_of_a_newer_version_is_never_sent_and_blocks_no_other_secret(
     newer();
 
     let row = vault.get_metadata("bank/token").unwrap();
-    assert_eq!((row.auth, row.unknown_auth.as_deref()), (None, Some("aws")));
+    assert_eq!(
+        (row.auth, row.unknown_auth.as_deref()),
+        (None, Some("later"))
+    );
     assert_eq!(vault.list_metadata().unwrap().len(), 2);
     let gate = session(&vault, "ada");
     let refusal = send(&gate, BANK, ("Authorization", "Bearer vamsec_bank_token")).await;
@@ -487,4 +490,71 @@ async fn a_key_type_of_a_newer_version_is_never_sent_and_blocks_no_other_secret(
     assert_eq!(saved.unwrap().auth, Some(SecretAuth::Bearer));
     newer();
     vault.delete_secret("bank/token").unwrap();
+}
+
+/// KT-R302: those who send a value as it is get the simple types and never an AWS key. It is
+/// refused before the value is read, and the company's secret of that name doesn't stand in.
+#[test]
+fn an_aws_key_is_never_given_out_as_a_plain_value() {
+    let vault = vault();
+    let aws = key_type(json!({
+        "type": "aws", "accessKeyId": "AKIAIOSFODNN7EXAMPLE", "region": "eu-west-1", "service": "s3"
+    }));
+    let here = sites(&[BANK]);
+    let save = |scope, auth: &SecretAuth| {
+        vault
+            .put(NewSecret {
+                scope,
+                owner_user_id: if scope == SecretScope::User {
+                    "ada"
+                } else {
+                    ""
+                },
+                ..bank("the-value", Some(auth), &here)
+            })
+            .unwrap()
+    };
+    let name = "bank/token";
+    let models = |caller: Option<&str>| {
+        let lookup = VaultSecretLookup::new(vault.clone());
+        match caller {
+            Some(caller) => lookup.with_caller(caller.into()).get_secret(name),
+            None => lookup.get_secret(name),
+        }
+    };
+
+    save(SecretScope::Org, &SecretAuth::Bearer);
+    assert!(vault.decrypt_secret_for_broker("ada", name, &here).is_ok());
+    assert!(vault.decrypt_secret_not_connection(name).is_ok());
+    assert!(models(None).is_some());
+    save(SecretScope::User, &aws);
+    let used = |scope| {
+        let row = vault.get_metadata_at(scope, "ada", name).unwrap();
+        row.last_used_at
+    };
+    let refused = |answer: Result<SecretString, OrchestratorError>| {
+        let refusal = answer.unwrap_err();
+        assert!(
+            matches!(&refusal, OrchestratorError::PermissionDenied(text) if text.contains(name)),
+            "{refusal}"
+        );
+    };
+    refused(vault.decrypt_secret_for_broker("ada", name, &here));
+    assert!(models(Some("ada")).is_none());
+    assert_eq!(used(SecretScope::User), None);
+
+    save(SecretScope::Org, &aws);
+    let before = used(SecretScope::Org);
+    refused(vault.decrypt_secret_for_broker("bob", name, &here));
+    refused(vault.decrypt_secret_not_connection(name));
+    assert!(models(None).is_none());
+    assert!(models(Some("bob")).is_none());
+    let address = vault.decrypt_secret_for_host_call("bob", name, true);
+    refused(address.map(|found| found.value));
+    assert_eq!(used(SecretScope::Org), before);
+    // The host HTTP tool signs with it, and results are cleaned of it.
+    assert!(vault
+        .decrypt_secret_for_host_call("bob", name, false)
+        .is_ok());
+    assert!(vault.decrypt_secret_for_caller("bob", name).is_ok());
 }

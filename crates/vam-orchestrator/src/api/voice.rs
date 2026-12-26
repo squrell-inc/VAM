@@ -29,6 +29,7 @@ use crate::error::OrchestratorError;
 use crate::model_records::ModelRow;
 use crate::node_voice::{is_mock, missing_key, VoiceSetting, HEAR_AS_CHAT, HEAR_AS_LIVE};
 use crate::page_calls::Reply;
+use crate::secrets::SecretsVault;
 use crate::voice_fix::{self, KnownSecrets, ThreadPlace};
 use crate::voice_use::{
     FixStart, HearingStart, FIXES_PER_DAY, RECORDINGS_PER_MINUTE, SECONDS_PER_DAY,
@@ -115,21 +116,27 @@ fn record_and_key(
 }
 
 /// The provider's key for this caller, none for a scripted one; `Err` holds the problem of a key
-/// that was removed since the setting was checked.
+/// that was removed since the setting was checked, or whose key type has no plain value.
 pub(super) fn provider_key(
     state: &AppState,
     auth: &AuthContext,
     record: &ModelRow,
 ) -> Result<Result<Option<SecretString>, String>, OrchestratorError> {
+    key_for(&state.vault, auth.owner_user_id(), record)
+}
+
+fn key_for(
+    vault: &SecretsVault,
+    user: &str,
+    record: &ModelRow,
+) -> Result<Result<Option<SecretString>, String>, OrchestratorError> {
     if is_mock(record) {
         return Ok(Ok(None));
     }
-    match state
-        .vault
-        .decrypt_secret_for_caller(auth.owner_user_id(), &record.secret_ref)
-    {
+    match vault.decrypt_plain_value(Some(user), &record.secret_ref) {
         Ok(key) => Ok(Ok(Some(key))),
         Err(OrchestratorError::NotFound(_)) => Ok(Err(missing_key(&record.provider))),
+        Err(OrchestratorError::PermissionDenied(reason)) => Ok(Err(reason)),
         Err(e) => Err(e),
     }
 }
@@ -765,4 +772,48 @@ fn shared_entry(state: &AppState, record: &ModelRow) -> vam_inference::ModelCata
         .callable_entry(&record.model_name)
         .filter(|entry| entry.provider == record.provider)
         .unwrap_or_else(|| record.to_entry())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::secrets::{NewSecret, SecretKind, SecretScope, ORG_OWNER_USER_ID};
+    use vam_spec::secret_auth::SecretAuth;
+
+    /// KT-R302: the secret key of an AWS secret would go to the provider as a bearer token.
+    #[test]
+    fn voice_never_gets_an_aws_key() {
+        let store = crate::workflow::SqliteWorkflowStore::in_memory().unwrap();
+        let vault = SecretsVault::for_tests(std::sync::Arc::new(store));
+        let aws = SecretAuth::Aws {
+            access_key_id: "AKIAIOSFODNN7EXAMPLE".into(),
+            region: "eu-west-1".into(),
+            service: "s3".into(),
+        };
+        let record = ModelRow::from_builtin(&vam_inference::ModelCatalogEntry {
+            provider: "openai".into(),
+            secret_ref: "voice/key".into(),
+            ..Default::default()
+        });
+        let ask = || key_for(&vault, "ada", &record).unwrap();
+        assert_eq!(ask().unwrap_err(), missing_key("openai"));
+        for auth in [SecretAuth::Bearer, aws] {
+            vault
+                .put(NewSecret {
+                    binding_id: "voice/key",
+                    value: "the-value",
+                    kind: Some(SecretKind::Egress),
+                    auth: Some(&auth),
+                    allowed_destinations: &["api.voice.example".to_string()],
+                    idempotency_key: None,
+                    scope: SecretScope::Org,
+                    owner_user_id: ORG_OWNER_USER_ID,
+                })
+                .unwrap();
+            match ask() {
+                Ok(key) => assert!(auth.is_plain() && key.is_some()),
+                Err(problem) => assert!(!auth.is_plain() && problem.contains("voice/key")),
+            }
+        }
+    }
 }

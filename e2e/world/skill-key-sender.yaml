@@ -6,10 +6,10 @@ body:
   spec:
     resourceId: { urn: "urn:vam:skill:local.vam.dev/e2e/{{name}}" }
     version: { major: 1, minor: 0, patch: 0 }
-    description: Calls the Keybank service with the headers it is given (test nodes only)
+    description: Calls the Keybank service, or another one, with the headers it is given (test nodes only)
     tools:
       - name: keybank_call
-        description: Reads the balance; `headers` is a list of [name, value]
-        inputSchemaJson: "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"headers\":{\"type\":\"array\",\"items\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}}}}"
+        description: Reads the balance; `headers` is a list of [name, value]. `host`, `method` and `body` call another service
+        inputSchemaJson: "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"host\":{\"type\":\"string\"},\"method\":{\"type\":\"string\"},\"body\":{\"type\":\"string\"},\"headers\":{\"type\":\"array\",\"items\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}}}}"
         sideEffect: SIDE_EFFECT_CLASS_READ_ONLY
         localExec: { command: python3, entrypoint: ./send.py }

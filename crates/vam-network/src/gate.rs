@@ -55,6 +55,8 @@ pub struct PreparedEgress {
     /// The headers VAM wrote a secret with a key type into. Each leaves exactly once, as it is in
     /// `request`, in place of every line of that name the guest sent (KT-R110).
     pub single_headers: Vec<String>,
+    /// Keep them until [`EgressGate::finish`] has cleaned the answer.
+    pub signatures: Vec<crate::SignatureInUse>,
 }
 
 impl std::fmt::Debug for PreparedEgress {

@@ -1382,10 +1382,13 @@ message GetApprovalResponse {
 // The key type of an egress secret: how the service wants its key. No field is secret. Which
 // settings a type takes, and their rules: `vam_spec::secret_auth`.
 message SecretAuth {
-  string type = 1; // bearer | header | basic
+  string type = 1; // bearer | header | basic | aws
   string header_name = 2; // header
   string prefix = 3; // header, optional
   string username = 4; // basic
+  string access_key_id = 10; // aws
+  string region = 11; // aws
+  string service = 12; // aws
 }
 
 message HostSecretMetadata {
