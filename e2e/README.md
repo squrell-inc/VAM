@@ -1408,6 +1408,7 @@ release gate checks both). A process-guest vamd does not read marketplaces on a 
 **Steps.** `refused: true` means 400, 403 or 409 (a 404 or 405 is a missing route and fails as `product`);
 `contains` is text the refusal's body must hold. `as` is an `org` alias (the bootstrap key when omitted).
 `marketplace` is the alias of a `git-marketplace` piece in `given`.
+`marketplace-add`, `-put`, `-refresh`, `-install` and `-update` also take `status`, the one status the refusal must have.
 
 - `git-tag: { piece, tag, move, overlay, root }`: adds a tag. With `overlay` (a fixture directory) its files are copied
   over the work tree and committed on `main` first, so the tag names a new commit and the index at the branch head

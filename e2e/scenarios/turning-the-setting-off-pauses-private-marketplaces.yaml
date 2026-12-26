@@ -16,10 +16,11 @@ when:
   - restart-vamd: { nodeEnv: { VAMD_PRIVATE_MARKETPLACES: "off" } }
   - expect: { marketplaces: { marketplace: marketplace-private, as: admin, list: { privateAllowed: false }, fields: { private: true, accessKeyAddedAt: { present: true } }, absent: [lastError] } }
   - expect: { listings: { marketplace: marketplace-private, listing: kept-notes, as: admin, fields: { ref: kept-notes-v1.0.0 } } }
-  - marketplace-refresh: { marketplace: marketplace-private, as: admin, refused: true, contains: "Private marketplaces are off on this node." }
-  - marketplace-install: { marketplace: marketplace-private, listing: kept-notes, as: admin, refused: true, contains: "Private marketplaces are off on this node." }
-  - marketplace-update: { marketplace: marketplace-private, listing: open-notes, as: admin, refused: true, contains: "Private marketplaces are off on this node." }
-  - marketplace-put: { marketplace: marketplace-private, key: right, as: admin, refused: true, contains: "Private marketplaces are off on this node." }
+  - marketplace-refresh: { marketplace: marketplace-private, as: admin, refused: true, status: 409, contains: '"message":"Private marketplaces are off on this node."' }
+  - marketplace-install: { marketplace: marketplace-private, listing: kept-notes, as: admin, refused: true, status: 409, contains: '"message":"Private marketplaces are off on this node."' }
+  - marketplace-install: { marketplace: marketplace-private, listing: open-notes, as: admin, refused: true, status: 409, contains: '"message":"Private marketplaces are off on this node."' }
+  - marketplace-update: { marketplace: marketplace-private, listing: open-notes, as: admin, refused: true, status: 409, contains: '"message":"Private marketplaces are off on this node."' }
+  - marketplace-put: { marketplace: marketplace-private, key: right, as: admin, refused: true, status: 409, contains: '"message":"Private marketplaces are off on this node."' }
   - chat: { text: "e2e-step:hi Hello", agent: "urn:vam:agent:access.community.example/community/open-helper", as: admin }
   - expect: { run: succeeded }
   - marketplace-put: { marketplace: marketplace-private, enabled: false, as: admin }

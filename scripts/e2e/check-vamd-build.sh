@@ -17,10 +17,11 @@ ok() { say "ok:   $*"; }
 
 # Strings only the process-guest build may contain.
 # UpstreamRedirect: the test-only gate redirect for the Graph mock (vam-network, feature process-guest).
-# VAMD_PROCESS_MARKETPLACE_URLS and protocol.file.allow: the marketplace seam and the `file://` transport
-# it needs (vamd's marketplace fetch is https only; the file transport is compiled out of a default vamd).
+# VAMD_PROCESS_MARKETPLACE_URLS, protocol.file.allow and protocol.http.allow: the marketplace seam and the
+# `file://` and loopback `http://` transports it needs (vamd's marketplace fetch is https only; the others are
+# compiled out of a default vamd).
 # /v1/process/marketplace-reset: the test-only route that returns a node's marketplace installs to the boot state (CN-4.5).
-markers=(VAMD_PROCESS_GUEST_BIN ProcessVmm "PROCESS GUEST MODE" process-guest oversize.e2e.test VAMD_PROCESS_CONNECTOR_ENDPOINTS UpstreamRedirect VAMD_PROCESS_MARKETPLACE_URLS "protocol.file.allow" "/v1/process/marketplace-reset")
+markers=(VAMD_PROCESS_GUEST_BIN ProcessVmm "PROCESS GUEST MODE" process-guest oversize.e2e.test VAMD_PROCESS_CONNECTOR_ENDPOINTS UpstreamRedirect VAMD_PROCESS_MARKETPLACE_URLS "protocol.file.allow" "protocol.http.allow" "/v1/process/marketplace-reset")
 # The default build's rejection must still name the prefix, or the check below is vacuous.
 reject_marker="not compiled into this vamd"
 # Strings only the bench-bridge build may contain: the mapped URL and the startup banner. Not the

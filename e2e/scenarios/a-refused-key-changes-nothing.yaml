@@ -8,21 +8,23 @@ nodeEnv: { VAMD_PRIVATE_MARKETPLACES: "on" }
 given:
   - { piece: org-admin, as: admin }
   - { piece: org-member, as: member }
+  - marketplace-squrell
   - marketplace-private
 when:
   - identity-request: { as: member, credential: key, method: post, path: /v1/marketplaces, status: 403, body: { accessKey: 7 } }
-  - marketplace-add: { piece: marketplace-private, as: admin, refused: true, contains: "could not read the marketplace: This repo doesn't exist, or it is private." }
-  - marketplace-add: { piece: marketplace-private, key: empty, as: admin, refused: true, contains: "accessKey: must not be empty" }
-  - marketplace-add: { piece: marketplace-private, key: classic, as: admin, refused: true, contains: "accessKey: must be a fine-grained GitHub key, which starts with github_pat_" }
-  - marketplace-add: { piece: marketplace-private, key: right, url: "https://gitlab.com/acme-example/vam-agents", as: admin, refused: true, contains: "accessKey: only a repo on github.com can be private" }
-  - marketplace-add: { piece: marketplace-private, key: wrong, as: admin, refused: true, contains: "accessKey: GitHub refused the access key. It may be wrong, expired, or not allowed to read this repo." }
+  - marketplace-add: { piece: marketplace-private, as: admin, refused: true, status: 400, contains: '"message":"could not read the marketplace: This repo doesn''t exist, or it is private."' }
+  - marketplace-add: { piece: marketplace-private, key: empty, as: admin, refused: true, status: 400, contains: '"message":"accessKey: must not be empty"' }
+  - marketplace-add: { piece: marketplace-private, key: classic, as: admin, refused: true, status: 400, contains: '"message":"accessKey: must be a fine-grained GitHub key, which starts with github_pat_"' }
+  - marketplace-add: { piece: marketplace-private, key: right, url: "https://gitlab.com/acme-example/vam-agents", as: admin, refused: true, status: 400, contains: '"message":"accessKey: only a repo on github.com can be private"' }
+  - marketplace-add: { piece: marketplace-private, key: wrong, as: admin, refused: true, status: 400, contains: '"message":"accessKey: GitHub refused the access key. It may be wrong, expired, or not allowed to read this repo."' }
   - expect: { marketplaces: { marketplace: marketplace-private, as: admin, listed: false } }
   - marketplace-add: { piece: marketplace-private, key: right, as: admin }
   - expect: { marketplaces: { marketplace: marketplace-private, as: admin, fields: { private: true, accessKeyAddedAt: { present: true } } } }
   - identity-request: { as: member, credential: key, method: put, path: "/v1/marketplaces/{{marketplace:marketplace-private}}", status: 403, body: { accessKey: 7 } }
-  - marketplace-put: { marketplace: marketplace-private, as: admin, refused: true, contains: "body must be { enabled, accessKey } with at least one of them" }
-  - marketplace-put: { marketplace: marketplace-private, key: classic, as: admin, refused: true, contains: "accessKey: must be a fine-grained GitHub key" }
-  - marketplace-put: { marketplace: marketplace-private, key: wrong, enabled: false, as: admin, refused: true, contains: "accessKey: GitHub refused the access key. It may be wrong, expired, or not allowed to read this repo." }
+  - marketplace-put: { marketplace: marketplace-private, as: admin, refused: true, status: 400, contains: '"message":"body must be { enabled, accessKey } with at least one of them"' }
+  - marketplace-put: { marketplace: marketplace-private, key: classic, as: admin, refused: true, status: 400, contains: '"message":"accessKey: must be a fine-grained GitHub key, which starts with github_pat_"' }
+  - marketplace-put: { marketplace: marketplace-private, key: wrong, enabled: false, as: admin, refused: true, status: 400, contains: '"message":"accessKey: GitHub refused the access key. It may be wrong, expired, or not allowed to read this repo."' }
+  - marketplace-put: { marketplace: marketplace-squrell, key: wrong, as: admin, refused: true, status: 409, contains: '"message":"The Squrell marketplace can''t have an access key."' }
 then:
   - marketplace-refresh: { marketplace: marketplace-private, as: admin }
   - expect: { marketplaces: { marketplace: marketplace-private, as: admin, fields: { private: true, accessKeyAddedAt: { present: true }, enabled: true }, absent: [lastError] } }

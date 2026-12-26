@@ -13,7 +13,7 @@ when:
   - marketplace-install: { marketplace: marketplace-private, listing: open-notes, as: admin }
   - marketplace-put: { marketplace: marketplace-private, key: empty, as: admin }
   - expect: { marketplaces: { marketplace: marketplace-private, as: admin, fields: { private: false, lastError: "This repo doesn't exist, or it is private." }, absent: [accessKeyAddedAt] } }
-  - marketplace-install: { marketplace: marketplace-private, listing: kept-notes, as: admin, refused: true, contains: "could not read the marketplace: This repo doesn't exist, or it is private." }
+  - marketplace-install: { marketplace: marketplace-private, listing: kept-notes, as: admin, refused: true, status: 400, contains: '"message":"could not read the marketplace: This repo doesn''t exist, or it is private."' }
   - marketplace-put: { marketplace: marketplace-private, key: empty, as: admin }
   - chat: { text: "e2e-step:hi Hello", agent: "urn:vam:agent:access.community.example/community/open-helper", as: admin }
 then:

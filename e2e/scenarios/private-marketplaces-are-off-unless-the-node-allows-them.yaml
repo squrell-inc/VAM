@@ -10,10 +10,10 @@ given:
   - marketplace-private
 when:
   - expect: { marketplaces: { marketplace: marketplace-private, as: admin, list: { privateAllowed: false }, listed: false } }
-  - marketplace-add: { piece: marketplace-private, key: right, as: admin, refused: true, contains: "Private marketplaces are off on this node." }
+  - marketplace-add: { piece: marketplace-private, key: right, as: admin, refused: true, status: 409, contains: '"message":"Private marketplaces are off on this node."' }
   - expect: { marketplaces: { marketplace: marketplace-private, as: admin, listed: false } }
   - marketplace-add: { piece: marketplace-access, as: admin }
-  - identity-request: { as: admin, credential: key, path: /v1/marketplaces, status: 200, contains: "access.community.example" }
+  - marketplace-put: { marketplace: marketplace-access, key: right, as: admin, refused: true, status: 409, contains: '"message":"Private marketplaces are off on this node."' }
 then:
   - marketplace-refresh: { marketplace: marketplace-access, as: admin }
   - expect: { marketplaces: { marketplace: marketplace-access, as: admin, fields: { private: false, enabled: true }, absent: [lastError, accessKeyAddedAt] } }

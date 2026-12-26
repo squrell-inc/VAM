@@ -84,6 +84,8 @@ pub struct MarketplacePut {
     pub as_: Option<String>,
     #[serde(default)]
     pub refused: bool,
+    /// The status a refusal must have (400, 403 or 409 when left out).
+    pub status: Option<u16>,
     pub contains: Option<String>,
 }
 
@@ -99,6 +101,8 @@ pub struct MarketplaceAdd {
     pub as_: Option<String>,
     #[serde(default)]
     pub refused: bool,
+    /// The status a refusal must have (400, 403 or 409 when left out).
+    pub status: Option<u16>,
     pub contains: Option<String>,
 }
 
@@ -113,6 +117,8 @@ pub struct MarketplaceAct {
     pub as_: Option<String>,
     #[serde(default)]
     pub refused: bool,
+    /// The status a refusal must have (400, 403 or 409 when left out).
+    pub status: Option<u16>,
     pub contains: Option<String>,
 }
 
@@ -442,6 +448,28 @@ impl Engine {
         Ok(())
     }
 
+    /// No answer and no command's output may hold a repository's access key, in either form.
+    pub(super) fn no_access_key_in(&self, what: &str, text: &str) -> Result<(), Fail> {
+        let hit = self
+            .ctx
+            .secrets
+            .iter()
+            .filter(|(name, _)| {
+                let alias = name.split('#').next().unwrap_or(name);
+                self.ctx
+                    .cli_vars
+                    .contains_key(&format!("access-key:{alias}"))
+            })
+            .any(|(_, s)| !s.0.is_empty() && text.contains(&s.0));
+        if hit {
+            return Err(product(
+                format!("{what} gives no access key"),
+                self.scrub(&text.chars().take(300).collect::<String>()),
+            ));
+        }
+        Ok(())
+    }
+
     /// The text a [`KeyWord`] stands for.
     fn key_text(&mut self, alias: &str, word: KeyWord) -> Result<String, Fail> {
         Ok(match word {
@@ -501,6 +529,7 @@ impl Engine {
         self.mkt_judge(
             "PUT /v1/marketplaces/{id}",
             x.refused,
+            x.status,
             x.contains.as_deref(),
             &r,
         )
@@ -544,9 +573,17 @@ impl Engine {
                 })?;
                 places.extend(inside.flatten().map(|e| e.path()));
             } else if meta.is_file() {
-                // A file that is gone by now holds nothing.
-                let Ok(bytes) = std::fs::read(&p) else {
-                    continue;
+                let bytes = match std::fs::read(&p) {
+                    Ok(b) => b,
+                    // A file that is gone by now holds nothing.
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(e) => {
+                        return Err(Fail::new(
+                            Class::Harness,
+                            what,
+                            format!("{}: {e}", p.display()),
+                        ))
+                    }
                 };
                 files += 1;
                 if found(&bytes) {
@@ -700,6 +737,7 @@ impl Engine {
         &self,
         step: &str,
         refused: bool,
+        status: Option<u16>,
         contains: Option<&str>,
         r: &crate::api::Reply,
     ) -> Result<(), Fail> {
@@ -708,21 +746,15 @@ impl Engine {
             r.status,
             self.scrub(&r.body.chars().take(300).collect::<String>())
         );
-        // No answer of these routes may hold an access key, in either form.
-        if self
-            .ctx
-            .secrets
-            .values()
-            .any(|s| !s.0.is_empty() && r.body.contains(&s.0))
-        {
-            return Err(product(format!("{step} answers without the key"), shown));
-        }
+        self.no_access_key_in(step, &r.body)?;
         if refused {
-            if !matches!(r.status, 400 | 403 | 409) {
-                return Err(product(
-                    format!("{step} is refused (400, 403 or 409)"),
-                    shown,
-                ));
+            let ok = match status {
+                Some(want) => r.status == want,
+                None => matches!(r.status, 400 | 403 | 409),
+            };
+            if !ok {
+                let want = status.map_or("400, 403 or 409".to_string(), |s| s.to_string());
+                return Err(product(format!("{step} is refused ({want})"), shown));
             }
             if let Some(c) = contains.filter(|c| !r.body.contains(*c)) {
                 return Err(product(format!("{step} is refused with `{c}`"), shown));
@@ -765,6 +797,7 @@ impl Engine {
         self.mkt_judge(
             "POST /v1/marketplaces",
             a.refused,
+            a.status,
             a.contains.as_deref(),
             &r,
         )
@@ -792,6 +825,7 @@ impl Engine {
         self.mkt_judge(
             &format!("POST {path}"),
             a.refused,
+            a.status,
             a.contains.as_deref(),
             &r,
         )
@@ -850,7 +884,7 @@ impl Engine {
                 ))
             }
         };
-        self.mkt_judge(&step, w.refused, w.contains.as_deref(), &r)
+        self.mkt_judge(&step, w.refused, None, w.contains.as_deref(), &r)
     }
 
     /// Fields and absent paths must hold on `entry`.
@@ -905,6 +939,7 @@ impl Engine {
 
     fn mkt_get(&self, key: Option<&str>, path: &str) -> Result<Value, Fail> {
         let r = self.api.get_as(key, path).map_err(conn)?;
+        self.no_access_key_in(&format!("GET {path}"), &r.body)?;
         if !r.ok() {
             return Err(product(
                 format!("GET {path} answers"),

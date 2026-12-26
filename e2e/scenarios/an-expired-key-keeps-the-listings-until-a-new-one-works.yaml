@@ -15,8 +15,8 @@ when:
   - marketplace-refresh: { marketplace: marketplace-private, as: admin }
   - expect: { marketplaces: { marketplace: marketplace-private, as: admin, fields: { private: true, accessKeyAddedAt: { present: true }, lastError: "GitHub refused the access key. It may be wrong, expired, or not allowed to read this repo." } } }
   - expect: { listings: { marketplace: marketplace-private, listing: kept-notes, as: admin, fields: { ref: kept-notes-v1.0.0, installed: null } } }
-  - marketplace-install: { marketplace: marketplace-private, listing: kept-notes, as: admin, refused: true, contains: "could not read the marketplace: GitHub refused the access key. It may be wrong, expired, or not allowed to read this repo." }
-  - marketplace-update: { marketplace: marketplace-private, listing: open-notes, as: admin, refused: true, contains: "could not read the marketplace: GitHub refused the access key. It may be wrong, expired, or not allowed to read this repo." }
+  - marketplace-install: { marketplace: marketplace-private, listing: kept-notes, as: admin, refused: true, status: 400, contains: '"message":"could not read the marketplace: GitHub refused the access key. It may be wrong, expired, or not allowed to read this repo."' }
+  - marketplace-update: { marketplace: marketplace-private, listing: open-notes, as: admin, refused: true, status: 400, contains: '"message":"could not read the marketplace: GitHub refused the access key. It may be wrong, expired, or not allowed to read this repo."' }
   - expect: { catalog: { kind: agent, urnPrefix: "urn:vam:agent:access.community.example/community/kept-helper", as: admin, count: 0 } }
   - chat: { text: "e2e-step:hi Hello", agent: "urn:vam:agent:access.community.example/community/open-helper", as: admin }
   - expect: { run: succeeded }
