@@ -19,7 +19,7 @@ when:
   - chat: { text: "e2e-step:publish-app Publish the app", thread: continue }
   - expect: { run: succeeded }
   - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, remember: { field: pages.0.pageId, as: pg }, fields: { pages.0.kind: app, pages.0.title: Counter } }
-  - identity-request: { as: org-admin, credential: key, path: /v1/spaces, status: 200, remember: { field: "spaces.name={{name:agent-that-builds-apps}}.spaceId", as: ws } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/spaces?pageSize=1000", status: 200, remember: { field: "spaces.name={{name:agent-that-builds-apps}}.spaceId", as: ws } }
   - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: p1, body: {"action": "row", "input": {"n": "1"}}, fields: { status: ok, durable: true } }
   - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: p2, body: {"action": "row", "input": {"n": "2"}}, fields: { status: ok, durable: true } }
   - expect: { file: { path: apps/counter/data/rows.txt, equals: "1,2" } }

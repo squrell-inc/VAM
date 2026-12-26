@@ -15,7 +15,7 @@ when:
   - chat: "e2e-step:write Leave a marker in tmp"
   - expect: { run: succeeded }
   - wait-suspended: {}
-  - identity-request: { as: org-admin, credential: key, path: /v1/spaces, status: 200, remember: { field: "spaces.name={{name:agent-with-shell}}.spaceId", as: sp } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/spaces?pageSize=1000", status: 200, remember: { field: "spaces.name={{name:agent-with-shell}}.spaceId", as: sp } }
   - identity-request: { as: org-admin, credential: key, path: "/v1/spaces/{{sp}}", status: 200, remember: { field: threads.0.threadId, as: first_thread } }
   - chat: "e2e-step:other Write a file in another thread"
   - expect: { run: succeeded }
