@@ -62,7 +62,7 @@ Before an event is spooled or exported, `DefaultRedactor` rewrites text matching
 
 ## Cost
 
-Token usage is recorded on each run as `vam.v1.inference.completed` events. At finish, `vamd` builds a cost summary (spend in micro-units, tokens, price catalog version, for example `2026-v3`, `vam-inference/src/catalog.rs:380`) and puts it on the signed outcome attestation. It also appends one FOCUS-shaped line to `focus.jsonl`. That line is a stand-in: it is not a billed FOCUS exporter and writes no Parquet. Budget caps are enforced by the orchestrator, not by telemetry. Proof: `usage_recorded.rs`.
+Token usage is recorded on each run as `vam.v1.inference.completed` events. At finish, `vamd` builds a cost summary (spend in micro-units, tokens, price catalog version, for example `2026-v3`; the prices come from the node's [model records](/runtime/inference/#prices)) and puts it on the signed outcome attestation. It also appends one FOCUS-shaped line to `focus.jsonl`. That line is a stand-in: it is not a billed FOCUS exporter and writes no Parquet. Budget caps, among them the [money limit per run](/runtime/inference/#money-limit-per-run) and a run's own `maxFinancialBudget`, are enforced on the host's model calls, not by telemetry. Proof: `usage_recorded.rs`.
 
 ## Not built
 

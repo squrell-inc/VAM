@@ -1,5 +1,5 @@
 //! Model records HTTP: `GET /v1/models` (`node:read`), `PUT` and `DELETE /v1/node/models/{id}`
-//! (`brokers:admin`, `Idempotency-Key` required).
+//! (`users:admin` or `brokers:admin`, `Idempotency-Key` required).
 
 use std::collections::HashMap;
 
@@ -44,6 +44,7 @@ fn to_record(row: &ModelRow, allowlist: &[String]) -> ModelRecord {
             output_micro: row.price_output_micro,
             cache_read_micro: row.price_cache_read_micro,
             cache_write_micro: row.price_cache_write_micro,
+            cache_write_long_micro: row.price_cache_write_long_micro,
         }),
         enabled: Some(row.enabled),
         allowed: Some(allowed),
@@ -142,9 +143,7 @@ async fn put_model(
     body: String,
 ) -> Result<Response, ApiError> {
     ensure_ready(&state, true)?;
-    state
-        .pdp
-        .authorize(&auth, "PutNodeModel", BROKERS_ADMIN_SCOPE)?;
+    state.pdp.authorize_model_change(&auth, "PutNodeModel")?;
     let _idempotency = require_idempotency_key(&headers).map_err(ApiError::from)?;
     let req: PutNodeModelRequest = parse_json_body("vam.v1.PutNodeModelRequest", &body)?;
     let prices = req.prices.unwrap_or_default();
@@ -160,6 +159,7 @@ async fn put_model(
         price_output_micro: prices.output_micro,
         price_cache_read_micro: prices.cache_read_micro,
         price_cache_write_micro: prices.cache_write_micro,
+        price_cache_write_long_micro: prices.cache_write_long_micro,
         context_window: req.context_window,
         embedding_dimensions: req.embedding_dimensions,
         supports_tools: req.supports_tools,
@@ -182,9 +182,7 @@ async fn delete_model(
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     ensure_ready(&state, true)?;
-    state
-        .pdp
-        .authorize(&auth, "DeleteNodeModel", BROKERS_ADMIN_SCOPE)?;
+    state.pdp.authorize_model_change(&auth, "DeleteNodeModel")?;
     let _idempotency = require_idempotency_key(&headers).map_err(ApiError::from)?;
     match state
         .store

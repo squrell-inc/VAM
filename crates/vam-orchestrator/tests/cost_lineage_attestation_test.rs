@@ -218,10 +218,15 @@ fn test_cas_trajectory_replay_blob_persistence() {
 
 #[test]
 fn test_cost_loop_usage_summary_with_provenance() {
-    let catalog = ModelCatalog::new();
-    let pricing_entry = catalog
+    // The built-in list holds no price, so the test sets one as a model record would.
+    let mut catalog = ModelCatalog::new();
+    let mut pricing_entry = catalog
         .get("claude-3-5-sonnet-latest")
-        .expect("claude-3-5-sonnet-latest should be in catalog");
+        .expect("claude-3-5-sonnet-latest should be in catalog")
+        .clone();
+    pricing_entry.price_prompt_micro = 3_000_000;
+    pricing_entry.price_completion_micro = 15_000_000;
+    catalog.add_entry(pricing_entry.clone());
     let provenance = catalog.price_provenance();
 
     let budget = SessionBudget::new(Some(Cost {
@@ -230,14 +235,12 @@ fn test_cost_loop_usage_summary_with_provenance() {
     }));
 
     // Record usage: 1000 prompt tokens, 500 completion tokens
-    let cost = budget
-        .record_usage(
-            1000,
-            500,
-            pricing_entry.price_prompt_micro,
-            pricing_entry.price_completion_micro,
-        )
-        .expect("budget usage should record");
+    let cost = budget.record_usage(
+        1000,
+        500,
+        pricing_entry.price_prompt_micro,
+        pricing_entry.price_completion_micro,
+    );
 
     // claude-3-5-sonnet-latest pricing: $3.00/M prompt, $15.00/M completion
     // Prompt: 1000 * 3.00 / 1M = 3000 micro-cents ($0.003)

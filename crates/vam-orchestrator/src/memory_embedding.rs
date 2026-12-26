@@ -166,7 +166,8 @@ fn entry_tokens(entry: &prost_types::Value) -> Option<i64> {
 
 /// Record one model call for each entry of `tokens` on `run_id` (MEB-R17): prompt tokens n,
 /// completion tokens 0, cost `n * price.inputMicro / 1_000_000` rounded down, all from
-/// `record` (the record the approved label names, from [`priced_record`]). With no record the
+/// `record` (the record the approved label names, from [`priced_record`]). With no record, or a
+/// record with no input and no output price, the
 /// entry is recorded unpriced: model id empty, cost 0, the label's id as the model. Nothing is
 /// recorded for a call with no run (MR §9 answer 3). A failed write is logged by name only.
 pub fn record_usage(
@@ -187,13 +188,17 @@ pub fn record_usage(
         let usage = match record {
             Some(record) => ModelUsage {
                 run_id,
-                model_id: &record.id,
+                model_id: if unpriced(record) { "" } else { &record.id },
                 model: &record.model_name,
                 provider: &record.provider,
                 endpoint_host: &host,
                 prompt_tokens: n,
                 completion_tokens: 0,
-                cost_micro: cost_micro(n, record.price_input_micro),
+                cost_micro: if unpriced(record) {
+                    0
+                } else {
+                    cost_micro(n, record.price_input_micro)
+                },
                 cache_read_tokens: 0,
                 cache_write_tokens: 0,
                 role: crate::run_facts::ROLE_EMBEDDING,
@@ -220,6 +225,11 @@ pub fn record_usage(
             tracing::warn!(run_id, %error, "could not record embedding usage");
         }
     }
+}
+
+/// No input and no output price (the same rule as for a model call).
+fn unpriced(record: &ModelRow) -> bool {
+    record.price_input_micro == 0 && record.price_output_micro == 0
 }
 
 /// `n * price_input_micro / 1_000_000`, rounded down, never negative, never overflowing.
@@ -320,6 +330,7 @@ mod tests {
             price_output_micro: 0,
             price_cache_read_micro: 0,
             price_cache_write_micro: 0,
+            price_cache_write_long_micro: 0,
             context_window: 0,
             embedding_dimensions: 1536,
             supports_tools: false,
@@ -521,6 +532,32 @@ mod tests {
                 "api.openai.com".to_string()
             )]
         );
+    }
+
+    #[test]
+    fn an_embedding_record_without_a_price_is_unpriced() {
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        let mut unpriced = record("emb", "openai", true, 0);
+        unpriced.price_cache_write_micro = 9;
+        put(&store, unpriced);
+        let mut out = Some(output_with(vec![entry(num(1500.0))]));
+        absorb_usage(&store, &manifest(Some("emb")), "run-1", &mut out);
+        assert_eq!(
+            rows(&store, "run-1"),
+            vec![(
+                "emb-model".to_string(),
+                1,
+                1500,
+                0,
+                String::new(),
+                "api.openai.com".to_string()
+            )]
+        );
+        let today = crate::model_usage::utc_today();
+        let report = store
+            .model_usage(today, today, crate::model_usage::UsageBy::Model)
+            .unwrap();
+        assert_eq!(report.unpriced_calls, 1);
     }
 
     #[test]

@@ -9,7 +9,7 @@ use axum::response::{IntoResponse, Response};
 use vam_security::{CedarPolicyEngine, PolicyDecisionPoint, PolicyMode};
 
 use crate::error::OrchestratorError;
-use crate::keys::AuthenticatedKey;
+use crate::keys::{AuthenticatedKey, BROKERS_ADMIN_SCOPE, USERS_ADMIN_SCOPE};
 use crate::workflow::SqliteWorkflowStore;
 
 pub const CONTROL_PLANE_POLICY: &str = r#"
@@ -102,6 +102,18 @@ impl ControlPlanePdp {
                 required_scope
             )))
         }
+    }
+
+    /// Changing the node's models, their prices and the money limit per run is open to an
+    /// organization admin as well as the operator (MS-R50). Any other node setting stays with
+    /// `brokers:admin`.
+    pub fn authorize_model_change(
+        &self,
+        auth: &AuthContext,
+        action: &str,
+    ) -> Result<(), OrchestratorError> {
+        self.authorize(auth, action, BROKERS_ADMIN_SCOPE)
+            .or_else(|_| self.authorize(auth, action, USERS_ADMIN_SCOPE))
     }
 }
 

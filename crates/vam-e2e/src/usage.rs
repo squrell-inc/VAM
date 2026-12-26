@@ -6,6 +6,7 @@
 //! a tool result starting `invalid arguments for ` is an invalid call, a user message starting
 //! `Loop detected:` is a loop warning, a run error starting `loop_detected:` is a loop stop.
 
+use crate::bench::{CallTokens, Prices};
 use serde_json::{json, Value};
 use vam_inference::{ModelCatalog, ModelCatalogEntry};
 use vam_spec::call_check::{INVALID_ARGS_PREFIX, LOOP_OBSERVATION_PREFIX, LOOP_STOP_PREFIX};
@@ -72,7 +73,7 @@ pub struct Usage {
     pub completion_tokens: i64,
     pub cached_tokens: i64,
     pub cache_creation_tokens: i64,
-    /// Micro-USD. `None` when the model has no price and no event carried a spend.
+    /// Micro-USD at `bench/prices.json`. `None` for the mock, or when a call has no known cost.
     pub spend_micro: Option<i64>,
     /// Per run: the receipt's iteration count when it has one, else that run's inference calls.
     pub turns: u64,
@@ -277,9 +278,9 @@ fn opt_int(v: &Value) -> Option<i64> {
         .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
 }
 
-/// The catalog entry that prices and routes a bench model: the direct entry, or, for a gateway
-/// id (`anthropic/claude-haiku-5.5`), the gateway entry at the maker's list price. The gateway
-/// is transport only; it is never the price source.
+/// The catalog entry that routes a bench model: the direct entry, or, for a gateway id
+/// (`anthropic/claude-haiku-5.5`), the gateway entry. Its prices are never used here: a bench cost
+/// comes from `bench/prices.json` only (MS-R4).
 pub fn bench_entry(catalog: &ModelCatalog, model: &str) -> Option<ModelCatalogEntry> {
     catalog.list_price_entry(model)
 }
@@ -292,23 +293,6 @@ pub fn provider_of(catalog: &ModelCatalog, model: &str) -> String {
     bench_entry(catalog, model)
         .map(|e| e.provider)
         .unwrap_or_else(|| "unknown".into())
-}
-
-/// Where the model's price comes from, `None` for the mock or an unpriced model.
-pub fn price_source(catalog: &ModelCatalog, model: &str) -> Option<String> {
-    catalog.list_price_source(model)
-}
-
-/// The micro-USD price of `prompt` / `completion` tokens for a catalog model, `None` when the
-/// model is unknown or free (the mock). Cache tokens are charged at the input price, as the
-/// catalog's own estimate does.
-pub fn estimate_micro(
-    catalog: &ModelCatalog,
-    model: &str,
-    prompt: i64,
-    completion: i64,
-) -> Option<i64> {
-    catalog.estimate_list_micro(model, prompt, completion)
 }
 
 /// The host of a catalog model's endpoint (`api.anthropic.com`); `mock` for the mock model;
@@ -393,13 +377,16 @@ pub fn is_loop_stop(error: &str) -> bool {
 }
 
 /// Measures the runs of one scenario (or trial). `wall_ms` is the scenario's wall time.
-pub fn measure(runs: &[RunInput], wall_ms: u128, catalog: &ModelCatalog) -> Measure {
+///
+/// The cost is worked out here and nowhere else (MS-R4): each call's tokens at its own model's
+/// price in `bench/prices.json`. What vamd or the gateway charged is never the cost.
+pub fn measure(runs: &[RunInput], wall_ms: u128) -> Measure {
+    let prices = Prices::shipped();
     let mut m = Measure::default();
     m.usage.wall_ms = wall_ms;
-    let mut spend: Option<i64> = Some(0);
+    // In millionths of a micro-USD, so the calls are added up first and divided once.
+    let mut cost: Option<i128> = Some(0);
     let mut gateway_cost: Option<i64> = Some(0);
-    let mut est: i64 = 0;
-    let mut any_price = false;
     let mut turns = 0u64;
     // A thread several runs share is counted once, from the last run that read it.
     let last_of_thread = |i: usize| {
@@ -439,17 +426,20 @@ pub fn measure(runs: &[RunInput], wall_ms: u128, catalog: &ModelCatalog) -> Meas
                 }
                 None => gateway_cost = None,
             }
-            match opt_int(&p["spendMicro"]) {
-                Some(s) => {
-                    if let Some(t) = spend.as_mut() {
-                        *t += s;
-                    }
-                }
-                None => spend = None,
-            }
-            if let Some(e) = estimate_micro(catalog, &model, pt, ct) {
-                est += e;
-                any_price = true;
+            // A mock call beside real ones is free. A real call with no tokens reported or no
+            // price makes the whole cost unknown, never a smaller number.
+            if model != MOCK_MODEL {
+                let call = CallTokens {
+                    prompt: pt,
+                    cached: int(&p["cachedTokens"]),
+                    written: int(&p["cacheCreationTokens"]),
+                    output: ct,
+                    cache_unknown: p["cachedTokensUnknown"].as_bool() == Some(true),
+                };
+                cost = match (cost, prices.get(&model)) {
+                    (Some(sum), Some(price)) if pt > 0 => Some(sum + price.cost(&call)),
+                    _ => None,
+                };
             }
         }
         if let Some(r) = run.receipt {
@@ -505,12 +495,10 @@ pub fn measure(runs: &[RunInput], wall_ms: u128, catalog: &ModelCatalog) -> Meas
     }
     m.usage.turns = turns;
     m.usage.estimated = !m.models.is_empty() && m.models.iter().all(|x| x == MOCK_MODEL);
-    // Host-recorded spend wins; the catalog price fills in when an event had none.
-    m.usage.spend_micro = match (m.usage.calls, spend) {
-        (0, _) => None,
-        (_, Some(s)) if s > 0 => Some(s),
-        _ if any_price => Some(est),
-        _ => None,
+    m.usage.spend_micro = if m.usage.calls == 0 || m.usage.estimated {
+        None
+    } else {
+        cost.map(|c| (c / 1_000_000) as i64)
     };
     m.usage.cost_missing = m.usage.calls > 0 && m.usage.spend_micro.is_none();
     m.usage.gateway_cost_micro = if m.usage.calls > 0 {
@@ -589,7 +577,6 @@ mod tests {
 
     #[test]
     fn prompt_per_call_means_and_split() {
-        let cat = ModelCatalog::new();
         let mut a = inf("m", 1000, 10, None, 0);
         a["payload"]["data"]["adapterNotes"] =
             json!(["thinking_dropped:1", "prompt_bytes:100,300,600"]);
@@ -604,7 +591,6 @@ mod tests {
                 ..Default::default()
             }],
             10,
-            &cat,
         );
         assert_eq!(m.prompt.calls, 2);
         let pc = m.prompt.per_call();
@@ -620,32 +606,104 @@ mod tests {
         assert_eq!(PromptSize::parse(&json!(["prompt_bytes:1,x,3"])), None);
     }
 
+    fn cost(events: &[Value]) -> Usage {
+        let run = RunInput {
+            events,
+            ..Default::default()
+        };
+        measure(&[run], 10).usage
+    }
+
+    /// `ev` with one more payload field.
+    fn with(mut ev: Value, key: &str, v: Value) -> Value {
+        ev["payload"]["data"][key] = v;
+        ev
+    }
+
     #[test]
-    fn spend_from_events_wins_and_the_catalog_fills_the_gap() {
-        let cat = ModelCatalog::new();
-        let ev = [inf("claude-haiku-5-5", 1000, 200, Some(5), 100)];
-        let m = measure(
-            &[RunInput {
-                events: &ev,
-                ..Default::default()
-            }],
-            10,
-            &cat,
+    fn each_call_is_priced_by_its_own_model() {
+        // Sonnet 1000 x 2 + 100 x 10 = 3000; Haiku, by its direct name, 1000 x 0.1 + 200 x 0.5 = 200.
+        let ev = [
+            inf("anthropic/claude-sonnet-5.5", 1000, 100, None, 0),
+            inf("claude-haiku-5-5", 1000, 200, None, 0),
+        ];
+        assert_eq!(cost(&ev).spend_micro, Some(3200));
+        // The calls are added up first and divided once: two of 0.5 micro-USD are 1, not 0.
+        let half = inf("claude-haiku-5-5", 5, 0, None, 0);
+        assert_eq!(cost(std::slice::from_ref(&half)).spend_micro, Some(0));
+        assert_eq!(cost(&[half.clone(), half]).spend_micro, Some(1));
+    }
+
+    #[test]
+    fn written_tokens_are_priced() {
+        let id = "anthropic/claude-haiku-5.5";
+        let call = |cached: i64, written: i64| {
+            let e = inf(id, 100_000, 0, None, cached);
+            cost(&[with(e, "cacheCreationTokens", json!(written))]).spend_micro
+        };
+        // 30K uncached x 0.1 + 50K cached x 0.01 + 20K written x 0.125.
+        assert_eq!(call(50_000, 20_000), Some(3000 + 500 + 2500));
+        // Cached is capped at the prompt, written at the rest of it.
+        assert_eq!(call(80_000, 90_000), Some(800 + 2500));
+        assert_eq!(call(200_000, 90_000), Some(1000));
+    }
+
+    #[test]
+    fn event_spend_is_ignored() {
+        for spend in [Some(5), Some(0), Some(9_999_999), None] {
+            let u = cost(&[inf("claude-haiku-5-5", 1000, 200, spend, 100)]);
+            // 900 x 0.1 + 100 x 0.01 + 200 x 0.5.
+            assert_eq!(u.spend_micro, Some(191), "{spend:?}");
+            assert!(!u.cost_missing && !u.estimated);
+            assert_eq!(u.cached_tokens, 100);
+        }
+    }
+
+    #[test]
+    fn unreported_cache_pays_full_input() {
+        let e = inf("zai/glm-5.3", 1_000_000, 0, None, 400_000);
+        let e = with(e, "cacheCreationTokens", json!(100_000));
+        assert_eq!(
+            cost(std::slice::from_ref(&e)).spend_micro,
+            Some(840_000 + 104_000)
         );
-        assert_eq!(m.usage.spend_micro, Some(5));
-        assert_eq!((m.usage.cached_tokens, m.tokens()), (100, 1200));
-        assert!(!m.usage.cost_missing && !m.usage.estimated);
-        // No spend on the event: 1000 * 0.1 + 200 * 0.5 = 200 micro-USD.
-        let ev = [inf("claude-haiku-5-5", 1000, 200, None, 0)];
-        let m = measure(
-            &[RunInput {
-                events: &ev,
-                ..Default::default()
-            }],
-            10,
-            &cat,
-        );
-        assert_eq!(m.usage.spend_micro, Some(200));
+        let e = with(e, "cachedTokensUnknown", json!(true));
+        assert_eq!(cost(&[e]).spend_micro, Some(1_400_000));
+    }
+
+    #[test]
+    fn a_call_without_tokens_has_no_cost() {
+        let good = inf("claude-haiku-5-5", 1000, 200, Some(200), 0);
+        let blank = inf("claude-haiku-5-5", 0, 0, Some(0), 0);
+        for ev in [vec![blank.clone()], vec![good.clone(), blank], vec![]] {
+            let u = cost(&ev);
+            assert_eq!(u.spend_micro, None);
+            // No call at all is a known cost of nothing, not a missing one.
+            assert_eq!(u.cost_missing, !ev.is_empty());
+        }
+    }
+
+    #[test]
+    fn an_unlisted_model_has_no_cost() {
+        let good = inf("claude-haiku-5-5", 1000, 200, None, 0);
+        for id in ["qwen/qwen3-max", "claude-3-5-sonnet-latest", ""] {
+            let u = cost(&[good.clone(), inf(id, 1000, 200, Some(500), 0)]);
+            assert_eq!(u.spend_micro, None, "{id}");
+            assert!(u.cost_missing && !u.estimated, "{id}");
+        }
+    }
+
+    #[test]
+    fn a_mock_call_beside_real_ones_adds_nothing() {
+        let real = inf("claude-haiku-5-5", 1000, 200, None, 0);
+        for mock in [
+            inf(MOCK_MODEL, 500, 50, None, 0),
+            inf(MOCK_MODEL, 0, 0, None, 0),
+        ] {
+            let u = cost(&[mock, real.clone()]);
+            assert_eq!(u.spend_micro, Some(200));
+            assert!(!u.cost_missing && !u.estimated);
+        }
     }
 
     fn gw(model: &str, p: i64, c: i64, spend: Option<i64>, gateway: Option<i64>) -> Value {
@@ -657,11 +715,10 @@ mod tests {
     }
 
     #[test]
-    fn a_gateway_model_is_priced_at_the_makers_list_price_never_zero() {
-        let cat = ModelCatalog::new();
+    fn a_gateway_charge_is_never_the_cost() {
         let id = "anthropic/claude-haiku-5.5";
-        // The event carries spend 0 (an unpriced gateway) and a lower gateway charge: the list
-        // price still wins, 1000 * 0.1 + 200 * 0.5 = 200.
+        // The event carries spend 0 (an unpriced gateway) and a lower gateway charge: neither is
+        // the cost, which is 1000 * 0.1 + 200 * 0.5 = 200.
         let ev = [gw(id, 1000, 200, Some(0), Some(30))];
         let m = measure(
             &[RunInput {
@@ -669,7 +726,6 @@ mod tests {
                 ..Default::default()
             }],
             10,
-            &cat,
         );
         assert_eq!(m.usage.spend_micro, Some(200));
         assert_eq!(m.usage.gateway_cost_micro, Some(30));
@@ -682,11 +738,10 @@ mod tests {
                 ..Default::default()
             }],
             10,
-            &cat,
         );
         assert_eq!(m.usage.spend_micro, Some(200));
         assert_eq!(m.usage.gateway_cost_micro, None);
-        // An id no maker entry covers has no cost, flagged, never a silent 0.
+        // An id the file does not list has no cost, flagged, never a silent 0.
         let ev = [gw("qwen/qwen3-max", 1000, 200, Some(0), None)];
         let m = measure(
             &[RunInput {
@@ -694,7 +749,6 @@ mod tests {
                 ..Default::default()
             }],
             10,
-            &cat,
         );
         assert!(m.usage.cost_missing);
     }
@@ -706,16 +760,10 @@ mod tests {
         assert_eq!(endpoint_host(&cat, id), "ai-gateway.vercel.sh");
         assert_eq!(provider_of(&cat, id), "vercel");
         assert_eq!(provider_of(&cat, "claude-sonnet-5-5"), "anthropic");
-        assert_eq!(
-            price_source(&cat, id).as_deref(),
-            Some(format!("anthropic list price, catalog {}", cat.catalog_version()).as_str())
-        );
-        assert_eq!(price_source(&cat, MOCK_MODEL), None);
     }
 
     #[test]
     fn the_mock_has_tokens_only_and_is_marked_estimated() {
-        let cat = ModelCatalog::new();
         let ev = [
             inf("mock-model", 10, 5, None, 0),
             inf("mock-model", 20, 5, None, 0),
@@ -726,7 +774,6 @@ mod tests {
                 ..Default::default()
             }],
             3,
-            &cat,
         );
         assert_eq!((m.usage.calls, m.tokens(), m.usage.turns), (2, 40, 2));
         assert!(m.usage.estimated && m.usage.cost_missing);
@@ -737,8 +784,7 @@ mod tests {
     }
 
     #[test]
-    fn a_model_the_catalog_lacks_has_no_cost() {
-        let cat = ModelCatalog::new();
+    fn an_unknown_model_is_not_the_mock() {
         let ev = [inf("no-such-model", 10, 5, None, 0)];
         let m = measure(
             &[RunInput {
@@ -746,14 +792,12 @@ mod tests {
                 ..Default::default()
             }],
             3,
-            &cat,
         );
         assert!(m.usage.cost_missing && !m.usage.estimated);
     }
 
     #[test]
     fn harness_and_turns_come_from_the_receipt() {
-        let cat = ModelCatalog::new();
         let r = json!({"receipt": {"harness": {"profile": "base", "version": "1", "digest": "d",
             "overrides": {"loop": {"detect": true}}}, "metering": {"turns": 4}}});
         let m = measure(
@@ -762,13 +806,12 @@ mod tests {
                 ..Default::default()
             }],
             1,
-            &cat,
         );
         let h = m.harness.unwrap();
         assert_eq!(h["profile"], "base");
         assert_eq!(h["overrides"]["loop"]["detect"], true);
         assert_eq!(m.usage.turns, 4);
-        let none = measure(&[RunInput::default()], 1, &cat);
+        let none = measure(&[RunInput::default()], 1);
         assert!(none.harness.is_none() && none.summary_fields()["harness"].is_null());
     }
 
@@ -796,7 +839,6 @@ mod tests {
         ]);
         // Two invalid calls were followed by a good result (repairs); the last was not.
         assert_eq!(count_thread(&t), (3, 2, 1));
-        let cat = ModelCatalog::new();
         let m = measure(
             &[RunInput {
                 thread: Some(&t),
@@ -804,7 +846,6 @@ mod tests {
                 ..Default::default()
             }],
             1,
-            &cat,
         );
         assert_eq!(
             (m.invalid, m.repairs, m.loop_warnings, m.loop_stops),
@@ -815,7 +856,6 @@ mod tests {
 
     #[test]
     fn resamples_count_as_invalid_calls_and_are_reported_separately() {
-        let cat = ModelCatalog::new();
         let mut resampled = inf("mock-model", 10, 5, None, 0);
         resampled["payload"]["data"]["resamples"] = json!("1");
         let events = vec![inf("mock-model", 10, 5, None, 0), resampled];
@@ -825,12 +865,11 @@ mod tests {
                 ..Default::default()
             }],
             1,
-            &cat,
         );
         assert_eq!((m.invalid, m.resamples, m.repairs), (1, 1, 0));
         let fields = m.summary_fields();
         assert_eq!(fields["toolCalls"]["resamples"], 1);
-        let none = measure(&[RunInput::default()], 1, &cat);
+        let none = measure(&[RunInput::default()], 1);
         assert_eq!((none.invalid, none.resamples), (0, 0));
     }
 
@@ -881,13 +920,12 @@ mod tests {
             )
         };
         let (t1, t2, t3) = (bad(1), bad(2), bad(3));
-        let cat = ModelCatalog::new();
         let shared = [
             run_with(&t1, "w/t"),
             run_with(&t2, "w/t"),
             run_with(&t3, "w/t"),
         ];
-        assert_eq!(measure(&shared, 1, &cat).invalid, 3);
+        assert_eq!(measure(&shared, 1).invalid, 3);
         // Three separate threads with one call each also total three.
         let one = bad(1);
         let apart = [
@@ -895,41 +933,39 @@ mod tests {
             run_with(&one, "w/b"),
             run_with(&one, "w/c"),
         ];
-        assert_eq!(measure(&apart, 1, &cat).invalid, 3);
+        assert_eq!(measure(&apart, 1).invalid, 3);
         // No key means no sharing.
         let unkeyed = [run_with(&one, ""), run_with(&one, "")];
-        assert_eq!(measure(&unkeyed, 1, &cat).invalid, 2);
+        assert_eq!(measure(&unkeyed, 1).invalid, 2);
     }
 
     #[test]
     fn a_loop_stop_comes_from_the_run_completed_payload_when_status_has_no_error() {
         let ev = [json!({"eventType": "vam.v1.run.completed",
             "payload": "{\"error\":\"loop_detected: identical_calls: read_file called 5 times\"}"})];
-        let cat = ModelCatalog::new();
         let run = RunInput {
             events: &ev,
             error: "null",
             ..Default::default()
         };
-        assert_eq!(measure(&[run], 1, &cat).loop_stops, 1);
+        assert_eq!(measure(&[run], 1).loop_stops, 1);
         let ok = [json!({"eventType": "vam.v1.run.completed", "payload": {"error": ""}})];
         let run = RunInput {
             events: &ok,
             ..Default::default()
         };
-        assert_eq!(measure(&[run], 1, &cat).loop_stops, 0);
+        assert_eq!(measure(&[run], 1).loop_stops, 0);
         let other =
             [json!({"eventType": "vam.v1.run.completed", "payload": {"error": "timed out"}})];
         let run = RunInput {
             events: &other,
             ..Default::default()
         };
-        assert_eq!(measure(&[run], 1, &cat).loop_stops, 0);
+        assert_eq!(measure(&[run], 1).loop_stops, 0);
     }
 
     #[test]
     fn turns_are_per_run_receipt_iterations_with_the_call_count_as_the_fallback() {
-        let cat = ModelCatalog::new();
         let receipt = json!({"receipt": {"metering": {"turns": 4}}});
         let with = [inf("mock-model", 1, 1, None, 0)];
         let without = [
@@ -948,7 +984,7 @@ mod tests {
                 ..Default::default()
             },
         ];
-        let m = measure(&runs, 1, &cat);
+        let m = measure(&runs, 1);
         assert_eq!((m.usage.calls, m.usage.turns), (4, 7));
         assert!(m.usage.turns_partial);
         assert_eq!(m.summary_fields()["usage"]["turnsPartial"], true);
@@ -965,7 +1001,7 @@ mod tests {
                 ..Default::default()
             },
         ];
-        let m = measure(&both, 1, &cat);
+        let m = measure(&both, 1);
         assert_eq!(m.usage.turns, 8);
         assert!(!m.usage.turns_partial);
     }

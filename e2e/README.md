@@ -55,11 +55,19 @@ process-mode node serves the mock model only (decision S5), and a run on one is 
 provider key never goes through the runner: it lives in the vault of a **bench node** you start on
 a persistent state dir, and the runner only asks that node whether it can serve the model.
 
-Gates, in order (each refuses with exit 2 before anything is spent): the model is in the catalog;
+Gates, in order (each refuses with exit 2 before anything is spent): the model has a price in
+[`bench/prices.json`](../bench/prices.json); the model is in the catalog (its prices there are not used);
 `--real` is given; `--firecracker` is given; the node reports `guestMode: vm` (`GET /v1/node`);
 the node's org secret store holds the catalog's `secret_ref` for the model, `anthropic/api-key`
 for the Claude models (`GET /v1/secrets?scope=org`, metadata only: the runner never reads a
 value). A missing credential prints the `vam secrets set` command that adds it.
+
+**Prices.** Every bench cost (scenario, slice, live check, `--recorded`, and the cap) comes from
+`bench/prices.json`, never from the model catalog, vamd's receipt or the gateway's charge. Each call pays its own
+model's price for uncached, cached, written and output tokens. A new model needs an entry there first: gateway id,
+USD per million tokens (`input`, `cachedInput`, `output`, and `cacheWrite` when the maker charges for cache writes),
+the `source` link and the date it was read (`readOn`). Known gaps: Haiku 5.5's higher price above 100K prompt tokens and Anthropic's 1-hour cache
+write price are not counted. A call that reports no tokens makes the whole cost missing, never 0.
 
 `--state-dir DIR` (on `run` and `node`) keeps the node's state, including its vault, in `DIR`.
 `VAMD_SECRETS_MASTER_KEY` **must** come from your environment (64 hex characters, e.g.
@@ -129,7 +137,7 @@ name.
    Anthropic direct: drop `--provider vercel` and use `--model claude-haiku-5-5`.
    Check `/tmp/lima/bench-smoke/bench-results.json`: four trials, `mock: false`, `endpoint`
    `ai-gateway.vercel.sh` and `provider: vercel` (direct: `api.anthropic.com`), a cost on every
-   row at the maker's list price (`priceSource`; `gatewayCostPerSuccess` is internal and null while
+   row at the maker's list price (`priceSource`: `list price, bench/prices.json, read <date>`; `gatewayCostPerSuccess` is internal and null while
    the gateway's own charge is not captured), no key anywhere
    (`grep -rE 'sk-|vck_' /tmp/lima/bench-smoke` finds nothing). A trial that fails its checks is a
    measurement, not an error. A "results:" write error for `bench/results` is expected (the
@@ -180,8 +188,8 @@ overlap (`concurrency: bench`, no cancel).
   message with one, read from the thread, calls vamd refused included), as BFCL scores it, and ends there: the
   bridge holds the tool's answer until the runner has stopped the run (`ended: "firstStep"`). A case that never
   got a model reply, or whose key was refused (401, 403), is an infra fault. A question to the user before the last turn is stopped and the
-  case goes on with its next turn (`questionsAsked` counts them). The four Token Pass models have no price in the model
-  catalog: their cost and the cap use `bench/prices.json`, and a real model priced in neither is refused.
+  case goes on with its next turn (`questionsAsked` counts them). Costs and the cap use
+  `bench/prices.json`, and a real model without an entry there is refused.
 - **Slice inputs and cards (BB3).** `cases` (default `all`; or 1-200, the first N slice cases; only with `slices`)
   passes `--cases`: the probe is `cases=3`, Beast `cases=100`. Before the case lines each slice job prints one
   `BENCH-META {...}` line (commit, ref, run, job link, model, profile, cap, cases, mock, slice versions, times).
@@ -229,7 +237,7 @@ sent and the node uses `base`, as before. A name the node does not know (`base`,
 refused with exit 2 before any trial. `open-strong` and `open-small` have pending evidence, so they run only when named.
 
 `--max-usd <amount>` (with `--bench`) caps the run's spend, summed after each trial from the same cost the rows
-publish (the maker's list price). When the sum passes the cap the runner starts no further trial (a running trial is
+publish (the maker's list price, `bench/prices.json`). When the sum passes the cap the runner starts no further trial (a running trial is
 not killed), writes `bench-results.json` with `stoppedAt: "max-usd"`, `maxUsd` and `spendMicro`, and exits 3. A trial
 whose cost is unknown stops the run too (`stoppedAt: "cost-missing"`). A stopped result is never copied to `bench/results`.
 Under `--mock` the cap counts 1 micro-USD per token, so it can be tried for free.
@@ -305,8 +313,8 @@ changes because of it. It spends money (about 1 USD), so it runs only on the own
 - **Results.** `pass` (every `then` step and every evidence item), `fail`, `error` (no model call
   completed: the endpoint is down), `not_run` (after a stop) and `skipped` (the `advisor` entry
   without `--advisor-model`).
-- **The cap.** `--max-usd` (default 1) is checked between entries only, from each run's own receipt
-  and events (the bench cost rule; no operator key, no `GET /v1/node/model-usage`). A running entry
+- **The cap.** `--max-usd` (default 1) is checked between entries only, from each run's
+  events at `bench/prices.json` (the bench cost rule; no operator key, no `GET /v1/node/model-usage`). A running entry
   is never killed, so a run can pass the cap by at most one entry, which its 200,000-token run
   ceiling bounds. An entry with calls and no known cost stops the run too. A stop exits 3.
 - **Output** (`--out`): `live-results.json`, `live-report.md` (Ready, Experimental and Not run lists
@@ -602,6 +610,7 @@ without a `username` a refused create is class `harness`. `world/org-member-emai
 - A scenario whose mock script calls `page_publish` gets the pages its identities own deleted at teardown (the bootstrap key's and each `org` piece's: `GET /v1/pages`, then `DELETE /v1/pages/{id}` for each), also when it ends red before its own steps could. The node and the bootstrap key (`org-admin`) are shared by every scenario of a run, and `GET /v1/pages?kind=app` lists the owner's own, so a page left by one scenario would show in the next one's list. Best effort: a refused delete is skipped.
 - An app session a call started outlives the scenario (it ends after `VAMD_APP_IDLE_SECS` idle). vamd commits and ends every live app session when it stops on SIGTERM, which `vam-e2e` sends at the end of a run (and waits up to 30 s for), so `check-leftovers.sh` finds no `vm-sess-app-*` state or socket.
 - A scenario that writes `/v1/node/sharing` gets org sharing switched back on (`{ orgSharing: true }`, bootstrap key) at teardown, before the marketplace reset. A 404 or 405 (route missing) is ignored.
+- A scenario that writes `/v1/node/allowed-models` or uses `set-node` gets the runner's model list back before the next scenario. If an `identity-request` that the node accepted sent `runCostLimitMicro`, the money limit per run goes back to 5000000 in the same request.
 - A scenario that writes the node default assistant (`identity-request` to `/v1/node/primary-agent`, or `cli` `node pa`) gets it cleared at teardown with the bootstrap key (an empty `agentUrn`), before the marketplace reset, so a default naming an installed agent does not outlive it. A 404 or 405 (route missing) is ignored.
 
 ## Receipt expectations and offline verify

@@ -38,9 +38,11 @@ d anthropic/claude-opus-5.5 100 5.00    # Beast (Squrell Beast)
 
    The four Token Pass models (`deepseek/deepseek-v4.1-flash-1214`, `zai/glm-5.3-flash`, `zai/glm-5.3`,
    `moonshotai/kimi-k3.1-pro`) run only with `-f "inputs[key]=token-pass"`, and only they do. The default,
-   `key=credits`, is the paid key. A run never swaps one key for the other. Their spend and cap use the
-   list prices in [`bench/prices.json`](../prices.json), and the card labels it "list price, covered by
-   Token Pass".
+   `key=credits`, is the paid key. A run never swaps one key for the other. The card labels their
+   spend "list price, covered by Token Pass".
+
+   Every model's spend and cap use the list prices in [`bench/prices.json`](../prices.json). A model
+   without an entry there is refused, so add its entry first (prices, source link, date read).
 
 3. Fetch each job's log (artifacts are not readable from threads):
    `gh api repos/squrell-inc/VAM/actions/runs/<run>/jobs --jq '.jobs[] | "\(.id) \(.name)"'`, then

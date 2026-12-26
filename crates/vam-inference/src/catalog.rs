@@ -1,6 +1,7 @@
 use crate::cache::{default_cache_mode, CacheMode, CacheRetention};
 use crate::error::VamInferenceError;
 use std::collections::HashMap;
+use std::sync::OnceLock;
 use vam_spec::v1::{ModelPreference, ModelRequirements};
 
 /// The Vercel AI Gateway (OpenAI-compatible) endpoint and its credential binding.
@@ -39,6 +40,7 @@ pub struct ModelCatalogEntry {
     pub model_name: String,
     pub endpoint: String,
     pub secret_ref: String,
+    /// The five prices come from the model records; the built-in list holds none.
     pub price_prompt_micro: i64, // USD per million tokens in micro-amount (e.g. $3.00 = 3_000_000)
     pub price_completion_micro: i64, // USD per million tokens in micro-amount (e.g. $15.00 = 15_000_000)
     pub context_window: i32,
@@ -74,11 +76,19 @@ pub struct ModelCatalogEntry {
 pub const CLAUDE_5_5_MAX_OUTPUT_TOKENS: u32 = 64_000;
 
 impl ModelCatalogEntry {
+    /// A record with no input and no output price prices nothing, cache prices or not.
+    pub fn is_unpriced(&self) -> bool {
+        self.price_prompt_micro == 0 && self.price_completion_micro == 0
+    }
+
     /// Estimated cost in micro-USD of one inference:
     /// `(prompt - cached - written) x input + cached x read + written x write plus
     /// completion x output`, summed first and divided once. Unknown cache
     /// usage is charged at the full input price (open question 17).
     pub fn cost_micro(&self, usage: &vam_spec::v1::TokenUsage) -> i64 {
+        if self.is_unpriced() {
+            return 0;
+        }
         let prompt = usage.prompt_tokens.max(0) as i64;
         let (cached, written) = if usage.cached_tokens_unknown {
             (0, 0)
@@ -165,27 +175,20 @@ impl ModelCatalog {
                 model_name: "claude-3-5-sonnet-latest".to_string(),
                 endpoint: "https://api.anthropic.com/v1/messages".to_string(),
                 secret_ref: "anthropic/api-key".to_string(),
-                price_prompt_micro: 3_000_000,
-                price_completion_micro: 15_000_000,
                 context_window: 200_000,
                 supports_tools: true,
                 supports_structured_output: true,
-                price_cache_read_micro: 300000,
-                price_cache_write_micro: 3750000,
-                price_cache_write_long_micro: 6000000,
                 cache_mode: CacheMode::ExplicitBreakpoints,
                 cache_retention: CacheRetention::Long,
                 adapter: None,
                 profile: None,
                 max_output_tokens: 0,
                 input_image: true,
+                ..Default::default()
             },
         );
 
-        // Claude 5.5 family. Prices are USD per million tokens for prompts up to
-        // 100K tokens. The catalog has no cache price fields: cache reads ($0.20 for
-        // Sonnet 5.5) and writes (1.25x input) are billed by the provider, and the
-        // estimate here charges every prompt token at the input price.
+        // Claude 5.5 family.
         entries.insert(
             "claude-sonnet-5-5".to_string(),
             ModelCatalogEntry {
@@ -193,24 +196,19 @@ impl ModelCatalog {
                 model_name: "claude-sonnet-5-5".to_string(),
                 endpoint: "https://api.anthropic.com/v1/messages".to_string(),
                 secret_ref: "anthropic/api-key".to_string(),
-                price_prompt_micro: 2_000_000,
-                price_completion_micro: 10_000_000,
                 context_window: 200_000,
                 supports_tools: true,
                 supports_structured_output: true,
-                price_cache_read_micro: 200000,
-                price_cache_write_micro: 2500000,
-                price_cache_write_long_micro: 4000000,
                 cache_mode: CacheMode::ExplicitBreakpoints,
                 cache_retention: CacheRetention::Long,
                 adapter: None,
                 profile: None,
                 max_output_tokens: CLAUDE_5_5_MAX_OUTPUT_TOKENS,
                 input_image: true,
+                ..Default::default()
             },
         );
-        // Opus 5.5 (Squrell Beast): $4 input, $20 output, cache reads $0.20,
-        // writes $5 (5 min) and $8 (1 h), per million tokens.
+        // Opus 5.5 (Squrell Beast).
         entries.insert(
             "claude-opus-5-5".to_string(),
             ModelCatalogEntry {
@@ -218,20 +216,16 @@ impl ModelCatalog {
                 model_name: "claude-opus-5-5".to_string(),
                 endpoint: "https://api.anthropic.com/v1/messages".to_string(),
                 secret_ref: "anthropic/api-key".to_string(),
-                price_prompt_micro: 4_000_000,
-                price_completion_micro: 20_000_000,
                 context_window: 200_000,
                 supports_tools: true,
                 supports_structured_output: true,
-                price_cache_read_micro: 200000,
-                price_cache_write_micro: 5000000,
-                price_cache_write_long_micro: 8000000,
                 cache_mode: CacheMode::ExplicitBreakpoints,
                 cache_retention: CacheRetention::Long,
                 adapter: None,
                 profile: None,
                 max_output_tokens: CLAUDE_5_5_MAX_OUTPUT_TOKENS,
                 input_image: true,
+                ..Default::default()
             },
         );
         entries.insert(
@@ -241,20 +235,16 @@ impl ModelCatalog {
                 model_name: "claude-haiku-5-5".to_string(),
                 endpoint: "https://api.anthropic.com/v1/messages".to_string(),
                 secret_ref: "anthropic/api-key".to_string(),
-                price_prompt_micro: 100_000,
-                price_completion_micro: 500_000,
                 context_window: 200_000,
                 supports_tools: true,
                 supports_structured_output: true,
-                price_cache_read_micro: 10000,
-                price_cache_write_micro: 125000,
-                price_cache_write_long_micro: 200000,
                 cache_mode: CacheMode::ExplicitBreakpoints,
                 cache_retention: CacheRetention::Long,
                 adapter: None,
                 profile: None,
                 max_output_tokens: CLAUDE_5_5_MAX_OUTPUT_TOKENS,
                 input_image: true,
+                ..Default::default()
             },
         );
 
@@ -266,20 +256,16 @@ impl ModelCatalog {
                 model_name: "gpt-4o".to_string(),
                 endpoint: "https://api.openai.com/v1/chat/completions".to_string(),
                 secret_ref: "openai/api-key".to_string(),
-                price_prompt_micro: 5_000_000,
-                price_completion_micro: 15_000_000,
                 context_window: 128_000,
                 supports_tools: true,
                 supports_structured_output: true,
-                price_cache_read_micro: 2_500_000,
-                price_cache_write_micro: 0,
-                price_cache_write_long_micro: 0,
                 cache_mode: CacheMode::PromptKey,
                 cache_retention: CacheRetention::Short,
                 adapter: None,
                 profile: None,
                 max_output_tokens: 0,
                 input_image: false,
+                ..Default::default()
             },
         );
 
@@ -291,8 +277,6 @@ impl ModelCatalog {
                 model_name: "mock-model".to_string(),
                 endpoint: "http://localhost/mock-infer".to_string(),
                 secret_ref: "mock/api-key".to_string(),
-                price_prompt_micro: 0,
-                price_completion_micro: 0,
                 context_window: 64_000,
                 supports_tools: true,
                 supports_structured_output: true,
@@ -308,8 +292,6 @@ impl ModelCatalog {
                 model_name: "openai/gpt-4o-mini".to_string(),
                 endpoint: "https://openrouter.ai/api/v1/chat/completions".to_string(),
                 secret_ref: "openrouter/api-key".to_string(),
-                price_prompt_micro: 150_000,     // $0.15 per M
-                price_completion_micro: 600_000, // $0.60 per M
                 context_window: 128_000,
                 supports_tools: true,
                 supports_structured_output: true,
@@ -325,8 +307,6 @@ impl ModelCatalog {
                 model_name: "openai/gpt-4o".to_string(),
                 endpoint: "https://ai-gateway.vercel.sh/v1/chat/completions".to_string(),
                 secret_ref: "vercel/api-key".to_string(),
-                price_prompt_micro: 0,
-                price_completion_micro: 0,
                 context_window: 128_000,
                 supports_tools: true,
                 supports_structured_output: true,
@@ -334,14 +314,10 @@ impl ModelCatalog {
             },
         );
 
-        // 6. Open-weight models, priced at the maker's list price. These are data for the
-        // gateway ids `zai/glm-5` and `alibaba/qwen3.6-27b` (`gateway_entry` derives the
-        // Vercel entry from them); the broker serves them through the gateway, not through the
-        // maker's own API. Both gateway ids are confirmed by one k = 1 call per model on the
-        // owner's Mac before any paid run. DeepSeek V4 Pro is priced at its peak list price.
-        //
-        // owner-provided 2026-10-28: Z.ai first-party price,
-        // docs.z.ai/guides/overview/pricing (as of 2026-10-17)
+        // 6. Open-weight models. These are data for the gateway ids `zai/glm-5` and
+        // `alibaba/qwen3.6-27b` (`gateway_entry` derives the Vercel entry from them); the broker
+        // serves them through the gateway, not through the maker's own API. Both gateway ids are
+        // confirmed by one k = 1 call per model on the owner's Mac before any paid run.
         entries.insert(
             "glm-5".to_string(),
             ModelCatalogEntry {
@@ -349,9 +325,6 @@ impl ModelCatalog {
                 model_name: "glm-5".to_string(),
                 endpoint: String::new(),
                 secret_ref: "zai/api-key".to_string(),
-                price_prompt_micro: 1_000_000,
-                price_completion_micro: 3_200_000,
-                price_cache_read_micro: 200_000,
                 context_window: 200_000,
                 supports_tools: true,
                 adapter: Some(AdapterSpec {
@@ -367,9 +340,7 @@ impl ModelCatalog {
             },
         );
 
-        // Open-weight models the benchmark runs on Vercel's Token Pass (BB-R67). Behaviour only:
-        // the owner wants model prices to come from records, not from this list (2026-12-24), so
-        // every price is 0 (not set). `bench/prices.json` holds the benchmark's prices.
+        // Open-weight models the benchmark runs on Vercel's Token Pass (BB-R67).
         // GLM 5.3, GLM 5.3 Flash and Kimi K3.1 Pro have no documented way to switch thinking off.
         for (provider, name, context_window, thinking, thinking_off) in [
             (
@@ -404,9 +375,6 @@ impl ModelCatalog {
             );
         }
 
-        // owner-approved 2026-10-28: Alibaba Model Studio international (Singapore) list
-        // price, alibabacloud.com/help/en/model-studio/model-pricing. The price tier covers
-        // up to 256K input; the larger window is unconfirmed.
         entries.insert(
             "qwen3.6-27b".to_string(),
             ModelCatalogEntry {
@@ -414,8 +382,6 @@ impl ModelCatalog {
                 model_name: "qwen3.6-27b".to_string(),
                 endpoint: String::new(),
                 secret_ref: "alibaba/api-key".to_string(),
-                price_prompt_micro: 600_000,
-                price_completion_micro: 3_600_000,
                 context_window: 262_144,
                 supports_tools: true,
                 adapter: Some(AdapterSpec {
@@ -432,9 +398,6 @@ impl ModelCatalog {
             },
         );
 
-        // owner-approved 2026-10-29: DeepSeek peak list price (peak 01:00-04:00 and
-        // 06:00-10:00 UTC weekdays; off-peak is half),
-        // api-docs.deepseek.com/quick_start/pricing, read 2026-10-28
         entries.insert(
             "deepseek-v4-pro".to_string(),
             ModelCatalogEntry {
@@ -442,9 +405,6 @@ impl ModelCatalog {
                 model_name: "deepseek-v4-pro".to_string(),
                 endpoint: String::new(),
                 secret_ref: "deepseek/api-key".to_string(),
-                price_prompt_micro: 1_320_000,
-                price_completion_micro: 3_960_000,
-                price_cache_read_micro: 44_000,
                 context_window: 1_000_000,
                 supports_tools: true,
                 adapter: Some(AdapterSpec {
@@ -479,9 +439,9 @@ impl ModelCatalog {
     /// Builds the list a node serves from its stored model records, as `(id, entry)` pairs.
     /// The entry carries what the record stores (names, endpoint, secret name, prices, window,
     /// support flags). Harness-only fields (adapter, profile, cache mode and retention, the
-    /// long-cache write price, the output cap) come from the built-in entry with the same id; a
-    /// record with no built-in entry gets the provider defaults (no output cap). The default model and the catalog version
-    /// stay those of the compiled list.
+    /// output cap) come from the built-in entry with the same id, else with the same model name;
+    /// a record with no built-in entry gets the provider defaults (no output cap). The default
+    /// model and the catalog version stay those of the compiled list.
     pub fn from_records(records: Vec<(String, ModelCatalogEntry)>) -> Self {
         let base = Self::new();
         let builtin: HashMap<String, &ModelCatalogEntry> = base
@@ -492,9 +452,12 @@ impl ModelCatalog {
         let mut entries = HashMap::new();
         let mut record_ids = HashMap::new();
         for (id, mut entry) in records {
-            match builtin.get(&id) {
+            match builtin
+                .get(&id)
+                .copied()
+                .or_else(|| base.entries.get(&entry.model_name))
+            {
                 Some(b) => {
-                    entry.price_cache_write_long_micro = b.price_cache_write_long_micro;
                     entry.cache_mode = b.cache_mode;
                     entry.cache_retention = b.cache_retention;
                     entry.adapter = b.adapter.clone();
@@ -502,7 +465,6 @@ impl ModelCatalog {
                     entry.max_output_tokens = b.max_output_tokens;
                 }
                 None => {
-                    entry.price_cache_write_long_micro = 0;
                     entry.cache_mode = default_cache_mode(&entry.provider, &entry.model_name);
                     entry.cache_retention = CacheRetention::default();
                     entry.adapter = None;
@@ -565,21 +527,21 @@ impl ModelCatalog {
         self.entries.get(model_name)
     }
 
-    /// The id of the record that prices `model` (MR-R24): its own record, or the maker's
-    /// record for a gateway id with no record of its own. `None` when no record prices it.
+    /// The record that prices `model`: the one with exactly that model name, else the maker's
+    /// record for a gateway id.
+    fn pricing_record(&self, model: &str) -> Option<&ModelCatalogEntry> {
+        self.get(model)
+            .or_else(|| self.direct_entry_for_gateway(model))
+    }
+
+    /// The id of the record that prices `model` (MR-R24). `None` when no record prices it.
     pub fn pricing_record_id(&self, model: &str) -> Option<String> {
-        let name = match self.get(model) {
-            Some(e) if e.provider != "vercel" => &e.model_name,
-            _ => match self.direct_entry_for_gateway(model) {
-                Some(d) => &d.model_name,
-                None => &self.get(model)?.model_name,
-            },
-        };
+        let record = self.pricing_record(model).filter(|r| !r.is_unpriced())?;
         Some(
             self.record_ids
-                .get(name)
+                .get(&record.model_name)
                 .cloned()
-                .unwrap_or_else(|| builtin_record_id(name)),
+                .unwrap_or_else(|| builtin_record_id(&record.model_name)),
         )
     }
 
@@ -600,8 +562,37 @@ impl ModelCatalog {
         })
     }
 
-    /// A gateway entry for `gateway_id` priced at the model maker's list price (the gateway may
-    /// discount; it is transport, not the price source). `None` when no direct entry covers it.
+    /// The record with this exact name, ready to be called on its own provider: how a role
+    /// model (helper, advisor, reader) and a fallback model are looked up.
+    pub fn callable_entry(&self, model_name: &str) -> Option<ModelCatalogEntry> {
+        let mut entry = self.get(model_name)?.clone();
+        self.apply_maker_behaviour(&mut entry);
+        Some(entry)
+    }
+
+    /// A model sent to Vercel behaves as its maker's model does (thinking, harness profile),
+    /// whatever its own record says. The maker's entry is the one in the code when an operator
+    /// moved the maker's record to another provider.
+    fn apply_maker_behaviour(&self, entry: &mut ModelCatalogEntry) {
+        static BUILT_IN: OnceLock<ModelCatalog> = OnceLock::new();
+        if entry.provider != "vercel" {
+            return;
+        }
+        if let Some(maker) = self
+            .direct_entry_for_gateway(&entry.model_name)
+            .or_else(|| {
+                BUILT_IN
+                    .get_or_init(ModelCatalog::new)
+                    .direct_entry_for_gateway(&entry.model_name)
+            })
+        {
+            entry.adapter = maker.adapter.clone();
+            entry.profile = maker.profile.clone();
+        }
+    }
+
+    /// A gateway entry for `gateway_id` with the maker's record: what a gateway id with no
+    /// record of its own gets. `None` when no direct entry covers it.
     pub fn gateway_entry(&self, gateway_id: &str) -> Option<ModelCatalogEntry> {
         let d = self.direct_entry_for_gateway(gateway_id)?;
         Some(ModelCatalogEntry {
@@ -626,53 +617,18 @@ impl ModelCatalog {
         })
     }
 
-    /// Where a gateway id's price comes from, e.g. `anthropic list price, catalog 2026-v3`.
-    /// `None` when the maker's entry holds no price.
-    pub fn gateway_price_source(&self, gateway_id: &str) -> Option<String> {
-        let d = self
-            .direct_entry_for_gateway(gateway_id)
-            .filter(|d| d.price_prompt_micro > 0 || d.price_completion_micro > 0)?;
-        Some(format!(
-            "{} list price, catalog {}",
-            d.provider, self.catalog_version
-        ))
-    }
-
-    /// The entry that prices and routes a model at the maker's list price: the direct entry, or,
-    /// for a gateway id (`anthropic/claude-haiku-5.5`), the gateway entry at the maker's price.
-    /// The gateway is transport only; it is never the price source.
+    /// The entry that prices a model: its own record, or, for a gateway id
+    /// (`anthropic/claude-haiku-5.5`) without one, the gateway entry at the maker's prices.
     pub fn list_price_entry(&self, model: &str) -> Option<ModelCatalogEntry> {
         self.get(model)
-            .filter(|e| e.provider != "vercel")
             .cloned()
             .or_else(|| self.gateway_entry(model))
-            .or_else(|| self.get(model).cloned())
     }
 
-    /// Where a model's list price comes from, `None` for the mock or an unpriced model.
-    pub fn list_price_source(&self, model: &str) -> Option<String> {
-        if let Some(s) = self.gateway_price_source(model) {
-            return Some(s);
-        }
-        let e = self.get(model)?;
-        (e.provider != "mock" && (e.price_prompt_micro > 0 || e.price_completion_micro > 0)).then(
-            || {
-                format!(
-                    "{} list price, catalog {}",
-                    e.provider, self.catalog_version
-                )
-            },
-        )
-    }
-
-    /// The micro-USD list price of `prompt` / `completion` tokens, `None` when the model is
-    /// unknown or free (the mock). Cache tokens are charged at the input price, as the
-    /// catalog's own estimate does.
+    /// The micro-USD price of `prompt` / `completion` tokens, `None` when no record prices the
+    /// model. Cache tokens are charged at the input price.
     pub fn estimate_list_micro(&self, model: &str, prompt: i64, completion: i64) -> Option<i64> {
-        let e = self.list_price_entry(model)?;
-        if e.price_prompt_micro == 0 && e.price_completion_micro == 0 {
-            return None;
-        }
+        let e = self.pricing_record(model).filter(|e| !e.is_unpriced())?;
         let micro = (prompt as i128 * e.price_prompt_micro as i128
             + completion as i128 * e.price_completion_micro as i128)
             / 1_000_000;
@@ -711,35 +667,52 @@ impl ModelCatalog {
 
         // Preference provider "vercel" wins before static lookup so slash ids
         // already owned by OpenRouter (e.g. openai/gpt-4o-mini) route to the gateway.
-        let entry = if pref.map(|p| p.provider.as_str()) == Some("vercel") {
-            // The gateway is transport only: an id a maker's direct entry covers is priced at
-            // that entry's list price (budgets charge it); any other id stays 0.
-            self.gateway_entry(model_name)
-                .unwrap_or_else(|| ModelCatalogEntry {
+        let mut entry = if pref.map(|p| p.provider.as_str()) == Some("vercel") {
+            // The record with this exact name sets price, window, types and support flags; the
+            // route is always the gateway's. Else the maker's record, else a free dynamic entry.
+            match self.get(model_name) {
+                Some(record) => ModelCatalogEntry {
                     provider: "vercel".to_string(),
-                    model_name: model_name.to_string(),
                     endpoint: GATEWAY_ENDPOINT.to_string(),
                     secret_ref: GATEWAY_SECRET_REF.to_string(),
-                    price_prompt_micro: 0,
-                    price_completion_micro: 0,
-                    context_window: 128_000,
-                    supports_tools: true,
-                    supports_structured_output: true,
                     cache_mode: default_cache_mode("vercel", model_name),
-                    ..Default::default()
-                })
-        } else if let Some(e) = self.entries.get(model_name).cloned() {
+                    cache_retention: CacheRetention::default(),
+                    max_output_tokens: 0,
+                    ..record.clone()
+                },
+                None => self
+                    .gateway_entry(model_name)
+                    .unwrap_or_else(|| ModelCatalogEntry {
+                        provider: "vercel".to_string(),
+                        model_name: model_name.to_string(),
+                        endpoint: GATEWAY_ENDPOINT.to_string(),
+                        secret_ref: GATEWAY_SECRET_REF.to_string(),
+                        context_window: 128_000,
+                        supports_tools: true,
+                        supports_structured_output: true,
+                        cache_mode: default_cache_mode("vercel", model_name),
+                        ..Default::default()
+                    }),
+            }
+        } else if let Some(e) = self.get(model_name).cloned() {
             e
         } else if pref.map(|p| p.provider.as_str()) == Some("openrouter") {
             // Dynamic OpenRouter model, only when the host said so. The host always sets the
             // provider; a slash id without one is not guessed (it is not found, below).
+            let maker = self
+                .direct_entry_for_gateway(model_name)
+                .cloned()
+                .unwrap_or_default();
             ModelCatalogEntry {
                 provider: "openrouter".to_string(),
                 model_name: model_name.to_string(),
                 endpoint: "https://openrouter.ai/api/v1/chat/completions".to_string(),
                 secret_ref: "openrouter/api-key".to_string(),
-                price_prompt_micro: 0,
-                price_completion_micro: 0,
+                price_prompt_micro: maker.price_prompt_micro,
+                price_completion_micro: maker.price_completion_micro,
+                price_cache_read_micro: maker.price_cache_read_micro,
+                price_cache_write_micro: maker.price_cache_write_micro,
+                price_cache_write_long_micro: maker.price_cache_write_long_micro,
                 context_window: 128_000,
                 supports_tools: true,
                 supports_structured_output: true,
@@ -757,6 +730,8 @@ impl ModelCatalog {
                 model_name: format!("{model_name}{hint}"),
             });
         };
+
+        self.apply_maker_behaviour(&mut entry);
 
         // 2. Validate against requirements if present
         if let Some(reqs) = requirements {
@@ -811,49 +786,300 @@ mod tests {
     use vam_spec::v1::Cost;
 
     #[test]
-    fn vercel_gateway_prices_at_the_makers_list_price() {
+    fn no_built_in_entry_has_a_price() {
         let catalog = ModelCatalog::new();
-        let pref = |name: &str| ModelPreference {
-            provider: "vercel".to_string(),
-            model_name: name.to_string(),
-            ..Default::default()
-        };
-        let haiku = catalog
-            .resolve(Some(&pref("anthropic/claude-haiku-5.5")), None)
-            .unwrap();
-        assert_eq!(haiku.provider, "vercel");
-        assert_eq!(haiku.endpoint, GATEWAY_ENDPOINT);
-        assert_eq!(haiku.secret_ref, "vercel/api-key");
-        assert_eq!(haiku.price_prompt_micro, 100_000);
-        assert_eq!(haiku.price_completion_micro, 500_000);
-        assert_eq!(haiku.price_cache_read_micro, 10_000);
-        assert_eq!(haiku.context_window, 200_000);
-        assert_eq!(haiku.cache_mode, CacheMode::GatewayAuto);
-        let sonnet = catalog
-            .resolve(Some(&pref("anthropic/claude-sonnet-5.5")), None)
-            .unwrap();
-        assert_eq!(sonnet.price_prompt_micro, 2_000_000);
-        assert_eq!(sonnet.price_completion_micro, 10_000_000);
+        for e in catalog.entries() {
+            assert_eq!(prices(e), [0; 5], "{}", e.model_name);
+        }
+        // Nothing but the price went.
+        let sonnet = catalog.get("claude-sonnet-5-5").unwrap();
         assert_eq!(
-            catalog
-                .gateway_price_source("anthropic/claude-sonnet-5.5")
-                .as_deref(),
-            Some(
-                format!(
-                    "anthropic list price, catalog {}",
-                    catalog.catalog_version()
-                )
-                .as_str()
-            )
+            (sonnet.context_window, sonnet.supports_tools),
+            (200_000, true)
         );
-        // An id no direct entry covers stays free, as before.
-        let other = catalog
-            .resolve(Some(&pref("qwen/qwen3-max")), None)
+        assert_eq!(sonnet.max_output_tokens, CLAUDE_5_5_MAX_OUTPUT_TOKENS);
+    }
+
+    #[test]
+    fn the_exact_record_prices_a_vercel_call() {
+        let mut records = priced_builtins();
+        let mut own = own_record("vercel", "anthropic/claude-haiku-5.5", OWN);
+        own.1.context_window = 90_000;
+        own.1.supports_tools = false;
+        records.push(own);
+        let catalog = ModelCatalog::from_records(records);
+        let e = catalog
+            .resolve(Some(&pref("vercel", "anthropic/claude-haiku-5.5")), None)
             .unwrap();
-        assert_eq!(other.price_prompt_micro, 0);
+        assert_eq!(prices(&e), OWN);
+        assert_eq!((e.context_window, e.supports_tools), (90_000, false));
+        assert!(!e.input_image);
+        assert_eq!(e.provider, "vercel");
+        assert_eq!(e.endpoint, GATEWAY_ENDPOINT);
+        assert_eq!(e.secret_ref, GATEWAY_SECRET_REF);
+        assert_eq!(e.cache_mode, CacheMode::GatewayAuto);
+        assert_eq!(
+            catalog.estimate_list_micro("anthropic/claude-haiku-5.5", 1_000_000, 1_000_000),
+            Some(OWN[0] + OWN[1])
+        );
+    }
+
+    #[test]
+    fn a_name_without_a_record_uses_the_makers_price() {
+        let catalog = ModelCatalog::from_records(priced_builtins());
+        let e = catalog
+            .resolve(Some(&pref("vercel", "anthropic/claude-haiku-5.5")), None)
+            .unwrap();
+        assert_eq!(e.provider, "vercel");
+        assert_eq!(e.endpoint, GATEWAY_ENDPOINT);
+        assert_eq!(prices(&e), HAIKU);
+        assert_eq!((e.context_window, e.max_output_tokens), (200_000, 0));
+        assert!(e.input_image);
+        let opus = catalog.gateway_entry("anthropic/claude-opus-5.5").unwrap();
+        assert_eq!(prices(&opus), OPUS);
+        // A name with no record and no maker stays free.
+        let other = catalog
+            .resolve(Some(&pref("vercel", "qwen/qwen3-max")), None)
+            .unwrap();
+        assert_eq!(prices(&other), [0; 5]);
         assert_eq!(other.endpoint, GATEWAY_ENDPOINT);
+        assert!(!other.input_image);
         assert!(catalog.gateway_entry("qwen/qwen3-max").is_none());
         assert!(catalog.gateway_entry("claude-haiku-5-5").is_none());
+        assert!(catalog.list_price_entry("no-such-model").is_none());
+        assert_eq!(catalog.estimate_list_micro("no-such-model", 10, 10), None);
+    }
+
+    #[test]
+    fn an_openrouter_name_uses_the_makers_price_and_keeps_its_route() {
+        let catalog = ModelCatalog::from_records(priced_builtins());
+        let e = catalog
+            .resolve(
+                Some(&pref("openrouter", "anthropic/claude-sonnet-5.5")),
+                None,
+            )
+            .unwrap();
+        assert_eq!(prices(&e), SONNET);
+        assert_eq!(e.provider, "openrouter");
+        assert_eq!(e.endpoint, "https://openrouter.ai/api/v1/chat/completions");
+        assert_eq!(e.secret_ref, "openrouter/api-key");
+        assert_eq!(e.model_name, "anthropic/claude-sonnet-5.5");
+        assert_eq!((e.context_window, e.max_output_tokens), (128_000, 0));
+        assert!(e.adapter.is_none() && e.profile.is_none() && !e.input_image);
+    }
+
+    #[test]
+    fn usage_names_the_record_that_priced_the_call() {
+        let mut records = priced_builtins();
+        records.push(own_record("vercel", "anthropic/claude-opus-5.5", OWN));
+        let catalog = ModelCatalog::from_records(records);
+        for (provider, model, id, price) in [
+            (
+                "anthropic",
+                "claude-sonnet-5-5",
+                "claude-sonnet-5-5",
+                SONNET,
+            ),
+            (
+                "vercel",
+                "anthropic/claude-sonnet-5.5",
+                "claude-sonnet-5-5",
+                SONNET,
+            ),
+            (
+                "openrouter",
+                "anthropic/claude-haiku-5.5",
+                "claude-haiku-5-5",
+                HAIKU,
+            ),
+            (
+                "vercel",
+                "anthropic/claude-opus-5.5",
+                "own-anthropic--claude-opus-5.5",
+                OWN,
+            ),
+        ] {
+            let e = catalog.resolve(Some(&pref(provider, model)), None).unwrap();
+            assert_eq!(prices(&e), price, "{model}");
+            assert_eq!(catalog.pricing_record_id(model).as_deref(), Some(id));
+        }
+        assert_eq!(catalog.pricing_record_id("nope/unknown"), None);
+    }
+
+    #[test]
+    fn an_own_vercel_record_keeps_the_makers_thinking_settings() {
+        let mut records = records_of_builtins();
+        records.push(own_record("vercel", "zai/glm-5.3", OWN));
+        records.push(own_record("vercel", "deepseek/deepseek-v4-pro", OWN));
+        let catalog = ModelCatalog::from_records(records);
+        let builtin = ModelCatalog::new();
+        for (name, maker) in [
+            ("zai/glm-5.3", "glm-5.3"),
+            ("deepseek/deepseek-v4-pro", "deepseek-v4-pro"),
+        ] {
+            let maker = builtin.get(maker).unwrap();
+            // With the host's provider and with the record's alone.
+            for provider in ["vercel", ""] {
+                let e = catalog.resolve(Some(&pref(provider, name)), None).unwrap();
+                assert_eq!(prices(&e), OWN, "{name}");
+                assert!(e.adapter.is_some());
+                assert_eq!(e.adapter, maker.adapter, "{name}");
+                assert_eq!(e.profile, maker.profile, "{name}");
+            }
+            // A role or fallback model is looked up by name alone.
+            let role = catalog.callable_entry(name).unwrap();
+            assert_eq!(prices(&role), OWN, "{name}");
+            assert_eq!(role.adapter, maker.adapter, "{name}");
+            assert_eq!(role.profile, maker.profile, "{name}");
+        }
+        assert!(catalog.callable_entry("no-such-model").is_none());
+    }
+
+    #[test]
+    fn a_makers_record_moved_to_another_provider_keeps_the_thinking_settings() {
+        let mut records = records_of_builtins();
+        for (_, e) in records.iter_mut() {
+            if e.model_name == "deepseek-v4-pro" {
+                e.provider = "vercel".to_string();
+            }
+        }
+        let name = "deepseek/deepseek-v4-pro";
+        records.push(own_record("vercel", name, OWN));
+        let catalog = ModelCatalog::from_records(records);
+        let builtin = ModelCatalog::new();
+        let e = catalog.resolve(Some(&pref("vercel", name)), None).unwrap();
+        assert!(e.adapter.is_some());
+        assert_eq!(e.adapter, builtin.get("deepseek-v4-pro").unwrap().adapter);
+    }
+
+    #[test]
+    fn a_record_of_another_provider_does_not_move_a_vercel_call() {
+        let mut records = records_of_builtins();
+        let mini = records
+            .iter_mut()
+            .find(|(id, _)| id == "openai--gpt-4o-mini")
+            .unwrap();
+        set_prices(&mut mini.1, OWN);
+        assert_eq!(mini.1.provider, "openrouter");
+        let catalog = ModelCatalog::from_records(records);
+        let e = catalog
+            .resolve(Some(&pref("vercel", "openai/gpt-4o-mini")), None)
+            .unwrap();
+        assert_eq!(e.provider, "vercel");
+        assert_eq!(e.endpoint, GATEWAY_ENDPOINT);
+        assert_eq!(e.secret_ref, GATEWAY_SECRET_REF);
+        assert_eq!(
+            e.cache_mode,
+            default_cache_mode("vercel", "openai/gpt-4o-mini")
+        );
+        assert_eq!(prices(&e), OWN);
+    }
+
+    #[test]
+    fn a_record_without_a_price_prices_nothing() {
+        let mut records = priced_builtins();
+        // Cache prices alone do not price a record, and the priced maker is not asked.
+        records.push(own_record(
+            "vercel",
+            "anthropic/claude-haiku-5.5",
+            [0, 0, 10, 20, 30],
+        ));
+        let catalog = ModelCatalog::from_records(records);
+        assert_eq!(prices(catalog.get("gpt-4o").unwrap()), GPT);
+        for name in ["anthropic/claude-haiku-5.5", "openai/gpt-4o"] {
+            let e = catalog.resolve(Some(&pref("vercel", name)), None).unwrap();
+            let mut u = usage(1_000_000, 1_000, 5_000, 700);
+            u.cache_creation_long_tokens = 700;
+            assert_eq!(e.cost_micro(&u), 0, "{name}");
+            assert_eq!(catalog.pricing_record_id(name), None, "{name}");
+            assert_eq!(catalog.estimate_list_micro(name, 10, 10), None, "{name}");
+        }
+        assert_eq!(catalog.pricing_record_id("mock-model"), None);
+        // One of the two prices is enough.
+        let mut one = own_record("anthropic", "one", [0, 5, 0, 0, 0]);
+        one.1.context_window = 1;
+        let catalog = ModelCatalog::from_records(vec![one]);
+        assert_eq!(catalog.pricing_record_id("one").as_deref(), Some("own-one"));
+    }
+
+    #[test]
+    fn one_hour_writes_cost_the_records_long_price_or_the_normal_one() {
+        let mut u = usage(1_000_000, 0, 0, 1_000_000);
+        u.cache_creation_long_tokens = 1_000_000;
+        for (write, long, want) in [(2_000, 3_000, 3_000), (2_000, 0, 2_000), (0, 0, 1_000)] {
+            // The long price is the record's, on a built-in id too.
+            let mut records = records_of_builtins();
+            let haiku = records
+                .iter_mut()
+                .find(|(id, _)| id == "claude-haiku-5-5")
+                .unwrap();
+            set_prices(&mut haiku.1, [1_000, 0, 0, write, long]);
+            let catalog = ModelCatalog::from_records(records);
+            assert_eq!(
+                catalog.get("claude-haiku-5-5").unwrap().cost_micro(&u),
+                want
+            );
+        }
+    }
+
+    /// Test prices, not real ones: input, output, cache read, cache write, long cache write.
+    const HAIKU: [i64; 5] = [100_000, 500_000, 10_000, 125_000, 200_000];
+    const SONNET: [i64; 5] = [2_000_000, 10_000_000, 200_000, 2_500_000, 4_000_000];
+    const OPUS: [i64; 5] = [4_000_000, 20_000_000, 200_000, 5_000_000, 8_000_000];
+    const GPT: [i64; 5] = [5_000_000, 15_000_000, 2_500_000, 0, 0];
+    const OWN: [i64; 5] = [7_000, 9_000, 11, 13, 17];
+
+    fn prices(e: &ModelCatalogEntry) -> [i64; 5] {
+        [
+            e.price_prompt_micro,
+            e.price_completion_micro,
+            e.price_cache_read_micro,
+            e.price_cache_write_micro,
+            e.price_cache_write_long_micro,
+        ]
+    }
+
+    fn set_prices(e: &mut ModelCatalogEntry, p: [i64; 5]) {
+        e.price_prompt_micro = p[0];
+        e.price_completion_micro = p[1];
+        e.price_cache_read_micro = p[2];
+        e.price_cache_write_micro = p[3];
+        e.price_cache_write_long_micro = p[4];
+    }
+
+    /// An operator's record, id `own-<name with -- for />`.
+    fn own_record(provider: &str, name: &str, p: [i64; 5]) -> (String, ModelCatalogEntry) {
+        let mut entry = ModelCatalogEntry {
+            provider: provider.to_string(),
+            model_name: name.to_string(),
+            context_window: 100_000,
+            supports_tools: true,
+            ..Default::default()
+        };
+        set_prices(&mut entry, p);
+        (format!("own-{}", builtin_record_id(name)), entry)
+    }
+
+    /// The builtin records with test prices on the Claude 5.5 entries and `gpt-4o`.
+    fn priced_builtins() -> Vec<(String, ModelCatalogEntry)> {
+        let mut records = records_of_builtins();
+        for (id, entry) in &mut records {
+            match id.as_str() {
+                "claude-haiku-5-5" => set_prices(entry, HAIKU),
+                "claude-sonnet-5-5" => set_prices(entry, SONNET),
+                "claude-opus-5-5" => set_prices(entry, OPUS),
+                "gpt-4o" => set_prices(entry, GPT),
+                _ => {}
+            }
+        }
+        records
+    }
+
+    fn priced(name: &str) -> ModelCatalogEntry {
+        ModelCatalog::from_records(priced_builtins())
+            .get(name)
+            .unwrap()
+            .clone()
     }
 
     /// The builtin list as `(id, entry)` records with the harness-only fields cleared, the way
@@ -869,7 +1095,6 @@ mod tests {
                         profile: None,
                         cache_mode: CacheMode::default(),
                         cache_retention: CacheRetention::default(),
-                        price_cache_write_long_micro: 0,
                         // Records store no output cap; it comes back from the built-in entry.
                         max_output_tokens: 0,
                         ..e.clone()
@@ -877,16 +1102,6 @@ mod tests {
                 )
             })
             .collect()
-    }
-
-    #[test]
-    fn opus_5_5_gateway_id_prices_at_the_opus_list_price() {
-        let e = ModelCatalog::new()
-            .gateway_entry("anthropic/claude-opus-5.5")
-            .expect("opus 5.5 gateway entry");
-        assert_eq!(e.price_prompt_micro, 4_000_000);
-        assert_eq!(e.price_completion_micro, 20_000_000);
-        assert_eq!(e.price_cache_read_micro, 200_000);
     }
 
     #[test]
@@ -968,11 +1183,6 @@ mod tests {
         let sonnet_builtin = builtin.get("claude-sonnet-5-5").unwrap();
         assert_eq!(sonnet.cache_mode, sonnet_builtin.cache_mode);
         assert_eq!(sonnet.cache_retention, sonnet_builtin.cache_retention);
-        assert_eq!(
-            sonnet.price_cache_write_long_micro,
-            sonnet_builtin.price_cache_write_long_micro
-        );
-        assert!(sonnet.price_cache_write_long_micro > 0);
         // An operator-only row takes the provider defaults.
         let added = catalog.get("team-haiku").unwrap();
         assert_eq!(
@@ -985,55 +1195,13 @@ mod tests {
     }
 
     #[test]
-    fn the_pricing_record_is_the_makers_for_a_gateway_id() {
-        let catalog = ModelCatalog::from_records(records_of_builtins());
-        assert_eq!(
-            catalog.pricing_record_id("claude-sonnet-5-5").as_deref(),
-            Some("claude-sonnet-5-5")
-        );
-        assert_eq!(
-            catalog
-                .pricing_record_id("anthropic/claude-sonnet-5.5")
-                .as_deref(),
-            Some("claude-sonnet-5-5")
-        );
-        assert_eq!(
-            catalog.pricing_record_id("openai/gpt-4o-mini").as_deref(),
-            Some("openai--gpt-4o-mini")
-        );
-        assert_eq!(catalog.pricing_record_id("nope/unknown"), None);
-    }
-
-    #[test]
-    fn gateway_ids_price_from_the_effective_record() {
-        let mut records = records_of_builtins();
-        let haiku = records
-            .iter_mut()
-            .find(|(id, _)| id == "claude-haiku-5-5")
-            .unwrap();
-        haiku.1.price_prompt_micro = 777_000;
-        let catalog = ModelCatalog::from_records(records);
-        let gateway = catalog.gateway_entry("anthropic/claude-haiku-5.5").unwrap();
-        assert_eq!(gateway.price_prompt_micro, 777_000);
-        assert_eq!(gateway.provider, "vercel");
-        let resolved = catalog
-            .resolve(Some(&pref("vercel", "anthropic/claude-haiku-5.5")), None)
-            .unwrap();
-        assert_eq!(resolved.price_prompt_micro, 777_000);
-    }
-
-    #[test]
     fn claude_5_5_models_are_in_the_catalog_and_the_default_is_unchanged() {
         let catalog = ModelCatalog::new();
         let sonnet = catalog.get("claude-sonnet-5-5").expect("sonnet 5.5");
         assert_eq!(sonnet.provider, "anthropic");
         assert_eq!(sonnet.secret_ref, "anthropic/api-key");
-        assert_eq!(sonnet.price_prompt_micro, 2_000_000);
-        assert_eq!(sonnet.price_completion_micro, 10_000_000);
         let haiku = catalog.get("claude-haiku-5-5").expect("haiku 5.5");
         assert_eq!(haiku.provider, "anthropic");
-        assert_eq!(haiku.price_prompt_micro, 100_000);
-        assert_eq!(haiku.price_completion_micro, 500_000);
         let default = catalog.resolve(None, None).unwrap();
         assert_eq!(default.model_name, "claude-3-5-sonnet-latest");
     }
@@ -1080,7 +1248,13 @@ mod tests {
 
     #[test]
     fn test_catalog_resolve_requirements_invalid_cost() {
-        let catalog = ModelCatalog::new();
+        let mut records = records_of_builtins();
+        let default = records
+            .iter_mut()
+            .find(|(id, _)| id == "claude-3-5-sonnet-latest")
+            .unwrap();
+        set_prices(&mut default.1, SONNET);
+        let catalog = ModelCatalog::from_records(records);
         let reqs = ModelRequirements {
             min_context_tokens: 100_000,
             requires_tool_calling: true,
@@ -1212,8 +1386,7 @@ mod tests {
 
     #[test]
     fn cost_charges_cached_and_written_tokens_at_their_prices() {
-        let catalog = ModelCatalog::new();
-        let sonnet = catalog.get("claude-sonnet-5-5").unwrap();
+        let sonnet = priced("claude-sonnet-5-5");
         // 1M prompt tokens: 700k uncached at $2, 200k read at $0.20, 100k
         // written (5 minutes) at $2.50; 100k completion at $10.
         let u = usage(1_000_000, 100_000, 200_000, 100_000);
@@ -1244,7 +1417,7 @@ mod tests {
             entry.cost_micro(&usage(1_000_000, 0, 500_000, 100_000)),
             1_000_000
         );
-        let priced = ModelCatalog::new().get("claude-haiku-5-5").unwrap().clone();
+        let priced = priced("claude-haiku-5-5");
         let mut unknown = usage(1_000_000, 0, 0, 0);
         unknown.cached_tokens_unknown = true;
         unknown.cached_tokens = 900_000;
@@ -1253,10 +1426,7 @@ mod tests {
 
     #[test]
     fn cost_never_goes_negative_on_inconsistent_usage() {
-        let entry = ModelCatalog::new()
-            .get("claude-sonnet-5-5")
-            .unwrap()
-            .clone();
+        let entry = priced("claude-sonnet-5-5");
         let cost = entry.cost_micro(&usage(100, 0, 500, 500));
         assert!(cost >= 0);
     }
@@ -1267,23 +1437,6 @@ mod tests {
         let sonnet = catalog.get("claude-sonnet-5-5").unwrap();
         assert_eq!(sonnet.cache_mode, CacheMode::ExplicitBreakpoints);
         assert_eq!(sonnet.cache_retention, CacheRetention::Long);
-        assert_eq!(
-            (
-                sonnet.price_cache_read_micro,
-                sonnet.price_cache_write_micro,
-                sonnet.price_cache_write_long_micro
-            ),
-            (200_000, 2_500_000, 4_000_000)
-        );
-        let haiku = catalog.get("claude-haiku-5-5").unwrap();
-        assert_eq!(
-            (
-                haiku.price_cache_read_micro,
-                haiku.price_cache_write_micro,
-                haiku.price_cache_write_long_micro
-            ),
-            (10_000, 125_000, 200_000)
-        );
         assert_eq!(
             catalog.get("gpt-4o").unwrap().cache_mode,
             CacheMode::PromptKey
@@ -1349,95 +1502,28 @@ mod tests {
             e.adapter.as_ref().unwrap().reasoning_field,
             "reasoning_content"
         );
-        assert_eq!(
-            catalog.gateway_price_source("zai/fixture-glm").as_deref(),
-            Some(format!("zai list price, catalog {}", catalog.catalog_version()).as_str())
-        );
-        assert_eq!(
-            catalog
-                .gateway_price_source("deepseek/fixture-ds")
-                .as_deref(),
-            Some(format!("deepseek list price, catalog {}", catalog.catalog_version()).as_str())
-        );
         // The prefix must name the entry's own maker.
         assert!(catalog.gateway_entry("alibaba/fixture-glm").is_none());
         assert!(catalog.gateway_entry("fixture-glm").is_none());
     }
 
     #[test]
-    fn the_real_open_model_entries_price_their_gateway_ids_at_the_maker() {
+    fn the_real_open_model_entries_behave_the_same_through_the_gateway() {
         let catalog = ModelCatalog::new();
-        let v = catalog.catalog_version().to_string();
-        let glm = catalog
-            .resolve(Some(&pref("vercel", "zai/glm-5")), None)
-            .unwrap();
-        assert_eq!(glm.provider, "vercel");
-        assert_eq!(
-            (
-                glm.price_prompt_micro,
-                glm.price_completion_micro,
-                glm.price_cache_read_micro
-            ),
-            (1_000_000, 3_200_000, 200_000)
-        );
-        assert_eq!((glm.context_window, glm.supports_tools), (200_000, true));
-        let a = glm.adapter.as_ref().unwrap();
-        assert_eq!((a.thinking.as_str(), a.tool_choice), ("strip", false));
-        assert_eq!(glm.profile.as_deref(), Some("open-strong"));
-        assert_eq!(
-            catalog.gateway_price_source("zai/glm-5"),
-            Some(format!("zai list price, catalog {v}"))
-        );
-        let qwen = catalog
-            .resolve(Some(&pref("vercel", "alibaba/qwen3.6-27b")), None)
-            .unwrap();
-        assert_eq!(
-            (
-                qwen.price_prompt_micro,
-                qwen.price_completion_micro,
-                qwen.price_cache_read_micro
-            ),
-            (600_000, 3_600_000, 0)
-        );
-        assert_eq!((qwen.context_window, qwen.supports_tools), (262_144, true));
-        let a = qwen.adapter.as_ref().unwrap();
-        assert_eq!(a.thinking, "off");
-        assert_eq!(a.thinking_off, r#"{"enable_thinking":false}"#);
-        assert_eq!(qwen.profile.as_deref(), Some("open-small"));
-        assert_eq!(
-            catalog.gateway_price_source("alibaba/qwen3.6-27b"),
-            Some(format!("alibaba list price, catalog {v}"))
-        );
-        let ds = catalog
-            .resolve(Some(&pref("vercel", "deepseek/deepseek-v4-pro")), None)
-            .unwrap();
-        assert_eq!(ds.provider, "vercel");
-        assert_eq!(
-            (
-                ds.price_prompt_micro,
-                ds.price_completion_micro,
-                ds.price_cache_read_micro
-            ),
-            (1_320_000, 3_960_000, 44_000)
-        );
-        assert_eq!((ds.context_window, ds.supports_tools), (1_000_000, true));
-        let a = ds.adapter.as_ref().unwrap();
-        assert_eq!((a.thinking.as_str(), a.tool_choice), ("keep", false));
-        assert_eq!(ds.profile.as_deref(), Some("open-strong"));
-        assert_eq!(
-            catalog
-                .gateway_price_source("deepseek/deepseek-v4-pro")
-                .as_deref(),
-            Some("deepseek list price, catalog 2026-v3")
-        );
+        for (id, window, thinking, profile) in [
+            ("zai/glm-5", 200_000, "strip", "open-strong"),
+            ("alibaba/qwen3.6-27b", 262_144, "off", "open-small"),
+            ("deepseek/deepseek-v4-pro", 1_000_000, "keep", "open-strong"),
+        ] {
+            let e = catalog.resolve(Some(&pref("vercel", id)), None).unwrap();
+            assert_eq!(e.provider, "vercel");
+            assert_eq!((e.context_window, e.supports_tools), (window, true), "{id}");
+            let a = e.adapter.as_ref().unwrap();
+            assert_eq!((a.thinking.as_str(), a.tool_choice), (thinking, false));
+            assert_eq!(e.profile.as_deref(), Some(profile), "{id}");
+        }
         // The prefix must name the maker.
         assert!(catalog.gateway_entry("alibaba/glm-5").is_none());
-        // Claude gateway entries are unchanged.
-        let c = catalog.gateway_entry("anthropic/claude-haiku-5.5").unwrap();
-        assert_eq!(
-            (c.price_prompt_micro, c.price_completion_micro),
-            (100_000, 500_000)
-        );
     }
 
     #[test]
@@ -1476,7 +1562,7 @@ mod tests {
                 "{id}"
             );
             assert_eq!(e.profile.as_deref(), Some("open-strong"), "{id}");
-            assert_eq!(catalog.list_price_source(id), None, "{id}");
+            assert_eq!(catalog.pricing_record_id(id), None, "{id}");
             assert_eq!(catalog.estimate_list_micro(id, 10, 10), None, "{id}");
         }
         assert_eq!(catalog.default_model(), "claude-3-5-sonnet-latest");
@@ -1492,40 +1578,6 @@ mod tests {
                 assert_eq!(e.model_name, want);
             }
         }
-    }
-
-    #[test]
-    fn list_price_rule_vectors() {
-        let catalog = ModelCatalog::new();
-        let e = catalog.list_price_entry("claude-haiku-5-5").unwrap();
-        assert_eq!(e.provider, "anthropic");
-        assert_eq!(
-            catalog.list_price_source("claude-haiku-5-5").unwrap(),
-            format!(
-                "anthropic list price, catalog {}",
-                catalog.catalog_version()
-            )
-        );
-        assert_eq!(
-            catalog.estimate_list_micro("claude-haiku-5-5", 1_000_000, 1_000_000),
-            Some(600_000)
-        );
-        let g = catalog
-            .list_price_entry("anthropic/claude-haiku-5.5")
-            .unwrap();
-        assert_eq!(g.provider, "vercel");
-        assert_eq!(
-            catalog.estimate_list_micro("anthropic/claude-haiku-5.5", 1_000_000, 1_000_000),
-            Some(600_000)
-        );
-        assert!(catalog
-            .list_price_source("anthropic/claude-haiku-5.5")
-            .unwrap()
-            .starts_with("anthropic list price"));
-        assert_eq!(catalog.estimate_list_micro("mock-model", 10, 10), None);
-        assert_eq!(catalog.list_price_source("mock-model"), None);
-        assert_eq!(catalog.estimate_list_micro("no-such-model", 10, 10), None);
-        assert!(catalog.list_price_entry("no-such-model").is_none());
     }
 
     #[test]
@@ -1548,14 +1600,7 @@ mod tests {
         }
         let g = catalog.gateway_entry("anthropic/claude-haiku-5.5").unwrap();
         assert!(g.adapter.is_none() && g.profile.is_none());
-        assert_eq!(
-            (
-                g.price_prompt_micro,
-                g.price_completion_micro,
-                g.context_window
-            ),
-            (100_000, 500_000, 200_000)
-        );
+        assert_eq!(g.context_window, 200_000);
     }
 
     #[test]

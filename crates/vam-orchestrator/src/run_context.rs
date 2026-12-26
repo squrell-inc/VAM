@@ -400,11 +400,12 @@ pub fn resolve_run_budgets(
 /// gateway id resolves through its maker's entry) unless that profile's evidence is
 /// `pending` (a pending profile is never selected implicitly). `None` means `base`.
 pub fn catalog_profile_for(catalog: &vam_inference::ModelCatalog, model: &str) -> Option<String> {
-    let entry = catalog
+    // A record of its own carries no profile: the maker's applies (MS-R13).
+    let profile = catalog
         .get(model)
-        .cloned()
-        .or_else(|| catalog.gateway_entry(model))?;
-    implicit_profile(entry.profile.as_deref())
+        .and_then(|entry| entry.profile.clone())
+        .or_else(|| catalog.gateway_entry(model)?.profile);
+    implicit_profile(profile.as_deref())
 }
 
 /// `profile` when it names a harness profile whose evidence is not `pending`.

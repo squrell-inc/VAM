@@ -274,7 +274,7 @@ const TOKEN_PASS_SPEND: &str = "list price, covered by Token Pass";
 
 /// A job's spend in USD, labelled when the Token Pass covered it.
 fn spend_cell(j: &JobLog) -> String {
-    let s = usd(spend(j));
+    let s = spend(j).map(usd).unwrap_or_else(|| "n/a".into());
     if j.meta["key"] == json!("token-pass") {
         format!("{s} ({TOKEN_PASS_SPEND})")
     } else {
@@ -303,11 +303,9 @@ fn cell(v: &Value) -> String {
     num(v).replace('|', "\\|")
 }
 
-fn spend(j: &JobLog) -> f64 {
-    j.cases
-        .iter()
-        .map(|c| c["usd"].as_f64().unwrap_or(0.0))
-        .sum()
+/// `None` when a case's cost is unknown (MS-R5).
+fn spend(j: &JobLog) -> Option<f64> {
+    j.cases.iter().map(|c| c["usd"].as_f64()).sum()
 }
 
 fn partial_reason(j: &JobLog) -> Option<String> {
@@ -1046,6 +1044,16 @@ mod tests {
         assert_eq!(md.matches("covered by Token Pass").count(), 2);
         assert!(md.contains("| anthropic/claude-opus-5.5 | base | token-pass |"));
         assert!(md.contains("| anthropic/claude-haiku-5.5 | base | credits |"));
+    }
+
+    #[test]
+    fn a_case_of_unknown_cost_makes_the_spend_unknown() {
+        let mut l = two_logs();
+        l[1].cases[1]["usd"] = Value::Null;
+        l[1].results["rows"] = json!(crate::bench_slice::rows(&l[1].cases));
+        let md = make_card("2026-12-19-x", &l, false).unwrap().md;
+        let headline = "| anthropic/claude-opus-5.5 | 100.0% | 100.0% | 2/2 | 0 | 0 | n/a | n/a |";
+        assert!(md.contains(headline), "{md}");
     }
 
     #[test]

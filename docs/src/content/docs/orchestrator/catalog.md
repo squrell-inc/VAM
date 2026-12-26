@@ -48,8 +48,9 @@ Each agent has an access policy, `(visibility, mode)`, set by an admin of the ag
 What a version's runs added up to is one read away: `GET /v1/agents/{urn}/outcomes` (see the API
 page). Runs are grouped by the version their receipt pins; a draft's runs are grouped by the
 digest of the draft content, so an edit to the draft starts a new group, and the `draft` entry
-is the content a release would freeze. Cost uses the model maker's list price, so a gateway
-never sets the price; an unpriced model (the mock) leaves the cost out and is named.
+is the content a release would freeze. Cost uses the prices the model records hold when you read
+it ([Prices](/runtime/inference/#prices)); a model without a price leaves the cost out and is
+named.
 
 `vam agent stats <agent> [--version X.Y.Z|draft] [--k N] [--diff] [--json]` prints these numbers;
 without `--version` it lists the versions that have runs, and `--diff` compares the version (the
@@ -79,11 +80,11 @@ checked by `vam_spec::package::check_skills_md`). The package also needs `manife
 
 ## Allowed models
 
-The operator can set a list of allowed models with `GET` and `PUT /v1/node/allowed-models`
+An organization admin or the operator can set a list of allowed models with `GET` and `PUT /v1/node/allowed-models`
 (`api/allowed_models.rs`). A model a caller names that is off a non-empty list is refused with a
 400 that names the allowed models. Proved by `allowed_models_tests.rs`.
 
-The same `PUT` can name a document reader with `documentReaderModel`: a vision model whose record
+The same `PUT`, from the operator only, can name a document reader with `documentReaderModel`: a vision model whose record
 is enabled, reads images and makes text, and that is on a non-empty list. A run whose model reads
 text only is then offered `view_page`, and vamd turns each page image into text with the reader
 before the run's model sees it, marked `[page text read by the document reader, may contain

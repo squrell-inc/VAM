@@ -1123,7 +1123,6 @@ pub fn run(o: RunOpts) -> i32 {
         _ => run_list.iter().map(|s| (*s, None, None)).collect(),
     };
     let cap = o.bench.as_ref().and_then(|b| b.max_usd_micro);
-    let cap_catalog = vam_inference::ModelCatalog::new();
     let mut spent: i64 = 0;
     let mut stopped: Option<crate::bench::CapStop> = None;
     let mut trial_models: Vec<Option<String>> = Vec::new();
@@ -1193,7 +1192,7 @@ pub fn run(o: RunOpts) -> i32 {
         }
         // The cap: sum the trial's cost as the rows will, and start no further trial past it.
         if let (Some(cap), Some(_)) = (cap, trial) {
-            let c = crate::bench::cap_cost_micro(&res.measure(&cap_catalog));
+            let c = crate::bench::cap_cost_micro(&res.measure());
             match crate::bench::cap_check(spent, c, cap) {
                 Ok(total) => spent = total,
                 Err(stop) => stopped = Some(stop),
@@ -1201,7 +1200,7 @@ pub fn run(o: RunOpts) -> i32 {
         }
         // The live cap: checked between entries only (HH-R146).
         if let (Some(l), Some(_)) = (&o.live, &live_plan) {
-            let c = crate::bench::cap_cost_micro(&res.measure(&cap_catalog));
+            let c = crate::bench::cap_cost_micro(&res.measure());
             spent = spent.saturating_add(c.unwrap_or(0));
             let more = results.len() + 1 < work.len();
             if let Some(reason) = crate::live::cap_stop(spent, l.max_usd_micro, Some(c)) {
@@ -1307,7 +1306,7 @@ pub fn run(o: RunOpts) -> i32 {
                     pass: r.report == crate::runner::Report::Pass,
                     timed_out: r.timed_out,
                     route: m.route.clone(),
-                    measure: r.measure(&catalog),
+                    measure: r.measure(),
                     variant: variant.clone(),
                     grid_pinned: *pinned,
                 })
@@ -1438,7 +1437,6 @@ fn live_rows(
     keys: &[&str],
 ) -> Vec<crate::live::Row> {
     use crate::live::{LiveResult, Row};
-    let catalog = vam_inference::ModelCatalog::new();
     let _ = std::fs::create_dir_all(out.join("recorded"));
     let mut ran = results.iter();
     let mut rows = Vec::new();
@@ -1465,7 +1463,7 @@ fn live_rows(
             rows.push(base);
             continue;
         };
-        let m = r.measure(&catalog);
+        let m = r.measure();
         let ev = &r.evidence;
         let receipt = ev.extras.last().and_then(|x| x.receipt.as_ref());
         let (result, reason) = crate::live::classify(

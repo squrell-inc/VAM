@@ -90,6 +90,7 @@ receipt as role `reader`, priced from the reader's record and charged to the run
 a role-usage callback on `with_roles`; the exchange observer and thread recorder never see reader
 calls, so they never touch the thread log.
 Proves: a-text-only-model-reads-a-page-through-the-reader; unit test of the usage callback
+"The reader's record" is chosen as for any call: models-screen MS2 (`spec/features/models-screen/2-prices-only-from-records.md`), MS-R12.
 Status: met
 
 ## New scenarios (W0)

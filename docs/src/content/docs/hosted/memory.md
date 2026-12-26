@@ -62,7 +62,7 @@ The broker takes `--socket`, `--state-dir` and `--rules`. `RUST_LOG` sets the lo
 
 Without an embedding model the broker searches by keyword only and makes no network call. With one, `recall` also finds a fact by meaning: a question about "automobile colour" finds "I drive a red car to work".
 
-**Pick a record.** The operator adds an embedding model record (`vam node models`, or `PUT /v1/node/models/<id>`) with `outputModalities: [embedding]`, its `embeddingDimensions` (1 to 4096) and an input price, and installs the broker with it:
+**Pick a record.** An organization admin or the operator adds an embedding model record (`vam node models`, or `PUT /v1/node/models/<id>`) with `outputModalities: [embedding]`, its `embeddingDimensions` (1 to 4096) and an input price, and the operator installs the broker with it:
 
 ```bash
 sudo ./vam node init --broker memory --embedding-model <record id>

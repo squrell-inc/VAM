@@ -63,7 +63,7 @@ This single-file reference contains copy-pasteable JSON schemas, tool executor p
     "prompt": "Find issue VAM-123 and update status to In Progress"
   },
   "maxDuration": "1800s",
-  "maxFinancialBudget": { "currency": "USD", "micros": 1000000 }
+  "maxFinancialBudget": { "currency": "USD", "microAmount": 1000000 }
 }
 ```
 

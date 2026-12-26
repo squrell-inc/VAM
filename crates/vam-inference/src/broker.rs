@@ -595,7 +595,7 @@ fn reader_request(
 /// made is told to `on_usage` with role `reader`, charged to the budget (JA-R34); a failed one
 /// with 0 tokens.
 async fn read_page(part: &vam_spec::v1::ImagePart, call: &ReaderCall<'_>) -> Option<String> {
-    let mut entry = call.catalog.get(call.model)?.clone();
+    let mut entry = call.catalog.callable_entry(call.model)?;
     if call.as_mock {
         entry.provider = "mock".to_string();
     }
@@ -689,7 +689,7 @@ async fn read_page(part: &vam_spec::v1::ImagePart, call: &ReaderCall<'_>) -> Opt
         Some(usage) => {
             // Charged like any other exchange; an over-budget answer is still used, and the
             // next pre-flight refuses.
-            let _ = call.budget.record_exchange(&usage, &entry);
+            call.budget.record_exchange(&usage, &entry);
             if let Some(cb) = call.hook.on_usage.as_ref() {
                 cb(&RoleUsage {
                     model: entry.model_name.clone(),
@@ -745,7 +745,7 @@ fn pick_fallback(
         if name == failed {
             continue;
         }
-        let Some(mut entry) = catalog.get(name).cloned() else {
+        let Some(mut entry) = catalog.callable_entry(name) else {
             continue;
         };
         if plan.serve_as_mock {
@@ -1280,7 +1280,7 @@ impl InferenceBrokerServer {
                 });
             let resolved = match run_pref {
                 Some(pref) => catalog.resolve(Some(&pref), None).ok(),
-                None => catalog.get(&model).cloned(),
+                None => catalog.callable_entry(&model),
             };
             let Some(mut found) = resolved else {
                 Self::send_error(
@@ -1356,8 +1356,7 @@ impl InferenceBrokerServer {
             .filter(|_| side_entry.is_none())
         {
             if switched.from == entry.model_name {
-                if let Some(next) = catalog.get(&switched.to) {
-                    let mut next = next.clone();
+                if let Some(mut next) = catalog.callable_entry(&switched.to) {
                     if switched.as_mock {
                         next.provider = "mock".to_string();
                     }
@@ -1728,7 +1727,7 @@ impl InferenceBrokerServer {
                         cb(&h_entry.model_name, &h_entry.provider, ROLE_HELPER);
                     }
                 };
-                if let Some(mut h_entry) = catalog.get(&helper).cloned() {
+                if let Some(mut h_entry) = catalog.callable_entry(&helper) {
                     if plan_roles.serve_as_mock {
                         h_entry.provider = "mock".to_string();
                     }
@@ -1961,20 +1960,9 @@ impl InferenceBrokerServer {
                             unknown: usage.cached_tokens_unknown,
                         };
                         total_spend_micro = Some(entry.cost_micro(usage));
-                        if let Err(e) = budget.record_exchange(usage, &entry) {
-                            // The call reached the provider, so a side or job call still
-                            // counts on the receipt (JA-R20, LV-R27).
-                            side_failed(&entry);
-                            abort(&observer);
-                            Self::send_error(
-                                correlation_id,
-                                VamErrorCode::ResourceExhausted,
-                                &e.to_string(),
-                                &tx,
-                            )
-                            .await;
-                            return Ok(());
-                        }
+                        // An answer that crosses the money limit is kept: only the next
+                        // call's pre-flight refuses.
+                        budget.record_exchange(usage, &entry);
                     }
 
                     let mut chunk_payload = Vec::new();
@@ -4427,6 +4415,16 @@ data: [DONE]\n\n";
 
     const READER: &str = "claude-haiku-5-5";
 
+    /// The built-in list with a test price on the reader's record.
+    fn priced_reader_catalog() -> ModelCatalog {
+        let mut catalog = ModelCatalog::new();
+        let mut entry = catalog.get(READER).cloned().unwrap_or_default();
+        entry.price_prompt_micro = 1_000_000;
+        entry.price_completion_micro = 5_000_000;
+        catalog.add_entry(entry);
+        catalog
+    }
+
     /// A small PNG part with its sha256, as the guest's `view_page` sends it.
     fn page_part(shade: u8) -> vam_spec::v1::ImagePart {
         use sha2::{Digest, Sha256};
@@ -4517,7 +4515,7 @@ data: [DONE]\n\n";
         let switches: Arc<Mutex<Vec<ModelFallback>>> = Arc::default();
         let seen = usages.clone();
         let mut server = InferenceBrokerServer::new(
-            Arc::new(ModelCatalog::new()),
+            Arc::new(priced_reader_catalog()),
             Arc::new(SessionBudget::new(None)),
             Arc::new(SimpleSecretLookup::new()),
         )

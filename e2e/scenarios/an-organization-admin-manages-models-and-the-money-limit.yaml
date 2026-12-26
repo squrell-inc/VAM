@@ -1,0 +1,27 @@
+# Proves: MS-R50
+id: an-organization-admin-manages-models-and-the-money-limit
+title: An organization admin manages models and the money limit
+description: >
+  An organization admin, who does not hold the operator key, saves and removes a model record and saves
+  the allowed list with the money limit. The default gateway and the document reader stay with the
+  operator (403, nothing saved), and so does node model usage.
+tags: [permissions]
+needs: process
+given:
+  - { piece: org-admin, as: operator }
+  - { piece: org-administrator, as: admin }
+when:
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/models/team-haiku, status: 200, body: { provider: anthropic, modelName: team-haiku, displayName: Team Haiku, inputModalities: [text], outputModalities: [text], contextWindow: 200000, supportsTools: true, supportsStructuredOutput: true, prices: { inputMicro: 800000, outputMicro: 4000000 }, enabled: true }, contains: team-haiku }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/allowed-models, status: 200, body: { models: [mock-model, team-haiku], runCostLimitMicro: 2500000 }, fields: { runCostLimitMicro: "2500000" } }
+then:
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/allowed-models, status: 403, body: { models: [mock-model], defaultGateway: openrouter }, contains: "brokers:admin" }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/allowed-models, status: 403, body: { models: [mock-model], documentReaderModel: "" }, contains: "brokers:admin" }
+  - identity-request: { as: admin, credential: key, method: get, path: /v1/node/model-usage, status: 403 }
+  - identity-request: { as: operator, credential: key, method: get, path: /v1/node/allowed-models, status: 200, contains: '"models":["mock-model","team-haiku"]', fields: { runCostLimitMicro: "2500000" } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/allowed-models, status: 200, body: { models: [mock-model] } }
+  - identity-request: { as: admin, credential: key, method: delete, path: /v1/node/models/team-haiku, status: 204 }
+guards:
+  - vam:crates/vam-orchestrator/src/api/auth.rs
+  - vam:crates/vam-orchestrator/src/api/models.rs
+  - vam:crates/vam-orchestrator/src/api/allowed_models.rs
+status: active

@@ -557,13 +557,27 @@ pub fn step_is_bench_fault(position: &str, turns: usize, parked: bool) -> bool {
         }
 }
 
-/// The numbers of a case's runs; `usd` is at `bench/prices.json` for a model it lists (BB-R72).
+/// The numbers of a case's runs, all from its one measure (MS-R4).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CaseSpend {
     pub tokens_in: i64,
     pub tokens_cached: i64,
     pub tokens_out: i64,
-    pub usd: f64,
+    /// The measured cost: 0 for the mock or a case with no call, `None` when it is unknown.
+    pub usd: Option<f64>,
+}
+
+impl CaseSpend {
+    pub fn of(m: &crate::usage::Measure) -> CaseSpend {
+        let u = &m.usage;
+        let unknown = u.cost_missing && !u.estimated;
+        CaseSpend {
+            tokens_in: u.prompt_tokens,
+            tokens_cached: u.cached_tokens,
+            tokens_out: u.completion_tokens,
+            usd: (!unknown).then(|| u.spend_micro.unwrap_or(0) as f64 / 1_000_000.0),
+        }
+    }
 }
 
 /// The facts of one case, as the bridge graded it (a bench or infra case has no grade).
@@ -697,7 +711,8 @@ fn row(model: &str, category: &str, lines: &[&Value]) -> Value {
         "tokensInPerCase": per("tokensIn"),
         "tokensCachedPerCase": per("tokensCached"),
         "tokensOutPerCase": per("tokensOut"),
-        "usdPerCase": per("usd"),
+        // One case of unknown cost makes the mean unknown (MS-R5).
+        "usdPerCase": if lines.iter().any(|l| l["usd"].is_null()) { Value::Null } else { per("usd") },
     })
 }
 
@@ -984,6 +999,22 @@ fn turn_fault(what: &str, why: String, bench_fault: &mut Option<String>) -> Step
     StepGate::Fail(Fail::new(Class::Harness, what, why))
 }
 
+/// A slice run's model takes the gate of every other bench run (MS-R6).
+fn slice_gate(
+    so: &SliceOpts,
+    b: &crate::run_cmd::BenchOpts,
+    firecracker: bool,
+    catalog: &vam_inference::ModelCatalog,
+) -> Result<(), String> {
+    crate::bench::check_models(
+        std::slice::from_ref(&so.model),
+        !so.mock,
+        catalog,
+        firecracker,
+        &b.provider,
+    )
+}
+
 /// `vam-e2e run --bench --slice bfcl ...` (flags already checked by `run_cmd::slice_flags`).
 pub fn run_slice(o: RunOpts, so: SliceOpts) -> i32 {
     let b = o.bench.clone().unwrap_or_default();
@@ -995,15 +1026,10 @@ pub fn run_slice(o: RunOpts, so: SliceOpts) -> i32 {
         }
     };
     let catalog = vam_inference::ModelCatalog::new();
-    let prices = match crate::bench::Prices::parse(crate::bench::PRICES_JSON)
-        .and_then(|p| crate::bench::check_priced(&so.model, &p, &catalog).map(|()| p))
-    {
-        Ok(p) => p,
-        Err(e) => {
-            fail_line(&e);
-            return EXIT_USAGE;
-        }
-    };
+    if let Err(e) = slice_gate(&so, &b, o.firecracker, &catalog) {
+        fail_line(&e);
+        return EXIT_USAGE;
+    }
     let kept = match &so.resume {
         None => Vec::new(),
         Some(p) => match resume_lines(p, &slice, &so.model, so.mock) {
@@ -1407,18 +1433,9 @@ pub fn run_slice(o: RunOpts, so: SliceOpts) -> i32 {
                     .flat_map(|r| r.events.iter())
                     .collect();
                 facts.detours = detours(&all_events);
-                let m = res.measure(&catalog);
-                let (usd_micro, case_cost) = match prices.cost_micro(&so.model, &m.usage) {
-                    Some(c) => (c, c),
-                    None => (m.usage.spend_micro, crate::bench::cap_cost_micro(&m)),
-                };
-                cost = case_cost;
-                facts.spend = CaseSpend {
-                    tokens_in: m.usage.prompt_tokens,
-                    tokens_cached: m.usage.cached_tokens,
-                    tokens_out: m.usage.completion_tokens,
-                    usd: usd_micro.unwrap_or(0) as f64 / 1_000_000.0,
-                };
+                let m = res.measure();
+                cost = crate::bench::cap_cost_micro(&m);
+                facts.spend = CaseSpend::of(&m);
                 facts.run_ids = res.evidence.runs.iter().map(|r| r.run_id.clone()).collect();
                 if facts.class != "agent"
                     || facts
@@ -1531,10 +1548,72 @@ mod tests {
                 tokens_in: 100,
                 tokens_cached: 10,
                 tokens_out: 5,
-                usd: 0.002,
+                usd: Some(0.002),
             },
             ..Default::default()
         })
+    }
+
+    #[test]
+    fn slice_takes_the_same_gate() {
+        let cat = vam_inference::ModelCatalog::new();
+        let gate = |model: &str, mock: bool, firecracker: bool| {
+            let so = SliceOpts {
+                slice: SLICE_NAME.into(),
+                cases: None,
+                mock,
+                model: model.into(),
+            };
+            let b = crate::run_cmd::BenchOpts {
+                provider: crate::bench::PROVIDER_VERCEL.into(),
+                ..Default::default()
+            };
+            slice_gate(&so, &b, firecracker, &cat)
+        };
+        for ok in ["zai/glm-5.3", "anthropic/claude-haiku-5.5", "zai/glm-5"] {
+            assert_eq!(gate(ok, false, true), Ok(()), "{ok}");
+        }
+        assert_eq!(gate(crate::usage::MOCK_MODEL, true, true), Ok(()));
+        let e = gate("qwen/qwen3-max", false, true).unwrap_err();
+        assert!(
+            e.contains("qwen/qwen3-max") && e.contains("bench/prices.json"),
+            "{e}"
+        );
+        assert!(gate("zai/glm-5.3", false, false).is_err());
+    }
+
+    #[test]
+    fn case_cost_is_the_measured_cost() {
+        let measured = |model: &str, prompt: i64| {
+            let ev = [
+                json!({ "eventType": "vam.v1.inference.completed", "payload": { "data": {
+                "modelName": model, "promptTokens": prompt, "completionTokens": 1000,
+                "cacheCreationTokens": 10_000, "spendMicro": 7 } } }),
+            ];
+            let run = crate::usage::RunInput {
+                events: &ev,
+                ..Default::default()
+            };
+            crate::usage::measure(&[run], 0)
+        };
+        let of =
+            |m: &crate::usage::Measure| (CaseSpend::of(m).usd, crate::bench::cap_cost_micro(m));
+        // 90K x 4 + 10K written x 5 + 1K x 20 = 430,000 micro-USD, in the line and for the cap.
+        let m = measured("anthropic/claude-opus-5.5", 100_000);
+        assert_eq!(of(&m), (Some(0.43), Some(430_000)));
+        assert_eq!(m.usage.spend_micro, Some(430_000));
+        // Unknown: no number in the line, and the cap stops. The mock: 0 in the line, tokens for the cap.
+        assert_eq!(of(&measured("anthropic/claude-opus-5.5", 0)), (None, None));
+        assert_eq!(
+            of(&measured(crate::usage::MOCK_MODEL, 10)),
+            (Some(0.0), Some(1010))
+        );
+        assert_eq!(of(&Default::default()), (Some(0.0), Some(0)));
+        // One unknown case makes the row's mean unknown, never lower.
+        let good = line("parallel", "m", "agent", true);
+        let mut bad = good.clone();
+        bad["usd"] = Value::Null;
+        assert_eq!(rows(&[good, bad])[0]["usdPerCase"], Value::Null);
     }
 
     #[test]

@@ -191,10 +191,11 @@ receipts issued before them still verify.
 ## Run cost and token ceilings
 
 Each served model in `receipt.model[]` carries `costMicro`: what the run's calls to that model
-and role cost, in micro-USD, as the node priced them when they were served (`run_models`). A memory
+and role cost, in micro-USD, as the node priced them from its model records when they were served
+(`run_models`, [Prices](/runtime/inference/#prices)). A memory
 embedding row has role `embedding`. `metering.costMicro` is the sum of the rows, and
 `metering.unpricedCalls` counts the calls of rows no model record priced (no record id and cost 0,
-the same rule as `vam node usage`). Both are on every new receipt, 0 allowed.
+the same rule as `vam node usage`): no record, or one whose input and output prices are both 0. Both are on every new receipt, 0 allowed.
 
 `metering.ceilingHit` is `run` when the run's token ceiling (`loop.maxRunTokens`) refused a model
 call, else `step` when a job step's ceiling (`loop.maxStepTokens`) did; it is absent when neither
@@ -209,6 +210,10 @@ did. vamd reads it from the run's `QUOTA` denial events, so it holds across sess
 
 The fields are signed like the rest of the host tier. Verification reads the emitted JSON, so
 receipts issued before them still verify.
+
+A run that stopped at its [money limit](/runtime/inference/#money-limit-per-run) (the node's, or its own
+`maxFinancialBudget`) ends failed. The answer that crossed the limit is in `receipt.model[]` and
+`metering.costMicro`; the refused call is not.
 
 ## Show a receipt
 

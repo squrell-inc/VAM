@@ -230,15 +230,24 @@ A host that a connection binding is pinned to (a connector token the gate swaps 
 refusal itself is proved by the scenario above for a static binding; for a connection-bound host
 only the flag is tested.
 
+## Money limit per run
+
+`GET /v1/node/allowed-models` (`node:read`) always returns `runCostLimitMicro`, the money limit a new session's
+run gets, in micro-USD: `"5000000"` (5 USD) until one is set, `"0"` for no limit. `PUT` (`users:admin` or `brokers:admin`) takes
+0 or 10,000 to 10,000,000,000 ($0.01 to $10,000) and saves it together with the rest of the request; left out, it
+stays. Any other value is a 400 that names `runCostLimitMicro` and saves nothing. What the limit does, and how a
+run's own `maxFinancialBudget` replaces it: [Money limit per run](/runtime/inference/#money-limit-per-run).
+
 ## Outcomes per agent version
 
 `GET /v1/agents/{urn}/outcomes` lists the versions that have receipts; `?version=X.Y.Z|draft&k=N`
 returns one aggregate: `runs` (succeeded, failed and timed out), `successes`, `failed`,
 `timedOut`, the excluded `cancelled`, `expired` and `rejected`, `successRate`, `passK {k, value}`
 (`C(successes, k) / C(runs, k)`, default k 5, `value` absent with a `note` when runs are fewer
-than k), `tokensPerSuccess`, `turnsPerSuccess`, `approvalsPerRun`, the cost at the model maker's
-list price (`costPerSuccessMicroUsd`, `priceSource`, `catalogVersion`, or `costMissing` naming
-unpriced models) and `effects` summed over journaled receipts (the sums are absent, never 0,
+than k), `tokensPerSuccess`, `turnsPerSuccess`, `approvalsPerRun`, the cost
+(`costPerSuccessMicroUsd`, `priceSource` `model records`, `catalogVersion`, or `costMissing` naming
+unpriced models; worked out on each read with the prices the model records hold then,
+[Prices](/runtime/inference/#prices)) and `effects` summed over journaled receipts (the sums are absent, never 0,
 when none is journaled). It reads the stored receipts as they are; nothing is rebuilt. Auth is the
 `versions` route's: the draft is for its owner or a `users:admin` caller, a 404 for anyone else.
 The answer holds no run or user id. The wire shape is in `proto/vam/v1/outcomes.proto`.

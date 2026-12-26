@@ -3363,13 +3363,9 @@ impl SqliteWorkflowStore {
         budget: std::sync::Arc<vam_inference::SessionBudget>,
     ) {
         if let Ok(Some(run_id)) = self.find_run_id_for_session(session_id) {
-            if let Ok(Some(metering)) = self.get_run_metering(&run_id) {
-                budget.absorb_baseline(
-                    metering.spend_micro,
-                    metering.token_count,
-                    metering.prompt_tokens,
-                    metering.completion_tokens,
-                );
+            let metering = self.get_run_metering(&run_id);
+            if let (Ok(metering), Ok(connection)) = (metering, self.connection.lock()) {
+                absorb_run_totals(&connection, &run_id, metering.as_ref(), &budget);
             }
         }
         if let Ok(mut lock) = self.session_budgets.write() {
@@ -3476,16 +3472,7 @@ impl SqliteWorkflowStore {
                 map_run_metering,
             )
             .optional()?;
-        if let Some(metering) = existing.as_ref() {
-            budget.absorb_baseline(
-                metering.spend_micro,
-                metering.token_count,
-                metering.prompt_tokens,
-                metering.completion_tokens,
-            );
-        } else {
-            budget.absorb_baseline(0, 0, 0, 0);
-        }
+        absorb_run_totals(&transaction, run_id, existing.as_ref(), budget);
         transaction.execute(
             "INSERT INTO run_metering (
                 run_id, iteration, spend_micro, token_count, prompt_tokens, completion_tokens
@@ -5463,6 +5450,31 @@ fn map_run_metering(row: &rusqlite::Row<'_>) -> rusqlite::Result<RunMetering> {
         prompt_tokens: row.get(3)?,
         completion_tokens: row.get(4)?,
     })
+}
+
+/// Adds the run's totals so far to a new session's budget, once. The starting cost is the higher
+/// of the metered spend (written only at tool checks) and the cost of the run's recorded calls,
+/// embeddings left out, without what this budget already counted itself.
+fn absorb_run_totals(
+    connection: &Connection,
+    run_id: &str,
+    metering: Option<&RunMetering>,
+    budget: &vam_inference::SessionBudget,
+) {
+    let recorded: i64 = connection
+        .query_row(
+            "SELECT IFNULL(SUM(cost_micro), 0) FROM run_models WHERE run_id = ?1 AND role <> ?2",
+            params![run_id, crate::run_facts::ROLE_EMBEDDING],
+            |row| row.get(0),
+        )
+        .unwrap_or(0);
+    let recorded = recorded.saturating_sub(budget.get_accumulated_cost());
+    budget.absorb_baseline(
+        metering.map_or(0, |m| m.spend_micro).max(recorded).max(0),
+        metering.map_or(0, |m| m.token_count),
+        metering.map_or(0, |m| m.prompt_tokens),
+        metering.map_or(0, |m| m.completion_tokens),
+    );
 }
 
 /// The target stamp for a suspending tool, read in the suspend transaction. A
@@ -8370,9 +8382,7 @@ mod tests {
         {
             let store = SqliteWorkflowStore::open(&path).expect("open");
             let budget = vam_inference::SessionBudget::new(None);
-            budget
-                .record_usage(6, 4, 1_000_000, 1_000_000)
-                .expect("usage");
+            budget.record_usage(6, 4, 1_000_000, 1_000_000);
             let first = store.apply_run_metering(run_id, &budget).expect("first");
             assert_eq!(first.iteration, 1);
             assert_eq!(first.spend_micro, 10);
@@ -8436,6 +8446,89 @@ mod tests {
         let stale = std::sync::Arc::new(vam_inference::SessionBudget::new(None));
         store.register_session_budget("sess-a", stale.clone());
         assert_eq!(stale.get_accumulated_cost(), 0);
+    }
+
+    #[test]
+    fn a_resumed_run_counts_calls_made_after_its_last_tool() {
+        let store = SqliteWorkflowStore::in_memory().expect("store");
+        let run_id = "urn:vam:run:local.vam.dev/acme/late";
+        store
+            .persist_run_spec(run_id, "{}", Some("sess-a"), "a", None, "User::\"tester\"")
+            .expect("bind");
+        let call = |cost_micro: i64, role: &'static str| {
+            store
+                .record_model_usage(&crate::run_facts::ModelUsage {
+                    run_id,
+                    model_id: "m",
+                    model: "m",
+                    provider: "mock",
+                    endpoint_host: "",
+                    prompt_tokens: 1,
+                    completion_tokens: 0,
+                    cost_micro,
+                    cache_read_tokens: 0,
+                    cache_write_tokens: 0,
+                    cache_reported: false,
+                    role,
+                    review: None,
+                })
+                .expect("usage");
+        };
+        // The first session meters 20,000 at a tool check, then makes two more calls and an
+        // embedding call.
+        let first = vam_inference::SessionBudget::new(None);
+        first.record_usage(20_000, 0, 1_000_000, 0);
+        call(20_000, "main");
+        store
+            .apply_run_metering(run_id, &first)
+            .expect("tool check");
+        call(30_000, "main");
+        call(5_000, "judge");
+        call(7_000, crate::run_facts::ROLE_EMBEDDING);
+
+        store
+            .set_run_session_id(run_id, "sess-b")
+            .expect("rebind session");
+        let resumed = std::sync::Arc::new(vam_inference::SessionBudget::new(None));
+        store.register_session_budget("sess-b", resumed.clone());
+        assert_eq!(resumed.get_accumulated_cost(), 55_000);
+        // The token counters stay the metered ones, and the next tool check adds nothing twice.
+        assert_eq!(resumed.get_accumulated_tokens(), 20_000);
+        resumed.record_usage(1_000, 0, 1_000_000, 0);
+        call(1_000, "main");
+        let metering = store.apply_run_metering(run_id, &resumed).expect("check");
+        assert_eq!(metering.spend_micro, 56_000);
+
+        // A run with no tool check at all still counts its calls, and a session that meets the
+        // run only after its own calls does not count those twice.
+        let other = "urn:vam:run:local.vam.dev/acme/no-tool";
+        store
+            .persist_run_spec(other, "{}", Some("sess-c"), "a", None, "User::\"tester\"")
+            .expect("bind");
+        store
+            .record_model_usage(&crate::run_facts::ModelUsage {
+                run_id: other,
+                model_id: "m",
+                model: "m",
+                provider: "mock",
+                endpoint_host: "",
+                prompt_tokens: 1,
+                completion_tokens: 0,
+                cost_micro: 9_000,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+                cache_reported: false,
+                role: "main",
+                review: None,
+            })
+            .expect("usage");
+        let fresh = std::sync::Arc::new(vam_inference::SessionBudget::new(None));
+        store.register_session_budget("sess-c", fresh.clone());
+        assert_eq!(fresh.get_accumulated_cost(), 9_000);
+        let late = vam_inference::SessionBudget::new(None);
+        late.record_usage(4_000, 0, 1_000_000, 0);
+        store.apply_run_metering(other, &late).expect("check");
+        assert_eq!(late.get_accumulated_cost(), 9_000);
     }
 
     fn park_fixture(

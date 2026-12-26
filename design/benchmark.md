@@ -128,7 +128,7 @@ Per task, model, machine mode, task-set version:
 | Metric | Definition |
 |---|---|
 | pass^k | runs where every `then` holds, over k |
-| cost per success | sum of run cost over k, divided by successes (tokens priced from the catalog; tokens only when no price). **Price source (owner, 2026-10-27):** always the model maker's own list price (Anthropic for Claude, Alibaba for Qwen, DeepSeek, Moonshot for Kimi), also when the run goes through a gateway; the gateway is transport, not a price |
+| cost per success | sum of run cost over k, divided by successes (tokens priced from `bench/prices.json`, not the catalog, since models-screen MS1; tokens only when no price). **Price source (owner, 2026-10-27):** always the model maker's own list price (Anthropic for Claude, Alibaba for Qwen, DeepSeek, Moonshot for Kimi), also when the run goes through a gateway; the gateway is transport, not a price |
 | tokens per success, turns per success, wall time per success | same shape |
 | parked cost | cost accrued while a run is parked (must be 0) |
 | duplicate effects, lost tasks | from the receipt's effects section (must be 0) |
