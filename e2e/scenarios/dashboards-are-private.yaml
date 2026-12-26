@@ -1,0 +1,36 @@
+# Proves: AH-R409
+id: dashboards-are-private
+title: Nobody else sees or changes your dashboards
+description: >
+  A member makes a dashboard. An org admin does not see it in their own list, and gets 404 for renaming it, deleting it and putting a pin on it. An App key gets 403.
+tags: [members, apps]
+needs: process
+given:
+  - { piece: org-admin, as: admin }
+  - { piece: org-member, as: member }
+  - org-publisher
+  - agent-plain
+  - shared-app
+when:
+  - identity-request: { as: member, credential: key, method: post, path: /v1/dashboards, status: 201, body: { name: Finance }, remember: { field: dashboardId, as: fin } }
+then:
+  - identity-request: { as: admin, credential: key, path: /v1/dashboards, status: 200, fields: { dashboards: [] } }
+  - identity-request: { as: admin, credential: key, method: patch, path: "/v1/dashboards/{{fin}}", status: 404, body: { name: Mine } }
+  - identity-request: { as: admin, credential: key, method: delete, path: "/v1/dashboards/{{fin}}", status: 404 }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/dashboards/order, status: 400, contains: order_mismatch, body: { dashboardIds: [ "{{fin}}" ] } }
+  - identity-request: { as: admin, credential: key, method: post, path: /v1/pins, status: 404, body: { kind: inbox, dashboardId: "{{fin}}" } }
+  - identity-request: { as: shared-app, credential: app-key, path: /v1/dashboards, status: 403 }
+  - identity-request: { as: shared-app, credential: app-key, method: post, path: /v1/dashboards, status: 403, body: { name: Theirs } }
+  - identity-request: { as: member, credential: key, path: /v1/dashboards, status: 200, fields: { dashboards.0.dashboardId: "{{fin}}", dashboards.0.name: Finance, dashboards.1: { absent: true } } }
+  - identity-request: { as: member, credential: key, method: delete, path: "/v1/dashboards/{{fin}}", status: 204 }
+guards:
+  - vam:crates/vam-orchestrator/src/pins.rs
+  - vam:crates/vam-orchestrator/src/api/pins.rs
+  - vam:crates/vam-orchestrator/src/dashboards.rs
+  - vam:crates/vam-orchestrator/src/api/dashboards.rs
+mock:
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+status: active

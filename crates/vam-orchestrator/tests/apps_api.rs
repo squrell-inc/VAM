@@ -629,6 +629,12 @@ async fn an_app_key_reads_its_own_app_and_is_refused_everywhere_else() {
         ("PATCH", "/v1/pins/pn_x".into()),
         ("POST", "/v1/pins/pn_x/refresh".into()),
         ("DELETE", "/v1/pins/pn_x".into()),
+        // AH-R409: nor have the dashboard routes.
+        ("GET", "/v1/dashboards".into()),
+        ("POST", "/v1/dashboards".into()),
+        ("PUT", "/v1/dashboards/order".into()),
+        ("PATCH", "/v1/dashboards/db_x".into()),
+        ("DELETE", "/v1/dashboards/db_x".into()),
         ("GET", "/v1/agents".into()),
         ("GET", "/v1/apps".into()),
         ("POST", "/v1/apps".into()),

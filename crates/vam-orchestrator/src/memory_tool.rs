@@ -3793,6 +3793,7 @@ mod tests {
                 skill: None,
                 args_json: None,
                 space_id: None,
+                place: Default::default(),
             })
             .unwrap();
         let all: Value =
