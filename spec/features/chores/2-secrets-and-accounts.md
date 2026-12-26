@@ -4,7 +4,7 @@ code: CH (CH1 uses CH-R100 to CH-R199)
 lane: feat/chores
 phase: CH1 (size M)
 title: Secrets and accounts in VAM
-status: approved
+status: verified
 approved_by: the coordinator, under Roshan's instruction of 2026-12-26 19:16Z and 19:20Z, with another key type accepted at confirming (CH-R120), a new secret in every open chat (CH-R140), a fresh machine after an account (CH-R142), and the rule for three requests only (CH-R102)
 approved_at: 2026-12-26T19:40:01Z
 owner_page: https://claude.ai/artifact/Jb3XNH9Ysb8pex9Cvww8to
@@ -235,4 +235,4 @@ An older VAM on the same database would approve a waiting chore without the chec
 
 | Date | Requirement | Class | Approved by | PR | Note |
 |---|---|---|---|---|---|
-| 2026-12-26 | CH-R107 | A | the coordinator, under Roshan's instruction of 2026-12-26 | the CH1 build | The refusal's link is always `#/org-settings/connectors`, from the CH2 spec, and not the app's full address |
+| 2026-12-26 | CH-R107 | A | the coordinator, under Roshan's instruction of 2026-12-26 | #569 | The refusal's link is always `#/org-settings/connectors`, from the CH2 spec, and not the app's full address |

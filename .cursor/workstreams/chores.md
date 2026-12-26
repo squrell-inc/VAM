@@ -39,7 +39,7 @@ As in the design and each spec.
 | Phase | What | Depends on | Status |
 |---|---|---|---|
 | KT1 | Bearer, Header, and User name and password | | verified 2026-12-26 |
-| CH1 | An assistant proposes a secret or an account | KT1 | in review |
+| CH1 | An assistant proposes a secret or an account | KT1 | verified 2026-12-26 |
 | KT2 | Short-lived tokens | KT1 | spec approved |
 | KT3 | AWS signing | KT1 | verified 2026-12-26 |
 | CH2 | The card in Squrell App | CH1 | spec approved |
@@ -151,9 +151,14 @@ instruction of 2026-12-26
 
 | Wave | Items | Repo | Status | PR |
 |---|---|---|---|---|
-| 1 | CH-1.1 to CH-1.5 and the scenarios | VAM | [ ] | |
+| 1 | CH-1.1 to CH-1.5 and the scenarios | VAM | [x] | #569 |
 
 CI: none on lanes; the thread runs the tests.
+
+Verified 2026-12-26: every unit test of the repository, five groups of integration tests of `vam-orchestrator`, the six
+new scenarios and about 270 older ones pass, and after KT3 came in the unit tests and scenarios around secrets again. The
+review found no unmet requirement after its fixes. Not run: the rest of the smoke set and of the integration tests, the
+microVM lane (so `CH-R142` with a saved snapshot too), a real node with a real service.
 
 ## Follow-ups
 
