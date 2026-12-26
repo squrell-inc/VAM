@@ -10,6 +10,7 @@
 //!   JSON: each listing's tag, pinned commit, artifacts and capability summary).
 //! - `node_marketplace_tags`: the tag -> commit pins (M5). A tag a listing names is pinned the first
 //!   time it is read; a tag that later names another commit is refused, never followed.
+//! - `node_marketplace_keys`: the locked access key of each private marketplace (PM1).
 //!
 //! CN-4.5 adds its install records beside these (`node_marketplace_installs`, and
 //! `catalog_origins` for each installed catalog row; see [`super::installs`]) and reads the pins
@@ -22,6 +23,7 @@ use std::collections::BTreeMap;
 use crate::error::OrchestratorError;
 use crate::workflow::SqliteWorkflowStore;
 
+use super::private::LockedKey;
 use super::{SQURELL_DOMAIN, SQURELL_ID, SQURELL_NAME, SQURELL_URL};
 
 /// How far the node trusts a marketplace.
@@ -110,6 +112,14 @@ pub struct MarketplaceRow {
     pub head_commit: Option<String>,
     pub listings: Vec<ListingState>,
     pub tags_seen: Vec<TagSeen>,
+    /// When the present access key was saved. `Some` is what makes a marketplace private.
+    pub access_key_added_at: Option<i64>,
+}
+
+impl MarketplaceRow {
+    pub fn is_private(&self) -> bool {
+        self.access_key_added_at.is_some()
+    }
 }
 
 /// What a successful read of a marketplace produced.
@@ -151,6 +161,20 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
             first_seen_at INTEGER NOT NULL,
             PRIMARY KEY (marketplace_id, tag)
         );
+        -- PM1: the access keys of private marketplaces, locked with the vault's master key. A key
+        -- goes with its marketplace, also when an older vamd that doesn't know this table removes it.
+        CREATE TABLE IF NOT EXISTS node_marketplace_keys (
+            marketplace_id TEXT PRIMARY KEY,
+            nonce BLOB NOT NULL,
+            ciphertext BLOB NOT NULL,
+            added_at INTEGER NOT NULL,
+            added_by TEXT NOT NULL
+        );
+        CREATE TRIGGER IF NOT EXISTS node_marketplace_keys_go_with_the_marketplace
+            AFTER DELETE ON node_marketplaces
+            BEGIN
+                DELETE FROM node_marketplace_keys WHERE marketplace_id = OLD.id;
+            END;
         -- CN-4.5: what each marketplace listing installed, and where each installed catalog row
         -- came from (one row per installed release).
         CREATE TABLE IF NOT EXISTS node_marketplace_installs (
@@ -241,7 +265,8 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
 }
 
 const COLUMNS: &str = "id, url, name, publisher_domain, trust, preconfigured, enabled, created_at, \
-     created_by, last_checked_at, last_error, index_digest, head_commit, listings_json, tags_seen_json";
+     created_by, last_checked_at, last_error, index_digest, head_commit, listings_json, tags_seen_json, \
+     (SELECT k.added_at FROM node_marketplace_keys k WHERE k.marketplace_id = node_marketplaces.id)";
 
 fn row_to_marketplace(r: &rusqlite::Row<'_>) -> rusqlite::Result<MarketplaceRow> {
     let listings: String = r.get(13)?;
@@ -262,6 +287,7 @@ fn row_to_marketplace(r: &rusqlite::Row<'_>) -> rusqlite::Result<MarketplaceRow>
         head_commit: r.get(12)?,
         listings: serde_json::from_str(&listings).unwrap_or_default(),
         tags_seen: serde_json::from_str(&tags).unwrap_or_default(),
+        access_key_added_at: r.get(15)?,
     })
 }
 
@@ -331,7 +357,8 @@ impl SqliteWorkflowStore {
     }
 
     /// Adds a marketplace an admin trusts (always `unverified`, never preconfigured), with the
-    /// result of its first read. The URL is unique.
+    /// result of its first read and, for a private one, its locked key. The URL is unique.
+    #[allow(clippy::too_many_arguments)]
     pub fn insert_marketplace(
         &self,
         id: &str,
@@ -340,6 +367,7 @@ impl SqliteWorkflowStore {
         created_by: &str,
         now: i64,
         data: &RefreshData,
+        key: Option<&LockedKey>,
     ) -> Result<(), OrchestratorError> {
         let mut c = self.mkt_conn()?;
         let tx = c.transaction()?;
@@ -374,8 +402,64 @@ impl SqliteWorkflowStore {
             Err(e) => return Err(e.into()),
         }
         insert_pins(&tx, id, &data.new_pins, now)?;
+        if let Some(key) = key {
+            put_key(&tx, id, key, now, created_by)?;
+        }
         tx.commit()?;
         Ok(())
+    }
+
+    /// The locked access key of a marketplace, if it is private.
+    pub(crate) fn marketplace_key(&self, id: &str) -> Result<Option<LockedKey>, OrchestratorError> {
+        let c = self.mkt_conn()?;
+        Ok(c.query_row(
+            "SELECT nonce, ciphertext FROM node_marketplace_keys WHERE marketplace_id = ?1",
+            params![id],
+            |r| {
+                Ok(LockedKey {
+                    nonce: r.get(0)?,
+                    ciphertext: r.get(1)?,
+                })
+            },
+        )
+        .optional()?)
+    }
+
+    /// Saves (`Some`) or removes (`None`) the key of a marketplace, with `enabled` when given, in
+    /// one write. Returns whether there was a key before. A marketplace that is disabled afterwards
+    /// loses its last error when its key changed: the error was about the old key, and nothing reads
+    /// the repo now.
+    pub(crate) fn change_marketplace_key(
+        &self,
+        id: &str,
+        key: Option<&LockedKey>,
+        enabled: Option<bool>,
+        now: i64,
+        by: &str,
+    ) -> Result<bool, OrchestratorError> {
+        let mut c = self.mkt_conn()?;
+        let tx = c.transaction()?;
+        let had = tx.execute(
+            "DELETE FROM node_marketplace_keys WHERE marketplace_id = ?1",
+            params![id],
+        )? > 0;
+        if let Some(key) = key {
+            put_key(&tx, id, key, now, by)?;
+        }
+        if let Some(on) = enabled {
+            tx.execute(
+                "UPDATE node_marketplaces SET enabled = ?2 WHERE id = ?1",
+                params![id, on as i64],
+            )?;
+        }
+        if had || key.is_some() {
+            tx.execute(
+                "UPDATE node_marketplaces SET last_error = NULL WHERE id = ?1 AND enabled = 0",
+                params![id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(had)
     }
 
     /// Records one read. A failed read passes `data: None` and the error; the listings of the last
@@ -491,6 +575,21 @@ impl SqliteWorkflowStore {
     }
 }
 
+fn put_key(
+    tx: &rusqlite::Transaction<'_>,
+    id: &str,
+    key: &LockedKey,
+    now: i64,
+    by: &str,
+) -> Result<(), OrchestratorError> {
+    tx.execute(
+        "INSERT INTO node_marketplace_keys (marketplace_id, nonce, ciphertext, added_at, added_by)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![id, key.nonce, key.ciphertext, now, by],
+    )?;
+    Ok(())
+}
+
 fn insert_pins(
     tx: &rusqlite::Transaction<'_>,
     id: &str,
@@ -560,6 +659,7 @@ mod tests {
                 "u1",
                 10,
                 &data("A", &[("t1", &"b".repeat(40))]),
+                None,
             )
             .unwrap();
         let row = store.marketplace("m-1").unwrap().unwrap();
@@ -575,6 +675,7 @@ mod tests {
             "u1",
             11,
             &data("B", &[]),
+            None,
         );
         assert!(
             matches!(dup, Err(OrchestratorError::Conflict(_))),
@@ -596,6 +697,7 @@ mod tests {
                 "u",
                 1,
                 &data("A", &[("v1", &c1)]),
+                None,
             )
             .unwrap();
         store
@@ -637,6 +739,7 @@ mod tests {
                 "u",
                 1,
                 &d,
+                None,
             )
             .unwrap();
         store

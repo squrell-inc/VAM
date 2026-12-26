@@ -1068,6 +1068,11 @@ async fn main() {
         mk.squrell_index_ref =
             vam_orchestrator::marketplace::MarketplaceConfig::index_ref_from_env()
                 .or_exit("invalid marketplace index ref");
+        mk.fetcher.private = vam_orchestrator::marketplace::private::PrivateRepos::new(
+            vam_orchestrator::marketplace::private::PrivateRepos::allowed_from_env()
+                .or_exit("invalid setting"),
+            vault.value_lock(),
+        );
         if let Some(b) = &mk.squrell_index_ref {
             tracing::warn!(
                 index_ref = %b,
