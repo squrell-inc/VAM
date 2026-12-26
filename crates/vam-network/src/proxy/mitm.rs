@@ -452,12 +452,11 @@ async fn finish_buffered(
     buffered: Vec<u8>,
     head: bool,
 ) -> Result<Response<GuestBody>, ReadFail> {
-    let before = first_header_values(&lines);
     let finished = ctx
         .gate
         .finish(EgressResponse {
             status_code: u32::from(status_code),
-            headers: before.clone(),
+            headers: every_header_value(&lines),
             body: buffered,
             error: None,
         })
@@ -469,7 +468,7 @@ async fn finish_buffered(
     } else {
         StatusCode::BAD_GATEWAY.as_u16()
     };
-    let headers = reconcile_response_headers(&lines, &before, &finished.headers);
+    let headers = reconcile_response_headers(&lines, finished.headers);
     let advertised = if head {
         Some(0)
     } else {
@@ -730,49 +729,47 @@ fn merge_request_headers(
     out
 }
 
+/// Gives each header line of an answer its own key: its name, and for a repeated name also the
+/// line's number after a space, which no header name can hold.
+fn line_keys(lines: &[(String, String)]) -> impl Iterator<Item = String> + '_ {
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    lines.iter().map(move |(name, _)| {
+        let count = seen.entry(name.to_ascii_lowercase()).or_insert(0);
+        *count += 1;
+        match *count {
+            1 => name.clone(),
+            nth => format!("{name} {nth}"),
+        }
+    })
+}
+
+/// Every header line of an answer for [`EgressGate::finish`], which removes secrets from each
+/// value of the map (KT-R224).
+fn every_header_value(lines: &[(String, String)]) -> HashMap<String, String> {
+    line_keys(lines)
+        .zip(lines)
+        .filter(|(_, (name, _))| !is_framing(name))
+        .map(|(key, (_, value))| (key, value.clone()))
+        .collect()
+}
+
+/// The lines of an answer in their order, each with its value from `finished`, and then the
+/// headers that `finish` added.
 fn reconcile_response_headers(
     lines: &[(String, String)],
-    before: &HashMap<String, String>,
-    finished: &HashMap<String, String>,
+    mut finished: HashMap<String, String>,
 ) -> Vec<(String, String)> {
-    let mut counts: HashMap<String, usize> = HashMap::new();
-    for (name, _) in lines {
-        *counts.entry(name.to_ascii_lowercase()).or_default() += 1;
-    }
-    let mut seen: HashMap<String, usize> = HashMap::new();
-    let mut out = Vec::new();
-    for (name, value) in lines {
-        if super::is_hop_by_hop(name)
-            || name.eq_ignore_ascii_case("content-length")
-            || name.eq_ignore_ascii_case("transfer-encoding")
-        {
-            continue;
-        }
-        let key = name.to_ascii_lowercase();
-        let index = seen.entry(key.clone()).or_insert(0);
-        *index += 1;
-        let appearances = counts.get(&key).copied().unwrap_or(1);
-        if appearances == 1 || *index == 1 {
-            if let Some(updated) = lookup(finished, name) {
-                out.push((name.clone(), updated));
-                continue;
-            }
-        } else if let (Some(original), Some(updated)) =
-            (lookup(before, name), lookup(finished, name))
-        {
-            if value == &original && original != updated {
-                out.push((name.clone(), updated));
-                continue;
-            }
-        }
-        out.push((name.clone(), value.clone()));
-    }
-    for (name, value) in finished {
-        if counts.keys().all(|key| !key.eq_ignore_ascii_case(name)) && !super::is_hop_by_hop(name) {
-            out.push((name.clone(), value.clone()));
-        }
-    }
+    let mut out = line_keys(lines)
+        .zip(lines)
+        .filter_map(|(key, (name, _))| Some((name.clone(), finished.remove(&key)?)))
+        .collect::<Vec<_>>();
+    out.extend(finished);
+    out.retain(|(name, _)| !super::is_hop_by_hop(name) && !is_framing(name));
     out
+}
+
+fn is_framing(name: &str) -> bool {
+    name.eq_ignore_ascii_case("content-length") || name.eq_ignore_ascii_case("transfer-encoding")
 }
 
 fn lookup(headers: &HashMap<String, String>, name: &str) -> Option<String> {
