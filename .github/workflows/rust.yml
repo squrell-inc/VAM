@@ -299,13 +299,18 @@ jobs:
           npm run build
           npm pack --dry-run --json | node -e 'const f=JSON.parse(require("fs").readFileSync(0,"utf8"))[0].files.map(x=>x.path); const bad=f.filter(p=>!(p==="package.json"||p==="README.md"||p.startsWith("LICENSE-")||p.startsWith("dist/"))); if(bad.length){console.error("unexpected files:",bad);process.exit(1)}'
 
-  scenarios:
-    name: scenarios (smoke)
+  # The smoke set in four parts side by side; `scenarios (smoke)` below is green only when all are.
+  scenario-parts:
+    name: scenarios (part ${{ matrix.part }} of 4)
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
     needs: changes
     if: ${{ !inputs.lane_only && github.event.pull_request.draft != true && needs.changes.outputs.scenarios != '' }}
     # The build (~1-2 min with the cache) plus the smoke budget below, plus the artifact upload.
-    timeout-minutes: 85
+    timeout-minutes: 50
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -315,7 +320,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: ${{ github.job }}
+          shared-key: scenarios
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: ${{ env.BUN_VERSION }}
@@ -332,20 +337,13 @@ jobs:
       - name: Run scenarios
         env:
           SCENARIOS: ${{ needs.changes.outputs.scenarios }}
+          PART: ${{ matrix.part }}
         run: |
           if [ "$SCENARIOS" = smoke ]; then
-            # vam-e2e's default 15m whole-run budget no longer fits the smoke set: green runs of
-            # 182 scenarios used 837-859 s of scenario time, and two runs on slower runners were cut
-            # at 900 s with 14 scenarios left (#134 5623777, #137 e26853d). 187 scenarios need
-            # ~880 s on a normal runner. 25m leaves room to grow; the per-scenario budgets are
-            # unchanged. By 2026-12 the set was 321 scenarios at ~24.6 min on main, and two #303
-            # runs were cut at 25m with 4 and 11 scenarios left, so the budget went to 40m. By
-            # 2026-12-10 the set was 468 scenarios, and two VAM #403 runs were cut at 40m with 20 and
-            # 13 left, so the budget went to 55m. By 2026-12-14 the set was 574 scenarios at 49-55 min
-            # on main, and a VAM #475 run was cut at 55m with 8 left, so the budget is now 75m (job
-            # timeout 85m).
-            scripts/e2e/run.sh --smoke --budget 75m --out "$RUNNER_TEMP/e2e"
-          else
+            # The whole set outgrew one job: 574 scenarios took 49-55 min by 2026-12-14, and some
+            # 770 did not fit 75m on 2026-12-26. A part is about 195, some 18 min.
+            scripts/e2e/run.sh --smoke --part "$PART/4" --budget 40m --out "$RUNNER_TEMP/e2e"
+          elif [ "$PART" = 1 ]; then
             scripts/e2e/run.sh --scenarios "$SCENARIOS" --out "$RUNNER_TEMP/e2e"
           fi
       # The artifact store is not always reachable from review tooling: print the evidence in the log too.
@@ -367,13 +365,28 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: scenarios-${{ github.run_id }}
+          name: scenarios-${{ github.run_id }}-${{ matrix.part }}
           path: |
             ${{ runner.temp }}/e2e/summary.json
             ${{ runner.temp }}/e2e/briefs/
             ${{ runner.temp }}/e2e/vamd-state.tar.gz
           if-no-files-found: warn
           retention-days: 7
+
+  # The one name release guard 3 reads (scripts/release/guards.sh): green only when every part ran
+  # and passed, skipped when the plan asked for no scenarios.
+  scenarios:
+    name: scenarios (smoke)
+    runs-on: ubuntu-latest
+    needs: [changes, scenario-parts]
+    if: ${{ always() && !inputs.lane_only && github.event.pull_request.draft != true && needs.changes.outputs.scenarios != '' }}
+    timeout-minutes: 5
+    steps:
+      - name: Every part passed
+        env:
+          PARTS: ${{ needs.scenario-parts.result }}
+        run: |
+          [ "$PARTS" = success ] || { echo "::error::the scenario parts did not all pass: $PARTS"; exit 1; }
 
   # Boots real Firecracker microVMs (docs: architecture/isolation). Full tier: when VM paths change.
   # Advisory on ordinary PRs; on a
@@ -607,6 +620,10 @@ jobs:
           echo "::endgroup::"
           echo "::group::turn commits and stops (vamd.log: snapshot, stop settled)"
           sed -E 's/\x1b\[[0-9;]*m//g' "$out/vamd/vamd.log" 2>/dev/null | grep -aE "turn commit snapshot:|stop settled:|commit_failed|turn copy" | head -n 60 || true
+          echo "::endgroup::"
+          # The tail below shows the last scenarios only: every refused start, wherever it was.
+          echo "::group::machines that did not start (vamd.log)"
+          clean_log | grep -aE "failed to boot|stale workspace lock" | cut -c1-600 | tail -n 40 || true
           echo "::endgroup::"
           echo "::group::vamd.log (golden, boot path, errors)"
           grep -aiE "golden|boot path|error|warn|fail|isolation|panick|restore timing|reseed timing|bake soak" "$out/vamd/vamd.log" 2>/dev/null | tail -n 80 || true

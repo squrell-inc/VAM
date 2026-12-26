@@ -171,8 +171,8 @@ Proves: an-owner-presses-an-app-button-and-the-data-changes
 Status: met
 
 **AP-R49** WHEN vamd starts an app session THE SYSTEM SHALL give it no egress grant.
-Proves: Unproven (unit tests: vam-orchestrator brokers an_app_sessions_authorizer_allows_nothing); scenario an-app-handler-cannot-reach-the-network-or-secrets stays pending
-Status: met (unit tests; microVM scenario pending, follow-up)
+Proves: an-app-handler-cannot-reach-the-network-or-secrets (unit tests: vam-orchestrator brokers an_app_sessions_authorizer_allows_nothing)
+Status: met (unit tests and the microVM scenario)
 
 **AP-R50** WHEN a call had to start the app session THE SYSTEM SHALL mark the call `cold_start` and answer `coldStart: true`.
 Proves: an-owner-presses-an-app-button-and-the-data-changes
@@ -201,12 +201,12 @@ Proves: an-owner-presses-an-app-button-and-the-data-changes
 Status: met
 
 **AP-R28** WHEN the guest runs a handler THE SYSTEM SHALL use the `exec.rs` subprocess path (uid 1000, `env_clear`, rlimits, Landlock, group kill) with no proxy variables and no `VAM_SECRET_*` or placeholder variables.
-Proves: Unproven (unit tests: vam-runtime app_handler the_environment_is_exactly_path_home_lang_tmpdir, a_handler_cannot_create_any_socket_but_a_unix_socketpair_works); scenario an-app-handler-cannot-reach-the-network-or-secrets stays pending
-Status: met (unit tests; microVM scenario pending, follow-up)
+Proves: an-app-handler-cannot-reach-the-network-or-secrets (unit tests: vam-runtime app_handler the_environment_is_exactly_path_home_lang_tmpdir, a_handler_cannot_create_any_socket_but_a_unix_socketpair_works)
+Status: met (unit tests and the microVM scenario)
 
 **AP-R29** WHEN a handler runs THE SYSTEM SHALL deny it TCP connect with a Landlock network rule (ABI 4), and refuse the call with `machine_unavailable` if the guest kernel lacks it.
-Proves: Unproven (unit tests: vam-runtime app_handler a_handler_cannot_create_any_socket_but_a_unix_socketpair_works, a_handler_cannot_connect_to_a_unix_socket_in_tmp, a_handler_cannot_use_io_uring, a_handler_cannot_reach_into_another_process); scenario an-app-call-in-a-live-run-cannot-dial-the-guest-proxy stays pending
-Status: met (unit tests; microVM scenario pending, follow-up)
+Proves: an-app-call-in-a-live-run-cannot-dial-the-guest-proxy (unit tests: vam-runtime app_handler a_handler_cannot_create_any_socket_but_a_unix_socketpair_works, a_handler_cannot_connect_to_a_unix_socket_in_tmp, a_handler_cannot_use_io_uring, a_handler_cannot_reach_into_another_process)
+Status: met (unit tests and the microVM scenario)
 
 **AP-R30** WHEN the handler exits 0 with `ok: true` and a `state` object and the manifest names a `snapshot` THE SYSTEM SHALL have the guest write `state` to it by temp file and rename.
 Proves: an-owner-presses-an-app-button-and-the-data-changes
