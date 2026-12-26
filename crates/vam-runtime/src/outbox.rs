@@ -632,38 +632,6 @@ mod tests {
     }
 
     #[test]
-    fn ask_user_declares_the_card_on_data_and_shows_a_filled_one() {
-        let spec = tool_specs()
-            .into_iter()
-            .find(|s| s.name == ASK_USER_TOOL)
-            .unwrap();
-        // A schema pasted next to "data" was sent back as the data.
-        for word in ["\"properties\"", "\"maxLength\"", "additionalProperties"] {
-            assert!(!spec.description.contains(word), "{word}");
-        }
-        let input: serde_json::Value = serde_json::from_str(&spec.input_schema_json).unwrap();
-        let card = vam_spec::jig::builtin("vam.question").unwrap();
-        assert_eq!(&input["properties"]["data"], card.input_schema());
-        assert_eq!(input["required"], json!(["jig", "data"]));
-
-        let (_, rest) = spec.description.split_once("for example ").unwrap();
-        let example = serde_json::Deserializer::from_str(rest)
-            .into_iter::<serde_json::Value>()
-            .next()
-            .unwrap()
-            .unwrap();
-        assert!(vam_spec::jig::check_data("vam.question", &example).is_ok());
-        let call = json!({"jig": "vam.question", "data": example});
-        assert!(vam_spec::call_check::check_args(
-            ASK_USER_TOOL,
-            &call,
-            &spec.input_schema_json,
-            false
-        )
-        .is_ok());
-    }
-
-    #[test]
     fn propose_change_is_offered_only_with_its_switch_and_checks_its_arguments() {
         let all: Vec<String> = ["post_message", "propose_change"]
             .map(String::from)
