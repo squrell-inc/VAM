@@ -50,24 +50,79 @@ fn get_headers_field(s: &Struct, key: &str) -> Option<HashMap<String, String>> {
     })
 }
 
-/// Puts the secret in the header of its key type, in place of every header of that name.
-fn put_auth_header(headers: &mut HashMap<String, String>, auth: &SecretAuth, value: &str) {
-    let (name, line) = vam_network::auth_header(auth, value);
+/// Puts `line` in the header `name`, in place of every header of that name.
+fn put_header(headers: &mut HashMap<String, String>, name: String, line: String) {
     headers.retain(|sent, _| !sent.trim().eq_ignore_ascii_case(&name));
     headers.insert(name, line);
 }
 
-/// The outcome of a call without the `Basic` pair, which the service may repeat. The redaction of
-/// every tool result knows only the password, and a short one stays inside its base64 text.
-fn without_basic_pair(
+/// A secret with a key type, which says the header and the form.
+struct TypedAuth {
+    name: String,
+    auth: SecretAuth,
+    value: secrecy::SecretString,
+}
+
+impl TypedAuth {
+    /// Puts the secret into the finished request, or signs the request with it. Before a signature
+    /// a JSON body is written out, so that the signed bytes are the ones that leave.
+    fn put(
+        &self,
+        signatures: &vam_network::SignatureMemory,
+        method: &str,
+        url: &mut String,
+        headers: &mut HashMap<String, String>,
+        body: &mut Option<String>,
+        json: &mut Option<serde_json::Value>,
+    ) -> Result<(), String> {
+        let value = self.value.expose_secret();
+        if let Some((name, line)) = vam_network::auth_header(&self.auth, value) {
+            put_header(headers, name, line);
+            return Ok(());
+        }
+        if let (None, Some(json)) = (&*body, json.take()) {
+            *body = Some(json.to_string());
+            if !headers
+                .keys()
+                .any(|name| name.trim().eq_ignore_ascii_case("content-type"))
+            {
+                put_header(headers, "Content-Type".into(), "application/json".into());
+            }
+        }
+        let mut request = vam_spec::v1::EgressRequest {
+            method: method.to_string(),
+            url: std::mem::take(url),
+            headers: std::mem::take(headers),
+            body: body.clone().unwrap_or_default().into_bytes(),
+        };
+        let now = std::time::SystemTime::now();
+        let signature = vam_network::sign_aws(&mut request, &[], &self.auth, value, now)
+            .map_err(|refusal| refusal.to_string())?;
+        signatures.remember(&self.name, signature);
+        *url = request.url;
+        *headers = request.headers;
+        Ok(())
+    }
+
+    /// What the service may repeat and the redaction of every tool result doesn't know: the `Basic`
+    /// pair (a short password stays inside its base64 text) and the last signatures.
+    fn redactor(&self, signatures: &vam_network::SignatureMemory) -> Option<SecretRedactor> {
+        match &self.auth {
+            SecretAuth::Basic { username } => {
+                let value = self.value.expose_secret();
+                Some(SecretRedactor::for_basic(username, value, "***"))
+            }
+            SecretAuth::Aws { .. } => signatures.redactor(&self.name, "***"),
+            SecretAuth::Bearer | SecretAuth::Header { .. } => None,
+        }
+    }
+}
+
+/// The outcome of a call without what `redactor` knows.
+fn redacted(
     outcome: Result<HostToolOutput, String>,
-    auth: &SecretAuth,
-    value: &str,
+    redactor: &SecretRedactor,
 ) -> Result<HostToolOutput, String> {
-    let SecretAuth::Basic { username } = auth else {
-        return outcome;
-    };
-    let redactor = SecretRedactor::for_basic(username, value, "***");
     let clean = |text: String| redactor.redact_str(&text).into_owned();
     match outcome {
         Ok(output) => Ok(HostToolOutput {
@@ -191,8 +246,7 @@ fn invoke_with(
     let mut target_url = raw_url.clone();
     let mut base_url_val = None;
     let mut auth_header_val = None;
-    // A secret with a key type, which says the header and the form.
-    let mut typed_auth: Option<(SecretAuth, secrecy::SecretString)> = None;
+    let mut typed_auth: Option<TypedAuth> = None;
 
     // The pinned destinations of each secret that will be sent, checked against the host the
     // request goes to once the URL is final.
@@ -209,7 +263,9 @@ fn invoke_with(
             }
             // A missing secret is skipped, as before. An MCP connection credential is refused
             // outright: a skill must not be able to name one.
-            let found = match vault.decrypt_secret_for_host_call(ctx.caller_user_id, secret_name) {
+            let found =
+                vault.decrypt_secret_for_host_call(ctx.caller_user_id, secret_name, is_base);
+            let found = match found {
                 Ok(found) => found,
                 Err(crate::error::OrchestratorError::PermissionDenied(message)) => {
                     return Err(format!("secret_not_permitted: {message}"));
@@ -231,7 +287,11 @@ fn invoke_with(
                 Some(_) if is_base => {}
                 Some(auth) => {
                     auth_header_val = None;
-                    typed_auth = Some((auth, found.value));
+                    typed_auth = Some(TypedAuth {
+                        name: secret_name.to_string(),
+                        auth,
+                        value: found.value,
+                    });
                     auth_header_pins = Some(pins);
                 }
             }
@@ -299,12 +359,9 @@ fn invoke_with(
     ) {
         headers.insert(name.trim().to_string(), key.to_string());
     }
-    if let Some((auth, value)) = &typed_auth {
-        put_auth_header(&mut headers, auth, value.expose_secret());
-    }
-    let body_str = get_string_field(ctx.args, "body");
+    let mut body_str = get_string_field(ctx.args, "body");
 
-    let json_val = json_body(ctx.args);
+    let mut json_val = json_body(ctx.args);
 
     let config_allowlist = ctx.config.get("allowlist").cloned().unwrap_or_default();
     let allowlist: Vec<String> = config_allowlist
@@ -315,6 +372,20 @@ fn invoke_with(
 
     let method_to_use =
         get_string_field(ctx.args, "method").unwrap_or_else(|| default_method.to_string());
+
+    // Last, because a signature covers the finished request.
+    let mut redactor = None;
+    if let (Some(typed), Some(vault)) = (&typed_auth, ctx.vault) {
+        typed.put(
+            vault.signatures(),
+            &method_to_use,
+            &mut target_url,
+            &mut headers,
+            &mut body_str,
+            &mut json_val,
+        )?;
+        redactor = typed.redactor(vault.signatures());
+    }
 
     let timeout_ms = get_int_field(ctx.args, "timeout_ms")
         .map(|v| v as u64)
@@ -344,8 +415,8 @@ fn invoke_with(
         Ok(res) => res,
         Err(_) => Err("SSRF/HTTP Execution Thread Timed Out".to_string()),
     };
-    match &typed_auth {
-        Some((auth, value)) => without_basic_pair(outcome, auth, value.expose_secret()),
+    match &redactor {
+        Some(redactor) => redacted(outcome, redactor),
         None => outcome,
     }
 }
@@ -595,25 +666,19 @@ mod tests {
         secrets: &[&str],
         send: SendRequest,
     ) -> Result<HostToolOutput, String> {
-        let mut fields = BTreeMap::new();
-        fields.insert(
-            "url".to_string(),
-            Value {
-                kind: Some(Kind::StringValue(url.to_string())),
-            },
-        );
-        let own = Value {
-            kind: Some(Kind::StringValue("from the agent".to_string())),
-        };
-        fields.insert(
-            "headers".to_string(),
-            Value {
-                kind: Some(Kind::StructValue(Struct {
-                    fields: [("authorization".to_string(), own)].into(),
-                })),
-            },
-        );
-        let args = Struct { fields };
+        let args = serde_json::json!({
+            "url": url, "headers": { "authorization": "from the agent" }
+        });
+        call(vault, args, secrets, send)
+    }
+
+    fn call(
+        vault: &SecretsVault,
+        args: serde_json::Value,
+        secrets: &[&str],
+        send: SendRequest,
+    ) -> Result<HostToolOutput, String> {
+        let args = vam_spec::harness::json_to_struct(&args).unwrap();
         let required: Vec<_> = secrets.iter().map(|n| requirement(n)).collect();
         let ctx = HostToolContext {
             session_id: "test",
@@ -649,7 +714,8 @@ mod tests {
                 (name.to_ascii_uppercase(), "again".to_string()),
                 ("Accept".to_string(), "*/*".to_string()),
             ]);
-            put_auth_header(&mut headers, &auth, "x7");
+            let (sent, value) = vam_network::auth_header(&auth, "x7").unwrap();
+            put_header(&mut headers, sent, value);
             let expected = [(name, line), ("Accept", "*/*")]
                 .map(|(name, value)| (name.to_string(), value.to_string()));
             assert_eq!(headers, HashMap::from(expected), "{auth:?}");
@@ -657,12 +723,18 @@ mod tests {
 
         // The service repeats the pair, in an answer and in an error.
         let echo = "you are ada, you sent Basic YWRhOng3".to_string();
+        let typed = TypedAuth {
+            name: "bank/auth-header".into(),
+            auth: basic.clone(),
+            value: "x7".to_string().into(),
+        };
+        let redactor = typed.redactor(&Default::default()).unwrap();
         let answer = Ok(HostToolOutput {
             text: echo.clone(),
             artifact: None,
         });
-        let answer = without_basic_pair(answer, &basic, "x7").unwrap().text;
-        let error = without_basic_pair(Err(echo), &basic, "x7").err().unwrap();
+        let answer = redacted(answer, &redactor).unwrap().text;
+        let error = redacted(Err(echo), &redactor).err().unwrap();
         for text in [answer, error] {
             assert_eq!(text, "you are ada, you sent Basic ***");
         }
@@ -708,6 +780,113 @@ mod tests {
         // A key type never says an address.
         let err = get(&v, "/x", &["bank/base-url"]).unwrap_err();
         assert!(err.contains("no 'base-url' secret"), "{err}");
+    }
+
+    /// KT-R319: a text and a JSON body are signed as they leave, an answer or an error that repeats
+    /// the signature is cleaned, and the key is never an address.
+    #[test]
+    fn the_host_http_tool_signs_for_aws() {
+        let key = "MadeUpAwsSecretKeyForTestsOnly0123456789";
+        let host = "dynamodb.eu-west-1.amazonaws.com";
+        let auth = SecretAuth::Aws {
+            access_key_id: "AKIAMADEUPFORTESTS00".into(),
+            region: "eu-west-1".into(),
+            service: "dynamodb".into(),
+        };
+        let v = vault();
+        for name in ["orders/auth-header", "orders/base-url"] {
+            v.put(crate::secrets::NewSecret {
+                binding_id: name,
+                value: key,
+                kind: Some(SecretKind::Egress),
+                auth: Some(&auth),
+                allowed_destinations: &[host.to_string()],
+                idempotency_key: None,
+                scope: crate::secrets::SecretScope::Org,
+                owner_user_id: crate::secrets::ORG_OWNER_USER_ID,
+            })
+            .unwrap();
+        }
+        // Says what left, as text that a test can sign again.
+        let echo: SendRequest = |method, url, headers, body, json, _, older, _| {
+            assert!(json.is_none() && older.is_none(), "{json:?} {older:?}");
+            Ok(HostToolOutput {
+                text: serde_json::json!([method, url, headers, body]).to_string(),
+                artifact: None,
+            })
+        };
+        let echo_error: SendRequest =
+            |_, _, headers, _, _, _, _, _| Err(format!("got {headers:?}"));
+        let url = format!("https://{host}/a b?z=1&b=x y");
+        let names: &[&str] = &["orders/auth-header"];
+        for (arg, body, content_type) in [
+            ("body", serde_json::json!("{\"a\": 1}"), "text/plain"),
+            (
+                "json",
+                serde_json::json!({ "a": 1, "b": "é" }),
+                "application/json",
+            ),
+        ] {
+            let mut headers = serde_json::json!({ "authorization": "from the agent" });
+            if arg == "body" {
+                headers["content-type"] = content_type.into();
+            }
+            let args = serde_json::json!({
+                "url": url, "method": "post", "headers": headers, (arg): body
+            });
+            let sent = call(&v, args.clone(), names, echo).unwrap().text;
+            assert!(!sent.contains(key), "{sent}");
+            let (method, sent_url, mut headers, sent_body): (
+                String,
+                String,
+                HashMap<String, String>,
+                String,
+            ) = serde_json::from_str(&sent).unwrap();
+            let written = body
+                .as_str()
+                .map_or_else(|| body.to_string(), str::to_string);
+            assert_eq!(sent_body, written);
+            assert_eq!(sent_url, format!("https://{host}/a%20b?z=1&b=x%20y"));
+            let kept = headers
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case("content-type"));
+            assert_eq!(kept.unwrap().1, content_type);
+
+            // The signature is gone from the answer. Signed again at the time in the request, what
+            // left gives a signature that this session remembers.
+            let line = headers.remove("Authorization").unwrap();
+            assert!(
+                line.starts_with("AWS4-HMAC-SHA256 Credential=AKIAMADEUPFORTESTS00/"),
+                "{line}"
+            );
+            assert!(line.ends_with("Signature=***"), "{line}");
+            let at = &headers["x-amz-date"];
+            let at = chrono::NaiveDateTime::parse_from_str(at, "%Y%m%dT%H%M%SZ").unwrap();
+            let mut again = vam_spec::v1::EgressRequest {
+                method,
+                url: sent_url,
+                headers,
+                body: sent_body.into_bytes(),
+            };
+            let signature =
+                vam_network::sign_aws(&mut again, &[], &auth, key, at.and_utc().into()).unwrap();
+            let memory = v.signatures().redactor("orders/auth-header", "***");
+            assert_eq!(memory.unwrap().redact_str(&signature), "***");
+
+            let error = call(&v, args, names, echo_error).unwrap_err();
+            assert!(error.contains("Signature=***"), "{error}");
+        }
+
+        // A refusal comes before the send, and says so to the journal.
+        let args = serde_json::json!({
+            "url": url, "headers": { "x-amz-content-sha256": "STREAMING-AWS4-HMAC-SHA256-PAYLOAD" }
+        });
+        let never: SendRequest = |_, _, _, _, _, _, _, _| panic!("nothing may be sent");
+        let error = call(&v, args, names, never).unwrap_err();
+        assert!(error.contains("secret_not_signed"), "{error}");
+        assert!(http_failure_is_definite(&error), "{error}");
+        let error = refused(get_through(&v, "/x", &["orders/base-url"], never));
+        assert!(!error.contains(key), "{error}");
     }
 
     fn refused(r: Result<HostToolOutput, String>) -> String {

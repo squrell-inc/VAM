@@ -42,6 +42,8 @@ const READ_TIMEOUT: Duration = Duration::from_secs(15);
 struct Seen {
     method: String,
     path: String,
+    /// The path with the query.
+    target: String,
     headers: Vec<(String, String)>,
     body: Vec<u8>,
 }
@@ -68,6 +70,8 @@ struct TermGate {
     ticket_log: Arc<Mutex<Vec<String>>>,
     /// The ticket's `commit_send` refuses (the journal cannot be written).
     refuse_commit: Arc<AtomicBool>,
+    /// The session's real gate, for what this one doesn't do itself.
+    real: Mutex<Option<Arc<crate::broker::BrokerGate>>>,
 }
 
 impl TermGate {
@@ -83,6 +87,7 @@ impl TermGate {
             repeated: Mutex::new(Vec::new()),
             ticket_log: Arc::new(Mutex::new(Vec::new())),
             refuse_commit: Arc::new(AtomicBool::new(false)),
+            real: Mutex::new(None),
         }
     }
 }
@@ -144,6 +149,10 @@ impl EgressGate for TermGate {
     ) -> Result<PreparedEgress, GateError> {
         self.prepares.fetch_add(1, Ordering::SeqCst);
         self.repeated.lock().unwrap().extend_from_slice(repeated);
+        let real = self.real.lock().unwrap().clone();
+        if let Some(real) = real {
+            return real.prepare_lines(request, repeated).await;
+        }
         // Like the header of a secret with a key type, which leaves once.
         let written = |(_, value): &(&String, &String)| value.contains(PLACEHOLDER);
         let single_headers = request.headers.iter().filter(written);
@@ -169,6 +178,7 @@ impl EgressGate for TermGate {
             secret_bound: self.secret_bound,
             ticket,
             single_headers,
+            signatures: Vec::new(),
         })
     }
 
@@ -299,6 +309,7 @@ async fn origin_response(
 ) -> Response<OriginBody> {
     let method = request.method().to_string();
     let path = request.uri().path().to_string();
+    let target = request.uri().to_string();
     let headers: Vec<(String, String)> = request
         .headers()
         .iter()
@@ -318,6 +329,7 @@ async fn origin_response(
     seen.lock().unwrap().push(Seen {
         method: method.clone(),
         path: path.clone(),
+        target,
         headers: headers.clone(),
         body: body.to_vec(),
     });
@@ -1074,6 +1086,65 @@ async fn a_repeated_header_leaves_once() {
     let repeated: Vec<_> = tunnel.gate.repeated.lock().unwrap().clone();
     let values: Vec<_> = repeated.iter().map(|(_, value)| value.as_str()).collect();
     assert_eq!(values, ["two", "other"]);
+}
+
+/// KT-R311 and KT-R313, for the way out through the proxy.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_leaves_the_proxy_is_what_was_signed() {
+    use crate::aws_signing::tests::{assert_signed, signing_gate, STAND_IN};
+    for service in ["s3", "execute-api"] {
+        let mut tunnel =
+            open_tunnel(LeafKind::Valid { host: HOST }, true, HOST, default_limits()).await;
+        *tunnel.gate.real.lock().unwrap() = Some(Arc::new(signing_gate(HOST, service)));
+        let start = format!(
+            "PUT //a:b/%2f/..;c?x=a+b&x=%c3%bc&acl HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: 5\r\n\
+             authorization: {STAND_IN}\r\nX-Amz-Date: 20000101T000000Z\r\nX-Amz-Security-Token: mine\r\n\
+             content-type: text/plain;  a=\"b  c\"\r\nX-Amz-Meta-A: 1\r\nX-Trace: one\r\nX-Trace: two\r\n"
+        );
+        let request = format!("{start}Authorization: other\r\nConnection: keep-alive\r\n\r\nhello");
+        let (status, head, _) = exchange(&mut tunnel, &request).await;
+        assert_eq!(status, 200, "{head}");
+        {
+            let seen = tunnel.origin.seen.lock().unwrap();
+            let sent = &seen[0];
+            assert_eq!(sent.target, "//a%3Ab/%2F/..%3Bc?x=a%20b&x=%C3%BC&acl");
+            assert_eq!(sent.body, b"hello");
+            let host = header_all(&sent.headers, "host");
+            assert!(host.starts_with(HOST), "{host}");
+            assert_eq!(header_all(&sent.headers, "x-trace"), "one,two");
+            let url = format!("https://{host}{}", sent.target);
+            assert_signed(service, &sent.method, &url, &sent.headers, &sent.body);
+        }
+
+        // Too long once it is in AWS's encoding: what was signed can't leave, so nothing does.
+        let long = format!("GET /{} HTTP/1.1\r\nHost: {HOST}\r\nAuthorization: {STAND_IN}\r\nConnection: close\r\n\r\n", ":".repeat(22_000));
+        let mut other =
+            open_tunnel(LeafKind::Valid { host: HOST }, true, HOST, default_limits()).await;
+        *other.gate.real.lock().unwrap() = Some(Arc::new(signing_gate(HOST, service)));
+        let (status, head, _) = exchange(&mut other, &long).await;
+        assert_eq!(status, 400, "{head}");
+        assert!(other.origin.seen.lock().unwrap().is_empty());
+
+        // A second line of a signed header, also one that VAM sets.
+        for (line, name) in [
+            ("Content-Type: text/html", "content-type"),
+            ("x-amz-meta-a: 2", "x-amz-meta-a"),
+            ("x-amz-date: 20000101T000001Z", "x-amz-date"),
+        ] {
+            let request = format!("{start}{line}\r\nConnection: keep-alive\r\n\r\nhello");
+            let mut tunnel =
+                open_tunnel(LeafKind::Valid { host: HOST }, true, HOST, default_limits()).await;
+            *tunnel.gate.real.lock().unwrap() = Some(Arc::new(signing_gate(HOST, service)));
+            let (status, head, body) = exchange(&mut tunnel, &request).await;
+            assert_eq!(status, 403, "{head}");
+            let refusal = String::from_utf8(body).unwrap();
+            assert!(
+                refusal.contains(&format!("`{name}` comes twice")),
+                "{refusal}"
+            );
+            assert!(tunnel.origin.seen.lock().unwrap().is_empty());
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

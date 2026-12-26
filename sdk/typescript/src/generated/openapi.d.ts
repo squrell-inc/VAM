@@ -16789,8 +16789,8 @@ export interface components {
             /** @description The key type. Absent or null: the secret's name decides where it goes. */
             auth?: components["schemas"]["SecretAuth"];
         };
-        /** @description The key type of a secret of kind EGRESS: the one header its value goes in, and how. No
-         *     setting is secret. An agent writes the secret's stand-in (`vamsec_` and the secret's name,
+        /** @description The key type of a secret of kind EGRESS: the one header its value goes in, and how. With
+         *     `aws` the value is never sent: it signs the request. No setting is secret. An agent writes the secret's stand-in (`vamsec_` and the secret's name,
          *     with `/` and `-` as `_`) in that header, and VAM sends the value from there, over https and
          *     only to the secret's websites.
          *
@@ -16799,14 +16799,22 @@ export interface components {
          *     | `bearer` | `Authorization: Bearer <value>` |
          *     | `header` | `<headerName>: <prefix><value>` |
          *     | `basic` | `Authorization: Basic <base64 of username:value>` |
+         *     | `aws` | `Authorization: AWS4-HMAC-SHA256 Credential=<accessKeyId>/<day>/<region>/<service>/aws4_request, SignedHeaders=<names>, Signature=<64 hex digits>` |
+         *
+         *     For `aws` the agent sends a plain request with `Authorization: <stand-in>` alone. VAM sets
+         *     `Host`, `x-amz-date` and `x-amz-content-sha256` and signs the finished request (AWS Signature
+         *     Version 4). AWS's command line and libraries can't use the stand-in, temporary keys are
+         *     refused, and one secret is for one region and one service. VAM makes no signed addresses, no
+         *     signatures piece by piece, for several regions (SigV4A) or of version 2, and none for live
+         *     event streams.
          *
          *     A setting that the type doesn't use is refused in a request, and absent or empty in an
-         *     answer. `client_credentials`, `google_service_account` and `aws` are refused: this version
-         *     doesn't have them yet.
+         *     answer. `client_credentials` and `google_service_account` are refused: this version doesn't
+         *     have them yet.
          *      */
         SecretAuth: {
             /** @enum {string} */
-            type: "bearer" | "header" | "basic";
+            type: "bearer" | "header" | "basic" | "aws";
             /**
              * @description Only for `header`, required. A valid HTTP header name, and not one that steers the request or holds other credentials (such as `Host` or `Cookie`). `Authorization` is allowed.
              * @example X-Api-Token
@@ -16822,6 +16830,21 @@ export interface components {
              * @example ada@example.com
              */
             username?: string;
+            /**
+             * @description Only for `aws`, required. Not hidden. Not a temporary key (`ASIA` and 16 capital letters or digits). The value is the secret access key: 1 to 256 printable ASCII characters without spaces.
+             * @example AKIAIOSFODNN7EXAMPLE
+             */
+            accessKeyId?: string;
+            /**
+             * @description Only for `aws`, required.
+             * @example eu-west-1
+             */
+            region?: string;
+            /**
+             * @description Only for `aws`, required. AWS's name of the service for signing, such as `s3`, `dynamodb` or `execute-api`.
+             * @example s3
+             */
+            service?: string;
         };
         PutHostSecretRequest: {
             /** @example openai_api_key */

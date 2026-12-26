@@ -627,6 +627,7 @@ pub(crate) fn row_card(row: &ChangeRow) -> Value {
             SecretAuth::Bearer => "bearer",
             SecretAuth::Header { .. } => "header",
             SecretAuth::Basic { .. } => "basic",
+            SecretAuth::Aws { .. } => "aws",
         };
         effect.push_str(&format!(
             " Proposed key type: {kind}, in the header {}.",

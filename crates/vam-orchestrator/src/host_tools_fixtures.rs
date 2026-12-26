@@ -154,7 +154,7 @@ impl HostToolAdapter for SecretFormsAdapter {
             .ok_or_else(|| "secret_forms requires required_secrets".to_string())?;
         // The session owner's own row first, then the org's, like every other tool path.
         let value = vault
-            .decrypt_secret_for_host_call(ctx.caller_user_id, requirement.name.as_str())
+            .decrypt_secret_for_host_call(ctx.caller_user_id, requirement.name.as_str(), false)
             .map_err(|_| format!("secret `{}` is not bound", requirement.name))?
             .value;
         let wanted = ctx.config.get("forms").map(String::as_str);

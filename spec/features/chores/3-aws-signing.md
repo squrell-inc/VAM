@@ -4,7 +4,7 @@ code: KT (KT3 uses KT-R300 to KT-R399)
 lane: feat/chores
 phase: KT3 (size S to M)
 title: AWS keys
-status: approved
+status: verified
 approved_by: the coordinator, under Roshan's instruction of 2026-12-26 19:16Z and 19:20Z, with AWS's command line and libraries left for later, one secret for each region and service, key rules that also fit other storages that sign like AWS, and no release before KT-R224
 approved_at: 2026-12-26T19:44:44Z
 owner_page: https://claude.ai/artifact/LTvtRbZHUCdsBsitD9g6zL
@@ -73,71 +73,71 @@ Planned unit tests are in `vam-orchestrator` unless marked **net** (`vam-network
 
 **KT-R300** WHEN a secret is saved with the type `aws` THE SYSTEM SHALL check, store, keep and return it by KT-R100 to KT-R105, with the settings above and without asking AWS. The message "this version doesn't have them yet" of KT-R101 goes away for `aws`.
 Proves: `a-wrong-aws-setting-is-refused-by-name`; unit `auth_rules_of_the_aws_type` (one case for each rule)
-Contract: `auth` on the three PUT routes and in the answers. Status: pending
+Contract: `auth` on the three PUT routes and in the answers. Status: met
 
 **KT-R301** WHEN the value breaks its rule THE SYSTEM SHALL answer 400 with a message that begins with `value:`, save nothing and never repeat what was sent. For a swapped or temporary key the message SHALL say so.
 Proves: `a-wrong-aws-setting-is-refused-by-name`; unit `a_swapped_or_temporary_key_is_named_without_repeating_it`
-Contract: 400 on the three PUT routes. Status: pending
+Contract: 400 on the three PUT routes. Status: met
 
 **KT-R302** WHEN a broker, a Slack notification, a model or a voice call asks for the plain value of a secret of type `aws` THE SYSTEM SHALL refuse before the value is read, as KT-R202 does for its types. If KT3 is built first, it makes that check and KT2 adds its types.
-Proves: unit `an_aws_key_is_never_given_out_as_a_plain_value` (each reader). Status: pending
+Proves: unit `an_aws_key_is_never_given_out_as_a_plain_value`; unit `voice_never_gets_an_aws_key`. Status: met
 
 ### Signing (VAM)
 
 **KT-R310** WHEN a request to one of the secret's websites has the header `Authorization` with only the stand-in THE SYSTEM SHALL send it with the header from "The field" in place of every `Authorization` header, once, and with no user name or password from the address. KT1's checks (KT-R110 to KT-R114, KT-R118) hold, and the key is read only after all of them.
-Proves: `an-aws-key-signs-the-request-and-is-never-sent`; `a-changed-aws-key-signs-the-next-request`; unit (net) `the_signature_replaces_every_authorization_header`. Status: pending
+Proves: `an-aws-key-signs-the-request-and-is-never-sent`; `a-changed-aws-key-signs-the-next-request`; unit (net) `the_signature_replaces_every_authorization_header`. Status: met
 
 **KT-R311** WHEN VAM signs THE SYSTEM SHALL do so after every other change to the request (other secrets, tokens of KT2, dropped headers), and the method, signed headers and body that leave SHALL be exactly the signed ones, and the address the one that KT-R312 signs, on both ways out of a machine (`broker.rs` `handle_egress`, `proxy/mitm.rs` `handle_request`). It SHALL follow AWS Signature Version 4 with the hash code that is there already (`hmac_sha256` in `vam-network/src/secrets.rs`), and with no new library.
-Proves: `an-aws-key-signs-the-request-and-is-never-sent`; unit (net) `known_requests_give_the_known_signatures` (at least two for `s3`, and one each for `dynamodb`, `lambda` with an encoded path, and `execute-api`, made with `botocore` and stored with its version); unit (net) `what_leaves_is_what_was_signed`, for both ways out. Status: pending
+Proves: `an-aws-key-signs-the-request-and-is-never-sent`; unit (net) `known_requests_give_the_known_signatures` (at least two for `s3`, and one each for `dynamodb`, `lambda` with an encoded path, and `execute-api`, made with `botocore` and stored with its version); unit (net) `what_leaves_is_what_was_signed`, for both ways out. Status: met
 
 **KT-R312** WHEN VAM signs an address THE SYSTEM SHALL take the parsed address (so `.` and `..` are resolved as in any web client) and send path and query in AWS's own encoding: every byte except letters, digits and `-_.~` as `%XX`, with the `/` between parts kept, `%2F` kept as `%2F`, and a `+` in the query read as a space. In the signature the query is sorted by name and then by value, and a name without `=` gets one. For the services `s3`, `s3-outposts` and `s3-object-lambda` the path is signed as it is sent. For all others, repeated `/` count as one and the path is encoded once more.
-Proves: unit (net) `paths_and_queries_are_signed_as_aws_reads_them` (spaces, `+`, `%2F`, `:`, letters outside ASCII, an empty value, no value, a repeated name, `//`; `s3` and another service). Status: pending
+Proves: unit (net) `paths_and_queries_are_signed_as_aws_reads_them` (spaces, `+`, `%2F`, `:`, letters outside ASCII, an empty value, no value, a repeated name, `//`; `s3` and another service). Status: met
 
 **KT-R313** WHEN VAM signs THE SYSTEM SHALL set `Host` from the address, and `x-amz-date` from its own clock, and drop those of the agent and any `x-amz-security-token`. If a signed header comes twice, in any letter case, or has anything but printable ASCII, it SHALL refuse the request and name the header. This covers every line the agent sent. Today `proxy/mitm.rs` shows its check only the first line and forwards the others (KT-R110). On the other way out the machine's own proxy keeps only the last line of one spelling, so there it is about names in different letter case.
-Proves: unit (net) `the_agents_date_host_and_session_token_are_not_used`; unit (net) `a_repeated_signed_header_is_refused`, for both ways out. Status: pending
+Proves: unit (net) `the_agents_date_host_and_session_token_are_not_used`; unit (net) `a_repeated_signed_header_is_refused`, for both ways out. Status: met
 
 **KT-R314** WHEN VAM signs THE SYSTEM SHALL set `x-amz-content-sha256` to the hash of the body that leaves, for every service. If the agent's own value begins with `STREAMING-`, it SHALL refuse the request, because the body then holds pieces and not the plain file.
-Proves: unit (net) `the_body_is_always_hashed_and_pieces_are_refused`. Status: pending
+Proves: unit (net) `the_body_is_always_hashed_and_pieces_are_refused`. Status: met
 
 **KT-R315** WHEN the stand-in is anywhere else (an AWS library's own header with `Credential=<stand-in>`, a signed web address, another header, the body) THE SYSTEM SHALL refuse as KT-R111 says. The answer says to send a plain request with `Authorization: <stand-in>`, which VAM signs.
-Proves: `an-aws-stand-in-in-the-wrong-place-is-refused`. Status: pending
+Proves: `an-aws-stand-in-in-the-wrong-place-is-refused`. Status: met
 
 **KT-R316** WHEN AWS answers with an error THE SYSTEM SHALL pass on its status and text (such as a wrong region, service or clock), cleaned by KT-R317, and SHALL not send the request again.
-Proves: `an-aws-error-reaches-the-agent-without-the-signature`. Status: pending
+Proves: `an-aws-error-reaches-the-agent-without-the-signature`. Status: met
 
 **KT-R317** WHEN an answer comes from a website of the secret THE SYSTEM SHALL remove the secret key as today, and also the last 32 signatures made for that secret in the session, in every form that `scrub_secret` knows. AWS repeats a signature in some errors. The access key id isn't hidden: it is a setting, as the user name in KT-R134.
-Proves: `an-aws-error-reaches-the-agent-without-the-signature`; `an-aws-key-signs-the-request-and-is-never-sent`; unit (net) `earlier_signatures_are_removed_too`. Status: pending
+Proves: `an-aws-error-reaches-the-agent-without-the-signature`; `an-aws-key-signs-the-request-and-is-never-sent`; unit (net) `earlier_signatures_are_removed_too`; unit (net) `an_answer_on_its_way_loses_its_signature_whatever_is_signed_meanwhile`. Status: met
 
 **KT-R318** WHILE VAM signs THE SYSTEM SHALL keep the secret key, the keys worked out from it and the signatures only in memory, wipe the two kinds of keys after use, and write none of them, nor the text that is signed, to a log, an event, a receipt or an error.
-Proves: `an-aws-key-signs-the-request-and-is-never-sent` (`secret-absent`); unit (net) `signing_prints_nothing`; Unproven for wiping the keys (read in the spec review). Status: pending
+Proves: `an-aws-key-signs-the-request-and-is-never-sent` (`secret-absent`); unit (net) `signing_prints_nothing`; Unproven for wiping the keys (read in the spec review). Status: met
 
 **KT-R319** WHEN a skill's host HTTP tool sends a secret of type `aws` whose name ends in `auth-header` THE SYSTEM SHALL follow KT-R116 and sign by KT-R311 to R314, last, over the exact body bytes and headers that leave (a JSON body is written out, and its `content-type` set, before signing), and remove what KT-R317 names from the tool's result and errors. A refusal before the send counts as "nothing was sent". A secret of type `aws` whose name ends in `base-url` SHALL be refused before it is read (`host_tools_http.rs`, `invoke_with_thread_boundary`).
-Proves: unit `the_host_http_tool_signs_for_aws` (a text and a JSON body, an answer that repeats the signature, a `base-url` name). Status: pending
+Proves: unit `the_host_http_tool_signs_for_aws` (a text and a JSON body, an answer that repeats the signature, a `base-url` name). Status: met
 
 **KT-R320** WHEN KT3 merges into the lane THE SYSTEM SHALL describe the type, how the agent writes the request, and the limits in "Out of scope" in `docs/api/openapi.yaml` and `docs/src/content/docs/security/secrets-proxy.md`.
-Proves: Unproven (documentation, as KT-R117). Status: pending
+Proves: Unproven (documentation, as KT-R117). Status: met
 
 ### The form (Squrell App)
 
 The shared form of KT-R130, so both screens and Rotate get it. Tests go in KT1's `e2e/secret-key-types.spec.ts`.
 
 **KT-R330** WHEN the kind Egress is chosen THE SYSTEM SHALL also offer "AWS key" (access key id, secret access key, region, service), after the other types and before "By its name (older way)". Save stays off until all four and one website (KT-R133) are filled.
-Proves: app `an-aws-key-is-saved-from-both-forms`. Status: pending
+Proves: app `an-aws-key-is-saved-from-both-forms`. Status: met
 
 **KT-R331** WHILE "AWS key" is chosen THE SYSTEM SHALL give examples for region (`eu-west-1`) and service (`s3`, `dynamodb`, `execute-api`), and say that the access key id isn't hidden, that one secret is for one region and one service, and that AWS's command line doesn't work with it yet. If the two key fields look swapped, it SHALL say so before the save.
-Proves: app `an-aws-key-is-saved-from-both-forms`; app unit `swapped keys are noticed`. Status: pending
+Proves: app `an-aws-key-is-saved-from-both-forms`; app unit `swapped keys are noticed`. Status: met
 
 **KT-R332** WHILE the type and a name are filled in THE SYSTEM SHALL show the example of KT-R132: the agent writes `Authorization: <stand-in>`, and VAM sends the header from "The field" with dots for the signature. No part of the secret access key SHALL be in it.
-Proves: app unit `the aws example hides the signature and the key`. Status: pending
+Proves: app unit `the aws example hides the signature and the key`. Status: met
 
 **KT-R333** WHEN VAM refuses `accessKeyId`, `region`, `service` or the value THE SYSTEM SHALL follow KT-R136. WHEN the node has no AWS type yet (a 400 that begins with `auth.type:` for this type; KT1's build was asked to check the type before the other settings) it SHALL show the message of KT-R137 and save nothing.
-Proves: app `a-node-without-aws-keys-says-it-needs-an-update`; app unit `a refused aws setting is shown at its field`. Status: pending
+Proves: app `a-node-without-aws-keys-says-it-needs-an-update`; app unit `a refused aws setting is shown at its field`. Status: met
 
 **KT-R334** WHEN a secret of type `aws` is shown or rotated THE SYSTEM SHALL follow KT-R138, and ask for the secret access key again at every Rotate, because a new access key id comes with a new secret.
-Proves: app `rotating-an-aws-key-asks-for-the-secret-again`. Status: pending
+Proves: app `rotating-an-aws-key-asks-for-the-secret-again`. Status: met
 
 **KT-R335** WHILE the form is used with a keyboard, a screen reader or a phone THE SYSTEM SHALL meet KT-R140 for the new fields.
-Proves: app `the-aws-form-works-on-a-phone-and-with-the-keyboard`. Status: pending
+Proves: app `the-aws-form-works-on-a-phone-and-with-the-keyboard`. Status: met
 
 ## New scenarios
 
@@ -179,3 +179,5 @@ After KT1, together with KT-R224. Nodes first, then the app. A node without this
 
 | Date | Requirement | Class | Approved by | PR | Note |
 |---|---|---|---|---|---|
+| 2026-12-26 | KT-R317 | A | the build, stricter only | #565 | A signature whose answer is still on its way is also remembered beyond the last 32, so an agent can't push it out with other requests |
+| 2026-12-26 | KT-R302 | A | the build, tests only | #565 | Voice has its own reader, so its own test |
