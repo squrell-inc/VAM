@@ -6,6 +6,7 @@
 //! (PG-R27).
 
 use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
+use vam_spec::widget_size::WidgetSize;
 
 use crate::error::OrchestratorError;
 use crate::workflow::SqliteWorkflowStore;
@@ -89,6 +90,7 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
         "template_scope",
         "TEXT CHECK (template_scope IS NULL OR template_scope = 'org')",
     )?;
+    crate::pins::add_size_columns(connection, "pages")?;
     // OA-R30 / SR-R31: the columns kinds other than `app_call` write, all nullable. `confirm_id`
     // and `expires_at` (seconds) hold an outside action's confirm; the rest is the record of
     // what the action called.
@@ -225,7 +227,7 @@ pub struct PageRow {
     pub path: String,
     pub kind: String,
     pub title: String,
-    pub size: Option<String>,
+    pub size: Option<WidgetSize>,
     pub refresh_note: Option<String>,
     pub agent_urn: String,
     pub agent_version: String,
@@ -247,9 +249,10 @@ pub struct PageRow {
 
 pub(crate) const PAGE_COLUMNS: &str = "page_id, owner_user_id, space_id, path, kind, title, size, \
      refresh_note, agent_urn, agent_version, origin_thread_id, current_version, created_at, \
-     updated_at, seq, template_scope, audience, snapshot_manifest, snapshot_at";
+     updated_at, seq, template_scope, audience, snapshot_manifest, snapshot_at, cols, rows";
 
 pub(crate) fn page_from_row(r: &Row<'_>) -> rusqlite::Result<PageRow> {
+    let (size, cols, rows): (Option<String>, _, _) = (r.get(6)?, r.get(19)?, r.get(20)?);
     Ok(PageRow {
         page_id: r.get(0)?,
         owner_user_id: r.get(1)?,
@@ -257,7 +260,7 @@ pub(crate) fn page_from_row(r: &Row<'_>) -> rusqlite::Result<PageRow> {
         path: r.get(3)?,
         kind: r.get(4)?,
         title: r.get(5)?,
-        size: r.get(6)?,
+        size: size.and_then(|name| WidgetSize::stored(&name, cols, rows)),
         refresh_note: r.get(7)?,
         agent_urn: r.get(8)?,
         agent_version: r.get(9)?,
@@ -314,7 +317,7 @@ pub struct NewVersion<'a> {
     pub path: &'a str,
     pub kind: &'a str,
     pub title: &'a str,
-    pub size: Option<&'a str>,
+    pub size: Option<WidgetSize>,
     pub refresh_note: Option<&'a str>,
     pub agent_urn: &'a str,
     pub agent_version: &'a str,
@@ -354,6 +357,11 @@ pub struct PageFilter<'a> {
 
 fn publish_in(tx: &Transaction<'_>, v: &NewVersion<'_>) -> Result<Published, OrchestratorError> {
     let now = now_secs();
+    let (size, cols, rows) = (
+        v.size.map(WidgetSize::old_name),
+        v.size.map(WidgetSize::cols),
+        v.size.map(WidgetSize::rows),
+    );
     let existing: Option<(String, i64)> = tx
         .query_row(
             "SELECT page_id, owner_user_id FROM pages WHERE space_id = ?1 AND path = ?2",
@@ -368,8 +376,8 @@ fn publish_in(tx: &Transaction<'_>, v: &NewVersion<'_>) -> Result<Published, Orc
             tx.execute(
                 "INSERT INTO pages (page_id, owner_user_id, space_id, path, kind, title, size,
                     refresh_note, agent_urn, agent_version, origin_thread_id, current_version,
-                    created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 0, ?12, ?12)",
+                    created_at, updated_at, cols, rows)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 0, ?12, ?12, ?13, ?14)",
                 params![
                     id,
                     v.owner_user_id,
@@ -377,12 +385,14 @@ fn publish_in(tx: &Transaction<'_>, v: &NewVersion<'_>) -> Result<Published, Orc
                     v.path,
                     v.kind,
                     v.title,
-                    v.size,
+                    size,
                     v.refresh_note,
                     v.agent_urn,
                     v.agent_version,
                     v.thread_id,
-                    now
+                    now,
+                    cols,
+                    rows
                 ],
             )?;
             id
@@ -413,16 +423,18 @@ fn publish_in(tx: &Transaction<'_>, v: &NewVersion<'_>) -> Result<Published, Orc
     )?;
     tx.execute(
         "UPDATE pages SET current_version = ?2, title = ?3, kind = ?4, size = ?5,
-            refresh_note = ?6, updated_at = ?7,
+            refresh_note = ?6, updated_at = ?7, cols = ?8, rows = ?9,
             seq = (SELECT COALESCE(MAX(seq), 0) + 1 FROM pages) WHERE page_id = ?1",
         params![
             page_id,
             version,
             v.title,
             v.kind,
-            v.size,
+            size,
             v.refresh_note,
-            now
+            now,
+            cols,
+            rows
         ],
     )?;
     // Past MAX_VERSIONS, the oldest rows go (never the version just added).
@@ -470,16 +482,25 @@ impl SqliteWorkflowStore {
         Ok(out)
     }
 
-    /// Whether `(space_id, path)` already has a page row (a publish to it adds a version and is
-    /// not a new page for the per-Space cap).
-    pub fn page_exists(&self, space_id: &str, path: &str) -> Result<bool, OrchestratorError> {
+    /// The page of `(space_id, path)`, when it has one: a publish to it adds a version and is not
+    /// a new page for the per-Space cap.
+    pub fn page_at(
+        &self,
+        space_id: &str,
+        path: &str,
+    ) -> Result<Option<PageRow>, OrchestratorError> {
         let conn = self.pages_conn()?;
-        let n: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM pages WHERE space_id = ?1 AND path = ?2",
-            params![space_id, path],
-            |r| r.get(0),
-        )?;
-        Ok(n > 0)
+        Ok(conn
+            .query_row(
+                &format!("SELECT {PAGE_COLUMNS} FROM pages WHERE space_id = ?1 AND path = ?2"),
+                params![space_id, path],
+                page_from_row,
+            )
+            .optional()?)
+    }
+
+    pub fn page_exists(&self, space_id: &str, path: &str) -> Result<bool, OrchestratorError> {
+        Ok(self.page_at(space_id, path)?.is_some())
     }
 
     /// How many pages a Space holds (PG-R12).

@@ -127,3 +127,4 @@ Both scenarios need new world pieces: an agent allowed `read_file`, `write_file`
 | 2026-12-10 | HP-R5a | A | coordinator, 2026-12-10 | none | Coordinator note on the design: fold squrell-pa 1.5.0's app guidance (marketplace PR 37) into the built-in skill. |
 | 2026-12-24 | HP-R6 | A | Roshan 2026-12-24 09:45Z | | The example gains a `schema`, and the guide gains `effects` (AR-R13 to AR-R15 of app repairs (`app-repairs/1-app-repairs.md`)). |
 | 2026-12-24 | HP-R6 | A | coordinator 2026-12-24 19:53Z | #531 | The app guide tests with `try_app` on a copy, and `run` is only the fallback; no step deletes data (UA-R56 (`agent-apps/3-try-app.md`)). |
+| 2026-12-26 | HP-R5 | B | coordinator for Roshan, 2026-12-26 19:43Z (AH3 spec, `spec/features/app-home/3-widget-sizes.md` in Squrell-App) | AH3 | The guide gains a "Sizes" section before "Making a card" (AH-R313). |

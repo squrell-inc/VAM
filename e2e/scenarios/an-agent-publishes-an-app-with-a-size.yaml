@@ -1,0 +1,70 @@
+# Proves: AH-R305, AH-R307
+id: an-agent-publishes-an-app-with-a-size
+title: An agent publishes an app with a size, and a bad size is refused
+description: >
+  A run publishes an app with size 4x2. The tool answer gives the size back in the new form, and the page list keeps the nearest old name. A size outside the list and a size on a document are tool errors that name size, and publish nothing.
+tags: [chat, apps]
+needs: process
+given:
+  - org-admin
+  - agent-that-builds-apps
+when:
+  - chat: "e2e-step:write-manifest Write the manifest"
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:write-blocks Write the page", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish-bad Publish the app with a bad size", thread: continue }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "page_publish: size must be 1x1, 2x1, 2x2, 4x2, 4x3, s, m or l" } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, fields: { pages.0: { absent: true } } }
+  - chat: { text: "e2e-step:publish-doc Publish a document with a size", thread: continue }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "page_publish: size is only for kind card or app, and takes 1x1, 2x1, 2x2, 4x2, 4x3, s, m or l" } }
+  - chat: { text: "e2e-step:publish-app Publish the app", thread: continue }
+  - expect: { run: succeeded }
+then:
+  - expect: { thread: { role: tool, contains: "\"size\":\"4x2\"" } }
+  - expect: { event: outbox.card, fields: { data.source: page, data.kind: app, data.size: l } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, fields: { pages.0.kind: app, pages.0.size: l }, remember: { field: pages.0.pageId, as: pg } }
+  - identity-request: { as: org-admin, credential: key, method: delete, path: "/v1/pages/{{pg}}", status: 204 }
+guards:
+  - vam:crates/vam-orchestrator/src/page_publish.rs
+  - vam:crates/vam-orchestrator/src/pages.rs
+mock:
+  - when: { step: write-manifest, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/tracker/page.json
+          content: |
+            {
+              "v": 1,
+              "format": "blocks/1",
+              "page": "page.blocks",
+              "handler": { "command": ["python3", "handler.py"], "timeoutSecs": 10 },
+              "actions": {
+                "add": {"description": "Adds a row", "askFirst": false, "input": {"item": {"type": "string", "required": true}}}
+              },
+              "snapshot": "snapshot.json",
+              "schema": { "type": "object", "properties": {"items": {"type": "array", "items": {"type": "object", "properties": {"a": {"type": "string"}, "b": {"type": "string"}, "c": {"type": "string"}, "d": {"type": "string"}}}}} }
+            }
+  - when: { step: write-blocks, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/tracker/page.blocks
+          content: |
+            root = Page("Tracker", [Form("add", [Input("item", "Item", required: true)]), Table(data.items, [Col("A", item.a), Col("B", item.b), Col("C", item.c), Col("D", item.d)])])
+  - when: { step: publish-bad, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/tracker/page.json, kind: app, title: Tracker, size: 3x1 } } }
+  - when: { step: publish-doc, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: report.html, kind: document, title: Report, size: 2x2 } } }
+  - when: { step: publish-app, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/tracker/page.json, kind: app, title: Tracker, size: 4x2 } } }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+status: active

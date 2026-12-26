@@ -1583,8 +1583,9 @@ paths:
       summary: Pin a page, a skill tool card or the Inbox
       description: |
         `{kind: "page", pageId}`, `{kind: "tool_card", runId, callId}` or `{kind: "inbox"}`, with an
-        optional `size`. A page pin takes the page's size, else `m`; a tool card pin `m`; the Inbox
-        `s`; the request's `size` wins. The pin goes after the caller's last pin. A tool card pin
+        optional size: `cols` (1 to 4) with `rows` (1 to 3), or an old `size`. A page pin takes the
+        page's size, else 2 by 1; a tool card pin 2 by 1; the Inbox 1 by 1; the request's own
+        size wins. The pin goes after the caller's last pin. A tool card pin
         copies the call's arguments from the run's thread log. Scope `runs:write`.
       requestBody:
         required: true
@@ -1597,7 +1598,7 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Pin" }
-        "400": { description: "Unknown `kind`, bad `size` or a missing field." }
+        "400": { description: "Unknown `kind`, a bad size, `cols` or `rows` alone, or a missing field." }
         "401": { description: Missing or invalid bearer token. }
         "403": { description: "Missing `runs:write`, or an App key." }
         "404": { description: "A page or run the caller does not own, or a `callId` with no stored card event." }
@@ -1627,7 +1628,10 @@ paths:
   /v1/pins/{id}:
     patch:
       summary: Resize a pin
-      description: "`{size}` of `s`, `m` or `l`. Scope `runs:write`."
+      description: |
+        `{cols, rows}`, any whole numbers from 1 to 4 and from 1 to 3, or `{size}` with an old
+        name. `cols` with `rows` counts when both are sent. Only this route and the pin's own
+        `POST` write its size: a new version of the page never does. Scope `runs:write`.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
       requestBody:
@@ -1636,16 +1640,17 @@ paths:
           application/json:
             schema:
               type: object
-              required: [size]
               properties:
-                size: { type: string, enum: [s, m, l] }
+                cols: { type: integer, minimum: 1, maximum: 4, description: "Columns wide. Always sent with `rows`." }
+                rows: { type: integer, minimum: 1, maximum: 3, description: "Rows tall. Always sent with `cols`." }
+                size: { type: string, enum: [s, m, l], description: "An old name: `s` is 1 by 1, `m` 2 by 1, `l` 2 by 2. `cols` with `rows` counts when both are sent." }
       responses:
         "200":
           description: The pin.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Pin" }
-        "400": { description: "`size` is not s, m or l." }
+        "400": { description: "No size, a bad one, or `cols` or `rows` alone. Nothing is saved." }
         "401": { description: Missing or invalid bearer token. }
         "403": { description: "Missing `runs:write`, or an App key." }
         "404": { description: "No such pin, or the caller does not own it." }
@@ -12510,7 +12515,9 @@ components:
         pageId: { type: string, description: "Kind `page`." }
         runId: { type: string, description: "Kind `tool_card`: the run that posted the card." }
         callId: { type: string, description: "Kind `tool_card`: the card event's call id." }
-        size: { type: string, enum: [s, m, l] }
+        cols: { type: integer, minimum: 1, maximum: 4, description: "Columns wide. Always sent with `rows`." }
+        rows: { type: integer, minimum: 1, maximum: 3, description: "Rows tall. Always sent with `cols`." }
+        size: { type: string, enum: [s, m, l], description: "An old name: `s` is 1 by 1, `m` 2 by 1, `l` 2 by 2. `cols` with `rows` counts when both are sent." }
     StoredCall:
       type: object
       required: [state, floor_minutes]
@@ -12534,11 +12541,13 @@ components:
         retryable: { type: boolean }
     Pin:
       type: object
-      required: [pinId, kind, size, position, pinnedAt, refresh, updatedAt]
+      required: [pinId, kind, cols, rows, size, position, pinnedAt, refresh, updatedAt]
       properties:
         pinId: { type: string, description: "`pn_` and 26 characters." }
         kind: { type: string, enum: [page, tool_card, inbox] }
-        size: { type: string, enum: [s, m, l] }
+        cols: { type: integer, minimum: 1, maximum: 4, description: Columns wide. }
+        rows: { type: integer, minimum: 1, maximum: 3, description: Rows tall. }
+        size: { type: string, enum: [s, m, l], description: "The nearest old name, for an app that knows no other: `s` for 1 by 1, `m` for any other size of 1 row, `l` for 2 or 3 rows." }
         position: { type: integer }
         pinnedAt: { type: integer, description: Unix seconds. }
         updatedAt: { type: integer, description: "Unix seconds: the last refresh, else the page's update, else the pin." }

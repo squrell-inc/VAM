@@ -16,7 +16,7 @@ use crate::api::auth::AuthContext;
 use crate::api::error::ApiError;
 use crate::api::{ensure_ready, json_http_response, AppState};
 use crate::error::OrchestratorError;
-use crate::pins::{CreatePin, NewPin, PinRow, DEFAULT_SIZE, INBOX_SIZE, SIZES};
+use crate::pins::{CreatePin, NewPin, PinRow, DEFAULT_SIZE, INBOX_SIZE};
 
 const SCOPE: &str = "runs:write";
 
@@ -110,7 +110,9 @@ fn pin_json(state: &AppState, row: &PinRow) -> Value {
     let mut out = json!({
         "pinId": row.pin_id,
         "kind": row.kind,
-        "size": row.size,
+        "cols": row.size.cols(),
+        "rows": row.size.rows(),
+        "size": row.size.old_name(),
         "position": row.position,
         "pinnedAt": row.pinned_at,
         "refresh": {
@@ -206,14 +208,10 @@ async fn create_pin(
                 .store
                 .get_page(user, page_id)?
                 .ok_or_else(|| OrchestratorError::NotFound("page not found".into()))?;
-            let size = size
-                .as_deref()
-                .or(page.size.as_deref())
-                .unwrap_or(DEFAULT_SIZE);
             state.store.insert_pin(&NewPin {
                 user_id: user,
                 kind: "page",
-                size,
+                size: size.or(page.size).unwrap_or(DEFAULT_SIZE),
                 page_id: Some(&page.page_id),
                 ..Default::default()
             })
@@ -232,7 +230,7 @@ async fn create_pin(
             state.store.insert_pin(&NewPin {
                 user_id: user,
                 kind: "tool_card",
-                size: size.as_deref().unwrap_or(DEFAULT_SIZE),
+                size: size.unwrap_or(DEFAULT_SIZE),
                 run_id: Some(run_id),
                 call_id: Some(call_id),
                 tool: Some(&event.tool),
@@ -245,7 +243,7 @@ async fn create_pin(
         CreatePin::Inbox { size } => state.store.insert_pin(&NewPin {
             user_id: user,
             kind: "inbox",
-            size: size.as_deref().unwrap_or(INBOX_SIZE),
+            size: size.unwrap_or(INBOX_SIZE),
             ..Default::default()
         }),
     };
@@ -272,11 +270,9 @@ async fn patch_pin(
     ensure_ready(&state, true)?;
     state.pdp.authorize(&auth, "UpdatePin", SCOPE)?;
     let body = parse_body(&raw)?;
-    let size = body
-        .get("size")
-        .and_then(Value::as_str)
-        .filter(|s| SIZES.contains(s))
-        .ok_or_else(|| bad("size must be s, m or l"))?;
+    let size = crate::pins::parse_size(&body)
+        .map_err(|m| bad(&m))?
+        .ok_or_else(|| bad("cols and rows, or size, are required"))?;
     let row = state
         .store
         .set_pin_size(auth.owner_user_id(), &id, size)?

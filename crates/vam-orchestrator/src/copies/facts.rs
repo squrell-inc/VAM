@@ -143,7 +143,7 @@ pub(crate) fn of_app(
             owner_user_id: page.owner_user_id,
             path: page.path,
             title: page.title,
-            size: page.size,
+            size: page.size.map(|size| size.old_name().to_string()),
             refresh_note: page.refresh_note,
             version: page.current_version,
             version_created_at: version.1,

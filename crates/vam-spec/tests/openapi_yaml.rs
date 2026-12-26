@@ -484,3 +484,35 @@ fn openapi_has_person_authors_and_request_ends() {
         release.contains("builtin:request_reply") && release.contains("builtin:request_decline")
     );
 }
+
+/// AH-R301 to AH-R303 (`app-home/3-widget-sizes.md` in Squrell-App).
+#[test]
+fn openapi_has_pin_columns_and_rows() {
+    let spec: serde_json::Value = serde_json::to_value(load()).unwrap();
+    let limits = |properties: &serde_json::Value| {
+        for (name, most) in [("cols", 4), ("rows", 3)] {
+            assert_eq!(properties[name]["type"], "integer", "{name}");
+            assert_eq!(properties[name]["minimum"], 1, "{name}");
+            assert_eq!(properties[name]["maximum"], most, "{name}");
+        }
+        assert_eq!(
+            properties["size"]["enum"],
+            serde_json::json!(["s", "m", "l"])
+        );
+    };
+    let schemas = &spec["components"]["schemas"];
+    limits(&schemas["Pin"]["properties"]);
+    for field in ["cols", "rows", "size"] {
+        let required = schemas["Pin"]["required"].as_array().unwrap();
+        assert!(required.iter().any(|r| r == field), "{field}");
+    }
+    limits(&schemas["PinCreate"]["properties"]);
+    assert_eq!(
+        schemas["PinCreate"]["required"],
+        serde_json::json!(["kind"])
+    );
+    let patch = &spec["paths"]["/v1/pins/{id}"]["patch"]["requestBody"]["content"]
+        ["application/json"]["schema"];
+    limits(&patch["properties"]);
+    assert!(patch["required"].is_null(), "either form of a size will do");
+}

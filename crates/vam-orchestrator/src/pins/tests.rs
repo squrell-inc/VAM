@@ -10,7 +10,7 @@ fn page_pin<'a>(page: &'a str) -> NewPin<'a> {
     NewPin {
         user_id: "local",
         kind: "page",
-        size: "m",
+        size: WidgetSize::MEDIUM,
         page_id: Some(page),
         ..Default::default()
     }
@@ -20,7 +20,7 @@ fn inbox() -> NewPin<'static> {
     NewPin {
         user_id: "local",
         kind: "inbox",
-        size: "s",
+        size: WidgetSize::SMALL,
         ..Default::default()
     }
 }
@@ -82,6 +82,8 @@ fn pins_table_exists_with_the_design_columns_and_checks() {
         "refresh_error",
         "pinned_at",
         "refreshed_at",
+        "cols",
+        "rows",
     ] {
         assert!(cols.contains(&want.to_string()), "pins.{want}");
     }
@@ -100,12 +102,123 @@ fn pins_table_exists_with_the_design_columns_and_checks() {
         [],
     );
     assert!(bad_size.is_err(), "size CHECK");
+    for (cols, rows) in [(0, 1), (5, 1), (1, 0), (1, 4)] {
+        let bad = conn.execute(
+            "INSERT INTO pins (pin_id, user_id, kind, size, position, pinned_at, cols, rows)
+             VALUES ('pn_w', 'u', 'inbox', 's', 0, 0, ?1, ?2)",
+            [cols, rows],
+        );
+        assert!(bad.is_err(), "cols and rows CHECK: {cols} by {rows}");
+    }
     let bad_state = conn.execute(
         "INSERT INTO pins (pin_id, user_id, kind, size, position, pinned_at, refresh_state)
          VALUES ('pn_z', 'u', 'inbox', 's', 0, 0, 'stuck')",
         [],
     );
     assert!(bad_state.is_err(), "refresh_state CHECK");
+}
+
+/// AH-R300.
+#[test]
+fn an_old_database_gains_empty_cols_and_rows() {
+    let s = store();
+    s.insert_pin(&inbox()).unwrap();
+    let version = crate::pages::NewVersion {
+        kind: "card",
+        size: Some(WidgetSize::LARGE),
+        ..new_version("sp_1", "a", "h1")
+    };
+    s.publish_page_version(&version).unwrap();
+    let conn = s.connection.lock().unwrap();
+    // What a VAM before this change left: the same tables without the two columns.
+    for table in ["pins", "pages"] {
+        for column in ["cols", "rows"] {
+            conn.execute(&format!("ALTER TABLE {table} DROP COLUMN {column}"), [])
+                .unwrap();
+        }
+    }
+    let changes = || -> i64 {
+        conn.query_row("SELECT total_changes()", [], |r| r.get(0))
+            .unwrap()
+    };
+    let before = changes();
+    // The second start finds them there.
+    for _ in 0..2 {
+        initialize_schema(&conn).unwrap();
+        crate::pages::initialize_schema(&conn).unwrap();
+    }
+    assert_eq!(changes(), before, "no row is written");
+    for (table, old) in [("pins", "s"), ("pages", "l")] {
+        let row: (String, Option<i64>, Option<i64>) = conn
+            .query_row(&format!("SELECT size, cols, rows FROM {table}"), [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .unwrap();
+        assert_eq!(row, (old.to_string(), None, None), "{table}");
+    }
+    drop(conn);
+    assert_eq!(s.list_pins("local").unwrap()[0].size, WidgetSize::SMALL);
+    let page = s.page_at("sp_1", "a").unwrap().unwrap();
+    assert_eq!(page.size, Some(WidgetSize::LARGE));
+}
+
+/// AH-R300: an older VAM writes the name alone, and what it wrote last counts.
+#[test]
+fn a_size_written_by_an_older_vam_counts() {
+    let s = store();
+    let large = WidgetSize::new(4, 2).unwrap();
+    let pin = s
+        .insert_pin(&NewPin {
+            size: large,
+            ..inbox()
+        })
+        .unwrap();
+    assert_eq!(pin.size, large);
+    let version = crate::pages::NewVersion {
+        kind: "app",
+        size: Some(large),
+        ..new_version("sp_1", "a", "h1")
+    };
+    s.publish_page_version(&version).unwrap();
+    let page = || s.page_at("sp_1", "a").unwrap().unwrap();
+    assert_eq!(page().size, Some(large));
+    let write = |sql: &str| s.connection.lock().unwrap().execute(sql, []).unwrap();
+    write("UPDATE pins SET size = 's'");
+    write("UPDATE pages SET size = NULL");
+    let read = s.get_pin("local", &pin.pin_id).unwrap().unwrap();
+    assert_eq!(read.size, WidgetSize::SMALL);
+    assert_eq!(page().size, None);
+    // The next size this VAM writes counts again.
+    let wide = WidgetSize::new(3, 1).unwrap();
+    let read = s.set_pin_size("local", &pin.pin_id, wide).unwrap().unwrap();
+    assert_eq!(read.size, wide);
+}
+
+/// AH-R303.
+#[test]
+fn one_of_cols_and_rows_alone_is_400() {
+    let size = |body: Value| parse_size(&body);
+    assert_eq!(
+        size(json!({"cols": 2})).unwrap_err(),
+        "cols and rows must be sent together"
+    );
+    assert!(size(json!({"rows": 1, "size": "s"})).is_err());
+    assert!(size(json!({"cols": 2, "rows": null})).is_err());
+    for bad in [
+        json!({"cols": 5, "rows": 1}),
+        json!({"cols": 1, "rows": 4}),
+        json!({"cols": 0, "rows": 1}),
+        json!({"cols": 1.5, "rows": 1}),
+        json!({"cols": "2", "rows": 1}),
+        json!({"cols": 2, "rows": 1, "size": "xl"}),
+        json!({"size": 3}),
+    ] {
+        assert!(size(bad.clone()).is_err(), "{bad}");
+    }
+    assert_eq!(size(json!({})), Ok(None));
+    assert_eq!(size(json!({"size": "l"})), Ok(Some(WidgetSize::LARGE)));
+    let both = json!({"cols": 3, "rows": 1, "size": "s"});
+    assert_eq!(size(both), Ok(WidgetSize::new(3, 1)));
 }
 
 #[test]
@@ -127,7 +240,7 @@ fn create_validation_refuses_unknown_kind_bad_size_and_missing_fields() {
         parse_create(&json!({"kind": "page", "pageId": "pg_1", "size": "l"})).unwrap(),
         CreatePin::Page {
             page_id: "pg_1".into(),
-            size: Some("l".into())
+            size: Some(WidgetSize::LARGE)
         }
     );
     assert_eq!(
@@ -197,13 +310,16 @@ fn order_needs_every_pin_once_and_a_refusal_changes_nothing() {
 fn size_and_delete_are_the_owners_only() {
     let s = store();
     let a = s.insert_pin(&page_pin("pg_1")).unwrap();
-    assert!(s.set_pin_size("bob", &a.pin_id, "l").unwrap().is_none());
+    assert!(s
+        .set_pin_size("bob", &a.pin_id, WidgetSize::LARGE)
+        .unwrap()
+        .is_none());
     assert_eq!(
-        s.set_pin_size("local", &a.pin_id, "l")
+        s.set_pin_size("local", &a.pin_id, WidgetSize::LARGE)
             .unwrap()
             .unwrap()
             .size,
-        "l"
+        WidgetSize::LARGE
     );
     assert!(!s.delete_pin("bob", &a.pin_id).unwrap());
     assert!(s.delete_pin("local", &a.pin_id).unwrap());
@@ -246,7 +362,7 @@ fn app_erase_removes_pins_of_its_pages_and_tool_cards_in_it() {
     let card = |space: &'static str, call: &'static str| NewPin {
         user_id: "local",
         kind: "tool_card",
-        size: "m",
+        size: WidgetSize::MEDIUM,
         run_id: Some("run-1"),
         call_id: Some(call),
         tool: Some("mail_list"),
@@ -360,7 +476,7 @@ fn a_tool_card_pin_stores_its_copy_and_no_ir() {
         .insert_pin(&NewPin {
             user_id: "local",
             kind: "tool_card",
-            size: "m",
+            size: WidgetSize::MEDIUM,
             run_id: Some("run-1"),
             call_id: Some("call-1"),
             tool: Some("mail_list"),
@@ -600,7 +716,7 @@ fn tool_pin(s: &SqliteWorkflowStore, refresh_run: &str) -> PinRow {
         .insert_pin(&NewPin {
             user_id: "local",
             kind: "tool_card",
-            size: "m",
+            size: WidgetSize::MEDIUM,
             run_id: Some("run-old"),
             call_id: Some("call-old"),
             tool: Some("mail_list"),
