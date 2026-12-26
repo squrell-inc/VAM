@@ -26,6 +26,7 @@ use crate::api::seg;
 use crate::aws_service;
 use crate::object_storage::ObjectStorage;
 use crate::scenario::Class;
+use crate::token_service;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -520,7 +521,8 @@ pub struct MockProviderStep {
     #[serde(default)]
     pub revoke: bool,
     /// Graph only: `true` makes `POST /v1.0/me/sendMail` log the request and then wait without
-    /// answering; `false` releases it (and later requests answer at once).
+    /// answering; `false` releases it (and later requests answer at once). Token service: the same
+    /// for every token request.
     pub hold: Option<bool>,
     /// Filebox only: the current access token is refused from now on (until a refresh).
     #[serde(default)]
@@ -600,7 +602,7 @@ struct State {
     bearer: String,
     /// Login: the refresh tokens the runner registered.
     refresh: BTreeSet<String>,
-    /// Graph: `sendMail` is logged and then held until released.
+    /// Graph: `sendMail` is logged and then held until released. Token service: every request is.
     hold: bool,
     /// Graph: the mailbox list answers this many full-size messages (`None`: the fixture two).
     mailbox: Option<usize>,
@@ -610,11 +612,13 @@ struct State {
     td: Ticketdesk,
     /// Declared: the provider's own state.
     dc: Declared,
-    /// Key service and AWS service: the values of the scenario's `secret` pieces, by alias. Never
+    /// Key service, AWS service and token service: the values of the scenario's `secret` pieces, by alias. Never
     /// logged.
     keys: BTreeMap<String, String>,
     /// AWS service: every signature it got, in order, for the runner's scrub list.
     signatures: Vec<String>,
+    /// Token service: every token it gave, in order, for the runner's scrub list.
+    tokens: Vec<String>,
 }
 
 /// What the `declared` provider remembers: the publisher's test file and the one API key it
@@ -686,6 +690,7 @@ enum Kind {
     Declared,
     KeyService,
     AwsService,
+    TokenService,
 }
 
 /// The host of the key service (`provider: key-service`).
@@ -703,6 +708,7 @@ pub struct Mocks {
     declared: Arc<Mutex<State>>,
     keys: Arc<Mutex<State>>,
     aws: Arc<Mutex<State>>,
+    tokens: Arc<Mutex<State>>,
     /// `(company, listener)` for each of `TICKETDESK_COMPANIES`.
     ticketdesk_addrs: Vec<(String, SocketAddr)>,
     /// `(host, listener)` for each host the declared pieces of this run name.
@@ -713,6 +719,8 @@ pub struct Mocks {
     filebox_addr: SocketAddr,
     keys_addr: SocketAddr,
     aws_addr: SocketAddr,
+    /// `(host, listener)` for each of `token_service::HOSTS`.
+    token_addrs: Vec<(String, SocketAddr)>,
 }
 
 struct Req {
@@ -743,6 +751,13 @@ impl Mocks {
         let l6 = TcpListener::bind("127.0.0.1:0")?;
         let keys = Arc::new(Mutex::new(State::default()));
         let aws = Arc::new(Mutex::new(State::default()));
+        let tokens = Arc::new(Mutex::new(State::default()));
+        let mut token_addrs = Vec::new();
+        for host in token_service::HOSTS {
+            let listener = TcpListener::bind("127.0.0.1:0")?;
+            token_addrs.push((host.to_string(), listener.local_addr()?));
+            serve_tokens(listener, tokens.clone(), keys.clone(), host);
+        }
         let filebox = Arc::new(Mutex::new(State::default()));
         let ticketdesk = Arc::new(Mutex::new(State::default()));
         let mut td_listeners = Vec::new();
@@ -777,6 +792,8 @@ impl Mocks {
             keys: keys.clone(),
             aws_addr: l6.local_addr()?,
             aws: aws.clone(),
+            tokens,
+            token_addrs,
             login_addr: l1.local_addr()?,
             linear_addr: l2.local_addr()?,
             graph_addr: l3.local_addr()?,
@@ -824,6 +841,9 @@ impl Mocks {
         if PASS_OAUTH_SEAM {
             m[format!("oauth:{FILEBOX_AUTH_ORIGIN}")] =
                 json!(format!("http://{}", self.filebox_addr));
+            for (host, addr) in &self.token_addrs {
+                m[format!("oauth:https://{host}")] = json!(format!("http://{addr}"));
+            }
             // Discovery-free providers: the fixed endpoints of a company address (CN-6.2, CN-6.3).
             for (company, addr) in &self.ticketdesk_addrs {
                 m[format!("oauth:https://{company}.{TICKETDESK_SUFFIX}")] =
@@ -866,6 +886,7 @@ impl Mocks {
             Kind::Declared => &self.declared,
             Kind::KeyService => &self.keys,
             Kind::AwsService => &self.aws,
+            Kind::TokenService => &self.tokens,
         }
     }
 
@@ -878,6 +899,7 @@ impl Mocks {
             Kind::Ticketdesk => self.ticketdesk_addr("acme"),
             Kind::KeyService => self.keys_addr,
             Kind::AwsService => self.aws_addr,
+            Kind::TokenService => self.token_addrs[0].1,
             // No MCP server: the first declared host's listener stands in (or Linear's, when
             // the run declares none, so the match stays total).
             Kind::Declared => self
@@ -914,6 +936,78 @@ fn serve_graph(listener: TcpListener, state: Arc<Mutex<State>>, login: Arc<Mutex
             });
         }
     });
+}
+
+/// The token address `host`. It logs a request at `/<host><path>`, waits while it is held, and gives a
+/// new token for a right one. The key service then knows the token as `token-<n>`.
+fn serve_tokens(
+    listener: TcpListener,
+    state: Arc<Mutex<State>>,
+    keys: Arc<Mutex<State>>,
+    host: &'static str,
+) {
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { return };
+            let (state, keys) = (state.clone(), keys.clone());
+            std::thread::spawn(move || {
+                if let Ok(req) = read_req(&stream) {
+                    give_token(stream, req, &state, &keys, host);
+                }
+            });
+        }
+    });
+}
+
+fn give_token(
+    out: TcpStream,
+    req: Req,
+    state: &Arc<Mutex<State>>,
+    keys: &Arc<Mutex<State>>,
+    host: &str,
+) {
+    let login = req.headers.get("authorization").map(String::as_str);
+    let form = form_pairs(&req.body);
+    let right = {
+        let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+        let (fields, right) = token_service::read(login, &form, &st.keys);
+        st.log.push(Logged {
+            path: format!("/{host}{}", req.path),
+            method: req.method,
+            fields,
+        });
+        right
+    };
+    wait_while_held(state);
+    if !right {
+        let (status, code) = match host {
+            token_service::GOOGLE => (400, "invalid_grant"),
+            _ => (401, "invalid_client"),
+        };
+        let body = json!({ "error": code, "error_description": req.body });
+        return respond(out, status, "application/json", &body.to_string());
+    }
+    let token = rand_token();
+    let nth = {
+        let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+        st.tokens.push(token.clone());
+        st.tokens.len()
+    };
+    let mut service = keys.lock().unwrap_or_else(|e| e.into_inner());
+    service.keys.insert(format!("token-{nth}"), token.clone());
+    drop(service);
+    let body = json!({ "access_token": token, "token_type": "Bearer", "expires_in": 3599 });
+    respond(out, 200, "application/json", &body.to_string())
+}
+
+/// Waits, for at most a minute, while a step holds the provider's answers.
+fn wait_while_held(state: &Arc<Mutex<State>>) {
+    for _ in 0..1200 {
+        if !state.lock().unwrap_or_else(|e| e.into_inner()).hold {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
 }
 
 /// One message as a real mailbox lists it: a 152-character id (Graph's length), a named sender,
@@ -1060,12 +1154,7 @@ fn graph(out: TcpStream, req: Req, state: &Arc<Mutex<State>>, login: &Arc<Mutex<
         }
         ("POST", "/v1.0/me/sendMail") => {
             // Held: the request is already logged (Graph "got it"); the answer waits.
-            for _ in 0..1200 {
-                if !state.lock().unwrap_or_else(|e| e.into_inner()).hold {
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            }
+            wait_while_held(state);
             respond(out, 202, "application/json", "")
         }
         _ => respond(out, 404, "text/plain", "not found"),
@@ -1135,6 +1224,7 @@ fn handle(stream: TcpStream, state: &Arc<Mutex<State>>, kind: Kind) -> std::io::
         Kind::Graph => unreachable!("served by serve_graph"),
         Kind::Ticketdesk => unreachable!("served by serve_ticketdesk"),
         Kind::Declared => unreachable!("served by serve_declared"),
+        Kind::TokenService => unreachable!("served by serve_tokens"),
     }
     Ok(())
 }
@@ -2216,6 +2306,7 @@ pub struct ConnState {
     /// Alias of the ticketdesk `mock-provider` piece of this scenario.
     ticketdesk_alias: Option<String>,
     aws_alias: Option<String>,
+    token_alias: Option<String>,
     /// How many of the ticketdesk provider's issued tokens the scrub list already holds.
     ticketdesk_synced: usize,
     /// Alias of the declared `mock-provider` piece of this scenario.
@@ -2266,7 +2357,7 @@ impl Engine {
     /// The key service and the AWS service must know a key to say how it came.
     pub(super) fn tell_key_service(&self, alias: &str, value: &str) {
         if let Some(mocks) = &self.connector_mocks {
-            for state in [&mocks.keys, &mocks.aws] {
+            for state in [&mocks.keys, &mocks.aws, &mocks.tokens] {
                 let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
                 state.keys.insert(alias.to_string(), value.to_string());
             }
@@ -2289,6 +2380,7 @@ impl Engine {
             Some(5) => Ok(Kind::Declared),
             Some(6) => Ok(Kind::KeyService),
             Some(7) => Ok(Kind::AwsService),
+            Some(8) => Ok(Kind::TokenService),
             Some(_) => Ok(Kind::Linear),
             None => Err(Fail::new(
                 Class::Scenario,
@@ -2361,10 +2453,11 @@ impl Engine {
             Some("filebox") => Kind::Filebox,
             Some("key-service") => Kind::KeyService,
             Some("aws-service") => Kind::AwsService,
+            Some("token-service") => Kind::TokenService,
             other => {
                 return Err(Fail::new(
                     Class::Scenario,
-                    "provider microsoft-login, microsoft-graph, linear-server, filebox, ticketdesk, declared, key-service or aws-service",
+                    "provider microsoft-login, microsoft-graph, linear-server, filebox, ticketdesk, declared, key-service, aws-service or token-service",
                     format!("{other:?}"),
                 ))
             }
@@ -2376,7 +2469,10 @@ impl Engine {
             if kind == Kind::Linear {
                 st.bearer = bearer.clone();
             }
-            if matches!(kind, Kind::KeyService | Kind::AwsService) {
+            if matches!(
+                kind,
+                Kind::KeyService | Kind::AwsService | Kind::TokenService
+            ) {
                 let secrets = self.ctx.secrets.iter();
                 st.keys = secrets.map(|(k, v)| (k.clone(), v.0.clone())).collect();
             }
@@ -2449,6 +2545,12 @@ impl Engine {
             secrets.insert(alias.to_string(), Secret(rand_token()));
             self.ctx.conn.aws_alias = Some(alias.to_string());
         }
+        if kind == Kind::TokenService {
+            // As above, for every token it gave.
+            let secrets = &mut self.ctx.secrets;
+            secrets.insert(alias.to_string(), Secret(rand_token()));
+            self.ctx.conn.token_alias = Some(alias.to_string());
+        }
         if kind == Kind::Linear {
             self.remember(alias, &bearer);
             // The bearer is also what a member types as an API key for an MCP connector, so
@@ -2469,6 +2571,7 @@ impl Engine {
                 Kind::Declared => 5,
                 Kind::KeyService => 6,
                 Kind::AwsService => 7,
+                Kind::TokenService => 8,
             },
         );
         Ok(())
@@ -2574,10 +2677,10 @@ impl Engine {
             return Ok(());
         }
         if let Some(h) = m.hold {
-            if kind != Kind::Graph {
+            if !matches!(kind, Kind::Graph | Kind::TokenService) {
                 return Err(Fail::new(
                     Class::Scenario,
-                    "`hold` on a microsoft-graph mock-provider piece",
+                    "`hold` on a microsoft-graph or token-service mock-provider piece",
                     format!("piece `{}`", m.piece),
                 ));
             }
@@ -2788,6 +2891,16 @@ impl Engine {
                 let companion = format!("{alias}#s{n}");
                 let secrets = &mut self.ctx.secrets;
                 secrets.insert(companion, Secret(signature.clone()));
+            }
+        }
+        if let (Some(alias), Some(mocks)) =
+            (self.ctx.conn.token_alias.clone(), &self.connector_mocks)
+        {
+            let state = mocks.tokens.lock().unwrap_or_else(|e| e.into_inner());
+            for (n, token) in state.tokens.iter().enumerate() {
+                let companion = format!("{alias}#t{n}");
+                let secrets = &mut self.ctx.secrets;
+                secrets.insert(companion, Secret(token.clone()));
             }
         }
         if let (Some(alias), Some(mocks)) = (

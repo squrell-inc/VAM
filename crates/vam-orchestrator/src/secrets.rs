@@ -9,7 +9,7 @@ use rusqlite::{params, OptionalExtension};
 use secrecy::{ExposeSecret, SecretString};
 use sha2::{Digest, Sha256};
 use vam_inference::SecretLookup;
-use vam_network::secrets::{SecretProvider, SecretRow};
+use vam_network::secrets::{SecretProvider, SecretRow, SecretToken, TokenWait};
 use vam_network::VamNetworkError;
 use vam_spec::secret_auth::SecretAuth;
 use vam_spec::v1::{InjectionSite, InjectionSiteType, SecretBinding};
@@ -20,6 +20,10 @@ use crate::workflow::SqliteWorkflowStore;
 pub(crate) mod copies;
 #[cfg(test)]
 mod key_type_tests;
+mod tokens;
+#[cfg(test)]
+pub(crate) use tokens::tests as token_tests;
+pub use tokens::HostCallToken;
 
 pub const MASTER_KEY_ENV: &str = "VAMD_SECRETS_MASTER_KEY";
 pub const DEFAULT_MASTER_KEY_PATH: &str = "/var/lib/vam/secrets.key";
@@ -422,13 +426,17 @@ pub(crate) struct SealedSecret {
 pub(crate) struct MaskingRow {
     pub(crate) nonce: Vec<u8>,
     pub(crate) ciphertext: Vec<u8>,
+    /// The key type, which says what of the value is secret.
+    auth: Option<SecretAuth>,
 }
 
 #[derive(Clone)]
 pub struct SecretsVault {
     master_key: [u8; 32],
     store: Arc<SqliteWorkflowStore>,
+    tokens: Arc<tokens::TokenStore>,
     signatures: vam_network::SignatureMemory,
+    sent_tokens: vam_network::SentTokens,
 }
 
 impl std::fmt::Debug for SecretsVault {
@@ -442,14 +450,24 @@ impl SecretsVault {
         Self {
             master_key,
             store,
+            tokens: Arc::default(),
             signatures: Default::default(),
+            sent_tokens: Default::default(),
         }
     }
 
     /// The same vault for one session: every way a request leaves the session shares the last
-    /// signatures that were made in it, and no other session does.
+    /// signatures that were made in it, and no other session does. It
+    /// also has its own memory of the tokens it sent. The tokens themselves serve every session.
     pub(crate) fn for_session(&self) -> Self {
-        Self::new(Arc::clone(&self.store), self.master_key)
+        Self {
+            tokens: Arc::clone(&self.tokens),
+            ..Self::new(Arc::clone(&self.store), self.master_key)
+        }
+    }
+
+    pub(crate) fn sent_tokens(&self) -> &vam_network::SentTokens {
+        &self.sent_tokens
     }
 
     pub(crate) fn signatures(&self) -> &vam_network::SignatureMemory {
@@ -635,6 +653,10 @@ impl SecretsVault {
             };
             if let Some(auth) = auth.or(kept) {
                 auth.check_value(value)
+                    .and_then(|()| match auth {
+                        SecretAuth::GoogleServiceAccount { .. } => tokens::check_key_file(value),
+                        _ => Ok(()),
+                    })
                     .map_err(OrchestratorError::InvalidContract)?;
             }
         } else if auth.is_some() {
@@ -642,7 +664,7 @@ impl SecretsVault {
                 "auth: only a secret of kind egress has a key type".into(),
             ));
         }
-        write_host_secret_in(
+        let saved = write_host_secret_in(
             &connection,
             binding_id,
             kind,
@@ -654,7 +676,9 @@ impl SecretsVault {
             scope,
             owner,
             auth,
-        )
+        )?;
+        self.tokens.forget(scope, owner, binding_id);
+        Ok(saved)
     }
 
     /// Encrypts `value` for a row another writer stores itself (inside its own transaction).
@@ -713,8 +737,10 @@ impl SecretsVault {
         owner_user_id: &str,
         binding_id: &str,
     ) -> Result<HostSecretMetadata, OrchestratorError> {
-        self.store
-            .delete_host_secret(scope, vault_owner_user_id(scope, owner_user_id), binding_id)
+        let owner = vault_owner_user_id(scope, owner_user_id);
+        let deleted = self.store.delete_host_secret(scope, owner, binding_id)?;
+        self.tokens.forget(scope, owner, binding_id);
+        Ok(deleted)
     }
 
     /// Every secret of the organisation and of `owner_user_id`, of every kind, as stored:
@@ -727,18 +753,47 @@ impl SecretsVault {
             .load_masking_rows(crate::owner::resolved_owner(owner_user_id))
     }
 
-    /// The values of `rows`, all of them or an error: masking with a part of the secrets
+    /// The texts to hide for `rows`, all of them or an error: masking with a part of the secrets
     /// would let the others through. It is not a use of a secret: no "last used" time, no
     /// access event.
     pub(crate) fn masking_values(
         &self,
         rows: &[MaskingRow],
     ) -> Result<Vec<SecretString>, OrchestratorError> {
-        rows.iter()
-            .map(|row| {
-                decrypt_value(&self.master_key, &row.nonce, &row.ciphertext).map(SecretString::new)
-            })
-            .collect()
+        let mut texts = Vec::new();
+        for row in rows {
+            texts.extend(self.hidden_texts(row)?);
+        }
+        Ok(texts)
+    }
+
+    fn hidden_texts(&self, row: &MaskingRow) -> Result<Vec<SecretString>, OrchestratorError> {
+        let value = decrypt_value(&self.master_key, &row.nonce, &row.ciphertext)?;
+        let texts = SecretAuth::hidden_texts(row.auth.as_ref(), &value);
+        Ok(texts.into_iter().map(SecretString::new).collect())
+    }
+
+    /// The texts of one secret that a tool's result must not hold: those of the row that the
+    /// caller's call uses, or none without such a row. It is not a use of the secret.
+    pub(crate) fn hidden_texts_for_caller(
+        &self,
+        caller_user_id: &str,
+        binding_id: &str,
+    ) -> Vec<SecretString> {
+        let row = match self.row_in_use(Some(caller_user_id), binding_id) {
+            Ok(row) => row,
+            // A key type of a newer version: it is never sent, and its value is hidden whole.
+            Err(_) => {
+                let value = self.decrypt_secret_for_caller(caller_user_id, binding_id);
+                return value.into_iter().collect();
+            }
+        };
+        let row = MaskingRow {
+            nonce: row.nonce,
+            ciphertext: row.ciphertext,
+            auth: row.meta.auth,
+        };
+        self.hidden_texts(&row).unwrap_or_default()
     }
 
     /// Broker / host-tool decrypt. Org-scope only (in-process adapters and
@@ -779,7 +834,7 @@ impl SecretsVault {
         }
     }
 
-    /// Every value of the organization and of `caller_user_id`, for masking a text. No row counts
+    /// The texts to hide for every secret of the organization and of `caller_user_id`. No row counts
     /// as used, and a value that can't be decrypted is skipped.
     pub(crate) fn known_values(
         &self,
@@ -787,11 +842,9 @@ impl SecretsVault {
     ) -> Result<Vec<SecretString>, OrchestratorError> {
         let rows = self.store.load_visible_ciphertexts(caller_user_id)?;
         Ok(rows
-            .into_iter()
-            .filter_map(|(nonce, ciphertext)| {
-                decrypt_value(&self.master_key, &nonce, &ciphertext).ok()
-            })
-            .map(SecretString::new)
+            .iter()
+            .filter_map(|row| self.hidden_texts(row).ok())
+            .flatten()
             .collect())
     }
 
@@ -869,7 +922,9 @@ impl SecretsVault {
                 "secret '{binding_id}' is an MCP connection credential and cannot be used by a tool"
             )));
         }
-        if as_address {
+        // A token type's value never goes to the service. Its token comes from
+        // `token_for_host_call`.
+        if as_address || row.meta.auth.as_ref().is_some_and(SecretAuth::is_token) {
             refuse_plain_value(&row.meta)?;
         }
         let value = self.open_row(&row)?;
@@ -1314,8 +1369,6 @@ pub struct HostCallSecret {
     pub allowed_destinations: Vec<String>,
 }
 
-type NonceAndCiphertext = (Vec<u8>, Vec<u8>);
-
 impl SqliteWorkflowStore {
     pub fn initialize_host_secrets_schema(&self) -> Result<(), OrchestratorError> {
         let connection = self
@@ -1488,18 +1541,13 @@ impl SqliteWorkflowStore {
             .lock()
             .map_err(|_| OrchestratorError::StorageUnavailable)?;
         let mut stmt = connection.prepare(
-            "SELECT nonce, ciphertext
+            "SELECT nonce, ciphertext, auth
              FROM host_secrets
              WHERE scope = 'org'
                 OR (scope = 'user' AND owner_user_id = ?1)
              ORDER BY scope ASC, owner_user_id ASC, binding_id ASC",
         )?;
-        let rows = stmt.query_map([owner], |row| {
-            Ok(MaskingRow {
-                nonce: row.get(0)?,
-                ciphertext: row.get(1)?,
-            })
-        })?;
+        let rows = stmt.query_map([owner], masking_row)?;
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(OrchestratorError::Database)
     }
@@ -1593,13 +1641,13 @@ impl SqliteWorkflowStore {
     fn load_visible_ciphertexts(
         &self,
         owner_user_id: &str,
-    ) -> Result<Vec<NonceAndCiphertext>, OrchestratorError> {
+    ) -> Result<Vec<MaskingRow>, OrchestratorError> {
         let connection = self
             .connection
             .lock()
             .map_err(|_| OrchestratorError::StorageUnavailable)?;
         let mut statement = connection.prepare(
-            "SELECT nonce, ciphertext FROM host_secrets
+            "SELECT nonce, ciphertext, auth FROM host_secrets
              WHERE (scope = ?1 AND owner_user_id = ?2) OR (scope = ?3 AND owner_user_id = ?4)",
         )?;
         let rows = statement.query_map(
@@ -1609,7 +1657,7 @@ impl SqliteWorkflowStore {
                 SecretScope::User.as_str(),
                 vault_owner_user_id(SecretScope::User, owner_user_id),
             ],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            masking_row,
         )?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
@@ -1845,19 +1893,18 @@ impl VaultSecretProvider {
 }
 
 impl VaultSecretProvider {
-    fn note_use(&self, secret_ref: &str) {
-        let Some((store, session_id)) = &self.audit_target else {
-            return;
-        };
-        if let Ok(payload) =
-            crate::events::secret_accessed_json(session_id, 0, secret_ref, "egress")
-        {
-            let _ = store.append_outbox_event(
-                session_id,
-                crate::events::TYPE_SECRET_ACCESSED,
-                &payload,
-            );
+    fn note_use(&self, secret_ref: &str, source: &str) {
+        if let Some((store, session_id)) = &self.audit_target {
+            note_secret_use(store, session_id, secret_ref, source);
         }
+    }
+}
+
+/// Writes the event of a use of a secret in a session.
+fn note_secret_use(store: &SqliteWorkflowStore, session_id: &str, secret_ref: &str, source: &str) {
+    if let Ok(payload) = crate::events::secret_accessed_json(session_id, 0, secret_ref, source) {
+        let _ =
+            store.append_outbox_event(session_id, crate::events::TYPE_SECRET_ACCESSED, &payload);
     }
 }
 
@@ -1896,8 +1943,34 @@ impl SecretProvider for VaultSecretProvider {
         accept(&judged)?;
         let value = self.vault.open_row(&row).map_err(not_found)?;
         self.vault.touch_row(&row).map_err(not_found)?;
-        self.note_use(secret_ref);
+        self.note_use(secret_ref, "egress");
         Ok((value, judged))
+    }
+
+    fn token(
+        &self,
+        secret_ref: &str,
+        accept: &dyn Fn(&SecretRow) -> Result<(), VamNetworkError>,
+    ) -> Result<TokenWait, VamNetworkError> {
+        let row = self
+            .vault
+            .row_in_use(self.caller_user_id.as_deref(), secret_ref)
+            .map_err(|_| VamNetworkError::SecretNotFound {
+                key: secret_ref.to_string(),
+            })?;
+        accept(&SecretRow {
+            auth: row.meta.auth.clone(),
+            allowed_destinations: destinations_of(&row.meta, || None).into_owned(),
+        })?;
+        Ok(self
+            .vault
+            .wait_for_token(row, self.caller_user_id.clone(), || {
+                self.note_use(secret_ref, "token_request")
+            }))
+    }
+
+    fn token_refused(&self, token: &SecretToken) {
+        self.vault.token_was_refused(token);
     }
 }
 
@@ -2116,6 +2189,18 @@ fn read_auth(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<StoredAu
     Ok(match SecretAuth::from_json(&json) {
         Ok(auth) => StoredAuth::Known(auth),
         Err(_) => StoredAuth::Unknown(json["type"].as_str().unwrap_or("unknown").to_string()),
+    })
+}
+
+/// A row of `nonce, ciphertext, auth`.
+fn masking_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MaskingRow> {
+    Ok(MaskingRow {
+        nonce: row.get(0)?,
+        ciphertext: row.get(1)?,
+        auth: match read_auth(row, 2)? {
+            StoredAuth::Known(auth) => Some(auth),
+            StoredAuth::None | StoredAuth::Unknown(_) => None,
+        },
     })
 }
 

@@ -1374,6 +1374,7 @@ pub async fn spawn_session_brokers(
             .with_intent_refreshes(intent_refreshes_54),
         );
         let signatures = vault_clone_54.signatures().clone();
+        let sent_tokens = vault_clone_54.sent_tokens().clone();
         let secret_provider = Arc::new(
             crate::secrets::VaultSecretProvider::new(vault_clone_54)
                 .with_caller(session_owner_54)
@@ -1429,7 +1430,8 @@ pub async fn spawn_session_brokers(
             .with_connection_tokens(connection_source)
             .with_passthrough_hosts(installed_passthrough_hosts())
             .with_max_egress_bytes(installed_egress_max_bytes())
-            .with_signatures(signatures);
+            .with_signatures(signatures)
+            .with_sent_tokens(sent_tokens);
         // TEST ONLY (process-guest builds): `graph.microsoft.com` is answered by the runner's
         // loopback Graph mock. The code does not exist in any other build.
         #[cfg(feature = "process-guest")]

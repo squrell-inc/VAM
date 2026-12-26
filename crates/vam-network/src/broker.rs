@@ -20,7 +20,7 @@ use crate::connection::{ConnectionGrant, ConnectionRequest, ConnectionTokenSourc
 use crate::error::VamNetworkError;
 use crate::gate::{
     EgressAuthorization, EgressAuthorizer, EgressGate, GateDecision, GateError, GateMode,
-    HostResolver, PreparedEgress, SystemResolver,
+    HostResolver, PreparedEgress, SentToken, SystemResolver,
 };
 use crate::policy::{
     allow_destination, allow_port, parse_ip_literal, ActivePolicyContainer, Decision,
@@ -28,6 +28,7 @@ use crate::policy::{
 use crate::secrets::{
     destination_holds_secret, phase1_substitute_url_secrets, phase2_inject_secrets,
     refuse_placeholders_over_plain_http, scrub_response, SecretInjectionPlan, SecretProvider,
+    SentTokens,
 };
 use crate::typed_secrets::SortedSecrets;
 
@@ -186,6 +187,7 @@ pub type EgressDecisionCallback = Arc<dyn Fn(&str, u32, &str, &str) + Send + Syn
 pub struct BrokerGate {
     policy_container: Arc<ActivePolicyContainer>,
     secret_provider: Arc<dyn SecretProvider>,
+    sent_tokens: SentTokens,
     bindings: Arc<Mutex<Vec<SecretBinding>>>,
     total_egress_bytes: Arc<AtomicU64>,
     max_egress_bytes: Arc<AtomicU64>,
@@ -282,6 +284,8 @@ struct PreparedCall {
     shown_host: String,
     /// See [`PreparedEgress::single_headers`].
     single_headers: Vec<String>,
+    /// See [`PreparedEgress::token`].
+    token: Option<SentToken>,
     /// See [`PreparedEgress::signatures`].
     signatures: Vec<SignatureInUse>,
 }
@@ -301,6 +305,7 @@ impl BrokerGate {
         Self {
             policy_container,
             secret_provider,
+            sent_tokens: SentTokens::default(),
             bindings,
             total_egress_bytes: Arc::new(AtomicU64::new(0)),
             max_egress_bytes: Arc::new(AtomicU64::new(0)),
@@ -316,6 +321,12 @@ impl BrokerGate {
             #[cfg(feature = "process-guest")]
             upstream_redirects: Vec::new(),
         }
+    }
+
+    /// Remember sent tokens in `sent_tokens`, which the session's host tools share.
+    pub fn with_sent_tokens(mut self, sent_tokens: SentTokens) -> Self {
+        self.sent_tokens = sent_tokens;
+        self
     }
 
     /// Remember signatures in `signatures`, which the session's host tools share.
@@ -473,8 +484,9 @@ impl BrokerGate {
         }
     }
 
-    /// `shown_host` replaces `host` in the refusal (ES-R3).
-    fn phase2(
+    /// `shown_host` replaces `host` in the refusal (ES-R3). A short-lived token comes last, when
+    /// nothing else can refuse the request.
+    async fn phase2(
         &self,
         req: &mut EgressRequest,
         repeated: &[(String, String)],
@@ -482,12 +494,19 @@ impl BrokerGate {
         shown_host: &str,
         secrets: &SortedSecrets,
         plan: &SecretInjectionPlan,
-    ) -> Result<Vec<SignatureInUse>, VamNetworkError> {
+    ) -> Result<(Option<SentToken>, Vec<SignatureInUse>), VamNetworkError> {
         let provider = &*self.secret_provider;
         secrets.take_headers(req);
-        let injected = phase2_inject_secrets(req, &secrets.by_name, provider, host, plan)
-            .and_then(|()| secrets.write_headers(req, repeated, provider, host, &self.signatures));
-        injected.map_err(|err| {
+        let injected = match phase2_inject_secrets(req, &secrets.by_name, provider, host, plan)
+            .and_then(|()| secrets.write_headers(req, repeated, provider, host, &self.signatures))
+        {
+            Ok(signatures) => secrets
+                .write_token(req, provider, host)
+                .await
+                .map(|sent| (sent, signatures)),
+            Err(err) => Err(err),
+        };
+        let (sent, signatures) = injected.map_err(|err| {
             let err = match err {
                 VamNetworkError::EgressForbidden { reason } => VamNetworkError::EgressForbidden {
                     reason: shown(reason, host, shown_host),
@@ -496,7 +515,15 @@ impl BrokerGate {
             };
             egress_trace(format!("Secret Injection Phase 2 Error: {}", err));
             err
-        })
+        })?;
+        let sent = sent.map(|(secret_ref, token)| {
+            self.sent_tokens.remember(&secret_ref, &token);
+            SentToken {
+                provider: Arc::clone(&self.secret_provider),
+                token,
+            }
+        });
+        Ok((sent, signatures))
     }
 
     fn scrub(&self, resp: &mut EgressResponse) {
@@ -504,6 +531,7 @@ impl BrokerGate {
             let bindings = self.bindings();
             scrub_response(resp, &bindings, &*self.secret_provider);
             self.signatures.scrub(resp, &bindings);
+            self.sent_tokens.scrub(resp, &bindings);
         }
         if let Some(source) = &self.connection_tokens {
             source.scrub(resp);
@@ -813,7 +841,9 @@ impl BrokerGate {
             ticket = source.reserve_write(grant).await?;
             source.attach(grant, &mut req.headers).await?;
         }
-        let signatures = self.phase2(&mut req, repeated, &host, &shown_host, &secrets, &plan)?;
+        let (token, signatures) = self
+            .phase2(&mut req, repeated, &host, &shown_host, &secrets, &plan)
+            .await?;
         // Bound by destination, not by this request: see `PreparedEgress::secret_bound`.
         // A connection token counts the same way: this request carries one (`grant`), or the
         // destination is one a connection binding is pinned to (an upstream can echo a token it
@@ -835,6 +865,7 @@ impl BrokerGate {
             ticket,
             shown_host,
             single_headers: secrets.header_names(),
+            token,
             signatures,
         })
     }
@@ -880,6 +911,7 @@ impl EgressGate for BrokerGate {
                 secret_bound: prepared.secret_bound,
                 ticket: prepared.ticket,
                 single_headers: prepared.single_headers,
+                token: prepared.token,
                 signatures: prepared.signatures,
             }),
             Err(failure) => {
@@ -1162,6 +1194,7 @@ impl EgressBrokerServer {
             rule,
             mut ticket,
             shown_host,
+            token,
             signatures: _signatures,
             ..
         } = self.gate.prepare_with_decision(req, &[]).await?;
@@ -1234,6 +1267,9 @@ impl EgressBrokerServer {
         let status_code = resp.status().as_u16();
         if let Some(ticket) = ticket.as_mut() {
             ticket.answered(status_code);
+        }
+        if let Some(token) = &token {
+            token.answered(status_code);
         }
         egress_trace(format!(
             "Outbound HTTP Response Status: {}, Body pending",

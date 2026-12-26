@@ -240,6 +240,7 @@ async fn handle_request(ctx: Ctx, request: Request<Incoming>) -> Response<GuestB
     };
     let secret_bound = prepared_egress.secret_bound;
     let mut ticket = prepared_egress.ticket;
+    let token = prepared_egress.token;
     let prepared = prepared_egress.request;
     if prepared.body.len() > ctx.limits.max_request_body {
         return text_response(
@@ -292,6 +293,9 @@ async fn handle_request(ctx: Ctx, request: Request<Incoming>) -> Response<GuestB
     };
     if let Some(ticket) = ticket.as_mut() {
         ticket.answered(response.status().as_u16());
+    }
+    if let Some(token) = &token {
+        token.answered(response.status().as_u16());
     }
 
     match read_upstream(&ctx, response, head, secret_bound).await {

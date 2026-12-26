@@ -112,6 +112,7 @@ impl EgressGate for FakeGate {
             secret_bound: false,
             ticket: None,
             single_headers: Vec::new(),
+            token: None,
             signatures: Vec::new(),
         })
     }
