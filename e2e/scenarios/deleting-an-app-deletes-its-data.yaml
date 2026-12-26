@@ -59,21 +59,25 @@ mock:
               "handler": { "command": ["python3", "handler.py"], "timeoutSecs": 10 },
               "actions": {
                 "row": {
+                  "askFirst": false,
                   "input": {
                     "n": { "type": "integer", "required": true, "min": 0, "max": 1000 }
                   }
                 },
                 "fail": {
+                  "askFirst": false,
                   "input": {
                     "n": { "type": "integer", "required": true, "min": 0, "max": 1000 }
                   }
                 },
                 "many": {
+                  "askFirst": false,
                   "input": {
                     "n": { "type": "integer", "required": true, "min": 0, "max": 1000 }
                   }
                 },
                 "tidy": {
+                  "askFirst": false,
                   "input": {
                     "n": { "type": "integer", "required": true, "min": 0, "max": 1000 }
                   }

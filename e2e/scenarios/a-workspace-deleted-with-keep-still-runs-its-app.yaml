@@ -50,7 +50,7 @@ mock:
               "page": "page.blocks",
               "handler": { "command": ["python3", "handler.py"], "timeoutSecs": 10 },
               "actions": {
-                "add": { "input": { "note": { "type": "string", "required": true, "maxLength": 100 } } }
+                "add": { "askFirst": false, "input": { "note": { "type": "string", "required": true, "maxLength": 100 } } }
               },
               "dataFolder": "data/",
               "schema": { "type": "object", "properties": { "headline": { "type": "string" } } }
