@@ -4,7 +4,7 @@ code: KT (KT2 uses KT-R200 to KT-R299)
 lane: feat/chores
 phase: KT2 (size M)
 title: Short-lived tokens
-status: approved
+status: verified
 approved_by: the coordinator, under Roshan's instruction of 2026-12-26 19:16Z and 19:20Z, with the client secret in the header first and then once in the form, the pauses of 60 and 10 seconds, the simple rule for "another domain", KT-R224 in this phase, and `audience` left out
 approved_at: 2026-12-26T19:36:50Z
 owner_page: https://claude.ai/artifact/PaXQmmX4pvpkpNds3us6xZ
@@ -167,25 +167,25 @@ If both ways of KT-R211 are refused, `<code>` is `invalid_client` if either answ
 The shared form of KT-R130, so both screens and Rotate get it. Tests go in KT1's `e2e/secret-key-types.spec.ts`.
 
 **KT-R230** WHEN the kind Egress is chosen THE SYSTEM SHALL also offer "Client id and secret" (client id, client secret, token address, optional scopes) and "Google service account" (key file, scopes), before "By its name (older way)". Scopes are split at spaces, commas and lines. Save stays off until the required fields and one website (KT-R133) are filled.
-Proves: app `each-token-type-is-saved-from-both-forms`; app unit `scopes are split`. Status: pending
+Proves: app `each-token-type-is-saved-from-both-forms`; app unit `scopes are split`. Status: met
 
 **KT-R231** WHEN a key file is asked for THE SYSTEM SHALL take it from a file chooser or pasted into the hidden key field, and refuse a file over 16 KiB before reading it. It SHALL show the file's name and never its text unless the person presses Show, and keep the file nowhere else in the app.
-Proves: app `a-key-file-is-picked-or-pasted`; app unit `a large key file is refused`. Status: pending
+Proves: app `a-key-file-is-picked-or-pasted`; app unit `a large key file is refused`. Status: met
 
 **KT-R232** WHILE a token type is chosen THE SYSTEM SHALL show the host of the token address as large as the website, with the words "Your client secret is sent here", and for Google "oauth2.googleapis.com, always Google's own address". If a typed token address is on another domain than every website of the secret, or a website is `*`, it SHALL warn, and the person can still save.
-Proves: app `the-token-address-is-shown-large-and-warns-on-another-domain`; app unit `same domain` (the rule below). Status: pending
+Proves: app `the-token-address-is-shown-large-and-warns-on-another-domain`; app unit `same domain` (the rule below). Status: met
 
 **KT-R233** WHILE a token type and a name are filled in THE SYSTEM SHALL show the example of KT-R132 as for a bearer token, with dots for the token and the line "VAM gets a short-lived token from `<host>`". No part of the client secret or key file SHALL be in it.
-Proves: app unit `the example hides the token and the key`. Status: pending
+Proves: app unit `the example hides the token and the key`. Status: met
 
 **KT-R234** WHEN VAM refuses `clientId`, `tokenUrl`, `scopes` or the value THE SYSTEM SHALL follow KT-R136, and WHEN the node has only KT1 (a 400 that begins with `auth.type:` for one of these two types; its build was asked to check the type before the other settings) it SHALL show the message of KT-R137 and save nothing. The other types go on working there.
-Proves: app `a-node-without-token-types-says-it-needs-an-update`; app unit `a refused token setting is shown at its field`. Status: pending
+Proves: app `a-node-without-token-types-says-it-needs-an-update`; app unit `a refused token setting is shown at its field`. Status: met
 
 **KT-R235** WHEN a secret with a token type is shown or rotated THE SYSTEM SHALL follow KT-R138 and also show the token address as KT-R232 says. The client secret or key file is asked for again at every Rotate, so a saved secret is never sent to a new token address.
-Proves: app `rotating-a-token-type-asks-for-the-secret-again`. Status: pending
+Proves: app `rotating-a-token-type-asks-for-the-secret-again`. Status: met
 
 **KT-R236** WHILE the form is used with a keyboard, a screen reader or a phone THE SYSTEM SHALL meet KT-R140 for the new fields, the file chooser and the warning, which is read out when it appears.
-Proves: app `the-token-form-works-on-a-phone-and-with-the-keyboard`. Status: pending
+Proves: app `the-token-form-works-on-a-phone-and-with-the-keyboard`. Status: met
 
 **Same domain.** Neither repo has a list of public suffixes for use in the product, so the app uses a simple rule: two hosts are on the same domain if their last two parts are equal, or their last three if the last part has two letters and the one before it at most three (`co.uk`). A leading `*.` is left out. It can miss a warning on shared hosting (`a.github.io` and `b.github.io`), which is one reason why the address is always shown large.
 
