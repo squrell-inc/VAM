@@ -89,7 +89,15 @@ fn tidy_name(name: &str) -> Result<String, OrchestratorError> {
 
 /// Whether two tidy names are the same, capital letters aside, in every script.
 fn same_name(a: &str, b: &str) -> bool {
-    a.to_lowercase() == b.to_lowercase()
+    // Letter by letter through the capital: `str::to_lowercase` writes a Greek sigma at the end of
+    // a word differently, so "οδοσ" and "ΟΔΟΣ" would be two names.
+    let fold = |s: &str| -> String {
+        s.chars()
+            .flat_map(char::to_uppercase)
+            .flat_map(char::to_lowercase)
+            .collect()
+    };
+    fold(a) == fold(b)
 }
 
 /// A name that is free for the dashboard `own`, or for a new one.

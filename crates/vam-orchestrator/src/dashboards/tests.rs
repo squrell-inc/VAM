@@ -30,6 +30,10 @@ fn names_are_compared_without_capitals_in_every_script() {
             assert_eq!(code(renamed.map(Option::unwrap)), "name_taken", "{taken}");
         }
     }
+    s.create_dashboard("local", "οδοσ").unwrap();
+    for taken in ["ΟΔΟΣ", "οδος"] {
+        assert_eq!(code(s.create_dashboard("local", taken)), "name_taken");
+    }
     // Its own name in other letters is no clash, and another person's dashboards don't count.
     let id = &summer.dashboard_id;
     let renamed = s

@@ -292,7 +292,7 @@ async fn set_order(
     let body = parse_body(&raw)?;
     let ids = ids_of(&body, "pinIds")?;
     let user = auth.owner_user_id();
-    let (saved, which) = match body.get("list").filter(|l| !l.is_null()) {
+    let (saved, which) = match body.get("list") {
         None => (
             state.store.set_pin_order(user, &ids)?,
             "every one of your pins",

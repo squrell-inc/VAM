@@ -32,6 +32,7 @@ then:
   - identity-request: { as: org-admin, credential: key, method: put, path: /v1/pins/order, status: 400, contains: order_mismatch, body: { list: sidebar, pinIds: [ "{{a}}" ] } }
   - identity-request: { as: org-admin, credential: key, method: put, path: /v1/pins/order, status: 400, contains: order_mismatch, body: { list: sidebar, pinIds: [ "{{a}}", "{{b}}", "{{ibx}}" ] } }
   - identity-request: { as: org-admin, credential: key, method: put, path: /v1/pins/order, status: 400, body: { list: board, pinIds: [ "{{a}}", "{{b}}" ] } }
+  - identity-request: { as: org-admin, credential: key, method: put, path: /v1/pins/order, status: 400, body: { list: null, pinIds: [ "{{a}}", "{{b}}", "{{ibx}}" ] } }
   - identity-request: { as: org-admin, credential: key, method: put, path: /v1/pins/order, status: 400, contains: order_mismatch, body: { pinIds: [ "{{a}}", "{{b}}" ] } }
   - identity-request: { as: org-admin, credential: key, method: put, path: /v1/pins/order, status: 204, body: { pinIds: [ "{{ibx}}", "{{a}}", "{{b}}" ] } }
   - identity-request: { as: org-admin, credential: key, path: /v1/pins, status: 200, fields: { pins.0.pinId: "{{ibx}}", pins.1.pinId: "{{a}}", pins.1.sidebarPosition: 1, pins.2.pinId: "{{b}}", pins.2.sidebarPosition: 0 } }
