@@ -113,7 +113,8 @@ pub trait EgressGate: Send + Sync {
         Ok(prepared.request)
     }
 
-    /// Response scrubbing and byte accounting.
+    /// Response scrubbing and byte accounting. Every value of `resp.headers` must be scrubbed: the
+    /// TLS proxy gives each further line of a repeated header a key of its own, `<name> <number>`.
     async fn finish(&self, resp: EgressResponse) -> Result<EgressResponse, GateError>;
 
     /// Count tunnel bytes against the session quota (`CONNECT` passthrough).

@@ -139,7 +139,7 @@ Proves: unit `a_401_drops_an_older_token_and_never_repeats_the_call`. Status: pe
 Proves: `a-client-id-and-secret-becomes-a-short-lived-token` (the service repeats the token); unit (net) `an_earlier_token_and_the_secret_behind_it_are_removed_too`; `oversize-response-with-a-secret-never-reaches-the-guest` (existing). Status: pending
 
 **KT-R224** WHEN a service repeats a header in its answer THE SYSTEM SHALL remove secrets and tokens from every line of it. Today only the first line is cleaned, and another line passes as it came (`reconcile_response_headers`, `proxy/mitm.rs:718`). This holds for all key types.
-Proves: unit (net, proxy) `every_line_of_a_repeated_answer_header_is_cleaned`. Status: pending
+Proves: unit (net, proxy) `every_line_of_a_repeated_answer_header_is_cleaned`. Status: met
 
 **KT-R225** WHEN a skill's host HTTP tool sends a secret with a token type whose name ends in `auth-header` THE SYSTEM SHALL follow KT-R116 with the token as the value, get it after the website check, and remove what KT-R223 names from the tool's result and errors. A token failure counts as "nothing was sent". A secret with a token type whose name ends in `base-url` SHALL be refused before it is read, because its value is no address (`host_tools_http.rs`, `invoke_with_thread_boundary`).
 Proves: unit `the_host_http_tool_sends_a_token` (both types, a refused token, an answer that repeats the token, a `base-url` name). Status: pending

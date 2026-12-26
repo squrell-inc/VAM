@@ -354,6 +354,18 @@ async fn origin_response(
             .unwrap();
     }
 
+    // The secret in every line of a repeated header, in another text each time.
+    if path == "/repeated-leak" {
+        return Response::builder()
+            .status(StatusCode::OK)
+            .header("set-cookie", format!("a={SECRET}"))
+            .header("set-cookie", "b=plain")
+            .header("set-cookie", format!("c={SECRET}"))
+            .header("Set-Cookie", format!("d={SECRET}; Path=/"))
+            .body(OriginBody::whole(Bytes::from_static(b"ok")))
+            .unwrap();
+    }
+
     let (status, payload, location) = match path.as_str() {
         "/big" => (
             StatusCode::OK,
@@ -663,6 +675,31 @@ async fn prepare_substitutes_authorization_and_finish_scrubs_the_echo() {
     assert!(
         !auth.contains(PLACEHOLDER),
         "placeholder reached the origin: {auth}"
+    );
+}
+
+/// KT-R224.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn every_line_of_a_repeated_answer_header_is_cleaned() {
+    let mut tunnel =
+        open_tunnel(LeafKind::Valid { host: HOST }, true, HOST, default_limits()).await;
+    let (status, head, _) = get(&mut tunnel, "/repeated-leak", "").await;
+    assert_eq!(status, 200, "{head}");
+    assert!(!head.contains(SECRET), "a line kept the secret: {head}");
+    let lines = head
+        .lines()
+        .filter_map(|line| line.split_once(": "))
+        .filter(|(name, _)| name.eq_ignore_ascii_case("set-cookie"))
+        .map(|(_, value)| value.trim().to_string())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        lines,
+        [
+            format!("a={PLACEHOLDER}"),
+            "b=plain".into(),
+            format!("c={PLACEHOLDER}"),
+            format!("d={PLACEHOLDER}; Path=/"),
+        ]
     );
 }
 
