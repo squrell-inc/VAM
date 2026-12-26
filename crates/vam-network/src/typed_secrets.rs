@@ -11,7 +11,7 @@ use secrecy::ExposeSecret;
 use vam_spec::secret_auth::SecretAuth;
 use vam_spec::v1::{EgressRequest, SecretBinding};
 
-use crate::aws_signing::{sign_aws, SignatureMemory};
+use crate::aws_signing::{sign_aws, SignatureInUse, SignatureMemory};
 use crate::error::VamNetworkError;
 use crate::secrets::{check_destination, check_type_unchanged, SecretProvider};
 
@@ -231,7 +231,8 @@ impl SortedSecrets {
         provider: &dyn SecretProvider,
         host: &str,
         signatures: &SignatureMemory,
-    ) -> Result<(), VamNetworkError> {
+    ) -> Result<Vec<SignatureInUse>, VamNetworkError> {
+        let mut in_use = Vec::new();
         let (signing, plain): (Vec<_>, Vec<_>) = self
             .typed
             .iter()
@@ -249,9 +250,9 @@ impl SortedSecrets {
             }
             let now = SystemTime::now();
             let signature = sign_aws(request, repeated, auth, value.expose_secret(), now)?;
-            signatures.remember(&binding.secret_ref, signature);
+            in_use.push(signatures.remember(&binding.secret_ref, signature));
         }
-        Ok(())
+        Ok(in_use)
     }
 }
 

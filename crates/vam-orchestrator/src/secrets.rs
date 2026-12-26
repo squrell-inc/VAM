@@ -953,7 +953,7 @@ impl SecretsVault {
     /// The value for a component of the host that sends it as it is (a model, a voice call): the
     /// caller's own row, else the org's. Without a caller the org's only. A key type whose value
     /// isn't sent as it is, is refused before any decryption, and the org's row doesn't stand in.
-    fn decrypt_plain_value(
+    pub(crate) fn decrypt_plain_value(
         &self,
         caller_user_id: Option<&str>,
         binding_id: &str,

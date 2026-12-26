@@ -178,6 +178,7 @@ impl EgressGate for TermGate {
             secret_bound: self.secret_bound,
             ticket,
             single_headers,
+            signatures: Vec::new(),
         })
     }
 
@@ -1114,6 +1115,15 @@ async fn what_leaves_the_proxy_is_what_was_signed() {
             let url = format!("https://{host}{}", sent.target);
             assert_signed(service, &sent.method, &url, &sent.headers, &sent.body);
         }
+
+        // Too long once it is in AWS's encoding: what was signed can't leave, so nothing does.
+        let long = format!("GET /{} HTTP/1.1\r\nHost: {HOST}\r\nAuthorization: {STAND_IN}\r\nConnection: close\r\n\r\n", ":".repeat(22_000));
+        let mut other =
+            open_tunnel(LeafKind::Valid { host: HOST }, true, HOST, default_limits()).await;
+        *other.gate.real.lock().unwrap() = Some(Arc::new(signing_gate(HOST, service)));
+        let (status, head, _) = exchange(&mut other, &long).await;
+        assert_eq!(status, 400, "{head}");
+        assert!(other.origin.seen.lock().unwrap().is_empty());
 
         // A second line of a signed header, also one that VAM sets.
         for (line, name) in [

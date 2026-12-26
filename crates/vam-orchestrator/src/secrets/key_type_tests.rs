@@ -515,7 +515,7 @@ fn an_aws_key_is_never_given_out_as_a_plain_value() {
             .unwrap()
     };
     let name = "bank/token";
-    let voice_and_models = |caller: Option<&str>| {
+    let models = |caller: Option<&str>| {
         let lookup = VaultSecretLookup::new(vault.clone());
         match caller {
             Some(caller) => lookup.with_caller(caller.into()).get_secret(name),
@@ -526,7 +526,7 @@ fn an_aws_key_is_never_given_out_as_a_plain_value() {
     save(SecretScope::Org, &SecretAuth::Bearer);
     assert!(vault.decrypt_secret_for_broker("ada", name, &here).is_ok());
     assert!(vault.decrypt_secret_not_connection(name).is_ok());
-    assert!(voice_and_models(None).is_some());
+    assert!(models(None).is_some());
     save(SecretScope::User, &aws);
     let used = |scope| {
         let row = vault.get_metadata_at(scope, "ada", name).unwrap();
@@ -540,15 +540,15 @@ fn an_aws_key_is_never_given_out_as_a_plain_value() {
         );
     };
     refused(vault.decrypt_secret_for_broker("ada", name, &here));
-    assert!(voice_and_models(Some("ada")).is_none());
+    assert!(models(Some("ada")).is_none());
     assert_eq!(used(SecretScope::User), None);
 
     save(SecretScope::Org, &aws);
     let before = used(SecretScope::Org);
     refused(vault.decrypt_secret_for_broker("bob", name, &here));
     refused(vault.decrypt_secret_not_connection(name));
-    assert!(voice_and_models(None).is_none());
-    assert!(voice_and_models(Some("bob")).is_none());
+    assert!(models(None).is_none());
+    assert!(models(Some("bob")).is_none());
     let address = vault.decrypt_secret_for_host_call("bob", name, true);
     refused(address.map(|found| found.value));
     assert_eq!(used(SecretScope::Org), before);

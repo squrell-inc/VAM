@@ -126,5 +126,7 @@ CI: none on lanes; each wave runs its tests in the thread.
   that answer; the host HTTP tool sends a `Host` header that the agent wrote; the guest's own proxy joins two lines of
   one header, so the second counts and the request isn't refused as KT-R111 says.
 - Adding a secret "By its name" over a typed one of the same name keeps the type, and the form doesn't say so.
+- From the review of KT3, older than it and for every secret: an answer that is compressed (`Accept-Encoding` is passed
+  on) or cut with `Range` can carry a key or a signature that the cleaning doesn't see.
 - A secret with a key type of a newer version, after going back to an older one: a broker still gets its plain value, as
   for every type.

@@ -15,7 +15,7 @@ use vam_spec::v1::{
 };
 use vam_vsock::frame::{Frame, FrameType, MAX_PAYLOAD_SIZE};
 
-use crate::aws_signing::SignatureMemory;
+use crate::aws_signing::{SignatureInUse, SignatureMemory};
 use crate::connection::{ConnectionGrant, ConnectionRequest, ConnectionTokenSource};
 use crate::error::VamNetworkError;
 use crate::gate::{
@@ -282,6 +282,8 @@ struct PreparedCall {
     shown_host: String,
     /// See [`PreparedEgress::single_headers`].
     single_headers: Vec<String>,
+    /// See [`PreparedEgress::signatures`].
+    signatures: Vec<SignatureInUse>,
 }
 
 /// A refused destination and the rule that refused it.
@@ -480,12 +482,12 @@ impl BrokerGate {
         shown_host: &str,
         secrets: &SortedSecrets,
         plan: &SecretInjectionPlan,
-    ) -> Result<(), VamNetworkError> {
+    ) -> Result<Vec<SignatureInUse>, VamNetworkError> {
         let provider = &*self.secret_provider;
         secrets.take_headers(req);
         let injected = phase2_inject_secrets(req, &secrets.by_name, provider, host, plan)
             .and_then(|()| secrets.write_headers(req, repeated, provider, host, &self.signatures));
-        if let Err(err) = injected {
+        injected.map_err(|err| {
             let err = match err {
                 VamNetworkError::EgressForbidden { reason } => VamNetworkError::EgressForbidden {
                     reason: shown(reason, host, shown_host),
@@ -493,9 +495,8 @@ impl BrokerGate {
                 other => other,
             };
             egress_trace(format!("Secret Injection Phase 2 Error: {}", err));
-            return Err(err);
-        }
-        Ok(())
+            err
+        })
     }
 
     fn scrub(&self, resp: &mut EgressResponse) {
@@ -812,7 +813,7 @@ impl BrokerGate {
             ticket = source.reserve_write(grant).await?;
             source.attach(grant, &mut req.headers).await?;
         }
-        self.phase2(&mut req, repeated, &host, &shown_host, &secrets, &plan)?;
+        let signatures = self.phase2(&mut req, repeated, &host, &shown_host, &secrets, &plan)?;
         // Bound by destination, not by this request: see `PreparedEgress::secret_bound`.
         // A connection token counts the same way: this request carries one (`grant`), or the
         // destination is one a connection binding is pinned to (an upstream can echo a token it
@@ -834,6 +835,7 @@ impl BrokerGate {
             ticket,
             shown_host,
             single_headers: secrets.header_names(),
+            signatures,
         })
     }
 }
@@ -878,6 +880,7 @@ impl EgressGate for BrokerGate {
                 secret_bound: prepared.secret_bound,
                 ticket: prepared.ticket,
                 single_headers: prepared.single_headers,
+                signatures: prepared.signatures,
             }),
             Err(failure) => {
                 // Port 54 reports its refusals itself; the MITM path only gets the error.
@@ -1159,6 +1162,7 @@ impl EgressBrokerServer {
             rule,
             mut ticket,
             shown_host,
+            signatures: _signatures,
             ..
         } = self.gate.prepare_with_decision(req, &[]).await?;
 

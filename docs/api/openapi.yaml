@@ -11119,7 +11119,9 @@ components:
         For `aws` the agent sends a plain request with `Authorization: <stand-in>` alone. VAM sets
         `Host`, `x-amz-date` and `x-amz-content-sha256` and signs the finished request (AWS Signature
         Version 4). AWS's command line and libraries can't use the stand-in, temporary keys are
-        refused, and one secret is for one region and one service.
+        refused, and one secret is for one region and one service. VAM makes no signed addresses, no
+        signatures piece by piece, for several regions (SigV4A) or of version 2, and none for live
+        event streams.
 
         A setting that the type doesn't use is refused in a request, and absent or empty in an
         answer. `client_credentials` and `google_service_account` are refused: this version doesn't
