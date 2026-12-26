@@ -4,7 +4,8 @@ code: AR
 lane: fix/app-repairs
 phase: AR1
 title: App repairs
-status: verified
+status: shipped
+shipped: 2026-12-26   # with v0.1.0-rc.10
 approved_by: Roshan (decision card, "Approve with the field")
 approved_at: 2026-12-24T09:45Z
 scope: "The next level for apps, Part 0 Repairs (direction A and the parts approved by Roshan 2026-12-24); no design page, the scope is the source"

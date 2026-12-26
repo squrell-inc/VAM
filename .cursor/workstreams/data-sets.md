@@ -1,7 +1,7 @@
 # Workstream: Data sets (safe data for apps)
 
 ```yaml
-status: active
+status: shipped
 slug: data-sets
 current_phase: DS7
 design_docs:
@@ -124,14 +124,18 @@ From DS3:
 From DS5 (Squrell App):
 
 - [x] DS5 app data history, Squrell App only: PR #135 on feat/data-sets. Spec 5-history-in-the-app.md is `verified` against a made-up node, DS-R500 to R533 met. R533 gives `workspace.removal_stuck` (DS-R445) its words.
-- [ ] Before release, by hand on a node with DS3, on web and in the desktop app: press, not saved (over the limit), list, look, go back, press again, delete, a refusal while an agent works. Also Safari, Firefox and a phone.
-- [ ] When feat/data-sets and feat/agent-apps meet: small conflicts in PageView, AppErrorLine, usePageActions, pageApps and PinTile.
+- [x] 2026-12-25: the web app checked in Chromium on a real process-guest node with DS3; two display faults repaired (Squrell-App PR #141). Repeat with `e2e/app-data-history.live.spec.ts`.
+- [x] Found by that check: a press while a run is paused was not saved, and lost if the run was stopped. Fixed in #550, checked in the browser on 38d9a98 (Squrell-App PR #144). VAM and its guest image must be updated together.
+- [ ] By hand: the same in the desktop app, Safari, Firefox and on a phone.
+- [x] feat/data-sets and feat/agent-apps are joined in both repositories (2026-12-26). A press and a question of an agent now check the app's data as a person's press does, and the list of versions names the agent's run.
 - [ ] Older gap, not from DS5: the desktop's `page_apps_route` does not allow the start and confirm requests of outside actions, so those buttons likely fail in the desktop app.
 
 From DS8 (Squrell App):
 
 - [x] DS8 Copies card, Squrell App only: PR #137 on feat/data-sets (cb36ad6). Spec 8-copies-card.md is `verified` against a made-up node, DS-R800 to R819 met.
-- [ ] Before release, by hand on a node with DS6 and the test bucket, on web and in the desktop app: no key yet, first setup, wrong password, change settings, turn off and on, two operators at once, a stop and its notice. Also Safari, Firefox and a phone.
+- [x] 2026-12-25: checked on a real node with a pretend storage, also after a restore (Squrell-App PR #147). Repeat with `e2e/copies-card.live.spec.ts`.
+- [ ] Fault in VAM: after a restore, when an app was deleted on the old machine and then here, `problems` keeps a nameless `list_changed` for good.
+- [ ] By hand on a node with DS6 and the test bucket, on web and in the desktop app: no key yet, first setup, wrong password, change settings, turn off and on, two operators at once, a stop and its notice. Also Safari, Firefox and a phone.
 - [ ] Release DS8 together with DS6, not after it: without DS8 the app opens a chat for the notice `copies.stopped`.
 - [ ] The card names `vam node restore`, which comes with DS7. Release DS6, DS7 and DS8 together.
 - [ ] Known limits: a browser's password manager may offer to save the storage password. On the desktop a 400, 413 or 429 at the very first read hides the section until the next read.

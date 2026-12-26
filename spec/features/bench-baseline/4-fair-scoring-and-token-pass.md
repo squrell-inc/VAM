@@ -4,7 +4,8 @@ code: BB (BB1 to BB3 used ids up to BB-R54; BB4 uses BB-R60 to BB-R77)
 lane: feat/bench-baseline
 phase: BB4
 title: Fair scoring and Token Pass runs
-status: approved
+status: shipped
+shipped: 2026-12-26   # with v0.1.0-rc.10
 approved_by: Roshan (thread "Run and review the VAM baseline benchmark", 2026-12-24 04:38Z: "OK", questions 1 to 4 as recommended)
 approved_at: 2026-12-24
 spec_page: https://claude.ai/artifact/KHBqLpM1h9EkAF6daJBY7q

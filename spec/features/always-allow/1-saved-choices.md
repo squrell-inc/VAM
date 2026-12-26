@@ -4,7 +4,8 @@ code: AA
 lane: always-allow (branch feat/always-allow)
 phase: AA1
 title: Saved choices on released agents
-status: verified
+status: shipped
+shipped: 2026-12-26   # with v0.1.0-rc.10
 approved_by: Roshan, 2026-12-24, with all recommended answers
 design: design/always-allow.md (sections 2, 5 to 10, "The one firm rule" in section 3, phase line AA1 in section 11)
 depends_on: none

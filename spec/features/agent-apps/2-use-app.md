@@ -4,7 +4,8 @@ code: UA
 lane: feat/agent-apps
 phase: UA2 (size M)
 title: use_app, the agent lists, reads and presses
-status: verified
+status: shipped
+shipped: 2026-12-26   # with v0.1.0-rc.10
 approved_by: the coordinator, under Roshan's delegation of 2026-12-24 19:31Z, with yes to all four questions
 approved_at: 2026-12-24T19:49Z
 spec_page: https://claude.ai/artifact/1NoToPtyB2FMKZonoFwFuk

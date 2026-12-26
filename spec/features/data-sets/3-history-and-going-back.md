@@ -4,7 +4,8 @@ code: DS (DS3 uses DS-R300 to DS-R399)
 lane: feat/data-sets
 phase: DS3
 title: History and going back
-status: verified   # the firecracker scenario runs first in the release PR
+status: shipped   # the firecracker scenario runs first in the release PR
+shipped: 2026-12-26   # with v0.1.0-rc.10
 approved_by: the coordinator on 2026-12-24 20:18Z, with the recommended answers and all 15 items of "Beyond the design", under Roshan's delegation of 2026-12-24 19:31Z
 approved_at: 2026-12-24T20:18:30Z
 design: https://claude.ai/artifact/GaqZKrjPmamacFXwAtWtUy (sections 2 to 8, phase DS3); repo copy design/data-sets.md

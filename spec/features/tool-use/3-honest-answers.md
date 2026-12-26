@@ -4,7 +4,8 @@ code: TU
 lane: tool-use (branch fix/tool-use)
 phase: TU3
 title: Honest answers
-status: verified
+status: shipped
+shipped: 2026-12-26   # with v0.1.0-rc.10
 approved_by: coordinator, under Roshan's message of 2026-12-24 19:31 UTC (approve recommendations overnight), with all recommended answers
 approved_at: 2026-12-24
 design: design/tool-use-part-3.md (all sections; the wordings in section 2 are the contract, as corrected by Q1, Q2, Q3 and Q9)

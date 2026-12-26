@@ -1,7 +1,7 @@
 # Workstream: Always allow
 
 ```yaml
-status: active
+status: shipped
 slug: always-allow
 current_phase: AA1 to AA5 built and verified; next AA6 or the release (after the AA5 paid run)
 design_docs:

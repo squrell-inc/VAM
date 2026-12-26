@@ -4,7 +4,8 @@ code: VI
 lane: feat/voice-input
 phase: VI2
 title: VAM fixes the words
-status: verified
+status: shipped
+shipped: 2026-12-26   # with v0.1.0-rc.10
 verified_at: 2026-12-25 (tests run in the build thread, no CI; the real providers are not tried yet)
 approved_by: the project coordinator, under Roshan's delegation of 2026-12-24 19:31Z (all fifteen choices as recommended)
 approved_at: 2026-12-24

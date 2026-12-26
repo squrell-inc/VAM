@@ -4,7 +4,8 @@ code: AA
 lane: always-allow (branch feat/always-allow)
 phase: AA5
 title: The agent raises its hand
-status: verified
+status: shipped
+shipped: 2026-12-26   # with v0.1.0-rc.10
 approved_by: Roshan, 2026-12-25, with all recommended answers
 design: design/always-allow.md (section 3, sections 4, 6 to 12, phase line AA5 in section 11)
 depends_on: AA1, AA2 and AA4

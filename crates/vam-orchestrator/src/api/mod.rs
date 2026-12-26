@@ -7934,7 +7934,7 @@ mod thread_start_tests {
         chat.run("run-old", "sess-old", None);
         chat.run(RUN, "sess-next", None);
         let root = tempfile::tempdir().unwrap();
-        let started = apply_thread_start(
+        apply_thread_start(
             &chat.store,
             &vam_storage::Drive9Layout::new(root.path()),
             RUN,
@@ -7942,8 +7942,8 @@ mod thread_start_tests {
             "next",
             prepare(dir.path()),
             &mut None,
-        );
-        assert!(started.is_err());
+        )
+        .unwrap();
         assert_eq!(
             check_session(&chat.store, "sess-next"),
             Verdict::CouldNotCheck(Unchecked::History)

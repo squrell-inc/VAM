@@ -4,7 +4,8 @@ code: TU
 lane: tool-use (branch fix/tool-use)
 phase: TU1
 title: One set of rules
-status: verified
+status: shipped
+shipped: 2026-12-26   # with v0.1.0-rc.10
 approved_by: coordinator, under Roshan's message of 2026-12-24 19:31 UTC (approve recommendations overnight)
 approved_at: 2026-12-24
 design: design/tool-use-part-1.md (all of it; section 8 row TU1)

@@ -4,7 +4,8 @@ code: DS (DS1 uses DS-R1 to DS-R99)
 lane: feat/data-sets
 phase: DS1
 title: The history file
-status: verified
+status: shipped
+shipped: 2026-12-26   # with v0.1.0-rc.10
 approved_by: the coordinator on 2026-12-24 19:49Z, with the recommended answers, under Roshan's delegation of 2026-12-24 19:31Z
 approved_at: 2026-12-24T19:49:00Z
 design: https://claude.ai/artifact/GaqZKrjPmamacFXwAtWtUy (sections 2, 3, 4 node setting, 5, 6, 8 phase DS1); repo copy design/data-sets.md

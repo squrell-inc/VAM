@@ -4,7 +4,8 @@ code: ET
 lane: read-threads (branch feat/read-threads)
 phase: ET2
 title: Read earlier threads
-status: verified
+status: shipped
+shipped: 2026-12-26   # with v0.1.0-rc.10
 approved_by: Roshan (decision card, option "Approve with both additions")
 approved_at: 2026-12-24
 design: design/read-threads.md (sections 2 to 6 and 9, section 8 row ET2)

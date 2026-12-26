@@ -4,7 +4,8 @@ code: RN
 lane: run-names (branch fix/run-names)
 phase: RN3
 title: Stop when the thread's past can't be loaded
-status: verified
+status: shipped
+shipped: 2026-12-26   # with v0.1.0-rc.10
 approved_by: Roshan (decision card, option "Approve with the gate fix")
 approved_at: 2026-12-24
 design: design/run-names.md (section 8 last row, section 9 row RN3, section 10 answer 2)

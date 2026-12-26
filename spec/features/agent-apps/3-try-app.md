@@ -4,7 +4,8 @@ code: UA
 lane: feat/agent-apps
 phase: UA3
 title: Agents test apps on a copy
-status: verified   # 2026-12-24; UA-R58 waits for the nodes (vam-marketplace #41)
+status: shipped   # 2026-12-24; UA-R58 waits for the nodes (vam-marketplace #41)
+shipped: 2026-12-26   # with v0.1.0-rc.10
 approved_by: coordinator, under Roshan's delegation of 2026-12-24 19:31Z
 approved_at: 2026-12-24T19:53Z
 spec_page: https://claude.ai/artifact/Q3MsQ78ktzFkeojpqvRJkc

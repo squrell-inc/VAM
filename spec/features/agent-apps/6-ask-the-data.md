@@ -4,7 +4,8 @@ code: UA
 lane: feat/agent-apps
 phase: DS9 (size M)
 title: Ask the data, one read-only query through use_app
-status: verified
+status: shipped
+shipped: 2026-12-26   # with v0.1.0-rc.10
 approved_by: "the coordinator, under Roshan's delegation of 2026-12-24 19:31Z: yes to questions 2 to 6; on question 1 the other way, a separate program"
 approved_at: 2026-12-24T20:06Z
 spec_page: https://claude.ai/artifact/AWg2gfML7hyMZxLTcyM4o8

@@ -4,7 +4,8 @@ code: AA
 lane: always-allow (branch feat/always-allow, VAM and Squrell-App)
 phase: AA4
 title: The richer question card
-status: verified
+status: shipped
+shipped: 2026-12-26   # with v0.1.0-rc.10
 approved_by: Roshan
 approved_at: 2026-12-24
 design: design/always-allow.md (section 4, the `vam.question` row of section 6, sections 8 and 10, phase line AA4 in section 11)

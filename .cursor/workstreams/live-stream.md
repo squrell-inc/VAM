@@ -1,7 +1,7 @@
 # Workstream: Live answers in the chat
 
 ```yaml
-status: active
+status: shipped
 slug: live-stream
 current_phase: LS3
 branch: feat/live-stream

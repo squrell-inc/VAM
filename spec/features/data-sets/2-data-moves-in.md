@@ -4,7 +4,8 @@ code: DS (DS2 uses DS-R200 to DS-R299)
 lane: feat/data-sets
 phase: DS2
 title: Data moves in
-status: verified   # the firecracker scenarios run first in the release PR
+status: shipped   # the firecracker scenarios run first in the release PR
+shipped: 2026-12-26   # with v0.1.0-rc.10
 approved_by: the coordinator on 2026-12-24 20:06Z, with the recommended answers and all 16 items of "Beyond the design", under Roshan's delegation of 2026-12-24 19:31Z
 approved_at: 2026-12-24T20:06:44Z
 design: https://claude.ai/artifact/GaqZKrjPmamacFXwAtWtUy (sections 2 to 8, phase DS2); repo copy design/data-sets.md

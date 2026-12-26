@@ -4,7 +4,8 @@ code: DS (DS4 uses DS-R400 to DS-R499)
 lane: feat/data-sets
 phase: DS4
 title: Cleanup
-status: verified
+status: shipped
+shipped: 2026-12-26   # with v0.1.0-rc.10
 approved_by: the coordinator, with the recommended answers and every item of "Beyond the design" (20:19Z, 20:24Z and 20:29Z on 2026-12-24), under Roshan's delegation of 2026-12-24 19:31Z
 approved_at: 2026-12-24T20:29:40Z
 design: https://claude.ai/artifact/GaqZKrjPmamacFXwAtWtUy (sections 3 to 8, phase DS4); repo copy design/data-sets.md

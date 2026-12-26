@@ -4,7 +4,8 @@ code: RN
 lane: run-names (branch fix/run-names)
 phase: RN1
 title: Keep the origin of saved-again turns
-status: verified
+status: shipped
+shipped: 2026-12-26   # with v0.1.0-rc.10
 approved_by: Roshan, 2026-12-24, with all five recommended answers; RN-R21 added by Roshan, 2026-12-24
 design: design/run-names.md (sections 2 to 7, phase line 1 in section 9)
 depends_on: none

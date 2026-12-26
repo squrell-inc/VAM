@@ -4,7 +4,8 @@ code: ET
 lane: read-threads (branch feat/read-threads)
 phase: ET1
 title: Honest instructions about earlier threads
-status: verified
+status: shipped
+shipped: 2026-12-26   # with v0.1.0-rc.10
 approved_by: Roshan (decision card, option "Approve with the extra sentence")
 approved_at: 2026-12-24
 design: design/read-threads.md (section 4 "Instruction text (Part A)", section 8 row ET1)

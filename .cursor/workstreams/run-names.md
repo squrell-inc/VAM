@@ -1,7 +1,7 @@
 # Workstream: Original run names, and never lose a thread's past
 
 ```yaml
-status: active
+status: shipped
 slug: run-names
 current_phase: RN1, RN2 (Squrell App) and RN3 verified on local runs; the lane is complete and not released
 branch: fix/run-names

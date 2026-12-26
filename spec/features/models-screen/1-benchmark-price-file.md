@@ -4,7 +4,8 @@ code: MS (MS1 uses MS-R1 to MS-R9)
 lane: feat/models-screen
 phase: MS1
 title: Benchmark price file
-status: verified
+status: shipped
+shipped: 2026-12-26   # with v0.1.0-rc.10
 approved_by: Roshan (decision card in thread "Spec benchmark price file (MS1)", 2026-12-24 05:17Z, as recommended)
 approved_at: 2026-12-24
 spec_page: https://claude.ai/artifact/HPfiC3sTWsZsoMnEDYaZVT

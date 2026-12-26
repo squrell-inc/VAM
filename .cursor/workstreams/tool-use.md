@@ -1,7 +1,7 @@
 # Workstream: Tool use
 
 ```yaml
-status: active
+status: shipped
 slug: tool-use
 current_phase: TU3
 design_docs:
@@ -110,7 +110,7 @@ the owner's delegation of 19:31 UTC. **Exit:** every requirement has its named p
 
 - [ ] Build the guest image from the same release as the node. With an old image, agents keep the old descriptions and
   get no introduction.
-- [ ] When this lane meets `feat/agent-apps`, give `page_publish` a line on `use_app` and `try_app`, make both follow
+- [x] When this lane meets `feat/agent-apps` (done 2026-12-26), give `page_publish` a line on `use_app` and `try_app`, make both follow
   the pointer rule, and measure the sizes again.
 
 ### Phase TU3: honest answers

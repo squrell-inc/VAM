@@ -183,6 +183,9 @@ The old bundle stays where it was. Remove it once the node runs well. To go back
 sudo ln -sfn /opt/vam/<old version>/vam /usr/local/bin/vam
 sudo /opt/vam/<old version>/vam node init --broker <the same list>
 ```
+
+**From `v0.1.0-rc.10` on there is no way back to an older release.** That release moves each app's data out of the workspace files into a history file of its own, and an older `vamd` does not know where to look: apps would open without their data. Try the upgrade on a copy of the node first, or keep a backup of `/var/lib/vam` from before it.
+
  `--no-init` stops after step 3 and prints the `vam node init` command to run yourself.
 
 By hand instead: extract the newer bundle and run `sudo ./vam node init` from it, with the same `--broker` list you used before. The base is rebuilt because the bundle changed. The state database and the admin key stay as they are, so `vam node init` prints no new key.

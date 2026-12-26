@@ -1,7 +1,7 @@
 # Workstream: Read earlier threads
 
 ```yaml
-status: active
+status: shipped
 slug: read-threads
 current_phase: ET1 and ET2 verified, not released; next is the lane's release with the other VAM lanes
 branch: feat/read-threads

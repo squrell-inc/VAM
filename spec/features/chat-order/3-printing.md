@@ -4,7 +4,8 @@ code: CO
 lane: fix/chat-order
 phase: CO3
 title: Printing apps
-status: approved
+status: shipped
+shipped: 2026-12-26   # with v0.1.0-rc.10
 approved_by: Roshan, 2026-12-24 03:49Z in the project thread, with the recommended answers
 design: Squrell-App design/app-pages-and-files.md on fix/chat-order (approved by Roshan 2026-12-24 03:37Z, commit e08a74e), sections 5 and 9 phase 2
 repos:

@@ -4,7 +4,8 @@ code: VI
 lane: feat/voice-input
 phase: VI4
 title: VAM hears live
-status: verified
+status: shipped
+shipped: 2026-12-26   # with v0.1.0-rc.10
 approved_by: the project coordinator, under Roshan's delegation of 2026-12-24 19:31Z (all eight choices as recommended)
 approved_at: 2026-12-24
 spec_page: https://claude.ai/artifact/CsKfUaFKWF5p7JbU53crWu

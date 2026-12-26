@@ -1,7 +1,7 @@
 # Workstream: App repairs
 
 ```yaml
-status: active
+status: shipped
 slug: app-repairs
 current_phase: AR1
 spec: spec/features/app-repairs/1-app-repairs.md

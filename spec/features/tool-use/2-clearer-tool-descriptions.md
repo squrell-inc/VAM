@@ -4,7 +4,8 @@ code: TU
 lane: tool-use (branch fix/tool-use, VAM only)
 phase: TU2
 title: Clearer tool descriptions and an introduction
-status: verified
+status: shipped
+shipped: 2026-12-26   # with v0.1.0-rc.10
 approved_by: coordinator, under Roshan's message of 2026-12-24 19:31 UTC (approve recommendations overnight)
 approved_at: 2026-12-24
 design: design/tool-use-part-2.md (sections 2, 4, 5, 6 and 7, phase line TU2 in section 8)

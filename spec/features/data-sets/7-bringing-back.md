@@ -4,7 +4,8 @@ code: DS (DS7 uses DS-R700 to DS-R799)
 lane: feat/data-sets
 phase: DS7
 title: Bringing back
-status: verified
+status: shipped
+shipped: 2026-12-26   # with v0.1.0-rc.10
 approved_by: the coordinator, under Roshan's delegation of 2026-12-24 19:31Z, with every item of "Beyond the design" (23:35Z) and the four last fixes (23:38Z)
 approved_at: 2026-12-24T23:38:01Z
 owner_page: https://claude.ai/artifact/JuC7gv7GxsNa7828JBqojD

@@ -4,7 +4,8 @@ code: DS (DS6 uses DS-R600 to DS-R699)
 lane: feat/data-sets
 phase: DS6
 title: Sending copies
-status: verified
+status: shipped
+shipped: 2026-12-26   # with v0.1.0-rc.10
 approved_by: the coordinator, with the recommended answers and every item of "Beyond the design" (23:14Z), DS-R635 and `versionsNotCopied` (23:17Z), under Roshan's delegation of 2026-12-24 19:31Z
 approved_at: 2026-12-24T23:17:58Z
 design: https://claude.ai/artifact/RBfMrUXQ1NNYYBnGHKeKvn (sections 2 to 7, phase DS6); repo copy design/data-copies.md

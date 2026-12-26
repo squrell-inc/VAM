@@ -1,7 +1,7 @@
 # Workstream: Agents test and use apps
 
 ```yaml
-status: active
+status: shipped
 slug: agent-apps
 current_phase: DS9
 design: design/agent-apps.md

@@ -4,7 +4,8 @@ code: UA
 lane: feat/agent-apps
 phase: UA1
 title: Button settings
-status: verified
+status: shipped
+shipped: 2026-12-26   # with v0.1.0-rc.10
 approved_by: the coordinator, under Roshan's delegation of 2026-12-24 19:31Z (yes to questions 1 to 3); Roshan can still change it
 approved_at: 2026-12-24T19:42Z
 design: "https://claude.ai/artifact/QRVjNdymJnxpnSAWfaNnDo and design/agent-apps.md (sections 3, 4, 5 'If a mark is missed', 6, 8)"
