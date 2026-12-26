@@ -1,6 +1,6 @@
 ---
 feature: bench-baseline
-code: BB (BB1 to BB3 used ids up to BB-R54; BB4 uses BB-R60 to BB-R76)
+code: BB (BB1 to BB3 used ids up to BB-R54; BB4 uses BB-R60 to BB-R77)
 lane: feat/bench-baseline
 phase: BB4
 title: Fair scoring and Token Pass runs
@@ -117,6 +117,16 @@ Status: met
 older rule, names an unknown case or one case twice, or is the new run's own output, THE SYSTEM SHALL
 exit 2 before a node starts.
 Proves: (Rust unit test: `bench_slice.rs` `resume_keeps_finished_cases_only`)
+Status: met
+
+### The test agent
+
+**BB-R77** WHEN a slice case runs THE SYSTEM SHALL tell the bench agent, in its own instructions, that
+the user's files, folders, "current directory" and "workspace" are in the bench service when that
+service has file tools. VAM's own instructions SHALL stay as they are.
+Proves: (the piece `e2e/world/agent-for-the-bfcl-bench.yaml`, checked by `vam-e2e check`; the BB-R70
+mock run shows the line in the agent's system prompt. Unproven: that it changes what a model does,
+which needs a paid run)
 Status: met
 
 ### Parked runs
@@ -271,3 +281,4 @@ Status: met
 | 2026-12-25 | BB-R60, BB-R61, BB-R63, BB-R70, BB-R71, BB-R73 | B | Roshan, 2026-12-25, same message | - | A one-turn case ends after the model's first step. The all-calls score goes away. Relevance and irrelevance also read the first step, since a refused call never reaches the bridge. |
 | 2026-12-25 | BB-R75, BB-R76 | B | Roshan, 2026-12-25, same message | - | A stopped run can continue. Was out of scope; from `bench.yml` it still is. |
 | 2026-12-25 | BB-R73 | A | build | - | A stop kills the guest first, then waits up to 10 seconds for a call left open, so the bridge lets the held answer go 1.5 seconds after the stop is sent. Seen on a local process-mode node only, not yet in a microVM. |
+| 2026-12-26 | BB-R77 | B | Roshan, 2026-12-26 03:17Z ("go ahead and fix the agent instructions on telling where the user files are") | - | BFCL's file cases say "my current directory", which also fits VAM's own workspace. Several-turn scores from before this line can't be compared with later ones. |
