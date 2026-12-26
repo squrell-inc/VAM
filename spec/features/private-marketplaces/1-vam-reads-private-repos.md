@@ -192,21 +192,21 @@ Proves: `a-private-repo-is-added-with-a-key-and-its-agent-installs`; `a-removed-
 Contract: `ListMarketplacesResponse`, `Marketplace`. Status: met
 
 **PM-R24** WHEN an admin runs `vam marketplace add <url> --publisher-domain <domain> --private`, or `vam marketplace key <id>`, THE SYSTEM SHALL ask for the key without showing it. With `--access-key-from-env <NAME>` it SHALL read it from that variable instead; on `add` that flag alone also means private. There is no flag that takes the key itself. Without a terminal and without the flag it SHALL stop and name the flag.
-Proves: `an-admin-manages-a-key-from-the-command-line`; **cli** unit `the_key_is_typed_hidden_or_read_from_a_variable`. Status: pending
+Proves: `an-admin-manages-a-key-from-the-command-line`; **cli** unit `the_key_is_typed_hidden_or_read_from_a_variable`. Status: met
 
 **PM-R25** WHEN an admin runs `vam marketplace key <id> --remove` THE SYSTEM SHALL remove the key. `--remove` together with `--access-key-from-env` is refused.
-Proves: `an-admin-manages-a-key-from-the-command-line`. Status: pending
+Proves: `an-admin-manages-a-key-from-the-command-line`. Status: met
 
 **PM-R26** WHEN the command line is about to ask for or send a key THE SYSTEM SHALL first read `GET /v1/marketplaces`. If `privateAllowed` is absent it SHALL say that the node needs an update, if false that private marketplaces are off there, and SHALL not send the key.
-Proves: **cli** unit `a_node_that_cannot_take_a_key_is_never_sent_one`. Status: pending
+Proves: **cli** unit `a_node_that_cannot_take_a_key_is_never_sent_one`. Status: met
 
 **PM-R27** WHEN `vam marketplace ls` prints its lines THE SYSTEM SHALL mark a private marketplace `private`, and `private, paused` while the setting is off.
-Proves: **cli** unit `the_list_marks_private_and_paused`. Status: pending
+Proves: **cli** unit `the_list_marks_private_and_paused`. Status: met
 
 ### The guide
 
 **PM-R28** WHEN PM1 merges into the lane THE SYSTEM SHALL have: a guide at `docs/src/content/docs/integrations/private-marketplaces.md`, in the sidebar, that shows how to make a key (one repo, Contents: read-only, an end date), what to do when the company must approve it, that an outside collaborator can't make one, and how to replace one; the setting in `orchestrator/overview.md`; the commands in `getting-started/cli.md`; the fields and errors in `docs/api/openapi.yaml`; and the SDK's generated types renewed.
-Proves: Unproven (documentation; `vam-e2e check`, the docs build and the SDK's `check:gen` run, the text is read in the spec review). Status: pending
+Proves: Unproven (documentation; `vam-e2e check`, the docs build and the SDK's `check:gen` run, the text is read in the spec review). Status: met
 
 ## New scenarios
 

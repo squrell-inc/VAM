@@ -28,5 +28,4 @@ guards:
   - vam:crates/vam-orchestrator/src/marketplace/fetch.rs
   - vam:crates/vam-orchestrator/src/marketplace/store.rs
   - vam:crates/vam-cli/src/cmd/marketplace.rs
-status: pending
-expectFail: { step: when.0, class: product }
+status: active

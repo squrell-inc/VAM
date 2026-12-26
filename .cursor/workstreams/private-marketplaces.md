@@ -59,7 +59,7 @@ One at a time, each a PR into the lane. Built by the session itself; reviewed by
 | Wave | Items | Requirements | Depends on | Status | PR |
 |---|---|---|---|---|---|
 | W0 | The runner: a repo that asks for a key, `marketplace-put` and `git-key` steps, `restart-vamd` with settings, the search for a key. The seven scenarios as `pending` | all, as tests | spec | [x] | #568 |
-| W1 | The lock that ends too early, with a test that fails first (R22). The setting, the locked key, reading with it, the routes, the audit events, `openapi.yaml` and the SDK's types. Six scenarios `active` | R1 to R23 | W0 | [~] | |
+| W1 | The lock that ends too early, with a test that fails first (R22). The setting, the locked key, reading with it, the routes, the audit events, `openapi.yaml` and the SDK's types. Six scenarios `active` | R1 to R23 | W0 | [x] | #573 |
 | W2 | `vam marketplace add --private` and `key`, `ls` marks, the guide and the docs. The seventh scenario `active` | R24 to R28 | W1 | [~] | |
 
 #### Open questions (defaults taken)
