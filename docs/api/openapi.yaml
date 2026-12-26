@@ -3512,6 +3512,15 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/PutHostSecretResponse"
+        "400":
+          description: |
+            Invalid request. A message about the key type begins with the field's path, such as
+            `auth.headerName:`, and one about a value that the key type can't send begins with
+            `value:`. Neither repeats what was sent, and nothing is saved.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
         "403":
           description: Caller lacks `users:admin`, or is not operator/org_admin.
           content:
@@ -5801,18 +5810,20 @@ paths:
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
       responses:
-        "200": { description: "`{secrets: [{name, kind, fingerprint, allowedDestinations, createdAt, updatedAt, lastUsedAt}]}`." }
+        "200": { description: "`{secrets: [{name, kind, fingerprint, allowedDestinations, createdAt, updatedAt, lastUsedAt, auth}]}`. `auth` is the key type (SecretAuth) or null." }
         "404": { description: No such App. }
 
   /v1/apps/{id}/secrets/{name}:
     put:
       summary: Store a value in a shared App's own vault
       description: |
-        Stores `{value, kind?, allowedDestinations?}` under `name` in the App's own vault
+        Stores `{value, kind?, allowedDestinations?, auth?}` under `name` in the App's own vault
         partition (owner or `users:admin`). Runs of the App read their secrets and connected
         accounts from this partition and never from the owner's, so an owner's own secrets are
         invisible to them; org rows stay visible as for every run. The value is write-only. A
-        personal App is 400 (it uses its owner's secrets), a deactivated App 409.
+        personal App is 400 (it uses its owner's secrets), a deactivated App 409. Without `kind`,
+        a secret that has a key type keeps its kind, and any other becomes `inference`. Without
+        `auth`, a saved key type is kept.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
         - { name: name, in: path, required: true, schema: { type: string } }
@@ -5827,9 +5838,10 @@ paths:
                 value: { type: string }
                 kind: { type: string, enum: [inference, egress] }
                 allowedDestinations: { type: array, items: { type: string } }
+                auth: { $ref: "#/components/schemas/SecretAuth" }
       responses:
-        "200": { description: The secret's metadata (never the value). }
-        "400": { description: No value, a bad name or kind, or a personal App. }
+        "200": { description: "The secret's metadata with its `auth` (never the value)." }
+        "400": { description: "No value, a bad name or kind, a wrong key type setting (the message begins with the field's path, such as `auth.headerName:`), a value the key type can't send (`value:`), or a personal App." }
         "404": { description: No such App. }
         "409": { description: The App is deactivated. }
     get:
@@ -7054,6 +7066,15 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/PutHostSecretResponse"
+        "400":
+          description: |
+            Invalid request. A message about the key type begins with the field's path, such as
+            `auth.headerName:`, and one about a value that the key type can't send begins with
+            `value:`. Neither repeats what was sent, and nothing is saved.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
     get:
       summary: List Secrets Metadata
       description: List metadata and fingerprints of org-scope secrets plus the caller's user-scope secrets. No user→org fallback.
@@ -11075,6 +11096,51 @@ components:
         ownerUserId:
           type: string
           description: "Empty for org-scope. User-scope is the owning users.user_id."
+        auth:
+          description: "The key type. Absent or null: the secret's name decides where it goes."
+          allOf:
+            - $ref: "#/components/schemas/SecretAuth"
+
+    SecretAuth:
+      type: object
+      description: |
+        The key type of a secret of kind EGRESS: the one header its value goes in, and how. No
+        setting is secret. An agent writes the secret's stand-in (`vamsec_` and the secret's name,
+        with `/` and `-` as `_`) in that header, and VAM sends the value from there, over https and
+        only to the secret's websites.
+
+        | `type` | Header sent |
+        |---|---|
+        | `bearer` | `Authorization: Bearer <value>` |
+        | `header` | `<headerName>: <prefix><value>` |
+        | `basic` | `Authorization: Basic <base64 of username:value>` |
+
+        A setting that the type doesn't use is refused in a request, and absent or empty in an
+        answer. `client_credentials`, `google_service_account` and `aws` are refused: this version
+        doesn't have them yet.
+      required: [type]
+      properties:
+        type:
+          type: string
+          enum: [bearer, header, basic]
+        headerName:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: "Only for `header`, required. A valid HTTP header name, and not one that steers the request or holds other credentials (such as `Host` or `Cookie`). `Authorization` is allowed."
+          example: "X-Api-Token"
+        prefix:
+          type: string
+          minLength: 1
+          maxLength: 32
+          description: "Only for `header`, optional. Printable ASCII before the value, kept exactly, also a space at the end."
+          example: "Token "
+        username:
+          type: string
+          minLength: 1
+          maxLength: 256
+          description: "Only for `basic`, required. Not hidden. No `:` and no control characters."
+          example: "ada@example.com"
 
     PutHostSecretRequest:
       type: object
@@ -11102,6 +11168,10 @@ components:
           type: integer
           description: "1=ORG, 2=USER. Unspecified follows the caller's role default."
           example: 1
+        auth:
+          description: "Only for kind EGRESS. Left out: a secret that has a key type keeps it, unless `kind` is another kind, which removes it."
+          allOf:
+            - $ref: "#/components/schemas/SecretAuth"
 
     PutHostSecretResponse:
       type: object

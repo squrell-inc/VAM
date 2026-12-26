@@ -4220,6 +4220,18 @@ impl Engine {
                 )
             }
         };
+        if let Some(username) = wp.auth.as_ref().and_then(|auth| auth["username"].as_str()) {
+            use base64::Engine as _;
+            let pair = format!("{username}:{value}");
+            let pair = base64::engine::general_purpose::STANDARD.encode(pair);
+            let companion = format!("{alias}#pair");
+            self.ctx.secrets.insert(companion, Secret(pair));
+        }
+        self.tell_key_service(alias, &value);
+        if wp.deferred {
+            self.ctx.secrets.insert(alias.to_string(), Secret(value));
+            return Ok(());
+        }
         let scope = match wp.scope.as_deref() {
             None | Some("org") => 1,
             Some("user") => 2,
@@ -4243,6 +4255,7 @@ impl Engine {
                     "kind": kind,
                     "scope": scope,
                     "allowedDestinations": destinations,
+                    "auth": wp.auth,
                 }),
             )
             .map_err(conn)?;

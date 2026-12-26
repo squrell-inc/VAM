@@ -88,6 +88,9 @@ pub struct WorldPiece {
     /// `secret` only: alias of the `org` piece whose key writes the secret (default: the bootstrap
     /// key). A user-scoped secret belongs to this identity's user.
     pub owner: Option<String>,
+    /// `secret` only: the key type it is saved with (`auth` on the secrets routes). With `basic`,
+    /// `secret-absent` also looks for the encoded pair of user name and value.
+    pub auth: Option<serde_json::Value>,
     /// `secret` only: the hosts an egress secret is pinned to.
     #[serde(default)]
     pub allowed_destinations: Vec<String>,
@@ -125,7 +128,8 @@ pub struct WorldPiece {
     /// `skill` only: arrange the piece's name and URN but do not publish it; a `publish-skill`
     /// step does, so a refusal is a step result (product) and not a harness failure. A `playbook`
     /// piece with `deferred` is not written at `given` either, nor is an `agent` piece with
-    /// `deferred` and no `release` (a `put-draft` step writes it).
+    /// `deferred` and no `release` (a `put-draft` step writes it). A `secret` piece with `deferred`
+    /// only makes a value, which an `identity-request` body names as `{{value:<alias>}}`.
     #[serde(default)]
     pub deferred: bool,
     /// `git-marketplace` only: the https URL the node is told about (the seam maps it to the repo).

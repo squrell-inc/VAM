@@ -86,6 +86,13 @@ pub fn check(root: &Path) -> Vec<CheckError> {
                 "`egress` belongs only to a `secret` piece".to_string(),
             ));
         }
+        if w.auth.is_some() && w.kind != PieceKind::Secret {
+            errors.push(CheckError::new(
+                &p,
+                "piece-body",
+                "`auth` belongs only to a `secret` piece".to_string(),
+            ));
+        }
         if let Some(e) = &w.egress {
             if e.binding_id.trim().is_empty() || e.allowed_destinations.is_empty() {
                 errors.push(CheckError::new(
@@ -157,12 +164,13 @@ pub fn check(root: &Path) -> Vec<CheckError> {
                             | "ticketdesk"
                             | "declared"
                             | "object-storage"
+                            | "key-service"
                     )
                 ) {
                     errors.push(CheckError::new(
                         &p,
                         "piece-body",
-                        "a mock-provider piece needs `provider: microsoft-login`, `microsoft-graph`, `linear-server`, `filebox`, `ticketdesk`, `declared` or `object-storage`",
+                        "a mock-provider piece needs `provider: microsoft-login`, `microsoft-graph`, `linear-server`, `filebox`, `ticketdesk`, `declared`, `object-storage` or `key-service`",
                     ));
                 }
                 if w.provider.as_deref() == Some("declared") {

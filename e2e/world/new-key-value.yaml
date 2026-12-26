@@ -1,0 +1,6 @@
+piece: new-key-value
+kind: secret
+# Only a value, for a step that replaces a saved key: `{{value:new-key-value}}`. Its `auth` is that of
+# `typed-key-basic`, so that `secret-absent` also looks for the encoded pair.
+deferred: true
+auth: { type: basic, username: ada@keybank.example }

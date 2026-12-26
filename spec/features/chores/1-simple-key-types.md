@@ -85,59 +85,59 @@ Planned unit tests are in `vam-orchestrator` unless marked **net** (`vam-network
 
 **KT-R100** WHEN a network secret is saved with a valid `auth` on any of the three PUT routes THE SYSTEM SHALL store the type and settings beside the encrypted value, in a new column `auth` of `host_secrets` that may be empty, and in the same write. A repeated `Idempotency-Key` answers with the saved row and writes nothing, as today.
 Proves: `a-secret-is-sent-the-way-its-key-type-says`; `a-shared-app-uses-its-own-typed-secret`; unit `an_older_database_gets_the_column_and_keeps_its_rows`
-Contract: `PutHostSecretRequest.auth`; the App route's body. Status: pending
+Contract: `PutHostSecretRequest.auth`; the App route's body. Status: met
 
 **KT-R101** WHEN `auth` has an unknown type, an unknown setting, a missing or invalid setting, or a setting of another type THE SYSTEM SHALL answer 400 with a message that begins with the field's path, such as `auth.headerName:`, and save nothing. One check, before the body is decoded, SHALL do this for all three routes, and no message SHALL repeat what was sent. For `client_credentials`, `google_service_account` and `aws` the message SHALL say that this version doesn't have them yet.
 Proves: `a-wrong-key-type-setting-is-refused-by-name`; unit `auth_rules` (one case for each rule in "The field")
-Contract: 400 on the three PUT routes. Status: pending
+Contract: 400 on the three PUT routes. Status: met
 
 **KT-R102** WHEN `auth` comes with a secret that isn't of kind `egress`, or whose name starts with `copies/`, THE SYSTEM SHALL answer 400 with a message that begins with `auth:` and save nothing. Checks that refuse such a name today, with 400 or 403, come first.
 Proves: `a-wrong-key-type-setting-is-refused-by-name`; unit `only_network_secrets_take_a_type`
-Contract: as KT-R101. Status: pending
+Contract: as KT-R101. Status: met
 
 **KT-R103** WHEN a typed secret is saved without `auth` THE SYSTEM SHALL replace the value and the websites as today and keep the type and its settings. On the App route, a save that names no `kind` SHALL leave a typed secret's kind as it is (today it becomes `inference`, `api/apps.rs:147`). If a save names another kind, the type SHALL be removed.
 Proves: `a-replaced-key-keeps-its-key-type`; unit `a_save_without_auth_keeps_the_type`, also with only a value on the App route
-Contract: the three PUT routes, `auth` left out. Status: pending
+Contract: the three PUT routes, `auth` left out. Status: met
 
 **KT-R104** WHEN a value is saved for a typed secret, also one that keeps its type, THE SYSTEM SHALL refuse a value that can't be sent, with 400 and a message that begins with `value:` and never repeats the value: for `bearer` anything but printable ASCII without spaces, and a value that starts with the word `Bearer` and a space; for `header` anything but printable ASCII, or a space at either end; for `basic` a control character.
 Proves: `a-wrong-key-type-setting-is-refused-by-name`; unit `a_value_that_cannot_be_sent_is_refused_without_repeating_it`
-Contract: 400 on the three PUT routes. Status: pending
+Contract: 400 on the three PUT routes. Status: met
 
 **KT-R105** WHEN a secret's metadata is read or returned THE SYSTEM SHALL give its `auth` with all settings, to the same people who see the metadata today, and never the value or its encoded form.
 Proves: `a-replaced-key-keeps-its-key-type`; `a-shared-app-uses-its-own-typed-secret`; unit `metadata_carries_the_type_and_no_value`
-Contract: `HostSecretMetadata.auth`; the App routes' answers. Status: pending
+Contract: `HostSecretMetadata.auth`; the App routes' answers. Status: met
 
 **KT-R106** WHEN a secret has no saved type THE SYSTEM SHALL store, list and send it exactly as before this phase, except for KT-R118.
-Proves: existing tests of `convention_inject_site`, `phase1_substitute_url_secrets` and `phase2_inject_secrets`, unchanged; `oversize-response-with-a-secret-never-reaches-the-guest` (existing). Status: pending
+Proves: existing tests of `convention_inject_site`, `phase1_substitute_url_secrets` and `phase2_inject_secrets`, unchanged; `oversize-response-with-a-secret-never-reaches-the-guest` (existing). Status: met
 
 ### Sending (VAM)
 
 **KT-R110** WHEN a request to one of a typed secret's websites carries its stand-in in the type's header, alone or after the type's own word or text (`Bearer`, `Basic`, or the `prefix`), THE SYSTEM SHALL send that header with the value from the table above, exactly once, in place of every header of that name in any letter case. Upper and lower case don't matter for the header's name and for `Bearer` and `Basic`. The type decides the place whatever the secret is called (also `.../api-url` and the two Jira names), and websites are never worked out from a typed secret's value.
-Proves: `a-secret-is-sent-the-way-its-key-type-says`; unit (net) `each_type_writes_its_own_header`; unit `the_type_wins_over_the_name`; unit (net, proxy) `a_repeated_header_leaves_once`. The proxy shows its check only the first line of a repeated header and forwards the others (`proxy/mitm.rs`, `first_header_values`, `merge_request_headers`), so this and KT-R111 must cover every line. Status: pending
+Proves: `a-secret-is-sent-the-way-its-key-type-says`; unit (net) `each_type_writes_its_own_header`; unit `the_type_wins_over_the_name`; unit (net, proxy) `a_repeated_header_leaves_once`. The proxy shows its check only the first line of a repeated header and forwards the others (`proxy/mitm.rs`, `first_header_values`, `merge_request_headers`), so this and KT-R111 must cover every line. Status: met
 
 **KT-R111** WHEN the stand-in of a typed secret is anywhere else in the request (another header, a second line of the same header, the address, the body), or its header holds other text beside it, THE SYSTEM SHALL refuse the request without reading the secret, and tell the agent the stand-in and the header it belongs in. The answer SHALL not have the user name or the value.
-Proves: `a-stand-in-in-the-wrong-place-is-refused-with-the-right-one`; unit (net) `a_typed_stand_in_in_the_wrong_place_reads_no_secret`. Status: pending
+Proves: `a-stand-in-in-the-wrong-place-is-refused-with-the-right-one`; unit (net) `a_typed_stand_in_in_the_wrong_place_reads_no_secret`. Status: met
 
 **KT-R112** WHEN a request with a typed secret's stand-in goes to a host that isn't one of its websites, or over plain http, THE SYSTEM SHALL refuse it as today, without reading the secret.
-Proves: unit (net) `a_typed_secret_stays_with_its_websites_and_https`. Status: pending
+Proves: unit (net) `a_typed_secret_stays_with_its_websites_and_https`. Status: met
 
 **KT-R113** WHEN one secret's stand-in is the beginning of another's (`bank` and `bank/api`) THE SYSTEM SHALL use a typed secret only for its whole stand-in, not followed by a letter, a digit or `_`, and SHALL place typed secrets before those of the older way, so neither breaks a typed one. WHEN two secrets of different names have the same stand-in (`a/b` and `a-b`) and one of them is typed, THE SYSTEM SHALL refuse the request, name both secrets, and read neither.
-Proves: unit (net) `a_longer_stand_in_is_not_the_shorter_one`; unit `two_secrets_with_one_stand_in_are_refused`. Status: pending
+Proves: unit (net) `a_longer_stand_in_is_not_the_shorter_one`; unit `two_secrets_with_one_stand_in_are_refused`. Status: met
 
 **KT-R114** WHEN a request is sent THE SYSTEM SHALL read the value and its type together from one stored row, the row that is used today (your own before the company's). So a value or type changed while a chat is open is used from the next request, and a new value is never sent with an old type. To choose the place it SHALL look up the type without the value; if the type changed before the value is read, the request is refused and can be sent again.
-Proves: `a-replaced-key-keeps-its-key-type` (the second call is in the same chat); unit `value_and_type_come_from_one_row`. Status: pending
+Proves: `a-replaced-key-keeps-its-key-type` (the second call is in the same chat); unit `value_and_type_come_from_one_row`. Status: met
 
 **KT-R118** WHEN a network secret, typed or not, is about to be sent THE SYSTEM SHALL also check the host against the websites of the very row its value comes from. Today the websites are fixed when the chat's machine starts, but the row is chosen at each request. So a personal secret saved during a chat, with the same name as a company secret, would go to the company secret's websites.
-Proves: unit `a_value_goes_only_to_the_websites_of_its_own_row`. Status: pending
+Proves: unit `a_value_goes_only_to_the_websites_of_its_own_row`. Status: met
 
 **KT-R115** WHEN a service's answer holds a typed secret THE SYSTEM SHALL replace what `scrub_response` replaces today, and for `basic` also the whole base64 text of `username:value`, however short the password is. The user name alone isn't replaced.
-Proves: `a-secret-is-sent-the-way-its-key-type-says` (the service repeats what it got); unit (net) `a_short_password_is_removed_in_its_encoded_form`. Status: pending
+Proves: `a-secret-is-sent-the-way-its-key-type-says` (the service repeats what it got); unit (net) `a_short_password_is_removed_in_its_encoded_form`. Status: met
 
 **KT-R116** WHEN a skill's host HTTP tool sends a typed secret whose name ends in `auth-header` THE SYSTEM SHALL put it in the type's header in the type's form, in place of any header of that name from the agent. Its websites are checked as today, a typed secret over plain http is refused, the encoded pair of KT-R115 is removed from the tool's result and its errors, and a secret of the older way goes in `Authorization` as it is stored, as today (`host_tools_http.rs`, `invoke_with_thread_boundary`).
-Proves: unit `the_host_http_tool_uses_the_type` (each type, plain http, a short password in the answer); `skill-cannot-send-a-secret-to-an-unpinned-host` (existing). Status: pending
+Proves: unit `the_host_http_tool_uses_the_type` (each type, plain http, a short password in the answer); `skill-cannot-send-a-secret-to-an-unpinned-host` (existing). Status: met
 
 **KT-R117** WHEN KT1 merges into the lane THE SYSTEM SHALL describe the field, the three types and the refusals in `docs/api/openapi.yaml` and in `docs/src/content/docs/security/secrets-proxy.md`, which today says that every stand-in is `vamsec_` and 64 hex characters.
-Proves: Unproven (documentation; `vam-e2e check` and the API file's checks run, the text is read in the spec review). Status: pending
+Proves: Unproven (documentation; `vam-e2e check` and the API file's checks run, the text is read in the spec review). Status: met
 
 ### The forms (Squrell App)
 
