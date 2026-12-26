@@ -1,4 +1,4 @@
-//! Secrets with a key type (Bearer, Header, Basic): where their stand-in may stand in a request,
+//! Secrets with a key type (Bearer, Header, Basic, or a short-lived token): where their stand-in may stand in a request,
 //! and the one header line that leaves in its place.
 //!
 //! Such secrets are settled before those whose name decides the place ([`crate::secrets`]), and
@@ -11,12 +11,15 @@ use vam_spec::secret_auth::SecretAuth;
 use vam_spec::v1::{EgressRequest, SecretBinding};
 
 use crate::error::VamNetworkError;
-use crate::secrets::{check_destination, check_type_unchanged, SecretProvider};
+use crate::secrets::{check_destination, check_type_unchanged, SecretProvider, SecretToken};
 
 /// The header line that carries `value`, as `auth` says.
 pub fn auth_header(auth: &SecretAuth, value: &str) -> (String, String) {
     let line = match auth {
-        SecretAuth::Bearer => format!("Bearer {value}"),
+        // For the token types `value` is the token.
+        SecretAuth::Bearer
+        | SecretAuth::ClientCredentials { .. }
+        | SecretAuth::GoogleServiceAccount { .. } => format!("Bearer {value}"),
         SecretAuth::Header { prefix, .. } => format!("{prefix}{value}"),
         SecretAuth::Basic { username } => format!(
             "Basic {}",
@@ -215,7 +218,8 @@ impl SortedSecrets {
         taken
     }
 
-    /// Reads each value for `host` and writes its header. The headers were taken out before.
+    /// Reads each value for `host` and writes its header. The headers were taken out before. A
+    /// token is written by [`Self::write_token`], after every other check.
     pub(crate) fn write_headers(
         &self,
         request: &mut EgressRequest,
@@ -223,6 +227,9 @@ impl SortedSecrets {
         host: &str,
     ) -> Result<(), VamNetworkError> {
         for Placement { binding, auth } in &self.typed {
+            if auth.is_token() {
+                continue;
+            }
             let stand_in = &binding.placeholder;
             check_destination(&binding.allowed_destinations, stand_in, host)?;
             let (value, _) = provider.read_secret(&binding.secret_ref, &|row| {
@@ -234,6 +241,33 @@ impl SortedSecrets {
         }
         Ok(())
     }
+
+    /// Gets the token of the request's secret with a token type and writes its header. At most one
+    /// secret of a request has such a type, because they all use `Authorization`. Call it last:
+    /// a request that is refused for another reason must not cause a token request (KT-R210).
+    /// Returns the stand-in and the token, if there is one.
+    pub(crate) async fn write_token(
+        &self,
+        request: &mut EgressRequest,
+        provider: &dyn SecretProvider,
+        host: &str,
+    ) -> Result<Option<(String, SecretToken)>, VamNetworkError> {
+        let Some(Placement { binding, auth }) =
+            self.typed.iter().find(|placed| placed.auth.is_token())
+        else {
+            return Ok(None);
+        };
+        let stand_in = &binding.placeholder;
+        check_destination(&binding.allowed_destinations, stand_in, host)?;
+        let wait = provider.token(&binding.secret_ref, &|row| {
+            check_type_unchanged(row, Some(auth), stand_in)?;
+            check_destination(&row.allowed_destinations, stand_in, host)
+        })?;
+        let token = wait.await?;
+        let (name, line) = auth_header(auth, token.value.expose_secret());
+        request.headers.insert(name, line);
+        Ok(Some((stand_in.clone(), token)))
+    }
 }
 
 #[cfg(test)]
@@ -242,7 +276,9 @@ mod tests {
     use crate::broker::BrokerGate;
     use crate::gate::{EgressGate, GateError, HostResolver, PreparedEgress};
     use crate::policy::ActivePolicyContainer;
-    use crate::secrets::{scrub_response, InMemorySecretProvider, SecretRow};
+    use crate::secrets::{
+        scrub_response, InMemorySecretProvider, SecretRow, SecretToken, TokenWait,
+    };
     use std::sync::{Arc, Mutex};
     use vam_spec::v1::{
         EgressResponse, InjectionSite, InjectionSiteType, NetworkPolicy, NetworkPolicySnapshot,
@@ -263,6 +299,8 @@ mod tests {
     struct Counting {
         inner: InMemorySecretProvider,
         read: Mutex<Vec<String>>,
+        /// What each token request gives, in order. Every request is counted in `read`.
+        tokens: Mutex<std::collections::VecDeque<SecretToken>>,
     }
 
     impl SecretProvider for Counting {
@@ -278,6 +316,20 @@ mod tests {
             let found = self.inner.read_secret(name, accept)?;
             self.read.lock().unwrap().push(name.to_string());
             Ok(found)
+        }
+
+        fn token(
+            &self,
+            name: &str,
+            accept: &dyn Fn(&SecretRow) -> Result<(), VamNetworkError>,
+        ) -> Result<TokenWait, VamNetworkError> {
+            self.read_secret(name, accept)?;
+            let token = self.tokens.lock().unwrap().pop_front();
+            Ok(Box::pin(async move {
+                token.ok_or_else(|| VamNetworkError::SecretNotFound {
+                    key: "no token".into(),
+                })
+            }))
         }
     }
 
@@ -655,5 +707,116 @@ mod tests {
                 format!("vamsec_bank vamsec_bank vamsec_bank for {username}!")
             );
         }
+    }
+
+    fn client() -> SecretAuth {
+        SecretAuth::ClientCredentials {
+            client_id: "vam".into(),
+            token_url: "https://login.bank.example/token".into(),
+            scopes: Vec::new(),
+        }
+    }
+
+    /// KT-R210: a check that fails, of any secret in the request, comes before the token request.
+    #[tokio::test]
+    async fn every_check_comes_before_the_token_request() {
+        let vault = || {
+            let mut vault = Vault::new(&[
+                ("bank", "client-secret", Some(client())),
+                ("other", "k-2", Some(header("X-Other", ""))),
+                ("older", "k-3", None),
+            ]);
+            for binding in &mut vault.bindings {
+                binding.allowed_destinations = vec!["*".into()];
+            }
+            let older = vault.bindings[2].inject_at.as_mut().unwrap();
+            older.key = "X-Older".into();
+            vault
+        };
+        let good = ("Authorization", "Bearer vamsec_bank");
+        let at = |url: &str, headers: &[(&str, &str)]| EgressRequest {
+            url: url.into(),
+            ..get(headers)
+        };
+        let https = format!("https://{HOST}/v1");
+        for request in [
+            at("https://evil.example/v1", &[good]),
+            at(&format!("http://{HOST}/v1"), &[good]),
+            at(&format!("https://{HOST}:8443/v1"), &[good]),
+            at(&format!("https://{HOST}/v1?key=vamsec_bank"), &[]),
+            at(&https, &[("X-Key", "vamsec_bank")]),
+            at(&https, &[good, ("X-Wrong", "vamsec_other")]),
+        ] {
+            let vault = vault();
+            let shown = format!("{request:?}");
+            vault.send(request).await.expect_err(&shown);
+            assert_eq!(vault.read(), Vec::<String>::new(), "{shown}");
+        }
+
+        // The other secrets are read, and the token comes last.
+        let vault = vault();
+        let token = sent_token(1, "token-AAAAAAAAAAAA", "client-secret");
+        vault.provider.tokens.lock().unwrap().push_back(token);
+        let others = [("X-Other", "vamsec_other"), ("X-Older", "vamsec_older")];
+        let request = get(&[good, others[0], others[1]]);
+        let out = vault.send(request).await.unwrap();
+        assert_eq!(
+            out.request.headers["Authorization"],
+            "Bearer token-AAAAAAAAAAAA"
+        );
+        assert_eq!(out.request.headers["X-Other"], "k-2");
+        assert_eq!(vault.read().last().unwrap(), "bank");
+        assert_eq!(
+            vault.read().iter().filter(|name| *name == "bank").count(),
+            1
+        );
+    }
+
+    fn sent_token(id: u64, value: &str, made_with: &str) -> SecretToken {
+        let text = |text: &str| secrecy::SecretString::new(text.into());
+        SecretToken {
+            id,
+            value: text(value),
+            made_with: vec![text(made_with)],
+        }
+    }
+
+    /// KT-R223: also after the secret was changed and deleted.
+    #[tokio::test]
+    async fn an_earlier_token_and_the_secret_behind_it_are_removed_too() {
+        let vault = Vault::new(&[("bank", "secret-of-now", Some(client()))]);
+        let gate = vault.gate();
+        let mut tokens = Vec::new();
+        for nth in 1..=5u64 {
+            // No 12 characters of one are in another.
+            let value = format!("token-{}", nth.to_string().repeat(12));
+            let secret = format!("secret-{}", nth.to_string().repeat(12));
+            let token = sent_token(nth, &value, &secret);
+            vault.provider.tokens.lock().unwrap().push_back(token);
+            let request = get(&[("Authorization", "Bearer vamsec_bank")]);
+            let out = gate.prepare_request(request).await.unwrap();
+            assert_eq!(
+                out.request.headers["Authorization"],
+                format!("Bearer {value}")
+            );
+            tokens.push(format!("{value} {secret}"));
+        }
+        let answer = EgressResponse {
+            status_code: 200,
+            headers: HashMap::from([("X-Echo".to_string(), tokens[4].clone())]),
+            body: format!("{} secret-of-now", tokens.join("\n")).into_bytes(),
+            error: None,
+        };
+        let clean = gate.finish(answer).await.unwrap();
+        assert_eq!(clean.headers["X-Echo"], "vamsec_bank vamsec_bank");
+        // The last four are kept.
+        let hidden = "vamsec_bank vamsec_bank";
+        assert_eq!(
+            String::from_utf8(clean.body).unwrap(),
+            format!(
+                "{}\n{hidden}\n{hidden}\n{hidden}\n{hidden} vamsec_bank",
+                tokens[0]
+            )
+        );
     }
 }

@@ -30,7 +30,7 @@ pub use dns::SessionDnsProxy;
 pub use error::VamNetworkError;
 pub use gate::{
     EgressAuthorization, EgressAuthorizer, EgressGate, GateDecision, GateError, GateMode,
-    HostResolver, PreparedEgress, SystemResolver, REFUSED_OVERSIZE_WITH_SECRET,
+    HostResolver, PreparedEgress, SentToken, SystemResolver, REFUSED_OVERSIZE_WITH_SECRET,
 };
 pub use ipam::{
     calculate_ipv4_addresses, calculate_ipv6_prefix, generate_mac_address, generate_tap_name,
@@ -44,6 +44,6 @@ pub use pool::{NetResourcePool, TapLeaseOutcome};
 pub use secrets::{
     destination_holds_secret, generate_placeholder, inject_secrets, normalize_effective_url,
     phase1_substitute_url_secrets, phase2_inject_secrets, scrub_response, InMemorySecretProvider,
-    SecretInjectionPlan, SecretProvider, SecretRow,
+    SecretInjectionPlan, SecretProvider, SecretRow, SecretToken, TokenWait,
 };
 pub use typed_secrets::auth_header;

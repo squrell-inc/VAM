@@ -3,11 +3,13 @@ use std::collections::HashMap;
 use std::sync::mpsc::channel;
 use std::thread;
 use std::time::Duration;
+use vam_network::SecretToken;
 use vam_security::secret_forms::SecretRedactor;
 use vam_security::tls_roots::BundledRoots;
 use vam_spec::secret_auth::SecretAuth;
 
 use crate::host_tools::{HostToolAdapter, HostToolContext, HostToolOutput};
+use crate::secrets::HostCallToken;
 use crate::ssrf_guard::PinnedUrl;
 use prost_types::Struct;
 
@@ -68,6 +70,27 @@ fn without_basic_pair(
         return outcome;
     };
     let redactor = SecretRedactor::for_basic(username, value, "***");
+    let clean = |text: String| redactor.redact_str(&text).into_owned();
+    match outcome {
+        Ok(output) => Ok(HostToolOutput {
+            text: clean(output.text),
+            ..output
+        }),
+        Err(error) => Err(clean(error)),
+    }
+}
+
+/// The outcome of a call with a short-lived token, without the token and the secret it was made
+/// with, which the redaction of every tool result doesn't know once the secret was changed.
+fn without_token(
+    outcome: Result<HostToolOutput, String>,
+    token: &SecretToken,
+) -> Result<HostToolOutput, String> {
+    let texts = std::iter::once(&token.value)
+        .chain(&token.made_with)
+        .map(|text| text.expose_secret().as_bytes())
+        .collect::<Vec<_>>();
+    let redactor = SecretRedactor::new(&texts);
     let clean = |text: String| redactor.redact_str(&text).into_owned();
     match outcome {
         Ok(output) => Ok(HostToolOutput {
@@ -193,6 +216,8 @@ fn invoke_with(
     let mut auth_header_val = None;
     // A secret with a key type, which says the header and the form.
     let mut typed_auth: Option<(SecretAuth, secrecy::SecretString)> = None;
+    // A secret whose key type sends a short-lived token. VAM gets it after the website check.
+    let mut token_secret: Option<HostCallToken> = None;
 
     // The pinned destinations of each secret that will be sent, checked against the host the
     // request goes to once the URL is final.
@@ -205,6 +230,20 @@ fn invoke_with(
             let is_base = secret_name.ends_with("base-url");
             let is_auth = secret_name.ends_with("auth-header");
             if !is_base && !is_auth {
+                continue;
+            }
+            if let Some(secret) = vault.token_secret_for_host_call(ctx.caller_user_id, secret_name)
+            {
+                if is_base {
+                    return Err(format!(
+                        "secret_not_permitted: secret '{secret_name}' has a key type, so its value is no address"
+                    ));
+                }
+                auth_header_val = None;
+                typed_auth = None;
+                let pins = secret.allowed_destinations().to_vec();
+                auth_header_pins = Some((secret_name.to_string(), pins));
+                token_secret = Some(secret);
                 continue;
             }
             // A missing secret is skipped, as before. An MCP connection credential is refused
@@ -225,6 +264,7 @@ fn invoke_with(
                 None => {
                     auth_header_val = Some(found.value.expose_secret().clone());
                     typed_auth = None;
+                    token_secret = None;
                     auth_header_pins = Some(pins);
                 }
                 // The key type says a header, so the value is never an address.
@@ -232,6 +272,7 @@ fn invoke_with(
                 Some(auth) => {
                     auth_header_val = None;
                     typed_auth = Some((auth, found.value));
+                    token_secret = None;
                     auth_header_pins = Some(pins);
                 }
             }
@@ -281,13 +322,19 @@ fn invoke_with(
                      pin it with --allowed-destination"
                 ));
             }
-            if typed_auth.is_some() && url.is_some_and(|u| u.scheme() != "https") {
+            let typed = typed_auth.is_some() || token_secret.is_some();
+            if typed && url.is_some_and(|u| u.scheme() != "https") {
                 return Err(format!(
                     "secret_not_permitted: secret '{name}' is sent only over https"
                 ));
             }
         }
     }
+
+    let token = match (&token_secret, ctx.vault) {
+        (Some(secret), Some(vault)) => Some(vault.token_for_host_call(secret, ctx.session_id)?),
+        _ => None,
+    };
 
     let mut headers = get_headers_field(ctx.args, "headers").unwrap_or_default();
     // The journal's key goes to the API only when the manifest says the API honours one.
@@ -301,6 +348,10 @@ fn invoke_with(
     }
     if let Some((auth, value)) = &typed_auth {
         put_auth_header(&mut headers, auth, value.expose_secret());
+    }
+    if let Some(token) = &token {
+        let bearer = SecretAuth::Bearer;
+        put_auth_header(&mut headers, &bearer, token.value.expose_secret());
     }
     let body_str = get_string_field(ctx.args, "body");
 
@@ -344,6 +395,13 @@ fn invoke_with(
         Ok(res) => res,
         Err(_) => Err("SSRF/HTTP Execution Thread Timed Out".to_string()),
     };
+    if let (Some(token), Some(vault)) = (&token, ctx.vault) {
+        let unauthorized = |answer: &HostToolOutput| answer.text.starts_with("HTTP/1.1 401 ");
+        if outcome.as_ref().is_ok_and(unauthorized) {
+            vault.token_was_refused(token);
+        }
+        return without_token(outcome, token);
+    }
     match &typed_auth {
         Some((auth, value)) => without_basic_pair(outcome, auth, value.expose_secret()),
         None => outcome,
@@ -708,6 +766,90 @@ mod tests {
         // A key type never says an address.
         let err = get(&v, "/x", &["bank/base-url"]).unwrap_err();
         assert!(err.contains("no 'base-url' secret"), "{err}");
+    }
+
+    /// KT-R225.
+    #[test]
+    fn the_host_http_tool_sends_a_token() {
+        use crate::secrets::token_tests::{key_file, refusal, token, TokenServer, SECRET, TOKEN};
+        const HOST: &str = "host-tool.token.example";
+        let no = refusal("400 Bad Request", "invalid_scope");
+        let server = TokenServer::start(HOST, vec![token(TOKEN), no]);
+        let google_server = TokenServer::start("oauth2.googleapis.com", vec![token(TOKEN)]);
+        let file = key_file(|_| ());
+        let client = SecretAuth::ClientCredentials {
+            client_id: "vam".into(),
+            token_url: format!("https://{HOST}/token"),
+            scopes: Vec::new(),
+        };
+        let google = SecretAuth::GoogleServiceAccount {
+            scopes: vec!["one".into()],
+        };
+        let v = vault();
+        for (name, value, auth) in [
+            ("bank/auth-header", SECRET, &client),
+            ("google/auth-header", &file, &google),
+            ("no/auth-header", SECRET, &client),
+            ("bank/base-url", SECRET, &client),
+        ] {
+            v.put(crate::secrets::NewSecret {
+                binding_id: name,
+                value,
+                kind: Some(SecretKind::Egress),
+                auth: Some(auth),
+                allowed_destinations: &["api.bank.example".to_string()],
+                idempotency_key: None,
+                scope: crate::secrets::SecretScope::Org,
+                owner_user_id: crate::secrets::ORG_OWNER_USER_ID,
+            })
+            .unwrap();
+        }
+        let never: SendRequest = |_, _, _, _, _, _, _, _| panic!("nothing may be sent");
+        let url = "https://api.bank.example/x";
+
+        // Every check comes before the token request.
+        let auth_header: &[&str] = &["bank/auth-header"];
+        for wrong in ["https://evil.example/x", "http://api.bank.example/x"] {
+            refused(get_through(&v, wrong, auth_header, never));
+        }
+        let error = refused(get_through(&v, "/x", &["bank/base-url"], never));
+        assert!(error.contains("bank/base-url"), "{error}");
+        assert!(server.asked().is_empty());
+
+        // The service sees one header, and repeats the token and the secret behind it.
+        let echo: SendRequest = |_, _, headers, _, _, _, older, _| {
+            let expected = HashMap::from([("Authorization".into(), format!("Bearer {TOKEN}"))]);
+            assert_eq!((headers, older), (expected, None));
+            Ok(HostToolOutput {
+                text: format!("HTTP/1.1 401 Unauthorized\n{TOKEN} {SECRET}"),
+                artifact: None,
+            })
+        };
+        let echo_error: SendRequest = |_, _, _, _, _, _, _, _| Err(format!("{TOKEN} {SECRET}"));
+        for (secret, clean) in [
+            ("bank/auth-header", "*** ***".to_string()),
+            ("google/auth-header", format!("*** {SECRET}")),
+        ] {
+            let answer = get_through(&v, url, &[secret], echo).unwrap().text;
+            assert_eq!(answer, format!("HTTP/1.1 401 Unauthorized\n{clean}"));
+            let error = get_through(&v, url, &[secret], echo_error).unwrap_err();
+            assert_eq!(error, clean);
+        }
+        // One token for each secret, also after a 401 for a token this young.
+        assert_eq!((server.asked().len(), google_server.asked().len()), (1, 1));
+        let form = &google_server.asked()[0].form;
+        assert_eq!(
+            form["grant_type"],
+            "urn:ietf:params:oauth:grant-type:jwt-bearer"
+        );
+        assert_eq!(form["assertion"].split('.').count(), 3);
+
+        let error = get_through(&v, url, &["no/auth-header"], never).unwrap_err();
+        assert_eq!(
+            error,
+            "The token address refused the scopes (invalid_scope). Check them in Settings: no/auth-header"
+        );
+        assert!(HttpGetAdapter.failure_is_definite(&error));
     }
 
     fn refused(r: Result<HostToolOutput, String>) -> String {

@@ -27,7 +27,7 @@ use std::io::Read;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
-use url::{Host, Url};
+use url::Url;
 use vam_security::ssrf_guard::{is_restricted_ip_strict, PinError, PinnedUrl, SystemResolver};
 
 use crate::connector_client::TokenAuthMethod;
@@ -36,7 +36,6 @@ const MAX_BODY_BYTES: u64 = 64 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(8);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(4);
 const TOTAL_TIMEOUT: Duration = Duration::from_secs(20);
-const MAX_URL_LEN: usize = 512;
 
 /// What discovery pins: the endpoints a member's sign-in and the node's exchange use.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,32 +92,8 @@ pub trait MetadataFetcher {
 
 /// The syntax rules for every URL discovery fetches or pins.
 pub fn check_endpoint(raw: &str, what: &str) -> Result<Url, DiscoveryError> {
-    let bad = |why: &str| unsuitable(format!("the {what} {why}"));
-    if raw.is_empty() || raw.len() > MAX_URL_LEN {
-        return Err(bad("is missing or too long"));
-    }
-    if raw.chars().any(|c| c.is_control() || c.is_whitespace()) {
-        return Err(bad("holds spaces or control characters"));
-    }
-    let u = Url::parse(raw).map_err(|_| bad("is not a valid URL"))?;
-    if u.scheme() != "https" {
-        return Err(bad("must be an https URL"));
-    }
-    if !u.username().is_empty() || u.password().is_some() {
-        return Err(bad("must not hold a user name or password"));
-    }
-    if u.fragment().is_some() {
-        return Err(bad("must not hold a fragment"));
-    }
-    match u.host() {
-        Some(Host::Domain(d)) if d.contains('.') && !d.ends_with('.') => {}
-        Some(Host::Domain(_)) => return Err(bad("must name a full domain")),
-        _ => return Err(bad("must use a host name, not an IP address")),
-    }
-    if u.port().is_some_and(|p| p != 443) {
-        return Err(bad("must use port 443"));
-    }
-    Ok(u)
+    vam_spec::secret_auth::check_endpoint(raw)
+        .map_err(|why| unsuitable(format!("the {what} {why}")))
 }
 
 /// The host of a checked endpoint (lowercase, no port).

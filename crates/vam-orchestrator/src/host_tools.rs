@@ -446,15 +446,7 @@ fn collect_secret_values(
     };
     requirements
         .iter()
-        .filter_map(|req| {
-            if caller_user_id.is_empty() {
-                vault.decrypt_secret(&req.name).ok()
-            } else {
-                vault
-                    .decrypt_secret_for_caller(caller_user_id, &req.name)
-                    .ok()
-            }
-        })
+        .flat_map(|req| vault.hidden_texts_for_caller(caller_user_id, &req.name))
         .map(|s| s.expose_secret().to_string())
         .collect()
 }
