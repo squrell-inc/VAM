@@ -11774,6 +11774,17 @@ export interface paths {
          *     `GET /v1/notifications/summary` on it and after every reconnect. A comment line
          *     (`: keep-alive`) goes out every 20 seconds.
          *
+         *     While the model writes the main answer of a chat run that the caller started, the new words
+         *     arrive as `reply.delta` messages with no `id`, and `data` `{"runId": "<run urn>",
+         *     "payload": {"reply": <n>, "at": <n>, "text": "<words>"}}`. A reply is the answer to one
+         *     model request. `reply` is a whole number that grows with each reply of the run. `at` is the
+         *     number of UTF-16 code units of that reply's live text before `text`, so pieces of one reply
+         *     join in order; `at` 0 is its beginning, and replaces what the client holds for that reply.
+         *     `text` is at most 16 KB (UTF-8), and a reply sends at most 256 KB. Stored secrets of the
+         *     organisation and of the caller show as `***`. Reasoning, tool calls and the text of helper
+         *     agents, job steps, summaries, background and scheduled runs and shared Apps are not sent.
+         *     Live text is never stored or replayed: the saved answer replaces it.
+         *
          *     Resume: send `Last-Event-ID: <last id seen>` (or `?after=<seq>`; the header wins). The
          *     stream first sends the caller's stored events after that sequence in order, then live
          *     events, each once. With no cursor it carries live events only. If more than 1,000 events
@@ -11783,7 +11794,7 @@ export interface paths {
          *     slowly gets the same message and its backlog is dropped.
          *
          *     A person holds at most 4 open streams; opening a 5th closes the oldest. A token that
-         *     expires or is revoked ends its stream at the next event or heartbeat.
+         *     expires or is revoked ends its stream at the next message or heartbeat.
          *
          */
         get: {

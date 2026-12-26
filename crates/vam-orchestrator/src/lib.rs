@@ -84,6 +84,7 @@ pub mod isolation;
 pub mod keys;
 pub mod ledger;
 pub mod ledger_note;
+pub(crate) mod live_reply;
 pub mod manager;
 pub mod marketplace;
 pub mod mcp_client;

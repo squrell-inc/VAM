@@ -447,6 +447,8 @@ pub struct SqliteWorkflowStore {
     pub live_calls: crate::voice_live::LiveCalls,
     /// The open `GET /v1/stream` connections of each person (TB-R45).
     pub streams: std::sync::Arc<crate::stream::Streams>,
+    /// The live text of the answers being written. In memory only, never stored.
+    pub(crate) live: crate::live_reply::LiveReplies,
     /// The suspend settings and the node's master key, set by `vamd` at start (SU1). A resume
     /// reads the key from here to decrypt a run's snapshot; with none set, no snapshot is used.
     pub(crate) suspend_config: std::sync::RwLock<Option<crate::suspend::ParkConfig>>,
@@ -678,6 +680,7 @@ impl SqliteWorkflowStore {
             voice_target: std::sync::RwLock::default(),
             live_calls: crate::voice_live::LiveCalls::default(),
             streams: std::sync::Arc::default(),
+            live: crate::live_reply::LiveReplies::default(),
             suspend_config: std::sync::RwLock::new(None),
             dirty_tracked: std::sync::Mutex::default(),
         };
@@ -3244,6 +3247,9 @@ impl SqliteWorkflowStore {
             });
         }
         transaction.commit()?;
+        for run in &expired {
+            self.live.end_run(&run.run_id);
+        }
         Ok(expired)
     }
 

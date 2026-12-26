@@ -222,6 +222,9 @@ pub trait ExchangeObserver: Send + Sync {
         &self,
         request: ExchangeRequest,
     ) -> futures_util::future::BoxFuture<'_, Result<ExchangeLane, ExchangeRefusal>>;
+    /// The reply's next text, as the model writes it (never reasoning, never a native
+    /// call). On the path of every chunk: it must only take the text and return.
+    fn on_text(&self, _exchange_id: u64, _text: &str) {}
     /// Awaited before the final `end_of_message` frame is sent, so the response
     /// is durable before the guest can act on it.
     fn on_response(&self, response: ExchangeResponse) -> futures_util::future::BoxFuture<'_, ()>;
@@ -1932,6 +1935,9 @@ impl InferenceBrokerServer {
                     }
                     if !chunk.delta.is_empty() {
                         accumulated_assistant.push_str(&chunk.delta);
+                        if let Some(observer) = &observer {
+                            observer.on_text(exchange_id, &chunk.delta);
+                        }
                     }
                     accumulated_tool_calls.extend(chunk.tool_calls.clone());
                     for tc in &chunk.tool_calls {

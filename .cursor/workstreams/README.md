@@ -41,6 +41,7 @@ New tracker: copy `_template.md` to `<slug>.md` and add a row below. Team norms 
 | `read-threads` | Read earlier threads: agents say at once that they can't read other threads (ET1), then every agent gets `read_threads` (ET2) (`design/read-threads.md`, specs in `spec/features/read-threads/`); branch `feat/read-threads` | active | ET1 and ET2 verified 2026-12-24 on local runs, not released; ships with the other open VAM lanes |
 | `tool-use` | Tool use: one short set of rules for agents (TU1), clearer tool descriptions (TU2), true tool answers (TU3) (`design/tool-use-part-1.md` to `-3.md`, specs in `spec/features/tool-use/`); branch `fix/tool-use` | active | TU1, TU2 and TU3 verified 2026-12-25 |
 | `always-allow` | Always allow: saved "Always allow" and "Always deny" choices per workspace on released agents, the firm rule that pauses them, list and reset (`design/always-allow.md`, specs in `spec/features/always-allow/`); branch `feat/always-allow` | active | AA1 verified 2026-12-24; AA2, AA3, AA4 and AA5 2026-12-25; AA5 paid run open; next AA6 or release |
+| `live-stream` | Live answers in the chat: `GET /v1/stream` sends the main answer as it is written, secrets masked (`design/live-stream.md`, specs in `spec/features/live-stream/`); branch `feat/live-stream` | active | LS1 to LS3 verified 2026-12-25 |
 
 ## Backlog (no tracker)
 

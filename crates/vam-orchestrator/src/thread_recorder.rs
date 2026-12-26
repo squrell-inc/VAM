@@ -210,6 +210,8 @@ pub struct ThreadRecorder {
     stable: Mutex<HashMap<u64, bool>>,
     /// Verified summary exchanges awaiting their response, by exchange id.
     summaries: Mutex<HashMap<u64, SummaryPending>>,
+    /// Exchanges whose answer is shown while it is written, by exchange id.
+    live: Mutex<HashMap<u64, live::Exchange>>,
     /// Advisor, judge and job exchanges awaiting their response: `exchange_id -> (lane, round)`.
     sides: Mutex<HashMap<u64, (String, u64)>>,
     /// Job lanes (LV-R25): how many of a step's messages its lane already holds, so each request
@@ -487,6 +489,7 @@ impl ThreadRecorder {
             pending: Mutex::new(HashMap::new()),
             stable: Mutex::new(HashMap::new()),
             summaries: Mutex::new(HashMap::new()),
+            live: Mutex::new(HashMap::new()),
             sides: Mutex::new(HashMap::new()),
             jobs: Mutex::new(HashMap::new()),
             round: AtomicU64::new(0),
@@ -1047,7 +1050,14 @@ impl ThreadRecorder {
         }
     }
 
-    async fn record_request(&self, req: ExchangeRequest) -> Result<ExchangeLane, ExchangeRefusal> {
+    /// Records a request. `main` is set only when the request was recorded (or held nothing
+    /// new to record) as the main conversation, with no label that was refused or is unknown.
+    /// The returned lane does not say so: `Main` is also the answer when nothing was written.
+    async fn record_request(
+        &self,
+        req: ExchangeRequest,
+        main: &mut bool,
+    ) -> Result<ExchangeLane, ExchangeRefusal> {
         if self.sealed.load(Ordering::SeqCst) {
             self.dropped.fetch_add(1, Ordering::Relaxed);
             return Ok(ExchangeLane::Main);
@@ -1423,7 +1433,9 @@ impl ThreadRecorder {
         } else {
             ExchangeLane::Main
         };
+        let labels_accepted = Self::labels_accepted(&req, note.is_some(), resample_ok);
         if batch.is_empty() {
+            *main = labels_accepted;
             st.system_sha = system_sha;
             st.tools_sha = tools_sha;
             return Ok(note_lane);
@@ -1476,6 +1488,7 @@ impl ThreadRecorder {
                     self.note_tool_result_boundary(&scope, &st, rest);
                     self.clear_recorded_results(&scope.run_id, rest);
                 }
+                *main = labels_accepted;
                 Ok(lane)
             }
             Err(ThreadLogError::QuotaExceeded {
@@ -1491,6 +1504,24 @@ impl ThreadRecorder {
                 self.after_failure(&st).map(|()| ExchangeLane::Main)
             }
         }
+    }
+
+    /// Whether the host accepted every label of a request of the main conversation: none, a
+    /// note that passed its check, or a resample that did. A summary or side label, an
+    /// unknown lane or an unknown reason is not accepted.
+    fn labels_accepted(req: &ExchangeRequest, note: bool, resample_ok: bool) -> bool {
+        use vam_spec::v1::context_hint::Lane;
+        let Some(hint) = req.context_hint.as_ref() else {
+            return true;
+        };
+        let reason_accepted = hint.reason.is_empty()
+            || (resample_ok && vam_spec::compaction::is_resample_hint(Some(hint)));
+        reason_accepted
+            && match Lane::try_from(hint.lane) {
+                Ok(Lane::Main) => true,
+                Ok(Lane::Note) => note,
+                _ => false,
+            }
     }
 
     /// The side lane a request declares, when its label is the advisor, judge or job lane.
@@ -2045,7 +2076,9 @@ impl ThreadRecorder {
         }
     }
 
-    async fn record_response(&self, resp: ExchangeResponse) {
+    /// Records a reply. For a reply of the main conversation: whether the log took tool
+    /// calls from its text. `None` for any other reply, and for one that was not kept.
+    async fn record_response(&self, resp: ExchangeResponse) -> Option<bool> {
         let round = self
             .pending
             .lock()
@@ -2053,11 +2086,9 @@ impl ThreadRecorder {
             .and_then(|mut p| p.remove(&resp.exchange_id));
         if self.sealed.load(Ordering::SeqCst) {
             self.dropped.fetch_add(1, Ordering::Relaxed);
-            return;
+            return None;
         }
-        let Some(scope) = self.scope() else {
-            return;
-        };
+        let scope = self.scope()?;
         let mut st = self.state.lock().await;
         if let Err(e) = self.load(&scope, &mut st).await {
             let reason = if e.contains("log_broken") {
@@ -2066,7 +2097,7 @@ impl ThreadRecorder {
                 "recorder_error"
             };
             self.note_failure(&scope, &mut st, reason, &e).await;
-            return;
+            return None;
         }
         let side = self
             .sides
@@ -2076,7 +2107,7 @@ impl ThreadRecorder {
         if let Some((lane_name, side_round)) = side {
             self.record_side_response(&scope, &mut st, &resp, &lane_name, side_round)
                 .await;
-            return;
+            return None;
         }
         let summary_plan = self
             .summaries
@@ -2090,7 +2121,7 @@ impl ThreadRecorder {
             let round = round.unwrap_or_else(|| self.round.load(Ordering::Relaxed));
             self.record_summary_response(&scope, &mut st, resp, plan, round)
                 .await;
-            return;
+            return None;
         }
         // A reply whose text holds the calls as JSON is recorded the way the
         // guest will send it back (calls, no text), so the next request extends
@@ -2146,6 +2177,7 @@ impl ThreadRecorder {
             usage
         });
         let round = round.unwrap_or_else(|| self.round.load(Ordering::Relaxed));
+        let calls_read_from_text = raw_text.is_some();
         let mut body = message_body(&message, usage);
         if let (Some(raw), Some(map)) = (raw_text, body.as_object_mut()) {
             map.insert("raw_text".to_string(), Value::String(raw));
@@ -2213,6 +2245,7 @@ impl ThreadRecorder {
                     .await
             }
         }
+        Some(calls_read_from_text)
     }
 }
 
@@ -2825,14 +2858,37 @@ impl ExchangeObserver for ThreadRecorder {
         &self,
         request: ExchangeRequest,
     ) -> futures_util::future::BoxFuture<'_, Result<ExchangeLane, ExchangeRefusal>> {
-        Box::pin(self.record_request(request))
+        Box::pin(async move {
+            let exchange_id = request.exchange_id;
+            let mut main = false;
+            let answer = self.record_request(request, &mut main).await;
+            if main && answer.is_ok() {
+                self.go_live(exchange_id);
+            }
+            answer
+        })
+    }
+
+    fn on_text(&self, exchange_id: u64, text: &str) {
+        self.live_text(exchange_id, text);
     }
 
     fn on_response(&self, response: ExchangeResponse) -> futures_util::future::BoxFuture<'_, ()> {
-        Box::pin(self.record_response(response))
+        Box::pin(async move {
+            let live = self.take_live(response.exchange_id);
+            let kept = self.record_response(response).await;
+            match (live, kept) {
+                (Some(live), Some(calls)) => live.finish(calls).await,
+                (Some(live), None) => live.reply.drop_text(),
+                (None, _) => {}
+            }
+        })
     }
 
     fn on_abort(&self, exchange_id: u64) {
+        if let Some(live) = self.take_live(exchange_id) {
+            live.reply.drop_text();
+        }
         if let Ok(mut pending) = self.pending.lock() {
             pending.remove(&exchange_id);
         }
@@ -2878,6 +2934,8 @@ fn split_system(
         .collect();
     (Some(joined), &messages[lead..])
 }
+
+mod live;
 
 #[cfg(test)]
 mod tests;

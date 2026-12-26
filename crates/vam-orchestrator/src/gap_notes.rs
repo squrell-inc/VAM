@@ -522,6 +522,8 @@ impl SqliteWorkflowStore {
     /// returns an error and never touches the run; a failure is logged and not retried (GN-R2,
     /// GN-R8). Call it once, after the terminal state is committed and the connection released.
     pub(crate) fn write_gap_notes(&self, run_id: &str) {
+        // The same moment ends the run's live text (LS-R19).
+        self.live.end_run(run_id);
         match self.try_write_gap_notes(run_id) {
             Ok(_) => {}
             Err(e) => tracing::warn!(run_id, "gap notes not written: {e}"),

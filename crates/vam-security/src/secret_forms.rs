@@ -29,9 +29,12 @@
 //!
 //! Not covered: an encoded form's partial runs, reversed, XOR-ed or multiply-encoded
 //! values, and compressed text. Nothing here ever prints a secret.
+//!
+//! [`RedactStream`] gives the same result for a text that arrives in pieces.
 
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Arc;
 
 use aho_corasick::{AhoCorasick, MatchKind};
 
@@ -222,6 +225,41 @@ fn merge(mut ranges: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
     merged
 }
 
+/// What is searched for, for one set of secrets. [`SecretRedactor`] and [`StreamPatterns`]
+/// both take their patterns from here, so the two cannot drift.
+struct Needles {
+    /// Matched against the text as it is.
+    exact: Vec<Vec<u8>>,
+    /// Matched against the text without its whitespace, when the text holds any.
+    tolerant: Vec<Vec<u8>>,
+    /// The whole forms only (no partial runs).
+    whole: Vec<Vec<u8>>,
+}
+
+fn needles<S: AsRef<[u8]>>(secrets: &[S]) -> Needles {
+    let mut exact: Vec<Vec<u8>> = Vec::new();
+    let mut tolerant: Vec<Vec<u8>> = Vec::new();
+    let mut whole: Vec<Vec<u8>> = Vec::new();
+    for secret in secrets.iter().map(AsRef::as_ref).filter(|s| !s.is_empty()) {
+        for (_, needle) in forms_of(secret) {
+            let stripped = strip_ws(&needle);
+            if stripped.len() >= MIN_PARTIAL_RUN {
+                tolerant.push(stripped);
+            }
+            whole.push(needle.clone());
+            exact.push(needle);
+        }
+        push_windows(secret, &mut exact);
+        let stripped = strip_ws(secret);
+        push_windows(&stripped, &mut tolerant);
+    }
+    Needles {
+        exact: dedup(exact),
+        tolerant: dedup(tolerant),
+        whole: dedup(whole),
+    }
+}
+
 /// Removes every form of a set of secrets from text and bytes. See the module docs.
 pub struct SecretRedactor {
     exact: Option<AhoCorasick>,
@@ -238,28 +276,15 @@ impl SecretRedactor {
     }
 
     pub fn with_replacement<S: AsRef<[u8]>>(secrets: &[S], replacement: &str) -> Self {
-        let mut exact: Vec<Vec<u8>> = Vec::new();
-        let mut tolerant: Vec<Vec<u8>> = Vec::new();
-        let mut whole: Vec<Vec<u8>> = Vec::new();
-        for secret in secrets.iter().map(AsRef::as_ref).filter(|s| !s.is_empty()) {
-            for (_, needle) in forms_of(secret) {
-                let stripped = strip_ws(&needle);
-                if stripped.len() >= MIN_PARTIAL_RUN {
-                    tolerant.push(stripped);
-                }
-                whole.push(needle.clone());
-                exact.push(needle);
-            }
-            push_windows(secret, &mut exact);
-            let stripped = strip_ws(secret);
-            push_windows(&stripped, &mut tolerant);
-        }
-        let exact = dedup(exact);
-        let tolerant = dedup(tolerant);
+        let Needles {
+            exact,
+            tolerant,
+            whole,
+        } = needles(secrets);
         Self {
             exact: build(&exact),
             tolerant: build(&tolerant),
-            whole: dedup(whole),
+            whole,
             replacement: replacement.as_bytes().to_vec(),
         }
     }
@@ -373,6 +398,411 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack
         .windows(needle.len())
         .position(|window| window == needle)
+}
+
+/// The patterns of one view in sorted order: a trie that is walked, never built. The patterns
+/// that start with a prefix are one run of the list, and a longer prefix is a part of that run.
+struct Table {
+    bytes: Vec<u8>,
+    /// `(offset, length)` into `bytes`, in the byte order of the patterns.
+    items: Vec<(u32, u32)>,
+    /// The patterns that start with byte `b` are `items[first[b]..first[b + 1]]`.
+    first: [u32; 257],
+}
+
+impl Table {
+    fn new(mut patterns: Vec<Vec<u8>>) -> Option<Self> {
+        patterns.sort_unstable();
+        let total: usize = patterns.iter().map(Vec::len).sum();
+        u32::try_from(total).ok()?;
+        let mut bytes = Vec::with_capacity(total);
+        let mut items = Vec::with_capacity(patterns.len());
+        let mut first = [0u32; 257];
+        for pattern in patterns {
+            // Never empty: `dedup` drops empty patterns.
+            first[usize::from(pattern[0]) + 1] += 1;
+            items.push((bytes.len() as u32, pattern.len() as u32));
+            bytes.extend_from_slice(&pattern);
+        }
+        for b in 1..first.len() {
+            first[b] += first[b - 1];
+        }
+        Some(Self {
+            bytes,
+            items,
+            first,
+        })
+    }
+
+    fn len_of(&self, item: u32) -> u32 {
+        self.items[item as usize].1
+    }
+
+    /// The patterns of `node` whose next byte is `byte`, as `(from, to)`.
+    fn child(&self, node: Node, byte: u8) -> Option<(u32, u32)> {
+        let (from, to) = if node.depth == 0 {
+            let b = usize::from(byte);
+            (self.first[b], self.first[b + 1])
+        } else {
+            let run = &self.items[node.from as usize..node.to as usize];
+            let next = |&(at, len): &(u32, u32)| {
+                (len > node.depth).then(|| self.bytes[(at + node.depth) as usize])
+            };
+            let below = run.partition_point(|item| next(item) < Some(byte));
+            let upto = below + run[below..].partition_point(|item| next(item) == Some(byte));
+            (node.from + below as u32, node.from + upto as u32)
+        };
+        (from < to).then_some((from, to))
+    }
+}
+
+/// One prefix of some pattern, reached by the text.
+#[derive(Clone, Copy)]
+struct Node {
+    from: u32,
+    to: u32,
+    depth: u32,
+    /// The node of the longest proper suffix of this prefix that is also a prefix.
+    fail: u32,
+    /// The length of the longest pattern that ends here (0: none).
+    hit: u32,
+    /// The length of the longest suffix here that a longer pattern starts with (0: none).
+    open: u32,
+}
+
+const ROOT: u32 = 0;
+/// Nodes a walker keeps before it forgets the ones it is not on (a few MB).
+const KEPT_NODES: usize = 64 * 1024;
+
+/// An Aho-Corasick search over a [`Table`] that makes a node, and its fail link, the first
+/// time the text reaches it. Linear in the text. Its memory is bounded: past a limit it starts
+/// again from the nodes of the prefix it is on.
+struct Walker {
+    nodes: Vec<Node>,
+    next: HashMap<u64, u32>,
+    at: u32,
+    keep: usize,
+    limit: usize,
+}
+
+impl Walker {
+    fn new(table: &Table) -> Self {
+        Self {
+            nodes: vec![Node {
+                from: 0,
+                to: table.items.len() as u32,
+                depth: 0,
+                fail: ROOT,
+                hit: 0,
+                open: 0,
+            }],
+            next: HashMap::new(),
+            at: ROOT,
+            keep: KEPT_NODES,
+            limit: KEPT_NODES,
+        }
+    }
+
+    fn step(&mut self, table: &Table, byte: u8) -> Node {
+        if self.nodes.len() > self.limit {
+            self.forget(table);
+        }
+        self.advance(table, byte)
+    }
+
+    /// Drops every node, then reaches the current one again: the first pattern of a node
+    /// spells its prefix. The next limit is well above what that takes, so this stays rare.
+    fn forget(&mut self, table: &Table) {
+        let node = self.node();
+        self.nodes.truncate(1);
+        self.next.clear();
+        self.at = ROOT;
+        if node.depth > 0 {
+            let from = table.items[node.from as usize].0 as usize;
+            for &byte in &table.bytes[from..from + node.depth as usize] {
+                self.advance(table, byte);
+            }
+        }
+        self.limit = self.keep.max(4 * self.nodes.len());
+    }
+
+    fn advance(&mut self, table: &Table, byte: u8) -> Node {
+        let key = |node: u32| (u64::from(node) << 8) | u64::from(byte);
+        // Walk down the fail links until the step is known, then make the missing nodes.
+        let mut unknown: Vec<(u32, Option<(u32, u32)>)> = Vec::new();
+        let mut node = self.at;
+        let mut target = loop {
+            if let Some(&known) = self.next.get(&key(node)) {
+                break known;
+            }
+            unknown.push((node, table.child(self.nodes[node as usize], byte)));
+            if node == ROOT {
+                break ROOT;
+            }
+            node = self.nodes[node as usize].fail;
+        };
+        for (parent, child) in unknown.into_iter().rev() {
+            if let Some((from, to)) = child {
+                let depth = self.nodes[parent as usize].depth + 1;
+                let fail = if parent == ROOT { ROOT } else { target };
+                let below = self.nodes[fail as usize];
+                // In sorted order the prefix itself comes first and a longer one last.
+                let hit = if table.len_of(from) == depth {
+                    depth
+                } else {
+                    below.hit
+                };
+                let open = if table.len_of(to - 1) > depth {
+                    depth
+                } else {
+                    below.open
+                };
+                target = self.nodes.len() as u32;
+                self.nodes.push(Node {
+                    from,
+                    to,
+                    depth,
+                    fail,
+                    hit,
+                    open,
+                });
+            }
+            self.next.insert(key(parent), target);
+        }
+        self.at = target;
+        self.nodes[target as usize]
+    }
+
+    fn node(&self) -> Node {
+        self.nodes[self.at as usize]
+    }
+}
+
+/// A set of secrets prepared for texts that arrive in pieces ([`RedactStream`]). It holds the
+/// values: share it, and never print it.
+pub struct StreamPatterns {
+    exact: Table,
+    tolerant: Table,
+    replacement: String,
+}
+
+impl StreamPatterns {
+    /// The patterns of `secrets`, replaced by `***`. `None` when they are too large to index:
+    /// then nothing of a text may be sent.
+    pub fn new<S: AsRef<[u8]>>(secrets: &[S]) -> Option<Self> {
+        let Needles {
+            exact,
+            tolerant,
+            whole: _,
+        } = needles(secrets);
+        Some(Self {
+            exact: Table::new(exact)?,
+            tolerant: Table::new(tolerant)?,
+            replacement: DEFAULT_REPLACEMENT.to_string(),
+        })
+    }
+}
+
+impl std::fmt::Debug for StreamPatterns {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StreamPatterns").finish_non_exhaustive()
+    }
+}
+
+/// Adds `[start, end)` to a sorted list of separate ranges. No range in it ends after `end`.
+fn add_range(ranges: &mut VecDeque<(usize, usize)>, mut start: usize, end: usize) {
+    while let Some(&(from, to)) = ranges.back() {
+        if to < start {
+            break;
+        }
+        start = start.min(from);
+        ranges.pop_back();
+    }
+    ranges.push_back((start, end));
+}
+
+/// True when one range of the sorted, separate `ranges` holds all of `[start, end)`.
+fn covers(ranges: &VecDeque<(usize, usize)>, start: usize, end: usize) -> bool {
+    let after = ranges.partition_point(|r| r.0 <= start);
+    after > 0 && end <= ranges[after - 1].1
+}
+
+/// [`SecretRedactor::redact_str`] for a text that arrives in pieces. However the text is cut,
+/// what [`Self::release`] and [`Self::finish`] return, joined, is exactly what `redact_str`
+/// gives for the whole text, and nothing returned is ever taken back.
+///
+/// Held back: the longest end of the text that could still begin a match, in either view; and,
+/// until the text holds whitespace, anything from a match that only the whitespace-free view
+/// finds (the redactor uses that view only for a text with whitespace).
+///
+/// Offsets are bytes of the whole text. Each piece costs its own length, whatever came before.
+pub struct RedactStream {
+    patterns: Arc<StreamPatterns>,
+    exact: Walker,
+    tolerant: Walker,
+    /// The text from `done` on.
+    text: String,
+    /// Everything before this offset is decided: returned, or under a returned replacement.
+    done: usize,
+    /// The offsets of the last bytes of the whitespace-free view that a match can still reach.
+    origin: VecDeque<usize>,
+    /// Ranges to replace, not yet returned.
+    certain: VecDeque<(usize, usize)>,
+    /// Ranges to replace only if the text turns out to hold whitespace.
+    uncertain: VecDeque<(usize, usize)>,
+    spaced: bool,
+    /// Where the last returned replacement ends: a match that reaches back to it is part of it.
+    masked_to: Option<usize>,
+}
+
+impl std::fmt::Debug for RedactStream {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RedactStream")
+            .field("done", &self.done)
+            .field("held", &self.text.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl RedactStream {
+    pub fn new(patterns: Arc<StreamPatterns>) -> Self {
+        Self {
+            exact: Walker::new(&patterns.exact),
+            tolerant: Walker::new(&patterns.tolerant),
+            patterns,
+            text: String::new(),
+            done: 0,
+            origin: VecDeque::new(),
+            certain: VecDeque::new(),
+            uncertain: VecDeque::new(),
+            spaced: false,
+            masked_to: None,
+        }
+    }
+
+    /// Takes the next piece of the text. Returns nothing: see [`Self::release`].
+    pub fn push(&mut self, piece: &str) {
+        let from = self.done + self.text.len();
+        self.text.push_str(piece);
+        for (i, &byte) in piece.as_bytes().iter().enumerate() {
+            let end = from + i + 1;
+            let node = self.exact.step(&self.patterns.exact, byte);
+            if node.hit > 0 {
+                let (start, end) = self.whole_characters(end - node.hit as usize, end);
+                add_range(&mut self.certain, start, end);
+            }
+            if is_ws(byte) {
+                if !self.spaced {
+                    self.spaced = true;
+                    self.confirm_uncertain();
+                }
+                continue;
+            }
+            self.origin.push_back(end - 1);
+            let node = self.tolerant.step(&self.patterns.tolerant, byte);
+            if node.hit > 0 {
+                let first = self.origin[self.origin.len() - node.hit as usize];
+                let (start, end) = self.whole_characters(first, end);
+                if self.spaced {
+                    add_range(&mut self.certain, start, end);
+                } else if !covers(&self.certain, start, end) {
+                    add_range(&mut self.uncertain, start, end);
+                }
+            }
+            while self.origin.len() > node.depth as usize {
+                self.origin.pop_front();
+            }
+        }
+    }
+
+    /// The newly clear part of the redacted text, for offsets below `upto` (`usize::MAX`: no
+    /// limit). A replacement that starts below `upto` is returned even if it ends after it.
+    pub fn release(&mut self, upto: usize) -> String {
+        let len = self.done + self.text.len();
+        // A match that is not complete yet starts at or after `clear`.
+        let mut clear = len - self.exact.node().open as usize;
+        let open = self.tolerant.node().open as usize;
+        if open > 0 {
+            clear = clear.min(self.origin[self.origin.len() - open]);
+        }
+        while let Some(&(start, end)) = self.uncertain.front() {
+            if end <= self.done || covers(&self.certain, start, end) {
+                self.uncertain.pop_front();
+            } else {
+                clear = clear.min(start);
+                break;
+            }
+        }
+        self.take(clear, upto)
+    }
+
+    /// The rest of the redacted text for offsets below `upto`, when no more text will come.
+    pub fn finish(mut self, upto: usize) -> String {
+        // Whitespace would already have moved them: without it they are no matches.
+        self.uncertain.clear();
+        let len = self.done + self.text.len();
+        self.take(len, upto)
+    }
+
+    /// Widens a range to whole characters, as `redact_str` does. The part before `done` is
+    /// decided already and stays as it is.
+    fn whole_characters(&self, mut start: usize, mut end: usize) -> (usize, usize) {
+        while start > self.done && !self.text.is_char_boundary(start - self.done) {
+            start -= 1;
+        }
+        while end > self.done && !self.text.is_char_boundary(end - self.done) {
+            end += 1;
+        }
+        (start, end)
+    }
+
+    fn confirm_uncertain(&mut self) {
+        if self.uncertain.is_empty() {
+            return;
+        }
+        let mut all: Vec<(usize, usize)> = self
+            .certain
+            .drain(..)
+            .chain(self.uncertain.drain(..))
+            .collect();
+        all.sort_unstable();
+        self.certain = merge(all).into();
+    }
+
+    /// Returns what is decided: text before `clear`, and replacements that start there or before.
+    fn take(&mut self, clear: usize, upto: usize) -> String {
+        let mut out = String::new();
+        while let Some(&(start, end)) = self.certain.front() {
+            if end > self.done {
+                if self.masked_to.is_some_and(|to| start <= to) {
+                    self.drop_to(end);
+                    self.masked_to = Some(end);
+                } else if start <= clear && start < upto {
+                    out.push_str(&self.text[..start - self.done]);
+                    out.push_str(&self.patterns.replacement);
+                    self.drop_to(end);
+                    self.masked_to = Some(end);
+                } else {
+                    break;
+                }
+            }
+            self.certain.pop_front();
+        }
+        let mut to = clear.min(upto).min(self.done + self.text.len());
+        while to > self.done && !self.text.is_char_boundary(to - self.done) {
+            to -= 1;
+        }
+        if to > self.done {
+            out.push_str(&self.text[..to - self.done]);
+            self.drop_to(to);
+        }
+        out
+    }
+
+    fn drop_to(&mut self, offset: usize) {
+        self.text.drain(..offset - self.done);
+        self.done = offset;
+    }
 }
 
 #[cfg(test)]
@@ -686,5 +1116,378 @@ mod tests {
                 assert!(needle.len() >= MIN_ENCODED_NEEDLE, "form {name} too short");
             }
         }
+    }
+
+    /// A seeded xorshift generator: the same cases on every run.
+    struct Seeded(u64);
+
+    impl Seeded {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 % n.max(1) as u64) as usize
+        }
+
+        fn pick<'a, T>(&mut self, of: &'a [T]) -> &'a T {
+            &of[self.below(of.len())]
+        }
+    }
+
+    /// `text` cut at random character boundaries into pieces of at most `most` characters.
+    fn cut<'a>(rng: &mut Seeded, text: &'a str, most: usize) -> Vec<&'a str> {
+        let ends: Vec<usize> = text.char_indices().map(|(i, c)| i + c.len_utf8()).collect();
+        let mut pieces = Vec::new();
+        let (mut from, mut at) = (0, 0);
+        while at < ends.len() {
+            at = (at + 1 + rng.below(most)).min(ends.len());
+            pieces.push(&text[from..ends[at - 1]]);
+            from = ends[at - 1];
+        }
+        pieces
+    }
+
+    /// Streams `pieces` and checks every step: what was returned so far is always the start
+    /// of `want`, and the end of it is all of `want`. `limits` moves an upper limit about.
+    fn check_stream(
+        patterns: &Arc<StreamPatterns>,
+        pieces: &[&str],
+        want: &str,
+        mut limits: Option<&mut Seeded>,
+        case: &str,
+    ) {
+        let mut stream = RedactStream::new(patterns.clone());
+        // The cases with a limit also forget the walked nodes all the time.
+        if limits.is_some() {
+            for walker in [&mut stream.exact, &mut stream.tolerant] {
+                (walker.keep, walker.limit) = (1, 1);
+            }
+        }
+        let mut got = String::new();
+        let (mut len, mut upto) = (0, 0);
+        for piece in pieces {
+            stream.push(piece);
+            len += piece.len();
+            let limit = match limits.as_deref_mut() {
+                None => usize::MAX,
+                Some(rng) => {
+                    if rng.below(3) == 0 {
+                        upto += rng.below(len - upto + 1);
+                    }
+                    upto
+                }
+            };
+            got.push_str(&stream.release(limit));
+            assert!(
+                want.starts_with(&got),
+                "{case}: text was returned that has to be taken back\n got {got:?}\nwant {want:?}\npieces {pieces:?}"
+            );
+        }
+        got.push_str(&stream.finish(usize::MAX));
+        assert_eq!(got, want, "{case}: pieces {pieces:?}");
+    }
+
+    /// Every way `value` can be written that the redactor knows, and near misses.
+    fn written(rng: &mut Seeded, value: &str) -> Vec<(&'static str, String)> {
+        let mut out: Vec<(&'static str, String)> = forms_of(value.as_bytes())
+            .into_iter()
+            .filter_map(|(name, bytes)| Some((name, String::from_utf8(bytes).ok()?)))
+            .collect();
+        // Inside a larger base64 blob, at each alignment and in both alphabets.
+        for prefix in ["a", "us", "usr"] {
+            let blob = format!("{prefix}{value}!x");
+            out.push(("base64 blob", STANDARD.encode(&blob)));
+            out.push(("base64url blob", URL_SAFE.encode(&blob)));
+        }
+        let chars: Vec<char> = value.chars().collect();
+        for _ in 0..4 {
+            // A part of 8 to 20 characters: around the shortest run that is redacted.
+            let len = (8 + rng.below(13)).min(chars.len());
+            let from = rng.below(chars.len() - len + 1);
+            out.push(("part", chars[from..from + len].iter().collect()));
+        }
+        // A form split by whitespace, and one that stops short.
+        for _ in 0..6 {
+            let mut split: Vec<char> = rng.pick(&out).1.chars().collect();
+            for _ in 0..1 + rng.below(3) {
+                let at = rng.below(split.len() + 1);
+                let sep = rng.pick(&[" ", "\n", "\r\n", "\t", "   "]);
+                split.splice(at..at, sep.chars());
+            }
+            out.push(("split", split.into_iter().collect()));
+            let near: Vec<char> = rng.pick(&out).1.chars().collect();
+            out.push(("short", near[..rng.below(near.len())].iter().collect()));
+        }
+        // Without its whitespace: a match only for a text that has whitespace elsewhere.
+        let squeezed: String = value.chars().filter(|c| !c.is_whitespace()).collect();
+        out.push(("squeezed", squeezed));
+        // Overlapping itself.
+        let half = chars.len() / 2;
+        let overlap: String = chars[..chars.len() - 2]
+            .iter()
+            .chain(&chars[half..])
+            .collect();
+        out.push(("overlap", overlap));
+        out
+    }
+
+    /// A few secrets of every shape that changes how matching goes.
+    fn secret_set(rng: &mut Seeded) -> Vec<String> {
+        let seed = 100 + rng.below(1_000_000) as u64;
+        let shapes = [
+            secret(seed, 30),
+            special(seed + 1),
+            format!("Bearer {} {}", secret(seed + 2, 9), secret(seed + 3, 14)),
+            format!(
+                "\u{4e2d}\u{6587}{}\u{e9}\u{1f511}{}",
+                secret(seed + 4, 10),
+                secret(seed + 5, 6)
+            ),
+            secret(seed + 6, 4),
+            secret(seed + 7, 11),
+            format!("https://{}.example.net", secret(seed + 8, 6)),
+            "abcd".repeat(8),
+            format!("{}\n{}", secret(seed + 9, 13), secret(seed + 10, 13)),
+        ];
+        let mut set: Vec<String> = Vec::new();
+        for _ in 0..1 + rng.below(4) {
+            set.push(rng.pick(&shapes).clone());
+        }
+        set
+    }
+
+    #[test]
+    fn any_cut_gives_the_same_masked_text() {
+        let mut rng = Seeded(0x5EED_1234_ABCD);
+        let plain = [
+            "the",
+            "a",
+            "Bear",
+            "er",
+            "https://",
+            "example",
+            "x",
+            "0",
+            "4e",
+            "%",
+            "\\",
+            "\"",
+            "/",
+            "+",
+            "=",
+            "\u{e9}",
+            "\u{4e2d}",
+            "\u{6587}",
+            "\u{5e2d}",
+            "\u{1f511}",
+            ".",
+            "abc",
+        ];
+        let spaces = [" ", " ", "\n", "\t", "\r\n"];
+        let mut seen: HashSet<&'static str> = HashSet::new();
+        let mut masked_cases = 0;
+        for round in 0..30 {
+            let set = secret_set(&mut rng);
+            let redactor = SecretRedactor::new(&set);
+            let patterns = Arc::new(StreamPatterns::new(&set).unwrap());
+            let forms: Vec<(&'static str, String)> = set
+                .iter()
+                .flat_map(|value| written(&mut rng, value))
+                .collect();
+
+            // Every form on its own, in text with and without whitespace.
+            for (n, (name, form)) in forms.iter().enumerate() {
+                seen.insert(name);
+                let text = match n % 4 {
+                    0 => format!("see {form} there"),
+                    1 => format!("see{form}there"),
+                    2 => format!("\u{5e2d}{form}\u{4e2d}"),
+                    _ => format!("{form}{} end", rng.pick(&forms).1),
+                };
+                let want = redactor.redact_str(&text);
+                let pieces = cut(&mut rng, &text, 1);
+                check_stream(&patterns, &pieces, &want, None, name);
+                let pieces = cut(&mut rng, &text, 40);
+                check_stream(&patterns, &pieces, &want, None, name);
+                // Cut once, inside the form.
+                let mut at = rng.below(text.len() + 1);
+                while !text.is_char_boundary(at) {
+                    at -= 1;
+                }
+                let two = [&text[..at], &text[at..]];
+                check_stream(&patterns, &two, &want, None, name);
+            }
+
+            // Forms, ordinary text and (sometimes) whitespace, in any order.
+            for case in 0..60 {
+                let spaced = case % 3 != 0;
+                let late_space = case % 6 == 3;
+                let mut text = String::new();
+                for _ in 0..1 + rng.below(8) {
+                    match rng.below(5) {
+                        0 | 1 => {
+                            let form = &rng.pick(&forms).1;
+                            if spaced || !form.contains(char::is_whitespace) {
+                                text.push_str(form);
+                            }
+                        }
+                        2 if spaced => text.push_str(rng.pick(&spaces)),
+                        _ => text.push_str(rng.pick(&plain)),
+                    }
+                }
+                if late_space {
+                    text.push_str(" end");
+                }
+                let want = redactor.redact_str(&text);
+                masked_cases += usize::from(want != text.as_str());
+                let label = format!("round {round} case {case}");
+                let most = 1 + rng.below(12);
+                let pieces = cut(&mut rng, &text, most);
+                check_stream(&patterns, &pieces, &want, None, &label);
+                let pieces = cut(&mut rng, &text, 1);
+                check_stream(&patterns, &pieces, &want, None, &label);
+                // With a limit that lags behind, as a held-back part of a reply gives.
+                let pieces = cut(&mut rng, &text, most);
+                let mut limits = Seeded(rng.0 ^ 0xA5A5);
+                check_stream(&patterns, &pieces, &want, Some(&mut limits), &label);
+            }
+        }
+        for form in [
+            "raw",
+            "base64",
+            "base64url",
+            "base64 blob",
+            "base64url blob",
+            "hex",
+            "percent",
+            "json",
+            "part",
+            "split",
+            "squeezed",
+            "overlap",
+        ] {
+            assert!(seen.contains(form), "no case wrote the form {form}");
+        }
+        assert!(
+            masked_cases > 500,
+            "only {masked_cases} cases masked anything"
+        );
+    }
+
+    #[test]
+    fn a_match_that_needs_later_whitespace_waits_for_it() {
+        let value = format!("Bearer {}", secret(31, 20));
+        let squeezed = value.replace(' ', "");
+        let patterns = Arc::new(StreamPatterns::new(&[&value]).unwrap());
+        // `Bearer<token>` alone holds no whitespace: the redactor masks only the runs of the
+        // token; with whitespace anywhere later it masks the whole of it.
+        for tail in ["", "x", " x"] {
+            let text = format!("<{squeezed}>{tail}");
+            let want = SecretRedactor::new(&[&value])
+                .redact_str(&text)
+                .into_owned();
+            let pieces: Vec<&str> = text.split_inclusive(|_| true).collect();
+            check_stream(&patterns, &pieces, &want, None, tail);
+        }
+    }
+
+    #[test]
+    fn a_limit_keeps_the_text_after_it_back_and_masks_across_it() {
+        let value = secret(32, 24);
+        let patterns = Arc::new(StreamPatterns::new(&[&value]).unwrap());
+        let text = format!("say {value} and {value} done");
+        let inside = 4 + value.len() / 2;
+        let mut stream = RedactStream::new(patterns.clone());
+        stream.push(&text);
+        // The limit falls inside the first secret: its replacement is returned once.
+        assert_eq!(stream.release(inside), "say ***");
+        assert_eq!(stream.finish(inside), "");
+        let mut stream = RedactStream::new(patterns);
+        stream.push(&text);
+        // A replacement that would start at the limit is beyond it.
+        assert_eq!(stream.release(4), "say ");
+        assert_eq!(stream.release(4), "");
+        assert_eq!(stream.finish(usize::MAX), "*** and *** done");
+    }
+
+    /// Secrets of the usual shapes: provider keys, a header, an address, a password.
+    fn typical_secrets() -> Vec<String> {
+        vec![
+            format!("sk-ant-{}", secret(40, 90)),
+            format!("sk-proj-{}", secret(41, 48)),
+            format!(
+                "Basic {}",
+                STANDARD.encode(format!("bot@acme.test:{}", secret(42, 24)))
+            ),
+            "https://acme.atlassian.net".to_string(),
+            format!("xoxb-{}-{}", secret(43, 12), secret(44, 24)),
+            "correct horse battery staple".to_string(),
+            format!("ghp_{}", secret(45, 36)),
+            secret(46, 8),
+        ]
+    }
+
+    const PROSE: &str = "I looked at the report and found three things. First, the total for \
+        March is higher than the sum of its rows, because one refund was counted twice. Second, \
+        the basic plan has no entry at all. Third, see the notes at https://example.com/docs and \
+        tell me if the battery horse figures are correct; I can fix them today.\n\n\
+        | Month | Total |\n|---|---|\n| March | 4,210 |\n\n```sh\ncat report.csv | sort -u\n```\n";
+
+    #[test]
+    fn ordinary_text_is_released_promptly() {
+        let patterns = Arc::new(StreamPatterns::new(&typical_secrets()).unwrap());
+        let mut stream = RedactStream::new(patterns);
+        let (mut fed, mut out, mut worst) = (0, 0, 0);
+        for c in PROSE.chars().map(String::from) {
+            stream.push(&c);
+            fed += c.len();
+            out += stream.release(usize::MAX).len();
+            worst = worst.max(fed - out);
+        }
+        // `https://` is the start of the stored address; nothing else makes text wait long.
+        assert!(worst <= 16, "{worst} bytes of ordinary text were held");
+        assert_eq!(out + stream.finish(usize::MAX).len(), PROSE.len());
+    }
+
+    #[test]
+    fn a_long_reply_in_tiny_pieces_is_not_read_again_and_again() {
+        let set = typical_secrets();
+        let mut rng = Seeded(77);
+        let mut text = String::new();
+        while text.len() < 256 * 1024 {
+            text.push_str(PROSE);
+            text.push_str(rng.pick(&set));
+        }
+        let want = SecretRedactor::new(&set).redact_str(&text).into_owned();
+        let patterns = Arc::new(StreamPatterns::new(&set).unwrap());
+        let pieces = cut(&mut rng, &text, 3);
+        let mut stream = RedactStream::new(patterns);
+        let mut got = String::new();
+        let from = std::time::Instant::now();
+        for piece in &pieces {
+            stream.push(piece);
+            got.push_str(&stream.release(usize::MAX));
+        }
+        got.push_str(&stream.finish(usize::MAX));
+        let took = from.elapsed();
+        assert_eq!(got, want);
+        // Over 100,000 pieces: reading the whole text again for each would take minutes.
+        assert!(took.as_secs() < 30, "{} pieces took {took:?}", pieces.len());
+        println!("{} pieces, {} bytes: {took:?}", pieces.len(), text.len());
+    }
+
+    #[test]
+    fn a_stream_of_no_secret_changes_nothing_and_prints_nothing() {
+        let none: [&str; 0] = [];
+        let patterns = Arc::new(StreamPatterns::new(&none).unwrap());
+        let mut stream = RedactStream::new(patterns);
+        stream.push("anything \u{4e2d}");
+        assert_eq!(stream.release(usize::MAX), "anything \u{4e2d}");
+        let value = secret(50, 30);
+        let patterns = Arc::new(StreamPatterns::new(&[&value]).unwrap());
+        let mut stream = RedactStream::new(patterns.clone());
+        stream.push(&value[..20]);
+        let shown = format!("{patterns:?} {stream:?}");
+        assert!(!shown.contains(&value[..8]), "{shown}");
     }
 }

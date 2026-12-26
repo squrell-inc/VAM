@@ -1612,6 +1612,7 @@ fn check_scenario(
                 if let Some(e) = &x.event {
                     if !crate::events::is_known(e)
                         && !e.starts_with("stream.")
+                        && e != "reply.delta"
                         && e != "notifications.changed"
                     {
                         errors.push(CheckError::new(
@@ -1652,6 +1653,41 @@ fn check_scenario(
                         "voice-live",
                         format!("{pos}: `name` and `end: hold` go together"),
                     ));
+                }
+            }
+            Step::StreamText(x) => {
+                let mut bad = |why: &str| {
+                    errors.push(CheckError::new(p, "stream-text", format!("{pos}: {why}")))
+                };
+                let text = x.equals.is_some() || x.starts_with.is_some();
+                let kinds = [
+                    x.equals.is_some(),
+                    x.starts_with.is_some(),
+                    x.absent.is_some(),
+                ];
+                if kinds.iter().filter(|k| **k).count() != 1 {
+                    bad("give exactly one of `equals`, `startsWith` and `absent`");
+                }
+                if text && x.reply.is_none() {
+                    bad("`equals` and `startsWith` need a `reply`");
+                }
+                if x.absent
+                    .as_ref()
+                    .is_some_and(|a| a.is_empty() || a.iter().any(String::is_empty))
+                {
+                    bad("`absent` is a list of non-empty texts");
+                }
+                if x.before.as_ref().is_some_and(|b| {
+                    !crate::events::is_known(&b.event) && !b.event.starts_with("stream.")
+                }) {
+                    bad("unknown `before.event`");
+                }
+                if [&x.within, &x.spread]
+                    .into_iter()
+                    .flatten()
+                    .any(|d| crate::engine::parse_duration(d).is_none())
+                {
+                    bad("`within` and `spread` must look like `30s`");
                 }
             }
             Step::WaitRun(w) => {
