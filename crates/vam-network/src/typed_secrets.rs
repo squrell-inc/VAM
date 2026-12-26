@@ -1,20 +1,23 @@
-//! Secrets with a key type (Bearer, Header, Basic, or a short-lived token): where their stand-in may stand in a request,
+//! Secrets with a key type (Bearer, Header, Basic, AWS, or a short-lived token): where their stand-in may stand in a request,
 //! and the one header line that leaves in its place.
 //!
 //! Such secrets are settled before those whose name decides the place ([`crate::secrets`]), and
 //! the two never see each other's text: `bank` and `bank/api` have stand-ins that begin the same.
 
 use std::collections::HashMap;
+use std::time::SystemTime;
 
 use secrecy::ExposeSecret;
 use vam_spec::secret_auth::SecretAuth;
 use vam_spec::v1::{EgressRequest, SecretBinding};
 
+use crate::aws_signing::{sign_aws, SignatureMemory};
 use crate::error::VamNetworkError;
 use crate::secrets::{check_destination, check_type_unchanged, SecretProvider, SecretToken};
 
-/// The header line that carries `value`, as `auth` says.
-pub fn auth_header(auth: &SecretAuth, value: &str) -> (String, String) {
+/// The header line that carries `value`, as `auth` says, or `None` when the value itself is never
+/// sent ([`SecretAuth::is_plain`]).
+pub fn auth_header(auth: &SecretAuth, value: &str) -> Option<(String, String)> {
     let line = match auth {
         // For the token types `value` is the token.
         SecretAuth::Bearer
@@ -25,8 +28,9 @@ pub fn auth_header(auth: &SecretAuth, value: &str) -> (String, String) {
             "Basic {}",
             vam_security::secret_forms::basic_pair(username, value)
         ),
+        SecretAuth::Aws { .. } => return None,
     };
-    (auth.header_name().to_string(), line)
+    Some((auth.header_name().to_string(), line))
 }
 
 /// One secret with a key type whose stand-in is in the request, in its right place.
@@ -95,10 +99,13 @@ fn refused(reason: String) -> VamNetworkError {
 
 /// The refusal of KT-R111. The proxy cuts a refusal at 200 characters, so the header comes first.
 fn wrong_place(auth: &SecretAuth, stand_in: &str) -> VamNetworkError {
-    refused(format!(
-        "secret_wrong_place: send it once, with nothing beside it, as `{}`",
-        auth.example(stand_in)
-    ))
+    let example = auth.example(stand_in);
+    refused(match auth {
+        SecretAuth::Aws { .. } => format!(
+            "secret_wrong_place: send a plain request with `{example}` alone. VAM signs it for AWS"
+        ),
+        _ => format!("secret_wrong_place: send it once, with nothing beside it, as `{example}`"),
+    })
 }
 
 impl SortedSecrets {
@@ -219,14 +226,21 @@ impl SortedSecrets {
     }
 
     /// Reads each value for `host` and writes its header. The headers were taken out before. A
-    /// token is written by [`Self::write_token`], after every other check.
+    /// signature comes last, because it covers the finished request. A token is written by
+    /// [`Self::write_token`], after every other check.
     pub(crate) fn write_headers(
         &self,
         request: &mut EgressRequest,
+        repeated: &[(String, String)],
         provider: &dyn SecretProvider,
         host: &str,
+        signatures: &SignatureMemory,
     ) -> Result<(), VamNetworkError> {
-        for Placement { binding, auth } in &self.typed {
+        let (signing, plain): (Vec<_>, Vec<_>) = self
+            .typed
+            .iter()
+            .partition(|placement| matches!(placement.auth, SecretAuth::Aws { .. }));
+        for Placement { binding, auth } in plain.into_iter().chain(signing) {
             if auth.is_token() {
                 continue;
             }
@@ -236,8 +250,13 @@ impl SortedSecrets {
                 check_type_unchanged(row, Some(auth), stand_in)?;
                 check_destination(&row.allowed_destinations, stand_in, host)
             })?;
-            let (name, line) = auth_header(auth, value.expose_secret());
-            request.headers.insert(name, line);
+            if let Some((name, line)) = auth_header(auth, value.expose_secret()) {
+                request.headers.insert(name, line);
+                continue;
+            }
+            let now = SystemTime::now();
+            let signature = sign_aws(request, repeated, auth, value.expose_secret(), now)?;
+            signatures.remember(&binding.secret_ref, signature);
         }
         Ok(())
     }
@@ -264,8 +283,9 @@ impl SortedSecrets {
             check_destination(&row.allowed_destinations, stand_in, host)
         })?;
         let token = wait.await?;
-        let (name, line) = auth_header(auth, token.value.expose_secret());
-        request.headers.insert(name, line);
+        if let Some((name, line)) = auth_header(auth, token.value.expose_secret()) {
+            request.headers.insert(name, line);
+        }
         Ok(Some((stand_in.clone(), token)))
     }
 }
@@ -675,7 +695,7 @@ mod tests {
         };
         provider.inner.insert_row("bank", "k-2", row);
         let refusal = sorted
-            .write_headers(&mut request, provider, HOST)
+            .write_headers(&mut request, &[], provider, HOST, &Default::default())
             .unwrap_err()
             .to_string();
         assert!(refusal.contains("secret_changed"), "{refusal}");

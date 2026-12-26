@@ -13,6 +13,12 @@ use crate::v1::SecretAuth as ProtoSecretAuth;
 /// The longest user name, in characters.
 pub const USERNAME_MAX: usize = 256;
 
+/// The longest AWS access key id and secret access key, in characters.
+pub const AWS_KEY_MAX: usize = 256;
+
+/// The longest AWS region and the longest AWS service name, in characters.
+pub const AWS_NAME_MAX: usize = 64;
+
 /// The longest client id, scope and `client_email`, in characters.
 const NAME_MAX: usize = 256;
 const SCOPES_MAX: usize = 50;
@@ -21,24 +27,26 @@ const CLIENT_SECRET_MAX: usize = 4096;
 pub const KEY_FILE_MAX: usize = 16 * 1024;
 const ENDPOINT_MAX: usize = 512;
 
-/// Key types that a later version adds. Their refusal says so.
-const LATER_TYPES: [&str; 1] = ["aws"];
-const TYPES: [&str; 5] = [
+const TYPES: [&str; 6] = [
     "bearer",
     "header",
     "basic",
     "client_credentials",
     "google_service_account",
+    "aws",
 ];
 
 /// Every setting beside `type`, and the types that have it.
-const SETTINGS: [(&str, &[&str]); 6] = [
+const SETTINGS: [(&str, &[&str]); 9] = [
     ("headerName", &["header"]),
     ("prefix", &["header"]),
     ("username", &["basic"]),
     ("clientId", &["client_credentials"]),
     ("tokenUrl", &["client_credentials"]),
     ("scopes", &["client_credentials", "google_service_account"]),
+    ("accessKeyId", &["aws"]),
+    ("region", &["aws"]),
+    ("service", &["aws"]),
 ];
 
 /// How a secret goes into a request. No field is secret.
@@ -60,6 +68,13 @@ pub enum SecretAuth {
     /// `Authorization: Bearer <token>`. VAM gets the token from Google with the value, which is a
     /// service account's key file.
     GoogleServiceAccount { scopes: Vec<String> },
+    /// `Authorization: AWS4-HMAC-SHA256 ...`: the value signs the finished request and is never
+    /// sent itself.
+    Aws {
+        access_key_id: String,
+        region: String,
+        service: String,
+    },
 }
 
 /// The strings among `settings`, each one absent when it is missing or null.
@@ -106,6 +121,33 @@ impl<'a> Settings<'a> {
         }
         Ok(())
     }
+
+    /// A setting that `aws` needs: 1 to `max` characters that `allowed` takes.
+    fn aws(
+        &self,
+        name: &str,
+        max: usize,
+        allowed: impl Fn(u8) -> bool,
+        rule: &str,
+    ) -> Result<String, String> {
+        let text = self
+            .text(name)?
+            .ok_or_else(|| format!("auth.{name}: is required for the key type `aws`"))?;
+        if !(1..=max).contains(&text.len()) || !text.bytes().all(allowed) {
+            return Err(format!("auth.{name}: must be 1 to {max} {rule}"));
+        }
+        Ok(text.to_string())
+    }
+}
+
+/// Whether `text` has the form of an AWS access key id: `start` and 16 capital letters or digits.
+fn is_access_key_id(text: &str, start: &str) -> bool {
+    text.strip_prefix(start).is_some_and(|rest| {
+        rest.len() == 16
+            && rest
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+    })
 }
 
 impl SecretAuth {
@@ -129,9 +171,6 @@ impl SecretAuth {
         let kind = settings
             .text("type")?
             .ok_or_else(|| format!("auth.type: is required: {}", TYPES.join(", ")))?;
-        if LATER_TYPES.contains(&kind) {
-            return Err("auth.type: this version of VAM doesn't have this key type yet".into());
-        }
         if !TYPES.contains(&kind) {
             return Err(format!("auth.type: must be one of {}", TYPES.join(", ")));
         }
@@ -191,6 +230,34 @@ impl SecretAuth {
                 }
                 Ok(Self::GoogleServiceAccount { scopes })
             }
+            "aws" => {
+                let access_key_id = settings.aws(
+                    "accessKeyId",
+                    AWS_KEY_MAX,
+                    |b| b.is_ascii_alphanumeric() || b"-_.+=:@".contains(&b),
+                    "letters, digits or -_.+=:@",
+                )?;
+                if is_access_key_id(&access_key_id, "ASIA") {
+                    return Err("auth.accessKeyId: this is a temporary key, which VAM can't use. Use one that begins with AKIA".into());
+                }
+                let region = settings.aws(
+                    "region",
+                    AWS_NAME_MAX,
+                    |b| b.is_ascii_alphanumeric() || b"-_".contains(&b),
+                    "letters, digits, - or _",
+                )?;
+                let service = settings.aws(
+                    "service",
+                    AWS_NAME_MAX,
+                    |b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-',
+                    "small letters, digits or -, such as s3 or dynamodb",
+                )?;
+                Ok(Self::Aws {
+                    access_key_id,
+                    region,
+                    service,
+                })
+            }
             _ => {
                 let username = settings
                     .text("username")?
@@ -240,6 +307,16 @@ impl SecretAuth {
             Self::GoogleServiceAccount { scopes } => {
                 serde_json::json!({ "type": "google_service_account", "scopes": scopes })
             }
+            Self::Aws {
+                access_key_id,
+                region,
+                service,
+            } => serde_json::json!({
+                "type": "aws",
+                "accessKeyId": access_key_id,
+                "region": region,
+                "service": service,
+            }),
         }
     }
 
@@ -270,6 +347,16 @@ impl SecretAuth {
                 out.r#type = "google_service_account".into();
                 out.scopes = scopes.clone();
             }
+            Self::Aws {
+                access_key_id,
+                region,
+                service,
+            } => {
+                out.r#type = "aws".into();
+                out.access_key_id = access_key_id.clone();
+                out.region = region.clone();
+                out.service = service.clone();
+            }
         }
         out
     }
@@ -291,6 +378,17 @@ impl SecretAuth {
             }
         }
         vec![value.to_string()]
+    }
+
+    /// Whether the value itself goes into the request. If not, no one gets it as a plain value: it
+    /// would be sent as if it were a token.
+    pub fn is_plain(&self) -> bool {
+        match self {
+            Self::Bearer | Self::Header { .. } | Self::Basic { .. } => true,
+            Self::Aws { .. }
+            | Self::ClientCredentials { .. }
+            | Self::GoogleServiceAccount { .. } => false,
+        }
     }
 
     /// The one header the secret goes in.
@@ -347,6 +445,21 @@ impl SecretAuth {
             Self::GoogleServiceAccount { .. } => {
                 GoogleKeyFile::parse(value)?;
             }
+            Self::Aws { .. } => {
+                if ["AKIA", "ASIA"]
+                    .iter()
+                    .any(|start| is_access_key_id(value, start))
+                {
+                    return Err("value: this looks like an access key id, so the two were swapped. The value is the secret access key".into());
+                }
+                if !(1..=AWS_KEY_MAX).contains(&value.len())
+                    || !value.bytes().all(|b| printable(b) && b != b' ')
+                {
+                    return Err(format!(
+                        "value: a secret access key is 1 to {AWS_KEY_MAX} printable ASCII characters without spaces"
+                    ));
+                }
+            }
         }
         Ok(())
     }
@@ -368,6 +481,7 @@ impl SecretAuth {
             }
             Self::Basic { .. } => after_word("Basic"),
             Self::Header { prefix, .. } => sent == format!("{prefix}{stand_in}").trim(),
+            Self::Aws { .. } => false,
         }
     }
 
@@ -379,6 +493,7 @@ impl SecretAuth {
             }
             Self::Basic { .. } => "Basic ",
             Self::Header { prefix, .. } => prefix,
+            Self::Aws { .. } => "",
         };
         format!("{}: {before}{stand_in}", self.header_name())
     }
@@ -609,10 +724,6 @@ mod tests {
             let quiet = !message.to_ascii_lowercase().contains("oops-secret");
             assert!(quiet, "{auth}: {message}");
         }
-        for later in LATER_TYPES {
-            let message = refused(json!({ "type": later, "clientId": "x" }));
-            assert!(message.starts_with("auth.type: this version"), "{message}");
-        }
 
         assert_eq!(read(json!({ "type": "bearer" })), SecretAuth::Bearer);
         assert_eq!(
@@ -630,6 +741,105 @@ mod tests {
         );
         for none in ["{}", r#"{"auth":null}"#, "[]", "not json"] {
             assert_eq!(SecretAuth::from_body(none), Ok(None), "{none}");
+        }
+    }
+
+    /// KT-R300: one case for each rule.
+    #[test]
+    fn auth_rules_of_the_aws_type() {
+        let with = |name: &str, value: Value| {
+            let mut auth = json!({
+                "type": "aws", "accessKeyId": "AKIAIOSFODNN7EXAMPLE", "region": "eu-west-1", "service": "s3"
+            });
+            auth[name] = value;
+            auth
+        };
+        let long = |n: usize| json!("a".repeat(n));
+        for (name, wrong) in [
+            ("accessKeyId", json!(null)),
+            ("accessKeyId", json!(5)),
+            ("accessKeyId", json!("")),
+            ("accessKeyId", json!("oops-secret/x")),
+            ("accessKeyId", json!("oops-secret x")),
+            ("accessKeyId", long(257)),
+            ("accessKeyId", json!("ASIAIOSFODNN7EXAMPLE")),
+            ("region", json!(null)),
+            ("region", json!("")),
+            ("region", json!("oops-secret.x")),
+            ("region", long(65)),
+            ("service", json!(null)),
+            ("service", json!("")),
+            ("service", json!("Oops-Secret")),
+            ("service", json!("oops_secret")),
+            ("service", long(65)),
+            ("username", json!("oops-secret")),
+            ("headerName", json!("oops-secret")),
+            ("prefix", json!("oops-secret")),
+        ] {
+            let auth = with(name, wrong);
+            let message = refused(auth.clone());
+            assert!(
+                message.starts_with(&format!("auth.{name}: ")),
+                "{auth}: {message}"
+            );
+            let quiet = ["oops", "asiaiosf"].map(|text| message.to_lowercase().contains(text));
+            assert_eq!(quiet, [false, false], "{auth}: {message}");
+        }
+        assert!(refused(with("sessionToken", json!("oops-secret"))).starts_with("auth: "));
+        assert!(refused(with("accessKeyId", json!("ASIAIOSFODNN7EXAMPLE"))).contains("temporary"));
+        for (type_, name) in [("bearer", "accessKeyId"), ("basic", "region")] {
+            let message = refused(json!({ "type": type_, "username": null, name: "x" }));
+            assert!(message.starts_with(&format!("auth.{name}: ")), "{message}");
+        }
+        for right in [
+            with("accessKeyId", json!("aZ9-_.+=:@")),
+            with("accessKeyId", long(256)),
+            with("accessKeyId", json!("ASIA-not-temporary")),
+            with("region", json!("us_Gov-1")),
+            with("service", json!("execute-api")),
+        ] {
+            let auth = read(right.clone());
+            assert_eq!(auth.to_json(), right);
+            assert!(!auth.is_plain());
+            assert!(auth.accepts(" vamsec_aws ", "vamsec_aws"));
+            assert!(!auth.accepts("Bearer vamsec_aws", "vamsec_aws"));
+            assert_eq!(auth.example("vamsec_aws"), "Authorization: vamsec_aws");
+        }
+        let proto = read(with("service", json!("s3"))).to_proto();
+        let settings = [
+            proto.r#type,
+            proto.access_key_id,
+            proto.region,
+            proto.service,
+        ];
+        assert_eq!(settings, ["aws", "AKIAIOSFODNN7EXAMPLE", "eu-west-1", "s3"]);
+    }
+
+    /// KT-R301.
+    #[test]
+    fn a_swapped_or_temporary_key_is_named_without_repeating_it() {
+        let auth = SecretAuth::Aws {
+            access_key_id: "AKIAIOSFODNN7EXAMPLE".into(),
+            region: "eu-west-1".into(),
+            service: "s3".into(),
+        };
+        for swapped in ["AKIAIOSFODNN7EXAMPLE", "ASIAIOSFODNN7EXAMPLE"] {
+            let message = auth.check_value(swapped).unwrap_err();
+            assert!(message.starts_with("value: "), "{message}");
+            assert!(message.contains("swapped"), "{message}");
+            assert!(!message.contains("IOSF"), "{message}");
+        }
+        let long = "oops".repeat(65);
+        for wrong in ["", "oops secret", "oops-é", "oops\n", &long] {
+            let message = auth.check_value(wrong).expect_err(wrong);
+            assert!(message.starts_with("value: "), "{message}");
+            assert!(!message.contains("oops"), "{message}");
+        }
+        for right in [
+            "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+            "AKIAIOSFODNN7EXAMPLEa",
+        ] {
+            assert_eq!(auth.check_value(right), Ok(()));
         }
     }
 

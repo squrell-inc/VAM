@@ -165,12 +165,13 @@ pub fn check(root: &Path) -> Vec<CheckError> {
                             | "declared"
                             | "object-storage"
                             | "key-service"
+                            | "aws-service"
                     )
                 ) {
                     errors.push(CheckError::new(
                         &p,
                         "piece-body",
-                        "a mock-provider piece needs `provider: microsoft-login`, `microsoft-graph`, `linear-server`, `filebox`, `ticketdesk`, `declared`, `object-storage` or `key-service`",
+                        "a mock-provider piece needs `provider: microsoft-login`, `microsoft-graph`, `linear-server`, `filebox`, `ticketdesk`, `declared`, `object-storage`, `key-service` or `aws-service`",
                     ));
                 }
                 if w.provider.as_deref() == Some("declared") {
@@ -436,6 +437,13 @@ fn check_scenario(
             .is_some_and(|w| w.kind == PieceKind::MockProvider)
         {
             mock_aliases.insert(alias.to_string());
+            // Its signatures.
+            if cat
+                .piece(piece)
+                .is_some_and(|w| w.provider.as_deref() == Some("aws-service"))
+            {
+                secret_aliases.insert(alias.to_string());
+            }
             if cat
                 .piece(piece)
                 .is_some_and(|w| w.provider.as_deref() == Some("filebox"))

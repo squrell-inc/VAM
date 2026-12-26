@@ -19,6 +19,11 @@ proves:
   - a-replaced-key-keeps-its-key-type
   - a-wrong-key-type-setting-is-refused-by-name
   - a-shared-app-uses-its-own-typed-secret
+  - an-aws-key-signs-the-request-and-is-never-sent
+  - a-changed-aws-key-signs-the-next-request
+  - an-aws-error-reaches-the-agent-without-the-signature
+  - an-aws-stand-in-in-the-wrong-place-is-refused
+  - a-wrong-aws-setting-is-refused-by-name
   - crates/vam-network/src/typed_secrets.rs::a_typed_stand_in_in_the_wrong_place_reads_no_secret
   - crates/vam-orchestrator/src/secrets/key_type_tests.rs::a_value_goes_only_to_the_websites_of_its_own_row
 ---
@@ -85,6 +90,7 @@ goes in. No setting beside the value is secret.
 | `bearer` | the token | `Authorization: Bearer <value>` |
 | `header` | a header name, the key, and optionally a text before it | `<headerName>: <prefix><value>` |
 | `basic` | a user name and a password | `Authorization: Basic <base64 of username:value>` |
+| `aws` | an access key id, a secret access key, a region and a service | a signature made with the secret key, never the key itself (see [AWS keys](#aws-keys)) |
 
 The agent writes the stand-in in that header, alone or after the type's own word or text:
 `Authorization: Bearer vamsec_bank_api_token`. VAM replaces the whole header and sends it once,
@@ -111,10 +117,37 @@ doesn't work, because curl encodes the stand-in before VAM can see it.
 
 A skill's own HTTP tool on the host follows the key type of a secret whose name ends in
 `auth-header`, over https only. Brokers and Slack notifications get the plain value and ignore the
-type.
+type. For an `aws` secret they are refused, because its value is never sent.
 
 An older VAM on the same database doesn't know the key type and sends such a secret by its name, so
 check those secrets by hand before you go back to one.
+
+### AWS keys
+
+The agent writes a plain web request with the stand-in alone, and VAM signs it just before it leaves
+(AWS Signature Version 4, `crates/vam-network/src/aws_signing.rs`):
+
+```
+PUT https://photos.s3.eu-west-1.amazonaws.com/cat.txt
+Authorization: vamsec_photos_aws
+Content-Type: text/plain
+```
+
+VAM sets `Host`, `x-amz-date` and `x-amz-content-sha256` itself, and signs them with `content-type`
+and every header that begins with `x-amz-`. It works for any service that signs like AWS, also a
+storage of another company.
+
+| Limit | What to do |
+|---|---|
+| One secret is for one region and one service | Save one secret for each, with the same key |
+| AWS's command line and libraries (`aws`, `boto3`) can't use the stand-in: they need a direct https connection, which an agent's machine doesn't have | Send plain requests |
+| About 64 KiB is the most for one request or answer from an agent's machine, for any website | Read a larger file in parts, with the header `Range`. Saving a larger one doesn't work yet |
+| Temporary keys (`ASIA…`), signed web addresses and uploads signed piece by piece aren't supported | Use a key that begins with `AKIA`, and send the plain file |
+| A signed header that comes twice, or has other than printable ASCII | The call isn't sent: `secret_not_signed`, with the header's name |
+
+An error from AWS reaches the agent with its status and text, such as a wrong region. AWS repeats the
+signature in some of them, so VAM removes the last 32 signatures of the secret in the session as it
+removes the key. The access key id isn't hidden.
 
 ## HTTPS and the per-session CA
 

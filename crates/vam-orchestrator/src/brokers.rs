@@ -755,6 +755,7 @@ pub async fn spawn_session_brokers(
     // Fails closed for a session that belongs to a run: no brokers without the
     // run's agent. Only a session with no run may be `Unresolved`.
     let identity = resolve_session_identity(&store, &session_id, &workspace_id)?;
+    let vault = Arc::new(vault.for_session());
     if matches!(identity, AgentIdentity::Unresolved) {
         eprintln!(
             "[orchestrator] WARN session {session_id} workspace={workspace_id} has unresolved agent identity; using builtins-only"
@@ -1372,6 +1373,7 @@ pub async fn spawn_session_brokers(
             )
             .with_intent_refreshes(intent_refreshes_54),
         );
+        let signatures = vault_clone_54.signatures().clone();
         let secret_provider = Arc::new(
             crate::secrets::VaultSecretProvider::new(vault_clone_54)
                 .with_caller(session_owner_54)
@@ -1426,7 +1428,8 @@ pub async fn spawn_session_brokers(
             .with_decision_callback(egress_cb)
             .with_connection_tokens(connection_source)
             .with_passthrough_hosts(installed_passthrough_hosts())
-            .with_max_egress_bytes(installed_egress_max_bytes());
+            .with_max_egress_bytes(installed_egress_max_bytes())
+            .with_signatures(signatures);
         // TEST ONLY (process-guest builds): `graph.microsoft.com` is answered by the runner's
         // loopback Graph mock. The code does not exist in any other build.
         #[cfg(feature = "process-guest")]

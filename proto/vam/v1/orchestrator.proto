@@ -1382,13 +1382,16 @@ message GetApprovalResponse {
 // The key type of an egress secret: how the service wants its key. No field is secret. Which
 // settings a type takes, and their rules: `vam_spec::secret_auth`.
 message SecretAuth {
-  string type = 1; // bearer | header | basic | client_credentials | google_service_account
+  string type = 1; // bearer | header | basic | client_credentials | google_service_account | aws
   string header_name = 2; // header
   string prefix = 3; // header, optional
   string username = 4; // basic
   string client_id = 5; // client_credentials
   string token_url = 6; // client_credentials
   repeated string scopes = 7; // client_credentials (optional), google_service_account
+  string access_key_id = 10; // aws
+  string region = 11; // aws
+  string service = 12; // aws
 }
 
 message HostSecretMetadata {
