@@ -12,6 +12,7 @@ mod composition;
 pub mod connectors;
 pub mod contacts;
 pub(crate) mod copies_secrets;
+pub mod dashboards;
 pub mod decide;
 pub mod delegate_start;
 pub mod error;
@@ -285,6 +286,7 @@ pub fn router(state: AppState) -> Router {
         .merge(page_actions::routes())
         .merge(page_templates::routes())
         .merge(pins::routes())
+        .merge(dashboards::routes())
         .merge(connectors::routes())
         .merge(marketplaces::routes())
         .merge(process_only_routes())

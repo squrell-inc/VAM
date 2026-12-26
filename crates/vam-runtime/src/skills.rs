@@ -640,7 +640,7 @@ pub fn page_publish_tool_spec() -> ToolSpec {
     ToolSpec {
         name: PAGE_PUBLISH_TOOL_NAME.to_string(),
         description: crate::tool_words::full(PAGE_PUBLISH_TOOL_NAME, &[], &[]),
-        input_schema_json: r#"{"type":"object","properties":{"path":{"type":"string"},"kind":{"type":"string","enum":["card","document","deck","app"]},"title":{"type":"string","minLength":1,"maxLength":120},"size":{"type":"string","enum":["s","m","l"]},"refresh":{"type":"string","maxLength":1000},"show":{"type":"boolean"}},"required":["path","kind","title"]}"#
+        input_schema_json: r#"{"type":"object","properties":{"path":{"type":"string"},"kind":{"type":"string","enum":["card","document","deck","app"]},"title":{"type":"string","minLength":1,"maxLength":120},"size":{"type":"string","enum":["1x1","2x1","2x2","4x2","4x3","s","m","l"]},"refresh":{"type":"string","maxLength":1000},"show":{"type":"boolean"}},"required":["path","kind","title"]}"#
             .to_string(),
         execution_provider: Some(vam_spec::v1::tool_spec::ExecutionProvider::HostExec(
             HostExecSpec {
@@ -1983,7 +1983,7 @@ mod tests {
             "Save the file in one step and publish in the next.",
             "`path` is the HTML file of a document or deck (the images and fonts it names go along), a card's `page.blocks`, or an app's `page.json` (its page, handler and files go along).",
             "`title` is 1 to 120 characters",
-            "`size` (`s`, `m`, `l`) is for cards",
+            "`size` is columns by rows on the dashboard, for a card or an app",
             "`refresh` is a note, up to 1000 characters",
             "`show` (default true)",
             "The same path again adds a new version",
@@ -1992,7 +1992,7 @@ mod tests {
         }
         assert_eq!(
             spec.input_schema_json,
-            r#"{"type":"object","properties":{"path":{"type":"string"},"kind":{"type":"string","enum":["card","document","deck","app"]},"title":{"type":"string","minLength":1,"maxLength":120},"size":{"type":"string","enum":["s","m","l"]},"refresh":{"type":"string","maxLength":1000},"show":{"type":"boolean"}},"required":["path","kind","title"]}"#
+            r#"{"type":"object","properties":{"path":{"type":"string"},"kind":{"type":"string","enum":["card","document","deck","app"]},"title":{"type":"string","minLength":1,"maxLength":120},"size":{"type":"string","enum":["1x1","2x1","2x2","4x2","4x3","s","m","l"]},"refresh":{"type":"string","maxLength":1000},"show":{"type":"boolean"}},"required":["path","kind","title"]}"#
         );
     }
 

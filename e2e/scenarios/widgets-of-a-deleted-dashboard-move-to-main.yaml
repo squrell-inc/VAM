@@ -1,0 +1,105 @@
+# Proves: AH-R407
+id: widgets-of-a-deleted-dashboard-move-to-main
+title: Widgets of a deleted dashboard move to Main
+description: >
+  Two apps are on the dashboard Finance, one of them also in the sidebar, and the Inbox is on main. Deleting Finance moves both to the end of main in their order. No pin is lost and the sidebar does not change.
+tags: [chat, apps]
+needs: process
+given:
+  - org-admin
+  - agent-that-builds-apps
+when:
+  - chat: "e2e-step:write-tracker Write the manifest"
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:draw-tracker Write the page", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish-tracker Publish the app", thread: continue }
+  - expect: { run: succeeded }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, remember: { field: pages.0.pageId, as: pg } }
+  - chat: { text: "e2e-step:write-orders Write the manifest", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:draw-orders Write the page", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish-orders Publish the app", thread: continue }
+  - expect: { run: succeeded }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, remember: { field: pages.0.pageId, as: two } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: /v1/dashboards, status: 201, body: { name: Finance }, fields: { dashboardId: { matches: "^db_" }, name: Finance }, remember: { field: dashboardId, as: fin } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: /v1/pins, status: 201, body: { kind: page, pageId: "{{pg}}", dashboardId: "{{fin}}", sidebar: true }, fields: { kind: page }, remember: { field: pinId, as: a } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: /v1/pins, status: 201, body: { kind: page, pageId: "{{two}}", dashboardId: "{{fin}}" }, fields: { kind: page }, remember: { field: pinId, as: b } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: /v1/pins, status: 201, body: { kind: inbox }, fields: { kind: inbox }, remember: { field: pinId, as: ibx } }
+then:
+  - identity-request: { as: org-admin, credential: key, method: delete, path: "/v1/dashboards/{{fin}}", status: 204 }
+  - identity-request: { as: org-admin, credential: key, path: /v1/pins, status: 200, fields: { pins.0.pinId: "{{ibx}}", pins.1.pinId: "{{a}}", pins.1.dashboardId: main, pins.1.sidebar: true, pins.1.sidebarPosition: 0, pins.2.pinId: "{{b}}", pins.2.dashboardId: main, pins.2.sidebar: false, pins.3: { absent: true } } }
+  # Cleanup: the node and its bootstrap key are shared by every scenario of a run.
+  - identity-request: { as: org-admin, credential: key, method: delete, path: "/v1/pins/{{a}}", status: 204 }
+  - identity-request: { as: org-admin, credential: key, method: delete, path: "/v1/pins/{{b}}", status: 204 }
+  - identity-request: { as: org-admin, credential: key, method: delete, path: "/v1/pins/{{ibx}}", status: 204 }
+  - identity-request: { as: org-admin, credential: key, method: delete, path: "/v1/pages/{{pg}}", status: 204 }
+  - identity-request: { as: org-admin, credential: key, method: delete, path: "/v1/pages/{{two}}", status: 204 }
+guards:
+  - vam:crates/vam-orchestrator/src/pins.rs
+  - vam:crates/vam-orchestrator/src/api/pins.rs
+  - vam:crates/vam-orchestrator/src/dashboards.rs
+  - vam:crates/vam-orchestrator/src/api/dashboards.rs
+mock:
+  - when: { step: write-tracker, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/tracker/page.json
+          content: |
+            {
+              "v": 1,
+              "format": "blocks/1",
+              "page": "page.blocks",
+              "handler": { "command": ["python3", "handler.py"], "timeoutSecs": 10 },
+              "actions": {
+                "add": {"description": "Adds a row", "askFirst": false, "input": {"item": {"type": "string", "required": true}}}
+              },
+              "snapshot": "snapshot.json",
+              "schema": { "type": "object", "properties": {"items": {"type": "array", "items": {"type": "object", "properties": {"a": {"type": "string"}}}}} }
+            }
+  - when: { step: draw-tracker, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/tracker/page.blocks
+          content: |
+            root = Page("Tracker", [Form("add", [Input("item", "Item", required: true)]), Table(data.items, [Col("A", item.a)])])
+  - when: { step: publish-tracker, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/tracker/page.json, kind: app, title: Tracker } } }
+  - when: { step: write-orders, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/orders/page.json
+          content: |
+            {
+              "v": 1,
+              "format": "blocks/1",
+              "page": "page.blocks",
+              "handler": { "command": ["python3", "handler.py"], "timeoutSecs": 10 },
+              "actions": {
+                "add": {"description": "Adds a row", "askFirst": false, "input": {"item": {"type": "string", "required": true}}}
+              },
+              "snapshot": "snapshot.json",
+              "schema": { "type": "object", "properties": {"items": {"type": "array", "items": {"type": "object", "properties": {"a": {"type": "string"}}}}} }
+            }
+  - when: { step: draw-orders, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/orders/page.blocks
+          content: |
+            root = Page("Orders", [Form("add", [Input("item", "Item", required: true)]), Table(data.items, [Col("A", item.a)])])
+  - when: { step: publish-orders, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/orders/page.json, kind: app, title: Orders } } }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+status: active

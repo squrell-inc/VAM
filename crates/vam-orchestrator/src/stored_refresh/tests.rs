@@ -4,13 +4,14 @@ use crate::pin_stored_calls::{HostCall, NewStoredCall};
 use crate::pins::NewPin;
 use crate::users::LOCAL_USER_ID;
 use vam_spec::v1::PermissionDecision;
+use vam_spec::widget_size::WidgetSize;
 
 fn pin(store: &SqliteWorkflowStore) -> PinRow {
     store
         .insert_pin(&NewPin {
             user_id: LOCAL_USER_ID,
             kind: "tool_card",
-            size: "m",
+            size: WidgetSize::MEDIUM,
             run_id: Some("run-1"),
             call_id: Some("call-1"),
             tool: Some("linear__list_issues"),
@@ -505,7 +506,7 @@ fn the_hourly_cap_counts_every_stored_call_of_the_person() {
         .insert_pin(&NewPin {
             user_id: LOCAL_USER_ID,
             kind: "tool_card",
-            size: "m",
+            size: WidgetSize::MEDIUM,
             run_id: Some("run-2"),
             call_id: Some("call-2"),
             tool: Some("linear__list_issues"),
