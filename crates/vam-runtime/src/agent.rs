@@ -20,13 +20,14 @@ pub async fn run_react_agent_loop(
     run_react_agent_loop_with_trace(lease, prompt, inputs, None).await
 }
 
-/// The lease of the run's prompt task while its loop runs in this guest. An app call that joins
-/// the run's session reads it (see [`active_run_lease`]) to send its data checkpoint under the
-/// run's own lease (DF-R30).
+/// The lease of the run's prompt task, from the start of its loop until the task is over. A task
+/// that waits (an approval, an answer) is not over: its machine still belongs to the run. An app
+/// call that joins the run's session reads it (see [`active_run_lease`]) to send its data
+/// checkpoint under the run's own lease (DF-R30, DS-R220).
 static ACTIVE_RUN_LEASE: std::sync::Mutex<Option<ExecutionLease>> = std::sync::Mutex::new(None);
 
-/// The lease of the prompt task running now, `None` when no run's loop is active (an app
-/// session: nothing but app calls runs).
+/// The lease of the prompt task that runs or waits in this machine, `None` when there is none (an
+/// app session: nothing but app calls runs).
 pub fn active_run_lease() -> Option<ExecutionLease> {
     ACTIVE_RUN_LEASE
         .lock()
@@ -34,19 +35,31 @@ pub fn active_run_lease() -> Option<ExecutionLease> {
         .clone()
 }
 
-/// Holds [`ACTIVE_RUN_LEASE`] for the length of the loop, however it ends.
-struct ActiveLeaseGuard;
+/// Holds [`ACTIVE_RUN_LEASE`] for the length of the loop. However the loop ends, the lease goes
+/// with it, unless the task only waits ([`ActiveLeaseGuard::keep_if_waiting`]).
+struct ActiveLeaseGuard {
+    waiting: bool,
+}
 
 impl ActiveLeaseGuard {
     fn set(lease: &ExecutionLease) -> Self {
         *ACTIVE_RUN_LEASE.lock().unwrap_or_else(|p| p.into_inner()) = Some(lease.clone());
-        Self
+        Self { waiting: false }
+    }
+
+    /// Leaves the lease in place for a suspended task. The next task of this machine replaces it.
+    fn keep_if_waiting(mut self, outcome: &Result<TaskOutcome, String>) {
+        self.waiting = outcome
+            .as_ref()
+            .is_ok_and(|o| o.state == TaskOutcomeState::Suspended as i32);
     }
 }
 
 impl Drop for ActiveLeaseGuard {
     fn drop(&mut self) {
-        *ACTIVE_RUN_LEASE.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        if !self.waiting {
+            *ACTIVE_RUN_LEASE.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        }
     }
 }
 
@@ -56,12 +69,13 @@ pub async fn run_react_agent_loop_with_trace(
     inputs: Option<&Struct>,
     trace_context: Option<&vam_spec::v1::TraceContext>,
 ) -> Result<TaskOutcome, String> {
-    let _active = ActiveLeaseGuard::set(lease);
+    let active = ActiveLeaseGuard::set(lease);
     let mut inbox = crate::inbox::InboxCursor::default();
     let outcome = run_react_loop(lease, prompt, inputs, trace_context, &mut inbox).await;
     // Every way out of the loop passes here: a steer applied to the conversation is
     // acknowledged, so the host never holds it as pending after the task has ended.
     inbox.finish(lease).await;
+    active.keep_if_waiting(&outcome);
     outcome
 }
 
@@ -7113,6 +7127,12 @@ mod tests {
             "{:?}",
             suspended.error
         );
+        // DS-R220: the machine still belongs to the run, so an app call that joins it now saves
+        // under the run's own lease.
+        assert_eq!(
+            crate::app_handler::checkpoint_lease(),
+            checkpoint_test_lease()
+        );
 
         // The 1.1 MiB user turn is the host's to know (it saw the request); the
         // guest sends only the tail and the loop state.
@@ -7205,6 +7225,11 @@ mod tests {
             TaskOutcomeState::Succeeded as i32,
             "{:?}",
             resumed.error
+        );
+        // The task is over, and its lease with it: the app session's lease is the one used.
+        assert_eq!(
+            crate::app_handler::checkpoint_lease(),
+            crate::app_handler::app_session_lease()
         );
         let seen = host.lock().expect("host").methods_seen.clone();
         assert!(

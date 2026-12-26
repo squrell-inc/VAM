@@ -917,6 +917,47 @@ count. Duplicates are counted here, never by the journal under test.
   one folder per suspended run; a node parks one run at a time in a scenario), while the run is
   parked, so its next decision finds the snapshot gone. No folder is `product` (the run was not
   suspended); a node without a state folder of its own is `env`.
+- `damage-app-data: {}` flips the first 4 KiB of the newest history file under the node's
+  `<state>/drive9/data-sets`, the data of the app pressed last, as a failing disk would. No file is
+  `product` (the app's data was never saved there).
+- `clean-up-after: { days: N }` stops vamd, adds N days to the time it counted (table
+  `cleanup_clock`), starts it and waits (up to 90s) until the clean-up of old app data has finished
+  a pass. No finished pass is `product`.
+- `node-files-lack: { text }` fails as `product` if VAM's database or any file below the node's
+  drive9 and snapshot folders holds the text. Records of runs (`<state>/spool`) don't count. With
+  `present: true` one file must hold it: use that before a delete, to show that the search works.
+- `mock-object-storage` (kind `mock-provider`, `provider: object-storage`) is a pretend S3 storage at
+  `https://storage.example`, empty at the start of each scenario. It checks signatures and conditions.
+  Set `nodeEnv: { VAMD_PROCESS_COPIES_EVERY_SECS: "1" }` so that a round starts every second.
+- `copies-key: { as }` makes a recovery key, stores its check code and remembers the public key as
+  `{{<as>}}`. The key itself stays in the runner.
+- `copies-settings: { key, off, startOver, storage, status, fields }` is a `PUT /v1/node/copies` as the
+  operator, based on the settings of now. The first one stores the storage's password as
+  `copies/storage-password` (alias `copies-password` for `secret-absent`). `storage` replaces single
+  fields. Default status 200, and copies on unless `off: true`.
+- `copies-storage:` takes one of `answers: well|nothing|access-denied|no-safe-replace|no-note`
+  (`no-note` stores no take-over note, so the old machine of a restore goes on),
+  `damage: <page id>` (cuts the newest piece of that app's data in half),
+  `another-machine: <page id>` (replaces that app's list as a second machine with the same key would),
+  `another-machines-people: true` (does so with the newest set's list of people and apps) and
+  `taken-over: true` (writes the signed note that a restore elsewhere leaves).
+- `expect: { copies: { key, sets, app, absent, has, owner, lacks, another-machines-list-stays, node } }`
+  opens the storage with the remembered key alone, and `node` compares fields of
+  `GET /v1/node/copies`. It is read again for up to 60s, until everything holds.
+- `empty-machine: { admin }` prepares a second machine beside the node: the same environment, an empty data
+  folder, not started. With `admin: true` vamd was started there once to make its first admin, `setup`.
+  The end of the scenario stops and removes it.
+- `restore: { key, on, stopped, check, answers, exit, contains, absent }` runs `vamd --restore` in a terminal and
+  types the storage's password, the remembered key and `answers` (default: `yes` to each question). `on` is
+  `empty` (default) or `first`, the node itself; `stopped` stops its vamd meanwhile. It is `product` when
+  the exit code differs (default 0), when a secret is shown, or when a rehearsal or a restore on the node changes a
+  file there or on the storage (only below `drive9` while vamd runs, and never SQLite's `-shm`).
+- `use-machine: { which: empty|first }` sends the later steps to that machine, and starts it if needed.
+- `expect: { same-data: [<page id>] }`: both machines have the same versions of those apps' data, with the same
+  numbers, checksums and files.
+- `space-of-app: { space, app, ref }` stops vamd, makes the personal Space the shared App's Space of
+  that ref, and starts vamd. A shared App's own runs can't publish a page, but Spaces from before
+  App switches existed hold published apps; this makes one. A Space that isn't there is `env`.
 - `wait-suspended: {}` waits (up to 90s: the keep-warm sweep runs once a minute) until a folder
   under the node's drive9 `suspend/` is sealed (its three `.enc` files there, no plaintext file
   left), so the parked run was suspended. None is `product`.

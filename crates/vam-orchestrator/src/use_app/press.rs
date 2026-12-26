@@ -18,7 +18,8 @@ use super::{
 };
 use crate::api::rate_limit::PerUserLimiter;
 use crate::app_call::{
-    self, busy_reply, check_rate, forward, refuse, run_is_ending, CallContext, Target,
+    self, busy_reply, check_rate, data_in_the_session, forward, refuse, run_is_ending, CallContext,
+    Target,
 };
 use crate::app_queue::queues;
 use crate::page_calls::{status, Begun, CallRow, Finish, NewCall, Reply};
@@ -245,6 +246,13 @@ async fn go(
             refuse(store, call_id, app_call::storage_unavailable());
             return;
         }
+    }
+    let session = &target.session_id;
+    if let Err(reply) =
+        data_in_the_session(store, &super::layout(), &page, &press.app.manifest, session)
+    {
+        refuse(store, call_id, reply);
+        return;
     }
     let ctx = CallContext {
         call_id: call_id.to_string(),

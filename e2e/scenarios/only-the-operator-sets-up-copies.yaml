@@ -1,0 +1,34 @@
+id: only-the-operator-sets-up-copies
+title: Only the operator sets up copies
+description: >
+  An org admin sees how the copies are doing, without the place and the key, and can't change them. A
+  member and an app's key see nothing. The operator's settings need a recovery key and a plain https address, and a
+  recovery key itself is never taken.
+tags: [members]
+needs: process
+nodeEnv:
+  VAMD_PROCESS_COPIES_EVERY_SECS: "1"
+given:
+  - org-admin
+  - org-administrator
+  - org-member
+  - mock-object-storage
+  - shared-app
+when:
+  - copies-key: { as: first }
+  - copies-settings: { key: first, fields: { enabled: true, state: working, key.recipient: "{{first}}" } }
+  - identity-request: { as: org-administrator, credential: key, method: get, path: "/v1/node/copies", status: 200, fields: { enabled: true, state: working, storage: { absent: true }, key: { absent: true }, olderCopies: { absent: true } }, lacks: "storage.example" }
+  - identity-request: { as: org-administrator, credential: key, method: put, path: "/v1/node/copies", status: 403, body: { enabled: false, basedOn: null } }
+  - identity-request: { as: org-member, credential: key, method: get, path: "/v1/node/copies", status: 403 }
+  - identity-request: { as: org-member, credential: key, method: put, path: "/v1/node/copies", status: 403, body: { enabled: false, basedOn: null } }
+  - identity-request: { as: shared-app, credential: app-key, method: get, path: "/v1/node/copies", status: 403 }
+  - identity-request: { as: shared-app, credential: app-key, method: put, path: "/v1/node/copies", status: 403, body: { enabled: false, basedOn: null } }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/node/copies", status: 409, body: { enabled: true, basedOn: "2020-01-01T00:00:00Z", storage: { endpoint: "https://storage.example", region: auto, bucket: acme-vam, folder: vam, accessKeyId: AK123, secretKeyRef: copies/storage-password }, key: { recipient: "{{first}}" } }, fields: { errorCode: copies_settings_changed } }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/node/copies", status: 400, body: { enabled: false, basedOn: null, key: { recipient: AGE-SECRET-KEY-1ABCDEF } }, lacks: "1ABCDEF" }
+  - copies-settings: { storage: { endpoint: "http://storage.example" }, status: 400, fields: { errorCode: input_invalid, field: storage.endpoint } }
+then:
+  - expect: { copies: { node: { enabled: true, state: working, storage.endpoint: "https://storage.example", key.recipient: "{{first}}" } } }
+guards:
+  - vam:crates/vam-orchestrator/src/api/node_copies.rs
+  - vam:crates/vam-orchestrator/src/node_copies.rs
+status: active

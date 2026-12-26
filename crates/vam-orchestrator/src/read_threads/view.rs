@@ -496,7 +496,7 @@ impl<F: FnMut(&str) -> RunFacts> Reader<F> {
                 continue;
             };
             // A record saved again by the host names where it came from (run names).
-            let named_copy = !body["origin"].is_null() || !body["msg"]["origin"].is_null();
+            let named_copy = record.origin.is_some();
             match record.kind.as_str() {
                 kind::TASK_START if body["resumed"] != true => {
                     // A new run's own messages are not turns saved again.

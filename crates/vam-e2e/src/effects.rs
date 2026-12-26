@@ -21,6 +21,11 @@ pub struct KillGuest {}
 #[serde(deny_unknown_fields)]
 pub struct RemoveSnapshot {}
 
+/// `damage-app-data: {}`
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DamageAppData {}
+
 /// `suspend-dir-empty: {}`
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -54,6 +59,21 @@ fn pool_names_a_vm(state_file: &Path) -> bool {
         .ok()
         .and_then(|raw| serde_json::from_slice::<Vec<serde_json::Value>>(&raw).ok())
         .is_some_and(|rows| !rows.is_empty())
+}
+
+/// The history file (`<app>.db`) written last.
+fn newest_history(dir: &Path) -> Option<PathBuf> {
+    let files = std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path());
+    files
+        .filter(|path| path.extension().is_some_and(|x| x == "db"))
+        .max_by_key(|path| path.metadata().and_then(|m| m.modified()).ok())
+}
+
+/// Flips every bit of a file's first 4 KiB.
+fn flip_first_block(path: &Path) -> std::io::Result<()> {
+    let mut bytes = std::fs::read(path)?;
+    bytes.iter_mut().take(4096).for_each(|b| *b = !*b);
+    std::fs::write(path, bytes)
 }
 
 /// A snapshot folder whose sealed files are all there and whose plaintext files are all gone.
@@ -249,6 +269,24 @@ impl Engine {
             })?;
         }
         Ok(())
+    }
+
+    /// Damages the data of the app that was pressed last, as a failing disk would.
+    pub(super) fn damage_app_data(&mut self, _d: &DamageAppData) -> Result<(), Fail> {
+        let want = "the newest file under the node's `data-sets/` is damaged";
+        let fail = |found: String| Fail::new(Class::Env, want, found);
+        let state = self.vamd.state_dir();
+        let dir = state
+            .map(|s| s.join("drive9").join("data-sets"))
+            .ok_or_else(|| fail("this node has no state folder of its own".into()))?;
+        let history = newest_history(&dir).ok_or_else(|| {
+            product(
+                "the app's history file under the node's `data-sets/`",
+                "none (the app's data was never saved there)",
+            )
+        })?;
+        flip_first_block(&history)
+            .map_err(|e| fail(format!("could not write {}: {e}", history.display())))
     }
 
     /// Waits (up to 90 s, the keep-warm sweep runs once a minute) until a snapshot folder under
@@ -498,6 +536,30 @@ mod tests {
         assert_eq!(vmm_pids(&dir, "sess-b"), vec![102]);
         assert_eq!(vmm_pids(&dir, "other"), vec![101, 102]);
         assert!(vmm_pids(&dir.join("none"), "x").is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn damage_goes_to_the_history_written_last() {
+        let step: crate::scenario::Step = serde_yaml::from_str("damage-app-data: {}").unwrap();
+        assert!(matches!(step, crate::scenario::Step::DamageAppData(_)));
+        let dir = std::env::temp_dir().join(format!("effects-data-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("work")).unwrap();
+        assert_eq!(newest_history(&dir), None);
+        let long_ago = std::time::SystemTime::now() - Duration::from_secs(60);
+        for name in ["old.db", "new.db", "new.db.lock"] {
+            std::fs::write(dir.join(name), vec![1; 5000]).unwrap();
+        }
+        let old = std::fs::File::options()
+            .write(true)
+            .open(dir.join("old.db"))
+            .unwrap();
+        old.set_modified(long_ago).unwrap();
+        let newest = newest_history(&dir).unwrap();
+        assert_eq!(newest, dir.join("new.db"));
+        flip_first_block(&newest).unwrap();
+        let bytes = std::fs::read(&newest).unwrap();
+        assert_eq!((bytes[0], bytes[4095], bytes[4096]), (254, 254, 1));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

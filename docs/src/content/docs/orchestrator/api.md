@@ -3,6 +3,7 @@ title: Host API
 description: The HTTP API of vamd, its auth, rate limits, paging, errors and the OpenAPI file.
 status: shipped
 proves:
+  - deleting-a-workspace-with-app-data-needs-a-choice
   - email-username-signs-in-in-any-letter-case
   - new-user-gets-a-generated-id-it-cannot-choose
   - username-differing-only-in-letter-case-is-refused
@@ -23,6 +24,9 @@ proves:
   - an-eleventh-fix-in-a-minute-is-told-to-wait
   - a-chat-model-that-hears-gives-both-texts
   - member-asks-an-org-admin-from-the-fix-card
+  - an-owner-lists-the-versions-of-an-apps-data
+  - an-owner-looks-at-older-app-data-and-nothing-changes
+  - an-owner-goes-back-to-older-app-data
   - missing-secret-refusal-names-the-secret-to-set
   - node-reports-the-isolation-it-runs
   - node-status-shows-the-node-and-cli-versions
@@ -400,7 +404,7 @@ an agent. The routes below take `sessions:write` unless they say otherwise.
   an admin's connector client) stay visible as for every run. Values are write-only: no route
   returns one. A personal App keeps using its owner's secrets (400 on these routes). Moving the
   App to another owner leaves its secrets in place. Once an App is `prod`, only an org admin can write or delete its secrets (403 for the owner), as for its limit.
-- `PUT /v1/apps/{id}/retention {mode, idleTtlSeconds?}` and `GET` set and read how long a shared App's idle Spaces live: `keep`, or `idle_ttl` of 0 to 30 days (the default for a shared App is 30 days; a personal App keeps). The owner may change it while the App is staging, an org admin always. A Space read of an App now carries `keep`, `expiresAt` (the earliest time the reaper may delete it, null for `keep` or a kept Space) and `reapBlocked` (a run is live or parked on it). `PUT /v1/apps/{id}/spaces/{space} {keep}` (App key with `spaces:create`) keeps a Space; `DELETE` on the same path (App key with `spaces:create`, or the owner) erases the Space and its workspace at once, 409 while a run is live on it. The node reaps every minute: a Space of a live shared App goes once idle past the App's TTL (not kept, no live, queued or parked run, workspace not locked), and every Space of a deactivated App goes 30 days after deactivation, kept or not; each deletion writes a `space.reaped` audit event with ids only. `POST /v1/admin/reap` (org admin) runs one pass at once and answers `{reaped, spaceIds}`. Erasing a Space removes its threads, its create key, its workspace, the queued messages and notifications of its runs, and the prompts and results of those runs; the run rows stay with their state and metering so usage still adds up (the usage read marks such a Space `erased`). Erase answers 409 while a run is live on the Space or its workspace is still locked, and only works on a shared App's Spaces.
+- `PUT /v1/apps/{id}/retention {mode, idleTtlSeconds?}` and `GET` set and read how long a shared App's idle Spaces live: `keep`, or `idle_ttl` of 0 to 30 days (the default for a shared App is 30 days; a personal App keeps). The owner may change it while the App is staging, an org admin always. A Space read of an App now carries `keep`, `expiresAt` (the earliest time the reaper may delete it, null for `keep` or a kept Space) and `reapBlocked` (a run is live or parked on it). `PUT /v1/apps/{id}/spaces/{space} {keep}` (App key with `spaces:create`) keeps a Space; `DELETE` on the same path (App key with `spaces:create`, or the owner) erases the Space and its workspace at once, 409 while a run is live on it. A Space that has an app with data needs `?appData=keep` or `?appData=delete` (409 `app_data_choice_needed` without it): `keep` empties it, so that only its apps with data stay ([What "deleted" means](/storage/deleting-app-data/)). The node reaps every minute: a Space of a live shared App goes once idle past the App's TTL (not kept, no live, queued or parked run, workspace not locked), and every Space of a deactivated App goes 30 days after deactivation, kept or not; each deletion writes a `space.reaped` audit event with ids only. A Space that has an app with data is emptied instead, once until it is used again, with a `space.emptied` event. `POST /v1/admin/reap` (org admin) runs one pass at once and answers `{reaped, spaceIds, emptied, emptiedSpaceIds}`. Erasing a Space removes its threads, its create key, its workspace, the queued messages and notifications of its runs, and the prompts and results of those runs; the run rows stay with their state and metering so usage still adds up (the usage read marks such a Space `erased`). Erase answers 409 while a run is live on the Space or its workspace is still locked, and only works on a shared App's Spaces.
 - `PUT /v1/apps/{id}/quota {maxConcurrentRuns?, spaceCreatesPerMinute?}` and `GET` set and read an App's caps (each 1 to 100000; defaults 10 and 30; owner while staging, org admin always). A new run of a shared App while it already has that many running or pending runs (a run parked on an approval does not count), or a new Space create over the per-minute cap, answers 429 `ResourceExhausted` whose message starts `app_run_quota:` or `app_space_rate:` and names the limit and a retry delay. A replay of a known ref and a steer never count. A queued message that hits the run cap stays queued and starts when a slot frees. The run cap is a soft limit: parallel starts can pass it by a few, and runs resumed from an approval are not re-counted. `GET /v1/apps/{id}/usage?spaceId=&since=&until=` (App key with `spaces:read`, or the owner) lists per Space `runs`, `promptTokens`, `completionTokens` and `spendMicro` from the run metering, zero for a quiet Space. VAM enforces no per-Space cap; the integrator caps its own customers from this read.
 
 ### App keys
@@ -460,6 +464,19 @@ An App key lets an App's backend read its own App. It is an `http` key bound to 
 `PUT /v1/me/primary-agent` (any signed-in user) sets or clears the caller's assistant and its Space; an empty `agentUrn` clears. The answer is the resolved `primaryAgent`, omitted when none applies. A Space bound to another agent is 409 `space_agent_mismatch:`.
 
 `GET` and `PUT /v1/node/primary-agent` (`brokers:admin`) read and set the node default: `{agentUrn, label}`, or `agentUrn: null` when none. An agent with no released version is 422 `not_released:`. Both PUTs need an `Idempotency-Key` (presence only). The CLI is `vam pa` and `vam node pa`.
+
+## App data
+
+A page app with a data folder keeps numbered versions of its data ([Data checkpoints](/storage/turn-commits/#1b-data-checkpoints)). All routes have the scope `runs:write` and refuse an App key.
+
+| Route | Who | What |
+|---|---|---|
+| `GET /v1/pages/{id}/data` | The owner | The state (`safe`, `not_saved`, `unreadable`), sizes and versions, newest first, with who made each and the button. |
+| `GET /v1/pages/{id}?dataVersion=n` | The owner | The page drawn with version `n`. Nothing changes and no machine starts. |
+| `POST /v1/pages/{id}/data/restore` | The owner | Body `{"version": n}`. Adds the files of `n` as the newest version. |
+| `DELETE /v1/pages/{id}/data` | The owner, or `users:admin` | Every version, the picture and stored answers go. The app stays and starts empty. |
+
+Anyone else reads a missing page (404 `page_not_found`), an admin too on the first three. A version that isn't kept is 404 `data_version_gone`. While an agent works in the workspace, or its run is paused, a restore and both deletes answer 409 `app_in_use` with `runId`; 409 `app_busy` is worth a retry after 10 seconds. `DELETE /v1/pages/{id}` deletes an app's data with the app and answers the same refusals. A press sent again after its stored answer was cleared this way is 409 `idempotency_conflict` and never runs twice.
 
 ## Theme and brand fonts
 

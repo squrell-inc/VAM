@@ -92,6 +92,15 @@ pub enum NodeCmd {
         #[command(subcommand)]
         command: Option<NotifyCmd>,
     },
+    /// On an empty machine: bring all apps, their data and the people back from the copies on the
+    /// storage. It asks for the storage password and the recovery key on this terminal.
+    Restore(super::node_restore::RestoreArgs),
+    /// Locked copies of app data on a storage elsewhere (operator): how they are doing, where they
+    /// go, and the recovery key that opens them.
+    Copies {
+        #[command(subcommand)]
+        command: Option<super::node_copies::CopiesCmd>,
+    },
     /// The model records (changes need an organization admin or the operator): list them, or add, set, enable, disable and remove one.
     Models {
         #[command(subcommand)]
@@ -221,6 +230,10 @@ pub enum NotifyCmd {
 }
 
 pub async fn run(host: Option<String>, token: Option<String>, cmd: NodeCmd) -> Result<()> {
+    // `restore` runs on a machine whose VAM is lost or stopped: no host, no key, no config.
+    if let NodeCmd::Restore(args) = cmd {
+        return super::node_restore::run(args);
+    }
     // `check` prints its local rows even with no key or no vamd (HH-R51, HH-R56).
     if let NodeCmd::Check { root } = cmd {
         return super::node_check::run_check(root, host, token).await;
@@ -294,8 +307,8 @@ pub async fn run(host: Option<String>, token: Option<String>, cmd: NodeCmd) -> R
             let body = c.get("/v1/node").await?;
             println!("{}", keys_document(&body)?);
         }
-        NodeCmd::Init { .. } | NodeCmd::Check { .. } => {
-            anyhow::bail!("node init and node check are handled before the config is resolved")
+        NodeCmd::Init { .. } | NodeCmd::Check { .. } | NodeCmd::Restore(_) => {
+            anyhow::bail!("this command is handled before the config is resolved")
         }
         NodeCmd::Pa { command } => super::pa::run_node(&c, command).await?,
         NodeCmd::Usage { by, from, to } => {
@@ -339,6 +352,10 @@ pub async fn run(host: Option<String>, token: Option<String>, cmd: NodeCmd) -> R
                 return Ok(());
             }
             client::print_json(&body);
+        }
+        NodeCmd::Copies { command } => {
+            let command = command.unwrap_or(super::node_copies::CopiesCmd::Show);
+            super::node_copies::run(&c, &cfg.host, command).await?
         }
         NodeCmd::Models { command } => run_models(&c, command.unwrap_or(ModelsCmd::List)).await?,
         NodeCmd::Notify { command } => match command.unwrap_or(NotifyCmd::Show) {

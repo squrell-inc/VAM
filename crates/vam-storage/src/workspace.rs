@@ -1,5 +1,5 @@
 use crate::cache::CacheManager;
-use crate::cas::{sha256_hex, ChunkStore};
+use crate::cas::ChunkStore;
 use crate::config::{Drive9Config, Drive9Layout, StorageProfile};
 use crate::disk::{Drive9ImageIo, E2fsImageIo};
 use crate::error::{io_at, Drive9Error};
@@ -7,13 +7,18 @@ use crate::image_read::{
     ImageEntryKind, ImageLimits, ImageVisitor, ScanVisitor, TreeWriter, WalkReport,
 };
 use crate::instruction_template::{seed_plan_md_stub, seed_system_instruction_template};
-use crate::manifest::{DataCheckpointError, DataLimits, ManifestManager, MerkleManifest};
+use crate::manifest::{
+    at_or_under_any, under_any, DataCheckpointError, DataLimits, ManifestManager, MerkleManifest,
+};
 use crate::path::validate_manifest_path;
 use crate::vam_dir::VAM_DIR;
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
+
+mod app_data;
+pub use app_data::{DataFolders, DataFrom, DataIn};
 
 /// How a session's Drive9 tree reaches the guest.
 ///
@@ -84,6 +89,12 @@ pub(crate) fn is_derived_tree_dir(
 /// Undoes [`make_read_only`] so the tree can be rewritten or removed.
 fn make_writable(root: &Path) {
     make_writable_in(root, false);
+}
+
+/// Removes a folder of `sessions/` or `kept/`, whose sealed parts are read-only.
+pub fn remove_session_files(dir: &Path) -> std::io::Result<()> {
+    make_writable(dir);
+    fs::remove_dir_all(dir)
 }
 
 /// `shared`: inside a derived package tree, whose files are hard links into the node's package
@@ -334,6 +345,7 @@ pub struct WorkspaceManager {
     /// session tree is reclaimed, never at the same time.
     session_locks:
         std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<std::sync::Mutex<()>>>>,
+    data_folders: std::sync::OnceLock<DataFolders>,
 }
 
 fn record_step(
@@ -403,6 +415,11 @@ fn copy_skill_dir_in(src: &Path, dst: &Path, link: bool) -> std::io::Result<()> 
 
 fn workspace_lock_path(layout: &Drive9Layout, workspace_id: &str) -> PathBuf {
     layout.workspace_dir(workspace_id).join("write.lock")
+}
+
+/// Held while the write lock is looked at and changed, so that both are one step.
+fn workspace_lock_gate(layout: &Drive9Layout, workspace_id: &str) -> Result<fs::File, Drive9Error> {
+    crate::manifest::lock_file(&layout.workspace_dir(workspace_id).join("write.lock.gate"))
 }
 
 /// SHA-256 digest of a skills tree (relative path + file bytes), sorted by path.
@@ -499,8 +516,7 @@ pub fn open_workspace_manager_with(
     let layout = config.layout();
     let chunk_store = ChunkStore::new(layout.clone());
     let manifest_manager = ManifestManager::new(layout.clone(), chunk_store.clone());
-    let cache_manager =
-        CacheManager::new(layout.clone(), chunk_store.clone(), 10 * 1024 * 1024 * 1024)?;
+    let cache_manager = CacheManager::new(layout.clone(), chunk_store.clone())?;
     let image_io: Box<dyn Drive9ImageIo> = match backend {
         Drive9Backend::Ext4Image => Box::new(E2fsImageIo::new()),
         Drive9Backend::Directory => Box::new(NoImageIo),
@@ -532,6 +548,28 @@ pub fn read_workspace_lock_holder(
     Ok(Some(holder.to_string()))
 }
 
+/// Takes the workspace's write lock for `session_id`. Fails while another holder has it.
+pub fn acquire_workspace_lock(
+    layout: &Drive9Layout,
+    workspace_id: &str,
+    session_id: &str,
+) -> Result<(), Drive9Error> {
+    let lock_path = workspace_lock_path(layout, workspace_id);
+    let _gate = workspace_lock_gate(layout, workspace_id)?;
+
+    if let Some(active_session) = read_workspace_lock_holder(layout, workspace_id)? {
+        if active_session != session_id {
+            return Err(Drive9Error::Layout(format!(
+                "Workspace '{}' is already locked by session '{}'",
+                workspace_id, active_session
+            )));
+        }
+    }
+
+    fs::write(&lock_path, session_id)?;
+    Ok(())
+}
+
 /// Releases the workspace write lease.
 ///
 /// When `session_id` is `Some`, the lock is removed only if that session holds it.
@@ -542,6 +580,10 @@ pub fn release_workspace_lock(
     session_id: Option<&str>,
 ) -> Result<(), Drive9Error> {
     let lock_path = workspace_lock_path(layout, workspace_id);
+    if !lock_path.exists() {
+        return Ok(());
+    }
+    let _gate = workspace_lock_gate(layout, workspace_id)?;
     if !lock_path.exists() {
         return Ok(());
     }
@@ -571,6 +613,7 @@ impl WorkspaceManager {
             cache_manager,
             image_io,
             session_locks: std::sync::Mutex::new(std::collections::HashMap::new()),
+            data_folders: std::sync::OnceLock::new(),
         }
     }
 
@@ -599,24 +642,10 @@ impl WorkspaceManager {
         self.backend
     }
 
-    /// Acquires a single-writer lease lock on the workspace.
+    /// Acquires a single-writer lease lock on the workspace. Of two callers with different
+    /// names only one gets it (DS-R260).
     pub fn acquire_lock(&self, workspace_id: &str, session_id: &str) -> Result<(), Drive9Error> {
-        let lock_path = workspace_lock_path(&self.layout, workspace_id);
-        if let Some(parent) = lock_path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-
-        if let Some(active_session) = read_workspace_lock_holder(&self.layout, workspace_id)? {
-            if active_session != session_id {
-                return Err(Drive9Error::Layout(format!(
-                    "Workspace '{}' is already locked by session '{}'",
-                    workspace_id, active_session
-                )));
-            }
-        }
-
-        fs::write(&lock_path, session_id)?;
-        Ok(())
+        acquire_workspace_lock(&self.layout, workspace_id, session_id)
     }
 
     /// Releases a single-writer lease lock.
@@ -744,17 +773,9 @@ impl WorkspaceManager {
 
                 // Gather and check file content hash
                 // We'll construct the file under a cached path based on manifest's chunk sequence hash
-                let cache_file_key = sha256_hex(file.chunks.join(",").as_bytes());
-                let cached_file_path = cache_files_dir.join(&cache_file_key);
+                let cached_file_path = cache_files_dir.join(crate::gc::cached_file_name(file));
 
-                if !cached_file_path.exists() {
-                    let reg = vam_telemetry::VamMetricsRegistry::global();
-                    let _ = reg.record_counter(
-                        vam_telemetry::METRIC_DRIVE9_CACHE_MISSES_TOTAL,
-                        1,
-                        &[("subsystem", "drive9"), ("result", "miss")],
-                    );
-                    // Assemble from chunks
+                let assemble = || -> Result<(), Drive9Error> {
                     let mut file_data = Vec::new();
                     for chunk_hash in &file.chunks {
                         let chunk_bytes = self.chunk_store.get_chunk(chunk_hash)?;
@@ -764,7 +785,16 @@ impl WorkspaceManager {
                         fs::write(&cached_file_path, &file_data),
                         "materialize.write_cache_file",
                         &cached_file_path,
-                    )?;
+                    )
+                };
+                if !cached_file_path.exists() {
+                    let reg = vam_telemetry::VamMetricsRegistry::global();
+                    let _ = reg.record_counter(
+                        vam_telemetry::METRIC_DRIVE9_CACHE_MISSES_TOTAL,
+                        1,
+                        &[("subsystem", "drive9"), ("result", "miss")],
+                    );
+                    assemble()?;
                 } else {
                     let reg = vam_telemetry::VamMetricsRegistry::global();
                     let _ = reg.record_counter(
@@ -782,11 +812,16 @@ impl WorkspaceManager {
                 // truncates the inode), so a hardlink would let one session rewrite the
                 // shared cache file and every later session that materializes the same
                 // content: reflink or copy there, never a hardlink.
-                let cloned = if self.backend == Drive9Backend::Directory {
-                    self.cache_manager
-                        .clone_image(&cached_file_path, &file_path)
-                } else {
-                    self.cache_manager.clone_file(&cached_file_path, &file_path)
+                let clone = || match self.backend {
+                    Drive9Backend::Directory => self
+                        .cache_manager
+                        .clone_image(&cached_file_path, &file_path),
+                    _ => self.cache_manager.clone_file(&cached_file_path, &file_path),
+                };
+                let cloned = match clone() {
+                    // The daily clean-up took the file after the look above (DS-R425).
+                    Err(_) if !cached_file_path.exists() => assemble().and_then(|()| clone()),
+                    cloned => cloned,
                 };
                 cloned.map_err(|e| e.at("materialize.clone_cache_file", &file_path))?;
 
@@ -1093,6 +1128,7 @@ impl WorkspaceManager {
         crate::disk::restore_held_vam(&materialized_dir);
         // 1. Read parent manifest hash from HEAD
         let parent_hash = self.manifest_manager.read_head(workspace_id)?;
+        let data = self.data_folders(workspace_id)?;
 
         // 2. Build the manifest. A VM guest wrote an ext4 image: read it through
         // the safe reader (the host `.vam/` is never read from it) and compose the
@@ -1105,6 +1141,7 @@ impl WorkspaceManager {
                 &image_path,
                 parent_hash.clone(),
                 &ImageLimits::from_env(),
+                &data,
             )?;
             self.manifest_manager.compose_with_host_dir(
                 workspace_id,
@@ -1114,8 +1151,13 @@ impl WorkspaceManager {
                 parent_hash,
             )?
         } else {
-            self.manifest_manager
-                .build_from_dir(workspace_id, &materialized_dir, parent_hash)?
+            self.manifest_manager.build_from_dir_excluding(
+                workspace_id,
+                &materialized_dir,
+                parent_hash,
+                &[],
+                &data,
+            )?
         };
 
         // 5. Commit manifest
@@ -1143,7 +1185,8 @@ impl WorkspaceManager {
                 "none".to_string()
             }
         };
-        if self.backend == Drive9Backend::Ext4Image {
+        // A used image holds the app data, which no template may (DS-R218).
+        if self.backend == Drive9Backend::Ext4Image && data.is_empty() {
             let _ = self.install_template(workspace_id, &manifest_hash, &skills_key, &image_path);
         }
 
@@ -1182,6 +1225,7 @@ impl WorkspaceManager {
             &materialized,
             parent,
             &[VAM_DIR],
+            &self.data_folders(workspace_id)?,
         )?;
         self.manifest_manager.commit_manifest(&manifest)
     }
@@ -1272,7 +1316,7 @@ impl WorkspaceManager {
                 let name = entry.file_name();
                 let round = name
                     .to_str()
-                    .and_then(|n| n.strip_suffix(".ext4"))
+                    .and_then(|n| n.strip_suffix(".ext4").or_else(|| n.strip_suffix(".data")))
                     .and_then(|n| n.parse::<u32>().ok());
                 if round.is_some_and(|r| keep.contains(&r)) {
                     continue;
@@ -1336,6 +1380,7 @@ impl WorkspaceManager {
                 &copy,
                 head,
                 &ImageLimits::from_env(),
+                &self.data_folders(workspace_id)?,
             )?;
             self.manifest_manager.commit_manifest(&manifest)
         })
@@ -1388,6 +1433,7 @@ impl WorkspaceManager {
             )));
         }
         let head = self.manifest_manager.read_head(workspace_id)?;
+        let data = self.data_folders(workspace_id)?;
         let manifest = if self.backend == Drive9Backend::Ext4Image && image_path.exists() {
             self.manifest_manager
                 .build_from_image(
@@ -1396,6 +1442,7 @@ impl WorkspaceManager {
                     &image_path,
                     head,
                     &ImageLimits::from_env(),
+                    &data,
                 )?
                 .0
         } else {
@@ -1404,6 +1451,7 @@ impl WorkspaceManager {
                 &materialized,
                 head,
                 &[VAM_DIR],
+                &data,
             )?
         };
         Ok(manifest.files_hash())
@@ -1455,6 +1503,7 @@ impl WorkspaceManager {
             )));
         }
         let head = self.manifest_manager.read_head(workspace_id)?;
+        let data = self.data_folders(workspace_id)?;
         let from_image = self.backend == Drive9Backend::Ext4Image && image_path.exists();
         let base_kind = match &base {
             EndBase::Live => BaseKind::Live,
@@ -1470,6 +1519,7 @@ impl WorkspaceManager {
                     &image_path,
                     head.clone(),
                     &ImageLimits::from_env(),
+                    &data,
                 )?;
                 let hash = self.manifest_manager.commit_manifest(&manifest)?;
                 (Some(hash), Some(manifest))
@@ -1480,14 +1530,21 @@ impl WorkspaceManager {
                     &materialized,
                     head.clone(),
                     &[VAM_DIR],
+                    &data,
                 )?;
                 let hash = self.manifest_manager.commit_manifest(&manifest)?;
                 (Some(hash), Some(manifest))
             }
             EndBase::TurnCommit(chosen) => match chosen.or(head.clone()) {
                 Some(hash) => {
-                    let manifest = self.manifest_manager.get_manifest(workspace_id, &hash)?;
-                    (Some(hash), Some(manifest))
+                    let mut manifest = self.manifest_manager.get_manifest(workspace_id, &hash)?;
+                    // A turn commit from before the app had a data set.
+                    if manifest.leave_out(&data) {
+                        let hash = self.manifest_manager.commit_manifest(&manifest)?;
+                        (Some(hash), Some(manifest))
+                    } else {
+                        (Some(hash), Some(manifest))
+                    }
                 }
                 None => (None, None),
             },
@@ -1561,15 +1618,10 @@ impl WorkspaceManager {
         } else {
             Some(listing_of_tree(&materialized))
         };
-        // The kept data folders are not rolled back: their files stay out of both lists.
+        // The kept data folders are not rolled back, and app data has its own history: their files
+        // stay out of both lists (DS-R236).
         let listing = listing.map(|mut listing| {
-            listing.retain(|e| {
-                !data_kept.iter().any(|d| {
-                    e.rel
-                        .strip_prefix(d.as_str())
-                        .is_some_and(|r| r.starts_with('/'))
-                })
-            });
+            listing.retain(|e| !under_any(&e.rel, &data_kept) && !at_or_under_any(&e.rel, &data));
             listing
         });
         let (dropped, rolled_back) = match listing.as_ref() {
@@ -1584,7 +1636,7 @@ impl WorkspaceManager {
             files_hash,
             dropped,
             rolled_back,
-            refresh_template: !stopped && data_kept.is_empty(),
+            refresh_template: !stopped && data_kept.is_empty() && data.is_empty(),
             data_kept,
             data_fell_back,
             scan_ms: scan_started.elapsed().as_millis(),
@@ -1692,11 +1744,13 @@ impl WorkspaceManager {
             let files = match listed {
                 Some(files) => files,
                 None => {
-                    let listing = if from_image {
+                    let mut listing = if from_image {
                         self.listing_of_image(&image_path)?
                     } else {
                         listing_of_tree(&materialized)
                     };
+                    let data = self.data_folders(workspace_id)?;
+                    listing.retain(|e| !at_or_under_any(&e.rel, &data));
                     rolled_back_files(&listing, base.as_ref())
                 }
             };
@@ -1804,10 +1858,13 @@ impl WorkspaceManager {
         // A build that crashed while holding the host `.vam/` aside.
         crate::disk::restore_held_vam(&materialized);
         let head = self.manifest_manager.read_head(workspace_id)?;
-        let base_manifest = match base_hash.map(str::to_string).or_else(|| head.clone()) {
+        let mut base_manifest = match base_hash.map(str::to_string).or_else(|| head.clone()) {
             Some(hash) => Some(self.manifest_manager.get_manifest(workspace_id, &hash)?),
             None => None,
         };
+        if let Some(base) = base_manifest.as_mut() {
+            base.leave_out(&self.data_folders(workspace_id)?);
+        }
         let manifest = self.manifest_manager.compose_with_host_dir(
             workspace_id,
             base_manifest.as_ref(),
@@ -1827,8 +1884,8 @@ impl WorkspaceManager {
         Ok(manifest_hash)
     }
 
-    /// Moves a session tree out of `sessions/` into `kept/` (never swept by
-    /// `gc`) and releases the workspace lock. Used when a commit fails, so the
+    /// Moves a session tree out of `sessions/` into `kept/` (which only the
+    /// daily clean-up empties, DS-R422) and releases the workspace lock. Used when a commit fails, so the
     /// work survives. Returns the kept id: the session id, with a numeric
     /// suffix if that name is taken.
     pub fn keep_session(
@@ -1892,28 +1949,6 @@ impl WorkspaceManager {
             }
         });
         self.release_lock(workspace_id, session_id)?;
-        Ok(())
-    }
-
-    /// Garbage collects orphaned session folders and sweeps unreferenced CAS chunks.
-    ///
-    /// Chunk refcounts span every workspace manifest (including host-prefixed ids).
-    pub fn gc(&self) -> Result<(), Drive9Error> {
-        let sessions_dir = self.layout.sessions_dir();
-        if sessions_dir.exists() {
-            for entry in fs::read_dir(sessions_dir)? {
-                let entry = entry?;
-                let path = entry.path();
-                if path.is_dir() {
-                    // Orphaned sessions (inactive session directories) are cleaned
-                    if self.backend == Drive9Backend::Directory {
-                        make_writable(&path);
-                    }
-                    let _ = fs::remove_dir_all(path);
-                }
-            }
-        }
-        let _ = crate::gc::sweep_unreferenced_chunks(&self.layout)?;
         Ok(())
     }
 }
@@ -2046,8 +2081,7 @@ mod tests {
         let layout = config.layout();
         let chunk_store = ChunkStore::new(layout.clone());
         let manifest_manager = ManifestManager::new(layout.clone(), chunk_store.clone());
-        let cache_manager =
-            CacheManager::new(layout.clone(), chunk_store.clone(), 10 * 1024 * 1024).unwrap();
+        let cache_manager = CacheManager::new(layout.clone(), chunk_store.clone()).unwrap();
         let manager = WorkspaceManager::new(
             layout.clone(),
             chunk_store.clone(),
@@ -2113,8 +2147,7 @@ mod tests {
         let layout = config.layout();
         let chunk_store = ChunkStore::new(layout.clone());
         let manifest_manager = ManifestManager::new(layout.clone(), chunk_store.clone());
-        let cache_manager =
-            CacheManager::new(layout.clone(), chunk_store.clone(), 10 * 1024 * 1024).unwrap();
+        let cache_manager = CacheManager::new(layout.clone(), chunk_store.clone()).unwrap();
         let image_io = Box::new(MockImageIo);
 
         let manager = WorkspaceManager::new(
@@ -2153,8 +2186,7 @@ mod tests {
         let layout = config.layout();
         let chunk_store = ChunkStore::new(layout.clone());
         let manifest_manager = ManifestManager::new(layout.clone(), chunk_store.clone());
-        let cache_manager =
-            CacheManager::new(layout.clone(), chunk_store.clone(), 10 * 1024 * 1024).unwrap();
+        let cache_manager = CacheManager::new(layout.clone(), chunk_store.clone()).unwrap();
         let manager = WorkspaceManager::new(
             layout.clone(),
             chunk_store,
@@ -2185,6 +2217,149 @@ mod tests {
     }
 
     #[test]
+    fn two_callers_never_both_take_the_write_lock() {
+        let dir = tempdir().unwrap();
+        let layout = Drive9Layout::new(dir.path());
+        for round in 0..50 {
+            let ws = format!("ws-{round}");
+            let start = std::sync::Barrier::new(8);
+            let won: Vec<String> = std::thread::scope(|s| {
+                let callers: Vec<_> = (0..8)
+                    .map(|n| {
+                        let (ws, start, root) = (&ws, &start, dir.path());
+                        s.spawn(move || {
+                            let m = open_workspace_manager(root).unwrap();
+                            let me = format!("caller-{n}");
+                            start.wait();
+                            m.acquire_lock(ws, &me).is_ok().then_some(me)
+                        })
+                    })
+                    .collect();
+                callers
+                    .into_iter()
+                    .filter_map(|c| c.join().unwrap())
+                    .collect()
+            });
+            assert_eq!(won.len(), 1, "round {round}: {won:?}");
+            let holder = read_workspace_lock_holder(&layout, &ws).unwrap();
+            assert_eq!(holder.as_deref(), Some(won[0].as_str()));
+        }
+    }
+
+    const DATA: &str = "workspace/apps/bills/data";
+
+    /// A manager that knows one data set, its newest version on this machine, and a HEAD that
+    /// holds the app without its data.
+    fn with_a_data_set(root: &Path, backend: Drive9Backend) -> (WorkspaceManager, PathBuf) {
+        let m = open_workspace_manager_with(root, backend).unwrap();
+        m.set_data_folders(std::sync::Arc::new(|_| Ok(vec![DATA.to_string()])));
+        let app = root.join("first");
+        fs::create_dir_all(app.join("workspace/apps/bills")).unwrap();
+        fs::write(app.join("workspace/apps/bills/page.json"), b"{}").unwrap();
+        let head = m.manifest_manager.build_from_dir("ws", &app, None).unwrap();
+        let head = m.manifest_manager.commit_manifest(&head).unwrap();
+        m.manifest_manager.write_head("ws", &head).unwrap();
+        let version = root.join("version");
+        fs::create_dir_all(version.join("a dir")).unwrap();
+        fs::write(version.join("db"), b"rows").unwrap();
+        fs::write(version.join("a dir/x \"q\" 'y'"), b"quoted").unwrap();
+        fs::write(version.join("run.sh"), b"#!").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(version.join("run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+        (m, version)
+    }
+
+    #[test]
+    fn a_start_puts_the_newest_version_in_on_both_backends() {
+        use crate::history_file::{Cause, HistoryStore, VersionFacts};
+        let profile = StorageProfile::new("t".into(), 512 * 1024 * 1024);
+        for backend in [Drive9Backend::Directory, Drive9Backend::Ext4Image] {
+            let d = tempdir().unwrap();
+            let (m, version) = with_a_data_set(d.path(), backend);
+            let facts = VersionFacts {
+                at_ms: 1,
+                cause: Cause::Press,
+                who: "u".into(),
+                press: None,
+                app_version: None,
+            };
+            let wait = std::time::Duration::from_secs(5);
+            let no_limits = DataLimits {
+                max_bytes: u64::MAX,
+                max_entries: u64::MAX,
+            };
+            let histories = HistoryStore::new(m.layout().clone());
+            let input = crate::history_file::DataInput::Folder {
+                workspace: d.path(),
+                folder: "version",
+            };
+            histories
+                .create("page-1", &input, &no_limits, &facts, wait)
+                .unwrap();
+            for session in ["s1", "s2"] {
+                m.materialize(session, "ws", &profile, None, None, None)
+                    .unwrap();
+                let source = m.data_in_dir(session).join("0");
+                fs::create_dir_all(m.data_in_dir(session)).unwrap();
+                let mut history = histories.open("page-1", wait).unwrap();
+                history.rebuild(1, &source).unwrap();
+                let data = [DataIn {
+                    folder: DATA.into(),
+                    source,
+                }];
+                m.put_app_data(session, &data, profile.quota_bytes).unwrap();
+                assert!(!m.data_in_dir(session).exists());
+                let same = m.with_data_input(session, DataFrom::Live, DATA, |input| {
+                    history.save(input, &no_limits, &facts).unwrap().outcome
+                });
+                assert_eq!(same, crate::history_file::SaveOutcome::Unchanged(1));
+                let head = m.commit_and_release(session, "ws").unwrap();
+                let head = m.manifest_manager.get_manifest("ws", &head).unwrap();
+                assert!(head.files.iter().any(|f| f.path.ends_with("page.json")));
+                assert!(!head.files.iter().any(|f| f.path.starts_with(DATA)));
+            }
+            assert!(version.exists());
+        }
+    }
+
+    #[test]
+    fn something_in_the_way_of_a_data_folder_is_kept_aside() {
+        let d = tempdir().unwrap();
+        let (m, source) = with_a_data_set(d.path(), Drive9Backend::Directory);
+        let tree = m.layout().session_dir("s1").join("materialized");
+        fs::create_dir_all(tree.join("workspace/apps")).unwrap();
+        fs::write(tree.join("workspace/apps/bills"), b"a file").unwrap();
+        let data = [DataIn {
+            folder: DATA.into(),
+            source,
+        }];
+        m.put_app_data("s1", &data, 0).unwrap();
+        assert_eq!(fs::read(tree.join(DATA).join("db")).unwrap(), b"rows");
+        let aside = fs::read(tree.join("workspace/apps/bills.1")).unwrap();
+        assert_eq!(aside, b"a file");
+    }
+
+    #[test]
+    fn a_turns_data_copy_has_no_links_and_is_pruned_with_its_turn() {
+        let d = tempdir().unwrap();
+        let (m, source) = with_a_data_set(d.path(), Drive9Backend::Directory);
+        let tree = m.layout().session_dir("s1").join("materialized");
+        fs::create_dir_all(tree.join("workspace/apps/bills")).unwrap();
+        fs::rename(source, tree.join(DATA)).unwrap();
+        std::os::unix::fs::symlink("/etc/hostname", tree.join(DATA).join("link")).unwrap();
+        std::os::unix::fs::symlink("/etc", tree.join("workspace/other")).unwrap();
+        let folders = [DATA.to_string(), "workspace/other".to_string()];
+        m.snapshot_turn_data("s1", 1, &folders).unwrap();
+        m.snapshot_turn_data("s1", 2, &folders).unwrap();
+        let copy = m.layout().session_turn_data_dir("s1", 2);
+        assert_eq!(fs::read(copy.join(DATA).join("db")).unwrap(), b"rows");
+        assert!(fs::symlink_metadata(copy.join(DATA).join("link")).is_err());
+        assert!(!copy.join("workspace/other").exists());
+        assert_eq!(m.prune_turn_copies("s1", &[2]).unwrap(), 1);
+        assert!(copy.exists() && !m.layout().session_turn_data_dir("s1", 1).exists());
+    }
+
+    #[test]
     fn prefixed_workspace_ids_isolate_volumes_and_locks() {
         let dir = tempdir().unwrap();
         let layout = Drive9Layout::new(dir.path());
@@ -2198,8 +2373,7 @@ mod tests {
 
         let chunk_store = ChunkStore::new(layout.clone());
         let manifest_manager = ManifestManager::new(layout.clone(), chunk_store.clone());
-        let cache_manager =
-            CacheManager::new(layout.clone(), chunk_store.clone(), 10 * 1024 * 1024).unwrap();
+        let cache_manager = CacheManager::new(layout.clone(), chunk_store.clone()).unwrap();
         let manager = WorkspaceManager::new(
             layout,
             chunk_store,
@@ -2314,8 +2488,7 @@ mod tests {
         let config = Drive9Config::new(dir.path());
         let layout = config.layout();
         let chunk_store = ChunkStore::new(layout.clone());
-        let cache_manager =
-            CacheManager::new(layout.clone(), chunk_store.clone(), 10 * 1024 * 1024).unwrap();
+        let cache_manager = CacheManager::new(layout.clone(), chunk_store.clone()).unwrap();
         let manager = WorkspaceManager::new(
             layout.clone(),
             chunk_store.clone(),
@@ -2359,8 +2532,7 @@ mod tests {
         let layout = config.layout();
         let chunk_store = ChunkStore::new(layout.clone());
         let manifest_manager = ManifestManager::new(layout.clone(), chunk_store.clone());
-        let cache_manager =
-            CacheManager::new(layout.clone(), chunk_store.clone(), 10 * 1024 * 1024).unwrap();
+        let cache_manager = CacheManager::new(layout.clone(), chunk_store.clone()).unwrap();
         WorkspaceManager::new(
             layout,
             chunk_store,
@@ -2383,8 +2555,7 @@ mod tests {
         let layout = config.layout();
         let chunk_store = ChunkStore::new(layout.clone());
         let manifest_manager = ManifestManager::new(layout.clone(), chunk_store.clone());
-        let cache_manager =
-            CacheManager::new(layout.clone(), chunk_store.clone(), 10 * 1024 * 1024).unwrap();
+        let cache_manager = CacheManager::new(layout.clone(), chunk_store.clone()).unwrap();
         WorkspaceManager::new(
             layout,
             chunk_store,
@@ -2648,8 +2819,7 @@ mod tests {
         let layout = config.layout();
         let chunk_store = ChunkStore::new(layout.clone());
         let manifest_manager = ManifestManager::new(layout.clone(), chunk_store.clone());
-        let cache_manager =
-            CacheManager::new(layout.clone(), chunk_store.clone(), 10 * 1024 * 1024).unwrap();
+        let cache_manager = CacheManager::new(layout.clone(), chunk_store.clone()).unwrap();
         let manager = WorkspaceManager::new(
             layout.clone(),
             chunk_store,
@@ -2693,13 +2863,8 @@ mod tests {
         let dir = tempdir().unwrap();
         let layout = Drive9Layout::new(dir.path());
         let chunk_store = ChunkStore::new(layout.clone());
-        let cache = CacheManager::with_strategy_for_test(
-            layout,
-            chunk_store,
-            10 * 1024 * 1024,
-            CloneStrategy::Copy,
-        )
-        .unwrap();
+        let cache =
+            CacheManager::with_strategy_for_test(layout, chunk_store, CloneStrategy::Copy).unwrap();
 
         let src = dir.path().join("template.ext4");
         let dst = dir.path().join("session.ext4");
@@ -2734,13 +2899,8 @@ mod tests {
         let dir = tempdir().unwrap();
         let layout = Drive9Layout::new(dir.path());
         let chunk_store = ChunkStore::new(layout.clone());
-        let cache = CacheManager::with_strategy_for_test(
-            layout,
-            chunk_store,
-            10 * 1024 * 1024,
-            CloneStrategy::Copy,
-        )
-        .unwrap();
+        let cache =
+            CacheManager::with_strategy_for_test(layout, chunk_store, CloneStrategy::Copy).unwrap();
         let src = dir.path().join("template.ext4");
         let dst = dir.path().join("nested/session.ext4");
         let len: u64 = 16 * 1024 * 1024;
@@ -2796,7 +2956,7 @@ mod directory_backend_tests {
         let layout = Drive9Config::new(root).layout();
         let chunks = ChunkStore::new(layout.clone());
         let manifests = ManifestManager::new(layout.clone(), chunks.clone());
-        let cache = CacheManager::new(layout.clone(), chunks.clone(), 10 * 1024 * 1024).unwrap();
+        let cache = CacheManager::new(layout.clone(), chunks.clone()).unwrap();
         WorkspaceManager::new(layout, chunks, manifests, cache, Box::new(PanicImageIo))
             .with_backend(backend)
     }
@@ -2915,7 +3075,7 @@ mod directory_backend_tests {
         let layout = Drive9Config::new(d.path()).layout();
         let chunks = ChunkStore::new(layout.clone());
         let manifests = ManifestManager::new(layout.clone(), chunks.clone());
-        let cache = CacheManager::new(layout.clone(), chunks.clone(), 10 * 1024 * 1024).unwrap();
+        let cache = CacheManager::new(layout.clone(), chunks.clone()).unwrap();
         let m = WorkspaceManager::new(
             layout,
             chunks,
@@ -3063,7 +3223,7 @@ mod directory_backend_tests {
     }
 
     #[test]
-    fn keep_session_moves_the_tree_out_of_sessions_and_gc_leaves_it() {
+    fn keep_session_moves_the_tree_out_of_sessions() {
         let d = tempdir().unwrap();
         let (m, _) = dir_manager_with_session(d.path());
         let mat = m.layout().session_dir("s1").join("materialized");
@@ -3077,8 +3237,6 @@ mod directory_backend_tests {
             .join("materialized/workspace/work.txt");
         assert_eq!(fs::read(&kept_file).unwrap(), b"precious");
         assert_eq!(m.lock_holder("ws").unwrap(), None);
-        m.gc().unwrap();
-        assert!(kept_file.exists(), "gc must not touch kept trees");
         // a second tree with the same id gets a new kept id
         m.materialize(
             "s1",
@@ -3467,8 +3625,6 @@ mod directory_backend_tests {
         );
         assert!(!kept.join("workspace/big.bin").exists());
         assert!(!m.layout().session_dir("s1").exists());
-        m.gc().unwrap();
-        assert!(kept.join("workspace/small.txt").exists(), "gc leaves kept/");
         m.release_lock("ws", "s1").unwrap();
     }
 
@@ -3519,7 +3675,7 @@ mod ext4_image_tests {
         let layout = Drive9Config::new(root).layout();
         let chunks = ChunkStore::new(layout.clone());
         let manifests = ManifestManager::new(layout.clone(), chunks.clone());
-        let cache = CacheManager::new(layout.clone(), chunks.clone(), 10 * 1024 * 1024).unwrap();
+        let cache = CacheManager::new(layout.clone(), chunks.clone()).unwrap();
         WorkspaceManager::new(
             layout,
             chunks,
@@ -3564,6 +3720,186 @@ mod ext4_image_tests {
             }
         }
         debugfs(&image, &format!("write {} {guest_path}", host.display()));
+    }
+
+    const DATA: &str = "workspace/apps/bills/data";
+
+    /// Really writes and builds, or only says so.
+    #[derive(Debug)]
+    struct Liar {
+        put: bool,
+        build: bool,
+        real: E2fsImageIo,
+    }
+
+    impl Drive9ImageIo for Liar {
+        fn build_image(&self, from: &Path, to: &Path, size: u64) -> Result<(), Drive9Error> {
+            match self.build || !to.exists() {
+                true => self.real.build_image(from, to, size),
+                false => Ok(()),
+            }
+        }
+        fn walk_image(
+            &self,
+            image: &Path,
+            limits: &ImageLimits,
+            visitor: &mut dyn ImageVisitor,
+        ) -> Result<WalkReport, Drive9Error> {
+            self.real.walk_image(image, limits, visitor)
+        }
+        fn overlay_dir(&self, _: &Path, _: &Path, _: &str) -> Result<(), Drive9Error> {
+            Ok(())
+        }
+        fn put_dir(&self, image: &Path, from: &Path, to: &str) -> Result<(), Drive9Error> {
+            match self.put {
+                true => self.real.put_dir(image, from, to),
+                false => Ok(()),
+            }
+        }
+    }
+
+    fn data_manager(root: &Path, put: bool, build: bool) -> WorkspaceManager {
+        assert!(tools(), "this test needs mke2fs and debugfs");
+        let mut m = manager(root);
+        m.image_io = Box::new(Liar {
+            put,
+            build,
+            real: E2fsImageIo::new(),
+        });
+        m.set_data_folders(std::sync::Arc::new(|_| Ok(vec![DATA.to_string()])));
+        m
+    }
+
+    fn big() -> StorageProfile {
+        StorageProfile::new("t".into(), 1024 * 1024 * 1024)
+    }
+
+    /// Starts `session` with the files `make` writes, and answers how the start went and what the
+    /// image holds afterwards.
+    fn start_with(
+        m: &WorkspaceManager,
+        session: &str,
+        make: impl Fn(&Path),
+    ) -> (Result<(), Drive9Error>, usize) {
+        m.materialize(session, "ws", &big(), None, None, None)
+            .unwrap();
+        let source = m.data_in_dir(session).join("0");
+        fs::create_dir_all(&source).unwrap();
+        make(&source);
+        let data = [DataIn {
+            folder: DATA.into(),
+            source,
+        }];
+        let put = m.put_app_data(session, &data, big().quota_bytes);
+        let image = m.layout().session_image_path(session);
+        (put, data_files(m, &image))
+    }
+
+    fn data_files(m: &WorkspaceManager, image: &Path) -> usize {
+        let mut scan = ScanVisitor::default();
+        let limits = ImageLimits::default();
+        m.image_io.walk_image(image, &limits, &mut scan).unwrap();
+        let ours = |e: &&crate::image_read::ImageEntry| {
+            e.kind == ImageEntryKind::File && e.path.starts_with(DATA)
+        };
+        scan.entries.iter().filter(ours).count()
+    }
+
+    #[test]
+    fn the_folder_in_the_image_equals_the_version() {
+        let d = tempdir().unwrap();
+        let m = data_manager(d.path(), true, true);
+        // `put_app_data` compares every name, size, right and byte itself.
+        let (put, files) = start_with(&m, "s1", |dir| {
+            fs::create_dir_all(dir.join("a dir/deep er")).unwrap();
+            for name in [
+                "plain",
+                "with space",
+                "a \"quoted\" one",
+                "it's",
+                "back\\slash",
+                "ü",
+            ] {
+                fs::write(dir.join(name), name).unwrap();
+                fs::write(dir.join("a dir/deep er").join(name), vec![7; 70_000]).unwrap();
+            }
+            fs::write(dir.join("empty"), b"").unwrap();
+            fs::set_permissions(dir.join("plain"), fs::Permissions::from_mode(0o755)).unwrap();
+        });
+        put.unwrap();
+        assert_eq!(files, 13);
+        m.release_lock("ws", "s1").unwrap();
+        let (put, files) = start_with(&m, "s2", |dir| {
+            for i in 0..10_000 {
+                fs::write(dir.join(format!("f{i}")), format!("{i}")).unwrap();
+            }
+        });
+        put.unwrap();
+        assert_eq!(files, 10_000);
+        m.release_lock("ws", "s2").unwrap();
+        let (put, files) = start_with(&m, "s3", |dir| {
+            let mut block = vec![0u8; 1024 * 1024];
+            let mut big = fs::File::create(dir.join("big")).unwrap();
+            for i in 0..300 {
+                block[i] = 1;
+                std::io::Write::write_all(&mut big, &block).unwrap();
+            }
+        });
+        put.unwrap();
+        assert_eq!(files, 1);
+        let tree = m.layout().session_dir("s3").join("materialized");
+        assert!(!tree.join(DATA).exists());
+    }
+
+    #[test]
+    fn a_write_that_reports_success_but_wrote_nothing_is_caught() {
+        let one_file = |dir: &Path| fs::write(dir.join("db"), b"rows").unwrap();
+        let d = tempdir().unwrap();
+        let (put, files) = start_with(&data_manager(d.path(), false, true), "s1", one_file);
+        put.unwrap();
+        assert_eq!(files, 1, "the image was built again");
+        let d = tempdir().unwrap();
+        let (put, files) = start_with(&data_manager(d.path(), false, false), "s1", one_file);
+        assert!(put.is_err() && files == 0);
+    }
+
+    #[test]
+    fn no_template_holds_app_data() {
+        let d = tempdir().unwrap();
+        let m = data_manager(d.path(), true, true);
+        let one_file = |dir: &Path| fs::write(dir.join("db"), b"rows").unwrap();
+        let end = |session: &str| {
+            let prepared = m.prepare_end(session, "ws", EndBase::Live).unwrap();
+            m.finish_end(session, "ws", &prepared).unwrap();
+            m.release_lock("ws", session).unwrap();
+        };
+        let templates = || -> Vec<PathBuf> {
+            let mut found = Vec::new();
+            let mut left = vec![m.layout().templates_dir()];
+            while let Some(dir) = left.pop() {
+                for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+                    match entry.path() {
+                        path if path.is_dir() => left.push(path),
+                        path => found.push(path),
+                    }
+                }
+            }
+            found
+        };
+        for session in ["s1", "s2"] {
+            let (put, files) = start_with(&m, session, one_file);
+            put.unwrap();
+            assert_eq!(files, 1);
+            end(session);
+        }
+        let (put, _) = start_with(&m, "s3", one_file);
+        put.unwrap();
+        m.commit_and_release("s3", "ws").unwrap();
+        let all = templates();
+        assert!(!all.is_empty());
+        for template in all {
+            assert_eq!(data_files(&m, &template), 0, "{template:?}");
+        }
     }
 
     fn head_files(m: &WorkspaceManager, ws: &str) -> std::collections::BTreeMap<String, Vec<u8>> {
@@ -4075,7 +4411,7 @@ mod ext4_image_tests {
         let layout = Drive9Config::new(root).layout();
         let chunks = ChunkStore::new(layout.clone());
         let manifests = ManifestManager::new(layout.clone(), chunks.clone());
-        let cache = CacheManager::new(layout.clone(), chunks.clone(), 10 * 1024 * 1024).unwrap();
+        let cache = CacheManager::new(layout.clone(), chunks.clone()).unwrap();
         WorkspaceManager::new(
             layout,
             chunks,
@@ -4141,7 +4477,7 @@ mod ext4_image_tests {
         let m = manager(d.path());
         let from_dir = m
             .manifest_manager
-            .build_from_dir_excluding("ws", &src, None, &[VAM_DIR])
+            .build_from_dir_excluding("ws", &src, None, &[VAM_DIR], &[])
             .unwrap();
         let key = |f: &crate::manifest::ManifestFile| {
             (
@@ -4161,6 +4497,7 @@ mod ext4_image_tests {
                     image,
                     None,
                     &ImageLimits::default(),
+                    &[],
                 )
                 .unwrap();
             assert_eq!(report.files, 4, "{image:?}");

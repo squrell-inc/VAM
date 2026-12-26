@@ -51,6 +51,9 @@ pub const KNOWN_EVENTS: &[&str] = &[
     "workspace.app_data_checkpoint_failed",
     "workspace.app_data_dir_refused",
     "workspace.app_data_kept",
+    "workspace.app_data_move_failed",
+    "workspace.app_data_moved",
+    "workspace.app_data_unreadable",
 ];
 
 /// `tool.completed` for both `tool.completed` and `vam.v1.tool.completed`.

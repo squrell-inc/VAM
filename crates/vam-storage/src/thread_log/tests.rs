@@ -809,8 +809,7 @@ fn manager(dir: &Path, backend: Drive9Backend) -> WorkspaceManager {
     let layout = config.layout();
     let chunk_store = ChunkStore::new(layout.clone());
     let manifest_manager = ManifestManager::new(layout.clone(), chunk_store.clone());
-    let cache_manager =
-        CacheManager::new(layout.clone(), chunk_store.clone(), 10 * 1024 * 1024).unwrap();
+    let cache_manager = CacheManager::new(layout.clone(), chunk_store.clone()).unwrap();
     WorkspaceManager::new(
         layout,
         chunk_store,

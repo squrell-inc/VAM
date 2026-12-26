@@ -194,6 +194,7 @@ async fn put_node(
         .pdp
         .authorize(&auth, "PutConnectorNode", USERS_ADMIN_SCOPE)?;
     let _idempotency = require_idempotency_key(&headers).map_err(ApiError::from)?;
+    crate::api::copies_secrets::refuse_recovery_key(&body)?;
     let found = entry_or_404(&state, &id)?;
     // The file as published: the plan fills it with the address of this body.
     let template = found.template.clone();
@@ -376,6 +377,7 @@ async fn put_connection(
         .pdp
         .authorize(&auth, "PutConnectorConnection", CONNECTION_SCOPE)?;
     let idempotency = require_idempotency_key(&headers).map_err(ApiError::from)?;
+    crate::api::copies_secrets::refuse_recovery_key(&body)?;
     let def = entry_or_404(&state, &id)?;
     // A connector that signs in with an API key takes the member's key and nothing else (CN-7.6).
     if connectors::is_api_key(&def.template) {
@@ -658,6 +660,7 @@ async fn exchange_code(
         .pdp
         .authorize(&auth, "ExchangeConnectorCode", CONNECTION_SCOPE)?;
     let idempotency = require_idempotency_key(&headers).map_err(ApiError::from)?;
+    crate::api::copies_secrets::refuse_recovery_key(&body)?;
     let found = entry_or_404(&state, &id)?;
     // An API key has no code to exchange: the member enters the key itself (CN-7.6).
     if connectors::is_api_key(&found.template) {

@@ -14,7 +14,8 @@ use super::press::{own_machine, Call};
 use super::{not_changed, refused, reply_fault, Place, Published};
 use crate::api::rate_limit::PerUserLimiter;
 use crate::app_call::{
-    app_folder_in, check_rate, guest_workspace_root, peek_rate, run_is_ending, Target,
+    app_folder_in, check_rate, data_in_the_session, guest_workspace_root, peek_rate, run_is_ending,
+    Target,
 };
 use crate::app_queue::queues;
 use crate::driver::{self, AppHandlerCallError, VAM_CODE_UNIMPLEMENTED};
@@ -105,6 +106,14 @@ pub(super) async fn run(
         // Looked at only now: the question may have waited in line for a while.
         let target = own_machine(store, call, &page.space_id)
             .map_err(|reply| Answer::refusal(not_changed(reply_fault(&reply))))?;
+        data_in_the_session(
+            store,
+            &super::layout(),
+            page,
+            &question.app.manifest,
+            &target.session_id,
+        )
+        .map_err(|reply| Answer::refusal(not_changed(reply_fault(&reply))))?;
         ask_machine(&target, &question.app, Some(&question.query), MACHINE_WAIT)
             .await
             .map_err(|e| Answer::refusal(not_changed(no_answer(&e))))
@@ -343,6 +352,14 @@ pub(super) async fn tables(
                 "VAM could not read its records"
             }
         })?;
+        data_in_the_session(
+            store,
+            &super::layout(),
+            &app.page,
+            &app.manifest,
+            &target.session_id,
+        )
+        .map_err(|_| "the app's data can't be used right now")?;
         let left = TABLES_WAIT.saturating_sub(started.elapsed());
         match ask_machine(&target, app, None, left).await {
             Ok(AskAnswer::Tables(tables)) => Ok(tables),

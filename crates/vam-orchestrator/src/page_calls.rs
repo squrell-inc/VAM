@@ -187,6 +187,8 @@ pub struct CallRow {
     pub finished_at: Option<i64>,
     /// `true` for a press by an agent (`pressed_by`); a row from before the column is a person's.
     pub by_agent: bool,
+    /// The run whose agent pressed, `None` for a person.
+    pub agent_run: Option<String>,
 }
 
 impl CallRow {
@@ -204,9 +206,11 @@ const MAX_ACTION_CHARS: usize = 128;
 
 const CALL_COLUMNS: &str = "call_id, page_id, version, space_id, session_id, user_id, action, \
      idempotency_key, input_sha256, input_bytes, status, error_code, exit_code, response_json, \
-     stderr_tail, cold_start, created_at, finished_at, pressed_by";
+     stderr_tail, cold_start, created_at, finished_at, pressed_by, run_id";
 
 fn call_from_row(r: &Row<'_>) -> rusqlite::Result<CallRow> {
+    let by_agent = r.get::<_, String>(18)? == PRESSED_BY_AGENT;
+    let run_id: Option<String> = r.get(19)?;
     Ok(CallRow {
         call_id: r.get(0)?,
         page_id: r.get(1)?,
@@ -226,7 +230,8 @@ fn call_from_row(r: &Row<'_>) -> rusqlite::Result<CallRow> {
         cold_start: r.get::<_, i64>(15)? != 0,
         created_at: r.get(16)?,
         finished_at: r.get(17)?,
-        by_agent: r.get::<_, String>(18)? == PRESSED_BY_AGENT,
+        by_agent,
+        agent_run: run_id.filter(|_| by_agent),
     })
 }
 
@@ -786,6 +791,98 @@ impl SqliteWorkflowStore {
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(OrchestratorError::Database)
     }
+}
+
+/// Drops the stored answers of a page's presses, in the caller's transaction. An outside action
+/// that waits for a yes keeps its text (DS-R317, DS-R330).
+pub(crate) fn forget_answers_in(
+    conn: &rusqlite::Connection,
+    page_id: &str,
+) -> rusqlite::Result<usize> {
+    conn.execute(
+        "UPDATE page_app_calls SET response_json = NULL
+         WHERE page_id = ?1 AND kind = ?2 AND status <> 'running' AND response_json IS NOT NULL",
+        params![page_id, KIND_APP_CALL],
+    )
+}
+
+/// What waited for a person when an app's data was deleted.
+#[derive(Debug, Default)]
+pub(crate) struct Forgotten {
+    /// The confirms whose values are still in memory.
+    pub confirm_ids: Vec<String>,
+    /// The runs that approvals were raised under.
+    pub run_ids: Vec<String>,
+}
+
+/// Drops every stored answer and error text of a page's calls, and cancels its outside actions
+/// that wait for a confirm or an approval, with their values, in the caller's transaction
+/// (DS-R326, DS-R330).
+pub(crate) fn forget_calls_in(
+    conn: &rusqlite::Connection,
+    page_id: &str,
+) -> Result<Forgotten, OrchestratorError> {
+    let mut forgotten = Forgotten::default();
+    let waiting: Vec<(String, String)> = {
+        let mut stmt = conn.prepare(
+            "SELECT confirm_id, status FROM page_app_calls
+             WHERE page_id = ?1 AND kind = ?2 AND confirm_id IS NOT NULL
+               AND status IN (?3, ?4)",
+        )?;
+        let of = params![
+            page_id,
+            KIND_OUTSIDE_ACTION,
+            status::AWAITING_CONFIRM,
+            status::PENDING_APPROVAL
+        ];
+        let rows = stmt.query_map(of, |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    for (confirm_id, was) in waiting {
+        conn.execute(
+            "UPDATE page_app_calls SET status = ?2, error_code = 'data_deleted',
+                reason = 'data_deleted', finished_at = ?3
+             WHERE confirm_id = ?1",
+            params![confirm_id, status::CANCELLED, now_secs()],
+        )?;
+        if was == status::PENDING_APPROVAL {
+            let raised: Option<(String, Option<String>)> = conn
+                .query_row(
+                    "SELECT run_id, approval_id FROM effect_journal
+                     WHERE call_id = ?1 AND state = 'intended' LIMIT 1",
+                    [&confirm_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            if let Some((run_id, approval_id)) = raised {
+                conn.execute(
+                    "UPDATE effect_journal SET state = 'failed', detail = 'data_deleted',
+                        updated_at = ?3
+                     WHERE run_id = ?1 AND call_id = ?2 AND state = 'intended'",
+                    params![run_id, confirm_id, now_secs() * 1000],
+                )?;
+                if let Some(approval_id) = approval_id {
+                    conn.execute(
+                        "UPDATE approvals SET requested_args_json = '{}', card_json = NULL,
+                            amended_args_json = NULL,
+                            decision_revision = decision_revision + (decision IS NULL),
+                            decision = COALESCE(decision, 'CANCELLED')
+                         WHERE request_id = ?1",
+                        [&approval_id],
+                    )?;
+                    crate::notifications::resolve(conn, &approval_id, "superseded", None)?;
+                }
+                forgotten.run_ids.push(run_id);
+            }
+        }
+        forgotten.confirm_ids.push(confirm_id);
+    }
+    conn.execute(
+        "UPDATE page_app_calls SET response_json = NULL, stderr_tail = NULL
+         WHERE page_id = ?1 AND (response_json IS NOT NULL OR stderr_tail IS NOT NULL)",
+        [page_id],
+    )?;
+    Ok(forgotten)
 }
 
 /// The last `max` bytes of `bytes` as text (a cut multi-byte character becomes U+FFFD).

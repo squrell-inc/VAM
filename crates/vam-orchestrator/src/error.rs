@@ -160,6 +160,9 @@ pub enum OrchestratorError {
     NotFound(String),
     #[error("conflict: {0}")]
     Conflict(String),
+    /// The check code of a set of copies can't be changed while the set uses it (DS-R610).
+    #[error("a set of copies uses this check code, so it can't be changed or deleted")]
+    CopiesCheckCodeInUse,
     /// A release names dependencies that have no released version. One entry per
     /// dependency, each ending in the fix. Maps to HTTP 409.
     #[error("{}", .0.join("\n"))]

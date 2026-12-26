@@ -131,7 +131,11 @@ struct Built {
 
 /// Reads base, copy and main now and commits the copy's new manifest (BG-R42, R43, R45). No
 /// chunk is written and no HEAD moves.
-fn rebuild(manifests: &ManifestManager, job: &JobRow) -> Result<Built, OrchestratorError> {
+fn rebuild(
+    store: &SqliteWorkflowStore,
+    manifests: &ManifestManager,
+    job: &JobRow,
+) -> Result<Built, OrchestratorError> {
     let unavailable = |what: &str, e: &dyn std::fmt::Display| {
         OrchestratorError::Core(format!("the copy's files were not rebuilt: {what}: {e}"))
     };
@@ -141,11 +145,13 @@ fn rebuild(manifests: &ManifestManager, job: &JobRow) -> Result<Built, Orchestra
     let copy_head = manifests
         .read_head(&job.copy_space_id)
         .map_err(|e| unavailable("copy HEAD", &e))?;
-    let (base, copy, main) =
-        sides_at(manifests, job, main_head.as_deref()).map_err(|e| unavailable("files", &e))?;
-    let rebuilt = vam_storage::rebuild_copy(&base, &copy, &main);
+    let sides = sides_at(store, manifests, job, main_head.as_deref())
+        .map_err(|e| unavailable("files", &e))?;
+    let rebuilt = vam_storage::rebuild_copy(&sides.base, &sides.copy, &sides.main);
     let mut manifest = MerkleManifest::new(job.copy_space_id.clone(), copy_head.clone());
     manifest.files = rebuilt.files.clone();
+    manifest.files.extend(sides.copy_data);
+    manifest.files.sort_by(|a, b| a.path.cmp(&b.path));
     let to = manifests
         .commit_manifest(&manifest)
         .map_err(|e| unavailable("manifest", &e))?;
@@ -256,7 +262,7 @@ pub(super) fn ask(
         return Err(OrchestratorError::PermissionDenied(REVOKED_LINE.into()));
     }
     let manifests = ManifestManager::new(layout.clone(), ChunkStore::new(layout.clone()));
-    let built = rebuild(&manifests, job)?;
+    let built = rebuild(store, &manifests, job)?;
     let (kept, overlaps) = (built.rebuilt.kept, built.rebuilt.overlaps.len());
 
     let ask_key = format!("background-ask:{}", d.request_id);

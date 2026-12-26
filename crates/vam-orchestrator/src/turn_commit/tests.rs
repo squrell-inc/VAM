@@ -623,7 +623,7 @@ pub(crate) mod image {
         let layout = Drive9Config::new(dir.path()).layout();
         let chunks = ChunkStore::new(layout.clone());
         let manifests = ManifestManager::new(layout.clone(), chunks.clone());
-        let cache = CacheManager::new(layout.clone(), chunks.clone(), 1 << 24).expect("cache");
+        let cache = CacheManager::new(layout.clone(), chunks.clone()).expect("cache");
         let wm = Arc::new(WorkspaceManager::new(
             layout,
             chunks,
@@ -1080,94 +1080,20 @@ pub(crate) mod image {
 // ---------------------------------------------------------------------------
 
 mod app_data_commit {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Mutex;
-
-    use vam_storage::app_data_state::{read_app_data_state, write_app_data_state};
-    use vam_storage::app_data_state::{AppDataCheckpoint, AppDataState};
-    use vam_storage::{DataCheckpoint, DataCheckpointError};
-
     use super::*;
-    use crate::app_data::{CheckpointOutcome, NotDurable, CHECKPOINT_TIMEOUT};
+    use crate::app_data::{CheckpointOutcome, NotDurable};
+    use crate::data_sets::test_node::Node;
+    use crate::data_sets::tests::SPACE;
+    use crate::data_sets::{Reason, State};
     use crate::events::TYPE_WORKSPACE_APP_DATA_CHECKPOINT_FAILED;
 
-    type Recorded = Vec<(String, String, AppDataCheckpoint)>;
+    const DATA: &str = "apps/bills/data/a";
 
-    /// A committer with scripted data checkpoints. `release` makes the read wait for a message.
-    struct DataFake {
-        dirs: Vec<String>,
-        result: fn() -> Result<DataCheckpoint, DataCheckpointError>,
-        release: Option<Mutex<std::sync::mpsc::Receiver<()>>>,
-        reads: AtomicUsize,
-        recorded: Mutex<Recorded>,
-    }
-
-    fn stored() -> Result<DataCheckpoint, DataCheckpointError> {
-        Ok(DataCheckpoint {
-            manifest_hash: "subtree-manifest".into(),
-            bytes: 3,
-            entries: 1,
-        })
-    }
-
-    impl DataFake {
-        fn new(
-            dirs: &[&str],
-            result: fn() -> Result<DataCheckpoint, DataCheckpointError>,
-        ) -> Arc<Self> {
-            Arc::new(Self {
-                dirs: dirs.iter().map(|d| d.to_string()).collect(),
-                result,
-                release: None,
-                reads: AtomicUsize::new(0),
-                recorded: Mutex::new(vec![]),
-            })
-        }
-        fn reads(&self) -> usize {
-            self.reads.load(Ordering::SeqCst)
-        }
-        fn recorded(&self) -> Recorded {
-            self.recorded.lock().unwrap().clone()
-        }
-    }
-
-    impl TurnCommitter for DataFake {
-        fn snapshot(&self, _: &TurnCommitRequest) -> Result<SnapshotHandle, TurnCommitError> {
-            panic!("a data checkpoint takes no turn snapshot");
-        }
-        fn extract(&self, handle: SnapshotHandle) -> ExtractFuture {
-            Box::pin(async move { Ok(handle.0) })
-        }
-        fn status(&self, _: &str, _: u32) -> Result<Option<TurnCommitState>, TurnCommitError> {
-            Ok(None)
-        }
-        fn app_data_dirs(&self, _: &str) -> Result<Vec<String>, TurnCommitError> {
-            Ok(self.dirs.clone())
-        }
-        fn checkpoint_data(
-            &self,
-            request: &DataCheckpointRequest,
-        ) -> Result<DataCheckpoint, DataCheckpointError> {
-            assert_eq!(request.dirs, self.dirs, "the dirs come from app-data.json");
-            self.reads.fetch_add(1, Ordering::SeqCst);
-            if let Some(release) = &self.release {
-                release.lock().unwrap().recv().ok();
-            }
-            (self.result)()
-        }
-        fn record_data_checkpoint(
-            &self,
-            workspace_id: &str,
-            session_id: &str,
-            checkpoint: AppDataCheckpoint,
-        ) -> Result<(), TurnCommitError> {
-            self.recorded.lock().unwrap().push((
-                workspace_id.to_string(),
-                session_id.to_string(),
-                checkpoint,
-            ));
-            Ok(())
-        }
+    /// An app `bills` with one version, in the session of a run.
+    fn started() -> (Node, String) {
+        let (node, page) = Node::with_bills(&[("a", b"one")]);
+        node.start(SESSION, Some(RUN));
+        (node, page)
     }
 
     fn app_request(round: u32) -> CommitTurnRequest {
@@ -1177,152 +1103,105 @@ mod app_data_commit {
         req
     }
 
-    async fn checkpoint(
-        store: &Arc<SqliteWorkflowStore>,
-        committer: Arc<dyn TurnCommitter>,
-        round: u32,
-    ) -> CommitTurnResponse {
+    async fn checkpoint(node: &Node, round: u32) -> CommitTurnResponse {
         // No log head and no recorder: the turn commit path would refuse. This one must not.
-        commit(
-            store,
-            &committer,
-            &heads(None),
-            SESSION,
-            &app_request(round),
-        )
-        .await
+        let (store, committer) = (&node.store, node.committer());
+        let request = app_request(round);
+        commit(store, &committer, &heads(None), SESSION, &request).await
     }
 
-    fn failed_events(store: &SqliteWorkflowStore) -> Vec<serde_json::Value> {
-        store
-            .read_outbox_for_run(RUN, 0)
-            .unwrap()
-            .iter()
-            .filter(|e| e.event_type == TYPE_WORKSPACE_APP_DATA_CHECKPOINT_FAILED)
-            .map(|e| serde_json::from_str(&e.payload).unwrap())
-            .collect()
+    fn failed_events(node: &Node) -> Vec<serde_json::Value> {
+        node.events(RUN, TYPE_WORKSPACE_APP_DATA_CHECKPOINT_FAILED)
+    }
+
+    fn version_count(node: &Node, page: &str) -> usize {
+        node.versions(page).len()
     }
 
     #[tokio::test]
     async fn an_app_data_commit_with_no_handler_run_is_refused_with_failed_precondition() {
-        let store = store_with_session();
-        let fake = DataFake::new(&["workspace/app/data"], stored);
-        let reply = checkpoint(&store, fake.clone(), 1).await;
+        let (node, page) = started();
+        node.write(SESSION, DATA, b"two");
+        let reply = checkpoint(&node, 1).await;
         assert!(!reply.accepted);
         assert_eq!(reply.error.expect("refused").code, 9);
-        assert_eq!(fake.reads(), 0, "nothing was read");
-        assert!(fake.recorded().is_empty());
-        assert!(store.turn_commit_row(RUN, 1).unwrap().is_none());
-        assert!(store.app_data.outcome(SESSION).is_none());
+        assert_eq!(version_count(&node, &page), 1, "nothing was saved");
+        assert!(node.store.turn_commit_row(RUN, 1).unwrap().is_none());
+        assert!(node.outcome(SESSION).is_none());
     }
 
     #[tokio::test]
-    async fn after_a_handler_run_a_commit_answers_the_manifest_hash_and_writes_no_row() {
-        let store = store_with_session();
-        // A turn commit exists (round 4, still pending): the checkpoint is stamped with it.
-        store
+    async fn after_a_handler_run_a_commit_saves_and_writes_no_row() {
+        let (node, page) = started();
+        // A turn commit exists (round 4, still pending): the save is stamped with it.
+        node.store
             .record_turn_commit_pending(RUN, SESSION, 4, 1, &digest("cd"), &digest("t4"))
             .unwrap();
-        let fake = DataFake::new(&["workspace/app/data"], stored);
-        store.app_data.mark_handler_ran(SESSION);
         // `round` is ignored: 0 would be refused as a turn commit, and 4 is taken.
-        for round in [0, 4] {
-            store.app_data.mark_handler_ran(SESSION);
-            let reply = checkpoint(&store, fake.clone(), round).await;
+        for (round, version) in [(0, 2), (4, 3)] {
+            node.write(SESSION, DATA, &[version]);
+            node.mark_press(SESSION, &page, "call");
+            let reply = checkpoint(&node, round).await;
             assert!(reply.accepted, "{:?}", reply.error);
-            assert_eq!(reply.manifest_hash, "subtree-manifest");
+            let version = u64::from(version);
+            assert_eq!(reply.manifest_hash, format!("version:{version}"));
+            assert_eq!(
+                node.outcome(SESSION),
+                Some(CheckpointOutcome::Durable { version })
+            );
         }
-        assert_eq!(
-            store.count_turn_commits(RUN).unwrap(),
-            1,
-            "no row was written"
-        );
-        assert!(store.turn_commit_row(RUN, 0).unwrap().is_none());
-        let recorded = fake.recorded();
-        assert_eq!(recorded.len(), 2);
-        let (ws, session, pointer) = &recorded[0];
-        assert_eq!((ws.as_str(), session.as_str()), ("ws-a", SESSION));
-        assert_eq!(pointer.manifest_hash, "subtree-manifest");
-        assert_eq!(pointer.turn_round, 4);
-        assert_eq!(
-            store.app_data.outcome(SESSION),
-            Some(CheckpointOutcome::Durable {
-                manifest_hash: "subtree-manifest".into()
-            })
-        );
-        assert!(failed_events(&store).is_empty());
+        assert_eq!(node.store.count_turn_commits(RUN).unwrap(), 1);
+        assert!(node.store.turn_commit_row(RUN, 0).unwrap().is_none());
+        let set = node.held_set(SESSION, &page);
+        assert_eq!(set.last_save, Some(Node::at(RUN, 4)));
+        assert!(failed_events(&node).is_empty());
     }
 
     #[tokio::test]
     async fn one_handler_run_is_checkpointed_once() {
-        let store = store_with_session();
-        let fake = DataFake::new(&["workspace/app/data"], stored);
-        store.app_data.mark_handler_ran(SESSION);
-        assert!(checkpoint(&store, fake.clone(), 1).await.accepted);
-        let again = checkpoint(&store, fake.clone(), 1).await;
+        let (node, page) = started();
+        node.mark_press(SESSION, &page, "call");
+        assert!(checkpoint(&node, 1).await.accepted);
+        let again = checkpoint(&node, 1).await;
         assert_eq!(again.error.expect("refused").code, 9);
-        assert_eq!(fake.reads(), 1);
     }
 
     #[tokio::test]
-    async fn over_a_limit_answers_at_once_keeps_the_pointer_and_raises_the_event() {
-        for (result, reason) in [
-            (
-                (|| Err(DataCheckpointError::OverEntries { limit: 3 }))
-                    as fn() -> Result<DataCheckpoint, DataCheckpointError>,
-                "over_entries",
-            ),
-            (
-                || Err(DataCheckpointError::OverBytes { limit: 3 }),
-                "over_bytes",
-            ),
-            (
-                || {
-                    Err(DataCheckpointError::ReadFailed(
-                        vam_storage::Drive9Error::Layout("/var/lib/vam: broken".into()),
-                    ))
-                },
-                "read_failed",
-            ),
-        ] {
-            let store = store_with_session();
-            let fake = DataFake::new(&["workspace/a/d", "workspace/b/d"], result);
-            store.app_data.mark_handler_ran(SESSION);
-            let reply = checkpoint(&store, fake.clone(), 1).await;
-            let error = reply.error.expect("refused");
-            assert!(!reply.accepted);
-            assert!(error.message.contains(reason), "{}", error.message);
-            assert!(
-                !error.message.contains('/'),
-                "no host path: {}",
-                error.message
-            );
-            assert!(fake.recorded().is_empty(), "the pointer stays");
-            let events = failed_events(&store);
-            assert_eq!(events.len(), 1, "{reason}");
-            assert_eq!(events[0]["reason"], reason);
-            assert_eq!(
-                events[0]["dirs"],
-                serde_json::json!(["workspace/a/d", "workspace/b/d"])
-            );
-            assert!(!events[0].to_string().contains("/var/lib"));
-            assert!(!store.app_data.outcome(SESSION).unwrap().durable());
-        }
+    async fn a_failed_save_answers_at_once_keeps_the_version_and_raises_the_event() {
+        let (node, page) = started();
+        let tree = node.tree(SESSION).join("apps/bills/data");
+        std::fs::remove_dir_all(&tree).unwrap();
+        node.mark_press(SESSION, &page, "call");
+        let reply = checkpoint(&node, 1).await;
+        let error = reply.error.expect("refused");
+        assert_eq!(error.code, 13);
+        assert!(error.message.contains("folder_missing"), "{error:?}");
+        assert!(!error.message.contains('/'), "no host path: {error:?}");
+        assert_eq!(version_count(&node, &page), 1);
+        let events = failed_events(&node);
+        assert_eq!(events.len(), 1);
+        assert_eq!(
+            events[0],
+            serde_json::json!({
+                "reason": "folder_missing", "dirs": ["workspace/apps/bills/data"],
+                "pageId": page, "version": 1,
+            })
+        );
+        assert!(!node.outcome(SESSION).unwrap().durable());
+        assert_eq!(node.row(&page).unwrap().state, State::NotSaved);
     }
 
     #[tokio::test]
     async fn with_no_data_folders_nothing_is_read_and_the_call_is_not_durable() {
-        let store = store_with_session();
-        let fake = DataFake::new(&[], stored);
-        store.app_data.mark_handler_ran(SESSION);
-        let reply = checkpoint(&store, fake.clone(), 1).await;
-        let error = reply.error.expect("not accepted");
+        let node = Node::new();
+        let page = node.publish("plain", None);
+        node.start(SESSION, Some(RUN));
+        node.mark_press(SESSION, &page, "call");
+        let error = checkpoint(&node, 1).await.error.expect("not accepted");
         assert_eq!((error.code, error.message.as_str()), (9, "no_data_folders"));
-        assert_eq!(fake.reads(), 0);
-        assert!(fake.recorded().is_empty());
-        assert!(failed_events(&store).is_empty(), "no event");
+        assert!(failed_events(&node).is_empty(), "no event");
         assert_eq!(
-            store.app_data.outcome(SESSION),
+            node.outcome(SESSION),
             Some(CheckpointOutcome::NotDurable(NotDurable::NoDataFolders))
         );
     }
@@ -1330,196 +1209,109 @@ mod app_data_commit {
     #[tokio::test]
     async fn the_noop_committer_refuses_with_code_12() {
         let store = store_with_session();
-        store.app_data.mark_handler_ran(SESSION);
+        let press = crate::app_data::test_press("page");
+        store.app_data.mark_handler_ran(SESSION, press);
         let noop: Arc<dyn TurnCommitter> = Arc::new(NoopTurnCommitter);
-        let reply = checkpoint(&store, noop, 1).await;
+        let reply = commit(&store, &noop, &heads(None), SESSION, &app_request(1)).await;
         assert_eq!(reply.error.expect("refused").code, 12);
         assert!(store.turn_commit_row(RUN, 1).unwrap().is_none());
     }
 
     #[tokio::test]
     async fn a_checkpoint_asked_while_the_session_is_stopping_is_refused() {
-        let store = store_with_session();
-        store.app_data.mark_handler_ran(SESSION);
-        store.session_ends.track(SESSION);
-        assert!(store.session_ends.begin_stop(SESSION));
-        let fake = DataFake::new(&["workspace/app/data"], stored);
-        let reply = checkpoint(&store, fake.clone(), 1).await;
+        let (node, page) = started();
+        node.write(SESSION, DATA, b"two");
+        node.mark_press(SESSION, &page, "call");
+        node.store.session_ends.track(SESSION);
+        assert!(node.store.session_ends.begin_stop(SESSION));
+        let reply = checkpoint(&node, 1).await;
         assert_eq!(reply.error.expect("refused").code, 9);
-        assert_eq!(fake.reads(), 0);
+        assert_eq!(version_count(&node, &page), 1);
     }
 
-    /// The read is slower than 5 s: vamd answers within the limit (the guest thaws), and when
-    /// the read finally ends its result is dropped: the pointer never moves.
-    #[tokio::test(start_paused = true)]
-    async fn a_slow_read_is_answered_at_the_timeout_and_its_late_result_does_not_move_the_pointer()
-    {
-        let store = store_with_session();
-        let (release, wait) = std::sync::mpsc::channel();
-        let fake = Arc::new(DataFake {
-            dirs: vec!["workspace/app/data".into()],
-            result: stored,
-            release: Some(Mutex::new(wait)),
-            reads: AtomicUsize::new(0),
-            recorded: Mutex::new(vec![]),
+    /// Lets no save of the Space go on until the sender is dropped.
+    fn hold_saves(node: &Node) -> (std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>) {
+        let store = node.store.clone();
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        let (held, is_held) = std::sync::mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            store.data_set_locks.with(SPACE, || {
+                held.send(()).unwrap();
+                wait.recv().ok();
+            });
         });
-        store.app_data.mark_handler_ran(SESSION);
-        let started = tokio::time::Instant::now();
-        let asked = tokio::spawn({
-            let (store, fake) = (store.clone(), fake.clone());
-            async move { checkpoint(&store, fake, 1).await }
-        });
-        // Paused time does not run on while a blocking read is in flight: wait until the
-        // read has started, then move the clock to the limit by hand.
-        while fake.reads() == 0 {
-            tokio::task::yield_now().await;
-            std::thread::sleep(std::time::Duration::from_millis(1));
+        is_held.recv().unwrap();
+        (release, holder)
+    }
+
+    async fn late_save_ends(node: &Node) {
+        for _ in 0..500 {
+            if node.store.app_data.late_reads(SESSION) == 1 {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
-        tokio::time::advance(CHECKPOINT_TIMEOUT).await;
-        let reply = asked.await.expect("answered");
-        assert!(started.elapsed() <= CHECKPOINT_TIMEOUT + std::time::Duration::from_millis(50));
-        let error = reply.error.expect("answered at the timeout");
+        panic!("the late save did not end");
+    }
+
+    /// The save is slower than the limit: vamd answers in time (the guest thaws), and when the
+    /// save finally gets to its last step it adds nothing.
+    #[tokio::test]
+    async fn a_slow_save_is_answered_at_the_timeout_and_never_becomes_a_version() {
+        let (node, page) = started();
+        node.write(SESSION, DATA, b"two");
+        node.mark_press(SESSION, &page, "call");
+        let limit = std::time::Duration::from_millis(200);
+        *node.store.app_data.time_limit.lock().unwrap() = Some(limit);
+        let (release, holder) = hold_saves(&node);
+        let error = checkpoint(&node, 1).await.error.expect("answered");
         assert_eq!(error.code, 4);
-        assert_eq!(fake.reads(), 1, "the read had started");
-        let events = failed_events(&store);
+        let events = failed_events(&node);
         assert_eq!(events.len(), 1);
         assert_eq!(events[0]["reason"], "timeout");
+        let timeout = NotDurable::Failed(Reason::Timeout);
         assert_eq!(
-            store.app_data.outcome(SESSION),
-            Some(CheckpointOutcome::NotDurable(NotDurable::Timeout))
+            node.outcome(SESSION),
+            Some(CheckpointOutcome::NotDurable(timeout))
         );
-
-        // The abandoned read ends now, with a stored manifest.
-        release.send(()).unwrap();
-        for _ in 0..500 {
-            if store.app_data.late_reads(SESSION) == 1 {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        assert_eq!(store.app_data.late_reads(SESSION), 1, "the late read ended");
-        assert!(fake.recorded().is_empty(), "the pointer did not move");
+        // What the abandoned save would find now is a state no press ended with.
+        node.write(SESSION, DATA, b"half of three");
+        drop(release);
+        holder.join().unwrap();
+        late_save_ends(&node).await;
+        assert_eq!(version_count(&node, &page), 1);
     }
 
-    /// The handler future is dropped while its read is still running (the connection went away,
-    /// the session ended): the read's late result can never move the pointer.
+    /// The handler future is dropped while its save is still running (the connection went away,
+    /// the session ended): the late result adds nothing.
     #[tokio::test]
-    async fn a_dropped_call_abandons_its_read_and_the_late_result_does_not_move_the_pointer() {
-        let store = store_with_session();
-        let (release, wait) = std::sync::mpsc::channel();
-        let fake = Arc::new(DataFake {
-            dirs: vec!["workspace/app/data".into()],
-            result: stored,
-            release: Some(Mutex::new(wait)),
-            reads: AtomicUsize::new(0),
-            recorded: Mutex::new(vec![]),
-        });
-        store.app_data.mark_handler_ran(SESSION);
-        let asked = tokio::spawn({
-            let (store, fake) = (store.clone(), fake.clone());
-            async move { checkpoint(&store, fake, 1).await }
-        });
-        while fake.reads() == 0 {
-            tokio::task::yield_now().await;
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
-        // Drop the future mid-read.
-        asked.abort();
-        assert!(asked.await.expect_err("aborted").is_cancelled());
-        release.send(()).unwrap();
-        for _ in 0..500 {
-            if store.app_data.late_reads(SESSION) == 1 {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        assert_eq!(store.app_data.late_reads(SESSION), 1, "the late read ended");
-        assert!(fake.recorded().is_empty(), "the pointer did not move");
+    async fn a_dropped_call_abandons_its_save() {
+        let (node, page) = started();
+        node.write(SESSION, DATA, b"two");
+        node.mark_press(SESSION, &page, "call");
+        let (release, holder) = hold_saves(&node);
+        let limit = std::time::Duration::from_millis(200);
+        assert!(tokio::time::timeout(limit, checkpoint(&node, 1))
+            .await
+            .is_err());
+        drop(release);
+        holder.join().unwrap();
+        late_save_ends(&node).await;
+        assert_eq!(version_count(&node, &page), 1);
+        let failed = NotDurable::Failed(Reason::ReadFailed);
         assert_eq!(
-            store.app_data.outcome(SESSION),
-            Some(CheckpointOutcome::NotDurable(NotDurable::ReadFailed))
+            node.outcome(SESSION),
+            Some(CheckpointOutcome::NotDurable(failed))
         );
-    }
-
-    // The real directory backend: the dirs come from app-data.json, the data folders are read
-    // from the session tree, and the pointer in app-data.json moves.
-    #[tokio::test]
-    async fn the_directory_backend_reads_the_folders_and_moves_the_pointer() {
-        use vam_storage::{Drive9Backend, StorageProfile};
-        let store = store_with_session();
-        store
-            .record_turn_commit_pending(RUN, SESSION, 3, 1, &digest("cd"), &digest("t3"))
-            .unwrap();
-        let dir = tempfile::tempdir().unwrap();
-        let wm = Arc::new(
-            vam_storage::open_workspace_manager_with(dir.path(), Drive9Backend::Directory).unwrap(),
-        );
-        wm.materialize(
-            SESSION,
-            "ws-a",
-            &StorageProfile::new("t".into(), 8 * 1024 * 1024),
-            None,
-            None,
-            None,
-        )
-        .unwrap();
-        let tree = wm
-            .layout()
-            .session_dir(SESSION)
-            .join("materialized/workspace");
-        std::fs::create_dir_all(tree.join("app/data")).unwrap();
-        std::fs::write(tree.join("app/data/a.txt"), b"kept").unwrap();
-        std::fs::write(tree.join("app/outside.txt"), b"not read").unwrap();
-        write_app_data_state(
-            wm.layout(),
-            SESSION,
-            &AppDataState {
-                dirs: vec!["workspace/app/data".into()],
-                checkpoint: None,
-            },
-        )
-        .unwrap();
-        let committer = committer_for(&wm, &store);
-
-        store.app_data.mark_handler_ran(SESSION);
-        let reply = checkpoint(&store, committer.clone(), 99).await;
-        assert!(reply.accepted, "{:?}", reply.error);
-        let state = read_app_data_state(wm.layout(), SESSION).unwrap();
-        assert_eq!(state.dirs, ["workspace/app/data"], "the dirs are kept");
-        let pointer = state.checkpoint.expect("pointer moved");
-        assert_eq!(pointer.manifest_hash, reply.manifest_hash);
-        assert_eq!(pointer.turn_round, 3);
-        let files: Vec<String> = vam_storage::ManifestManager::new(
-            wm.layout().clone(),
-            vam_storage::ChunkStore::new(wm.layout().clone()),
-        )
-        .get_manifest("ws-a", &pointer.manifest_hash)
-        .unwrap()
-        .files
-        .into_iter()
-        .map(|f| f.path)
-        .collect();
-        assert_eq!(files, ["workspace/app/data/a.txt"]);
-        assert!(store.turn_commit_row(RUN, 99).unwrap().is_none());
     }
 
     const APP_SESSION: &str = "sess-app-tc";
 
-    /// A store with an app session (`origin = 'app'`, no run) and, beside it, the run's session.
-    fn store_with_app_session() -> Arc<SqliteWorkflowStore> {
-        let store = store_with_session();
-        {
-            let connection = store.connection.lock().expect("lock");
-            connection
-                .execute(
-                    "INSERT INTO sessions (session_id, desired_state, observed_state, vm_id,
-                        workspace_id, storage_profile_id, created_at, updated_at, origin)
-                     VALUES (?1, 'RUNNING', 'RUNNING', 'vm-app', 'ws-a', 'profile', 0, 0, 'app')",
-                    [APP_SESSION],
-                )
-                .expect("app session");
-        }
-        store
+    /// An app's session with no run, and no other session.
+    fn started_app() -> (Node, String) {
+        let (node, page) = Node::with_bills(&[("a", b"one")]);
+        node.start(APP_SESSION, None);
+        (node, page)
     }
 
     fn app_session_lease() -> vam_spec::v1::ExecutionLease {
@@ -1531,8 +1323,7 @@ mod app_data_commit {
     }
 
     async fn app_checkpoint(
-        store: &Arc<SqliteWorkflowStore>,
-        committer: Arc<dyn TurnCommitter>,
+        node: &Node,
         session: &str,
         lease: Option<vam_spec::v1::ExecutionLease>,
         app_data: bool,
@@ -1547,138 +1338,96 @@ mod app_data_commit {
             });
             req.round = 1;
         }
-        commit(store, &committer, &heads(None), session, &req).await
+        commit(&node.store, &node.committer(), &heads(None), session, &req).await
     }
 
     #[tokio::test]
     async fn an_app_session_lease_with_no_run_is_accepted_for_a_data_checkpoint() {
-        let store = store_with_app_session();
-        let fake = DataFake::new(&["workspace/app/data"], stored);
-        store.app_data.mark_handler_ran(APP_SESSION);
-        let reply = app_checkpoint(
-            &store,
-            fake.clone(),
-            APP_SESSION,
-            Some(app_session_lease()),
-            true,
-        )
-        .await;
+        let (node, page) = started_app();
+        node.write(APP_SESSION, DATA, b"two");
+        node.mark_press(APP_SESSION, &page, "call");
+        let reply = app_checkpoint(&node, APP_SESSION, Some(app_session_lease()), true).await;
         assert!(reply.accepted, "{:?}", reply.error);
-        let recorded = fake.recorded();
-        assert_eq!(recorded.len(), 1);
-        assert_eq!(recorded[0].1, APP_SESSION);
+        // No run, no turn commit to order against.
+        let set = node.held_set(APP_SESSION, &page);
+        assert_eq!((set.version, set.last_save), (Some(2), None));
         assert_eq!(
-            recorded[0].2.turn_round, 0,
-            "no run, no turn commit to order against"
-        );
-        assert_eq!(
-            store.app_data.outcome(APP_SESSION),
-            Some(CheckpointOutcome::Durable {
-                manifest_hash: "subtree-manifest".into()
-            })
-        );
-    }
-
-    #[tokio::test]
-    async fn a_failed_app_session_checkpoint_is_not_durable_and_writes_no_event() {
-        let store = store_with_app_session();
-        let fake = DataFake::new(&["workspace/app/data"], || {
-            Err(DataCheckpointError::OverEntries { limit: 3 })
-        });
-        store.app_data.mark_handler_ran(APP_SESSION);
-        let reply = app_checkpoint(
-            &store,
-            fake.clone(),
-            APP_SESSION,
-            Some(app_session_lease()),
-            true,
-        )
-        .await;
-        assert!(!reply.accepted);
-        assert!(fake.recorded().is_empty(), "the pointer stays");
-        assert_eq!(
-            store.app_data.outcome(APP_SESSION),
-            Some(CheckpointOutcome::NotDurable(NotDurable::OverEntries))
-        );
-        assert!(
-            failed_events(&store).is_empty(),
-            "an event belongs to a run"
+            node.outcome(APP_SESSION),
+            Some(CheckpointOutcome::Durable { version: 2 })
         );
     }
 
     #[tokio::test]
     async fn an_app_session_lease_is_refused_for_everything_but_a_data_checkpoint() {
-        let store = store_with_app_session();
-        let fake = DataFake::new(&["workspace/app/data"], stored);
+        let (node, _) = started_app();
         // A turn commit (app_data false) needs a run's lease.
-        let reply = app_checkpoint(
-            &store,
-            fake.clone(),
-            APP_SESSION,
-            Some(app_session_lease()),
-            false,
-        )
-        .await;
+        let reply = app_checkpoint(&node, APP_SESSION, Some(app_session_lease()), false).await;
         assert!(!reply.accepted);
-        assert_eq!(
-            reply.error.expect("refused").code,
-            3,
-            "lease run_id is required"
-        );
-        assert!(store.turn_commit_row(RUN, 1).unwrap().is_none());
-        assert_eq!(store.count_turn_commits(RUN).unwrap(), 0);
+        assert_eq!(reply.error.expect("refused").code, 3, "a run is required");
+        assert_eq!(node.store.count_turn_commits(RUN).unwrap(), 0);
     }
 
     #[tokio::test]
     async fn a_lease_with_no_run_is_refused_for_a_session_that_has_a_run_or_is_not_an_app() {
-        let store = store_with_app_session();
-        let fake = DataFake::new(&["workspace/app/data"], stored);
+        let (node, page) = started_app();
         // The run's session: its own run must be named.
-        store.app_data.mark_handler_ran(SESSION);
-        let reply = app_checkpoint(
-            &store,
-            fake.clone(),
-            SESSION,
-            Some(app_session_lease()),
-            true,
-        )
-        .await;
-        assert!(!reply.accepted);
-        assert_eq!(reply.error.expect("refused").code, 3);
+        node.add_session(SESSION, Some(RUN));
+        node.mark_press(SESSION, &page, "call");
+        let code = |reply: CommitTurnResponse| reply.error.expect("refused").code;
+        let reply = app_checkpoint(&node, SESSION, Some(app_session_lease()), true).await;
+        assert_eq!(code(reply), 3);
         // No lease at all.
-        store.app_data.mark_handler_ran(APP_SESSION);
-        let reply = app_checkpoint(&store, fake.clone(), APP_SESSION, None, true).await;
-        assert_eq!(reply.error.expect("refused").code, 3);
+        node.mark_press(APP_SESSION, &page, "call");
+        let reply = app_checkpoint(&node, APP_SESSION, None, true).await;
+        assert_eq!(code(reply), 3);
         // A lease that names another run is still refused.
         let other = lease_for("urn:vam:run:local.vam.dev/acme/other");
-        let reply = app_checkpoint(&store, fake.clone(), APP_SESSION, Some(other), true).await;
-        assert_eq!(reply.error.expect("refused").code, 7);
+        let reply = app_checkpoint(&node, APP_SESSION, Some(other), true).await;
+        assert_eq!(code(reply), 7);
         // A session row that is not an app session (no run yet, origin run) is refused.
-        {
-            let connection = store.connection.lock().expect("lock");
-            connection
-                .execute(
-                    "INSERT INTO sessions (session_id, desired_state, observed_state, vm_id,
-                        workspace_id, storage_profile_id, created_at, updated_at)
-                     VALUES ('sess-plain', 'RUNNING', 'RUNNING', 'vm-p', 'ws-a', 'profile', 0, 0)",
-                    [],
-                )
-                .unwrap();
-        }
-        let reply = app_checkpoint(
-            &store,
-            fake.clone(),
-            "sess-plain",
-            Some(app_session_lease()),
-            true,
-        )
-        .await;
-        assert_eq!(reply.error.expect("refused").code, 7);
-        assert_eq!(fake.reads(), 0);
+        node.add_session("sess-plain", None);
+        node.store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE sessions SET origin = 'run' WHERE session_id = 'sess-plain'",
+                [],
+            )
+            .unwrap();
+        let reply = app_checkpoint(&node, "sess-plain", Some(app_session_lease()), true).await;
+        assert_eq!(code(reply), 7);
         // A zero generation is refused too.
         let mut zero = app_session_lease();
         zero.lifecycle_generation = 0;
-        let reply = app_checkpoint(&store, fake.clone(), APP_SESSION, Some(zero), true).await;
-        assert_eq!(reply.error.expect("refused").code, 3);
+        let reply = app_checkpoint(&node, APP_SESSION, Some(zero), true).await;
+        assert_eq!(code(reply), 3);
+        assert_eq!(version_count(&node, &page), 1);
+    }
+
+    /// DS-R234: the turn's list leaves app data out, so the commit has a copy of its own.
+    #[tokio::test]
+    async fn a_process_turn_keeps_its_data_copy_and_prunes_old_ones() {
+        let (node, _) = started();
+        let copy = |round: u32| node.wm.layout().session_turn_data_dir(SESSION, round);
+        for round in 1..=3 {
+            node.write(SESSION, DATA, &[round as u8]);
+            node.turn(SESSION, RUN, round);
+            let list = node.store.turn_commit_row(RUN, round).unwrap().unwrap();
+            let list = node.manifest(&list.manifest_hash);
+            assert_eq!(list, ["apps/bills/page.json", "notes.md"]);
+        }
+        // The next commit takes away every copy but the newest complete one's.
+        let there: Vec<bool> = (1..=3).map(|round| copy(round).exists()).collect();
+        assert_eq!(there, [false, true, true]);
+        let saved = std::fs::read(copy(3).join("workspace").join(DATA)).unwrap();
+        assert_eq!(saved, [3]);
+        // Of the pending ones at most two stay, and the complete one with them.
+        for round in 4..=7 {
+            node.write(SESSION, DATA, &[round as u8]);
+            node.turn_pending(SESSION, RUN, round);
+        }
+        let there: Vec<u32> = (1..=7).filter(|round| copy(*round).exists()).collect();
+        assert_eq!(there, [3, 6, 7]);
     }
 }

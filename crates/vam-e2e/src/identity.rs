@@ -705,7 +705,7 @@ impl Engine {
     }
 
     /// `fields` with placeholders expanded in the keys as well as in the string values.
-    fn expand_fields(
+    pub(super) fn expand_fields(
         &self,
         f: &std::collections::BTreeMap<String, serde_yaml::Value>,
     ) -> Result<std::collections::BTreeMap<String, serde_yaml::Value>, Fail> {

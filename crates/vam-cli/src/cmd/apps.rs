@@ -90,8 +90,8 @@ pub enum SpacesCmd {
     GetOrCreate(SpacesGetOrCreateArgs),
     /// Keep a Space: it is never deleted for being idle (App key only).
     Keep(SpacesShowArgs),
-    /// Erase a Space and its workspace now.
-    Delete(SpacesShowArgs),
+    /// Erase a Space and its workspace now. If it has apps with data, say what becomes of them.
+    Delete(SpacesDeleteArgs),
 }
 
 #[derive(Subcommand)]
@@ -415,6 +415,24 @@ pub struct SpacesShowArgs {
     pub app: String,
     /// The Space id (`sp_...`).
     pub space: String,
+}
+
+#[derive(Args)]
+pub struct SpacesDeleteArgs {
+    /// The App id (`app_...`).
+    pub app: String,
+    /// The Space id (`sp_...`).
+    pub space: String,
+    /// What becomes of the apps with data: `keep` removes everything but them, `delete` removes
+    /// them too. Only needed when the Space has one.
+    #[arg(long)]
+    pub app_data: Option<AppData>,
+}
+
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+pub enum AppData {
+    Keep,
+    Delete,
 }
 
 #[derive(Args)]
@@ -1041,16 +1059,27 @@ pub async fn run(host: Option<String>, token: Option<String>, cmd: AppsCmd) -> R
         AppsCmd::Spaces {
             command: SpacesCmd::Delete(a),
         } => {
+            let choice = match a.app_data {
+                None => "",
+                Some(AppData::Keep) => "?appData=keep",
+                Some(AppData::Delete) => "?appData=delete",
+            };
             let path = format!(
-                "{}/spaces/{}",
+                "{}/spaces/{}{choice}",
                 app_path(&a.app),
                 encode_path_segment(a.space.trim())
             );
             let out = c.delete(&path, None).await?;
-            if output::is_json() {
-                client::print_json(&out);
-            } else {
-                println!("Space {} erased", a.space.trim());
+            let kept = serde_json::from_str::<serde_json::Value>(&out)
+                .ok()
+                .filter(|body| body["emptied"] == true)
+                .map(|body| body["appsKept"].as_u64().unwrap_or(0));
+            let space = a.space.trim();
+            match kept {
+                _ if output::is_json() => client::print_json(&out),
+                Some(1) => println!("Space {space} emptied; 1 app and its data stay"),
+                Some(n) => println!("Space {space} emptied; {n} apps and their data stay"),
+                None => println!("Space {space} erased"),
             }
         }
         AppsCmd::Surface { command } => match command {

@@ -4869,6 +4869,12 @@ impl SuspendRig {
         }
         std::fs::write(dir.join(suspend::DISK_FILE), SUSPEND_DISK).unwrap();
         let bytes = suspend::seal_snapshot(key, run, &dir, diff_base.is_some()).unwrap();
+        suspend::record_app_data(
+            store,
+            run,
+            &vam_storage::app_data_state::HeldData::default(),
+        )
+        .unwrap();
         assert!(suspend::mark_suspended(store, run, bytes).unwrap());
         dir
     }
@@ -5460,6 +5466,12 @@ async fn wait_for_park_write_ends_with_the_write() {
         let store = store.clone();
         tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            suspend::record_app_data(
+                &store,
+                "run-w",
+                &vam_storage::app_data_state::HeldData::default(),
+            )
+            .unwrap();
             suspend::mark_suspended(&store, "run-w", 1).unwrap();
         })
     };
@@ -5532,6 +5544,12 @@ impl SuspendRig {
         std::fs::write(dir.join(suspend::MEMORY_FILE), &self.memory).unwrap();
         std::fs::write(dir.join(suspend::DISK_FILE), SUSPEND_DISK).unwrap();
         let bytes = suspend::seal_snapshot(key, run, &dir, false).unwrap();
+        suspend::record_app_data(
+            store,
+            run,
+            &vam_storage::app_data_state::HeldData::default(),
+        )
+        .unwrap();
         assert!(suspend::mark_suspended(store, run, bytes).unwrap());
         dir
     }
@@ -5777,6 +5795,7 @@ async fn two_runs_at_once_claim_one_snapshot() {
                     suspend::ResumeChecks {
                         golden_key: &golden_key,
                         workspace_head: "",
+                        workspace_id: "ws-suspend",
                         now: unix_now(),
                     },
                     &resume_dir,

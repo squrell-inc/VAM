@@ -1,0 +1,35 @@
+id: people-sign-in-after-a-restore
+title: People sign in with their own passwords after a restore
+description: >
+  Everybody is back with the password they had. Someone who was switched off before stays off, and the
+  API keys of the old machine don't work on the new one.
+tags: [workspace, apps]
+needs: process
+nodeEnv:
+  VAMD_PROCESS_COPIES_EVERY_SECS: "1"
+given:
+  - org-admin
+  - org-administrator
+  - { piece: org-member, as: gone }
+  - org-member
+  - mock-object-storage
+when:
+  - identity-request: { as: org-administrator, credential: key, method: post, path: "/v1/users/{gone.userId}/deactivate", status: 200 }
+  - copies-key: { as: first }
+  - copies-settings: { key: first, fields: { enabled: true, state: working, key.recipient: "{{first}}" } }
+  - expect: { copies: { key: first, sets: 1, node: { state: working, appsWaiting: 0, deletionsWaiting: 0 } } }
+  - empty-machine: { admin: true }
+  - restore: { key: first }
+  - use-machine: { which: empty }
+then:
+  - login: { as: org-member }
+  - identity-request: { as: org-member, credential: session, path: /v1/me, status: 200, contains: "{org-member.username}" }
+  - login: { as: org-administrator }
+  - identity-request: { as: org-administrator, credential: session, path: /v1/users, status: 200, contains: "{org-member.username}" }
+  - login: { as: gone, refused: true }
+  - identity-request: { as: org-member, credential: key, path: /v1/me, status: 401 }
+  - identity-request: { as: org-administrator, credential: key, path: /v1/me, status: 401 }
+guards:
+  - vam:crates/vam-orchestrator/src/restore/switch.rs
+  - vam:crates/vam-orchestrator/src/copies/facts.rs
+status: active

@@ -533,6 +533,24 @@ pub async fn start_run(
     let app_gate =
         crate::app_idle::hold_space_for_run_start(&state.store, &state.manager, &workspace_id)
             .await?;
+    // Emptying or deleting the Space holds that turn too, and takes its threads (DS-R442).
+    let still_there = state
+        .store
+        .get_space(caller.owner_user_id.as_str(), &workspace_id)
+        .and_then(|_| {
+            let owner = caller.owner_user_id.as_str();
+            state.store.get_thread(owner, &workspace_id, &thread_ref)
+        });
+    match still_there {
+        Ok(_) => {}
+        Err(OrchestratorError::NotFound(_)) => {
+            return Err(OrchestratorError::Conflict(
+                "the Space was emptied or deleted meanwhile; start again".into(),
+            )
+            .into())
+        }
+        Err(e) => return Err(e.into()),
+    }
 
     // A live task on this workspace takes the message as a steer or a queued message
     // (same thread); any other answer is today's retryable refusal.

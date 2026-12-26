@@ -411,6 +411,20 @@ pub struct SqliteWorkflowStore {
     /// current call and its outcome (AD-5c.5). Lane 4's call path calls
     /// `app_data.mark_handler_ran`.
     pub app_data: crate::app_data::AppDataGate,
+    /// vamd's database did not open and this is an empty one in memory (DS-R214).
+    pub(crate) degraded: std::sync::atomic::AtomicBool,
+    /// Moves, saves and publishes of one Space's app data go one after the other (DS-R227).
+    pub(crate) data_set_locks: crate::data_sets::SpaceLocks,
+    /// Keeps the daily move of app data and the starts of machines apart (DS-R260).
+    pub(crate) space_moves: std::sync::Arc<crate::data_sets::daily::SpaceMoves>,
+    /// The apps whose move into a history failed since vamd started (DS-R305).
+    pub(crate) failed_moves: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// The requests to the storage for copies of app data go one after the other (DS-R606).
+    pub(crate) copies_line: crate::copies::line::Line,
+    /// Workspaces whose removal failed, and until when it is not tried again (DS-R437, DS-R445).
+    pub(crate) removals_wait: std::sync::Mutex<std::collections::HashMap<String, i64>>,
+    /// The database's log file may still hold deleted bytes (DS-R327).
+    pub(crate) log_to_empty: std::sync::atomic::AtomicBool,
     /// Runs whose terminal state waits for the workspace to settle: the staged
     /// `(state, result_json)` once the run has finished (Wave 3b).
     pub(crate) deferred_runs: Mutex<std::collections::HashMap<String, Option<(String, String)>>>,
@@ -491,6 +505,9 @@ impl SqliteWorkflowStore {
             PRAGMA foreign_keys = ON;
             PRAGMA journal_mode = WAL;
             PRAGMA synchronous = NORMAL;
+            -- What is removed or replaced is overwritten, so deleted app data does not stay in
+            -- the file (DS-R327).
+            PRAGMA secure_delete = ON;
 
             CREATE TABLE IF NOT EXISTS runs (
                 run_id TEXT PRIMARY KEY NOT NULL,
@@ -665,6 +682,13 @@ impl SqliteWorkflowStore {
             thread_recorders: std::sync::RwLock::new(std::collections::HashMap::new()),
             session_ends: crate::session_end::SessionEnds::default(),
             app_data: crate::app_data::AppDataGate::default(),
+            degraded: Default::default(),
+            data_set_locks: Default::default(),
+            space_moves: Default::default(),
+            failed_moves: Default::default(),
+            copies_line: Default::default(),
+            removals_wait: Default::default(),
+            log_to_empty: std::sync::atomic::AtomicBool::new(true),
             deferred_runs: Mutex::new(std::collections::HashMap::new()),
             effect_inflight: Mutex::new(std::collections::HashMap::new()),
             unsaved_marks: Default::default(),
@@ -749,6 +773,9 @@ impl SqliteWorkflowStore {
             crate::run_status::initialize_schema(&connection)?;
             crate::pages::initialize_schema(&connection)?;
             crate::pins::initialize_schema(&connection)?;
+            crate::data_sets::initialize_schema(&connection)?;
+            crate::cleanup::initialize_schema(&connection)?;
+            crate::copies::initialize_schema(&connection)?;
             crate::pin_stored_calls::initialize_schema(&connection)?;
             crate::saved_choices::initialize_schema(&connection)?;
             crate::whose_words::initialize_schema(&connection)?;
@@ -2987,6 +3014,10 @@ impl SqliteWorkflowStore {
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
+        // A workspace that is being emptied or deleted is reserved by that (DS-R444).
+        if crate::app_retention::removing::space_is_going_in(&transaction, workspace_id)? {
+            return Err(crate::app_retention::removing::space_is_going_error());
+        }
         match existing {
             Some((holder, _)) if holder != run_id => {
                 return Err(OrchestratorError::Conflict(format!(
@@ -3543,6 +3574,7 @@ impl SqliteWorkflowStore {
     pub fn remove_thread_recorder(&self, session_id: &str) {
         crate::skill_cards::forget_session(session_id);
         self.app_data.forget(session_id);
+        self.session_ends.forget_guest(session_id);
         if let Ok(mut lock) = self.thread_recorders.write() {
             lock.remove(session_id);
         }

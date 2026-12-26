@@ -804,10 +804,14 @@ mod tests {
         assert_eq!(w.read().text(), set_aside);
 
         // A record that names where it came from is always a copy.
-        let mut body = message_body(&LogMessage::from_wire(&wire("assistant", "COPIED")), None);
-        body["origin"] = serde_json::json!({"seq": 1});
+        let body = message_body(&LogMessage::from_wire(&wire("assistant", "COPIED")), None);
         let mut copied = NewRecord::new(kind::MESSAGE, "broker", body);
         copied.run = "r6".into();
+        copied.origin = Some(vam_storage::thread_log::Origin {
+            run: "r5".into(),
+            ts: "2026-12-24T00:00:00Z".into(),
+            seq: 1,
+        });
         w.tree().append(THREAD, vec![copied]).unwrap();
         assert_eq!(w.read().text(), set_aside);
     }

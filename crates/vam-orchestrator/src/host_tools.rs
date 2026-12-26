@@ -4905,6 +4905,60 @@ mod tests {
     use vam_spec::v1::{ExecutionLease, PlaybookSpec, PlaybookStep, ResourceId, ToolIntentRequest};
     use vam_spec::validation::host_tool_digest;
 
+    /// Copies of app data are the operator's, so no tool of an agent knows them (DS-R601, R604).
+    #[test]
+    fn no_tool_reads_or_sets_copies() {
+        for tool in builtin_tool_catalog() {
+            let words = format!("{tool:?}").to_ascii_lowercase();
+            assert!(!words.contains("copies"), "{words}");
+        }
+        // A tool that asks for one of their secrets by its name gets nothing.
+        let vault = crate::secrets::SecretsVault::for_tests(Arc::new(
+            SqliteWorkflowStore::in_memory().unwrap(),
+        ));
+        let (name, value) = ("copies/auth-header", "a-value-nobody-gets");
+        let kind = crate::secrets::SecretKind::Egress;
+        let to = ["storage.example".to_string()];
+        vault
+            .put_copies_secret(name, value, kind, &to, None)
+            .unwrap();
+        let required = [vam_spec::v1::SecretRequirement {
+            name: name.to_string(),
+            required: true,
+            ..Default::default()
+        }];
+        let text = |text: &str| prost_types::Value {
+            kind: Some(prost_types::value::Kind::StringValue(text.into())),
+        };
+        let fields = [
+            ("url", "https://storage.example/x"),
+            ("method", "PUT"),
+            ("body", "x"),
+        ];
+        let args = Struct {
+            fields: fields
+                .map(|(name, value)| (name.to_string(), text(value)))
+                .into(),
+        };
+        let registry = HostToolRegistry::default();
+        for adapter in ["http_get", "http_write"] {
+            let done = registry.get(adapter).unwrap().invoke(&HostToolContext {
+                session_id: "test",
+                tool_name: adapter,
+                args: &args,
+                config: &HashMap::new(),
+                required_secrets: &required,
+                vault: Some(&vault),
+                caller_user_id: "",
+                timeout_ms: 1000,
+                idempotency_key: None,
+            });
+            let error = done.expect_err("the call must be refused");
+            assert!(error.starts_with("secret_"), "{adapter}: {error}");
+            assert!(!error.contains(value));
+        }
+    }
+
     fn adapter_call() -> AdapterCall {
         AdapterCall {
             session_id: "sess".to_string(),
@@ -8198,6 +8252,51 @@ permit (principal, action == Action::"ExecuteTool", resource == Tool::"echo");
         let detail = row.unwrap().detail.unwrap_or_default();
         for raw in RAW {
             assert!(!detail.contains(raw), "{detail}");
+        }
+    }
+
+    /// DS-R308: only a person can list, restore or delete an app's data.
+    #[test]
+    fn no_tool_lists_restores_or_deletes_app_data() {
+        let of_an_app = [
+            "app_data",
+            "page_data",
+            "data_set",
+            "restore",
+            "delete_page",
+        ];
+        let mut names: Vec<String> = vam_spec::validation::reserved_builtin_tool_names()
+            .iter()
+            .map(|name| name.to_string())
+            .collect();
+        let mut offered = builtin_tool_catalog();
+        offered.extend(crate::outbox::catalog_entries());
+        offered.push(crate::memory_tool::catalog_entry());
+        offered.push(crate::gap_notes::note_gap_catalog_entry());
+        offered.push(crate::page_publish::catalog_entry());
+        offered.push(crate::background::catalog_entry());
+        offered.push(crate::notifications_tool::catalog_entry());
+        offered.push(crate::delegation::catalog_entry());
+        offered.push(crate::ask_person::catalog_entry());
+        names.extend(offered.into_iter().map(|t| t.tool_name));
+        assert!(names.iter().any(|name| name == "page_publish"));
+        for name in &names {
+            let named = of_an_app.iter().find(|part| name.contains(*part));
+            assert_eq!(named, None, "{name}");
+        }
+        // Nothing that serves a tool calls the code behind the three routes.
+        for (file, code) in [
+            ("host_tools.rs", include_str!("host_tools.rs")),
+            ("page_publish.rs", include_str!("page_publish.rs")),
+            ("memory_tool.rs", include_str!("memory_tool.rs")),
+            ("use_app.rs", include_str!("use_app.rs")),
+            ("use_app/press.rs", include_str!("use_app/press.rs")),
+            ("use_app/ask.rs", include_str!("use_app/ask.rs")),
+        ] {
+            let code = code.split("#[cfg(test)]").next().unwrap();
+            for call in ["Changer::new", "Changes {", "looking::", "api::page_data"] {
+                assert!(!code.contains(call), "{file} has {call}");
+            }
         }
     }
 }

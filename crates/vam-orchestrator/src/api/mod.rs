@@ -11,6 +11,7 @@ pub mod change_requests;
 mod composition;
 pub mod connectors;
 pub mod contacts;
+pub(crate) mod copies_secrets;
 pub mod decide;
 pub mod delegate_start;
 pub mod error;
@@ -23,6 +24,7 @@ pub mod mcp_connections;
 pub mod mcp_oauth;
 pub mod me;
 pub mod models;
+pub mod node_copies;
 pub mod node_notify;
 pub mod node_primary_agent;
 pub mod node_sharing;
@@ -32,6 +34,7 @@ pub mod org_secrets_admin;
 mod outcomes;
 pub mod page_actions;
 pub mod page_calls;
+pub mod page_data;
 pub mod page_templates;
 pub mod pages;
 mod paging;
@@ -271,9 +274,11 @@ pub fn router(state: AppState) -> Router {
         .merge(space_upgrade::routes())
         .merge(notifications::routes())
         .merge(contacts::routes())
+        .merge(node_copies::routes())
         .merge(node_notify::routes())
         .merge(node_sharing::routes())
         .merge(node_theme::routes())
+        .merge(page_data::routes())
         .merge(pages::routes())
         .merge(page_calls::routes())
         .merge(page_actions::routes())
@@ -2413,6 +2418,7 @@ async fn put_secret(
         .pdp
         .authorize(&auth, "PutHostSecret", "secrets:write")?;
     let idempotency = require_idempotency_key(&headers).map_err(ApiError::from)?;
+    copies_secrets::refuse_recovery_key(&body)?;
     let req: PutHostSecretRequest = parse_json_body("vam.v1.PutHostSecretRequest", &body)?;
     if req.binding_id.is_empty() {
         return Err(OrchestratorError::InvalidContract("binding_id is required".into()).into());
@@ -2421,20 +2427,36 @@ async fn put_secret(
     let scope = resolve_secret_scope(SecretScope::from_proto(req.scope)?, auth.role());
     authorize_org_secret_write(scope, auth.role())?;
     refuse_connector_row(scope, &req.binding_id)?;
+    let for_copies = copies_secrets::is_for_operator(&state, &auth, &req.binding_id)?;
     let idem = if req.idempotency_key.is_empty() {
         Some(idempotency.as_str())
     } else {
         Some(req.idempotency_key.as_str())
     };
-    let meta = state.vault.put_secret_at(
-        &req.binding_id,
-        &req.value,
-        kind,
-        &req.allowed_destinations,
-        idem,
-        scope,
-        vault_owner_user_id(scope, auth.owner_user_id()),
-    )?;
+    let meta = if for_copies {
+        copies_secrets::org_scope_only(scope)?;
+        let put = state.vault.put_copies_secret(
+            &req.binding_id,
+            &req.value,
+            kind,
+            &req.allowed_destinations,
+            idem,
+        );
+        match put {
+            Ok(meta) => meta,
+            Err(e) => return copies_secrets::refused(e),
+        }
+    } else {
+        state.vault.put_secret_at(
+            &req.binding_id,
+            &req.value,
+            kind,
+            &req.allowed_destinations,
+            idem,
+            scope,
+            vault_owner_user_id(scope, auth.owner_user_id()),
+        )?
+    };
     let resp = PutHostSecretResponse {
         secret: Some(to_proto_secret(&meta)),
     };
@@ -2484,6 +2506,7 @@ async fn list_secrets(
         .authorize(&auth, "ListHostSecrets", "secrets:write")?;
     let filter = requested_secret_scope(&query)?;
     let mut secrets = state.vault.list_visible_metadata(auth.owner_user_id())?;
+    copies_secrets::add_to_list(&state, &auth, &mut secrets)?;
     if let Some(scope) = filter {
         secrets.retain(|meta| meta.scope == scope);
     }
@@ -2511,11 +2534,14 @@ async fn get_secret(
     let binding_id = percent_decode_path(&id);
     let scope = resolve_secret_scope(requested_secret_scope(&query)?, auth.role());
     refuse_connector_row(scope, &binding_id)?;
-    let meta = state.vault.get_metadata_at(
-        scope,
-        vault_owner_user_id(scope, auth.owner_user_id()),
-        &binding_id,
-    )?;
+    let owner = vault_owner_user_id(scope, auth.owner_user_id());
+    let meta = if copies_secrets::is_for_operator(&state, &auth, &binding_id)? {
+        state
+            .vault
+            .copies_secret_metadata(scope, owner, &binding_id)?
+    } else {
+        state.vault.get_metadata_at(scope, owner, &binding_id)?
+    };
     let resp = HostSecretMetadata {
         ..to_proto_secret(&meta)
     };
@@ -2539,11 +2565,15 @@ async fn delete_secret(
     let scope = resolve_secret_scope(requested_secret_scope(&query)?, auth.role());
     authorize_org_secret_write(scope, auth.role())?;
     refuse_connector_row(scope, &binding_id)?;
-    let meta = state.vault.delete_secret_at(
-        scope,
-        vault_owner_user_id(scope, auth.owner_user_id()),
-        &binding_id,
-    )?;
+    let owner = vault_owner_user_id(scope, auth.owner_user_id());
+    let meta = if copies_secrets::is_for_operator(&state, &auth, &binding_id)? {
+        match state.vault.delete_copies_secret(scope, owner, &binding_id) {
+            Ok(meta) => meta,
+            Err(e) => return copies_secrets::refused(e),
+        }
+    } else {
+        state.vault.delete_secret_at(scope, owner, &binding_id)?
+    };
     let resp = DeleteHostSecretResponse {
         secret: Some(to_proto_secret(&meta)),
     };
@@ -2568,11 +2598,16 @@ async fn resolve_secret_requirements(
         .authorize(&auth, "ListHostSecrets", "secrets:write")?;
     let req: ResolveSecretRequirementsRequest =
         parse_json_body("vam.v1.ResolveSecretRequirementsRequest", &body)?;
-    let statuses = crate::secret_requirements::discover_requirements(
+    for asked in &req.requirements {
+        copies_secrets::is_for_operator(&state, &auth, &asked.name)?;
+    }
+    let mut statuses = crate::secret_requirements::discover_requirements(
         &state.vault,
         auth.owner_user_id(),
         &req.requirements,
     )?;
+    // Only the operator gets here with such a name.
+    copies_secrets::mark_stored(&state, &mut statuses)?;
     let missing: Vec<vam_spec::v1::SecretRequirementStatus> = statuses
         .iter()
         .filter(|s| s.required && !s.configured)
@@ -6051,6 +6086,12 @@ mod cold_resume_binding_tests {
             0,
         )
         .unwrap();
+        crate::suspend::record_app_data(
+            &store,
+            run_id,
+            &vam_storage::app_data_state::HeldData::default(),
+        )
+        .unwrap();
         assert!(crate::suspend::mark_suspended(&store, run_id, 1).unwrap());
         store
             .set_session_image(
@@ -7860,7 +7901,8 @@ mod thread_start_tests {
                 "next",
                 prepare(dir.path()),
                 &mut None,
-            );
+            )
+            .unwrap();
             let verdict = check_session(&chat.store, "sess-next");
             if flagged {
                 assert_eq!(verdict, Verdict::Paused(Cause::SuspiciousText));
@@ -7892,7 +7934,7 @@ mod thread_start_tests {
         chat.run("run-old", "sess-old", None);
         chat.run(RUN, "sess-next", None);
         let root = tempfile::tempdir().unwrap();
-        apply_thread_start(
+        let started = apply_thread_start(
             &chat.store,
             &vam_storage::Drive9Layout::new(root.path()),
             RUN,
@@ -7901,6 +7943,7 @@ mod thread_start_tests {
             prepare(dir.path()),
             &mut None,
         );
+        assert!(started.is_err());
         assert_eq!(
             check_session(&chat.store, "sess-next"),
             Verdict::CouldNotCheck(Unchecked::History)
@@ -8642,3 +8685,6 @@ mod suspend_end_tests;
 #[cfg(test)]
 #[path = "risky_step_facts_dispatch_tests.rs"]
 mod risky_step_facts_dispatch;
+
+#[cfg(test)]
+mod tests;

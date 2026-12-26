@@ -76,20 +76,26 @@ impl SqliteWorkflowStore {
 
     /// Stores the switch.
     pub fn put_node_org_sharing(&self, on: bool) -> Result<(), OrchestratorError> {
-        let json = serde_json::to_string(&NodeSharingSettings { org_sharing: on })
-            .map_err(|e| OrchestratorError::Core(e.to_string()))?;
         let connection = self
             .connection
             .lock()
             .map_err(|_| OrchestratorError::StorageUnavailable)?;
-        connection.execute(
-            "INSERT INTO node_sharing_settings (id, settings_json, updated_at) VALUES (1, ?1, ?2)
-             ON CONFLICT(id) DO UPDATE SET settings_json = excluded.settings_json,
-                                           updated_at = excluded.updated_at",
-            params![json, now_secs()],
-        )?;
+        put_in(&connection, on)?;
         Ok(())
     }
+}
+
+/// Stores the switch on a connection the caller holds.
+pub(crate) fn put_in(connection: &rusqlite::Connection, on: bool) -> rusqlite::Result<()> {
+    let json = serde_json::to_string(&NodeSharingSettings { org_sharing: on })
+        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(e.into()))?;
+    connection.execute(
+        "INSERT INTO node_sharing_settings (id, settings_json, updated_at) VALUES (1, ?1, ?2)
+         ON CONFLICT(id) DO UPDATE SET settings_json = excluded.settings_json,
+                                       updated_at = excluded.updated_at",
+        params![json, now_secs()],
+    )?;
+    Ok(())
 }
 
 #[cfg(test)]

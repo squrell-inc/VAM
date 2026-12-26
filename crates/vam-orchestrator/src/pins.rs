@@ -52,16 +52,15 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
     Ok(())
 }
 
-/// Drops the pins of a Space's pages and the tool card pins that refresh in it (DB-R16). Runs
+/// Drops the tool card pins that refresh in a Space (DB-R16). Those of its pages go with them. Runs
 /// inside the caller's transaction, before the page rows go.
-pub(crate) fn delete_rows_of_space(
+pub(crate) fn delete_tool_cards_of_space(
     conn: &Connection,
     space_id: &str,
 ) -> Result<(), OrchestratorError> {
-    crate::pin_stored_calls::delete_rows_of_space(conn, space_id)?;
+    crate::pin_stored_calls::delete_tool_cards_of_space(conn, space_id)?;
     conn.execute(
-        "DELETE FROM pins WHERE page_id IN (SELECT page_id FROM pages WHERE space_id = ?1)
-            OR (kind = 'tool_card' AND space_id = ?1)",
+        "DELETE FROM pins WHERE kind = 'tool_card' AND space_id = ?1",
         params![space_id],
     )?;
     Ok(())

@@ -288,14 +288,20 @@ pub async fn hold_space_for_run_start(
     {
         return Ok(None);
     }
-    let guard = queues()
-        .run_start(space_id, RUN_START_WAIT)
-        .await
-        .map_err(|_| OrchestratorError::AgentRunning {
-            workspace_id: space_id.to_string(),
-            session_id: String::new(),
-            run_id: "unknown".to_string(),
-        })?;
+    let guard = loop {
+        match queues().run_start(space_id, RUN_START_WAIT).await {
+            Ok(guard) => break guard,
+            // The daily move of app data has the Space, and the run waits for it (DS-R260).
+            Err(_) if store.space_moves.is_moving(space_id) => {}
+            Err(_) => {
+                return Err(OrchestratorError::AgentRunning {
+                    workspace_id: space_id.to_string(),
+                    session_id: String::new(),
+                    run_id: "unknown".to_string(),
+                })
+            }
+        }
+    };
     if let Some(live) = store.live_session_on_workspace(space_id)? {
         if live.origin == "app" {
             let layout = crate::manager::drive9_layout();

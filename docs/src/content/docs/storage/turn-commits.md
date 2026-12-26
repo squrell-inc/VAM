@@ -5,6 +5,9 @@ proves:
   - workspace-matches-conversation-after-vm-stop
   - follow-up-continues-after-stop
   - thread-history-lists-tool-results
+  - an-owner-goes-back-to-older-app-data
+  - deleted-app-data-is-gone-and-the-app-starts-empty
+  - deleting-an-app-deletes-its-data
   - crates/vam-orchestrator/tests/thread_api_tests.rs
 description: "How a workspace and its conversation stay in step: turn commits, the stop rule, kept files, the log size limit, and the thread log v1 format."
 ---
@@ -38,7 +41,20 @@ Limits: one commit per round, at most 256 per run, never more than the model req
 
 ### 1b. Data checkpoints
 
-A page app may name a `dataFolder` in its `page.json` (the folder it keeps its data in, a relative path of one to four names inside the app folder, with its snapshot file inside it). Rolling that folder back with the rest of a stopped turn would lose what the app's users saved, so it follows a different rule. After each app call that ran a handler, the guest freezes the workspace as for a turn commit and sends `CommitTurn` with `app_data` set, in a run's session or in an app session. The host reads **only** the data folders (the set it read from HEAD at session start, never what a `page.json` says later) from the frozen copy, stores them, and then moves the session's pointer in `app-data.json`. It writes no turn commit and ignores `round`. A folder over `VAMD_APP_DATA_MAX_BYTES` (256 MiB) or `VAMD_APP_DATA_MAX_ENTRIES` (10,000), or a read that passes 5 s, is not stored: the guest thaws at once, the previous checkpoint stays and `vam.v1.workspace.app_data_checkpoint_failed` is written. The call's reply says `durable: true` only when this checkpoint succeeded, from the host's own record, and `false` otherwise (an app with no data folder always answers `false`). A stop, or a restart with a running run, then composes HEAD from the last turn commit with each data folder replaced by its checkpoint when the checkpoint is newer than that commit; every other file the turn wrote is rolled back as in [the stop rule](#2-the-stop-rule). A clean end commits the live tree, data folders included, and a dead tree with no running run found at restart is committed as it is with each data folder replaced by its checkpoint. An app session (no run) whose machine died while `vamd` was running ends the same way: the live tree is committed and each data folder is replaced by its newest checkpoint.
+A page app may name a `dataFolder` in its `page.json` (the folder it keeps its data in, a relative path of one to four names inside the app folder, with its snapshot file inside it). Rolling that folder back with the rest of a stopped turn would lose what the app's users saved, so app data is not part of the workspace's saved files at all. Each published app with a data folder has its own **history file**, `data-sets/<page id>.db` under the storage root, which holds numbered versions, and a row in the `data_sets` table that says which workspace and folder it belongs to. No turn commit's file list, no HEAD and no disk template holds a file of it.
+
+- **Start.** The workspace's files are laid out from HEAD, and the newest version of each app's data is put into its folder. `app-data.json` in the session's folder on the host notes which version that was. An app that an older VAM left in HEAD is moved first: version 1 is written, forced to disk and compared with HEAD before HEAD lets go of the folder, so a move that is cut off loses nothing. A daily job moves the workspaces nobody opens.
+- **Press.** After each app call that ran a handler, the guest freezes the workspace as for a turn commit and sends `CommitTurn` with `app_data` set. The host reads **only** the data folders from the frozen copy and adds a version for each one that changed. It writes no turn commit and ignores `round`. A folder over `VAMD_APP_DATA_MAX_BYTES` (256 MiB) or `VAMD_APP_DATA_MAX_ENTRIES` (10,000), or a read that passes 5 s, is not saved: the guest thaws at once, the last version stays and `vam.v1.workspace.app_data_checkpoint_failed` is written. The call's reply says `durable: true` only when the version is on disk, from the host's own record, and `false` otherwise (an app with no data folder always answers `false`).
+- **End.** Before HEAD moves, the data folders are saved: from the live tree after a clean end, from the last complete turn commit after a stop, unless a press saved something newer, which then stays. A machine that died is never read. A data folder that is gone is not a deletion: the last version stays and comes back at the next start.
+- **Someone else's version.** A session saves only onto the version it holds. If the newest version is another one, the save is refused and the session's files are kept under `kept/`.
+
+If a history file can't be read, presses of that app answer 503 `app_data_unavailable`, the agent finds only a note in the folder, and everything else in the workspace works. The owner gets one `app_data.not_saved` notice a day for it, and for data that could not be saved.
+
+**Older versions.** The owner lists the kept versions with `GET /v1/pages/{id}/data`, sees the app drawn with one of them with `GET /v1/pages/{id}?dataVersion=n`, and goes back with `POST /v1/pages/{id}/data/restore`. Going back adds the old files as a new version, so the versions in between stay.
+
+**Deleting.** `DELETE /v1/pages/{id}/data` empties the history, and deleting the app removes it. Both first write a row in `data_removals`, forced to disk. From then on the delete counts: if it is cut off, VAM finishes it at its next start, before any machine runs, and the app answers 503 with the reason `deleting` until then. VAM's own database overwrites what it deletes (`secure_delete`) and its log is emptied. Older copies that the workspace's saved lists still hold go with the daily clean-up: see [What "deleted" means](/storage/deleting-app-data/).
+
+Going back and both deletes change nothing while an agent works in the workspace: they answer 409 `app_in_use`. An idle app machine is ended first, with its data saved.
 
 ---
 
@@ -57,7 +73,7 @@ The stop logs where its time went: `stop settled: wait_ms=… prepare_end_ms=…
 
 ### Rolled-back files
 
-Files the stopped task wrote after the last complete commit are not in HEAD. They are copied to `kept/<id>/rolled-back/` (under the node's `drive9/kept` directory), up to a **64 MiB** cap per stop; files over the cap are skipped and counted. They are for a person to recover, not part of the agent's workspace, and the guest never sees them. The session tree is removed only after HEAD reads back; sweeps that park a paused or warm session never reclaim a tree.
+Files the stopped task wrote after the last complete commit are not in HEAD. They are copied to `kept/<id>/rolled-back/` (under the node's `drive9/kept` directory), up to a **64 MiB** cap per stop; files over the cap are skipped and counted. They stay for 30 days and are for a person to recover, not part of the agent's workspace, and the guest never sees them. The session tree is removed only after HEAD reads back; sweeps that park a paused or warm session never reclaim a tree.
 
 ### `vamd` restart
 
@@ -79,7 +95,7 @@ If the end-of-task commit or a turn commit cannot be written, the host:
 * emits `vam.v1.workspace.commit_failed` with the kept id and an error that names no host path;
 * ends the run with `storage_commit_failed`.
 
-The work stays on the node until a person recovers or deletes it. Nothing is discarded to make room.
+The work stays on the node for 30 days in which the computer was on, so that a person can recover it. After that the daily clean-up removes it, unless an app's data in that workspace isn't saved yet. Nothing is discarded to make room.
 
 ---
 

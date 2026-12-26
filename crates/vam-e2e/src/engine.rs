@@ -238,6 +238,10 @@ struct Ctx {
     sched: schedule::SchedState,
     /// Connector steps and mock providers (`connectors.rs`).
     conn: connectors::ConnState,
+    /// The recovery keys and what was set up for copies of app data (`copies.rs`).
+    copies: copies::CopiesState,
+    /// The machine beside the node (`restoring.rs`).
+    other: restoring::Other,
     /// The scratch tree the latest `cli` step ran on (`root: { same: true }` reuses it).
     cli_root: Option<std::path::PathBuf>,
     /// The secret a `cli` step captured (`{{secret}}` in later `cli` steps). Never printed.
@@ -282,10 +286,14 @@ enum WaitEnd {
 
 #[path = "channels.rs"]
 pub mod channels;
+#[path = "cleanup.rs"]
+pub mod cleanup;
 #[path = "cli.rs"]
 pub mod cli;
 #[path = "connectors.rs"]
 pub mod connectors;
+#[path = "copies.rs"]
+pub mod copies;
 #[path = "delegation.rs"]
 pub mod delegation;
 #[path = "effects.rs"]
@@ -302,6 +310,8 @@ pub mod node_script;
 pub mod notifications;
 #[path = "outcomes.rs"]
 pub mod outcomes;
+#[path = "restoring.rs"]
+pub mod restoring;
 #[path = "schedule.rs"]
 pub mod schedule;
 #[path = "steer.rs"]
@@ -1185,6 +1195,8 @@ impl Engine {
     /// Cancels the scenario's runs and ends their sessions. Catalog entries stay: their names are
     /// run-unique and the vamd is throwaway.
     fn cleanup_inner(&mut self) {
+        // The first machine is the one that the rest cleans up.
+        self.cleanup_other_machine();
         // First: the node is shared, so the next scenario must load its threads again.
         if let Some(path) = self.thread_context_marker() {
             if let Err(e) = set_marker(&path, false) {
@@ -1202,6 +1214,7 @@ impl Engine {
         self.cleanup_node_voice();
         self.cleanup_node_records();
         self.cleanup_node_theme();
+        self.cleanup_copies();
         self.cleanup_pages();
         self.cleanup_node_sharing();
         self.cleanup_marketplaces();
@@ -2766,6 +2779,12 @@ impl Engine {
         if let Some(x) = &e.connectors {
             return self.expect_connectors(x);
         }
+        if let Some(x) = &e.copies {
+            return self.expect_copies(x);
+        }
+        if let Some(pages) = &e.same_data {
+            return self.expect_same_data(pages);
+        }
         if let Some(x) = &e.mock_requests {
             return self.expect_mock_requests(x);
         }
@@ -3349,6 +3368,16 @@ impl Engine {
             Step::DecideTogether(d) => self.decide_together(d),
             Step::KillGuest(k) => self.kill_guest(k),
             Step::RemoveSnapshot(r) => self.remove_snapshot(r),
+            Step::DamageAppData(d) => self.damage_app_data(d),
+            Step::CleanUpAfter(c) => self.clean_up_after(c),
+            Step::NodeFilesLack(n) => self.node_files_lack(n),
+            Step::SpaceOfApp(a) => self.space_of_app(a),
+            Step::CopiesKey(k) => self.copies_key(k),
+            Step::CopiesSettings(c) => self.copies_settings(c),
+            Step::CopiesStorage(c) => self.copies_storage(c),
+            Step::EmptyMachine(m) => self.empty_machine(m),
+            Step::Restore(r) => self.restore(r),
+            Step::UseMachine(m) => self.use_machine(m),
             Step::SuspendDirEmpty(c) => self.suspend_dir_empty(c),
             Step::WaitSuspended(w) => self.wait_suspended(w),
             Step::WaitPool(w) => self.wait_pool(w),

@@ -170,6 +170,7 @@ fn response(id: u64, text: &str) -> ExchangeResponse {
         usage: None,
         reasoning: None,
         reasoning_bytes: 0,
+        sent_tools: vec![],
     }
 }
 

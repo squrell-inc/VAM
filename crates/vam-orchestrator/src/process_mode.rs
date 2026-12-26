@@ -39,6 +39,9 @@ pub const ENV_CONNECTOR_ENDPOINTS: &str = "VAMD_PROCESS_CONNECTOR_ENDPOINTS";
 /// It needs `VAMD_PROCESS_GUEST_BIN`; a default `vamd` refuses it like every `VAMD_PROCESS_*` and has
 /// no `file://` transport at all.
 pub const ENV_MARKETPLACE_URLS: &str = "VAMD_PROCESS_MARKETPLACE_URLS";
+/// Test-only: how many seconds lie between two rounds of the copies of app data (default 300).
+/// It needs `VAMD_PROCESS_GUEST_BIN` like the seams above.
+pub const ENV_COPIES_EVERY_SECS: &str = "VAMD_PROCESS_COPIES_EVERY_SECS";
 const ENV_PREFIX: &str = "VAMD_PROCESS_";
 const ENV_MOCK_SCRIPTS: &str = "VAMD_E2E_MOCK_SCRIPTS";
 const ENV_IMPORT_SECRETS: &str = "VAMD_IMPORT_ENV_SECRETS";
@@ -60,6 +63,8 @@ pub struct ProcessMode {
     pub connector_endpoints: ConnectorEndpoints,
     /// Canonical https marketplace URL -> `file://` bare repository (empty unless the seam is set).
     pub marketplace_urls: std::collections::BTreeMap<String, String>,
+    /// Seconds between two rounds of the copies of app data.
+    pub copies_every_secs: Option<u64>,
 }
 
 /// Parses the marketplace seam: each key a canonical marketplace URL, each value an absolute
@@ -118,6 +123,9 @@ pub struct ConnectorEndpoints {
     /// (`"rest:<https origin>": "<loopback http origin>"`, CN-6.4): the egress gate dials the
     /// loopback server for that host. Not used by `map` (vamd's own fetches).
     pub rest_origins: std::collections::BTreeMap<String, url::Url>,
+    /// Stands in for the storage that copies of app data go to
+    /// (`"copies:<https origin>": "<loopback http origin>"`). The path and query are kept.
+    pub copies_origins: std::collections::BTreeMap<String, url::Url>,
 }
 
 /// `https://<host>` with no port, path, query or user info (the form of an `oauth:` key).
@@ -186,6 +194,19 @@ impl ConnectorEndpoints {
                                 )));
                             }
                             out.oauth_origins
+                                .insert(origin.trim_end_matches('/').to_string(), base);
+                            continue;
+                        }
+                    }
+                    if let Some(origin) = other.strip_prefix("copies:") {
+                        if is_https_origin(origin) {
+                            let base = loopback_http(v)?;
+                            if base.port().is_none() || !matches!(base.path(), "" | "/") {
+                                return Err(Refusal::ConnectorEndpoints(format!(
+                                    "{v:?}: a copies key must map to http://127.0.0.1:<port> with no path"
+                                )));
+                            }
+                            out.copies_origins
                                 .insert(origin.trim_end_matches('/').to_string(), base);
                             continue;
                         }
@@ -355,6 +376,7 @@ pub fn validate(
             && n.as_str() != ENV_GUEST_BIN
             && n.as_str() != ENV_CONNECTOR_ENDPOINTS
             && n.as_str() != ENV_MARKETPLACE_URLS
+            && n.as_str() != ENV_COPIES_EVERY_SECS
     }) {
         return Err(Refusal::UnknownVariable(unknown.clone()));
     }
@@ -364,6 +386,9 @@ pub fn validate(
         }
         if get(ENV_MARKETPLACE_URLS).is_some() {
             return Err(Refusal::MarketplaceUrlsNeedProcessMode);
+        }
+        if get(ENV_COPIES_EVERY_SECS).is_some() {
+            return Err(Refusal::UnknownVariable(ENV_COPIES_EVERY_SECS.into()));
         }
         return Ok(None);
     };
@@ -418,7 +443,13 @@ pub fn validate(
         Some(raw) => parse_marketplace_urls(&raw)?,
         None => Default::default(),
     };
+    let copies_every_secs = match get(ENV_COPIES_EVERY_SECS).map(|raw| raw.parse::<u64>()) {
+        None => None,
+        Some(Ok(secs)) if secs >= 1 => Some(secs),
+        Some(_) => return Err(Refusal::UnknownVariable(ENV_COPIES_EVERY_SECS.into())),
+    };
     Ok(Some(ProcessMode {
+        copies_every_secs,
         guest_bin,
         state_root,
         connector_endpoints,
@@ -484,6 +515,16 @@ pub fn rest_endpoints() -> Vec<(String, url::Url)> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// The loopback server that stands in for the storage at `origin`, in a node started with the seam.
+pub fn copies_origin(origin: &str) -> Option<url::Url> {
+    ACTIVE
+        .get()?
+        .connector_endpoints
+        .copies_origins
+        .get(origin)
+        .cloned()
 }
 
 pub fn is_active() -> bool {
@@ -1047,6 +1088,7 @@ mod tests {
             state_root: "/s".into(),
             connector_endpoints: ConnectorEndpoints::default(),
             marketplace_urls: Default::default(),
+            copies_every_secs: None,
         });
         assert!(
             b.starts_with("PROCESS GUEST MODE")

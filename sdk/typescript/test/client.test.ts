@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createClient, QuotaError, VamError } from "../src/index.ts";
+import { AppDataError, createClient, QuotaError, VamError } from "../src/index.ts";
 import { refuseInBrowser } from "../src/guard.ts";
 
 type Call = { method: string; url: string; auth: string; body: unknown };
@@ -107,6 +107,45 @@ test("a quota refusal is a QuotaError with the reason and delay", async () => {
     assert.equal(e.reason, "app_space_rate");
     assert.equal(e.retryAfterSeconds, 42);
     assert.equal(e.retryable, true);
+    return true;
+  });
+});
+
+test("deleteSpace sends appData", async () => {
+  const { f, calls } = fake([{ status: 200, body: {} }, { status: 200, body: {} }, { status: 200, body: {} }]);
+  const c = createClient(opts(f));
+  await c.deleteSpace("sp_1");
+  await c.deleteSpace("sp_1", { appData: "keep" });
+  await c.deleteSpace("sp_1", { appData: "delete" });
+  const base = "https://vam.test/v1/apps/app_1/spaces/sp_1";
+  assert.deepEqual(calls.map((c) => c.url), [base, `${base}?appData=keep`, `${base}?appData=delete`]);
+  assert.ok(calls.every((c) => c.method === "DELETE"));
+});
+
+test("deleteSpace gives the apps of a failed delete", async () => {
+  const { f } = fake([
+    { status: 409, body: { code: "Aborted", errorCode: "app_data_choice_needed", message: "choose", apps: 1 } },
+    {
+      status: 503,
+      body: {
+        code: "Unavailable", errorCode: "app_data_not_saved", message: "no", retryable: true,
+        reason: "disk_full", deletedPageIds: ["pg_a"], failedPageId: "pg_b",
+      },
+    },
+  ]);
+  const c = createClient(opts(f));
+  await assert.rejects(c.deleteSpace("sp_1"), (e: unknown) => {
+    assert.ok(e instanceof AppDataError);
+    assert.equal(e.errorCode, "app_data_choice_needed");
+    assert.deepEqual(e.deletedPageIds, []);
+    return true;
+  });
+  await assert.rejects(c.deleteSpace("sp_1", { appData: "delete" }), (e: unknown) => {
+    assert.ok(e instanceof AppDataError);
+    assert.equal(e.status, 503);
+    assert.equal(e.reason, "disk_full");
+    assert.deepEqual(e.deletedPageIds, ["pg_a"]);
+    assert.equal(e.failedPageId, "pg_b");
     return true;
   });
 });

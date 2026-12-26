@@ -11,16 +11,21 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 use vam_spec::v1::VamErrorCode;
 use vam_storage::{
-    list_workspace_files_from_head, put_workspace_file_to_head, read_workspace_file_from_head,
-    Drive9Error, Drive9Layout, DEFAULT_MAX_LIST_FILES, MAX_DOWNLOAD_BYTES,
+    list_workspace_files_from_head, put_workspace_file_checked, read_workspace_file_from_head,
+    Drive9Error, Drive9Layout, PutWorkspaceFile, WorkspaceFileEntry, WorkspaceFilesListing,
+    DEFAULT_MAX_LIST_FILES, MAX_DOWNLOAD_BYTES,
 };
 
 use crate::api::auth::AuthContext;
 use crate::api::error::ApiError;
 use crate::api::{drive9_root, ensure_ready, json_http_response, percent_decode_path, AppState};
+use crate::data_sets::{reading, DataSet, Reason};
 use crate::error::OrchestratorError;
+use crate::workflow::SqliteWorkflowStore;
 
 const SCOPE: &str = "sessions:write";
+/// What a plain file's mode has besides its rights, as in the saved lists.
+const FILE_KIND: u32 = 0o100_000;
 
 /// HTTP body cap for JSON base64 uploads (~32 MiB decoded plus encoding overhead).
 const MAX_UPLOAD_HTTP_BODY_BYTES: usize = ((MAX_DOWNLOAD_BYTES as u128 * 4 / 3) + 8192) as usize;
@@ -109,6 +114,137 @@ fn map_drive9_error(err: Drive9Error) -> ApiError {
     }
 }
 
+impl From<Drive9Error> for ApiError {
+    fn from(err: Drive9Error) -> Self {
+        map_drive9_error(err)
+    }
+}
+
+/// 503: the file belongs to an app whose data can't be read. Never "not found" (DS-R254).
+fn data_unreadable(set: &DataSet, reason: Reason) -> ApiError {
+    ApiError {
+        denials: Vec::new(),
+        status: StatusCode::SERVICE_UNAVAILABLE,
+        code: VamErrorCode::Unavailable,
+        message: format!(
+            "the app data in '{}' can't be read right now ({})",
+            set.folder,
+            reason.as_str()
+        ),
+        retryable: false,
+    }
+}
+
+/// The workspace's committed files, with every app's data as its newest version (DS-R254). An app
+/// whose data can't be read has no files in the list.
+fn list_files(
+    store: &SqliteWorkflowStore,
+    layout: &Drive9Layout,
+    workspace_id: &str,
+    max_files: usize,
+) -> Result<WorkspaceFilesListing, ApiError> {
+    let sets = store.data_sets_in_space(workspace_id)?;
+    let mut listing = list_workspace_files_from_head(layout, workspace_id, usize::MAX)?;
+    listing
+        .files
+        .retain(|file| reading::set_of(&sets, &file.path).is_none());
+    for set in &sets {
+        match reading::newest_files(layout, set) {
+            Ok(files) => listing.files.extend(files.into_iter().filter_map(|file| {
+                let path = format!("{}/{}", set.saved_folder(), file.path);
+                vam_storage::normalize_workspace_file_path(&path).ok()?;
+                Some(WorkspaceFileEntry {
+                    path,
+                    size_bytes: file.size,
+                    mode: FILE_KIND | file.mode,
+                })
+            })),
+            Err(reason) => tracing::warn!(
+                page = %set.id, folder = %set.folder, reason = reason.as_str(),
+                "app data left out of a file list"
+            ),
+        }
+    }
+    listing.files.sort_by(|a, b| a.path.cmp(&b.path));
+    listing.truncated = listing.files.len() > max_files;
+    listing.files.truncate(max_files);
+    Ok(listing)
+}
+
+/// One committed file, from the newest version of the app's data when it lies in a data folder.
+fn read_file(
+    store: &SqliteWorkflowStore,
+    layout: &Drive9Layout,
+    workspace_id: &str,
+    rel_path: &str,
+) -> Result<Vec<u8>, ApiError> {
+    let path = vam_storage::normalize_workspace_file_path(rel_path)?;
+    let sets = store.data_sets_in_space(workspace_id)?;
+    let Some((set, inside)) = reading::set_of(&sets, &path) else {
+        let read =
+            read_workspace_file_from_head(layout, workspace_id, rel_path, MAX_DOWNLOAD_BYTES);
+        return Ok(read?);
+    };
+    match reading::newest_file(layout, set, inside, MAX_DOWNLOAD_BYTES) {
+        Ok(Some(bytes)) => Ok(bytes),
+        Ok(None) => Err(Drive9Error::NotFound(path).into()),
+        Err(Reason::OverBytes) => {
+            let files = reading::newest_files(layout, set).unwrap_or_default();
+            let size = files
+                .iter()
+                .find(|f| f.path == inside)
+                .map_or(0, |f| f.size);
+            Err(Drive9Error::FileTooLarge {
+                size,
+                max: MAX_DOWNLOAD_BYTES,
+            }
+            .into())
+        }
+        Err(reason) => Err(data_unreadable(set, reason)),
+    }
+}
+
+/// Writes an upload, unless its path belongs to an app's data (DS-R255). The register is read
+/// under the lock that a move takes before it changes HEAD, so no upload is taken and lost
+/// (DS-R207).
+pub(crate) fn put_file(
+    store: &SqliteWorkflowStore,
+    layout: &Drive9Layout,
+    workspace_id: &str,
+    rel_path: &str,
+    bytes: &[u8],
+) -> Result<PutWorkspaceFile, ApiError> {
+    put_workspace_file_checked(layout, workspace_id, rel_path, bytes, |path| {
+        // Asked again under the lock that a removal takes after its mark.
+        store.refuse_if_space_is_going(workspace_id)?;
+        store.refuse_if_space_is_gone(workspace_id)?;
+        let sets = store.data_sets_in_space(workspace_id)?;
+        match reading::set_of(&sets, path) {
+            Some((set, _)) => Err(OrchestratorError::InvalidContract(format!(
+                "'{}' is the data folder of an app, and only the app writes there",
+                set.folder
+            ))
+            .into()),
+            None => {
+                let outside = store.folders_outside_head(workspace_id)?;
+                let gone = |folder: &&String| {
+                    path.strip_prefix(folder.as_str())
+                        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+                };
+                match outside.iter().find(gone) {
+                    Some(_) => Err(OrchestratorError::InvalidContract(
+                        "an app's data was deleted in this folder, and nothing is kept there; \
+                         choose another folder"
+                            .to_string(),
+                    )
+                    .into()),
+                    None => Ok(outside),
+                }
+            }
+        }
+    })
+}
+
 /// Echo a caller-supplied full workspace id. A bare name stays the guest suffix
 /// so existing clients that send `assistant` still see `assistant`.
 fn display_workspace_id(guest_workspace_id: &str, resolved: &str) -> String {
@@ -139,8 +275,7 @@ async fn list_workspace_files(
     let workspace_id =
         crate::spaces::space_for_route(&state.store, auth.owner_user_id(), &guest_workspace_id)?;
     let layout = Drive9Layout::new(drive9_root());
-    let listing = list_workspace_files_from_head(&layout, &workspace_id, DEFAULT_MAX_LIST_FILES)
-        .map_err(map_drive9_error)?;
+    let listing = list_files(&state.store, &layout, &workspace_id, DEFAULT_MAX_LIST_FILES)?;
 
     let files = listing
         .files
@@ -179,9 +314,7 @@ async fn download_workspace_file(
     let normalized =
         vam_storage::normalize_workspace_file_path(&rel_path).map_err(map_drive9_error)?;
     let layout = Drive9Layout::new(drive9_root());
-    let bytes =
-        read_workspace_file_from_head(&layout, &workspace_id, &rel_path, MAX_DOWNLOAD_BYTES)
-            .map_err(map_drive9_error)?;
+    let bytes = read_file(&state.store, &layout, &workspace_id, &rel_path)?;
 
     let filename = attachment_basename(&normalized);
     let disposition = format!("attachment; filename=\"{filename}\"");
@@ -226,6 +359,7 @@ async fn put_workspace_file(
         }
         .into());
     }
+    state.store.refuse_if_space_is_going(&workspace_id)?;
     // A background apply holds the Space by a reservation while it moves HEAD; an upload then
     // could be lost or could undo the applied changes.
     let now = std::time::SystemTime::now()
@@ -255,8 +389,7 @@ async fn put_workspace_file(
 
     let rel_path = percent_decode_path(rest.trim_start_matches('/'));
     let layout = Drive9Layout::new(drive9_root());
-    let put = put_workspace_file_to_head(&layout, &workspace_id, &rel_path, &bytes)
-        .map_err(map_drive9_error)?;
+    let put = put_file(&state.store, &layout, &workspace_id, &rel_path, &bytes)?;
 
     let workspace_id_display = display_workspace_id(&guest_workspace_id, &workspace_id);
     let json = serde_json::to_string(&PutResponse {
@@ -268,4 +401,109 @@ async fn put_workspace_file(
     .map_err(|e| OrchestratorError::Core(format!("put workspace file json: {e}")))?;
 
     Ok(json_http_response(StatusCode::OK, json))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data_sets::test_node::Node;
+    use crate::data_sets::tests::SPACE;
+
+    fn paths(node: &Node, max: usize) -> (Vec<String>, bool) {
+        let listing = list_files(&node.store, &node.layout, SPACE, max).unwrap();
+        let paths = listing.files.into_iter().map(|f| f.path).collect();
+        (paths, listing.truncated)
+    }
+
+    #[test]
+    fn an_upload_that_was_on_its_way_never_reaches_a_removed_workspace() {
+        let (node, _) = Node::with_bills(&[("a.txt", b"one")]);
+        let put = || {
+            put_file(
+                &node.store,
+                &node.layout,
+                SPACE,
+                "workspace/late.txt",
+                b"late",
+            )
+        };
+        for (state, status) in [("started", 409), ("done", 404)] {
+            let conn = node.store.connection.lock().unwrap();
+            conn.execute_batch(&format!(
+                "DELETE FROM data_removals;
+                 INSERT INTO data_removals (space_id, owner_user_id, page_id, folder, kind, state,
+                     who, as_admin, created_at)
+                 VALUES ('{SPACE}', 'alice', '', '', 'workspace', '{state}', 'alice', 0, 1)"
+            ))
+            .unwrap();
+            drop(conn);
+            assert_eq!(put().unwrap_err().status.as_u16(), status);
+        }
+        assert!(!node.head().contains(&"late.txt".to_string()));
+    }
+
+    #[test]
+    fn data_files_come_from_the_history() {
+        let (node, page) = Node::with_bills(&[("a.txt", b"one"), (".vam/x", b"hidden")]);
+        node.add_version(
+            &page,
+            &crate::data_sets::tests::files(&[("a.txt", b"three"), ("sub/b.txt", b"new")]),
+        );
+        let data = "workspace/apps/bills/data";
+        let all = [
+            format!("{data}/a.txt"),
+            format!("{data}/sub/b.txt"),
+            "workspace/apps/bills/page.json".to_string(),
+            "workspace/notes.md".to_string(),
+        ];
+        assert_eq!(paths(&node, 100), (all.to_vec(), false));
+        assert_eq!(paths(&node, 2), (all[..2].to_vec(), true));
+        let listing = list_files(&node.store, &node.layout, SPACE, 100).unwrap();
+        assert_eq!(
+            (listing.files[0].size_bytes, listing.files[0].mode),
+            (5, 0o100_644)
+        );
+        let read = |path: &str| read_file(&node.store, &node.layout, SPACE, path);
+        assert_eq!(read("workspace/apps/bills/data/a.txt").unwrap(), b"three");
+        assert_eq!(read("workspace/notes.md").unwrap(), b"notes");
+        let missing = read("workspace/apps/bills/data/nope.txt").unwrap_err();
+        assert_eq!(missing.status, StatusCode::NOT_FOUND);
+
+        // Unreadable data is never "not found", and the other files still come.
+        node.damage(&page);
+        for path in [
+            "workspace/apps/bills/data/a.txt",
+            "workspace/apps/bills/data/nope.txt",
+        ] {
+            let refused = read(path).unwrap_err();
+            assert_eq!(refused.status, StatusCode::SERVICE_UNAVAILABLE, "{path}");
+            assert!(refused.message.contains("apps/bills/data"));
+            assert!(!refused.message.contains(".txt"), "{}", refused.message);
+        }
+        assert_eq!(paths(&node, 100), (all[2..].to_vec(), false));
+        assert_eq!(read("workspace/notes.md").unwrap(), b"notes");
+    }
+
+    #[test]
+    fn an_upload_into_a_data_folder_is_refused() {
+        let (node, page) = Node::with_bills(&[("a.txt", b"one")]);
+        let head = node.head_hash();
+        let put = |path: &str| put_file(&node.store, &node.layout, SPACE, path, b"mine");
+        for path in [
+            "workspace/apps/bills/data",
+            "workspace/apps/bills/data/a.txt",
+            "workspace/apps/bills/data/new/b.txt",
+        ] {
+            let refused = put(path).unwrap_err();
+            assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{path}");
+            assert!(refused.message.contains("data folder of an app"));
+        }
+        assert_eq!(node.head_hash(), head, "nothing changed");
+        assert_eq!(node.newest(&page), [("a.txt".into(), b"one".to_vec())]);
+
+        put("workspace/apps/bills/data2.txt").unwrap();
+        put("workspace/apps/bills/logo.svg").unwrap();
+        assert_ne!(node.head_hash(), head);
+        assert!(node.head().contains(&"apps/bills/data2.txt".to_string()));
+    }
 }

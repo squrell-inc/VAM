@@ -1696,11 +1696,15 @@ export interface paths {
          *     on every call. A viewer's page read is counted once per reader per UTC day (assets are
          *     not), shown to the owner on `GET /v1/pages/{id}/audience`.
          *
+         *     `?dataVersion=n`, owner only, draws an app with an older version of its data (see
+         *     `GET /v1/pages/{id}/data`) and adds `data`. Nothing is started, stored or changed.
+         *
          */
         get: {
             parameters: {
                 query?: {
                     version?: number;
+                    dataVersion?: number;
                 };
                 header?: never;
                 path: {
@@ -1719,7 +1723,7 @@ export interface paths {
                         "application/json": components["schemas"]["PageRead"];
                     };
                 };
-                /** @description `version` is not a whole number from 1. */
+                /** @description `version` is not a whole number from 1; or `input_invalid`: `dataVersion` is not. */
                 400: {
                     headers: {
                         [name: string]: unknown;
@@ -1740,7 +1744,7 @@ export interface paths {
                     };
                     content?: never;
                 };
-                /** @description No such page or version, the caller is outside its audience, or a viewer asked for a version other than the current one. */
+                /** @description No such page or version, the caller is outside its audience, or a viewer asked for a version other than the current one. With `dataVersion` also `page_not_found` (not an app with data, or not the caller's) and `data_version_gone` (that version isn't kept), in `errorCode`. */
                 404: {
                     headers: {
                         [name: string]: unknown;
@@ -1749,7 +1753,9 @@ export interface paths {
                 };
                 /** @description The page cannot be opened now (`code` `Unavailable`, `message` "workflow storage is
                  *     unavailable", `retryable` true). When the page itself is the cause, the owner's body
-                 *     also has `reason`; a viewer's never does. A storage fault has no `reason`.
+                 *     also has `reason`; a viewer's never does. A storage fault has no `reason`. With
+                 *     `dataVersion`, `errorCode` `app_data_unavailable` and its `reason` say why the data
+                 *     can't be read.
                  *      */
                 503: {
                     headers: {
@@ -1769,7 +1775,9 @@ export interface paths {
         post?: never;
         /**
          * Delete a page
-         * @description Drops the page, all its versions and their manifest files. Scope `runs:write`.
+         * @description Drops the page, all its versions and their manifest files. An app's data goes with it, for
+         *     good; that is refused while an agent works in the workspace. Scope `runs:write`.
+         *
          */
         delete: {
             parameters: {
@@ -1810,8 +1818,290 @@ export interface paths {
                     };
                     content?: never;
                 };
+                /** @description Only for an app with data. `app_in_use`: an agent works in the workspace, or its run is paused, waits to be resumed or is just ending (`message` says which and what to do, `runId` names it); or `app_busy` (`retryable`, `Retry-After: 10`): a press or VAM's own daily job didn't finish in 15 seconds, four others already wait, or the app's machine couldn't be stopped. */
+                409: {
+                    headers: {
+                        "Retry-After"?: number;
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PageDataError"];
+                    };
+                };
+                /** @description `app_data_unavailable`, reason `overlap`: a newer app shares the folder; or `app_data_not_saved` with `reason`: the disk refused the write. */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PageDataError"];
+                    };
+                };
             };
         };
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/pages/{id}/data": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the versions of an app's data
+         * @description Owner only: whether the app's data is saved, its sizes, and its kept versions, newest
+         *     first, 50 at a time. No machine starts and no byte of the data is answered. A page that
+         *     isn't the caller's, an admin's included, reads as missing. Scope `runs:write`; an App key
+         *     is refused (403).
+         *
+         */
+        get: {
+            parameters: {
+                query?: {
+                    pageSize?: number;
+                    pageToken?: string;
+                };
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The state and the versions. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PageData"];
+                    };
+                };
+                /** @description A bad pageSize or pageToken. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `runs:write`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description `page_not_found`: no such page, not the caller's, or no app with data. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PageDataError"];
+                    };
+                };
+                /** @description `app_data_unavailable` with `reason` `move_failed`, `overlap`, `not_moved` or `deleting`. Data that is only damaged is answered with 200 and `state` `unreadable`. */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PageDataError"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        /**
+         * Delete an app's data
+         * @description The owner, or a caller with `users:admin`, deletes every version of the app's data, its
+         *     picture and the stored answers of its presses. The app stays and starts empty. It can't be
+         *     undone. Damaged data can be deleted too. Scope `runs:write`; an App key is refused (403).
+         *
+         */
+        delete: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Deleted. */
+                204: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `runs:write`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description `page_not_found`: no such page, the caller is neither its owner nor `users:admin`, or no app with data. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PageDataError"];
+                    };
+                };
+                /** @description `app_in_use`: an agent works in the workspace, or its run is paused, waits to be resumed or is just ending (`message` says which and what to do, `runId` names it); or `app_busy` (`retryable`, `Retry-After: 10`): a press or VAM's own daily job didn't finish in 15 seconds, four others already wait, or the app's machine couldn't be stopped. */
+                409: {
+                    headers: {
+                        "Retry-After"?: number;
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PageDataError"];
+                    };
+                };
+                /** @description `app_data_unavailable`, reason `overlap`: two apps share the folder; or `app_data_not_saved` with `reason`: the disk refused the write. */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PageDataError"];
+                    };
+                };
+            };
+        };
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/pages/{id}/data/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Go back to an older version of an app's data
+         * @description Owner only. Adds the files of a kept version as the newest one, so nothing is lost and the
+         *     owner can go forward again. The picture and the stored answers of earlier presses go. An
+         *     idle app machine is ended first, with its data saved. Scope `runs:write`; an App key is
+         *     refused (403).
+         *
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        version: number;
+                    };
+                };
+            };
+            responses: {
+                /** @description The app uses that data now. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /** @description The newest version now. */
+                            version: number;
+                            restoredFrom: number;
+                            /** @description False when the data already equalled that version. */
+                            changed: boolean;
+                        };
+                    };
+                };
+                /** @description `input_invalid`: `version` is not a whole number from 1. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PageDataError"];
+                    };
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `runs:write`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description `page_not_found`, or `data_version_gone`: that version isn't kept. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PageDataError"];
+                    };
+                };
+                /** @description `app_in_use`: an agent works in the workspace, or its run is paused, waits to be resumed or is just ending (`message` says which and what to do, `runId` names it); or `app_busy` (`retryable`, `Retry-After: 10`): a press or VAM's own daily job didn't finish in 15 seconds, four others already wait, or the app's machine couldn't be stopped. */
+                409: {
+                    headers: {
+                        "Retry-After"?: number;
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PageDataError"];
+                    };
+                };
+                /** @description `app_data_unavailable` with `reason`: the data can't be read; or `app_data_not_saved` with `reason`: the disk refused the write, or the machine's last changes couldn't be saved. */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PageDataError"];
+                    };
+                };
+            };
+        };
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -2286,7 +2576,7 @@ export interface paths {
          *     `Idempotency-Key` is required and any string of 1 to 255 printable characters: a retry with
          *     the same key and the same action and input returns the stored answer (an error after the
          *     gate included) and waits for it while the first call runs; the same key with another input
-         *     is 409. An answer after the gate is stored under its key and replayed with it, a refusal (`rate_limited`, `app_busy`) and a capacity failure (`node_full`, `machine_unavailable`) included: retry with a new key. A user may make 30 calls a minute on one page (burst 10, else 429 `rate_limited`). One call runs at a time in a Space, up to 4 wait in order (each at most 15 s once it is next), and the next gets 429 `app_busy`.
+         *     is 409. An answer after the gate is stored under its key and replayed with it, a refusal (`rate_limited`, `app_busy`) and a capacity failure (`node_full`, `machine_unavailable`) or a refusal over unusable data (`app_data_unavailable`) included: retry with a new key. A user may make 30 calls a minute on one page (burst 10, else 429 `rate_limited`). One call runs at a time in a Space, up to 4 wait in order (each at most 15 s once it is next), and the next gets 429 `app_busy`.
          *     Only the owner of the Space may call, an org admin included (403 `owner_only`). Every error
          *     body is the VamError shape plus `errorCode`. The call row keeps the input's hash and size,
          *     never the input. String input for a number, integer or boolean field is converted first.
@@ -2352,7 +2642,7 @@ export interface paths {
                         "application/json": components["schemas"]["AppCallError"];
                     };
                 };
-                /** @description `idempotency_conflict`: the key was used with another action or input, or its stored answer has expired. */
+                /** @description `idempotency_conflict`: the key was used with another action or input, or its stored answer has expired or was cleared, because the owner went back to older data or the data was deleted. */
                 409: {
                     headers: {
                         [name: string]: unknown;
@@ -2391,7 +2681,7 @@ export interface paths {
                         "application/json": components["schemas"]["AppCallError"];
                     };
                 };
-                /** @description `node_full` (the node runs its 64 sessions) or `machine_unavailable` (the machine did not boot or cannot deny the handler the network). `Retry-After: 10`. */
+                /** @description `node_full` (the node runs its 64 sessions) or `machine_unavailable` (the machine did not boot or cannot deny the handler the network), both with `Retry-After: 10`; or `app_data_unavailable` (with `reason`): the app's data can't be read, was not moved yet or is being deleted (`deleting`), the handler did not run and nothing was changed. */
                 503: {
                     headers: {
                         "Retry-After"?: number;
@@ -4040,6 +4330,155 @@ export interface paths {
                 };
                 /** @description The agent has no released version (`not_released:`). */
                 422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/node/copies": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * How the copies of app data elsewhere are doing
+         * @description Locked copies of every app's data on the operator's own S3 storage. Requires `users:admin`
+         *     (operator and org admins); an App key is refused (403). `storage`, `key`, `olderCopies` and
+         *     `lastError.storageCode` are for the operator only and are left out for an org admin. Before
+         *     any settings `enabled` is false and `state` is `off`.
+         *
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The settings and the state. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["NodeCopies"];
+                    };
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `users:admin`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description VAM's database can't be used. */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        /**
+         * Set where copies of app data go
+         * @description Requires `brokers:admin` (operator only; org admin is 403). Idempotency-Key is required
+         *     (presence only). Replaces the settings. When `enabled` is true, the storage is tested first
+         *     with a small file, and nothing is changed if the test fails. The answer has the shape of the
+         *     GET. The recovery key itself is never taken: a body that holds one is refused (400).
+         *
+         */
+        put: {
+            parameters: {
+                query?: never;
+                header: {
+                    /**
+                     * @description Unique UUID for safe request retries.
+                     * @example 9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d
+                     */
+                    "Idempotency-Key": components["parameters"]["IdempotencyKeyHeader"];
+                };
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["PutNodeCopiesRequest"];
+                };
+            };
+            responses: {
+                /** @description The new settings and the state. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["NodeCopies"];
+                    };
+                };
+                /** @description `input_invalid` with `field`, the path in the body, like `storage.region`; or a missing Idempotency-Key. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["NodeCopiesRefusal"];
+                    };
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `brokers:admin`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description `copies_key_missing`: `enabled` without a key; or `copies_settings_changed`: `basedOn` isn't today's `updatedAt`. */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["NodeCopiesRefusal"];
+                    };
+                };
+                /** @description `copies_test_failed` with `reason` and `storageCode`. Nothing was changed. */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["NodeCopiesRefusal"];
+                    };
+                };
+                /** @description VAM's database can't be used. */
+                503: {
                     headers: {
                         [name: string]: unknown;
                     };
@@ -9803,6 +10242,144 @@ export interface paths {
         };
         put?: never;
         post?: never;
+        /**
+         * Erase one of an App's Spaces
+         * @description Erases the Space and its workspace at once. An App key needs `spaces:create`; the App's
+         *     owner may also erase. When the Space has an app with data, `appData` says what becomes of
+         *     it: `keep` empties the Space, so that only its apps with data stay with their address, pins
+         *     and history, and `delete` deletes them too. Without such an app `appData` is ignored.
+         *     While a Space is being emptied or deleted nothing can start there. A call that was cut off
+         *     or failed late is finished by VAM, and the same call tries again at once.
+         *
+         */
+        delete: {
+            parameters: {
+                query?: {
+                    /** @description What becomes of the apps with data. */
+                    appData?: "keep" | "delete";
+                };
+                header?: never;
+                path: {
+                    id: string;
+                    space: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The Space is erased, or emptied. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["SpaceRemoved"];
+                    };
+                };
+                /** @description `appData` is neither `keep` nor `delete`. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description An App key naming another App, or without `spaces:create`. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Not found for this App and caller. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The Space is in use: a run is live or paused, or the workspace is still held. Or by
+                 *     `errorCode`: `app_data_choice_needed` (say `appData`; `apps` is how many have data),
+                 *     `app_data_delete_begun` (a delete has begun, only `appData=delete` finishes it),
+                 *     `app_data_unavailable` (an app that should stay can't be moved or read: `reason`,
+                 *     `failedPageId`; nothing changed), `app_in_use` or `app_busy`.
+                 *      */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["SpaceRemovalError"];
+                    };
+                };
+                /** @description The Space could not be erased. `deletedPageIds` names the apps that are deleted
+                 *     already, `failedPageId` the one that failed. With `reason` `deleting` the Space is
+                 *     closed and VAM goes on by itself; otherwise the rest is as before.
+                 *      */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["SpaceRemovalError"];
+                    };
+                };
+            };
+        };
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/reap": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Clean up idle Spaces now
+         * @description Org admin. Does at once what VAM does every minute: deletes the Spaces of shared Apps that
+         *     are idle for too long, or empties them when they have an app with data, and finishes
+         *     removals that were cut off or failed.
+         *
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description What was deleted and what was emptied. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /** @description How many Spaces were deleted. */
+                            reaped: number;
+                            spaceIds: string[];
+                            /** @description How many Spaces keep only their apps with data. */
+                            emptied: number;
+                            emptiedSpaceIds: string[];
+                        };
+                    };
+                };
+                /** @description Not an org admin. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
         delete?: never;
         options?: never;
         head?: never;
@@ -17100,6 +17677,16 @@ export interface components {
             /** @description Owner only: `<appUrl>/p/<pageId>` from the node's `appUrl`, null when none is set. Absent for a viewer. */
             shareUrl?: string | null;
             page: components["schemas"]["Page"];
+            /** @description Only with `dataVersion`: the version of the app's data that the page is drawn with. */
+            data?: {
+                version: number;
+                /** Format: date-time */
+                createdAt: string;
+                /** @enum {string} */
+                cause: "press" | "failed_press" | "agent_edit" | "went_back" | "moved_in" | "new_app" | "emptied";
+                /** @description False when that version holds no page picture: the page shows its empty state although there is data. */
+                hasPicture: boolean;
+            };
             version: {
                 version: number;
                 /** Format: date-time */
@@ -17118,6 +17705,182 @@ export interface components {
                     sha256: string;
                 }[];
             };
+        };
+        PageData: {
+            /**
+             * @description `not_saved`: the last change was not saved, the versions are from before it. `unreadable`: the app's buttons are off.
+             * @enum {string}
+             */
+            state: "safe" | "not_saved" | "unreadable";
+            /** @description Null when `safe`. Else `over_bytes`, `over_entries`, `timeout`, `read_failed`, `disk_full`, `version_moved`, `folder_missing`, `damaged`, `newer_format` or `history_missing`. Treat an unknown one as no reason. */
+            stateReason: string | null;
+            /** Format: date-time */
+            stateSince: string;
+            /** @description The newest version, the one the app uses. Null only when `unreadable`. */
+            currentVersion: number | null;
+            /** @description Size of the newest version's files. */
+            sizeBytes: number;
+            /** @description Size of the history file on disk. */
+            historyBytes: number;
+            versions: components["schemas"]["PageDataVersion"][];
+            pagination: {
+                nextPageToken?: string;
+            };
+        };
+        PageDataVersion: {
+            version: number;
+            /** Format: date-time */
+            createdAt: string;
+            /** @enum {string} */
+            cause: "press" | "failed_press" | "agent_edit" | "went_back" | "moved_in" | "new_app" | "emptied";
+            by: {
+                /** @enum {string} */
+                kind: "user" | "agent" | "vam";
+                /** @description With `user`. */
+                userId?: string;
+                /** @description With `user`. */
+                displayName?: string;
+                /** @description With `agent`. */
+                runId?: string;
+            };
+            /** @description The button's name in `page.json`, for a press of this app. */
+            action: string | null;
+            /** @description The app version then in use. */
+            pageVersion: number | null;
+            sizeBytes: number;
+        };
+        PageDataError: components["schemas"]["ApiError"] & {
+            /** @enum {string} */
+            errorCode: "input_invalid" | "page_not_found" | "data_version_gone" | "app_in_use" | "app_busy" | "app_data_unavailable" | "app_data_not_saved" | "storage_unavailable";
+            /** @description With `input_invalid`. */
+            field?: string;
+            /** @description With `app_data_unavailable` and `app_data_not_saved`. */
+            reason?: string;
+            /** @description With `app_in_use`, when a run holds the workspace. */
+            runId?: string;
+        };
+        NodeCopies: {
+            enabled: boolean;
+            /**
+             * @description `stopped`: an hour without success. `taken_over`: the copies were restored on another machine, so this one sends nothing more.
+             * @enum {string}
+             */
+            state: "off" | "working" | "failing" | "stopped" | "taken_over";
+            /** Format: date-time */
+            stateSince: string | null;
+            /**
+             * Format: date-time
+             * @description The end of the last round after which nothing waited.
+             */
+            lastCopyAt: string | null;
+            /** @description Apps with a complete copy. */
+            appsCopied: number;
+            /** @description Published apps with data that aren't copied yet or have a change that isn't. */
+            appsWaiting: number;
+            /** @description Apps that a person deleted or emptied and that are still in the copies. */
+            deletionsWaiting: number;
+            lastError: {
+                /** @description `unreachable`, `not_trusted`, `redirected`, `refused`, `bucket_missing`, `wrong_region`, `clock_wrong`, `cant_delete`, `no_safe_replace` or `storage_error`, `password_missing`, `check_code_changed`, `disk_full`, `list_changed`, `data_went_back`, `data_unreadable`, `records_missing`, `too_large` or `newer_in_old_copy`. Treat an unknown one as no reason. */
+                code: string;
+                /** Format: date-time */
+                at: string;
+                /** @description The storage's own short code, like `AccessDenied`. Operator only. */
+                storageCode?: string | null;
+            } | null;
+            /** @description At most 20 single apps that can't be copied while others can. */
+            problems: {
+                /** @description Null for a copy that belongs to no app here. */
+                pageId: string | null;
+                /** @description As in `lastError.code`. */
+                code: string;
+                /** @description How many versions here are newer than the copy. Null when they can't be read. */
+                versionsNotCopied: number | null;
+            }[];
+            /** @description True when an answer showed that the storage keeps old versions of files. False means not seen. */
+            storageKeepsOldFiles: boolean;
+            /** @description Operator only. */
+            storage?: components["schemas"]["NodeCopiesStorage"] | null;
+            /** @description Operator only. */
+            key?: {
+                /** @description The public half of the recovery key, `age1...`. */
+                recipient: string;
+            } | null;
+            /** @description Operator only. Copies in other places or for other keys. */
+            olderCopies?: {
+                endpoint: string;
+                bucket: string;
+                path: string;
+                /** @description `new_key` (VAM is removing it), `moved`, `started_over`, `taken_over`, `restored` or `unknown`. */
+                why: string;
+                /** Format: date-time */
+                since: string | null;
+                /** @description Apps that a person deleted or emptied and that are still in it. */
+                deletedInside: number;
+            }[];
+            /** Format: date-time */
+            updatedAt: string | null;
+        };
+        NodeCopiesStorage: {
+            /** @description `https://host` or `https://host:port`. */
+            endpoint: string;
+            region: string;
+            bucket: string;
+            folder: string;
+            accessKeyId: string;
+            /** @description The name of the stored secret with the storage's password, `copies/...`. */
+            secretKeyRef: string;
+        };
+        PutNodeCopiesRequest: {
+            enabled: boolean;
+            /**
+             * Format: date-time
+             * @description The `updatedAt` that you read, or null for the first time.
+             */
+            basedOn: string | null;
+            storage?: components["schemas"]["NodeCopiesStorage"] | null;
+            key?: {
+                recipient: string;
+            } | null;
+            /**
+             * @description Send everything again into a new copy and leave the present one.
+             * @default false
+             */
+            startOver: boolean;
+            /** @description Paths out of `olderCopies` to take off the list. Not those with `why` `new_key` or `unknown`. */
+            forgetOlder?: string[];
+        };
+        NodeCopiesRefusal: components["schemas"]["ApiError"] & {
+            /** @enum {string} */
+            errorCode?: "input_invalid" | "copies_key_missing" | "copies_settings_changed" | "copies_test_failed";
+            /** @description With `input_invalid`. */
+            field?: string;
+            /** @description With `copies_test_failed`: `unreachable`, `not_trusted`, `redirected`, `refused`, `bucket_missing`, `wrong_region`, `clock_wrong`, `cant_delete`, `no_safe_replace` or `storage_error`. */
+            reason?: string;
+            /** @description The storage's own short code. */
+            storageCode?: string | null;
+        };
+        SpaceRemoved: {
+            spaceId: string;
+            deleted: boolean;
+            /** @description `true` when only the apps with data stay. */
+            emptied?: boolean;
+            /** @description With `emptied`: how many apps stay. */
+            appsKept?: number;
+        };
+        SpaceRemovalError: components["schemas"]["ApiError"] & {
+            /** @enum {string} */
+            errorCode?: "app_data_choice_needed" | "app_data_delete_begun" | "app_data_unavailable" | "app_data_not_saved" | "app_in_use" | "app_busy" | "storage_unavailable";
+            /** @description With `app_data_choice_needed`: how many apps have data. */
+            apps?: number;
+            choices?: ("keep" | "delete")[];
+            /** @description With `app_data_unavailable` and `app_data_not_saved`. */
+            reason?: string;
+            /** @description The apps that are deleted already. */
+            deletedPageIds?: string[];
+            /** @description The app that could not be deleted or kept. */
+            failedPageId?: string | null;
+            /** @description With `app_in_use`, when a run holds the workspace. */
+            runId?: string;
         };
         AppCallRequest: {
             /** @description An action named in the pinned `page.json`. */
@@ -17143,7 +17906,7 @@ export interface components {
             /** @description True when this call started the app's machine. */
             coldStart: boolean;
             durationMs: number;
-            /** @description True only when the app's data folder was checkpointed after this call, so a stop, a guest crash or a node restart keeps what the call wrote there. False when the checkpoint failed (the folder is over its size limit, the read took too long) and when the app declares no data folder. The result is returned either way. vamd decides this itself; the app's machine never does. */
+            /** @description True only when a version of the app's data was saved after this call, so a stop, a guest crash or a node restart keeps what the call wrote there. False when the save failed (the folder is over its size limit, the read took too long) and when the app declares no data folder. The result is returned either way. vamd decides this itself; the app's machine never does. */
             durable: boolean;
             /** @description The app page drawn again after this call, so the app can swap the frame's content without a second read (PL-R1). Drawn after the Space's turn is released, with the same drawing, cleaner and node theme as the owner's `GET /v1/pages/{pageId}`, from the handler's `state` when it returned one, else the data a page open uses. Absent on a replay of the same `Idempotency-Key` (the stored answer), on every non-ok answer, and when the draw fails, takes over 5 s, finds the page deleted, or gives a `clean` over 1 MiB of JSON; then read the page with `GET /v1/pages/{pageId}`. */
             page?: {
@@ -17208,6 +17971,8 @@ export interface components {
             appCode?: string;
             /** @description With `app_error`; at most 1000 characters. */
             appMessage?: string;
+            /** @description With `app_data_unavailable`: `unreadable`, `newer_format`, `move_failed`, `overlap` (another app of the Space uses the same folder), `not_moved` or `deleting`. */
+            reason?: string;
             /** @description With `handler_exit` and `handler_bad_output`; the last 4 KiB of stderr. */
             stderrTail?: string;
         };
