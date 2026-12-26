@@ -106,7 +106,27 @@ fn publish_in(w: &World, space: &str, owner: &str, folder: &str, title: &str, m:
         "UPDATE page_versions SET created_at = created_at - 60 WHERE page_id = ?1",
         [&published.page_id],
     );
+    if let Some(data) = m["dataFolder"].as_str() {
+        holds(&published.page_id, &format!("{folder}/{data}"));
+    }
     published.page_id
+}
+
+/// The run's machine has the app's data in it, as after a real publish.
+fn holds(page_id: &str, folder: &str) {
+    use vam_storage::app_data_state::{read_session_data, write_held_data, HeldSet, SessionData};
+    let SessionData::Held(mut held) = read_session_data(&layout(), SESSION).unwrap() else {
+        panic!("an old state file");
+    };
+    held.sets.retain(|set| set.id != page_id);
+    held.sets.push(HeldSet {
+        id: page_id.to_string(),
+        folder: folder.to_string(),
+        version: Some(1),
+        last_save: None,
+        saving: None,
+    });
+    write_held_data(&layout(), SESSION, &held).unwrap();
 }
 
 fn publish_app(w: &World, folder: &str, title: &str, m: &Value) -> String {

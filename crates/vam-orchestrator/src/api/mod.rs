@@ -208,7 +208,8 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/node/voice", voice::node_voice_route())
         .route("/v1/voice/transcribe", voice::transcribe_route())
         .route("/v1/voice/fix", voice::fix_route())
-        .route(voice_live::PATH, get(voice_live::live))
+        // The literal, not the constant: the route sweep of `tests/apps_api.rs` reads literals.
+        .route("/v1/voice/live", get(voice_live::live))
         .route("/v1/node/gap-notes", get(gap_notes::get_gap_notes))
         .route(
             "/v1/node/primary-agent",

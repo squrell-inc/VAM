@@ -742,3 +742,14 @@ async fn neither_the_query_nor_the_rows_are_in_the_log() {
         assert!(!lines.contains(text), "{lines}");
     }
 }
+
+#[tokio::test]
+async fn data_that_is_not_in_the_machine_is_not_asked() {
+    let w = data_desk(&[]);
+    let m = machine(&w, None);
+    vam_storage::app_data_state::write_held_data(&layout(), SESSION, &Default::default()).unwrap();
+    let (answer, failed) = call(&w, "c1", ask()).await;
+    assert!(failed, "{answer}");
+    assert!(answer.starts_with("app_data_unavailable: "), "{answer}");
+    assert!(m.asked().is_empty());
+}

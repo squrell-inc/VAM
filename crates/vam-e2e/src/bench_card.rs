@@ -1052,7 +1052,7 @@ mod tests {
         l[1].cases[1]["usd"] = Value::Null;
         l[1].results["rows"] = json!(crate::bench_slice::rows(&l[1].cases));
         let md = make_card("2026-12-19-x", &l, false).unwrap().md;
-        let headline = "| anthropic/claude-opus-5.5 | 100.0% | 100.0% | 2/2 | 0 | 0 | n/a | n/a |";
+        let headline = "| anthropic/claude-opus-5.5 | 100.0% | 2/2 | 0 | 0 | n/a | n/a |";
         assert!(md.contains(headline), "{md}");
     }
 
