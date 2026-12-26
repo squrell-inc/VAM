@@ -62,6 +62,8 @@ struct TermGate {
     finishes: AtomicUsize,
     recorded: AtomicU64,
     urls: Mutex<Vec<String>>,
+    /// The header lines beyond the first of their name, as the gate got them.
+    repeated: Mutex<Vec<(String, String)>>,
     /// What the gate's journal ticket saw, in order (a write only).
     ticket_log: Arc<Mutex<Vec<String>>>,
     /// The ticket's `commit_send` refuses (the journal cannot be written).
@@ -78,6 +80,7 @@ impl TermGate {
             finishes: AtomicUsize::new(0),
             recorded: AtomicU64::new(0),
             urls: Mutex::new(Vec::new()),
+            repeated: Mutex::new(Vec::new()),
             ticket_log: Arc::new(Mutex::new(Vec::new())),
             refuse_commit: Arc::new(AtomicBool::new(false)),
         }
@@ -134,11 +137,17 @@ impl EgressGate for TermGate {
             .push((host.to_string(), port, reason.to_string()));
     }
 
-    async fn prepare_request(
+    async fn prepare_lines(
         &self,
         mut request: EgressRequest,
+        repeated: &[(String, String)],
     ) -> Result<PreparedEgress, GateError> {
         self.prepares.fetch_add(1, Ordering::SeqCst);
+        self.repeated.lock().unwrap().extend_from_slice(repeated);
+        // Like the header of a secret with a key type, which leaves once.
+        let written = |(_, value): &(&String, &String)| value.contains(PLACEHOLDER);
+        let single_headers = request.headers.iter().filter(written);
+        let single_headers = single_headers.map(|(name, _)| name.clone()).collect();
         self.urls.lock().unwrap().push(request.url.clone());
         for value in request.headers.values_mut() {
             *value = value.replace(PLACEHOLDER, SECRET);
@@ -159,6 +168,7 @@ impl EgressGate for TermGate {
             request,
             secret_bound: self.secret_bound,
             ticket,
+            single_headers,
         })
     }
 
@@ -1001,6 +1011,32 @@ async fn repeated_headers_reach_the_origin() {
         .map(|(_, value)| value.as_str())
         .collect();
     assert_eq!(traces, ["one", "two"]);
+}
+
+/// KT-R110 and KT-R111: the gate sees every line of a header, and the one it writes leaves once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_repeated_header_leaves_once() {
+    let mut tunnel =
+        open_tunnel(LeafKind::Valid { host: HOST }, true, HOST, default_limits()).await;
+    let request = format!(
+        "GET /hdr HTTP/1.1\r\nHost: {HOST}\r\nX-Trace: one\r\nAuthorization: Bearer {PLACEHOLDER}\r\n\
+         X-Trace: two\r\nauthorization: other\r\nConnection: close\r\n\r\n"
+    );
+    let (status, head, _) = exchange(&mut tunnel, &request).await;
+    assert_eq!(status, 200, "{head}");
+    let seen = tunnel.origin.seen.lock().unwrap();
+    let sent = |wanted: &str| -> Vec<String> {
+        let lines = seen[0].headers.iter();
+        lines
+            .filter(|(name, _)| name.eq_ignore_ascii_case(wanted))
+            .map(|(_, value)| value.clone())
+            .collect()
+    };
+    assert_eq!(sent("authorization"), [format!("Bearer {SECRET}")]);
+    assert_eq!(sent("x-trace"), ["one", "two"]);
+    let repeated: Vec<_> = tunnel.gate.repeated.lock().unwrap().clone();
+    let values: Vec<_> = repeated.iter().map(|(_, value)| value.as_str()).collect();
+    assert_eq!(values, ["two", "other"]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

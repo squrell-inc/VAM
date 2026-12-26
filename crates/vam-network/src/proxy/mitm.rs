@@ -224,12 +224,15 @@ async fn handle_request(ctx: Ctx, request: Request<Incoming>) -> Response<GuestB
 
     let prepared_egress = match ctx
         .gate
-        .prepare_request(EgressRequest {
-            method: method.clone(),
-            url: https_url(&ctx.host, ctx.port, &path),
-            headers: first_header_values(&lines),
-            body,
-        })
+        .prepare_lines(
+            EgressRequest {
+                method: method.clone(),
+                url: https_url(&ctx.host, ctx.port, &path),
+                headers: first_header_values(&lines),
+                body,
+            },
+            &repeated_header_lines(&lines),
+        )
         .await
     {
         Ok(prepared) => prepared,
@@ -250,7 +253,7 @@ async fn handle_request(ctx: Ctx, request: Request<Incoming>) -> Response<GuestB
     if !path.starts_with('/') {
         return text_response(StatusCode::BAD_REQUEST, "malformed request line", true);
     }
-    lines = merge_request_headers(lines, &prepared.headers);
+    lines = merge_request_headers(lines, &prepared.headers, &prepared_egress.single_headers);
     if !lines
         .iter()
         .any(|(name, _)| name.eq_ignore_ascii_case("host"))
@@ -679,9 +682,21 @@ fn first_header_values(lines: &[(String, String)]) -> HashMap<String, String> {
     map
 }
 
+/// The header lines that [`first_header_values`] leaves out because their name came before.
+fn repeated_header_lines(lines: &[(String, String)]) -> Vec<(String, String)> {
+    let mut seen = std::collections::HashSet::new();
+    lines
+        .iter()
+        .filter(|(name, _)| !seen.insert(name.to_ascii_lowercase()))
+        .cloned()
+        .collect()
+}
+
+/// The lines to forward. A name in `single` leaves once, whatever the guest repeated.
 fn merge_request_headers(
     lines: Vec<(String, String)>,
     prepared: &HashMap<String, String>,
+    single: &[String],
 ) -> Vec<(String, String)> {
     let mut counts: HashMap<String, usize> = HashMap::new();
     for (name, _) in &lines {
@@ -700,7 +715,7 @@ fn merge_request_headers(
         if appearances == 1 || *index == 1 {
             let updated = lookup(prepared, &name).unwrap_or(value);
             out.push((name, updated));
-        } else {
+        } else if !single.iter().any(|only| only.eq_ignore_ascii_case(&name)) {
             out.push((name, value));
         }
     }
@@ -1065,7 +1080,7 @@ mod tests {
         if let Some(value) = prepared.get_mut("authorization") {
             *value = "Bearer secret".to_string();
         }
-        let merged = merge_request_headers(lines, &prepared);
+        let merged = merge_request_headers(lines, &prepared, &[]);
         let traces: Vec<_> = merged
             .iter()
             .filter(|(name, _)| name == "x-trace")

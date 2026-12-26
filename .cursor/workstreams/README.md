@@ -43,6 +43,7 @@ New tracker: copy `_template.md` to `<slug>.md` and add a row below. Team norms 
 | `always-allow` | Always allow: saved "Always allow" and "Always deny" choices per workspace on released agents, the firm rule that pauses them, list and reset (`design/always-allow.md`, specs in `spec/features/always-allow/`); branch `feat/always-allow` | shipped | AA1 to AA5 released to `main` 2026-12-26 with v0.1.0-rc.10; AA6 not built |
 | `live-stream` | Live answers in the chat: `GET /v1/stream` sends the main answer as it is written, secrets masked (`design/live-stream.md`, specs in `spec/features/live-stream/`); branch `feat/live-stream` | shipped | released to `main` 2026-12-26 with v0.1.0-rc.10; checklists out |
 | `agent-apps` | Agents test and use apps: button settings, `use_app`, `try_app`, "Fix this" (`design/agent-apps.md`, specs in `spec/features/agent-apps/`); branch `feat/agent-apps` (VAM, Squrell-App, vam-marketplace) | shipped | UA1 to UA4 and DS9 released to `main` 2026-12-26 with v0.1.0-rc.10; UA5 needs a real model |
+| `chores` | Chores by card and key types for secrets (`design/chores.md`, specs in `spec/features/chores/`); branch `feat/chores` (VAM, Squrell-App) | active | KT1 verified 2026-12-26; CH1, KT2 and KT3 next |
 | `app-repairs` | App repairs: the Share window for apps, the reason a page cannot open, the app guide (spec in `spec/features/app-repairs/`); branch `fix/app-repairs` (VAM and Squrell-App) | shipped | released to `main` 2026-12-26 with v0.1.0-rc.10; checklists out |
 
 ## Backlog (no tracker)

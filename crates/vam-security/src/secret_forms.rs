@@ -84,6 +84,33 @@ fn base64(data: &[u8], url: bool, pad: bool) -> Vec<u8> {
     out
 }
 
+/// The base64 text of `username:value` (HTTP Basic, RFC 7617), standard alphabet, padded.
+pub fn basic_pair(username: &str, value: &str) -> String {
+    let encoded = base64(format!("{username}:{value}").as_bytes(), false, true);
+    String::from_utf8(encoded).unwrap_or_default()
+}
+
+/// Every base64 spelling of the whole pair: both alphabets, with and without padding, and each one
+/// as a service may write it in an address (`%2F`) or in JSON (`\/`).
+fn basic_pair_forms(username: &str, value: &str) -> Vec<Vec<u8>> {
+    let pair = format!("{username}:{value}");
+    let mut forms = Vec::new();
+    for url in [false, true] {
+        for pad in [true, false] {
+            let form = base64(pair.as_bytes(), url, pad);
+            for upper in [true, false] {
+                forms.push(percent(&form, upper, false, false));
+            }
+            let text = String::from_utf8_lossy(&form);
+            forms.push(text.replace('/', "\\/").into_bytes());
+            forms.push(form);
+        }
+    }
+    forms.sort();
+    forms.dedup();
+    forms
+}
+
 fn hex(data: &[u8], upper: bool) -> Vec<u8> {
     let digits: &[u8; 16] = if upper {
         b"0123456789ABCDEF"
@@ -276,11 +303,29 @@ impl SecretRedactor {
     }
 
     pub fn with_replacement<S: AsRef<[u8]>>(secrets: &[S], replacement: &str) -> Self {
+        Self::from_needles(needles(secrets), replacement)
+    }
+
+    /// A redactor for a password, that also removes the whole base64 text of `username:value`,
+    /// however short the password is. The user name alone stays.
+    pub fn for_basic(username: &str, value: &str, replacement: &str) -> Self {
+        let mut needles = needles(&[value.as_bytes()]);
+        for form in basic_pair_forms(username, value) {
+            if form.len() >= MIN_PARTIAL_RUN {
+                needles.tolerant.push(form.clone());
+            }
+            needles.whole.push(form.clone());
+            needles.exact.push(form);
+        }
+        Self::from_needles(needles, replacement)
+    }
+
+    fn from_needles(needles: Needles, replacement: &str) -> Self {
         let Needles {
             exact,
             tolerant,
             whole,
-        } = needles(secrets);
+        } = needles;
         Self {
             exact: build(&exact),
             tolerant: build(&tolerant),
@@ -1489,5 +1534,26 @@ mod tests {
         stream.push(&value[..20]);
         let shown = format!("{patterns:?} {stream:?}");
         assert!(!shown.contains(&value[..8]), "{shown}");
+    }
+
+    /// KT-R115: a service may repeat the pair in an address or in JSON.
+    #[test]
+    fn a_pair_is_removed_in_its_escaped_spellings_too() {
+        // `?>?` gives a pair with `/` and `=`.
+        let redactor = SecretRedactor::for_basic("a", "?>?", "***");
+        let pair = basic_pair("a", "?>?");
+        assert!(pair.contains('/') && pair.contains('='), "{pair}");
+        for text in [
+            pair.clone(),
+            pair.replace('/', "\\/"),
+            pair.replace('/', "%2F").replace('=', "%3D"),
+            pair.replace('/', "%2f").replace('=', "%3d"),
+        ] {
+            assert_eq!(
+                redactor.redact_str(&format!("got {text}.")),
+                "got ***.",
+                "{text}"
+            );
+        }
     }
 }

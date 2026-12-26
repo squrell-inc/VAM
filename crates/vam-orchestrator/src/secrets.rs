@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -8,13 +9,17 @@ use rusqlite::{params, OptionalExtension};
 use secrecy::{ExposeSecret, SecretString};
 use sha2::{Digest, Sha256};
 use vam_inference::SecretLookup;
-use vam_network::SecretProvider;
+use vam_network::secrets::{SecretProvider, SecretRow};
+use vam_network::VamNetworkError;
+use vam_spec::secret_auth::SecretAuth;
 use vam_spec::v1::{InjectionSite, InjectionSiteType, SecretBinding};
 
 use crate::error::OrchestratorError;
 use crate::workflow::SqliteWorkflowStore;
 
 pub(crate) mod copies;
+#[cfg(test)]
+mod key_type_tests;
 
 pub const MASTER_KEY_ENV: &str = "VAMD_SECRETS_MASTER_KEY";
 pub const DEFAULT_MASTER_KEY_PATH: &str = "/var/lib/vam/secrets.key";
@@ -360,6 +365,38 @@ pub struct HostSecretMetadata {
     /// Empty for org-scope. User-scope is the owning `users.user_id`.
     pub owner_user_id: String,
     pub scope: SecretScope,
+    /// The key type of an egress secret. `None`: its name decides where it goes, unless
+    /// `unknown_auth` is set.
+    pub auth: Option<SecretAuth>,
+    /// The name of a key type that a newer version saved. Such a secret is never sent.
+    pub unknown_auth: Option<String>,
+}
+
+impl HostSecretMetadata {
+    /// The key type as an API answers it: whole, or only the name of one from a newer version.
+    pub(crate) fn auth_or_name<T>(
+        &self,
+        whole: impl Fn(&SecretAuth) -> T,
+        name: impl Fn(&str) -> T,
+    ) -> Option<T> {
+        let unknown = || self.unknown_auth.as_deref().map(name);
+        self.auth.as_ref().map(whole).or_else(unknown)
+    }
+}
+
+/// One secret to save. See [`SecretsVault::put`].
+pub struct NewSecret<'a> {
+    pub binding_id: &'a str,
+    pub value: &'a str,
+    /// `None` leaves the kind of a secret with a key type as it is. Any other secret becomes
+    /// `inference`.
+    pub kind: Option<SecretKind>,
+    /// `None` keeps the key type that is saved, unless `kind` names another kind than `egress`.
+    pub auth: Option<&'a SecretAuth>,
+    pub allowed_destinations: &'a [String],
+    pub idempotency_key: Option<&'a str>,
+    pub scope: SecretScope,
+    pub owner_user_id: &'a str,
 }
 
 /// A value encrypted under the vault key, ready to be stored: no plaintext.
@@ -465,6 +502,31 @@ impl SecretsVault {
         scope: SecretScope,
         owner_user_id: &str,
     ) -> Result<HostSecretMetadata, OrchestratorError> {
+        self.put(NewSecret {
+            binding_id,
+            value,
+            kind: Some(kind),
+            auth: None,
+            allowed_destinations,
+            idempotency_key,
+            scope,
+            owner_user_id,
+        })
+    }
+
+    /// Encrypts and saves one secret. The kind, the key type and the check of the value against
+    /// that type are settled under the same lock as the write (KT-R103, KT-R104).
+    pub fn put(&self, new: NewSecret<'_>) -> Result<HostSecretMetadata, OrchestratorError> {
+        let NewSecret {
+            binding_id,
+            value,
+            kind,
+            auth,
+            allowed_destinations,
+            idempotency_key,
+            scope,
+            owner_user_id,
+        } = new;
         if binding_id.trim().is_empty() {
             return Err(OrchestratorError::InvalidContract(
                 "binding_id is required".into(),
@@ -485,7 +547,7 @@ impl SecretsVault {
         // A connection credential keeps its kind. Without this, a write of the
         // same binding id as kind=egress would turn the MCP token back into a
         // guest egress binding.
-        if kind != SecretKind::Connection {
+        if kind != Some(SecretKind::Connection) {
             if let Ok(existing) = self
                 .store
                 .get_host_secret_metadata(scope, owner, binding_id)
@@ -513,18 +575,58 @@ impl SecretsVault {
             }
         }
 
-        let (nonce, ciphertext) = encrypt_value(&self.master_key, value.as_bytes())?;
-        let fingerprint = Self::fingerprint(value);
-        self.store.put_host_secret(
+        refuse_copies_name(binding_id)?;
+        let sealed = self.seal(value)?;
+        let connection = self
+            .store
+            .connection
+            .lock()
+            .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        let saved = connection
+            .query_row(
+                "SELECT auth FROM host_secrets
+                 WHERE scope = ?1 AND owner_user_id = ?2 AND binding_id = ?3",
+                params![scope.as_str(), owner, binding_id],
+                |row| read_auth(row, 0),
+            )
+            .optional()?
+            .unwrap_or(StoredAuth::None);
+        let kind = kind.unwrap_or(match saved {
+            StoredAuth::None => SecretKind::Inference,
+            _ => SecretKind::Egress,
+        });
+        if kind == SecretKind::Egress {
+            let kept = match &saved {
+                StoredAuth::Known(saved) => Some(saved),
+                // Its rules for a value aren't known here, so the value can't be checked.
+                StoredAuth::Unknown(_) if auth.is_none() => {
+                    return Err(OrchestratorError::InvalidContract(
+                        "auth: this version of VAM doesn't have the saved key type. Name another one, or delete the secret".into(),
+                    ));
+                }
+                _ => None,
+            };
+            if let Some(auth) = auth.or(kept) {
+                auth.check_value(value)
+                    .map_err(OrchestratorError::InvalidContract)?;
+            }
+        } else if auth.is_some() {
+            return Err(OrchestratorError::InvalidContract(
+                "auth: only a secret of kind egress has a key type".into(),
+            ));
+        }
+        write_host_secret_in(
+            &connection,
             binding_id,
             kind,
-            &nonce,
-            &ciphertext,
-            &fingerprint,
+            &sealed.nonce,
+            &sealed.ciphertext,
+            &sealed.fingerprint,
             allowed_destinations,
             idempotency_key,
             scope,
             owner,
+            auth,
         )
     }
 
@@ -720,31 +822,75 @@ impl SecretsVault {
     }
 
     /// Decrypt a secret that a host tool adapter will put in an outbound
-    /// request, and return the hosts the row is pinned to. An MCP connection
-    /// credential is refused ([`OrchestratorError::PermissionDenied`]) before
-    /// any decryption. The caller must then check the destination with
-    /// [`destination_allows_host`].
+    /// request, with its key type and the hosts the row is pinned to, all from
+    /// one read. An MCP connection credential is refused
+    /// ([`OrchestratorError::PermissionDenied`]) before any decryption. The
+    /// caller must then check the destination with [`destination_allows_host`].
     pub fn decrypt_secret_for_host_call(
         &self,
         caller_user_id: &str,
         binding_id: &str,
-    ) -> Result<(SecretString, Vec<String>), OrchestratorError> {
+    ) -> Result<HostCallSecret, OrchestratorError> {
         // An empty caller reads the org row only, as the HTTP adapter always has.
-        let (scope, meta) = if caller_user_id.is_empty() {
-            (
-                SecretScope::Org,
-                self.get_metadata_at(SecretScope::Org, ORG_OWNER_USER_ID, binding_id)?,
-            )
-        } else {
-            self.locate_for_caller(caller_user_id, binding_id)?
-        };
-        if meta.kind == SecretKind::Connection {
+        let caller = Some(caller_user_id).filter(|caller| !caller.is_empty());
+        let row = self.row_in_use(caller, binding_id)?;
+        if row.meta.kind == SecretKind::Connection {
             return Err(OrchestratorError::PermissionDenied(format!(
                 "secret '{binding_id}' is an MCP connection credential and cannot be used by a tool"
             )));
         }
-        let value = self.decrypt_secret_at(scope, caller_user_id, binding_id)?;
-        Ok((value, meta.allowed_destinations))
+        let value = self.open_row(&row)?;
+        self.touch_row(&row)?;
+        Ok(HostCallSecret {
+            value,
+            auth: row.meta.auth,
+            allowed_destinations: row.meta.allowed_destinations,
+        })
+    }
+
+    /// The row a caller's request uses now (the caller's own, else the org's; without a caller the
+    /// org's only), with its metadata and its still encrypted value from one read.
+    fn row_in_use(
+        &self,
+        caller_user_id: Option<&str>,
+        binding_id: &str,
+    ) -> Result<StoredRow, OrchestratorError> {
+        refuse_copies_name(binding_id)?;
+        let load = |scope, owner: &str| {
+            let (meta, nonce, ciphertext) = self
+                .store
+                .load_host_secret_with_metadata(scope, owner, binding_id)?;
+            // Not knowing the type is no reason to send the secret by its name.
+            if meta.unknown_auth.is_some() {
+                return Err(OrchestratorError::InvalidContract(format!(
+                    "secret '{binding_id}' has a key type that this version of VAM doesn't have"
+                )));
+            }
+            Ok(StoredRow {
+                meta,
+                nonce,
+                ciphertext,
+            })
+        };
+        if let Some(caller) = caller_user_id {
+            match load(SecretScope::User, caller) {
+                Err(OrchestratorError::NotFound(_)) => {}
+                found => return found,
+            }
+        }
+        load(SecretScope::Org, ORG_OWNER_USER_ID)
+    }
+
+    fn open_row(&self, row: &StoredRow) -> Result<SecretString, OrchestratorError> {
+        decrypt_value(&self.master_key, &row.nonce, &row.ciphertext)
+            .map(SecretString::new)
+            .map_err(|_| OrchestratorError::SecretDecryptFailed(row.meta.binding_id.clone()))
+    }
+
+    fn touch_row(&self, row: &StoredRow) -> Result<(), OrchestratorError> {
+        let meta = &row.meta;
+        self.store
+            .touch_host_secret_used(meta.scope, &meta.owner_user_id, &meta.binding_id)
     }
 
     /// Org-scope decrypt for a host component that takes a vault ref from node
@@ -1005,12 +1151,11 @@ impl SecretsVault {
         meta: &HostSecretMetadata,
         known: Option<&WellKnownEgressBinding>,
     ) -> Result<SecretBinding, OrchestratorError> {
-        let (placeholder, inject_type, inject_key, defaults) = if let Some(known) = known {
+        let (placeholder, inject_type, inject_key) = if let Some(known) = known {
             (
                 known.placeholder.to_string(),
                 known.inject_type,
                 known.inject_key.to_string(),
-                known.default_destinations,
             )
         } else {
             let (inject_type, inject_key) = convention_inject_site(&meta.binding_id);
@@ -1018,21 +1163,10 @@ impl SecretsVault {
                 convention_placeholder(&meta.binding_id),
                 inject_type,
                 inject_key,
-                &[] as &[&str],
             )
         };
-
-        let destinations = if !meta.allowed_destinations.is_empty() {
-            meta.allowed_destinations.clone()
-        } else if inject_type == InjectionSiteType::InjectionSiteQueryParam as i32 {
-            self.decrypt_secret(&meta.binding_id)
-                .ok()
-                .and_then(|secret| host_from_url_secret(secret.expose_secret()))
-                .map(|host| vec![host])
-                .unwrap_or_else(|| defaults.iter().map(|s| s.to_string()).collect())
-        } else {
-            defaults.iter().map(|s| s.to_string()).collect()
-        };
+        let destinations =
+            destinations_of(meta, || self.decrypt_secret(&meta.binding_id).ok()).into_owned();
 
         Ok(SecretBinding {
             binding_id: meta.binding_id.clone(),
@@ -1072,6 +1206,55 @@ fn convention_inject_site(binding_id: &str) -> (i32, String) {
     }
 }
 
+/// The websites a network secret may be sent to. A secret whose name decides its place and that
+/// names no website may go to the host in its own value (an address), else to those VAM knows for
+/// the name. A secret with a key type goes only to the websites that were saved with it.
+fn destinations_of(
+    meta: &HostSecretMetadata,
+    value: impl FnOnce() -> Option<SecretString>,
+) -> Cow<'_, [String]> {
+    match meta.kind {
+        SecretKind::Egress => {}
+        // A row of another kind can hold the name of a company's network secret.
+        SecretKind::Inference => return Cow::Borrowed(&meta.allowed_destinations),
+        SecretKind::Connection => return Cow::Owned(Vec::new()),
+    }
+    let has_type = meta.auth.is_some() || meta.unknown_auth.is_some();
+    if !meta.allowed_destinations.is_empty() || has_type {
+        return Cow::Borrowed(&meta.allowed_destinations);
+    }
+    let known = WELL_KNOWN_EGRESS
+        .iter()
+        .find(|known| known.binding_id == meta.binding_id);
+    let inject_type = known.map_or_else(
+        || convention_inject_site(&meta.binding_id).0,
+        |known| known.inject_type,
+    );
+    if inject_type == InjectionSiteType::InjectionSiteQueryParam as i32 {
+        if let Some(host) = value().and_then(|value| host_from_url_secret(value.expose_secret())) {
+            return Cow::Owned(vec![host]);
+        }
+    }
+    let defaults = known.map_or(&[] as &[&str], |known| known.default_destinations);
+    Cow::Owned(defaults.iter().map(|s| s.to_string()).collect())
+}
+
+/// One stored row: its metadata and its still encrypted value, from one read.
+struct StoredRow {
+    meta: HostSecretMetadata,
+    nonce: Vec<u8>,
+    ciphertext: Vec<u8>,
+}
+
+/// A secret for a host tool's own request.
+#[derive(Debug)]
+pub struct HostCallSecret {
+    pub value: SecretString,
+    pub auth: Option<SecretAuth>,
+    /// The hosts it is pinned to. Empty: none.
+    pub allowed_destinations: Vec<String>,
+}
+
 type NonceAndCiphertext = (Vec<u8>, Vec<u8>);
 
 impl SqliteWorkflowStore {
@@ -1095,6 +1278,7 @@ impl SqliteWorkflowStore {
                 updated_at INTEGER NOT NULL,
                 last_used_at INTEGER,
                 idempotency_key TEXT,
+                auth TEXT,
                 PRIMARY KEY (scope, owner_user_id, binding_id),
                 CHECK (
                     (scope = 'org' AND owner_user_id = '')
@@ -1117,6 +1301,9 @@ impl SqliteWorkflowStore {
             .map_err(|_| OrchestratorError::StorageUnavailable)?;
         if host_secrets_needs_vault_key_rebuild(&connection)? {
             rebuild_host_secrets_vault_key(&connection)?;
+        }
+        if !table_has_column(&connection, "host_secrets", "auth")? {
+            connection.execute("ALTER TABLE host_secrets ADD COLUMN auth TEXT", [])?;
         }
         crate::owner::drop_global_idempotency_unique(&connection, "host_secrets")?;
         connection.execute_batch(
@@ -1204,7 +1391,7 @@ impl SqliteWorkflowStore {
             .map_err(|_| OrchestratorError::StorageUnavailable)?;
         let mut stmt = connection.prepare(
             "SELECT binding_id, kind, fingerprint, allowed_destinations_json,
-                    created_at, updated_at, last_used_at, owner_user_id, scope
+                    created_at, updated_at, last_used_at, owner_user_id, scope, auth
              FROM host_secrets ORDER BY scope ASC, owner_user_id ASC, binding_id ASC",
         )?;
         let rows = stmt.query_map([], parse_metadata_row)?;
@@ -1222,7 +1409,7 @@ impl SqliteWorkflowStore {
             .map_err(|_| OrchestratorError::StorageUnavailable)?;
         let mut stmt = connection.prepare(
             "SELECT binding_id, kind, fingerprint, allowed_destinations_json,
-                    created_at, updated_at, last_used_at, owner_user_id, scope
+                    created_at, updated_at, last_used_at, owner_user_id, scope, auth
              FROM host_secrets
              WHERE scope = 'org'
                 OR (scope = 'user' AND owner_user_id = ?1)
@@ -1270,7 +1457,7 @@ impl SqliteWorkflowStore {
             .map_err(|_| OrchestratorError::StorageUnavailable)?;
         let mut stmt = connection.prepare(
             "SELECT binding_id, kind, fingerprint, allowed_destinations_json,
-                    created_at, updated_at, last_used_at, owner_user_id, scope
+                    created_at, updated_at, last_used_at, owner_user_id, scope, auth
              FROM host_secrets
              WHERE scope = ?1 AND owner_user_id = ?2
              ORDER BY binding_id ASC",
@@ -1294,7 +1481,7 @@ impl SqliteWorkflowStore {
         connection
             .query_row(
                 "SELECT binding_id, kind, fingerprint, allowed_destinations_json,
-                        created_at, updated_at, last_used_at, owner_user_id, scope
+                        created_at, updated_at, last_used_at, owner_user_id, scope, auth
                  FROM host_secrets
                  WHERE scope = ?1 AND owner_user_id = ?2 AND binding_id = ?3",
                 params![scope.as_str(), owner, binding_id],
@@ -1405,12 +1592,12 @@ impl SqliteWorkflowStore {
         connection
             .query_row(
                 "SELECT binding_id, kind, fingerprint, allowed_destinations_json,
-                        created_at, updated_at, last_used_at, owner_user_id, scope,
+                        created_at, updated_at, last_used_at, owner_user_id, scope, auth,
                         nonce, ciphertext
                  FROM host_secrets
                  WHERE scope = ?1 AND owner_user_id = ?2 AND binding_id = ?3",
                 params![scope.as_str(), owner, binding_id],
-                |row| Ok((parse_metadata_row(row)?, row.get(9)?, row.get(10)?)),
+                |row| Ok((parse_metadata_row(row)?, row.get(10)?, row.get(11)?)),
             )
             .map_err(|e| secret_not_found(e, scope, owner, binding_id))
     }
@@ -1471,7 +1658,7 @@ impl SqliteWorkflowStore {
         connection
             .query_row(
                 "SELECT binding_id, kind, fingerprint, allowed_destinations_json,
-                        created_at, updated_at, last_used_at, owner_user_id, scope
+                        created_at, updated_at, last_used_at, owner_user_id, scope, auth
                  FROM host_secrets
                  WHERE scope = ?1 AND owner_user_id = ?2 AND idempotency_key = ?3",
                 params![scope.as_str(), owner, key],
@@ -1593,33 +1780,60 @@ impl VaultSecretProvider {
     }
 }
 
-impl SecretProvider for VaultSecretProvider {
-    fn get_secret(&self, secret_ref: &str) -> Result<SecretString, vam_network::VamNetworkError> {
-        let val = match &self.caller_user_id {
-            Some(uid) => self
-                .vault
-                .decrypt_secret_for_caller(uid, secret_ref)
-                .map_err(|_| vam_network::VamNetworkError::SecretNotFound {
-                    key: secret_ref.to_string(),
-                })?,
-            None => self.vault.decrypt_secret(secret_ref).map_err(|_| {
-                vam_network::VamNetworkError::SecretNotFound {
-                    key: secret_ref.to_string(),
-                }
-            })?,
+impl VaultSecretProvider {
+    fn note_use(&self, secret_ref: &str) {
+        let Some((store, session_id)) = &self.audit_target else {
+            return;
         };
-        if let Some((ref store, ref session_id)) = self.audit_target {
-            if let Ok(payload) =
-                crate::events::secret_accessed_json(session_id, 0, secret_ref, "egress")
-            {
-                let _ = store.append_outbox_event(
-                    session_id,
-                    crate::events::TYPE_SECRET_ACCESSED,
-                    &payload,
-                );
-            }
+        if let Ok(payload) =
+            crate::events::secret_accessed_json(session_id, 0, secret_ref, "egress")
+        {
+            let _ = store.append_outbox_event(
+                session_id,
+                crate::events::TYPE_SECRET_ACCESSED,
+                &payload,
+            );
         }
-        Ok(val)
+    }
+}
+
+impl SecretProvider for VaultSecretProvider {
+    fn secret_auth(&self, secret_ref: &str) -> Result<Option<SecretAuth>, VamNetworkError> {
+        match self
+            .vault
+            .row_in_use(self.caller_user_id.as_deref(), secret_ref)
+        {
+            Ok(row) => Ok(row.meta.auth),
+            Err(OrchestratorError::NotFound(_)) => Ok(None),
+            // Not knowing the type is no reason to send the secret by its name.
+            Err(_) => Err(VamNetworkError::SecretNotFound {
+                key: secret_ref.to_string(),
+            }),
+        }
+    }
+
+    fn read_secret(
+        &self,
+        secret_ref: &str,
+        accept: &dyn Fn(&SecretRow) -> Result<(), VamNetworkError>,
+    ) -> Result<(SecretString, SecretRow), VamNetworkError> {
+        let not_found = |_| VamNetworkError::SecretNotFound {
+            key: secret_ref.to_string(),
+        };
+        let row = self
+            .vault
+            .row_in_use(self.caller_user_id.as_deref(), secret_ref)
+            .map_err(not_found)?;
+        let judged = SecretRow {
+            auth: row.meta.auth.clone(),
+            allowed_destinations: destinations_of(&row.meta, || self.vault.open_row(&row).ok())
+                .into_owned(),
+        };
+        accept(&judged)?;
+        let value = self.vault.open_row(&row).map_err(not_found)?;
+        self.vault.touch_row(&row).map_err(not_found)?;
+        self.note_use(secret_ref);
+        Ok((value, judged))
     }
 }
 
@@ -1721,10 +1935,12 @@ pub(crate) fn put_host_secret_in(
         idempotency_key,
         scope,
         owner_user_id,
+        None,
     )
 }
 
-/// The write itself. Only [`put_host_secret_in`] and `copies_secrets` call it.
+/// The write itself. Only [`SecretsVault::put`], [`put_host_secret_in`] and `copies_secrets` call
+/// it. Without `auth` an egress row keeps its key type; a row of another kind has none.
 #[allow(clippy::too_many_arguments)] // mirrors `put_host_secret`
 fn write_host_secret_in(
     connection: &rusqlite::Connection,
@@ -1737,6 +1953,7 @@ fn write_host_secret_in(
     idempotency_key: Option<&str>,
     scope: SecretScope,
     owner_user_id: &str,
+    auth: Option<&SecretAuth>,
 ) -> Result<HostSecretMetadata, OrchestratorError> {
     let destinations_json = serde_json::to_string(allowed_destinations)
         .map_err(|e| OrchestratorError::Core(e.to_string()))?;
@@ -1745,8 +1962,8 @@ fn write_host_secret_in(
     connection.execute(
         "INSERT INTO host_secrets (
             scope, owner_user_id, binding_id, kind, nonce, ciphertext, fingerprint,
-            allowed_destinations_json, created_at, updated_at, idempotency_key
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10)
+            allowed_destinations_json, created_at, updated_at, idempotency_key, auth
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10, ?11)
          ON CONFLICT(scope, owner_user_id, binding_id) DO UPDATE SET
             kind = excluded.kind,
             nonce = excluded.nonce,
@@ -1754,7 +1971,9 @@ fn write_host_secret_in(
             fingerprint = excluded.fingerprint,
             allowed_destinations_json = excluded.allowed_destinations_json,
             updated_at = excluded.updated_at,
-            idempotency_key = COALESCE(excluded.idempotency_key, host_secrets.idempotency_key)",
+            idempotency_key = COALESCE(excluded.idempotency_key, host_secrets.idempotency_key),
+            auth = CASE WHEN excluded.kind = 'egress'
+                        THEN COALESCE(excluded.auth, host_secrets.auth) END",
         params![
             scope.as_str(),
             owner,
@@ -1766,12 +1985,13 @@ fn write_host_secret_in(
             destinations_json,
             now,
             idempotency_key,
+            auth.map(|auth| auth.to_json().to_string()),
         ],
     )?;
     connection
         .query_row(
             "SELECT binding_id, kind, fingerprint, allowed_destinations_json,
-                    created_at, updated_at, last_used_at, owner_user_id, scope
+                    created_at, updated_at, last_used_at, owner_user_id, scope, auth
              FROM host_secrets
              WHERE scope = ?1 AND owner_user_id = ?2 AND binding_id = ?3",
             params![scope.as_str(), owner, binding_id],
@@ -1815,6 +2035,26 @@ fn decrypt_value(
         .map_err(|_| OrchestratorError::SecretDecryptFailed("invalid utf-8".into()))
 }
 
+/// The `auth` column.
+enum StoredAuth {
+    None,
+    Known(SecretAuth),
+    /// A type that this version doesn't have, saved by a newer one. The secret can be listed,
+    /// replaced and deleted, and is never sent.
+    Unknown(String),
+}
+
+fn read_auth(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<StoredAuth> {
+    let Some(text) = row.get::<_, Option<String>>(index)? else {
+        return Ok(StoredAuth::None);
+    };
+    let json: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+    Ok(match SecretAuth::from_json(&json) {
+        Ok(auth) => StoredAuth::Known(auth),
+        Err(_) => StoredAuth::Unknown(json["type"].as_str().unwrap_or("unknown").to_string()),
+    })
+}
+
 fn parse_metadata_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<HostSecretMetadata> {
     let kind_str: String = row.get(1)?;
     let destinations_json: String = row.get(3)?;
@@ -1824,6 +2064,11 @@ fn parse_metadata_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<HostSecretMet
     let scope_str: String = row.get(8)?;
     let scope = SecretScope::parse(&scope_str).unwrap_or(SecretScope::Org);
     let owner = owner_user_id.unwrap_or_default();
+    let (auth, unknown_auth) = match read_auth(row, 9)? {
+        StoredAuth::None => (None, None),
+        StoredAuth::Known(auth) => (Some(auth), None),
+        StoredAuth::Unknown(name) => (None, Some(name)),
+    };
     Ok(HostSecretMetadata {
         binding_id: row.get(0)?,
         kind: SecretKind::parse(&kind_str).unwrap_or(SecretKind::Inference),
@@ -1843,6 +2088,8 @@ fn parse_metadata_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<HostSecretMet
             }
         },
         scope,
+        auth,
+        unknown_auth,
     })
 }
 

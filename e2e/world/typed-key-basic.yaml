@@ -1,0 +1,7 @@
+piece: typed-key-basic
+kind: secret
+# Sent as `Authorization: Basic <base64 of user name and value>`.
+egress:
+  bindingId: keybank/login
+  allowedDestinations: [api.keybank.example]
+auth: { type: basic, username: ada@keybank.example }

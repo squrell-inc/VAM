@@ -14,6 +14,13 @@ proves:
   - crates/vam-network/src/proxy/mitm_tests.rs::oversize_from_a_host_without_a_binding_still_streams
   - crates/vam-network/src/broker.rs::secret_bound_is_per_destination_not_per_request
   - crates/vam-orchestrator/src/secrets.rs::import_env_secrets_are_org_scope_and_ignore_user_rows
+  - a-secret-is-sent-the-way-its-key-type-says
+  - a-stand-in-in-the-wrong-place-is-refused-with-the-right-one
+  - a-replaced-key-keeps-its-key-type
+  - a-wrong-key-type-setting-is-refused-by-name
+  - a-shared-app-uses-its-own-typed-secret
+  - crates/vam-network/src/typed_secrets.rs::a_typed_stand_in_in_the_wrong_place_reads_no_secret
+  - crates/vam-orchestrator/src/secrets/key_type_tests.rs::a_value_goes_only_to_the_websites_of_its_own_row
 ---
 
 A secret a session needs lives in the node's vault. The guest never holds it. It holds a
@@ -47,17 +54,67 @@ proved.
 
 ## Placeholder substitution
 
-1. The session gets a placeholder for each binding: `vamsec_` plus 64 hex characters, stable for the
-   run (`crates/vam-network/src/secrets.rs:52-70`).
-2. The guest puts the placeholder in a header, body or query string.
-3. The request goes out through the host proxy. Phase 1 substitutes URL placeholders
-   (`secrets.rs:240`); phase 2 injects header and body values (`:292`).
-4. A request that would carry a real value over plain HTTP is refused
-   (`refuse_placeholders_over_plain_http`, `:214`, test
+1. Each network secret (kind `egress`) has a placeholder, its **stand-in**: `vamsec_` and the
+   secret's name, with `/` and `-` written as `_`. The secret `bank/api-token` has the stand-in
+   `vamsec_bank_api_token`. Two names keep an older one: `jira/base-url` has `vamsec_jira_base_url`
+   and `jira/auth-header` has `vamsec_jira_auth_token`. (`convention_placeholder` in
+   `crates/vam-orchestrator/src/secrets.rs`)
+2. The guest writes the stand-in in its request.
+3. The request goes out through the host proxy. A secret with a key type is placed first
+   (`crates/vam-network/src/typed_secrets.rs`), as the next section says. For the others, phase 1
+   substitutes stand-ins in the URL and phase 2 those in headers and the body
+   (`crates/vam-network/src/secrets.rs`).
+4. The host of the request must be one of the websites of the very secret whose value is about to be
+   sent. This is checked at each request, also when a secret was saved or replaced while the chat
+   was open. Your own secret comes before the organization's of the same name, and it goes only to
+   its own websites.
+5. A request that would carry a real value over plain HTTP is refused
+   (`refuse_placeholders_over_plain_http`, test
    `placeholder_over_plain_http_is_refused_before_injection`).
 
 Because the host makes the connection, the value never enters the guest's environment, boot
 arguments or workspace. Proved by `vault-secret-is-not-in-the-guest`.
+
+## Key types: how a service wants its key
+
+A network secret can be saved with a key type, `auth` in the API. It says the one header the value
+goes in. No setting beside the value is secret.
+
+| Key type | What you give | What VAM sends |
+|---|---|---|
+| `bearer` | the token | `Authorization: Bearer <value>` |
+| `header` | a header name, the key, and optionally a text before it | `<headerName>: <prefix><value>` |
+| `basic` | a user name and a password | `Authorization: Basic <base64 of username:value>` |
+
+The agent writes the stand-in in that header, alone or after the type's own word or text:
+`Authorization: Bearer vamsec_bank_api_token`. VAM replaces the whole header and sends it once,
+whatever the secret is called.
+
+A secret without a key type goes where its name says, as before: a name that ends in `api-url`,
+`base-url` or `/url` is an address, one with `api-key` goes in `x-api-key`, any other in
+`Authorization`.
+
+| What is refused | What you see |
+|---|---|
+| A wrong setting, or a value the type can't send (a token with a space, say) | `400`; the message begins with the field, such as `auth.headerName:` or `value:`, and doesn't repeat what you typed |
+| The stand-in in another header, a second line of the header, the address or the body, or with other text beside it | The call isn't sent. The agent gets the right header and stand-in: ``secret_wrong_place: … `X-Token: Token vamsec_bank_api_token` `` |
+| Two secrets with one stand-in (`a/b` and `a-b`), one of them with a key type | `secret_ambiguous`, with both names. Rename one |
+| A website that isn't one of the secret's, or plain HTTP | The call isn't sent |
+| The key type was changed while the request was on its way | `secret_changed`. Send the request again |
+
+Saving a secret again without `auth` keeps its key type. Saving it as another kind removes the type.
+To go back to the older way, delete the secret and add it again.
+
+A user name isn't hidden. For a service that takes its key as the user name, use a `header` secret
+named `Authorization` with the text `Basic ` before the encoded value. `curl -u name:<stand-in>`
+doesn't work, because curl encodes the stand-in before VAM can see it.
+
+A skill's own HTTP tool on the host follows the key type of a secret whose name ends in
+`auth-header`, over https only. Brokers and Slack notifications get the plain value and ignore the
+type.
+
+An older VAM on the same database doesn't know the key type and sends such a secret by its name, so
+check those secrets by hand before you go back to one.
 
 ## HTTPS and the per-session CA
 
@@ -74,7 +131,8 @@ Proved by the two `mitm_tests.rs` tests in the front matter.
 ## What is scrubbed on the way back
 
 * **Proxy responses.** `scrub_response` (`secrets.rs`) replaces the real value in a response's
-  headers and body with the placeholder. Only a fully buffered response is scrubbed, so a
+  headers and body with the placeholder. For a `basic` secret it also replaces the base64 text of
+  user name and password, however short the password is. Only a fully buffered response is scrubbed, so a
   response larger than 8 MiB (`DEFAULT_SCRUB_BUFFER`, `proxy/mitm.rs`) cannot be.
   * From a host that holds a secret binding in the session, such a response **fails closed**.
     The proxy answers `502` ("response too large to scrub") before any byte, status or header of

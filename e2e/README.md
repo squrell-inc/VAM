@@ -748,6 +748,13 @@ without a `username` a refused create is class `harness`. `world/org-member-emai
 - A `secret` piece with an `egress:` block (`egress-token`) is an egress secret instead: it takes
   `bindingId` (fixed, not run-unique, because the guest's placeholder is `vamsec_` plus the id
   with `/` and `-` as `_` and a mock script must write it) and `allowedDestinations`.
+- A `secret` piece may carry `auth` (`{ type: bearer }`, `{ type: header, headerName, prefix }` or
+  `{ type: basic, username }`), its key type; the pieces `typed-key-*` do. For `basic`, `secret-absent` also looks for the
+  base64 text of `username:value`. With `deferred: true` the piece only makes a value, and an `identity-request`
+  body writes it as `{{value:<alias>}}` (another save of the same secret).
+- `mock-provider` with `provider: key-service` (`mock-key-service`) stands in for `api.keybank.example`: it takes a key
+  in any header, logs only the header and the form it saw (`authorization=bearer:<alias>`), never a value, and
+  repeats the request's headers in its answer.
 - The fake origin `oversize.e2e.test` and the `egress_probe` adapter exist only in a `process-guest`
   `vamd` started with `VAMD_E2E_MOCK_SCRIPTS`: a default `vamd` does not compile them in
   (`scripts/e2e/check-vamd-build.sh` checks for `oversize.e2e.test`). The origin echoes the

@@ -1,0 +1,28 @@
+id: a-stand-in-in-the-wrong-place-is-refused-with-the-right-one
+title: A stand-in in the wrong place is refused, and the refusal names the right one
+description: >
+  A key is saved for the header X-Token. The agent's skill writes the key's stand-in in Authorization instead. VAM refuses the call and tells the agent the header and the stand-in to use, and the service saw nothing.
+tags: [egress]
+needs: process
+given:
+  - mock-key-service
+  - typed-key-header
+  - agent-with-key-sender
+when:
+  - chat: { text: "e2e-step:wrong Read the balance", agent: agent-with-key-sender }
+then:
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "X-Token: Token vamsec_keybank_api_url" } }
+  - expect: { mock-requests: { piece: mock-key-service, path: "*", count: 0 } }
+  - expect: { secret-absent: { secret: typed-key-header } }
+guards:
+  - vam:crates/vam-network/src/typed_secrets.rs
+  - vam:crates/vam-orchestrator/src/secrets.rs
+mock:
+  - when: { step: wrong, toolName: keybank_call }
+    reply: { text: done }
+  - when: { step: wrong, toolName: load_skill }
+    reply: { toolCall: { name: keybank_call, args: { path: /v1/balance, headers: [[Authorization, "Bearer vamsec_keybank_api_url"]] } } }
+  - when: { step: wrong, stepStart: true }
+    reply: { toolCall: { name: load_skill, args: { skill: skill-key-sender-a-stand-in-in-the-wrong-place-is-refused-with-the-right-one } } }
+status: active

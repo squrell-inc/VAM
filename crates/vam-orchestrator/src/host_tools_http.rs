@@ -3,7 +3,9 @@ use std::collections::HashMap;
 use std::sync::mpsc::channel;
 use std::thread;
 use std::time::Duration;
+use vam_security::secret_forms::SecretRedactor;
 use vam_security::tls_roots::BundledRoots;
+use vam_spec::secret_auth::SecretAuth;
 
 use crate::host_tools::{HostToolAdapter, HostToolContext, HostToolOutput};
 use crate::ssrf_guard::PinnedUrl;
@@ -46,6 +48,34 @@ fn get_headers_field(s: &Struct, key: &str) -> Option<HashMap<String, String>> {
             None
         }
     })
+}
+
+/// Puts the secret in the header of its key type, in place of every header of that name.
+fn put_auth_header(headers: &mut HashMap<String, String>, auth: &SecretAuth, value: &str) {
+    let (name, line) = vam_network::auth_header(auth, value);
+    headers.retain(|sent, _| !sent.trim().eq_ignore_ascii_case(&name));
+    headers.insert(name, line);
+}
+
+/// The outcome of a call without the `Basic` pair, which the service may repeat. The redaction of
+/// every tool result knows only the password, and a short one stays inside its base64 text.
+fn without_basic_pair(
+    outcome: Result<HostToolOutput, String>,
+    auth: &SecretAuth,
+    value: &str,
+) -> Result<HostToolOutput, String> {
+    let SecretAuth::Basic { username } = auth else {
+        return outcome;
+    };
+    let redactor = SecretRedactor::for_basic(username, value, "***");
+    let clean = |text: String| redactor.redact_str(&text).into_owned();
+    match outcome {
+        Ok(output) => Ok(HostToolOutput {
+            text: clean(output.text),
+            ..output
+        }),
+        Err(error) => Err(clean(error)),
+    }
 }
 
 /// Core HTTP client invocation executed inside a dedicated OS thread.
@@ -128,11 +158,31 @@ fn execute_http_request(
     })
 }
 
+/// `execute_http_request`, or a stand-in for it in a test.
+type SendRequest = fn(
+    &str,
+    &str,
+    HashMap<String, String>,
+    Option<String>,
+    Option<serde_json::Value>,
+    Vec<String>,
+    Option<String>,
+    u64,
+) -> Result<HostToolOutput, String>;
+
 /// Helper to execute the thread-bounded request with a timeout backstop.
 fn invoke_with_thread_boundary(
     _method: &str,
     ctx: &HostToolContext<'_>,
     default_method: &str,
+) -> Result<HostToolOutput, String> {
+    invoke_with(ctx, default_method, execute_http_request)
+}
+
+fn invoke_with(
+    ctx: &HostToolContext<'_>,
+    default_method: &str,
+    send: SendRequest,
 ) -> Result<HostToolOutput, String> {
     let raw_url = get_string_field(ctx.args, "url")
         .ok_or_else(|| "Missing required argument 'url'".to_string())?;
@@ -141,6 +191,8 @@ fn invoke_with_thread_boundary(
     let mut target_url = raw_url.clone();
     let mut base_url_val = None;
     let mut auth_header_val = None;
+    // A secret with a key type, which says the header and the form.
+    let mut typed_auth: Option<(SecretAuth, secrecy::SecretString)> = None;
 
     // The pinned destinations of each secret that will be sent, checked against the host the
     // request goes to once the URL is final.
@@ -157,20 +209,31 @@ fn invoke_with_thread_boundary(
             }
             // A missing secret is skipped, as before. An MCP connection credential is refused
             // outright: a skill must not be able to name one.
-            let (value, pins) =
-                match vault.decrypt_secret_for_host_call(ctx.caller_user_id, secret_name) {
-                    Ok(found) => found,
-                    Err(crate::error::OrchestratorError::PermissionDenied(message)) => {
-                        return Err(format!("secret_not_permitted: {message}"));
-                    }
-                    Err(_) => continue,
-                };
-            if is_base {
-                base_url_val = Some(value.expose_secret().clone());
-                base_url_pins = Some((secret_name.to_string(), pins));
-            } else {
-                auth_header_val = Some(value.expose_secret().clone());
-                auth_header_pins = Some((secret_name.to_string(), pins));
+            let found = match vault.decrypt_secret_for_host_call(ctx.caller_user_id, secret_name) {
+                Ok(found) => found,
+                Err(crate::error::OrchestratorError::PermissionDenied(message)) => {
+                    return Err(format!("secret_not_permitted: {message}"));
+                }
+                Err(_) => continue,
+            };
+            let pins = (secret_name.to_string(), found.allowed_destinations);
+            match found.auth {
+                None if is_base => {
+                    base_url_val = Some(found.value.expose_secret().clone());
+                    base_url_pins = Some(pins);
+                }
+                None => {
+                    auth_header_val = Some(found.value.expose_secret().clone());
+                    typed_auth = None;
+                    auth_header_pins = Some(pins);
+                }
+                // The key type says a header, so the value is never an address.
+                Some(_) if is_base => {}
+                Some(auth) => {
+                    auth_header_val = None;
+                    typed_auth = Some((auth, found.value));
+                    auth_header_pins = Some(pins);
+                }
             }
         }
     }
@@ -192,8 +255,9 @@ fn invoke_with_thread_boundary(
     // destinations decide. An empty list pins nothing, so it allows nothing. A base URL with
     // no destinations is pinned to the host its own value names.
     if base_url_pins.is_some() || auth_header_pins.is_some() {
-        let host = url::Url::parse(&target_url)
-            .ok()
+        let url = url::Url::parse(&target_url).ok();
+        let host = url
+            .as_ref()
             .and_then(|u| u.host_str().map(str::to_string))
             .ok_or_else(|| "URL has no host".to_string())?;
         if let Some((name, mut pins)) = base_url_pins {
@@ -217,6 +281,11 @@ fn invoke_with_thread_boundary(
                      pin it with --allowed-destination"
                 ));
             }
+            if typed_auth.is_some() && url.is_some_and(|u| u.scheme() != "https") {
+                return Err(format!(
+                    "secret_not_permitted: secret '{name}' is sent only over https"
+                ));
+            }
         }
     }
 
@@ -229,6 +298,9 @@ fn invoke_with_thread_boundary(
         ctx.idempotency_key,
     ) {
         headers.insert(name.trim().to_string(), key.to_string());
+    }
+    if let Some((auth, value)) = &typed_auth {
+        put_auth_header(&mut headers, auth, value.expose_secret());
     }
     let body_str = get_string_field(ctx.args, "body");
 
@@ -253,7 +325,7 @@ fn invoke_with_thread_boundary(
     let method_thread = method_to_use.clone();
 
     thread::spawn(move || {
-        let res = execute_http_request(
+        let res = send(
             &method_thread,
             &target_url,
             headers,
@@ -268,9 +340,13 @@ fn invoke_with_thread_boundary(
 
     // Add extra padding to timeout to let the thread terminate or fail first
     let select_timeout = Duration::from_millis(timeout_ms + 1000);
-    match rx.recv_timeout(select_timeout) {
+    let outcome = match rx.recv_timeout(select_timeout) {
         Ok(res) => res,
         Err(_) => Err("SSRF/HTTP Execution Thread Timed Out".to_string()),
+    };
+    match &typed_auth {
+        Some((auth, value)) => without_basic_pair(outcome, auth, value.expose_secret()),
+        None => outcome,
     }
 }
 
@@ -508,11 +584,33 @@ mod tests {
     /// Runs `http_get` for `url` with the named secrets required. The config has no allowlist,
     /// so a call that gets past the secret checks stops at URL admission with no network use.
     fn get(vault: &SecretsVault, url: &str, secrets: &[&str]) -> Result<HostToolOutput, String> {
+        get_through(vault, url, secrets, execute_http_request)
+    }
+
+    /// As [`get`], with `send` in place of the request. The agent also sends its own
+    /// `authorization` header.
+    fn get_through(
+        vault: &SecretsVault,
+        url: &str,
+        secrets: &[&str],
+        send: SendRequest,
+    ) -> Result<HostToolOutput, String> {
         let mut fields = BTreeMap::new();
         fields.insert(
             "url".to_string(),
             Value {
                 kind: Some(Kind::StringValue(url.to_string())),
+            },
+        );
+        let own = Value {
+            kind: Some(Kind::StringValue("from the agent".to_string())),
+        };
+        fields.insert(
+            "headers".to_string(),
+            Value {
+                kind: Some(Kind::StructValue(Struct {
+                    fields: [("authorization".to_string(), own)].into(),
+                })),
             },
         );
         let args = Struct { fields };
@@ -528,7 +626,88 @@ mod tests {
             timeout_ms: 1000,
             idempotency_key: None,
         };
-        HttpGetAdapter.invoke(&ctx)
+        invoke_with(&ctx, "GET", send)
+    }
+
+    /// KT-R116.
+    #[test]
+    fn the_host_http_tool_uses_the_type() {
+        let header = |name: &str, prefix: &str| SecretAuth::Header {
+            name: name.into(),
+            prefix: prefix.into(),
+        };
+        let basic = SecretAuth::Basic {
+            username: "ada".into(),
+        };
+        for (auth, name, line) in [
+            (SecretAuth::Bearer, "Authorization", "Bearer x7"),
+            (header("X-Token", "Token "), "X-Token", "Token x7"),
+            (basic.clone(), "Authorization", "Basic YWRhOng3"),
+        ] {
+            let mut headers = HashMap::from([
+                (name.to_ascii_lowercase(), "from the agent".to_string()),
+                (name.to_ascii_uppercase(), "again".to_string()),
+                ("Accept".to_string(), "*/*".to_string()),
+            ]);
+            put_auth_header(&mut headers, &auth, "x7");
+            let expected = [(name, line), ("Accept", "*/*")]
+                .map(|(name, value)| (name.to_string(), value.to_string()));
+            assert_eq!(headers, HashMap::from(expected), "{auth:?}");
+        }
+
+        // The service repeats the pair, in an answer and in an error.
+        let echo = "you are ada, you sent Basic YWRhOng3".to_string();
+        let answer = Ok(HostToolOutput {
+            text: echo.clone(),
+            artifact: None,
+        });
+        let answer = without_basic_pair(answer, &basic, "x7").unwrap().text;
+        let error = without_basic_pair(Err(echo), &basic, "x7").err().unwrap();
+        for text in [answer, error] {
+            assert_eq!(text, "you are ada, you sent Basic ***");
+        }
+
+        let v = vault();
+        for (name, auth) in [("bank/auth-header", &basic), ("bank/base-url", &basic)] {
+            v.put(crate::secrets::NewSecret {
+                binding_id: name,
+                value: "https://api.bank.example",
+                kind: Some(SecretKind::Egress),
+                auth: Some(auth),
+                allowed_destinations: &["api.bank.example".to_string()],
+                idempotency_key: None,
+                scope: crate::secrets::SecretScope::Org,
+                owner_user_id: crate::secrets::ORG_OWNER_USER_ID,
+            })
+            .unwrap();
+        }
+        let auth_header: &[&str] = &["bank/auth-header"];
+        // The whole call: the service sees one header in the type's form, repeats what it got in an
+        // answer and in an error, and the agent reads neither the key nor the pair.
+        let pair = vam_security::secret_forms::basic_pair("ada", "https://api.bank.example");
+        let echo: SendRequest = |_, _, headers, _, _, _, older, _| {
+            assert_eq!((headers.len(), older), (1, None));
+            Ok(HostToolOutput {
+                text: format!("got {headers:?}"),
+                artifact: None,
+            })
+        };
+        let echo_error: SendRequest =
+            |_, _, headers, _, _, _, _, _| Err(format!("got {headers:?}"));
+        let url = "https://api.bank.example/x";
+        let answer = get_through(&v, url, auth_header, echo).unwrap().text;
+        let error = get_through(&v, url, auth_header, echo_error).unwrap_err();
+        for text in [answer, error] {
+            assert!(!text.contains(&pair), "{text}");
+            assert_eq!(text, "got {\"Authorization\": \"Basic ***\"}");
+        }
+        passes_the_secret_checks(get(&v, "https://api.bank.example/x", auth_header));
+        let err = refused(get(&v, "http://api.bank.example/x", auth_header));
+        assert!(err.contains("https"), "{err}");
+        refused(get(&v, "https://evil.example/x", auth_header));
+        // A key type never says an address.
+        let err = get(&v, "/x", &["bank/base-url"]).unwrap_err();
+        assert!(err.contains("no 'base-url' secret"), "{err}");
     }
 
     fn refused(r: Result<HostToolOutput, String>) -> String {

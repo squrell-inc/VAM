@@ -609,6 +609,8 @@ struct State {
     td: Ticketdesk,
     /// Declared: the provider's own state.
     dc: Declared,
+    /// Key service: the values of the scenario's `secret` pieces, by alias. Never logged.
+    keys: BTreeMap<String, String>,
 }
 
 /// What the `declared` provider remembers: the publisher's test file and the one API key it
@@ -678,7 +680,11 @@ enum Kind {
     Filebox,
     Ticketdesk,
     Declared,
+    KeyService,
 }
+
+/// The host of the key service (`provider: key-service`).
+const KEY_SERVICE_HOST: &str = "api.keybank.example";
 
 /// The providers.
 pub struct Mocks {
@@ -690,6 +696,7 @@ pub struct Mocks {
     filebox: Arc<Mutex<State>>,
     ticketdesk: Arc<Mutex<State>>,
     declared: Arc<Mutex<State>>,
+    keys: Arc<Mutex<State>>,
     /// `(company, listener)` for each of `TICKETDESK_COMPANIES`.
     ticketdesk_addrs: Vec<(String, SocketAddr)>,
     /// `(host, listener)` for each host the declared pieces of this run name.
@@ -698,6 +705,7 @@ pub struct Mocks {
     linear_addr: SocketAddr,
     graph_addr: SocketAddr,
     filebox_addr: SocketAddr,
+    keys_addr: SocketAddr,
 }
 
 struct Req {
@@ -724,6 +732,8 @@ impl Mocks {
         let l2 = TcpListener::bind("127.0.0.1:0")?;
         let l3 = TcpListener::bind("127.0.0.1:0")?;
         let l4 = TcpListener::bind("127.0.0.1:0")?;
+        let l5 = TcpListener::bind("127.0.0.1:0")?;
+        let keys = Arc::new(Mutex::new(State::default()));
         let filebox = Arc::new(Mutex::new(State::default()));
         let ticketdesk = Arc::new(Mutex::new(State::default()));
         let mut td_listeners = Vec::new();
@@ -754,6 +764,8 @@ impl Mocks {
             ticketdesk: ticketdesk.clone(),
             filebox_addr: l4.local_addr()?,
             filebox: filebox.clone(),
+            keys_addr: l5.local_addr()?,
+            keys: keys.clone(),
             login_addr: l1.local_addr()?,
             linear_addr: l2.local_addr()?,
             graph_addr: l3.local_addr()?,
@@ -764,6 +776,7 @@ impl Mocks {
         serve(l1, login.clone(), Kind::Login);
         serve(l2, linear, Kind::Linear);
         serve(l4, filebox, Kind::Filebox);
+        serve(l5, keys, Kind::KeyService);
         serve_graph(l3, graph, login);
         for (company, l) in td_listeners {
             serve_ticketdesk(l, ticketdesk.clone(), company);
@@ -810,6 +823,8 @@ impl Mocks {
                 m[format!("rest:https://{company}.{TICKETDESK_SUFFIX}")] =
                     json!(format!("http://{addr}"));
             }
+            m[format!("rest:https://{KEY_SERVICE_HOST}")] =
+                json!(format!("http://{}", self.keys_addr));
             // One listener per host a publisher's test file declares (`provider: declared`).
             for (host, addr) in &self.declared_addrs {
                 m[format!("rest:https://{host}")] = json!(format!("http://{addr}"));
@@ -835,6 +850,7 @@ impl Mocks {
             Kind::Filebox => &self.filebox,
             Kind::Ticketdesk => &self.ticketdesk,
             Kind::Declared => &self.declared,
+            Kind::KeyService => &self.keys,
         }
     }
 
@@ -845,6 +861,7 @@ impl Mocks {
             Kind::Graph => self.graph_addr,
             Kind::Filebox => self.filebox_addr,
             Kind::Ticketdesk => self.ticketdesk_addr("acme"),
+            Kind::KeyService => self.keys_addr,
             // No MCP server: the first declared host's listener stands in (or Linear's, when
             // the run declares none, so the match stays total).
             Kind::Declared => self
@@ -1097,11 +1114,65 @@ fn handle(stream: TcpStream, state: &Arc<Mutex<State>>, kind: Kind) -> std::io::
         Kind::Login => login(out, req, state),
         Kind::Linear => linear(out, req, state),
         Kind::Filebox => filebox(out, req, state),
+        Kind::KeyService => key_service(out, req, state),
         Kind::Graph => unreachable!("served by serve_graph"),
         Kind::Ticketdesk => unreachable!("served by serve_ticketdesk"),
         Kind::Declared => unreachable!("served by serve_declared"),
     }
     Ok(())
+}
+
+/// How a header carries one of `keys`, as `<form>:<alias>`, or `None` when it has nothing to do
+/// with one. No value is in the answer.
+fn key_form(keys: &BTreeMap<String, String>, sent: &str) -> Option<String> {
+    use base64::Engine as _;
+    if let Some(pair) = sent
+        .strip_prefix("Basic ")
+        .and_then(|pair| base64::engine::general_purpose::STANDARD.decode(pair).ok())
+        .and_then(|pair| String::from_utf8(pair).ok())
+    {
+        let found = keys.iter().find_map(|(alias, key)| {
+            let username = pair.strip_suffix(key.as_str())?.strip_suffix(':')?;
+            Some(format!("basic {username}:{alias}"))
+        });
+        if found.is_some() {
+            return found;
+        }
+    }
+    if sent.contains("vamsec_") {
+        return Some("stand-in".into());
+    }
+    keys.iter().find_map(|(alias, key)| {
+        let (before, after) = sent.split_once(key.as_str())?;
+        Some(match (before, after) {
+            ("", "") => format!("plain:{alias}"),
+            ("Bearer ", "") => format!("bearer:{alias}"),
+            (before, "") => format!("after '{}':{alias}", before.trim_end()),
+            _ => format!("other:{alias}"),
+        })
+    })
+}
+
+/// The key service: it takes any request, logs in which header and form it got which key (never a
+/// value), and answers with every header it got.
+fn key_service(out: TcpStream, req: Req, state: &Arc<Mutex<State>>) {
+    let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+    let mut fields: BTreeSet<String> = req
+        .headers
+        .iter()
+        .filter_map(|(name, value)| Some(format!("{name}={}", key_form(&st.keys, value)?)))
+        .collect();
+    if fields.is_empty() {
+        fields.insert("no-key".into());
+    }
+    st.log.push(Logged {
+        path: req.path.split('?').next().unwrap_or_default().to_string(),
+        method: req.method.clone(),
+        fields,
+    });
+    drop(st);
+    let body = json!({ "service": "keybank", "youSent": req.headers }).to_string();
+    respond(out, 200, "application/json", &body);
 }
 
 /// Percent-decodes a form value (enough for `+` and `%XX`).
@@ -2134,6 +2205,14 @@ impl Engine {
         })
     }
 
+    /// The key service must know a key to say in which form it came.
+    pub(super) fn tell_key_service(&self, alias: &str, value: &str) {
+        if let Some(mocks) = &self.connector_mocks {
+            let mut state = mocks.keys.lock().unwrap_or_else(|e| e.into_inner());
+            state.keys.insert(alias.to_string(), value.to_string());
+        }
+    }
+
     fn remember(&mut self, alias: &str, value: &str) {
         self.ctx.secrets.insert(
             format!("connector:{alias}:{}", self.ctx.secrets.len()),
@@ -2148,6 +2227,7 @@ impl Engine {
             Some(3) => Ok(Kind::Filebox),
             Some(4) => Ok(Kind::Ticketdesk),
             Some(5) => Ok(Kind::Declared),
+            Some(6) => Ok(Kind::KeyService),
             Some(_) => Ok(Kind::Linear),
             None => Err(Fail::new(
                 Class::Scenario,
@@ -2218,10 +2298,11 @@ impl Engine {
             Some("linear-server") => Kind::Linear,
             Some("microsoft-graph") => Kind::Graph,
             Some("filebox") => Kind::Filebox,
+            Some("key-service") => Kind::KeyService,
             other => {
                 return Err(Fail::new(
                     Class::Scenario,
-                    "provider microsoft-login, microsoft-graph, linear-server, filebox, ticketdesk or declared",
+                    "provider microsoft-login, microsoft-graph, linear-server, filebox, ticketdesk, declared or key-service",
                     format!("{other:?}"),
                 ))
             }
@@ -2232,6 +2313,10 @@ impl Engine {
             *st = State::default();
             if kind == Kind::Linear {
                 st.bearer = bearer.clone();
+            }
+            if kind == Kind::KeyService {
+                let secrets = self.ctx.secrets.iter();
+                st.keys = secrets.map(|(k, v)| (k.clone(), v.0.clone())).collect();
             }
             if kind == Kind::Filebox {
                 st.fb.secret = rand_token();
@@ -2313,6 +2398,7 @@ impl Engine {
                 Kind::Filebox => 3,
                 Kind::Ticketdesk => 4,
                 Kind::Declared => 5,
+                Kind::KeyService => 6,
             },
         );
         Ok(())
