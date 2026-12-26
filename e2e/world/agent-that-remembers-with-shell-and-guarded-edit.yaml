@@ -1,0 +1,22 @@
+piece: agent-that-remembers-with-shell-and-guarded-edit
+kind: agent
+release: true
+requires: [memory-broker]
+body:
+  spec:
+    resourceId: { urn: "urn:vam:agent:local.vam.dev/e2e/{{name}}" }
+    displayName: Agent that remembers, runs commands and asks before it edits
+    description: Agent offered memory, remember, read_file, write_file and run (allowed) and edit_file (asked first)
+    role: Tester
+    systemInstructions: Use the tools when asked. Use remember when the user asks you to keep something. Finish with task_complete.
+    allowAnyPlaybook: true
+    permissions:
+      tools:
+        default: deny
+        rules:
+          - { target: "builtin:memory", decision: allow }
+          - { target: "builtin:remember", decision: allow }
+          - { target: "builtin:read_file", decision: allow }
+          - { target: "builtin:write_file", decision: allow }
+          - { target: "builtin:run", decision: allow }
+          - { target: "builtin:edit_file", decision: ask }

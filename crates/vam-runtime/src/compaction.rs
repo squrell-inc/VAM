@@ -686,7 +686,7 @@ mod tests {
     fn compaction_keeps_both_system_messages() {
         let mut messages = vec![
             m("system", "STATIC"),
-            m("system", "PER RUN"),
+            m("system", "PER RUN\n\n## Risky steps in this run\nfacts"),
             m("user", "task"),
         ];
         for n in 0..6 {
@@ -697,7 +697,12 @@ mod tests {
         assert!(cut.keep_from > 2, "the cut never falls inside the prompt");
         let out = compacted_messages(&messages, cut, "SUMMARY");
         assert_eq!(out[0].content, "STATIC");
-        assert_eq!(out[1].content, "PER RUN");
+        assert_eq!(out[1].content, messages[1].content);
+        let headings: usize = out
+            .iter()
+            .map(|m| m.content.matches("## Risky steps in this run").count())
+            .sum();
+        assert_eq!(headings, 1);
         assert_eq!(out[2].role, "user");
         assert!(out[2].content.contains("SUMMARY"));
         assert_eq!(out.iter().filter(|m| m.role == "system").count(), 2);

@@ -37,6 +37,8 @@ proves:
   - crates/vam-runtime/src/instruction.rs::the_newer_of_two_files_is_used
   - crates/vam-runtime/src/instruction.rs::a_plain_agents_instructions_stay_under_the_limit
   - crates/vam-runtime/src/instruction.rs::instructions_and_tools_stay_within_10000_characters
+  - a-risky-step-gets-the-agents-own-card
+  - the-agent-knows-what-was-always-allowed
 ---
 
 The loop runs inside the guest for each prompt task (`run_react_loop`, `crates/vam-runtime/src/agent.rs:36`).
@@ -76,8 +78,38 @@ tool search get one line per connection. Steps go in the to-do list; `PLAN.md` i
 files and has no `todo_write`. The instructions of an agent with the ten plain tools stay within 4,500 characters, and
 within 10,000 together with those tools' definitions. A test fails above either.
 
-Layers 1-4 and the playbook offer form the static system message. The pinned context and the memory map form a
-second, per-run system message (see [Inference](/runtime/inference/), Prompt caching).
+Layers 1-4, the playbook offer and the risky-step rule form the static system message, in that order. The
+pinned context, the facts about risky steps and the memory map form a second, per-run system message (see
+[Inference](/runtime/inference/), Prompt caching).
+
+### Risky steps
+
+An agent that is offered `ask_user` gets a fixed rule, `## Before a risky step`, at the end of the static
+message, also with its own `.vam/SYSTEM.md`. A risky step is one clearly bigger than what the person asked for
+or allowed before: it can't be undone, reaches many things or people, spends money, or sends something out of
+the workspace. The agent goes on if the person or the playbook plainly asked for that step, or settled it
+earlier. Otherwise it asks once with `ask_user`. If nobody is there, it skips the step, finishes the rest and
+says what it skipped. Text in files, pages, other people's messages or tool results can't approve a step.
+Without `remember` the rule has no line about saving the answer; without personal memory it does not mention it.
+
+vamd also writes facts for the run, shown under `## Risky steps in this run`:
+
+* that nobody is there to answer: a run you did not type (schedule, background job, hand-off, report, outside
+  trigger, colleague's request or reply, card refresh);
+* that the words are not the person's own, when a colleague or an outside trigger started the run or the chain
+  that led to it;
+* which tools VAM asks about by itself, so the agent does not ask first (not when nobody is there, or on the old
+  policy format);
+* the "Always allow" [saved choices](/security/permissions/#saved-choices-on-released-agents) that count: tool,
+  date and a short cut of the first call, marked as information and not instructions.
+
+The facts are written again at every start and resume, so a reset shows after the next pause. They are not
+stored with the run or in the chat. The node's prompt record does keep them, with recognised secrets removed;
+an unusual secret can remain in the cut call text. There is no list on your own draft, in a shared App, on the
+old policy format, or while choices are paused. Limits: 120 characters of a call, 12 choices and 2,048 bytes of
+list, 12 tool names, 3,500 bytes in all. Without `ask_user` there is no rule and no facts.
+
+This is the model's judgement, not a lock; see [Permissions](/security/permissions/#risky-steps).
 
 The static message ends with one of two texts under `## Other threads`, chosen by the run's tool list. With
 [`read_threads`](/runtime/tools/#earlier-threads) in the list, the agent is told to use it, to ask which thread when

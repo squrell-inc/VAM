@@ -353,6 +353,26 @@ impl SqliteWorkflowStore {
         }
     }
 
+    /// The "Always allow" choices of the checked run's workspace: target, when it was saved and
+    /// the approval it was saved from.
+    pub(crate) fn allowed_choices(
+        &self,
+        clear: &Clear,
+    ) -> Result<Vec<(String, i64, String)>, OrchestratorError> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        let mut statement = connection.prepare(
+            "SELECT target, created_at, approval_id FROM tool_choices \
+             WHERE space_id = ?1 AND run_id = '' AND decision = 'allow'",
+        )?;
+        let rows = statement.query_map([clear.workspace()], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
     /// The this-run choice for `target` in the checked run, with its id. Only "allow" is ever
     /// written; an error means the caller asks.
     pub(crate) fn run_choice(

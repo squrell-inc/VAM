@@ -104,7 +104,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
                  chat. For a decision give 2 to 4 `options`, each with what happens; if you have \
                  a view, name it in `recommended` with `recommendedReason`. With `options` the \
                  user may answer in their own words: follow them. The user may also skip. \
-                 Ask only when you cannot go on without the user."
+                 Ask only when you cannot go on without the user, or before a risky step."
             ),
             &format!(
                 r#"{{"type":"object","properties":{{"jig":{{"type":"string","enum":["vam.question"]}},"data":{}}},"required":["jig","data"]}}"#,
@@ -594,6 +594,41 @@ mod tests {
         ] {
             assert!(spec.description.contains(part), "{part}");
         }
+        assert!(spec
+            .description
+            .ends_with("Ask only when you cannot go on without the user, or before a risky step."));
+    }
+
+    #[test]
+    fn ask_user_declares_the_card_on_data_and_shows_a_filled_one() {
+        let spec = tool_specs()
+            .into_iter()
+            .find(|s| s.name == ASK_USER_TOOL)
+            .unwrap();
+        // A schema pasted next to "data" was sent back as the data.
+        for word in ["\"properties\"", "\"maxLength\"", "additionalProperties"] {
+            assert!(!spec.description.contains(word), "{word}");
+        }
+        let input: serde_json::Value = serde_json::from_str(&spec.input_schema_json).unwrap();
+        let card = vam_spec::jig::builtin("vam.question").unwrap();
+        assert_eq!(&input["properties"]["data"], card.input_schema());
+        assert_eq!(input["required"], json!(["jig", "data"]));
+
+        let (_, rest) = spec.description.split_once("for example ").unwrap();
+        let example = serde_json::Deserializer::from_str(rest)
+            .into_iter::<serde_json::Value>()
+            .next()
+            .unwrap()
+            .unwrap();
+        assert!(vam_spec::jig::check_data("vam.question", &example).is_ok());
+        let call = json!({"jig": "vam.question", "data": example});
+        assert!(vam_spec::call_check::check_args(
+            ASK_USER_TOOL,
+            &call,
+            &spec.input_schema_json,
+            false
+        )
+        .is_ok());
     }
 
     #[test]

@@ -58,6 +58,7 @@ vam-security = { workspace = true, features = ["ssrf-guard", "secret-forms"] }
 vam-spec = { workspace = true, features = ["blocks"] }
 vam-storage.workspace = true
 vam-telemetry.workspace = true
+regex = "1.10"
 tracing.workspace = true
 tracing-subscriber.workspace = true
 vam-vsock = { path = "../vam-vsock", default-features = false, features = ["host", "guest"] }

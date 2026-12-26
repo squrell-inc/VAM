@@ -3439,14 +3439,38 @@ impl SessionSecurityContext {
     }
 
     pub(crate) fn allocate_hitl_request_id(&self) -> String {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static HITL_COUNTER: AtomicU64 = AtomicU64::new(1);
+        static CARD_IDS: std::sync::OnceLock<CardIds> = std::sync::OnceLock::new();
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
-        let seq = HITL_COUNTER.fetch_add(1, Ordering::SeqCst);
-        format!("urn:vam:hitl:local.vam.dev/acme/req-{now}-{seq}")
+        CARD_IDS.get_or_init(CardIds::new).next(now)
+    }
+}
+
+/// The ids of the approval cards one vamd process opens.
+struct CardIds {
+    /// Random per process: the count starts at 1 again with every start, but the cards of
+    /// earlier starts stay in the store, maybe from this same second.
+    start: u32,
+    count: std::sync::atomic::AtomicU64,
+}
+
+impl CardIds {
+    fn new() -> Self {
+        Self {
+            start: rand::random(),
+            count: std::sync::atomic::AtomicU64::new(1),
+        }
+    }
+
+    /// The time and the count stay in front: equal times are ordered by id.
+    fn next(&self, now: u64) -> String {
+        let count = self.count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        format!(
+            "urn:vam:hitl:local.vam.dev/acme/req-{now}-{count}-{:08x}",
+            self.start
+        )
     }
 }
 
@@ -9538,5 +9562,19 @@ pub(crate) mod tests {
         };
         let stopped = ctx.handle_tool_intent_request(&store, call);
         assert_fault("the token", &stopped, 13);
+    }
+}
+
+#[cfg(test)]
+mod card_id_tests {
+    use super::CardIds;
+
+    #[test]
+    fn a_card_id_is_not_used_again_after_a_restart_in_the_same_second() {
+        let (before, after) = (CardIds::new(), CardIds::new());
+        let now = 1_798_231_032;
+        let first = before.next(now);
+        assert_ne!(first, after.next(now), "the first card of each start");
+        assert!(first < before.next(now), "one start's cards stay in order");
     }
 }

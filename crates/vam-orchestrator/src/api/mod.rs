@@ -5111,11 +5111,13 @@ async fn drive_resumed_guest(
     inputs: prost_types::Struct,
     timeout_secs: u64,
 ) -> Result<(), OrchestratorError> {
+    // AA-R504: written again from what is stored now, for this task only.
+    let inputs = crate::risky_step_facts::apply(store, run_id, session_id, Some(inputs));
     let task_outcome = match crate::driver::run_task_on_guest_classified(
         vsock_path,
         lease,
         prompt,
-        Some(inputs),
+        inputs,
         timeout_secs,
         None,
     )
@@ -5473,6 +5475,8 @@ async fn dispatch_run_prompt(
     }
     let timeout_secs = guest_task_timeout_secs(store.as_ref(), &run_id);
     let _ = store.begin_active_segment(&run_id, unix_now_secs());
+    // AA-R504: the facts of this task. They go to the guest and are never stored with the run.
+    let inputs = crate::risky_step_facts::apply(store.as_ref(), &run_id, &session_id, inputs);
     let outcome = crate::driver::run_task_on_guest_classified(
         &vsock_path,
         &lease,
@@ -8200,3 +8204,7 @@ mod approval_card_tests {
 
 #[cfg(test)]
 mod suspend_end_tests;
+
+#[cfg(test)]
+#[path = "risky_step_facts_dispatch_tests.rs"]
+mod risky_step_facts_dispatch;

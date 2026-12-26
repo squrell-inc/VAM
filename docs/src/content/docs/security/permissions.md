@@ -23,6 +23,10 @@ proves:
   - a-this-run-choice-does-not-reach-a-background-job
   - allow-for-this-run-works-on-your-own-draft
   - an-ask-every-time-tool-asks-for-each-call
+  - a-risky-step-gets-the-agents-own-card
+  - a-scheduled-run-skips-the-risky-step-and-says-so
+  - the-agent-knows-what-was-always-allowed
+  - a-paused-chat-lists-no-saved-choices
   - crates/vam-orchestrator/tests/permissions_view_tests.rs
   - crates/vam-orchestrator/tests/permissions_api_tests.rs
   - crates/vam-orchestrator/tests/member_draft_agents_tests.rs
@@ -250,6 +254,20 @@ tool to or from `askEveryTime` is a minor version; a change to deny is major.
 
 Update every node before you publish an agent that uses it: an older node refuses every tool of that
 agent, and an older `vam` command line gives an error on it.
+
+## Risky steps
+
+An agent that has `ask_user` is told to stop before a step clearly bigger than what you asked for or allowed,
+also on a tool that runs without a card, and to ask on its own card. It is also told which tools VAM asks about
+and what you always allowed ([Agent loop](/runtime/agent/#risky-steps)).
+
+When nobody is there to answer (a schedule, background job, hand-off, report and other runs you did not type),
+it is told to skip the step, do the rest and say what it skipped. A playbook that needed the step can end as not
+finished. A question it opens anyway still waits.
+
+This is judgement, not a lock. The agent can miss a risky step or ask when it needn't, and nothing it is told or
+remembers changes a rule, a saved choice or a safety check. To lock a tool, give it a `deny` or `askEveryTime`
+rule, or press "Always deny". Resetting an "Always allow" choice makes VAM ask again.
 
 ## Cedar and the legacy path
 

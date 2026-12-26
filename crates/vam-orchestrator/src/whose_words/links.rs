@@ -11,8 +11,9 @@ use std::collections::HashSet;
 use rusqlite::{params, Connection, OptionalExtension};
 
 use super::{
-    chat_of_run, judge_chat, judge_flagged, judge_run_app, judge_source, stored_mark, Findings,
-    Source, Unchecked, UnsavedMarks, RUNS_OF_CHAT, UNREADABLE_SPEC_OF_THREAD,
+    chat_of_run, classify, judge_chat, judge_flagged, judge_run_app, judge_source, stored_mark,
+    Cause, Findings, Origin, Source, Unchecked, UnsavedMarks, RUNS_OF_CHAT,
+    UNREADABLE_SPEC_OF_THREAD,
 };
 
 /// The most links followed from a run to the run it came from.
@@ -28,6 +29,58 @@ pub(super) enum Link {
     Job(String),
     /// The owner's own schedule or delayed message: the grant it runs on.
     Schedule,
+}
+
+/// The run that started a background job.
+fn job_parent(conn: &Connection, job_id: &str) -> rusqlite::Result<String> {
+    conn.query_row(
+        "SELECT parent_run_id FROM background_jobs WHERE job_id = ?1",
+        [job_id],
+        |row| row.get(0),
+    )
+}
+
+/// The children a report run reports, as recorded when it was queued.
+fn joined_children(conn: &Connection, report_run_id: &str) -> rusqlite::Result<Vec<String>> {
+    let mut statement = conn
+        .prepare("SELECT child_run_id FROM delegations WHERE report_run_id = ?1 ORDER BY rowid")?;
+    let rows = statement.query_map([report_run_id], |row| row.get(0))?;
+    rows.collect()
+}
+
+/// The most runs read by [`another_started`].
+const MAX_STARTERS: usize = 64;
+
+/// Whether a colleague or an outside trigger started `run_id`, or an earlier run whose hand-off
+/// or background job led to it. Only what started each run counts, not what its chat holds. The
+/// owner's own schedule ends the walk. A link that cannot be read is not followed.
+pub(super) fn another_started(conn: &Connection, run_id: &str) -> bool {
+    let mut waiting = vec![run_id.to_string()];
+    let mut read = HashSet::new();
+    while let Some(run_id) = waiting.pop() {
+        if read.len() >= MAX_STARTERS || !read.insert(run_id.clone()) {
+            continue;
+        }
+        let source = conn.query_row(
+            "SELECT source FROM runs WHERE run_id = ?1",
+            [&run_id],
+            |row| row.get::<_, Option<String>>(0),
+        );
+        let Ok(source) = source else {
+            continue;
+        };
+        match classify(&run_id, source.as_deref()) {
+            Origin::Paused(Cause::Colleague | Cause::OutsideTrigger) => return true,
+            Origin::From(Link::Parent(parent)) => waiting.push(parent),
+            Origin::From(Link::Job(job)) => waiting.extend(job_parent(conn, &job).ok()),
+            Origin::From(Link::Report(child)) => {
+                waiting.extend(joined_children(conn, &run_id).unwrap_or_default());
+                waiting.push(child);
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// One screening's walk. No run's link is followed twice, so a cycle ends.
@@ -62,7 +115,7 @@ impl<'a> Walk<'a> {
     pub(super) fn follow(&mut self, run_id: &str, link: Link, depth: usize) {
         match link {
             Link::Parent(parent) => self.linked(&parent, depth + 1),
-            Link::Report(child) => match self.joined_children(run_id) {
+            Link::Report(child) => match joined_children(self.conn, run_id) {
                 Ok(joined) if !joined.is_empty() => {
                     self.linked(&child, depth + 1);
                     for child in joined {
@@ -71,17 +124,10 @@ impl<'a> Walk<'a> {
                 }
                 _ => self.found.doubt(Unchecked::Run),
             },
-            Link::Job(job) => {
-                let parent = self.conn.query_row(
-                    "SELECT parent_run_id FROM background_jobs WHERE job_id = ?1",
-                    [job],
-                    |row| row.get::<_, String>(0),
-                );
-                match parent {
-                    Ok(parent) => self.linked(&parent, depth + 1),
-                    Err(_) => self.found.doubt(Unchecked::Run),
-                }
-            }
+            Link::Job(job) => match job_parent(self.conn, &job) {
+                Ok(parent) => self.linked(&parent, depth + 1),
+                Err(_) => self.found.doubt(Unchecked::Run),
+            },
             Link::Schedule => {
                 let grant = self.conn.query_row(
                     "SELECT grant_id FROM run_requests WHERE run_id = ?1",
@@ -94,15 +140,6 @@ impl<'a> Walk<'a> {
                 }
             }
         }
-    }
-
-    /// The children a report run reports, as recorded when it was queued.
-    fn joined_children(&self, report_run_id: &str) -> rusqlite::Result<Vec<String>> {
-        let mut statement = self.conn.prepare(
-            "SELECT child_run_id FROM delegations WHERE report_run_id = ?1 ORDER BY rowid",
-        )?;
-        let rows = statement.query_map([report_run_id], |row| row.get(0))?;
-        rows.collect()
     }
 
     /// The grant's own mark, or for a grant from before marks were kept the run that made it.

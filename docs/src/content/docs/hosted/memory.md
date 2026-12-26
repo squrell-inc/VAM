@@ -7,6 +7,7 @@ proves:
   - the-assistant-recalls-a-personal-preference-in-a-new-thread
   - space-memory-is-shared-within-its-space-only
   - a-shared-app-run-cannot-reach-personal-memory
+  - dont-ask-about-this-again-is-remembered
   - brokers/vam-memory/src/remember.rs::answers_name_the_scope
   - brokers/vam-memory/src/remember.rs::an_exact_duplicate_names_its_scope_and_says_already_saved
   - brokers/vam-memory/src/gate.rs::no_save_with_no_person_present
@@ -171,6 +172,7 @@ Order of checks for a save: the locked gate, the arguments, the secret check, th
 
 * **`personal`** is offered to a run only when it is not a shared App run. **`space`** is offered when the run has a Space. A shared App run is Space-only: its context carries the App id, so the broker refuses `scope: personal` for `remember` and `recall`, and Space memory only answers when `shared_app_memory` is true. `vamd` checks the same conditions again from the leased run when the call arrives.
 * **A flagged run asks before it changes memory.** Once a run has read web or tool text that the security scan flagged, each `remember` call (save, forget, pin or unpin) stops on the usual approval card with the locked reason "a memory change after flagged web or tool text is confirmed each time", unless the person already allowed those exact arguments. A run that read nothing flagged saves with no card.
+* **"Don't ask about this again."** When you pick that option before a [risky step](/runtime/agent/#risky-steps), the agent is told to save it with `remember` as a personal preference. Later chats with that agent can find it. Where it can't be saved, the answer holds in that chat only. It only makes the agent ask less: rules and VAM's own cards still apply. An unused, unpinned fact is retired ([Unused facts](#unused-facts)).
 * **The receipt** lists the reads per kind and each saved or forgotten fact (id, action, scope), never the text or the query.
 
 ## The pinned brief

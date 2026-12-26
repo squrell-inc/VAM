@@ -888,6 +888,28 @@ fn ask_user_parks_a_question_approval_that_waits_for_input() {
 }
 
 #[test]
+fn a_question_with_nobody_there_still_opens() {
+    // AA-R513: a schedule's question is not refused; it waits and expires as any other.
+    let fx = ask_fx(false);
+    fx.store
+        .connection
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE runs SET source = 'broker:vam.schedule' WHERE run_id = ?1",
+            [&fx.run],
+        )
+        .unwrap();
+    assert_eq!(
+        fx.store.run_source(&fx.run).unwrap().as_deref(),
+        Some("broker:vam.schedule")
+    );
+    let data = json!({"question": "Delete the folder?"});
+    let resp = intent(&fx, "ask_user", &ask_args("vam.question", data));
+    assert_eq!(resp.disposition, Disposition::Suspended as i32, "{resp:?}");
+}
+
+#[test]
 fn other_ask_jigs_need_human_jig_but_question_never_does() {
     let off = ask_fx(false);
     let approve = json!({"tool": "run", "args_summary": "ls"});

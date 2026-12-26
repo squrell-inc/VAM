@@ -405,6 +405,8 @@ pub async fn start_run(
     crate::hook_context::remove_caller_value(&mut spec.inputs);
     // GN-R28: `capability_map` is the host's alone, dropped the same way.
     crate::capability_map::remove_caller_value(&mut spec.inputs);
+    // AA-R504: `risky_step_facts` is the host's alone, dropped the same way.
+    crate::risky_step_facts::remove_caller_value(&mut spec.inputs);
 
     if let Some(existing_run_id) = state
         .store

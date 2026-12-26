@@ -89,6 +89,10 @@ playbook may be started. Three more come from the talk-back path: `post_message`
 switch) and `ask_user` ([Jig](/runtime/jig/), [Inbox and outbox](/runtime/inbox-outbox/)). A call that names none
 of these goes to the host or to MCP.
 
+`ask_user` is for when the agent cannot go on without you, or before a
+[risky step](/runtime/agent/#risky-steps). The agent says what will change and what can't be undone, recommends
+the safer option, and offers one that also means "don't ask about this again".
+
 Twelve tools have a description that says when to use them, when not to and what to use instead
 (`crates/vam-runtime/src/tool_words.rs`): `read_file`, `edit_file`, `delete_file`, `glob`, `grep`, `run`, `load_skill`,
 `post_message`, `page_publish`, `delegate_run`, `background_start` and `ask_person`. A sentence that points to another
