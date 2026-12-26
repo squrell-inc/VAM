@@ -349,6 +349,209 @@ async fn adding_needs_a_key_a_good_url_and_a_confirmed_domain() {
     );
 }
 
+// ---- the lock on a marketplace -----------------------------------------------------------------
+
+/// An added marketplace whose repository makes Git wait: its `HEAD` is a pipe that nobody writes to.
+struct Stuck {
+    id: String,
+    pipe: std::path::PathBuf,
+    _dir: tempfile::TempDir,
+}
+
+impl Stuck {
+    fn new(store: &SqliteWorkflowStore, name: &str) -> Self {
+        use crate::marketplace::store::{ArtifactState, ListingState, RefreshData};
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("bare.git");
+        std::fs::create_dir_all(repo.join("objects")).unwrap();
+        std::fs::create_dir_all(repo.join("refs")).unwrap();
+        let pipe = repo.join("HEAD");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let url = format!("https://{name}.example.com/a/b");
+        crate::marketplace::fetch::TEST_SEAM_ALL
+            .lock()
+            .unwrap()
+            .insert(url.clone(), format!("file://{}", repo.display()));
+        let id = format!("m-{name}");
+        let data = RefreshData {
+            name: name.into(),
+            index_digest: "d".into(),
+            head_commit: "a".repeat(40),
+            listings: vec![ListingState {
+                id: "notes".into(),
+                display_name: "Notes".into(),
+                description: "d".into(),
+                connector: None,
+                git_ref: "v1".into(),
+                requires_node: ">=0.1.0".into(),
+                access: None,
+                commit: Some("a".repeat(40)),
+                artifacts: vec![ArtifactState {
+                    kind: "agent".into(),
+                    path: "agents/notes".into(),
+                    urn: format!("urn:vam:agent:{name}.example.com/a/notes"),
+                }],
+                summary: None,
+                error: None,
+            }],
+            tags_seen: vec![],
+            new_pins: vec![("v1".into(), "a".repeat(40))],
+        };
+        let domain = format!("{name}.example.com");
+        store
+            .insert_marketplace(&id, &url, &domain, "olga", 1, &data, None)
+            .unwrap();
+        Self {
+            id,
+            pipe,
+            _dir: dir,
+        }
+    }
+
+    /// Waits until Git reads the pipe. Git stays there until the returned end is dropped.
+    async fn git_is_waiting(&self) -> std::fs::File {
+        use std::os::unix::fs::OpenOptionsExt;
+        for _ in 0..2000 {
+            // Without a reader, opening a pipe this way fails at once.
+            let end = std::fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&self.pipe);
+            match end {
+                Ok(end) => return end,
+                Err(_) => tokio::time::sleep(std::time::Duration::from_millis(10)).await,
+            }
+        }
+        panic!("Git never read the repository");
+    }
+
+    async fn is_locked(&self) -> bool {
+        let wait = std::time::Duration::from_millis(400);
+        tokio::time::timeout(wait, crate::marketplace::lock_marketplace(&self.id))
+            .await
+            .is_err()
+    }
+}
+
+/// PM-R22: the lock goes with the work, not with the request that started it.
+#[tokio::test]
+async fn the_lock_outlives_a_caller_who_hangs_up() {
+    let (app, store) = app_with_store();
+    for (name, path) in [
+        ("hangup-refresh", "refresh"),
+        ("hangup-install", "listings/notes/install"),
+        ("hangup-update", "listings/notes/update"),
+    ] {
+        let stuck = Stuck::new(&store, name);
+        let uri = format!("/v1/marketplaces/{}/{path}", stuck.id);
+        let app = app.clone();
+        let caller = tokio::spawn(async move {
+            let body = Some(serde_json::json!({}));
+            call(&app, "POST", &uri, "orgadmin-secret", body, true).await
+        });
+        let git = stuck.git_is_waiting().await;
+        caller.abort();
+        assert!(caller.await.unwrap_err().is_cancelled());
+        assert!(stuck.is_locked().await, "{path}: Git still runs");
+        drop(git);
+        let end = std::time::Duration::from_secs(20);
+        tokio::time::timeout(end, crate::marketplace::lock_marketplace(&stuck.id))
+            .await
+            .unwrap_or_else(|_| panic!("{path}: the lock is free when the work is done"));
+    }
+}
+
+/// PM-R22: a key isn't replaced or removed beside a read, whoever still listens to that read.
+#[tokio::test]
+async fn a_key_change_waits_for_a_running_read() {
+    let (app, store) = app_with_store();
+    let stuck = Stuck::new(&store, "key-waits");
+    let uri = format!("/v1/marketplaces/{}", stuck.id);
+    let (reader, at) = (app.clone(), format!("{uri}/refresh"));
+    let caller = tokio::spawn(async move {
+        let body = Some(serde_json::json!({}));
+        call(&reader, "POST", &at, "orgadmin-secret", body, true).await
+    });
+    let git = stuck.git_is_waiting().await;
+    caller.abort();
+    let _ = caller.await;
+    let key = crate::marketplace::private::LockedKey {
+        nonce: vec![0; 12],
+        ciphertext: vec![0; 40],
+    };
+    store
+        .change_marketplace_key(&stuck.id, Some(&key), None, 7, "olga")
+        .unwrap();
+    let change = tokio::spawn(async move {
+        let body = serde_json::json!({ "accessKey": "", "enabled": false });
+        call(&app, "PUT", &uri, "orgadmin-secret", Some(body), true).await
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    assert!(!change.is_finished(), "it waits for the read");
+    let row = store.marketplace(&stuck.id).unwrap().unwrap();
+    assert_eq!(row.access_key_added_at, Some(7));
+    drop(git);
+    let (s, b) = change.await.unwrap();
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["marketplace"]["private"], false);
+    assert!(b["marketplace"].get("accessKeyAddedAt").is_none());
+    assert!(b["marketplace"].get("lastError").is_none());
+}
+
+/// PM-R21, R6: a member is turned away before the body is looked at; a body that isn't understood is
+/// a 400 that never repeats it; a node without the setting says so.
+#[tokio::test]
+async fn a_key_in_a_request_is_never_in_the_answer() {
+    let (app, _store) = app_with_store();
+    let (s, _) = call(
+        &app,
+        "PUT",
+        "/v1/marketplaces/squrell",
+        "member-secret",
+        Some(serde_json::json!({ "accessKey": 7 })),
+        true,
+    )
+    .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let put_shape = "body must be { enabled, accessKey } with at least one of them";
+    for body in [
+        serde_json::json!({}),
+        serde_json::json!({ "accessKey": null, "enabled": null }),
+        serde_json::json!({ "accessKey": ["github_pat_mine"] }),
+        serde_json::json!({ "accessKey": "github_pat_mine", "more": 1 }),
+    ] {
+        let uri = "/v1/marketplaces/m-nope";
+        let (s, b) = call(&app, "PUT", uri, "orgadmin-secret", Some(body), true).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+        assert_eq!(b["message"], put_shape);
+    }
+    let (s, b) = call(
+        &app,
+        "GET",
+        "/v1/marketplaces",
+        "orgadmin-secret",
+        None,
+        false,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(b["privateAllowed"], false);
+    assert_eq!(b["marketplaces"][0]["private"], false);
+    let body = serde_json::json!({
+        "url": "https://github.com/acme-example/agents",
+        "publisherDomain": "x.example.com",
+        "accessKey": "github_pat_mine",
+    });
+    let uri = "/v1/marketplaces";
+    let (s, b) = call(&app, "POST", uri, "orgadmin-secret", Some(body), true).await;
+    assert_eq!(s, StatusCode::CONFLICT);
+    assert_eq!(b["message"], "Private marketplaces are off on this node.");
+}
+
 // ---- installed rows over HTTP (CN-4.5) ---------------------------------------------------------
 
 const AGENT: &str = "urn:vam:agent:hub.squrell.cloud/squrell/executive-assistant";

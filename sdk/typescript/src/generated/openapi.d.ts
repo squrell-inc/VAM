@@ -5377,6 +5377,10 @@ export interface paths {
          *     `trust: squrell`) is there from the first boot. `lastError` is absent
          *     when the last read was clean. `gitAvailable` is false when the node has
          *     no `git` binary (marketplaces cannot be read until it is installed).
+         *     `privateAllowed` says whether this node takes private repos
+         *     (`VAMD_PRIVATE_MARKETPLACES=on`). A marketplace with `private: true` on a
+         *     node where it is false is paused: it stays listed with its listings, and
+         *     can't be refreshed, installed from or updated.
          *
          */
         get: {
@@ -5425,6 +5429,13 @@ export interface paths {
          *     domain, an unreadable or broken index. 409: already trusted, or the
          *     domain has catalog rows.
          *
+         *     With `accessKey` the marketplace is private: a repo on github.com, read
+         *     with that key. The key is stored locked and is never in an answer. A 400
+         *     that is about the key begins with `accessKey: ` (empty, not a
+         *     fine-grained key, a host other than github.com, refused by GitHub). 409
+         *     `Private marketplaces are off on this node.` when the node doesn't allow
+         *     them.
+         *
          */
         post: {
             parameters: {
@@ -5470,7 +5481,7 @@ export interface paths {
                     };
                     content?: never;
                 };
-                /** @description Already trusted, or the domain already has artifacts in the catalog. */
+                /** @description Already trusted, the domain already has artifacts in the catalog, or private marketplaces are off on this node. */
                 409: {
                     headers: {
                         [name: string]: unknown;
@@ -5496,10 +5507,18 @@ export interface paths {
         };
         get?: never;
         /**
-         * Enable or disable a marketplace
+         * Enable or disable a marketplace, or change its access key
          * @description Org admin. A disabled marketplace is not read and shows no listings;
          *     anything already installed from it stays. The preconfigured marketplace
          *     can be disabled too. Idempotency-Key is required.
+         *
+         *     `accessKey` saves or replaces the key of a private repo; an empty string
+         *     removes it, also while the node doesn't allow private marketplaces. A new
+         *     key is tried first: if the repo can't be read with it, the answer is 400
+         *     and nothing changes. After a key change an enabled marketplace is read in
+         *     full before the answer, which can take minutes; a problem of that read is
+         *     in `lastError`, not in the status. At least one of the two fields must be
+         *     there.
          *
          */
         put: {
@@ -5519,9 +5538,7 @@ export interface paths {
             };
             requestBody: {
                 content: {
-                    "application/json": {
-                        enabled: boolean;
-                    };
+                    "application/json": components["schemas"]["PutMarketplaceRequest"];
                 };
             };
             responses: {
@@ -5532,6 +5549,15 @@ export interface paths {
                     };
                     content: {
                         "application/json": components["schemas"]["MarketplaceResponse"];
+                    };
+                };
+                /** @description Neither field, a key that isn't usable, or a repo that can't be read with it. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ApiError"];
                     };
                 };
                 /** @description Caller lacks `users:admin`. */
@@ -5547,6 +5573,15 @@ export interface paths {
                         [name: string]: unknown;
                     };
                     content?: never;
+                };
+                /** @description A key for the preconfigured Squrell marketplace, or private marketplaces are off on this node. */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ApiError"];
+                    };
                 };
             };
         };
@@ -17000,6 +17035,8 @@ export interface components {
         ListMarketplacesResponse: {
             marketplaces: components["schemas"]["Marketplace"][];
             gitAvailable?: boolean;
+            /** @description Whether this node takes private repos. Absent on a node older than private marketplaces. */
+            privateAllowed?: boolean;
         };
         MarketplaceResponse: {
             marketplace: components["schemas"]["Marketplace"];
@@ -17009,6 +17046,13 @@ export interface components {
             url: string;
             /** @description The domain the admin confirms the index declares. */
             publisherDomain: string;
+            /** @description A fine-grained GitHub key (`github_pat_…`) with read access to the repo. Left out for a public repo. */
+            accessKey?: string | null;
+        };
+        PutMarketplaceRequest: {
+            enabled?: boolean;
+            /** @description A new access key; an empty string removes the saved one. Left out, the key stays. */
+            accessKey?: string | null;
         };
         Marketplace: {
             id: string;
@@ -17021,6 +17065,10 @@ export interface components {
             enabled: boolean;
             /** @description Unix seconds; absent until the first read. */
             lastCheckedAt?: number;
+            /** @description Whether an access key is saved. Absent on a node older than private marketplaces. */
+            private?: boolean;
+            /** @description Unix seconds. When the present access key was saved; absent when `private` is false. */
+            accessKeyAddedAt?: number;
             /** @description Why the last read failed; absent when it was clean. */
             lastError?: string;
             /** @description SHA-256 of the `marketplace.json` last read. */

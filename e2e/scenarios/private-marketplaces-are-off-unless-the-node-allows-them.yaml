@@ -13,7 +13,7 @@ when:
   - marketplace-add: { piece: marketplace-private, key: right, as: admin, refused: true, status: 409, contains: '"message":"Private marketplaces are off on this node."' }
   - expect: { marketplaces: { marketplace: marketplace-private, as: admin, listed: false } }
   - marketplace-add: { piece: marketplace-access, as: admin }
-  - marketplace-put: { marketplace: marketplace-access, key: right, as: admin, refused: true, status: 409, contains: '"message":"Private marketplaces are off on this node."' }
+  - marketplace-put: { marketplace: marketplace-access, key: wrong, as: admin, refused: true, status: 409, contains: '"message":"Private marketplaces are off on this node."' }
 then:
   - marketplace-refresh: { marketplace: marketplace-access, as: admin }
   - expect: { marketplaces: { marketplace: marketplace-access, as: admin, fields: { private: false, enabled: true }, absent: [lastError, accessKeyAddedAt] } }
@@ -24,5 +24,4 @@ guards:
   - vam:crates/vam-orchestrator/src/marketplace/mod.rs
   - vam:crates/vam-orchestrator/src/marketplace/fetch.rs
   - vam:crates/vam-orchestrator/src/marketplace/store.rs
-status: pending
-expectFail: { step: when.0, class: product }
+status: active

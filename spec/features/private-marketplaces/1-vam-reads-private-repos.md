@@ -104,92 +104,92 @@ Unit tests are in `vam-orchestrator` unless marked **cli** or **e2e**.
 ### The setting
 
 **PM-R1** WHEN vamd starts THE SYSTEM SHALL read `VAMD_PRIVATE_MARKETPLACES`: `on` allows private marketplaces; `off`, not set or empty doesn't. With any other value vamd SHALL not start, and SHALL name the setting and the two values.
-Proves: `private-marketplaces-are-off-unless-the-node-allows-them`; unit `the_setting_is_on_or_off_and_nothing_else`. Status: pending
+Proves: `private-marketplaces-are-off-unless-the-node-allows-them`; unit `the_setting_is_on_or_off_and_nothing_else`. Status: met
 
 **PM-R2** WHILE the setting is off THE SYSTEM SHALL answer 409 to a new key on POST and PUT, and to refresh, install and update of a private marketplace, also for a listing that is already installed. It SHALL not start Git and SHALL save nothing.
 Proves: `private-marketplaces-are-off-unless-the-node-allows-them`; `turning-the-setting-off-pauses-private-marketplaces`
-Contract: 409 on POST, PUT, refresh, install, update. Status: pending
+Contract: 409 on POST, PUT, refresh, install, update. Status: met
 
 **PM-R3** WHILE the setting is off THE SYSTEM SHALL skip private marketplaces in the timed check and leave their last check, last error and listings as they are. They SHALL stay in the list, show their listings, and can be enabled, disabled and removed under today's rules. WHEN the setting is on again THE SYSTEM SHALL read them with the saved key, with nothing typed again.
-Proves: `turning-the-setting-off-pauses-private-marketplaces`; unit `the_timer_skips_a_paused_marketplace`. Status: pending
+Proves: `turning-the-setting-off-pauses-private-marketplaces`; unit `the_timer_skips_a_paused_marketplace`. Status: met
 
 **PM-R4** WHEN an agent was installed from a private marketplace THE SYSTEM SHALL keep it usable, and start new chats with it, while the marketplace is paused, its key is refused, or its key is removed.
-Proves: `turning-the-setting-off-pauses-private-marketplaces`; `an-expired-key-keeps-the-listings-until-a-new-one-works`; `a-removed-key-makes-the-marketplace-public-again`. Status: pending
+Proves: `turning-the-setting-off-pauses-private-marketplaces`; `an-expired-key-keeps-the-listings-until-a-new-one-works`; `a-removed-key-makes-the-marketplace-public-again`. Status: met
 
 ### Adding
 
 **PM-R5** WHEN an admin adds a marketplace with a valid key THE SYSTEM SHALL run every check of today's add, read the repo with the key, and save the marketplace, its pins and the locked key in one transaction. If any check or the read fails, nothing SHALL be saved and the cache SHALL be removed.
 Proves: `a-private-repo-is-added-with-a-key-and-its-agent-installs`; `a-refused-key-changes-nothing`; unit `a_marketplace_and_its_key_are_saved_together`
-Contract: `AddMarketplaceRequest.accessKey`. Status: pending
+Contract: `AddMarketplaceRequest.accessKey`. Status: met
 
 **PM-R6** WHEN a key is empty on POST, of the wrong kind, sent for another host than exactly `github.com`, or sent for the Squrell marketplace THE SYSTEM SHALL answer as in the table of errors, without calling GitHub and without repeating what was sent.
 Proves: `a-refused-key-changes-nothing`; unit `key_rules` (one case for each rule, `www.github.com`, a classic `ghp_` key and the Squrell marketplace among them)
-Contract: 400 and 409 on POST and PUT. Status: pending
+Contract: 400 and 409 on POST and PUT. Status: met
 
 **PM-R7** WHEN a marketplace is added without a key THE SYSTEM SHALL do exactly what it does today, whatever the setting is, except for the message of PM-R12.
-Proves: `listing-from-an-added-marketplace-installs-as-unverified-within-its-limits` (existing); `private-marketplaces-are-off-unless-the-node-allows-them`. Status: pending
+Proves: `listing-from-an-added-marketplace-installs-as-unverified-within-its-limits` (existing); `private-marketplaces-are-off-unless-the-node-allows-them`. Status: met
 
 ### Replacing and removing
 
 **PM-R8** WHEN an admin sends a new key for a marketplace THE SYSTEM SHALL first list the repo's tags with the new key. If that fails for any reason it SHALL answer 400 and change nothing: the old key stays, and so does `enabled`. If it works it SHALL save the key, with `enabled` when sent, in one write.
 Proves: `a-refused-key-changes-nothing`; `an-expired-key-keeps-the-listings-until-a-new-one-works`; unit `a_new_key_is_tried_before_the_old_one_goes`
-Contract: `PUT /v1/marketplaces/{id}`. Status: pending
+Contract: `PUT /v1/marketplaces/{id}`. Status: met
 
 **PM-R9** WHEN a key was saved or removed by PUT and the marketplace is enabled THE SYSTEM SHALL do a full read before it answers. It SHALL answer 200 with the marketplace, and any problem of that read in `lastError` (also a moved tag or a changed domain, which are a 409 on refresh), because the key change itself has worked. A disabled marketplace isn't read; its old `lastError` is cleared, because it was about the old key.
 Proves: `an-expired-key-keeps-the-listings-until-a-new-one-works`; `a-removed-key-makes-the-marketplace-public-again`; unit `a_problem_after_the_key_change_is_a_last_error`
-Contract: 200 of `PUT /v1/marketplaces/{id}`. Status: pending
+Contract: 200 of `PUT /v1/marketplaces/{id}`. Status: met
 
 **PM-R10** WHEN an admin sends an empty key on PUT THE SYSTEM SHALL delete the key, also while the setting is off. From then on VAM reads the repo without a login. If there was no key it SHALL answer 200 and write no audit event.
 Proves: `a-removed-key-makes-the-marketplace-public-again`; `turning-the-setting-off-pauses-private-marketplaces`
-Contract: `accessKey: ""`. Status: pending
+Contract: `accessKey: ""`. Status: met
 
 **PM-R11** WHEN a marketplace is removed THE SYSTEM SHALL delete its key in the same transaction. This SHALL also hold when an older VAM on the same database removes it.
-Proves: unit `the_key_goes_with_its_marketplace`, with the older version's delete statement. Status: pending
+Proves: unit `the_key_goes_with_its_marketplace`, with the older version's delete statement. Status: met
 
 ### Reading
 
 **PM-R12** WHEN a read is refused by the host with 401, 403 or 404 THE SYSTEM SHALL give its own message: the refused-key message if a key was sent, else "This repo doesn't exist, or it is private." Any other failure (429, 5xx, no network, time-out) SHALL keep today's message. Git shows the first group as `could not read Username`, `returned error: 403` or `not found`. A 403 of VAM's own network guard (`from proxy after CONNECT`, `guard.rs`) isn't GitHub's and SHALL keep today's message.
-Proves: `a-refused-key-changes-nothing`; `an-expired-key-keeps-the-listings-until-a-new-one-works`; unit `git_messages_become_ours` (one case for each status, and the guard's 403). Status: pending
+Proves: `a-refused-key-changes-nothing`; `an-expired-key-keeps-the-listings-until-a-new-one-works`; unit `git_messages_become_ours` (one case for each status, and the guard's 403). Status: met
 
 **PM-R13** WHEN a saved key is refused during a refresh or the timed check THE SYSTEM SHALL set that message as `lastError` and keep the last good listings. Install and update SHALL answer 400 with it and change nothing.
 Proves: `an-expired-key-keeps-the-listings-until-a-new-one-works`
-Contract: `Marketplace.lastError`; 400 of install and update. Status: pending
+Contract: `Marketplace.lastError`; 400 of install and update. Status: met
 
 **PM-R14** WHEN VAM reads a private marketplace, for any reason (add, key check, refresh, timer, install, update), THE SYSTEM SHALL open the key only for that read, after checking again that the setting is on and the host is exactly `github.com`. Every network call to Git SHALL go through one place that does this. Calls on the local cache SHALL never get the key.
-Proves: unit `only_github_reads_get_the_key`; `a-private-repo-is-added-with-a-key-and-its-agent-installs`. Status: pending
+Proves: unit `only_github_reads_get_the_key`; `a-private-repo-is-added-with-a-key-and-its-agent-installs`. Status: met
 
 **PM-R15** WHEN VAM gives Git the key THE SYSTEM SHALL do it only through that process's environment (`GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_0`, `GIT_CONFIG_VALUE_0`), as a login header for `https://github.com/` alone. Everything else about how Git runs, the network guard among it, stays as in `fetch.rs` today.
-Proves: unit `git_sends_the_key_to_github_only`: real Git against a stand-in https server; the guard sees no key, and a redirect to another host gets none. Status: pending
+Proves: unit `git_sends_the_key_to_github_only`: real Git against a stand-in https server; the guard sees no key, and a redirect to another host gets none. Status: met
 
 **PM-R16** WHEN the node's Git is older than 2.31, which ignores those variables, THE SYSTEM SHALL not start a read with a key and SHALL say `Private marketplaces need Git 2.31 or newer on this node.` as a read failure (400, or `lastError`). Public marketplaces SHALL go on working there.
-Proves: unit `an_old_git_is_named_as_the_reason`. Status: pending
+Proves: unit `an_old_git_is_named_as_the_reason`. Status: met
 
 **PM-R17** WHEN the saved key can't be opened (another master key) THE SYSTEM SHALL say `The saved access key can't be opened on this node. Add a new one.` as a read failure. If the key can't be looked up at all, the read SHALL fail too. In neither case SHALL it read without a login instead. A new key SHALL work.
-Proves: unit `a_key_that_cannot_be_opened_asks_for_a_new_one`. Status: pending
+Proves: unit `a_key_that_cannot_be_opened_asks_for_a_new_one`. Status: met
 
 ### Keeping the key safe
 
 **PM-R18** WHEN a key is saved THE SYSTEM SHALL lock it with the vault's master key and store it only in `node_marketplace_keys` (`marketplace_id`, `nonce`, `ciphertext`, `added_at`, `added_by`). No secrets route, tool, connector or stand-in SHALL find it.
-Proves: unit `no_secret_lookup_finds_an_access_key`; `a-private-repo-is-added-with-a-key-and-its-agent-installs`. Status: pending
+Proves: unit `no_secret_lookup_finds_an_access_key`; `a-private-repo-is-added-with-a-key-and-its-agent-installs`. Status: met
 
 **PM-R19** WHEN anything is answered, logged, recorded in the audit log or written to disk THE SYSTEM SHALL not have the key in it, nor its encoded header form. Both SHALL be removed from whatever Git prints before that text is shortened, stored or shown. Where VAM stops collecting Git's output (16 KB, `fetch.rs`), a key cut in half at the end SHALL be removed too. The key SHALL not be in Git's arguments or in the cache folder.
-Proves: `a-private-repo-is-added-with-a-key-and-its-agent-installs` and `a-refused-key-changes-nothing` (both search the answers, vamd's log, its database and the marketplace folder for both forms); unit `git_output_loses_both_forms_of_the_key`. Status: pending
+Proves: `a-private-repo-is-added-with-a-key-and-its-agent-installs` and `a-refused-key-changes-nothing` (both search the answers, vamd's log, its database and the marketplace folder for both forms); unit `git_output_loses_both_forms_of_the_key`. Status: met
 
 **PM-R20** WHEN a key is saved or replaced THE SYSTEM SHALL record `vam.v1.marketplace.key.put`, and when one is removed by PUT or with its marketplace `vam.v1.marketplace.key.deleted`: who, when, the marketplace's id and address, and for `put` whether it replaced a key. A refused key records nothing.
-Proves: unit `key_changes_are_in_the_audit_log`. Status: pending
+Proves: unit `key_changes_are_in_the_audit_log`. Status: met
 
 **PM-R21** WHEN someone who isn't an org admin calls these routes THE SYSTEM SHALL answer 403 before it looks at the body, as today.
 Proves: `a-refused-key-changes-nothing`
-Contract: 403. Status: pending
+Contract: 403. Status: met
 
 **PM-R22** WHILE a key is being replaced or removed THE SYSTEM SHALL let no refresh, timed check, install or update of that marketplace run beside it, so no read mixes an old and a new key. This SHALL hold when the caller hangs up. Today the web handler holds the lock while the work goes on in another thread, so a caller who hangs up frees the lock too early (`api/marketplaces.rs`, read, not run). The lock has to go with the work, for refresh, install and update too.
-Proves: unit `a_key_change_waits_for_a_running_read`; unit `the_lock_outlives_a_caller_who_hangs_up`. Status: pending
+Proves: unit `a_key_change_waits_for_a_running_read`; unit `the_lock_outlives_a_caller_who_hangs_up`. Status: met
 
 ### Lists and commands
 
 **PM-R23** WHEN marketplaces are listed or returned THE SYSTEM SHALL give `privateAllowed`, `private` and `accessKeyAddedAt` exactly as in "The fields", without opening any key.
 Proves: `a-private-repo-is-added-with-a-key-and-its-agent-installs`; `a-removed-key-makes-the-marketplace-public-again`; `private-marketplaces-are-off-unless-the-node-allows-them`
-Contract: `ListMarketplacesResponse`, `Marketplace`. Status: pending
+Contract: `ListMarketplacesResponse`, `Marketplace`. Status: met
 
 **PM-R24** WHEN an admin runs `vam marketplace add <url> --publisher-domain <domain> --private`, or `vam marketplace key <id>`, THE SYSTEM SHALL ask for the key without showing it. With `--access-key-from-env <NAME>` it SHALL read it from that variable instead; on `add` that flag alone also means private. There is no flag that takes the key itself. Without a terminal and without the flag it SHALL stop and name the flag.
 Proves: `an-admin-manages-a-key-from-the-command-line`; **cli** unit `the_key_is_typed_hidden_or_read_from_a_variable`. Status: pending

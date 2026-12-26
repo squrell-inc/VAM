@@ -387,7 +387,31 @@ impl std::fmt::Debug for SecretsVault {
     }
 }
 
+/// Locks and opens single values with the vault's master key. It reaches no stored secret, so what
+/// holds one can't look any up.
+#[derive(Clone)]
+pub struct ValueLock([u8; 32]);
+
+impl ValueLock {
+    /// `(nonce, ciphertext)`.
+    pub(crate) fn seal(&self, value: &str) -> Result<(Vec<u8>, Vec<u8>), OrchestratorError> {
+        encrypt_value(&self.0, value.as_bytes())
+    }
+
+    pub(crate) fn open(
+        &self,
+        nonce: &[u8],
+        ciphertext: &[u8],
+    ) -> Result<String, OrchestratorError> {
+        decrypt_value(&self.0, nonce, ciphertext)
+    }
+}
+
 impl SecretsVault {
+    pub fn value_lock(&self) -> ValueLock {
+        ValueLock(self.master_key)
+    }
+
     pub fn new(store: Arc<SqliteWorkflowStore>, master_key: [u8; 32]) -> Self {
         Self { master_key, store }
     }
