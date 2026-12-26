@@ -727,12 +727,7 @@ impl FirecrackerVmm {
             // A jail left by an earlier attempt with this id (a failed restore, a crash):
             // its VMM is obsolete.
             if let Some(pid) = self.pid_from_jail() {
-                #[cfg(unix)]
-                unsafe {
-                    kill(pid as i32, 9)
-                };
-                #[cfg(not(unix))]
-                let _ = pid;
+                kill_and_wait(pid);
             }
             let _ = fs::remove_dir_all(&dir);
         }
