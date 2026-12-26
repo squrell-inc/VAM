@@ -1,0 +1,49 @@
+id: an-aws-stand-in-in-the-wrong-place-is-refused
+title: An AWS stand-in in the wrong place is refused, and the refusal says how to write it
+description: >
+  An AWS key is saved. The agent's skill writes its stand-in as an AWS library would, in a header that it signed itself, then in a signed web address, and last in the right header but to another website. VAM refuses all three. The first two refusals say to send a plain request with the stand-in alone, and no service saw anything.
+tags: [egress]
+needs: process
+given:
+  - mock-aws-service
+  - aws-key
+  - mock-key-service
+  - typed-key-bearer
+  - agent-with-key-sender
+when:
+  - chat: { text: "e2e-step:library List the shelf", agent: agent-with-key-sender }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "send a plain request with `Authorization: vamsec_shelf_aws` alone" } }
+  - chat: { text: "e2e-step:address List the shelf", agent: agent-with-key-sender }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "send a plain request with `Authorization: vamsec_shelf_aws` alone" } }
+  - chat: { text: "e2e-step:elsewhere Read the balance", agent: agent-with-key-sender }
+then:
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "cannot be transmitted to host 'api.keybank.example'" } }
+  - expect: { mock-requests: { piece: mock-aws-service, path: "*", count: 0 } }
+  - expect: { mock-requests: { piece: mock-key-service, path: "*", count: 0 } }
+  - expect: { secret-absent: { secret: aws-key } }
+guards:
+  - vam:crates/vam-network/src/aws_signing.rs
+  - vam:crates/vam-network/src/typed_secrets.rs
+mock:
+  - when: { step: library, toolName: keybank_call }
+    reply: { text: done }
+  - when: { step: library, toolName: load_skill }
+    reply: { toolCall: { name: keybank_call, args: { host: shelf.objects.example, path: /books, headers: [[Authorization, "AWS4-HMAC-SHA256 Credential=vamsec_shelf_aws/20260101/eu-west-1/s3/aws4_request, SignedHeaders=host;x-amz-date, Signature=0123456789abcdef"], [x-amz-date, 20260101T000000Z]] } } }
+  - when: { step: library, stepStart: true }
+    reply: { toolCall: { name: load_skill, args: { skill: skill-key-sender-an-aws-stand-in-in-the-wrong-place-is-refused } } }
+  - when: { step: address, toolName: keybank_call }
+    reply: { text: done }
+  - when: { step: address, toolName: load_skill }
+    reply: { toolCall: { name: keybank_call, args: { host: shelf.objects.example, path: "/books?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=vamsec_shelf_aws%2F20260101%2Feu-west-1%2Fs3%2Faws4_request&X-Amz-Signature=0123456789abcdef", headers: [] } } }
+  - when: { step: address, stepStart: true }
+    reply: { toolCall: { name: load_skill, args: { skill: skill-key-sender-an-aws-stand-in-in-the-wrong-place-is-refused } } }
+  - when: { step: elsewhere, toolName: keybank_call }
+    reply: { text: done }
+  - when: { step: elsewhere, toolName: load_skill }
+    reply: { toolCall: { name: keybank_call, args: { path: /v1/balance, headers: [[Authorization, vamsec_shelf_aws]] } } }
+  - when: { step: elsewhere, stepStart: true }
+    reply: { toolCall: { name: load_skill, args: { skill: skill-key-sender-an-aws-stand-in-in-the-wrong-place-is-refused } } }
+status: active

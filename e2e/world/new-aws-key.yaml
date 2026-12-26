@@ -1,0 +1,4 @@
+piece: new-aws-key
+kind: secret
+# Only a value, for a step that replaces a saved key: `{{value:new-aws-key}}`.
+deferred: true

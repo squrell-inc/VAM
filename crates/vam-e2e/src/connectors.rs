@@ -23,6 +23,7 @@
 
 use super::{conn, Engine, Fail, Secret};
 use crate::api::seg;
+use crate::aws_service;
 use crate::object_storage::ObjectStorage;
 use crate::scenario::Class;
 use serde::Deserialize;
@@ -609,8 +610,11 @@ struct State {
     td: Ticketdesk,
     /// Declared: the provider's own state.
     dc: Declared,
-    /// Key service: the values of the scenario's `secret` pieces, by alias. Never logged.
+    /// Key service and AWS service: the values of the scenario's `secret` pieces, by alias. Never
+    /// logged.
     keys: BTreeMap<String, String>,
+    /// AWS service: every signature it got, in order, for the runner's scrub list.
+    signatures: Vec<String>,
 }
 
 /// What the `declared` provider remembers: the publisher's test file and the one API key it
@@ -681,6 +685,7 @@ enum Kind {
     Ticketdesk,
     Declared,
     KeyService,
+    AwsService,
 }
 
 /// The host of the key service (`provider: key-service`).
@@ -697,6 +702,7 @@ pub struct Mocks {
     ticketdesk: Arc<Mutex<State>>,
     declared: Arc<Mutex<State>>,
     keys: Arc<Mutex<State>>,
+    aws: Arc<Mutex<State>>,
     /// `(company, listener)` for each of `TICKETDESK_COMPANIES`.
     ticketdesk_addrs: Vec<(String, SocketAddr)>,
     /// `(host, listener)` for each host the declared pieces of this run name.
@@ -706,6 +712,7 @@ pub struct Mocks {
     graph_addr: SocketAddr,
     filebox_addr: SocketAddr,
     keys_addr: SocketAddr,
+    aws_addr: SocketAddr,
 }
 
 struct Req {
@@ -733,7 +740,9 @@ impl Mocks {
         let l3 = TcpListener::bind("127.0.0.1:0")?;
         let l4 = TcpListener::bind("127.0.0.1:0")?;
         let l5 = TcpListener::bind("127.0.0.1:0")?;
+        let l6 = TcpListener::bind("127.0.0.1:0")?;
         let keys = Arc::new(Mutex::new(State::default()));
+        let aws = Arc::new(Mutex::new(State::default()));
         let filebox = Arc::new(Mutex::new(State::default()));
         let ticketdesk = Arc::new(Mutex::new(State::default()));
         let mut td_listeners = Vec::new();
@@ -766,6 +775,8 @@ impl Mocks {
             filebox: filebox.clone(),
             keys_addr: l5.local_addr()?,
             keys: keys.clone(),
+            aws_addr: l6.local_addr()?,
+            aws: aws.clone(),
             login_addr: l1.local_addr()?,
             linear_addr: l2.local_addr()?,
             graph_addr: l3.local_addr()?,
@@ -777,6 +788,7 @@ impl Mocks {
         serve(l2, linear, Kind::Linear);
         serve(l4, filebox, Kind::Filebox);
         serve(l5, keys, Kind::KeyService);
+        serve(l6, aws, Kind::AwsService);
         serve_graph(l3, graph, login);
         for (company, l) in td_listeners {
             serve_ticketdesk(l, ticketdesk.clone(), company);
@@ -825,6 +837,8 @@ impl Mocks {
             }
             m[format!("rest:https://{KEY_SERVICE_HOST}")] =
                 json!(format!("http://{}", self.keys_addr));
+            m[format!("rest:https://{}", aws_service::HOST)] =
+                json!(format!("http://{}", self.aws_addr));
             // One listener per host a publisher's test file declares (`provider: declared`).
             for (host, addr) in &self.declared_addrs {
                 m[format!("rest:https://{host}")] = json!(format!("http://{addr}"));
@@ -851,6 +865,7 @@ impl Mocks {
             Kind::Ticketdesk => &self.ticketdesk,
             Kind::Declared => &self.declared,
             Kind::KeyService => &self.keys,
+            Kind::AwsService => &self.aws,
         }
     }
 
@@ -862,6 +877,7 @@ impl Mocks {
             Kind::Filebox => self.filebox_addr,
             Kind::Ticketdesk => self.ticketdesk_addr("acme"),
             Kind::KeyService => self.keys_addr,
+            Kind::AwsService => self.aws_addr,
             // No MCP server: the first declared host's listener stands in (or Linear's, when
             // the run declares none, so the match stays total).
             Kind::Declared => self
@@ -1115,6 +1131,7 @@ fn handle(stream: TcpStream, state: &Arc<Mutex<State>>, kind: Kind) -> std::io::
         Kind::Linear => linear(out, req, state),
         Kind::Filebox => filebox(out, req, state),
         Kind::KeyService => key_service(out, req, state),
+        Kind::AwsService => aws(out, req, state),
         Kind::Graph => unreachable!("served by serve_graph"),
         Kind::Ticketdesk => unreachable!("served by serve_ticketdesk"),
         Kind::Declared => unreachable!("served by serve_declared"),
@@ -1173,6 +1190,46 @@ fn key_service(out: TcpStream, req: Req, state: &Arc<Mutex<State>>) {
     drop(st);
     let body = json!({ "service": "keybank", "youSent": req.headers }).to_string();
     respond(out, 200, "application/json", &body);
+}
+
+/// The AWS service: it works each signature out again and logs which key gives it, for which region
+/// and service. A right one is answered with every header it got, a wrong one as AWS does: a 403
+/// that repeats the signature.
+fn aws(out: TcpStream, req: Req, state: &Arc<Mutex<State>>) {
+    let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+    let (method, body) = (req.method.as_str(), req.body.as_bytes());
+    let host = aws_service::HOST;
+    let signed = aws_service::read(host, method, &req.path, &req.headers, body, &st.keys);
+    let mut fields = BTreeSet::new();
+    if let Some(signed) = &signed {
+        let by = signed.signed_by.as_deref().unwrap_or("nobody");
+        fields.insert(format!("signed-by={by}"));
+        fields.insert(format!(
+            "for={}/{}/{}",
+            signed.access_key_id, signed.region, signed.service
+        ));
+        st.signatures.push(signed.signature.clone());
+    } else {
+        fields.insert("not-signed".into());
+    }
+    st.log.push(Logged {
+        path: req.path.split('?').next().unwrap_or_default().to_string(),
+        method: req.method.clone(),
+        fields,
+    });
+    drop(st);
+    if signed
+        .as_ref()
+        .is_some_and(|signed| signed.signed_by.is_some())
+    {
+        let body = json!({ "service": "shelf", "youSent": req.headers, "body": req.body });
+        return respond(out, 200, "application/json", &body.to_string());
+    }
+    let signature = signed.map(|signed| signed.signature).unwrap_or_default();
+    let body = format!(
+        "<Error><Code>SignatureDoesNotMatch</Code><SignatureProvided>{signature}</SignatureProvided></Error>"
+    );
+    respond(out, 403, "application/xml", &body);
 }
 
 /// Percent-decodes a form value (enough for `+` and `%XX`).
@@ -2158,6 +2215,7 @@ pub struct ConnState {
     tenant_nodes: std::collections::BTreeSet<String>,
     /// Alias of the ticketdesk `mock-provider` piece of this scenario.
     ticketdesk_alias: Option<String>,
+    aws_alias: Option<String>,
     /// How many of the ticketdesk provider's issued tokens the scrub list already holds.
     ticketdesk_synced: usize,
     /// Alias of the declared `mock-provider` piece of this scenario.
@@ -2205,11 +2263,13 @@ impl Engine {
         })
     }
 
-    /// The key service must know a key to say in which form it came.
+    /// The key service and the AWS service must know a key to say how it came.
     pub(super) fn tell_key_service(&self, alias: &str, value: &str) {
         if let Some(mocks) = &self.connector_mocks {
-            let mut state = mocks.keys.lock().unwrap_or_else(|e| e.into_inner());
-            state.keys.insert(alias.to_string(), value.to_string());
+            for state in [&mocks.keys, &mocks.aws] {
+                let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
+                state.keys.insert(alias.to_string(), value.to_string());
+            }
         }
     }
 
@@ -2228,6 +2288,7 @@ impl Engine {
             Some(4) => Ok(Kind::Ticketdesk),
             Some(5) => Ok(Kind::Declared),
             Some(6) => Ok(Kind::KeyService),
+            Some(7) => Ok(Kind::AwsService),
             Some(_) => Ok(Kind::Linear),
             None => Err(Fail::new(
                 Class::Scenario,
@@ -2299,10 +2360,11 @@ impl Engine {
             Some("microsoft-graph") => Kind::Graph,
             Some("filebox") => Kind::Filebox,
             Some("key-service") => Kind::KeyService,
+            Some("aws-service") => Kind::AwsService,
             other => {
                 return Err(Fail::new(
                     Class::Scenario,
-                    "provider microsoft-login, microsoft-graph, linear-server, filebox, ticketdesk, declared or key-service",
+                    "provider microsoft-login, microsoft-graph, linear-server, filebox, ticketdesk, declared, key-service or aws-service",
                     format!("{other:?}"),
                 ))
             }
@@ -2314,7 +2376,7 @@ impl Engine {
             if kind == Kind::Linear {
                 st.bearer = bearer.clone();
             }
-            if kind == Kind::KeyService {
+            if matches!(kind, Kind::KeyService | Kind::AwsService) {
                 let secrets = self.ctx.secrets.iter();
                 st.keys = secrets.map(|(k, v)| (k.clone(), v.0.clone())).collect();
             }
@@ -2380,6 +2442,13 @@ impl Engine {
             self.ctx.conn.filebox_alias = Some(alias.to_string());
             self.ctx.conn.filebox_synced = 0;
         }
+        if kind == Kind::AwsService {
+            // It holds no key of its own. `secret-absent: { secret: <alias> }` judges every
+            // signature it got (the companions are `<alias>#...`).
+            let secrets = &mut self.ctx.secrets;
+            secrets.insert(alias.to_string(), Secret(rand_token()));
+            self.ctx.conn.aws_alias = Some(alias.to_string());
+        }
         if kind == Kind::Linear {
             self.remember(alias, &bearer);
             // The bearer is also what a member types as an API key for an MCP connector, so
@@ -2399,6 +2468,7 @@ impl Engine {
                 Kind::Ticketdesk => 4,
                 Kind::Declared => 5,
                 Kind::KeyService => 6,
+                Kind::AwsService => 7,
             },
         );
         Ok(())
@@ -2711,6 +2781,15 @@ impl Engine {
     /// Puts the tokens the filebox provider issued since the last call into the scrub list, as
     /// companions of its piece (`<alias>#t<n>`).
     pub(super) fn sync_filebox(&mut self) {
+        if let (Some(alias), Some(mocks)) = (self.ctx.conn.aws_alias.clone(), &self.connector_mocks)
+        {
+            let state = mocks.aws.lock().unwrap_or_else(|e| e.into_inner());
+            for (n, signature) in state.signatures.iter().enumerate() {
+                let companion = format!("{alias}#s{n}");
+                let secrets = &mut self.ctx.secrets;
+                secrets.insert(companion, Secret(signature.clone()));
+            }
+        }
         if let (Some(alias), Some(mocks)) = (
             self.ctx.conn.ticketdesk_alias.clone(),
             self.connector_mocks.clone(),

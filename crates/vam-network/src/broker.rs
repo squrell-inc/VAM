@@ -15,6 +15,7 @@ use vam_spec::v1::{
 };
 use vam_vsock::frame::{Frame, FrameType, MAX_PAYLOAD_SIZE};
 
+use crate::aws_signing::SignatureMemory;
 use crate::connection::{ConnectionGrant, ConnectionRequest, ConnectionTokenSource};
 use crate::error::VamNetworkError;
 use crate::gate::{
@@ -189,6 +190,8 @@ pub struct BrokerGate {
     total_egress_bytes: Arc<AtomicU64>,
     max_egress_bytes: Arc<AtomicU64>,
     decision_callback: Option<EgressDecisionCallback>,
+    /// The signatures made for AWS keys, to remove them from answers.
+    signatures: SignatureMemory,
     resolver: Arc<dyn HostResolver>,
     /// CONNECT targets that stay passthrough even on port 443 (`egress.passthroughHosts`).
     passthrough_hosts: Vec<String>,
@@ -300,6 +303,7 @@ impl BrokerGate {
             total_egress_bytes: Arc::new(AtomicU64::new(0)),
             max_egress_bytes: Arc::new(AtomicU64::new(0)),
             decision_callback: None,
+            signatures: SignatureMemory::default(),
             resolver: Arc::new(SystemResolver),
             passthrough_hosts: Vec::new(),
             exempt_ip_deny: false,
@@ -310,6 +314,12 @@ impl BrokerGate {
             #[cfg(feature = "process-guest")]
             upstream_redirects: Vec::new(),
         }
+    }
+
+    /// Remember signatures in `signatures`, which the session's host tools share.
+    pub fn with_signatures(mut self, signatures: SignatureMemory) -> Self {
+        self.signatures = signatures;
+        self
     }
 
     /// Dial `addr` for `host` (the E2E fixture origin). Test nodes only.
@@ -465,6 +475,7 @@ impl BrokerGate {
     fn phase2(
         &self,
         req: &mut EgressRequest,
+        repeated: &[(String, String)],
         host: &str,
         shown_host: &str,
         secrets: &SortedSecrets,
@@ -473,7 +484,7 @@ impl BrokerGate {
         let provider = &*self.secret_provider;
         secrets.take_headers(req);
         let injected = phase2_inject_secrets(req, &secrets.by_name, provider, host, plan)
-            .and_then(|()| secrets.write_headers(req, provider, host));
+            .and_then(|()| secrets.write_headers(req, repeated, provider, host, &self.signatures));
         if let Err(err) = injected {
             let err = match err {
                 VamNetworkError::EgressForbidden { reason } => VamNetworkError::EgressForbidden {
@@ -491,6 +502,7 @@ impl BrokerGate {
         {
             let bindings = self.bindings();
             scrub_response(resp, &bindings, &*self.secret_provider);
+            self.signatures.scrub(resp, &bindings);
         }
         if let Some(source) = &self.connection_tokens {
             source.scrub(resp);
@@ -800,7 +812,7 @@ impl BrokerGate {
             ticket = source.reserve_write(grant).await?;
             source.attach(grant, &mut req.headers).await?;
         }
-        self.phase2(&mut req, &host, &shown_host, &secrets, &plan)?;
+        self.phase2(&mut req, repeated, &host, &shown_host, &secrets, &plan)?;
         // Bound by destination, not by this request: see `PreparedEgress::secret_bound`.
         // A connection token counts the same way: this request carries one (`grant`), or the
         // destination is one a connection binding is pinned to (an upstream can echo a token it
@@ -1200,14 +1212,7 @@ impl EgressBrokerServer {
                 VamNetworkError::Internal(format!("Failed to build reqwest client: {}", err))
             })?;
 
-        let mut builder = client.request(method, url);
-        let sanitized_headers = crate::policy::HeaderFilter::sanitize_headers(req.headers);
-        for (key, value) in sanitized_headers {
-            builder = builder.header(key, value);
-        }
-        if !req.body.is_empty() {
-            builder = builder.body(req.body);
-        }
+        let builder = outbound_request(&client, method, url, req.headers, req.body);
 
         // A journaled write is recorded as sent immediately before it leaves the host; a
         // journal that cannot be written sends nothing (R1).
@@ -1269,11 +1274,29 @@ impl EgressBrokerServer {
     }
 }
 
+/// The request that leaves the port-54 broker.
+pub(crate) fn outbound_request(
+    client: &reqwest::Client,
+    method: reqwest::Method,
+    url: reqwest::Url,
+    headers: HashMap<String, String>,
+    body: Vec<u8>,
+) -> reqwest::RequestBuilder {
+    let mut builder = client.request(method, url);
+    for (key, value) in crate::policy::HeaderFilter::sanitize_headers(headers) {
+        builder = builder.header(key, value);
+    }
+    if !body.is_empty() {
+        builder = builder.body(body);
+    }
+    builder
+}
+
 fn is_body_framing(name: &str) -> bool {
     name.eq_ignore_ascii_case("content-length")
 }
 
-fn map_http_method(method: &str) -> Result<reqwest::Method, ()> {
+pub(crate) fn map_http_method(method: &str) -> Result<reqwest::Method, ()> {
     Ok(match method.to_ascii_uppercase().as_str() {
         "GET" => reqwest::Method::GET,
         "POST" => reqwest::Method::POST,
@@ -1465,7 +1488,7 @@ fn egress_trace(line: String) {
 }
 
 #[cfg(test)]
-mod trace_capture {
+pub(crate) mod trace_capture {
     use std::sync::Mutex;
 
     static LINES: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -1476,7 +1499,7 @@ mod trace_capture {
         }
     }
 
-    pub(super) fn lines() -> Vec<String> {
+    pub(crate) fn lines() -> Vec<String> {
         LINES.lock().map(|lines| lines.clone()).unwrap_or_default()
     }
 }

@@ -1,0 +1,41 @@
+id: a-changed-aws-key-signs-the-next-request
+title: A changed AWS key signs the next request in the open chat
+description: >
+  An AWS key is saved and the agent's skill calls the service. The key is then replaced by a request that names no key type, as an older app sends it. The next message in the same chat is signed with the new key, for the same access key id, region and service, and neither key is in the chat.
+tags: [egress]
+needs: process
+given:
+  - org-admin
+  - mock-aws-service
+  - aws-key
+  - new-aws-key
+  - agent-with-key-sender
+when:
+  - chat: { text: "e2e-step:first List the shelf", agent: agent-with-key-sender }
+  - expect: { run: succeeded }
+  - expect: { mock-requests: { piece: mock-aws-service, path: /first, count: 1, has: ["signed-by=aws-key"] } }
+  - identity-request: { as: org-admin, credential: key, method: put, path: /v1/secrets, status: 200, body: { bindingId: shelf/aws, value: "{{value:new-aws-key}}", kind: 2, scope: 1, allowedDestinations: [shelf.objects.example] }, fields: { secret.auth.type: aws, secret.auth.accessKeyId: AKIAMADEUPFORTESTS01, secret.auth.region: eu-west-1, secret.auth.service: s3 } }
+  - chat: { text: "e2e-step:second List the shelf again", agent: agent-with-key-sender, thread: continue }
+then:
+  - expect: { run: succeeded }
+  - expect: { mock-requests: { piece: mock-aws-service, path: /second, count: 1, has: ["signed-by=new-aws-key", "for=AKIAMADEUPFORTESTS01/eu-west-1/s3"] } }
+  - expect: { secret-absent: { secret: aws-key } }
+  - expect: { secret-absent: { secret: new-aws-key } }
+  - expect: { secret-absent: { secret: mock-aws-service } }
+guards:
+  - vam:crates/vam-network/src/aws_signing.rs
+  - vam:crates/vam-network/src/typed_secrets.rs
+mock:
+  - when: { step: first, toolName: keybank_call }
+    reply: { text: done }
+  - when: { step: first, toolName: load_skill }
+    reply: { toolCall: { name: keybank_call, args: { host: shelf.objects.example, path: /first, headers: [[Authorization, vamsec_shelf_aws]] } } }
+  - when: { step: first, stepStart: true }
+    reply: { toolCall: { name: load_skill, args: { skill: skill-key-sender-a-changed-aws-key-signs-the-next-request } } }
+  - when: { step: second, toolName: keybank_call }
+    reply: { text: done }
+  - when: { step: second, toolName: load_skill }
+    reply: { toolCall: { name: keybank_call, args: { host: shelf.objects.example, path: /second, headers: [[Authorization, vamsec_shelf_aws]] } } }
+  - when: { step: second, stepStart: true }
+    reply: { toolCall: { name: load_skill, args: { skill: skill-key-sender-a-changed-aws-key-signs-the-next-request } } }
+status: active
