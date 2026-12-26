@@ -518,6 +518,7 @@ fn signed_assertion(file: &GoogleKeyFile, scopes: &[String], now: u64) -> Result
 /// One token request, or the two ways of one for a client secret.
 fn fetch(auth: &SecretAuth, value: &SecretString, form_first: bool) -> Result<Fetched, NoToken> {
     let value = value.expose_secret();
+    let end = Instant::now() + TIME_IN_ALL;
     let (mut fetched, used_form) = match auth {
         SecretAuth::ClientCredentials {
             client_id,
@@ -525,7 +526,7 @@ fn fetch(auth: &SecretAuth, value: &SecretString, form_first: bool) -> Result<Fe
             scopes,
         } => {
             let address = token_url.clone();
-            let (client, url) = in_time(move || client_for(&address, &SystemResolver))
+            let (client, url) = in_time(end, move || client_for(&address, &SystemResolver))
                 .unwrap_or(Err(NoToken::NoAnswer))?;
             let scope = scopes.join(" ");
             let ask = |in_form: bool| {
@@ -538,7 +539,7 @@ fn fetch(auth: &SecretAuth, value: &SecretString, form_first: bool) -> Result<Fe
                     form.push(("client_secret", value));
                 }
                 let login = (!in_form).then_some((client_id.as_str(), value.as_str()));
-                post(&client, &url, &form, login)
+                post(&client, &url, &form, login, end)
             };
             client_token(form_first, ask)?
         }
@@ -548,10 +549,10 @@ fn fetch(auth: &SecretAuth, value: &SecretString, form_first: bool) -> Result<Fe
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |since| since.as_secs());
             let assertion = signed_assertion(&file, scopes, now)?;
-            let (client, url) = in_time(|| client_for(GOOGLE_TOKEN_URL, &SystemResolver))
+            let (client, url) = in_time(end, || client_for(GOOGLE_TOKEN_URL, &SystemResolver))
                 .unwrap_or(Err(NoToken::NoAnswer))?;
             let form = [("grant_type", GOOGLE_GRANT), ("assertion", &assertion)];
-            let fetched = post(&client, &url, &form, None).map_err(|failed| match failed {
+            let fetched = post(&client, &url, &form, None, end).map_err(|failed| match failed {
                 Failed::Refused(refusal) => reason(refusal, NoToken::Google),
                 Failed::Other(why) => why,
             })?;
@@ -642,18 +643,23 @@ fn client_for(token_url: &str, resolver: &dyn HostResolver) -> Result<(Client, U
     Ok((client, pinned.final_url))
 }
 
-/// The time a token request has in all. The client's own limit starts again at every part of an
+/// The time to get a token in all: the address lookup and both ways of KT-R211. The client's own limit starts again at every part of an
 /// answer, so an address that answers a byte at a time would never end.
 const TIME_IN_ALL: Duration = Duration::from_secs(10);
 
-/// What `work` gives, or `None` if it isn't done in time. It then ends unseen.
-fn in_time<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+/// What `work` gives, or `None` if it isn't done by `end`. It then ends unseen.
+fn in_time<T: Send + 'static>(
+    end: Instant,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
     let (tell, answer) = std::sync::mpsc::channel();
     std::thread::Builder::new()
         .name("token-request-io".into())
         .spawn(move || tell.send(work()))
         .ok()?;
-    answer.recv_timeout(TIME_IN_ALL).ok()
+    answer
+        .recv_timeout(end.saturating_duration_since(Instant::now()))
+        .ok()
 }
 
 fn post(
@@ -661,13 +667,14 @@ fn post(
     url: &Url,
     form: &[(&str, &str)],
     login: Option<(&str, &str)>,
+    end: Instant,
 ) -> Result<Fetched, Failed> {
     let request = client
         .post(url.clone())
         .header(reqwest::header::ACCEPT, "application/json")
         .form(form);
     let request = with_basic_client_auth(request, login);
-    in_time(move || answer_of(request)).unwrap_or(Err(Failed::Other(NoToken::NoAnswer)))
+    in_time(end, move || answer_of(request)).unwrap_or(Err(Failed::Other(NoToken::NoAnswer)))
 }
 
 fn answer_of(request: reqwest::blocking::RequestBuilder) -> Result<Fetched, Failed> {

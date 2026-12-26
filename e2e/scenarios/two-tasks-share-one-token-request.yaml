@@ -15,6 +15,7 @@ when:
   - chat: { text: "e2e-step:one Read the balance", agent: tasks-a, wait: false }
   - chat: { text: "e2e-step:two Read the balance too", agent: tasks-b, wait: false }
   - expect: { mock-requests: { piece: mock-token-service, path: "*", atLeast: 1 } }
+  - expect: { event: tool.invoked, tool: keybank_call }
   - sleep: { secs: 3 }
   - mock-provider: { piece: mock-token-service, hold: false }
 then:

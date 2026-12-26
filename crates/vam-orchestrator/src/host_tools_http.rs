@@ -137,6 +137,19 @@ fn redacted(
 }
 
 /// Core HTTP client invocation executed inside a dedicated OS thread.
+fn known_method(method: &str) -> Result<reqwest::Method, String> {
+    use reqwest::Method;
+    match method.to_uppercase().as_str() {
+        "GET" => Ok(Method::GET),
+        "HEAD" => Ok(Method::HEAD),
+        "POST" => Ok(Method::POST),
+        "PUT" => Ok(Method::PUT),
+        "PATCH" => Ok(Method::PATCH),
+        "DELETE" => Ok(Method::DELETE),
+        _ => Err(format!("Unsupported HTTP method: {method}")),
+    }
+}
+
 #[allow(clippy::too_many_arguments)] // flat parameter list is the established call shape; a params struct would change callers
 fn execute_http_request(
     method: &str,
@@ -150,6 +163,7 @@ fn execute_http_request(
 ) -> Result<HostToolOutput, String> {
     // 1. SSRF validate and pin URL
     let pinned = PinnedUrl::validate_and_pin(target_url, &allowlist)?;
+    let method = known_method(method)?;
 
     // 2. Build reqwest blocking client
     let mut builder = reqwest::blocking::Client::builder()
@@ -165,15 +179,7 @@ fn execute_http_request(
         .map_err(|e| format!("Failed to build HTTP client: {}", e))?;
 
     // 3. Construct request
-    let mut req_builder = match method.to_uppercase().as_str() {
-        "GET" => client.get(pinned.final_url.as_str()),
-        "HEAD" => client.head(pinned.final_url.as_str()),
-        "POST" => client.post(pinned.final_url.as_str()),
-        "PUT" => client.put(pinned.final_url.as_str()),
-        "PATCH" => client.patch(pinned.final_url.as_str()),
-        "DELETE" => client.delete(pinned.final_url.as_str()),
-        _ => return Err(format!("Unsupported HTTP method: {}", method)),
-    };
+    let mut req_builder = client.request(method, pinned.final_url.as_str());
 
     // Apply custom headers
     for (k, v) in headers {
@@ -378,16 +384,27 @@ fn invoke_with(
         .filter(|s| !s.is_empty())
         .collect();
 
+    let method_to_use =
+        get_string_field(ctx.args, "method").unwrap_or_else(|| default_method.to_string());
+    let mut headers = get_headers_field(ctx.args, "headers").unwrap_or_default();
+
     // The token request comes after every check of the call itself, also those that the send repeats.
     if token_secret.is_some() {
         admit(&target_url, &allowlist)?;
+        known_method(&method_to_use)?;
+        for (name, value) in &headers {
+            let sendable = reqwest::header::HeaderName::from_bytes(name.as_bytes()).is_ok()
+                && reqwest::header::HeaderValue::from_str(value).is_ok();
+            if !sendable {
+                return Err(format!("Header can't be sent: {name:?}"));
+            }
+        }
     }
     let token = match (&token_secret, ctx.vault) {
         (Some(secret), Some(vault)) => Some(vault.token_for_host_call(secret, ctx.session_id)?),
         _ => None,
     };
 
-    let mut headers = get_headers_field(ctx.args, "headers").unwrap_or_default();
     // The journal's key goes to the API only when the manifest says the API honours one.
     if let (Some(name), Some(key)) = (
         ctx.config
@@ -407,9 +424,6 @@ fn invoke_with(
     let mut body_str = get_string_field(ctx.args, "body");
 
     let mut json_val = json_body(ctx.args);
-
-    let method_to_use =
-        get_string_field(ctx.args, "method").unwrap_or_else(|| default_method.to_string());
 
     // Last, because a signature covers the finished request.
     let mut redactor = None;
@@ -924,21 +938,37 @@ mod tests {
         let answer = get_through(&v, url, &[], repeat).unwrap().text;
         assert_eq!(answer, "*** ***");
 
-        // The skill's own list of websites counts before the token request too.
-        let args = serde_json::json!({ "url": url });
-        let args = vam_spec::harness::json_to_struct(&args).unwrap();
-        let ctx = HostToolContext {
-            session_id: "test",
-            tool_name: "http_get",
-            args: &args,
-            config: &HashMap::from([("allowlist".to_string(), "other.example".to_string())]),
-            required_secrets: &[requirement("no/auth-header")],
-            vault: Some(&v),
-            caller_user_id: "",
-            timeout_ms: 1000,
-            idempotency_key: None,
-        };
-        invoke_with_thread_boundary("GET", &ctx, "GET").unwrap_err();
+        // The skill's own list of websites, the method and the headers count before it too.
+        for (allowed, wrong) in [
+            ("other.example", serde_json::json!({ "url": url })),
+            ("", serde_json::json!({ "url": url, "method": "TRACE" })),
+            (
+                "",
+                serde_json::json!({ "url": url, "headers": { "a b": "c" } }),
+            ),
+            (
+                "",
+                serde_json::json!({ "url": url, "headers": { "a": "b\nc" } }),
+            ),
+        ] {
+            let args = vam_spec::harness::json_to_struct(&wrong).unwrap();
+            let ctx = HostToolContext {
+                session_id: "test",
+                tool_name: "http_get",
+                args: &args,
+                config: &HashMap::from([("allowlist".to_string(), allowed.to_string())]),
+                required_secrets: &[requirement("no/auth-header")],
+                vault: Some(&v),
+                caller_user_id: "",
+                timeout_ms: 1000,
+                idempotency_key: None,
+            };
+            let admit = |_: &str, list: &[String]| match list {
+                [] => Ok(()),
+                _ => Err("not allowed".to_string()),
+            };
+            invoke_with(&ctx, "GET", admit, never).unwrap_err();
+        }
         assert_eq!(server.asked().len(), 1);
 
         let error = get_through(&v, url, &["no/auth-header"], never).unwrap_err();

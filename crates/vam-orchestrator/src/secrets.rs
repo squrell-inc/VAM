@@ -780,8 +780,7 @@ impl SecretsVault {
         caller_user_id: &str,
         binding_id: &str,
     ) -> Vec<SecretString> {
-        let caller = Some(caller_user_id).filter(|caller| !caller.is_empty());
-        let row = match self.row_in_use(caller, binding_id) {
+        let row = match self.row_in_use(Some(caller_user_id), binding_id) {
             Ok(row) => row,
             // A key type of a newer version: it is never sent, and its value is hidden whole.
             Err(_) => {

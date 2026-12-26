@@ -617,11 +617,29 @@ async fn a_redirect_or_a_large_answer_gives_no_token() {
 /// KT-R213: an address that answers a byte at a time ends after 10 seconds, for everyone who waits.
 #[tokio::test]
 async fn a_slow_answer_ends_in_time() {
-    let host = "slow.token.example";
+    ends_in_time("slow.token.example", false).await;
+}
+
+/// KT-R213: the second way of KT-R211 gets only the time that the first one left.
+#[tokio::test]
+async fn both_ways_share_the_time() {
+    ends_in_time("late.token.example", true).await;
+}
+
+/// `late`: the first request is refused after 5 seconds.
+async fn ends_in_time(host: &str, late: bool) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("http://{}", listener.local_addr().unwrap());
     test_seam::serve(host, Url::parse(&address).unwrap());
     std::thread::spawn(move || {
+        if late {
+            let (mut stream, _) = listener.accept().unwrap();
+            read_request(&stream);
+            std::thread::sleep(Duration::from_secs(5));
+            let _ = stream.write_all(
+                b"HTTP/1.1 400 Bad Request\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+            );
+        }
         let (mut stream, _) = listener.accept().unwrap();
         read_request(&stream);
         let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 60000\r\n\r\n");

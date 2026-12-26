@@ -323,12 +323,13 @@ impl BrokerGate {
         }
     }
 
-    /// Remember signatures in `signatures`, which the session's host tools share.
+    /// Remember sent tokens in `sent_tokens`, which the session's host tools share.
     pub fn with_sent_tokens(mut self, sent_tokens: SentTokens) -> Self {
         self.sent_tokens = sent_tokens;
         self
     }
 
+    /// Remember signatures in `signatures`, which the session's host tools share.
     pub fn with_signatures(mut self, signatures: SignatureMemory) -> Self {
         self.signatures = signatures;
         self
