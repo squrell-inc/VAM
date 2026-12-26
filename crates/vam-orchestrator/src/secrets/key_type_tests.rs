@@ -448,7 +448,8 @@ async fn a_key_type_of_a_newer_version_is_never_sent_and_blocks_no_other_secret(
     let here = sites(&[BANK]);
     vault.put(bank("one", None, &here)).unwrap();
     let other = NewSecret {
-        binding_id: "other/token",
+        // Its stand-in begins with the other one.
+        binding_id: "bank/token/two",
         ..bank("two", None, &here)
     };
     vault.put(other).unwrap();
@@ -470,9 +471,13 @@ async fn a_key_type_of_a_newer_version_is_never_sent_and_blocks_no_other_secret(
     let gate = session(&vault, "ada");
     let refusal = send(&gate, BANK, ("Authorization", "Bearer vamsec_bank_token")).await;
     assert!(refusal.is_err(), "{refusal:?}");
-    let sent = send(&gate, BANK, ("Authorization", "Bearer vamsec_other_token"))
-        .await
-        .unwrap();
+    let sent = send(
+        &gate,
+        BANK,
+        ("Authorization", "Bearer vamsec_bank_token_two"),
+    )
+    .await
+    .unwrap();
     assert_eq!(sent.request.headers["Authorization"], "Bearer two");
 
     // It can be replaced by naming a type, and deleted.

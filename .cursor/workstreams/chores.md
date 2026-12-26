@@ -38,7 +38,7 @@ As in the design and each spec.
 
 | Phase | What | Depends on | Status |
 |---|---|---|---|
-| KT1 | Bearer, Header, and User name and password | | built |
+| KT1 | Bearer, Header, and User name and password | | verified 2026-12-26 |
 | CH1 | An assistant proposes a secret or an account | KT1 | spec approved |
 | KT2 | Short-lived tokens | KT1 | spec approved |
 | KT3 | AWS signing | KT1 | spec approved |
@@ -71,12 +71,16 @@ instruction of 2026-12-26
 
 **Waves**
 
-| Wave | Items | Repo | Status |
-|---|---|---|---|
-| 1 | KT-1.1 to KT-1.4 and the scenarios | VAM | [x] |
-| 2 | KT-1.5 | Squrell-App | [x] |
+| Wave | Items | Repo | Status | PR |
+|---|---|---|---|---|
+| 1 | KT-1.1 to KT-1.4 and the scenarios | VAM | [x] | #563 |
+| 2 | KT-1.5 | Squrell-App | [x] | Squrell-App #150 |
 
 CI: none on lanes; each wave runs its tests in the thread.
+
+Verified 2026-12-26: the unit tests of `vam-spec`, `vam-security`, `vam-network`, `vam-cli`, `vam-e2e` and
+`vam-orchestrator`, 31 process scenarios, and in Squrell-App vitest and `e2e/secret-key-types.spec.ts` pass. The review
+marks every requirement met. Not run: the microVM lane, a real node with a real service, the desktop app.
 
 ## Follow-ups
 
@@ -87,3 +91,5 @@ CI: none on lanes; each wave runs its tests in the thread.
   that answer; the host HTTP tool sends a `Host` header that the agent wrote; the guest's own proxy joins two lines of
   one header, so the second counts and the request isn't refused as KT-R111 says.
 - Adding a secret "By its name" over a typed one of the same name keeps the type, and the form doesn't say so.
+- A secret with a key type of a newer version, after going back to an older one: a broker still gets its plain value, as
+  for every type.

@@ -130,7 +130,12 @@ impl SortedSecrets {
             holding.retain(|(held, ..)| *held == Held::Whole);
             let whole = elsewhere == Held::Whole || !holding.is_empty();
 
-            let auth = provider.secret_auth(&binding.secret_ref)?;
+            let auth = match provider.secret_auth(&binding.secret_ref) {
+                // A type that can't be read is no reason to refuse a longer stand-in of another
+                // secret. This one is left out, as a typed secret is below.
+                Err(_) if !whole => continue,
+                auth => auth?,
+            };
             if whole {
                 Self::refuse_shared_stand_in(binding, auth.is_some(), bindings, provider)?;
             }

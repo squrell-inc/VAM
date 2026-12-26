@@ -4,7 +4,7 @@ code: KT (KT1 uses KT-R100 to KT-R199)
 lane: feat/chores
 phase: KT1 (size M)
 title: Simple key types
-status: approved
+status: verified
 approved_by: the coordinator, under Roshan's instruction of 2026-12-26 19:16Z and 19:20Z, with KT-R118 also for older secrets, "By its name (older way)" as the last key type, and `Authorization` allowed in the Header type
 approved_at: 2026-12-26T19:25:37Z
 owner_page: https://claude.ai/artifact/MkPaxRpAMAJo5cJoqjBpCk
@@ -146,37 +146,37 @@ The two forms are Organization settings, Secrets (`AddSecretDialog.tsx`) and Mar
 `.github/workflows/pr-tests.yml`, or CI doesn't run it.**
 
 **KT-R130** WHEN the kind Egress is chosen in either form THE SYSTEM SHALL ask first for the "Key type": "Bearer token", "Header", "User name and password", and last "By its name (older way)". Both forms SHALL use one shared component, which CH2 can use too.
-Proves: app `each-key-type-is-saved-from-both-forms`; app unit of the component. That it is one component is read in the review. Status: pending
+Proves: app `each-key-type-is-saved-from-both-forms`; app unit of the component. That it is one component is read in the review. Status: met
 
 **KT-R131** WHEN a type is chosen THE SYSTEM SHALL show only its fields (Bearer: token; Header: header name, optional text before the key, key; User name and password: both), and keep Save off until the required ones are filled. A new secret has no type chosen beforehand. A secret that a skill asks for starts at "By its name (older way)", which sends no `auth`, because the skill was written for that place.
-Proves: app `each-key-type-is-saved-from-both-forms`; app unit `a missing secret starts the older way`. Status: pending
+Proves: app `each-key-type-is-saved-from-both-forms`; app unit `a missing secret starts the older way`. Status: met
 
 **KT-R132** WHILE a type and a name are filled in THE SYSTEM SHALL show an example below the form: what the agent writes (the stand-in in the right header) and what VAM sends, with dots for the key and for the encoded pair. The typed key SHALL never be in the example.
-Proves: app `the-example-shows-the-call-and-hides-the-key`; app unit `the stand-in follows VAM's rule`, with the two Jira names. Status: pending
+Proves: app `the-example-shows-the-call-and-hides-the-key`; app unit `the stand-in follows VAM's rule`, with the two Jira names. Status: met
 
 **KT-R133** WHEN one of the three types is saved THE SYSTEM SHALL ask for at least one website, because VAM never sends a secret that has none. A pasted address such as `https://api.bank.com/v1` SHALL become `api.bank.com`. The same holds for Rotate.
-Proves: app unit `a typed secret needs a website, and an address becomes its host`, for add and rotate. Status: pending
+Proves: app unit `a typed secret needs a website, and an address becomes its host`, for add and rotate. Status: met
 
 **KT-R134** WHILE "User name and password" is chosen THE SYSTEM SHALL say under the user name that it isn't hidden, and that a key which a service wants as the user name must not go there.
-Proves: app `each-key-type-is-saved-from-both-forms`. Status: pending
+Proves: app `each-key-type-is-saved-from-both-forms`. Status: met
 
 **KT-R135** WHEN a password is saved or rotated THE SYSTEM SHALL send it exactly as typed, also with spaces at its ends. A token or key loses its outer spaces, as today.
-Proves: app unit `a password keeps its spaces`, for add and rotate. Status: pending
+Proves: app unit `a password keeps its spaces`, for add and rotate. Status: met
 
 **KT-R136** WHEN VAM refuses a save THE SYSTEM SHALL keep the form open with everything typed, and show the reason at the field that the message names, or below the form. The value SHALL not be in the message or the browser's log.
-Proves: app `a-refused-setting-is-shown-at-its-field`. Status: pending
+Proves: app `a-refused-setting-is-shown-at-its-field`. Status: met
 
 **KT-R137** WHEN the node is older than KT1 and refuses the field `auth`, or answers without it, THE SYSTEM SHALL say "This VAM needs an update before it can use key types" and not report the secret as saved with a type. The older way SHALL go on working there.
-Proves: app `an-older-node-says-it-needs-an-update`. Status: pending
+Proves: app `an-older-node-says-it-needs-an-update`. Status: met
 
 **KT-R138** WHEN a saved secret is shown or rotated THE SYSTEM SHALL show its type and settings, or "By its name (older way)". Rotate SHALL start with them, let the person change them, and send them with the new value. With "By its name (older way)" chosen it sends no `auth`, and for a typed secret that choice isn't offered: delete the secret and add it again.
-Proves: app `rotating-starts-with-the-saved-type`. Status: pending
+Proves: app `rotating-starts-with-the-saved-type`. Status: met
 
 **KT-R139** WHEN another screen saves a secret (the fix card, the agent wizard, the Copies card) THE SYSTEM SHALL send the same request as before this phase.
-Proves: app unit `other screens send no key type`, with the exact request of both `saveSecret` functions (`services/agents.ts:449`, `services/secrets.ts:60`) and of `nodeCopies`. Status: pending
+Proves: app unit `other screens send no key type`, with the exact request of both `saveSecret` functions (`services/agents.ts:449`, `services/secrets.ts:60`) and of `nodeCopies`. Status: met
 
 **KT-R140** WHILE the form is used with a keyboard, a screen reader or a phone THE SYSTEM SHALL let the person choose a type and save: each field has a label, the choice of types works with the arrow keys, and at 390 pixels the page doesn't scroll sideways, in light and dark.
-Proves: app `the-form-works-on-a-phone-and-with-the-keyboard`. Status: pending
+Proves: app `the-form-works-on-a-phone-and-with-the-keyboard`. Status: met
 
 ## New scenarios
 
