@@ -656,4 +656,48 @@ mod tests {
             );
         }
     }
+
+    /// CH-R140: the list changes between two requests, and never inside one.
+    #[tokio::test]
+    async fn one_request_uses_one_list() {
+        let vault = Vault::new(&[
+            ("bank/base-url", "https://api.bank.example", None),
+            ("bank/key", "k-1", Some(SecretAuth::Bearer)),
+        ]);
+        let mut full = vault.bindings.clone();
+        full[0].inject_at = Some(InjectionSite {
+            r#type: InjectionSiteType::InjectionSiteQueryParam as i32,
+            key: String::new(),
+        });
+        // Each reading is another list, so a second reading inside a request would move the
+        // positions that the plan holds.
+        let reversed: Vec<_> = full.iter().rev().cloned().collect();
+        let lists = [Vec::new(), full, reversed];
+        let reads = Arc::new(Mutex::new(0usize));
+        let counted = Arc::clone(&reads);
+        let gate = vault.gate().with_live_bindings(Arc::new(move || {
+            let mut reads = counted.lock().unwrap();
+            let list = lists[*reads % lists.len()].clone();
+            *reads += 1;
+            list
+        }));
+        let ask = || EgressRequest {
+            url: "vamsec_bank_base_url/v1/accounts".into(),
+            ..get(&[("Authorization", "Bearer vamsec_bank_key")])
+        };
+
+        let before = gate.prepare_lines(ask(), &[]).await.unwrap();
+        assert!(!before.secret_bound, "no secret yet");
+        assert_eq!(
+            before.request.headers["Authorization"],
+            "Bearer vamsec_bank_key"
+        );
+        for expected in 2..=3 {
+            let sent = gate.prepare_lines(ask(), &[]).await.unwrap();
+            assert_eq!(sent.request.url, "https://api.bank.example/v1/accounts");
+            assert_eq!(sent.request.headers["Authorization"], "Bearer k-1");
+            assert!(sent.secret_bound);
+            assert_eq!(*reads.lock().unwrap(), expected, "one reading per request");
+        }
+    }
 }

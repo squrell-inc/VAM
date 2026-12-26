@@ -18,7 +18,7 @@ pub mod upstream;
 pub use adapter::{KernelNetAdapter, LinuxKernelNetAdapter, MockKernelAdapter};
 pub use broker::{
     make_envelope, make_error_envelope, BrokerGate, EgressBrokerClient, EgressBrokerServer,
-    EgressDecisionCallback,
+    EgressDecisionCallback, LiveBindings,
 };
 pub use capability::NetworkCapabilities;
 pub use config::{AllowedPortRange, NetworkConfig, NetworkMode, SessionNetworkSpec};

@@ -425,6 +425,8 @@ pub struct Input {
     /// The sites an org admin allowed for this run only, `{host, decidedBy}` sorted by host
     /// (GN-R68). Empty for almost every run.
     pub task_hosts: Vec<Value>,
+    /// The secrets and accounts that the person's assistant asked for and they answered.
+    pub changes: Vec<Value>,
     /// What suspend did for the run, one line each, oldest first: `resumed from suspend (...)`,
     /// `suspend fell back: <reason>`, `suspend skipped: <reason>` (SU-R5, R8, R9).
     pub suspend: Vec<String>,
@@ -593,6 +595,7 @@ pub fn gather(
         pages: crate::page_publish::receipt_lines(store, run_id),
         app_calls: crate::app_call::receipt_lines(store, run_id),
         task_hosts: task_host_lines(store, run_id)?,
+        changes: crate::chores::receipt_lines(store, run_id)?,
         suspend: crate::suspend::notes(store, run_id).unwrap_or_default(),
         ceiling_hit: store
             .read_outbox_for_run(run_id, 0)
@@ -1330,6 +1333,10 @@ pub fn build(input: &Input) -> Result<(Value, Value), OrchestratorError> {
     if !input.task_hosts.is_empty() {
         r.insert("taskHosts".into(), Value::Array(input.task_hosts.clone()));
     }
+    // CH-R150: absent with none, like `taskHosts`.
+    if !input.changes.is_empty() {
+        r.insert("changes".into(), Value::Array(input.changes.clone()));
+    }
     // SU-R5, R8, R9: what suspend did for this run; absent when it did nothing (switch off).
     if !input.suspend.is_empty() {
         r.insert("suspend".into(), json!({ "lines": input.suspend }));
@@ -1809,9 +1816,24 @@ mod tests {
             pages: vec![],
             app_calls: vec![],
             task_hosts: vec![],
+            changes: vec![],
             suspend: vec![],
             ceiling_hit: None,
         }
+    }
+
+    #[test]
+    fn a_receipt_without_chores_is_unchanged() {
+        keys();
+        let (without, _) = build(&input()).unwrap();
+        assert!(!without.to_string().contains("\"changes\""));
+        let line = json!({"change": "SET_SECRET", "target": "bank/api", "result": "applied"});
+        let (with, _) = build(&Input {
+            changes: vec![line.clone()],
+            ..input()
+        })
+        .unwrap();
+        assert!(with.to_string().contains(&format!("\"changes\":[{line}]")));
     }
 
     fn model_fact(

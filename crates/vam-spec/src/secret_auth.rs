@@ -230,6 +230,17 @@ impl SecretAuth {
         }
     }
 
+    /// The header line for an agent to write, without what a person typed: no user name, and no
+    /// text before the key of a `header` type. [`Self::accepts`] takes the stand-in alone too.
+    pub fn plain_line(&self, stand_in: &str) -> String {
+        let word = match self {
+            Self::Bearer => "Bearer ",
+            Self::Basic { .. } => "Basic ",
+            Self::Header { .. } => "",
+        };
+        format!("{}: {word}{stand_in}", self.header_name())
+    }
+
     /// The header line an agent writes, for a refusal or an example.
     pub fn example(&self, stand_in: &str) -> String {
         let before = match self {
@@ -447,6 +458,30 @@ mod tests {
             (&plain, "Bearer vamsec_bank", false),
         ] {
             assert_eq!(auth.accepts(sent, s), ok, "{auth:?} {sent}");
+        }
+    }
+
+    /// CH-R123.
+    #[test]
+    fn the_plain_line_has_nothing_a_person_typed() {
+        for (auth, line) in [
+            (
+                json!({ "type": "bearer" }),
+                "Authorization: Bearer vamsec_k",
+            ),
+            (
+                json!({ "type": "basic", "username": "ada" }),
+                "Authorization: Basic vamsec_k",
+            ),
+            (
+                json!({ "type": "header", "headerName": "X-Token", "prefix": "Token " }),
+                "X-Token: vamsec_k",
+            ),
+        ] {
+            let auth = read(auth);
+            assert_eq!(auth.plain_line("vamsec_k"), line);
+            let sent = line.split_once(": ").unwrap().1;
+            assert!(auth.accepts(sent, "vamsec_k"), "{line}");
         }
     }
 }

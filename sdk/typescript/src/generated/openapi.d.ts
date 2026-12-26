@@ -6751,6 +6751,18 @@ export interface paths {
                         "application/json": components["schemas"]["PutHostSecretResponse"];
                     };
                 };
+                /** @description Invalid request. A message about the key type begins with the field's path, such as
+                 *     `auth.headerName:`, and one about a value that the key type can't send begins with
+                 *     `value:`. Neither repeats what was sent, and nothing is saved.
+                 *      */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ApiError"];
+                    };
+                };
                 /** @description Caller lacks `users:admin`, or is not operator/org_admin. */
                 403: {
                     headers: {
@@ -11314,7 +11326,7 @@ export interface paths {
             };
             requestBody?: never;
             responses: {
-                /** @description `{secrets: [{name, kind, fingerprint, allowedDestinations, createdAt, updatedAt, lastUsedAt}]}`. */
+                /** @description `{secrets: [{name, kind, fingerprint, allowedDestinations, createdAt, updatedAt, lastUsedAt, auth}]}`. `auth` is the key type (SecretAuth) or null. */
                 200: {
                     headers: {
                         [name: string]: unknown;
@@ -11376,11 +11388,13 @@ export interface paths {
         };
         /**
          * Store a value in a shared App's own vault
-         * @description Stores `{value, kind?, allowedDestinations?}` under `name` in the App's own vault
+         * @description Stores `{value, kind?, allowedDestinations?, auth?}` under `name` in the App's own vault
          *     partition (owner or `users:admin`). Runs of the App read their secrets and connected
          *     accounts from this partition and never from the owner's, so an owner's own secrets are
          *     invisible to them; org rows stay visible as for every run. The value is write-only. A
-         *     personal App is 400 (it uses its owner's secrets), a deactivated App 409.
+         *     personal App is 400 (it uses its owner's secrets), a deactivated App 409. Without `kind`,
+         *     a secret that has a key type keeps its kind, and any other becomes `inference`. Without
+         *     `auth`, a saved key type is kept.
          *
          */
         put: {
@@ -11400,18 +11414,19 @@ export interface paths {
                         /** @enum {string} */
                         kind?: "inference" | "egress";
                         allowedDestinations?: string[];
+                        auth?: components["schemas"]["SecretAuth"];
                     };
                 };
             };
             responses: {
-                /** @description The secret's metadata (never the value). */
+                /** @description The secret's metadata with its `auth` (never the value). */
                 200: {
                     headers: {
                         [name: string]: unknown;
                     };
                     content?: never;
                 };
-                /** @description No value */
+                /** @description No value, a bad name or kind, a wrong key type setting (the message begins with the field's path, such as `auth.headerName:`), a value the key type can't send (`value:`), or a personal App. */
                 400: {
                     headers: {
                         [name: string]: unknown;
@@ -13197,7 +13212,9 @@ export interface paths {
                     content?: never;
                 };
                 /** @description Already decided, a finished run, or `remember` on a card that does not offer it or is past
-                 *     its deadline.
+                 *     its deadline. Also for a secret or an account that a person's own assistant asked for, while it
+                 *     isn't there yet, and when that agent isn't the person's assistant any more: the message says
+                 *     what to do, nothing is recorded, and the card stays open.
                  *      */
                 409: {
                     headers: {
@@ -13291,6 +13308,18 @@ export interface paths {
                         "application/json": components["schemas"]["PutHostSecretResponse"];
                     };
                 };
+                /** @description Invalid request. A message about the key type begins with the field's path, such as
+                 *     `auth.headerName:`, and one about a value that the key type can't send begins with
+                 *     `value:`. Neither repeats what was sent, and nothing is saved.
+                 *      */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ApiError"];
+                    };
+                };
             };
         };
         post?: never;
@@ -13379,6 +13408,72 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/change-requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List change requests
+         * @description The changes that agents proposed and that fix cards asked for, newest first. By default the ones
+         *     that the caller may decide: an org admin sees those for the admins and every agent's, and an
+         *     agent's owner or admin sees that agent's. `scope=mine` lists the caller's own.
+         *
+         */
+        get: {
+            parameters: {
+                query?: {
+                    state?: "pending" | "approved" | "refused" | "failed" | "all";
+                    scope?: "administered" | "mine";
+                    pageSize?: number;
+                    pageToken?: string;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description One page of rows. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            requests?: components["schemas"]["ChangeRequest"][];
+                            pagination?: {
+                                nextPageToken?: string;
+                            };
+                        };
+                    };
+                };
+                /** @description An unknown `state` or `scope`, or a bad `pageSize` or `pageToken`. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The key lacks `catalog:read`. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/change-requests/{id}/decide": {
         parameters: {
             query?: never;
@@ -13462,7 +13557,11 @@ export interface paths {
                         "application/json": components["schemas"]["ApiError"];
                     };
                 };
-                /** @description Already answered, or nobody can be asked right now (an installed agent, a deleted agent, an owner who is the requester or deactivated). */
+                /** @description Already answered, or nobody can be asked right now (an installed agent, a deleted agent, an
+                 *     owner who is the requester or deactivated). Also for a company secret that a person's own
+                 *     assistant asked for, while it isn't saved for everyone, with a key type and with exactly the
+                 *     row's website: the message says what to save, and the row stays open.
+                 *      */
                 409: {
                     headers: {
                         [name: string]: unknown;
@@ -16687,6 +16786,42 @@ export interface components {
             scope?: number;
             /** @description Empty for org-scope. User-scope is the owning users.user_id. */
             ownerUserId?: string;
+            /** @description The key type. Absent or null: the secret's name decides where it goes. */
+            auth?: components["schemas"]["SecretAuth"];
+        };
+        /** @description The key type of a secret of kind EGRESS: the one header its value goes in, and how. No
+         *     setting is secret. An agent writes the secret's stand-in (`vamsec_` and the secret's name,
+         *     with `/` and `-` as `_`) in that header, and VAM sends the value from there, over https and
+         *     only to the secret's websites.
+         *
+         *     | `type` | Header sent |
+         *     |---|---|
+         *     | `bearer` | `Authorization: Bearer <value>` |
+         *     | `header` | `<headerName>: <prefix><value>` |
+         *     | `basic` | `Authorization: Basic <base64 of username:value>` |
+         *
+         *     A setting that the type doesn't use is refused in a request, and absent or empty in an
+         *     answer. `client_credentials`, `google_service_account` and `aws` are refused: this version
+         *     doesn't have them yet.
+         *      */
+        SecretAuth: {
+            /** @enum {string} */
+            type: "bearer" | "header" | "basic";
+            /**
+             * @description Only for `header`, required. A valid HTTP header name, and not one that steers the request or holds other credentials (such as `Host` or `Cookie`). `Authorization` is allowed.
+             * @example X-Api-Token
+             */
+            headerName?: string;
+            /**
+             * @description Only for `header`, optional. Printable ASCII before the value, kept exactly, also a space at the end.
+             * @example Token
+             */
+            prefix?: string;
+            /**
+             * @description Only for `basic`, required. Not hidden. No `:` and no control characters.
+             * @example ada@example.com
+             */
+            username?: string;
         };
         PutHostSecretRequest: {
             /** @example openai_api_key */
@@ -16705,6 +16840,8 @@ export interface components {
              * @example 1
              */
             scope?: number;
+            /** @description Only for kind EGRESS. Left out: a secret that has a key type keeps it, unless `kind` is another kind, which removes it. */
+            auth?: components["schemas"]["SecretAuth"];
         };
         PutHostSecretResponse: {
             secret?: components["schemas"]["HostSecretMetadata"];
@@ -17308,21 +17445,49 @@ export interface components {
              *      */
             denials?: components["schemas"]["Denial"][];
         };
+        /** @description One change that waits for a person or was decided. */
+        ChangeRequest: {
+            /** @description The row id; for a denial answer this is the `decisionRef`. */
+            id?: string;
+            /** @enum {string} */
+            source?: "proposal" | "denial";
+            /** @enum {string} */
+            state?: "pending" | "approved" | "refused" | "failed";
+            agentUrn?: string;
+            /** @description Such as `SET_SECRET` or `CONNECT_CONNECTOR`. */
+            change?: string;
+            target?: string;
+            /** @description The one website of a secret that a person's own assistant asked for. Empty in every other row. */
+            website?: string;
+            /**
+             * @description Who can use that secret. Empty in every other row.
+             * @enum {string}
+             */
+            forWhom?: "" | "me" | "everyone";
+            /** @description The URN of the person's own assistant that asked for a secret or an account. Empty in every other row. */
+            proposedBy?: string;
+            /** @description The agent's own words. */
+            agentReason?: string;
+            requester?: string;
+            routedTo?: string;
+            decidedBy?: string;
+            decisionReason?: string;
+            /** Format: date-time */
+            createdAt?: string;
+            /** Format: date-time */
+            decidedAt?: string | null;
+            /** @description The host's words on the change. For a secret that an assistant asked for, `effect` also names the proposed key type and its header, never the user name.
+             *      */
+            card?: {
+                title?: string;
+                effect?: string;
+                risk?: string;
+            };
+        };
         /** @description The change-request row a decide left, plus, for a fix card click, what the card shows next. Only host text: nothing the agent wrote.
          *      */
         DenialFixAnswer: {
-            /** @description The row, as `GET /v1/change-requests` lists it. */
-            request?: {
-                /** @description The row id; for a denial answer this is the `decisionRef`. */
-                id?: string;
-                /** @enum {string} */
-                source?: "proposal" | "denial";
-                /** @enum {string} */
-                state?: "pending" | "approved" | "refused" | "failed";
-                change?: string;
-                target?: string;
-                routedTo?: string;
-            };
+            request?: components["schemas"]["ChangeRequest"];
             /** @description A host sentence for the card, such as `Sent to an org admin. Nothing has changed yet.` */
             note?: string;
             /** @description True when an ask for the same fix is already waiting; nobody was told again. */

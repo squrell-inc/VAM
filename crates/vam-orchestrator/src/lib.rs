@@ -35,6 +35,7 @@ pub mod catalog_suggest;
 pub mod catalog_tier;
 pub mod change_proposal;
 mod choice_use;
+pub mod chores;
 pub mod cleanup;
 pub mod connection_egress;
 pub mod connector_client;

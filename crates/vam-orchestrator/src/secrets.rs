@@ -1181,6 +1181,74 @@ impl SecretsVault {
     }
 }
 
+/// Reads the network secrets of `owner` again for every request, so that one saved during the
+/// session works from the next request (CH-R140). A secret that is gone by then keeps its stand-in
+/// in the list, so a request that holds it is refused and the text isn't sent out (CH-R141).
+pub(crate) fn live_egress_bindings(
+    vault: Arc<SecretsVault>,
+    owner: String,
+    at_start: Vec<SecretBinding>,
+) -> vam_network::LiveBindings {
+    let last = std::sync::Mutex::new(at_start);
+    Arc::new(move || {
+        let mut last = last.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut now = match vault.session_egress_bindings_for_caller(&owner) {
+            Ok(now) => now,
+            Err(e) => {
+                tracing::warn!("the egress secrets could not be read, so the last ones stay: {e}");
+                return last.clone();
+            }
+        };
+        let given = vault
+            .store
+            .applied_secret_chores(&owner)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|name| gone_binding(&name, &stand_in(&name), Vec::new()));
+        let before = last.iter().map(|b| {
+            gone_binding(
+                &b.binding_id,
+                &b.placeholder,
+                b.allowed_destinations.clone(),
+            )
+        });
+        for gone in before.chain(given) {
+            let known = now
+                .iter()
+                .any(|b| b.binding_id == gone.binding_id || b.placeholder == gone.placeholder);
+            if !known {
+                now.push(gone);
+            }
+        }
+        last.clone_from(&now);
+        now
+    })
+}
+
+/// The binding of a secret that no longer exists. Its place is the URL, so its stand-in is refused
+/// there, in a header and in the body alike.
+fn gone_binding(name: &str, stand_in: &str, allowed_destinations: Vec<String>) -> SecretBinding {
+    SecretBinding {
+        binding_id: name.to_string(),
+        placeholder: stand_in.to_string(),
+        secret_ref: name.to_string(),
+        allowed_destinations,
+        inject_at: Some(InjectionSite {
+            r#type: InjectionSiteType::InjectionSiteQueryParam as i32,
+            key: String::new(),
+        }),
+    }
+}
+
+/// The text an agent writes in place of the secret `binding_id`.
+pub(crate) fn stand_in(binding_id: &str) -> String {
+    WELL_KNOWN_EGRESS
+        .iter()
+        .find(|known| known.binding_id == binding_id)
+        .map(|known| known.placeholder.to_string())
+        .unwrap_or_else(|| convention_placeholder(binding_id))
+}
+
 /// Guest placeholder derived from vault id: `hrms/api-key` → `vamsec_hrms_api_key`.
 fn convention_placeholder(binding_id: &str) -> String {
     format!("vamsec_{}", binding_id.replace(['/', '-'], "_"))

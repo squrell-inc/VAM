@@ -3,7 +3,7 @@
 ```yaml
 status: active
 slug: chores
-current_phase: KT1
+current_phase: CH1
 design: design/chores.md
 spec: spec/features/chores/
 ```
@@ -39,7 +39,7 @@ As in the design and each spec.
 | Phase | What | Depends on | Status |
 |---|---|---|---|
 | KT1 | Bearer, Header, and User name and password | | verified 2026-12-26 |
-| CH1 | An assistant proposes a secret or an account | KT1 | spec approved |
+| CH1 | An assistant proposes a secret or an account | KT1 | in review |
 | KT2 | Short-lived tokens | KT1 | spec approved |
 | KT3 | AWS signing | KT1 | spec approved |
 | CH2 | The card in Squrell App | CH1 | spec approved |
@@ -81,6 +81,39 @@ CI: none on lanes; each wave runs its tests in the thread.
 Verified 2026-12-26: the unit tests of `vam-spec`, `vam-security`, `vam-network`, `vam-cli`, `vam-e2e` and
 `vam-orchestrator`, 31 process scenarios, and in Squrell-App vitest and `e2e/secret-key-types.spec.ts` pass. The review
 marks every requirement met. Not run: the microVM lane, a real node with a real service, the desktop app.
+
+### Phase CH1: Secrets and accounts in VAM
+
+**Plan:** inside the approved spec `2-secrets-and-accounts.md`; the coordinator approves wave plans under Roshan's
+instruction of 2026-12-26
+**Exit:** CH-R100 to CH-R151 `met`, the six scenarios active and green.
+
+**Scenario delta** (all new, process lane)
+
+| Scenario | Why |
+|---|---|
+| `a-secret-added-from-the-chat-works-in-that-chat` | CH-R110, R123, R140, R150 |
+| `a-secret-card-waits-for-the-right-secret` | CH-R120, R123 |
+| `only-the-chosen-assistant-with-the-rule-offers-chores` | CH-R100, R121 |
+| `a-chore-that-is-not-allowed-gets-its-reason` | CH-R103 to R106 |
+| `a-company-secret-goes-to-an-admin-who-saves-it-first` | CH-R122, R130 to R132 |
+| `an-assistant-gets-any-account-connected-in-the-same-chat` | CH-R107, R120, R142 |
+
+**Items**
+
+- [x] `CH-1.1` the network secrets of an open session are read live, one list for each request (CH-R140, R141)
+- [x] `CH-1.2` the card's optional fields, the tool's inputs, and who gets them (CH-R100, R112)
+- [x] `CH-1.3` `chores.rs`: who may ask, the checks and the card (CH-R101 to R111)
+- [x] `CH-1.4` confirming, the admin's request and a fresh machine (CH-R120 to R132, R142)
+- [x] `CH-1.5` the CLI, the receipt, `openapi.yaml` and the page on proposals (CH-R124, R150, R151)
+
+**Waves**
+
+| Wave | Items | Repo | Status | PR |
+|---|---|---|---|---|
+| 1 | CH-1.1 to CH-1.5 and the scenarios | VAM | [ ] | |
+
+CI: none on lanes; the thread runs the tests.
 
 ## Follow-ups
 

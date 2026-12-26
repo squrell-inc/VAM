@@ -1,0 +1,48 @@
+id: only-the-chosen-assistant-with-the-rule-offers-chores
+title: Only the chosen assistant whose rules name the tool can ask for a secret or an account
+description: >
+  An agent with the rule that the member hasn't chosen doesn't have the tool. A chosen agent without the rule doesn't have it either. The chosen assistant with the rule has it, and its request parks on a card. While the card waits the member picks another assistant and saves the secret, and confirming is answered 409 and changes nothing. After the member picks the assistant again, confirming works.
+tags: [chat, approval, members, permissions]
+needs: process
+given:
+  - { piece: org-member, as: member }
+  - new-key-value
+  - assistant-that-does-chores
+  - agent-with-key-sender
+when:
+  - chat: { text: "e2e-step:look Which tools do you have", agent: assistant-that-does-chores, as: member }
+  - expect: { run: succeeded }
+  - identity-request: { as: member, credential: key, method: put, path: /v1/me/primary-agent, status: 200, body: { agentUrn: "{{urn:agent-with-key-sender}}" } }
+  - chat: { text: "e2e-step:look Which tools do you have", agent: agent-with-key-sender, as: member }
+  - expect: { run: succeeded }
+  - identity-request: { as: member, credential: key, method: put, path: /v1/me/primary-agent, status: 200, body: { agentUrn: "{{urn:assistant-that-does-chores}}" } }
+  - chat: { text: "e2e-step:ask Set up my bank", agent: assistant-that-does-chores, as: member }
+  - expect: { approval: pending, tool: propose_change }
+  - identity-request: { as: member, credential: key, path: /v1/approvals, status: 200, remember: { field: approvals.0.claims.requestId.urn, as: card } }
+  - identity-request: { as: member, credential: key, method: put, path: /v1/secrets, status: 200, body: { bindingId: keybank/token, value: "{{value:new-key-value}}", kind: KIND_EGRESS, scope: SCOPE_USER, allowedDestinations: [api.keybank.example], auth: { type: bearer } } }
+  - identity-request: { as: member, credential: key, method: put, path: /v1/me/primary-agent, status: 200, body: { agentUrn: "{{urn:agent-with-key-sender}}" } }
+  - identity-request: { as: member, credential: key, method: post, path: "/v1/approvals/{{card}}/decide", status: 409, contains: "your assistant", body: { requestId: { urn: "{{card}}" }, decision: HITL_DECISION_SUBMITTED, response: { decision: approve } } }
+  - expect: { approval: pending, tool: propose_change }
+  - identity-request: { as: member, credential: key, method: put, path: /v1/me/primary-agent, status: 200, body: { agentUrn: "{{urn:assistant-that-does-chores}}" } }
+  - identity-request: { as: member, credential: key, method: post, path: "/v1/approvals/{{card}}/decide", status: 200, body: { requestId: { urn: "{{card}}" }, decision: HITL_DECISION_SUBMITTED, response: { decision: approve } } }
+then:
+  - expect: { run: succeeded }
+  - expect: { of: 0, thread: { role: assistant, contains: The tool is missing } }
+  - expect: { of: 1, thread: { role: assistant, contains: The tool is missing } }
+  - expect: { of: 2, thread: { role: assistant, contains: The tool was there } }
+guards:
+  - vam:crates/vam-orchestrator/src/chores.rs
+  - vam:crates/vam-orchestrator/src/change_proposal.rs
+  - vam:crates/vam-orchestrator/src/api/run_start.rs
+  - vam:crates/vam-orchestrator/src/primary_agent.rs
+  - vam:crates/vam-runtime/src/outbox.rs
+mock:
+  - when: { step: look, stepStart: true, offersTool: propose_change }
+    reply: { text: The tool is here. }
+  - when: { step: look, stepStart: true }
+    reply: { text: The tool is missing. }
+  - when: { step: ask, toolName: propose_change }
+    reply: { text: The tool was there. }
+  - when: { step: ask, stepStart: true, offersTool: propose_change }
+    reply: { toolCall: { name: propose_change, args: { change: SET_SECRET, target: keybank/token, reason: "To read your balance", website: api.keybank.example } } }
+status: active

@@ -33,6 +33,15 @@ pub const MAX_PROPOSALS_PER_RUN: usize = 3;
 pub const PROPOSAL_COOLDOWN_SECS: i64 = 24 * 60 * 60;
 /// The harness switch (`human.proposeChange`) that offers the tool; off by default.
 pub const PROPOSE_CHANGE_SWITCH: &str = "human.proposeChange";
+/// Run input that VAM writes (`"true"`) when the run's agent is the person's own assistant and its
+/// published rules name `propose_change`: it may ask for a secret or an account.
+pub const CHORES_INPUT: &str = "propose_chores";
+/// The changes that such a run may propose with the switch off.
+pub const CHORE_RULE_CHANGES: &[&str] = &["SET_SECRET", "CONNECT_CONNECTOR", "ALLOW_HOST"];
+/// The inputs of `propose_change` that only describe a secret.
+pub const SECRET_INPUTS: &[&str] = &["website", "forWhom", "auth"];
+/// The refusal of [`SECRET_INPUTS`] in any other run.
+pub const ONLY_OWN_ASSISTANT: &str = "Only the person's own assistant can ask for this.";
 
 /// The outbox tools. `ask_user` never posts: the host turns it into a question
 /// approval and the run waits for input.
