@@ -23,6 +23,7 @@ when:
 then:
   - expect: { run: succeeded }
   - expect: { thread: { role: tool, contains: "\"version\":2" } }
+  - expect: { thread-records: { kind: message, role: tool, fields: { message.parts.0.content.0.text: { contains: "\"version\":2" } } } }
   - expect: { thread-records: { kind: message, role: tool, absent: true, fields: { message.parts.0.content.0.text: { contains: "do not fit" } } } }
   - identity-request: { as: org-admin, credential: key, path: "/v1/pins", status: 200, fields: { pins.0.refresh.state: idle, pins.0.page.currentVersion: 2, pins.0.cols: 1 } }
   - identity-request: { as: org-admin, credential: key, method: delete, path: "/v1/pins/{{pin}}", status: 204 }

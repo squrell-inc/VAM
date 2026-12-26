@@ -19,7 +19,7 @@ when:
   - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, fields: { pages.0: { absent: true } } }
   - chat: { text: "e2e-step:publish-doc Publish a document with a size", thread: continue }
   - expect: { run: succeeded }
-  - expect: { thread: { role: tool, contains: "page_publish: size is only for kind card or app" } }
+  - expect: { thread: { role: tool, contains: "page_publish: size is only for kind card or app, and takes 1x1, 2x1, 2x2, 4x2, 4x3, s, m or l" } }
   - chat: { text: "e2e-step:publish-app Publish the app", thread: continue }
   - expect: { run: succeeded }
 then:

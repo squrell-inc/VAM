@@ -195,6 +195,9 @@ fn string_arg(args: &prost_types::Struct, name: &str) -> Result<Option<String>, 
     }
 }
 
+/// What `size` takes, for its errors (AH-R305).
+const SIZES: &str = "1x1, 2x1, 2x2, 4x2, 4x3, s, m or l";
+
 /// Whether a page of this kind has a size on the dashboard (AH-R305).
 fn has_size(kind: &str) -> bool {
     matches!(kind, "card" | "app")
@@ -209,11 +212,10 @@ pub fn parse_args(args: &prost_types::Struct) -> Result<Args, PublishError> {
     if n == 0 || title.chars().count() > MAX_TITLE_CHARS {
         return Err(field("page_publish: title must be 1 to 120 characters"));
     }
-    let size = match string_arg(args, "size")? {
+    let bad_size = || field(format!("page_publish: size must be {SIZES}"));
+    let size = match string_arg(args, "size").map_err(|_| bad_size())? {
         None => None,
-        Some(text) => Some(WidgetSize::from_agent(&text).ok_or_else(|| {
-            field("page_publish: size must be 1x1, 2x1, 2x2, 4x2, 4x3, s, m or l")
-        })?),
+        Some(text) => Some(WidgetSize::from_agent(&text).ok_or_else(bad_size)?),
     };
     let refresh = string_arg(args, "refresh")?;
     if let Some(refresh) = &refresh {
@@ -236,7 +238,9 @@ pub fn parse_args(args: &prost_types::Struct) -> Result<Args, PublishError> {
         )));
     }
     if size.is_some() && !has_size(&kind) {
-        return Err(field("page_publish: size is only for kind card or app"));
+        return Err(field(format!(
+            "page_publish: size is only for kind card or app, and takes {SIZES}"
+        )));
     }
     let raw = string_arg(args, "path")?.ok_or_else(|| field("page_publish: path is required"))?;
     let path = normalize_entry_path(&raw)?;
