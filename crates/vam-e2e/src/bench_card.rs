@@ -269,15 +269,6 @@ fn pct(v: &Value) -> String {
         .unwrap_or_else(|| "n/a".into())
 }
 
-/// A pass rate a log may not have (one from before BB4): `-`, never a guess.
-fn pct_or_dash(v: &Value) -> String {
-    if v.is_null() {
-        "-".into()
-    } else {
-        pct(v)
-    }
-}
-
 /// How a `token-pass` job's spend reads: worked out at list price, paid by the pass (BB-R71).
 const TOKEN_PASS_SPEND: &str = "list price, covered by Token Pass";
 
@@ -404,10 +395,13 @@ fn render_md(name: &str, logs: &[JobLog], mock: bool) -> String {
 
     let _ = writeln!(s, "\n## Headline\n");
     let _ = writeln!(s, "Pass rate is over agent cases; bench and infra faults are counted apart, never against the model.\n");
-    let _ = writeln!(s, "Single-turn cases are scored on the first step, as BFCL does. The all-calls rate also counts every later call.\n");
+    let _ = writeln!(
+        s,
+        "Single-turn cases are scored on the first step, as BFCL does.\n"
+    );
     let old: Vec<String> = logs
         .iter()
-        .filter(|j| !j.cases.iter().any(|c| c["passAllCalls"].is_boolean()))
+        .filter(|j| !j.cases.iter().any(|c| c.get("firstStepCalls").is_some()))
         .map(model_of)
         .collect();
     if !old.is_empty() {
@@ -419,17 +413,16 @@ fn render_md(name: &str, logs: &[JobLog], mock: bool) -> String {
     }
     let _ = writeln!(
         s,
-        "| Model | Pass rate | Pass rate, all calls | Passes / agent cases | Bench faults | Infra faults | USD total | USD per case | Tokens in / cached / out per case |"
+        "| Model | Pass rate | Passes / agent cases | Bench faults | Infra faults | USD total | USD per case | Tokens in / cached / out per case |"
     );
-    let _ = writeln!(s, "|---|---|---|---|---|---|---|---|---|");
+    let _ = writeln!(s, "|---|---|---|---|---|---|---|---|");
     for j in logs {
         let t = total_row(j);
         let _ = writeln!(
             s,
-            "| {} | {} | {} | {}/{} | {} | {} | {} | {} | {} / {} / {} |",
+            "| {} | {} | {}/{} | {} | {} | {} | {} | {} / {} / {} |",
             model_of(j),
             pct(&t["passRate"]),
-            pct_or_dash(&t["passRateAllCalls"]),
             num(&t["passes"]),
             num(&t["agentCases"]),
             num(&t["benchFaults"]),
@@ -463,9 +456,9 @@ fn render_md(name: &str, logs: &[JobLog], mock: bool) -> String {
         let _ = writeln!(s, "Only the {} cases every model ran.\n", shared.len());
         let _ = writeln!(
             s,
-            "| Model | Pass rate | Pass rate, all calls | Passes / agent cases | Bench faults | Infra faults |"
+            "| Model | Pass rate | Passes / agent cases | Bench faults | Infra faults |"
         );
-        let _ = writeln!(s, "|---|---|---|---|---|---|");
+        let _ = writeln!(s, "|---|---|---|---|---|");
         for j in logs {
             let mine: Vec<Value> = j
                 .cases
@@ -482,10 +475,9 @@ fn render_md(name: &str, logs: &[JobLog], mock: bool) -> String {
                 );
             let _ = writeln!(
                 s,
-                "| {} | {} | {} | {}/{} | {} | {} |",
+                "| {} | {} | {}/{} | {} | {} |",
                 model_of(j),
                 pct(&r["passRate"]),
-                pct_or_dash(&r["passRateAllCalls"]),
                 num(&r["passes"]),
                 num(&r["agentCases"]),
                 num(&r["benchFaults"]),
@@ -627,7 +619,7 @@ mod tests {
 
     fn case(id: &str, cat: &str, model: &str, class: &str, pass: bool, err: Option<&str>) -> Value {
         json!({"slice":"bfcl","case":id,"category":cat,"model":model,"pass":pass,
-            "passAllCalls":pass,"firstStepCalls":1,"questionsAsked":0,"failureClass":class,"bfclError":err,"firstCallRight":pass,"wrongTool":!pass,
+            "firstStepCalls":1,"questionsAsked":0,"failureClass":class,"bfclError":err,"firstCallRight":pass,"wrongTool":!pass,
             "noCall":false,"extraCalls":0,"irrelevantCall":false,"detours":[],"replyHead":"",
             "timedOut":false,"ended":"done","tokensIn":100,"tokensCached":0,"tokensOut":10,
             "usd":0.001,"runIds":["r1"]})
@@ -1017,11 +1009,11 @@ mod tests {
         assert!(md.contains("Only the 2 cases every model ran."));
         // Lite on the shared two: one pass, one fail (multiple_3 is not shared).
         assert!(
-            md.contains("| anthropic/claude-haiku-5.5 | 50.0% | 50.0% | 1/2 | 0 | 0 |"),
+            md.contains("| anthropic/claude-haiku-5.5 | 50.0% | 1/2 | 0 | 0 |"),
             "{md}"
         );
         assert!(
-            md.contains("| anthropic/claude-opus-5.5 | 100.0% | 100.0% | 2/2 | 0 | 0 |"),
+            md.contains("| anthropic/claude-opus-5.5 | 100.0% | 2/2 | 0 | 0 |"),
             "{md}"
         );
     }
@@ -1031,23 +1023,16 @@ mod tests {
         let md = make_card("2026-12-19-x", &two_logs(), false).unwrap().md;
         // Lite: 2 agent cases, 1 pass, 1 infra fault, 3 cases at 0.001 USD.
         assert!(
-            md.contains("| anthropic/claude-haiku-5.5 | 50.0% | 50.0% | 1/2 | 0 | 1 | 0.0030 | 0.0010 | 100 / 0 / 10 |"),
+            md.contains("| anthropic/claude-haiku-5.5 | 50.0% | 1/2 | 0 | 1 | 0.0030 | 0.0010 | 100 / 0 / 10 |"),
             "{md}"
         );
     }
 
     #[test]
-    fn both_pass_rates() {
-        let mut l = two_logs();
-        // Beast's second case repeated a call: right on the first step only.
-        l[1].cases[1]["passAllCalls"] = json!(false);
-        l[1].results["rows"] = json!(crate::bench_slice::rows(&l[1].cases));
-        let md = make_card("2026-12-19-x", &l, false).unwrap().md;
+    fn first_step_is_said() {
+        let md = make_card("2026-12-19-x", &two_logs(), false).unwrap().md;
         assert!(md.contains("Single-turn cases are scored on the first step, as BFCL does"));
-        assert!(!md.contains("No first-step score"));
-        let headline = "| anthropic/claude-opus-5.5 | 100.0% | 50.0% | 2/2 | 0 | 0 | 0.0020 |";
-        let shared = "| anthropic/claude-opus-5.5 | 100.0% | 50.0% | 2/2 | 0 | 0 |\n";
-        assert!(md.contains(headline) && md.contains(shared), "{md}");
+        assert!(!md.contains("No first-step score") && !md.contains("all calls"));
     }
 
     #[test]
@@ -1069,7 +1054,7 @@ mod tests {
         m.as_object_mut().unwrap().remove("key");
         let mut c = lite_cases();
         for l in &mut c {
-            for k in ["passAllCalls", "firstStepCalls", "questionsAsked"] {
+            for k in ["firstStepCalls", "questionsAsked"] {
                 l.as_object_mut().unwrap().remove(k);
             }
         }
@@ -1080,7 +1065,7 @@ mod tests {
             "{md}"
         );
         assert!(
-            md.contains("| anthropic/claude-haiku-5.5 | 50.0% | - | 1/2 |"),
+            md.contains("| anthropic/claude-haiku-5.5 | 50.0% | 1/2 |"),
             "{md}"
         );
         assert!(md.contains("No first-step score in the log of anthropic/claude-haiku-5.5"));

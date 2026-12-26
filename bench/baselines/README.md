@@ -17,15 +17,11 @@ are never merged into `bench/results/`.
 Names: cards `YYYY-MM-DD-rc<n>-<round>` (for example `2026-12-19-rc9-check1`); the round's
 findings note `bench/findings/YYYY-MM-DD-<round>.md`, from `bench/findings/TEMPLATE.md`.
 
-## Two pass rates (from BB4 on)
+## The pass rate (from BB4 on)
 
-- **Pass rate**: single-turn cases are scored on the model's first step, as BFCL does. A later repeat
-  of the call does not count against it.
-- **Pass rate, all calls**: every recorded call of the case counts. This was the only rate before BB4,
-  so compare the pass rate of an older card (2026-12-19) with this one, not with the first. `-` means
-  the log has no such score.
-
-Multi-turn, relevance and irrelevance cases have one rule, so both rates agree there.
+Single-turn cases are scored on the model's first step, as BFCL does, and end there. Before BB4 every
+recorded call of the case counted, so an older card's rate (2026-12-19) is lower for the same model:
+don't compare the two directly.
 
 ## Making one (BFCL slice, Check 1 as the example)
 

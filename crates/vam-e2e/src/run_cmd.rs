@@ -189,6 +189,7 @@ pub struct SliceFlags {
     pub bench: bool,
     pub slice: Option<String>,
     pub cases: Option<String>,
+    pub resume: Option<PathBuf>,
     pub firecracker: bool,
     pub mock: bool,
     pub real: bool,
@@ -209,6 +210,8 @@ pub struct SliceOpts {
     pub slice: String,
     /// `None` = all; `Some(n)` = the first n slice cases.
     pub cases: Option<usize>,
+    /// Case lines of a stopped run whose finished cases are kept.
+    pub resume: Option<PathBuf>,
     pub mock: bool,
     /// The one model (`mock-model` with `--mock`).
     pub model: String,
@@ -220,7 +223,12 @@ pub const SLICES: &[&str] = &["bfcl"];
 /// Checks a `--slice` run's flags; `Err` is the one-line reason (exit 2, nothing built or started).
 pub fn slice_flags(f: &SliceFlags) -> Result<SliceOpts, String> {
     let Some(slice) = f.slice.clone() else {
-        return Err("--cases needs --slice".into());
+        let flag = if f.cases.is_some() {
+            "--cases"
+        } else {
+            "--resume"
+        };
+        return Err(format!("{flag} needs --slice"));
     };
     if !SLICES.contains(&slice.as_str()) {
         return Err(format!(
@@ -274,6 +282,7 @@ pub fn slice_flags(f: &SliceFlags) -> Result<SliceOpts, String> {
     Ok(SliceOpts {
         slice,
         cases,
+        resume: f.resume.clone(),
         mock: f.mock,
         model,
     })

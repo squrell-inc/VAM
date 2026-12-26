@@ -85,6 +85,8 @@ SINGLE_TURN_REPLY = {
     "ok": True,
     "note": "Call recorded. This test tool returns no data, and calling it again returns the same answer.",
 }
+# How long the answer to a single-turn call waits for the runner to stop the run (BB-R73).
+HOLD_SECONDS = 20
 # The question a mock multi_turn_miss_param case asks in its first turn (BB-R70).
 MOCK_QUESTION = {"jig": "vam.question", "data": {"question": "Which value should I use?"}}
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -266,11 +268,6 @@ def is_multi_turn(cat):
     return cat.startswith("multi_turn")
 
 
-def is_ast(cat):
-    """A single-turn category BFCL grades with its AST checker: scored on the first step (BB-R60)."""
-    return not is_multi_turn(cat) and cat not in IRRELEVANCE and cat not in RELEVANCE
-
-
 # ---- One case at a time -------------------------------------------------------------------
 
 class HttpError(Exception):
@@ -295,6 +292,7 @@ class Bridge:
                     raise HttpError(404, {"error": f"unknown case {case_id}"})
                 base, added = self.data.functions(case_id)
                 self._drop_globals("vam_bench_live_")
+                self._release()
                 self.loads += 1
                 self.case = {
                     "id": case_id,
@@ -306,6 +304,7 @@ class Bridge:
                     "turns_seen": 1,
                     "calls": [],
                     "live_key": f"{case_id}_l{self.loads}",
+                    "over": threading.Event(),
                 }
                 self.case["docs"] = base + added.get(0, [])
                 return self._case_answer(True)
@@ -354,6 +353,29 @@ class Bridge:
                 return _rpc(rid, {})
             return _rpc_error(rid, -32601, f"method {method} is not served")
 
+    def hold(self, req):
+        """Keeps the answer to a single-turn tool call back until the case is graded, so the runner
+        can stop the run before the model is asked again (BB-R73). Never called under the lock."""
+        with self.lock:
+            c = self.case
+        if req.get("method") == "tools/call" and c and not is_multi_turn(c["category"]):
+            c["over"].wait(HOLD_SECONDS)
+
+    def let_go(self, after_ms):
+        """Lets a held answer go in `after_ms`: the runner asks for it just before it stops the run.
+        vamd kills the guest first, then waits for its open calls."""
+        with self.lock:
+            if self.case is None:
+                raise HttpError(409, {"error": "no bench case is loaded"})
+            t = threading.Timer(after_ms / 1000, self.case["over"].set)
+            t.daemon = True
+            t.start()
+        return {"ok": True}
+
+    def _release(self):
+        if self.case:
+            self.case["over"].set()
+
     def call(self, name, args):
         c = self.case
         name = bfcl_name(name)
@@ -390,24 +412,23 @@ class Bridge:
             c = self.case
             if c is None:
                 raise HttpError(409, {"error": "no bench case is loaded"})
-            ast_case = is_ast(c["category"])
-            if ast_case and not isinstance(first_step, list):
+            self._release()
+            single = not is_multi_turn(c["category"])
+            if single and not isinstance(first_step, list):
                 raise HttpError(400, {"error": f"case {c['id']} is graded on its first step: send firstStep"})
+            # A single-turn case is its first step alone: later calls count nowhere (BB-R60).
+            calls = (self._first_step_calls(c, first_step) or []) if single else c["calls"]
             try:
-                passed, err, expected = self._check(c)
-                passed_all = passed
-                if ast_case:
-                    passed, err = self._check_ast(c, self._first_step_calls(c, first_step))
-            except HttpError:
-                raise
+                passed, err, expected = self._check(c, calls)
             except Exception as ex:  # the checker threw: a bench fault, never the model's
                 raise HttpError(500, {"error": f"{type(ex).__name__}: {ex}"})
             return dict(
-                {"pass": passed, "bfclError": None if passed else err, "passAllCalls": passed_all,
-                 "firstStepCalls": len(first_step) if ast_case else None,
-                 "calls": [dict(k) for k in c["calls"]],
+                {"pass": passed, "bfclError": None if passed else err,
+                 "firstStepCalls": len(first_step) if single else None,
+                 "calls": [dict(k) for k in calls],
+                 "recordedCalls": len(c["calls"]),
                  "expected": expected},
-                **facts(c, expected),
+                **facts(c, calls, expected),
             )
 
     @staticmethod
@@ -426,7 +447,7 @@ class Bridge:
             if not isinstance(args, dict):
                 return None
             name = re.sub(r"\.", "_", doc["name"]) if doc else bfcl_name(name)
-            out.append({"name": name, "arguments": _doc_args(doc, args)})
+            out.append({"name": name, "arguments": _doc_args(doc, args), "turn": 0})
         return out
 
     def _check_ast(self, c, calls):
@@ -438,9 +459,8 @@ class Bridge:
                         c["category"], MODEL)
         return r["valid"], r.get("error_type")
 
-    def _check(self, c):
+    def _check(self, c, calls):
         cat = c["category"]
-        calls = c["calls"]
         truth = self.data.truth.get(c["id"])
         if cat in IRRELEVANCE:
             return (not calls), "irrelevance_error:decoder_success", []
@@ -491,10 +511,9 @@ def _call_name(s):
     return s.split("(", 1)[0].strip()
 
 
-def facts(c, expected):
+def facts(c, calls, expected):
     """The tool-choice facts of design section 5."""
     cat = c["category"]
-    calls = c["calls"]
     names = [k["name"] for k in calls]
     if cat in IRRELEVANCE:
         return {"firstCallRight": False, "wrongTool": False, "noCall": not calls,
@@ -610,7 +629,7 @@ def self_check(data, bridge=None):
             for name, args in calls:
                 bridge.call(listed_name(name), args)
         g = bridge.grade("", first_step_of(plan))
-        if not (g["pass"] and g["passAllCalls"]):
+        if not g["pass"]:
             failures.append((case_id, g["bfclError"]))
     with bridge.lock:
         bridge.case = None
@@ -621,8 +640,8 @@ def mock_script(data, case_id):
     """The mock script of one case, or None when it can't be scripted (BB-R28)."""
     plan = replay_plan(data, case_id)
     cat = data.category[case_id]
-    # BB-R70: a simple_python case repeats its call once after the first answer, and a
-    # multi_turn_miss_param case ends its first turn with a question to the user.
+    # BB-R70: a simple_python case would repeat its call after the first answer, but the runner
+    # stops it first; a multi_turn_miss_param case ends its first turn with a question to the user.
     ask = cat == "multi_turn_miss_param" and len(plan) > 1
     rules = []
     for turn, calls in enumerate(plan):
@@ -712,6 +731,7 @@ def make_handler(bridge, token):
                         out = [r for r in (bridge.mcp(x) for x in req) if r is not None]
                         return self._send(200, out) if out else self._send(202)
                     r = bridge.mcp(req)
+                    bridge.hold(req)
                     if r is None:
                         return self._send(202)
                     return self._send(200, r, {"Mcp-Session-Id": "bfcl-bench"})
@@ -722,6 +742,8 @@ def make_handler(bridge, token):
                 body = self._body()
                 if self.path == "/control/case":
                     return self._send(200, bridge.load_case(str(body.get("id")), int(body.get("turn", 0))))
+                if self.path == "/control/let-go":
+                    return self._send(200, bridge.let_go(int(body.get("afterMs", 0))))
                 if self.path == "/control/grade":
                     return self._send(200, bridge.grade(body.get("reply") or "", body.get("firstStep")))
                 return self._send(404, {"error": "not served"})

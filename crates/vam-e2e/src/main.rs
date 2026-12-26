@@ -130,6 +130,10 @@ enum Cmd {
         /// With --slice: `all` (default) or N, the first N slice cases.
         #[arg(long)]
         cases: Option<String>,
+        /// With --slice: the `bench-cases.jsonl` of a stopped run of the same model. Its finished
+        /// cases are kept in the new results and not run again; fault cases run again.
+        #[arg(long)]
+        resume: Option<PathBuf>,
     },
     /// Merge one run's `bench-results.json` into `bench/results/<version>.json` (by task, model,
     /// mode and profile; other rows stay as they are). Refuses a mock, recorded, synthetic or
@@ -290,12 +294,14 @@ fn main() -> ExitCode {
             live_version,
             slice,
             cases,
+            resume,
         } => {
-            if slice.is_some() || cases.is_some() {
+            if slice.is_some() || cases.is_some() || resume.is_some() {
                 let flags = vam_e2e::run_cmd::SliceFlags {
                     bench,
                     slice: slice.clone(),
                     cases: cases.clone(),
+                    resume: resume.clone(),
                     firecracker,
                     mock,
                     real,
