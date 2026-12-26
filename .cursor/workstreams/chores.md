@@ -43,7 +43,8 @@ As in the design and each spec.
 | KT2 | Short-lived tokens | KT1 | verified 2026-12-26 |
 | KT3 | AWS signing | KT1 | verified 2026-12-26 |
 | CH2 | The card in Squrell App | CH1 | spec approved |
-| KT4, CH3, CH4, CH5 | See `design/chores.md`, section 8 | | |
+| CH5 | Pin and unpin an app from the chat, with Undo. `feat/app-home` is merged in before its build | CH1, AH4 of App home | spec approved |
+| KT4, CH3, CH4 | See `design/chores.md`, section 8 | | |
 
 ### Phase KT1: Simple key types
 
