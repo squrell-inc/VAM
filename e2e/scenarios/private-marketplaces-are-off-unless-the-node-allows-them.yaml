@@ -1,0 +1,28 @@
+id: private-marketplaces-are-off-unless-the-node-allows-them
+title: Private marketplaces are off unless the node allows them
+description: >
+  On a node without the setting the list says that private marketplaces aren't allowed. A key is refused when a marketplace is added and when it is changed, and nothing is saved. A public marketplace is added, refreshed and installed from as always.
+tags: [connectors]
+needs: process
+given:
+  - { piece: org-admin, as: admin }
+  - marketplace-access
+  - marketplace-private
+when:
+  - expect: { marketplaces: { marketplace: marketplace-private, as: admin, list: { privateAllowed: false }, listed: false } }
+  - marketplace-add: { piece: marketplace-private, key: right, as: admin, refused: true, status: 409, contains: '"message":"Private marketplaces are off on this node."' }
+  - expect: { marketplaces: { marketplace: marketplace-private, as: admin, listed: false } }
+  - marketplace-add: { piece: marketplace-access, as: admin }
+  - marketplace-put: { marketplace: marketplace-access, key: right, as: admin, refused: true, status: 409, contains: '"message":"Private marketplaces are off on this node."' }
+then:
+  - marketplace-refresh: { marketplace: marketplace-access, as: admin }
+  - expect: { marketplaces: { marketplace: marketplace-access, as: admin, fields: { private: false, enabled: true }, absent: [lastError, accessKeyAddedAt] } }
+  - marketplace-install: { marketplace: marketplace-access, listing: open-notes, as: admin }
+  - expect: { secret-absent: { secret: marketplace-private, node: true } }
+guards:
+  - vam:crates/vam-orchestrator/src/api/marketplaces.rs
+  - vam:crates/vam-orchestrator/src/marketplace/mod.rs
+  - vam:crates/vam-orchestrator/src/marketplace/fetch.rs
+  - vam:crates/vam-orchestrator/src/marketplace/store.rs
+status: pending
+expectFail: { step: when.0, class: product }

@@ -408,7 +408,8 @@ are in `e2e/world/`. Copy `agent-workspaces-are-isolated.yaml`.
   continues a thread; `chat { wait: false }` returns once the run is created (to
   stop a task that is still running); `stop-session: {}` terminates the latest
   run's session and waits for the run to end; `restart-vamd: {}` restarts vamd
-  and waits for health (durable state must survive).
+  and waits for health (durable state must survive); `restart-vamd: { nodeEnv: { VAMD_…: … } }` also
+  changes node settings, laid over the scenario's `nodeEnv`, until the scenario ends.
   `thread-context: { fail: true }` makes the node fail to stage a thread's past for a run, until
   `{ fail: false }` or the end of the scenario (a marker file in the node's state, read only by a
   `process-guest` build).
@@ -1381,6 +1382,11 @@ same commit SHAs in every scenario: a node that remembers a tag's commit must no
   `marketplace-access-update/` is the tag `kept-notes-v1.1.0`: its index says `{org, everyone}` and the agent
   description changes. Used by the agent-access scenarios only; an index with `access` is refused by a build
   that does not know the field.
+- `marketplace-private` and `marketplace-private-second`: private repos, `https://github.com/acme-example/…`, with the
+  fixtures of `marketplace-access` and `marketplace-assistant` and `needsKey: true`. Such a piece asks for an access key,
+  as a private repo on github.com does: the runner makes the key at `given` and serves the repo with Git's own
+  `http-backend` on a loopback address (`crates/vam-e2e/src/git_server.rs`), which answers 401 without the key.
+  The key is `{{access-key:<alias>}}` in a `cli` step's `env`.
 - `marketplace-connector-kit` (domain `kit.community.example`, starts empty) and `marketplace-kit-broken` (domain
   `kitbroken.community.example`, one listing `kit-broken`): see "API keys and the connector kit".
 - `marketplace-community-connectors`: added by an admin, domain `connectors.community.example`. Six listings that ship a
@@ -1395,20 +1401,26 @@ same commit SHAs in every scenario: a node that remembers a tag's commit must no
   installed connector through the MCP routes. `expect: { connectors }` reads array indexes (`provider.scopes.2`).
 
 **The seam (on since CN-4.4).** `PASS_MARKETPLACE_SEAM` (`connectors.rs`) is `true`: the runner gives vamd
-`VAMD_PROCESS_MARKETPLACE_URLS`, a JSON map from each piece's `url` to its `file://…/bare.git`. It exists only in a
+`VAMD_PROCESS_MARKETPLACE_URLS`, a JSON map from each piece's `url` to its `file://…/bare.git` (`http://127.0.0.1:<port>/…` for a piece with `needsKey`). It exists only in a
 process-guest build (a default vamd refuses it like every `VAMD_PROCESS_*` variable and has no `file://` transport; the
 release gate checks both). A process-guest vamd does not read marketplaces on a timer: every read is a step.
 
 **Steps.** `refused: true` means 400, 403 or 409 (a 404 or 405 is a missing route and fails as `product`);
 `contains` is text the refusal's body must hold. `as` is an `org` alias (the bootstrap key when omitted).
 `marketplace` is the alias of a `git-marketplace` piece in `given`.
+`marketplace-add`, `-put`, `-refresh`, `-install` and `-update` also take `status`, the one status the refusal must have.
 
 - `git-tag: { piece, tag, move, overlay, root }`: adds a tag. With `overlay` (a fixture directory) its files are copied
   over the work tree and committed on `main` first, so the tag names a new commit and the index at the branch head
   changes. `root: { same: true }` does the same with the tree the previous `cli` step left (a connector kit the CLI
   wrote is what gets tagged); it is one source, so not with `overlay`. `move: true` lets an existing tag move to the
   new commit (or to HEAD without an overlay).
-- `marketplace-add: { piece, as, refused, contains }`: `POST /v1/marketplaces` with `{ url, publisherDomain }`.
+- `git-key: { piece }`: the repo of a `needsKey` piece stops taking its key and takes a new one.
+- `marketplace-add: { piece, key, url, as, refused, contains }`: `POST /v1/marketplaces` with `{ url, publisherDomain }`,
+  and `accessKey` when `key` is given: `right` (the one the repo takes now), `wrong` (one it refuses), `classic` (GitHub's
+  older kind) or `empty`. `url` sends another address than the piece's.
+- `marketplace-put: { marketplace, key, enabled, as, refused, contains }`: `PUT /v1/marketplaces/{id}` with the fields given.
+  Every answer to a marketplace step is searched for every key, and for the login header made from it.
 - `marketplace-refresh: { marketplace, as, refused, contains }`: `POST /v1/marketplaces/{id}/refresh`.
 - `marketplace-install: { marketplace, listing, as, refused, contains }`:
   `POST /v1/marketplaces/{id}/listings/{listing}/install`.
@@ -1424,7 +1436,9 @@ release gate checks both). A process-guest vamd does not read marketplaces on a 
 **Expects.** Fields are dotted paths (numbers index arrays) with exact values, `{ present: true }` or
 `{ contains: text }`; `absent` are paths that must not exist.
 
-- `marketplaces: { marketplace, as, fields, absent }`: the entry of `GET /v1/marketplaces`.
+- `marketplaces: { marketplace, as, fields, absent, list, listed }`: the entry of `GET /v1/marketplaces`, found by the
+  piece's `url` when no step has added it (a command has). `list` are fields beside the entries; `listed: false` means that
+  there is no such entry. From here on `{{marketplace:<alias>}}` is its id.
 - `listings: { marketplace, listing, as, fields, absent }`: the entry of `GET /v1/marketplaces/{id}/listings`.
 - `catalog: { kind, urnPrefix, as, count, fields }`: the artifacts whose URN starts with `urnPrefix`, read from
   `GET /v1/agents` and `GET /v1/playbooks` (`records`) and `GET /v1/skills/packages` (`packages`). The lists hold every
