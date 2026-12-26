@@ -20,9 +20,9 @@ An agent that needs a host, a tool, a secret or a connector can only fail unless
 
 ## Turning it on
 
-The tool is off. An owner turns it on for a run with the harness switch `human.proposeChange` (`harness: { human: { proposeChange: true } }`). With the switch off the tool is not in the model's catalog, and a call is refused.
+The tool is off. An owner turns it on for a run with the harness switch `human.proposeChange` (`harness: { human: { proposeChange: true } }`). With the switch off, and without the rule for [chores](#chores-a-persons-own-assistant), the tool is not in the model's catalog, and a call is refused.
 
-A person's own assistant can also have the tool without the switch: see [Chores](#chores-a-persons-own-assistant).
+This part of the page is about a run with the switch. A person's own assistant asks for secrets and accounts in another way, described under [Chores](#chores-a-persons-own-assistant).
 
 ## The call
 
@@ -109,7 +109,9 @@ Nothing is stored for a refused call, and no card is made. Each text begins with
 | Case | Text |
 |---|---|
 | No person started the run | "A person must be in the chat." |
-| A new input in a run that may not do chores, or the agent isn't the person's assistant | "Only the person's own assistant can ask for this." |
+| A new input in a run that may not do chores, or an agent with the rule that isn't the person's assistant, with the switch off | "Only the person's own assistant can ask for this." |
+| A new input with another change than `SET_SECRET` | "website, forWhom, auth are only for SET_SECRET." |
+| `ALLOW_TOOL` or `ENABLE_CONNECTOR` with the switch off | "this run may ask only for SET_SECRET, CONNECT_CONNECTOR, ALLOW_HOST." |
 | No website, or not one exact public name | "Give one website, like api.bank.com." |
 | The person or the company has a secret with this name, or with its stand-in | "Choose another name. Changing a secret is done in Settings." |
 | The person has a card or a request open for the name | "This name is already waiting for a person." |
@@ -139,7 +141,7 @@ First save the secret (`PUT /v1/secrets`) or connect the account, then approve t
 
 | What is wrong | Text of the 409 |
 |---|---|
-| No secret has this name, for this person or for everyone | "Save the value first, for you only." or "Save the value first, for everyone." |
+| No secret has this name where the card wants it: only for the person, or for everyone | "Save the value first, for you only." or "Save the value first, for everyone." |
 | It is saved for another website, or for more than one | "Save it again with only this website: api.bank.com" |
 | It is another kind of secret, or has no key type | "Save it again with a key type." |
 | The account isn't connected | "Connect the account first." |
@@ -165,8 +167,8 @@ Each row of a list has `website`, `forWhom` and `proposedBy` (the agent that ask
 
 | Route | Use |
 |---|---|
-| `GET /v1/change-requests?state=pending\|approved\|refused\|failed\|all` | Proposals waiting for the caller. An org admin sees the ones for org admins and every agent's; an agent owner or admin sees their agents'. |
-| `GET /v1/change-requests?scope=mine` | The caller's own proposals, every state. |
+| `GET /v1/change-requests?state=pending\|approved\|refused\|failed\|all` | Proposals waiting for the caller. An org admin sees the ones for org admins; an agent's owner sees that agent's. |
+| `GET /v1/change-requests?scope=mine` | The caller's own proposals. `state` works here too. |
 | `POST /v1/change-requests/{id}/decide` `{ "decision": "approve" \| "refuse", "reason"?: "..." }` | Decide a queued proposal with the caller's rights. An unknown id or one the caller cannot see is 404; one already decided is 409; an approver who cannot write the draft gets 403 and the row stays open. A chore answers 409 until its secret is saved. |
 
 `vam change-requests ls [--mine] [--state S] [--all]`, `vam change-requests approve <id>` and `vam change-requests refuse <id>` call these. `vam approve ls` prints the decide command under a parked `propose_change`. Both lists print the website of a chore's secret and who it is for. The CLI cleans the agent's reason and prints it under "the agent says".

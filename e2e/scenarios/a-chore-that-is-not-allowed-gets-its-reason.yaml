@@ -26,6 +26,7 @@ then:
   - expect: { of: 2, thread: { role: tool, contains: "Choose another name. Changing a secret is done in Settings." } }
   - expect: { of: 3, thread: { role: tool, contains: "Choose another name. Changing a secret is done in Settings." } }
   - expect: { of: 4, thread: { role: tool, contains: "Never put a key here. The person types it on the card." } }
+  - expect: { of: 4, thread-records: { kind: message, role: tool, contains: "abcdefghijklmnop1234567890", absent: true } }
   - identity-request: { as: member, credential: key, path: /v1/approvals, status: 200, lacks: propose_change }
 guards:
   - vam:crates/vam-orchestrator/src/chores.rs

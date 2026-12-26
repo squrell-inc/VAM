@@ -39,11 +39,11 @@ fn caller(user: &str, role: UserRole) -> RunCaller {
 
 /// A run of `ada` or the admin `olga` with their assistant. `overrides` is the harness JSON.
 fn run_of(user: &str, rules: Vec<(&'static str, PermissionDecision)>, overrides: &str) -> Fx {
-    let fx = fixture_for(
-        user,
-        Perms::Rules(ToolDefault::Deny, rules),
-        serde_json::from_str(overrides).unwrap(),
-    );
+    run_with(user, Perms::Rules(ToolDefault::Deny, rules), overrides)
+}
+
+fn run_with(user: &str, perms: Perms, overrides: &str) -> Fx {
+    let fx = fixture_for(user, perms, serde_json::from_str(overrides).unwrap());
     for other in ["ada", "ben", "olga"].iter().filter(|u| **u != user) {
         fx.store.create_user(other, other).unwrap();
     }
@@ -271,6 +271,19 @@ fn a_chore_needs_a_person_and_their_assistant() {
         says(&fx, NEEDS_A_PERSON);
     }
 
+    // A run of an App, and one that an App's key started.
+    let fx = assistant();
+    sql(
+        &fx,
+        "UPDATE runs SET spec_json = json_set(spec_json, '$.appId', 'app-1')",
+    );
+    says(&fx, NEEDS_A_PERSON);
+    let app_key = RunCaller {
+        app_id: Some("app-1".into()),
+        ..caller("ada", UserRole::Member)
+    };
+    assert!(!person_started(&app_key, ""));
+
     // The person picks another assistant while the run goes on.
     let fx = assistant();
     fx.store.set_node_primary_agent(None).unwrap();
@@ -309,14 +322,16 @@ fn the_rule_and_the_switch_open_different_things() {
         .unwrap();
     assert!(tool.planned.chore.is_none());
     // A site isn't a chore: it goes the old way, and with the rule only for this task.
-    match ask(&rule_only, of("ALLOW_HOST", "portal.vendor.com")) {
-        Ok(site) => {
-            assert!(site.planned.chore.is_none());
-            assert_eq!(site.planned.scope, crate::change_proposal::SCOPE_TASK);
-        }
-        // An agent without a word on the internet has no rule to widen.
-        Err(text) => assert!(text.contains("portal.vendor.com"), "{text}"),
-    }
+    let offline = run_with("ada", Perms::NoInternet(vec![RULE]), "{}");
+    let site = ask(&offline, of("ALLOW_HOST", "portal.vendor.com"))
+        .map_err(|e| panic!("{e}"))
+        .unwrap();
+    assert!(site.planned.chore.is_none());
+    assert_eq!(site.planned.scope, crate::change_proposal::SCOPE_TASK);
+    // Without a chore, a run with the switch needs nothing that chores read.
+    sql(&both, "UPDATE run_requests SET caller_json = NULL");
+    assert!(ask(&both, of("ALLOW_TOOL", "read_file")).is_ok());
+    assert!(refusal(&both, secret("bank/api")).contains("could not read"));
     // With neither, the tool is off.
     let neither = run_of("ada", vec![], "{}");
     let text = refusal(&neither, of("ALLOW_HOST", "portal.vendor.com"));
@@ -619,6 +634,30 @@ fn the_account_state_is_the_listed_one() {
     assert_eq!(state(), Some(CallerState::Connected));
     assert_eq!(refusal(&fx, account), NOTHING_TO_ASK);
     assert_eq!(check_confirm(&fx.store, &row, false), Ok(()));
+
+    // The person must sign in again: that may be asked.
+    let fx = assistant();
+    crate::connectors::tests::set_enabled(&fx.store, true);
+    crate::connectors::tests::connect_linear(&fx.store, "ada", "https://mcp.old.example/mcp");
+    let state = |id: &str| crate::connectors::state_for(&fx.store, "ada", id).unwrap();
+    assert_eq!(state("linear"), Some(CallerState::NeedsReconnect));
+    let of = |id: &str| json!({"change": "CONNECT_CONNECTOR", "target": id, "reason": ""});
+    assert!(ask(&fx, of("linear")).is_ok());
+    // Switched on, and an admin hasn't consented yet.
+    fx.store
+        .put_node_connector(&crate::connectors::NodeConnector {
+            connector_id: "microsoft-365".into(),
+            enabled: true,
+            consent_tenant_id: None,
+            consent_recorded_at: None,
+            consent_recorded_by: None,
+            tenant_subdomain: None,
+            updated_at: 1,
+            updated_by: "olga".into(),
+        })
+        .unwrap();
+    assert_eq!(state("microsoft-365"), Some(CallerState::WaitingForConsent));
+    assert!(refusal(&fx, of("microsoft-365")).contains(CONNECTORS_PAGE));
 }
 
 /// `ada` signs in, as the sign-in of the app does.
@@ -893,6 +932,27 @@ fn todays_cards_keep_their_bytes() {
             r#"{{"change":"ALLOW_HOST","title":"Allow this agent to reach api.example.com","target":"api.example.com","risk":"high","effect":"{draft}","reason":"prices"}}"#
         )
     );
+    assert_eq!(
+        card("SET_SECRET", "GRAPH_KEY", ""),
+        r#"{"change":"SET_SECRET","title":"Set the secret GRAPH_KEY","target":"GRAPH_KEY","risk":"medium","effect":"You enter the value yourself; the agent never sees it."}"#
+    );
+    assert_eq!(
+        card("CONNECT_CONNECTOR", "linear", ""),
+        r#"{"change":"CONNECT_CONNECTOR","title":"Connect linear for this agent","target":"linear","risk":"medium","effect":"You sign in to the connector; the paused call then continues."}"#
+    );
+    assert_eq!(
+        card("ENABLE_CONNECTOR", "linear", ""),
+        r#"{"change":"ENABLE_CONNECTOR","title":"Enable the connector linear on this node","target":"linear","risk":"high","effect":"Needs an org admin. It makes the connector available to everyone on the node."}"#
+    );
+    assert_eq!(
+        crate::change_proposal::card_for_scope(
+            "ALLOW_HOST",
+            "portal.vendor.com",
+            crate::change_proposal::SCOPE_TASK
+        )
+        .to_string(),
+        r#"{"title":"Allow this agent to reach portal.vendor.com for this task only","effect":"This agent will reach this site until the task ends. Nothing is saved to its permissions.","risk":"high"}"#
+    );
     // The whole stored request of a run without chores, and its row.
     let fx = run_of("ada", vec![], ON);
     let resp = intent(
@@ -1121,6 +1181,15 @@ fn the_answer_follows_the_key_type() {
             assert!(!told.contains(typed), "{told}");
         }
     }
+    // The agent is told that it can't reach the website yet, and how to ask.
+    let fx = run_with("ada", Perms::NoInternet(vec![RULE]), "{}");
+    let id = park(&fx, secret("bank/api"));
+    save(&fx, Some("ada"), "bank/api", bearer(), &[BANK]);
+    let told = settle(&fx, &id, "ada", false, "approve")["note"].to_string();
+    assert!(
+        told.contains("can't reach this website yet") && told.contains("ALLOW_HOST"),
+        "{told}"
+    );
     // Sent to the admins: the proposed type, and none when none was given.
     for (auth, line) in [
         (
@@ -1181,6 +1250,24 @@ fn one_admin_wins_and_needs_no_draft_right() {
 fn still_waiting(fx: &Fx, id: &str) {
     let row = row(fx, id);
     assert_eq!((&*row.state, &*row.routed_to), ("pending", "org_admin"));
+}
+
+#[test]
+fn rows_made_todays_way_have_empty_fields() {
+    use crate::api::change_requests::row_json;
+    let fields = |row: &Value| {
+        ["website", "forWhom", "proposedBy"].map(|f| row[f].as_str().expect(f).to_string())
+    };
+    let fx = run_of("ada", vec![], ON);
+    let today = row_json(&row_of(
+        &fx,
+        json!({"change": "ALLOW_TOOL", "target": "read_file", "reason": ""}),
+    ));
+    assert_eq!(fields(&today), ["", "", ""]);
+    let chore = row_json(&row_of(&assistant(), secret("bank/api")));
+    assert_eq!(fields(&chore), [BANK, "me", AGENT]);
+    // The settings are not a field of the row.
+    assert!(today.get("auth").is_none() && chore.get("auth").is_none());
 }
 
 #[test]

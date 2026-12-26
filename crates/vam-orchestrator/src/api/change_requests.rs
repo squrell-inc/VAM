@@ -38,7 +38,7 @@ fn rfc3339(secs: i64) -> String {
 }
 
 /// The row as the API shows it. `reason` is the agent's own text and is labelled as such.
-fn row_json(row: &ChangeRow) -> Value {
+pub(crate) fn row_json(row: &ChangeRow) -> Value {
     json!({
         "id": row.proposal_id,
         "agentUrn": row.agent_urn,

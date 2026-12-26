@@ -126,3 +126,11 @@ CI: none on lanes; the thread runs the tests.
 - Adding a secret "By its name" over a typed one of the same name keeps the type, and the form doesn't say so.
 - A secret with a key type of a newer version, after going back to an older one: a broker still gets its plain value, as
   for every type.
+- From the review of CH1. (1) An agent without a `permissions` block may reach the website of every secret it can use, so
+  a secret from a card opens its website for such agents, as one saved in Settings does. (2) When a secret of the name
+  exists for another website by the time a request is answered (two members ask for one name, say), the 409 says to save
+  it again with the new website, and that would replace the first one. (3) The refusal of KT-R111 shows the text that a
+  person typed before the key of a `header` type; the answer of CH-R123 doesn't. (4) The stand-in of a secret that was
+  saved in Settings and deleted during a chat is forgotten when the chat goes on in a new machine, and then leaves as
+  plain text. The key never does. (5) If a run could wait on two cards, only the one answered last decides whether it
+  gets a fresh machine (CH-R142).

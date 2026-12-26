@@ -13188,8 +13188,8 @@ export interface paths {
                         "application/json": components["schemas"]["DecideApprovalResponse"];
                     };
                 };
-                /** @description Invalid request: a `decision` that disagrees with `remember`, or `amendedArgs` sent with
-                 *     `remember` on a released run.
+                /** @description Invalid request: a `decision` that disagrees with `remember`, `amendedArgs` sent with
+                 *     `remember` on a released run, or `remember` on a change that an agent proposed.
                  *      */
                 400: {
                     headers: {
@@ -13418,8 +13418,8 @@ export interface paths {
         /**
          * List change requests
          * @description The changes that agents proposed and that fix cards asked for, newest first. By default the ones
-         *     that the caller may decide: an org admin sees those for the admins and every agent's, and an
-         *     agent's owner or admin sees that agent's. `scope=mine` lists the caller's own.
+         *     that the caller may decide: an org admin sees those for the admins, and an agent's owner sees that
+         *     agent's. `scope=mine` lists the caller's own.
          *
          */
         get: {

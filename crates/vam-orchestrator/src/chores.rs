@@ -219,6 +219,13 @@ pub(crate) fn way(
     switch_on: bool,
 ) -> Result<Way, ToolFailure> {
     let new_input = SECRET_INPUTS.iter().any(|name| args.get(name).is_some());
+    let change = args.get("change").and_then(Value::as_str).unwrap_or("");
+    let change = change.trim();
+    let of_chores = matches!(change, "SET_SECRET" | "CONNECT_CONNECTOR");
+    // The switch opens the rest for every run, so nothing about chores is read for it.
+    if switch_on && !new_input && !of_chores {
+        return Ok(Way::Today { rule_only: false });
+    }
     let standing = standing(store, session_id, run_id)?;
     let only_own = || ToolFailure::refused(format!("propose_change: {ONLY_OWN_ASSISTANT}"));
     let asker = match standing {
@@ -234,8 +241,6 @@ pub(crate) fn way(
     if holds_a_key(args) {
         return Err(NO_KEYS.into());
     }
-    let change = args.get("change").and_then(Value::as_str).unwrap_or("");
-    let change = change.trim();
     if change != "SET_SECRET" && new_input {
         return Err(format!(
             "propose_change: {} are only for SET_SECRET.",
@@ -244,17 +249,23 @@ pub(crate) fn way(
         .into());
     }
     match change {
-        "SET_SECRET" | "CONNECT_CONNECTOR" => Ok(Way::Chore(asker)),
-        "ALLOW_HOST" => Ok(Way::Today {
-            rule_only: !switch_on,
-        }),
-        _ if switch_on => Ok(Way::Today { rule_only: false }),
+        _ if of_chores => Ok(Way::Chore(asker)),
+        "ALLOW_HOST" => Ok(Way::Today { rule_only: true }),
         _ => Err(format!(
             "propose_change: this run may ask only for {}.",
             CHORE_RULE_CHANGES.join(", ")
         )
         .into()),
     }
+}
+
+/// Held from the checks of a call until its row is written, so that two chats can't both get a card
+/// for one name.
+pub(crate) fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+    static ASKING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    ASKING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 // ---- checking a proposal -------------------------------------------------------------------
