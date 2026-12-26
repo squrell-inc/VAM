@@ -660,7 +660,7 @@ fn test_attack_8_unauthorized_tool_in_catalog() {
         resp.error
             .unwrap()
             .message
-            .contains("not present in the host-authoritative tool catalog"),
+            .contains("Tool 'evil_injected_tool' isn't available here."),
         "Uncataloged tool must be rejected immediately by host catalog gate"
     );
 }

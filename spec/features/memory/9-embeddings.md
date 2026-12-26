@@ -197,6 +197,7 @@ tokens 0 and cost `n * price.inputMicro / 1_000_000` rounded down; it records no
 no run id (MR §9 answer 3), and records the entry unpriced (model id empty, cost 0) when the record is
 gone. The rows then show in `GET /v1/node/model-usage` with no change there.
 Proves: recall-finds-a-fact-by-meaning-with-the-org-embedding-model; Unit: vam-orchestrator::memory_tool::{usage_is_stripped_before_the_model_sees_it, each_usage_entry_is_one_priced_call}
+An embedding record with input and output price 0 is unpriced too: models-screen MS2 (`spec/features/models-screen/2-prices-only-from-records.md`), MS-R14.
 Status: met
 
 ### CI, bench and docs

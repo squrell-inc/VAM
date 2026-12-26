@@ -3,7 +3,9 @@ name: DCO
 # Checks that every commit in a pull request carries a Signed-off-by line (see CONTRIBUTING.md).
 # It reads git history only: no secrets, no write permissions, and it never runs PR code.
 on:
+  # Release PRs only (owner, 2026-12-24): PRs into a lane or working branch run no CI.
   pull_request:
+    branches: [main]
     types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:

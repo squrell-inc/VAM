@@ -26,12 +26,13 @@
 //!   followed; the final `renameat` replaces the directory entry itself.
 
 use std::collections::VecDeque;
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -55,6 +56,20 @@ pub const MAX_RESPONSE_BYTES: usize = MAX_STDOUT_BYTES + 32 * 1024;
 /// `vam_vsock::frame::split_payload` chunks of the encoded envelope in `Stdout` frames (the
 /// connection carries one call, so the type is unambiguous) that the host reassembles.
 pub const RESPONSE_STREAM_FRAME: vam_vsock::frame::FrameType = vam_vsock::frame::FrameType::Stdout;
+/// The frames of an app response: one, or chunks when its envelope does not fit one frame.
+pub fn response_frames(response: &vam_spec::v1::VsockEnvelope) -> Vec<vam_vsock::frame::Frame> {
+    use prost::Message;
+    let bytes = response.encode_to_vec();
+    if bytes.len() <= vam_vsock::frame::MAX_PAYLOAD_SIZE {
+        return vec![vam_vsock::frame::Frame {
+            frame_type: vam_vsock::frame::FrameType::ControlGrpc,
+            correlation_id: response.correlation_id,
+            payload: bytes.into(),
+        }];
+    }
+    vam_vsock::frame::split_payload(&bytes, response.correlation_id, RESPONSE_STREAM_FRAME)
+}
+
 /// Wall-clock limit when the request names none.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 /// Longest wall-clock limit the guest accepts.
@@ -120,15 +135,53 @@ pub fn network_deny_available() -> bool {
         && crate::seccomp::supported()
 }
 
-/// Runs one handler for the workspace this guest is configured with.
+/// Runs one handler for the workspace this guest is configured with. A test that is copying an
+/// app is waited for first (`try_app`, UA-R47).
 pub async fn run_app_handler(
     req: &RunAppHandlerRequest,
 ) -> Result<RunAppHandlerResponse, AppHandlerError> {
+    let _press = crate::try_app::APP_FILES.press().await;
     run_app_handler_in(req, &crate::primitives::workspace_root()).await
 }
 
+/// Makes a folder read-only for the calling process and its children alone. It runs between fork
+/// and exec, so it may only make system calls, and before Landlock, which refuses mounts.
+pub type ReadOnlyView = fn(&CStr);
+
+static READ_ONLY_VIEW: OnceLock<ReadOnlyView> = OnceLock::new();
+
+/// Set once by the microVM's init, the only place that mounts. The test-only `process-guest`
+/// build runs on the host and sets none.
+pub fn set_read_only_view(view: ReadOnlyView) {
+    let _ = READ_ONLY_VIEW.set(view);
+}
+
+/// What differs between a real press and a press in a test (`try_app`, UA-R50).
+pub(crate) struct HandlerSetup<'a> {
+    /// The folders the handler may write to; `None` is the rules of a real press.
+    pub policy: Option<crate::landlock::LandlockPolicy>,
+    pub tmpdir: &'a Path,
+    /// A folder the handler sees read-only. Landlock stops writes but not a change of a file's
+    /// mode or times; a read-only mount of the handler's own does. Only the microVM's init gives
+    /// one ([`set_read_only_view`]); without it Landlock is the only lock.
+    pub read_only: Option<&'a Path>,
+    /// Told the handler's process group once it runs; `false` stops it at once.
+    pub started: &'a (dyn Fn(u32) -> bool + Send + Sync),
+}
+
+impl HandlerSetup<'_> {
+    fn real_press() -> HandlerSetup<'static> {
+        HandlerSetup {
+            policy: None,
+            tmpdir: Path::new(HANDLER_TMPDIR),
+            read_only: None,
+            started: &|_| true,
+        }
+    }
+}
+
 /// The lease a data checkpoint after an app call is sent under (DF-R30): the lease of the run's
-/// prompt task when the call joined a live run's session, else the app session's own. An app
+/// prompt task, running or waiting, when the call joined a run's session, else the app session's own. An app
 /// session has no run and so no task lease: vamd knows the session from the connection, and
 /// accepts this lease for `app_data` only (no run id, a positive generation, an id that names it).
 pub fn checkpoint_lease() -> ExecutionLease {
@@ -190,6 +243,15 @@ pub async fn run_app_handler_in(
     req: &RunAppHandlerRequest,
     workspace_root: &Path,
 ) -> Result<RunAppHandlerResponse, AppHandlerError> {
+    run_app_handler_with(req, workspace_root, HandlerSetup::real_press()).await
+}
+
+/// [`run_app_handler_in`] with its folder rules, temp folder and start hook given.
+pub(crate) async fn run_app_handler_with(
+    req: &RunAppHandlerRequest,
+    workspace_root: &Path,
+    setup: HandlerSetup<'_>,
+) -> Result<RunAppHandlerResponse, AppHandlerError> {
     // 1. Validate before anything runs.
     if req.argv.is_empty() || req.argv[0].is_empty() {
         return Err(AppHandlerError::InvalidArgument(
@@ -228,7 +290,7 @@ pub async fn run_app_handler_in(
         n => (n as usize).min(MAX_STDOUT_BYTES),
     };
 
-    let run = spawn_and_capture(req, &app_dir, wall, cap).await?;
+    let run = spawn_and_capture(req, &app_dir, wall, cap, setup).await?;
 
     // 3. The snapshot: only after a clean exit 0, complete output, and `ok: true` with a state
     //    object.
@@ -296,13 +358,13 @@ fn state_to_snapshot(stdout: &[u8]) -> Option<Vec<u8>> {
 /// The app folder: its canonical path (inside the workspace) and a descriptor of it opened
 /// before the handler runs. The snapshot is written relative to the descriptor, so a handler
 /// that renames the folder or swaps a path component for a symlink cannot redirect the write.
-struct AppDir {
-    path: PathBuf,
+pub(crate) struct AppDir {
+    pub(crate) path: PathBuf,
     fd: OwnedFd,
 }
 
 impl AppDir {
-    fn open(cwd: &str, workspace_root: &Path) -> Result<Self, AppHandlerError> {
+    pub(crate) fn open(cwd: &str, workspace_root: &Path) -> Result<Self, AppHandlerError> {
         if cwd.is_empty() || cwd.contains('\0') || !Path::new(cwd).is_absolute() {
             return Err(AppHandlerError::InvalidArgument(
                 "cwd must be an absolute path inside the workspace".into(),
@@ -554,11 +616,24 @@ fn kill_group_if_alive(pgid: u32) {
     }
 }
 
+/// Kills the handler's whole group when its call is dropped half way; `kill_on_drop` reaches the
+/// handler alone.
+pub(crate) struct GroupGuard(pub(crate) Option<u32>);
+
+impl Drop for GroupGuard {
+    fn drop(&mut self) {
+        if let Some(pgid) = self.0 {
+            kill_group_if_alive(pgid);
+        }
+    }
+}
+
 async fn spawn_and_capture(
     req: &RunAppHandlerRequest,
     app: &AppDir,
     wall: Duration,
     cap: usize,
+    setup: HandlerSetup<'_>,
 ) -> Result<Captured, AppHandlerError> {
     let mut cmd = Command::new(&req.argv[0]);
     cmd.args(&req.argv[1..]);
@@ -568,7 +643,7 @@ async fn spawn_and_capture(
     cmd.env("PATH", HANDLER_PATH);
     cmd.env("HOME", HANDLER_HOME);
     cmd.env("LANG", HANDLER_LANG);
-    cmd.env("TMPDIR", HANDLER_TMPDIR);
+    cmd.env("TMPDIR", setup.tmpdir);
     cmd.current_dir(&app.path);
     cmd.stdin(Stdio::piped());
     cmd.stdout(Stdio::piped());
@@ -585,7 +660,9 @@ async fn spawn_and_capture(
 
     #[cfg(target_os = "linux")]
     {
-        let policy = crate::landlock::LandlockPolicy::from_configured_roots();
+        let policy = setup
+            .policy
+            .unwrap_or_else(crate::landlock::LandlockPolicy::from_configured_roots);
         fn running_as_root() -> bool {
             // SAFETY: geteuid has no preconditions and cannot fail.
             unsafe { libc::geteuid() == 0 }
@@ -602,6 +679,8 @@ async fn spawn_and_capture(
             max_files: 256,
             max_fsize: 100 * 1024 * 1024,
         };
+        let read_only = setup.read_only.map(|p| cstring(p.as_os_str().as_bytes()));
+        let read_only = read_only.transpose()?.zip(READ_ONLY_VIEW.get().copied());
         // Built before the fork: the closure must not allocate.
         let socket_filter = crate::seccomp::SocketFilter::new();
         // SAFETY: the closure allocates nothing and reads no env: the policy and the filter
@@ -619,6 +698,9 @@ async fn spawn_and_capture(
                     u32::MAX,
                     4u32, /* CLOEXEC */
                 );
+                if let Some((folder, see_read_only)) = &read_only {
+                    see_read_only(folder);
+                }
                 crate::exec::apply_rlimits(&limits)?;
                 // Fail closed: no network, or no handler. A failure here reaches the parent
                 // as `ENOSYS` (`NO_CONFINEMENT_ERRNO`), which it reports as machine_unavailable.
@@ -663,6 +745,11 @@ async fn spawn_and_capture(
         }
     })?;
     let pgid = child.id().unwrap_or(0);
+    // Declared after `child`, so it drops first: the group's leader is not reaped yet.
+    let mut group = GroupGuard(Some(pgid));
+    if !(setup.started)(pgid) {
+        kill_group_if_alive(pgid);
+    }
 
     // stdin: written from its own task so a handler that never reads cannot stall the guest;
     // the pipe closes (EOF) once written. Aborted when the call ends.
@@ -755,6 +842,7 @@ async fn spawn_and_capture(
         // Anything the handler left in its group dies with the call.
         kill_group_if_alive(pgid);
     }
+    group.0 = None;
 
     let (exit_code, exit_signal) = if timed_out {
         (124, 9)
@@ -822,8 +910,6 @@ mod tests {
         let lease = app_session_lease();
         assert!(lease.run_id.is_none());
         assert!(lease.lifecycle_generation > 0);
-        // No run's loop is active in a unit test: the app session's lease is the one used.
-        assert!(checkpoint_lease().run_id.is_none());
     }
 
     /// A workspace under /tmp (always inside the handler's Landlock read-write set) that a

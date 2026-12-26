@@ -264,19 +264,48 @@ impl PerUserLimiter {
         reason: &'static str,
         now: Instant,
     ) -> Result<(), Refusal> {
+        self.look(user_id, per_minute, burst, reason, now, true)
+    }
+
+    /// Whether [`Self::try_take_burst`] would refuse now. Takes nothing.
+    pub fn check_burst(
+        &self,
+        user_id: &str,
+        per_minute: u32,
+        burst: u32,
+        reason: &'static str,
+        now: Instant,
+    ) -> Result<(), Refusal> {
+        self.look(user_id, per_minute, burst, reason, now, false)
+    }
+
+    fn look(
+        &self,
+        user_id: &str,
+        per_minute: u32,
+        burst: u32,
+        reason: &'static str,
+        now: Instant,
+        take: bool,
+    ) -> Result<(), Refusal> {
         let burst = f64::from(burst.max(1));
         let rps = f64::from(per_minute.max(1)) / 60.0;
         let mut m = self.buckets.lock().unwrap_or_else(|e| e.into_inner());
         if m.len() >= KEY_SWEEP_AT && !m.contains_key(user_id) {
             m.retain(|_, b| !b.is_full(now, rps, burst));
         }
-        m.entry(user_id.to_string())
-            .or_insert_with(|| Bucket::full(burst, now))
-            .take(now, rps, burst)
-            .map_err(|wait| Refusal {
-                reason,
-                retry_after_secs: secs(wait),
-            })
+        let bucket = m
+            .entry(user_id.to_string())
+            .or_insert_with(|| Bucket::full(burst, now));
+        let mut looked = *bucket;
+        let taken = looked.take(now, rps, burst);
+        if take {
+            *bucket = looked;
+        }
+        taken.map_err(|wait| Refusal {
+            reason,
+            retry_after_secs: secs(wait),
+        })
     }
 }
 

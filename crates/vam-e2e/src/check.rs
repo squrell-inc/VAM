@@ -156,12 +156,13 @@ pub fn check(root: &Path) -> Vec<CheckError> {
                             | "filebox"
                             | "ticketdesk"
                             | "declared"
+                            | "object-storage"
                     )
                 ) {
                     errors.push(CheckError::new(
                         &p,
                         "piece-body",
-                        "a mock-provider piece needs `provider: microsoft-login`, `microsoft-graph`, `linear-server`, `filebox`, `ticketdesk` or `declared`",
+                        "a mock-provider piece needs `provider: microsoft-login`, `microsoft-graph`, `linear-server`, `filebox`, `ticketdesk`, `declared` or `object-storage`",
                     ));
                 }
                 if w.provider.as_deref() == Some("declared") {
@@ -498,6 +499,13 @@ fn check_scenario(
             {
                 secret_aliases.insert("microsoft-365".to_string());
             }
+            // The first `copies-settings` step stores a password that the runner made.
+            if cat
+                .piece(piece)
+                .is_some_and(|w| w.provider.as_deref() == Some("object-storage"))
+            {
+                secret_aliases.insert(crate::engine::copies::PASSWORD_ALIAS.to_string());
+            }
             // The filebox provider holds a client secret and issues tokens: its alias names them all.
             if cat
                 .piece(piece)
@@ -528,6 +536,7 @@ fn check_scenario(
     // (piece, identity) pairs an earlier `put-draft` wrote, for `urnOf`.
     let mut put_drafts: BTreeSet<(String, String)> = BTreeSet::new();
     let mut seen_cli_step = false;
+    let mut copies_keys = std::collections::BTreeSet::new();
     for (pos, step) in s.steps() {
         match step {
             Step::Chat(c) => {
@@ -615,6 +624,23 @@ fn check_scenario(
                 }
             }
             Step::Expect(e) => {
+                if let Some(copies) = &e.copies {
+                    if let Some(key) = &copies.key {
+                        refer_copies_key(errors, p, &pos, &copies_keys, key);
+                    }
+                    // Without the key nothing is opened, so these would say nothing.
+                    let opens = copies.app.is_some() || copies.has.is_some();
+                    let of_an_app = copies.absent || copies.has.is_some() || copies.owner.is_some();
+                    if opens && copies.key.is_none() || of_an_app && copies.app.is_none() {
+                        errors.push(CheckError::new(
+                            p,
+                            "expect-copies",
+                            format!(
+                                "{pos}: `app` needs `key`; `has`, `owner` and `absent` need `app`"
+                            ),
+                        ));
+                    }
+                }
                 for f in [
                     e.fields.as_ref(),
                     e.thread_info.as_ref().map(|t| &t.fields),
@@ -829,6 +855,13 @@ fn check_scenario(
                     }
                 }
                 if let Some(t) = &e.thread_records {
+                    if t.absent == Some(true) && (t.min.is_some() || t.max.is_some()) {
+                        errors.push(CheckError::new(
+                            p,
+                            "expect",
+                            format!("{pos}: thread-records `absent` takes no `min` or `max`"),
+                        ));
+                    }
                     if t.min == Some(0) {
                         errors.push(CheckError::new(
                             p,
@@ -836,7 +869,7 @@ fn check_scenario(
                             format!("{pos}: thread-records `min` must be at least 1"),
                         ));
                     }
-                    if t.fields.is_empty() {
+                    if t.fields.is_empty() && t.absent != Some(true) {
                         errors.push(CheckError::new(
                             p,
                             "expect",
@@ -955,9 +988,59 @@ fn check_scenario(
             Step::Stop(_)
             | Step::KillGuest(_)
             | Step::RemoveSnapshot(_)
+            | Step::DamageAppData(_)
+            | Step::EmptyMachine(_)
+            | Step::UseMachine(_)
+            | Step::CleanUpAfter(_)
             | Step::SuspendDirEmpty(_)
             | Step::WaitSuspended(_)
             | Step::WaitPool(_) => {}
+            Step::SpaceOfApp(a) => {
+                if !app_aliases.contains(&a.app) {
+                    errors.push(CheckError::new(
+                        p,
+                        "space-of-app",
+                        format!("{pos}: `{}` is not an `app` piece of this scenario", a.app),
+                    ));
+                }
+            }
+            Step::CopiesKey(k) => {
+                lint(errors, p, "copies-key", &k.as_);
+                copies_keys.insert(k.as_.clone());
+            }
+            Step::CopiesSettings(c) => {
+                if let Some(key) = &c.key {
+                    refer_copies_key(errors, p, &pos, &copies_keys, key);
+                }
+            }
+            Step::Restore(r) => refer_copies_key(errors, p, &pos, &copies_keys, &r.key),
+            Step::CopiesStorage(c) => {
+                let named = [
+                    c.answers.is_some(),
+                    c.another_machine.is_some(),
+                    c.another_machines_people,
+                    c.taken_over,
+                    c.damage.is_some(),
+                ];
+                if named.iter().filter(|n| **n).count() != 1 {
+                    errors.push(CheckError::new(
+                        p,
+                        "copies-storage",
+                        format!(
+                            "{pos}: one of `answers`, `another-machine`, `another-machines-people: true`, `damage` and `taken-over: true`"
+                        ),
+                    ));
+                }
+            }
+            Step::NodeFilesLack(n) => {
+                if n.text.len() < 8 {
+                    errors.push(CheckError::new(
+                        p,
+                        "node-files-lack",
+                        format!("{pos}: `text` has at least 8 bytes, or other data may hold it"),
+                    ));
+                }
+            }
             Step::NotificationMark(m) => {
                 for msg in crate::engine::notifications::check_mark(m, &org_aliases) {
                     errors.push(CheckError::new(
@@ -1605,6 +1688,7 @@ fn check_scenario(
                 if let Some(e) = &x.event {
                     if !crate::events::is_known(e)
                         && !e.starts_with("stream.")
+                        && e != "reply.delta"
                         && e != "notifications.changed"
                     {
                         errors.push(CheckError::new(
@@ -1625,7 +1709,63 @@ fn check_scenario(
                     ));
                 }
             }
-            Step::StreamClose(_) => {}
+            Step::StreamClose(_) | Step::VoiceLiveEnd(_) => {}
+            Step::VoiceLive(x) => {
+                if x.credential == crate::engine::identity::Credential::AppKey {
+                    if !app_aliases.contains(&x.as_) {
+                        errors.push(CheckError::new(
+                            p,
+                            "step-alias",
+                            format!("{pos}: `as: {}` is not an app piece in `given`", x.as_),
+                        ));
+                    }
+                } else {
+                    refer_org(errors, p, &pos, &org_aliases, Some(&x.as_));
+                }
+                let held = x.end == crate::engine::voice_live::End::Hold;
+                if held != x.name.is_some() {
+                    errors.push(CheckError::new(
+                        p,
+                        "voice-live",
+                        format!("{pos}: `name` and `end: hold` go together"),
+                    ));
+                }
+            }
+            Step::StreamText(x) => {
+                let mut bad = |why: &str| {
+                    errors.push(CheckError::new(p, "stream-text", format!("{pos}: {why}")))
+                };
+                let text = x.equals.is_some() || x.starts_with.is_some();
+                let kinds = [
+                    x.equals.is_some(),
+                    x.starts_with.is_some(),
+                    x.absent.is_some(),
+                ];
+                if kinds.iter().filter(|k| **k).count() != 1 {
+                    bad("give exactly one of `equals`, `startsWith` and `absent`");
+                }
+                if text && x.reply.is_none() {
+                    bad("`equals` and `startsWith` need a `reply`");
+                }
+                if x.absent
+                    .as_ref()
+                    .is_some_and(|a| a.is_empty() || a.iter().any(String::is_empty))
+                {
+                    bad("`absent` is a list of non-empty texts");
+                }
+                if x.before.as_ref().is_some_and(|b| {
+                    !crate::events::is_known(&b.event) && !b.event.starts_with("stream.")
+                }) {
+                    bad("unknown `before.event`");
+                }
+                if [&x.within, &x.spread]
+                    .into_iter()
+                    .flatten()
+                    .any(|d| crate::engine::parse_duration(d).is_none())
+                {
+                    bad("`within` and `spread` must look like `30s`");
+                }
+            }
             Step::WaitRun(w) => {
                 refer(errors, p, &pos, &aliases, Some(&w.agent));
                 refer_org(errors, p, &pos, &org_aliases, w.as_.as_deref());
@@ -1710,6 +1850,7 @@ fn check_scenario(
                     ));
                 }
             }
+            Step::ThreadContext(_) => {}
             Step::Sleep(w) => {
                 if w.secs == 0 || w.secs > 60 {
                     errors.push(CheckError::new(
@@ -2048,6 +2189,22 @@ fn refer_filebox(
             p,
             "refs",
             format!("{pos}: `{what}` names `{alias}`, which is not a filebox mock-provider piece in `given`"),
+        ));
+    }
+}
+
+fn refer_copies_key(
+    errors: &mut Vec<CheckError>,
+    p: &str,
+    pos: &str,
+    made: &BTreeSet<String>,
+    name: &str,
+) {
+    if !made.contains(name) {
+        errors.push(CheckError::new(
+            p,
+            "refs",
+            format!("{pos}: no `copies-key` before this step is named `{name}`"),
         ));
     }
 }

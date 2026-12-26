@@ -1,0 +1,112 @@
+{
+  "format": 1,
+  "vamVersion": "0.1.0",
+  "set": "000000000000000000000000000003e8",
+  "app": "000000000000000000000000000007d0",
+  "listId": "list-of-the-app",
+  "writtenAt": "2026-12-24T18:07:12Z",
+  "setSeq": 41,
+  "page": {
+    "pageId": "pg-1",
+    "ownerUserId": "u-anna",
+    "path": "apps/orders/page.json",
+    "title": "Orders",
+    "size": "m",
+    "refreshNote": null,
+    "version": 7,
+    "versionCreatedAt": 1798000100,
+    "createdAt": 1797000100,
+    "updatedAt": 1798000100,
+    "templateScope": null,
+    "audience": "users",
+    "audienceUserIds": [
+      "u-ben"
+    ]
+  },
+  "workspace": {
+    "spaceId": "sp-1",
+    "label": "Shop",
+    "ownerUserId": "u-anna",
+    "app": {
+      "appId": "app-1",
+      "name": "Shop",
+      "kind": "shared",
+      "stage": "live",
+      "ownerUserId": "u-anna",
+      "createdAt": 1797000050,
+      "deactivatedAt": null,
+      "retention": {
+        "idleDays": 30
+      }
+    },
+    "refKey": "ref:5f2c"
+  },
+  "agent": {
+    "urn": "urn:vam:agent:anna/sales-helper",
+    "displayName": "Sales helper",
+    "version": "1.4.0",
+    "ownerUserId": "u-anna",
+    "imageRef": "vam/python:3",
+    "vmSize": {
+      "vcpuCount": 1,
+      "memoryMib": 512,
+      "storageGib": 10,
+      "networkMode": "NETWORK_MODE_BROKERED"
+    },
+    "visibility": "org",
+    "accessMode": "restricted",
+    "userIds": [
+      "u-anna",
+      "u-ben"
+    ],
+    "needs": {
+      "passwords": [
+        "crm-token"
+      ],
+      "connections": [
+        "linear"
+      ]
+    }
+  },
+  "dataSet": {
+    "folder": "apps/orders/data",
+    "createdAt": 1797000200000
+  },
+  "history": {
+    "to": 2,
+    "versions": [
+      {
+        "n": 1,
+        "checksum": "615526aeff862618258c5efd65a808735710c9ca50e1148480bcb9d3d56f9919"
+      },
+      {
+        "n": 2,
+        "checksum": "3d546ebc33ae4002959238c9993789d0a10e1fea1819eabfc9979a1662b725c0"
+      }
+    ],
+    "pieces": [
+      {
+        "name": "00000000000000000000000000000001",
+        "bytes": 10244,
+        "sha256": "ffe71c07f83df2a9642574cb791a300423dcd6ae6f8c54f16ebecc1ef5c50b01",
+        "from": 0,
+        "to": 1
+      },
+      {
+        "name": "00000000000000000000000000000002",
+        "bytes": 10015,
+        "sha256": "978e9cc28f8cd256670bff8536752ca8519a42f66f85167d5000ee744df24c59",
+        "from": 1,
+        "to": 2
+      }
+    ]
+  },
+  "files": {
+    "pageVersion": 7,
+    "piece": {
+      "name": "00000000000000000000000000000063",
+      "bytes": 498,
+      "sha256": "35d9ba4e52801e36e1f22791805d009cbe4e4509ae49ef2006345804935eb7d3"
+    }
+  }
+}

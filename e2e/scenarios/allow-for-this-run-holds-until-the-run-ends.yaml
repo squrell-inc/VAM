@@ -1,0 +1,63 @@
+id: allow-for-this-run-holds-until-the-run-ends
+title: Allow for this run stops the asking for that tool until the run ends, also after a steer and a restart
+description: >
+  The owner presses Allow for this run on a released agent's card. A different call of the same tool runs with no
+  card, another tool still asks, and after a steer message and a node restart the tool still runs with no card in
+  that run. The choice is not listed. The next message in that chat asks again, and the first run's receipt says
+  approved for this run and then saved choice.
+tags: [approval, permissions]
+needs: process
+given:
+  - { piece: org-member, as: member }
+  - agent-with-guarded-write-and-delete
+when:
+  - chat: { text: "e2e-step:tr1 Write, delete and write", as: member, draft: false }
+  - expect: { approval: pending, tool: write_file, fields: { alwaysOffered: true, lockedReason: { absent: true }, target: "builtin:write_file" } }
+  - identity-request: { as: member, credential: key, path: /v1/approvals, status: 200, remember: { field: approvals.0.claims.requestId.urn, as: card } }
+  - identity-request: { as: member, credential: key, method: post, path: "/v1/approvals/{{card}}/decide", status: 200, body: { requestId: { urn: "{{card}}" }, decision: HITL_DECISION_APPROVED, remember: REMEMBER_THIS_RUN } }
+  # The second write has no card: the next one to wait is the other tool's.
+  - expect: { approval: pending, tool: delete_file, fields: { alwaysOffered: true } }
+  - send: { text: "Also keep it short" }
+  - restart-vamd: {}
+  - expect: { approval: pending, tool: delete_file }
+  - identity-request: { as: member, credential: key, path: "/v1/agents/{{urn:agent-with-guarded-write-and-delete}}/permissions/effective?version=1.0.0", status: 200, fields: { savedChoices: [] } }
+  - approve: { as: member }
+  - expect: { run: succeeded }
+  - expect: { event: inbox.delivered }
+  - expect: { thread: { role: user, contains: "Also keep it short" } }
+  - expect: { file: { path: two.txt, present: true } }
+  - expect: { file: { path: three.txt, present: true } }
+  - expect: { file: { path: one.txt, absent: true } }
+  - chat: { text: "e2e-step:tr2 Write four", as: member, draft: false, thread: continue }
+then:
+  - expect: { approval: pending, tool: write_file, fields: { alwaysOffered: true, lockedReason: { absent: true }, target: "builtin:write_file" } }
+  - deny: { as: member }
+  - expect: { run: succeeded }
+  - expect: { file: { path: four.txt, absent: true } }
+  - expect: { receipt: { fields: { receipt.toolCalls.lines.0.tool: write_file, receipt.toolCalls.lines.0.resolution: approved-for-run, receipt.toolCalls.lines.1.tool: write_file, receipt.toolCalls.lines.1.decidedBy: saved_choice, receipt.toolCalls.lines.2.tool: delete_file, receipt.toolCalls.lines.2.resolution: approved-once, receipt.toolCalls.lines.3.tool: write_file, receipt.toolCalls.lines.3.decidedBy: saved_choice, receipt.toolCalls.lines.4: { absent: true } } }, of: 0 }
+  - identity-request: { as: member, credential: key, path: "/v1/agents/{{urn:agent-with-guarded-write-and-delete}}/permissions/effective?version=1.0.0", status: 200, fields: { savedChoices: [] } }
+guards:
+  - vam:crates/vam-orchestrator/src/saved_choices.rs
+  - vam:crates/vam-orchestrator/src/choice_use.rs
+  - vam:crates/vam-orchestrator/src/security.rs
+  - vam:crates/vam-orchestrator/src/workflow.rs
+  - vam:crates/vam-orchestrator/src/api/decide.rs
+  - vam:crates/vam-orchestrator/src/receipt.rs
+mock:
+  - when: { step: tr1, anyContains: "to three.txt" }
+    reply: { text: done }
+  - when: { step: tr1, afterTool: delete_file }
+    reply: { toolCall: { name: write_file, args: { path: three.txt, content: e2e } } }
+  - when: { step: tr1, toolName: delete_file }
+    reply: { toolCall: { name: write_file, args: { path: three.txt, content: e2e } } }
+  - when: { step: tr1, anyContains: "to two.txt" }
+    reply: { toolCall: { name: delete_file, args: { path: one.txt } } }
+  - when: { step: tr1, anyContains: "to one.txt" }
+    reply: { toolCall: { name: write_file, args: { path: two.txt, content: e2e } } }
+  - when: { step: tr1, stepStart: true }
+    reply: { toolCall: { name: write_file, args: { path: one.txt, content: e2e } } }
+  - when: { step: tr2, stepStart: true }
+    reply: { toolCall: { name: write_file, args: { path: four.txt, content: e2e } } }
+  - when: { step: tr2 }
+    reply: { text: done }
+status: active

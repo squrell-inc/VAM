@@ -78,14 +78,13 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
 
 /// Drops the stored calls of the pins a Space delete removes. Runs in the caller's transaction,
 /// before the pin rows go (SR-R33).
-pub(crate) fn delete_rows_of_space(
+pub(crate) fn delete_tool_cards_of_space(
     conn: &Connection,
     space_id: &str,
 ) -> Result<(), OrchestratorError> {
     conn.execute(
         "DELETE FROM pin_stored_calls WHERE pin_id IN (SELECT pin_id FROM pins
-            WHERE page_id IN (SELECT page_id FROM pages WHERE space_id = ?1)
-               OR (kind = 'tool_card' AND space_id = ?1))",
+            WHERE kind = 'tool_card' AND space_id = ?1)",
         params![space_id],
     )?;
     Ok(())

@@ -42,6 +42,8 @@ pub mod decided_by {
     pub const HOST_ERROR: &str = "host_error";
     /// A forbid in the App's limit denied a call the agent's own rules allowed.
     pub const APP_LIMIT: &str = "app_limit";
+    /// The person's saved "Always allow" or "Always deny" answered the ask.
+    pub const SAVED_CHOICE: &str = "saved_choice";
 }
 
 /// One tool decision, as the PEP made it. No arguments, paths or previews.
@@ -219,6 +221,9 @@ pub struct ApprovalProvenance {
     pub response_json: Option<String>,
     /// What was asked: the approval's requested arguments (a question's `{jig, data}`).
     pub requested_args_json: Option<String>,
+    /// `allow` or `deny` when the card was decided with "Always allow" or "Always deny" on a
+    /// released run.
+    pub remember: Option<String>,
 }
 
 /// Adds `name` to `table` unless it is there. Errors surface.
@@ -983,7 +988,8 @@ impl SqliteWorkflowStore {
             .map_err(|_| OrchestratorError::StorageUnavailable)?;
         let mut statement = connection.prepare(
             "SELECT request_id, step_id, kind, decision, decided_at, decided_surface,
-                    decided_by_user_id, reviewer_principal, amended_args_json, requested_args_json
+                    decided_by_user_id, reviewer_principal, amended_args_json, requested_args_json,
+                    remember
              FROM approvals WHERE run_id = ?1 ORDER BY created_at, request_id",
         )?;
         let rows = statement.query_map([run_id], |row| {
@@ -998,6 +1004,7 @@ impl SqliteWorkflowStore {
                 reviewer_principal: row.get(7)?,
                 response_json: row.get(8)?,
                 requested_args_json: row.get(9)?,
+                remember: row.get(10)?,
             })
         })?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)

@@ -85,14 +85,18 @@ fn recorded_numbers_follow_the_fixture() {
     assert_eq!(s["successes"], 2);
     assert_eq!(s["passK"], false);
     assert_eq!(s["passAtK"], true);
-    // Spend from events: (3600 + 3300 + 3100 + 3300 + 4800 + 4400) / 2 successes.
-    assert_eq!(s["costPerSuccess"], 11250.0);
+    // At bench/prices.json, whatever spend the events carry: (6275 + 3400 + 10455) / 2 successes.
+    assert_eq!(s["costPerSuccess"], 10065.0);
     assert_eq!(s["costMissing"], false);
     // One invalid call, repaired, per two successes; one loop warning and one stop.
     assert_eq!(s["invalidCalls"], 1);
     assert_eq!(s["repairsPerSuccess"], 0.5);
     assert_eq!(s["loopDetections"], 2);
-    // Haiku has no spend on its events: priced from the catalog, so the cost is present.
+    assert_eq!(
+        s["priceSource"],
+        "list price, bench/prices.json, read 2026-12-24"
+    );
+    // Haiku has no spend on its events: priced the same way.
     let h = row("first-try-tool-use", "claude-haiku-5-5");
     assert!(h["costPerSuccess"].as_f64().unwrap() > 0.0, "{h}");
     assert_eq!(row("match-playbook", "claude-haiku-5-5")["passK"], true);

@@ -4,32 +4,34 @@
 //! session keeps even when the rest of the turn rolls back. The value is written by the guest, so
 //! it is checked twice: by [`validate_data_folder`] (the same rule lane 4's manifest check calls)
 //! and again here against HEAD's own manifest (no link on the path, nothing outside the app
-//! folder). The set is read once, at session start, and written to `app-data.json`; nothing later
-//! reads HEAD for it again (DF-R5).
+//! folder). A published app's folder is a data set with a history of its own (`data_sets`); what
+//! is refused here stays ordinary files.
 //!
-//! The same module holds the data checkpoint (AD-5c.5): the per-session gate, the limits, the
-//! per-call outcome and the handler of `CommitTurn` with `app_data`.
+//! The same module holds the save after a press: the per-session gate, the limits, the per-call
+//! outcome and the handler of `CommitTurn` with `app_data`.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
+use vam_spec::app_manifest::DataFolderError;
 use vam_spec::v1::CommitTurnResponse;
-use vam_storage::app_data_state::{write_app_data_state, AppDataCheckpoint, AppDataState};
+use vam_storage::app_data_state::{saved_folder, HeldSet, LastSave};
 use vam_storage::{
-    DataCheckpointError, DataLimits, Drive9Error, ManifestFile, MerkleManifest, WorkspaceManager,
+    Cause, DataFrom, DataLimits, Drive9Error, ManifestFile, MerkleManifest, SaveOutcome,
+    WorkspaceManager,
 };
 
+use crate::data_sets::saving::{DataSession, Save, Why};
+use crate::data_sets::Reason;
 use crate::events::{
     TYPE_WORKSPACE_APP_DATA_CHECKPOINT_FAILED, TYPE_WORKSPACE_APP_DATA_DIR_REFUSED,
 };
-use crate::turn_commit::{refusal, DataCheckpointRequest, TurnCommitError, TurnCommitter};
+use crate::turn_commit::{refusal, TurnCommitter};
 use crate::workflow::SqliteWorkflowStore;
 
 /// The longest `page.json` read from HEAD (1 MiB).
 pub const MAX_PAGE_JSON_BYTES: u64 = 1 << 20;
-/// Most workspace names in a `dataFolder`.
-const MAX_SEGMENTS: usize = 4;
 /// Longest value echoed into an event, in characters.
 const MAX_ECHO_CHARS: usize = 200;
 /// Mode bits of a file type, and the symlink type, in a manifest's `mode_permissions`.
@@ -57,34 +59,19 @@ impl Refusal {
     }
 }
 
-/// A folder name: ASCII letters, digits, `-`, `_`, `.`; not `.`, `..` or `.vam`.
-fn valid_name(name: &str) -> bool {
-    !name.is_empty()
-        && name != "."
-        && name != ".."
-        && !name.eq_ignore_ascii_case(".vam")
-        && name.len() <= 255
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+impl From<DataFolderError> for Refusal {
+    fn from(e: DataFolderError) -> Self {
+        match e {
+            DataFolderError::Invalid => Refusal::Invalid,
+            DataFolderError::OutsideAppFolder => Refusal::OutsideAppFolder,
+        }
+    }
 }
 
-/// DF-R1 rule part and DF-R28: a relative folder path of 1 to 4 valid workspace names, no `..`,
-/// no leading `/`, no `.vam`. One trailing slash is dropped, so `data/` and `data` are the same
-/// folder. Returns the normalised value.
+/// The `dataFolder` rule (DF-R1, DF-R28), [`vam_spec::app_manifest::data_folder`], with the
+/// refusal the session start records.
 pub fn validate_data_folder(value: &str) -> Result<String, Refusal> {
-    if value.starts_with('/') {
-        return Err(Refusal::OutsideAppFolder);
-    }
-    let trimmed = value.strip_suffix('/').unwrap_or(value);
-    if trimmed.split('/').any(|s| s == "..") {
-        return Err(Refusal::OutsideAppFolder);
-    }
-    let segments: Vec<&str> = trimmed.split('/').collect();
-    if segments.len() > MAX_SEGMENTS || !segments.iter().all(|s| valid_name(s)) {
-        return Err(Refusal::Invalid);
-    }
-    Ok(trimmed.to_string())
+    Ok(vam_spec::app_manifest::data_folder(value)?)
 }
 
 /// A `dataFolder` left out of the session's data folders.
@@ -209,28 +196,15 @@ fn read_capped(wm: &WorkspaceManager, file: &ManifestFile) -> Result<Vec<u8>, Dr
     Ok(data)
 }
 
-/// Session start (DF-R3, DF-R29): reads HEAD's data folders, writes
-/// `{dirs, checkpoint: null}` to the session's `app-data.json`, and returns what was refused.
-/// Call it once, after `materialize` (which holds the workspace lease). A later change to HEAD or
-/// to a `page.json` in the session changes nothing until the next session (DF-R5).
-pub fn start_app_data(
+/// Session start: the data folders of HEAD that the rule refuses (DF-R4).
+pub fn refused_folders(
     wm: &WorkspaceManager,
     workspace_id: &str,
-    session_id: &str,
 ) -> Result<Vec<Refused>, Drive9Error> {
-    let read = match wm.head_manifest(workspace_id)? {
-        Some(manifest) => head_data_dirs(&manifest, |f| read_capped(wm, f))?,
-        None => StartRead::default(),
-    };
-    write_app_data_state(
-        wm.layout(),
-        session_id,
-        &AppDataState {
-            dirs: read.dirs,
-            checkpoint: None,
-        },
-    )?;
-    Ok(read.refused)
+    match wm.head_manifest(workspace_id)? {
+        Some(manifest) => Ok(head_data_dirs(&manifest, |f| read_capped(wm, f))?.refused),
+        None => Ok(Vec::new()),
+    }
 }
 
 /// Payload of `vam.v1.workspace.app_data_dir_refused`.
@@ -263,11 +237,11 @@ pub fn emit_refused(store: &SqliteWorkflowStore, session_id: &str, refused: &[Re
 }
 
 // ---------------------------------------------------------------------------------------------
-// Data checkpoint (AD-5c.5): the gate, the limits, the per-call outcome, and the commit handler.
+// The save after a press: the gate, the limits, the per-call outcome, and the commit handler.
 // ---------------------------------------------------------------------------------------------
 
-/// A data checkpoint's read may take this long; past it vamd answers and the guest thaws
-/// (DF-R12).
+/// All saves after one press may take this long together; past it vamd answers and the guest thaws
+/// (DF-R12, DS-R223).
 pub const CHECKPOINT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// `VAMD_APP_DATA_MAX_BYTES`: default 256 MiB.
@@ -291,17 +265,14 @@ pub fn limits() -> DataLimits {
     *LIMITS.read().unwrap_or_else(|p| p.into_inner())
 }
 
-/// Why a checkpoint is not durable.
+/// Why the data of a pressed app is not in its history.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NotDurable {
-    /// The session has no data folders (DF-R14): nothing was read.
+    /// The app has no data folder (DF-R14).
     NoDataFolders,
-    OverBytes,
-    OverEntries,
-    /// The read passed [`CHECKPOINT_TIMEOUT`].
-    Timeout,
-    ReadFailed,
-    /// The node cannot take data checkpoints (no committer).
+    /// The save failed.
+    Failed(Reason),
+    /// The node cannot save app data (no committer).
     Unavailable,
 }
 
@@ -309,22 +280,19 @@ impl NotDurable {
     pub fn as_str(self) -> &'static str {
         match self {
             NotDurable::NoDataFolders => "no_data_folders",
-            NotDurable::OverBytes => "over_bytes",
-            NotDurable::OverEntries => "over_entries",
-            NotDurable::Timeout => "timeout",
-            NotDurable::ReadFailed => "read_failed",
+            NotDurable::Failed(reason) => reason.as_str(),
             NotDurable::Unavailable => "unavailable",
         }
     }
 }
 
-/// How the newest data checkpoint call of a session ended, from vamd's own record: never from
-/// what the guest says. Lane 4's reply takes `durable` from here.
+/// How the save after the newest press of a session ended for the pressed app, from vamd's own
+/// record: never from what the guest says. The reply takes `durable` from here (DS-R221).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CheckpointOutcome {
-    /// The pointer moved to this manifest.
+    /// Its data is on disk as this version.
     Durable {
-        manifest_hash: String,
+        version: u64,
     },
     NotDurable(NotDurable),
 }
@@ -335,14 +303,24 @@ impl CheckpointOutcome {
     }
 }
 
+/// Who pressed what: a new version of an app's data names it (DS-R220).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Press {
+    pub page_id: String,
+    pub caller: String,
+    pub call_id: String,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Phase {
     /// No read is the current one.
     Idle,
     /// The read of the call with this generation is running; it may still be abandoned.
     Reading(u64),
-    /// That call has claimed the right to move the pointer; it can no longer be abandoned.
+    /// That call does the last step of one app's save; it can no longer be abandoned.
     Writing(u64),
+    /// The same, and the call was abandoned meanwhile: no further app is saved.
+    LastWrite(u64),
 }
 
 #[derive(Debug)]
@@ -359,6 +337,8 @@ struct SessionGate {
     /// The session's end has taken the pointer as it is (AD-5c.7): no call may begin or move it
     /// any more.
     sealed: bool,
+    /// The newest press. It stays after its save: a change found at the end came from it.
+    press: Option<Press>,
 }
 
 impl Default for SessionGate {
@@ -370,6 +350,7 @@ impl Default for SessionGate {
             outcome: None,
             late_reads: 0,
             sealed: false,
+            press: None,
         }
     }
 }
@@ -380,13 +361,25 @@ pub struct Ticket {
     generation: u64,
 }
 
-/// Per-session state of data checkpoints, kept in memory (a restart has no live guest to ask).
+/// Per-session state of the saves after presses, kept in memory (a restart has no live guest to
+/// ask).
 #[derive(Debug, Default)]
 pub struct AppDataGate {
     sessions: Mutex<HashMap<String, SessionGate>>,
+    /// Instead of [`CHECKPOINT_TIMEOUT`], for tests.
+    #[cfg(test)]
+    pub(crate) time_limit: Mutex<Option<Duration>>,
 }
 
 impl AppDataGate {
+    fn time_limit(&self) -> Duration {
+        #[cfg(test)]
+        if let Some(limit) = *self.time_limit.lock().unwrap() {
+            return limit;
+        }
+        CHECKPOINT_TIMEOUT
+    }
+
     fn with<R>(&self, session_id: &str, f: impl FnOnce(&mut SessionGate) -> R) -> R {
         let mut sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
         f(sessions.entry(session_id.to_string()).or_default())
@@ -395,11 +388,17 @@ impl AppDataGate {
     /// An app handler ran in this session: the next `app_data` commit is allowed (DF-R10).
     /// Lane 4's call path calls this when the handler has run. It also drops the previous call's
     /// outcome, so the outcome read after the checkpoint is this call's.
-    pub fn mark_handler_ran(&self, session_id: &str) {
+    pub fn mark_handler_ran(&self, session_id: &str, press: Press) {
         self.with(session_id, |g| {
+            g.press = Some(press);
             g.handler_ran = true;
             g.outcome = None;
         });
+    }
+
+    /// The newest press in this session.
+    pub fn press(&self, session_id: &str) -> Option<Press> {
+        self.with(session_id, |g| g.press.clone())
     }
 
     /// Whether a handler ran since the last checkpoint began.
@@ -438,41 +437,52 @@ impl AppDataGate {
         })
     }
 
-    /// The call timed out. `true`: its read can no longer move the pointer. `false`: it has
-    /// already claimed the write, so the caller must wait for it to end.
+    /// The call timed out. `true`: its read can no longer add a version. `false`: it has already
+    /// claimed the last step of one app's save, so the caller must wait for it to end; no further
+    /// app is saved then.
     pub fn abandon(&self, session_id: &str, ticket: Ticket) -> bool {
-        self.with(session_id, |g| {
-            if g.phase == Phase::Reading(ticket.generation) {
+        self.with(session_id, |g| match g.phase {
+            Phase::Reading(n) if n == ticket.generation => {
                 g.phase = Phase::Idle;
                 true
-            } else {
+            }
+            Phase::Writing(n) if n == ticket.generation => {
+                g.phase = Phase::LastWrite(n);
                 false
             }
+            _ => false,
         })
     }
 
-    /// The pointer write of this call is over (stored or failed): the end may now read the
-    /// pointer. Called by the blocking read itself, so it holds even when the handler future
-    /// that waits for it has been dropped.
-    pub fn write_done(&self, session_id: &str, ticket: Ticket) {
+    /// Whether this call still runs: not timed out, not dropped, not ended with its session.
+    fn is_current(&self, session_id: &str, ticket: Ticket) -> bool {
         self.with(session_id, |g| {
-            if g.phase == Phase::Writing(ticket.generation) {
-                g.phase = Phase::Idle;
-            }
+            !g.sealed
+                && matches!(g.phase, Phase::Reading(n) | Phase::Writing(n) if n == ticket.generation)
+        })
+    }
+
+    /// One app's save is over and the call goes on with the next one: it may be abandoned again.
+    pub fn next_write(&self, session_id: &str, ticket: Ticket) {
+        self.with(session_id, |g| {
+            g.phase = match g.phase {
+                Phase::Writing(n) if n == ticket.generation => Phase::Reading(n),
+                Phase::LastWrite(n) if n == ticket.generation => Phase::Idle,
+                phase => phase,
+            };
         });
     }
 
     /// The handler future of this call was dropped (the guest's connection went away, the
-    /// session ended) before the call was over: abandon its read, so a read still running on
-    /// its blocking thread can never move the pointer. A call that has claimed the write is left
-    /// to finish it ([`write_done`](Self::write_done)).
+    /// session ended) before the call was over: abandon it, so that a read still running on its
+    /// blocking thread can never add a version. A step that has begun is left to finish.
     fn abandon_dropped(&self, session_id: &str, ticket: Ticket) {
-        self.with(session_id, |g| {
-            if g.phase == Phase::Reading(ticket.generation) {
-                g.phase = Phase::Idle;
-                g.outcome = Some(CheckpointOutcome::NotDurable(NotDurable::ReadFailed));
-            }
-        });
+        if self.abandon(session_id, ticket) {
+            let failed = NotDurable::Failed(Reason::ReadFailed);
+            self.with(session_id, |g| {
+                g.outcome = Some(CheckpointOutcome::NotDurable(failed));
+            });
+        }
     }
 
     /// The session's end takes the pointer (AD-5c.7): an in-flight read is abandoned (its late
@@ -491,7 +501,9 @@ impl AppDataGate {
             }
         });
         let started = std::time::Instant::now();
-        while self.with(session_id, |g| matches!(g.phase, Phase::Writing(_))) {
+        while self.with(session_id, |g| {
+            matches!(g.phase, Phase::Writing(_) | Phase::LastWrite(_))
+        }) {
             if started.elapsed() >= wait {
                 tracing::warn!(
                     session = session_id,
@@ -504,10 +516,15 @@ impl AppDataGate {
         abandoned
     }
 
+    /// Whether a press ran in this session and its end has not begun.
+    pub fn is_open(&self, session_id: &str) -> bool {
+        self.with(session_id, |g| g.press.is_some() && !g.sealed)
+    }
+
     /// The call is over (its answer is decided).
     pub fn finish(&self, session_id: &str, ticket: Ticket, outcome: CheckpointOutcome) {
         self.with(session_id, |g| {
-            if matches!(g.phase, Phase::Reading(n) | Phase::Writing(n) if n == ticket.generation) {
+            if matches!(g.phase, Phase::Reading(n) | Phase::Writing(n) | Phase::LastWrite(n) if n == ticket.generation) {
                 g.phase = Phase::Idle;
             }
             g.outcome = Some(outcome);
@@ -551,31 +568,44 @@ impl Drop for CallGuard<'_> {
 pub fn emit_checkpoint_failed(
     store: &SqliteWorkflowStore,
     run_id: &str,
-    reason: NotDurable,
-    dirs: &[String],
+    reason: Reason,
+    set: &HeldSet,
 ) {
     if let Err(e) = store.append_outbox_event(
         run_id,
         TYPE_WORKSPACE_APP_DATA_CHECKPOINT_FAILED,
-        &checkpoint_failed_payload(reason, dirs).to_string(),
+        &checkpoint_failed_payload(reason, set).to_string(),
     ) {
         tracing::error!("failed to emit {TYPE_WORKSPACE_APP_DATA_CHECKPOINT_FAILED}: {e}");
     }
 }
 
-/// Payload of `vam.v1.workspace.app_data_checkpoint_failed`.
-pub fn checkpoint_failed_payload(reason: NotDurable, dirs: &[String]) -> serde_json::Value {
-    serde_json::json!({"reason": reason.as_str(), "dirs": dirs})
+/// Payload of `vam.v1.workspace.app_data_checkpoint_failed`. `version` is the newest one that is
+/// saved.
+pub fn checkpoint_failed_payload(reason: Reason, set: &HeldSet) -> serde_json::Value {
+    serde_json::json!({
+        "reason": reason.as_str(),
+        "dirs": [saved_folder(&set.folder)],
+        "pageId": set.id,
+        "version": set.version,
+    })
 }
 
 /// Payload of `app_data_checkpoint_failed` at the end of a session (DF-R19): the stop-time
 /// compose could not read the folder's checkpoint and used the base's copy.
 pub fn end_failed_payload(dirs: &[String]) -> serde_json::Value {
     serde_json::json!({
-        "reason": NotDurable::ReadFailed.as_str(),
+        "reason": Reason::ReadFailed.as_str(),
         "dirs": dirs,
         "phase": "end",
     })
+}
+
+/// [`checkpoint_failed_payload`] for a save at the end of a session (DS-R237).
+pub fn end_save_failed_payload(reason: Reason, set: &HeldSet) -> serde_json::Value {
+    let mut payload = checkpoint_failed_payload(reason, set);
+    payload["phase"] = "end".into();
+    payload
 }
 
 /// Payload of `vam.v1.workspace.app_data_kept` (DF-R31): a `Stopped` end kept this data folder
@@ -584,34 +614,23 @@ pub fn kept_payload(dir: &str, checkpoint_at_ms: u64) -> serde_json::Value {
     serde_json::json!({"dir": dir, "checkpointAt": checkpoint_at_ms})
 }
 
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
+/// How the save of each app went so far. Shared with the thread that saves, so that an answer
+/// given at the time limit knows what is on disk already.
+type Progress = Arc<Mutex<Vec<(String, Result<u64, Reason>)>>>;
 
-/// How a blocking checkpoint attempt ended.
-enum Attempt {
-    Stored { manifest_hash: String },
-    Failed(NotDurable),
-}
-
-/// `CommitTurn` with `app_data` (DF-R8, DF-R10, DF-R12, DF-R14): the answer to the guest, which
-/// is frozen until it arrives. Writes no turn commit row and ignores `round`. The lease is
-/// already bound: to `run_id` for a run's session, to no run for an app session (`None`), whose
-/// failures write no event (an event belongs to a run; the call path writes it, see
-/// `app_call::after_successful_call`).
+/// `CommitTurn` with `app_data` (DF-R8, DF-R10, DF-R12, DF-R14; DS-R220 to R223): the guest is
+/// frozen until this answers. Every app of the session whose folder changed gets its own new
+/// version. Writes no turn commit row and ignores `round`. The lease is already bound: to
+/// `run_id` for a run's session, to no run for an app session, whose failures write no event
+/// here (see `app_call::after_successful_call`).
 ///
-/// * No handler ran since the last checkpoint: refused with code 9.
-/// * No data folders: nothing is read; refused with code 9 `no_data_folders` and recorded as
-///   not durable. No event (the guest cannot know, tracker open question 5).
-/// * The read (dirs from `app-data.json`, never HEAD) runs on a blocking thread under
-///   [`CHECKPOINT_TIMEOUT`]. Past a limit, a timeout or a read error, vamd answers at once,
-///   keeps the pointer and writes `app_data_checkpoint_failed`.
-/// * A read abandoned at the timeout never moves the pointer: it must claim the write from the
-///   gate (by generation) first, and a timed-out call has given that up.
-/// * Success: the pointer moves (under the session lock), then the manifest hash is answered.
+/// * No handler ran since the last save: refused with code 9.
+/// * No data sets: nothing is read; refused with code 9 `no_data_folders` and recorded as not
+///   durable. No event.
+/// * The saves run on a blocking thread, the pressed app's first, under one shared limit of
+///   bytes, entries and time. An app that can't be saved does not stop the others.
+/// * A save that is given up never adds a version: it must claim the last step from the gate
+///   (by generation) first, and a timed-out call has given that up.
 pub(crate) async fn handle_app_data_commit(
     store: &Arc<SqliteWorkflowStore>,
     committer: &Arc<dyn TurnCommitter>,
@@ -622,138 +641,196 @@ pub(crate) async fn handle_app_data_commit(
         return refusal(9, "the task is being stopped");
     }
     let gate = &store.app_data;
-    let Some(ticket) = gate.begin(session_id) else {
+    let Some((ticket, press)) = gate.begin(session_id).zip(gate.press(session_id)) else {
         return refusal(9, "no app handler has run since the last data checkpoint");
     };
     // From here the call has a ticket; every way out records an outcome.
     let end = |outcome: CheckpointOutcome| gate.finish(session_id, ticket, outcome);
     // If this future is dropped from here on (the connection went away, the session ended), the
-    // read that may still be running on its blocking thread must not move the pointer.
+    // read that may still be running on its blocking thread must not add a version.
     let _abandon_on_drop = CallGuard {
         gate,
         session_id,
         ticket,
     };
-
-    let dirs = match committer.app_data_dirs(session_id) {
-        Ok(dirs) => dirs,
-        Err(TurnCommitError::Unavailable(message)) => {
-            end(CheckpointOutcome::NotDurable(NotDurable::Unavailable));
-            return refusal(12, message);
-        }
-        Err(err) => {
-            tracing::error!("app-data.json of session {session_id} unreadable: {err}");
-            end(CheckpointOutcome::NotDurable(NotDurable::ReadFailed));
-            return refusal(13, "app_data_checkpoint_failed: read_failed");
-        }
+    let Some(wm) = committer.workspaces().cloned() else {
+        end(CheckpointOutcome::NotDurable(NotDurable::Unavailable));
+        return refusal(12, "data checkpoints not enabled");
     };
-    if dirs.is_empty() {
+    let failed = |reason: Reason| {
+        end(CheckpointOutcome::NotDurable(NotDurable::Failed(reason)));
+        refusal(
+            13,
+            format!("app_data_checkpoint_failed: {}", reason.as_str()),
+        )
+    };
+    let Ok(space_id) = store.session_workspace_id(session_id) else {
+        return failed(Reason::StorageFailed);
+    };
+    let session = DataSession {
+        store,
+        wm: &wm,
+        space_id: &space_id,
+        session_id,
+    };
+    let mut sets = match session.held() {
+        Ok(held) => held.sets,
+        Err(reason) => return failed(reason),
+    };
+    if sets.is_empty() {
         end(CheckpointOutcome::NotDurable(NotDurable::NoDataFolders));
         return refusal(9, NotDurable::NoDataFolders.as_str());
     }
-    let workspace_id = match store.session_workspace_id(session_id) {
-        Ok(workspace_id) => workspace_id,
-        Err(err) => {
-            tracing::error!("data checkpoint of session {session_id}: {err}");
-            end(CheckpointOutcome::NotDurable(NotDurable::ReadFailed));
-            return refusal(13, "app_data_checkpoint_failed: read_failed");
-        }
-    };
-    // The newest turn commit round of the run, any state: a commit still waiting for its
-    // boundary was snapshotted before this checkpoint (frozen sections never overlap), so a
-    // checkpoint at its round is newer than it (DF-R9).
-    let turn_round = run_id.map_or(0, |run| store.max_turn_commit_round(run).unwrap_or(0));
-    let request = DataCheckpointRequest {
-        workspace_id: workspace_id.clone(),
-        session_id: session_id.to_string(),
-        dirs: dirs.clone(),
-        limits: limits(),
-    };
-
+    sets.sort_by_key(|set| set.id != press.page_id);
+    let progress = Progress::default();
     let mut work = {
-        let committer = committer.clone();
-        let store = store.clone();
-        let session = session_id.to_string();
-        tokio::task::spawn_blocking(move || -> Attempt {
-            let stored = match committer.checkpoint_data(&request) {
-                Ok(stored) => stored,
-                Err(DataCheckpointError::OverBytes { .. }) => {
-                    return Attempt::Failed(NotDurable::OverBytes)
-                }
-                Err(DataCheckpointError::OverEntries { .. }) => {
-                    return Attempt::Failed(NotDurable::OverEntries)
-                }
-                Err(DataCheckpointError::ReadFailed(err)) => {
-                    tracing::error!("data checkpoint of session {session} failed: {err}");
-                    return Attempt::Failed(NotDurable::ReadFailed);
-                }
+        let (store, wm, space_id) = (store.clone(), wm.clone(), space_id.clone());
+        let (session, sets, progress) = (session_id.to_string(), sets.clone(), progress.clone());
+        // The newest turn commit round of the run, any state: a commit still waiting for its
+        // boundary was snapshotted before this save (frozen sections never overlap), so a save
+        // at its round is newer than it.
+        let at = run_id.map(|run| LastSave {
+            run: run.to_string(),
+            round: store.max_turn_commit_round(run).unwrap_or(0),
+        });
+        let why = Why {
+            cause: Cause::Press,
+            who: press.caller.clone(),
+            press: Some(press.call_id.clone()),
+        };
+        tokio::task::spawn_blocking(move || {
+            let session = DataSession {
+                store: &store,
+                wm: &wm,
+                space_id: &space_id,
+                session_id: &session,
             };
-            // The chunks and the manifest are stored. Only a call that was not abandoned may
-            // now move the pointer.
-            if !store.app_data.claim_write(&session, ticket) {
-                tracing::warn!(
-                    "data checkpoint of session {session} finished after its call timed out; \
-                     the pointer stays"
-                );
-                return Attempt::Failed(NotDurable::Timeout);
-            }
-            let checkpoint = AppDataCheckpoint {
-                manifest_hash: stored.manifest_hash.clone(),
-                taken_at_ms: now_ms(),
-                turn_round,
-            };
-            let recorded =
-                committer.record_data_checkpoint(&request.workspace_id, &session, checkpoint);
-            // The end waits for a write that has begun; say it is over even if nobody awaits us.
-            store.app_data.write_done(&session, ticket);
-            match recorded {
-                Ok(()) => Attempt::Stored {
-                    manifest_hash: stored.manifest_hash,
-                },
-                Err(err) => {
-                    tracing::error!("data checkpoint pointer of session {session}: {err}");
-                    Attempt::Failed(NotDurable::ReadFailed)
-                }
-            }
+            save_all(&session, &sets, ticket, &why, at, &progress);
         })
     };
-    let attempt = match tokio::time::timeout(CHECKPOINT_TIMEOUT, &mut work).await {
-        Ok(joined) => joined,
-        // The read is still running. If it has not claimed the pointer write it never will;
-        // if it has, that write is quick and its result is the answer.
-        Err(_elapsed) if gate.abandon(session_id, ticket) => {
-            Ok(Attempt::Failed(NotDurable::Timeout))
+    let mut timed_out = false;
+    let mut ended = tokio::time::timeout(gate.time_limit(), &mut work).await;
+    if ended.is_err() {
+        timed_out = true;
+        if !gate.abandon(session_id, ticket) {
+            // One app's last step has begun. It is quick, and its result counts.
+            ended = Ok(work.await);
         }
-        Err(_elapsed) => work.await,
+    }
+    if let Ok(Err(join)) = ended {
+        tracing::error!("saving app data of session {session_id}: {join}");
+    }
+    let done = progress
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
+    let missing = match timed_out {
+        true => Reason::Timeout,
+        false => Reason::ReadFailed,
     };
-    let attempt = attempt.unwrap_or_else(|join| {
-        tracing::error!("data checkpoint task of session {session_id}: {join}");
-        Attempt::Failed(NotDurable::ReadFailed)
-    });
-    match attempt {
-        Attempt::Stored { manifest_hash } => {
-            end(CheckpointOutcome::Durable {
-                manifest_hash: manifest_hash.clone(),
-            });
-            CommitTurnResponse {
-                accepted: true,
-                error: None,
-                state: vam_spec::v1::TurnCommitState::Complete as i32,
-                manifest_hash,
-            }
+    let mut first_failure = None;
+    let mut outcome = CheckpointOutcome::NotDurable(NotDurable::NoDataFolders);
+    for set in &sets {
+        let result = done.iter().find(|(id, _)| *id == set.id);
+        // A data set without a readable history is not saved, and was reported at the start.
+        if set.version.is_none() {
+            continue;
         }
-        Attempt::Failed(reason) => {
-            end(CheckpointOutcome::NotDurable(reason));
+        // Its app was deleted while the machine ran (DS-R203).
+        if result.is_none() && matches!(store.data_set_of_page(&set.id), Ok(None)) {
+            continue;
+        }
+        let result = result.map_or(Err(missing), |(_, result)| *result);
+        if let Err(reason) = result {
+            first_failure.get_or_insert(reason);
+            if reason == missing {
+                session.note(&set.id, Some(reason));
+            }
+            tracing::warn!(
+                page = %set.id, folder = %set.folder, version = set.version,
+                reason = reason.as_str(), "an app's data was not saved after a press"
+            );
             if let Some(run_id) = run_id {
-                emit_checkpoint_failed(store, run_id, reason, &dirs);
+                emit_checkpoint_failed(store, run_id, reason, set);
             }
-            let (code, message) = match reason {
-                NotDurable::OverBytes | NotDurable::OverEntries => (8, reason.as_str()),
-                NotDurable::Timeout => (4, reason.as_str()),
-                _ => (13, "read_failed"),
-            };
-            refusal(code, format!("app_data_checkpoint_failed: {message}"))
         }
+        if set.id == press.page_id {
+            outcome = match result {
+                Ok(version) => CheckpointOutcome::Durable { version },
+                Err(reason) => CheckpointOutcome::NotDurable(NotDurable::Failed(reason)),
+            };
+        }
+    }
+    end(outcome.clone());
+    let Some(reason) = first_failure else {
+        return CommitTurnResponse {
+            accepted: true,
+            error: None,
+            state: vam_spec::v1::TurnCommitState::Complete as i32,
+            manifest_hash: match outcome {
+                CheckpointOutcome::Durable { version } => format!("version:{version}"),
+                CheckpointOutcome::NotDurable(_) => String::new(),
+            },
+        };
+    };
+    let code = match reason {
+        Reason::OverBytes | Reason::OverEntries => 8,
+        Reason::Timeout => 4,
+        _ => 13,
+    };
+    refusal(
+        code,
+        format!("app_data_checkpoint_failed: {}", reason.as_str()),
+    )
+}
+
+/// Saves the folders one after the other under one shared limit. Blocking.
+fn save_all(
+    session: &DataSession<'_>,
+    sets: &[HeldSet],
+    ticket: Ticket,
+    why: &Why,
+    at: Option<LastSave>,
+    progress: &Progress,
+) {
+    let gate = &session.store.app_data;
+    let mut left = limits();
+    for set in sets {
+        let save = Save {
+            from: DataFrom::Live,
+            why,
+            at: at.clone(),
+            limits: left,
+            may_finish: &|| gate.claim_write(session.session_id, ticket),
+        };
+        let result = match session.save(&set.id, &save) {
+            Ok(None) => continue,
+            Ok(Some(saved)) => {
+                left.max_bytes = left.max_bytes.saturating_sub(saved.read.bytes);
+                left.max_entries = left.max_entries.saturating_sub(saved.read.entries);
+                let (SaveOutcome::Added(n) | SaveOutcome::Unchanged(n)) = saved.outcome;
+                Ok(n)
+            }
+            Err(reason) => Err(reason),
+        };
+        progress
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push((set.id.clone(), result));
+        gate.next_write(session.session_id, ticket);
+        if !gate.is_current(session.session_id, ticket) {
+            return;
+        }
+    }
+}
+
+/// A press on `page_id` by alice.
+#[cfg(test)]
+pub(crate) fn test_press(page_id: &str) -> Press {
+    Press {
+        page_id: page_id.to_string(),
+        caller: "alice".to_string(),
+        call_id: "call-1".to_string(),
     }
 }
 
@@ -761,10 +838,7 @@ pub(crate) async fn handle_app_data_commit(
 mod tests {
     use std::sync::Arc;
 
-    use vam_storage::app_data_state::read_app_data_state;
-    use vam_storage::{
-        CacheManager, ChunkStore, Drive9Config, E2fsImageIo, ManifestManager, StorageProfile,
-    };
+    use vam_storage::{CacheManager, ChunkStore, Drive9Config, E2fsImageIo, ManifestManager};
 
     use super::*;
 
@@ -791,7 +865,7 @@ mod tests {
         let chunks = ChunkStore::new(layout.clone());
         let layout2 = layout.clone();
         let manifests = ManifestManager::new(layout.clone(), chunks.clone());
-        let cache = CacheManager::new(layout.clone(), chunks.clone(), 1 << 24).expect("cache");
+        let cache = CacheManager::new(layout.clone(), chunks.clone()).expect("cache");
         let wm = Arc::new(WorkspaceManager::new(
             layout,
             chunks.clone(),
@@ -829,12 +903,13 @@ mod tests {
         }
 
         fn start(&self) -> Vec<Refused> {
-            start_app_data(&self.wm, WS, SESSION).expect("start")
+            refused_folders(&self.wm, WS).expect("start")
         }
 
         fn dirs(&self) -> Vec<String> {
-            read_app_data_state(self.wm.layout(), SESSION)
-                .expect("state")
+            let head = self.wm.head_manifest(WS).expect("read").expect("head");
+            head_data_dirs(&head, |f| read_capped(&self.wm, f))
+                .expect("dirs")
                 .dirs
         }
     }
@@ -929,12 +1004,6 @@ mod tests {
                 "workspace/root-data",
             ]
         );
-        assert_eq!(
-            read_app_data_state(r.wm.layout(), SESSION)
-                .unwrap()
-                .checkpoint,
-            None
-        );
     }
 
     #[test]
@@ -1024,50 +1093,6 @@ mod tests {
         assert!(r.dirs().is_empty());
     }
 
-    #[test]
-    fn app_data_json_is_written_at_start_even_with_no_data_folders() {
-        let r = rig();
-        // No HEAD at all.
-        assert!(r.start().is_empty());
-        let path = vam_storage::app_data_state::app_data_path(r.wm.layout(), SESSION);
-        assert_eq!(
-            serde_json::from_slice::<serde_json::Value>(&std::fs::read(path).unwrap()).unwrap(),
-            serde_json::json!({"dirs": [], "checkpoint": null})
-        );
-    }
-
-    #[test]
-    fn app_data_set_is_fixed_after_start_until_the_next_session() {
-        let r = rig();
-        r.head(&[("workspace/notes/page.json", FILE, page("data"))]);
-        r.start();
-        assert_eq!(r.dirs(), ["workspace/notes/data"]);
-        // The page is edited and committed during the session: the file is not touched.
-        r.head(&[("workspace/notes/page.json", FILE, page("other"))]);
-        assert_eq!(r.dirs(), ["workspace/notes/data"]);
-        // The next session reads HEAD again.
-        start_app_data(&r.wm, WS, "sess-next").unwrap();
-        let next = read_app_data_state(r.wm.layout(), "sess-next").unwrap();
-        assert_eq!(next.dirs, ["workspace/notes/other"]);
-    }
-
-    #[test]
-    fn app_data_start_after_materialize_reads_head() {
-        let r = rig();
-        r.head(&[("workspace/notes/page.json", FILE, page("data/"))]);
-        r.wm.materialize(
-            SESSION,
-            WS,
-            &StorageProfile::new("t".into(), 8 * 1024 * 1024),
-            None,
-            None,
-            None,
-        )
-        .expect("materialize");
-        r.start();
-        assert_eq!(r.dirs(), ["workspace/notes/data"]);
-    }
-
     fn store_with_run() -> SqliteWorkflowStore {
         let store = SqliteWorkflowStore::in_memory().expect("store");
         store
@@ -1139,9 +1164,7 @@ mod checkpoint_tests {
     const S: &str = "sess-gate";
 
     fn durable() -> CheckpointOutcome {
-        CheckpointOutcome::Durable {
-            manifest_hash: "m".into(),
-        }
+        CheckpointOutcome::Durable { version: 2 }
     }
 
     #[test]
@@ -1149,7 +1172,7 @@ mod checkpoint_tests {
         let gate = AppDataGate::default();
         assert!(gate.begin(S).is_none());
         assert!(!gate.handler_ran(S));
-        gate.mark_handler_ran(S);
+        gate.mark_handler_ran(S, test_press("page"));
         assert!(gate.handler_ran(S));
         // Another session's mark is not this one's.
         assert!(gate.begin("other").is_none());
@@ -1162,7 +1185,7 @@ mod checkpoint_tests {
     #[test]
     fn the_end_abandons_a_read_in_flight_and_closes_the_gate() {
         let gate = AppDataGate::default();
-        gate.mark_handler_ran("s");
+        gate.mark_handler_ran("s", test_press("page"));
         let ticket = gate.begin("s").expect("begins");
         assert!(
             gate.seal("s", Duration::from_millis(10)),
@@ -1170,7 +1193,7 @@ mod checkpoint_tests {
         );
         assert!(!gate.claim_write("s", ticket), "its late result is dropped");
         assert_eq!(gate.late_reads("s"), 1);
-        gate.mark_handler_ran("s");
+        gate.mark_handler_ran("s", test_press("page"));
         assert!(
             gate.begin("s").is_none(),
             "no call begins after the end read the pointer"
@@ -1182,14 +1205,14 @@ mod checkpoint_tests {
     #[test]
     fn the_end_waits_for_a_pointer_write_that_has_begun() {
         let gate = Arc::new(AppDataGate::default());
-        gate.mark_handler_ran("s");
+        gate.mark_handler_ran("s", test_press("page"));
         let ticket = gate.begin("s").expect("begins");
         assert!(gate.claim_write("s", ticket));
         let writer = {
             let gate = gate.clone();
             std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_millis(80));
-                gate.write_done("s", ticket);
+                gate.next_write("s", ticket);
             })
         };
         let started = std::time::Instant::now();
@@ -1207,20 +1230,20 @@ mod checkpoint_tests {
     #[test]
     fn a_new_handler_run_drops_the_previous_outcome() {
         let gate = AppDataGate::default();
-        gate.mark_handler_ran(S);
+        gate.mark_handler_ran(S, test_press("page"));
         let ticket = gate.begin(S).unwrap();
         gate.finish(S, ticket, durable());
         assert_eq!(gate.outcome(S), Some(durable()));
-        gate.mark_handler_ran(S);
+        gate.mark_handler_ran(S, test_press("page"));
         assert_eq!(gate.outcome(S), None);
         assert!(durable().durable());
-        assert!(!CheckpointOutcome::NotDurable(NotDurable::Timeout).durable());
+        assert!(!CheckpointOutcome::NotDurable(NotDurable::Failed(Reason::Timeout)).durable());
     }
 
     #[test]
     fn an_abandoned_call_can_never_claim_the_pointer() {
         let gate = AppDataGate::default();
-        gate.mark_handler_ran(S);
+        gate.mark_handler_ran(S, test_press("page"));
         let ticket = gate.begin(S).unwrap();
         assert!(gate.abandon(S, ticket), "still reading: abandoned");
         assert!(!gate.claim_write(S, ticket), "its late read is refused");
@@ -1230,7 +1253,7 @@ mod checkpoint_tests {
     #[test]
     fn a_call_that_claimed_the_write_cannot_be_abandoned() {
         let gate = AppDataGate::default();
-        gate.mark_handler_ran(S);
+        gate.mark_handler_ran(S, test_press("page"));
         let ticket = gate.begin(S).unwrap();
         assert!(gate.claim_write(S, ticket));
         assert!(
@@ -1244,10 +1267,10 @@ mod checkpoint_tests {
     #[test]
     fn an_older_call_cannot_claim_after_a_newer_one_began() {
         let gate = AppDataGate::default();
-        gate.mark_handler_ran(S);
+        gate.mark_handler_ran(S, test_press("page"));
         let old = gate.begin(S).unwrap();
         assert!(gate.abandon(S, old));
-        gate.mark_handler_ran(S);
+        gate.mark_handler_ran(S, test_press("page"));
         let new = gate.begin(S).unwrap();
         assert_ne!(old, new);
         assert!(!gate.claim_write(S, old), "the old generation is dead");
@@ -1257,18 +1280,24 @@ mod checkpoint_tests {
     #[test]
     fn forgetting_a_session_drops_its_mark() {
         let gate = AppDataGate::default();
-        gate.mark_handler_ran(S);
+        gate.mark_handler_ran(S, test_press("page"));
         gate.forget(S);
         assert!(gate.begin(S).is_none());
     }
 
     #[test]
     fn the_failed_event_payload_names_the_reason_and_the_dirs() {
-        let payload = checkpoint_failed_payload(NotDurable::OverBytes, &["workspace/a/d".into()]);
-        assert_eq!(
-            payload,
-            serde_json::json!({"reason": "over_bytes", "dirs": ["workspace/a/d"]})
-        );
+        let set = HeldSet {
+            id: "page".into(),
+            folder: "a/d".into(),
+            version: Some(3),
+            last_save: None,
+            saving: None,
+        };
+        let want = serde_json::json!({
+            "reason": "over_bytes", "dirs": ["workspace/a/d"], "pageId": "page", "version": 3,
+        });
+        assert_eq!(checkpoint_failed_payload(Reason::OverBytes, &set), want);
     }
 
     #[test]
@@ -1276,5 +1305,170 @@ mod checkpoint_tests {
         assert_eq!(DEFAULT_MAX_BYTES, 256 * 1024 * 1024);
         assert_eq!(DEFAULT_MAX_ENTRIES, 10_000);
         assert_eq!(CHECKPOINT_TIMEOUT, Duration::from_secs(5));
+    }
+}
+
+/// Saves after presses, on a node with real histories (DS-R220 to R223).
+#[cfg(test)]
+mod press_tests {
+    use vam_storage::{Cause, DataLimits};
+
+    use super::*;
+    use crate::data_sets::test_node::Node;
+    use crate::data_sets::State;
+
+    const S: &str = "sess-press";
+    const RUN: &str = "urn:vam:run:local.vam.dev/acme/run-press";
+
+    /// Three apps, each with a file `a` in version 1, in a running session of a run.
+    fn three_apps() -> (Node, [String; 3]) {
+        let node = Node::new();
+        let pages = ["a", "b", "c"].map(|name| node.publish(name, Some("data")));
+        let one: &[u8] = b"one";
+        node.set_head(&crate::data_sets::tests::files(&[
+            ("apps/a/data/a", one),
+            ("apps/b/data/a", one),
+            ("apps/c/data/a", one),
+        ]));
+        node.start(S, Some(RUN));
+        (node, pages)
+    }
+
+    fn failures(node: &Node) -> Vec<(String, String)> {
+        let events = node.events(RUN, TYPE_WORKSPACE_APP_DATA_CHECKPOINT_FAILED);
+        let text = |v: &serde_json::Value| v.as_str().unwrap().to_string();
+        events
+            .iter()
+            .map(|e| (text(&e["pageId"]), text(&e["reason"])))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_press_adds_one_version_with_caller_press_and_app_version() {
+        let (node, page) = Node::with_bills(&[("a", b"one")]);
+        node.publish("bills", Some("data"));
+        node.start(S, Some(RUN));
+        node.write(S, "apps/bills/data/a", b"two");
+        assert!(node.press(S, Some(RUN), &page, "press-7").await.accepted);
+        let versions = node.history(&page).versions().unwrap();
+        assert_eq!(versions.len(), 2);
+        let facts = &versions[0].facts;
+        assert_eq!(facts.cause, Cause::Press);
+        assert_eq!(facts.who, "alice");
+        assert_eq!(facts.press.as_deref(), Some("press-7"));
+        assert_eq!(facts.app_version.as_deref(), Some("2"));
+        assert_eq!(node.newest(&page), [("a".to_string(), b"two".to_vec())]);
+
+        // A press that changed nothing adds none, and its data is safe all the same.
+        assert!(node.press(S, Some(RUN), &page, "press-8").await.accepted);
+        assert_eq!(node.versions(&page).len(), 2);
+        let durable = CheckpointOutcome::Durable { version: 2 };
+        assert_eq!(node.outcome(S), Some(durable));
+    }
+
+    #[tokio::test]
+    async fn two_changed_apps_get_a_version_each() {
+        let (node, [a, b, c]) = three_apps();
+        node.write(S, "apps/a/data/a", b"two");
+        node.write(S, "apps/b/data/b", b"new");
+        assert!(node.press(S, Some(RUN), &b, "press-1").await.accepted);
+        for (page, count) in [(&a, 2), (&b, 2), (&c, 1)] {
+            let versions = node.history(page).versions().unwrap();
+            assert_eq!(versions.len(), count);
+            if count == 2 {
+                assert_eq!(versions[0].facts.press.as_deref(), Some("press-1"));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn one_damaged_history_does_not_stop_the_other() {
+        let (node, [a, b, _]) = three_apps();
+        node.damage(&a);
+        node.write(S, "apps/a/data/a", b"two");
+        node.write(S, "apps/b/data/a", b"two");
+        let reply = node.press(S, Some(RUN), &b, "press-1").await;
+        assert!(!reply.accepted, "one of the apps is not saved");
+        // The pressed app is what the answer to the press is about.
+        assert!(node.outcome(S).unwrap().durable());
+        assert_eq!(node.versions(&b).len(), 2);
+        assert_eq!(node.row(&b).unwrap().state, State::Safe);
+        assert_eq!(node.row(&a).unwrap().state, State::Unreadable);
+        assert_eq!(failures(&node), [(a, "damaged".to_string())]);
+    }
+
+    /// The limits are the node's, so this test and the next one take turns.
+    static LIMITS_TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    struct Limited;
+    impl Limited {
+        fn to(max_bytes: u64, max_entries: u64) -> Self {
+            install_limits(DataLimits {
+                max_bytes,
+                max_entries,
+            });
+            Self
+        }
+    }
+    impl Drop for Limited {
+        fn drop(&mut self) {
+            install_limits(DataLimits {
+                max_bytes: DEFAULT_MAX_BYTES,
+                max_entries: DEFAULT_MAX_ENTRIES,
+            });
+        }
+    }
+
+    #[tokio::test]
+    async fn the_limits_cover_all_folders_together() {
+        let _turn = LIMITS_TURN.lock().await;
+        let (node, [a, b, c]) = three_apps();
+        // 400 KiB each: two fit into 1,000 KiB, three do not.
+        let big = vec![7; 400 * 1024];
+        for app in ["a", "b", "c"] {
+            node.write(S, &format!("apps/{app}/data/a"), &big);
+        }
+        let _limited = Limited::to(1000 * 1024, DEFAULT_MAX_ENTRIES);
+        let reply = node.press(S, Some(RUN), &c, "press-1").await;
+        assert_eq!(reply.error.unwrap().code, 8);
+        // The pressed app goes first.
+        assert!(node.outcome(S).unwrap().durable());
+        assert_eq!(node.versions(&c).len(), 2);
+        assert_eq!(node.versions(&a).len(), 2);
+        assert_eq!(node.versions(&b).len(), 1);
+        assert_eq!(failures(&node), [(b.clone(), "over_bytes".to_string())]);
+        assert_eq!(node.row(&b).unwrap().state, State::NotSaved);
+    }
+
+    /// A slow save of the pressed app is given up at the limit and adds nothing later, also when
+    /// it has read everything by then.
+    #[tokio::test]
+    async fn a_read_given_up_at_the_limit_never_becomes_a_version() {
+        let (node, page) = Node::with_bills(&[("a", b"one")]);
+        node.start(S, Some(RUN));
+        node.write(S, "apps/bills/data/a", b"two");
+        *node.store.app_data.time_limit.lock().unwrap() = Some(Duration::from_millis(150));
+        // The history file is in use, as when a disk is slow: the save waits for it.
+        let path = node.history_path(&page);
+        let busy = rusqlite::Connection::open(&path).unwrap();
+        busy.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let reply = node.press(S, Some(RUN), &page, "press-1").await;
+        assert_eq!(reply.error.unwrap().code, 4);
+        assert_eq!(failures(&node), [(page.clone(), "timeout".to_string())]);
+        busy.execute_batch("ROLLBACK").unwrap();
+        drop(busy);
+        for _ in 0..500 {
+            if node.store.app_data.late_reads(S) > 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(node.store.app_data.late_reads(S), 1);
+        assert_eq!(node.versions(&page).len(), 1);
+        // The next press saves it (DS-R226).
+        *node.store.app_data.time_limit.lock().unwrap() = None;
+        assert!(node.press(S, Some(RUN), &page, "press-2").await.accepted);
+        assert_eq!(node.newest(&page), [("a".to_string(), b"two".to_vec())]);
+        assert_eq!(node.row(&page).unwrap().state, State::Safe);
     }
 }

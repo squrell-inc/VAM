@@ -470,7 +470,9 @@ pub fn logged_user_messages_in(
     let mut messages: Vec<String> = page
         .records
         .iter()
+        // A copy of an older message is never a delivery (RN-R12).
         .filter(|r| r.run == run_id && r.lane == vam_storage::thread_log::MAIN_LANE)
+        .filter(|r| r.origin.is_none())
         .filter_map(|r| r.message())
         .filter(|m| m.role == "user")
         .map(|m| m.to_wire().content)
@@ -742,6 +744,70 @@ mod tests {
     }
 
     #[test]
+    fn a_delivered_steer_keeps_the_fingerprint_of_what_the_guest_was_given() {
+        use crate::read_threads::view::Fingerprint;
+        let store = store_with_run();
+        store.create_user("u2", "bo").unwrap();
+        put(&store, "k1", "first words");
+        store
+            .insert_inbox_message(&NewInboxRow {
+                run_id: RUN.into(),
+                mode: "STEER".into(),
+                idempotency_key: "k2".into(),
+                owner_user_id: "u1".into(),
+                text: "ask bo".into(),
+                thread_ref: "main".into(),
+                workspace_id: "ws".into(),
+                queued_spec_json: None,
+                mentions: crate::mentions::ids_to_json(&["u2".to_string()]),
+            })
+            .unwrap();
+        let marks = |store: &SqliteWorkflowStore| -> Vec<Option<String>> {
+            let rows = store.list_inbox_messages(RUN).unwrap();
+            rows.into_iter().map(|r| r.log_record_id).collect()
+        };
+        let given = pull(&store, 0).messages;
+        assert!(
+            given[1].text.contains("[vam: mentioned"),
+            "{}",
+            given[1].text
+        );
+        assert_eq!(marks(&store), [None, None]);
+
+        // The acknowledgement: the text goes, its length and hash stay.
+        pull(&store, 2);
+        let typed = ["first words", "ask bo"];
+        let expected: Vec<Option<String>> = typed
+            .iter()
+            .zip(&given)
+            .map(|(t, g)| Some(Fingerprint::of(t, &g.text).encode()))
+            .collect();
+        assert_eq!(marks(&store), expected);
+        let first = Fingerprint::parse(expected[0].as_deref().unwrap()).unwrap();
+        assert_eq!((first.len, first.typed_len), (11, 11));
+        for row in store.list_inbox_messages(RUN).unwrap() {
+            assert!(row.text.is_empty());
+            assert!(!format!("{row:?}").contains("first words"));
+        }
+
+        // The log already held it: the other way a steer is marked delivered.
+        put(&store, "k3", "third");
+        assert_eq!(
+            store.mark_steers_delivered_by_seq(RUN, &[3]).unwrap(),
+            vec![3]
+        );
+        assert_eq!(
+            marks(&store)[2],
+            Some(Fingerprint::of("third", "third").encode())
+        );
+
+        // A discarded steer was never delivered: no mark.
+        put(&store, "k4", "never");
+        discard_for_stop(&store, RUN).unwrap();
+        assert_eq!(marks(&store)[3], None);
+    }
+
+    #[test]
     fn steers_the_log_already_holds_are_found_and_the_rest_are_not() {
         let log = |messages: &[&str]| messages.iter().map(|m| m.to_string()).collect::<Vec<_>>();
         // The guest joined two steers into one message, then died before acknowledging.
@@ -792,6 +858,78 @@ mod tests {
         assert!(request.run_id.is_none());
         assert_eq!(request.inbox_mode, 0);
         assert_eq!(join_steers(["a", "b"]), "a\n\nb");
+    }
+
+    /// The user messages the host reads for `run` from a committed log of
+    /// `(run, origin run, role, text)` records.
+    fn logged(records: &[(&str, Option<&str>, &str, &str)], run: &str) -> Vec<String> {
+        use vam_storage::thread_log::{
+            LogMessage, NewRecord, Origin, ThreadStore, TreeThreadStore, WireMessage,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let wm = vam_storage::open_workspace_manager_with(
+            dir.path(),
+            vam_storage::Drive9Backend::Directory,
+        )
+        .unwrap();
+        let profile = vam_storage::StorageProfile::new("t".into(), 8 * 1024 * 1024);
+        let tree = wm
+            .materialize("s1", "ws", &profile, None, None, None)
+            .unwrap();
+        let records = records
+            .iter()
+            .zip(1..)
+            .map(|((by, origin, role, text), seq)| {
+                let wire = WireMessage {
+                    role: (*role).into(),
+                    content: (*text).into(),
+                    tool_calls: vec![],
+                    tool_call_id: String::new(),
+                    images: Vec::new(),
+                    tool_references: Vec::new(),
+                };
+                let body = serde_json::json!({ "msg": LogMessage::from_wire(&wire) });
+                let mut rec = NewRecord::new("message", "guest", body);
+                rec.run = (*by).into();
+                rec.origin = origin.map(|run| Origin {
+                    run: run.into(),
+                    ts: "t".into(),
+                    seq,
+                });
+                rec
+            });
+        TreeThreadStore::new(&tree)
+            .append("main", records.collect())
+            .unwrap();
+        wm.commit_and_release("s1", "ws").unwrap();
+        logged_user_messages_in(wm.layout(), "ws", "main", run)
+    }
+
+    #[test]
+    fn an_old_message_with_the_same_words_is_not_a_delivery() {
+        let records = [
+            ("run-a", None, "user", "add a title"),
+            // Run B saves run A's message again, before and after its own prompt.
+            ("run-b", Some("run-a"), "user", "add a title"),
+            ("run-b", None, "user", "the task"),
+            ("run-b", Some("run-a"), "user", "add a title"),
+        ];
+        let found = logged(&records, "run-b");
+        assert!(found.is_empty(), "{found:?}");
+        assert!(steers_in_log(&found, &[(7, "add a title".into())]).is_empty());
+    }
+
+    #[test]
+    fn a_steer_delivered_before_it_was_copied_still_counts() {
+        let records = [
+            ("run-a", None, "user", "the task"),
+            ("run-a", None, "user", "add a title"),
+            ("run-a", Some("run-a"), "user", "the task"),
+            ("run-a", Some("run-a"), "user", "add a title"),
+        ];
+        let found = logged(&records, "run-a");
+        assert_eq!(found, ["add a title"]);
+        assert_eq!(steers_in_log(&found, &[(7, "add a title".into())]), [7]);
     }
 
     #[test]

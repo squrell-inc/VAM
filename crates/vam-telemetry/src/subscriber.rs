@@ -1,11 +1,25 @@
 use crate::otlp::{install_otlp, shutdown_otlp, OtlpConfig};
 use std::sync::atomic::{AtomicBool, Ordering};
-use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilter, Registry};
+use tracing_subscriber::filter::filter_fn;
+use tracing_subscriber::{
+    layer::SubscriberExt, util::SubscriberInitExt, EnvFilter, Layer, Registry,
+};
 
 static INITIALIZED: AtomicBool = AtomicBool::new(false);
 
 fn init_err(e: impl std::fmt::Display) -> String {
     format!("Failed to set global tracing subscriber: {}", e)
+}
+
+/// What the node logs: `filter`, but never what the WebSocket library says below `info`. It writes
+/// every handshake and every message there, so keys, sound and words. No `RUST_LOG` brings them
+/// back (VI-R417).
+pub fn log_filter<S: tracing::Subscriber>(filter: EnvFilter) -> impl Layer<S> {
+    filter.and_then(filter_fn(|event| {
+        let library = event.target().split("::").next();
+        !matches!(library, Some("tungstenite" | "tokio_tungstenite"))
+            || *event.level() <= tracing::Level::INFO
+    }))
 }
 
 /// Initializes the host-wide tracing subscriber for `vamd` or tests (fmt only).
@@ -21,8 +35,10 @@ pub fn init_telemetry_with_otlp(service_name: &str, config: &OtlpConfig) -> Resu
         return Ok(());
     }
 
-    let filter = EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| EnvFilter::new(format!("info,{}=debug", service_name)));
+    let filter = log_filter(
+        EnvFilter::try_from_default_env()
+            .unwrap_or_else(|_| EnvFilter::new(format!("info,{}=debug", service_name))),
+    );
 
     let json_format = std::env::var("VAM_LOG_FORMAT")
         .map(|v| v == "json")

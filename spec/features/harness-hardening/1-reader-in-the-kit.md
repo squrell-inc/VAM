@@ -110,3 +110,4 @@ base image with the reader. `design/release-artifacts.md` gets the three new nod
 
 | Date | Requirement | Class | Approved by | PR | Note |
 |---|---|---|---|---|---|
+| 2026-12-24 | HH-R12, HH-R13, HH-R16 | B | coordinator 2026-12-24 20:06Z | #544 | The bundle also ships `vam-ask`, `vam node init` hands it to the image build, and a new one rebuilds the image (UA-R99). A bundle without it does not stop the install; HH-R14 stays as it is. From DS9, `agent-apps/6-ask-the-data.md`. |

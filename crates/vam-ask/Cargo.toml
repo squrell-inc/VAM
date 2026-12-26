@@ -1,0 +1,23 @@
+[package]
+name = "vam-ask"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Read-only door to the SQLite file of a page app, run in the agent's machine for one question"
+
+[dependencies]
+# The one guest program with SQLite inside (C code), so vam-doc and vam-runtime stay without it
+# (read-anything RA-R18, agent-apps UA-R99).
+rusqlite = { workspace = true, features = ["hooks", "limits"] }
+serde.workspace = true
+serde_json = "1.0"
+vam-spec = { path = "../vam-spec", default-features = false }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+sha2.workspace = true
+tempfile = "3"

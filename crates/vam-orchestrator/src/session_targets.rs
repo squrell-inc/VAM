@@ -48,12 +48,16 @@ const PLAYBOOK_CONTROL_TOOLS: &[&str] = &[
     // A host tool with no skill, classified as `builtin:background_start` and decided like any
     // built-in (BG-R1).
     crate::background::TOOL,
+    // A host tool with no skill, decided like any built-in: `builtin:use_app` (UA-R18).
+    crate::use_app::TOOL,
     // A host tool with no skill, classified as `builtin:ask_person` (offered on an exact `ask`).
     crate::ask_person::TOOL,
     // Host tools with no skill, classified as `builtin:request_reply` and
     // `builtin:request_decline` (each offered on its own exact `ask` rule).
     crate::request_reply::REPLY_TOOL,
     crate::request_reply::DECLINE_TOOL,
+    // Read-only, kept by default like the outbox tools (ET-R7): `builtin:read_threads`.
+    crate::read_threads::TOOL,
 ];
 
 /// Where a session tool comes from.
@@ -300,7 +304,8 @@ pub fn targets_for_agent(
                 if classified.kind == SourceKind::Builtin
                     && (vam_spec::outbox::is_outbox_tool(&entry.tool_name)
                         || entry.tool_name == vam_spec::triage::CHOOSE_ROUTE_TOOL
-                        || entry.tool_name == crate::gap_notes::NOTE_GAP_TOOL)
+                        || entry.tool_name == crate::gap_notes::NOTE_GAP_TOOL
+                        || entry.tool_name == crate::read_threads::TOOL)
                     && classified.target.to_string() == format!("builtin:{}", entry.tool_name)
                 {
                     keep_outbox_tool(&mut scoped, permissions, &classified.target, provenance);
@@ -383,7 +388,8 @@ const DELEGATE_OPT_IN_RULE: &str = "opt-in tool (needs an explicit allow or ask 
 const ASK_PERSON_OPT_IN_RULE: &str = "opt-in tool (needs an explicit ask rule)";
 const OUTBOX_DEFAULT_RULE: &str = "conversation tool (host default)";
 
-/// `choose_route` (triage TR1) is kept the same way. `post_message` and `show` stay with an agent that never named them (AR-3.9, Q10),
+/// `choose_route` (triage TR1), `note_gap` and `read_threads` (ET-R7) are kept the same way.
+/// `post_message` and `show` stay with an agent that never named them (AR-3.9, Q10),
 /// as `start_playbook` does through its overlay. The platform policy forbids any tool
 /// whose agent decision is `deny`, and a default deny sets that, so the overlay alone
 /// cannot keep them: the agent decision becomes `allow` here unless the agent has a
@@ -480,7 +486,8 @@ fn label_text(rule: &str, origin: &str) -> String {
 /// agent), as `classify_scoped_tools` does.
 fn deciding(scoped: &ScopedTool) -> (String, String) {
     let rank = |rule: ScopeRule| match rule {
-        ScopeRule::Deny => 3,
+        ScopeRule::Deny => 4,
+        ScopeRule::AskEveryTime => 3,
         ScopeRule::Ask => 2,
         ScopeRule::Allow => 1,
         ScopeRule::None => 0,
@@ -540,8 +547,10 @@ fn scope_rule_from(text: &str) -> ScopeRule {
     match text {
         "allow" => ScopeRule::Allow,
         "ask" => ScopeRule::Ask,
-        "deny" => ScopeRule::Deny,
-        _ => ScopeRule::None,
+        "askEveryTime" => ScopeRule::AskEveryTime,
+        "none" => ScopeRule::None,
+        // "deny", and any word this build does not know, such as a newer node's.
+        _ => ScopeRule::Deny,
     }
 }
 
@@ -731,10 +740,11 @@ impl SqliteWorkflowStore {
             ));
         }
         let session = crate::policy_legacy::load_session_agent(self, &approval.session_id, None)?;
+        // A released run keeps its choice for the workspace (`saved_choices`), never in a draft.
         if !session.draft_run {
             return Err(remember_conflict(
-                "approvals on a released version are once only. Choose Allow once, or \
-                 change the rule on the agent's draft and release it.",
+                "this approval is not from a draft run, so no rule is written into a draft. \
+                 Choose Allow once.",
             ));
         }
         let session_owner = self.session_owner_user_id(&approval.session_id)?;
@@ -992,6 +1002,40 @@ mod tests {
     }
 
     #[test]
+    fn deciding_ranks_ask_every_time_between_ask_and_deny() {
+        let label = |rule: ScopeRule, name: &str| ScopeLabel::new(rule, name, "test");
+        let winner = |org: ScopeRule, agent: ScopeRule| {
+            deciding(&ScopedTool {
+                name: "run".into(),
+                side_effect: None,
+                target: "builtin:run".into(),
+                org: label(org, "org"),
+                source: label(ScopeRule::None, "source"),
+                agent: label(agent, "agent"),
+            })
+            .1
+        };
+        assert_eq!(winner(ScopeRule::Ask, ScopeRule::AskEveryTime), "agent");
+        assert_eq!(winner(ScopeRule::Deny, ScopeRule::AskEveryTime), "org");
+    }
+
+    #[test]
+    fn an_unknown_rule_word_is_deny() {
+        for rule in [
+            ScopeRule::Allow,
+            ScopeRule::Ask,
+            ScopeRule::AskEveryTime,
+            ScopeRule::Deny,
+            ScopeRule::None,
+        ] {
+            assert_eq!(scope_rule_from(rule.as_str()), rule);
+        }
+        for word in ["", "askEveryTurn", "askeverytime", "ALLOW"] {
+            assert_eq!(scope_rule_from(word), ScopeRule::Deny, "{word:?}");
+        }
+    }
+
+    #[test]
     fn the_outbox_default_allow_is_for_the_hosts_builtin_entry_only() {
         for name in ["post_message", "show"] {
             // The host's own entry keeps the tool under a default deny.
@@ -1095,6 +1139,66 @@ mod tests {
         }];
         let (rows, _) = targets_for_agent(Some(&permissions), &draft(), &cat, &[]);
         assert_eq!(by_name(&rows, "note_gap").agent_rule, ScopeRule::Deny);
+    }
+
+    #[test]
+    fn read_threads_is_kept_by_default_and_a_naming_rule_wins() {
+        let cat = [crate::read_threads::catalog_entry()];
+        let ask_by_default = AgentPermissions {
+            tools: Some(ToolPermissions {
+                default: ToolDefault::Ask as i32,
+                rules: vec![],
+            }),
+            ..Default::default()
+        };
+        let with_rule = |target: &str, decision: PermissionDecision| {
+            let mut permissions = deny_by_default();
+            permissions.tools.as_mut().unwrap().rules = vec![PermissionRule {
+                target: target.to_string(),
+                decision: decision as i32,
+            }];
+            permissions
+        };
+        // No rule names it: allowed, so it asks no card.
+        for permissions in [deny_by_default(), ask_by_default, defaults()] {
+            let (rows, skipped) = targets_for_agent(Some(&permissions), &draft(), &cat, &[]);
+            assert!(skipped.is_empty(), "{skipped:?}");
+            let row = by_name(&rows, "read_threads");
+            assert_eq!(row.target, "builtin:read_threads");
+            assert_eq!(row.source_kind, SourceKind::Builtin);
+            assert_eq!(row.agent_rule, ScopeRule::Allow);
+        }
+        // A rule that names it wins.
+        for (decision, want) in [
+            (PermissionDecision::Deny, ScopeRule::Deny),
+            (PermissionDecision::Ask, ScopeRule::Ask),
+            (PermissionDecision::Allow, ScopeRule::Allow),
+        ] {
+            let permissions = with_rule("builtin:read_threads", decision);
+            let (rows, _) = targets_for_agent(Some(&permissions), &draft(), &cat, &[]);
+            assert_eq!(by_name(&rows, "read_threads").agent_rule, want);
+        }
+        // So does a block of the organisation or of the source: the default stays out of both.
+        let target = Target::parse("builtin:read_threads").unwrap();
+        let org = vam_security::OrgRule::deny("no thread reading", "org");
+        let source = SourceRule::ask("askTools", "a source");
+        let query = ToolQuery {
+            name: "read_threads",
+            target: &target,
+            side_effect: Some(SideEffectClass::ReadOnly),
+            source: Some(&source),
+            org: Some(&org),
+        };
+        let permissions = deny_by_default();
+        let mut scoped = resolve_tool(&permissions, "agent draft", query).unwrap();
+        keep_outbox_tool(&mut scoped, &permissions, &target, &draft());
+        assert_eq!(scoped.agent.decision, ScopeRule::Allow);
+        assert_eq!(scoped.org.decision, ScopeRule::Deny);
+        assert_eq!(scoped.source.decision, ScopeRule::Ask);
+        // A skill's tool of that name gets no default.
+        let skill = [entry("read_threads", "bun", "notes", 1, false)];
+        let (rows, _) = targets_for_agent(Some(&deny_by_default()), &draft(), &skill, &[]);
+        assert_eq!(by_name(&rows, "read_threads").agent_rule, ScopeRule::Deny);
     }
 
     #[test]
@@ -1663,7 +1767,7 @@ mod tests {
     }
 
     #[test]
-    fn released_version_is_once_only_and_saves_nothing() {
+    fn a_released_version_writes_no_draft_rule() {
         let store = remember_store(false, false);
         let before = draft_rules(&store);
         let message = conflict_text(store.plan_remember(
@@ -1671,8 +1775,7 @@ mod tests {
             LOCAL_USER_ID,
             ScopeRule::Allow,
         ));
-        assert!(message.contains("released version"), "{message}");
-        assert!(message.contains("once only"), "{message}");
+        assert!(message.contains("not from a draft run"), "{message}");
         assert_eq!(draft_rules(&store), before);
     }
 

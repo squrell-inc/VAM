@@ -8,7 +8,8 @@ use axum::routing::{delete, get};
 use crate::api::auth::{require_idempotency_key, AuthContext};
 use crate::api::error::{json_response, parse_json_body, ApiError};
 use crate::api::{
-    ensure_ready, json_http_response, percent_decode_path, to_proto_secret, AppState,
+    copies_secrets, ensure_ready, json_http_response, percent_decode_path, to_proto_secret,
+    AppState,
 };
 use crate::error::OrchestratorError;
 use crate::keys::USERS_ADMIN_SCOPE;
@@ -37,6 +38,7 @@ async fn put_org_secret(
         .authorize(&auth, "PutOrgHostSecret", USERS_ADMIN_SCOPE)?;
     authorize_org_secret_write(SecretScope::Org, auth.role())?;
     let idempotency = require_idempotency_key(&headers).map_err(ApiError::from)?;
+    copies_secrets::refuse_recovery_key(&body)?;
     let req: PutHostSecretRequest = parse_json_body("vam.v1.PutHostSecretRequest", &body)?;
     if req.binding_id.is_empty() {
         return Err(OrchestratorError::InvalidContract("binding_id is required".into()).into());
@@ -48,15 +50,29 @@ async fn put_org_secret(
     } else {
         Some(req.idempotency_key.as_str())
     };
-    let meta = state.vault.put_secret_at(
-        &req.binding_id,
-        &req.value,
-        kind,
-        &req.allowed_destinations,
-        idem,
-        SecretScope::Org,
-        ORG_OWNER_USER_ID,
-    )?;
+    let meta = if copies_secrets::is_for_operator(&state, &auth, &req.binding_id)? {
+        let put = state.vault.put_copies_secret(
+            &req.binding_id,
+            &req.value,
+            kind,
+            &req.allowed_destinations,
+            idem,
+        );
+        match put {
+            Ok(meta) => meta,
+            Err(e) => return copies_secrets::refused(e),
+        }
+    } else {
+        state.vault.put_secret_at(
+            &req.binding_id,
+            &req.value,
+            kind,
+            &req.allowed_destinations,
+            idem,
+            SecretScope::Org,
+            ORG_OWNER_USER_ID,
+        )?
+    };
     let resp = PutHostSecretResponse {
         secret: Some(to_proto_secret(&meta)),
     };
@@ -73,6 +89,8 @@ async fn list_org_secrets(
         .pdp
         .authorize(&auth, "ListOrgHostSecrets", USERS_ADMIN_SCOPE)?;
     let mut secrets = state.vault.list_org_metadata()?;
+    copies_secrets::add_to_list(&state, &auth, &mut secrets)?;
+    secrets.retain(|m| m.scope == SecretScope::Org);
     // A connector's org rows (the admin's client secret) are managed with the connector.
     secrets.retain(|m| !crate::connector_client::is_connector_org_row(m.scope, &m.binding_id));
     let resp = ListHostSecretsResponse {
@@ -99,9 +117,15 @@ async fn delete_org_secret(
         return Err(OrchestratorError::InvalidContract("binding_id is required".into()).into());
     }
     crate::api::refuse_connector_row(SecretScope::Org, &binding_id)?;
-    let meta = state
-        .vault
-        .delete_secret_at(SecretScope::Org, ORG_OWNER_USER_ID, &binding_id)?;
+    let (scope, owner) = (SecretScope::Org, ORG_OWNER_USER_ID);
+    let meta = if copies_secrets::is_for_operator(&state, &auth, &binding_id)? {
+        match state.vault.delete_copies_secret(scope, owner, &binding_id) {
+            Ok(meta) => meta,
+            Err(e) => return copies_secrets::refused(e),
+        }
+    } else {
+        state.vault.delete_secret_at(scope, owner, &binding_id)?
+    };
     let resp = DeleteHostSecretResponse {
         secret: Some(to_proto_secret(&meta)),
     };

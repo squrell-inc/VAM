@@ -342,6 +342,29 @@ mod tests {
     }
 
     #[test]
+    fn the_new_texts_count_as_errors() {
+        use crate::call_failure::{check_stopped, lost, maybe_sent, no_yes};
+        let not_here = vam_spec::v1::ErrorStatus {
+            code: 5,
+            ..Default::default()
+        };
+        for fault in [
+            no_yes("t", false),
+            maybe_sent("t"),
+            lost("t"),
+            check_stopped("t", false, Some(&not_here)),
+        ] {
+            assert!(is_error_result(&fault.text), "{}", fault.text);
+            // The same fault again and again, whatever the arguments, still trips the detector.
+            let mut d = det();
+            for n in ["1", "2", "3"] {
+                d.observe("t", n, &fault.text);
+            }
+            assert_ne!(d.end_round(), Verdict::Continue, "{}", fault.text);
+        }
+    }
+
+    #[test]
     fn clear_breaks_every_pattern() {
         let mut d = det();
         for _ in 0..4 {

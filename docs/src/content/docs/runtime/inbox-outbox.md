@@ -94,5 +94,6 @@ vam run answer <approval> --json '{"answer":"Ada"}'
 vam run answer <approval> --decline
 ```
 
-A wrong-type answer is a 4xx and the question stays pending. `--decline` rejects it
-and the task is told the user declined.
+A wrong-type answer is a 4xx and the question stays pending. A question with `options` also takes
+your own words as the `answer`. `--decline` (decision `REJECTED`) skips the question: the task
+carries on with what does not need the answer (see [Skip](/runtime/jig/#skip)).

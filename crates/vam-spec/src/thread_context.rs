@@ -337,6 +337,8 @@ pub fn tool_may_write_files(name: &str) -> bool {
         "read_file"
             | "view_page"
             | "find_tools"
+            // It writes to a throwaway copy outside the workspace.
+            | crate::validation::TRY_APP_TOOL
             | "glob"
             | "grep"
             | "load_skill"

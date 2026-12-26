@@ -1,0 +1,55 @@
+id: a-schedule-uses-the-choices-of-its-workspace
+title: A scheduled run uses the Always allow saved in its workspace
+description: >
+  The owner always allows a tool, then schedules a run in the same workspace. The scheduled run uses the tool with no card and its receipt says a saved choice decided.
+tags: [permissions, schedule]
+needs: process
+given:
+  - org-admin
+  - schedule-broker
+  - agent-with-schedule-tools-that-asks-before-writing
+when:
+  - chat: { text: "e2e-step:sc1 Write one", draft: false }
+  - expect: { approval: pending, tool: write_file, fields: { alwaysOffered: true, lockedReason: { absent: true }, target: "builtin:write_file" } }
+  - approve: { always: true }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:create Write a note in a few seconds", draft: false }
+  - expect: { approval: pending, tool: schedule_create }
+  - approve: latest
+  - expect: { run: succeeded }
+  - wait-scheduled-run: { within: 30s, label: fired }
+then:
+  - expect: { run: succeeded }
+  - expect: { file: { path: fired.txt, present: true } }
+  - expect: { receipt: { fields: { receipt.requestSurface: schedule, receipt.toolCalls.lines.0.decidedBy: saved_choice } } }
+guards:
+  - vam:crates/vam-orchestrator/src/session_targets.rs
+  - vam:crates/vam-orchestrator/src/security.rs
+  - vam:crates/vam-orchestrator/src/workflow.rs
+  - vam:crates/vam-orchestrator/src/api/decide.rs
+  - vam:crates/vam-orchestrator/src/grants.rs
+  - vam:crates/vam-orchestrator/src/delegation.rs
+mock:
+  - when: { step: sc1, stepStart: true }
+    reply: { toolCall: { name: write_file, args: { path: one.txt, content: e2e } } }
+  - when: { step: sc1 }
+    reply: { text: done }
+  - when: { step: create, stepStart: true }
+    reply:
+      toolCall:
+        name: schedule_create
+        args:
+          title: Nightly note
+          when: { once: { in: PT6S } }
+          run:
+            message: "e2e-step:fired Write fired.txt mock-script:a-schedule-uses-the-choices-of-its-workspace"
+            workspace: { mode: SAME }
+            thread: { mode: NEW, name: nightly-note }
+            onBusy: QUEUE
+  - when: { step: create }
+    reply: { text: Scheduled. }
+  - when: { step: fired, stepStart: true }
+    reply: { toolCall: { name: write_file, args: { path: fired.txt, content: e2e } } }
+  - when: { step: fired }
+    reply: { text: done }
+status: active

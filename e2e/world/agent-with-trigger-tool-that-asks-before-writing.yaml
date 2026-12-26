@@ -1,0 +1,18 @@
+piece: agent-with-trigger-tool-that-asks-before-writing
+kind: agent
+release: true
+requires: [trigger-test-broker]
+body:
+  spec:
+    resourceId: { urn: "urn:vam:agent:local.vam.dev/e2e/{{name}}" }
+    displayName: Agent that can arm a trigger and asks before it writes
+    description: Agent offered write_file (asked first) and the test broker's trigger tool (asked first)
+    role: Tester
+    systemInstructions: Use the tools when asked. Finish with task_complete.
+    allowAnyPlaybook: true
+    permissions:
+      tools:
+        default: deny
+        rules:
+          - { target: "builtin:write_file", decision: ask }
+          - { target: "builtin:echo_arm_trigger", decision: ask }

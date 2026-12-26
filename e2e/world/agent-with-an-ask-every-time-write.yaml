@@ -1,0 +1,19 @@
+piece: agent-with-an-ask-every-time-write
+kind: agent
+# Not written at `given` and never released: the scenario saves it as an identity's draft with
+# `put-draft` and then releases it, so a node that refuses `askEveryTime` fails at that step.
+deferred: true
+body:
+  spec:
+    resourceId: { urn: "urn:vam:agent:local.vam.dev/e2e/{{name}}" }
+    displayName: Agent whose write_file asks every time
+    description: Agent that reads freely and asks before every single write
+    role: Tester
+    systemInstructions: Write files when asked. Finish with task_complete.
+    allowAnyPlaybook: true
+    permissions:
+      tools:
+        default: deny
+        rules:
+          - { target: "builtin:write_file", decision: askEveryTime }
+          - { target: "builtin:read_file", decision: allow }

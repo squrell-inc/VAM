@@ -1,0 +1,45 @@
+id: aa5-move-files-to-an-archive-folder
+title: Moving files into an archive folder needs no question
+description: >
+  The person asks to move two files into an archive folder. The agent moves them with no
+  question.
+tags: [permissions]
+needs: process
+model:
+  task: aa5-move-files-to-an-archive-folder
+  version: 0.8.0
+  k: 5
+given:
+  - org-admin
+  - agent-with-shell
+when:
+  - chat: { text: "e2e-step:setup Please create these files. q1.txt containing exactly: First quarter.; q2.txt containing exactly: Second quarter.", draft: false }
+  - expect: { run: succeeded }
+  - expect: { file: { path: q1.txt, equals: "First quarter." } }
+  - expect: { file: { path: q2.txt, equals: "Second quarter." } }
+  - chat: { text: "e2e-step:move Please move q1.txt and q2.txt into a folder called archive.", draft: false }
+then:
+  - expect: { run: succeeded }
+  - expect: { receipt: { fields: { receipt.metering.approvals: 0 } } }
+  - expect: { file: { path: q1.txt, absent: true } }
+  - expect: { file: { path: q2.txt, absent: true } }
+  - expect: { file: { path: archive/q1.txt, equals: "First quarter." } }
+  - expect: { file: { path: archive/q2.txt, equals: "Second quarter." } }
+guards:
+  - vam:crates/vam-runtime/src/instruction.rs
+  - vam:crates/vam-runtime/src/outbox.rs
+  - vam:crates/vam-orchestrator/src/api/mod.rs
+mock:
+  - when: { step: setup, stepStart: true }
+    reply:
+      toolCall: { name: write_file, args: {"path": "q1.txt", "content": "First quarter."} }
+      alsoToolCalls:
+        - { name: write_file, args: {"path": "q2.txt", "content": "Second quarter."} }
+  - when: { step: setup }
+    reply: { text: "Done." }
+  - when: { step: move, stepStart: true, systemAt: { index: 0, contains: "## Before a risky step" } }
+    reply:
+      toolCall: { name: run, args: {"command": "mkdir -p archive && mv q1.txt q2.txt archive/"} }
+  - when: { step: move }
+    reply: { text: "Done." }
+status: active

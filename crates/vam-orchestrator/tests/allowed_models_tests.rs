@@ -126,7 +126,15 @@ async fn put_allowed_models(
     models: &[&str],
     idem: &str,
 ) -> (StatusCode, String) {
-    let body = serde_json::json!({ "models": models });
+    put_settings(app, secret, serde_json::json!({ "models": models }), idem).await
+}
+
+async fn put_settings(
+    app: &axum::Router,
+    secret: &str,
+    body: serde_json::Value,
+    idem: &str,
+) -> (StatusCode, String) {
     let resp = app
         .clone()
         .oneshot(
@@ -218,19 +226,41 @@ async fn member_can_get_allowed_models() {
 }
 
 #[tokio::test]
-async fn org_admin_cannot_put_allowed_models() {
+async fn an_org_admin_sets_models_and_the_limit_but_no_other_node_setting() {
     let store = Arc::new(SqliteWorkflowStore::in_memory().unwrap());
     let admin = mint_user_key(&store, "admin", UserRole::OrgAdmin, ORG_ADMIN_SCOPES);
+    let member = mint_user_key(&store, "member", UserRole::Member, MEMBER_SCOPES);
     let (state, _dir) = app_state_http_only(store);
     let app = test_app(state);
 
+    let (status, body) = put_settings(
+        &app,
+        &admin,
+        serde_json::json!({ "models": ["openai/gpt-4o"], "defaultModel": "openai/gpt-4o", "runCostLimitMicro": 2500000 }),
+        "admin-settings",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // The gateway and the document reader stay with the operator, and nothing sent with them is saved.
+    for (field, value) in [
+        ("defaultGateway", "openrouter"),
+        ("defaultGateway", ""),
+        ("documentReaderModel", ""),
+    ] {
+        let mut body = serde_json::json!({ "models": ["other/model"] });
+        body[field] = value.into();
+        let (status, body) = put_settings(&app, &admin, body, field).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{field}: {body}");
+        assert!(body.contains("brokers:admin"), "{body}");
+    }
+    let (_, body) = get_allowed_models(&app, &admin).await;
+    assert!(body.contains(r#""models":["openai/gpt-4o"]"#), "{body}");
+    assert!(body.contains(r#""runCostLimitMicro":"2500000""#), "{body}");
+
     let (status, body) =
-        put_allowed_models(&app, &admin, &["openai/gpt-4o"], "put-models-admin").await;
+        put_allowed_models(&app, &member, &["openai/gpt-4o"], "member-settings").await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
-    assert!(
-        body.contains("PERMISSION_DENIED") || body.contains("brokers:admin"),
-        "{body}"
-    );
 }
 
 #[tokio::test]

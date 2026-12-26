@@ -540,6 +540,26 @@ fn show_needs_the_run_to_have_human_jig_on() {
     assert!(message_ok(&off, "still fine").error.is_none());
 }
 
+/// TU-R333: a switch that can't be read is VAM's fault, not a refusal.
+#[test]
+fn show_with_an_unreadable_run_spec_is_a_fault() {
+    let fx = fixture(Perms::Rules(ToolDefault::Deny, vec![]), true);
+    let request = card_request(
+        &fx,
+        "vam.progress",
+        json!({"label": "x", "done": 1, "total": 2}),
+    );
+    fx.store
+        .connection
+        .lock()
+        .unwrap()
+        .execute_batch("UPDATE runs SET spec_json = '{'")
+        .unwrap();
+    let resp = post(&fx, &request);
+    assert_eq!(code(&resp), 13, "{}", message(&resp));
+    assert!(outbox_events(&fx).is_empty());
+}
+
 // ---- rate ------------------------------------------------------------------
 
 #[test]
@@ -868,6 +888,28 @@ fn ask_user_parks_a_question_approval_that_waits_for_input() {
 }
 
 #[test]
+fn a_question_with_nobody_there_still_opens() {
+    // AA-R513: a schedule's question is not refused; it waits and expires as any other.
+    let fx = ask_fx(false);
+    fx.store
+        .connection
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE runs SET source = 'broker:vam.schedule' WHERE run_id = ?1",
+            [&fx.run],
+        )
+        .unwrap();
+    assert_eq!(
+        fx.store.run_source(&fx.run).unwrap().as_deref(),
+        Some("broker:vam.schedule")
+    );
+    let data = json!({"question": "Delete the folder?"});
+    let resp = intent(&fx, "ask_user", &ask_args("vam.question", data));
+    assert_eq!(resp.disposition, Disposition::Suspended as i32, "{resp:?}");
+}
+
+#[test]
 fn other_ask_jigs_need_human_jig_but_question_never_does() {
     let off = ask_fx(false);
     let approve = json!({"tool": "run", "args_summary": "ls"});
@@ -1009,6 +1051,136 @@ fn declining_answers_the_user_declined_to_answer() {
     assert!(!fx
         .store
         .has_hitl_grant(SESSION, "ask_user", &stored.args_digest));
+}
+
+/// The inputs the resume after this decision starts the task with.
+fn resume_inputs(fx: &Fx, record: &crate::error::ApprovalRecord) -> serde_json::Value {
+    let stored = fx.store.get_approval(&record.request_id).expect("row");
+    let inputs = crate::api::resume_inputs_for(&fx.store, &stored, record).expect("inputs");
+    vam_spec::harness::struct_to_json(&inputs)
+}
+
+const SKIP_NOTE: &str = "The person skipped this question and gave no answer. Do not ask it \
+again. Carry on with the parts that do not need it. If a step can't be undone or needed their OK, \
+do not do it. For a small detail, use a sensible default. In your final answer, say what you left \
+out or assumed.";
+
+#[test]
+fn a_skip_resumes_like_an_answer() {
+    for (jig, data) in [
+        ("vam.question", json!({"question": "Name?"})),
+        ("vam.approve", json!({"tool": "run", "args_summary": "ls"})),
+    ] {
+        let fx = ask_fx(true);
+        let resp = intent(&fx, "ask_user", &ask_args(jig, data));
+        let id = rid_of(&resp);
+        publish_question(&fx, &id);
+        let record = decide(&fx, &id, "REJECTED", None, None, None, LOCAL_USER_ID).expect("skip");
+        let inputs = resume_inputs(&fx, &record);
+        assert_eq!(
+            inputs["hitl_answer"],
+            json!({"skipped": true, "note": SKIP_NOTE}),
+            "{jig}"
+        );
+        assert_eq!(inputs["approved_tool"], "ask_user", "{jig}");
+        assert!(
+            !inputs.to_string().contains("denied your tool request"),
+            "{jig}: {inputs}"
+        );
+    }
+}
+
+#[test]
+fn every_client_skips_the_same_way() {
+    // What the app and an older app, `vam run answer --decline` and the SDK send as the reason.
+    let mut told: Vec<serde_json::Value> = Vec::new();
+    for reason in [
+        Some("Denied by user"),
+        Some("declined by user"),
+        Some("rejected by the App"),
+        None,
+    ] {
+        let (fx, id) = parked_question(false);
+        let record = decide(&fx, &id, "REJECTED", reason, None, None, LOCAL_USER_ID).expect("skip");
+        let stored = fx.store.get_approval(&id).unwrap();
+        assert_eq!(stored.decision.as_deref(), Some("REJECTED"));
+        let inputs = resume_inputs(&fx, &record);
+        for text in reason.into_iter().chain(["the user declined to answer"]) {
+            assert!(!inputs.to_string().contains(text), "{text}: {inputs}");
+        }
+        told.push(inputs["hitl_answer"].clone());
+    }
+    assert!(told.iter().all(|t| t == &told[0] && t["skipped"] == true));
+}
+
+#[test]
+fn only_a_press_is_a_skip() {
+    // Nobody answered in time: the question expires and the run fails.
+    let (fx, id) = parked_question(false);
+    fx.store
+        .connection
+        .lock()
+        .expect("connection")
+        .execute("UPDATE approvals SET expires_at = 1", [])
+        .expect("past the deadline");
+    assert_eq!(fx.store.expire_stale_approvals().expect("sweep").len(), 1);
+    let stored = fx.store.get_approval(&id).unwrap();
+    assert_eq!(stored.decision.as_deref(), Some("EXPIRED"));
+    assert_eq!(fx.store.get_run_state(&fx.run).unwrap(), "FAILED");
+    decide(&fx, &id, "REJECTED", None, None, None, LOCAL_USER_ID).expect_err("too late");
+    assert!(!crate::question_skips::any_skipped(&fx.store, &fx.run));
+    assert_no_resume(&fx, &id);
+
+    // The person stopped the run.
+    let (fx, id) = parked_question(false);
+    let stop = fx
+        .store
+        .reject_pending_for_stop(&fx.run, LOCAL_USER_ID, "User::\"local\"", "app")
+        .expect("stop");
+    assert_eq!(stop.stopped[0].decision, "CANCELLED");
+    decide(&fx, &id, "REJECTED", None, None, None, LOCAL_USER_ID).expect_err("stopped");
+    let stored = fx.store.get_approval(&id).unwrap();
+    assert_eq!(stored.decision.as_deref(), Some("CANCELLED"));
+    assert!(!crate::question_skips::any_skipped(&fx.store, &fx.run));
+    assert!(fx.store.has_stop_rejection(&fx.run));
+    assert_no_resume(&fx, &id);
+}
+
+/// Neither an expiry nor a stop gives the task anything to resume with.
+fn assert_no_resume(fx: &Fx, id: &str) {
+    let stored = fx.store.get_approval(id).expect("row");
+    let record = crate::api::resume_decisions::record_of(&stored);
+    crate::api::resume_inputs_for(&fx.store, &stored, &record).expect_err("no resume");
+}
+
+#[test]
+fn a_skip_needs_nothing_new_in_the_guest() {
+    let (fx, id) = parked_question(false);
+    let record = decide(&fx, &id, "REJECTED", None, None, None, LOCAL_USER_ID).expect("skip");
+    let inputs = resume_inputs(&fx, &record);
+    assert_eq!(inputs["hitl_resume"], true);
+    assert!(inputs["hitl_answer"].is_object());
+    let keys: Vec<&String> = inputs.as_object().expect("object").keys().collect();
+    assert!(
+        keys.iter().all(|k| !k.starts_with("hitl_denied")
+            && !k.starts_with("denied_")
+            && *k != "denial_reason"),
+        "{keys:?}"
+    );
+}
+
+#[test]
+fn a_skipped_question_asked_again_is_refused_before_a_card_opens() {
+    let (fx, id) = parked_question(false);
+    decide(&fx, &id, "REJECTED", None, None, None, LOCAL_USER_ID).expect("skip");
+    let again = ask_args("vam.question", json!({"question": "  NAME?  "}));
+    let resp = intent(&fx, "ask_user", &again);
+    assert_eq!(resp.disposition, Disposition::Denied as i32, "{resp:?}");
+    assert_eq!(
+        resp.error.expect("error").message,
+        "question_skipped: The person skipped this. Do not ask again in this run; carry on without it."
+    );
+    assert!(fx.store.pending_approval_kind(&fx.run).is_none());
 }
 
 #[test]
@@ -1488,22 +1660,14 @@ fn an_installed_agent_has_no_fix_and_the_text_names_its_publisher() {
 }
 
 #[test]
-fn a_tool_the_catalog_does_not_have_gets_a_denial_with_no_subject_and_no_fix() {
+fn a_tool_the_catalog_does_not_have_is_not_called_a_refusal() {
     let fx = default_deny();
     let resp = intent(&fx, "made_up_tool", &prost_types::Struct::default());
     assert_eq!(resp.disposition, Disposition::Denied as i32);
-    let d = denial_of(&resp).expect("a denial");
-    assert_eq!(
-        d.subject, "",
-        "a model-chosen name is never trusted as a subject"
-    );
-    assert!(d.fix.is_none());
-    assert!(resp
-        .error
-        .as_ref()
-        .unwrap()
-        .message
-        .starts_with("Tool 'made_up_tool' is not present"));
+    let error = resp.error.as_ref().unwrap();
+    assert_eq!(error.code, crate::tool_failure::NOT_FOUND);
+    assert_eq!(error.message, "Tool 'made_up_tool' isn't available here.");
+    assert!(denial_of(&resp).is_none(), "it is not a refusal: no fix");
 }
 
 #[test]
@@ -2309,7 +2473,7 @@ fn task_fx(perms: Perms) -> Fx {
 fn plan_task_host(
     fx: &Fx,
     permissions_mode: bool,
-) -> Result<crate::change_proposal::Checked, String> {
+) -> Result<crate::change_proposal::Checked, crate::tool_failure::ToolFailure> {
     crate::change_proposal::plan(
         &fx.store,
         SESSION,
@@ -2347,17 +2511,20 @@ fn a_task_only_ask_is_refused_for_app_legacy_and_permissionless_sessions() {
             [SESSION],
         )
         .unwrap();
-    assert_eq!(plan_task_host(&app, true).unwrap_err(), TEXT);
+    assert_eq!(plan_task_host(&app, true).unwrap_err().to_string(), TEXT);
     assert_eq!(proposal_rows(&app), 0);
 
     // A legacy session (no permissions on the agent; the gate is not in permissions mode).
     let legacy = task_fx(Perms::Legacy);
-    assert_eq!(plan_task_host(&legacy, false).unwrap_err(), TEXT);
+    assert_eq!(
+        plan_task_host(&legacy, false).unwrap_err().to_string(),
+        TEXT
+    );
     assert_eq!(proposal_rows(&legacy), 0);
 
     // A session that does not run under permissions, whatever its agent says.
     let none = task_fx(Perms::NoInternet);
-    assert_eq!(plan_task_host(&none, false).unwrap_err(), TEXT);
+    assert_eq!(plan_task_host(&none, false).unwrap_err().to_string(), TEXT);
     assert_eq!(proposal_rows(&none), 0);
 
     // Through the gate: a denial with the text and no approval parked.
@@ -2388,7 +2555,7 @@ fn a_task_only_ask_for_a_host_an_app_limit_forbids_says_a_rule_refuses() {
     fx.store
         .stamp_run_place(&fx.run, Some(&id), "space")
         .unwrap();
-    let err = plan_task_host(&fx, true).unwrap_err();
+    let err = plan_task_host(&fx, true).unwrap_err().to_string();
     assert_eq!(
         err,
         format!("propose_change: a rule refuses '{TASK_HOST}' for this agent, and a task-only allow cannot override it.")
@@ -2404,4 +2571,38 @@ fn a_task_only_ask_for_a_host_an_app_limit_forbids_says_a_rule_refuses() {
         true,
     );
     assert!(other.is_ok(), "{other:?}");
+}
+
+type Asked = (
+    Arc<SqliteWorkflowStore>,
+    SessionSecurityContext,
+    ToolIntentRequest,
+);
+
+fn asked(fx: Fx, tool: &str, args: prost_types::Struct) -> Asked {
+    let request = ToolIntentRequest {
+        lease: Some(fx.lease()),
+        tool_name: tool.to_string(),
+        arguments: Some(args),
+        arguments_digest: None,
+        script_digest: Some(vam_spec::v1::Digest {
+            algorithm: 1,
+            hex_hash: vam_spec::outbox::tool_digest(tool),
+        }),
+        call_id: String::new(),
+    };
+    (fx.store, fx.ctx, request)
+}
+
+/// An `ask_user` call that waits for a person.
+pub(crate) fn question_that_asks() -> Asked {
+    let data = json!({"question": "Which name should I use?"});
+    asked(ask_fx(false), "ask_user", ask_args("vam.question", data))
+}
+
+/// A `propose_change` call that waits for a person.
+pub(crate) fn proposal_that_asks() -> Asked {
+    let fx = task_fx(Perms::Rules(ToolDefault::Deny, vec![]));
+    let args = propose_args("ALLOW_TOOL", "read_file", "needs the price list");
+    asked(fx, "propose_change", args)
 }

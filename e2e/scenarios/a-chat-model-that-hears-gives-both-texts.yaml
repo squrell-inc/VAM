@@ -1,0 +1,24 @@
+# Proves: VI-R208, VI-R209, VI-R210
+id: a-chat-model-that-hears-gives-both-texts
+title: A chat model that hears gives both texts
+description: >
+  An admin picks a chat model that hears. A recording gives the heard words and the fixed ones in one answer. When the fixed half is an answer and not a fix, only the heard words come.
+tags: [permissions]
+needs: process
+given:
+  - { piece: org-admin, as: operator }
+  - { piece: org-administrator, as: admin }
+  - { piece: org-member, as: member }
+when:
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/models/mock-voice-chat, status: 200, body: { provider: mock, modelName: mock-voice-chat, inputModalities: [text, audio], outputModalities: [text], enabled: true } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/models/mock-voice-chat-bad, status: 200, body: { provider: mock, modelName: mock-voice-chat-bad, inputModalities: [text, audio], outputModalities: [text], enabled: true } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/voice, status: 200, body: { enabled: true, hearModel: mock-voice-chat, hearAs: chat } }
+then:
+  - identity-request: { as: member, credential: key, method: post, path: /v1/voice/transcribe, status: 200, bodyFile: voice/one-second.wav, contentType: audio/wav, fields: { text: "Please check the deploy for Seraphs today.", fixed: "Please check the deploy for Cerebras today.", seconds: 1 } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/voice, status: 200, body: { enabled: true, hearModel: mock-voice-chat-bad, hearAs: chat } }
+  - identity-request: { as: member, credential: key, method: post, path: /v1/voice/transcribe, status: 200, bodyFile: voice/one-second.wav, contentType: audio/wav, fields: { text: "Please check the deploy for Seraphs today.", fixed: { absent: true }, seconds: 1 } }
+guards:
+  - vam:crates/vam-orchestrator/src/api/voice.rs
+  - vam:crates/vam-orchestrator/src/node_voice.rs
+  - vam:crates/vam-inference/src/voice/fix.rs
+status: active

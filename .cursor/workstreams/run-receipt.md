@@ -968,7 +968,8 @@ change: no rootfs rebuild. The VAM app: nothing (the agent page is E4). Record `
    `SUCCEEDED + FAILED + TIMED_OUT`. `CANCELLED` (a person stopped it), `EXPIRED` (no
    one answered, or a fire past its deadline) and `REJECTED` (refused at admission)
    are listed but not counted against the agent.
-10. **Cost per success.** **Default:** priced on read from each receipt's
+10. **Cost per success.** Changed: the prices now come from the model records, models-screen MS2 (`spec/features/models-screen/2-prices-only-from-records.md`),
+    MS-R15. **Default:** priced on read from each receipt's
     per-model tokens at the model maker's list price in the compiled-in catalog
     (benchmark §3; a gateway is transport), prompt tokens at the input price (the
     receipt has no cache split); integer micro-USD with `priceSource` and

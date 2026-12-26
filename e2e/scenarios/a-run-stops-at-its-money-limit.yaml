@@ -1,0 +1,40 @@
+# Proves: MS-R22, MS-R23
+id: a-run-stops-at-its-money-limit
+title: A run that reaches its money limit is stopped before the next model call, with a clear reason
+description: >
+  The admin prices mock-model at one USD per million input tokens and sets the money limit per run to
+  10,000 micro-USD. The first reply reports 20,000 prompt tokens and calls a tool: the answer is kept
+  and the tool runs, then the next model call is refused. The run fails with the money limit message,
+  the receipt counts one served call and its cost, and the run leaves one budget.hit notification.
+tags: [chat]
+needs: process
+given:
+  - { piece: org-admin, as: admin }
+  - agent-plain
+when:
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/models/mock-model, status: 200, body: { provider: mock, modelName: mock-model, inputModalities: [text], outputModalities: [text], contextWindow: 8000, prices: { inputMicro: 1000000, outputMicro: 0, cacheReadMicro: 0, cacheWriteMicro: 0 }, enabled: true } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/allowed-models, status: 200, body: { models: [mock-model], runCostLimitMicro: 10000 }, fields: { runCostLimitMicro: "10000" } }
+  - chat: { text: "e2e-step:spend Make the report", model: mock-model, as: admin }
+then:
+  - expect: { run: failed }
+  - expect: { event: run.completed, fields: { error: { matches: "^Stopped: this run reached its money limit of \\$0\\.01\\." } } }
+  - expect: { event: tool.completed, tool: write_file }
+  - expect:
+      receipt:
+        fields:
+          receipt.metering.costMicro: 20000
+          receipt.model.0.calls: 1
+  - expect: { notifications: { kind: budget.hit, count: 1 } }
+guards:
+  - vam:crates/vam-inference/src/budget.rs
+  - vam:crates/vam-inference/src/broker.rs
+  - vam:crates/vam-orchestrator/src/brokers.rs
+  - vam:crates/vam-orchestrator/src/allowed_models.rs
+  - vam:crates/vam-runtime/src/agent.rs
+  - vam:crates/vam-spec/src/spend_limit.rs
+mock:
+  - when: { step: spend, toolName: write_file }
+    reply: { text: "This answer must never be reached." }
+  - when: { step: spend }
+    reply: { toolCall: { name: write_file, args: { path: report.txt, content: "draft" } }, usage: { promptTokens: 20000 } }
+status: active

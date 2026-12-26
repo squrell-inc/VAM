@@ -552,7 +552,7 @@ Areas are the §3 list plus `catalog` (skills, playbooks and agents shown in the
 | A member sees an agent at its released version through the CLI | process |
 | A chat on the released agent is accepted and replies | process |
 | A member run of the released version runs an allowed tool without a prompt | process |
-| A different tool offers the member Allow once only | process |
+| A guarded tool asks the member, with a card that offers Always | process |
 | The admin draft is unchanged after the member run | process |
 
 ### A.10 egress (3 behaviours + 2 sign-in steps)

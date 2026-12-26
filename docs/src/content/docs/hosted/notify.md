@@ -54,7 +54,7 @@ A relay has no surface field and names no user. The broker sends the delivery id
 
 ## Provenance
 
-* The title and body are written by `vamd` from a fixed template. Agent-written text (a tool's argument preview, a question, a gate prompt) travels in a separate `agent_text` field of at most 1 KiB, with control characters removed and any run of three backticks defused.
+* The title and body are written by `vamd` from a fixed template. Agent-written text (a tool's argument preview, a question, a gate prompt) travels in a separate `agent_text` field of at most 1 KiB (2,500 bytes for a question with background, points or options), with control characters removed and any run of three backticks defused.
 * The adapter shows agent text inside a code fence under a label: "written by <agent>, not verified by the host", or "from the playbook" for a gate.
 * The tool approval buttons are **Approve** and **Deny** only. There is no "always allow" or "always deny": a standing rule is set in the app or the CLI.
 * An update shows "Decided by <user> in <surface> at <time>" and no agent text.
@@ -73,7 +73,7 @@ What each kind shows:
 | Record | In Slack |
 |---|---|
 | Tool approval | Approve and Deny, plus the tool name. |
-| Question | The question as agent text and a form with Send; choices become a select. |
+| Question | The question as agent text and a form with Send; `choices` and `options` become a select. Own words and Skip are in the app. |
 | Gate with options | One button per option. |
 | Gate with a response schema that renders natively | The generated form and Submit. |
 | Gate that asks for a file, or any jig that does not render natively | Title, body and "Open in VAM" only. No fields and no buttons. A form submit is offered only when its form is drawn. |

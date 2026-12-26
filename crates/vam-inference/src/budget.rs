@@ -95,18 +95,17 @@ impl SessionBudget {
         self.user_id.as_deref()
     }
 
-    /// Check if the session is already over budget.
+    /// Refuses the next call once the cost has reached the limit. The only refusal: an answer
+    /// that crosses the limit is kept and charged.
     pub fn check_preflight(&self) -> Result<(), VamInferenceError> {
         if let Some(ref limit) = self.max_financial_budget {
             let current = *self.accumulated_cost_micro.lock().unwrap();
             if current >= limit.micro_amount {
                 return Err(VamInferenceError::BudgetExceeded {
-                    limit: format!(
-                        "{} {:.6}",
-                        limit.currency,
-                        limit.micro_amount as f64 / 1_000_000.0
+                    message: vam_spec::spend_limit::money_limit_message(
+                        &limit.currency,
+                        limit.micro_amount,
                     ),
-                    current: format!("{} {:.6}", limit.currency, current as f64 / 1_000_000.0),
                 });
             }
         }
@@ -120,7 +119,7 @@ impl SessionBudget {
         &self,
         usage: &vam_spec::v1::TokenUsage,
         entry: &crate::catalog::ModelCatalogEntry,
-    ) -> Result<Cost, VamInferenceError> {
+    ) -> Cost {
         self.record_cost(
             usage.prompt_tokens,
             usage.completion_tokens,
@@ -136,7 +135,7 @@ impl SessionBudget {
         completion_tokens: i32,
         price_prompt_micro: i64,     // cost per million tokens
         price_completion_micro: i64, // cost per million tokens
-    ) -> Result<Cost, VamInferenceError> {
+    ) -> Cost {
         let prompt_cost = (prompt_tokens as i64 * price_prompt_micro) / 1_000_000;
         let completion_cost = (completion_tokens as i64 * price_completion_micro) / 1_000_000;
         self.record_cost(
@@ -151,7 +150,7 @@ impl SessionBudget {
         prompt_tokens: i32,
         completion_tokens: i32,
         total_cost_micro: i64,
-    ) -> Result<Cost, VamInferenceError> {
+    ) -> Cost {
         let mut current = self.accumulated_cost_micro.lock().unwrap();
         *current += total_cost_micro;
 
@@ -170,23 +169,10 @@ impl SessionBudget {
             .map(|c| c.currency.clone())
             .unwrap_or_else(|| "USD".to_string());
 
-        if let Some(ref limit) = self.max_financial_budget {
-            if *current > limit.micro_amount {
-                return Err(VamInferenceError::BudgetExceeded {
-                    limit: format!(
-                        "{} {:.6}",
-                        limit.currency,
-                        limit.micro_amount as f64 / 1_000_000.0
-                    ),
-                    current: format!("{} {:.6}", limit.currency, *current as f64 / 1_000_000.0),
-                });
-            }
-        }
-
-        Ok(Cost {
+        Cost {
             currency,
             micro_amount: total_cost_micro,
-        })
+        }
     }
 
     pub fn get_accumulated_cost(&self) -> i64 {
@@ -244,9 +230,7 @@ mod tests {
 
         // Prompt price: $3/Mtok, Completion price: $15/Mtok
         // 1M prompt tokens ($3.00) + 0.1M completion tokens ($1.50) = $4.50
-        let cost = budget
-            .record_usage(1_000_000, 100_000, 3_000_000, 15_000_000)
-            .unwrap();
+        let cost = budget.record_usage(1_000_000, 100_000, 3_000_000, 15_000_000);
         assert_eq!(cost.micro_amount, 4_500_000);
         assert_eq!(budget.get_accumulated_cost(), 4_500_000);
 
@@ -254,16 +238,44 @@ mod tests {
     }
 
     #[test]
-    fn test_budget_exceeded() {
+    fn the_call_that_crosses_the_limit_is_kept_and_the_next_is_refused() {
         let budget = SessionBudget::new(Some(Cost {
             currency: "USD".to_string(),
             micro_amount: 5_000_000, // $5.00 limit
         }));
+        assert!(budget.check_preflight().is_ok());
 
-        // 2M prompt tokens @ $3/Mtok = $6.00 (exceeds $5.00 limit)
-        let res = budget.record_usage(2_000_000, 0, 3_000_000, 15_000_000);
-        assert!(res.is_err());
-        assert!(budget.check_preflight().is_err());
+        // 2M prompt tokens @ $3/Mtok = $6.00: over the limit, and still charged in full.
+        let cost = budget.record_usage(2_000_000, 0, 3_000_000, 15_000_000);
+        assert_eq!(cost.micro_amount, 6_000_000);
+        assert_eq!(budget.get_accumulated_cost(), 6_000_000);
+
+        let refusal = budget.check_preflight().unwrap_err();
+        assert_eq!(
+            refusal.to_string(),
+            "run_money_limit: Stopped: this run reached its money limit of $5.00."
+        );
+
+        // Reaching the limit exactly refuses the next call too.
+        let exact = SessionBudget::new(Some(Cost {
+            currency: "USD".to_string(),
+            micro_amount: 3_000_000,
+        }));
+        exact.record_usage(1_000_000, 0, 3_000_000, 0);
+        assert!(exact.check_preflight().is_err());
+    }
+
+    #[test]
+    fn no_limit_never_refuses() {
+        let budget = SessionBudget::new(None);
+        budget.record_usage(2_000_000_000, 0, 1_000_000_000, 0);
+        assert!(budget.check_preflight().is_ok());
+        // A limit of 0 lets no call through: "no limit" is the absence of one.
+        let none = SessionBudget::new(Some(Cost {
+            currency: "USD".to_string(),
+            micro_amount: 0,
+        }));
+        assert!(none.check_preflight().is_err());
     }
 
     #[test]
@@ -274,9 +286,7 @@ mod tests {
         }));
 
         let catalog = crate::catalog::ModelCatalog::new();
-        let _ = budget
-            .record_usage(500_000, 100_000, 3_000_000, 15_000_000)
-            .unwrap();
+        budget.record_usage(500_000, 100_000, 3_000_000, 15_000_000);
 
         let summary = budget
             .build_usage_summary("claude-3-5-sonnet-latest", Some(catalog.price_provenance()));
@@ -300,7 +310,7 @@ mod tests {
         .with_user_id("alice");
         assert_eq!(budget.user_id(), Some("alice"));
         assert!(budget.check_preflight().is_ok());
-        let cost = budget.record_usage(1_000, 0, 1_000_000, 1_000_000).unwrap();
+        let cost = budget.record_usage(1_000, 0, 1_000_000, 1_000_000);
         assert_eq!(cost.micro_amount, 1_000);
         assert_eq!(budget.user_id(), Some("alice"));
         assert!(SessionBudget::new(None)
@@ -312,7 +322,7 @@ mod tests {
     #[test]
     fn absorb_baseline_adds_once_on_top_of_usage() {
         let budget = SessionBudget::new(None);
-        budget.record_usage(1, 1, 1_000_000, 1_000_000).unwrap();
+        budget.record_usage(1, 1, 1_000_000, 1_000_000);
         budget.absorb_baseline(10, 4, 3, 1);
         assert_eq!(budget.get_accumulated_cost(), 12);
         assert_eq!(budget.get_accumulated_tokens(), 6);
@@ -323,10 +333,23 @@ mod tests {
         assert_eq!(budget.get_accumulated_tokens(), 6);
     }
 
+    /// The built-in entry with test prices: the list itself holds none.
+    fn priced_sonnet() -> crate::catalog::ModelCatalogEntry {
+        let catalog = crate::catalog::ModelCatalog::new();
+        let mut entry = catalog
+            .get("claude-sonnet-5-5")
+            .cloned()
+            .unwrap_or_default();
+        entry.price_prompt_micro = 2_000_000;
+        entry.price_completion_micro = 10_000_000;
+        entry.price_cache_read_micro = 200_000;
+        entry.price_cache_write_micro = 2_500_000;
+        entry
+    }
+
     #[test]
     fn record_exchange_uses_the_same_cost_as_the_broker() {
-        let catalog = crate::catalog::ModelCatalog::new();
-        let entry = catalog.get("claude-sonnet-5-5").unwrap();
+        let entry = &priced_sonnet();
         let usage = vam_spec::v1::TokenUsage {
             prompt_tokens: 100_000,
             completion_tokens: 1_000,
@@ -337,23 +360,20 @@ mod tests {
             cache_creation_long_tokens: 0,
         };
         let budget = SessionBudget::new(None);
-        let cost = budget.record_exchange(&usage, entry).unwrap();
+        let cost = budget.record_exchange(&usage, entry);
         assert_eq!(cost.micro_amount, entry.cost_micro(&usage));
         // 10k uncached x $2 + 80k read x $0.20 + 10k written x $2.50 + 1k out x $10.
         assert_eq!(cost.micro_amount, 20_000 + 16_000 + 25_000 + 10_000);
         assert_eq!(budget.get_accumulated_cost(), cost.micro_amount);
         assert_eq!(budget.get_accumulated_prompt_tokens(), 100_000);
         // The old wrapper still charges every prompt token at the input price.
-        let full = SessionBudget::new(None)
-            .record_usage(100_000, 1_000, 2_000_000, 10_000_000)
-            .unwrap();
+        let full = SessionBudget::new(None).record_usage(100_000, 1_000, 2_000_000, 10_000_000);
         assert!(full.micro_amount > cost.micro_amount);
     }
 
     #[test]
     fn cached_tokens_do_not_trip_a_budget_that_full_price_would() {
-        let catalog = crate::catalog::ModelCatalog::new();
-        let entry = catalog.get("claude-sonnet-5-5").unwrap();
+        let entry = &priced_sonnet();
         let usage = |cached: i32, unknown: bool| vam_spec::v1::TokenUsage {
             prompt_tokens: 100_000,
             completion_tokens: 0,
@@ -369,11 +389,11 @@ mod tests {
         };
         // Full price would be 200_000 micro; 99_000 cached tokens cost 2_000 + 19_800.
         let cached = SessionBudget::new(Some(limit.clone()));
-        assert!(cached.record_exchange(&usage(99_000, false), entry).is_ok());
+        cached.record_exchange(&usage(99_000, false), entry);
+        assert!(cached.check_preflight().is_ok());
         // The same usage with unknown cache counts is charged in full and trips.
         let unknown = SessionBudget::new(Some(limit));
-        assert!(unknown
-            .record_exchange(&usage(99_000, true), entry)
-            .is_err());
+        unknown.record_exchange(&usage(99_000, true), entry);
+        assert!(unknown.check_preflight().is_err());
     }
 }

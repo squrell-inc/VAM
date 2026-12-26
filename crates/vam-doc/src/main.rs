@@ -2,7 +2,8 @@
 //! print the same text `read_file` returns, without the cache (RA-R16).
 //! `vam-doc export <kind>` is the runtime's hand-off: document bytes on stdin, one JSON value
 //! on stdout. `vam-doc image` is `view_page`'s hand-off for pictures (RA-R20, R21): image bytes
-//! on stdin, one `ImageExport` JSON value on stdout.
+//! on stdin, one `ImageExport` JSON value on stdout. `vam-doc app-page` is `try_app`'s hand-off
+//! (agent-apps UA-R51): one `AppPageRequest` on stdin, one `AppPageExport` on stdout.
 
 use std::io::{Read, Write};
 use std::process::ExitCode;
@@ -88,6 +89,30 @@ fn image() -> ExitCode {
     }
 }
 
+/// `vam-doc app-page`: check and draw an app page, on a thread with the stack a page check needs.
+fn app_page() -> ExitCode {
+    use vam_doc::app_page::{draw, AppPageRequest, STACK_BYTES};
+    let Ok(req) = serde_json::from_reader::<_, AppPageRequest>(std::io::stdin().lock()) else {
+        eprintln!("vam-doc app-page: stdin is not a request");
+        return ExitCode::from(2);
+    };
+    let drawn = std::thread::Builder::new()
+        .stack_size(STACK_BYTES)
+        .spawn(move || draw(&req))
+        .map(std::thread::JoinHandle::join);
+    let Ok(Ok(export)) = drawn else {
+        return ExitCode::from(4);
+    };
+    let mut out = std::io::stdout().lock();
+    match serde_json::to_writer(&mut out, &export) {
+        Ok(()) => {
+            let _ = out.flush();
+            ExitCode::SUCCESS
+        }
+        Err(_) => ExitCode::from(3),
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (path, sel) = match args
@@ -98,6 +123,7 @@ fn main() -> ExitCode {
     {
         ["export", kind] => return export(kind),
         ["image"] => return image(),
+        ["app-page"] => return app_page(),
         ["card", path] => (path.to_string(), Selector::Card),
         ["pages", path, range] => (path.to_string(), Selector::Pages(range.to_string())),
         ["sheet", path, sheet] => (

@@ -36,5 +36,9 @@ The guest rootfs built by scripts/build-rootfs.sh (standard base) also carries:
   /usr/local/lib/vam-doc/licenses/. The archive is fetched at build time, not
   kept in this repository.
 
+* SQLite, built into vam-ask, which reads an app's database for use_app, and
+  into the host binaries, https://www.sqlite.org
+  In the public domain.
+
 Third-party dependencies fetched by Cargo, pnpm or Bun are not part of this
 repository and are distributed under their own licences.

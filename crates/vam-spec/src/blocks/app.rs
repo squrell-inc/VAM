@@ -1,0 +1,46 @@
+//! The check and the drawing of an app page, as a page open does them (AP-R35, PG-R47).
+//!
+//! `vamd` opens a published version with these, and `vam-doc app-page` draws the copy that
+//! `try_app` tests with them (UA-R51), so "the page opens" means the same in both.
+
+use serde_json::Value;
+use vam_page::{CleanPage, FileSource};
+
+use super::{check, render_with_print, CheckOptions, Checked, Issue, Kind, Theme};
+
+fn issues_text(issues: &[Issue]) -> String {
+    issues
+        .iter()
+        .map(Issue::to_text)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Checks an app's program against its `page.json` and the data it is about to show. The error
+/// is the fault's text.
+pub fn check_app_page(
+    program: &str,
+    page_json: &Value,
+    data: Option<&Value>,
+    files: &dyn FileSource,
+) -> Result<Checked, String> {
+    let opts = CheckOptions {
+        kind: Kind::App,
+        files: Some(files),
+    };
+    check(program, Some(page_json), data, &opts).map_err(|f| f.to_text())
+}
+
+/// Draws a checked app page with `data` (none is the empty state) and, when given, the app's own
+/// print style. The error is the fault's text.
+pub fn draw_app_page(
+    checked: &Checked,
+    data: Option<&Value>,
+    theme: &Theme,
+    files: &dyn FileSource,
+    print_css: Option<&str>,
+) -> Result<CleanPage, String> {
+    let empty = Value::Object(Default::default());
+    render_with_print(checked, data.unwrap_or(&empty), theme, files, print_css)
+        .map_err(|issues| issues_text(&issues))
+}

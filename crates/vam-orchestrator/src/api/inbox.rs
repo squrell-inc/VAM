@@ -105,6 +105,13 @@ fn busy_run_on(
     store: &crate::workflow::SqliteWorkflowStore,
     workspace_id: &str,
 ) -> Result<Option<Busy>, OrchestratorError> {
+    if store.space_is_going(workspace_id)? {
+        return Ok(Some(Busy {
+            refusal: crate::app_retention::removing::space_is_going_error(),
+            session_id: None,
+            run_id: "unknown".to_string(),
+        }));
+    }
     if let Some(active) = find_active_session_on_workspace(store, workspace_id)? {
         let run_id = store
             .find_run_id_for_session(&active.session_id)?
@@ -436,6 +443,8 @@ fn busy_kind(state: &AppState, busy: &Busy) -> BusyKind {
 /// triggered fire never steers (it always waits for the task) and keeps its playbook and
 /// inputs, with one queued fire per credential.
 pub fn admit(c: Candidate<'_>) -> Result<Admit, ApiError> {
+    // Not even a message can wait there: what is left of the workspace goes (DS-R444).
+    c.state.store.refuse_if_space_is_going(c.workspace_id)?;
     let Some(busy) = busy_run(c.state, c.workspace_id)? else {
         return Ok(Admit::Proceed);
     };

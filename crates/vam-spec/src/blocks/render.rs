@@ -20,7 +20,7 @@ use vam_page::{clean, CleanOptions, CleanPage, FileSource, IssueKind, ReadError}
 /// The host CSS, emitted as the page CSS.
 pub const HOST_CSS: &str = include_str!("../../../../spec/page/blocks/blocks.css");
 
-const ENTRY: &str = "blocks-page.html";
+pub(super) const ENTRY: &str = "blocks-page.html";
 const MAX_DEPTH: usize = 40;
 
 /// What the host tells `render` about the org and the moment: the node theme's `locale` and
@@ -135,9 +135,9 @@ fn get_path<'v>(v: &'v Value, parts: &[String]) -> Option<&'v Value> {
     (!cur.is_null()).then_some(cur)
 }
 
-struct Mem<'a> {
-    html: Vec<u8>,
-    others: &'a dyn FileSource,
+pub(super) struct Mem<'a> {
+    pub(super) html: Vec<u8>,
+    pub(super) others: &'a dyn FileSource,
 }
 
 impl FileSource for Mem<'_> {
@@ -157,6 +157,23 @@ pub fn render(
     snapshot: &Value,
     theme: &Theme,
     files: &dyn FileSource,
+) -> Result<CleanPage, Vec<Issue>> {
+    render_with_print(checked, snapshot, theme, files, None)
+}
+
+/// A page with nothing but `head`: how a piece of CSS is put through the cleaner by itself.
+pub(super) fn mini_page(head: &str) -> String {
+    format!("<!doctype html><html lang=\"en\"><head><title>x</title>{head}</head><body><p>x</p></body></html>")
+}
+
+/// [`render`] with an app's own print style, as [`super::print_css`] returned it. It comes after
+/// all other page CSS, so it wins over the host default and any `Html` block (CO-R207, CO-R208).
+pub fn render_with_print(
+    checked: &Checked,
+    snapshot: &Value,
+    theme: &Theme,
+    files: &dyn FileSource,
+    print_css: Option<&str>,
 ) -> Result<CleanPage, Vec<Issue>> {
     let cat = catalog().map_err(|e| {
         vec![Issue::new(
@@ -209,8 +226,9 @@ pub fn render(
         return Err(r.issues);
     }
     let lang = r.loc.lang;
+    let print = print_css.map_or_else(String::new, |css| format!("<style>{css}</style>"));
     let doc = format!(
-        "<!doctype html><html lang=\"{lang}\"><head><title>{}</title><style>{}</style></head><body>{body}</body></html>",
+        "<!doctype html><html lang=\"{lang}\"><head><title>{}</title><style>{}</style></head><body>{body}{print}</body></html>",
         t::esc(&title),
         HOST_CSS
     );

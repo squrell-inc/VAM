@@ -290,6 +290,7 @@ fn message(seq: u64, role: &str, parts: Vec<Part>) -> Record {
         src: "test".into(),
         kind: kind::MESSAGE.into(),
         body_sha256: String::new(),
+        origin: None,
         body: Some(message_body(
             &LogMessage {
                 role: role.into(),

@@ -1,0 +1,60 @@
+# Proves: ET-R12
+id: only-your-own-threads-in-this-space-are-found
+title: Only your own threads in this Space can be opened
+description: >
+  The admin has a thread with one agent. A member asks their own run of that agent to open its id,
+  and the admin asks a second agent, whose Space is another one. Both are told the thread is not
+  found and see none of its words. The admin then opens it from a new thread with the first agent.
+tags: [chat, permissions]
+needs: process
+given:
+  - org-admin
+  - { piece: org-member, as: member }
+  - { piece: agent-with-builtins, as: first }
+  - { piece: agent-with-builtins, as: second }
+when:
+  - chat: { text: "e2e-step:keep Keep the word cobaltferry", agent: first }
+  - expect: { run: succeeded }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/runs?pageSize=1", status: 200, remember: { field: statuses.0.threadId, as: tha } }
+  - chat: { text: "e2e-step:member Open thread {{tha}}", agent: first, as: member, thread: new }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:other Open thread {{tha}}", agent: second, thread: new }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:own Open thread {{tha}}", agent: first, thread: new }
+  - expect: { run: succeeded }
+then:
+  - expect: { of: 1, thread-records: { kind: message, role: tool, any: true, fields: { message.parts.0.content.0.text: { matches: "^threads_not_found:" } } } }
+  - expect: { of: 1, thread: { role: tool, contains: "cobaltferry", absent: true } }
+  - expect: { of: 2, thread-records: { kind: message, role: tool, any: true, fields: { message.parts.0.content.0.text: { matches: "^threads_not_found:" } } } }
+  - expect: { of: 2, thread: { role: tool, contains: "cobaltferry", absent: true } }
+  # The same id opens for its owner in its Space, so the refusals above are about who asked.
+  - expect: { of: 3, thread: { role: tool, contains: "cobaltferry" } }
+  - expect: { of: 3, thread: { role: tool, contains: "source=vam:threads" } }
+guards:
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+  - vam:crates/vam-orchestrator/src/session_targets.rs
+  - vam:crates/vam-runtime/src/instruction.rs
+  - vam:crates/vam-runtime/src/skills.rs
+  - vam:crates/vam-runtime/src/agent.rs
+mock:
+  - when: { step: keep }
+    reply: { text: Kept. }
+  - when: { step: member, toolName: read_threads }
+    reply: { text: "Asked as the member." }
+  - when: { step: member, offersTool: read_threads }
+    reply: { toolCall: { name: read_threads, args: { open: "{{last:th_}}" } } }
+  - when: { step: member }
+    reply: { text: "No tool to read threads." }
+  - when: { step: other, toolName: read_threads }
+    reply: { text: "Asked from the other Space." }
+  - when: { step: other, offersTool: read_threads }
+    reply: { toolCall: { name: read_threads, args: { open: "{{last:th_}}" } } }
+  - when: { step: other }
+    reply: { text: "No tool to read threads." }
+  - when: { step: own, toolName: read_threads }
+    reply: { text: "Opened my own thread." }
+  - when: { step: own, offersTool: read_threads }
+    reply: { toolCall: { name: read_threads, args: { open: "{{last:th_}}" } } }
+  - when: { step: own }
+    reply: { text: "No tool to read threads." }
+status: active

@@ -65,7 +65,7 @@ Every limit below was checked against the current branch (cut from
 | Turns per task | 50 default, hard cap 200; a caller may only lower it | `vam-orchestrator/src/run_context.rs:72`, `:74`, `resolve_run_budgets` `:316`; guest mirror `vam-runtime/src/agent.rs:1567-1568` |
 | Step timeout (one model call or tool round) | 300 s | `vam-runtime/src/agent.rs:1569`, `RoundBudget` `:1669` |
 | Active time per task (`maxDuration`) | 1800 s; the clock stops while `PAUSED` | `run_context.rs:78`; `workflow.rs:2581-2586` (`expire_over_active_budget`); sweeper `manager.rs:556` |
-| Money | optional per-run cap, enforced by the broker | `vam-inference/src/budget.rs:41` (`SessionBudget.max_financial_budget`) |
+| Money | per-run cap, enforced by the broker; a node setting since models-screen MS2 (`spec/features/models-screen/2-prices-only-from-records.md`, MS-R19 to MS-R24) | `vam-inference/src/budget.rs:41` (`SessionBudget.max_financial_budget`) |
 | Compaction | at 70% of the window (`open-small` profile: 60%); last 3 rounds kept verbatim, tail within 25% | `vam-runtime/src/compaction.rs:28`, `:34`, `:36`; `vam-spec/src/harness.rs:218`, `:452` |
 | Thread log size | 256 MiB per thread, 1 GiB per workspace | `vam-storage/src/log_quota.rs:17`, `:19` |
 | Idle session | 24 h (`VAMD_SESSION_IDLE_TTL_SECS`) | `vam-orchestrator/src/daemon.rs:220`, `ttl.rs:4` |

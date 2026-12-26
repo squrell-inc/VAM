@@ -1,0 +1,35 @@
+# Proves: UA-R41
+id: an-agent-that-may-not-publish-is-not-offered-the-app-test
+title: An agent that may not publish is not offered the app test
+description: >
+  One agent may publish, run commands and test apps, and is offered try_app. The other has the same rules for run and try_app but none for page_publish, and is offered neither tool.
+tags: [chat, apps]
+needs: process
+given:
+  - org-admin
+  - { piece: agent-that-tests-apps, as: tester }
+  - { piece: agent-that-tests-apps-but-may-not-publish, as: limited }
+when:
+  - chat: { text: "e2e-step:control Which tools do you have?", agent: tester }
+  - expect: { thread: { role: assistant, contains: "the app test is offered" } }
+  - chat: { text: "e2e-step:limited Which tools do you have?", agent: limited }
+then:
+  - expect: { thread: { role: assistant, contains: "neither tool is offered" } }
+guards:
+  - vam:crates/vam-runtime/src/try_app/mod.rs
+  - vam:crates/vam-runtime/src/app_handler.rs
+  - vam:crates/vam-runtime/src/agent.rs
+  - vam:crates/vam-orchestrator/src/session.rs
+  - vam:crates/vam-doc/src/app_page.rs
+mock:
+  - when: { step: control, offersTool: try_app }
+    reply: { text: the app test is offered }
+  - when: { step: control }
+    reply: { text: the app test is missing }
+  - when: { step: limited, offersTool: try_app }
+    reply: { text: the app test is still offered }
+  - when: { step: limited, offersTool: page_publish }
+    reply: { text: publishing is still offered }
+  - when: { step: limited, offersTool: run }
+    reply: { text: neither tool is offered }
+status: active

@@ -227,9 +227,7 @@ fn guest_paths_refuse_a_host_session_for_every_tool() {
         .create_session("normal", None, "vm-normal", "ws", "default")
         .unwrap();
     for tool in ["read_file", "linear__list_issues", "anything"] {
-        assert!(crate::brokers::app_session_refuses(
-            &store, "hs_guest", tool
-        ));
-        assert!(!crate::brokers::app_session_refuses(&store, "normal", tool));
+        assert!(crate::brokers::app_session_refuses(&store, "hs_guest", tool).is_some());
+        assert!(crate::brokers::app_session_refuses(&store, "normal", tool).is_none());
     }
 }

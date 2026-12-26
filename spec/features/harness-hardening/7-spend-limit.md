@@ -42,7 +42,7 @@ under each answer.
 
 ## Out of scope
 
-- A money ceiling. The agent spec's `max_financial_budget` keeps working as it does.
+- A money ceiling. The agent spec's `max_financial_budget` keeps working as it does. Changed by models-screen MS2 (`spec/features/models-screen/2-prices-only-from-records.md`, MS-R19 to MS-R24): a money limit per run is a node setting; a run's own budget still replaces it, the crossing answer is kept and the stop text is new.
 - Any new route, table or error code. A thread usage route (approach B of the cost page).
 - Showing cost anywhere: `vam receipt show`, the App (LU4) and dashboards are later.
 - Counting memory embedding calls toward the ceiling (design answer 3).

@@ -1,0 +1,21 @@
+# Proves: VI-R415
+id: a-failing-live-model-gives-a-plain-error
+title: A failing live model gives a plain error
+description: >
+  The provider fails after the first sound. The member gets VAM's own sentence, and nothing of what the provider wrote.
+tags: [permissions]
+needs: process
+given:
+  - { piece: org-admin, as: operator }
+  - { piece: org-administrator, as: admin }
+  - { piece: org-member, as: member }
+when:
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/models/mock-voice-down, status: 200, body: { provider: mock, modelName: mock-voice-down, inputModalities: [audio], outputModalities: [text], unitPrices: [{ unit: audio_minute, micro: 6402 }], enabled: true } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/voice, status: 200, body: { enabled: true, hearModel: mock-voice-down, hearAs: live, recordModel: mock-voice-down } }
+then:
+  - voice-live: { as: member, seconds: 1, end: wait, code: 1011, lacks: MARKER, messages: [{ type: ready }, { type: error, code: voice_provider_failed, message: mock could not turn the recording into text. }] }
+guards:
+  - vam:crates/vam-orchestrator/src/api/voice_live.rs
+  - vam:crates/vam-orchestrator/src/voice_live.rs
+  - vam:crates/vam-inference/src/voice/live.rs
+status: active

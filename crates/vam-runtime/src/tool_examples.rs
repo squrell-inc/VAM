@@ -22,6 +22,9 @@ pub fn example_args(tool: &str) -> Option<&'static str> {
         "find_tools" => r#"{"query":"create invoice","limit":3}"#,
         "run" => r#"{"command":"ls -la"}"#,
         "todo_write" => r#"{"todos":[{"id":"1","content":"Read the file","status":"pending"}]}"#,
+        "try_app" => {
+            r#"{"path":"apps/todo/page.json","data":"copy","presses":[{"button":"add","values":{"title":"Buy milk"}}]}"#
+        }
         "task_complete" => r#"{"summary":"Saved the note to notes.txt."}"#,
         "start_playbook" => r#"{"urn":"urn:vam:playbook:example"}"#,
         "step_complete" => r#"{"step_id":"s1","outcome":"done"}"#,

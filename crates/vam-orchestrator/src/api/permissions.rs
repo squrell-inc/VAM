@@ -9,6 +9,8 @@
 //! - `GET /v1/agents/*urn/permissions/explain?tool=` — one guest tool name or target.
 //!   `GET /v1/agents/*urn/permissions/explain?host=` — one host (AX-5.8a).
 //! - `GET /v1/permission-presets` — copied starting rule sets (AX-5.8a).
+//! - `DELETE /v1/agents/*urn/permissions/choices/{choice_id}` — reset one of the caller's own
+//!   saved choices. `approvals:write`, as answering a card does.
 //!
 //! Reads use the same catalog-read scope as `GET /v1/agents`. A foreign draft is
 //! 404, including for `users:admin` on PUT (owner only). GET follows other draft
@@ -77,6 +79,32 @@ pub(crate) async fn get_agent_permissions(
         AgentPermissionsGet::Effective => effective_permissions(state, auth, rest, query).await,
         AgentPermissionsGet::Explain => explain_permissions(state, auth, rest, query).await,
     }
+}
+
+/// `…/{urn}/permissions/choices/{choice_id}` as (the part naming the agent, the choice id).
+pub(crate) fn choice_target(rest: &str) -> Option<(&str, &str)> {
+    let (agent, choice_id) = rest
+        .trim_start_matches('/')
+        .rsplit_once("/permissions/choices/")?;
+    (!choice_id.is_empty() && !choice_id.contains('/')).then_some((agent, choice_id))
+}
+
+pub(crate) fn delete_choice(
+    state: &AppState,
+    auth: &AuthContext,
+    agent: &str,
+    choice_id: &str,
+) -> Result<Response, ApiError> {
+    ensure_ready(state, true)?;
+    state
+        .pdp
+        .authorize(auth, "DecideApproval", "approvals:write")?;
+    state.store.reset_saved_choice(
+        auth.owner_user_id(),
+        &super::percent_decode_path(agent),
+        choice_id,
+    )?;
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 async fn effective_permissions(

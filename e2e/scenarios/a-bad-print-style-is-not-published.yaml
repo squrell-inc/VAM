@@ -1,0 +1,294 @@
+id: a-bad-print-style-is-not-published
+title: A bad print style is not published
+description: >
+  An agent publishes three apps with a print style that breaks a rule. The first names a file that is not in the app folder and the second names a file that is not CSS: both answer manifest_invalid at /printCss. The third has a stray closing brace on line 2: it answers page_refused with the file name and the line. The owner's list of apps stays empty.
+tags: [chat, apps]
+needs: process
+given:
+  - org-admin
+  - agent-that-builds-apps
+when:
+  - chat: "e2e-step:write-gone-manifest Write gone"
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:write-gone-blocks Write gone page", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish-gone Publish gone", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:write-wrong-manifest Write wrong", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:write-wrong-blocks Write wrong page", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish-wrong Publish wrong", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:write-broken-manifest Write broken", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:write-broken-blocks Write broken page", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:write-broken-css Write broken print style", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish-broken Publish broken", thread: continue }
+  - expect: { run: succeeded }
+then:
+  - expect: { thread: { role: tool, contains: "manifest_invalid: /printCss: missing.css" } }
+  - expect: { thread: { role: tool, contains: "printCss must name a .css file" } }
+  - expect: { thread: { role: tool, contains: "page_refused: print.css:2:" } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, fields: { pages: [] } }
+guards:
+  - vam:crates/vam-orchestrator/src/page_publish.rs
+  - vam:crates/vam-orchestrator/src/app_manifest.rs
+  - vam:crates/vam-orchestrator/src/api/pages.rs
+  - vam:crates/vam-spec/src/blocks/print.rs
+  - vam:crates/vam-spec/src/blocks/render.rs
+  - vam:spec/page/blocks/blocks.css
+mock:
+  - when: { step: write-gone-manifest, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/gone/page.json
+          content: |
+            {
+              "v": 1,
+              "format": "blocks/1",
+              "printCss": "missing.css",
+              "page": "page.blocks",
+              "handler": {
+                "command": [
+                  "python3",
+                  "handler.py"
+                ],
+                "timeoutSecs": 10
+              },
+              "actions": {
+                "add": {
+                  "askFirst": false,
+                  "input": {
+                    "by": {
+                      "type": "integer",
+                      "required": true,
+                      "min": 0,
+                      "max": 1000
+                    }
+                  }
+                },
+                "fail": {
+                  "askFirst": false,
+                  "input": {}
+                },
+                "crash": {
+                  "askFirst": false,
+                  "input": {}
+                },
+                "junk": {
+                  "askFirst": false,
+                  "input": {}
+                },
+                "sleep": {
+                  "askFirst": false,
+                  "input": {}
+                },
+                "slow": {
+                  "askFirst": false,
+                  "input": {}
+                },
+                "probe": {
+                  "askFirst": false,
+                  "input": {}
+                }
+              },
+              "snapshot": "snapshot.json",
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "count": {
+                    "type": "integer"
+                  },
+                  "headline": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+  - when: { step: write-gone-blocks, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/gone/page.blocks
+          content: |
+            root = Page("Counter", [Text(data.headline), Form("add", [Number("by", "By", required: true)]), Button("Fail", "fail")])
+  - when: { step: publish-gone, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/gone/page.json, kind: app, title: Gone } } }
+  - when: { step: write-wrong-manifest, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/wrong/page.json
+          content: |
+            {
+              "v": 1,
+              "format": "blocks/1",
+              "printCss": "page.blocks",
+              "page": "page.blocks",
+              "handler": {
+                "command": [
+                  "python3",
+                  "handler.py"
+                ],
+                "timeoutSecs": 10
+              },
+              "actions": {
+                "add": {
+                  "askFirst": false,
+                  "input": {
+                    "by": {
+                      "type": "integer",
+                      "required": true,
+                      "min": 0,
+                      "max": 1000
+                    }
+                  }
+                },
+                "fail": {
+                  "askFirst": false,
+                  "input": {}
+                },
+                "crash": {
+                  "askFirst": false,
+                  "input": {}
+                },
+                "junk": {
+                  "askFirst": false,
+                  "input": {}
+                },
+                "sleep": {
+                  "askFirst": false,
+                  "input": {}
+                },
+                "slow": {
+                  "askFirst": false,
+                  "input": {}
+                },
+                "probe": {
+                  "askFirst": false,
+                  "input": {}
+                }
+              },
+              "snapshot": "snapshot.json",
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "count": {
+                    "type": "integer"
+                  },
+                  "headline": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+  - when: { step: write-wrong-blocks, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/wrong/page.blocks
+          content: |
+            root = Page("Counter", [Text(data.headline), Form("add", [Number("by", "By", required: true)]), Button("Fail", "fail")])
+  - when: { step: publish-wrong, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/wrong/page.json, kind: app, title: Wrong } } }
+  - when: { step: write-broken-manifest, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/broken/page.json
+          content: |
+            {
+              "v": 1,
+              "format": "blocks/1",
+              "printCss": "print.css",
+              "page": "page.blocks",
+              "handler": {
+                "command": [
+                  "python3",
+                  "handler.py"
+                ],
+                "timeoutSecs": 10
+              },
+              "actions": {
+                "add": {
+                  "askFirst": false,
+                  "input": {
+                    "by": {
+                      "type": "integer",
+                      "required": true,
+                      "min": 0,
+                      "max": 1000
+                    }
+                  }
+                },
+                "fail": {
+                  "askFirst": false,
+                  "input": {}
+                },
+                "crash": {
+                  "askFirst": false,
+                  "input": {}
+                },
+                "junk": {
+                  "askFirst": false,
+                  "input": {}
+                },
+                "sleep": {
+                  "askFirst": false,
+                  "input": {}
+                },
+                "slow": {
+                  "askFirst": false,
+                  "input": {}
+                },
+                "probe": {
+                  "askFirst": false,
+                  "input": {}
+                }
+              },
+              "snapshot": "snapshot.json",
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "count": {
+                    "type": "integer"
+                  },
+                  "headline": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+  - when: { step: write-broken-blocks, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/broken/page.blocks
+          content: |
+            root = Page("Counter", [Text(data.headline), Form("add", [Number("by", "By", required: true)]), Button("Fail", "fail")])
+  - when: { step: write-broken-css, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/broken/print.css
+          content: |
+            p { color: black }
+            } body { display: none }
+  - when: { step: publish-broken, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/broken/page.json, kind: app, title: Broken } } }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+status: active

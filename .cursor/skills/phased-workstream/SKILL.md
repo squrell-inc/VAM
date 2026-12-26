@@ -15,7 +15,7 @@ brainstorm → design doc → tracker → phase breakdown (background Opus-high 
   → wave 0 "scenarios" (new/changed scenarios land as pending, red for the right reason)
   → one build wave at a time (plan only → orchestrator validates → owner approves
     → build → PR → orchestrator verifies and merges), each turning named scenarios green
-  → phase close (the phase's scenarios active and green in CI) → next phase
+  → phase close (the phase's scenarios active and green) → next phase
 ```
 
 Trackers live in `.cursor/workstreams/<slug>.md`. Template: `.cursor/workstreams/_template.md`.
@@ -91,7 +91,7 @@ wave starts.
    what works end to end.
 4. Run the wave's checks (`cargo test -p …`, `cargo fmt --all --check`,
    `pnpm test`, `tsc`) and its scenarios (`scripts/e2e/run.sh --scenarios a,b`).
-   Done = those scenarios pass and CI is green (CI runs `scenarios (smoke)`).
+   Done = those scenarios pass. No CI runs before the release PR into `main`.
 5. Open the PR; do not merge. The orchestrator re-runs the checks and reads
    security code itself before merging.
 

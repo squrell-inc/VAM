@@ -66,11 +66,12 @@ pub fn page_publish_rule(permissions: Option<&vam_spec::v1::AgentPermissions>) -
     };
     let allow = vam_spec::v1::PermissionDecision::Allow as i32;
     let ask = vam_spec::v1::PermissionDecision::Ask as i32;
+    let every_time = vam_spec::v1::PermissionDecision::AskEveryTime as i32;
     permissions
         .and_then(|p| p.tools.as_ref())
         .is_some_and(|tools| {
             tools.rules.iter().any(|rule| {
-                (rule.decision == allow || rule.decision == ask)
+                [allow, ask, every_time].contains(&rule.decision)
                     && vam_spec::permissions::Target::parse(&rule.target).is_ok_and(|t| t == want)
             })
         })

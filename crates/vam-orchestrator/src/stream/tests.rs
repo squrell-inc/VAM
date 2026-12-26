@@ -436,3 +436,269 @@ fn frames_are_single_sse_messages() {
         b"id: 9\nevent: stream.reset\ndata: {\"latest\":9}\n\n"
     );
 }
+
+// ---- live answer text (`reply.delta`) ----
+
+use crate::live_reply::{LiveReply, ReplyState};
+use vam_security::secret_forms::StreamPatterns;
+
+/// The next reply of alice's run, with nothing to mask.
+fn reply(store: &SqliteWorkflowStore, run_id: &str) -> Arc<LiveReply> {
+    let reply = store
+        .start_live_reply(run_id, "alice", Vec::new())
+        .expect("reply");
+    let none: [&str; 0] = [];
+    reply.mask_with(Arc::new(StreamPatterns::new(&none).expect("patterns")));
+    reply
+}
+
+/// `(reply, at, text)` of a live piece.
+fn delta(frame: Option<Frame>) -> (u64, u64, String) {
+    match frame.expect("a frame") {
+        Frame::Reply {
+            reply, at, text, ..
+        } => (reply, at, text.0),
+        other => panic!("not a live piece: {other:?}"),
+    }
+}
+
+/// The text of the next frame, a live piece or an event type.
+async fn next_word(feed: &mut Feed) -> Option<String> {
+    Some(match next_within(feed, 600).await? {
+        Frame::Reply { text, .. } => text.0,
+        Frame::Event { event_type, .. } => format!("<{event_type}>"),
+        other => format!("{other:?}"),
+    })
+}
+
+async fn words(feed: &mut Feed) -> Vec<String> {
+    let mut all = Vec::new();
+    while let Some(word) = next_word(feed).await {
+        all.push(word);
+    }
+    all
+}
+
+fn own_run() -> Arc<SqliteWorkflowStore> {
+    let store = store();
+    run(&store, "r1", "alice");
+    store
+}
+
+#[tokio::test(start_paused = true)]
+async fn reply_delta_has_no_id() {
+    let store = own_run();
+    let mut f = feed(&store, "alice", None);
+    let mut g = feed(&store, "bob", None);
+    let r = reply(&store, "r1");
+    r.push("Hello \u{1F600} ");
+    let frame = next_within(&mut f, 600).await.unwrap();
+    let bytes = String::from_utf8(frame.encode().to_vec()).unwrap();
+    assert_eq!(
+        bytes,
+        format!(
+            "event: reply.delta\ndata: {{\"runId\":\"r1\",\"payload\":{{\"reply\":{},\"at\":0,\"text\":\"Hello \u{1F600} \"}}}}\n\n",
+            r.number()
+        )
+    );
+    assert!(!format!("{frame:?}").contains("Hello"));
+    // While the reply is still being written, the next words join the first.
+    r.push("world");
+    assert_eq!(
+        delta(next_within(&mut f, 600).await),
+        (r.number(), 9, "world".to_string())
+    );
+    assert_eq!(r.state(), ReplyState::Open);
+    assert!(next_within(&mut f, 600).await.is_none());
+    assert!(next_within(&mut g, 600).await.is_none(), "another person");
+    // The resume cursor did not move.
+    let s = event(&store, "r1", "vam.v1.a", "{}");
+    assert_eq!(seq(&next_within(&mut f, 600).await.unwrap()), s);
+}
+
+#[tokio::test(start_paused = true)]
+async fn finished_text_then_events_then_new_text() {
+    let store = own_run();
+    let mut f = feed(&store, "alice", None);
+    // A reply that ends between two reads.
+    let first = reply(&store, "r1");
+    first.push("Let me ");
+    assert_eq!(words(&mut f).await, ["Let me "]);
+    first.push("check.");
+    first.finish(false);
+    event(&store, "r1", "tool", "{}");
+    let second = reply(&store, "r1");
+    second.push("Done.");
+    assert_eq!(words(&mut f).await, ["check.", "<tool>", "Done."]);
+
+    // A reply that was not there before the outbox was read waits for the next look: steps
+    // of the reply before it may not have been read.
+    second.finish(false);
+    assert_eq!(words(&mut f).await, Vec::<String>::new());
+    let third = reply(&store, "r1");
+    third.push("later");
+    third.advance();
+    let (finished, open) = f.live_pieces(&Default::default(), true);
+    assert!(finished.is_empty() && open.is_empty());
+    assert_eq!(words(&mut f).await, ["later"]);
+
+    // A long replay: the reply being written comes after the last stored event.
+    let store = own_run();
+    for _ in 0..(BATCH * 2 + 5) {
+        event(&store, "r1", "x", "{}");
+    }
+    let done = reply(&store, "r1");
+    done.push("finished");
+    done.finish(false);
+    let writing = reply(&store, "r1");
+    writing.push("writing");
+    let mut f = feed(&store, "alice", Some(0));
+    // Only the newest reply for a new stream (the finished one is before it).
+    let mut all = words(&mut f).await;
+    assert_eq!(all.pop().as_deref(), Some("writing"));
+    assert_eq!(all.len(), BATCH * 2 + 5);
+    assert!(all.iter().all(|w| w == "<x>"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn reset_sends_the_reply_again() {
+    let store = own_run();
+    let first = reply(&store, "r1");
+    first.push("old");
+    first.finish(false);
+    let second = reply(&store, "r1");
+    second.push("new");
+    // A stream that opens during the run gets the newest reply from 0, and no earlier one.
+    let mut f = feed(&store, "alice", None);
+    assert_eq!(
+        delta(next_within(&mut f, 600).await),
+        (second.number(), 0, "new".to_string())
+    );
+    assert!(next_within(&mut f, 600).await.is_none());
+    for _ in 0..(MAX_REPLAY_EVENTS + 1) {
+        event(&store, "r1", "x", "{}");
+    }
+    second.push("er");
+    let reset = next_within(&mut f, 600).await.unwrap();
+    assert!(matches!(reset, Frame::Reset { .. }), "{reset:?}");
+    assert_eq!(
+        delta(next_within(&mut f, 600).await),
+        (second.number(), 0, "newer".to_string())
+    );
+    assert!(next_within(&mut f, 600).await.is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn slow_stream_gets_previous_then_current() {
+    let store = own_run();
+    let mut f = feed(&store, "alice", None);
+    let a = reply(&store, "r1");
+    a.push("a1");
+    assert_eq!(words(&mut f).await, ["a1"]);
+    a.push("a2");
+    a.finish(false);
+    let b = reply(&store, "r1");
+    b.push("b");
+    b.finish(false);
+    assert_eq!(words(&mut f).await, ["a2", "b"]);
+    // Three replies while nothing was read: the oldest of them is skipped.
+    for text in ["c", "d", "e"] {
+        let r = reply(&store, "r1");
+        r.push(text);
+        r.finish(false);
+    }
+    assert_eq!(words(&mut f).await, ["d", "e"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn no_live_text_after_the_token_ends() {
+    let store = own_run();
+    let valid = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let check = valid.clone();
+    let mut f = Feed::open(
+        store.clone(),
+        "alice",
+        None,
+        Box::new(move || check.load(Ordering::SeqCst)),
+    )
+    .unwrap();
+    let r = reply(&store, "r1");
+    // More than one message, so some are waiting when the token ends.
+    r.push(&"x".repeat(40 * 1024));
+    assert_eq!(delta(next_within(&mut f, 600).await).2.len(), 16 * 1024);
+    valid.store(false, Ordering::SeqCst);
+    r.push("more");
+    assert!(next_within(&mut f, 600).await.is_none());
+    assert!(f.queue.is_empty(), "what waited is gone");
+}
+
+/// However a run ends, nothing of its live text is sent afterwards and memory lets it go.
+#[tokio::test(start_paused = true)]
+async fn an_ended_run_has_no_live_text() {
+    type End = fn(&SqliteWorkflowStore);
+    let ends: [(&str, End); 6] = [
+        ("finished", |s| {
+            s.complete_run_with_result("r1", "SUCCEEDED", "{}").unwrap()
+        }),
+        ("failed", |s| {
+            s.complete_run_with_result("r1", "FAILED", "{}").unwrap()
+        }),
+        ("stopped", |s| {
+            s.update_run_state("r1", "CANCELLED").unwrap()
+        }),
+        ("expired", |s| {
+            let expired = s.expire_over_active_budget(1_000_000).unwrap();
+            assert_eq!(expired.len(), 1);
+        }),
+        // Revoked access stops a background job's run as a stop does.
+        ("a stopped background job", |s| {
+            sql(s, "UPDATE runs SET source = 'background:job_1'");
+            s.update_run_state("r1", "CANCELLED").unwrap();
+        }),
+        ("the run row is gone", |s| {
+            sql(s, "DELETE FROM runs WHERE run_id = 'r1'");
+            // The next reply of any run sweeps.
+            s.sweep_live_runs();
+        }),
+    ];
+    for (name, end) in ends {
+        let store = own_run();
+        run(&store, "r2", "alice");
+        sql(
+            &store,
+            "UPDATE runs SET spec_json = '{\"maxDuration\":\"30s\"}', active_since = 1
+             WHERE run_id = 'r1'",
+        );
+        let mut f = feed(&store, "alice", None);
+        let r = reply(&store, "r1");
+        r.push(&"x".repeat(40 * 1024));
+        assert_eq!(delta(next_within(&mut f, 600).await).2.len(), 16 * 1024);
+        assert!(!f.queue.is_empty());
+        end(&store);
+        r.push("late");
+        while let Some(frame) = next_within(&mut f, 600).await {
+            assert!(!matches!(frame, Frame::Reply { .. }), "{name}: {frame:?}");
+        }
+        assert!(store.live.of_owner("alice").is_empty(), "{name}");
+        assert_eq!(r.state(), ReplyState::Dropped, "{name}");
+    }
+}
+
+/// The check before each piece holds by itself, before memory has heard of the end.
+#[tokio::test(start_paused = true)]
+async fn a_waiting_piece_of_a_run_that_is_no_longer_theirs_is_not_sent() {
+    for change in [
+        "state = 'FAILED'",
+        "owner_user_id = 'bob'",
+        "source = 'delegate:x'",
+    ] {
+        let store = own_run();
+        let mut f = feed(&store, "alice", None);
+        let r = reply(&store, "r1");
+        r.push(&"x".repeat(40 * 1024));
+        assert_eq!(delta(next_within(&mut f, 600).await).2.len(), 16 * 1024);
+        sql(&store, &format!("UPDATE runs SET {change}"));
+        r.push("late");
+        assert!(next_within(&mut f, 600).await.is_none(), "{change}");
+    }
+}

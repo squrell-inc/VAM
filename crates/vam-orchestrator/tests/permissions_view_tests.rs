@@ -800,3 +800,78 @@ async fn effective_view_notes_web_on_without_a_broker() {
         .unwrap()
         .contains("no web broker"));
 }
+
+#[tokio::test]
+async fn effective_and_explain_read_ask_with_the_reason() {
+    const REASON: &str = "the agent's rule: asks every time";
+    let store = Arc::new(SqliteWorkflowStore::in_memory().unwrap());
+    let owner = mint_user_key(&store, "owner", UserRole::OrgAdmin, ORG_ADMIN_SCOPES);
+    let app = test_app(app_state(store));
+    let urn = "urn:vam:agent:local.vam.dev/acme/every-time";
+
+    let (status, published) = send(
+        &app,
+        "PUT",
+        "/v1/agents",
+        &owner,
+        Some("publish-every-time"),
+        Some(agent_body(
+            urn,
+            json!({"permissions": {"tools": {"rules": [
+                {"target": "builtin:write_file", "decision": "askEveryTime"},
+                {"target": "builtin:run", "decision": "ask"}
+            ]}}}),
+        )),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{published}");
+    let (status, released) = send(
+        &app,
+        "POST",
+        &format!("/v1/agents/{urn}/release"),
+        &owner,
+        Some("release-every-time"),
+        Some(json!({"version": {"major": 1, "minor": 0, "patch": 0}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{released}");
+
+    for (view_of, explain_of) in [("", ""), ("?version=1.0.0", "&version=1.0.0")] {
+        let (status, view) = send(
+            &app,
+            "GET",
+            &format!("/v1/agents/{urn}/permissions/effective{view_of}"),
+            &owner,
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{view}");
+        let write = tool_named(&view, "write_file");
+        assert_eq!(write["decision"], "ask", "{write}");
+        assert_eq!(write["locked"].as_bool(), Some(false), "{write}");
+        assert_eq!(write["lockedReason"], REASON, "{write}");
+        let run = tool_named(&view, "run");
+        assert_eq!(run["decision"], "ask", "{run}");
+        assert_eq!(run["lockedReason"].as_str().unwrap_or(""), "", "{run}");
+
+        let (status, explained) = send(
+            &app,
+            "GET",
+            &format!("/v1/agents/{urn}/permissions/explain?tool=write_file{explain_of}"),
+            &owner,
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{explained}");
+        assert_eq!(explained["decision"], "ask", "{explained}");
+        assert_eq!(explained["deciding"]["decision"], "ask", "{explained}");
+        let text = explained["text"].as_str().expect("text");
+        assert!(text.contains(REASON), "{text}");
+        assert!(
+            !explained.to_string().contains("askEveryTime"),
+            "{explained}"
+        );
+    }
+}

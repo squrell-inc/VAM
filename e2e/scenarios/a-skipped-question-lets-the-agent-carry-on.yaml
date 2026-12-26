@@ -1,0 +1,35 @@
+id: a-skipped-question-lets-the-agent-carry-on
+title: After a skipped question the agent still does the rest of the work and the run succeeds
+tags: [chat, approval]
+needs: process
+description: >
+  The agent asks before it overwrites a report, and the person skips. The skip is the result of the question, the tools stay on and nothing tells the agent to stop. The agent writes the other file, leaves the report alone and the run succeeds.
+given:
+  - org-admin
+  - agent-with-builtins
+when:
+  - chat: "e2e-step:ask Write notes.txt, and ask me before you write report.txt"
+  - expect: { approval: pending, tool: ask_user, fields: { kind: APPROVAL_KIND_QUESTION, approvalMessage: "Should I overwrite report.txt?" } }
+  - deny: latest
+then:
+  - expect: { run: succeeded }
+  - expect: { file: { path: notes.txt, equals: "The notes." } }
+  - expect: { file: { path: report.txt, absent: true } }
+  - expect: { thread: { role: tool, contains: '"skipped":true' } }
+  - expect: { thread: { role: tool, contains: "The person skipped this question and gave no answer. Do not ask it again. Carry on with the parts that do not need it. If a step can't be undone or needed their OK, do not do it. For a small detail, use a sensible default. In your final answer, say what you left out or assumed." } }
+  - expect: { thread: { role: user, contains: "denied your tool request", absent: true } }
+guards:
+  - vam:crates/vam-orchestrator/src/api/mod.rs
+  - vam:crates/vam-orchestrator/src/api/question.rs
+  - vam:crates/vam-runtime/src/agent.rs
+mock:
+  - when: { step: ask, toolName: ask_user, contains: '"skipped":true' }
+    reply: { toolCall: { name: write_file, args: { path: notes.txt, content: "The notes." } } }
+  - when: { step: ask, toolName: write_file }
+    reply: { text: "I wrote notes.txt and left report.txt as it was." }
+  # A node that treats the skip as a denial turns the tools off; answer, so the checks judge it.
+  - when: { step: ask, lastRole: user, contains: "denied your tool request" }
+    reply: { text: "I stopped there." }
+  - when: { step: ask, stepStart: true }
+    reply: { toolCall: { name: ask_user, args: { jig: vam.question, data: { question: "Should I overwrite report.txt?" } } } }
+status: active

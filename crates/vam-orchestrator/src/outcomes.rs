@@ -210,20 +210,18 @@ pub fn aggregate(runs: &[&ReceiptFacts], k: u32, catalog: &ModelCatalog) -> Valu
         }
     }
 
-    // Cost: the model maker's list price over the receipts' tokens; tokens only when any
-    // model has no price (the mock). The receipt carries no cache split, so cache tokens
-    // are not separated here.
+    // Cost: the model records' prices over the receipts' tokens; tokens only when any model
+    // has no price. The receipt carries no cache split, so cache tokens are not separated
+    // here.
     let mut micro: i64 = 0;
     let mut unpriced: BTreeSet<String> = BTreeSet::new();
-    let mut sources: BTreeSet<String> = BTreeSet::new();
+    let mut priced = false;
     for f in &counted {
         for (name, prompt, completion) in &f.models {
             match catalog.estimate_list_micro(name, *prompt, *completion) {
                 Some(m) => {
                     micro += m;
-                    if let Some(s) = catalog.list_price_source(name) {
-                        sources.insert(s);
-                    }
+                    priced = true;
                 }
                 None => {
                     unpriced.insert(name.clone());
@@ -239,11 +237,8 @@ pub fn aggregate(runs: &[&ReceiptFacts], k: u32, catalog: &ModelCatalog) -> Valu
     } else if successes > 0 {
         let per = (micro as f64 / successes as f64).round() as i64;
         out.insert("costPerSuccessMicroUsd".into(), json!(per));
-        if !sources.is_empty() {
-            out.insert(
-                "priceSource".into(),
-                json!(sources.into_iter().collect::<Vec<_>>().join("; ")),
-            );
+        if priced {
+            out.insert("priceSource".into(), json!("model records"));
         }
         out.insert("catalogVersion".into(), json!(catalog.catalog_version()));
     }
@@ -553,25 +548,56 @@ mod tests {
     }
 
     #[test]
-    fn cost_is_priced_at_the_makers_list_price_and_absent_when_any_model_is_unpriced() {
+    fn cost_is_priced_from_the_records_and_absent_when_any_model_is_unpriced() {
+        let record = |id: &str, provider: &str, name: &str, input: i64, output: i64| {
+            let entry = vam_inference::ModelCatalogEntry {
+                provider: provider.into(),
+                model_name: name.into(),
+                price_prompt_micro: input,
+                price_completion_micro: output,
+                ..Default::default()
+            };
+            (id.to_string(), entry)
+        };
+        let catalog = ModelCatalog::from_records(vec![
+            record(
+                "claude-haiku-5-5",
+                "anthropic",
+                "claude-haiku-5-5",
+                100_000,
+                500_000,
+            ),
+            record(
+                "own-sonnet",
+                "vercel",
+                "anthropic/claude-sonnet-5.5",
+                300_000,
+                700_000,
+            ),
+            record("mock-model", "mock", "mock-model", 0, 0),
+        ]);
         let priced = |state: &str| {
             let mut f = facts("1.0.0", "a", state);
-            f.models = vec![("claude-haiku-5-5".into(), 1_000_000, 1_000_000)];
+            f.models = vec![
+                ("anthropic/claude-haiku-5.5".into(), 1_000_000, 1_000_000),
+                ("anthropic/claude-sonnet-5.5".into(), 1_000_000, 1_000_000),
+            ];
             f
         };
-        let v = agg(vec![priced("SUCCEEDED"), priced("FAILED")], 2);
-        // 2 runs at 600_000 micro each, one success.
-        assert_eq!(v["costPerSuccessMicroUsd"], 1_200_000);
-        assert!(v["priceSource"]
-            .as_str()
-            .unwrap()
-            .starts_with("anthropic list price, catalog"));
+        let of = |runs: Vec<ReceiptFacts>| {
+            let refs: Vec<&ReceiptFacts> = runs.iter().collect();
+            aggregate(&refs, 2, &catalog)
+        };
+        let v = of(vec![priced("SUCCEEDED"), priced("FAILED")]);
+        // 2 runs, each 600_000 (the maker's record) + 1_000_000 (the own record); one success.
+        assert_eq!(v["costPerSuccessMicroUsd"], 3_200_000);
+        assert_eq!(v["priceSource"], "model records");
         assert!(v["catalogVersion"].is_string());
         assert!(v.get("costMissing").is_none());
 
         let mut mixed = priced("SUCCEEDED");
         mixed.models.push(("mock-model".into(), 5, 5));
-        let v = agg(vec![mixed], 2);
+        let v = of(vec![mixed]);
         assert!(v.get("costPerSuccessMicroUsd").is_none());
         assert_eq!(v["costMissing"], json!(["mock-model"]));
         assert!(v["tokensPerSuccess"].is_number());

@@ -8,8 +8,9 @@ pub enum VamInferenceError {
     #[error("Provider '{provider}' error: {details}")]
     ProviderError { provider: String, details: String },
 
-    #[error("Financial/token budget exceeded: limit {limit:?}, current {current:?}")]
-    BudgetExceeded { limit: String, current: String },
+    /// The run is at its money limit; `message` is the text shared with the guest.
+    #[error("{message}")]
+    BudgetExceeded { message: String },
 
     #[error("Invalid request: {reason}")]
     InvalidRequest { reason: String },

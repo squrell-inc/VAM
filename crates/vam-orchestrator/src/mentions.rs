@@ -209,6 +209,15 @@ pub fn delivered_text(store: &SqliteWorkflowStore, text: &str, ids: &[String]) -
     with_host_lines(text, &people_for(store, ids))
 }
 
+/// [`delivered_text`] on a connection the caller holds.
+pub(crate) fn delivered_text_on(connection: &Connection, text: &str, ids: &[String]) -> String {
+    let people: Vec<Person> = ids
+        .iter()
+        .filter_map(|id| crate::users::person_on(connection, id))
+        .collect();
+    with_host_lines(text, &people)
+}
+
 /// The run input `mentioned_people`: the people as JSON objects (`userId`, `label`, `username`).
 pub fn people_json(people: &[Person]) -> serde_json::Value {
     serde_json::Value::Array(

@@ -80,10 +80,25 @@ and it is display only: it has no selection. A `List` inside a `List` is an erro
 | Jig | Input | Result |
 |---|---|---|
 | `vam.approve` | `tool`, `args_summary`, optional `reason` | `decision` (`approve`, `deny`, `always`, `always_deny`), optional `reason` |
-| `vam.question` | `question`, optional `choices` (strings) | `answer` (a string; one of `choices` when given) |
+| `vam.question` | `question`, optional `choices` (strings) or `options`, `context`, `points`, `recommended`, `recommendedReason` | `answer` (a string; one of `choices` when given, any text with `options`) |
 | `vam.progress` | `label`, `done`, `total` (integers), optional `message`, optional `card_id` | none |
 | `vam.playbook_start` | `playbook`, optional `description`, `inputs_schema` | the playbook's inputs, checked against `inputs_schema` |
 | `vam.gate_default` | `question`, `response_schema` | the gate's response, checked against `response_schema` |
+
+A `vam.question` with `options` can explain the choice:
+
+| Field | Limits |
+|---|---|
+| `question` | 1 to 2,000 characters |
+| `context` | background, 1 to 800 |
+| `points` | 1 to 5 strings of 1 to 200 |
+| `options` | 2 to 4 of `label` (1 to 75), `detail` (1 to 200), optional `good` and `bad` (1 to 120) |
+| `recommended` | exactly one option's label; comes with `recommendedReason` |
+| `recommendedReason` | 1 to 200 |
+
+A card cannot have both `choices` and `options`, two options with the same label (ignoring case and
+outer spaces), or a new text field that is only white space. With `options` the person may press one
+or write their own words: any text of 1 to 4,000 characters that is not only white space.
 
 `card_id` lets a later `show` with the same id update the card in place. The
 IR of `vam.gate_default` and `vam.playbook_start` depends on the schema, so the
@@ -127,7 +142,7 @@ legacy policy path.)
 ## Asking the user: `ask_user`
 
 `ask_user {jig, data}` asks the run's owner a question and waits. `vam.question`
-(`{question, choices?}`, result `{answer}`) is always offered; the other built-in
+(the fields above, result `{answer}`) is always offered; the other built-in
 Ask jig, `vam.approve`, only when the run has `human.jig` on. It passes the
 argument check and the policy check like the other builtins (the same overlay
 permits it, so an agent whose tools default to deny keeps it).
@@ -141,14 +156,30 @@ the task suspends exactly as for a tool approval, and the run is `PAUSED` with
 
 The owner answers with `POST /v1/approvals/{id}/decide`, decision `SUBMITTED` and a
 `response`. The host refuses an answer over 16 KiB of JSON, then checks it with
-`check_result` (an answer must be one of the offered `choices`); a refused answer is
+`check_result` (with `choices`, the answer must be one of them; with `options`, any text
+that is not blank); a refused answer is
 a 4xx and the question stays pending. A valid answer resumes the task (warm or
-cold) and is `ask_user`'s tool result. `REJECTED` answers "the user declined to
-answer". A question takes no grant: `APPROVED`, `AMENDED` and the Always allow /
-Always deny choices are refused, and a second `ask_user` asks again. A steer sent
+cold) and is `ask_user`'s tool result. A question takes no grant: `APPROVED`, `AMENDED` and the
+Always allow / Always deny choices are refused, and a second `ask_user` asks again. A steer sent
 while a question is pending is held and delivered after the answer. A stop cancels
 the question ("stopped by user"). The run receipt lists the answer under `questions`
 as a human decision of kind `question`.
+
+### Skip
+
+`REJECTED` on a question means the person skipped it. The task resumes with its tools on, and
+`ask_user`'s result is `{"skipped": true, "note": "..."}`: the note tells the agent to carry on with
+the parts that do not need the answer, to leave alone a step that cannot be undone or needed the
+person's OK, and to say what it left out or assumed. The approval and the receipt record `REJECTED`,
+with who and where, as before. A question that expires, or a run the person stops, is not a skip.
+
+- A skipped question is not asked again in that run (same `question` text, ignoring case and outer
+  spaces), and after three skips in a row the run asks no more questions. An answer sets the count
+  back to zero. No card opens; the agent is told to carry on without it.
+- A playbook run that cannot finish after a skip is sent back once, naming the missing steps, and
+  again only if fewer are missing than the last time. Then the run fails and names them.
+
+Turning down a proposed change (`propose_change`) is still a refusal.
 
 A `submit` result is the union of the button action's `set` names (literals) and its
 `with` names (state values), so `vam.approve` carries `decision` from `set`. Its

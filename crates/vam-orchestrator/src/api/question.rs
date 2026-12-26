@@ -40,17 +40,28 @@ pub(super) async fn resume_run_after_answer(
     resume_run_after_hitl_decision(manager, store, record, inputs).await
 }
 
-/// The inputs of the resume after a question was answered.
+/// `ask_user`'s result when the person skipped the question.
+const SKIPPED_NOTE: &str = "The person skipped this question and gave no answer. Do not ask it \
+again. Carry on with the parts that do not need it. If a step can't be undone or needed their OK, \
+do not do it. For a small detail, use a sensible default. In your final answer, say what you left \
+out or assumed.";
+
+/// The inputs of the resume after a question was answered or skipped.
 pub(super) fn answer_resume_inputs(
     store: &SqliteWorkflowStore,
     stored: &crate::error::StoredApproval,
     record: &crate::error::ApprovalRecord,
 ) -> Result<prost_types::Struct, OrchestratorError> {
-    let answer: serde_json::Value = stored
-        .amended_args_json
-        .as_deref()
-        .and_then(|j| serde_json::from_str(j).ok())
-        .ok_or_else(|| OrchestratorError::CorruptState("the stored answer is missing".into()))?;
+    // A skip stores no answer, and its recorded reason is not passed on.
+    let answer: serde_json::Value = if stored.decision.as_deref() == Some("REJECTED") {
+        serde_json::json!({ "skipped": true, "note": SKIPPED_NOTE })
+    } else {
+        stored
+            .amended_args_json
+            .as_deref()
+            .and_then(|j| serde_json::from_str(j).ok())
+            .ok_or_else(|| OrchestratorError::CorruptState("the stored answer is missing".into()))?
+    };
     let answer = struct_from_json_value(&answer).ok_or_else(|| {
         OrchestratorError::CorruptState("the stored answer is not an object".into())
     })?;

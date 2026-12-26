@@ -4,7 +4,8 @@ code: BB (BB1 used BB-R1 to BB-R16; BB2 used BB-R20 to BB-R39; BB3 uses BB-R40 t
 lane: feat/bench-baseline
 phase: BB3
 title: Run inputs and card
-status: verified
+status: shipped
+shipped: 2026-12-26   # with v0.1.0-rc.10
 approved_by: Roshan (thread "Spec the benchmark's next phase (BB3)", 2026-12-19 06:35Z: "I approve your BB3 spec", questions 1 to 3 as recommended)
 approved_at: 2026-12-19
 verified_at: 2026-12-19 (lane commit adf32be, no wave PR at Roshan's word; local: vam-e2e tests 264+ pass, clippy 1.97.0, script tests 17 + 10 + CI tier 91, actionlint; mock bench.yml run 50456043096 slices=bfcl cases=3 green with one BENCH-META line and 3 case lines, bench-card --allow-mock on its log exits 0)

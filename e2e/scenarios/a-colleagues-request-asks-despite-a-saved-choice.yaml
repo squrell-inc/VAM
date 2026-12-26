@@ -1,0 +1,62 @@
+id: a-colleagues-request-asks-despite-a-saved-choice
+title: In a thread a colleague opened, the tool asks although the owner saved Always allow
+description: >
+  The owner always allows a tool and their own chat runs it with no card. A colleague's request then opens a thread in the same workspace, and a run there asks once only and names the colleague.
+tags: [members, permissions, delegation]
+needs: process
+given:
+  - { piece: org-member, as: asker }
+  - { piece: org-member-email, as: ada }
+  - { piece: agent-that-asks-colleagues, as: asks }
+  - { piece: agent-that-answers-colleagues-and-asks-before-writing, as: answers }
+when:
+  - identity-request: { as: ada, credential: key, method: put, path: /v1/me/primary-agent, status: 200, body: { agentUrn: "{{urn:answers}}" } }
+  - chat: { text: "e2e-step:cq1 Write one", agent: answers, as: ada }
+  - expect: { approval: pending, tool: write_file, fields: { alwaysOffered: true, lockedReason: { absent: true }, target: "builtin:write_file" } }
+  - approve: { always: true, as: ada }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:cq2 Write two", agent: answers, as: ada }
+  - expect: { run: succeeded }
+  - expect: { file: { path: two.txt, present: true } }
+  - identity-request: { as: ada, credential: key, path: "/v1/spaces?agentUrn={{urn:answers}}", status: 200, remember: { field: spaces.0.spaceId, as: ada_space } }
+  - chat: { text: "e2e-step:ask Ask {ada.username} to send me the Q3 figures", agent: asks, as: asker, mentions: ["{ada.userId}"] }
+  - expect: { approval: pending, tool: ask_person }
+  - approve: { as: asker }
+  - expect: { run: succeeded }
+  - identity-request: { as: ada, credential: key, path: "/v1/notifications?kind=request.received", status: 200, fields: { records.0.spaceId: "{{ada_space}}" }, remember: { field: records.0.threadId, as: rq_thread } }
+  - chat: { text: "e2e-step:req Write the figures", agent: answers, as: ada, thread: { id: "{{rq_thread}}", space: "{{ada_space}}" } }
+then:
+  - expect: { approval: pending, tool: write_file, fields: { alwaysOffered: false, lockedReason: "a colleague's words are in this chat: asks every time" } }
+  - deny: { as: ada }
+  - expect: { run: succeeded }
+  - expect: { file: { path: figures.txt, absent: true } }
+guards:
+  - vam:crates/vam-orchestrator/src/session_targets.rs
+  - vam:crates/vam-orchestrator/src/security.rs
+  - vam:crates/vam-orchestrator/src/workflow.rs
+  - vam:crates/vam-orchestrator/src/api/decide.rs
+  - vam:crates/vam-orchestrator/src/spaces.rs
+  - vam:crates/vam-orchestrator/src/ask_person.rs
+mock:
+  - when: { step: cq1, stepStart: true }
+    reply: { toolCall: { name: write_file, args: { path: one.txt, content: e2e } } }
+  - when: { step: cq1 }
+    reply: { text: done }
+  - when: { step: cq2, stepStart: true }
+    reply: { toolCall: { name: write_file, args: { path: two.txt, content: e2e } } }
+  - when: { step: cq2 }
+    reply: { text: done }
+  - when: { step: ask, toolName: ask_person }
+    reply: { text: Asked. }
+  - when: { step: ask }
+    reply:
+      toolCall:
+        name: ask_person
+        args:
+          toUserId: "{{last:usr_}}"
+          message: "Please send me the Q3 figures by Friday."
+  - when: { step: req, stepStart: true }
+    reply: { toolCall: { name: write_file, args: { path: figures.txt, content: e2e } } }
+  - when: { step: req }
+    reply: { text: done }
+status: active

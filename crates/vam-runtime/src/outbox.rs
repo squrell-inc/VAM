@@ -9,6 +9,7 @@
 //!
 //! `show` is offered only when the run's harness has `human.jig` on.
 
+use crate::call_failure::Answer;
 use prost_types::value::Kind;
 use prost_types::Struct;
 use vam_spec::outbox::{
@@ -40,11 +41,26 @@ fn spec(name: &str, description: String, schema: &str) -> ToolSpec {
     }
 }
 
-/// The input schema of the built-in Show jig `jig`, compact, for the description.
+/// A filled `vam.question` card for `ask_user`'s description.
+const ASK_EXAMPLE: &str =
+    r#"{"question":"Which folder should I tidy?","context":"Both hold old files."}"#;
+
+/// The input schema of the built-in jig `jig`, compact.
 fn jig_schema_text(jig: &str) -> String {
     vam_spec::jig::builtin(jig)
         .map(|b| b.input_schema().to_string())
         .unwrap_or_default()
+}
+
+/// The schema the guest checks a call against. The card inside `data` is left to vamd,
+/// so the agent reads one wording for every wrong card (AA-R401).
+pub(crate) fn call_schema(tool_name: &str) -> Option<String> {
+    let spec = tool_specs().into_iter().find(|s| s.name == tool_name)?;
+    let mut schema: serde_json::Value = serde_json::from_str(&spec.input_schema_json).ok()?;
+    if let Some(data) = schema.pointer_mut("/properties/data") {
+        *data = serde_json::json!({"type": "object"});
+    }
+    Some(schema.to_string())
 }
 
 /// Both outbox tool specs. `show` is dropped by [`allowed_for`] unless the run
@@ -62,11 +78,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
     vec![
         spec(
             POST_MESSAGE_TOOL,
-            format!(
-                "Post a short progress message to the user's chat while you work. Plain text, \
-                 at most {MAX_TEXT_BYTES} bytes. Use it on long tasks to say what you are doing \
-                 or what you found; it does not end the task and is not your final answer."
-            ),
+            crate::tool_words::full(POST_MESSAGE_TOOL, &[], &[]),
             r#"{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}"#,
         ),
         spec(
@@ -85,13 +97,19 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         spec(
             ASK_USER_TOOL,
             format!(
-                "Ask the user a question and wait for the answer. Use jig \"vam.question\" with \
-                 data {}. The task pauses until the user answers; the answer comes back as \
+                "Ask the user a question and wait for the answer. Use jig \"vam.question\". `data` is \
+                 the question itself, for example {ASK_EXAMPLE}. The task pauses until the user answers; the answer comes back as \
                  {{\"answer\": \"...\"}}. When `choices` is given the answer is one of them. \
-                 Ask only when you cannot go on without the user.",
+                 Write short plain words, with enough `context` to decide without reading the \
+                 chat. For a decision give 2 to 4 `options`, each with what happens; if you have \
+                 a view, name it in `recommended` with `recommendedReason`. With `options` the \
+                 user may answer in their own words: follow them. The user may also skip. \
+                 Ask only when you cannot go on without the user, or before a risky step."
+            ),
+            &format!(
+                r#"{{"type":"object","properties":{{"jig":{{"type":"string","enum":["vam.question"]}},"data":{}}},"required":["jig","data"]}}"#,
                 jig_schema_text("vam.question")
             ),
-            r#"{"type":"object","properties":{"jig":{"type":"string","enum":["vam.question"]},"data":{"type":"object"}},"required":["jig","data"]}"#,
         ),
         spec(
             PROPOSE_CHANGE_TOOL,
@@ -296,31 +314,48 @@ pub fn build_request(
 }
 
 /// Run an authorized outbox call and return the tool result for the model.
-pub async fn execute(
+pub(crate) async fn execute(
     lease: &ExecutionLease,
     tool: &str,
     args: &Struct,
     token: Option<&SignedEnvelope>,
-) -> String {
+) -> Answer {
     if parks_for_answer(tool) {
         // The host turns the call into an approval and suspends the task; only a
         // resume carries the answer. Reaching here means nothing was asked.
-        return format!("tool_error: {tool} could not ask the user");
+        return format!("tool_error: {tool} could not ask the user").into();
     }
     let Some(token) = token else {
-        return format!("tool_error: {tool} requires an authorized capability token");
+        return format!("tool_error: {tool} requires an authorized capability token").into();
     };
     let request = match build_request(tool, args, token) {
         Ok(request) => request,
-        Err(message) => return message,
+        Err(message) => return message.into(),
     };
-    match crate::pep::post_outbox(lease, request).await {
-        Ok(PostOutboxOutcome::Posted) => POSTED.to_string(),
-        Ok(PostOutboxOutcome::Refused(message)) => message,
-        Ok(PostOutboxOutcome::Unavailable) => {
-            format!("tool_error: this host cannot post to the user yet; {tool} did nothing")
+    answer(tool, crate::pep::post_outbox(lease, request).await)
+}
+
+/// What the model reads about its post (TU-R333).
+fn answer(tool: &str, outcome: Result<PostOutboxOutcome, crate::RuntimeError>) -> Answer {
+    match outcome {
+        Ok(PostOutboxOutcome::Posted) => POSTED.to_string().into(),
+        Ok(PostOutboxOutcome::Refused(message)) => message.into(),
+        Ok(PostOutboxOutcome::Failed(error)) => {
+            tracing::warn!(
+                tool,
+                code = error.code,
+                "the post failed: {}",
+                error.message
+            );
+            crate::call_failure::maybe_sent(tool)
         }
-        Err(err) => format!("tool_error: {tool} could not reach the host: {err}"),
+        Ok(PostOutboxOutcome::Unavailable) => {
+            format!("tool_error: this host cannot post to the user yet; {tool} did nothing").into()
+        }
+        Err(err) => {
+            tracing::warn!(tool, "the host did not answer the post: {err}");
+            crate::call_failure::lost(tool)
+        }
     }
 }
 
@@ -475,6 +510,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_failed_post_says_check_first() {
+        use crate::call_failure::{lost, maybe_sent};
+        let token = SignedEnvelope::default();
+        let host = shared_host(None);
+        let mut stream = connect(&host);
+        for tool in ["post_message", "show"] {
+            let request =
+                build_request("post_message", &args(json!({"text": "hi"})), &token).unwrap();
+            for (code, expected) in [
+                (9, maybe_sent(tool).text),
+                (13, maybe_sent(tool).text),
+                (14, maybe_sent(tool).text),
+                (3, "vamd's words".to_string()),
+                (7, "vamd's words".to_string()),
+                (8, "vamd's words".to_string()),
+            ] {
+                host.lock().unwrap().post_outbox_error = Some((code, "vamd's words".into()));
+                let outcome = crate::pep::post_outbox_on(&mut stream, request.clone()).await;
+                assert_eq!(answer(tool, outcome).text, expected, "{tool}, code {code}");
+            }
+            let gone = Err(crate::RuntimeError::Handler("closed".into()));
+            assert_eq!(answer(tool, gone), lost(tool));
+        }
+    }
+
+    #[tokio::test]
     async fn no_token_means_no_post() {
         let out = execute(
             &ExecutionLease::default(),
@@ -482,7 +543,8 @@ mod tests {
             &args(json!({"text": "hi"})),
             None,
         )
-        .await;
+        .await
+        .text;
         assert!(
             out.starts_with("tool_error:") && out.contains("capability token"),
             "{out}"
@@ -513,6 +575,60 @@ mod tests {
         .is_err());
         let big = json!({"jig": "vam.question", "data": {"question": "x".repeat(20_000)}});
         assert!(validate_args("ask_user", &big).is_err());
+    }
+
+    #[test]
+    fn ask_user_says_how_to_fill_the_card() {
+        let spec = tool_specs()
+            .into_iter()
+            .find(|s| s.name == ASK_USER_TOOL)
+            .unwrap();
+        for part in [
+            "short plain words",
+            "without reading the chat",
+            "2 to 4 `options`",
+            "what happens",
+            "`recommendedReason`",
+            "own words: follow them",
+            "may also skip",
+        ] {
+            assert!(spec.description.contains(part), "{part}");
+        }
+        assert!(spec
+            .description
+            .ends_with("Ask only when you cannot go on without the user, or before a risky step."));
+    }
+
+    #[test]
+    fn ask_user_declares_the_card_on_data_and_shows_a_filled_one() {
+        let spec = tool_specs()
+            .into_iter()
+            .find(|s| s.name == ASK_USER_TOOL)
+            .unwrap();
+        // A schema pasted next to "data" was sent back as the data.
+        for word in ["\"properties\"", "\"maxLength\"", "additionalProperties"] {
+            assert!(!spec.description.contains(word), "{word}");
+        }
+        let input: serde_json::Value = serde_json::from_str(&spec.input_schema_json).unwrap();
+        let card = vam_spec::jig::builtin("vam.question").unwrap();
+        assert_eq!(&input["properties"]["data"], card.input_schema());
+        assert_eq!(input["required"], json!(["jig", "data"]));
+
+        let (_, rest) = spec.description.split_once("for example ").unwrap();
+        let example = serde_json::Deserializer::from_str(rest)
+            .into_iter::<serde_json::Value>()
+            .next()
+            .unwrap()
+            .unwrap();
+        assert!(vam_spec::jig::check_data("vam.question", &example).is_ok());
+        let call = json!({"jig": "vam.question", "data": example});
+        assert!(vam_spec::call_check::check_args(
+            ASK_USER_TOOL,
+            &call,
+            &spec.input_schema_json,
+            false
+        )
+        .is_ok());
     }
 
     #[test]

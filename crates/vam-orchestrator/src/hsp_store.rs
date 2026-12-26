@@ -595,20 +595,15 @@ pub fn seed_hsp_skills(
             ))
         })?;
 
-        let tool_list = tools
+        // Names only (TU-R106): the model gets each description with the tool definition, which the
+        // guest builds from the manifest above.
+        let names = tools
             .iter()
-            .map(|tool| {
-                let desc = if tool.description.is_empty() {
-                    String::new()
-                } else {
-                    format!(" — {}", tool.description)
-                };
-                format!("- `{}`{}", tool.tool_name, desc)
-            })
+            .map(|tool| format!("`{}`", tool.tool_name))
             .collect::<Vec<_>>()
-            .join("\n");
+            .join(", ");
         let skills_md = format!(
-            "---\nname: \"hosted-{broker_id}\"\ndescription: \"HSP broker tools for {broker_id}\"\n---\n\n# hosted-{broker_id}\n\nHosted tools from broker `{broker_id}`. These tools are already available; call them by name.\n\n{tool_list}\n"
+            "---\nname: \"hosted-{broker_id}\"\ndescription: \"HSP broker tools for {broker_id}\"\n---\n\n# hosted-{broker_id}\n\nThese tools are ready; call them by name: {names}.\n"
         );
         let skills_md_path = skill_dir.join("SKILLS.md");
         std::fs::write(&skills_md_path, skills_md).map_err(|err| {
@@ -860,6 +855,48 @@ mod tests {
         assert!(skills_md.contains("# hosted-echo"));
     }
 
+    #[test]
+    fn a_broker_note_names_its_tools_without_descriptions() {
+        // TU-R106, for every kind of broker alike.
+        for (broker_id, names) in [
+            ("vam.web", ["web_fetch", "web_search"]),
+            ("vam.schedule", ["schedule_create", "schedule_list"]),
+            ("vam.memory", ["memory_forget", "remember"]),
+            ("echo", ["echo_ping", "echo_read"]),
+        ] {
+            let store = SqliteWorkflowStore::in_memory().unwrap();
+            store
+                .upsert_hsp_broker_approval(&sample_manifest(broker_id))
+                .unwrap();
+            let tools = names.map(|name| HspBrokerToolSnapshot {
+                tool_name: name.to_string(),
+                adapter_id: format!("hosted:{broker_id}:{name}"),
+                side_effect: 0,
+                description: format!("Long words about {name}."),
+                input_schema_json: "{}".to_string(),
+            });
+            store.replace_hsp_broker_tools(broker_id, &tools).unwrap();
+            let dir = tempfile::tempdir().unwrap();
+            seed_hsp_skills(dir.path(), &store, true).unwrap();
+            let skill = dir.path().join(format!("hosted-{broker_id}"));
+            let note = std::fs::read_to_string(skill.join("SKILLS.md")).unwrap();
+            let body = note.split("---\n").nth(2).unwrap();
+            assert_eq!(
+                body,
+                format!(
+                    "\n# hosted-{broker_id}\n\nThese tools are ready; call them by name: `{}`, `{}`.\n",
+                    names[0], names[1]
+                )
+            );
+            assert!(!note.contains("Long words"));
+            // The tool definitions still get them.
+            let manifest = std::fs::read_to_string(skill.join("manifest.json")).unwrap();
+            for name in names {
+                assert!(manifest.contains(&format!("Long words about {name}.")));
+            }
+        }
+    }
+
     fn register_with_tool(store: &SqliteWorkflowStore, broker_id: &str, web: bool) {
         let mut manifest = sample_manifest(broker_id);
         if web {
@@ -931,7 +968,10 @@ mod tests {
         .unwrap();
         assert_eq!(echo["preloaded"], true);
         let md = std::fs::read_to_string(skills.join("hosted-echo/SKILLS.md")).unwrap();
-        assert!(md.contains("already available"), "{md}");
+        assert!(
+            md.contains("These tools are ready; call them by name"),
+            "{md}"
+        );
 
         seed_hsp_skills(&skills, &store, true).unwrap();
         assert!(skills.join("hosted-vam.web/manifest.json").is_file());

@@ -4,13 +4,13 @@
   "page": "page.blocks",
   "handler": { "command": ["python3", "handler.py"], "timeoutSecs": 10 },
   "actions": {
-    "add": { "input": { "by": { "type": "integer", "required": true, "min": 0, "max": 1000 } } },
-    "fail": { "input": {} },
-    "crash": { "input": {} },
-    "junk": { "input": {} },
-    "sleep": { "input": {} },
-    "slow": { "input": {} },
-    "probe": { "input": {} }
+    "add": { "askFirst": false, "input": { "by": { "type": "integer", "required": true, "min": 0, "max": 1000 } } },
+    "fail": { "askFirst": false, "input": {} },
+    "crash": { "askFirst": false, "input": {} },
+    "junk": { "askFirst": false, "input": {} },
+    "sleep": { "askFirst": false, "input": {} },
+    "slow": { "askFirst": false, "input": {} },
+    "probe": { "askFirst": false, "input": {} }
   },
   "snapshot": "snapshot.json",
   "schema": {

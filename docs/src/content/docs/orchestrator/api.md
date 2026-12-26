@@ -3,6 +3,7 @@ title: Host API
 description: The HTTP API of vamd, its auth, rate limits, paging, errors and the OpenAPI file.
 status: shipped
 proves:
+  - deleting-a-workspace-with-app-data-needs-a-choice
   - email-username-signs-in-in-any-letter-case
   - new-user-gets-a-generated-id-it-cannot-choose
   - username-differing-only-in-letter-case-is-refused
@@ -10,7 +11,22 @@ proves:
   - generated-id-and-email-login-survive-a-restart
   - vamd-refuses-plain-http-by-default
   - api-rate-limits-a-flood
+  - an-admin-turns-voice-on-and-a-member-is-heard
+  - an-eleventh-recording-in-a-minute-is-told-to-wait
+  - an-app-key-cannot-use-voice
+  - a-person-sees-words-while-speaking
+  - live-refusals-say-why
+  - a-browser-signs-in-to-live-and-nothing-repeats-the-token
+  - heard-words-are-fixed-from-the-thread
+  - an-answer-in-place-of-a-fix-is-not-used
+  - a-failing-fixing-model-keeps-your-words
+  - a-fix-needs-a-thread-you-can-read
+  - an-eleventh-fix-in-a-minute-is-told-to-wait
+  - a-chat-model-that-hears-gives-both-texts
   - member-asks-an-org-admin-from-the-fix-card
+  - an-owner-lists-the-versions-of-an-apps-data
+  - an-owner-looks-at-older-app-data-and-nothing-changes
+  - an-owner-goes-back-to-older-app-data
   - missing-secret-refusal-names-the-secret-to-set
   - node-reports-the-isolation-it-runs
   - node-status-shows-the-node-and-cli-versions
@@ -65,6 +81,7 @@ request and response shapes, is the OpenAPI file the node serves.
 | Approvals | `/v1/approvals`, `/v1/approvals/{id}/decide`. A background job's review gate takes APPROVED (Apply), REJECTED (Discard) or SUBMITTED with `response` `{choice: "changes", message}` (Ask for changes; message up to 8 KiB, response up to 16 KiB); see [Workflow](/runtime/workflow/) |
 | Secrets | `/v1/secrets`, `/v1/org/secrets` |
 | Node | `/v1/health`, `/v1/node` |
+| Voice | `/v1/node/voice`, `/v1/voice/transcribe`, `/v1/voice/live`, `/v1/voice/fix` (see [Voice](#voice)) |
 
 The run routes sit behind one wildcard, `/v1/runs/*rest` (`api/mod.rs:221-224`), and are told apart
 by their last segment (`api/mod.rs:1396-1416`).
@@ -230,15 +247,102 @@ A host that a connection binding is pinned to (a connector token the gate swaps 
 refusal itself is proved by the scenario above for a static binding; for a connection-bound host
 only the flag is tested.
 
+## Money limit per run
+
+`GET /v1/node/allowed-models` (`node:read`) always returns `runCostLimitMicro`, the money limit a new session's
+run gets, in micro-USD: `"5000000"` (5 USD) until one is set, `"0"` for no limit. `PUT` (`users:admin` or `brokers:admin`) takes
+0 or 10,000 to 10,000,000,000 ($0.01 to $10,000) and saves it together with the rest of the request; left out, it
+stays. Any other value is a 400 that names `runCostLimitMicro` and saves nothing. What the limit does, and how a
+run's own `maxFinancialBudget` replaces it: [Money limit per run](/runtime/inference/#money-limit-per-run).
+
+## Voice
+
+`GET /v1/node/voice` (`node:read`) answers the voice setting: `enabled`, `hearModel`, `hearAs`, `fixModel`,
+`recordModel`, `maxSeconds`, and for this caller `ready` and `problem`, a sentence that says why voice is not ready. A caller with
+`users:admin` or `brokers:admin` also gets `last30Days` and may replace the setting with `PUT` and an
+`Idempotency-Key`. The models are record ids. `fixModel` is the chat model that corrects words, empty for none; a
+fixing model that stopped working shows only as a 412 on `POST /v1/voice/fix`.
+
+| `hearAs` | The voice model |
+|---|---|
+| `recording` | Hears a whole recording |
+| `live` | Hears while the person speaks |
+| `chat` | A chat model that reads sound and text. It hears a whole recording and corrects the words in the same call, so sound and thread both go to it, and `fixModel` plays no part |
+
+`live` works with Vercel models only, and voice can be on with it only when `recordModel` names a model for
+recordings too: `POST /v1/voice/transcribe` uses that one while `hearAs` is `live`. Voice is
+off until it is set. A change writes the audit event `vam.v1.voice.put`.
+
+`POST /v1/voice/transcribe` (`runs:write`) takes a WAV file as its body (PCM, one channel, 16 kHz, 16 bit) and answers
+`{"text", "seconds"}`. While `hearAs` is `chat` it takes `?spaceId=` and `&threadId=` as `fix` does below, and adds
+`fixed` when the corrected words can be used; the ids can then give 400 `bad_thread` or 404 `thread_not_found`. An App key is refused with 403 on all of these routes, and a run grant is a 401.
+
+| Limit | Value | Refusal |
+|---|---|---|
+| Length | 300 seconds of sound, 10,000,000 bytes of body | 413 `recording_too_long` |
+| Per person, any 60 seconds | 10 recordings | 429 `voice_minute_limit` |
+| Per person, UTC day | 60 minutes of sound | 429 `voice_day_limit` |
+
+`VAMD_RATE_LIMIT=off` does not turn these off. Other refusals carry an `errorCode` too: 412 `voice_not_ready`, 400
+`bad_recording` or `empty_recording`, 502 `voice_provider_failed`, 504 `voice_too_slow`. A recording is sent to the
+provider once, and 502 and 504 say `retryable: false`: a client must not send it again by itself, because the first
+may have been paid for. A failed call counts for the minute, and for the day unless the provider was not reached or
+answered with an error. What a call costs: [Voice](/runtime/inference/#voice).
+
+### Live
+
+`GET /v1/voice/live` (`runs:write`) is a WebSocket for `hearAs` `live`: raw sound goes in, and `ready`, `text`, `done` or
+`error` messages come out while the person speaks. All messages, codes and time limits are in the
+[API reference](#openapi-and-docs). The limits per person are the same as above and counted together,
+with one live connection per person and 20 per node. Refusals after the sign-in are `error` messages on
+the open connection, because a browser can't read a refused WebSocket.
+
+**Browser sign-in.** A browser can't send `Authorization` with a WebSocket, so on this path only the token may come as
+a protocol: `Sec-WebSocket-Protocol: vam-voice.v1, vam-auth.<token>`. VAM takes it out before anything logs or counts
+the request, and answers with `vam-voice.v1` only. The connection ends within 30 seconds after the sign-in was removed
+or renewed.
+
+**A proxy in front of VAM** must pass the WebSocket upgrade on this path (`Upgrade` and `Connection` headers, HTTP/1.1
+to VAM), and must not log the `Sec-WebSocket-Protocol` header, because it holds the token. It should allow at least
+60 seconds without traffic.
+
+While `hearAs` is `live`, live calls and recordings count together. The day limit then leaves out what the person's open
+live call holds, and once the seconds of the last one that was lost, so a dropped connection never blocks the recording
+of the same words.
+
+### Fixing words
+
+`POST /v1/voice/fix` (`runs:write`) takes `{"text", "spaceId", "threadId"}` and asks the fixing model once to correct
+misheard names. The two ids go together and may be left out. The answer is `{"text", "outcome", "reason"}`:
+
+| `outcome` | `reason` | Meaning |
+|---|---|---|
+| `fixed` | | `text` is corrected |
+| `same` | | There was nothing to correct |
+| `kept` | `not_your_words` | The model answered or rewrote, so its text was dropped |
+| `kept` | `too_slow` | 5 seconds were over |
+| `kept` | `failed` | The model could not be reached, or gave an error or an unusable answer |
+| `kept` | `secret` | The text holds a known secret of 8 characters or more, so no model was called |
+
+With `same` and `kept`, `text` is the text as it was sent. A failed fix is never an error status, so a client goes on
+with the words it has. Refusals are 412 `voice_not_ready`, 400 `bad_text` (over 8,000 characters, or no word in it) or
+`bad_thread`, 404 `thread_not_found`, and 429 `fix_minute_limit` or `fix_day_limit`: a person has 10 fixes in 60 seconds
+and 300 a UTC day, failed ones included, apart from the limits on recordings.
+
+What leaves the server: the text, and from the thread the last 10 messages of the person and the agent, 6,000
+characters at most, with the known secrets of the organization and the person masked. Tool calls, files and pictures
+stay. A small wrong change, such as a lost "not", can pass the check: show the person what changed.
+
 ## Outcomes per agent version
 
 `GET /v1/agents/{urn}/outcomes` lists the versions that have receipts; `?version=X.Y.Z|draft&k=N`
 returns one aggregate: `runs` (succeeded, failed and timed out), `successes`, `failed`,
 `timedOut`, the excluded `cancelled`, `expired` and `rejected`, `successRate`, `passK {k, value}`
 (`C(successes, k) / C(runs, k)`, default k 5, `value` absent with a `note` when runs are fewer
-than k), `tokensPerSuccess`, `turnsPerSuccess`, `approvalsPerRun`, the cost at the model maker's
-list price (`costPerSuccessMicroUsd`, `priceSource`, `catalogVersion`, or `costMissing` naming
-unpriced models) and `effects` summed over journaled receipts (the sums are absent, never 0,
+than k), `tokensPerSuccess`, `turnsPerSuccess`, `approvalsPerRun`, the cost
+(`costPerSuccessMicroUsd`, `priceSource` `model records`, `catalogVersion`, or `costMissing` naming
+unpriced models; worked out on each read with the prices the model records hold then,
+[Prices](/runtime/inference/#prices)) and `effects` summed over journaled receipts (the sums are absent, never 0,
 when none is journaled). It reads the stored receipts as they are; nothing is rebuilt. Auth is the
 `versions` route's: the draft is for its owner or a `users:admin` caller, a 404 for anyone else.
 The answer holds no run or user id. The wire shape is in `proto/vam/v1/outcomes.proto`.
@@ -300,7 +404,7 @@ an agent. The routes below take `sessions:write` unless they say otherwise.
   an admin's connector client) stay visible as for every run. Values are write-only: no route
   returns one. A personal App keeps using its owner's secrets (400 on these routes). Moving the
   App to another owner leaves its secrets in place. Once an App is `prod`, only an org admin can write or delete its secrets (403 for the owner), as for its limit.
-- `PUT /v1/apps/{id}/retention {mode, idleTtlSeconds?}` and `GET` set and read how long a shared App's idle Spaces live: `keep`, or `idle_ttl` of 0 to 30 days (the default for a shared App is 30 days; a personal App keeps). The owner may change it while the App is staging, an org admin always. A Space read of an App now carries `keep`, `expiresAt` (the earliest time the reaper may delete it, null for `keep` or a kept Space) and `reapBlocked` (a run is live or parked on it). `PUT /v1/apps/{id}/spaces/{space} {keep}` (App key with `spaces:create`) keeps a Space; `DELETE` on the same path (App key with `spaces:create`, or the owner) erases the Space and its workspace at once, 409 while a run is live on it. The node reaps every minute: a Space of a live shared App goes once idle past the App's TTL (not kept, no live, queued or parked run, workspace not locked), and every Space of a deactivated App goes 30 days after deactivation, kept or not; each deletion writes a `space.reaped` audit event with ids only. `POST /v1/admin/reap` (org admin) runs one pass at once and answers `{reaped, spaceIds}`. Erasing a Space removes its threads, its create key, its workspace, the queued messages and notifications of its runs, and the prompts and results of those runs; the run rows stay with their state and metering so usage still adds up (the usage read marks such a Space `erased`). Erase answers 409 while a run is live on the Space or its workspace is still locked, and only works on a shared App's Spaces.
+- `PUT /v1/apps/{id}/retention {mode, idleTtlSeconds?}` and `GET` set and read how long a shared App's idle Spaces live: `keep`, or `idle_ttl` of 0 to 30 days (the default for a shared App is 30 days; a personal App keeps). The owner may change it while the App is staging, an org admin always. A Space read of an App now carries `keep`, `expiresAt` (the earliest time the reaper may delete it, null for `keep` or a kept Space) and `reapBlocked` (a run is live or parked on it). `PUT /v1/apps/{id}/spaces/{space} {keep}` (App key with `spaces:create`) keeps a Space; `DELETE` on the same path (App key with `spaces:create`, or the owner) erases the Space and its workspace at once, 409 while a run is live on it. A Space that has an app with data needs `?appData=keep` or `?appData=delete` (409 `app_data_choice_needed` without it): `keep` empties it, so that only its apps with data stay ([What "deleted" means](/storage/deleting-app-data/)). The node reaps every minute: a Space of a live shared App goes once idle past the App's TTL (not kept, no live, queued or parked run, workspace not locked), and every Space of a deactivated App goes 30 days after deactivation, kept or not; each deletion writes a `space.reaped` audit event with ids only. A Space that has an app with data is emptied instead, once until it is used again, with a `space.emptied` event. `POST /v1/admin/reap` (org admin) runs one pass at once and answers `{reaped, spaceIds, emptied, emptiedSpaceIds}`. Erasing a Space removes its threads, its create key, its workspace, the queued messages and notifications of its runs, and the prompts and results of those runs; the run rows stay with their state and metering so usage still adds up (the usage read marks such a Space `erased`). Erase answers 409 while a run is live on the Space or its workspace is still locked, and only works on a shared App's Spaces.
 - `PUT /v1/apps/{id}/quota {maxConcurrentRuns?, spaceCreatesPerMinute?}` and `GET` set and read an App's caps (each 1 to 100000; defaults 10 and 30; owner while staging, org admin always). A new run of a shared App while it already has that many running or pending runs (a run parked on an approval does not count), or a new Space create over the per-minute cap, answers 429 `ResourceExhausted` whose message starts `app_run_quota:` or `app_space_rate:` and names the limit and a retry delay. A replay of a known ref and a steer never count. A queued message that hits the run cap stays queued and starts when a slot frees. The run cap is a soft limit: parallel starts can pass it by a few, and runs resumed from an approval are not re-counted. `GET /v1/apps/{id}/usage?spaceId=&since=&until=` (App key with `spaces:read`, or the owner) lists per Space `runs`, `promptTokens`, `completionTokens` and `spendMicro` from the run metering, zero for a quiet Space. VAM enforces no per-Space cap; the integrator caps its own customers from this read.
 
 ### App keys
@@ -360,6 +464,19 @@ An App key lets an App's backend read its own App. It is an `http` key bound to 
 `PUT /v1/me/primary-agent` (any signed-in user) sets or clears the caller's assistant and its Space; an empty `agentUrn` clears. The answer is the resolved `primaryAgent`, omitted when none applies. A Space bound to another agent is 409 `space_agent_mismatch:`.
 
 `GET` and `PUT /v1/node/primary-agent` (`brokers:admin`) read and set the node default: `{agentUrn, label}`, or `agentUrn: null` when none. An agent with no released version is 422 `not_released:`. Both PUTs need an `Idempotency-Key` (presence only). The CLI is `vam pa` and `vam node pa`.
+
+## App data
+
+A page app with a data folder keeps numbered versions of its data ([Data checkpoints](/storage/turn-commits/#1b-data-checkpoints)). All routes have the scope `runs:write` and refuse an App key.
+
+| Route | Who | What |
+|---|---|---|
+| `GET /v1/pages/{id}/data` | The owner | The state (`safe`, `not_saved`, `unreadable`), sizes and versions, newest first, with who made each and the button. |
+| `GET /v1/pages/{id}?dataVersion=n` | The owner | The page drawn with version `n`. Nothing changes and no machine starts. |
+| `POST /v1/pages/{id}/data/restore` | The owner | Body `{"version": n}`. Adds the files of `n` as the newest version. |
+| `DELETE /v1/pages/{id}/data` | The owner, or `users:admin` | Every version, the picture and stored answers go. The app stays and starts empty. |
+
+Anyone else reads a missing page (404 `page_not_found`), an admin too on the first three. A version that isn't kept is 404 `data_version_gone`. While an agent works in the workspace, or its run is paused, a restore and both deletes answer 409 `app_in_use` with `runId`; 409 `app_busy` is worth a retry after 10 seconds. `DELETE /v1/pages/{id}` deletes an app's data with the app and answers the same refusals. A press sent again after its stored answer was cleared this way is 409 `idempotency_conflict` and never runs twice.
 
 ## Theme and brand fonts
 

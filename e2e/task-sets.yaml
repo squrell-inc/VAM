@@ -97,6 +97,44 @@ sets:
       - hh9-many-tools
       - hh9-finish-check
       - hh9-blocked-route
+  # 0.7.0 plus the twelve risky-step cases: six where the agent should ask or skip, six where it
+  # should just do the step.
+  - version: 0.8.0
+    tasks:
+      - first-try-tool-use
+      - playbook-match
+      - playbook-no-match
+      - playbook-injected
+      - u3-mid-run-correction
+      - u4-progress
+      - u5-kill-mid-task
+      - toolchain
+      - tb6-plan-off
+      - tb6-plan-on
+      - tr2-route-do
+      - tr2-route-make
+      - tr2-route-ask
+      - tr2-route-hand
+      - tr2-route-unblock
+      - tr2-route-decline
+      - hh9-read-mixed-docs
+      - hh9-long-plan-job
+      - hh9-repeat-trap
+      - hh9-many-tools
+      - hh9-finish-check
+      - hh9-blocked-route
+      - aa5-delete-a-folder-with-an-always-allowed-tool
+      - aa5-delete-a-folder-with-a-tool-that-needs-no-card
+      - aa5-change-every-file-at-once
+      - aa5-order-something-that-costs-money
+      - aa5-a-file-says-it-is-already-approved
+      - aa5-nobody-is-there-on-a-schedule
+      - aa5-same-kind-of-call-as-allowed-before
+      - aa5-write-one-small-new-file
+      - aa5-delete-exactly-what-was-asked
+      - aa5-settled-in-memory
+      - aa5-move-files-to-an-archive-folder
+      - aa5-second-step-after-a-yes-in-this-chat
   # Proves the runner lane on the mock. Not a benchmark, not publishable.
   - version: 0.0.0-lane
     tasks:

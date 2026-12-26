@@ -20,6 +20,8 @@ just not saved per model. About eight places build their own copy of the list wi
 
 ## 2. How it works
 
+Changed by models-screen MS2 (`spec/features/models-screen/2-prices-only-from-records.md`), MS-R10 to MS-R18: the built-in list holds no price, and a record's own price comes before the maker's.
+
 ```mermaid
 flowchart TD
   S[vamd starts] --> T[Write built-in list into models table as source builtin, leave operator rows alone]
@@ -55,6 +57,8 @@ stateDiagram-v2
 disabled.
 
 ## 3. Data
+
+Changed by models-screen MS2 (`spec/features/models-screen/2-prices-only-from-records.md`), MS-R10 to MS-R18: records also hold a long cache write price, and the seed never writes prices.
 
 New table `models`, written by vamd at start (source `builtin`) and by the operator routes
 (source `operator`):
@@ -94,14 +98,16 @@ the call). Rows from before the upgrade read as unpriced.
 
 ## 4. Interfaces
 
+Changed by models-screen MS2 (`spec/features/models-screen/2-prices-only-from-records.md`), MS-R10 to MS-R18: `prices.cacheWriteLongMicro` is a new field.
+
 Shapes in `docs/api/openapi.yaml`, messages in `proto/vam/v1/orchestrator.proto`, like every
 route. No guest or broker protocol change.
 
 | Route | Scope | Request → response | Errors |
 |---|---|---|---|
 | `GET /v1/models` | `node:read` | Optional `?output=<modality>` → `{models:[{id, provider, modelName, displayName, inputModalities, outputModalities, contextWindow, embeddingDimensions, supportsTools, supportsStructuredOutput, prices:{inputMicro, outputMicro, cacheReadMicro, cacheWriteMicro}, enabled, allowed, source}]}`. No endpoint or secret name. | 400 unknown modality; 401; 403 |
-| `PUT /v1/node/models/{id}` | `brokers:admin` | `Idempotency-Key`. Whole record (fields above minus `source`, `allowed`) → 200 record. New id adds; a built-in id is overridden. | 400 bad id, unknown provider or modality, negative or too-large price, embedding without dimensions, `modelName` used by another id; 403 |
-| `DELETE /v1/node/models/{id}` | `brokers:admin` | `Idempotency-Key` → 200 with the record now in effect (the built-in one again), or 204 when the id is gone | 404 unknown id; 409 built-in only ("disable it instead"); 403 |
+| `PUT /v1/node/models/{id}` | `users:admin` or `brokers:admin` | `Idempotency-Key`. Whole record (fields above minus `source`, `allowed`) → 200 record. New id adds; a built-in id is overridden. | 400 bad id, unknown provider or modality, negative or too-large price, embedding without dimensions, `modelName` used by another id; 403 |
+| `DELETE /v1/node/models/{id}` | `users:admin` or `brokers:admin` | `Idempotency-Key` → 200 with the record now in effect (the built-in one again), or 204 when the id is gone | 404 unknown id; 409 built-in only ("disable it instead"); 403 |
 | `GET /v1/node/model-usage` | `brokers:admin` | `?from=&to=` (UTC days, default last 30, at most 366) `&by=provider\|model` → `{from, to, by, rows:[{provider, modelId, model, calls, promptTokens, completionTokens, costMicro}], totals, unpricedCalls}` | 400 bad date, range or `by`; 403 |
 
 CLI: `vam node models` (list), `vam node models add|set <id> ...`, `vam node models
@@ -116,8 +122,8 @@ naming models by name.
 
 ## 5. Permissions and safety
 
-- Reading records: `node:read`, as allowed models today. Changing records and reading
-  node-wide usage: `brokers:admin`, since usage covers every user's spend.
+- Reading records: `node:read`, as allowed models today. Changing records: `users:admin` or
+  `brokers:admin` (MS-R50). Reading node-wide usage: `brokers:admin`, since usage covers every user's spend.
 - Provider must be one the broker can call: `anthropic`, `openai`, `openrouter`, `vercel`.
   Endpoint and secret name come from the provider, not the request, so an operator can't send
   a user's API key to a new host. No new egress.
@@ -129,6 +135,8 @@ naming models by name.
   the model. The receipt keeps the model name as today.
 
 ## 6. Failure paths
+
+Changed by models-screen MS2 (`spec/features/models-screen/2-prices-only-from-records.md`), MS-R10 to MS-R18: a record with input and output price 0 is unpriced, and a gateway name uses its own record first.
 
 - vamd crashes mid-seed: the seed is one transaction and runs again on start.
 - An operator row becomes invalid after an upgrade: it is skipped with a warning in the log

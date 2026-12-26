@@ -374,7 +374,7 @@ pub const OFF_SET: &str = "set off in this App";
 pub const OFF_NO_ASKS: &str = "the App's show list has no asks";
 /// Why `make` is off: a shared App can't show pages (AS-R9).
 pub const OFF_PAGES: &str = "a shared App can't show pages yet";
-/// Reason text of a denial of `page_publish` by `make` (HH-R45).
+/// Reason text of a denial of `page_publish` or `try_app` by `make` (HH-R45, UA-R42).
 pub const MAKE_DENIAL: &str = "a shared App can't show pages yet; answer in text";
 /// The note line on a shared App's own connections (HH-R46).
 pub const CONNECTIONS_NOTE: &str = "This App uses its own connections, not its owner's. If a tool you need is not in your list, say that this App has no connection for it.";
@@ -403,6 +403,7 @@ pub const OWN_TOOLS: &[&str] = &[
     "background_start",
     "ask_person",
     "page_publish",
+    "try_app",
     "notifications_list",
     "start_playbook",
     "step_complete",
@@ -413,6 +414,8 @@ pub const OWN_TOOLS: &[&str] = &[
     "propose_change",
     "choose_route",
     "note_gap",
+    "read_threads",
+    "use_app",
 ];
 /// The read-only side-effect class of a catalog entry (`SIDE_EFFECT_CLASS_READ_ONLY`).
 const SIDE_EFFECT_READ_ONLY: i32 = 1;
@@ -578,6 +581,7 @@ impl Surface {
             ("ask_person", self.ask_person, "ask_person"),
             ("delegate", self.delegate, "delegate_run"),
             ("make", self.make, "page_publish"),
+            ("make", self.make, "try_app"),
             ("show", self.shows("cards"), "show"),
             ("memory", self.memory_write, "remember"),
         ] {
@@ -952,11 +956,13 @@ mod tests {
     #[test]
     fn a_make_denial_says_pages_are_not_shown_yet() {
         let forbids = Surface::default_record().forbids("app_aaaaaaaaaaaaaaaaaaaaaaaaaa", &[]);
-        let (reason, _) = forbids
-            .iter()
-            .find(|(_, t)| t.contains("Tool::\"page_publish\""))
-            .unwrap();
-        assert_eq!(reason, MAKE_DENIAL);
+        for tool in ["page_publish", "try_app"] {
+            let (reason, _) = forbids
+                .iter()
+                .find(|(_, t)| t.contains(&format!("Tool::\"{tool}\"")))
+                .unwrap();
+            assert_eq!(reason, MAKE_DENIAL, "{tool}");
+        }
         let (reason, _) = forbids
             .iter()
             .find(|(_, t)| t.contains("Tool::\"delegate_run\""))

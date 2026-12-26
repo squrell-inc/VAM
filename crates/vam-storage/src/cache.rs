@@ -14,19 +14,13 @@ pub enum CloneStrategy {
 }
 
 pub struct CacheManager {
-    layout: Drive9Layout,
     chunk_store: ChunkStore,
     conn: Mutex<Connection>,
     strategy: CloneStrategy,
-    max_size_bytes: u64,
 }
 
 impl CacheManager {
-    pub fn new(
-        layout: Drive9Layout,
-        chunk_store: ChunkStore,
-        max_size_bytes: u64,
-    ) -> Result<Self, Drive9Error> {
+    pub fn new(layout: Drive9Layout, chunk_store: ChunkStore) -> Result<Self, Drive9Error> {
         let cache_dir = layout.cache_dir();
         fs::create_dir_all(&cache_dir)?;
 
@@ -45,11 +39,9 @@ impl CacheManager {
         let strategy = Self::probe_clone_strategy(&cache_dir);
 
         Ok(Self {
-            layout,
             chunk_store,
             conn: Mutex::new(conn),
             strategy,
-            max_size_bytes,
         })
     }
 
@@ -172,7 +164,6 @@ impl CacheManager {
     pub(crate) fn with_strategy_for_test(
         layout: Drive9Layout,
         chunk_store: ChunkStore,
-        max_size_bytes: u64,
         strategy: CloneStrategy,
     ) -> Result<Self, Drive9Error> {
         let cache_dir = layout.cache_dir();
@@ -189,11 +180,9 @@ impl CacheManager {
             [],
         )?;
         Ok(Self {
-            layout,
             chunk_store,
             conn: Mutex::new(conn),
             strategy,
-            max_size_bytes,
         })
     }
 
@@ -205,7 +194,7 @@ impl CacheManager {
         // Store chunk in ChunkStore
         self.chunk_store.put_chunk(bytes)?;
 
-        // Enforce size limits and record in index
+        // Record it in the index
         let size = bytes.len() as i64;
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -220,8 +209,6 @@ impl CacheManager {
                 params![hash, size, now],
             )?;
         }
-
-        self.enforce_lru_limits()?;
 
         Ok(hash)
     }
@@ -289,58 +276,6 @@ impl CacheManager {
         }
         Ok(())
     }
-
-    /// Evicts LRU chunks if total size exceeds limit.
-    fn enforce_lru_limits(&self) -> Result<(), Drive9Error> {
-        let conn = self.conn.lock().unwrap();
-
-        // 1. Calculate total unpinned cache size
-        let total_size: i64 = conn.query_row(
-            "SELECT COALESCE(SUM(size_bytes), 0) FROM chunk_cache",
-            [],
-            |row| row.get(0),
-        )?;
-
-        if total_size as u64 <= self.max_size_bytes {
-            return Ok(());
-        }
-
-        // 2. Select unpinned chunks in LRU order
-        let mut stmt = conn.prepare(
-            "SELECT hash, size_bytes FROM chunk_cache WHERE pinned_count = 0 ORDER BY last_accessed_at ASC",
-        )?;
-        let mut rows = stmt.query([])?;
-
-        let mut current_size = total_size;
-        let mut to_delete = Vec::new();
-
-        while let Some(row) = rows.next()? {
-            let hash: String = row.get(0)?;
-            let size_bytes: i64 = row.get(1)?;
-
-            to_delete.push(hash);
-            current_size -= size_bytes;
-
-            if current_size as u64 <= self.max_size_bytes {
-                break;
-            }
-        }
-
-        // Drop the stmt / rows borrow before mutably updating the DB
-        drop(rows);
-        drop(stmt);
-
-        // 3. Delete from filesystem and DB
-        for hash in to_delete {
-            let chunk_path = self.layout.chunk_path(&hash);
-            if chunk_path.exists() {
-                let _ = fs::remove_file(chunk_path);
-            }
-            conn.execute("DELETE FROM chunk_cache WHERE hash = ?1", [hash])?;
-        }
-
-        Ok(())
-    }
 }
 
 #[cfg(test)]
@@ -350,51 +285,14 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
-    fn test_cache_manager_lru_eviction() {
-        let dir = tempdir().unwrap();
-        let config = Drive9Config::new(dir.path());
-        let layout = config.layout();
-        let chunk_store = ChunkStore::new(layout.clone());
-
-        // Max cache size 2 MiB
-        let manager = CacheManager::new(layout, chunk_store, 2 * 1024 * 1024).unwrap();
-
-        // Admit 3 chunks of 1 MiB each
-        let chunk1 = vec![1u8; 1024 * 1024];
-        let chunk2 = vec![2u8; 1024 * 1024];
-        let chunk3 = vec![3u8; 1024 * 1024];
-
-        let hash1 = manager.admit_chunk(&chunk1).unwrap();
-        // Pin chunk 1 so it cannot be evicted
-        manager.pin_chunks(std::slice::from_ref(&hash1)).unwrap();
-
-        let hash2 = manager.admit_chunk(&chunk2).unwrap();
-        let hash3 = manager.admit_chunk(&chunk3).unwrap();
-
-        // Total admitted size is 3 MiB. Limit is 2 MiB.
-        // Chunk 1 is pinned. Chunk 2 was admitted before Chunk 3, so Chunk 2 (LRU) should be evicted.
-        // Let's assert Chunk 2 is evicted and Chunk 1, Chunk 3 remain.
-        assert!(manager.chunk_store.has_chunk(&hash1));
-        assert!(!manager.chunk_store.has_chunk(&hash2));
-        assert!(manager.chunk_store.has_chunk(&hash3));
-
-        // Unpin and re-evict
-        manager.unpin_chunks(std::slice::from_ref(&hash1)).unwrap();
-    }
-
-    #[test]
     fn test_clone_image_never_hardlinks() {
         let dir = tempdir().unwrap();
         let config = Drive9Config::new(dir.path());
         let layout = config.layout();
         let chunk_store = ChunkStore::new(layout.clone());
-        let manager = CacheManager::with_strategy_for_test(
-            layout,
-            chunk_store,
-            10 * 1024 * 1024,
-            CloneStrategy::Hardlink,
-        )
-        .unwrap();
+        let manager =
+            CacheManager::with_strategy_for_test(layout, chunk_store, CloneStrategy::Hardlink)
+                .unwrap();
 
         let src = dir.path().join("src.ext4");
         let dst = dir.path().join("dst.ext4");
@@ -421,7 +319,7 @@ mod tests {
         let config = Drive9Config::new(dir.path());
         let layout = config.layout();
         let chunk_store = ChunkStore::new(layout.clone());
-        let manager = CacheManager::new(layout, chunk_store, 10 * 1024 * 1024).unwrap();
+        let manager = CacheManager::new(layout, chunk_store).unwrap();
 
         let data = b"sample drive9 chunk data";
         let hash = manager.admit_chunk(data).unwrap();

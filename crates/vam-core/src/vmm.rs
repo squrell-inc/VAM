@@ -727,12 +727,7 @@ impl FirecrackerVmm {
             // A jail left by an earlier attempt with this id (a failed restore, a crash):
             // its VMM is obsolete.
             if let Some(pid) = self.pid_from_jail() {
-                #[cfg(unix)]
-                unsafe {
-                    kill(pid as i32, 9)
-                };
-                #[cfg(not(unix))]
-                let _ = pid;
+                kill_and_wait(pid);
             }
             let _ = fs::remove_dir_all(&dir);
         }
@@ -1400,16 +1395,9 @@ impl Vmm for FirecrackerVmm {
                 let mut reaped = false;
                 let start = std::time::Instant::now();
                 while start.elapsed() < Duration::from_secs(2) {
-                    if let Some(instance) = &mut self.instance {
-                        // Check if the process exited
-                        if instance.describe_instance().is_ok() {
-                            // Still running
-                        } else {
-                            reaped = true;
-                            break;
-                        }
-                    } else if !jail::process_alive(pid_val) {
-                        // Adopted PID check: the process has exited (a zombie counts)
+                    // The process itself, not its API: a dying VMM stops answering before it
+                    // has let go of its memory and files.
+                    if !jail::process_alive(pid_val) {
                         reaped = true;
                         break;
                     }

@@ -319,6 +319,7 @@ fn record(seq: u64, body: Value) -> Record {
         src: String::new(),
         kind: "message".into(),
         body_sha256: String::new(),
+        origin: None,
         body: Some(body),
         digest: String::new(),
     }

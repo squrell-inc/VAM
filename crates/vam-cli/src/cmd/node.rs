@@ -92,7 +92,16 @@ pub enum NodeCmd {
         #[command(subcommand)]
         command: Option<NotifyCmd>,
     },
-    /// The model records (operator): list them, or add, set, enable, disable and remove one.
+    /// On an empty machine: bring all apps, their data and the people back from the copies on the
+    /// storage. It asks for the storage password and the recovery key on this terminal.
+    Restore(super::node_restore::RestoreArgs),
+    /// Locked copies of app data on a storage elsewhere (operator): how they are doing, where they
+    /// go, and the recovery key that opens them.
+    Copies {
+        #[command(subcommand)]
+        command: Option<super::node_copies::CopiesCmd>,
+    },
+    /// The model records (changes need an organization admin or the operator): list them, or add, set, enable, disable and remove one.
     Models {
         #[command(subcommand)]
         command: Option<ModelsCmd>,
@@ -163,6 +172,12 @@ pub struct ModelFlags {
     price_cache_read: Option<f64>,
     #[arg(long)]
     price_cache_write: Option<f64>,
+    /// Cache write price for the one-hour cache.
+    #[arg(long)]
+    price_cache_write_long: Option<f64>,
+    /// Price of a minute of sound, for a voice model (`0` removes it).
+    #[arg(long, value_name = "DOLLARS")]
+    price_audio_minute: Option<f64>,
 }
 
 #[derive(Subcommand)]
@@ -215,6 +230,10 @@ pub enum NotifyCmd {
 }
 
 pub async fn run(host: Option<String>, token: Option<String>, cmd: NodeCmd) -> Result<()> {
+    // `restore` runs on a machine whose VAM is lost or stopped: no host, no key, no config.
+    if let NodeCmd::Restore(args) = cmd {
+        return super::node_restore::run(args);
+    }
     // `check` prints its local rows even with no key or no vamd (HH-R51, HH-R56).
     if let NodeCmd::Check { root } = cmd {
         return super::node_check::run_check(root, host, token).await;
@@ -288,8 +307,8 @@ pub async fn run(host: Option<String>, token: Option<String>, cmd: NodeCmd) -> R
             let body = c.get("/v1/node").await?;
             println!("{}", keys_document(&body)?);
         }
-        NodeCmd::Init { .. } | NodeCmd::Check { .. } => {
-            anyhow::bail!("node init and node check are handled before the config is resolved")
+        NodeCmd::Init { .. } | NodeCmd::Check { .. } | NodeCmd::Restore(_) => {
+            anyhow::bail!("this command is handled before the config is resolved")
         }
         NodeCmd::Pa { command } => super::pa::run_node(&c, command).await?,
         NodeCmd::Usage { by, from, to } => {
@@ -333,6 +352,10 @@ pub async fn run(host: Option<String>, token: Option<String>, cmd: NodeCmd) -> R
                 return Ok(());
             }
             client::print_json(&body);
+        }
+        NodeCmd::Copies { command } => {
+            let command = command.unwrap_or(super::node_copies::CopiesCmd::Show);
+            super::node_copies::run(&c, &cfg.host, command).await?
         }
         NodeCmd::Models { command } => run_models(&c, command.unwrap_or(ModelsCmd::List)).await?,
         NodeCmd::Notify { command } => match command.unwrap_or(NotifyCmd::Show) {
@@ -642,6 +665,9 @@ fn micro(dollars: f64) -> i64 {
     (dollars * 1_000_000.0).round() as i64
 }
 
+/// The unit of `--price-audio-minute` in `unitPrices`.
+const AUDIO_MINUTE: &str = "audio_minute";
+
 /// The `PUT` body: the current record (or an empty new one) with the named flags laid over it.
 /// Only the fields the route accepts are kept (`id`, `source`, `allowed` are not sent).
 pub fn merge_model(
@@ -663,6 +689,7 @@ pub fn merge_model(
                 "supportsTools",
                 "supportsStructuredOutput",
                 "enabled",
+                "unitPrices",
             ] {
                 if let Some(v) = cur.get(key) {
                     o.insert(key.into(), v.clone());
@@ -681,13 +708,14 @@ pub fn merge_model(
                     "outputMicro": get("outputMicro"),
                     "cacheReadMicro": get("cacheReadMicro"),
                     "cacheWriteMicro": get("cacheWriteMicro"),
+                    "cacheWriteLongMicro": get("cacheWriteLongMicro"),
                 }),
             );
             Value::Object(o)
         }
         None => json!({
             "inputModalities": ["text"],
-            "prices": {"inputMicro": 0, "outputMicro": 0, "cacheReadMicro": 0, "cacheWriteMicro": 0},
+            "prices": {"inputMicro": 0, "outputMicro": 0, "cacheReadMicro": 0, "cacheWriteMicro": 0, "cacheWriteLongMicro": 0},
             "enabled": true,
         }),
     };
@@ -724,6 +752,7 @@ pub fn merge_model(
         (f.price_output, "outputMicro"),
         (f.price_cache_read, "cacheReadMicro"),
         (f.price_cache_write, "cacheWriteMicro"),
+        (f.price_cache_write_long, "cacheWriteLongMicro"),
     ] {
         if let Some(d) = value {
             if !(d.is_finite() && d >= 0.0) {
@@ -736,6 +765,22 @@ pub fn merge_model(
                 .expect("prices")
                 .insert(key.into(), json!(micro(d)));
         }
+    }
+    if let Some(d) = f.price_audio_minute {
+        if !(d.is_finite() && d >= 0.0) {
+            anyhow::bail!("Wrong: a price of {d}.\nFix: give dollars per minute, 0 or more.");
+        }
+        // The other units of the list stay.
+        let mut list: Vec<Value> = o
+            .get("unitPrices")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        list.retain(|p| p["unit"] != AUDIO_MINUTE);
+        if d > 0.0 {
+            list.push(json!({"unit": AUDIO_MINUTE, "micro": micro(d)}));
+        }
+        o.insert("unitPrices".into(), Value::Array(list));
     }
     Ok(out)
 }
@@ -1093,6 +1138,65 @@ mod tests {
         let body = merge_model(None, &ok).unwrap();
         assert_eq!(body["enabled"], true);
         assert_eq!(body["inputModalities"], serde_json::json!(["text"]));
+    }
+
+    #[test]
+    fn the_long_cache_price_is_sent_and_kept() {
+        use super::ModelsCmd;
+        #[derive(clap::Parser)]
+        struct Cli {
+            #[command(subcommand)]
+            cmd: ModelsCmd,
+        }
+        let cli = <Cli as clap::Parser>::parse_from([
+            "models",
+            "add",
+            "team-haiku",
+            "--price-cache-write-long",
+            "1.6",
+        ]);
+        let ModelsCmd::Add { flags, .. } = cli.cmd else {
+            panic!("add");
+        };
+        let body = merge_model(None, &flags).unwrap();
+        assert_eq!(body["prices"]["cacheWriteLongMicro"], 1_600_000);
+        // `set`, `disable` and `enable` lay their flags over the stored record.
+        let stored =
+            r#"{"models":[{"id":"team-haiku","prices":{"cacheWriteLongMicro":"1600000"}}]}"#;
+        let cur = find_model(stored, "team-haiku").unwrap();
+        let body = merge_model(Some(&cur), &ModelFlags::default()).unwrap();
+        assert_eq!(body["prices"]["cacheWriteLongMicro"], 1_600_000);
+        let change = ModelFlags {
+            price_input: Some(1.0),
+            ..Default::default()
+        };
+        let body = merge_model(Some(&cur), &change).unwrap();
+        assert_eq!(body["prices"]["cacheWriteLongMicro"], 1_600_000);
+    }
+
+    #[test]
+    fn the_audio_price_is_sent_kept_and_removed() {
+        let flags = |dollars| ModelFlags {
+            price_audio_minute: Some(dollars),
+            ..Default::default()
+        };
+        let price = serde_json::json!([{"unit": "audio_minute", "micro": 6402}]);
+        let body = merge_model(None, &flags(0.006402)).unwrap();
+        assert_eq!(body["unitPrices"], price);
+        // `set`, `disable` and `enable` lay their flags over the stored record.
+        let stored =
+            r#"{"models":[{"id":"ears","unitPrices":[{"unit":"audio_minute","micro":"6402"}]}]}"#;
+        let cur = find_model(stored, "ears").unwrap();
+        let body = merge_model(Some(&cur), &ModelFlags::default()).unwrap();
+        assert_eq!(body["unitPrices"], cur["unitPrices"]);
+        let body = merge_model(Some(&cur), &flags(0.01)).unwrap();
+        assert_eq!(
+            body["unitPrices"],
+            serde_json::json!([{"unit": "audio_minute", "micro": 10_000}])
+        );
+        let body = merge_model(Some(&cur), &flags(0.0)).unwrap();
+        assert_eq!(body["unitPrices"], serde_json::json!([]));
+        assert!(merge_model(None, &flags(-1.0)).is_err());
     }
 
     #[test]

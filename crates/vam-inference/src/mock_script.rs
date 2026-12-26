@@ -54,7 +54,9 @@
 //! provider answers with that HTTP status and no reply at all (the mock has no retries of its own,
 //! so the status is what a real provider shows after its retries ran out). `fillerBytes` appends exactly
 //! that many bytes of deterministic ASCII to the text. `delayMs` streams the text in four pieces with
-//! `delayMs / 4` between them. A tool call id is `mock_<script>_<rule index>_<step>_<n>`, with the
+//! `delayMs / 4` between them. `pieces: [..]` is the text given as the exact deltas to stream, so a
+//! script chooses where the text is cut; it replaces `text` (not with `text` or `fillerBytes`), and
+//! the pause is `delayMs / number of pieces` after each piece, the last one included. A tool call id is `mock_<script>_<rule index>_<step>_<n>`, with the
 //! rule index counted from zero, `<step>` the active label (`nostep` when none) and `<n>` the number
 //! of assistant tool calls already in the request, so repeated runs of one script produce the same
 //! ids and no two calls of a thread share one.
@@ -233,6 +235,8 @@ pub struct MockReply {
     /// The provider fails with this HTTP status (400 to 599) and sends nothing else.
     pub fail: Option<MockFail>,
     pub text: Option<String>,
+    /// The text as the exact pieces it is streamed in; instead of `text` and `filler_bytes`.
+    pub pieces: Option<Vec<String>>,
     pub tool_call: Option<MockToolCall>,
     /// Calls made in the same reply after `tool_call`, in order.
     #[serde(default)]
@@ -473,6 +477,8 @@ pub struct MockPlan {
     pub step: Option<String>,
     /// The full reply text, filler included.
     pub text: String,
+    /// The deltas `text` is streamed in; empty when the script chose no cuts.
+    pub pieces: Vec<String>,
     pub tool_call: Option<ToolCall>,
     /// The calls after `tool_call` in the same reply.
     pub also_tool_calls: Vec<ToolCall>,
@@ -651,6 +657,7 @@ fn validate_rule(rule: &MockRule) -> Result<(), String> {
             ));
         }
         if reply.text.is_some()
+            || reply.pieces.is_some()
             || reply.tool_call.is_some()
             || !reply.also_tool_calls.is_empty()
             || reply.filler_bytes.is_some()
@@ -678,7 +685,24 @@ fn validate_rule(rule: &MockRule) -> Result<(), String> {
     if reply.redacted_thinking.as_deref() == Some("") {
         return Err("redactedThinking must not be empty".to_string());
     }
-    if reply.text.is_none() && reply.tool_call.is_none() && reply.filler_bytes.is_none() {
+    if let Some(pieces) = &reply.pieces {
+        if reply.text.is_some() || reply.filler_bytes.is_some() {
+            return Err("pieces replaces text; it takes no text or fillerBytes".to_string());
+        }
+        if pieces.is_empty() || pieces.iter().any(String::is_empty) {
+            return Err("pieces must be a list of non-empty texts".to_string());
+        }
+        if pieces.iter().any(|p| p.len() > MAX_DELTA_BYTES) {
+            return Err(format!(
+                "a piece is over the limit of {MAX_DELTA_BYTES} bytes"
+            ));
+        }
+    }
+    if reply.text.is_none()
+        && reply.pieces.is_none()
+        && reply.tool_call.is_none()
+        && reply.filler_bytes.is_none()
+    {
         return Err("reply sets no text, toolCall or fillerBytes".to_string());
     }
     if !reply.also_tool_calls.is_empty() && reply.tool_call.is_none() {
@@ -965,6 +989,7 @@ fn build_plan(
             rule_index: index,
             step: history.step.map(str::to_string),
             text: String::new(),
+            pieces: Vec::new(),
             tool_call: None,
             also_tool_calls: Vec::new(),
             delay_ms: 0,
@@ -981,7 +1006,8 @@ fn build_plan(
             truncated: false,
         });
     }
-    let mut text = reply.text.clone().unwrap_or_default();
+    let pieces = reply.pieces.clone().unwrap_or_default();
+    let mut text = reply.text.clone().unwrap_or_else(|| pieces.concat());
     text.push_str(&filler(reply.filler_bytes.unwrap_or(0)));
     let make_call = |call: &MockToolCall, offset: usize| -> Result<ToolCall, MockMatchError> {
         if !call.unoffered && !tools.iter().any(|tool| tool.name == call.name) {
@@ -1039,6 +1065,7 @@ fn build_plan(
         rule_index: index,
         step: history.step.map(str::to_string),
         text,
+        pieces,
         tool_call,
         also_tool_calls,
         delay_ms: reply.delay_ms.unwrap_or(0),
@@ -1157,6 +1184,21 @@ pub fn filler(bytes: usize) -> String {
     }
     out.truncate(bytes);
     out
+}
+
+/// The deltas of a planned reply and the pause after each: the script's own `pieces`, else
+/// `stream_pieces` of the text.
+pub fn plan_deltas(plan: &MockPlan) -> (Vec<&str>, std::time::Duration) {
+    let (deltas, parts): (Vec<&str>, usize) = if plan.pieces.is_empty() {
+        (stream_pieces(&plan.text, plan.delay_ms > 0), DELAY_PIECES)
+    } else {
+        (
+            plan.pieces.iter().map(String::as_str).collect(),
+            plan.pieces.len(),
+        )
+    };
+    let pause = std::time::Duration::from_millis(plan.delay_ms / parts as u64);
+    (deltas, pause)
 }
 
 /// Splits reply text into the deltas a provider streams. Each piece fits one vsock frame, and a
@@ -1706,6 +1748,43 @@ mod tests {
         assert_eq!(stream_pieces("abcd", true), vec!["a", "b", "c", "d"]);
         assert_eq!(stream_pieces("", true), Vec::<&str>::new());
         assert_eq!(stream_pieces("abc", false), vec!["abc"]);
+    }
+
+    #[test]
+    fn pieces_choose_the_cuts_and_pause_after_each() {
+        let s =
+            script(r#"{"id":"p","rules":[{"reply":{"pieces":["se","cr","et é"],"delayMs":900}}]}"#);
+        let plan = plan_reply(&s, &tools(&[]), &[message("user", "hi")]).unwrap();
+        assert_eq!(plan.text, "secret é");
+        let (deltas, pause) = plan_deltas(&plan);
+        assert_eq!(deltas, vec!["se", "cr", "et é"]);
+        assert_eq!(pause, std::time::Duration::from_millis(300));
+        let plain = script(r#"{"id":"p","rules":[{"reply":{"text":"abcd","delayMs":900}}]}"#);
+        let plan = plan_reply(&plain, &tools(&[]), &[message("user", "hi")]).unwrap();
+        let (deltas, pause) = plan_deltas(&plan);
+        assert_eq!(deltas, vec!["a", "b", "c", "d"]);
+        assert_eq!(pause, std::time::Duration::from_millis(225));
+    }
+
+    #[test]
+    fn pieces_refuse_a_mix_and_empty_cuts() {
+        let long = "a".repeat(MAX_DELTA_BYTES + 1);
+        let long = format!(r#"{{"pieces": ["{long}"]}}"#);
+        for (reply, expected) in [
+            (r#"{"pieces": ["a"], "text": "a"}"#, "takes no text"),
+            (r#"{"pieces": ["a"], "fillerBytes": 1}"#, "takes no text"),
+            (r#"{"pieces": []}"#, "non-empty"),
+            (r#"{"pieces": ["a", ""]}"#, "non-empty"),
+            (
+                r#"{"pieces": ["a"], "fail": {"status": 500}}"#,
+                "whole reply",
+            ),
+            (long.as_str(), "over the limit"),
+        ] {
+            let json = format!(r#"{{"id": "bad", "rules": [{{"reply": {reply}}}]}}"#);
+            let err = MockScripts::from_scripts(vec![script(&json)]).expect_err(expected);
+            assert!(err.to_string().contains(expected), "{err} vs {expected}");
+        }
     }
 
     fn write(dir: &Path, name: &str, body: &str) {
