@@ -1097,7 +1097,10 @@ mod tests {
             assert!(text.starts_with("MIIE"), "{text}");
             assert!(!text.contains("PRIVATE KEY") && !text.contains("bank"));
         }
-        assert_eq!(SecretAuth::hidden_texts(None, &file), [file.clone()]);
+        assert_eq!(
+            SecretAuth::hidden_texts(None, &file),
+            std::slice::from_ref(&file)
+        );
         assert_eq!(
             SecretAuth::hidden_texts(Some(&SecretAuth::Bearer), "abc"),
             ["abc"]

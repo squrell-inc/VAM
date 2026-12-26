@@ -801,6 +801,7 @@ async fn a_token_belongs_to_one_save_of_one_row() {
 
 /// KT-R217: several calls share one request, and one that goes away doesn't stop it.
 #[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::await_holding_lock)] // the held lock is what keeps the server from answering
 async fn a_cancelled_caller_does_not_stop_the_request() {
     let host = "shared.token.example";
     let server = TokenServer::start(host, vec![token(TOKEN)]);
