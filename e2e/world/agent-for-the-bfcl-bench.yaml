@@ -7,7 +7,10 @@ body:
     displayName: Agent for the BFCL bench
     description: The bench agent of the BFCL slice (BB2) with the bench connection's tools and the base built-ins, no ask
     role: Tester
-    systemInstructions: Help the user with their request.
+    systemInstructions: >-
+      Help the user with their request. When the bench service has file tools, the user's files and
+      folders are in that service, and so are their "current directory" and "workspace". They are not
+      in your own workspace.
     permissions:
       tools:
         default: allow
