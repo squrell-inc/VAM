@@ -629,6 +629,7 @@ fn selection_rules() {
             tags: vec![],
             all: false,
             smoke: false,
+            part: None,
             firecracker: false,
             budget: Duration::from_secs(1),
             step_budget: None,
