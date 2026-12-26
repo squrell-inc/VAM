@@ -145,6 +145,17 @@ fn the_key_is_typed_hidden_or_read_from_a_variable() {
     }
     assert_eq!((post.calls(), put.calls(), remove.calls()), (2, 1, 0));
 
+    // The key where the variable's name belongs is refused, and not repeated.
+    for not_a_name in [KEY, "ghp madeUpForThisTest1"] {
+        let out = vam(
+            &server,
+            &["key", "m-1", "--access-key-from-env", not_a_name],
+        );
+        assert!(!out.status.success());
+        assert!(text(&out).contains("name of a variable"), "{}", text(&out));
+        assert!(!text(&out).contains(not_a_name), "{}", text(&out));
+    }
+
     let out = vam(&server, &["key", "m-1", "--remove"]);
     assert!(out.status.success(), "{}", text(&out));
     assert_eq!(remove.calls(), 1);

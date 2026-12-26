@@ -98,12 +98,13 @@ vam marketplace key <id> --remove
 ```
 
 The node then reads the repo without a key, which works only if it is public. `vam marketplace rm <id>` removes the
-marketplace and its key together. Neither command deletes the key on GitHub, so delete it there too.
+marketplace and its key together; the node refuses it while something from the marketplace is installed. Neither
+command deletes the key on GitHub, so delete it there too.
 
 ## When the setting is turned off
 
 The node stops reading private marketplaces, and `vam marketplace ls` marks them `private, paused`. Installed agents
-go on working. You can still remove a key or the marketplace. When the setting is on again, everything continues with
+go on working. You can still remove a key, or a marketplace with nothing installed from it. When the setting is on again, everything continues with
 the saved key.
 
 ## Where the key goes

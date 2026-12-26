@@ -145,6 +145,12 @@ pub async fn access_key(
     from_env: Option<&str>,
     prompter: &mut dyn Prompter,
 ) -> Result<String> {
+    // The key itself where its variable's name belongs: refused without repeating it.
+    if from_env.is_some_and(|var| !is_env_name(var) || var.starts_with("github_pat_")) {
+        bail!(
+            "--access-key-from-env takes the name of a variable, not the key itself; nothing was sent"
+        );
+    }
     node_takes_keys(&c.get("/v1/marketplaces").await?)?;
     let (key, source) = match from_env {
         // The error names the variable, never its value.
@@ -162,6 +168,10 @@ pub async fn access_key(
         bail!("{source} is empty; nothing was sent");
     }
     Ok(key)
+}
+
+fn is_env_name(var: &str) -> bool {
+    !var.is_empty() && var.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
 /// Whether a `GET /v1/marketplaces` body comes from a node that takes an access key.

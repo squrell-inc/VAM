@@ -33,7 +33,7 @@ By pointer; do not re-litigate here.
 
 | Phase | Name | Repo | Depends on | Plan |
 |---|---|---|---|---|
-| PM1 | VAM reads private repos | VAM | rc.10 on `main` | building |
+| PM1 | VAM reads private repos | VAM | rc.10 on `main` | verified on the lane 2026-12-26 (#568, #573, #574) |
 | PM2 | The Marketplace screen | Squrell-App | PM1's fields | built, verified against a made-up node (Squrell-App #156); a real PM1 node is open |
 
 ### Phase PM1: VAM reads private repos
@@ -60,7 +60,7 @@ One at a time, each a PR into the lane. Built by the session itself; reviewed by
 |---|---|---|---|---|---|
 | W0 | The runner: a repo that asks for a key, `marketplace-put` and `git-key` steps, `restart-vamd` with settings, the search for a key. The seven scenarios as `pending` | all, as tests | spec | [x] | #568 |
 | W1 | The lock that ends too early, with a test that fails first (R22). The setting, the locked key, reading with it, the routes, the audit events, `openapi.yaml` and the SDK's types. Six scenarios `active` | R1 to R23 | W0 | [x] | #573 |
-| W2 | `vam marketplace add --private` and `key`, `ls` marks, the guide and the docs. The seventh scenario `active` | R24 to R28 | W1 | [~] | |
+| W2 | `vam marketplace add --private` and `key`, `ls` marks, the guide and the docs. The seventh scenario `active` | R24 to R28 | W1 | [x] | #574 |
 
 #### Open questions (defaults taken)
 
@@ -78,3 +78,4 @@ makes both. Cloud machines can't do it: their network adds its own GitHub login.
 | Date | Phase | Note |
 |---|---|---|
 | 2026-12-26 | PM1 | Tracker opened; wave plan sent to the coordinator |
+| 2026-12-26 | PM1 | W0 to W2 in the lane, each reviewed; spec `verified`. Open: the test with a real private repo (above), PM2 against a real node |
