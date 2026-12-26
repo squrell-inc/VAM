@@ -52,6 +52,9 @@ pub struct PreparedEgress {
     /// caller that sends nothing itself uses [`EgressGate::prepare`], which refuses a request
     /// that comes with a ticket.
     pub ticket: Option<Box<dyn crate::connection::WriteTicket>>,
+    /// The headers VAM wrote a secret with a key type into. Each leaves exactly once, as it is in
+    /// `request`, in place of every line of that name the guest sent (KT-R110).
+    pub single_headers: Vec<String>,
 }
 
 impl std::fmt::Debug for PreparedEgress {
@@ -60,6 +63,7 @@ impl std::fmt::Debug for PreparedEgress {
             .field("request", &self.request)
             .field("secret_bound", &self.secret_bound)
             .field("ticket", &self.ticket.is_some())
+            .field("single_headers", &self.single_headers)
             .finish()
     }
 }
@@ -81,7 +85,19 @@ pub trait EgressGate: Send + Sync {
     /// Quota, secret placeholder substitution and injection for one HTTP request,
     /// and whether the destination holds a session secret. Required, so a gate
     /// cannot leave the answer out and be treated as having no secret.
-    async fn prepare_request(&self, req: EgressRequest) -> Result<PreparedEgress, GateError>;
+    ///
+    /// `repeated` holds the header lines beyond the first of their name, for which the request's
+    /// map has no room. A gate must look for stand-ins there too.
+    async fn prepare_lines(
+        &self,
+        req: EgressRequest,
+        repeated: &[(String, String)],
+    ) -> Result<PreparedEgress, GateError>;
+
+    /// [`Self::prepare_lines`] for a request whose map holds every header line.
+    async fn prepare_request(&self, req: EgressRequest) -> Result<PreparedEgress, GateError> {
+        self.prepare_lines(req, &[]).await
+    }
 
     /// [`Self::prepare_request`] without the secret flag, for callers that buffer
     /// the whole response (plain HTTP and the port-54 broker) and cannot commit a journal

@@ -588,10 +588,11 @@ fn host_tool_calls_never_read_a_connection_row_and_get_the_pins_of_others() {
             None,
         )
         .expect("jira");
-    let (value, pins) = vault
+    let found = vault
         .decrypt_secret_for_host_call(OWNER, "jira/auth-header")
         .expect("ordinary row");
-    assert_eq!(value.expose_secret(), "jira-secret");
+    let pins = found.allowed_destinations;
+    assert_eq!(found.value.expose_secret(), "jira-secret");
     assert!(destination_allows_host(&pins, "acme.atlassian.net"));
     assert!(!destination_allows_host(&pins, "atlassian.net"));
     assert!(!destination_allows_host(&pins, "evil.example"));

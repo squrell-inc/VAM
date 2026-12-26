@@ -528,8 +528,8 @@ fn check_tenant(c: &Connector) -> Result<(), ConnectorError> {
 }
 
 /// Longest `headerName` and `prefix` of a header binding.
-const HEADER_NAME_MAX: usize = 64;
-const HEADER_PREFIX_MAX: usize = 32;
+pub(crate) const HEADER_NAME_MAX: usize = 64;
+pub(crate) const HEADER_PREFIX_MAX: usize = 32;
 
 /// The request headers the node's egress filter strips before it dispatches a guest request
 /// (framing, hop-by-hop, routing and `Content-Length`), besides every `Proxy-*` header. The one

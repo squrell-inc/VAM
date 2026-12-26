@@ -93,7 +93,7 @@ use crate::manager::{SessionManager, SnapshotKind};
 use crate::saved_choices::{Button, Decision};
 use crate::secrets::{
     authorize_org_secret_write, resolve_secret_scope, vault_owner_user_id,
-    HostSecretMetadata as StoreSecretMetadata, SecretKind, SecretScope, SecretsVault,
+    HostSecretMetadata as StoreSecretMetadata, NewSecret, SecretKind, SecretScope, SecretsVault,
 };
 use crate::session::{DesiredState, ObservedState, SessionRecord};
 use crate::workflow::{PlaybookStepRecord, PlaybookStepState, SqliteWorkflowStore};
@@ -2420,6 +2420,7 @@ async fn put_secret(
         .authorize(&auth, "PutHostSecret", "secrets:write")?;
     let idempotency = require_idempotency_key(&headers).map_err(ApiError::from)?;
     copies_secrets::refuse_recovery_key(&body)?;
+    let auth_type = copies_secrets::key_type(&body)?;
     let req: PutHostSecretRequest = parse_json_body("vam.v1.PutHostSecretRequest", &body)?;
     if req.binding_id.is_empty() {
         return Err(OrchestratorError::InvalidContract("binding_id is required".into()).into());
@@ -2436,6 +2437,7 @@ async fn put_secret(
     };
     let meta = if for_copies {
         copies_secrets::org_scope_only(scope)?;
+        copies_secrets::no_key_type(&auth_type)?;
         let put = state.vault.put_copies_secret(
             &req.binding_id,
             &req.value,
@@ -2448,15 +2450,16 @@ async fn put_secret(
             Err(e) => return copies_secrets::refused(e),
         }
     } else {
-        state.vault.put_secret_at(
-            &req.binding_id,
-            &req.value,
-            kind,
-            &req.allowed_destinations,
-            idem,
+        state.vault.put(NewSecret {
+            binding_id: &req.binding_id,
+            value: &req.value,
+            kind: Some(kind),
+            auth: auth_type.as_ref(),
+            allowed_destinations: &req.allowed_destinations,
+            idempotency_key: idem,
             scope,
-            vault_owner_user_id(scope, auth.owner_user_id()),
-        )?
+            owner_user_id: vault_owner_user_id(scope, auth.owner_user_id()),
+        })?
     };
     let resp = PutHostSecretResponse {
         secret: Some(to_proto_secret(&meta)),
@@ -2702,6 +2705,7 @@ pub(crate) fn to_proto_secret(meta: &StoreSecretMetadata) -> HostSecretMetadata 
         }),
         scope: meta.scope.to_proto(),
         owner_user_id: meta.owner_user_id.clone(),
+        auth: meta.auth.as_ref().map(|auth| auth.to_proto()),
     }
 }
 

@@ -134,9 +134,10 @@ impl EgressGate for TermGate {
             .push((host.to_string(), port, reason.to_string()));
     }
 
-    async fn prepare_request(
+    async fn prepare_lines(
         &self,
         mut request: EgressRequest,
+        _repeated: &[(String, String)],
     ) -> Result<PreparedEgress, GateError> {
         self.prepares.fetch_add(1, Ordering::SeqCst);
         self.urls.lock().unwrap().push(request.url.clone());
@@ -159,6 +160,7 @@ impl EgressGate for TermGate {
             request,
             secret_bound: self.secret_bound,
             ticket,
+            single_headers: Vec::new(),
         })
     }
 

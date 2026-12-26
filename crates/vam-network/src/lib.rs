@@ -12,6 +12,7 @@ pub mod pool;
 pub mod proxy;
 pub mod secrets;
 pub mod tls_ca;
+mod typed_secrets;
 pub mod upstream;
 
 pub use adapter::{KernelNetAdapter, LinuxKernelNetAdapter, MockKernelAdapter};
@@ -43,5 +44,6 @@ pub use pool::{NetResourcePool, TapLeaseOutcome};
 pub use secrets::{
     destination_holds_secret, generate_placeholder, inject_secrets, normalize_effective_url,
     phase1_substitute_url_secrets, phase2_inject_secrets, scrub_response, InMemorySecretProvider,
-    SecretInjectionPlan, SecretProvider,
+    SecretInjectionPlan, SecretProvider, SecretRow,
 };
+pub use typed_secrets::auth_header;

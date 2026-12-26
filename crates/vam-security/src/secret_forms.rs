@@ -84,6 +84,24 @@ fn base64(data: &[u8], url: bool, pad: bool) -> Vec<u8> {
     out
 }
 
+/// The base64 text of `username:value` (HTTP Basic, RFC 7617), standard alphabet, padded.
+pub fn basic_pair(username: &str, value: &str) -> String {
+    let encoded = base64(format!("{username}:{value}").as_bytes(), false, true);
+    String::from_utf8(encoded).unwrap_or_default()
+}
+
+/// Every base64 spelling of the whole pair: both alphabets, with and without padding.
+fn basic_pair_forms(username: &str, value: &str) -> Vec<Vec<u8>> {
+    let pair = format!("{username}:{value}");
+    let mut forms = Vec::new();
+    for url in [false, true] {
+        for pad in [true, false] {
+            forms.push(base64(pair.as_bytes(), url, pad));
+        }
+    }
+    forms
+}
+
 fn hex(data: &[u8], upper: bool) -> Vec<u8> {
     let digits: &[u8; 16] = if upper {
         b"0123456789ABCDEF"
@@ -276,11 +294,29 @@ impl SecretRedactor {
     }
 
     pub fn with_replacement<S: AsRef<[u8]>>(secrets: &[S], replacement: &str) -> Self {
+        Self::from_needles(needles(secrets), replacement)
+    }
+
+    /// A redactor for a password, that also removes the whole base64 text of `username:value`,
+    /// however short the password is. The user name alone stays.
+    pub fn for_basic(username: &str, value: &str, replacement: &str) -> Self {
+        let mut needles = needles(&[value.as_bytes()]);
+        for form in basic_pair_forms(username, value) {
+            if form.len() >= MIN_PARTIAL_RUN {
+                needles.tolerant.push(form.clone());
+            }
+            needles.whole.push(form.clone());
+            needles.exact.push(form);
+        }
+        Self::from_needles(needles, replacement)
+    }
+
+    fn from_needles(needles: Needles, replacement: &str) -> Self {
         let Needles {
             exact,
             tolerant,
             whole,
-        } = needles(secrets);
+        } = needles;
         Self {
             exact: build(&exact),
             tolerant: build(&tolerant),

@@ -93,6 +93,7 @@ fn secret_json(meta: &crate::secrets::HostSecretMetadata) -> serde_json::Value {
         "createdAt": meta.created_at,
         "updatedAt": meta.updated_at,
         "lastUsedAt": meta.last_used_at,
+        "auth": meta.auth.as_ref().map(|auth| auth.to_json()),
     })
 }
 
@@ -122,8 +123,8 @@ fn ensure_secret_writable(
     Ok(())
 }
 
-/// `PUT /v1/apps/{id}/secrets/{name}` `{value, kind?, allowedDestinations?}`: stores a value in
-/// the App's own vault partition. Runs of the App read it by that name; the owner's own secrets
+/// `PUT /v1/apps/{id}/secrets/{name}` `{value, kind?, allowedDestinations?, auth?}`: stores a
+/// value in the App's own vault partition. Runs of the App read it by that name; the owner's own secrets
 /// are never reachable from them. The value is write-only: no route returns it.
 async fn put_app_secret(
     State(state): State<AppState>,
@@ -137,6 +138,7 @@ async fn put_app_secret(
     ensure_secret_writable(&state, &auth, &app)?;
     let name = secret_name(&name)?;
     copies_secrets::refuse_recovery_key(&body)?;
+    let auth_type = copies_secrets::key_type(&body)?;
     if copies_secrets::is_for_operator(&state, &auth, &name)? {
         copies_secrets::org_scope_only(crate::secrets::SecretScope::User)?;
     }
@@ -148,8 +150,9 @@ async fn put_app_secret(
         .filter(|v| !v.is_empty())
         .ok_or_else(|| bad("value is required"))?;
     let kind = match value.get("kind").and_then(|v| v.as_str()) {
-        None | Some("inference") => crate::secrets::SecretKind::Inference,
-        Some("egress") => crate::secrets::SecretKind::Egress,
+        None => None,
+        Some("inference") => Some(crate::secrets::SecretKind::Inference),
+        Some("egress") => Some(crate::secrets::SecretKind::Egress),
         Some(_) => return Err(bad("kind must be inference or egress").into()),
     };
     let destinations: Vec<String> = value
@@ -161,15 +164,16 @@ async fn put_app_secret(
                 .collect()
         })
         .unwrap_or_default();
-    let meta = state.vault.put_secret_at(
-        &name,
-        secret,
+    let meta = state.vault.put(crate::secrets::NewSecret {
+        binding_id: &name,
+        value: secret,
         kind,
-        &destinations,
-        None,
-        crate::secrets::SecretScope::User,
-        &app.app_id,
-    )?;
+        auth: auth_type.as_ref(),
+        allowed_destinations: &destinations,
+        idempotency_key: None,
+        scope: crate::secrets::SecretScope::User,
+        owner_user_id: &app.app_id,
+    })?;
     json_ok(secret_json(&meta))
 }
 

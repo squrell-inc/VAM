@@ -18,7 +18,7 @@ use crate::workflow::SqliteWorkflowStore;
 pub const CHECK_CODE_PREFIX: &str = "copies/check-";
 
 const COLUMNS: &str = "binding_id, kind, fingerprint, allowed_destinations_json,
-    created_at, updated_at, last_used_at, owner_user_id, scope";
+    created_at, updated_at, last_used_at, owner_user_id, scope, auth";
 
 /// Why a secret of the copies can't be used.
 #[derive(Debug)]
@@ -90,6 +90,7 @@ pub(crate) fn write_sealed(
         None,
         SecretScope::Org,
         ORG_OWNER_USER_ID,
+        None,
     )
 }
 
@@ -112,7 +113,7 @@ impl SqliteWorkflowStore {
         );
         connection
             .query_row(&sql, params![scope.as_str(), owner, name], |row| {
-                Ok((parse_metadata_row(row)?, row.get(9)?, row.get(10)?))
+                Ok((parse_metadata_row(row)?, row.get(10)?, row.get(11)?))
             })
             .map_err(|e| secret_not_found(e, scope, owner, name))
     }
@@ -173,6 +174,7 @@ impl SecretsVault {
             key,
             SecretScope::Org,
             ORG_OWNER_USER_ID,
+            None,
         )
     }
 

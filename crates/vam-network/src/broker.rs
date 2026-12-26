@@ -28,6 +28,7 @@ use crate::secrets::{
     destination_holds_secret, phase1_substitute_url_secrets, phase2_inject_secrets,
     refuse_placeholders_over_plain_http, scrub_response, SecretInjectionPlan, SecretProvider,
 };
+use crate::typed_secrets::SortedSecrets;
 
 const LEGACY_CHANNEL_OVERSIZE: &str =
     "response too large for the legacy egress channel; use HTTPS_PROXY";
@@ -276,6 +277,8 @@ struct PreparedCall {
     ticket: Option<Box<dyn crate::connection::WriteTicket>>,
     /// The host traces name: the guest's form when a URL-site secret changed it (ES-R4).
     shown_host: String,
+    /// See [`PreparedEgress::single_headers`].
+    single_headers: Vec<String>,
 }
 
 /// A refused destination and the rule that refused it.
@@ -428,14 +431,28 @@ impl BrokerGate {
         Ok(())
     }
 
-    fn phase1(&self, req: &mut EgressRequest) -> Result<SecretInjectionPlan, VamNetworkError> {
+    /// Sorts the request's secrets by how their place is decided, checks the place of those with a
+    /// key type, and puts the others that belong in the URL there.
+    fn phase1(
+        &self,
+        req: &mut EgressRequest,
+        repeated: &[(String, String)],
+    ) -> Result<(SortedSecrets, SecretInjectionPlan), VamNetworkError> {
         let bindings = self.bindings();
         // The URL as the guest sent it: after phase 1 it may hold a URL-site secret (ES-R4).
         let raw_url = req.url.clone();
-        match phase1_substitute_url_secrets(req, &bindings, &*self.secret_provider) {
-            Ok(plan) => {
+        let substituted = SortedSecrets::sort(req, repeated, &bindings, &*self.secret_provider)
+            .and_then(|secrets| {
+                let typed_headers = secrets.take_headers(req);
+                let plan =
+                    phase1_substitute_url_secrets(req, &secrets.by_name, &*self.secret_provider)?;
+                req.headers.extend(typed_headers);
+                Ok((secrets, plan))
+            });
+        match substituted {
+            Ok(done) => {
                 egress_trace(format!("Secret Injection Phase 1 URL: {}", raw_url));
-                Ok(plan)
+                Ok(done)
             }
             Err(err) => {
                 egress_trace(format!("Secret Injection Phase 1 Error: {}", err));
@@ -450,11 +467,14 @@ impl BrokerGate {
         req: &mut EgressRequest,
         host: &str,
         shown_host: &str,
+        secrets: &SortedSecrets,
         plan: &SecretInjectionPlan,
     ) -> Result<(), VamNetworkError> {
-        let bindings = self.bindings();
-        if let Err(err) = phase2_inject_secrets(req, &bindings, &*self.secret_provider, host, plan)
-        {
+        let provider = &*self.secret_provider;
+        secrets.take_headers(req);
+        let injected = phase2_inject_secrets(req, &secrets.by_name, provider, host, plan)
+            .and_then(|()| secrets.write_headers(req, provider, host));
+        if let Err(err) = injected {
             let err = match err {
                 VamNetworkError::EgressForbidden { reason } => VamNetworkError::EgressForbidden {
                     reason: shown(reason, host, shown_host),
@@ -709,13 +729,14 @@ impl BrokerGate {
     async fn prepare_with_decision(
         &self,
         mut req: EgressRequest,
+        repeated: &[(String, String)],
     ) -> Result<PreparedCall, EgressFailure> {
         let req_len = (req.url.len() + req.body.len()) as u64;
         self.enforce_quota(req_len)?;
 
         egress_trace(format!("Incoming Guest Egress {} {}", req.method, req.url));
 
-        let plan = self.phase1(&mut req)?;
+        let (secrets, plan) = self.phase1(&mut req, repeated)?;
         // Phase 1 already checked both URLs; these refusals stay fixed text, with no URL (ES-R2).
         let url = reqwest::Url::parse(&req.url).map_err(|_| {
             egress_trace("Effective URL Parse Error".to_string());
@@ -779,7 +800,7 @@ impl BrokerGate {
             ticket = source.reserve_write(grant).await?;
             source.attach(grant, &mut req.headers).await?;
         }
-        self.phase2(&mut req, &host, &shown_host, &plan)?;
+        self.phase2(&mut req, &host, &shown_host, &secrets, &plan)?;
         // Bound by destination, not by this request: see `PreparedEgress::secret_bound`.
         // A connection token counts the same way: this request carries one (`grant`), or the
         // destination is one a connection binding is pinned to (an upstream can echo a token it
@@ -800,6 +821,7 @@ impl BrokerGate {
             secret_bound,
             ticket,
             shown_host,
+            single_headers: secrets.header_names(),
         })
     }
 }
@@ -829,16 +851,21 @@ impl EgressGate for BrokerGate {
         }
     }
 
-    async fn prepare_request(&self, req: EgressRequest) -> Result<PreparedEgress, GateError> {
+    async fn prepare_lines(
+        &self,
+        req: EgressRequest,
+        repeated: &[(String, String)],
+    ) -> Result<PreparedEgress, GateError> {
         let target = reqwest::Url::parse(&req.url).ok().and_then(|u| {
             u.host_str()
                 .map(|h| (h.to_string(), u.port_or_known_default().unwrap_or(443)))
         });
-        match self.prepare_with_decision(req).await {
+        match self.prepare_with_decision(req, repeated).await {
             Ok(prepared) => Ok(PreparedEgress {
                 request: prepared.req,
                 secret_bound: prepared.secret_bound,
                 ticket: prepared.ticket,
+                single_headers: prepared.single_headers,
             }),
             Err(failure) => {
                 // Port 54 reports its refusals itself; the MITM path only gets the error.
@@ -1121,7 +1148,7 @@ impl EgressBrokerServer {
             mut ticket,
             shown_host,
             ..
-        } = self.gate.prepare_with_decision(req).await?;
+        } = self.gate.prepare_with_decision(req, &[]).await?;
 
         let method = match map_http_method(&req.method) {
             Ok(method) => method,
@@ -2861,6 +2888,7 @@ mod tests {
                 request: out,
                 ticket,
                 secret_bound,
+                ..
             } = r
                 .gate
                 .prepare_request(request("POST", SEND, PH, b"{}"))
