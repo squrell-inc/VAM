@@ -2819,7 +2819,7 @@ paths:
         "404":
           description: No such marketplace.
         "409":
-          description: A moved tag, a changed publisher domain, or a disabled marketplace.
+          description: A moved tag, a changed publisher domain, a disabled marketplace, or a private marketplace while this node doesn't allow them.
           content:
             application/json:
               schema:
@@ -2912,7 +2912,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/InstallListingResponse"
         "400":
-          description: The listing is refused (connector, reserved domain, failing package, a ref outside the listing).
+          description: The listing is refused (connector, reserved domain, failing package, a ref outside the listing), or the marketplace could not be read, for example because GitHub refused its access key.
           content:
             application/json:
               schema:
@@ -2922,7 +2922,7 @@ paths:
         "404":
           description: No such marketplace or listing.
         "409":
-          description: A moved or missing tag, a different installed tag, a disabled marketplace, or org content under the same URN.
+          description: A moved or missing tag, a different installed tag, a disabled marketplace, org content under the same URN, or a private marketplace while this node doesn't allow them.
           content:
             application/json:
               schema:
@@ -2974,7 +2974,7 @@ paths:
         "404":
           description: No such marketplace or listing.
         "409":
-          description: A moved or missing tag, or the listing is not installed.
+          description: A moved or missing tag, the listing is not installed, or a private marketplace while this node doesn't allow them.
           content:
             application/json:
               schema:

@@ -5708,7 +5708,7 @@ export interface paths {
                     };
                     content?: never;
                 };
-                /** @description A moved tag, a changed publisher domain, or a disabled marketplace. */
+                /** @description A moved tag, a changed publisher domain, a disabled marketplace, or a private marketplace while this node doesn't allow them. */
                 409: {
                     headers: {
                         [name: string]: unknown;
@@ -5857,7 +5857,7 @@ export interface paths {
                         "application/json": components["schemas"]["InstallListingResponse"];
                     };
                 };
-                /** @description The listing is refused (connector, reserved domain, failing package, a ref outside the listing). */
+                /** @description The listing is refused (connector, reserved domain, failing package, a ref outside the listing), or the marketplace could not be read, for example because GitHub refused its access key. */
                 400: {
                     headers: {
                         [name: string]: unknown;
@@ -5880,7 +5880,7 @@ export interface paths {
                     };
                     content?: never;
                 };
-                /** @description A moved or missing tag, a different installed tag, a disabled marketplace, or org content under the same URN. */
+                /** @description A moved or missing tag, a different installed tag, a disabled marketplace, org content under the same URN, or a private marketplace while this node doesn't allow them. */
                 409: {
                     headers: {
                         [name: string]: unknown;
@@ -5970,7 +5970,7 @@ export interface paths {
                     };
                     content?: never;
                 };
-                /** @description A moved or missing tag, or the listing is not installed. */
+                /** @description A moved or missing tag, the listing is not installed, or a private marketplace while this node doesn't allow them. */
                 409: {
                     headers: {
                         [name: string]: unknown;

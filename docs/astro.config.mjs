@@ -76,6 +76,7 @@ export default defineConfig({
 									{ label: 'Egress Proxy Architecture', slug: 'integrations/egress-proxy-deepdive' },
 									{ label: 'Jira Integration Walkthrough', slug: 'integrations/jira-assistant-walkthrough' },
 									{ label: 'Build on an App (TypeScript)', slug: 'integrations/apps' },
+									{ label: 'Private GitHub Marketplaces', slug: 'integrations/private-marketplaces' },
 								],
 							},
 							{

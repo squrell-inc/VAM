@@ -149,6 +149,10 @@ fn the_timer_skips_a_paused_marketplace() {
     // On again: the saved key reads it.
     lab.cfg.fetcher.private.allowed = true;
     assert_eq!(lab.refresh(&id).last_error, None);
+    // A paused one can still be removed, with its key.
+    lab.cfg.fetcher.private.allowed = false;
+    delete_blocking(&lab.store, &lab.cfg, &id, "olga").unwrap();
+    assert_eq!(lab.saved(&id), None);
 }
 
 #[test]
