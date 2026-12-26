@@ -608,6 +608,10 @@ jobs:
           echo "::group::turn commits and stops (vamd.log: snapshot, stop settled)"
           sed -E 's/\x1b\[[0-9;]*m//g' "$out/vamd/vamd.log" 2>/dev/null | grep -aE "turn commit snapshot:|stop settled:|commit_failed|turn copy" | head -n 60 || true
           echo "::endgroup::"
+          # The tail below shows the last scenarios only: every refused start, wherever it was.
+          echo "::group::machines that did not start (vamd.log)"
+          clean_log | grep -aE "failed to boot|stale workspace lock" | cut -c1-600 | tail -n 40 || true
+          echo "::endgroup::"
           echo "::group::vamd.log (golden, boot path, errors)"
           grep -aiE "golden|boot path|error|warn|fail|isolation|panick|restore timing|reseed timing|bake soak" "$out/vamd/vamd.log" 2>/dev/null | tail -n 80 || true
           echo "::endgroup::"

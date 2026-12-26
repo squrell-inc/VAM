@@ -191,6 +191,5 @@ mock:
     reply: { text: Written. }
   - when: { toolName: page_publish }
     reply: { text: Published. }
-# Pending until the release PR: only its microVM job can run it, and it must pass there before the merge.
-status: pending
-expectFail: { step: then.2, class: product }
+# Runs only on the microVM job (a release PR into main, a push to main).
+status: active
