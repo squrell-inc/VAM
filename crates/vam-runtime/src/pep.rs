@@ -72,7 +72,7 @@ where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     let args_digest = vam_spec::canonical_args_digest(arguments)
-        .map_err(|e| RuntimeError::Handler(format!("arguments digest: {e}")))?;
+        .map_err(|e| RuntimeError::InvalidArguments(e.to_string()))?;
 
     let script_digest_spec = script_digest.map(|d| SpecDigest {
         algorithm: 1, // ALGORITHM_SHA256
@@ -418,12 +418,14 @@ where
 }
 
 /// What the host answered to `PostOutbox`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum PostOutboxOutcome {
     /// The host recorded the post.
     Posted,
     /// The host refused it; the text is the typed tool result for the model.
     Refused(String),
+    /// The host failed: the post may be recorded.
+    Failed(vam_spec::v1::ErrorStatus),
     /// The host has no outbox (an older vamd).
     Unavailable,
 }
@@ -471,6 +473,8 @@ where
     Ok(match error {
         None => PostOutboxOutcome::Posted,
         Some(err) if err.code == 12 => PostOutboxOutcome::Unavailable,
+        // The codes of a host fault; every other one is a refusal or a bad input.
+        Some(err) if matches!(err.code, 9 | 13 | 14) => PostOutboxOutcome::Failed(err),
         Some(err) => PostOutboxOutcome::Refused(err.message),
     })
 }
@@ -905,6 +909,28 @@ fn test_max_host_tool_timeout() -> Option<Duration> {
     test_budget::current().map(|budget| budget.max_host_tool)
 }
 
+/// Room in one message for what goes with a call's arguments and is not known before the host
+/// answers: the capability token and the envelope.
+const HOST_TOOL_CALL_ROOM: usize = 4 * 1024;
+
+/// Whether a host tool call fits in one message to the host, the authorization request as well as
+/// the call itself.
+pub(crate) fn host_tool_call_fits(
+    lease: &ExecutionLease,
+    tool_name: &str,
+    arguments: &prost_types::Struct,
+    call_id: &str,
+) -> bool {
+    let call = vam_spec::v1::ExecuteHostToolRequest {
+        lease: Some(lease.clone()),
+        tool_name: tool_name.to_string(),
+        arguments: Some(arguments.clone()),
+        capability_token: None,
+        call_id: call_id.to_string(),
+    };
+    call.encoded_len() + HOST_TOOL_CALL_ROOM <= vam_vsock::frame::MAX_PAYLOAD_SIZE
+}
+
 pub async fn execute_host_tool(
     lease: &ExecutionLease,
     tool_name: &str,
@@ -1113,6 +1139,8 @@ pub(crate) mod test_support {
         pub denied_tools: std::collections::HashMap<String, String>,
         /// `ErrorStatus.details` the host attaches to those refusals (a typed denial).
         pub denied_details: Vec<prost_types::Any>,
+        /// The code of those refusals; `None` is a policy refusal (7).
+        pub denied_code: Option<i32>,
         /// Text the host returns for `ExecuteHostTool`, by tool name.
         pub host_tool_text: std::collections::HashMap<String, String>,
         /// Tool names asked about in `RequestToolAuthorization`, in order.
@@ -1228,7 +1256,7 @@ pub(crate) mod test_support {
                         disposition: vam_spec::v1::tool_intent_response::Disposition::Denied as i32,
                         approval_request_id: None,
                         error: Some(ErrorStatus {
-                            code: 7,
+                            code: host.denied_code.unwrap_or(7),
                             message: reason.clone(),
                             details: host.denied_details.clone(),
                             retryable: false,
@@ -1754,6 +1782,25 @@ mod tests {
             err.to_string().contains("failed digest verification"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn a_host_tool_call_must_fit_in_one_message() {
+        // UA-R37: what goes with the values has room, so what fits also goes through.
+        let args = |bytes: usize| prost_types::Struct {
+            fields: [(
+                "values".to_string(),
+                prost_types::Value {
+                    kind: Some(prost_types::value::Kind::StringValue("x".repeat(bytes))),
+                },
+            )]
+            .into(),
+        };
+        let fits = |bytes| host_tool_call_fits(&lease(), "use_app", &args(bytes), "call_1");
+        assert!(fits(100));
+        assert!(fits(58 * 1024));
+        assert!(!fits(61 * 1024));
+        assert!(!fits(64 * 1024));
     }
 
     #[tokio::test]

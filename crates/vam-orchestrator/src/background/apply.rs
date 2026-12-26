@@ -334,7 +334,7 @@ fn write(
                 return finish(store, layout, job, intent.files);
             }
         }
-        let found = match compare_at(&manifests, job, head.as_deref()) {
+        let found = match compare_at(store, &manifests, job, head.as_deref()) {
             Ok(found) => found,
             Err(e) => return Outcome::Retry(format!("files not compared: {e}")),
         };
@@ -344,7 +344,7 @@ fn write(
         if found.changes.is_empty() {
             return finish(store, layout, job, 0);
         }
-        let composed = match compose(&manifests, job, head.as_deref(), &found.changes) {
+        let composed = match compose(store, &manifests, job, head.as_deref(), &found.changes) {
             Ok(Ok(composed)) => composed,
             Ok(Err(paths)) => return reopen(store, job, found.changes, paths, Some(CANNOT_WRITE)),
             Err(why) => return Outcome::Retry(why),
@@ -386,6 +386,7 @@ fn write(
 /// it. `Ok(Err(paths))` when the changes cannot be written (the paths to show on the card);
 /// `Err(text)` when a manifest could not be read.
 fn compose(
+    store: &SqliteWorkflowStore,
     manifests: &ManifestManager,
     job: &JobRow,
     head: Option<&str>,
@@ -413,6 +414,11 @@ fn compose(
             let mut manifest =
                 MerkleManifest::new(job.main_space_id.clone(), head.map(str::to_string));
             manifest.files = files;
+            // The main Space's HEAD never gets app data back (DS-R235).
+            let folders = store
+                .folders_outside_head(&job.main_space_id)
+                .map_err(|e| format!("the register of app data was not read: {e}"))?;
+            manifest.leave_out(&folders);
             Ok(Ok(manifest))
         }
         Err(ApplyError::Collision(paths)) => Ok(Err(paths)),
@@ -617,7 +623,7 @@ fn finish(
     })();
     match result {
         Ok(Some(events)) => {
-            crate::app_retention::remove_space_tree_in(layout, &job.copy_space_id);
+            crate::app_retention::remove_space_tree_in(store, layout, &job.copy_space_id);
             publish(store, events);
             crate::task_board::on_background_state(store, job, STATE_APPLIED);
             Outcome::Applied(files)

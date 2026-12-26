@@ -96,6 +96,8 @@ pub enum Text {
     VersionYanked,
     /// The Space's version was withdrawn and no other release exists.
     VersionYankedNoRelease,
+    /// The person's saved "Always deny" refused the call.
+    SavedDeny,
 }
 
 /// The host sentence for a denial. `subject` is a host identifier; `publisher` names the
@@ -161,6 +163,9 @@ pub fn host_text(text: Text, subject: &str, publisher: &str) -> String {
             "This run already has as many undelivered messages as it may. Ask an org admin if the limit needs raising."
                 .into()
         }
+        Text::SavedDeny => "The person chose Always deny for this tool in this workspace. They \
+                            can reset it in the agent's Permissions."
+            .into(),
         Text::AgentBlocked => format!("The agent's owner has blocked {subject} for this agent."),
         Text::OrgBlocked => {
             format!("An organization rule blocks {subject}. Org admins manage that rule.")

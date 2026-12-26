@@ -10,7 +10,7 @@ description = "Guest document reader for VAM: outline cards and page text for PD
 [[bin]]
 name = "vam-doc"
 path = "src/main.rs"
-required-features = ["parse"]
+required-features = ["parse", "app-page"]
 
 [[bin]]
 # Page rendering (read-anything RA-R19, R34): loads the pinned glibc PDFium at run time from
@@ -22,11 +22,14 @@ required-features = ["render"]
 [features]
 # The parsers. vam-runtime depends on this crate without them, for the shared card,
 # page and sheet rendering, so no document is ever parsed inside the runtime (RA-R10).
-default = ["parse", "render"]
+default = ["parse", "render", "app-page"]
 parse = ["dep:lopdf", "dep:calamine", "dep:zip", "dep:quick-xml", "codec"]
 # Image decode, scale and encode (RA-R20, R21): pure Rust, PNG, JPEG, GIF and WebP only.
 codec = ["dep:image", "dep:base64"]
 render = ["codec", "dep:libloading"]
+# The check and drawing of an app page (agent-apps UA-R51): here and not in vam-runtime, so the
+# HTML and CSS parsers run only in the limited child.
+app-page = ["dep:vam-spec", "dep:vam-page"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
@@ -43,3 +46,8 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 base64 = { version = "0.22", optional = true }
 # Opens PDFium at run time (vam-doc-render only).
 libloading = { version = "0.8", optional = true }
+vam-spec = { path = "../vam-spec", default-features = false, features = ["blocks"], optional = true }
+vam-page = { path = "../vam-page", optional = true }
+
+[dev-dependencies]
+tempfile = "3"

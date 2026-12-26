@@ -88,6 +88,8 @@ pub(crate) struct Checker<'a> {
     pub(crate) issues: Vec<Issue>,
     seen: HashSet<String>,
     pub(crate) used_actions: Vec<String>,
+    /// Actions a Form or Button asks about: it has a `confirm`, or the tone "danger".
+    pub(crate) asking_actions: Vec<String>,
     reached: HashSet<String>,
     nodes: usize,
     depth: usize,
@@ -134,6 +136,11 @@ fn has_scheme(v: &str) -> bool {
     }
 }
 
+/// An input of type `list`: rows, which only an agent can send (UA-R8).
+fn is_list(field: &Value) -> bool {
+    field.get("type").and_then(Value::as_str) == Some("list")
+}
+
 fn is_str(e: &Expr) -> Option<&str> {
     match &e.kind {
         ExprKind::Str(s) => Some(s),
@@ -168,6 +175,7 @@ impl<'a> Checker<'a> {
             issues: Vec::new(),
             seen: HashSet::new(),
             used_actions: Vec::new(),
+            asking_actions: Vec::new(),
             reached: HashSet::new(),
             nodes: 0,
             depth: 0,
@@ -361,7 +369,12 @@ impl<'a> Checker<'a> {
                 );
             }
             for a in acts {
-                if !self.used_actions.contains(&a) {
+                // Only an agent can press an action with a list (UA-R8), so no page needs it.
+                let takes_rows = m
+                    .get("actions")
+                    .and_then(|o| o.get(&a)?.get("input")?.as_object())
+                    .is_some_and(|fields| fields.values().any(is_list));
+                if !takes_rows && !self.used_actions.contains(&a) {
                     self.warn(
                         Code::UnusedAction,
                         "/",
@@ -1822,6 +1835,7 @@ impl<'a> Checker<'a> {
             }
         }
         if matches!(name, "Form" | "Button") && given.iter().any(|(g, _, _)| g == "action") {
+            self.note_action(&given, path);
             self.check_action(name, &given, path, ctx);
         }
     }
@@ -2005,6 +2019,93 @@ impl<'a> Checker<'a> {
         v
     }
 
+    /// What a Form or Button says about its action, read as the page is drawn, so also through a
+    /// named statement: that it is used, that the page asks before the press (UA-R2 of
+    /// agent-apps), and that it sends no rows (UA-R8).
+    fn note_action(&mut self, given: &[(String, &Expr, (u32, u32))], path: &str) {
+        let get = |k: &str| given.iter().find(|(g, _, _)| g == k).map(|(_, v, _)| *v);
+        let Some(an) = get("action") else { return };
+        let Some(aname) = self.deref_quiet(an).and_then(is_str).map(str::to_string) else {
+            return;
+        };
+        if !self.used_actions.contains(&aname) {
+            self.used_actions.push(aname.clone());
+        }
+        let asks = get("confirm")
+            .and_then(|c| self.deref_quiet(c))
+            .is_some_and(|c| !matches!(c.kind, ExprKind::Null))
+            || get("tone")
+                .and_then(|t| self.deref_quiet(t))
+                .is_some_and(|t| is_str(t) == Some("danger"));
+        if asks && !self.asking_actions.contains(&aname) {
+            self.asking_actions.push(aname.clone());
+        }
+        let Some((entry, fields_key)) = self.action_entry(&aname) else {
+            return;
+        };
+        let Some(inp) = entry.get(fields_key).and_then(Value::as_object) else {
+            return;
+        };
+        if !inp.values().any(is_list) {
+            return;
+        }
+        let mut sent: Vec<(String, String, (u32, u32))> = Vec::new();
+        if let Some(ExprKind::List(items)) = get("fields")
+            .and_then(|f| self.deref_quiet(f))
+            .map(|f| &f.kind)
+        {
+            for (i, f) in items.iter().enumerate() {
+                let Some(ExprKind::Comp(fc)) = self.deref_quiet(f).map(|f| &f.kind) else {
+                    continue;
+                };
+                let nm = fc
+                    .pos
+                    .first()
+                    .or_else(|| fc.named.iter().find(|n| n.name == "name").map(|n| &n.value));
+                let Some(nm) = nm.and_then(|n| self.deref_quiet(n)) else {
+                    continue;
+                };
+                if let Some(fname) = is_str(nm) {
+                    let p = format!("{path}/fields/{i}/name");
+                    sent.push((fname.to_string(), p, (nm.line, nm.col)));
+                }
+            }
+        }
+        if let Some(ExprKind::Map(entries)) = get("values")
+            .and_then(|v| self.deref_quiet(v))
+            .map(|v| &v.kind)
+        {
+            for m in entries {
+                let p = format!("{path}/values/{}", m.key);
+                sent.push((m.key.clone(), p, (m.value.line, m.value.col)));
+            }
+        }
+        for (fname, spec) in inp.iter().filter(|(_, spec)| is_list(spec)) {
+            let mut named = false;
+            for (_, p, at) in sent.iter().filter(|(n, ..)| n == fname) {
+                named = true;
+                self.err(
+                    Code::FieldType,
+                    p,
+                    *at,
+                    format!("input '{fname}' is a list, and only an agent can send rows"),
+                    format!("do not send {fname} from the page"),
+                );
+            }
+            if !named && spec.get("required").and_then(Value::as_bool) == Some(true) {
+                self.err(
+                    Code::MissingField,
+                    &format!("{path}/action"),
+                    (an.line, an.col),
+                    format!(
+                        "action '{aname}' needs rows in '{fname}', and only an agent can send rows"
+                    ),
+                    "use another action on the page, or take required off the list",
+                );
+            }
+        }
+    }
+
     fn check_action(
         &mut self,
         name: &str,
@@ -2016,9 +2117,6 @@ impl<'a> Checker<'a> {
         let Some(an) = get("action") else { return };
         let Some(aname) = is_str(an) else { return };
         let aname = aname.to_string();
-        if !self.used_actions.contains(&aname) {
-            self.used_actions.push(aname.clone());
-        }
         let apath = format!("{path}/action");
         let at = (an.line, an.col);
         let Some((entry, fields_key)) = self.action_entry(&aname) else {
@@ -2132,6 +2230,10 @@ impl<'a> Checker<'a> {
                 );
                 continue;
             };
+            // `note_action` has refused it.
+            if is_list(spec) {
+                continue;
+            }
             let want = spec.get("type").and_then(Value::as_str).unwrap_or("");
             match src {
                 Src::Field(fc) => {
@@ -2275,6 +2377,7 @@ impl<'a> Checker<'a> {
         }
         for (fname, spec) in inp {
             if spec.get("required").and_then(Value::as_bool) == Some(true)
+                && !is_list(spec)
                 && !sent.iter().any(|(k, ..)| k == fname)
             {
                 let how = if name == "Form" {

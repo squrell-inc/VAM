@@ -44,6 +44,9 @@ usage rows through the same store call.
 
 ## Requirements
 
+Prices changed by models-screen MS2 (`spec/features/models-screen/2-prices-only-from-records.md`): under MR-R24 and MR-R29 a record with input and output price 0
+prices nothing (MS-R14).
+
 **MR-R23.** WHEN vamd starts on an existing database, THE SYSTEM SHALL add `run_models.cost_micro INTEGER NOT NULL DEFAULT 0` and `run_models.model_id TEXT NOT NULL DEFAULT ''`, so earlier rows read as unpriced.
 Unproven: schema detail; unit test `run_models_gains_cost_and_model_id` (new).
 Status: met

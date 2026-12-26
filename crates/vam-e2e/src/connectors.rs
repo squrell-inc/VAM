@@ -23,6 +23,7 @@
 
 use super::{conn, Engine, Fail, Secret};
 use crate::api::seg;
+use crate::object_storage::ObjectStorage;
 use crate::scenario::Class;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -681,6 +682,8 @@ enum Kind {
 
 /// The providers.
 pub struct Mocks {
+    /// The storage that copies of app data go to (`provider: object-storage`).
+    pub(super) objects: ObjectStorage,
     login: Arc<Mutex<State>>,
     linear: Arc<Mutex<State>>,
     graph: Arc<Mutex<State>>,
@@ -738,6 +741,7 @@ impl Mocks {
             }
         }
         let m = Mocks {
+            objects: ObjectStorage::start()?,
             declared_addrs: dc_listeners
                 .iter()
                 .map(|(h, l)| Ok((h.clone(), l.local_addr()?)))
@@ -776,6 +780,7 @@ impl Mocks {
             "microsoft-login": format!("http://{}", self.login_addr),
             "linear-server": format!("http://{}/mcp", self.linear_addr),
         });
+        m[format!("copies:{}", super::copies::ORIGIN)] = json!(self.objects.base);
         if PASS_GRAPH_ENDPOINT {
             m["microsoft-graph"] = json!(format!("http://{}", self.graph_addr));
         }
@@ -1176,6 +1181,27 @@ fn login(out: TcpStream, req: Req, state: &Arc<Mutex<State>>) {
     }
 }
 
+/// Logs every number under `value` as `<path>=<the JSON text it arrived as>`, so `5` and `5.0`
+/// differ (TU-R327). Only numbers: a text argument could hold a secret.
+fn number_fields(path: &str, value: &Value, fields: &mut BTreeSet<String>) {
+    match value {
+        Value::Number(n) => {
+            fields.insert(format!("{path}={n}"));
+        }
+        Value::Object(map) => {
+            for (key, item) in map {
+                number_fields(&format!("{path}.{key}"), item, fields);
+            }
+        }
+        Value::Array(items) => {
+            for (i, item) in items.iter().enumerate() {
+                number_fields(&format!("{path}.{i}"), item, fields);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn linear(out: TcpStream, req: Req, state: &Arc<Mutex<State>>) {
     let toolbox = req.path == TOOLBOX_PATH;
     let toolbox40 = req.path == TOOLBOX40_PATH;
@@ -1209,6 +1235,7 @@ fn linear(out: TcpStream, req: Req, state: &Arc<Mutex<State>>) {
             "tool={}",
             rpc["params"]["name"].as_str().unwrap_or_default()
         ));
+        number_fields("arg", &rpc["params"]["arguments"], &mut fields);
     }
     state
         .lock()
@@ -1995,7 +2022,7 @@ pub fn declared_hosts<'a>(
     Ok(hosts.into_iter().collect())
 }
 
-fn rand_token() -> String {
+pub(super) fn rand_token() -> String {
     let mut buf = [0u8; 16];
     let ok = std::fs::File::open("/dev/urandom")
         .and_then(|mut f| f.read_exact(&mut buf))
@@ -2097,7 +2124,7 @@ fn dotted<'a>(v: &'a Value, path: &str) -> Option<&'a Value> {
 }
 
 impl Engine {
-    fn mocks(&self) -> Result<Arc<Mocks>, Fail> {
+    pub(super) fn mocks(&self) -> Result<Arc<Mocks>, Fail> {
         self.connector_mocks.clone().ok_or_else(|| {
             Fail::new(
                 Class::Harness,
@@ -2136,6 +2163,9 @@ impl Engine {
         alias: &str,
         wp: &crate::world::WorldPiece,
     ) -> Result<(), Fail> {
+        if wp.provider.as_deref() == Some("object-storage") {
+            return self.start_object_storage_piece();
+        }
         let mocks = self.mocks()?;
         if wp.provider.as_deref() == Some("filebox")
             && self
@@ -3367,6 +3397,20 @@ mod tests {
             .log
             .iter()
             .any(|l| l.fields.iter().any(|f| f.contains("b-secret"))));
+    }
+
+    #[test]
+    fn linear_logs_the_numbers_it_was_sent_and_no_text() {
+        let m = Mocks::start().unwrap();
+        let rpc = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_issues",
+            "arguments":{"first":5.0,"query":"private","in":{"pages":[2,0.5]}}}}"#;
+        post(m.linear_addr, "/mcp", "", rpc);
+        let st = m.linear.lock().unwrap();
+        let fields = &st.log[0].fields;
+        for want in ["arg.first=5.0", "arg.in.pages.0=2", "arg.in.pages.1=0.5"] {
+            assert!(fields.contains(want), "{want}: {fields:?}");
+        }
+        assert!(!fields.iter().any(|f| f.contains("private")));
     }
 
     fn filebox_ready(m: &Mocks) {

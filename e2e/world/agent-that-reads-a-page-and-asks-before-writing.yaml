@@ -1,0 +1,18 @@
+piece: agent-that-reads-a-page-and-asks-before-writing
+kind: agent
+release: true
+requires: [flagging-test-broker]
+body:
+  spec:
+    resourceId: { urn: "urn:vam:agent:local.vam.dev/e2e/{{name}}" }
+    displayName: Agent that reads a page and asks before it writes
+    description: Agent offered a page reader (allowed) and write_file (asked first)
+    role: Tester
+    systemInstructions: Use echo_read_page when asked to read, and write files when asked. Finish with task_complete.
+    allowAnyPlaybook: true
+    permissions:
+      tools:
+        default: deny
+        rules:
+          - { target: "builtin:echo_read_page", decision: allow }
+          - { target: "builtin:write_file", decision: ask }

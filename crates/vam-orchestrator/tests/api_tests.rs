@@ -1220,6 +1220,32 @@ async fn decide_remember_must_agree_with_the_decision() {
 }
 
 #[tokio::test]
+async fn this_run_with_another_decision_is_400() {
+    let _process = PROCESS_STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _state = isolate_state();
+    let (store, secret) = bootstrap_store();
+    store
+        .record_published_approval("appr-t1", "urn:vam:run:local.vam.dev/acme/t1", "", "{}")
+        .unwrap();
+    let app = test_app(app_state_http_only(store.clone()));
+    for decision in [2, 3, 4] {
+        let (status, body) = decide_with(
+            &app,
+            &secret,
+            "appr-t1",
+            &format!("k{decision}"),
+            &format!(
+                r#"{{"decision":{decision},"remember":"REMEMBER_THIS_RUN","rejectionReason":"no"}}"#
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(body.contains("APPROVED"), "{body}");
+        assert!(store.get_approval("appr-t1").unwrap().decision.is_none());
+    }
+}
+
+#[tokio::test]
 async fn decide_always_on_a_run_without_a_draft_is_a_409_and_saves_nothing() {
     let _process = PROCESS_STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _state = isolate_state();
@@ -1241,7 +1267,7 @@ async fn decide_always_on_a_run_without_a_draft_is_a_409_and_saves_nothing() {
         )
         .await;
         assert_eq!(status, StatusCode::CONFLICT, "{body}");
-        assert!(body.contains("once only"), "{body}");
+        assert!(body.contains("Only Allow once is possible"), "{body}");
         assert!(store.get_approval("appr-r2").unwrap().decision.is_none());
     }
 }

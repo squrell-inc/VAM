@@ -6,7 +6,24 @@ proves:
   - crates/vam-e2e/tests/usage_recorded.rs
   - crates/vam-orchestrator/tests/allowed_models_tests.rs
   - crates/vam-inference/src/catalog.rs::claude_5_5_models_are_in_the_catalog_and_the_default_is_unchanged
-  - crates/vam-inference/src/catalog.rs::vercel_gateway_prices_at_the_makers_list_price
+  - crates/vam-inference/src/catalog.rs::no_built_in_entry_has_a_price
+  - crates/vam-inference/src/catalog.rs::the_exact_record_prices_a_vercel_call
+  - crates/vam-inference/src/catalog.rs::a_name_without_a_record_uses_the_makers_price
+  - crates/vam-inference/src/catalog.rs::an_openrouter_name_uses_the_makers_price_and_keeps_its_route
+  - crates/vam-inference/src/catalog.rs::a_record_without_a_price_prices_nothing
+  - crates/vam-inference/src/catalog.rs::one_hour_writes_cost_the_records_long_price_or_the_normal_one
+  - crates/vam-inference/src/catalog.rs::an_own_vercel_record_keeps_the_makers_thinking_settings
+  - crates/vam-inference/src/budget.rs::the_call_that_crosses_the_limit_is_kept_and_the_next_is_refused
+  - crates/vam-inference/src/budget.rs::no_limit_never_refuses
+  - an-admin-turns-voice-on-and-a-member-is-heard
+  - a-voice-model-is-refused-for-chat
+  - a-cancelled-live-call-is-still-counted
+  - crates/vam-orchestrator/tests/voice_live_tests.rs
+  - heard-words-are-fixed-from-the-thread
+  - a-chat-model-that-hears-gives-both-texts
+  - a-run-stops-at-its-money-limit
+  - an-operator-sets-the-money-limit-per-run
+  - a-resumed-run-takes-the-new-money-limit
   - crates/vam-inference/src/cache.rs::default_modes
   - crates/vam-inference/src/catalog.rs::claude_5_5_entries_carry_a_64k_output_cap
   - crates/vam-inference/src/catalog.rs::operator_records_get_no_output_cap
@@ -40,26 +57,27 @@ and the open-weight vendors in the catalog use it), an Anthropic provider (line 
 
 ## The model catalog
 
-`ModelCatalog::new()` (`catalog.rs:133`) lists the models a node knows, with price per million tokens, context
-window, tool and structured-output support, cache prices and cache mode. Catalog version `2026-v3`
-(`catalog.rs:374`); the default model when nothing is named is `claude-3-5-sonnet-latest` (`catalog.rs:373`).
+`ModelCatalog::new()` (`catalog.rs`) lists the models VAM knows how to call, with context window, tool and
+structured-output support and cache mode. It holds no price: prices live in the node's model records
+([Prices](#prices)). Catalog version `2026-v3`; the default model when nothing is named is
+`claude-3-5-sonnet-latest`.
 
 | Entry | Provider | Profile |
 |---|---|---|
 | `claude-sonnet-5-5`, `claude-haiku-5-5` | anthropic | none (`base`) |
 | `gpt-4o` | openai | none |
 | `openai/gpt-4o`, `openai/gpt-4o-mini` | openrouter | none |
-| gateway entry (`GATEWAY_ENDPOINT`, `catalog.rs:7`) | vercel | none |
+| gateway entry (`GATEWAY_ENDPOINT`) | vercel | none |
 | `glm-5`, `deepseek-v4-pro` | zai, deepseek | `open-strong` |
 | `qwen3.6-27b` | alibaba | `open-small` |
 | `mock-model` | mock | none |
 
-The profile column is the harness profile that belongs to the model (`catalog.rs:308,336,366`). It applies only when a
+The profile column is the harness profile that belongs to the model (`catalog.rs`). It applies only when a
 run or the benchmark names it ([Agent loop](/runtime/agent/)). An open-weight entry also carries an adapter spec for
-the model boundary, for example the name of the reasoning field, whether thinking is stripped, kept or turned off, and whether `tool_choice` is accepted (`catalog.rs:21`). The Claude 5.5 entries and the unchanged default are
+the model boundary, for example the name of the reasoning field, whether thinking is stripped, kept or turned off, and whether `tool_choice` is accepted (`catalog.rs`). The Claude 5.5 entries and the unchanged default are
 checked by `claude_5_5_models_are_in_the_catalog_and_the_default_is_unchanged`.
 
-An operator can limit which models a node accepts (`/v1/node/allowed-models`); see
+An organization admin or the operator can limit which models a node accepts (`/v1/node/allowed-models`); see
 [Catalog](/orchestrator/catalog/). Proved by `crates/vam-orchestrator/tests/allowed_models_tests.rs`.
 
 ## Output room
@@ -74,9 +92,9 @@ entry carries a code-only output cap, `max_output_tokens`: 64,000 for `claude-so
 | a number (an older guest image) | the smaller of the two | the number |
 
 The cap is harness-only. It is not stored in model records and not shown on `GET /v1/models`. A
-model record with a built-in id (exact match) gets that entry's cap; any other record, and every
-gateway entry, gets none. The harness records it as `sampling.maxOutputTokens` 0, fixed (profiles
-`base` 0.1.2, `open-strong` and `open-small` 0.1.1). Thinking tokens count inside the cap.
+model record with a built-in id or model name gets that entry's cap; any other record, and every
+call sent to Vercel, gets none. The harness records it as `sampling.maxOutputTokens` 0, fixed (profiles
+`base` from 0.1.1, `open-strong` and `open-small` from 0.1.1). Thinking tokens count inside the cap.
 
 When an OpenAI-compatible provider answers 400 or 422 naming `max_tokens` to a body sent without it, the broker
 sends the same request once more with 16,000 and remembers that provider and model until vamd restarts (nothing
@@ -91,15 +109,85 @@ gives the stop reason. The broker never moves a cut-off reply to a fallback mode
 as for any reply. The guest tells the model its reply was cut off and to write long files in parts with
 `write_file` `append: true` ([Agent loop](/runtime/agent/)). A cut-off reply with no tool call keeps its text.
 
+## Prices
+
+Every price comes from a model record (`GET /v1/models`, `PUT /v1/node/models/{id}`, `vam node models`), in
+micro-USD per million tokens: input, output, cache read, cache write and long cache write. VAM's code holds
+none. A restart leaves the prices in the database as they are, and a new node starts with every built-in
+record unpriced.
+
+A call is priced from the record whose `modelName` is exactly the call's model name. Without one, a gateway
+name uses the maker's record (`anthropic/claude-haiku-5.5` uses `claude-haiku-5-5`), on Vercel and on
+OpenRouter. Without either, the call is unpriced. A record whose input and output prices are both 0 is
+unpriced too, whatever its cache prices are, and the maker's record is not looked at. An unpriced call costs
+0, has no record id and counts in `unpricedCalls`.
+
+A record can also carry `unitPrices`, prices per unit of something other than tokens. The one unit is
+`audio_minute`: `"unitPrices": [{"unit": "audio_minute", "micro": "6402"}]` is 6,402 micro-USD per minute of
+sound. `PUT` replaces the whole record, so a list that is left out is cleared. In the CLI it is
+`vam node models add` or `set` with `--price-audio-minute <dollars>`; 0 removes it, and `set` without the flag keeps it.
+
+A call sent to Vercel stays on Vercel whatever provider its record names. It takes price, context size,
+types and support flags from the record with its exact name, and its thinking settings and harness profile
+from the maker's entry in the code.
+
 ## Cost
 
-`ModelCatalogEntry::cost_micro` (`catalog.rs:71`) prices one call as the uncached input, the cache reads, the cache
+`ModelCatalogEntry::cost_micro` (`catalog.rs`) prices one call as the uncached input, the cache reads, the cache
 writes and the output, summed and divided once. Cache usage a provider does not report is charged at the full input
-price. A call through the Vercel gateway is priced at the maker's list price, not the gateway's
-(`vercel_gateway_prices_at_the_makers_list_price`). `SessionBudget` (`budget.rs:41`) adds up the cost and refuses the
-next call once the financial limit is reached (`check_preflight`, `budget.rs:99`). The usage counters read from a run's
+price. A one-hour cache write costs the record's long cache price, else its cache write price, else its input
+price. `SessionBudget` (`budget.rs`) adds up the cost ([Money limit per run](#money-limit-per-run)). The usage counters read from a run's
 recorded events are checked on recorded smoke runs by `crates/vam-e2e/tests/usage_recorded.rs`. Export of the cost records is in
 [Telemetry](/telemetry/overview/).
+
+## Voice
+
+`POST /v1/voice/transcribe` turns a recording into text with the model an admin chose in `/v1/node/voice`
+([API](/orchestrator/api/#voice)). The host makes the call (`voice.rs`); no machine or agent takes part. It goes to
+Vercel, OpenAI or OpenRouter, once, with the caller's own provider key, else the organization's. The model must read
+`audio` and make `text`. The list of allowed models is for chat and does not apply to it. A model that does not read
+`text` can't be used for chat: `allowed` on `GET /v1/models` is false and a run that names it is a 400.
+
+The sound and the words are in memory for the call only: they are in no table, log, trace or audit event. One row per
+call keeps the person, model, seconds, tokens and cost. An answered call costs its seconds times the record's
+`audio_minute` price, divided by 60. Without that price it costs the tokens the provider reported at the record's input
+and output prices, and without either it is unpriced. Answered calls count in `GET /v1/node/model-usage`, their sound
+in `audioSeconds`.
+
+`POST /v1/voice/fix` asks a chat model (`voice/fix.rs`) to correct the words with the help of the thread. It works with
+Vercel, OpenAI, OpenRouter and Anthropic. The call has no tools and as little reasoning as the model can be told to do;
+the text and the thread sit between tags with a random id, as material to read. vamd then checks that the answer still
+is what the person said (`voice_fix.rs`): more than half of the words must be there in order, and the length must be
+close. A fix costs its tokens, never a price per minute.
+
+With `hearAs` `live`, `GET /v1/voice/live` sends the sound to Vercel's live gateway while the person speaks (`voice/live.rs`,
+`voice_live.rs`) and the words come back as they are heard. A live call is counted by the sound that was sent, also when
+the person cancels it. The log filter keeps the WebSocket library quiet at every `RUST_LOG`, because it would write keys and words.
+
+With `hearAs` `chat` a chat model that reads `audio` and `text` hears and corrects in one call. It gets the sound and
+the thread both, and its corrected words pass the same check. That call is counted and priced as a recording.
+
+Voice is outside the money limit per run, because it belongs to no run. The limits per person hold it instead.
+
+The requests to the providers, live ones included, are checked against a stand-in server only, not yet against the real ones.
+
+## Money limit per run
+
+A run stops at its money limit. The node's is `runCostLimitMicro` on `GET` and `PUT /v1/node/allowed-models`
+([API](/orchestrator/api/#money-limit-per-run)): 5 USD until one is set, 0 for no limit. A run whose
+spec has its own `maxFinancialBudget` uses that amount alone, higher or lower than the node's, also when the node
+has no limit; 0 lets no call through. A run started by delegation gets the node's limit, as does a session with no
+run; a background run copies its parent's own amount.
+
+The answer that takes the run's cost to or over the limit finishes, and is charged and recorded like any other.
+The next model call of the run, of any role but memory embedding, is refused before a provider is called
+(`check_preflight`). The run fails with `Stopped: this run reached its money limit of $5.00.` (the currency code
+instead of `$` for an own budget in another currency), also inside a job step, and has one `budget.hit`
+notification. A refused document reader, advisor or judge call does not end the run by itself. An unpriced call
+adds nothing to the cost; memory embedding calls do not count.
+
+A running session keeps the prices and the limit it started with. A run resumed on a new session (after a pause,
+a crash or a restart) takes those of that moment and starts from the cost of all its recorded calls.
 
 ## Prompt caching
 
@@ -108,8 +196,8 @@ breakpoints for Anthropic (and Anthropic models through OpenRouter), a cache key
 Anthropic and MiniMax models through Vercel, and nothing extra for any other provider. Proved by the unit test
 `default_modes`.
 
-The guest sends its system prompt as two `system` messages: a static one (the template, the agent's
-instructions, tools and skills inventory, the playbook offer) and a per-run one (the pinned context, then the
+The guest sends its system prompt as two `system` messages: a static one (the template with VAM's
+rules, the agent's instructions, the skills list, the playbook offer; no list of the offered tools) and a per-run one (the pinned context, then the
 memory map), the second only when it has text. Joined with nothing they are the single prompt older guests sent,
 so the host's system digest is unchanged. The Anthropic provider sends each system message as its own block, in
 order. Under explicit breakpoints the first and the last system block each carry a mark with the static TTL (tools

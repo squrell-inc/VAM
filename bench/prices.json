@@ -1,0 +1,92 @@
+{
+  "about": "List prices of every real model the benchmark runs, by Vercel gateway id (MS-R1). USD per million tokens. cacheWrite is optional: without it, written tokens cost the input price. Read by vam-e2e only; a new model needs an entry here first.",
+  "prices": {
+    "deepseek/deepseek-v4.1-flash-1214": {
+      "input": 0.15,
+      "cachedInput": 0.003,
+      "output": 0.60,
+      "source": "https://vercel.com/docs/ai-gateway/token-pass",
+      "readOn": "2026-12-23"
+    },
+    "zai/glm-5.3-flash": {
+      "input": 0.15,
+      "cachedInput": 0.03,
+      "output": 0.50,
+      "source": "https://vercel.com/docs/ai-gateway/token-pass",
+      "readOn": "2026-12-23"
+    },
+    "zai/glm-5.3": {
+      "input": 1.40,
+      "cachedInput": 0.26,
+      "output": 4.40,
+      "source": "https://vercel.com/docs/ai-gateway/token-pass",
+      "readOn": "2026-12-23"
+    },
+    "moonshotai/kimi-k3.1-pro": {
+      "input": 2.00,
+      "cachedInput": 0.20,
+      "output": 10.00,
+      "source": "https://vercel.com/docs/ai-gateway/token-pass",
+      "readOn": "2026-12-23"
+    },
+    "anthropic/claude-haiku-5.5": {
+      "input": 0.10,
+      "cachedInput": 0.01,
+      "cacheWrite": 0.125,
+      "output": 0.50,
+      "source": "https://ai-gateway.vercel.sh/v1/models",
+      "readOn": "2026-12-24"
+    },
+    "anthropic/claude-sonnet-5.5": {
+      "input": 2.00,
+      "cachedInput": 0.10,
+      "cacheWrite": 2.50,
+      "output": 10.00,
+      "source": "https://ai-gateway.vercel.sh/v1/models",
+      "readOn": "2026-12-24"
+    },
+    "anthropic/claude-opus-5.5": {
+      "input": 4.00,
+      "cachedInput": 0.20,
+      "cacheWrite": 5.00,
+      "output": 20.00,
+      "source": "https://ai-gateway.vercel.sh/v1/models",
+      "readOn": "2026-12-24"
+    },
+    "openai/gpt-4o": {
+      "input": 2.50,
+      "cachedInput": 1.25,
+      "output": 10.00,
+      "source": "https://ai-gateway.vercel.sh/v1/models",
+      "readOn": "2026-12-24"
+    },
+    "openai/gpt-4o-mini": {
+      "input": 0.15,
+      "cachedInput": 0.075,
+      "output": 0.60,
+      "source": "https://ai-gateway.vercel.sh/v1/models",
+      "readOn": "2026-12-24"
+    },
+    "zai/glm-5": {
+      "input": 1.00,
+      "cachedInput": 0.20,
+      "output": 3.20,
+      "source": "https://docs.z.ai/guides/overview/pricing",
+      "readOn": "2026-10-17"
+    },
+    "alibaba/qwen3.6-27b": {
+      "input": 0.60,
+      "cachedInput": 0.60,
+      "output": 3.60,
+      "source": "https://alibabacloud.com/help/en/model-studio/model-pricing",
+      "readOn": "2026-10-28"
+    },
+    "deepseek/deepseek-v4-pro": {
+      "input": 1.32,
+      "cachedInput": 0.044,
+      "output": 3.96,
+      "source": "https://api-docs.deepseek.com/quick_start/pricing",
+      "readOn": "2026-10-28"
+    }
+  }
+}

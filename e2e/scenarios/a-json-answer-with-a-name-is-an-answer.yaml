@@ -1,0 +1,27 @@
+id: a-json-answer-with-a-name-is-an-answer
+title: A JSON answer with a name in it is an answer, not a call to a tool of that name
+description: >
+  The person asks for a contact as JSON and the model answers with a `name` and an `age`. No tool has that
+  name and the object holds no tool inputs, so the run ends with that answer and nothing called "Asha" is
+  ever asked of the host.
+tags: [chat]
+needs: process
+given:
+  - org-admin
+  - agent-plain
+when:
+  - chat: { text: "e2e-step:json Give me the contact as JSON" }
+  - expect: { run: succeeded }
+then:
+  - expect: { event: policy.decided, tool: Asha, absent: true }
+  - expect: { thread: { role: assistant, contains: '"age": 30' } }
+guards:
+  - vam:crates/vam-spec/src/text_tool_calls.rs
+  - vam:crates/vam-runtime/src/agent.rs
+  - vam:crates/vam-orchestrator/src/thread_recorder.rs
+mock:
+  - when: { step: json, lastRole: tool }
+    reply: { text: That was taken for a tool call. }
+  - when: { step: json, stepStart: true }
+    reply: { text: '{"name": "Asha", "age": 30}' }
+status: active

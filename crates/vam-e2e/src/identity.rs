@@ -705,7 +705,7 @@ impl Engine {
     }
 
     /// `fields` with placeholders expanded in the keys as well as in the string values.
-    fn expand_fields(
+    pub(super) fn expand_fields(
         &self,
         f: &std::collections::BTreeMap<String, serde_yaml::Value>,
     ) -> Result<std::collections::BTreeMap<String, serde_yaml::Value>, Fail> {
@@ -993,6 +993,9 @@ impl Engine {
         if x.path.starts_with("/v1/node/sharing") && write {
             self.node_sharing_touched = true;
         }
+        if x.path.starts_with("/v1/node/voice") && write {
+            self.node_voice_touched = true;
+        }
         let idem = match (&x.idempotency_key, write) {
             (Some(IdempotencyKey::Omit(_)), true) => None,
             (Some(IdempotencyKey::Fixed(k)), true) => {
@@ -1019,6 +1022,15 @@ impl Engine {
             .api
             .call_keyed(method, &path, body.as_ref(), Some(&bearer), idem.as_deref())
             .map_err(conn)?;
+        if path.starts_with("/v1/node/allowed-models")
+            && write
+            && r.ok()
+            && body
+                .as_ref()
+                .is_some_and(|b| b.get("runCostLimitMicro").is_some())
+        {
+            self.node_limit_touched = true;
+        }
         if path.starts_with("/v1/node/allowed-models")
             && r.ok()
             && r.body.contains("\"documentReaderModel\":\"")

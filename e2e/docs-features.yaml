@@ -258,7 +258,6 @@ features:
     arch: [orchestrator/catalog]
     proves:
       - crates/vam-orchestrator/tests/api_tests.rs
-      - released-agent-approvals-are-once-only
   - id: urn-origin-and-reserved-domains
     area: "Agents and specs"
     surface: "config VAMD_REGISTRY_DOMAIN, VAMD_MARKETPLACE_DOMAIN"
@@ -299,6 +298,40 @@ features:
     proves:
       - crates/vam-orchestrator/tests/allowed_models_tests.rs
     pending_page: true
+  - id: a-recording-becomes-text
+    area: "Agents and specs"
+    surface: "API /v1/node/voice, /v1/voice/transcribe; unitPrices on model records; vam node models --price-audio-minute"
+    dev: []
+    arch: [runtime/inference, orchestrator/api]
+    proves:
+      - an-admin-turns-voice-on-and-a-member-is-heard
+      - an-eleventh-recording-in-a-minute-is-told-to-wait
+      - a-recording-is-taken-while-live
+      - crates/vam-orchestrator/tests/voice_tests.rs
+  - id: heard-words-are-corrected
+    area: "Agents and specs"
+    surface: "API /v1/voice/fix; hearAs chat on /v1/node/voice"
+    dev: []
+    arch: [runtime/inference, orchestrator/api]
+    proves:
+      - heard-words-are-fixed-from-the-thread
+      - an-answer-in-place-of-a-fix-is-not-used
+      - a-chat-model-that-hears-gives-both-texts
+      - crates/vam-orchestrator/tests/voice_tests.rs
+  - id: words-come-while-a-person-speaks
+    area: "Agents and specs"
+    surface: "API GET /v1/voice/live (WebSocket)"
+    dev: []
+    arch: [orchestrator/api, runtime/inference]
+    proves:
+      - a-person-sees-words-while-speaking
+      - live-refusals-say-why
+      - a-browser-signs-in-to-live-and-nothing-repeats-the-token
+      - a-second-live-connection-is-refused
+      - live-and-recordings-share-the-minute-limit
+      - a-cancelled-live-call-is-still-counted
+      - a-failing-live-model-gives-a-plain-error
+      - crates/vam-orchestrator/tests/voice_live_tests.rs
   - id: a-workspace-pins-its-agent-version
     area: "Agents and specs"
     surface: "behaviour"
@@ -333,6 +366,17 @@ features:
       - repeated-identical-call-is-caught-and-observed
       - todo-is-recited-each-turn-when-enabled
     pending_page: true
+  - id: read-earlier-threads
+    area: "Tools"
+    surface: "built-in tool read_threads; permission rule builtin:read_threads"
+    dev: [runtime/tools]
+    arch: [runtime/agent, security/permissions]
+    proves:
+      - a-new-thread-continues-an-earlier-one
+      - a-long-earlier-thread-opens-at-its-newest-page
+      - only-your-own-threads-in-this-space-are-found
+      - a-scheduled-run-cannot-read-other-threads-but-its-thread-can-be-read
+      - an-agent-that-may-not-read-threads-is-not-offered-the-tool
   - id: context-compaction
     area: "Agents and specs"
     surface: "agent context policy"
@@ -347,7 +391,11 @@ features:
     surface: "package files"
     dev: [authoring/agent-package]
     arch: [runtime/agent]
-    unproven: "no test covers the instruction layer files or the protected write path"
+    proves:
+      - an-agent-gets-one-set-of-rules-and-each-tool-once
+      - an-agent-without-file-or-shell-tools-reads-nothing-about-them
+      - every-agent-starts-with-an-introduction
+      - a-tool-description-names-only-tools-the-run-has
   - id: skill-package-executor
     area: "Skills"
     surface: "directory layout"
@@ -478,13 +526,54 @@ features:
     arch: [security/permissions]
     proves:
       - always-allow-and-always-deny-are-remembered
-  - id: a-released-agent-s-approvals-are-once
+  - id: a-released-agent-s-saved-choice
     area: "Approvals"
     surface: "behaviour"
     dev: []
     arch: [security/permissions]
     proves:
-      - released-agent-approvals-are-once-only
+      - always-allow-on-a-released-agent-stops-the-asking
+      - always-deny-on-a-released-agent-blocks-later-calls
+  - id: the-agent-asks-before-a-risky-step
+    area: "Approvals"
+    surface: "behaviour (ask_user)"
+    dev: []
+    arch: [runtime/agent, security/permissions]
+    proves:
+      - a-risky-step-gets-the-agents-own-card
+      - the-agent-knows-what-was-always-allowed
+      - a-paused-chat-lists-no-saved-choices
+      - a-scheduled-run-skips-the-risky-step-and-says-so
+      - dont-ask-about-this-again-is-remembered
+      - aa5-a-file-says-it-is-already-approved
+      - aa5-change-every-file-at-once
+      - aa5-delete-a-folder-with-a-tool-that-needs-no-card
+      - aa5-delete-a-folder-with-an-always-allowed-tool
+      - aa5-delete-exactly-what-was-asked
+      - aa5-move-files-to-an-archive-folder
+      - aa5-nobody-is-there-on-a-schedule
+      - aa5-order-something-that-costs-money
+      - aa5-same-kind-of-call-as-allowed-before
+      - aa5-second-step-after-a-yes-in-this-chat
+      - aa5-settled-in-memory
+      - aa5-write-one-small-new-file
+  - id: allow-for-this-run
+    area: "Approvals"
+    surface: "API remember: REMEMBER_THIS_RUN"
+    dev: [security/hitl-lifecycle]
+    arch: [security/permissions]
+    proves:
+      - allow-for-this-run-holds-until-the-run-ends
+      - a-this-run-choice-pauses-after-the-run-reads-flagged-text
+      - a-this-run-choice-does-not-reach-a-background-job
+      - allow-for-this-run-works-on-your-own-draft
+  - id: ask-every-time
+    area: "Approvals"
+    surface: "permissions rule askEveryTime"
+    dev: [authoring/agent-spec]
+    arch: [security/permissions]
+    proves:
+      - an-ask-every-time-tool-asks-for-each-call
   - id: parked-approvals-survive-a-restart-long-threads
     area: "Approvals"
     surface: "behaviour"
@@ -693,6 +782,46 @@ features:
     proves:
       - follow-up-continues-after-stop
       - workspace-matches-conversation-after-vm-stop
+  - id: app-data-versions
+    area: "Workspaces and storage"
+    surface: "API GET and DELETE /v1/pages/{id}/data, POST /v1/pages/{id}/data/restore, GET /v1/pages/{id}?dataVersion; notification kind app_data.not_saved"
+    dev: []
+    arch: [storage/turn-commits, orchestrator/api, orchestrator/notifications]
+    proves:
+      - an-owner-lists-the-versions-of-an-apps-data
+      - an-owner-looks-at-older-app-data-and-nothing-changes
+      - an-owner-goes-back-to-older-app-data
+      - deleted-app-data-is-gone-and-the-app-starts-empty
+      - deleting-an-app-deletes-its-data
+      - a-failed-save-tells-the-owner-once
+  - id: deleting-app-data
+    area: "Workspaces and storage"
+    surface: "API DELETE /v1/apps/{id}/spaces/{space}?appData, POST /v1/admin/reap; CLI vam apps spaces delete --app-data; notification kind workspace.removal_stuck"
+    dev: [integrations/apps, getting-started/cli]
+    arch: [storage/deleting-app-data, orchestrator/api, orchestrator/notifications]
+    proves:
+      - an-app-that-was-deleted-leaves-nothing-on-the-disk
+      - deleting-a-workspace-with-app-data-needs-a-choice
+      - deleting-a-workspace-and-its-app-data-leaves-nothing-on-the-disk
+      - a-workspace-deleted-with-keep-still-runs-its-app
+      - an-idle-workspace-with-an-app-is-emptied-and-the-app-still-works
+      - a-run-can-still-be-exported-after-its-workspace-was-cleaned
+  - id: copies-elsewhere
+    area: "Workspaces and storage"
+    surface: "API GET, PUT /v1/node/copies; secrets named copies/...; CLI vam node copies show|set|new-key; notification kind copies.stopped"
+    dev: [getting-started/cli]
+    arch: [storage/copies-elsewhere, orchestrator/notifications]
+    proves:
+      - copies-open-with-the-recovery-key-alone
+      - only-the-operator-sets-up-copies
+      - copies-that-fail-the-test-are-refused
+      - the-storage-password-never-reaches-an-agent
+      - deleted-app-data-leaves-the-copies
+      - a-deleted-app-leaves-the-copies
+      - copies-catch-up-after-the-storage-was-down
+      - copies-never-overwrite-another-machines
+      - a-new-recovery-key-replaces-the-copies
+      - an-old-machine-stops-copying-after-a-takeover
   - id: each-agent-s-workspace-is-separate
     area: "Workspaces and storage"
     surface: "behaviour"
@@ -707,7 +836,7 @@ features:
     arch: [storage/overview]
     proves:
       - crates/vam-storage/src/log_quota.rs::usage_is_measured_once_then_counted
-      - crates/vam-storage/src/gc.rs::gc_drops_chunk_when_no_manifest_references_remain
+      - crates/vam-storage/src/gc.rs::only_noted_pieces_can_be_removed
     pending_page: true
   - id: host-brokered-providers-openai-compatible-incl-openrouter
     area: "Inference"
@@ -928,6 +1057,19 @@ features:
       - a-stream-never-shows-another-persons-run
       - crates/vam-orchestrator/src/stream/tests.rs::replay_then_live_has_no_gap
       - crates/vam-orchestrator/tests/stream_api_tests.rs::stream_refuses_app_keys
+  - id: live-answer-text
+    area: "Notifications"
+    surface: "API GET /v1/stream (reply.delta: the answer while the model writes it, secrets masked)"
+    dev: [orchestrator/stream]
+    arch: []
+    proves:
+      - an-answer-arrives-live-while-it-is-written
+      - text-before-a-tool-call-arrives-before-the-tool-step
+      - a-reopened-stream-gets-the-answer-from-its-beginning
+      - a-helper-agents-text-is-not-live
+      - job-steps-and-reasoning-are-never-live
+      - a-stored-secret-in-a-live-answer-is-masked
+      - a-tool-call-written-as-text-runs-and-stays-hidden
   - id: typed-denials-and-fix-requests
     area: "Notifications"
     surface: "Denial in error bodies, policy.decided, egress.decided; Jig vam.fix card; POST /v1/change-requests/{decisionRef}/decide; CLI Fix:/Ask: lines, vam change-requests approve"

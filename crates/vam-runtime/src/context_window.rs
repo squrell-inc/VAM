@@ -186,7 +186,11 @@ pub fn loaded_skills_in(messages: &[ChatMessage]) -> Vec<String> {
             let ok = messages[index + 1..]
                 .iter()
                 .find(|m| m.role == "tool" && m.tool_call_id == call.id)
-                .is_some_and(|m| !m.content.starts_with("tool_error"));
+                .is_some_and(|m| {
+                    !["tool_error", "Error:"]
+                        .iter()
+                        .any(|error| m.content.starts_with(error))
+                });
             let id = serde_json::from_str::<serde_json::Value>(&call.arguments)
                 .ok()
                 .and_then(|v| v.get("skill").and_then(|s| s.as_str().map(str::to_string)));
@@ -409,6 +413,31 @@ mod tests {
             sha256: "abc".into(),
         });
         m
+    }
+
+    #[test]
+    fn a_failed_load_skill_is_not_loaded() {
+        let load = |id: &str, skill: &str| {
+            let mut c = call(id, "load_skill");
+            c.arguments = format!(r#"{{"skill":"{skill}"}}"#);
+            c
+        };
+        let result = |id: &str, text: &str| {
+            let mut m = chat("tool", text);
+            m.tool_call_id = id.into();
+            m
+        };
+        let messages = [
+            assistant(vec![
+                load("c1", "gone"),
+                load("c2", "broken"),
+                load("c3", "kept"),
+            ]),
+            result("c1", "Error: Tool 'load_skill' isn't available here."),
+            result("c2", "tool_error: VAM could not run 'load_skill'."),
+            result("c3", "# Kept skill"),
+        ];
+        assert_eq!(loaded_skills_in(&messages), ["kept"]);
     }
 
     #[test]

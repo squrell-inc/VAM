@@ -257,12 +257,16 @@ pub fn hint(step_id: &str) -> ContextHint {
     }
 }
 
-/// The tools a job request offers: the main request's, without `memory` (LV-R26) and without
-/// `task_complete` (a step never finishes the whole task).
+/// The tools a job request offers: the main request's, without `memory` (LV-R26),
+/// `read_threads` (a step keeps the tools it had) and `task_complete` (a step never finishes the
+/// whole task).
 pub fn tools(request_tools: &[vam_spec::v1::ToolSpec]) -> Vec<vam_spec::v1::ToolSpec> {
     request_tools
         .iter()
-        .filter(|t| t.name != MEMORY_TOOL && t.name != TASK_COMPLETE_TOOL)
+        .filter(|t| {
+            ![MEMORY_TOOL, TASK_COMPLETE_TOOL].contains(&t.name.as_str())
+                && !crate::read_threads::is_builtin(t)
+        })
         .cloned()
         .collect()
 }
@@ -343,6 +347,17 @@ mod tests {
         ]);
         let names: Vec<_> = kept.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(names, vec!["read_file", "todo_write"]);
+    }
+
+    #[test]
+    fn a_job_step_is_not_given_read_threads() {
+        let spec = |name: &str| vam_spec::v1::ToolSpec {
+            name: name.into(),
+            ..Default::default()
+        };
+        let kept = tools(&[spec("read_file"), crate::read_threads::tool_spec()]);
+        let names: Vec<_> = kept.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, vec!["read_file"]);
     }
 
     #[test]

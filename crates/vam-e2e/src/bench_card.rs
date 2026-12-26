@@ -269,6 +269,19 @@ fn pct(v: &Value) -> String {
         .unwrap_or_else(|| "n/a".into())
 }
 
+/// How a `token-pass` job's spend reads: worked out at list price, paid by the pass (BB-R71).
+const TOKEN_PASS_SPEND: &str = "list price, covered by Token Pass";
+
+/// A job's spend in USD, labelled when the Token Pass covered it.
+fn spend_cell(j: &JobLog) -> String {
+    let s = spend(j).map(usd).unwrap_or_else(|| "n/a".into());
+    if j.meta["key"] == json!("token-pass") {
+        format!("{s} ({TOKEN_PASS_SPEND})")
+    } else {
+        s
+    }
+}
+
 fn usd(f: f64) -> String {
     format!("{f:.4}")
 }
@@ -290,11 +303,9 @@ fn cell(v: &Value) -> String {
     num(v).replace('|', "\\|")
 }
 
-fn spend(j: &JobLog) -> f64 {
-    j.cases
-        .iter()
-        .map(|c| c["usd"].as_f64().unwrap_or(0.0))
-        .sum()
+/// `None` when a case's cost is unknown (MS-R5).
+fn spend(j: &JobLog) -> Option<f64> {
+    j.cases.iter().map(|c| c["usd"].as_f64()).sum()
 }
 
 fn partial_reason(j: &JobLog) -> Option<String> {
@@ -354,9 +365,9 @@ fn render_md(name: &str, logs: &[JobLog], mock: bool) -> String {
     let _ = writeln!(s, "## Runs\n");
     let _ = writeln!(
         s,
-        "| Model | Profile | Cases asked | Cases run | Cap USD | Spend USD | Stopped | Job |"
+        "| Model | Profile | Key | Cases asked | Cases run | Cap USD | Spend USD | Stopped | Job |"
     );
-    let _ = writeln!(s, "|---|---|---|---|---|---|---|---|");
+    let _ = writeln!(s, "|---|---|---|---|---|---|---|---|---|");
     for j in logs {
         let stopped = match partial_reason(j) {
             Some(r) => format!("partial: {r}"),
@@ -364,13 +375,14 @@ fn render_md(name: &str, logs: &[JobLog], mock: bool) -> String {
         };
         let _ = writeln!(
             s,
-            "| {} | {} | {} | {} | {} | {} | {} | {} |",
+            "| {} | {} | {} | {} | {} | {} | {} | {} | {} |",
             model_of(j),
             cell(&j.meta["profile"]),
+            j.meta["key"].as_str().unwrap_or("-"),
             cell(&j.meta["cases"]),
             j.cases.len(),
             cell(&j.meta["maxUsd"]),
-            usd(spend(j)),
+            spend_cell(j),
             stopped,
             match j.meta["jobUrl"].as_str() {
                 Some(u) if !u.is_empty() => format!("[run {}]({u})", num(&j.meta["runId"])),
@@ -381,6 +393,22 @@ fn render_md(name: &str, logs: &[JobLog], mock: bool) -> String {
 
     let _ = writeln!(s, "\n## Headline\n");
     let _ = writeln!(s, "Pass rate is over agent cases; bench and infra faults are counted apart, never against the model.\n");
+    let _ = writeln!(
+        s,
+        "Single-turn cases are scored on the first step, as BFCL does.\n"
+    );
+    let old: Vec<String> = logs
+        .iter()
+        .filter(|j| !j.cases.iter().any(|c| c.get("firstStepCalls").is_some()))
+        .map(model_of)
+        .collect();
+    if !old.is_empty() {
+        let _ = writeln!(
+            s,
+            "No first-step score in the log of {}: its pass rate counts all calls.\n",
+            old.join(", ")
+        );
+    }
     let _ = writeln!(
         s,
         "| Model | Pass rate | Passes / agent cases | Bench faults | Infra faults | USD total | USD per case | Tokens in / cached / out per case |"
@@ -397,7 +425,7 @@ fn render_md(name: &str, logs: &[JobLog], mock: bool) -> String {
             num(&t["agentCases"]),
             num(&t["benchFaults"]),
             num(&t["infraFaults"]),
-            usd(spend(j)),
+            spend_cell(j),
             t["usdPerCase"]
                 .as_f64()
                 .map(usd)
@@ -430,35 +458,28 @@ fn render_md(name: &str, logs: &[JobLog], mock: bool) -> String {
         );
         let _ = writeln!(s, "|---|---|---|---|---|");
         for j in logs {
-            let mine: Vec<&Value> = j
+            let mine: Vec<Value> = j
                 .cases
                 .iter()
                 .filter(|c| c["case"].as_str().is_some_and(|id| shared.contains(id)))
+                .cloned()
                 .collect();
-            let agent: Vec<&&Value> = mine
-                .iter()
-                .filter(|c| c["failureClass"] == json!("agent"))
-                .collect();
-            let passes = agent.iter().filter(|c| c["pass"] == json!(true)).count();
-            let class = |k: &str| {
-                mine.iter()
-                    .filter(|c| c["failureClass"] == json!(k))
-                    .count()
-            };
-            let rate = if agent.is_empty() {
-                Value::Null
-            } else {
-                json!(passes as f64 / agent.len() as f64)
-            };
+            // The same row rule as the headline, over the shared cases (one model per log).
+            let r = crate::bench_slice::rows(&mine)
+                .first()
+                .cloned()
+                .unwrap_or_else(
+                    || json!({ "passes": 0, "agentCases": 0, "benchFaults": 0, "infraFaults": 0 }),
+                );
             let _ = writeln!(
                 s,
                 "| {} | {} | {}/{} | {} | {} |",
                 model_of(j),
-                pct(&rate),
-                passes,
-                agent.len(),
-                class("bench"),
-                class("infra")
+                pct(&r["passRate"]),
+                num(&r["passes"]),
+                num(&r["agentCases"]),
+                num(&r["benchFaults"]),
+                num(&r["infraFaults"]),
             );
         }
     }
@@ -596,7 +617,7 @@ mod tests {
 
     fn case(id: &str, cat: &str, model: &str, class: &str, pass: bool, err: Option<&str>) -> Value {
         json!({"slice":"bfcl","case":id,"category":cat,"model":model,"pass":pass,
-            "failureClass":class,"bfclError":err,"firstCallRight":pass,"wrongTool":!pass,
+            "firstStepCalls":1,"questionsAsked":0,"failureClass":class,"bfclError":err,"firstCallRight":pass,"wrongTool":!pass,
             "noCall":false,"extraCalls":0,"irrelevantCall":false,"detours":[],"replyHead":"",
             "timedOut":false,"ended":"done","tokensIn":100,"tokensCached":0,"tokensOut":10,
             "usd":0.001,"runIds":["r1"]})
@@ -605,7 +626,7 @@ mod tests {
     fn meta(model: &str, sha: &str, mock: bool) -> Value {
         json!({"sha":sha,"ref":"main","runId":"1","runAttempt":"1",
             "jobUrl":"https://github.com/squrell-inc/VAM/actions/runs/1/job/2","model":model,
-            "profile":"base","maxUsd":1.0,"cases":"all","mock":mock,
+            "profile":"base","key":"credits","maxUsd":1.0,"cases":"all","mock":mock,
             "sliceVersion":"bfcl-2026.3.23-s1","bfclVersion":"2026.3.23",
             "startedAt":"2026-12-19T00:00:00Z","endedAt":"2026-12-19T01:00:00Z"})
     }
@@ -1003,6 +1024,59 @@ mod tests {
             md.contains("| anthropic/claude-haiku-5.5 | 50.0% | 1/2 | 0 | 1 | 0.0030 | 0.0010 | 100 / 0 / 10 |"),
             "{md}"
         );
+    }
+
+    #[test]
+    fn first_step_is_said() {
+        let md = make_card("2026-12-19-x", &two_logs(), false).unwrap().md;
+        assert!(md.contains("Single-turn cases are scored on the first step, as BFCL does"));
+        assert!(!md.contains("No first-step score") && !md.contains("all calls"));
+    }
+
+    #[test]
+    fn token_pass_spend_label() {
+        let mut l = two_logs();
+        l[1].meta["key"] = json!("token-pass");
+        let md = make_card("2026-12-19-x", &l, false).unwrap().md;
+        let label = "0.0020 (list price, covered by Token Pass)";
+        // In the run table and in the headline, for the pass job only.
+        assert_eq!(md.matches(label).count(), 2, "{md}");
+        assert_eq!(md.matches("covered by Token Pass").count(), 2);
+        assert!(md.contains("| anthropic/claude-opus-5.5 | base | token-pass |"));
+        assert!(md.contains("| anthropic/claude-haiku-5.5 | base | credits |"));
+    }
+
+    #[test]
+    fn a_case_of_unknown_cost_makes_the_spend_unknown() {
+        let mut l = two_logs();
+        l[1].cases[1]["usd"] = Value::Null;
+        l[1].results["rows"] = json!(crate::bench_slice::rows(&l[1].cases));
+        let md = make_card("2026-12-19-x", &l, false).unwrap().md;
+        let headline = "| anthropic/claude-opus-5.5 | 100.0% | 2/2 | 0 | 0 | n/a | n/a |";
+        assert!(md.contains(headline), "{md}");
+    }
+
+    #[test]
+    fn old_log_shows_dash() {
+        let mut m = meta("anthropic/claude-haiku-5.5", "abc", false);
+        m.as_object_mut().unwrap().remove("key");
+        let mut c = lite_cases();
+        for l in &mut c {
+            for k in ["firstStepCalls", "questionsAsked"] {
+                l.as_object_mut().unwrap().remove(k);
+            }
+        }
+        let j = parse_log("old", &log_text(&m, &c, None, false, true)).unwrap();
+        let md = make_card("2026-12-19-x", &[j], false).unwrap().md;
+        assert!(
+            md.contains("| anthropic/claude-haiku-5.5 | base | - |"),
+            "{md}"
+        );
+        assert!(
+            md.contains("| anthropic/claude-haiku-5.5 | 50.0% | 1/2 |"),
+            "{md}"
+        );
+        assert!(md.contains("No first-step score in the log of anthropic/claude-haiku-5.5"));
     }
 
     #[test]

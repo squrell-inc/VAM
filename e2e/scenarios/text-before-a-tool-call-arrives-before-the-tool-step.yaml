@@ -1,0 +1,35 @@
+id: text-before-a-tool-call-arrives-before-the-tool-step
+title: The text written before a tool call arrives in full before the tool step
+tags: [chat]
+needs: process
+status: active
+description: >
+  The model writes a sentence and then calls write_file. The whole sentence is on the stream before
+  the tool.invoked event, the answer after the tool has a larger reply number, and neither the call's
+  name nor its arguments are live text.
+given:
+  - { piece: org-member, as: member }
+  - agent-with-builtins
+when:
+  - stream-open: { name: live, as: member }
+  - chat: { text: "e2e-step:keep Keep a quokka note", as: member }
+  - expect: { run: succeeded }
+then:
+  - stream-expect: { name: live, event: tool.invoked, fields: { data.runId: "{{run:0}}" } }
+  - stream-text: { name: live, run: "{{run:0}}", reply: 0, equals: "Let me check the file for the quokka.", minPieces: 2, spread: 1s, before: { event: tool.invoked, fields: { data.runId: "{{run:0}}" } } }
+  - stream-text: { name: live, run: "{{run:0}}", reply: 1, equals: "The quokka note is kept.", before: { event: run.completed, fields: { data.runId: "{{run:0}}" } } }
+  - stream-text: { name: live, absent: [write_file, quokka-note.txt, argument-marker-quokka] }
+  - stream-close: { name: live }
+guards:
+  - vam:crates/vam-orchestrator/src/stream.rs
+  - vam:crates/vam-orchestrator/src/thread_recorder.rs
+  - vam:crates/vam-inference/src/broker.rs
+mock:
+  - when: { step: keep, toolName: write_file }
+    reply: { pieces: ["The quokka note ", "is kept."], delayMs: 2000 }
+  - when: { step: keep }
+    reply:
+      # Many short pieces, so the last words come right before the call.
+      pieces: ["Le", "t ", "me", " c", "he", "ck", " t", "he", " f", "il", "e ", "fo", "r ", "th", "e ", "qu", "ok", "ka", "."]
+      delayMs: 1900
+      toolCall: { name: write_file, args: { path: quokka-note.txt, content: argument-marker-quokka } }

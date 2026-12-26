@@ -23,6 +23,7 @@ use vam_spec::v1::Person;
 use crate::delegation::{neutralise, request_digest};
 use crate::requests::{End, Ended, RequestRow};
 use crate::session::ToolCatalogEntry;
+use crate::tool_failure::ToolFailure;
 use crate::workflow::SqliteWorkflowStore;
 
 /// The two host tools' names.
@@ -78,7 +79,8 @@ pub fn is_reply_tool(name: &str) -> bool {
     Tool::from_name(name).is_some()
 }
 
-/// Whether a tools rule names exactly `target` with `decision`.
+/// Whether a tools rule names exactly `target` with `decision`. Asking for `ask` also finds
+/// `askEveryTime`.
 fn has_rule(
     permissions: Option<&vam_spec::v1::AgentPermissions>,
     target: &str,
@@ -87,11 +89,17 @@ fn has_rule(
     let Ok(want) = vam_spec::permissions::Target::parse(target) else {
         return false;
     };
+    use vam_spec::v1::PermissionDecision;
+    let matches = |found: i32| {
+        found == decision as i32
+            || (decision == PermissionDecision::Ask
+                && found == PermissionDecision::AskEveryTime as i32)
+    };
     permissions
         .and_then(|p| p.tools.as_ref())
         .is_some_and(|tools| {
             tools.rules.iter().any(|rule| {
-                rule.decision == decision as i32
+                matches(rule.decision)
                     && vam_spec::permissions::Target::parse(&rule.target).is_ok_and(|t| t == want)
             })
         })
@@ -136,11 +144,13 @@ pub fn allow_rule_target(
 }
 
 /// Host-side lookup for a session: the agent the run is pinned to, never the tool args.
-pub fn session_opted_in(store: &SqliteWorkflowStore, session_id: &str, tool: Tool) -> bool {
-    crate::policy_legacy::load_session_agent(store, session_id, None)
-        .ok()
-        .and_then(|s| s.agent)
-        .is_some_and(|a| offers(tool, a.permissions.as_ref()))
+pub fn session_opted_in(
+    store: &SqliteWorkflowStore,
+    session_id: &str,
+    tool: Tool,
+) -> Result<bool, ToolFailure> {
+    Ok(crate::tool_failure::session_agent(store, session_id)?
+        .is_some_and(|a| offers(tool, a.permissions.as_ref())))
 }
 
 /// The version a run in a request thread starts on, when it is not the Space's pin (AC-R303):
@@ -231,11 +241,11 @@ fn refuse(code: &str, advice: impl std::fmt::Display) -> String {
 }
 
 /// A run, or its place, that could not be read: the call fails closed.
-fn unchecked(what: &str) -> String {
-    refuse(
+fn unchecked(what: &str) -> ToolFailure {
+    ToolFailure::Fault(refuse(
         "request_unchecked",
         format!("{what} could not be checked, so nothing was answered"),
-    )
+    ))
 }
 
 fn not_a_request_thread() -> String {
@@ -287,17 +297,17 @@ impl Checked {
 }
 
 /// A string argument: `None` when absent or null, an error when it is another type.
-fn string_arg(args: &Struct, key: &str) -> Result<Option<String>, String> {
+fn string_arg(args: &Struct, key: &str) -> Result<Option<String>, ToolFailure> {
     match args.fields.get(key).and_then(|v| v.kind.as_ref()) {
         None | Some(Kind::NullValue(_)) => Ok(None),
         Some(Kind::StringValue(text)) => Ok(Some(text.clone())),
-        Some(_) => Err(refuse("request_invalid", format!("{key} must be a string"))),
+        Some(_) => Err(refuse("request_invalid", format!("{key} must be a string")).into()),
     }
 }
 
 /// What the person would approve, from the arguments: a reply's `text`, a decline's `reason`
 /// (blank is none). `Err` is the typed refusal for a missing, wrong-typed or over-long value.
-fn body_of(tool: Tool, args: &Struct) -> Result<Option<String>, String> {
+fn body_of(tool: Tool, args: &Struct) -> Result<Option<String>, ToolFailure> {
     match tool {
         Tool::Reply => {
             let text = string_arg(args, "text")?.unwrap_or_default();
@@ -305,7 +315,8 @@ fn body_of(tool: Tool, args: &Struct) -> Result<Option<String>, String> {
                 return Err(refuse(
                     "request_invalid",
                     format!("text must be 1 to {MAX_TEXT_BYTES} bytes"),
-                ));
+                )
+                .into());
             }
             Ok(Some(text))
         }
@@ -318,7 +329,8 @@ fn body_of(tool: Tool, args: &Struct) -> Result<Option<String>, String> {
                 return Err(refuse(
                     "request_invalid",
                     format!("reason must be at most {MAX_REASON_CHARS} characters"),
-                ));
+                )
+                .into());
             }
             Ok(reason)
         }
@@ -357,7 +369,7 @@ pub fn check(
     run_id: &str,
     tool: Tool,
     args: &Struct,
-) -> Result<Checked, String> {
+) -> Result<Checked, ToolFailure> {
     if run_id.trim().is_empty() {
         return Err(unchecked("the run"));
     }
@@ -371,18 +383,19 @@ pub fn check(
     let (spec_json, _, _) = store
         .get_run_spec_context(run_id)
         .map_err(|_| unchecked("the run's thread"))?;
-    let run_spec = spec_json
-        .and_then(|json| {
-            vam_spec::encoding::json_to_proto::<vam_spec::v1::RunSpec>("vam.v1.RunSpec", &json).ok()
-        })
-        .ok_or_else(not_a_request_thread)?;
+    let run_spec = spec_json.ok_or_else(not_a_request_thread)?;
+    let run_spec: vam_spec::v1::RunSpec =
+        vam_spec::encoding::json_to_proto("vam.v1.RunSpec", &run_spec)
+            .map_err(|_| unchecked("the run's thread"))?;
     let (space_id, thread_id) = (run_spec.space_id.trim(), run_spec.thread_id.trim());
     if space_id.is_empty() || thread_id.is_empty() {
-        return Err(not_a_request_thread());
+        return Err(not_a_request_thread().into());
     }
     let thread = match store.get_thread(&owner, space_id, thread_id) {
         Ok(thread) => thread,
-        Err(crate::error::OrchestratorError::NotFound(_)) => return Err(not_a_request_thread()),
+        Err(crate::error::OrchestratorError::NotFound(_)) => {
+            return Err(not_a_request_thread().into())
+        }
         Err(_) => return Err(unchecked("the run's thread")),
     };
     let Some(request_id) = thread
@@ -390,7 +403,7 @@ pub fn check(
         .clone()
         .filter(|id| !id.trim().is_empty())
     else {
-        return Err(not_a_request_thread());
+        return Err(not_a_request_thread().into());
     };
     let (request, asker) = {
         let c = store
@@ -399,7 +412,7 @@ pub fn check(
             .map_err(|_| unchecked("the store"))?;
         let request = match crate::requests::get_request_on(&c, &request_id) {
             Ok(Some(request)) => request,
-            Ok(None) => return Err(not_a_request_thread()),
+            Ok(None) => return Err(not_a_request_thread().into()),
             Err(_) => return Err(unchecked("the request")),
         };
         let asker = crate::users::person_on(&c, &request.from_user_id);
@@ -411,7 +424,7 @@ pub fn check(
         || request.to_space_id != space_id
         || request.to_thread_id != thread_id
     {
-        return Err(not_a_request_thread());
+        return Err(not_a_request_thread().into());
     }
 
     // 2. App run: a shared App's run, or a run whose stored caller is an App key.
@@ -423,7 +436,7 @@ pub fn check(
     };
     match store.run_shared_app_id(run_id) {
         Ok(None) => {}
-        Ok(Some(_)) => return Err(from_app()),
+        Ok(Some(_)) => return Err(from_app().into()),
         Err(_) => return Err(unchecked("the run")),
     }
     let stored_caller = store
@@ -433,19 +446,21 @@ pub fn check(
         .ok_or_else(|| unchecked("the person who started the run"))?;
     // The caller as it is now: a revoked key or a deactivated user answers nothing.
     let live_caller = stored_caller.to_caller(store).map_err(|e| {
-        refuse(
-            "request_unchecked",
-            format!(
-                "the person who started this run could not be checked ({e}), so nothing was \
+        ToolFailure::from(e).map(|e| {
+            refuse(
+                "request_unchecked",
+                format!(
+                    "the person who started this run could not be checked ({e}), so nothing was \
                  answered"
-            ),
-        )
+                ),
+            )
+        })
     })?;
     if crate::owner::resolved_owner(&live_caller.owner_user_id) != owner {
         return Err(unchecked("the person who started the run"));
     }
     if live_caller.app_id.is_some() {
-        return Err(from_app());
+        return Err(from_app().into());
     }
 
     // 3. Run source: only a run she started herself. A child, a report, a schedule or any other
@@ -456,7 +471,8 @@ pub fn check(
             return Err(refuse(
                 "request_not_from_person",
                 "only a task the person started in person may answer a colleague's request",
-            ))
+            )
+            .into())
         }
         Err(_) => return Err(unchecked("the run")),
     }
@@ -479,7 +495,7 @@ pub fn check(
                 replay: true,
             });
         }
-        return Err(closed());
+        return Err(closed().into());
     }
 
     // 5. The text or reason.
@@ -535,7 +551,7 @@ pub fn run(
     run_id: &str,
     tool: Tool,
     args: &Struct,
-) -> Result<String, String> {
+) -> Result<String, ToolFailure> {
     let checked = check(store, run_id, tool, args)?;
     if checked.replay {
         return Ok(answer(&checked.request.request_id, &checked.request.state));
@@ -548,7 +564,7 @@ pub fn run(
         Some(&checked.request.to_thread_id),
     ) {
         Ok(Ended::Now(row)) => Ok(answer(&row.request_id, &row.state)),
-        Ok(Ended::Already(_)) => Err(closed()),
+        Ok(Ended::Already(_)) => Err(closed().into()),
         Err(_) => Err(unchecked("the store")),
     }
 }
@@ -804,7 +820,7 @@ mod tests {
         let before = snapshot(store);
         let err = check(store, run, tool, a).unwrap_err();
         assert_eq!(snapshot(store), before, "a refusal wrote rows: {err}");
-        err
+        err.to_string()
     }
 
     const PA: &str = "urn:vam:agent:pa-test";

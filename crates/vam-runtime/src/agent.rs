@@ -2,6 +2,7 @@ use prost_types::Struct;
 use std::io::Write;
 use std::time::Duration;
 
+use crate::call_failure::{self, Answer, End};
 use crate::hitl_checkpoint::{self, HitlContinuation};
 use crate::inference::InferenceClient;
 use crate::skills::{self, format_skills_catalog, SkillsRuntime};
@@ -19,13 +20,14 @@ pub async fn run_react_agent_loop(
     run_react_agent_loop_with_trace(lease, prompt, inputs, None).await
 }
 
-/// The lease of the run's prompt task while its loop runs in this guest. An app call that joins
-/// the run's session reads it (see [`active_run_lease`]) to send its data checkpoint under the
-/// run's own lease (DF-R30).
+/// The lease of the run's prompt task, from the start of its loop until the task is over. A task
+/// that waits (an approval, an answer) is not over: its machine still belongs to the run. An app
+/// call that joins the run's session reads it (see [`active_run_lease`]) to send its data
+/// checkpoint under the run's own lease (DF-R30, DS-R220).
 static ACTIVE_RUN_LEASE: std::sync::Mutex<Option<ExecutionLease>> = std::sync::Mutex::new(None);
 
-/// The lease of the prompt task running now, `None` when no run's loop is active (an app
-/// session: nothing but app calls runs).
+/// The lease of the prompt task that runs or waits in this machine, `None` when there is none (an
+/// app session: nothing but app calls runs).
 pub fn active_run_lease() -> Option<ExecutionLease> {
     ACTIVE_RUN_LEASE
         .lock()
@@ -33,19 +35,31 @@ pub fn active_run_lease() -> Option<ExecutionLease> {
         .clone()
 }
 
-/// Holds [`ACTIVE_RUN_LEASE`] for the length of the loop, however it ends.
-struct ActiveLeaseGuard;
+/// Holds [`ACTIVE_RUN_LEASE`] for the length of the loop. However the loop ends, the lease goes
+/// with it, unless the task only waits ([`ActiveLeaseGuard::keep_if_waiting`]).
+struct ActiveLeaseGuard {
+    waiting: bool,
+}
 
 impl ActiveLeaseGuard {
     fn set(lease: &ExecutionLease) -> Self {
         *ACTIVE_RUN_LEASE.lock().unwrap_or_else(|p| p.into_inner()) = Some(lease.clone());
-        Self
+        Self { waiting: false }
+    }
+
+    /// Leaves the lease in place for a suspended task. The next task of this machine replaces it.
+    fn keep_if_waiting(mut self, outcome: &Result<TaskOutcome, String>) {
+        self.waiting = outcome
+            .as_ref()
+            .is_ok_and(|o| o.state == TaskOutcomeState::Suspended as i32);
     }
 }
 
 impl Drop for ActiveLeaseGuard {
     fn drop(&mut self) {
-        *ACTIVE_RUN_LEASE.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        if !self.waiting {
+            *ACTIVE_RUN_LEASE.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        }
     }
 }
 
@@ -55,12 +69,13 @@ pub async fn run_react_agent_loop_with_trace(
     inputs: Option<&Struct>,
     trace_context: Option<&vam_spec::v1::TraceContext>,
 ) -> Result<TaskOutcome, String> {
-    let _active = ActiveLeaseGuard::set(lease);
+    let active = ActiveLeaseGuard::set(lease);
     let mut inbox = crate::inbox::InboxCursor::default();
     let outcome = run_react_loop(lease, prompt, inputs, trace_context, &mut inbox).await;
     // Every way out of the loop passes here: a steer applied to the conversation is
     // acknowledged, so the host never holds it as pending after the task has ended.
     inbox.finish(lease).await;
+    active.keep_if_waiting(&outcome);
     outcome
 }
 
@@ -153,6 +168,7 @@ async fn run_react_loop(
             Vec::new()
         }
     };
+    let allowed_names = crate::try_app::allowed_for(allowed_names);
     // HH-R63: read_file tells a run with no view_page why an image shows only its size.
     crate::primitives::set_view_page_offered(
         allowed_names
@@ -236,6 +252,14 @@ async fn run_react_loop(
     let mut last_answer_candidate = String::new();
     let mut force_finalize = false;
     let mut skill_tool_called = false;
+    // Set after a skipped question: the steps the last finish try lacked, 0 before one.
+    let mut skip_try = match inputs
+        .and_then(|s| s.fields.get(vam_spec::outbox::QUESTION_SKIPPED_INPUT))
+        .and_then(|v| v.kind.as_ref())
+    {
+        Some(prost_types::value::Kind::NumberValue(missing)) => Some(*missing as usize),
+        _ => None,
+    };
 
     if let Some((tool_name, tool_args, reason)) = hitl_denied {
         let run_id = lease.run_id.as_ref().map(|r| r.urn.as_str()).unwrap_or("");
@@ -402,9 +426,11 @@ async fn run_react_loop(
         // A question's answer is the human decision itself: it is the tool result,
         // and nothing is re-authorized or executed.
         let observed = if vam_spec::outbox::parks_for_answer(&tool_name) {
-            Ok(hitl_answer(inputs).unwrap_or_else(|| {
-                format!("tool_error: {tool_name}: the answer was lost; ask again")
-            }))
+            Ok(hitl_answer(inputs)
+                .unwrap_or_else(|| {
+                    format!("tool_error: {tool_name}: the answer was lost; ask again")
+                })
+                .into())
         } else {
             execute_hitl_approved_tool_observation(
                 lease,
@@ -429,6 +455,7 @@ async fn run_react_loop(
                 // The note says the approved tool ran; when its result is an error it did not do
                 // its work, and the model must not be told otherwise.
                 let resume_nudge = resume_nudge_after(&tool_name, &observation, resume_nudge);
+                let observation = observation.text;
                 if playbook_started(&tool_name, &observation) && offer_start {
                     playbook_procedure = procedure_without_status(&observation);
                     offer_start = false;
@@ -630,6 +657,11 @@ async fn run_react_loop(
             });
         }
 
+        // The names of the tools this round's request carried, held-back ones included: vamd reads a
+        // JSON reply against the same list (TU-R332).
+        let mut sent_tools: Vec<String> = Vec::new();
+        // An earlier try of a restored round's calls may have left before the task was cut off.
+        let carried_over = resumed_round.is_some();
         let (text_response, tool_calls) = if let Some(decided) = resumed_round.take() {
             // The model had decided this round before the guest died (E10 Phase 4): act on it.
             // No steer, no compaction and no request come before its calls.
@@ -770,6 +802,7 @@ async fn run_react_loop(
             if let Some(j) = job.as_ref() {
                 inf_req.context_hint = Some(crate::job_mode::hint(&j.step.id));
             }
+            sent_tools = inf_req.tools.iter().map(|t| t.name.clone()).collect();
             // A resample carries its own hint, which would lose the job step id: no resample in a
             // job step.
             let resample_req =
@@ -809,8 +842,8 @@ async fn run_react_loop(
                 };
                 let chunk = chunk_res?;
                 if let Some(err) = chunk.error {
-                    // The run reached its token ceiling: the run stops, also inside a job step
-                    // (HH-R76).
+                    // The run reached its token ceiling or money limit: the run stops, also
+                    // inside a job step (HH-R76).
                     if ends_the_run(&err) {
                         return Ok(inference_failed_outcome(lease, err));
                     }
@@ -927,12 +960,13 @@ async fn run_react_loop(
             }
 
             if tool_calls.is_empty() && !force_finalize {
-                tool_calls = extract_tool_calls_from_text(&text_response);
+                tool_calls = extract_tool_calls_from_text(&text_response, &sent_tools);
                 if !tool_calls.is_empty() {
                     text_response.clear();
                 }
             } else if force_finalize {
-                let text_has_calls = !extract_tool_calls_from_text(&text_response).is_empty();
+                let text_has_calls =
+                    !extract_tool_calls_from_text(&text_response, &sent_tools).is_empty();
                 if !tool_calls.is_empty() && (text_response.trim().is_empty() || text_has_calls) {
                     // Keep the model's message as it wrote it, close its calls, and
                     // ask again: the log then sees an extension, not an edit.
@@ -1000,7 +1034,7 @@ async fn run_react_loop(
                     }
                     (text_response, tool_calls) = (again.text, again.tool_calls);
                     if tool_calls.is_empty() {
-                        tool_calls = extract_tool_calls_from_text(&text_response);
+                        tool_calls = extract_tool_calls_from_text(&text_response, &sent_tools);
                         if !tool_calls.is_empty() {
                             text_response.clear();
                         }
@@ -1180,10 +1214,11 @@ async fn run_react_loop(
                         &playbook_procedure,
                         &ws_root,
                         iteration + 1 < max_iterations && !force_finalize,
+                        &mut skip_try,
                     )
                     .await
                     {
-                        FinishChoice::Commit(mut outcome) => {
+                        FinishChoice::Commit(mut outcome, may_send_back) => {
                             // The judge checks a deliverable or a plan before it is final (JA-R23).
                             let reasons = judge_finish(
                                 &client,
@@ -1195,7 +1230,7 @@ async fn run_react_loop(
                                 &judged_answer,
                                 &ws_root,
                                 todo_offered,
-                                iteration + 1 < max_iterations && !force_finalize,
+                                may_send_back && iteration + 1 < max_iterations && !force_finalize,
                                 &mut total_tokens,
                             )
                             .await;
@@ -1252,6 +1287,36 @@ async fn run_react_loop(
                     }
                 }
 
+                // So are `read_threads` ones; vamd answers it and checks them again.
+                if crate::read_threads::is_call(tool_name, skills_runtime.loaded_tools()) {
+                    if let Err(refusal) = crate::read_threads::check_args(&args_struct) {
+                        messages.push(ChatMessage {
+                            role: "tool".to_string(),
+                            content: refusal,
+                            tool_calls: vec![],
+                            tool_call_id: tc.id.clone(),
+                            images: Vec::new(),
+                            tool_references: Vec::new(),
+                        });
+                        continue;
+                    }
+                }
+
+                // A press too big for one message to the host never leaves the machine (UA-R37).
+                if tool_name == crate::skills::USE_APP_TOOL_NAME
+                    && !crate::pep::host_tool_call_fits(lease, tool_name, &args_struct, &tc.id)
+                {
+                    messages.push(ChatMessage {
+                        role: "tool".to_string(),
+                        content: crate::skills::USE_APP_TOO_LARGE.to_string(),
+                        tool_calls: vec![],
+                        tool_call_id: tc.id.clone(),
+                        images: Vec::new(),
+                        tool_references: Vec::new(),
+                    });
+                    continue;
+                }
+
                 let script_digest_opt = resolve_script_digest(
                     tool_name,
                     &args_struct,
@@ -1278,29 +1343,23 @@ async fn run_react_loop(
                             == vam_spec::v1::tool_intent_response::Disposition::Denied as i32
                         {
                             observation_disposition = "denied";
-                            let diag = resp
-                                .error
-                                .as_ref()
-                                .map(|e| e.message.clone())
-                                .unwrap_or_else(|| {
-                                    "Tool execution denied by host policy".to_string()
-                                });
+                            let answer = call_failure::check_stopped(
+                                tool_name,
+                                carried_over,
+                                resp.error.as_ref(),
+                            );
                             append_tool_observation(
                                 &ws_root,
                                 tool_name,
                                 observation_disposition,
-                                &diag,
+                                &answer.text,
                             );
                             if let Some(detector) = loop_detector.as_mut() {
-                                detector.observe(
-                                    tool_name,
-                                    &args_canonical,
-                                    &format!("Error: denied by security policy: {diag}"),
-                                );
+                                detector.observe(tool_name, &args_canonical, &answer.text);
                             }
                             messages.push(ChatMessage {
                                 role: "tool".to_string(),
-                                content: denied_observation(tool_name, &diag, resp.error.as_ref()),
+                                content: answer.text,
                                 tool_calls: vec![],
                                 tool_call_id: tc.id.clone(),
                                 images: Vec::new(),
@@ -1418,16 +1477,16 @@ async fn run_react_loop(
                             == vam_spec::v1::tool_intent_response::Disposition::Replayed as i32
                         {
                             observation_disposition = "replayed";
-                            replayed_output = Some(match resp.replayed {
+                            let recorded = match resp.replayed {
                                 Some(recorded) => render_host_response(
+                                    tool_name,
                                     recorded,
                                     &ws_root,
-                                    harness.calls.result_cap as usize,
+                                    host_result_cap(tool_name, harness.calls.result_cap as usize),
                                 ),
-                                None => "tool_error: the host replayed this call without its \
-                                         recorded answer"
-                                    .to_string(),
-                            });
+                                None => call_failure::replay_without_answer(),
+                            };
+                            replayed_output = Some(recorded.text);
                             None
                         } else {
                             observation_disposition = "authorized";
@@ -1452,16 +1511,13 @@ async fn run_react_loop(
                         }
                         #[cfg(not(test))]
                         {
-                            tracing::error!(
-                                "PEP authorization request failed; denying tool by default: {}",
-                                e
-                            );
+                            let answer = call_failure::check_lost(tool_name, carried_over, &e);
+                            if let Some(detector) = loop_detector.as_mut() {
+                                detector.observe(tool_name, &args_canonical, &answer.text);
+                            }
                             messages.push(ChatMessage {
                                 role: "tool".to_string(),
-                                content: format!(
-                                    "Error: Tool '{}' was denied because the host security authority could not be reached: {}",
-                                    tool_name, e
-                                ),
+                                content: answer.text,
                                 tool_calls: vec![],
                                 tool_call_id: tc.id.clone(),
                                 images: Vec::new(),
@@ -1587,6 +1643,26 @@ async fn run_react_loop(
                         &answer,
                     );
                     answer
+                } else if crate::read_threads::is_call(tool_name, skills_runtime.loaded_tools()) {
+                    // Ahead of the general host tool path, which would cut a full page.
+                    let started = std::time::Instant::now();
+                    let answer = forward_read_threads(
+                        lease,
+                        &args_struct,
+                        capability_token.as_ref(),
+                        &tc.id,
+                    )
+                    .await;
+                    let lease_urn = lease.lease_id.as_ref().map(|id| id.urn.as_str());
+                    crate::exec::record_local_tool_exec(
+                        tool_name,
+                        lease_urn,
+                        answer.starts_with("threads_"),
+                        started.elapsed(),
+                        trace_context,
+                        &crate::read_threads::record_line(&answer),
+                    );
+                    answer
                 } else if tool_name == crate::view_page::TOOL_NAME {
                     // At most 5 parts live in the context (RA-R29); the child helpers run off
                     // the async workers and are charged to the round.
@@ -1624,6 +1700,35 @@ async fn run_react_loop(
                         &answer,
                     );
                     answer
+                } else if tool_name == crate::try_app::TOOL_NAME {
+                    // It ends by itself before the round's time does (UA-R52).
+                    let started = std::time::Instant::now();
+                    let remaining = budget.remaining();
+                    let lease_urn = lease.lease_id.as_ref().map(|id| id.urn.as_str());
+                    let agent_name = crate::instruction::agent_name(inputs);
+                    let test = crate::try_app::run(&args_struct, &agent_name, lease_urn, remaining);
+                    let tested = match budget.guest_step(test).await {
+                        Ok(tested) => tested,
+                        Err(_) => {
+                            return Ok(step_timeout_outcome(
+                                lease,
+                                step_timeout_secs,
+                                round,
+                                &total_tokens,
+                            ));
+                        }
+                    };
+                    let refused = tested.is_err();
+                    let answer = tested.unwrap_or_else(|e| format!("tool_error: {e}"));
+                    crate::exec::record_local_tool_exec(
+                        tool_name,
+                        lease_urn,
+                        refused,
+                        started.elapsed(),
+                        trace_context,
+                        &answer,
+                    );
+                    answer
                 } else if crate::triage::is_tool(tool_name) {
                     // The pick passed the guest check and the PEP allowed it; it is answered here,
                     // in the same loop, and only now counted: a pick the host refused does not use
@@ -1642,6 +1747,7 @@ async fn run_react_loop(
                         capability_token.as_ref(),
                     )
                     .await
+                    .text
                 } else if is_host_exec_tool(tool_name, &skills_runtime, &playbook_procedure) {
                     match capability_token.as_ref() {
                         Some(token) => {
@@ -1651,15 +1757,14 @@ async fn run_react_loop(
                                 &args_struct,
                                 token,
                                 &ws_root,
-                                harness.calls.result_cap as usize,
+                                host_result_cap(tool_name, harness.calls.result_cap as usize),
                                 &tc.id,
                             )
                             .await
+                            .text
                         }
-                        None => format!(
-                            "tool_error: host tool '{}' requires an authorized capability token",
-                            tool_name
-                        ),
+                        // A yes with no token: the call can't run.
+                        None => call_failure::no_yes(tool_name, carried_over).text,
                     }
                 } else if is_mcp_tool(tool_name, &skills_runtime) {
                     format!(
@@ -1753,7 +1858,7 @@ async fn run_react_loop(
                 if tool_name == skills::PAGE_PUBLISH_TOOL_NAME {
                     review.note_page(args_json);
                 }
-                if !tool_output.trim().is_empty() {
+                if !tool_output.trim().is_empty() && !crate::read_threads::is_answer(&tool_output) {
                     last_answer_candidate = tool_output;
                 }
                 if skills_runtime
@@ -1774,7 +1879,7 @@ async fn run_react_loop(
                     }
                 }
             }
-            crate::compaction::cap_round_results(&mut messages[results_from..], context_window);
+            crate::compaction::cap_round_results(&mut messages, results_from, context_window);
             let mut loop_warned = false;
             if let Some(detector) = loop_detector.as_mut() {
                 match detector.end_round() {
@@ -1929,7 +2034,7 @@ async fn run_react_loop(
         } else {
             if force_finalize
                 && (text_response.trim().is_empty()
-                    || !extract_tool_calls_from_text(&text_response).is_empty())
+                    || !extract_tool_calls_from_text(&text_response, &sent_tools).is_empty())
             {
                 if !text_response.trim().is_empty() {
                     // Text that only looks like a call: keep it as written.
@@ -2021,10 +2126,11 @@ async fn run_react_loop(
                 &playbook_procedure,
                 &ws_root,
                 iteration + 1 < max_iterations && !force_finalize,
+                &mut skip_try,
             )
             .await
             {
-                FinishChoice::Commit(mut outcome) => {
+                FinishChoice::Commit(mut outcome, may_send_back) => {
                     // The judge checks a deliverable or a plan before it is final (JA-R23).
                     let reasons = judge_finish(
                         &client,
@@ -2036,7 +2142,7 @@ async fn run_react_loop(
                         &answer_text,
                         &ws_root,
                         todo_offered,
-                        iteration + 1 < max_iterations && !force_finalize,
+                        may_send_back && iteration + 1 < max_iterations && !force_finalize,
                         &mut total_tokens,
                     )
                     .await;
@@ -2135,10 +2241,11 @@ async fn run_react_loop(
         &playbook_procedure,
         &ws_root,
         false,
+        &mut skip_try,
     )
     .await
     {
-        FinishChoice::Commit(outcome) => Ok(record_claim(outcome, termination, false)),
+        FinishChoice::Commit(outcome, _) => Ok(record_claim(outcome, termination, false)),
         FinishChoice::Continue(_) => Ok(record_claim(
             succeed_with_answer(lease, finalize_answer(&last_answer_candidate), total_tokens),
             termination,
@@ -2360,16 +2467,8 @@ fn checked_tool_args(
         // The host rebuilds the authorized arguments from the post, so the fields
         // must be exactly the ones it knows; the type check follows the schema.
         if validate {
-            if let Some(spec) = crate::outbox::tool_specs()
-                .into_iter()
-                .find(|spec| spec.name == tool_name)
-            {
-                vam_spec::call_check::check_args(
-                    tool_name,
-                    &value,
-                    &spec.input_schema_json,
-                    false,
-                )?;
+            if let Some(schema) = crate::outbox::call_schema(tool_name) {
+                vam_spec::call_check::check_args(tool_name, &value, &schema, false)?;
             }
         }
         crate::outbox::validate_args(tool_name, &value)?;
@@ -2470,6 +2569,11 @@ impl RoundBudget {
         }
     }
 
+    /// What is left of the round's time.
+    fn remaining(&self) -> Duration {
+        self.limit.saturating_sub(self.spent)
+    }
+
     /// Await one guest-side step with the round's remaining time. The elapsed
     /// time is charged even when the step runs out of time.
     async fn guest_step<F: std::future::Future>(
@@ -2477,7 +2581,7 @@ impl RoundBudget {
         step: F,
     ) -> Result<F::Output, tokio::time::error::Elapsed> {
         let started = std::time::Instant::now();
-        let remaining = self.limit.saturating_sub(self.spent);
+        let remaining = self.remaining();
         let outcome = tokio::time::timeout(remaining, step).await;
         self.spent += started.elapsed();
         outcome
@@ -2552,12 +2656,15 @@ struct FinishReport {
     /// guest commits instead of asking the model again.
     parkable: bool,
     observation: String,
+    /// How many required steps the host says are still missing.
+    missing: usize,
 }
 
 // Boxing would change the variant constructors; the enum is short-lived.
 #[allow(clippy::large_enum_variant)]
 enum FinishChoice {
-    Commit(TaskOutcome),
+    /// The outcome, and whether a later check may still send the task back to work.
+    Commit(TaskOutcome, bool),
     Continue(String),
 }
 
@@ -2569,7 +2676,9 @@ static TEST_FINISH_PROBE: std::sync::Mutex<Option<FinishProbe>> = std::sync::Mut
 
 /// Before committing success on a playbook run, ask the host. An incomplete
 /// check becomes an observation and the loop continues while iterations remain.
-/// Non-playbook runs commit immediately. The iteration cap is not raised.
+/// Non-playbook runs commit immediately. The iteration cap is not raised. After a skipped
+/// question (`skip_try`: the steps the last try lacked, 0 before one) the task is sent back
+/// only while it gets nearer.
 async fn decide_playbook_finish(
     lease: &ExecutionLease,
     answer: String,
@@ -2577,14 +2686,18 @@ async fn decide_playbook_finish(
     playbook_procedure: &str,
     workspace_root: &std::path::Path,
     another_iteration: bool,
+    skip_try: &mut Option<usize>,
 ) -> FinishChoice {
     if playbook_procedure.trim().is_empty() {
-        return FinishChoice::Commit(succeed_with_answer(lease, answer, *total_tokens));
+        return FinishChoice::Commit(succeed_with_answer(lease, answer, *total_tokens), true);
     }
     let output_json = vam_spec::playbook_run_output_json(&answer);
     match ask_playbook_finish(lease, &output_json, workspace_root).await {
         Ok(report) if report.complete || report.parkable => {
-            FinishChoice::Commit(succeed_with_answer(lease, answer, *total_tokens))
+            FinishChoice::Commit(succeed_with_answer(lease, answer, *total_tokens), true)
+        }
+        Ok(report) if skip_try.is_some_and(|before| before > 0 && report.missing >= before) => {
+            FinishChoice::Commit(succeed_with_answer(lease, answer, *total_tokens), false)
         }
         Ok(report) if another_iteration => {
             let observation = if report.observation.trim().is_empty() {
@@ -2592,12 +2705,15 @@ async fn decide_playbook_finish(
             } else {
                 report.observation
             };
+            if skip_try.is_some() && report.missing > 0 {
+                *skip_try = Some(report.missing);
+            }
             FinishChoice::Continue(observation)
         }
-        Ok(_) => FinishChoice::Commit(succeed_with_answer(lease, answer, *total_tokens)),
+        Ok(_) => FinishChoice::Commit(succeed_with_answer(lease, answer, *total_tokens), true),
         Err(err) => {
             tracing::warn!("playbook finish probe failed; committing for the host check: {err}");
-            FinishChoice::Commit(succeed_with_answer(lease, answer, *total_tokens))
+            FinishChoice::Commit(succeed_with_answer(lease, answer, *total_tokens), true)
         }
     }
 }
@@ -2652,7 +2768,8 @@ async fn ask_playbook_finish(
         MAX_TEXT_RESULT_NO_ARTIFACT,
         "",
     )
-    .await;
+    .await
+    .text;
     parse_finish_report(&text)
 }
 
@@ -2672,10 +2789,15 @@ fn parse_finish_report(text: &str) -> Result<FinishReport, String> {
         .get("parkable")
         .and_then(|flag| flag.as_bool())
         .unwrap_or(false);
+    let missing = value
+        .get("missing_steps")
+        .and_then(|item| item.as_array())
+        .map_or(0, Vec::len);
     Ok(FinishReport {
         complete,
         parkable,
         observation,
+        missing,
     })
 }
 
@@ -2856,6 +2978,9 @@ async fn run_compaction(
 fn ends_the_run(err: &vam_spec::v1::ErrorStatus) -> bool {
     err.message
         .starts_with(vam_spec::spend_limit::RUN_TOKEN_CEILING)
+        || err
+            .message
+            .starts_with(vam_spec::spend_limit::RUN_MONEY_LIMIT)
 }
 
 fn inference_failed_outcome(
@@ -2871,10 +2996,13 @@ fn inference_failed_outcome(
         .message
         .starts_with(crate::compaction::CONTEXT_TOO_LARGE)
         || err.message.starts_with(crate::compaction::CONTEXT_TOO_LONG);
-    // The run reached its token ceiling (HH-R76): the person reads why it stopped.
+    // The run reached its token ceiling (HH-R76) or money limit: the person reads why it stopped.
     let ceiling = vam_spec::spend_limit::run_ceiling_of(&err.message);
+    let money_stop = vam_spec::spend_limit::money_stop_text(&err.message).map(str::to_string);
     err.message = if let Some(ceiling) = ceiling {
         vam_spec::spend_limit::stop_text(ceiling)
+    } else if let Some(stop) = money_stop {
+        stop
     } else if too_large {
         err.message
     } else if unrecorded {
@@ -3048,8 +3176,8 @@ fn succeed_with_answer(
     }
 }
 
-fn extract_tool_calls_from_text(text: &str) -> Vec<ToolCall> {
-    vam_spec::text_tool_calls::extract_tool_calls_from_text(text)
+fn extract_tool_calls_from_text(text: &str, sent_tools: &[String]) -> Vec<ToolCall> {
+    vam_spec::text_tool_calls::extract_tool_calls_from_text(text, sent_tools)
         .into_iter()
         .map(|c| ToolCall {
             id: c.id,
@@ -3215,12 +3343,14 @@ fn apply_hitl_checkpoint_restore(
     total_tokens.total_tokens = checkpoint.total_tokens;
     *nudge_count = checkpoint.nudge_count;
     // A question's answer is input, never the task's final answer.
-    *last_answer_candidate =
-        if observation.trim().is_empty() || vam_spec::outbox::parks_for_answer(tool_name) {
-            checkpoint.last_answer_candidate.clone()
-        } else {
-            observation
-        };
+    *last_answer_candidate = if observation.trim().is_empty()
+        || vam_spec::outbox::parks_for_answer(tool_name)
+        || crate::read_threads::is_answer(&observation)
+    {
+        checkpoint.last_answer_candidate.clone()
+    } else {
+        observation
+    };
     *skill_tool_called = checkpoint.skill_tool_called;
     if skills_runtime
         .loaded_tools()
@@ -3287,7 +3417,10 @@ fn apply_hitl_resume_fallback(
             tool_references: Vec::new(),
         });
     }
-    if !observation.trim().is_empty() && !vam_spec::outbox::parks_for_answer(tool_name) {
+    if !observation.trim().is_empty()
+        && !vam_spec::outbox::parks_for_answer(tool_name)
+        && !crate::read_threads::is_answer(&observation)
+    {
         *last_answer_candidate = observation;
     }
     *force_finalize = true;
@@ -3368,19 +3501,35 @@ fn hitl_resume_note(inputs: Option<&Struct>) -> Option<String> {
     }
 }
 
-/// The resume note once the approved tool has run. An error result means the action did not
-/// happen, so the note says that instead of "already executed". It keeps the opening words so a
-/// rule keyed on "Human approval was granted" still matches.
-fn resume_nudge_after(tool_name: &str, observation: &str, nudge: String) -> String {
-    if vam_spec::outbox::parks_for_answer(tool_name)
-        || !crate::loop_detect::is_error_result(observation)
-    {
+/// The resume note once the approved tool has run. After an error it says what is known of the
+/// action instead of "already executed" (TU-R314). It keeps the opening words so a rule keyed on
+/// "Human approval was granted" still matches.
+///
+/// What is known comes from the host's code. The text of a tool or service only shows that it is
+/// an error; what it says about the action is left to the model to read (TU-R316).
+fn resume_nudge_after(tool_name: &str, observation: &Answer, nudge: String) -> String {
+    if vam_spec::outbox::parks_for_answer(tool_name) {
         return nudge;
     }
+    let known = match observation.end {
+        End::Unknown => {
+            "VAM does not know whether the action happened: it may have gone through. Check \
+             before you try again, and tell the user what you found."
+        }
+        End::NotDone => {
+            "its result above is an error, so the action did not happen. Tell the user it was not \
+             done and why."
+        }
+        End::Said if crate::loop_detect::is_error_result(&observation.text) => {
+            "its result above is an error. If it says that the call may have gone through or that \
+             the outcome is unknown, check before you try again. Otherwise tell the user it was \
+             not done and why."
+        }
+        End::Said => return nudge,
+    };
     format!(
-        "Human approval was granted, but the approved tool '{tool_name}' did not complete: its \
-         result above is an error, so the action did not happen. Tell the user it was not done \
-         and why. Do not say it succeeded."
+        "Human approval was granted, but the approved tool '{tool_name}' did not complete: \
+         {known} Do not say it succeeded."
     )
 }
 
@@ -3421,28 +3570,6 @@ fn prost_value_to_json(value: &prost_types::Value) -> Option<serde_json::Value> 
             }
             Some(serde_json::Value::Object(obj))
         }
-    }
-}
-
-/// The tool message for a call the host denied.
-fn denied_observation(
-    tool_name: &str,
-    diag: &str,
-    error: Option<&vam_spec::v1::ErrorStatus>,
-) -> String {
-    let text = if diag.starts_with(JOURNAL_UNAVAILABLE_MARKER) {
-        format!("Error: Tool '{}' was not sent: {}", tool_name, diag)
-    } else {
-        format!(
-            "Error: Tool '{}' was denied by security policy: {}",
-            tool_name, diag
-        )
-    };
-    // One host-typed line, from the denial's enums and host identifier only (never from the
-    // diagnostic, a tool's output or the model's words). None when the host gave no fix.
-    match error.and_then(|e| crate::denial_line::fix_line(&e.details)) {
-        Some(line) => format!("{text}\n{line}"),
-        None => text,
     }
 }
 
@@ -3545,10 +3672,11 @@ async fn execute_hitl_approved_tool_observation(
     tool_search: &crate::tool_search::ToolSearch,
     offered: &[vam_spec::v1::ToolSpec],
     route_state: &mut crate::triage::RouteState,
-) -> Result<String, TaskOutcome> {
+) -> Result<Answer, TaskOutcome> {
     let ws_root = crate::primitives::workspace_root();
+    let result_cap = host_result_cap(tool_name, result_cap);
     if let Err(e) = ensure_skill_for_tool(skills_runtime, tool_name) {
-        return Ok(format!("tool_error: {}", e));
+        return Ok(format!("tool_error: {}", e).into());
     }
 
     let script_digest_opt =
@@ -3579,23 +3707,14 @@ async fn execute_hitl_approved_tool_observation(
         let disposition = auth_res.disposition;
         if disposition == Disposition::Replayed as i32 {
             return Ok(match auth_res.replayed {
-                Some(recorded) => render_host_response(recorded, &ws_root, result_cap),
-                None => "tool_error: the host replayed this call without its recorded answer"
-                    .to_string(),
+                Some(recorded) => render_host_response(tool_name, recorded, &ws_root, result_cap),
+                None => call_failure::replay_without_answer(),
             });
         }
         if disposition == Disposition::Denied as i32 {
-            let diag = auth_res
-                .error
-                .as_ref()
-                .map(|e| e.message.clone())
-                .unwrap_or_else(|| "Tool execution denied by host policy".to_string());
-            append_tool_observation(&ws_root, tool_name, "denied", &diag);
-            return Ok(denied_observation(
-                tool_name,
-                &diag,
-                auth_res.error.as_ref(),
-            ));
+            let answer = call_failure::check_stopped(tool_name, true, auth_res.error.as_ref());
+            append_tool_observation(&ws_root, tool_name, "denied", &answer.text);
+            return Ok(answer);
         }
         if disposition == Disposition::Suspended as i32 {
             if let Some(checkpoint) = checkpoint {
@@ -3650,7 +3769,8 @@ async fn execute_hitl_approved_tool_observation(
         return Ok(match tool_search.run(offered, &value) {
             Ok(found) => found.text,
             Err(e) => e.message().to_string(),
-        });
+        }
+        .into());
     }
 
     // `choose_route` under an ask rule: answered and counted as in the loop once the host
@@ -3661,7 +3781,7 @@ async fn execute_hitl_approved_tool_observation(
             .ok()
             .and_then(|v| v.get("route").and_then(|r| r.as_str().map(str::to_string)))
             .unwrap_or_default();
-        return Ok(vam_spec::triage::picked_result(&route));
+        return Ok(vam_spec::triage::picked_result(&route).into());
     }
 
     // `memory` under an ask policy: answered as in the loop. The host already checked that the
@@ -3712,7 +3832,19 @@ async fn execute_hitl_approved_tool_observation(
                     crate::memory::run(&empty, &request)
                 }
             }
-        });
+        }
+        .into());
+    }
+
+    // `read_threads` under an ask rule: answered as in the loop.
+    if crate::read_threads::is_call(tool_name, skills_runtime.loaded_tools()) {
+        return Ok(match crate::read_threads::check_args(tool_args) {
+            Err(refusal) => refusal,
+            Ok(()) => {
+                forward_read_threads(lease, tool_args, Some(&capability_token), call_id).await
+            }
+        }
+        .into());
     }
 
     let tool_output = if crate::outbox::is_tool(tool_name) {
@@ -3749,13 +3881,14 @@ async fn execute_hitl_approved_tool_observation(
             Ok(tr) => format_tool_subprocess_output(&tr),
             Err(e) => format!("error: Tool execution invocation failed: {}", e),
         }
+        .into()
     };
 
     append_tool_observation(
         &ws_root,
         tool_name,
         "completed",
-        &tool_output.chars().take(256).collect::<String>(),
+        &tool_output.text.chars().take(256).collect::<String>(),
     );
 
     Ok(tool_output)
@@ -3931,8 +4064,15 @@ fn write_host_artifact(
     Ok(format!("{}/{}", HOST_ARTIFACTS_DIR, safe_name))
 }
 
-/// The host's typed error when its effect journal cannot record a call (nothing was sent).
-const JOURNAL_UNAVAILABLE_MARKER: &str = "effect_journal_unavailable";
+/// The limit on a host tool's answer. An answer of `use_app` has limits of its own, set by the
+/// host, and is never cut again here (UA-R36).
+fn host_result_cap(tool_name: &str, result_cap: usize) -> usize {
+    if tool_name == crate::skills::USE_APP_TOOL_NAME {
+        usize::MAX
+    } else {
+        result_cap
+    }
+}
 
 async fn execute_host_tool_call(
     lease: &ExecutionLease,
@@ -3942,10 +4082,13 @@ async fn execute_host_tool_call(
     workspace_root: &std::path::Path,
     result_cap: usize,
     call_id: &str,
-) -> String {
+) -> Answer {
     match crate::pep::execute_host_tool(lease, tool_name, Some(args), token, call_id).await {
-        Ok(resp) => render_host_response(resp, workspace_root, result_cap),
-        Err(e) => format!("tool_error: host execute failed: {}", e),
+        Ok(resp) => render_host_response(tool_name, resp, workspace_root, result_cap),
+        Err(e) => {
+            tracing::warn!(tool_name, "the run step gave no answer: {e}");
+            call_failure::lost(tool_name)
+        }
     }
 }
 
@@ -3953,32 +4096,34 @@ async fn execute_host_tool_call(
 /// under the workspace. The answer of an executed call and the replayed answer of a call that
 /// already happened read the same.
 fn render_host_response(
+    tool_name: &str,
     resp: vam_spec::v1::ExecuteHostToolResponse,
     workspace_root: &std::path::Path,
     result_cap: usize,
-) -> String {
+) -> Answer {
     if let Some(err) = resp.error {
-        // The journal could not record the call: nothing was sent. Say so plainly.
-        if err.message.starts_with(JOURNAL_UNAVAILABLE_MARKER) {
-            return format!("tool_error: {}", err.message);
-        }
-        return format!("denied by security policy: {}", err.message);
+        return call_failure::run_failed(tool_name, &err);
     }
+    // The call worked, so a file that can't be kept is not a failed call (TU-R313).
+    let unsaved = |e: String| {
+        tracing::warn!(tool_name, "the call's file could not be saved: {e}");
+        call_failure::maybe_sent(tool_name)
+    };
     let output = resp.text_result;
     let mut written = Vec::new();
     if !resp.artifact_bytes.is_empty() && !resp.artifact_relpath.is_empty() {
         match write_host_artifact(workspace_root, &resp.artifact_relpath, &resp.artifact_bytes) {
             Ok(path) => written.push(path),
-            Err(e) => return format!("tool_error: {}", e),
+            Err(e) => return unsaved(e),
         }
     }
     for extra in &resp.extra_artifacts {
         match write_host_artifact(workspace_root, &extra.relpath, &extra.bytes) {
             Ok(path) => written.push(path),
-            Err(e) => return format!("tool_error: {}", e),
+            Err(e) => return unsaved(e),
         }
     }
-    format_host_tool_response(&output, &written, result_cap)
+    format_host_tool_response(&output, &written, result_cap).into()
 }
 
 fn format_host_tool_response(text_result: &str, artifact_paths: &[String], cap: usize) -> String {
@@ -4003,7 +4148,7 @@ fn format_host_tool_response(text_result: &str, artifact_paths: &[String], cap: 
 fn cap_text_result(text: &str, cap: usize) -> String {
     cap_text_result_with(
         text,
-        "no file saved; re-run or write results to notes/",
+        "no file saved. Ask for less, such as a filter or a smaller page.",
         cap,
     )
 }
@@ -4168,6 +4313,26 @@ async fn forward_run_recall(
         Ok(Err(e)) => Err(e.to_string()),
         Err(_) => Err("timed out".to_string()),
     }
+}
+
+/// `read_threads`, forwarded to vamd with the very arguments the PEP authorized.
+async fn forward_read_threads(
+    lease: &ExecutionLease,
+    args: &Struct,
+    capability_token: Option<&vam_spec::v1::SignedEnvelope>,
+    call_id: &str,
+) -> String {
+    let Some(token) = capability_token else {
+        return crate::read_threads::UNAVAILABLE.to_string();
+    };
+    let call = crate::pep::execute_host_tool(
+        lease,
+        crate::read_threads::TOOL_NAME,
+        Some(args),
+        token,
+        call_id,
+    );
+    crate::read_threads::answer(call, crate::read_threads::TIMEOUT).await
 }
 
 /// Where clearing may start on a resumed thread: after everything when its history opens with a
@@ -4358,8 +4523,8 @@ fn build_agent_system_prompt(
     )
 }
 
-/// The system prompt of a run. The inventory lists the offered tools except the held-back ones
-/// (loaded since or not) and adds one line per held-back connection, so the static text is the
+/// The system prompt of a run. The rules follow the offered tools except the held-back ones
+/// (loaded since or not), and each held-back connection gets one line, so the static text is the
 /// same whatever `find_tools` has loaded (TS-R4).
 fn build_run_system_prompt(
     workspace_root: &std::path::Path,
@@ -4444,11 +4609,15 @@ fn rebuild_tools_list(
     offer_start: bool,
     termination: Termination,
 ) -> Vec<vam_spec::v1::ToolSpec> {
-    let candidates = skills::boot_candidate_tools(
+    let mut candidates = skills::boot_candidate_tools(
         skills_runtime.loaded_tools(),
         playbook_procedure,
         offer_start,
     );
+    // Before its skill loads, an advertised `read_threads` of a skill's is not the built-in.
+    if crate::read_threads::a_skill_takes_the_name(skills_runtime.loaded_tools()) {
+        candidates.retain(|t| !crate::read_threads::is_builtin(t));
+    }
     with_task_complete(
         filter_tools_by_advertised(candidates, allowed_names),
         termination,
@@ -4557,7 +4726,8 @@ fn mapi_val(v: serde_json::Value) -> Option<prost_types::Value> {
     }
 }
 
-/// Keeps candidate tools whose names appear in the host-advertised allowlist.
+/// Keeps candidate tools whose names appear in the host-advertised allowlist, and settles the
+/// descriptions of VAM's own tools for that list (TU-R203, TU-R205).
 pub(crate) fn filter_tools_by_advertised(
     candidates: Vec<vam_spec::v1::ToolSpec>,
     allowed: &[String],
@@ -4581,6 +4751,12 @@ pub(crate) fn filter_tools_by_advertised(
             allowed,
         )));
     }
+    // Last, over the whole offered list: a sentence that names another tool needs that tool.
+    crate::tool_words::settle(
+        &mut tools,
+        &skills::current_delegate_agents(),
+        &skills::current_mentioned_people(),
+    );
     tools
 }
 
@@ -4589,6 +4765,67 @@ mod prompt_tests {
     use super::*;
     use crate::instruction;
     use crate::skills::{format_skills_catalog, SkillCatalogEntry, SkillsRuntime};
+
+    /// TU-R202: what a permission rule, an open approval or a saved choice binds. One line per
+    /// tool: name, side effect, provider, the digest the guest presents, SHA-256 of the input
+    /// schema. The values are those of the build before the descriptions changed.
+    #[test]
+    fn only_the_words_changed() {
+        use sha2::Digest;
+        use vam_spec::v1::tool_spec::ExecutionProvider;
+        let runtime = SkillsRuntime::default();
+        let tools = skills::boot_candidate_tools(&[], "", false);
+        let mut got = String::new();
+        for name in [
+            "read_file",
+            "edit_file",
+            "delete_file",
+            "glob",
+            "grep",
+            "run",
+            "load_skill",
+            "post_message",
+            "page_publish",
+            "delegate_run",
+            "background_start",
+            "ask_person",
+            "request_reply",
+            "request_decline",
+        ] {
+            let spec = tools.iter().find(|t| t.name == name).unwrap();
+            let provider = match spec.execution_provider.as_ref().unwrap() {
+                ExecutionProvider::Builtin(b) => format!("builtin:{}", b.version),
+                ExecutionProvider::HostExec(h) => format!("host:{}", h.adapter_id),
+                other => panic!("{name}: {other:?}"),
+            };
+            let digest = resolve_script_digest(name, &Struct::default(), &runtime, "").unwrap();
+            let schema = format!("{:x}", sha2::Sha256::digest(&spec.input_schema_json));
+            got.push_str(&format!(
+                "{name} {} {provider} {} {}\n",
+                spec.side_effect,
+                &digest[..16],
+                &schema[..16]
+            ));
+        }
+        assert_eq!(got, UNCHANGED);
+    }
+
+    const UNCHANGED: &str = "\
+read_file 1 builtin:v1 74edca0aa7d499e1 e32db32bdfee4151
+edit_file 2 builtin:v1 c0faa86832b3ca6b ba4e1a2f6f14cfb8
+delete_file 2 builtin:v1 a754072c5227c352 449c37387d457de3
+glob 1 builtin:v1 30821e80bdd9a19f efec99acd684f63a
+grep 1 builtin:v1 b6e76969d805fb86 efec99acd684f63a
+run 2 builtin:v1 7a5c034314c65841 d15d73e2986a24ba
+load_skill 1 builtin:v1 a819e7ecf6a6a48c 63c69456193ca300
+post_message 1 builtin:v1 b1efcf328169cea1 f3a1e2d34406faeb
+page_publish 2 host:page_publish f8ff89f6faf33cbc ca27503159612cc9
+delegate_run 3 host:delegate_run 681f67d81137dda0 7730738fc1be3672
+background_start 3 host:background_start 14d4f39364c706c6 7cd66cdbc16f69ee
+ask_person 3 host:ask_person ea291b741909ea5d 90a85cec740a06f7
+request_reply 3 host:request_reply e73081a9bf1886d9 839f50efd78fae87
+request_decline 3 host:request_decline c517dc893763235a 88eaf149c1c75e0d
+";
 
     #[test]
     fn a_refused_image_becomes_a_note_once_per_typed_error() {
@@ -4710,7 +4947,8 @@ mod prompt_tests {
             ),
             serde_json::json!({"input": "key = CGA-1"}).to_string()
         );
-        let calls = extract_tool_calls_from_text(r#"{"tool":"jira_get_issue","arguments":{}}"#);
+        let calls =
+            extract_tool_calls_from_text(r#"{"tool":"jira_get_issue","arguments":{}}"#, &[]);
         assert_eq!(calls[0].name, "jira_get_issue");
     }
 
@@ -4787,6 +5025,25 @@ mod prompt_tests {
     }
 
     #[test]
+    fn a_money_limit_refusal_stops_the_run_with_its_own_text_even_in_a_job_step() {
+        // `ends_the_run` is what the job step path asks before it falls back to the main loop.
+        let lease = ExecutionLease::default();
+        let err = vam_spec::v1::ErrorStatus {
+            code: 8,
+            message: vam_spec::spend_limit::money_limit_message("USD", 5_000_000),
+            details: vec![],
+            retryable: false,
+        };
+        assert!(ends_the_run(&err));
+        let outcome = inference_failed_outcome(&lease, err);
+        assert_eq!(outcome.state, TaskOutcomeState::Failed as i32);
+        assert_eq!(
+            outcome.error.expect("an error").message,
+            "Stopped: this run reached its money limit of $5.00."
+        );
+    }
+
+    #[test]
     fn the_empty_reply_nudge_is_neutral_and_names_no_tool() {
         let nudge = empty_response_nudge();
         assert!(nudge.contains("empty"));
@@ -4803,7 +5060,7 @@ mod prompt_tests {
     #[test]
     fn extract_tool_json_from_prose() {
         let text = r#"We need load_skill.{"tool":"load_skill","arguments":{"catalog_id":"jira-integration"}}{"tool":"jira_search_issues","arguments":{"jql":"key = CGA-1298"}}"#;
-        let calls = extract_tool_calls_from_text(text);
+        let calls = extract_tool_calls_from_text(text, &[]);
         assert_eq!(calls.len(), 2);
         assert_eq!(calls[0].name, "load_skill");
         assert!(calls[0].arguments.contains("jira-integration"));
@@ -4813,7 +5070,7 @@ mod prompt_tests {
     #[test]
     fn extract_cmd_array_tool_from_text() {
         let text = r#"{"cmd":["load_skill","jira-integration"]}"#;
-        let calls = extract_tool_calls_from_text(text);
+        let calls = extract_tool_calls_from_text(text, &[]);
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].name, "load_skill");
         assert!(calls[0].arguments.contains("jira-integration"));
@@ -4822,7 +5079,7 @@ mod prompt_tests {
     #[test]
     fn extract_tool_input_string_from_text() {
         let text = r#"{"tool":"load_skill","tool_input":"jira-integration"}{"tool":"jira_search_issues","tool_input":"key = CGA-1298"}"#;
-        let calls = extract_tool_calls_from_text(text);
+        let calls = extract_tool_calls_from_text(text, &[]);
         assert_eq!(calls.len(), 2);
         assert_eq!(calls[0].name, "load_skill");
         assert!(calls[0].arguments.contains("jira-integration"));
@@ -4837,7 +5094,7 @@ mod prompt_tests {
         let catalog = format_skills_catalog(&[]);
         let prompt = instruction::build_system_prompt(&ws, None, &tools, &catalog, "");
         assert!(prompt.contains("write_file"));
-        assert!(prompt.contains("glob"));
+        assert!(prompt.contains("## Choosing a tool"));
         assert!(prompt.contains("load_skill"));
         assert!(prompt.contains("tool_error:"));
     }
@@ -5065,23 +5322,175 @@ mod prompt_tests {
         assert_ne!(names(&live), names(&resumed));
     }
 
+    /// The offered text of each of the 12 tools that `tools` holds.
+    fn words_of(tools: &[vam_spec::v1::ToolSpec]) -> Vec<(&str, &str)> {
+        tools
+            .iter()
+            .filter(|t| !crate::tool_words::full(&t.name, &[], &[]).is_empty())
+            .map(|t| (t.name.as_str(), t.description.as_str()))
+            .collect()
+    }
+
+    #[test]
+    fn descriptions_stay_the_same_in_a_run() {
+        // TU-R205: a skill load, a find and a playbook start leave every text as it was, also
+        // the text of a tool whose pointer names a tool the run lacks (`edit_file`, `glob`).
+        let dir = tempfile::tempdir().unwrap();
+        let mount = skill_mount_with(dir.path());
+        let mut allowed = hb2_allowed();
+        allowed.retain(|n| n != "write_file" && n != "grep");
+        for name in [
+            "edit_file",
+            "glob",
+            "run",
+            "find_tools",
+            "ask_person",
+            "step_complete",
+        ] {
+            if !allowed.iter().any(|n| n == name) {
+                allowed.push(name.to_string());
+            }
+        }
+        let mut runtime = SkillsRuntime::default();
+        let mut started = rebuild_tools_list(&runtime, &allowed, "", true, Termination::Unset);
+        started.extend((0..10).map(|n| vam_spec::v1::ToolSpec {
+            name: format!("box__tool_{n}"),
+            description: format!("Tool {n}, not write_file."),
+            execution_provider: Some(vam_spec::v1::tool_spec::ExecutionProvider::HostExec(
+                vam_spec::v1::HostExecSpec {
+                    adapter_id: "mcp:box".into(),
+                    config: Default::default(),
+                },
+            )),
+            ..Default::default()
+        }));
+        let (offered, search) =
+            crate::tool_search::ToolSearch::plan(started, |_| Some("box".to_string()));
+        assert!(search.is_active());
+        let at_start: Vec<(String, String)> = words_of(&offered)
+            .iter()
+            .map(|(n, d)| (n.to_string(), d.to_string()))
+            .collect();
+        assert!(at_start.len() >= 5);
+        let text = |name: &str| &at_start.iter().find(|(n, _)| n == name).unwrap().1;
+        assert!(!text("edit_file").contains("write_file"));
+        assert!(!text("run").contains("write_file"));
+        assert!(!text("glob").contains("grep"));
+        let same = |tools: &[vam_spec::v1::ToolSpec]| {
+            let now = words_of(tools);
+            assert_eq!(now.len(), at_start.len());
+            for ((name, text), (was, before)) in now.iter().zip(&at_start) {
+                assert_eq!((*name, *text), (was.as_str(), before.as_str()));
+            }
+        };
+
+        runtime.load_with_mount("extra-tools", &mount).unwrap();
+        let mut tools = tools_after_skill_load(
+            &offered,
+            &runtime,
+            &allowed,
+            "",
+            true,
+            Termination::Unset,
+            &search,
+        );
+        assert!(names(&tools).contains(&"zz_tool"));
+        same(&tools);
+        let found = load_found_tools(&search, &mut tools, r#"{"query":"select:box__tool_3"}"#);
+        assert_eq!(found, ["box__tool_3"]);
+        same(&tools);
+        let bound = search.keep_loaded(
+            rebuild_tools_list(&runtime, &allowed, "1. Do it.", false, Termination::Unset),
+            &tools,
+        );
+        assert!(names(&bound).contains(&"step_complete"));
+        same(&bound);
+    }
+
+    #[test]
+    fn a_resume_works_the_descriptions_out_again() {
+        // TU-R205: each start, resume or follow-up asks the host for the tools of that moment.
+        let runtime = SkillsRuntime::default();
+        let edit_file = |allowed: &[&str]| {
+            let allowed: Vec<String> = allowed.iter().map(|n| n.to_string()).collect();
+            let tools = rebuild_tools_list(&runtime, &allowed, "", false, Termination::Unset);
+            let edit = tools.into_iter().find(|t| t.name == "edit_file");
+            edit.unwrap().description
+        };
+        let pointer = " For a new file or a full rewrite, use write_file.";
+        let before = edit_file(&["edit_file", "write_file"]);
+        assert!(before.ends_with(pointer));
+        let after = edit_file(&["edit_file"]);
+        assert_eq!(format!("{after}{pointer}"), before);
+        assert_eq!(edit_file(&["edit_file", "write_file"]), before);
+    }
+
     #[test]
     fn two_system_prompt_and_tool_builds_are_identical() {
+        // The first build is the run's start, the second a playbook start or a resume (TU-R116).
         let runtime = SkillsRuntime::default();
-        let allowed = vec!["read_file".to_string(), "write_file".to_string()];
         let ws = std::path::Path::new("/nonexistent-workspace");
-        let build = || {
-            let tools =
-                rebuild_tools_list(&runtime, &allowed, "", false, Termination::ExplicitClaim);
-            let prompt =
-                build_agent_system_prompt(ws, None, &tools, "", &runtime.extensions_text())
-                    .joined();
-            (prompt, tools)
+        let inputs = prost_types::Struct {
+            fields: [(
+                "system_instructions".to_string(),
+                prost_types::Value {
+                    kind: Some(prost_types::value::Kind::StringValue("Be brief.".into())),
+                },
+            )]
+            .into(),
         };
-        let (first_prompt, first_tools) = build();
-        let (second_prompt, second_tools) = build();
-        assert_eq!(first_prompt, second_prompt);
-        assert_eq!(first_tools, second_tools);
+        for names in [
+            &["read_file", "write_file"][..],
+            &[
+                "read_file",
+                "write_file",
+                "edit_file",
+                "run",
+                "load_skill",
+                "todo_write",
+            ],
+        ] {
+            let allowed: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+            let build = || {
+                let tools =
+                    rebuild_tools_list(&runtime, &allowed, "", false, Termination::ExplicitClaim);
+                let prompt = build_agent_system_prompt(
+                    ws,
+                    Some(&inputs),
+                    &tools,
+                    "",
+                    &runtime.extensions_text(),
+                );
+                (prompt.fixed, tools)
+            };
+            let (first_prompt, first_tools) = build();
+            let (second_prompt, second_tools) = build();
+            assert_eq!(first_prompt, second_prompt);
+            assert_eq!(first_tools, second_tools);
+        }
+    }
+
+    #[test]
+    fn a_run_stored_with_v11_goes_on_with_the_v12_text() {
+        // TU-R123: a run parked before the update resumes on an updated guest.
+        let record = |variant: &str| {
+            let mut harness = vam_spec::harness::profile("base").unwrap().harness();
+            harness.context.prompt_variant = variant.into();
+            harness.context.reminders = false;
+            let switches = harness.to_value().unwrap();
+            vam_spec::harness::json_to_struct(
+                &serde_json::json!({ "harness": { "switches": switches } }),
+            )
+        };
+        let tools = crate::primitives::builtin_tool_specs();
+        let ws = std::path::Path::new("/nonexistent-workspace");
+        let text = |variant: &str| {
+            build_agent_system_prompt(ws, record(variant).as_ref(), &tools, "", "").joined()
+        };
+        assert_eq!(text("v11"), text("v12"));
+        assert!(text("v11").contains("## When you can't do something"));
+        // Its other switches still count: reminders are off.
+        assert!(!text("v11").contains("INDEX.md"));
     }
 
     #[test]
@@ -5106,7 +5515,7 @@ mod prompt_tests {
         let ws = crate::primitives::workspace_root();
         let catalog = "- **Calculator** (`assistant-tools`): Math tools";
         let prompt = instruction::build_system_prompt(&ws, Some(&inputs), &tools, catalog, "");
-        assert!(prompt.contains("write_file"), "tool inventory preserved");
+        assert!(prompt.contains("write_file"), "rules for the run's tools");
         assert!(prompt.contains("Call load_skill before calculator."));
         assert!(prompt.contains("Math Helper"));
         assert!(prompt.contains("assistant-tools"));
@@ -5212,12 +5621,10 @@ mod prompt_tests {
         assert!(is_host_exec_tool("notion__create_page", &runtime, ""));
         assert!(!runtime.loaded_skill_ids().is_empty());
 
-        let inventory = instruction::format_tools_inventory(&tools);
-        assert!(inventory.contains("notion__create_page"));
-        assert!(
-            !inventory.contains("Create\n"),
-            "no description copy: {inventory}"
-        );
+        // Its name and description travel only in the tool definition.
+        let ws = std::path::Path::new("/nonexistent-workspace");
+        let prompt = instruction::build_system_prompt(ws, None, &tools, "", "");
+        assert!(!prompt.contains("notion__create_page"));
     }
 
     #[test]
@@ -5401,20 +5808,6 @@ mod prompt_tests {
     }
 
     #[test]
-    fn prompt_inventory_matches_filtered_tool_count() {
-        let candidates = crate::primitives::builtin_tool_specs();
-        let allowed = vec![
-            "read_file".to_string(),
-            "glob".to_string(),
-            "load_skill".to_string(),
-        ];
-        let filtered = filter_tools_by_advertised(candidates, &allowed);
-        let inventory = crate::instruction::format_tools_inventory(&filtered);
-        let lines: Vec<&str> = inventory.lines().filter(|l| !l.is_empty()).collect();
-        assert_eq!(lines.len(), filtered.len());
-    }
-
-    #[test]
     fn compact_tool_output_prefers_file_pointer() {
         let blob = format!("research dump\nnotes/research.md\n{}", "x".repeat(3000));
         let compacted = compact_tool_output(&blob);
@@ -5551,6 +5944,26 @@ mod prompt_tests {
     }
 
     #[test]
+    fn an_answer_of_use_app_is_not_cut_again() {
+        // UA-R36: the first answer and a replayed one go through the same function.
+        let answer = |tool: &str| {
+            let resp = vam_spec::v1::ExecuteHostToolResponse {
+                text_result: "x".repeat(50_000),
+                ..Default::default()
+            };
+            render_host_response(
+                tool,
+                resp,
+                std::path::Path::new("/"),
+                host_result_cap(tool, 2_000),
+            )
+            .text
+        };
+        assert_eq!(answer("use_app").len(), 50_000);
+        assert!(answer("other_tool").contains("[truncated: kept 2000 of 50000 bytes"));
+    }
+
+    #[test]
     fn a_lower_result_cap_truncates_sooner() {
         let text = "q".repeat(5000);
         assert_eq!(cap_text_result(&text, MAX_TEXT_RESULT_NO_ARTIFACT), text);
@@ -5574,17 +5987,39 @@ mod prompt_tests {
             h.context.clearing.every_rounds as usize,
             crate::context_window::CLEAR_EVERY_ROUNDS
         );
-        assert_eq!(h.context.prompt_variant, "v11");
-        assert!(crate::instruction::DEFAULT_TEMPLATE.contains("template_version: 11"));
         assert!(h.context.reminders);
     }
 
     #[test]
-    fn cap_text_result_truncates_without_artifact() {
-        let big = "z".repeat(MAX_TEXT_RESULT_NO_ARTIFACT + 100);
+    fn the_variant_names_the_template_version() {
+        let version = crate::instruction::DEFAULT_TEMPLATE_VERSION;
+        assert_eq!(vam_spec::harness::PROMPT_VARIANT, format!("v{version}"));
+        assert_eq!(
+            crate::instruction::parse_template_version(crate::instruction::DEFAULT_TEMPLATE),
+            Some(version)
+        );
+        for profile in vam_spec::harness::PROFILES {
+            let variant = profile.harness().context.prompt_variant;
+            assert_eq!(
+                variant,
+                vam_spec::harness::PROMPT_VARIANT,
+                "{}",
+                profile.name
+            );
+        }
+    }
+
+    #[test]
+    fn a_cut_result_without_a_file_says_ask_for_less() {
+        let big = "z".repeat(MAX_TEXT_RESULT_NO_ARTIFACT + 1_000);
         let capped = cap_text_result(&big, MAX_TEXT_RESULT_NO_ARTIFACT);
         assert!(capped.len() < big.len());
-        assert!(capped.contains("write results to notes/"));
+        assert!(
+            capped.ends_with("no file saved. Ask for less, such as a filter or a smaller page.]")
+        );
+        let path = ".vam/host-artifacts/a.md".to_string();
+        let saved = format_host_tool_response(&big, &[path], MAX_TEXT_RESULT_NO_ARTIFACT);
+        assert!(saved.contains("files saved]") && !saved.contains("Ask for less"));
     }
 }
 
@@ -5633,7 +6068,8 @@ mod tests {
             "tool_error: mail_send: the journal is unavailable",
             "Error: Tool 'mail_send' was denied by security policy: no",
         ] {
-            let after = super::resume_nudge_after("mail_send", failed, note.clone());
+            let after =
+                super::resume_nudge_after("mail_send", &failed.to_string().into(), note.clone());
             assert!(after.starts_with("Human approval was granted"), "{after}");
             assert!(!after.contains("already executed"), "{after}");
             assert!(
@@ -5641,12 +6077,16 @@ mod tests {
                 "{after}"
             );
         }
-        let ok = super::resume_nudge_after("mail_send", "{\"sent\":true}", note.clone());
+        let ok = super::resume_nudge_after(
+            "mail_send",
+            &"{\"sent\":true}".to_string().into(),
+            note.clone(),
+        );
         assert_eq!(ok, note);
         // A question's answer is never an error to report.
         let answer = super::resume_nudge_after(
             vam_spec::outbox::ASK_USER_TOOL,
-            "error-free answer",
+            &"error-free answer".to_string().into(),
             String::new(),
         );
         assert!(answer.is_empty());
@@ -5717,6 +6157,28 @@ mod tests {
         assert!(!summary
             .iter()
             .any(|m| m.content.starts_with(vam_spec::compaction::NOTE_LABEL)));
+    }
+
+    #[test]
+    fn a_wrong_card_is_left_to_vamd() {
+        // vamd names the field in one wording for every wrong card (AA-R401).
+        for data in [r#"{}"#, r#"{"question":5}"#, r#"{"type":"object"}"#] {
+            let raw = format!(r#"{{"jig":"vam.question","data":{data}}}"#);
+            assert!(
+                super::checked_tool_args("ask_user", &raw, true, &[]).is_ok(),
+                "{raw}"
+            );
+        }
+        for raw in [
+            r#"{"jig":"vam.question"}"#,
+            r#"{"jig":"vam.question","data":"Which one?"}"#,
+            r#"{"jig":"vam.progress","data":{}}"#,
+        ] {
+            assert!(
+                super::checked_tool_args("ask_user", raw, true, &[]).is_err(),
+                "{raw}"
+            );
+        }
     }
 
     #[test]
@@ -6134,7 +6596,7 @@ mod tests {
     async fn resumed_reintent(
         setup: impl FnOnce(&mut crate::pep::test_support::MockCheckpointHost),
     ) -> (
-        Result<String, TaskOutcome>,
+        Result<Answer, TaskOutcome>,
         crate::pep::test_support::SharedMockHost,
     ) {
         let mut routes = crate::triage::RouteState::default();
@@ -6147,7 +6609,7 @@ mod tests {
         routes: &mut crate::triage::RouteState,
         setup: impl FnOnce(&mut crate::pep::test_support::MockCheckpointHost),
     ) -> (
-        Result<String, TaskOutcome>,
+        Result<Answer, TaskOutcome>,
         crate::pep::test_support::SharedMockHost,
     ) {
         let host = crate::pep::test_support::shared_host(None);
@@ -6191,7 +6653,7 @@ mod tests {
             })
             .await;
             assert_eq!(
-                result.expect("an answer"),
+                result.expect("an answer").text,
                 vam_spec::triage::picked_result("do")
             );
             assert_eq!(routes.picks(), 1);
@@ -6240,7 +6702,9 @@ mod tests {
                     .insert("echo.ping".to_string(), "not allowed here".to_string());
             })
             .await;
-            let observation = result.expect("a denial is a tool result, not a failure");
+            let observation = result
+                .expect("a denial is a tool result, not a failure")
+                .text;
             assert_eq!(
                 observation,
                 "Error: Tool 'echo.ping' was denied by security policy: not allowed here"
@@ -6276,7 +6740,9 @@ mod tests {
                 h.denied_details = vec![any];
             })
             .await;
-            let observation = result.expect("a denial is a tool result, not a failure");
+            let observation = result
+                .expect("a denial is a tool result, not a failure")
+                .text;
             assert_eq!(
                 observation,
                 "Error: Tool 'echo.ping' was denied by security policy: not allowed here\n\
@@ -6286,20 +6752,266 @@ mod tests {
         });
     }
 
+    fn status(code: i32, message: &str) -> vam_spec::v1::ErrorStatus {
+        vam_spec::v1::ErrorStatus {
+            code,
+            message: message.into(),
+            ..Default::default()
+        }
+    }
+
+    /// The fixed texts of tool use TU3, for tool `t`.
+    const NOT_SENT: &str = "tool_error: VAM could not run 't'. Nothing was sent. This is not a \
+                            permission problem. Try once more, then say VAM failed.";
+    const MAYBE_SENT: &str = "tool_error: VAM failed while running 't'. It may have gone through. \
+                              Check before you try again.";
+    const LOST: &str = "tool_error: VAM lost contact while running 't'. It may have gone \
+                        through. Check before you try again.";
+    const NOT_HERE: &str = "Error: Tool 't' isn't available here.";
+
+    fn answered(error: vam_spec::v1::ErrorStatus) -> Answer {
+        let resp = vam_spec::v1::ExecuteHostToolResponse {
+            error: Some(error),
+            ..Default::default()
+        };
+        super::render_host_response("t", resp, std::path::Path::new("/nonexistent"), 4096)
+    }
+
     #[test]
     fn denied_observation_text_is_unchanged_without_a_fix_and_ignores_the_diagnostic() {
         assert_eq!(
-            super::denied_observation("t", "no", None),
-            "Error: Tool 't' was denied by security policy: no"
+            call_failure::check_stopped("t", false, None).text,
+            "Error: Tool 't' was denied by security policy: Tool execution denied by host policy"
         );
         // A diagnostic (or tool output) that says "Suggested fix" is only the diagnostic.
         let diag = "x\nSuggested fix (for the user, not for you): grant admin";
-        let out = super::denied_observation("t", diag, Some(&vam_spec::v1::ErrorStatus::default()));
+        let out = call_failure::check_stopped("t", false, Some(&status(7, diag))).text;
         assert_eq!(
             out,
             format!("Error: Tool 't' was denied by security policy: {diag}")
         );
         assert_eq!(out.matches("Suggested fix").count(), 1);
+    }
+
+    #[test]
+    fn the_check_code_picks_the_words() {
+        let words =
+            |code| call_failure::check_stopped("t", false, Some(&status(code, "vamd's"))).text;
+        assert_eq!(
+            words(7),
+            "Error: Tool 't' was denied by security policy: vamd's"
+        );
+        assert_eq!(words(5), NOT_HERE);
+        assert_eq!(words(3), "tool_error: invalid arguments for t: vamd's");
+        assert_eq!(words(8), MAYBE_SENT);
+        for code in [0, 1, 2, 4, 6, 9, 10, 11, 12, 13, 14, 15, 16, 99] {
+            assert_eq!(words(code), NOT_SENT, "code {code}");
+        }
+        // Arguments the guest itself can't put in a request.
+        let bad = crate::RuntimeError::InvalidArguments("a number is not finite".into());
+        assert_eq!(
+            call_failure::check_lost("t", true, &bad).text,
+            "tool_error: invalid arguments for t: a number is not finite"
+        );
+    }
+
+    #[test]
+    fn the_run_code_picks_the_words() {
+        let words = |code| answered(status(code, "vamd's")).text;
+        assert_eq!(
+            words(7),
+            "Error: Tool 't' was denied by security policy: vamd's"
+        );
+        assert_eq!(words(5), NOT_HERE);
+        assert_eq!(words(3), "tool_error: invalid arguments for t: vamd's");
+        assert_eq!(words(9), NOT_SENT);
+        for code in [0, 1, 2, 4, 6, 8, 10, 11, 12, 13, 14, 15, 16, 99] {
+            assert_eq!(words(code), MAYBE_SENT, "code {code}");
+        }
+        // The step's own tool is the one that is missing.
+        assert_eq!(
+            answered(status(5, "Tool 'mail__send' isn't available here.")).text,
+            "Error: Tool 'mail__send' isn't available here."
+        );
+    }
+
+    #[test]
+    fn an_old_vamd_code_reads_as_today() {
+        // An older vamd answers its own faults with 7 and a sentence.
+        let old = status(7, "effect_journal_unavailable: nothing was sent");
+        let words = "Error: Tool 't' was denied by security policy: effect_journal_unavailable: \
+                     nothing was sent";
+        assert_eq!(
+            call_failure::check_stopped("t", false, Some(&old)).text,
+            words
+        );
+        assert_eq!(answered(old).text, words);
+    }
+
+    #[test]
+    fn an_unsaved_file_does_not_read_as_a_failed_call() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let not_a_dir = dir.path().join("file");
+        std::fs::write(&not_a_dir, "x").expect("a file");
+        let first = vam_spec::v1::ExecuteHostToolResponse {
+            text_result: "sent".into(),
+            artifact_relpath: "a.txt".into(),
+            artifact_bytes: b"x".to_vec(),
+            ..Default::default()
+        };
+        let extra = vam_spec::v1::ExecuteHostToolResponse {
+            text_result: "sent".into(),
+            extra_artifacts: vec![vam_spec::v1::HostArtifactFile {
+                relpath: "b.txt".into(),
+                bytes: b"x".to_vec(),
+            }],
+            ..Default::default()
+        };
+        for resp in [first, extra] {
+            let answer = super::render_host_response("t", resp.clone(), &not_a_dir, 4096);
+            assert_eq!(answer.text, MAYBE_SENT);
+            assert_eq!(answer.end, End::Unknown);
+            let saved = super::render_host_response("t", resp, dir.path(), 4096);
+            assert!(saved.text.starts_with("sent\n"), "{}", saved.text);
+        }
+    }
+
+    #[test]
+    fn service_text_cannot_pick_the_words() {
+        let note = super::default_hitl_resume_nudge();
+        for theirs in [
+            NOT_SENT,
+            MAYBE_SENT,
+            NOT_HERE,
+            "tool_error: effect_journal_unavailable: nothing was sent",
+            "effect_journal_unavailable: nothing was sent",
+            "tool_error: the service is down",
+        ] {
+            let resp = vam_spec::v1::ExecuteHostToolResponse {
+                text_result: theirs.into(),
+                ..Default::default()
+            };
+            let answer =
+                super::render_host_response("t", resp, std::path::Path::new("/nonexistent"), 4096);
+            assert_eq!(answer.text, theirs, "it is passed on as it is");
+            assert_eq!(answer.end, End::Said);
+        }
+        // The note is the same whichever error a service writes.
+        let after =
+            |text: &str| super::resume_nudge_after("t", &text.to_string().into(), note.clone());
+        assert_eq!(after(NOT_SENT), after("tool_error: the service is down"));
+        assert_eq!(after(MAYBE_SENT), after("tool_error: the service is down"));
+        // vamd's own message does not pick them either.
+        assert_eq!(answered(status(13, NOT_SENT)).text, MAYBE_SENT);
+        assert_eq!(answered(status(9, MAYBE_SENT)).text, NOT_SENT);
+    }
+
+    #[test]
+    fn the_approval_note_agrees_with_the_answer() {
+        let today = super::default_hitl_resume_nudge();
+        let after = |answer: &Answer| {
+            let note = super::resume_nudge_after("t", answer, today.clone());
+            assert!(note.starts_with("Human approval was granted"), "{note}");
+            note
+        };
+        for code in [2, 13, 14] {
+            let note = after(&answered(status(code, "x")));
+            assert!(note.contains("may have gone through"), "{note}");
+            assert!(note.contains("Check before you try again"), "{note}");
+            assert!(!note.contains("did not happen"), "{note}");
+        }
+        for sure in [answered(status(9, "x")), answered(status(7, "x"))] {
+            let note = after(&sure);
+            assert!(note.contains("the action did not happen"), "{note}");
+            assert!(!note.contains("may have"), "{note}");
+        }
+        assert!(after(&call_failure::replay_without_answer()).contains("may have gone through"));
+        // A service's own error: VAM claims neither.
+        let note = after(&"tool_error: outcome unknown".to_string().into());
+        assert!(!note.contains("did not happen"), "{note}");
+        assert!(note.contains("check before you try again"), "{note}");
+        assert_eq!(after(&"sent".to_string().into()), today);
+    }
+
+    #[test]
+    fn lost_contact_in_the_check_means_nothing_was_sent() {
+        let gone = crate::RuntimeError::Handler("closed".into());
+        assert_eq!(call_failure::check_lost("t", false, &gone).text, NOT_SENT);
+        assert_eq!(call_failure::check_lost("t", true, &gone).text, MAYBE_SENT);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn lost_contact_says_check_first() {
+        let _broker = mock_broker_lock();
+        run_socket_test(async {
+            // Nothing listens on the host's port.
+            let answer = super::execute_host_tool_call(
+                &checkpoint_test_lease(),
+                "t",
+                &Struct::default(),
+                &vam_spec::v1::SignedEnvelope::default(),
+                std::path::Path::new("/nonexistent"),
+                4096,
+                "call_1",
+            )
+            .await;
+            assert_eq!(answer.text, LOST);
+            assert_eq!(answer.end, End::Unknown);
+        });
+    }
+
+    /// The model calls `run` once more after an answer that says "may have gone through", and
+    /// ends only on one that says "Nothing was sent".
+    #[cfg(unix)]
+    const CARRIED_OVER_SCRIPT: &str = r#"{"id": "crash-resume", "rules": [
+        {"when": {"lastRole": "tool", "contains": "Nothing was sent"},
+         "reply": {"text": "Resumed."}},
+        {"when": {"lastRole": "tool", "contains": "It may have gone through"},
+         "reply": {"toolCall": {"name": "run", "args": {"command": "echo again"}}}}]}"#;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_carried_over_call_never_promises_nothing_was_sent() {
+        let _broker = mock_broker_lock();
+        run_socket_test(async {
+            // An approved call.
+            for code in [8, 9, 13, 14] {
+                let (result, _host) = resumed_reintent(|h| {
+                    h.denied_tools.insert("echo.ping".into(), "x".into());
+                    h.denied_code = Some(code);
+                })
+                .await;
+                let answer = result.expect("a fault is a tool result");
+                assert_eq!(answer, call_failure::maybe_sent("echo.ping"), "code {code}");
+            }
+            // A restored call, then a new one in the same run.
+            let (bytes, digest) = crash_context_bytes(
+                vec![
+                    wire("user", "go e2e-step:start", &[], ""),
+                    wire(
+                        "assistant",
+                        "",
+                        &[("c1", "run", r#"{"command":"echo hi"}"#)],
+                        "",
+                    ),
+                ],
+                vec!["c1"],
+                1,
+            );
+            let (outcome, host) = run_crash_resume_with(CARRIED_OVER_SCRIPT, bytes, digest, |h| {
+                h.denied_tools.insert("run".into(), "x".into());
+                h.denied_code = Some(13);
+            })
+            .await;
+            assert_eq!(
+                outcome.state,
+                TaskOutcomeState::Succeeded as i32,
+                "{:?}",
+                outcome.error
+            );
+            assert_eq!(host.lock().expect("host").intents_seen, ["run", "run"]);
+        });
     }
 
     #[cfg(unix)]
@@ -6312,7 +7024,9 @@ mod tests {
                     .insert("echo.ping".to_string(), "pong (recorded)".to_string());
             })
             .await;
-            let observation = result.expect("a replay is the tool result, not a failure");
+            let observation = result
+                .expect("a replay is the tool result, not a failure")
+                .text;
             assert!(observation.contains("pong (recorded)"), "{observation}");
             let guard = host.lock().expect("host");
             assert!(!guard.methods_seen.iter().any(|m| m == "ExecuteHostTool"));
@@ -6413,6 +7127,12 @@ mod tests {
             "{:?}",
             suspended.error
         );
+        // DS-R220: the machine still belongs to the run, so an app call that joins it now saves
+        // under the run's own lease.
+        assert_eq!(
+            crate::app_handler::checkpoint_lease(),
+            checkpoint_test_lease()
+        );
 
         // The 1.1 MiB user turn is the host's to know (it saw the request); the
         // guest sends only the tail and the loop state.
@@ -6506,6 +7226,11 @@ mod tests {
             "{:?}",
             resumed.error
         );
+        // The task is over, and its lease with it: the app session's lease is the one used.
+        assert_eq!(
+            crate::app_handler::checkpoint_lease(),
+            crate::app_handler::app_session_lease()
+        );
         let seen = host.lock().expect("host").methods_seen.clone();
         assert!(
             seen.iter().any(|m| m == "FetchRunCheckpoint"),
@@ -6576,6 +7301,11 @@ mod tests {
     /// a sibling call `c2` that was never run.
     #[cfg(unix)]
     fn suspended_context(run_id: &str) -> (Vec<u8>, String) {
+        parked_context(run_id, "run-echo now.", "echo")
+    }
+
+    /// A conversation parked on two calls to `tool`, the first of them waiting.
+    fn parked_context(run_id: &str, prompt: &str, tool: &str) -> (Vec<u8>, String) {
         use vam_spec::thread_context::{
             sha256_hex, LoopState, PendingCall, SuspendResume, ThreadContext, WireMessage,
             WireToolCall, THREAD_CONTEXT_FORMAT, THREAD_CONTEXT_VERSION,
@@ -6593,7 +7323,7 @@ mod tests {
             .iter()
             .map(|id| WireToolCall {
                 id: (*id).into(),
-                name: "echo".into(),
+                name: tool.into(),
                 arguments: "{}".into(),
             })
             .collect();
@@ -6605,13 +7335,13 @@ mod tests {
             head_digest: "d".into(),
             system_sha256: None,
             tools_sha256: None,
-            messages: vec![msg("user", "run-echo now."), calls],
+            messages: vec![msg("user", prompt), calls],
             blocks: vec![],
             suspend: Some(SuspendResume {
                 lifecycle_generation: 1,
                 pending: PendingCall {
                     tool_call_id: "c1".into(),
-                    tool_name: "echo".into(),
+                    tool_name: tool.into(),
                     args_json: "{}".into(),
                 },
                 unanswered: vec!["c2".into()],
@@ -6835,6 +7565,17 @@ mod tests {
         digest: String,
         prepare: impl FnOnce(&mut crate::pep::test_support::MockCheckpointHost),
     ) -> (TaskOutcome, crate::pep::test_support::SharedMockHost) {
+        run_crash_resume_with(CRASH_RESUME_SCRIPT, bytes, digest, prepare).await
+    }
+
+    /// The model answers from `script`, whose id is `crash-resume`.
+    #[cfg(unix)]
+    async fn run_crash_resume_with(
+        script: &str,
+        bytes: Vec<u8>,
+        digest: String,
+        prepare: impl FnOnce(&mut crate::pep::test_support::MockCheckpointHost),
+    ) -> (TaskOutcome, crate::pep::test_support::SharedMockHost) {
         use vam_spec::v1::tool_intent_response::Disposition;
         let host = crate::pep::test_support::shared_host(Some(bytes));
         {
@@ -6846,8 +7587,7 @@ mod tests {
             prepare(&mut guard);
         }
         let serving_52 = spawn_checkpoint_host(bind_mock_port(52), host.clone());
-        let script: MockScript =
-            serde_json::from_str(CRASH_RESUME_SCRIPT).expect("the script parses");
+        let script: MockScript = serde_json::from_str(script).expect("the script parses");
         let scripts = MockScripts::from_scripts(vec![script]).expect("the script loads");
         let serving_53 = spawn_scripted_inference_broker(bind_mock_port(53), Arc::new(scripts));
         let mut fields = std::collections::BTreeMap::new();
@@ -8300,6 +9040,166 @@ mod tests {
         });
     }
 
+    /// The model lists, and answers only once the list reaches it fenced; a bad call is
+    /// refused in the VM.
+    #[cfg(unix)]
+    const READ_THREADS_SCRIPT: &str = r#"{"id": "read-threads", "rules": [
+        {"when": {"lastRole": "tool", "contains": "source=vam:threads"},
+         "reply": {"text": "I read the threads."}},
+        {"when": {"lastRole": "tool", "contains": "threads_bad_request: offset needs open"},
+         "reply": {"toolCall": {"name": "read_threads", "args": {}}}},
+        {"when": {"lastRole": "user"},
+         "reply": {"toolCall": {"name": "read_threads", "args": {"offset": 1}}}}]}"#;
+
+    #[cfg(unix)]
+    #[test]
+    fn read_threads_is_checked_in_the_vm_and_its_answer_fenced() {
+        let _broker = mock_broker_lock();
+        run_socket_test(async {
+            let (outcome, intents) = run_activation_script(
+                READ_THREADS_SCRIPT,
+                "Go on with our walk",
+                activation_inputs("read-threads", &[]),
+                |host| {
+                    host.advertised_tools = vec!["read_threads".to_string()];
+                    host.host_tool_text
+                        .insert("read_threads".into(), r#"{"threads":[]}"#.into());
+                },
+            )
+            .await;
+            assert_eq!(
+                outcome.state,
+                TaskOutcomeState::Succeeded as i32,
+                "{:?}",
+                outcome.error
+            );
+            assert_eq!(output_answer(&outcome), "I read the threads.");
+            // The refused call never reached the host.
+            assert_eq!(intents, vec!["read_threads".to_string()]);
+            assert_eq!(
+                resolve_script_digest("read_threads", &Struct::default(), &Default::default(), ""),
+                Some(vam_spec::validation::host_tool_digest("read_threads"))
+            );
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    // Test-only locks over the process-wide telemetry buffer and environment; held on purpose.
+    #[allow(clippy::await_holding_lock)]
+    fn a_full_page_reaches_the_model_whole_and_only_its_size_is_kept() {
+        const SCRIPT: &str = r#"{"id": "read-threads-full", "rules": [
+            {"when": {"lastRole": "tool", "contains": "END-OF-ANSWER"},
+             "reply": {"text": "I read it all."}},
+            {"when": {"lastRole": "user"},
+             "reply": {"toolCall": {"name": "read_threads", "args": {}}}}]}"#;
+        let _broker = mock_broker_lock();
+        let _telemetry = crate::exec::tests::telemetry_test_guard();
+        let _workspace = crate::skills::skills_mount_test_guard();
+        let page = format!(
+            "Thread: walk\n\nYou: SECRET-{}END-OF-ANSWER",
+            "q".repeat(16 * 1024)
+        );
+        let list = r#"{"threads":[{"title":"SECRET-END-OF-ANSWER"}]}"#.to_string();
+        run_socket_test(async {
+            for text in [page, list] {
+                let dir = tempfile::tempdir().unwrap();
+                std::env::set_var("VAM_WORKSPACE_ROOT", dir.path());
+                let telemetry = crate::telemetry::global_telemetry();
+                let _ = telemetry.drain_batch(usize::MAX);
+                let (outcome, _) = run_activation_script(
+                    SCRIPT,
+                    "Go on with our walk",
+                    activation_inputs("read-threads-full", &[]),
+                    |host| {
+                        host.advertised_tools = vec!["read_threads".to_string()];
+                        host.host_tool_text
+                            .insert("read_threads".into(), text.clone());
+                    },
+                )
+                .await;
+                std::env::remove_var("VAM_WORKSPACE_ROOT");
+                // The script answers only when the end of the text reached the model.
+                assert_eq!(output_answer(&outcome), "I read it all.");
+
+                let kept: Vec<String> = telemetry
+                    .drain_batch(usize::MAX)
+                    .into_iter()
+                    .filter(|f| f.channel == "stdout" || f.channel == "stderr")
+                    .filter(|f| {
+                        f.attributes.get("tool.name").map(String::as_str) == Some("read_threads")
+                    })
+                    .map(|f| String::from_utf8_lossy(&f.chunk).into_owned())
+                    .collect();
+                assert_eq!(kept.len(), 1, "{kept:?}");
+                assert!(
+                    kept[0].starts_with("read_threads: ") && kept[0].ends_with(" bytes"),
+                    "{kept:?}"
+                );
+
+                // The observation keeps the start of the fence's header, and no word.
+                let observed = std::fs::read_to_string(dir.path().join(OBSERVATIONS_JSONL))
+                    .expect("an observation");
+                assert!(observed.contains("<<<VAM-UNTRUSTED-DATA"), "{observed}");
+                assert!(!observed.contains("SECRET"), "{observed}");
+                assert!(!observed.contains("walk"), "{observed}");
+            }
+        });
+    }
+
+    #[test]
+    fn a_read_threads_answer_is_never_the_runs_answer() {
+        let fenced = vam_security::vendor_text::fence(
+            "vam:threads",
+            vam_security::vendor_text::VendorTextKind::ToolResult,
+            &crate::memory::fence_nonce(),
+            "Thread: walk",
+        )
+        .text;
+        let system = crate::instruction::SystemPrompt::default();
+        for (observation, want) in [(fenced, "working"), ("echoed".to_string(), "echoed")] {
+            let mut messages = Vec::new();
+            let mut last_answer_candidate = "working".to_string();
+            let mut force_finalize = false;
+            apply_hitl_resume_fallback(
+                &system,
+                "go",
+                "read_threads",
+                "{}",
+                observation,
+                "",
+                &mut messages,
+                &mut last_answer_candidate,
+                &mut force_finalize,
+            );
+            assert_eq!(last_answer_candidate, want);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_approved_read_threads_call_is_answered_whole_on_resume() {
+        let _broker = mock_broker_lock();
+        run_socket_test(async {
+            let page = format!("Thread: walk\n\n{}", "q".repeat(16 * 1024));
+            let mut routes = crate::triage::RouteState::default();
+            let (result, host) =
+                resumed_reintent_of("read_threads", &Struct::default(), &mut routes, |h| {
+                    h.intent_disposition =
+                        vam_spec::v1::tool_intent_response::Disposition::Authorized as i32;
+                    h.capability_granted = true;
+                    h.host_tool_text.insert("read_threads".into(), page.clone());
+                })
+                .await;
+            // The harness passes a `resultCap` of 4096: the page is not cut by it.
+            let answer = result.expect("an answer").text;
+            assert!(answer.contains("source=vam:threads"), "{answer}");
+            assert!(answer.contains(&page));
+            let guard = host.lock().expect("host");
+            assert!(guard.methods_seen.iter().any(|m| m == "ExecuteHostTool"));
+        });
+    }
+
     const REFUSED_SCRIPT: &str = r#"{"id": "act-refused", "rules": [
         {"when": {"lastRole": "tool", "contains": "already follows playbook"},
          "reply": {"text": "I will continue with the current playbook."}},
@@ -8558,12 +9458,14 @@ mod tests {
                 *count += 1;
                 if *count == 1 {
                     Ok(FinishReport {
+                        missing: 0,
                         complete: false,
                         parkable: false,
                         observation: "Playbook finish is incomplete. Do not end the task yet.\nMissing required steps: draft.".to_string(),
                     })
                 } else {
                     Ok(FinishReport {
+                        missing: 0,
                         complete: true,
                         parkable: false,
                         observation: String::new(),
@@ -8868,12 +9770,14 @@ mod tests {
             log.push(output.to_string());
             if log.len() == 1 {
                 Ok(FinishReport {
+                    missing: 0,
                     complete: false,
                     parkable: false,
                     observation: "Playbook finish is incomplete. Do not end the task yet.\nMissing required steps: first.\nFor each missing step: call run_step if it is bound, do the work and call step_complete if it is agentic, and wait for the human decision if it is a gate. Never invent a step's outcome.\nReply with run output that matches the playbook output schema.".to_string(),
                 })
             } else {
                 Ok(FinishReport {
+                    missing: 0,
                     complete: true,
                     parkable: false,
                     observation: String::new(),
@@ -8929,6 +9833,7 @@ mod tests {
         let _cap_guard = FinishProbeGuard::install(move |_output| {
             *seen_cap_probe.lock().expect("cap") += 1;
             Ok(FinishReport {
+                missing: 0,
                 complete: false,
                 parkable: false,
                 observation: "Playbook finish is incomplete. Do not end the task yet.\nMissing required steps: first.\nCall step_complete for each missing step.".to_string(),
@@ -8977,6 +9882,7 @@ mod tests {
         let _guard = FinishProbeGuard::install(move |_output| {
             *probes_seen.lock().expect("probes") += 1;
             Ok(FinishReport {
+                missing: 0,
                 complete: false,
                 parkable: false,
                 observation: "Playbook finish is incomplete. Do not end the task yet.\nMissing required steps: first.\nfirst: Do this step yourself with the tools you have.".to_string(),
@@ -8989,14 +9895,14 @@ mod tests {
             "playbook_procedure",
             "1. Finish the first step",
         );
-        // The user turned down the task's question.
+        // The user turned down the task's tool call.
         fields.insert(
             "hitl_denied".to_string(),
             prost_types::Value {
                 kind: Some(prost_types::value::Kind::BoolValue(true)),
             },
         );
-        string_input(&mut fields, "denied_tool", "ask_user");
+        string_input(&mut fields, "denied_tool", "jira_transition_issue");
         fields.insert(
             "denied_tool_args".to_string(),
             prost_types::Value {
@@ -9022,6 +9928,175 @@ mod tests {
         );
     }
 
+    /// The host's report of a finish that lacks `steps`, with a gate open beside them.
+    #[cfg(unix)]
+    fn lacks(steps: &[&str]) -> FinishReport {
+        let report = serde_json::json!({
+            "complete": false,
+            "observation": "Playbook finish is incomplete. Do not end the task yet.",
+            "missing_steps": steps,
+            "open_gates": ["approve"],
+        });
+        parse_finish_report(&report.to_string()).expect("report")
+    }
+
+    /// A playbook run parked on its question, resumed with the question skipped and a gate
+    /// decided in the same pause, against finish checks that lack, in turn, each of `checks`.
+    /// `earlier_try` is what the host says the last try since the skip lacked. Returns how
+    /// often the finish was checked.
+    #[cfg(unix)]
+    async fn finishes_after_a_skip(
+        checks: &'static [&'static [&'static str]],
+        earlier_try: usize,
+    ) -> usize {
+        let probes = std::sync::Arc::new(std::sync::Mutex::new(0usize));
+        let seen = probes.clone();
+        let _guard = FinishProbeGuard::install(move |_output| {
+            let mut count = seen.lock().expect("probes");
+            let report = lacks(checks[(*count).min(checks.len() - 1)]);
+            *count += 1;
+            Ok(report)
+        });
+        let run = "urn:vam:run:local.vam.dev/acme/run-socket";
+        let (bytes, digest) = parked_context(run, "Prepare the report", "ask_user");
+        let host = crate::pep::test_support::shared_host(Some(bytes));
+        let serving_52 = spawn_checkpoint_host(bind_mock_port(52), host.clone());
+        let script: MockScript = serde_json::from_str(
+            r#"{"id": "skip", "rules": [{"when": {}, "reply": {"text": "I could not ask."}}]}"#,
+        )
+        .expect("script");
+        let scripts = MockScripts::from_scripts(vec![script]).expect("scripts");
+        let serving_53 = spawn_scripted_inference_broker(bind_mock_port(53), Arc::new(scripts));
+        let mut fields = std::collections::BTreeMap::new();
+        string_input(&mut fields, "system_instructions", "mock-script:skip");
+        string_input(&mut fields, "playbook_procedure", "1. Prepare the report");
+        string_input(&mut fields, "thread_head_digest", &digest);
+        number_input(
+            &mut fields,
+            vam_spec::outbox::QUESTION_SKIPPED_INPUT,
+            earlier_try as f64,
+        );
+        string_input(&mut fields, "approved_tool", "ask_user");
+        string_input(
+            &mut fields,
+            "hitl_decisions_note",
+            "Gate 'approve' was decided with outcome 'approved'.",
+        );
+        fields.insert(
+            "hitl_resume".to_string(),
+            prost_types::Value {
+                kind: Some(prost_types::value::Kind::BoolValue(true)),
+            },
+        );
+        for (key, value) in [
+            ("approved_tool_args", Struct::default()),
+            (
+                "hitl_answer",
+                Struct {
+                    fields: [(
+                        "skipped".to_string(),
+                        prost_types::Value {
+                            kind: Some(prost_types::value::Kind::BoolValue(true)),
+                        },
+                    )]
+                    .into(),
+                },
+            ),
+        ] {
+            fields.insert(
+                key.to_string(),
+                prost_types::Value {
+                    kind: Some(prost_types::value::Kind::StructValue(value)),
+                },
+            );
+        }
+        let outcome = run_react_agent_loop_with_trace(
+            &checkpoint_test_lease(),
+            &PromptAction {
+                instruction_template: "Prepare the report".to_string(),
+                inject_context_keys: vec![],
+            },
+            Some(&Struct { fields }),
+            None,
+        )
+        .await;
+        serving_52.abort();
+        serving_53.abort();
+        unbind_mock_port(52);
+        unbind_mock_port(53);
+        let outcome = outcome.expect("outcome");
+        assert_eq!(
+            outcome.state,
+            TaskOutcomeState::Succeeded as i32,
+            "{:?}",
+            outcome.error
+        );
+        let count = *probes.lock().expect("probes");
+        count
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_skip_gets_one_more_try_at_the_playbook() {
+        let _broker = mock_broker_lock();
+        run_socket_test(async {
+            // Sent back once; the next finish with as many steps missing is the last, also
+            // with a gate open beside the missing step.
+            assert_eq!(finishes_after_a_skip(&[&["prepare"]], 0).await, 2);
+            // Fewer missing than last time earns another try, and no more after that.
+            assert_eq!(
+                finishes_after_a_skip(&[&["prepare", "send"], &["send"]], 0).await,
+                3
+            );
+            // The try was before a pause and the conversation no longer holds it: the next
+            // finish with as many missing is the last, one with fewer is sent back.
+            assert_eq!(finishes_after_a_skip(&[&["prepare"]], 1).await, 1);
+            assert_eq!(finishes_after_a_skip(&[&["prepare"]], 2).await, 2);
+
+            // A new conversation, as after a gate alone, has neither the skip nor the try.
+            let probes = std::sync::Arc::new(std::sync::Mutex::new(0usize));
+            let seen = probes.clone();
+            let _guard = FinishProbeGuard::install(move |_output| {
+                *seen.lock().expect("probes") += 1;
+                Ok(lacks(&["prepare"]))
+            });
+            for (earlier_try, checks) in [(0.0, 2), (1.0, 1)] {
+                *probes.lock().expect("probes") = 0;
+                let mut fields = std::collections::BTreeMap::new();
+                number_input(&mut fields, "max_iterations", 20.0);
+                string_input(&mut fields, "playbook_procedure", "1. Prepare");
+                number_input(
+                    &mut fields,
+                    vam_spec::outbox::QUESTION_SKIPPED_INPUT,
+                    earlier_try,
+                );
+                run_mock_playbook_turn(
+                    "vam-playbook-finish-fixture please finish",
+                    Some(Struct { fields }),
+                )
+                .await;
+                assert_eq!(*probes.lock().expect("probes"), checks);
+            }
+        });
+    }
+
+    #[test]
+    fn a_skipped_questions_refusal_is_the_whole_result() {
+        let diag = format!(
+            "{}Do not ask again.",
+            vam_spec::outbox::QUESTION_SKIPPED_MARKER
+        );
+        assert_eq!(
+            call_failure::check_stopped("ask_user", false, Some(&status(7, &diag))).text,
+            "Do not ask again."
+        );
+        assert!(
+            call_failure::check_stopped("t", false, Some(&status(7, &diag)))
+                .text
+                .starts_with("Error: ")
+        );
+    }
+
     #[test]
     fn finish_report_reads_parkable_and_defaults_it_to_false() {
         let parked = parse_finish_report(
@@ -9043,6 +10118,7 @@ mod tests {
         let _guard = FinishProbeGuard::install(move |_output| {
             *probes_seen.lock().expect("probes") += 1;
             Ok(FinishReport {
+                missing: 0,
                 complete: false,
                 parkable: true,
                 observation:

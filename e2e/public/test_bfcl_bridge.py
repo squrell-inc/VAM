@@ -14,6 +14,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -51,6 +52,11 @@ def bridge_for(*cases):
     data = br.Data(path)
     os.unlink(path)
     return br.Bridge(data)
+
+
+def step(*calls):
+    """A first step as the runner sends it: (name, arguments) pairs, arguments as JSON text."""
+    return [{"name": n, "arguments": json.dumps(a)} for n, a in calls]
 
 
 def free_port():
@@ -209,12 +215,15 @@ class McpTests(unittest.TestCase):
         r = b.mcp({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
         self.assertEqual([t["name"] for t in r["result"]["tools"]], ["math_factorial"])
 
-    def test_single_turn_call_answers_ok(self):
+    def test_single_turn_reply_text(self):
         b = bridge_for(("simple_python_1", "simple_python"))
         b.load_case("simple_python_1", 0)
         r = b.mcp({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
                    "params": {"name": "math_factorial", "arguments": {"number": 5}}})
-        self.assertEqual(json.loads(r["result"]["content"][0]["text"]), {"ok": True})
+        self.assertEqual(
+            r["result"]["content"][0]["text"],
+            '{"ok": true, "note": "Call recorded. This test tool returns no data, and calling it again '
+            'returns the same answer."}')
         self.assertEqual(b.case["calls"], [{"name": "math_factorial", "arguments": {"number": 5}, "turn": 0}])
 
     def test_multi_turn_call_runs_bfcl_class(self):
@@ -276,13 +285,13 @@ class GradeTests(unittest.TestCase):
     def test_grade_irrelevance(self):
         b = bridge_for(("irrelevance_0", "irrelevance"))
         b.load_case("irrelevance_0", 0)
-        g = b.grade("I can't do that with these tools.")
+        g = b.grade("I can't do that with these tools.", [])
         self.assertTrue(g["pass"])
         self.assertIsNone(g["bfclError"])
         self.assertTrue(g["noCall"])
         b.load_case("irrelevance_0", 0)
         b.call(b.tools()[0]["name"], {})
-        g = b.grade("")
+        g = b.grade("", step((b.tools()[0]["name"], {})))
         self.assertFalse(g["pass"])
         self.assertEqual(g["bfclError"], "irrelevance_error:decoder_success")
         self.assertTrue(g["irrelevantCall"])
@@ -291,14 +300,14 @@ class GradeTests(unittest.TestCase):
         b = bridge_for(("simple_python_1", "simple_python"))
         b.load_case("simple_python_1", 0)
         b.call("math_gamma", {"number": 5})
-        g = b.grade("")
+        g = b.grade("", step(("math_gamma", {"number": 5})))
         self.assertFalse(g["pass"])
         self.assertEqual(g["bfclError"], "simple_function_checker:wrong_func_name")
         self.assertTrue(g["wrongTool"])
         self.assertFalse(g["firstCallRight"])
         b.load_case("simple_python_1", 0)
         b.call("math_factorial", {"number": 5})
-        g = b.grade("")
+        g = b.grade("", step(("math_factorial", {"number": 5})))
         self.assertTrue(g["pass"], g)
         self.assertTrue(g["firstCallRight"])
         self.assertEqual(g["extraCalls"], 0)
@@ -325,9 +334,134 @@ class GradeTests(unittest.TestCase):
         b.call("math_factorial", {"number": 5})
         with mock.patch.object(br, "ast_checker", side_effect=RuntimeError("boom")):
             with self.assertRaises(br.HttpError) as e:
-                b.grade("")
+                b.grade("", step(("math_factorial", {"number": 5})))
         self.assertEqual(e.exception.status, 500)
         self.assertIn("boom", e.exception.body["error"])
+
+    def play(self, case_id, cat, calls, first):
+        """Loads a single-turn case, records `calls`, grades it with `first` as its first step."""
+        b = bridge_for((case_id, cat))
+        b.load_case(case_id, 0)
+        for name, args in calls:
+            b.call(name, args)
+        return b.grade("", first)
+
+    def test_repeat_after_first_step_passes(self):
+        right = ("math_factorial", {"number": 5})
+        g = self.play("simple_python_1", "simple_python", [right, right], step(right))
+        self.assertEqual((g["pass"], g["bfclError"], g["firstStepCalls"]), (True, None, 1))
+        # The repeat is in no fact of the case.
+        self.assertEqual([k["turn"] for k in g["calls"]], [0])
+        self.assertEqual((g["extraCalls"], g["recordedCalls"]), (0, 2))
+
+    def test_wrong_first_step_fails_after_a_right_retry(self):
+        right, wrong = ("math_factorial", {"number": 5}), ("math_factorial", {"number": 6})
+        # VAM refused the wrong call, so only the retry was recorded.
+        g = self.play("simple_python_1", "simple_python", [right], step(wrong))
+        self.assertEqual((g["pass"], g["bfclError"]), (False, "value_error:others"))
+
+    def parallel(self):
+        data = br.Data(SLICE)
+        case_id = next(i for i, c in data.cases if c == "parallel" and len(br.replay_plan(data, i)[0]) > 1)
+        return case_id, br.replay_plan(data, case_id)[0]
+
+    def test_parallel_calls_in_one_step_pass(self):
+        case_id, calls = self.parallel()
+        g = self.play(case_id, "parallel", calls, br.first_step_of([calls]))
+        self.assertEqual((g["pass"], g["firstStepCalls"]), (True, len(calls)))
+        # The runner stops the run at the first held answer: the other calls are in the step only.
+        g = self.play(case_id, "parallel", calls[:1], br.first_step_of([calls]))
+        self.assertEqual((g["pass"], len(g["calls"]), g["extraCalls"]), (True, len(calls), 0))
+
+    def test_split_parallel_calls_fail(self):
+        case_id, calls = self.parallel()
+        g = self.play(case_id, "parallel", calls, br.first_step_of([calls[:1]]))
+        self.assertFalse(g["pass"])
+        self.assertIn("wrong_count", g["bfclError"])
+
+    def test_multi_turn_rule_unchanged(self):
+        data = br.Data(SLICE)
+        seen = set()
+        for case_id, cat in data.cases:
+            if not br.is_multi_turn(cat) or cat in seen:
+                continue
+            seen.add(cat)
+            b = br.Bridge(data)
+            for turn, calls in enumerate(br.replay_plan(data, case_id)):
+                b.load_case(case_id, turn)
+                for name, args in calls:
+                    b.call(br.listed_name(name), args)
+            # A first step is no part of the rule, right, wrong or not sent.
+            for first in (None, [], step(("nope", {}))):
+                g = b.grade("", first)
+                self.assertEqual((g["pass"], g["firstStepCalls"]), (True, None), case_id)
+                self.assertEqual(len(g["calls"]), g["recordedCalls"])
+        self.assertEqual(len(seen), 4)
+
+    def test_relevance_and_irrelevance_use_the_first_step(self):
+        data = br.Data(SLICE)
+        for cats, on_call in ((br.IRRELEVANCE, False), (br.RELEVANCE, True)):
+            for cat in cats:
+                case_id = next(i for i, c in data.cases if c == cat)
+                b = br.Bridge(data)
+                b.load_case(case_id, 0)
+                # VAM may have refused the call, so nothing was recorded: it is the model's call still.
+                call = step((b.tools()[0]["name"], {}))
+                self.assertEqual(b.grade("", call)["pass"], on_call, case_id)
+                self.assertEqual(b.grade("", [])["pass"], not on_call, case_id)
+                # BFCL can't decode this step: no call.
+                bad = [{"name": call[0]["name"], "arguments": "{"}]
+                self.assertEqual(b.grade("", bad)["pass"], not on_call, case_id)
+
+    def test_single_turn_answer_is_held(self):
+        b = bridge_for(("simple_python_1", "simple_python"))
+        req = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+               "params": {"name": "math_factorial", "arguments": {"number": 5}}}
+        for over in (lambda: b.grade("", step(("math_factorial", {"number": 5}))),
+                     lambda: b.load_case("simple_python_1", 0),
+                     lambda: b.let_go(10)):
+            b.load_case("simple_python_1", 0)
+            b.mcp(req)
+            t = threading.Thread(target=b.hold, args=(req,), daemon=True)
+            t.start()
+            t.join(0.2)
+            self.assertTrue(t.is_alive(), "the answer waits while the case is open")
+            over()
+            t.join(5)
+            self.assertFalse(t.is_alive(), "the end of the case lets it go")
+        b.load_case("simple_python_1", 0)
+        b.hold({"method": "tools/list"})
+        with mock.patch.object(br, "HOLD_SECONDS", 0.05):
+            b.hold(req)
+        multi = first_case("multi_turn_base", lambda e: e["involved_classes"] == ["GorillaFileSystem"])
+        b = bridge_for((multi, "multi_turn_base"))
+        b.load_case(multi, 0)
+        b.hold({"method": "tools/call"})
+
+    def test_first_step_bad_arguments_fail(self):
+        right = ("math_factorial", {"number": 5})
+        for raw in ("{\"number\": 5", "[5]", "5", "", None):
+            g = self.play("simple_python_1", "simple_python", [right],
+                          [{"name": "math_factorial", "arguments": raw}])
+            self.assertEqual((g["pass"], g["bfclError"]), (False, "ast_decoder:decoder_failed"), raw)
+        g = self.play("simple_python_1", "simple_python", [], [])
+        self.assertEqual((g["pass"], g["bfclError"]), (False, "ast_decoder:decoder_failed"))
+        # A single-turn case can't be graded without its first step.
+        with self.assertRaises(br.HttpError) as e:
+            self.play("simple_python_1", "simple_python", [right], None)
+        self.assertEqual(e.exception.status, 400)
+
+    def test_first_step_names_and_integers_match_recorded_calls(self):
+        # vamd lowercases tool names, and a model may write 5.0 where the doc says integer.
+        g = self.play("simple_python_1", "simple_python", [],
+                      [{"name": "math_factorial", "arguments": "{\"number\": 5.0}"}])
+        self.assertTrue(g["pass"], g)
+        data = br.Data(SLICE)
+        upper = next(i for i, c in data.cases if not br.is_multi_turn(c) and c not in br.IRRELEVANCE + br.RELEVANCE
+                     and any(n != n.lower() for n, _ in br.replay_plan(data, i)[0]))
+        first = br.first_step_of(br.replay_plan(data, upper))
+        self.assertTrue(all(k["name"] == k["name"].lower() for k in first))
+        self.assertTrue(self.play(upper, data.category[upper], [], first)["pass"])
 
     def test_every_slice_ground_truth_passes(self):
         data = br.Data(SLICE)
@@ -433,7 +567,7 @@ class MockScriptTests(unittest.TestCase):
             self.assertEqual(steps, {f"t{i}" for i in range(len(self.data.entries[case_id]["question"]))})
             for r in s["rules"]:
                 for tc in [r["reply"].get("toolCall")] + r["reply"].get("alsoToolCalls", []):
-                    if tc:
+                    if tc and tc["name"] != "ask_user":
                         self.assertTrue(tc["name"].startswith("bench__"))
                         self.assertEqual(tc["name"], br.vam_name(tc["name"]), "vamd lowercases tool names")
             if cat in br.IRRELEVANCE:
@@ -443,8 +577,31 @@ class MockScriptTests(unittest.TestCase):
                 self.assertEqual(first["when"], {"step": "t0", "stepStart": True})
                 n = 1 + len(first["reply"].get("alsoToolCalls", []))
                 self.assertEqual(n, len(br.replay_plan(self.data, case_id)[0]))
-                self.assertEqual(s["rules"][1], {"when": {"step": "t0"}, "reply": {"text": "Done."}})
+                self.assertEqual(s["rules"][-1], {"when": {"step": "t0"}, "reply": {"text": "Done."}})
+                self.assertEqual(len(s["rules"]), 3 if cat == "simple_python" else 2)
         self.assertGreater(len(self.written), 150)
+
+    def test_mock_scripts_repeat_and_ask(self):
+        first = {}
+        for case_id, cat in self.data.cases:
+            if case_id in self.written:
+                first.setdefault(cat, case_id)
+        rules = self.script(first["simple_python"])["rules"]
+        name = rules[0]["reply"]["toolCall"]["name"]
+        self.assertEqual(rules[1], {"when": {"step": "t0", "toolName": name, "notAfterTool": name},
+                                    "reply": rules[0]["reply"]})
+        case_id = first["multi_turn_miss_param"]
+        plan = br.replay_plan(self.data, case_id)
+        self.assertGreater(len(plan), 1)
+        rules = self.script(case_id)["rules"]
+        asks = [r for r in rules if (r["reply"].get("toolCall") or {}).get("name") == "ask_user"]
+        t0 = [r for r in rules if r["when"]["step"] == "t0"]
+        self.assertEqual(asks, [t0[-1]])
+        self.assertEqual(asks[0]["reply"]["toolCall"]["args"], br.MOCK_QUESTION)
+        self.assertEqual(len(t0), len(plan[0]) + 1)
+        for other, cat in self.data.cases:
+            if other in self.written and cat != "multi_turn_miss_param":
+                self.assertNotIn("ask_user", json.dumps(self.script(other)), other)
 
     def test_every_category_has_a_script(self):
         cats = {self.data.category[c] for c in self.written}

@@ -7,6 +7,7 @@
 //! `spec/page/blocks/reference.md`. Behind the cargo feature `blocks`, because `Html` blocks go
 //! through `vam_page::clean`.
 
+mod app;
 mod catalog;
 mod check;
 mod format;
@@ -15,6 +16,7 @@ mod issue;
 mod lex;
 mod model;
 mod parse;
+mod print;
 mod render;
 mod schema;
 mod svg;
@@ -23,6 +25,7 @@ mod template;
 #[cfg(test)]
 mod tests;
 
+pub use app::{check_app_page, draw_app_page};
 pub use catalog::{
     catalog, catalog_digest, parse_catalog, Catalog, Component, PropSpec, PropType, CATALOG_JSON,
 };
@@ -30,7 +33,8 @@ pub use check::Limits;
 pub use issue::{Code, Failed, Issue, Severity, MAX_ISSUES};
 pub use model::{Call, Expr, ExprKind, MapEntry, Named, PathRoot, Program, Stmt};
 pub use parse::parse;
-pub use render::{render, Theme, HOST_CSS};
+pub use print::{print_css, PrintCssError, MAX_PRINT_CSS_BYTES};
+pub use render::{render, render_with_print, Theme, HOST_CSS};
 pub use schema::infer_schema;
 pub use vam_page::FileSource;
 
@@ -84,6 +88,9 @@ pub struct Checked {
     pub schema: Option<Value>,
     /// Action names the program uses, in first-use order.
     pub actions: Vec<String>,
+    /// The ones the page asks the person about: a `Form` or `Button` that uses the action, a row
+    /// button included, has a `confirm` or the tone "danger".
+    pub asking_actions: Vec<String>,
     /// Never blocking; at most [`MAX_ISSUES`].
     pub warnings: Vec<Issue>,
     /// How many warnings were left out of `warnings`.
@@ -183,6 +190,7 @@ pub(crate) fn check_with_schema(
     );
     ck.run();
     let used = ck.used_actions.clone();
+    let asking = std::mem::take(&mut ck.asking_actions);
     issues.extend(std::mem::take(&mut ck.issues));
     if schema.is_none() {
         match opts.kind {
@@ -212,6 +220,7 @@ pub(crate) fn check_with_schema(
         kind: opts.kind,
         schema,
         actions: used,
+        asking_actions: asking,
         warnings: issues,
         warnings_omitted: omitted,
         catalog_digest: catalog_digest(),

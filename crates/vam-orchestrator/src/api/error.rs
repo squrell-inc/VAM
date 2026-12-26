@@ -17,7 +17,24 @@ pub struct ApiError {
     pub denials: Vec<vam_spec::v1::Denial>,
 }
 
+/// The most characters of a `reason` a response carries (AR-R7).
+const MAX_REASON_CHARS: usize = 2000;
+
 impl ApiError {
+    /// The response with a `reason` added to today's body, cut to [`MAX_REASON_CHARS`]; with
+    /// none, the body is today's. Only `GET /v1/pages/{id}` uses it, for the owner (AR-R4).
+    pub(crate) fn into_response_with_reason(self, reason: Option<String>) -> Response {
+        let (status, Json(mut body)) = self.as_parts();
+        if let (Some(mut reason), Some(object)) = (reason, body.as_object_mut()) {
+            if reason.chars().count() > MAX_REASON_CHARS {
+                reason = reason.chars().take(MAX_REASON_CHARS - 1).collect();
+                reason.push('…');
+            }
+            object.insert("reason".to_string(), Value::String(reason));
+        }
+        (status, Json(body)).into_response()
+    }
+
     #[allow(clippy::wrong_self_convention)] // consumes self by design; renaming would touch every caller
     fn as_parts(self) -> (StatusCode, Json<Value>) {
         let mut body = json!({
@@ -87,6 +104,13 @@ impl From<OrchestratorError> for ApiError {
                 status: StatusCode::CONFLICT,
                 code: VamErrorCode::AlreadyExists,
                 message: msg,
+                retryable: false,
+            },
+            err @ OrchestratorError::CopiesCheckCodeInUse => ApiError {
+                denials: Vec::new(),
+                status: StatusCode::CONFLICT,
+                code: VamErrorCode::FailedPrecondition,
+                message: err.to_string(),
                 retryable: false,
             },
             // 409, not 422: the request is well formed and fixable by releasing the
@@ -496,5 +520,44 @@ mod denial_body_tests {
         assert!(body["denial"]["text"]
             .as_str()
             .is_some_and(|t| t.contains("org admin")));
+    }
+}
+
+#[cfg(test)]
+mod page_reason_tests {
+    use super::*;
+
+    async fn body_of(response: Response) -> (StatusCode, String) {
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .expect("body");
+        (status, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    fn unavailable() -> ApiError {
+        ApiError::from(OrchestratorError::StorageUnavailable)
+    }
+
+    async fn reason_of(reason: &str) -> String {
+        let response = unavailable().into_response_with_reason(Some(reason.to_string()));
+        let body: Value = serde_json::from_str(&body_of(response).await.1).expect("json");
+        body["reason"].as_str().expect("reason").to_string()
+    }
+
+    #[tokio::test]
+    async fn a_long_reason_is_cut() {
+        let most = "é".repeat(2000);
+        assert_eq!(reason_of(&most).await, most);
+        let cut = reason_of(&"é".repeat(2001)).await;
+        assert_eq!(cut, format!("{}…", "é".repeat(1999)));
+    }
+
+    #[tokio::test]
+    async fn without_a_reason_the_body_is_today_s_byte_for_byte() {
+        assert_eq!(
+            body_of(unavailable().into_response_with_reason(None)).await,
+            body_of(unavailable().into_response()).await
+        );
     }
 }

@@ -14,6 +14,8 @@ use vam_spec::v1::{InjectionSite, InjectionSiteType, SecretBinding};
 use crate::error::OrchestratorError;
 use crate::workflow::SqliteWorkflowStore;
 
+pub(crate) mod copies;
+
 pub const MASTER_KEY_ENV: &str = "VAMD_SECRETS_MASTER_KEY";
 pub const DEFAULT_MASTER_KEY_PATH: &str = "/var/lib/vam/secrets.key";
 pub const IMPORT_ENV_SECRETS: &str = "VAMD_IMPORT_ENV_SECRETS";
@@ -110,6 +112,33 @@ pub fn destination_within_domains(destination: &str, domains: &[String]) -> bool
             && !domain.contains('*')
             && (base == domain || base.ends_with(&format!(".{domain}")))
     })
+}
+
+/// The prefix of the secrets that only the operator and the sender of copies may use (DS-R604).
+pub const COPIES_PREFIX: &str = "copies/";
+
+/// True for a name that is reserved for the copies of app data. Case and outer spaces don't hide it.
+pub fn is_copies_name(binding_id: &str) -> bool {
+    let name = binding_id.trim_start().as_bytes();
+    let start = name.get(..COPIES_PREFIX.len());
+    start.is_some_and(|start| start.eq_ignore_ascii_case(COPIES_PREFIX.as_bytes()))
+}
+
+fn refuse_copies_name(binding_id: &str) -> Result<(), OrchestratorError> {
+    if is_copies_name(binding_id) {
+        return Err(OrchestratorError::PermissionDenied(
+            "secrets named copies/... are only for the operator and the copies of app data".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn without_copies(
+    rows: Result<Vec<HostSecretMetadata>, rusqlite::Error>,
+) -> Result<Vec<HostSecretMetadata>, OrchestratorError> {
+    let mut rows = rows?;
+    rows.retain(|row| !is_copies_name(&row.binding_id));
+    Ok(rows)
 }
 
 /// True when `destinations` names exactly `host`: trimmed, trailing dot removed,
@@ -340,6 +369,12 @@ pub(crate) struct SealedSecret {
     pub(crate) fingerprint: String,
 }
 
+/// The stored form of one secret that live text must mask.
+pub(crate) struct MaskingRow {
+    pub(crate) nonce: Vec<u8>,
+    pub(crate) ciphertext: Vec<u8>,
+}
+
 #[derive(Clone)]
 pub struct SecretsVault {
     master_key: [u8; 32],
@@ -468,6 +503,12 @@ impl SecretsVault {
                 .store
                 .find_host_secret_by_idempotency(scope, owner, idem)?
             {
+                // The answer never shows a row of the operator's secrets for the copies.
+                if is_copies_name(&existing.binding_id) {
+                    return Err(OrchestratorError::Conflict(
+                        "this Idempotency-Key was already used for another secret".into(),
+                    ));
+                }
                 return Ok(existing);
             }
         }
@@ -547,6 +588,30 @@ impl SecretsVault {
             .delete_host_secret(scope, vault_owner_user_id(scope, owner_user_id), binding_id)
     }
 
+    /// Every secret of the organisation and of `owner_user_id`, of every kind, as stored:
+    /// the scope of [`Self::list_visible_metadata`], read in one statement.
+    pub(crate) fn masking_rows(
+        &self,
+        owner_user_id: &str,
+    ) -> Result<Vec<MaskingRow>, OrchestratorError> {
+        self.store
+            .load_masking_rows(crate::owner::resolved_owner(owner_user_id))
+    }
+
+    /// The values of `rows`, all of them or an error: masking with a part of the secrets
+    /// would let the others through. It is not a use of a secret: no "last used" time, no
+    /// access event.
+    pub(crate) fn masking_values(
+        &self,
+        rows: &[MaskingRow],
+    ) -> Result<Vec<SecretString>, OrchestratorError> {
+        rows.iter()
+            .map(|row| {
+                decrypt_value(&self.master_key, &row.nonce, &row.ciphertext).map(SecretString::new)
+            })
+            .collect()
+    }
+
     /// Broker / host-tool decrypt. Org-scope only (in-process adapters and
     /// Port 54 egress). HSP invoke uses [`Self::decrypt_secret_for_caller`].
     pub fn decrypt_secret(&self, binding_id: &str) -> Result<SecretString, OrchestratorError> {
@@ -569,6 +634,36 @@ impl SecretsVault {
             }
             Err(err) => Err(err),
         }
+    }
+
+    /// Whether [`Self::decrypt_secret_for_caller`] would find a row: the caller's own, else the
+    /// organization's. Nothing is decrypted and the row does not count as used.
+    pub fn has_secret_for_caller(
+        &self,
+        caller_user_id: &str,
+        binding_id: &str,
+    ) -> Result<bool, OrchestratorError> {
+        match self.locate_for_caller(caller_user_id, binding_id) {
+            Ok(_) => Ok(true),
+            Err(OrchestratorError::NotFound(_)) => Ok(false),
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Every value of the organization and of `caller_user_id`, for masking a text. No row counts
+    /// as used, and a value that can't be decrypted is skipped.
+    pub(crate) fn known_values(
+        &self,
+        caller_user_id: &str,
+    ) -> Result<Vec<SecretString>, OrchestratorError> {
+        let rows = self.store.load_visible_ciphertexts(caller_user_id)?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|(nonce, ciphertext)| {
+                decrypt_value(&self.master_key, &nonce, &ciphertext).ok()
+            })
+            .map(SecretString::new)
+            .collect())
     }
 
     /// Decrypt `binding_id` for an HSP broker call made by `caller_user_id`
@@ -676,6 +771,7 @@ impl SecretsVault {
         owner_user_id: &str,
         binding_id: &str,
     ) -> Result<SecretString, OrchestratorError> {
+        refuse_copies_name(binding_id)?;
         let owner = vault_owner_user_id(scope, owner_user_id);
         let (nonce, ciphertext) = self
             .store
@@ -698,6 +794,7 @@ impl SecretsVault {
         binding_id: &str,
         accept: impl FnOnce(&HostSecretMetadata) -> Result<(), OrchestratorError>,
     ) -> Result<SecretString, OrchestratorError> {
+        refuse_copies_name(binding_id)?;
         let owner = vault_owner_user_id(scope, owner_user_id);
         let (meta, nonce, ciphertext) = self
             .store
@@ -825,7 +922,7 @@ impl SecretsVault {
         let egress: Vec<HostSecretMetadata> = self
             .list_org_metadata()?
             .into_iter()
-            .filter(|meta| meta.kind == SecretKind::Egress)
+            .filter(|meta| meta.kind == SecretKind::Egress && !is_copies_name(&meta.binding_id))
             .collect();
 
         let mut bindings = Vec::new();
@@ -861,7 +958,7 @@ impl SecretsVault {
         let org_egress: Vec<HostSecretMetadata> = self
             .list_org_metadata()?
             .into_iter()
-            .filter(|meta| meta.kind == SecretKind::Egress)
+            .filter(|meta| meta.kind == SecretKind::Egress && !is_copies_name(&meta.binding_id))
             .collect();
 
         // Collect user-scope egress rows for this owner
@@ -872,7 +969,7 @@ impl SecretsVault {
                 crate::owner::resolved_owner(owner_user_id),
             )?
             .into_iter()
-            .filter(|meta| meta.kind == SecretKind::Egress)
+            .filter(|meta| meta.kind == SecretKind::Egress && !is_copies_name(&meta.binding_id))
             .collect();
 
         // Merge: user-scope wins on binding_id conflict, then org fills the rest
@@ -974,6 +1071,8 @@ fn convention_inject_site(binding_id: &str) -> (i32, String) {
         )
     }
 }
+
+type NonceAndCiphertext = (Vec<u8>, Vec<u8>);
 
 impl SqliteWorkflowStore {
     pub fn initialize_host_secrets_schema(&self) -> Result<(), OrchestratorError> {
@@ -1109,8 +1208,7 @@ impl SqliteWorkflowStore {
              FROM host_secrets ORDER BY scope ASC, owner_user_id ASC, binding_id ASC",
         )?;
         let rows = stmt.query_map([], parse_metadata_row)?;
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(OrchestratorError::Database)
+        without_copies(rows.collect::<Result<Vec<_>, _>>())
     }
 
     pub fn list_host_secrets_visible(
@@ -1131,6 +1229,31 @@ impl SqliteWorkflowStore {
              ORDER BY scope ASC, owner_user_id ASC, binding_id ASC",
         )?;
         let rows = stmt.query_map([owner], parse_metadata_row)?;
+        without_copies(rows.collect::<Result<Vec<_>, _>>())
+    }
+
+    pub(crate) fn load_masking_rows(
+        &self,
+        owner_user_id: &str,
+    ) -> Result<Vec<MaskingRow>, OrchestratorError> {
+        let owner = crate::owner::resolved_owner(owner_user_id);
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        let mut stmt = connection.prepare(
+            "SELECT nonce, ciphertext
+             FROM host_secrets
+             WHERE scope = 'org'
+                OR (scope = 'user' AND owner_user_id = ?1)
+             ORDER BY scope ASC, owner_user_id ASC, binding_id ASC",
+        )?;
+        let rows = stmt.query_map([owner], |row| {
+            Ok(MaskingRow {
+                nonce: row.get(0)?,
+                ciphertext: row.get(1)?,
+            })
+        })?;
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(OrchestratorError::Database)
     }
@@ -1153,8 +1276,7 @@ impl SqliteWorkflowStore {
              ORDER BY binding_id ASC",
         )?;
         let rows = stmt.query_map(params![scope.as_str(), owner], parse_metadata_row)?;
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(OrchestratorError::Database)
+        without_copies(rows.collect::<Result<Vec<_>, _>>())
     }
 
     pub fn get_host_secret_metadata(
@@ -1163,6 +1285,7 @@ impl SqliteWorkflowStore {
         owner_user_id: &str,
         binding_id: &str,
     ) -> Result<HostSecretMetadata, OrchestratorError> {
+        refuse_copies_name(binding_id)?;
         let owner = vault_owner_user_id(scope, owner_user_id);
         let connection = self
             .connection
@@ -1186,6 +1309,7 @@ impl SqliteWorkflowStore {
         owner_user_id: &str,
         binding_id: &str,
     ) -> Result<HostSecretMetadata, OrchestratorError> {
+        refuse_copies_name(binding_id)?;
         let owner = vault_owner_user_id(scope, owner_user_id);
         let meta = self.get_host_secret_metadata(scope, owner, binding_id)?;
         let connection = self
@@ -1217,6 +1341,31 @@ impl SqliteWorkflowStore {
             .lock()
             .map_err(|_| OrchestratorError::StorageUnavailable)?;
         delete_connection_secret_in(&connection, scope, owner_user_id, binding_id)
+    }
+
+    /// Nonce and ciphertext of every org-scope row and of the user-scope rows of `owner_user_id`.
+    fn load_visible_ciphertexts(
+        &self,
+        owner_user_id: &str,
+    ) -> Result<Vec<NonceAndCiphertext>, OrchestratorError> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        let mut statement = connection.prepare(
+            "SELECT nonce, ciphertext FROM host_secrets
+             WHERE (scope = ?1 AND owner_user_id = ?2) OR (scope = ?3 AND owner_user_id = ?4)",
+        )?;
+        let rows = statement.query_map(
+            params![
+                SecretScope::Org.as_str(),
+                ORG_OWNER_USER_ID,
+                SecretScope::User.as_str(),
+                vault_owner_user_id(SecretScope::User, owner_user_id),
+            ],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     pub fn load_host_secret_ciphertext(
@@ -1291,6 +1440,9 @@ impl SqliteWorkflowStore {
         owner_user_id: &str,
         binding_id: &str,
     ) -> Result<bool, OrchestratorError> {
+        if is_copies_name(binding_id) {
+            return Ok(false);
+        }
         let owner = vault_owner_user_id(scope, owner_user_id);
         let connection = self
             .connection
@@ -1557,6 +1709,35 @@ pub(crate) fn put_host_secret_in(
     scope: SecretScope,
     owner_user_id: &str,
 ) -> Result<HostSecretMetadata, OrchestratorError> {
+    refuse_copies_name(binding_id)?;
+    write_host_secret_in(
+        connection,
+        binding_id,
+        kind,
+        nonce,
+        ciphertext,
+        fingerprint,
+        allowed_destinations,
+        idempotency_key,
+        scope,
+        owner_user_id,
+    )
+}
+
+/// The write itself. Only [`put_host_secret_in`] and `copies_secrets` call it.
+#[allow(clippy::too_many_arguments)] // mirrors `put_host_secret`
+fn write_host_secret_in(
+    connection: &rusqlite::Connection,
+    binding_id: &str,
+    kind: SecretKind,
+    nonce: &[u8],
+    ciphertext: &[u8],
+    fingerprint: &str,
+    allowed_destinations: &[String],
+    idempotency_key: Option<&str>,
+    scope: SecretScope,
+    owner_user_id: &str,
+) -> Result<HostSecretMetadata, OrchestratorError> {
     let destinations_json = serde_json::to_string(allowed_destinations)
         .map_err(|e| OrchestratorError::Core(e.to_string()))?;
     let now = unix_timestamp();
@@ -1804,6 +1985,159 @@ mod hex {
 mod tests {
     use super::*;
     use secrecy::ExposeSecret;
+
+    /// Every way in and out of the vault but the operator's own refuses the names `copies/...`,
+    /// whatever kind, scope and spelling (DS-R604).
+    #[test]
+    fn copies_names_are_refused_on_every_way_out() {
+        const VALUE: &str = "a-value-nobody-gets";
+        const NAME: &str = "copies/storage-password";
+        let store = Arc::new(SqliteWorkflowStore::in_memory().unwrap());
+        let vault = SecretsVault::for_tests(store.clone());
+        let host = "storage.example";
+        let to = [host.to_string()];
+        for kind in [
+            SecretKind::Egress,
+            SecretKind::Inference,
+            SecretKind::Connection,
+        ] {
+            let meta = vault.put_copies_secret(NAME, VALUE, kind, &to, Some("first"));
+            assert_eq!(meta.unwrap().kind, kind);
+            store
+                .connection
+                .lock()
+                .unwrap()
+                .execute("UPDATE host_secrets SET idempotency_key = NULL", [])
+                .unwrap();
+            // The same row in a member's own vault, as an older VAM could have stored it.
+            let copy = "INSERT OR REPLACE INTO host_secrets SELECT * FROM host_secrets";
+            store.connection.lock().unwrap().execute(copy, []).unwrap();
+            for name in [NAME, "Copies/storage-password", " copies/storage-password"] {
+                let (org, user) = (SecretScope::Org, SecretScope::User);
+                let yes = |_: &HostSecretMetadata| Ok(());
+                let domains = [host.to_string()];
+                // Skills and tools, models, brokers, connections and the Slack settings.
+                assert!(vault.decrypt_secret(name).is_err());
+                assert!(vault.decrypt_secret_for_caller("ada", name).is_err());
+                let broker = vault.decrypt_secret_for_broker("ada", name, &domains);
+                assert!(broker.is_err());
+                assert!(vault.decrypt_secret_for_host_call("ada", name).is_err());
+                assert!(vault.decrypt_secret_for_host_call("", name).is_err());
+                assert!(vault.decrypt_secret_not_connection(name).is_err());
+                for scope in [org, user] {
+                    assert!(vault.decrypt_secret_at(scope, "ada", name).is_err());
+                    let checked = vault.decrypt_secret_at_checked(scope, "ada", name, yes);
+                    assert!(checked.is_err());
+                    let pinned = vault.decrypt_mcp_credential_pinned(scope, "ada", name, host);
+                    assert!(pinned.is_err());
+                    assert!(vault.get_metadata_at(scope, "ada", name).is_err());
+                    assert!(vault.delete_secret_at(scope, "ada", name).is_err());
+                    assert!(!vault.has_binding_at(scope, "ada", name).unwrap());
+                    let put = vault.put_secret_at(name, "x", kind, &[], None, scope, "ada");
+                    assert!(put.is_err());
+                }
+                let lookup = VaultSecretLookup::new(vault.clone());
+                assert!(lookup.get_secret(name).is_none());
+                assert!(lookup.with_caller("ada".into()).get_secret(name).is_none());
+                let provider = VaultSecretProvider::new(vault.clone());
+                assert!(provider.get_secret(name).is_err());
+                let provider = provider.with_caller("ada".into());
+                assert!(provider.get_secret(name).is_err());
+            }
+            // Nor in a list, nor in what a machine may reach.
+            let lists = [
+                vault.list_metadata().unwrap(),
+                vault.list_org_metadata().unwrap(),
+                vault.list_visible_metadata("ada").unwrap(),
+                store.list_host_secrets().unwrap(),
+                store
+                    .list_host_secrets_at(SecretScope::Org, ORG_OWNER_USER_ID)
+                    .unwrap(),
+            ];
+            assert!(lists.iter().all(Vec::is_empty), "{lists:?}");
+            assert!(vault.session_egress_bindings().unwrap().is_empty());
+            let bindings = vault.session_egress_bindings_for_caller("ada").unwrap();
+            assert!(bindings.is_empty());
+
+            // The sender's own way: org scope, for this host only.
+            let value = vault.copies_password(NAME, host).unwrap();
+            assert_eq!(value.expose_secret(), VALUE);
+            assert!(vault.copies_password(NAME, "other.example").is_err());
+        }
+        // It opens nothing else, and a check code isn't a password.
+        vault
+            .put_secret("other", "x", SecretKind::Egress, &to, Some("used"))
+            .unwrap();
+        assert!(vault.copies_password("other", host).is_err());
+        let egress = SecretKind::Egress;
+        let code = vault.put_copies_secret("copies/check-12", "x", egress, &to, None);
+        assert!(code.is_ok());
+        assert!(vault.copies_password("copies/check-12", host).is_err());
+        assert!(vault
+            .put_copies_secret("other", "x", egress, &to, None)
+            .is_err());
+        // A repeated request key never answers with another secret's row.
+        let repeated = vault.put_copies_secret("copies/new", "x", egress, &to, Some("used"));
+        assert!(matches!(repeated, Err(OrchestratorError::Conflict(_))));
+        vault
+            .put_copies_secret("copies/new", "x", egress, &to, Some("theirs"))
+            .unwrap();
+        let repeated = vault.put_secret("mine", "x", egress, &[], Some("theirs"));
+        assert!(
+            repeated.map_or(true, |meta| meta.binding_id == "mine"),
+            "a request key showed a secret of the copies"
+        );
+        // No connection can own such names.
+        assert!(crate::mcp_registry::validate_connection_id("copies").is_err());
+    }
+
+    /// DS-R610.
+    #[test]
+    fn a_check_code_in_use_stays() {
+        use vam_storage::copy_format::RecoveryKey;
+        let store = Arc::new(SqliteWorkflowStore::in_memory().unwrap());
+        let vault = SecretsVault::for_tests(store.clone());
+        let key = RecoveryKey::generate();
+        let (public, code) = (key.lock_key(), key.check_code());
+        let name = public.check_code_name();
+        let value = format!("{public}:{}", code.to_hex());
+        let put = |value: &str| {
+            let kind = SecretKind::Egress;
+            vault.put_copies_secret(&name, value, kind, &[], None)
+        };
+        let delete = || vault.delete_copies_secret(SecretScope::Org, ORG_OWNER_USER_ID, &name);
+        put(&value).unwrap();
+        let set = |state: &str| {
+            store
+                .connection
+                .lock()
+                .unwrap()
+                .execute(
+                    "INSERT OR REPLACE INTO data_copy_sets (name, endpoint, bucket, folder,
+                        recipient, check_name, check_sum, created_at, state, state_at)
+                     VALUES ('s', 'e', 'b', 'f', ?1, ?2, ?3, 1, ?4, 1)",
+                    params![public.to_string(), name, code.checksum(), state],
+                )
+                .unwrap()
+        };
+        let other = format!("{public}:{}", RecoveryKey::generate().check_code().to_hex());
+        for state in ["current", "replaced"] {
+            set(state);
+            for refused in [put(&other), put("x"), put(&code.to_hex()), delete()] {
+                let in_use = matches!(refused, Err(OrchestratorError::CopiesCheckCodeInUse));
+                assert!(in_use, "{state}: {refused:?}");
+            }
+            assert_eq!(
+                vault.copies_check_code(&public).unwrap().to_hex(),
+                code.to_hex()
+            );
+            // The same one again is no change.
+            put(&value).unwrap();
+        }
+        set("left");
+        put(&other).unwrap();
+        delete().unwrap();
+    }
 
     #[test]
     fn encrypt_decrypt_roundtrip() {

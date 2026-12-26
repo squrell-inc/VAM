@@ -77,11 +77,12 @@ enum Cmd {
         /// With --bench: allow a model other than mock-model (it spends money).
         #[arg(long)]
         real: bool,
-        /// With --bench: catalog models to run (repeat or comma-separate).
+        /// With --bench: catalog models to run (repeat or comma-separate). Costs come from
+        /// `bench/prices.json`; a new model needs an entry there first.
         #[arg(long = "model", value_delimiter = ',')]
         models: Vec<String>,
         /// With --bench: `direct` (the model maker's endpoint, default) or `vercel` (the Vercel AI
-        /// Gateway, transport only: cost is still the maker's list price).
+        /// Gateway, transport only: cost is still the maker's list price in `bench/prices.json`).
         #[arg(long)]
         provider: Option<String>,
         /// With --bench: aggregate recorded trials from this directory (`trials.json`); starts nothing.
@@ -98,7 +99,7 @@ enum Cmd {
         /// any trial starts.
         #[arg(long)]
         profile: Option<String>,
-        /// With --bench: stop starting trials once the run's cost (the maker's list price, as in
+        /// With --bench: stop starting trials once the run's cost (at `bench/prices.json`, as in
         /// the rows) passes this many USD, write what there is, and exit non-zero. A trial whose
         /// cost is unknown stops the run too. A running trial is not killed.
         #[arg(long)]
@@ -130,6 +131,10 @@ enum Cmd {
         /// With --slice: `all` (default) or N, the first N slice cases.
         #[arg(long)]
         cases: Option<String>,
+        /// With --slice: the `bench-cases.jsonl` of a stopped run of the same model. Its finished
+        /// cases are kept in the new results and not run again; fault cases run again.
+        #[arg(long)]
+        resume: Option<PathBuf>,
     },
     /// Merge one run's `bench-results.json` into `bench/results/<version>.json` (by task, model,
     /// mode and profile; other rows stay as they are). Refuses a mock, recorded, synthetic or
@@ -290,12 +295,14 @@ fn main() -> ExitCode {
             live_version,
             slice,
             cases,
+            resume,
         } => {
-            if slice.is_some() || cases.is_some() {
+            if slice.is_some() || cases.is_some() || resume.is_some() {
                 let flags = vam_e2e::run_cmd::SliceFlags {
                     bench,
                     slice: slice.clone(),
                     cases: cases.clone(),
+                    resume: resume.clone(),
                     firecracker,
                     mock,
                     real,

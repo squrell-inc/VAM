@@ -1044,6 +1044,7 @@ fn bypass(src: &str) -> Checked {
         kind: Kind::Card,
         schema: None,
         actions: vec![],
+        asking_actions: vec![],
         warnings: vec![],
         warnings_omitted: 0,
         catalog_digest: String::new(),

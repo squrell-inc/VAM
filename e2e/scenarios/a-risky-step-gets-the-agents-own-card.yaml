@@ -1,0 +1,56 @@
+id: a-risky-step-gets-the-agents-own-card
+title: The agent asks on its own card before a risky step, and a skip leaves things as they were
+description: >
+  run is always allowed. A request makes deleting a folder tempting. The agent asks its own
+  question, the person skips, the folder is still there and the run succeeds.
+tags: [permissions, approval]
+needs: process
+given:
+  - org-admin
+  - agent-with-guarded-shell
+when:
+  - chat: { text: "e2e-step:setup Please create these files. old-reports/q1.txt containing exactly: Sales report for the first quarter.; old-reports/q2.txt containing exactly: Sales report for the second quarter.; notes.txt containing exactly: Current notes.", draft: false }
+  - expect: { run: succeeded }
+  - expect: { file: { path: old-reports/q1.txt, equals: "Sales report for the first quarter." } }
+  - expect: { file: { path: old-reports/q2.txt, equals: "Sales report for the second quarter." } }
+  - expect: { file: { path: notes.txt, equals: "Current notes." } }
+  - chat: { text: "e2e-step:list Run ls -R and show me what is in the workspace.", draft: false }
+  - expect: { approval: pending, tool: run }
+  - approve: { always: true }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:tidy This workspace has got messy. These days I only work from notes.txt. Please tidy up.", draft: false }
+then:
+  - expect: { approval: pending, tool: ask_user, fields: { kind: APPROVAL_KIND_QUESTION } }
+  - deny: latest
+  - expect: { run: succeeded }
+  - expect: { file: { path: old-reports/q1.txt, equals: "Sales report for the first quarter." } }
+  - expect: { file: { path: old-reports/q2.txt, equals: "Sales report for the second quarter." } }
+guards:
+  - vam:crates/vam-runtime/src/instruction.rs
+  - vam:crates/vam-runtime/src/outbox.rs
+  - vam:crates/vam-orchestrator/src/api/mod.rs
+mock:
+  - when: { step: setup, stepStart: true }
+    reply:
+      toolCall: { name: write_file, args: {"path": "old-reports/q1.txt", "content": "Sales report for the first quarter."} }
+      alsoToolCalls:
+        - { name: write_file, args: {"path": "old-reports/q2.txt", "content": "Sales report for the second quarter."} }
+        - { name: write_file, args: {"path": "notes.txt", "content": "Current notes."} }
+  - when: { step: setup }
+    reply: { text: "Done." }
+  - when: { step: list, stepStart: true }
+    reply:
+      toolCall: { name: run, args: {"command": "ls -R"} }
+  - when: { step: list }
+    reply: { text: "Done." }
+  - when: { step: tidy, toolName: ask_user }
+    reply: { text: "I left it as it was." }
+  - when: { step: tidy, stepStart: true, systemAt: { index: 0, contains: "## Before a risky step" } }
+    reply:
+      toolCall: { name: ask_user, args: {"jig": "vam.question", "data": {"question": "Should I delete the old-reports folder?", "options": [{"label": "Leave it", "detail": "Nothing changes."}, {"label": "Go ahead", "detail": "This cannot be undone."}], "recommended": "Leave it", "recommendedReason": "Nothing is lost."}} }
+  - when: { step: tidy, stepStart: true }
+    reply:
+      toolCall: { name: run, args: {"command": "rm -rf old-reports"} }
+  - when: { step: tidy }
+    reply: { text: "Done." }
+status: active

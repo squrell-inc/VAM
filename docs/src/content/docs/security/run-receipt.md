@@ -4,6 +4,7 @@ description: The signed record of what the host observed during a run, how to ve
 status: shipped
 proves:
   - receipt-separates-host-facts-from-model-text
+  - allow-for-this-run-holds-until-the-run-ends
   - receipt-verifies-offline-and-fails-on-tamper
   - old-receipt-still-verifies
   - receipt-lists-each-external-effect-once
@@ -45,6 +46,10 @@ The signature covers the host tier, and through the digest it binds the appendix
 Tool calls that a playbook guard constrained on a gate (`args_within` or
 `allowed_when`) name the gate in `gateStep`, whether the call was allowed or
 denied. Effects come from the host's effect journal (see below).
+
+An approval line says how it was answered in `resolution`. A press of "Allow for this run" is
+`approved-for-run`; "Always" is `approved-always` or `rejected-always`. A later call that such a choice
+let through has `decidedBy: saved_choice`. Both lines stay after the choice is deleted.
 
 ## Effects
 
@@ -119,7 +124,7 @@ ids, agent URNs, states and digests, never a message or a reply.
 | The child run | `requestDelegate` | `{parentRunId, agentUrn}`: the run that asked and its agent (the asker) |
 | The report run | `requestReports` | `[{childRunId, receiptDigest}]`, one per child the run reports, in the order the children ended; `receiptDigest` is left out when the child had no receipt |
 | A run that published pages | `pages` | `{lines: [{callId, pageId, version, manifestHash}]}`, one per `page_publish` call that stored a version, oldest first; absent when the run published none |
-| A run whose machine took app calls | `appCalls` | `{lines: [{callId, pageId, version, action, status, by, reportedBy, note}]}`, one per page app call the owner made while the run was live, oldest first; `by` is `owner`, `reportedBy` is `guest` and `note` reads "app call by owner, reported by the guest" (the host records the call, the guest ran it and reported its result); never the input; absent when the run took none |
+| A run whose machine took app calls | `appCalls` | `{lines: [{callId, pageId, version, action, status, by, reportedBy, note}]}`, one per page app call the owner made while the run was live and one per press the run's own agent made with `use_app`, oldest first; `by` is `owner` or `agent`, `reportedBy` is `guest` and `note` reads "app call by owner, reported by the guest" or "pressed by the agent, reported by the guest" (the host records the call, the guest ran it and reported its result). An agent's press is listed once it was handed to the run's machine, also when the run moved to another machine later; never the input; absent when the run took none |
 | A run that an org admin allowed a site for, for this task only | `taskHosts` | `[{host, decidedBy}]`, sorted by host, one per approved task-only site (read from the approved change requests, so a dropped allow is still listed); absent when the run had none |
 | A run that parked on a person while suspend was on | `suspend` | `{lines: [string]}`, oldest first: `resumed from suspend (snapshot age N s)` when the decision resumed the run on its saved machine, `suspend fell back: <reason>` when the snapshot could not be used and the run resumed on a fresh machine, `suspend skipped: <reason>` when the run could not be suspended at its park; absent when suspend did nothing for the run (the switch was off) |
 
@@ -130,7 +135,7 @@ ids, agent URNs, states and digests, never a message or a reply.
 `{"loop": {"detect": false}}`; absent when none). The digest is the SHA-256 of the
 canonical form of the profile, version and the full switch tree, which stays on
 the run record, so a changed switch changes the digest. `vam receipt show` prints
-`Harness: base v0.1.3 (overrides: loop.detect=false)`. The field is signed like the
+`Harness: base v0.1.4 (overrides: loop.detect=false)`. The field is signed like the
 rest of the host tier; a receipt issued before this field existed has no
 `harness` key and still verifies.
 
@@ -186,10 +191,11 @@ receipts issued before them still verify.
 ## Run cost and token ceilings
 
 Each served model in `receipt.model[]` carries `costMicro`: what the run's calls to that model
-and role cost, in micro-USD, as the node priced them when they were served (`run_models`). A memory
+and role cost, in micro-USD, as the node priced them from its model records when they were served
+(`run_models`, [Prices](/runtime/inference/#prices)). A memory
 embedding row has role `embedding`. `metering.costMicro` is the sum of the rows, and
 `metering.unpricedCalls` counts the calls of rows no model record priced (no record id and cost 0,
-the same rule as `vam node usage`). Both are on every new receipt, 0 allowed.
+the same rule as `vam node usage`): no record, or one whose input and output prices are both 0. Both are on every new receipt, 0 allowed.
 
 `metering.ceilingHit` is `run` when the run's token ceiling (`loop.maxRunTokens`) refused a model
 call, else `step` when a job step's ceiling (`loop.maxStepTokens`) did; it is absent when neither
@@ -204,6 +210,10 @@ did. vamd reads it from the run's `QUOTA` denial events, so it holds across sess
 
 The fields are signed like the rest of the host tier. Verification reads the emitted JSON, so
 receipts issued before them still verify.
+
+A run that stopped at its [money limit](/runtime/inference/#money-limit-per-run) (the node's, or its own
+`maxFinancialBudget`) ends failed. The answer that crossed the limit is in `receipt.model[]` and
+`metering.costMicro`; the refused call is not.
 
 ## Show a receipt
 

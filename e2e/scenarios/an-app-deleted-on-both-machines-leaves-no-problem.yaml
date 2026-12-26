@@ -1,0 +1,158 @@
+id: an-app-deleted-on-both-machines-leaves-no-problem
+title: An app deleted on both machines after a restore leaves no problem behind
+description: >
+  The old machine still sends after a restore elsewhere, because it couldn't be told to stop yet. There one app
+  is deleted and another one changes. The restored machine names both. Once a person deletes the first one there
+  too, only the changed one is named. A list of today's copies that another machine replaced is a problem as before.
+tags: [workspace, apps]
+needs: process
+nodeEnv:
+  VAMD_PROCESS_COPIES_EVERY_SECS: "1"
+given:
+  - org-admin
+  - org-administrator
+  - org-member
+  - agent-that-builds-apps
+  - mock-object-storage
+when:
+  - chat: { as: org-member, text: "e2e-step:write-manifest Write the manifest" }
+  - expect: { run: succeeded }
+  - chat: { as: org-member, text: "e2e-step:write-blocks Write the page", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { as: org-member, text: "e2e-step:write-handler Write the handler", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { as: org-member, text: "e2e-step:publish-app Publish the app", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { as: org-member, text: "e2e-step:two-write-manifest Write the manifest", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { as: org-member, text: "e2e-step:two-write-blocks Write the page", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { as: org-member, text: "e2e-step:two-write-handler Write the handler", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { as: org-member, text: "e2e-step:two-publish-app Publish the app", thread: continue }
+  - expect: { run: succeeded }
+  - identity-request: { as: org-member, credential: key, method: get, path: "/v1/pages?kind=app", status: 200, remember: { field: pages.0.pageId, as: pa } }
+  - identity-request: { as: org-member, credential: key, method: get, path: "/v1/pages?kind=app", status: 200, remember: { field: pages.1.pageId, as: pb } }
+  - identity-request: { as: org-member, credential: key, method: post, path: "/v1/pages/{{pa}}/calls", status: 200, idempotencyKey: k1, body: { action: add, input: { note: one } }, fields: { status: ok } }
+  - identity-request: { as: org-member, credential: key, method: post, path: "/v1/pages/{{pb}}/calls", status: 200, idempotencyKey: k2, body: { action: add, input: { note: one } }, fields: { status: ok } }
+  - copies-key: { as: first }
+  - copies-settings: { key: first, fields: { enabled: true, state: working } }
+  - expect: { copies: { key: first, app: "{{pb}}", node: { state: working, appsWaiting: 0 } } }
+  - empty-machine: { admin: true }
+  - copies-storage: { answers: no-note }
+  - restore: { key: first }
+  - identity-request: { as: org-member, credential: key, method: post, path: "/v1/pages/{{pa}}/calls", status: 200, idempotencyKey: k3, body: { action: add, input: { note: marker-later-6f2a } }, fields: { status: ok, durable: true } }
+  - expect: { copies: { key: first, app: "{{pa}}", has: marker-later-6f2a } }
+  - identity-request: { as: org-member, credential: key, method: delete, path: "/v1/pages/{{pb}}", status: 204, idempotencyKey: k4 }
+  - expect: { copies: { key: first, app: "{{pb}}", absent: true, node: { state: working, deletionsWaiting: 0 } } }
+  - copies-storage: { answers: well }
+  - use-machine: { which: empty }
+  - expect: { copies: { node: { state: working, problems.0.pageId: "{{pa}}", problems.0.code: newer_in_old_copy, problems.1.pageId: "{{pb}}", problems.1.code: newer_in_old_copy } } }
+  - login: { as: org-member }
+  - identity-request: { as: org-member, credential: session, method: delete, path: "/v1/pages/{{pb}}", status: 204, idempotencyKey: k5 }
+then:
+  - expect: { copies: { node: { state: working, deletionsWaiting: 0, lastError: null, problems: [{ pageId: "{{pa}}", code: newer_in_old_copy, versionsNotCopied: null }] } } }
+  - sleep: { secs: 5 }
+  - expect: { copies: { node: { state: working, problems: [{ pageId: "{{pa}}", code: newer_in_old_copy, versionsNotCopied: null }] } } }
+  - copies-storage: { another-machines-people: true }
+  - identity-request: { as: org-member, credential: session, method: delete, path: "/v1/pages/{{pa}}", status: 204, idempotencyKey: k6 }
+  - expect: { copies: { node: { problems: [{ pageId: null, code: list_changed, versionsNotCopied: null }] } } }
+guards:
+  - vam:crates/vam-orchestrator/src/copies/set_list.rs
+  - vam:crates/vam-orchestrator/src/copies/restored.rs
+mock:
+  - when: { step: write-manifest, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/notes/page.json
+          content: |
+            {
+              "v": 1,
+              "format": "blocks/1",
+              "page": "page.blocks",
+              "handler": { "command": ["python3", "handler.py"], "timeoutSecs": 10 },
+              "actions": {
+                "add": { "askFirst": false, "input": { "note": { "type": "string", "required": true, "maxLength": 100 } } }
+              },
+              "dataFolder": "data/",
+              "schema": { "type": "object", "properties": { "headline": { "type": "string" } } }
+            }
+  - when: { step: write-blocks, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/notes/page.blocks
+          content: |
+            root = Page("Notes", [Text(data.headline), Form("add", [Input("note", "Note", required: true)])])
+  - when: { step: write-handler, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/notes/handler.py
+          content: |
+            import json, os, sys
+
+            req = json.load(sys.stdin)
+            path = "data/notes.txt"
+            os.makedirs("data", exist_ok=True)
+            before = open(path).read() if os.path.exists(path) else ""
+            with open(path, "w") as f:
+                f.write(before + req["input"]["note"] + "\n")
+            result = {"message": "Saved", "count": len(before.splitlines())}
+            sys.stdout.write(json.dumps({"ok": True, "result": result, "state": {"headline": "Notes"}}))
+  - when: { step: publish-app, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/notes/page.json, kind: app, title: Notes } } }
+  - when: { step: two-write-manifest, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/lists/page.json
+          content: |
+            {
+              "v": 1,
+              "format": "blocks/1",
+              "page": "page.blocks",
+              "handler": { "command": ["python3", "handler.py"], "timeoutSecs": 10 },
+              "actions": {
+                "add": { "askFirst": false, "input": { "note": { "type": "string", "required": true, "maxLength": 100 } } }
+              },
+              "dataFolder": "data/",
+              "schema": { "type": "object", "properties": { "headline": { "type": "string" } } }
+            }
+  - when: { step: two-write-blocks, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/lists/page.blocks
+          content: |
+            root = Page("Lists", [Text(data.headline), Form("add", [Input("note", "Note", required: true)])])
+  - when: { step: two-write-handler, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/lists/handler.py
+          content: |
+            import json, os, sys
+
+            req = json.load(sys.stdin)
+            path = "data/notes.txt"
+            os.makedirs("data", exist_ok=True)
+            before = open(path).read() if os.path.exists(path) else ""
+            with open(path, "w") as f:
+                f.write(before + req["input"]["note"] + "\n")
+            result = {"message": "Saved", "count": len(before.splitlines())}
+            sys.stdout.write(json.dumps({"ok": True, "result": result, "state": {"headline": "Notes"}}))
+  - when: { step: two-publish-app, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/lists/page.json, kind: app, title: Lists } } }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+status: active

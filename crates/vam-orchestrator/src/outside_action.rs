@@ -304,6 +304,19 @@ pub async fn start(job: StartJob) -> Reply {
             &format!("the app has no outside action `{}`", job.name),
         );
     }
+    // Of an agent that isn't installed again after a restore, only its machine is known (DS-R718).
+    match job.store.waits_for_its_agent(&page.page_id) {
+        Ok(false) => {}
+        Ok(true) => {
+            return Reply::error(
+                403,
+                "PermissionDenied",
+                "agent_not_runnable",
+                "this app's agent isn't installed on this VAM, so the app can't send anything out",
+            )
+        }
+        Err(_) => return storage_unavailable(),
+    }
     let (hash, bytes) = input_hash(&job.name, &job.values);
     // OA-R10: a repeat of the key returns the first confirm and writes nothing.
     match job.store.app_call_by_key(&page.page_id, &owner, &job.key) {

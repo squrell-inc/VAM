@@ -36,12 +36,12 @@ use crate::events::{TYPE_CARD_SKIPPED, TYPE_OUTBOX_CARD, TYPE_OUTBOX_MESSAGE};
 use crate::run_checkpoint::bind_checkpoint_lease;
 use crate::security::SessionSecurityContext;
 use crate::session::ToolCatalogEntry;
+use crate::tool_failure::{self, ToolFailure};
 use crate::workflow::SqliteWorkflowStore;
 
 const INVALID_ARGUMENT: i32 = 3;
 const PERMISSION_DENIED: i32 = 7;
 const RESOURCE_EXHAUSTED: i32 = 8;
-const INTERNAL: i32 = 13;
 
 const RATE_WINDOW: Duration = Duration::from_secs(60);
 
@@ -111,13 +111,20 @@ fn reply(code: i32, message: impl Into<String>) -> PostOutboxResponse {
     }
 }
 
+/// The answer to a post that VAM failed to handle.
+fn post_fault(tool: &str, why: &str) -> PostOutboxResponse {
+    PostOutboxResponse {
+        error: tool_failure::run_fault(tool, why).error,
+    }
+}
+
 /// Check an `ask_user` call before any approval exists. Returns the jig and the
 /// data, or the message the model sees. Nothing is written here.
 pub(crate) fn plan_ask_user(
     store: &SqliteWorkflowStore,
     run_id: &str,
     args: &prost_types::Struct,
-) -> Result<(String, serde_json::Value), String> {
+) -> Result<(String, serde_json::Value), ToolFailure> {
     use vam_spec::outbox::{ASK_JIGS, ASK_JIG_ALWAYS};
     let args = crate::playbook_activation::struct_to_json(args);
     let jig = args.get("jig").and_then(|v| v.as_str()).unwrap_or("");
@@ -125,42 +132,37 @@ pub(crate) fn plan_ask_user(
         return Err(format!(
             "ask_user cannot ask with '{jig}'. Cards you can ask with: {}.",
             ASK_JIG_ALWAYS
-        ));
+        )
+        .into());
     }
-    if jig != ASK_JIG_ALWAYS && !run_has_jig(store, run_id) {
+    if jig != ASK_JIG_ALWAYS && !run_has_jig(store, run_id)? {
         return Err(format!(
             "ask_user cannot ask with '{jig}' here (the harness switch human.jig is off). \
              Use {ASK_JIG_ALWAYS}."
-        ));
+        )
+        .into());
     }
     let Some(data) = args.get("data").filter(|d| d.is_object()).cloned() else {
-        return Err("ask_user: data must be an object".to_string());
+        return Err("ask_user: data must be an object".into());
     };
     let size = data.to_string().len();
     if size > MAX_CARD_DATA_BYTES {
         return Err(format!(
             "ask_user data is {size} bytes; the limit is {MAX_CARD_DATA_BYTES}. Send less."
-        ));
+        )
+        .into());
     }
     if let Err(errors) = vam_spec::jig::check_data(jig, &data) {
-        return Err(
-            invalid_data_message(jig, &errors).replace("call show again", "call ask_user again")
-        );
+        return Err(invalid_data_message(jig, &errors)
+            .replace("call show again", "call ask_user again")
+            .into());
     }
     Ok((jig.to_string(), data))
 }
 
-/// The run's `human.jig` switch from its stored spec. Missing or unreadable is off.
-fn run_has_jig(store: &SqliteWorkflowStore, run_id: &str) -> bool {
-    store
-        .get_run_spec_context(run_id)
-        .ok()
-        .and_then(|(spec_json, _, _)| spec_json)
-        .and_then(|json| {
-            vam_spec::encoding::json_to_proto::<vam_spec::v1::RunSpec>("vam.v1.RunSpec", &json).ok()
-        })
-        .and_then(|spec| vam_spec::harness::Harness::from_inputs(spec.inputs.as_ref()).ok())
-        .is_some_and(|h| h.human.jig)
+/// The run's `human.jig` switch from its stored spec. Missing is off.
+fn run_has_jig(store: &SqliteWorkflowStore, run_id: &str) -> Result<bool, ToolFailure> {
+    Ok(crate::tool_failure::run_harness(store, run_id)?.is_some_and(|h| h.human.jig))
 }
 
 /// The signed intent for this exact call, consumed.
@@ -170,14 +172,19 @@ fn verify_intent(
     request: &PostOutboxRequest,
     tool: &str,
     args: &prost_types::Struct,
-) -> Result<(), String> {
+) -> Result<(), ToolFailure> {
     const REFUSED: &str = "PostOutbox needs an authorized intent for exactly this call";
     let Some(token) = request.capability_token.as_ref() else {
-        return Err(format!("{REFUSED}: no capability token"));
+        return Err(format!("{REFUSED}: no capability token").into());
     };
     let entry = match store.get_tool(&ctx.session_id, tool) {
         Ok(Some(entry)) if entry.command == "builtin" => entry,
-        _ => return Err(format!("{tool} is not an outbox tool of this session")),
+        Ok(_) => return Err(format!("{tool} is not an outbox tool of this session").into()),
+        Err(e) => {
+            return Err(ToolFailure::Fault(format!(
+                "the tool catalog could not be read: {e}"
+            )))
+        }
     };
     let digest = vam_spec::canonical_args_digest(Some(args))
         .map_err(|e| format!("the arguments cannot be canonicalized: {e}"))?;
@@ -206,7 +213,10 @@ fn verify_intent(
         ctx.replay_store.as_ref(),
     )
     .map(|_| ())
-    .map_err(|e| format!("{REFUSED}: {e}"))
+    .map_err(|e| match e {
+        vam_security::SecurityError::ReplayStoreUnavailable => ToolFailure::fault(e),
+        refused => format!("{REFUSED}: {refused}").into(),
+    })
 }
 
 /// The first few problems of a data check, as the model reads them.
@@ -290,16 +300,24 @@ fn post_outbox_at(
     };
 
     // 2. The intent for exactly this call.
-    if let Err(message) = verify_intent(ctx, store, request, tool, &args) {
-        return reply(PERMISSION_DENIED, message);
+    match verify_intent(ctx, store, request, tool, &args) {
+        Ok(()) => {}
+        Err(ToolFailure::Refused(words)) => return reply(PERMISSION_DENIED, words),
+        Err(ToolFailure::Fault(why)) => return post_fault(tool, &why),
     }
 
     // 3. `show` only on a run that turned `human.jig` on.
-    if kind == OutboxKind::Card && !run_has_jig(store, &bound.run_id) {
-        return reply(
-            PERMISSION_DENIED,
-            "show is not enabled for this run (the harness switch human.jig is off)",
-        );
+    if kind == OutboxKind::Card {
+        match run_has_jig(store, &bound.run_id) {
+            Ok(true) => {}
+            Ok(false) => {
+                return reply(
+                    PERMISSION_DENIED,
+                    "show is not enabled for this run (the harness switch human.jig is off)",
+                )
+            }
+            Err(why) => return post_fault(tool, &why),
+        }
     }
 
     // 4. Caps.
@@ -376,16 +394,10 @@ fn post_outbox_at(
     match crate::events::outbox_event_json(event_type, &bound.run_id, payload) {
         Ok(event) => {
             if let Err(err) = store.append_outbox_event(&bound.run_id, event_type, &event) {
-                tracing::warn!("outbox event for {} was not recorded: {err}", bound.run_id);
-                return reply(INTERNAL, "the host could not record the post");
+                return post_fault(tool, &format!("the post was not recorded: {err}"));
             }
         }
-        Err(err) => {
-            return reply(
-                INTERNAL,
-                format!("the host could not build the event: {err}"),
-            )
-        }
+        Err(err) => return post_fault(tool, &format!("the event could not be built: {err}")),
     }
     PostOutboxResponse { error: None }
 }
@@ -672,4 +684,4 @@ pub mod data_card;
 mod trim;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

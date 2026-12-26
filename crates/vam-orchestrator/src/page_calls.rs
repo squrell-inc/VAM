@@ -6,8 +6,10 @@
 //! returns it, a refusal at the gate included (AP-R18). Only vamd writes the table.
 
 use rusqlite::{params, OptionalExtension, Row};
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+
+pub use vam_spec::app_input::{check_input, InputError};
 
 use crate::error::OrchestratorError;
 use crate::workflow::SqliteWorkflowStore;
@@ -22,10 +24,6 @@ pub const KIND_STORED_REFRESH: &str = "stored_refresh";
 /// Prefix of a confirm id (`oc_...`).
 pub const CONFIRM_PREFIX: &str = "oc_";
 pub const CALL_PREFIX: &str = "pc_";
-/// Longest `message` of a handler's `result` shown as text (design 4.5).
-pub const MAX_MESSAGE_CHARS: usize = 200;
-/// Longest `appMessage` the answer carries.
-pub const MAX_APP_MESSAGE_CHARS: usize = 1000;
 /// The last bytes of stderr kept on a row (AP-R32).
 pub const STDERR_TAIL_BYTES: usize = 4096;
 
@@ -187,6 +185,10 @@ pub struct CallRow {
     pub cold_start: bool,
     pub created_at: i64,
     pub finished_at: Option<i64>,
+    /// `true` for a press by an agent (`pressed_by`); a row from before the column is a person's.
+    pub by_agent: bool,
+    /// The run whose agent pressed, `None` for a person.
+    pub agent_run: Option<String>,
 }
 
 impl CallRow {
@@ -196,14 +198,19 @@ impl CallRow {
     }
 }
 
+/// `pressed_by` of a press by an agent; a person's is `person`, the column's default (UA-R38).
+const PRESSED_BY_AGENT: &str = "agent";
+
 /// Longest action name kept on a call row.
 const MAX_ACTION_CHARS: usize = 128;
 
 const CALL_COLUMNS: &str = "call_id, page_id, version, space_id, session_id, user_id, action, \
      idempotency_key, input_sha256, input_bytes, status, error_code, exit_code, response_json, \
-     stderr_tail, cold_start, created_at, finished_at";
+     stderr_tail, cold_start, created_at, finished_at, pressed_by, run_id";
 
 fn call_from_row(r: &Row<'_>) -> rusqlite::Result<CallRow> {
+    let by_agent = r.get::<_, String>(18)? == PRESSED_BY_AGENT;
+    let run_id: Option<String> = r.get(19)?;
     Ok(CallRow {
         call_id: r.get(0)?,
         page_id: r.get(1)?,
@@ -223,6 +230,8 @@ fn call_from_row(r: &Row<'_>) -> rusqlite::Result<CallRow> {
         cold_start: r.get::<_, i64>(15)? != 0,
         created_at: r.get(16)?,
         finished_at: r.get(17)?,
+        by_agent,
+        agent_run: run_id.filter(|_| by_agent),
     })
 }
 
@@ -237,6 +246,8 @@ pub struct NewCall<'a> {
     pub key: Option<&'a str>,
     pub input_sha256: &'a str,
     pub input_bytes: i64,
+    /// The run whose agent presses, `None` for a person (UA-R38).
+    pub agent_run: Option<&'a str>,
 }
 
 /// What [`SqliteWorkflowStore::begin_app_call`] found.
@@ -295,8 +306,10 @@ impl SqliteWorkflowStore {
         let action: String = call.action.chars().take(MAX_ACTION_CHARS).collect();
         conn.execute(
             "INSERT INTO page_app_calls (call_id, kind, page_id, version, space_id, user_id, \
-             action, idempotency_key, input_sha256, input_bytes, status, cold_start, created_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'running', 0, ?11)",
+             action, idempotency_key, input_sha256, input_bytes, status, cold_start, created_at, \
+             pressed_by, run_id) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'running', 0, ?11, \
+             CASE WHEN ?12 IS NULL THEN 'person' ELSE 'agent' END, ?12)",
             params![
                 call_id,
                 KIND_APP_CALL,
@@ -309,9 +322,45 @@ impl SqliteWorkflowStore {
                 call.input_sha256,
                 call.input_bytes,
                 now_secs(),
+                call.agent_run,
             ],
         )?;
         Ok(Begun::New { call_id })
+    }
+
+    /// The press an agent's run made with this key, whichever app it was on (UA-R33).
+    pub(crate) fn agent_app_call(
+        &self,
+        run_id: &str,
+        key: &str,
+    ) -> Result<Option<CallRow>, OrchestratorError> {
+        let conn = self.spaces_conn()?;
+        Ok(conn
+            .query_row(
+                &format!(
+                    "SELECT {CALL_COLUMNS} FROM page_app_calls \
+                     WHERE run_id = ?1 AND idempotency_key = ?2 AND pressed_by = 'agent'"
+                ),
+                params![run_id, key],
+                call_from_row,
+            )
+            .optional()?)
+    }
+
+    /// Notes the machine an agent's press is handed to, or takes it back when the press never
+    /// left (UA-R35).
+    pub(crate) fn set_agent_press_session(
+        &self,
+        call_id: &str,
+        session_id: Option<&str>,
+    ) -> Result<(), OrchestratorError> {
+        let conn = self.spaces_conn()?;
+        conn.execute(
+            "UPDATE page_app_calls SET session_id = ?2 \
+             WHERE call_id = ?1 AND pressed_by = 'agent' AND status = 'running'",
+            params![call_id, session_id],
+        )?;
+        Ok(())
     }
 
     /// The row a caller made with this key on this page.
@@ -724,20 +773,116 @@ impl SqliteWorkflowStore {
         Ok(None)
     }
 
-    /// The calls that ran on a session, oldest first (a run's receipt lists them, AP-R24).
-    pub fn app_calls_for_session(
+    /// The presses a run's receipt lists, oldest first: a person's that ran on its session
+    /// (AP-R24), and its own agent's that were handed to any machine of the run (UA-R39).
+    pub fn app_calls_for_receipt(
         &self,
         session_id: &str,
+        run_id: &str,
     ) -> Result<Vec<CallRow>, OrchestratorError> {
         let conn = self.spaces_conn()?;
         let mut stmt = conn.prepare(&format!(
-            "SELECT {CALL_COLUMNS} FROM page_app_calls WHERE session_id = ?1 AND kind = ?2 \
+            "SELECT {CALL_COLUMNS} FROM page_app_calls WHERE kind = ?3 AND \
+             ((session_id = ?1 AND pressed_by <> 'agent') \
+              OR (run_id = ?2 AND pressed_by = 'agent' AND session_id IS NOT NULL)) \
              ORDER BY created_at, rowid"
         ))?;
-        let rows = stmt.query_map(params![session_id, KIND_APP_CALL], call_from_row)?;
+        let rows = stmt.query_map(params![session_id, run_id, KIND_APP_CALL], call_from_row)?;
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(OrchestratorError::Database)
     }
+}
+
+/// Drops the stored answers of a page's presses, in the caller's transaction. An outside action
+/// that waits for a yes keeps its text (DS-R317, DS-R330).
+pub(crate) fn forget_answers_in(
+    conn: &rusqlite::Connection,
+    page_id: &str,
+) -> rusqlite::Result<usize> {
+    conn.execute(
+        "UPDATE page_app_calls SET response_json = NULL
+         WHERE page_id = ?1 AND kind = ?2 AND status <> 'running' AND response_json IS NOT NULL",
+        params![page_id, KIND_APP_CALL],
+    )
+}
+
+/// What waited for a person when an app's data was deleted.
+#[derive(Debug, Default)]
+pub(crate) struct Forgotten {
+    /// The confirms whose values are still in memory.
+    pub confirm_ids: Vec<String>,
+    /// The runs that approvals were raised under.
+    pub run_ids: Vec<String>,
+}
+
+/// Drops every stored answer and error text of a page's calls, and cancels its outside actions
+/// that wait for a confirm or an approval, with their values, in the caller's transaction
+/// (DS-R326, DS-R330).
+pub(crate) fn forget_calls_in(
+    conn: &rusqlite::Connection,
+    page_id: &str,
+) -> Result<Forgotten, OrchestratorError> {
+    let mut forgotten = Forgotten::default();
+    let waiting: Vec<(String, String)> = {
+        let mut stmt = conn.prepare(
+            "SELECT confirm_id, status FROM page_app_calls
+             WHERE page_id = ?1 AND kind = ?2 AND confirm_id IS NOT NULL
+               AND status IN (?3, ?4)",
+        )?;
+        let of = params![
+            page_id,
+            KIND_OUTSIDE_ACTION,
+            status::AWAITING_CONFIRM,
+            status::PENDING_APPROVAL
+        ];
+        let rows = stmt.query_map(of, |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    for (confirm_id, was) in waiting {
+        conn.execute(
+            "UPDATE page_app_calls SET status = ?2, error_code = 'data_deleted',
+                reason = 'data_deleted', finished_at = ?3
+             WHERE confirm_id = ?1",
+            params![confirm_id, status::CANCELLED, now_secs()],
+        )?;
+        if was == status::PENDING_APPROVAL {
+            let raised: Option<(String, Option<String>)> = conn
+                .query_row(
+                    "SELECT run_id, approval_id FROM effect_journal
+                     WHERE call_id = ?1 AND state = 'intended' LIMIT 1",
+                    [&confirm_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            if let Some((run_id, approval_id)) = raised {
+                conn.execute(
+                    "UPDATE effect_journal SET state = 'failed', detail = 'data_deleted',
+                        updated_at = ?3
+                     WHERE run_id = ?1 AND call_id = ?2 AND state = 'intended'",
+                    params![run_id, confirm_id, now_secs() * 1000],
+                )?;
+                if let Some(approval_id) = approval_id {
+                    conn.execute(
+                        "UPDATE approvals SET requested_args_json = '{}', card_json = NULL,
+                            amended_args_json = NULL,
+                            decision_revision = decision_revision + (decision IS NULL),
+                            decision = COALESCE(decision, 'CANCELLED')
+                         WHERE request_id = ?1",
+                        [&approval_id],
+                    )?;
+                    crate::notifications::resolve(conn, &approval_id, "superseded", None)?;
+                }
+                forgotten.run_ids.push(run_id);
+            }
+        }
+        forgotten.confirm_ids.push(confirm_id);
+    }
+    conn.execute(
+        "UPDATE page_app_calls SET response_json = NULL, stderr_tail = NULL
+         WHERE page_id = ?1 AND (response_json IS NOT NULL OR stderr_tail IS NOT NULL)",
+        [page_id],
+    )?;
+    Ok(forgotten)
 }
 
 /// The last `max` bytes of `bytes` as text (a cut multi-byte character becomes U+FFFD).
@@ -746,237 +891,11 @@ pub fn tail_text(bytes: &[u8], max: usize) -> String {
     String::from_utf8_lossy(&bytes[start..]).into_owned()
 }
 
-/// `text` cut to `max` characters.
-pub fn clip_chars(text: &str, max: usize) -> String {
-    text.chars().take(max).collect()
-}
-
-// ---- the input check (AP-R10, AP-R11) -------------------------------------------------------
-
-/// The first field that breaks the manifest's input rules.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InputError {
-    pub field: String,
-    pub message: String,
-}
-
-fn bad(field: &str, message: impl Into<String>) -> InputError {
-    InputError {
-        field: field.to_string(),
-        message: message.into(),
-    }
-}
-
-/// Converts a string to the field's number, integer or boolean type (AP-R10): `"17"` becomes
-/// `17`. A string that does not parse stays as it is, so the check names the field.
-fn convert(ty: &str, value: Value) -> Value {
-    let Value::String(s) = &value else {
-        return value;
-    };
-    match ty {
-        "integer" => s.parse::<i64>().map(Value::from).unwrap_or(value),
-        "number" => s
-            .parse::<f64>()
-            .ok()
-            .filter(|n| n.is_finite())
-            .and_then(|n| {
-                // `"2"` is `2`, not `2.0`, so a handler reading an integer gets one.
-                if n.fract() == 0.0 && n.abs() < 9.0e15 {
-                    Some(Value::from(n as i64))
-                } else {
-                    serde_json::Number::from_f64(n).map(Value::Number)
-                }
-            })
-            .unwrap_or(value),
-        "boolean" => match s.as_str() {
-            "true" => Value::Bool(true),
-            "false" => Value::Bool(false),
-            _ => value,
-        },
-        _ => value,
-    }
-}
-
-fn matches_enum(list: &[Value], value: &Value) -> bool {
-    list.iter().any(|e| match (e.as_f64(), value.as_f64()) {
-        (Some(a), Some(b)) => a == b,
-        _ => e == value,
-    })
-}
-
-/// Checks `input` against the action's field map from the pinned manifest (`defs` is
-/// `actions.<name>.input`, absent meaning no fields) and returns the converted input the
-/// handler gets. A field is missing, unknown, of the wrong type or out of range: the first one
-/// found, in sorted field order, is named (AP-R11). A blank string for a number, integer,
-/// boolean or date field is the same as leaving it out, which is what an empty form box sends.
-pub fn check_input(
-    defs: Option<&Value>,
-    input: &Map<String, Value>,
-) -> Result<Map<String, Value>, InputError> {
-    let empty = Map::new();
-    let defs = defs.and_then(Value::as_object).unwrap_or(&empty);
-    for name in input.keys() {
-        if !defs.contains_key(name) {
-            return Err(bad(name, "this action has no such field"));
-        }
-    }
-    let mut out = Map::new();
-    for (name, def) in defs {
-        let ty = def.get("type").and_then(Value::as_str).unwrap_or("string");
-        let supplied = match input.get(name) {
-            None | Some(Value::Null) => None,
-            Some(Value::String(s)) if ty != "string" && s.trim().is_empty() => None,
-            Some(v) => Some(v.clone()),
-        };
-        let Some(raw) = supplied else {
-            if def.get("required").and_then(Value::as_bool) == Some(true) {
-                return Err(bad(name, "this field is required"));
-            }
-            continue;
-        };
-        let value = convert(ty, raw);
-        match ty {
-            "string" => {
-                let Some(s) = value.as_str() else {
-                    return Err(bad(name, "must be a string"));
-                };
-                if let Some(max) = def.get("maxLength").and_then(Value::as_u64) {
-                    if s.chars().count() as u64 > max {
-                        return Err(bad(name, format!("must be at most {max} characters")));
-                    }
-                }
-            }
-            "date" => {
-                let ok = value.as_str().is_some_and(|s| {
-                    s.len() == 10 && chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").is_ok()
-                });
-                if !ok {
-                    return Err(bad(name, "must be a date as YYYY-MM-DD"));
-                }
-            }
-            "boolean" => {
-                if !value.is_boolean() {
-                    return Err(bad(name, "must be true or false"));
-                }
-            }
-            "integer" | "number" => {
-                let Value::Number(n) = &value else {
-                    return Err(bad(
-                        name,
-                        if ty == "integer" {
-                            "must be a whole number"
-                        } else {
-                            "must be a number"
-                        },
-                    ));
-                };
-                if ty == "integer" && n.as_i64().is_none() && n.as_u64().is_none() {
-                    return Err(bad(name, "must be a whole number"));
-                }
-                let x = n.as_f64().unwrap_or(f64::NAN);
-                if !x.is_finite() {
-                    return Err(bad(name, "must be a number"));
-                }
-                if let Some(min) = def.get("min").and_then(Value::as_f64) {
-                    if x < min {
-                        return Err(bad(name, format!("must be at least {min}")));
-                    }
-                }
-                if let Some(max) = def.get("max").and_then(Value::as_f64) {
-                    if x > max {
-                        return Err(bad(name, format!("must be at most {max}")));
-                    }
-                }
-            }
-            _ => return Err(bad(name, "the manifest gives this field an unknown type")),
-        }
-        if let Some(list) = def.get("enum").and_then(Value::as_array) {
-            if !matches_enum(list, &value) {
-                return Err(bad(name, "must be one of the values the action lists"));
-            }
-        }
-        out.insert(name.clone(), value);
-    }
-    Ok(out)
-}
+pub use vam_spec::app_output::clip_chars;
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn defs() -> Value {
-        json!({
-            "by": { "type": "integer", "required": true, "min": 0, "max": 1000 },
-            "price": { "type": "number", "min": 0 },
-            "note": { "type": "string", "maxLength": 5 },
-            "done": { "type": "boolean" },
-            "on": { "type": "date" },
-            "size": { "type": "string", "enum": ["s", "m"] },
-        })
-    }
-
-    fn input(v: Value) -> Map<String, Value> {
-        v.as_object().cloned().unwrap_or_default()
-    }
-
-    #[test]
-    fn strings_are_converted_to_the_manifest_types_before_the_check() {
-        let got = check_input(
-            Some(&defs()),
-            &input(json!({"by": "17", "price": "2.5", "done": "true", "on": "2026-12-08"})),
-        )
-        .unwrap();
-        assert_eq!(got["by"], json!(17));
-        assert_eq!(got["price"], json!(2.5));
-        assert_eq!(got["done"], json!(true));
-        assert_eq!(got["on"], json!("2026-12-08"));
-        // A whole `number` string is a whole JSON number.
-        let got = check_input(Some(&defs()), &input(json!({"by": 1, "price": "2"}))).unwrap();
-        assert_eq!(got["price"].to_string(), "2");
-    }
-
-    #[test]
-    fn each_broken_rule_names_its_field() {
-        let cases = [
-            (json!({"by": "x"}), "by"),
-            (json!({}), "by"),
-            (json!({"by": "1", "extra": "1"}), "extra"),
-            (json!({"by": 1001}), "by"),
-            (json!({"by": -1}), "by"),
-            (json!({"by": 1.5}), "by"),
-            (json!({"by": "1", "price": -2}), "price"),
-            (json!({"by": "1", "note": "toolong"}), "note"),
-            (json!({"by": "1", "note": 3}), "note"),
-            (json!({"by": "1", "done": "yes"}), "done"),
-            (json!({"by": "1", "on": "2026-13-40"}), "on"),
-            (json!({"by": "1", "size": "xl"}), "size"),
-        ];
-        for (body, field) in cases {
-            let err = check_input(Some(&defs()), &input(body.clone())).unwrap_err();
-            assert_eq!(err.field, field, "{body}");
-        }
-    }
-
-    #[test]
-    fn a_blank_non_string_box_counts_as_left_out_and_null_is_absent() {
-        let got = check_input(
-            Some(&defs()),
-            &input(json!({"by": "3", "price": "", "done": " ", "note": null})),
-        )
-        .unwrap();
-        assert_eq!(got.len(), 1);
-        let err = check_input(Some(&defs()), &input(json!({"by": ""}))).unwrap_err();
-        assert_eq!(err.field, "by");
-        // A blank string is a value for a string field.
-        assert!(check_input(Some(&defs()), &input(json!({"by": 1, "note": ""}))).is_ok());
-    }
-
-    #[test]
-    fn an_action_without_input_takes_none() {
-        assert!(check_input(None, &input(json!({}))).is_ok());
-        let err = check_input(Some(&json!({})), &input(json!({"a": 1}))).unwrap_err();
-        assert_eq!(err.field, "a");
-    }
 
     #[test]
     fn the_hash_ignores_key_order_and_names_the_action() {
@@ -1016,6 +935,7 @@ mod tests {
                 key: Some(key),
                 input_sha256: "h",
                 input_bytes: 2,
+                agent_run: None,
             })
             .unwrap();
         match begun {
@@ -1190,9 +1110,12 @@ mod tests {
         let a = new_row(&store, "a");
         let _b = new_row(&store, "b");
         end_with_tail(&store, &a);
-        let rows = store.app_calls_for_session("sess-1").unwrap();
+        let rows = store.app_calls_for_receipt("sess-1", "run-1").unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].call_id, a);
-        assert!(store.app_calls_for_session("sess-2").unwrap().is_empty());
+        assert!(store
+            .app_calls_for_receipt("sess-2", "run-1")
+            .unwrap()
+            .is_empty());
     }
 }

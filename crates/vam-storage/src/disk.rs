@@ -168,6 +168,21 @@ pub trait Drive9ImageIo: Send + Sync + std::fmt::Debug {
         )))
     }
 
+    /// Writes the files of `host_dir` under `guest_dir`, which must not exist yet, inside an
+    /// existing ext4 image. The caller reads them back: the answer alone proves nothing. An
+    /// image IO that cannot write refuses.
+    fn put_dir(
+        &self,
+        image_path: &Path,
+        host_dir: &Path,
+        guest_dir: &str,
+    ) -> Result<(), Drive9Error> {
+        let _ = (image_path, host_dir, guest_dir);
+        Err(Drive9Error::Io(std::io::Error::other(
+            "this image IO cannot write a folder into an image",
+        )))
+    }
+
     /// Removes the file at `guest_path` inside an existing ext4 image, if there is one. An image
     /// IO that cannot write refuses.
     fn remove_file(&self, image_path: &Path, guest_path: &str) -> Result<(), Drive9Error> {
@@ -254,7 +269,74 @@ impl E2fsImageIo {
     }
 }
 
+/// One argument of a debugfs command: it splits on white space, reads double quotes and takes a
+/// doubled one as itself.
+fn debugfs_quoted(text: &str) -> String {
+    format!("\"{}\"", text.replace('"', "\"\""))
+}
+
+/// The commands that write the files of `host_dir` under `guest_dir`.
+fn put_dir_commands(host_dir: &Path, guest_dir: &str) -> Result<String, Drive9Error> {
+    let bad =
+        |why: &str| Drive9Error::Io(std::io::Error::new(std::io::ErrorKind::InvalidInput, why));
+    let (mut dirs, mut files) = (Vec::new(), Vec::new());
+    collect_overlay_entries(host_dir, host_dir, &mut dirs, &mut files)?;
+    dirs.sort();
+    let mut commands = Vec::new();
+    let mut made = String::new();
+    for part in guest_dir.split('/') {
+        made = format!("{made}/{part}");
+        commands.push(format!("mkdir {}", debugfs_quoted(&made)));
+    }
+    let guest = |rel: &Path| {
+        rel.to_str()
+            .map(|rel| debugfs_quoted(&format!("/{guest_dir}/{rel}")))
+            .ok_or_else(|| bad("a name is not UTF-8"))
+    };
+    for dir in dirs {
+        commands.push(format!("mkdir {}", guest(&dir)?));
+    }
+    for (rel, host) in files {
+        let host = host.to_str().ok_or_else(|| bad("a path is not UTF-8"))?;
+        // The mode comes from the host file.
+        commands.push(format!("write {} {}", debugfs_quoted(host), guest(&rel)?));
+    }
+    // debugfs reads a script in lines of at most 8 KiB.
+    if commands
+        .iter()
+        .any(|c| c.len() > 8000 || c.contains(['\n', '\r', '\0']))
+    {
+        return Err(bad("a path does not fit into a debugfs script"));
+    }
+    commands.push(String::new());
+    Ok(commands.join("\n"))
+}
+
 impl Drive9ImageIo for E2fsImageIo {
+    fn put_dir(
+        &self,
+        image_path: &Path,
+        host_dir: &Path,
+        guest_dir: &str,
+    ) -> Result<(), Drive9Error> {
+        let script = put_dir_commands(host_dir, guest_dir)?;
+        let mut child = Command::new("debugfs")
+            .args(["-w", "-f", "-"])
+            .arg(image_path)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()?;
+        // The parent folders exist already, so debugfs reports errors that are none. Its answer
+        // is not looked at.
+        let written = match child.stdin.take() {
+            Some(mut stdin) => std::io::Write::write_all(&mut stdin, script.as_bytes()),
+            None => Ok(()),
+        };
+        child.wait()?;
+        Ok(written?)
+    }
+
     fn replace_file(
         &self,
         image_path: &Path,

@@ -650,8 +650,9 @@ export interface paths {
         };
         /**
          * Replace operator-allowed models
-         * @description Replace the node model allowlist. Requires `brokers:admin` (operator
-         *     only; org admin is 403). Idempotency-Key is required. When the list is
+         * @description Replace the node model allowlist. Requires `users:admin` (org admin) or
+         *     `brokers:admin` (operator); a request with `defaultGateway` or
+         *     `documentReaderModel` needs `brokers:admin`. Idempotency-Key is required. When the list is
          *     non-empty, a model named in CreateRun `inputs.model` must match an entry
          *     or the run is 400 InvalidArgument (the answer names the allowed models).
          *     That is the only refusal: an agent's preferred models never block a run.
@@ -659,7 +660,8 @@ export interface paths {
          *     and must be on a non-empty list. `defaultGateway` (`vercel` or
          *     `openrouter`, omitted leaves it) sets where a `provider/model` id the
          *     catalog does not know is sent; the host decides the provider at run
-         *     creation and a bare unknown id is 400.
+         *     creation and a bare unknown id is 400. `runCostLimitMicro` sets the money
+         *     limit per run (0 is none; omitted leaves it), saved with the models.
          *
          */
         put: {
@@ -696,7 +698,7 @@ export interface paths {
                         "application/json": components["schemas"]["PutOperatorAllowedModelsResponse"];
                     };
                 };
-                /** @description Empty model ids, a default model off the list, or missing Idempotency-Key. */
+                /** @description Empty model ids, a default model off the list, a `runCostLimitMicro` out of range, or missing Idempotency-Key. */
                 400: {
                     headers: {
                         [name: string]: unknown;
@@ -710,7 +712,7 @@ export interface paths {
                     };
                     content?: never;
                 };
-                /** @description Authenticated caller is missing `brokers:admin`. */
+                /** @description Authenticated caller is missing `users:admin` and `brokers:admin`, or sent a field only the operator may change. */
                 403: {
                     headers: {
                         [name: string]: unknown;
@@ -738,7 +740,7 @@ export interface paths {
          * @description Every effective model record, sorted by `id`: the built-in list plus operator
          *     records, an operator record winning over the built-in one with the same id.
          *     Requires `node:read` (members have it). `allowed` is true when the record is
-         *     enabled and the allowlist is empty or names its `modelName`. The endpoint and
+         *     enabled, reads text, and the allowlist is empty or names its `modelName`. The endpoint and
          *     secret name of a record are never returned. `?output=<modality>` keeps only
          *     records whose `outputModalities` include it.
          *
@@ -808,7 +810,7 @@ export interface paths {
          * @description Saves one operator record, the whole record. A new id adds a model; a built-in
          *     id overrides that model (also how a built-in is disabled). The endpoint and
          *     secret name come from the provider's built-in values, never from the request.
-         *     Requires `brokers:admin` (operator only). Idempotency-Key is required.
+         *     Requires `users:admin` (org admin) or `brokers:admin` (operator). Idempotency-Key is required.
          *
          */
         put: {
@@ -842,7 +844,7 @@ export interface paths {
                         "application/json": components["schemas"]["ModelRecord"];
                     };
                 };
-                /** @description Bad id, unknown provider or modality, input listing `embedding`, empty output, a price below 0 or above 10,000,000,000, `embeddingDimensions` not above 0 for a record that makes `embedding` (or not 0 for one that doesn't), an empty `modelName`, text over 256 characters, a `modelName` used by another record, more than 500 records, or a missing Idempotency-Key. The message names the reason. */
+                /** @description Bad id, unknown provider or modality, input listing `embedding`, empty output, a price below 0 or above 10,000,000,000, `embeddingDimensions` not above 0 for a record that makes `embedding` (or not 0 for one that doesn't), a bad `unitPrices`, an empty `modelName`, text over 256 characters, a `modelName` used by another record, more than 500 records, or a missing Idempotency-Key. The message names the reason. */
                 400: {
                     headers: {
                         [name: string]: unknown;
@@ -856,7 +858,7 @@ export interface paths {
                     };
                     content?: never;
                 };
-                /** @description Authenticated caller is missing `brokers:admin`. */
+                /** @description Authenticated caller is missing `users:admin` and `brokers:admin`. */
                 403: {
                     headers: {
                         [name: string]: unknown;
@@ -871,7 +873,7 @@ export interface paths {
          * @description Removes the operator record with this id. When it overrode a built-in record,
          *     the answer is that built-in record, now in effect again. A built-in record
          *     with no operator record can't be removed: disable it with PUT instead.
-         *     Requires `brokers:admin`. Idempotency-Key is required.
+         *     Requires `users:admin` or `brokers:admin`. Idempotency-Key is required.
          *
          */
         delete: {
@@ -915,7 +917,7 @@ export interface paths {
                     };
                     content?: never;
                 };
-                /** @description Authenticated caller is missing `brokers:admin`. */
+                /** @description Authenticated caller is missing `users:admin` and `brokers:admin`. */
                 403: {
                     headers: {
                         [name: string]: unknown;
@@ -955,9 +957,11 @@ export interface paths {
          * @description Calls, tokens and cost (micro-USD, the broker's per-call estimate) of the runs'
          *     served model calls, summed by provider or by model. A row counts on the UTC day of
          *     its run's first call to that model, `from` to `to` inclusive. Rows are sorted by
-         *     cost, highest first. Calls not bound to a run are left out. `unpricedCalls` counts
+         *     cost, highest first. Model calls not bound to a run are left out. `unpricedCalls` counts
          *     calls on rows with no cost and no record id (rows from before the upgrade, or a
-         *     model no record prices). Requires `brokers:admin` (operator only).
+         *     model no record prices). Voice calls that were answered are counted too, on the UTC day
+         *     they started, with their seconds of sound in `audioSeconds`. Requires `brokers:admin`
+         *     (operator only).
          *
          */
         get: {
@@ -1000,6 +1004,512 @@ export interface paths {
                 };
                 /** @description Authenticated caller is missing `brokers:admin`. */
                 403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/node/voice": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the voice setting
+         * @description The setting, and in `ready` and `problem` whether the caller can use voice now. `last30Days`
+         *     is there only for a caller with `users:admin` or `brokers:admin`. Requires `node:read`; an
+         *     App key is refused (403).
+         *
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The setting. Voice is off until it is set. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["NodeVoice"];
+                    };
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `node:read`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        /**
+         * Set the voice setting
+         * @description Replaces the whole setting and answers as GET does. A model that is left out is empty. With
+         *     `enabled` false the models are not checked, so voice can always be turned off. A missing
+         *     provider key does not stop the save, because keys differ per person; GET shows it in
+         *     `problem`. Requires `users:admin` (org admin) or `brokers:admin` (operator). An App key is
+         *     refused (403).
+         *
+         */
+        put: {
+            parameters: {
+                query?: never;
+                header: {
+                    /**
+                     * @description Unique UUID for safe request retries.
+                     * @example 9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d
+                     */
+                    "Idempotency-Key": components["parameters"]["IdempotencyKeyHeader"];
+                };
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["PutNodeVoiceRequest"];
+                };
+            };
+            responses: {
+                /** @description The setting as stored. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["NodeVoice"];
+                    };
+                };
+                /** @description The Idempotency-Key, `enabled` or `hearAs` is missing, a field is unknown, a model is not in the form of a record id, `hearAs` is not `recording`, `live` or `chat`, or voice would be on with a `hearModel` that can't hear (or can't hear live, or as `chat` can't read text), without a working `recordModel` while `hearAs` is `live`, or with a `fixModel` that can't fix (the sentences of the 412 of `POST /v1/voice/fix`, but for the missing key). The message names the field or the model. Nothing is changed. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `users:admin` and `brokers:admin`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/voice/transcribe": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Turn a recording into text
+         * @description The body is the WAV file itself: plain PCM, one channel, 16,000 Hz, 16 bit, at most 300
+         *     seconds of sound. The `Content-Type` is not checked. The recording is sent once to the
+         *     `hearModel` of `/v1/node/voice` with the caller's own provider key, else the organization's.
+         *     The sound and the words are not stored or logged. The checks run in this order: draining
+         *     (503), scope (403), voice ready (412), size of the body (413), WAV (400), length (413),
+         *     thread (404), limits (429).
+         *
+         *     While `hearAs` is `chat` the model is a chat model that hears: it also gets the last
+         *     messages of the thread, chosen and masked as for `POST /v1/voice/fix`, and corrects the
+         *     words in the same call. The corrected words are `fixed`, there only when they are still the
+         *     caller's own words. With another `hearAs` the two ids do nothing.
+         *
+         *     While `hearAs` is `live` the recording goes to `recordModel` instead, with the key and the
+         *     price of that model. An app uses this when a live connection stopped before its end.
+         *
+         *     A person may send 10 recordings in 60 seconds and 60 minutes of sound in a UTC day;
+         *     `VAMD_RATE_LIMIT=off` does not turn these two limits off. A failed call counts for the
+         *     minute, and for the day unless the provider surely did not charge. `Idempotency-Key` is not
+         *     needed and does nothing: each call is a new one. Voice is outside the money limit per run.
+         *     Live calls (`/v1/voice/live`) count too, but the last one that was lost does not block the
+         *     recording of the same words.
+         *     Requires `runs:write`; an App key is refused (403) and a run grant is a 401.
+         *
+         */
+        post: {
+            parameters: {
+                query?: {
+                    /** @description The Space of the thread. Goes with `threadId`; empty counts as left out. */
+                    spaceId?: string;
+                    /** @description The thread that may hold the right names. */
+                    threadId?: string;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "audio/wav": string;
+                };
+            };
+            responses: {
+                /** @description The words. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["VoiceTranscript"];
+                    };
+                };
+                /** @description `bad_recording`: not a WAV with one channel of 16 kHz, 16-bit sound. `empty_recording`: no sound in it. `bad_thread`, only while `hearAs` is `chat`: one id without the other, or a malformed `threadId`. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["VoiceError"];
+                    };
+                };
+                /** @description Missing or invalid bearer token */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `runs:write`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description `thread_not_found`, only while `hearAs` is `chat`: no such thread, or not one of the caller. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["VoiceError"];
+                    };
+                };
+                /** @description `voice_not_ready`; the message is `problem` of `GET /v1/node/voice`. */
+                412: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["VoiceError"];
+                    };
+                };
+                /** @description `recording_too_long`: over 300 seconds, or a body over 10,000,000 bytes. */
+                413: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["VoiceError"];
+                    };
+                };
+                /** @description `voice_minute_limit` or `voice_day_limit`. The key's own rate limit is also a 429, in the usual error shape without `errorCode`. */
+                429: {
+                    headers: {
+                        /** @description Whole seconds until there is room again. */
+                        "Retry-After"?: number;
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["VoiceError"];
+                    };
+                };
+                /** @description `voice_provider_failed`: the provider refused, failed or could not be reached. A client must not send the recording again by itself. */
+                502: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["VoiceError"];
+                    };
+                };
+                /** @description The node is draining */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description `voice_too_slow`: no whole answer within 50 seconds. A client must not send the recording again by itself. */
+                504: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["VoiceError"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/voice/fix": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Correct misheard names in dictated words
+         * @description Asks the `fixModel` of `/v1/node/voice` once to correct speech-to-text mistakes in `text`,
+         *     with the caller's own provider key, else the organization's. With `spaceId` and `threadId`
+         *     the model also gets the last 10 messages of that thread, at most 6,000 characters, with the
+         *     known secrets of the organization and the caller masked. Fixed words come back only when
+         *     they are still the caller's own words; in every other case the text comes back as it was
+         *     sent. The text and the thread are not stored or logged.
+         *
+         *     A fix that fails is a 200 with `outcome` `kept`, never a 502 or 504. It takes at most 5
+         *     seconds. The checks run in this order: draining (503), scope (403), fixing ready (412), body
+         *     (400), thread (404), limits (429). A person may ask for 10 fixes in 60 seconds and 300 in a
+         *     UTC day, failed ones included; `VAMD_RATE_LIMIT=off` does not turn these two limits off, and
+         *     recordings are counted apart. `Idempotency-Key` is not needed and does nothing. Requires
+         *     `runs:write`; an App key is refused (403) and a run grant is a 401.
+         *
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["VoiceFixRequest"];
+                };
+            };
+            responses: {
+                /** @description The fixed words, or the text as it was sent. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["VoiceFixed"];
+                    };
+                };
+                /** @description `bad_text`: a body that can't be read, an unknown field, a text over 8,000 characters or without a word. `bad_thread`: one id without the other, or a malformed `threadId`. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["VoiceError"];
+                    };
+                };
+                /** @description Missing or invalid bearer token */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `runs:write`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description `thread_not_found`: no such thread, or not one of the caller. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["VoiceError"];
+                    };
+                };
+                /** @description `voice_not_ready`, with the first message that holds: `Voice is off.`, `No fixing model is chosen.`, `The fixing model '<id>' is no longer in the model list.`, `The fixing model '<id>' is turned off.`, `The model '<id>' can't fix text.`, `Fixing does not work with <provider> yet.`, `There is no key for <provider>.` The model that hears plays no part. */
+                412: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["VoiceError"];
+                    };
+                };
+                /** @description `fix_minute_limit` or `fix_day_limit`. The key's own rate limit is also a 429, in the usual error shape without `errorCode`. */
+                429: {
+                    headers: {
+                        /** @description Whole seconds until there is room again. */
+                        "Retry-After"?: number;
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["VoiceError"];
+                    };
+                };
+                /** @description The node is draining */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/voice/live": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Turn speech into text while the person speaks (a WebSocket)
+         * @description Opens a WebSocket that takes sound and gives the words back as they come. It needs `hearAs`
+         *     `live` in `/v1/node/voice`. The sound goes to the `hearModel` of that setting with the
+         *     caller's own provider key, else the organization's. Sound and words are not stored or logged.
+         *
+         *     **Sign-in.** Send `Authorization` as on every route. A browser can't do that, so on this path
+         *     only VAM also takes the token as an offered protocol:
+         *     `Sec-WebSocket-Protocol: vam-voice.v1, vam-auth.<token>`. The answer names `vam-voice.v1` when
+         *     it was offered, and nothing else. A token in the address is never read. Requires `runs:write`.
+         *     VAM looks at the sign-in every 15 seconds, and a login that ends or is renewed ends the
+         *     connection: open with one that has at least 6 minutes left.
+         *
+         *     **Sound** is binary: pieces of 2 to 65,536 bytes, an even number, of raw 16-bit little-endian
+         *     sound, 16,000 Hz, one channel, without a WAV header. A tenth of a second (3,200 bytes) a piece
+         *     is good. Sound may be sent before `ready`; up to 1 MiB is kept.
+         *
+         *     **Messages** are JSON text. The app sends `{"type":"stop"}` when the person is done. VAM sends:
+         *
+         *     - `{"type":"ready","maxSeconds":300}`: the model is listening. Fewer seconds when less is left today.
+         *     - `{"type":"text","text":"Please check the deploy","tail":" for ser"}`: all words so far, at most
+         *       10 times a second. Show `text` and `tail` one after the other in place of the last ones; the
+         *       `tail` may still change.
+         *     - `{"type":"done","text":"Please check the deploy for Seraphs today.","seconds":12}`: all words,
+         *       empty after silence. Then VAM closes with 1000.
+         *     - `{"type":"error","code":"voice_minute_limit","message":"…","retryAfterSeconds":40}`: VAM then closes
+         *       with 1011. `retryAfterSeconds` is there only for the two time limits.
+         *
+         *     | `code` | Why |
+         *     |---|---|
+         *     | `voice_not_ready` | `problem` of `GET /v1/node/voice`, or voice is set to recordings |
+         *     | `live_already_open` | The person has a live connection already |
+         *     | `live_server_full` | 20 people are speaking on this server |
+         *     | `voice_minute_limit` | 10 recordings and live calls in 60 seconds |
+         *     | `voice_day_limit` | No second is left of the 60 minutes of the UTC day |
+         *     | `bad_message` | A message that is no piece of sound and not `stop` |
+         *     | `no_sound` | No sound for 10 seconds |
+         *     | `signed_out` | The sign-in works no more |
+         *     | `voice_provider_failed` | The provider refused, failed or was lost |
+         *     | `voice_too_slow` | The provider did not open in 10 seconds, or gave no last words in 15 |
+         *     | `voice_unavailable` | VAM can't count the call, or is shutting down |
+         *
+         *     **Limits** are those of `POST /v1/voice/transcribe`, counted together. Up to 300 seconds of the
+         *     day are held while the connection is open; its real length counts after it. At `maxSeconds`,
+         *     and 330 seconds after `ready`, VAM takes no more sound and gives the last words. A connection
+         *     that the app leaves is counted and in the usage report, because the provider charges for it.
+         *     VAM never connects to the provider a second time by itself.
+         *
+         *     **A proxy in front of VAM** must pass the WebSocket upgrade on this path, and must not log the
+         *     `Sec-WebSocket-Protocol` header, because it may hold the sign-in token.
+         *
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The WebSocket is open. Every later refusal is an `error` message on it, because a browser can't read a refused WebSocket. */
+                101: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Not a WebSocket request, or `vam-auth.` was offered without `vam-voice.v1`. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description No working sign-in, more than one `vam-auth.` protocol, or a run grant. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `runs:write`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The rate limit of the key or the address. */
+                429: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The node is draining, or its storage is unavailable. */
+                503: {
                     headers: {
                         [name: string]: unknown;
                     };
@@ -1186,11 +1696,15 @@ export interface paths {
          *     on every call. A viewer's page read is counted once per reader per UTC day (assets are
          *     not), shown to the owner on `GET /v1/pages/{id}/audience`.
          *
+         *     `?dataVersion=n`, owner only, draws an app with an older version of its data (see
+         *     `GET /v1/pages/{id}/data`) and adds `data`. Nothing is started, stored or changed.
+         *
          */
         get: {
             parameters: {
                 query?: {
                     version?: number;
+                    dataVersion?: number;
                 };
                 header?: never;
                 path: {
@@ -1209,7 +1723,7 @@ export interface paths {
                         "application/json": components["schemas"]["PageRead"];
                     };
                 };
-                /** @description `version` is not a whole number from 1. */
+                /** @description `version` is not a whole number from 1; or `input_invalid`: `dataVersion` is not. */
                 400: {
                     headers: {
                         [name: string]: unknown;
@@ -1230,12 +1744,30 @@ export interface paths {
                     };
                     content?: never;
                 };
-                /** @description No such page or version, the caller is outside its audience, or a viewer asked for a version other than the current one. */
+                /** @description No such page or version, the caller is outside its audience, or a viewer asked for a version other than the current one. With `dataVersion` also `page_not_found` (not an app with data, or not the caller's) and `data_version_gone` (that version isn't kept), in `errorCode`. */
                 404: {
                     headers: {
                         [name: string]: unknown;
                     };
                     content?: never;
+                };
+                /** @description The page cannot be opened now (`code` `Unavailable`, `message` "workflow storage is
+                 *     unavailable", `retryable` true). When the page itself is the cause, the owner's body
+                 *     also has `reason`; a viewer's never does. A storage fault has no `reason`. With
+                 *     `dataVersion`, `errorCode` `app_data_unavailable` and its `reason` say why the data
+                 *     can't be read.
+                 *      */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ApiError"] & {
+                            /** @description Owner only, on a page drawn on open (an app or a Blocks card): what the Blocks check, the drawing or the parse refused, one problem per line, cut to 1,999 characters and "…". For a drawing that took more than 5 seconds or failed, a fixed text.
+                             *      */
+                            reason?: string;
+                        };
+                    };
                 };
             };
         };
@@ -1243,7 +1775,9 @@ export interface paths {
         post?: never;
         /**
          * Delete a page
-         * @description Drops the page, all its versions and their manifest files. Scope `runs:write`.
+         * @description Drops the page, all its versions and their manifest files. An app's data goes with it, for
+         *     good; that is refused while an agent works in the workspace. Scope `runs:write`.
+         *
          */
         delete: {
             parameters: {
@@ -1284,8 +1818,290 @@ export interface paths {
                     };
                     content?: never;
                 };
+                /** @description Only for an app with data. `app_in_use`: an agent works in the workspace, or its run is paused, waits to be resumed or is just ending (`message` says which and what to do, `runId` names it); or `app_busy` (`retryable`, `Retry-After: 10`): a press or VAM's own daily job didn't finish in 15 seconds, four others already wait, or the app's machine couldn't be stopped. */
+                409: {
+                    headers: {
+                        "Retry-After"?: number;
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PageDataError"];
+                    };
+                };
+                /** @description `app_data_unavailable`, reason `overlap`: a newer app shares the folder; or `app_data_not_saved` with `reason`: the disk refused the write. */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PageDataError"];
+                    };
+                };
             };
         };
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/pages/{id}/data": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the versions of an app's data
+         * @description Owner only: whether the app's data is saved, its sizes, and its kept versions, newest
+         *     first, 50 at a time. No machine starts and no byte of the data is answered. A page that
+         *     isn't the caller's, an admin's included, reads as missing. Scope `runs:write`; an App key
+         *     is refused (403).
+         *
+         */
+        get: {
+            parameters: {
+                query?: {
+                    pageSize?: number;
+                    pageToken?: string;
+                };
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The state and the versions. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PageData"];
+                    };
+                };
+                /** @description A bad pageSize or pageToken. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `runs:write`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description `page_not_found`: no such page, not the caller's, or no app with data. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PageDataError"];
+                    };
+                };
+                /** @description `app_data_unavailable` with `reason` `move_failed`, `overlap`, `not_moved` or `deleting`. Data that is only damaged is answered with 200 and `state` `unreadable`. */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PageDataError"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        /**
+         * Delete an app's data
+         * @description The owner, or a caller with `users:admin`, deletes every version of the app's data, its
+         *     picture and the stored answers of its presses. The app stays and starts empty. It can't be
+         *     undone. Damaged data can be deleted too. Scope `runs:write`; an App key is refused (403).
+         *
+         */
+        delete: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Deleted. */
+                204: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `runs:write`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description `page_not_found`: no such page, the caller is neither its owner nor `users:admin`, or no app with data. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PageDataError"];
+                    };
+                };
+                /** @description `app_in_use`: an agent works in the workspace, or its run is paused, waits to be resumed or is just ending (`message` says which and what to do, `runId` names it); or `app_busy` (`retryable`, `Retry-After: 10`): a press or VAM's own daily job didn't finish in 15 seconds, four others already wait, or the app's machine couldn't be stopped. */
+                409: {
+                    headers: {
+                        "Retry-After"?: number;
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PageDataError"];
+                    };
+                };
+                /** @description `app_data_unavailable`, reason `overlap`: two apps share the folder; or `app_data_not_saved` with `reason`: the disk refused the write. */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PageDataError"];
+                    };
+                };
+            };
+        };
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/pages/{id}/data/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Go back to an older version of an app's data
+         * @description Owner only. Adds the files of a kept version as the newest one, so nothing is lost and the
+         *     owner can go forward again. The picture and the stored answers of earlier presses go. An
+         *     idle app machine is ended first, with its data saved. Scope `runs:write`; an App key is
+         *     refused (403).
+         *
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        version: number;
+                    };
+                };
+            };
+            responses: {
+                /** @description The app uses that data now. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /** @description The newest version now. */
+                            version: number;
+                            restoredFrom: number;
+                            /** @description False when the data already equalled that version. */
+                            changed: boolean;
+                        };
+                    };
+                };
+                /** @description `input_invalid`: `version` is not a whole number from 1. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PageDataError"];
+                    };
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `runs:write`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description `page_not_found`, or `data_version_gone`: that version isn't kept. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PageDataError"];
+                    };
+                };
+                /** @description `app_in_use`: an agent works in the workspace, or its run is paused, waits to be resumed or is just ending (`message` says which and what to do, `runId` names it); or `app_busy` (`retryable`, `Retry-After: 10`): a press or VAM's own daily job didn't finish in 15 seconds, four others already wait, or the app's machine couldn't be stopped. */
+                409: {
+                    headers: {
+                        "Retry-After"?: number;
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PageDataError"];
+                    };
+                };
+                /** @description `app_data_unavailable` with `reason`: the data can't be read; or `app_data_not_saved` with `reason`: the disk refused the write, or the machine's last changes couldn't be saved. */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PageDataError"];
+                    };
+                };
+            };
+        };
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -1760,7 +2576,7 @@ export interface paths {
          *     `Idempotency-Key` is required and any string of 1 to 255 printable characters: a retry with
          *     the same key and the same action and input returns the stored answer (an error after the
          *     gate included) and waits for it while the first call runs; the same key with another input
-         *     is 409. An answer after the gate is stored under its key and replayed with it, a refusal (`rate_limited`, `app_busy`) and a capacity failure (`node_full`, `machine_unavailable`) included: retry with a new key. A user may make 30 calls a minute on one page (burst 10, else 429 `rate_limited`). One call runs at a time in a Space, up to 4 wait in order (each at most 15 s once it is next), and the next gets 429 `app_busy`.
+         *     is 409. An answer after the gate is stored under its key and replayed with it, a refusal (`rate_limited`, `app_busy`) and a capacity failure (`node_full`, `machine_unavailable`) or a refusal over unusable data (`app_data_unavailable`) included: retry with a new key. A user may make 30 calls a minute on one page (burst 10, else 429 `rate_limited`). One call runs at a time in a Space, up to 4 wait in order (each at most 15 s once it is next), and the next gets 429 `app_busy`.
          *     Only the owner of the Space may call, an org admin included (403 `owner_only`). Every error
          *     body is the VamError shape plus `errorCode`. The call row keeps the input's hash and size,
          *     never the input. String input for a number, integer or boolean field is converted first.
@@ -1792,7 +2608,7 @@ export interface paths {
                         "application/json": components["schemas"]["AppCallResult"];
                     };
                 };
-                /** @description `idempotency_key_missing`, `idempotency_key_invalid`, or `input_invalid` (with `field`; also a body that is not an action). */
+                /** @description `idempotency_key_missing`, `idempotency_key_invalid`, or `input_invalid` (with `field`; also a body that is not an action). For a bad row of a `list`, `field` is the list and `message` names the row and its value: `row 3, amount: must be a number`. */
                 400: {
                     headers: {
                         [name: string]: unknown;
@@ -1826,7 +2642,7 @@ export interface paths {
                         "application/json": components["schemas"]["AppCallError"];
                     };
                 };
-                /** @description `idempotency_conflict`: the key was used with another action or input, or its stored answer has expired. */
+                /** @description `idempotency_conflict`: the key was used with another action or input, or its stored answer has expired or was cleared, because the owner went back to older data or the data was deleted. */
                 409: {
                     headers: {
                         [name: string]: unknown;
@@ -1865,7 +2681,7 @@ export interface paths {
                         "application/json": components["schemas"]["AppCallError"];
                     };
                 };
-                /** @description `node_full` (the node runs its 64 sessions) or `machine_unavailable` (the machine did not boot or cannot deny the handler the network). `Retry-After: 10`. */
+                /** @description `node_full` (the node runs its 64 sessions) or `machine_unavailable` (the machine did not boot or cannot deny the handler the network), both with `Retry-After: 10`; or `app_data_unavailable` (with `reason`): the app's data can't be read, was not moved yet or is being deleted (`deleting`), the handler did not run and nothing was changed. */
                 503: {
                     headers: {
                         "Retry-After"?: number;
@@ -3514,6 +4330,155 @@ export interface paths {
                 };
                 /** @description The agent has no released version (`not_released:`). */
                 422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/node/copies": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * How the copies of app data elsewhere are doing
+         * @description Locked copies of every app's data on the operator's own S3 storage. Requires `users:admin`
+         *     (operator and org admins); an App key is refused (403). `storage`, `key`, `olderCopies` and
+         *     `lastError.storageCode` are for the operator only and are left out for an org admin. Before
+         *     any settings `enabled` is false and `state` is `off`.
+         *
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The settings and the state. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["NodeCopies"];
+                    };
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `users:admin`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description VAM's database can't be used. */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        /**
+         * Set where copies of app data go
+         * @description Requires `brokers:admin` (operator only; org admin is 403). Idempotency-Key is required
+         *     (presence only). Replaces the settings. When `enabled` is true, the storage is tested first
+         *     with a small file, and nothing is changed if the test fails. The answer has the shape of the
+         *     GET. The recovery key itself is never taken: a body that holds one is refused (400).
+         *
+         */
+        put: {
+            parameters: {
+                query?: never;
+                header: {
+                    /**
+                     * @description Unique UUID for safe request retries.
+                     * @example 9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d
+                     */
+                    "Idempotency-Key": components["parameters"]["IdempotencyKeyHeader"];
+                };
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["PutNodeCopiesRequest"];
+                };
+            };
+            responses: {
+                /** @description The new settings and the state. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["NodeCopies"];
+                    };
+                };
+                /** @description `input_invalid` with `field`, the path in the body, like `storage.region`; or a missing Idempotency-Key. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["NodeCopiesRefusal"];
+                    };
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `brokers:admin`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description `copies_key_missing`: `enabled` without a key; or `copies_settings_changed`: `basedOn` isn't today's `updatedAt`. */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["NodeCopiesRefusal"];
+                    };
+                };
+                /** @description `copies_test_failed` with `reason` and `storageCode`. Nothing was changed. */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["NodeCopiesRefusal"];
+                    };
+                };
+                /** @description VAM's database can't be used. */
+                503: {
                     headers: {
                         [name: string]: unknown;
                     };
@@ -6961,6 +7926,8 @@ export interface paths {
          *     bytes leave the revision as it is. The response is the stored block,
          *     with tool and host targets in canonical spelling.
          *
+         *     400 names the field for `askEveryTime` on `tools.default`, `tools:*` or an internet rule.
+         *
          */
         put: {
             parameters: {
@@ -7199,6 +8166,10 @@ export interface paths {
          *     `permissions`) returns rows from the legacy Cedar with
          *     `decidingScope` and `lockedReason` `legacy policy`, and `internet` null.
          *
+         *     An `askEveryTime` tool reads `ask`, `locked` false, `lockedReason`
+         *     `the agent's rule: asks every time`. If its skill or connection also asks, `locked` is true
+         *     and `lockedReason` names that one.
+         *
          */
         get: {
             parameters: {
@@ -7240,6 +8211,73 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/agents/{urn}/permissions/choices/{choice_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Reset one saved choice
+         * @description Removes one of the caller's own saved "Always allow" or "Always deny"
+         *     choices for this agent, and writes who reset which choice to the audit
+         *     log. The next call asks again. Needs `approvals:write`, as answering a
+         *     card does.
+         *
+         */
+        delete: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    urn: string;
+                    choice_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The choice is removed. */
+                204: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The key lacks `approvals:write`, or is an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description No such choice: unknown, already reset, another agent's, or not the
+                 *     caller's.
+                 *      */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The node is not ready or is draining. */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/agents/{urn}/permissions/explain": {
         parameters: {
             query?: never;
@@ -7255,6 +8293,8 @@ export interface paths {
          *     deciding row. `text` is the CLI rendering. `version` follows the same
          *     rule as the effective view. A legacy agent can explain a tool
          *     (`deciding.scope` is `legacy policy`) and rejects a host.
+         *
+         *     An `askEveryTime` tool reads `ask`, and `text` says `the agent's rule: asks every time`.
          *
          */
         get: {
@@ -8105,7 +9145,8 @@ export interface paths {
          *     excluded `cancelled`, `expired`, `rejected`; `successRate`; `passK {k, value}` (the
          *     unbiased estimator C(successes, k) / C(runs, k); `value` absent with `note` when runs
          *     are fewer than k); `tokensPerSuccess`, `turnsPerSuccess`; `costPerSuccessMicroUsd` with
-         *     `priceSource` and `catalogVersion`, or `costMissing` naming unpriced models;
+         *     `priceSource` (`model records`) and `catalogVersion`, or `costMissing` naming unpriced
+         *     models. The cost is worked out on each read with the prices the model records hold then;
          *     `approvalsPerRun`; `effects` summed over journaled receipts. Same auth as `versions`:
          *     the draft is for its owner or a `users:admin` caller (a 404 for anyone else). No run or
          *     user ids. The wire shape is documented in `proto/vam/v1/outcomes.proto`.
@@ -9201,6 +10242,144 @@ export interface paths {
         };
         put?: never;
         post?: never;
+        /**
+         * Erase one of an App's Spaces
+         * @description Erases the Space and its workspace at once. An App key needs `spaces:create`; the App's
+         *     owner may also erase. When the Space has an app with data, `appData` says what becomes of
+         *     it: `keep` empties the Space, so that only its apps with data stay with their address, pins
+         *     and history, and `delete` deletes them too. Without such an app `appData` is ignored.
+         *     While a Space is being emptied or deleted nothing can start there. A call that was cut off
+         *     or failed late is finished by VAM, and the same call tries again at once.
+         *
+         */
+        delete: {
+            parameters: {
+                query?: {
+                    /** @description What becomes of the apps with data. */
+                    appData?: "keep" | "delete";
+                };
+                header?: never;
+                path: {
+                    id: string;
+                    space: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The Space is erased, or emptied. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["SpaceRemoved"];
+                    };
+                };
+                /** @description `appData` is neither `keep` nor `delete`. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description An App key naming another App, or without `spaces:create`. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Not found for this App and caller. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The Space is in use: a run is live or paused, or the workspace is still held. Or by
+                 *     `errorCode`: `app_data_choice_needed` (say `appData`; `apps` is how many have data),
+                 *     `app_data_delete_begun` (a delete has begun, only `appData=delete` finishes it),
+                 *     `app_data_unavailable` (an app that should stay can't be moved or read: `reason`,
+                 *     `failedPageId`; nothing changed), `app_in_use` or `app_busy`.
+                 *      */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["SpaceRemovalError"];
+                    };
+                };
+                /** @description The Space could not be erased. `deletedPageIds` names the apps that are deleted
+                 *     already, `failedPageId` the one that failed. With `reason` `deleting` the Space is
+                 *     closed and VAM goes on by itself; otherwise the rest is as before.
+                 *      */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["SpaceRemovalError"];
+                    };
+                };
+            };
+        };
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/reap": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Clean up idle Spaces now
+         * @description Org admin. Does at once what VAM does every minute: deletes the Spaces of shared Apps that
+         *     are idle for too long, or empties them when they have an app with data, and finishes
+         *     removals that were cut off or failed.
+         *
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description What was deleted and what was emptied. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /** @description How many Spaces were deleted. */
+                            reaped: number;
+                            spaceIds: string[];
+                            /** @description How many Spaces keep only their apps with data. */
+                            emptied: number;
+                            emptiedSpaceIds: string[];
+                        };
+                    };
+                };
+                /** @description Not an org admin. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
         delete?: never;
         options?: never;
         head?: never;
@@ -10586,6 +11765,13 @@ export interface paths {
                                 id?: string;
                                 ts?: string;
                                 run?: string;
+                                /** @description Where a saved-again turn was first saved; `run` is the run that wrote this copy. `view=all` only, and absent on every other record. Not the `origin` of the thread detail, which tells who started the thread. */
+                                origin?: {
+                                    run: string;
+                                    /** Format: date-time */
+                                    ts: string;
+                                    seq: number;
+                                };
                                 lane?: string;
                                 agent?: string;
                                 parentLane?: string;
@@ -11181,6 +12367,17 @@ export interface paths {
          *     `GET /v1/notifications/summary` on it and after every reconnect. A comment line
          *     (`: keep-alive`) goes out every 20 seconds.
          *
+         *     While the model writes the main answer of a chat run that the caller started, the new words
+         *     arrive as `reply.delta` messages with no `id`, and `data` `{"runId": "<run urn>",
+         *     "payload": {"reply": <n>, "at": <n>, "text": "<words>"}}`. A reply is the answer to one
+         *     model request. `reply` is a whole number that grows with each reply of the run. `at` is the
+         *     number of UTF-16 code units of that reply's live text before `text`, so pieces of one reply
+         *     join in order; `at` 0 is its beginning, and replaces what the client holds for that reply.
+         *     `text` is at most 16 KB (UTF-8), and a reply sends at most 256 KB. Stored secrets of the
+         *     organisation and of the caller show as `***`. Reasoning, tool calls and the text of helper
+         *     agents, job steps, summaries, background and scheduled runs and shared Apps are not sent.
+         *     Live text is never stored or replayed: the saved answer replaces it.
+         *
          *     Resume: send `Last-Event-ID: <last id seen>` (or `?after=<seq>`; the header wins). The
          *     stream first sends the caller's stored events after that sequence in order, then live
          *     events, each once. With no cursor it carries live events only. If more than 1,000 events
@@ -11190,7 +12387,7 @@ export interface paths {
          *     slowly gets the same message and its backlog is dropped.
          *
          *     A person holds at most 4 open streams; opening a 5th closes the oldest. A token that
-         *     expires or is revoked ends its stream at the next event or heartbeat.
+         *     expires or is revoked ends its stream at the next message or heartbeat.
          *
          */
         get: {
@@ -11372,7 +12569,9 @@ export interface paths {
                     };
                 };
                 /** @description A refused request. With `mentions`: `mention_invalid:` names why (an unknown,
-                 *     deactivated, own, seeded or `marketplace:` id, or more than 4 entries).
+                 *     deactivated, own, seeded or `marketplace:` id, or more than 4 entries). A model that
+                 *     does not both read and make text, named or as the default: `model '<name>' can't be
+                 *     used for chat`.
                  *      */
                 400: {
                     headers: {
@@ -11898,6 +13097,12 @@ export interface paths {
          * Decide Approval (Approve / Reject / Amend)
          * @description Submit an approval decision (1=APPROVED, 2=REJECTED, 3=AMENDED) to unblock or abort a paused run.
          *
+         *     On an `ask_user` question (kind `question`), REJECTED means Skip: the run resumes with its
+         *     tools on and the agent is told the person skipped, without the `rejectionReason`. The record
+         *     shows REJECTED. A question is answered with SUBMITTED (decision 4) and `response`
+         *     `{"answer": "..."}`: with `choices` one of them, with `options` an option's label or the
+         *     person's own words (1 to 4,000 characters, not only white space).
+         *
          *     A background job's review is an approval of kind `gate` with step id `background_review`, on the
          *     background run, which has already ended: deciding it never resumes that run. Only the job's owner may
          *     decide it. REJECTED (Discard) ends the job as `discarded`, drops its hidden copy Space and leaves the
@@ -11925,6 +13130,12 @@ export interface paths {
          *     the title, up to 200 changed files (path, `added`, `changed` or `deleted`, size) and up to 200
          *     conflicts with their totals, the expiry, and the background agent's final reply cut to 4 KiB and
          *     labelled as its own words. A failed job's gate says "The background job failed" and lists nothing.
+         *
+         *     With `remember` on a tool approval of a released run, the choice, the decision and the button are
+         *     saved in one step, and only for the workspace's owner. 409 when the card did not offer "Always" (the
+         *     message carries its `lockedReason`), when the card is past its deadline, already decided or its run
+         *     has finished: nothing is saved. 400 when `amendedArgs` is sent too: nothing is saved and the card
+         *     stays open. "Allow for this run" follows the same rules.
          *
          */
         post: {
@@ -11961,6 +13172,45 @@ export interface paths {
                     content: {
                         "application/json": components["schemas"]["DecideApprovalResponse"];
                     };
+                };
+                /** @description Invalid request: a `decision` that disagrees with `remember`, or `amendedArgs` sent with
+                 *     `remember` on a released run.
+                 *      */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The key lacks `approvals:write`, or the caller is not the selected approver. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description No such approval for the caller. An admin gets this for a member's card. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Already decided, a finished run, or `remember` on a card that does not offer it or is past
+                 *     its deadline.
+                 *      */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description A stale `expectedDecisionRevision`. */
+                412: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
                 };
             };
         };
@@ -13867,6 +15117,12 @@ export interface components {
              * @example claude-haiku-5-5
              */
             documentReaderModel?: string;
+            /**
+             * Format: int64
+             * @description The money limit per run a new session gets, in micro-USD. Always present: 5000000 (5 USD) until one is set, 0 for no limit. A run's own `maxFinancialBudget` replaces it.
+             * @example 5000000
+             */
+            runCostLimitMicro?: number;
         };
         PutOperatorAllowedModelsRequest: {
             /**
@@ -13888,10 +15144,16 @@ export interface components {
              */
             defaultGateway?: "vercel" | "openrouter";
             /**
-             * @description Node document reader. Omitted leaves it as stored; an empty string clears it. Must name an enabled model record that reads images and makes text and is on a non-empty list (otherwise 400). A list that drops the stored reader is refused.
+             * @description Node document reader. Omitted leaves it as stored; an empty string clears it. Must name an enabled model record that reads images and text, makes text, and is on a non-empty list (otherwise 400). A list that drops the stored reader is refused.
              * @example claude-haiku-5-5
              */
             documentReaderModel?: string;
+            /**
+             * Format: int64
+             * @description Money limit per run in micro-USD. Omitted leaves it as stored. 0 (no limit) or 10000 to 10000000000 ($0.01 to $10,000); anything else is a 400 that saves nothing. A run whose cost has reached it gets no further model call; the answer that crossed it is kept.
+             * @example 5000000
+             */
+            runCostLimitMicro?: number;
         };
         PutOperatorAllowedModelsResponse: {
             /** @description Stored allowlist after normalize (trim + dedup). */
@@ -13905,8 +15167,18 @@ export interface components {
             defaultGateway?: "vercel" | "openrouter";
             /** @description The stored node document reader. Empty when none is set. */
             documentReaderModel?: string;
+            /**
+             * Format: int64
+             * @description The money limit per run a new session gets, in micro-USD; 0 is no limit. Always present.
+             * @example 5000000
+             */
+            runCostLimitMicro?: number;
         };
-        /** @description Micro-USD per million tokens. A cache price of 0 means "use the input price". */
+        /** @description Micro-USD per million tokens, as the model record holds them: VAM's code has no price. A
+         *     cache price of 0 means "use the input price". A call is priced from the record with exactly
+         *     its model name, else from the maker's record for a gateway id, else it is unpriced. A
+         *     record whose input and output prices are both 0 is unpriced, whatever its cache prices.
+         *      */
         ModelPrices: {
             /** Format: int64 */
             inputMicro?: number;
@@ -13916,6 +15188,21 @@ export interface components {
             cacheReadMicro?: number;
             /** Format: int64 */
             cacheWriteMicro?: number;
+            /**
+             * Format: int64
+             * @description Cache write price for the one-hour cache; 0 means "use cacheWriteMicro".
+             */
+            cacheWriteLongMicro?: number;
+        };
+        /** @description A price that is not per token. The only unit is `audio_minute`, a minute of sound. */
+        UnitPrice: {
+            /** @enum {string} */
+            unit: "audio_minute";
+            /**
+             * Format: int64
+             * @description Micro-USD per unit.
+             */
+            micro: number;
         };
         ModelRecord: {
             /** @example team-haiku */
@@ -13934,10 +15221,14 @@ export interface components {
             supportsStructuredOutput?: boolean;
             prices?: components["schemas"]["ModelPrices"];
             enabled?: boolean;
-            /** @description Enabled, and the allowlist is empty or names `modelName`. */
+            /** @description Enabled, reads text (an empty `inputModalities` counts as text), and the allowlist is
+             *     empty or names `modelName`. False for a voice model, which only reads sound.
+             *      */
             allowed?: boolean;
             /** @enum {string} */
             source?: "builtin" | "operator";
+            /** @description Left out when the record has none. */
+            unitPrices?: components["schemas"]["UnitPrice"][];
         };
         ListModelsResponse: {
             models?: components["schemas"]["ModelRecord"][];
@@ -13958,6 +15249,11 @@ export interface components {
              * @description Micro-USD.
              */
             costMicro?: number;
+            /**
+             * Format: int64
+             * @description Seconds of sound sent to a voice model; left out when 0.
+             */
+            audioSeconds?: number;
         };
         ModelUsageTotals: {
             /** Format: int64 */
@@ -13968,6 +15264,11 @@ export interface components {
             completionTokens?: number;
             /** Format: int64 */
             costMicro?: number;
+            /**
+             * Format: int64
+             * @description Left out when 0.
+             */
+            audioSeconds?: number;
         };
         GetNodeModelUsageResponse: {
             /** Format: date */
@@ -14025,6 +15326,92 @@ export interface components {
             rows?: components["schemas"]["GapNoteRow"][];
             totals?: components["schemas"]["GapNoteTotals"];
         };
+        NodeVoice: {
+            enabled: boolean;
+            /** @description Record id of the model that hears; empty for none. */
+            hearModel: string;
+            /**
+             * @description How it listens: to a whole recording; while the person speaks; or, as a chat model that hears, to a whole recording, fixing the words in the same call. Such a model also gets the thread the person speaks in, and `fixModel` plays no part in it.
+             * @enum {string}
+             */
+            hearAs: "recording" | "live" | "chat";
+            /** @description Record id of the model that fixes the words; empty for no fixing. `ready` and `problem` say nothing about it. */
+            fixModel: string;
+            /** @description Record id of the model that takes recordings while `hearAs` is `live`. Always empty with another `hearAs`. */
+            recordModel: string;
+            /** @description The caller can use voice now: send a recording, and with `hearAs` `live` also open a live connection. */
+            ready: boolean;
+            /** @description Why voice is not ready for this caller, as a sentence to show as it is; empty when it is. The first that holds: `Voice is off.`, `No voice model is chosen.`, `The voice model '<id>' is no longer in the model list.`, `The voice model '<id>' is turned off.`, `The model '<id>' can't turn sound into text.`, `The model '<id>' can't read text, so it can't listen as a chat model.` (only with `chat`), `Voice does not work with <provider> yet.` (for the live model `Live words do not work with <provider> yet.`), `There is no key for <provider>.` While `hearAs` is `live` those of `recordModel` follow, where an empty one gives `Choose a model for recordings too.` */
+            problem: string;
+            /**
+             * Format: int32
+             * @description Longest recording.
+             */
+            maxSeconds: number;
+            /** @description Answered calls on the last 30 UTC days, today included. Only for a caller who may change the setting. */
+            last30Days?: {
+                /** Format: int64 */
+                seconds?: string;
+                /**
+                 * Format: int64
+                 * @description Micro-USD.
+                 */
+                costMicro?: string;
+            };
+        };
+        PutNodeVoiceRequest: {
+            enabled: boolean;
+            /** @description Record id */
+            hearModel?: string;
+            /** @enum {string} */
+            hearAs: "recording" | "live" | "chat";
+            /** @description Record id */
+            fixModel?: string;
+            /** @description Record id, not a model name. Needed to turn voice on with `hearAs` `live`; it may be the same record as `hearModel`. Saved as empty with another `hearAs`. */
+            recordModel?: string;
+        };
+        VoiceTranscript: {
+            /** @description Empty when nothing was said. */
+            text: string;
+            /**
+             * Format: int32
+             * @description Seconds of sound
+             */
+            seconds: number;
+            /** @description The same words corrected, also when nothing changed. Only from a chat model that hears, and left out when its correction can't be used. */
+            fixed?: string;
+        };
+        VoiceFixRequest: {
+            /** @description The words to correct. */
+            text: string;
+            /** @description The Space of the thread. Goes with `threadId`; empty counts as left out. */
+            spaceId?: string;
+            /** @description The thread that may hold the right names. */
+            threadId?: string;
+        };
+        VoiceFixed: {
+            /** @description The fixed words, or the text as it was sent. */
+            text: string;
+            /**
+             * @description `same`: the model had nothing to correct. `kept`: its answer was not used.
+             * @enum {string}
+             */
+            outcome: "fixed" | "same" | "kept";
+            /**
+             * @description Only with `kept`. `not_your_words`: the answer is not a correction of the text. `secret`: the text holds a known secret, so no model was called.
+             * @enum {string}
+             */
+            reason?: "not_your_words" | "too_slow" | "failed" | "secret";
+        };
+        VoiceError: {
+            code: string;
+            /** @description A sentence a person can read. */
+            message: string;
+            /** @description True for the limits only. */
+            retryable: boolean;
+            /** @enum {string} */
+            errorCode: "voice_not_ready" | "bad_recording" | "empty_recording" | "recording_too_long" | "voice_minute_limit" | "voice_day_limit" | "bad_text" | "bad_thread" | "thread_not_found" | "fix_minute_limit" | "fix_day_limit" | "voice_provider_failed" | "voice_too_slow";
+        };
         /** @description The whole record. `id` is the path; `source` and `allowed` are not sent. */
         PutNodeModelRequest: {
             /**
@@ -14044,6 +15431,10 @@ export interface components {
             prices?: components["schemas"]["ModelPrices"];
             /** @description Omitted means true. */
             enabled?: boolean;
+            /** @description Prices that are not per token; `audio_minute` at most once. `micro` may be a number or a
+             *     string. PUT replaces the record, so leaving the list out clears it.
+             *      */
+            unitPrices?: components["schemas"]["UnitPrice"][];
         };
         ApiKeyRecord: {
             keyId?: components["schemas"]["ResourceId"];
@@ -14338,6 +15729,21 @@ export interface components {
             tools: components["schemas"]["EffectiveTool"][];
             internet?: components["schemas"]["EffectiveInternet"] | null;
             web: components["schemas"]["EffectiveWeb"];
+            /** @description The caller's own saved choices for this agent, and nobody else's,
+             *     whatever tools the version shown has. `[]` when none.
+             *      */
+            savedChoices: components["schemas"]["SavedChoice"][];
+        };
+        SavedChoice: {
+            choiceId: string;
+            spaceId: string;
+            /** @description The workspace's current name. */
+            spaceLabel: string;
+            target: string;
+            /** @enum {string} */
+            decision: "allow" | "deny";
+            /** Format: date-time */
+            createdAt: string;
         };
         /** @description Web search and fetch for this agent. When `enabled`, the web broker's
          *     tools appear in `tools` (source `hosted <broker>`); when off they are
@@ -14403,7 +15809,7 @@ export interface components {
             presets: components["schemas"]["PermissionPreset"][];
         };
         /** @description Author JSON from design §IV.2. Enums use the short spelling
-         *     (`bySideEffect`, `allow`, `ask`, `deny`), not the proto names.
+         *     (`bySideEffect`, `allow`, `ask`, `askEveryTime`, `deny`), not the proto names.
          *      */
         AgentPermissions: {
             tools?: components["schemas"]["ToolPermissions"];
@@ -14430,8 +15836,13 @@ export interface components {
         };
         PermissionRule: {
             target: string;
-            /** @enum {string} */
-            decision: "allow" | "ask" | "deny";
+            /**
+             * @description `askEveryTime` is for tool rules only (one tool, or `skill:…/*`, `mcp:…/*`): 400 on `tools:*`
+             *     and on internet rules. Each call then gets a card and each Allow once runs one call.
+             *
+             * @enum {string}
+             */
+            decision: "allow" | "ask" | "askEveryTime" | "deny";
         };
         PermissionPreset: {
             id: string;
@@ -15173,6 +16584,7 @@ export interface components {
             stepId?: string;
             targetToolName?: string;
             approvalMessage?: string;
+            /** @description What the call asked for. For a question: `{jig, data}`, where a `vam.question` `data` holds `question` and optionally `choices` (strings) or `options` (2 to 4 of `{label, detail, good?, bad?}`), `context`, `points` (strings), `recommended` (an option's label) and `recommendedReason`. */
             requestedArgs?: {
                 [key: string]: unknown;
             };
@@ -15220,19 +16632,28 @@ export interface components {
         };
         DecideApprovalRequest: {
             /**
-             * @description 1 = APPROVED, 2 = REJECTED, 3 = AMENDED, 4 = SUBMITTED (an answer to an `ask_user` question or a gate; needs `response`)
+             * @description 1 = APPROVED, 2 = REJECTED (on an `ask_user` question: Skip, the run goes on), 3 = AMENDED, 4 = SUBMITTED (an answer to an `ask_user` question or a gate; needs `response`)
              * @example 1
              */
             decision: number;
-            /** @description The answer for decision 4. At most 16 KiB; checked against the question's result schema; a refused answer is a 4xx and the question stays pending. On a background review gate (step `background_review`) the only accepted response is `{choice: "changes", message}` (Ask for changes), with a `message` of 1 byte to 8 KiB that is not white space only. */
+            /** @description The answer for decision 4. A question with `options` takes an option's label or the person's own words in `answer`. At most 16 KiB; checked against the question's result schema; a refused answer is a 4xx and the question stays pending. On a background review gate (step `background_review`) the only accepted response is `{choice: "changes", message}` (Ask for changes), with a `message` of 1 byte to 8 KiB that is not white space only. */
             response?: {
                 [key: string]: unknown;
             };
             /**
-             * @description Record the decision as an agent rule. ALWAYS_ALLOW is an approval, ALWAYS_DENY a rejection.
+             * @description Remember the decision. `alwaysOffered` true means all three are offered. THIS_RUN and
+             *     ALWAYS_ALLOW are approvals, ALWAYS_DENY a rejection; `decision` may be left unset, and one that
+             *     disagrees is a 400. THIS_RUN holds until the run ends and is never written into a draft; it
+             *     is a 400 with another decision or `amendedArgs`, and a 409 with `lockedReason` when not offered.
+             *     On a run of the owner's own draft "Always" writes a rule into the draft. On a released run it
+             *     saves a choice for that agent in that workspace, until the owner resets it
+             *     (`DELETE /v1/agents/{urn}/permissions/choices/{choice_id}`). Offered only where the card has
+             *     `alwaysOffered`. A saved or this-run choice pauses, and the call asks once only, while the
+             *     words driving the run may not be the owner's (see Permissions in the docs).
+             *
              * @enum {string}
              */
-            remember?: "REMEMBER_UNSPECIFIED" | "REMEMBER_ALWAYS_ALLOW" | "REMEMBER_ALWAYS_DENY";
+            remember?: "REMEMBER_UNSPECIFIED" | "REMEMBER_THIS_RUN" | "REMEMBER_ALWAYS_ALLOW" | "REMEMBER_ALWAYS_DENY";
             /** @example  */
             rejectionReason?: string;
             idempotencyKey?: string;
@@ -16256,6 +17677,16 @@ export interface components {
             /** @description Owner only: `<appUrl>/p/<pageId>` from the node's `appUrl`, null when none is set. Absent for a viewer. */
             shareUrl?: string | null;
             page: components["schemas"]["Page"];
+            /** @description Only with `dataVersion`: the version of the app's data that the page is drawn with. */
+            data?: {
+                version: number;
+                /** Format: date-time */
+                createdAt: string;
+                /** @enum {string} */
+                cause: "press" | "failed_press" | "agent_edit" | "went_back" | "moved_in" | "new_app" | "emptied";
+                /** @description False when that version holds no page picture: the page shows its empty state although there is data. */
+                hasPicture: boolean;
+            };
             version: {
                 version: number;
                 /** Format: date-time */
@@ -16275,10 +17706,186 @@ export interface components {
                 }[];
             };
         };
+        PageData: {
+            /**
+             * @description `not_saved`: the last change was not saved, the versions are from before it. `unreadable`: the app's buttons are off.
+             * @enum {string}
+             */
+            state: "safe" | "not_saved" | "unreadable";
+            /** @description Null when `safe`. Else `over_bytes`, `over_entries`, `timeout`, `read_failed`, `disk_full`, `version_moved`, `folder_missing`, `damaged`, `newer_format` or `history_missing`. Treat an unknown one as no reason. */
+            stateReason: string | null;
+            /** Format: date-time */
+            stateSince: string;
+            /** @description The newest version, the one the app uses. Null only when `unreadable`. */
+            currentVersion: number | null;
+            /** @description Size of the newest version's files. */
+            sizeBytes: number;
+            /** @description Size of the history file on disk. */
+            historyBytes: number;
+            versions: components["schemas"]["PageDataVersion"][];
+            pagination: {
+                nextPageToken?: string;
+            };
+        };
+        PageDataVersion: {
+            version: number;
+            /** Format: date-time */
+            createdAt: string;
+            /** @enum {string} */
+            cause: "press" | "failed_press" | "agent_edit" | "went_back" | "moved_in" | "new_app" | "emptied";
+            by: {
+                /** @enum {string} */
+                kind: "user" | "agent" | "vam";
+                /** @description With `user`. */
+                userId?: string;
+                /** @description With `user`. */
+                displayName?: string;
+                /** @description With `agent`. */
+                runId?: string;
+            };
+            /** @description The button's name in `page.json`, for a press of this app. */
+            action: string | null;
+            /** @description The app version then in use. */
+            pageVersion: number | null;
+            sizeBytes: number;
+        };
+        PageDataError: components["schemas"]["ApiError"] & {
+            /** @enum {string} */
+            errorCode: "input_invalid" | "page_not_found" | "data_version_gone" | "app_in_use" | "app_busy" | "app_data_unavailable" | "app_data_not_saved" | "storage_unavailable";
+            /** @description With `input_invalid`. */
+            field?: string;
+            /** @description With `app_data_unavailable` and `app_data_not_saved`. */
+            reason?: string;
+            /** @description With `app_in_use`, when a run holds the workspace. */
+            runId?: string;
+        };
+        NodeCopies: {
+            enabled: boolean;
+            /**
+             * @description `stopped`: an hour without success. `taken_over`: the copies were restored on another machine, so this one sends nothing more.
+             * @enum {string}
+             */
+            state: "off" | "working" | "failing" | "stopped" | "taken_over";
+            /** Format: date-time */
+            stateSince: string | null;
+            /**
+             * Format: date-time
+             * @description The end of the last round after which nothing waited.
+             */
+            lastCopyAt: string | null;
+            /** @description Apps with a complete copy. */
+            appsCopied: number;
+            /** @description Published apps with data that aren't copied yet or have a change that isn't. */
+            appsWaiting: number;
+            /** @description Apps that a person deleted or emptied and that are still in the copies. */
+            deletionsWaiting: number;
+            lastError: {
+                /** @description `unreachable`, `not_trusted`, `redirected`, `refused`, `bucket_missing`, `wrong_region`, `clock_wrong`, `cant_delete`, `no_safe_replace` or `storage_error`, `password_missing`, `check_code_changed`, `disk_full`, `list_changed`, `data_went_back`, `data_unreadable`, `records_missing`, `too_large` or `newer_in_old_copy`. Treat an unknown one as no reason. */
+                code: string;
+                /** Format: date-time */
+                at: string;
+                /** @description The storage's own short code, like `AccessDenied`. Operator only. */
+                storageCode?: string | null;
+            } | null;
+            /** @description At most 20 single apps that can't be copied while others can. */
+            problems: {
+                /** @description Null for a copy that belongs to no app here. */
+                pageId: string | null;
+                /** @description As in `lastError.code`. */
+                code: string;
+                /** @description How many versions here are newer than the copy. Null when they can't be read. */
+                versionsNotCopied: number | null;
+            }[];
+            /** @description True when an answer showed that the storage keeps old versions of files. False means not seen. */
+            storageKeepsOldFiles: boolean;
+            /** @description Operator only. */
+            storage?: components["schemas"]["NodeCopiesStorage"] | null;
+            /** @description Operator only. */
+            key?: {
+                /** @description The public half of the recovery key, `age1...`. */
+                recipient: string;
+            } | null;
+            /** @description Operator only. Copies in other places or for other keys. */
+            olderCopies?: {
+                endpoint: string;
+                bucket: string;
+                path: string;
+                /** @description `new_key` (VAM is removing it), `moved`, `started_over`, `taken_over`, `restored` or `unknown`. */
+                why: string;
+                /** Format: date-time */
+                since: string | null;
+                /** @description Apps that a person deleted or emptied and that are still in it. */
+                deletedInside: number;
+            }[];
+            /** Format: date-time */
+            updatedAt: string | null;
+        };
+        NodeCopiesStorage: {
+            /** @description `https://host` or `https://host:port`. */
+            endpoint: string;
+            region: string;
+            bucket: string;
+            folder: string;
+            accessKeyId: string;
+            /** @description The name of the stored secret with the storage's password, `copies/...`. */
+            secretKeyRef: string;
+        };
+        PutNodeCopiesRequest: {
+            enabled: boolean;
+            /**
+             * Format: date-time
+             * @description The `updatedAt` that you read, or null for the first time.
+             */
+            basedOn: string | null;
+            storage?: components["schemas"]["NodeCopiesStorage"] | null;
+            key?: {
+                recipient: string;
+            } | null;
+            /**
+             * @description Send everything again into a new copy and leave the present one.
+             * @default false
+             */
+            startOver: boolean;
+            /** @description Paths out of `olderCopies` to take off the list. Not those with `why` `new_key` or `unknown`. */
+            forgetOlder?: string[];
+        };
+        NodeCopiesRefusal: components["schemas"]["ApiError"] & {
+            /** @enum {string} */
+            errorCode?: "input_invalid" | "copies_key_missing" | "copies_settings_changed" | "copies_test_failed";
+            /** @description With `input_invalid`. */
+            field?: string;
+            /** @description With `copies_test_failed`: `unreachable`, `not_trusted`, `redirected`, `refused`, `bucket_missing`, `wrong_region`, `clock_wrong`, `cant_delete`, `no_safe_replace` or `storage_error`. */
+            reason?: string;
+            /** @description The storage's own short code. */
+            storageCode?: string | null;
+        };
+        SpaceRemoved: {
+            spaceId: string;
+            deleted: boolean;
+            /** @description `true` when only the apps with data stay. */
+            emptied?: boolean;
+            /** @description With `emptied`: how many apps stay. */
+            appsKept?: number;
+        };
+        SpaceRemovalError: components["schemas"]["ApiError"] & {
+            /** @enum {string} */
+            errorCode?: "app_data_choice_needed" | "app_data_delete_begun" | "app_data_unavailable" | "app_data_not_saved" | "app_in_use" | "app_busy" | "storage_unavailable";
+            /** @description With `app_data_choice_needed`: how many apps have data. */
+            apps?: number;
+            choices?: ("keep" | "delete")[];
+            /** @description With `app_data_unavailable` and `app_data_not_saved`. */
+            reason?: string;
+            /** @description The apps that are deleted already. */
+            deletedPageIds?: string[];
+            /** @description The app that could not be deleted or kept. */
+            failedPageId?: string | null;
+            /** @description With `app_in_use`, when a run holds the workspace. */
+            runId?: string;
+        };
         AppCallRequest: {
             /** @description An action named in the pinned `page.json`. */
             action: string;
-            /** @description The action's fields. Strings are converted to the manifest's number, integer and boolean types before the check. */
+            /** @description The action's fields. Strings are converted to the manifest's number, integer and boolean types before the check, and a number with no fraction is taken as a whole number (`5.0` is `5`). A field of type `list` takes an array of rows, each an object of plain values. */
             input?: {
                 [key: string]: unknown;
             };
@@ -16299,7 +17906,7 @@ export interface components {
             /** @description True when this call started the app's machine. */
             coldStart: boolean;
             durationMs: number;
-            /** @description True only when the app's data folder was checkpointed after this call, so a stop, a guest crash or a node restart keeps what the call wrote there. False when the checkpoint failed (the folder is over its size limit, the read took too long) and when the app declares no data folder. The result is returned either way. vamd decides this itself; the app's machine never does. */
+            /** @description True only when a version of the app's data was saved after this call, so a stop, a guest crash or a node restart keeps what the call wrote there. False when the save failed (the folder is over its size limit, the read took too long) and when the app declares no data folder. The result is returned either way. vamd decides this itself; the app's machine never does. */
             durable: boolean;
             /** @description The app page drawn again after this call, so the app can swap the frame's content without a second read (PL-R1). Drawn after the Space's turn is released, with the same drawing, cleaner and node theme as the owner's `GET /v1/pages/{pageId}`, from the handler's `state` when it returned one, else the data a page open uses. Absent on a replay of the same `Idempotency-Key` (the stored answer), on every non-ok answer, and when the draw fails, takes over 5 s, finds the page deleted, or gives a `clean` over 1 MiB of JSON; then read the page with `GET /v1/pages/{pageId}`. */
             page?: {
@@ -16312,7 +17919,7 @@ export interface components {
             };
         };
         OutsideActionStartRequest: {
-            /** @description The values the manifest entry declares. Nothing else from the page reaches the tool. */
+            /** @description The values the manifest entry declares. A number with no fraction is taken as a whole number (`5.0` is `5`). Nothing else from the page reaches the tool. */
             values?: {
                 [key: string]: unknown;
             };
@@ -16364,6 +17971,8 @@ export interface components {
             appCode?: string;
             /** @description With `app_error`; at most 1000 characters. */
             appMessage?: string;
+            /** @description With `app_data_unavailable`: `unreadable`, `newer_format`, `move_failed`, `overlap` (another app of the Space uses the same folder), `not_moved` or `deleting`. */
+            reason?: string;
             /** @description With `handler_exit` and `handler_bad_output`; the last 4 KiB of stderr. */
             stderrTail?: string;
         };

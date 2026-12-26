@@ -1,0 +1,58 @@
+# Proves: ET-R14
+id: a-long-earlier-thread-opens-at-its-newest-page
+title: A long earlier thread opens at its newest page, and offset 0 opens its start
+description: >
+  A thread holds a start marker, an answer of over 16 KB and an end marker. Opened without an offset
+  it shows the end and says where the earlier text is; opened at offset 0 it shows the start and
+  says where the rest is. Each open is its own new thread, so neither sees the other's page.
+tags: [chat, context]
+needs: process
+given:
+  - org-admin
+  - agent-with-builtins
+when:
+  - chat: { text: "e2e-step:start Keep these notes, marker tealstartmarker" }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:end Last point, marker plumendmarker", thread: continue }
+  - expect: { run: succeeded }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/runs?pageSize=1", status: 200, remember: { field: statuses.0.threadId, as: tha } }
+  - chat: { text: "e2e-step:newest Open thread {{tha}}", thread: new }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:oldest Open the start of thread {{tha}}", thread: new }
+  - expect: { run: succeeded }
+then:
+  # The newest page: at most 16,384 bytes of shown text, plus title, dates, markers and fence.
+  - expect: { of: 2, thread: { role: tool, contains: "plumendmarker", maxBytes: 19000 } }
+  - expect: { of: 2, thread: { role: tool, contains: "[earlier: offset " } }
+  - expect: { of: 2, thread-records: { kind: message, role: tool, contains: "plumendmarker", and: "[earlier: offset ", fields: { kind: message } } }
+  - expect: { of: 2, thread: { role: tool, contains: "tealstartmarker", absent: true } }
+  - expect: { of: 2, thread: { role: tool, contains: "[more: offset", absent: true } }
+  # offset 0: the first page.
+  - expect: { of: 3, thread: { role: tool, contains: "tealstartmarker", maxBytes: 19000 } }
+  - expect: { of: 3, thread-records: { kind: message, role: tool, contains: "tealstartmarker", and: "[more: offset ", fields: { kind: message } } }
+  - expect: { of: 3, thread: { role: tool, contains: "plumendmarker", absent: true } }
+  - expect: { of: 3, thread: { role: tool, contains: "[earlier: offset", absent: true } }
+guards:
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+  - vam:crates/vam-orchestrator/src/session_targets.rs
+  - vam:crates/vam-runtime/src/instruction.rs
+  - vam:crates/vam-runtime/src/skills.rs
+  - vam:crates/vam-runtime/src/agent.rs
+mock:
+  - when: { step: start }
+    reply: { text: "Long notes follow. ", fillerBytes: 20000 }
+  - when: { step: end }
+    reply: { text: Noted. }
+  - when: { step: newest, toolName: read_threads }
+    reply: { text: "Read the newest page." }
+  - when: { step: newest, offersTool: read_threads }
+    reply: { toolCall: { name: read_threads, args: { open: "{{last:th_}}" } } }
+  - when: { step: oldest, toolName: read_threads }
+    reply: { text: "Read the first page." }
+  - when: { step: oldest, offersTool: read_threads }
+    reply: { toolCall: { name: read_threads, args: { open: "{{last:th_}}", offset: 0 } } }
+  - when: { step: newest }
+    reply: { text: "No tool to read threads." }
+  - when: { step: oldest }
+    reply: { text: "No tool to read threads." }
+status: active

@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
-use vam_security::{ReplayStore, SecurityError};
+use vam_security::{ReplayStore, ScopeRule, SecurityError};
 use vam_spec::v1::{
     ArtifactRef, EvaluationResult, ExecutionLease, OutcomeTerminal, PlaybookGuard, PlaybookSpec,
     PlaybookStep, ResourceId, StepKind, StepMode, TaskOutcome, TaskOutcomeState,
@@ -411,6 +411,20 @@ pub struct SqliteWorkflowStore {
     /// current call and its outcome (AD-5c.5). Lane 4's call path calls
     /// `app_data.mark_handler_ran`.
     pub app_data: crate::app_data::AppDataGate,
+    /// vamd's database did not open and this is an empty one in memory (DS-R214).
+    pub(crate) degraded: std::sync::atomic::AtomicBool,
+    /// Moves, saves and publishes of one Space's app data go one after the other (DS-R227).
+    pub(crate) data_set_locks: crate::data_sets::SpaceLocks,
+    /// Keeps the daily move of app data and the starts of machines apart (DS-R260).
+    pub(crate) space_moves: std::sync::Arc<crate::data_sets::daily::SpaceMoves>,
+    /// The apps whose move into a history failed since vamd started (DS-R305).
+    pub(crate) failed_moves: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// The requests to the storage for copies of app data go one after the other (DS-R606).
+    pub(crate) copies_line: crate::copies::line::Line,
+    /// Workspaces whose removal failed, and until when it is not tried again (DS-R437, DS-R445).
+    pub(crate) removals_wait: std::sync::Mutex<std::collections::HashMap<String, i64>>,
+    /// The database's log file may still hold deleted bytes (DS-R327).
+    pub(crate) log_to_empty: std::sync::atomic::AtomicBool,
     /// Runs whose terminal state waits for the workspace to settle: the staged
     /// `(state, result_json)` once the run has finished (Wave 3b).
     pub(crate) deferred_runs: Mutex<std::collections::HashMap<String, Option<(String, String)>>>,
@@ -418,6 +432,10 @@ pub struct SqliteWorkflowStore {
     /// (`effect_path`). Kept with the journal it guards, so "nothing is sending this `sent` row"
     /// is only ever decided from calls on the same journal.
     pub(crate) effect_inflight: Mutex<std::collections::HashMap<String, usize>>,
+    /// Paused marks that did not save yet (`whose_words`): every check reads them.
+    pub(crate) unsaved_marks: crate::whose_words::UnsavedMarks,
+    /// `use_app` calls the gate cleared and the tool has not run yet (UA-R30).
+    pub(crate) use_app: crate::use_app::Clearances,
     /// Woken when a run reaches a terminal state: a queued message may be able to
     /// start (AR-3.8). A permit is kept, so a wake with no waiter is not lost.
     pub queue_wake: tokio::sync::Notify,
@@ -439,8 +457,14 @@ pub struct SqliteWorkflowStore {
     >,
     /// vamd's one shared model list, built from the `models` table (`model_records.rs`).
     pub(crate) model_catalog: std::sync::RwLock<std::sync::Arc<vam_inference::ModelCatalog>>,
+    /// Where recordings go; the real providers unless a test says otherwise (`node_voice.rs`).
+    pub(crate) voice_target: std::sync::RwLock<vam_inference::voice::VoiceTarget>,
+    /// Who is speaking on `GET /v1/voice/live` now (`voice_live.rs`).
+    pub live_calls: crate::voice_live::LiveCalls,
     /// The open `GET /v1/stream` connections of each person (TB-R45).
     pub streams: std::sync::Arc<crate::stream::Streams>,
+    /// The live text of the answers being written. In memory only, never stored.
+    pub(crate) live: crate::live_reply::LiveReplies,
     /// The suspend settings and the node's master key, set by `vamd` at start (SU1). A resume
     /// reads the key from here to decrypt a run's snapshot; with none set, no snapshot is used.
     pub(crate) suspend_config: std::sync::RwLock<Option<crate::suspend::ParkConfig>>,
@@ -481,6 +505,9 @@ impl SqliteWorkflowStore {
             PRAGMA foreign_keys = ON;
             PRAGMA journal_mode = WAL;
             PRAGMA synchronous = NORMAL;
+            -- What is removed or replaced is overwritten, so deleted app data does not stay in
+            -- the file (DS-R327).
+            PRAGMA secure_delete = ON;
 
             CREATE TABLE IF NOT EXISTS runs (
                 run_id TEXT PRIMARY KEY NOT NULL,
@@ -655,8 +682,17 @@ impl SqliteWorkflowStore {
             thread_recorders: std::sync::RwLock::new(std::collections::HashMap::new()),
             session_ends: crate::session_end::SessionEnds::default(),
             app_data: crate::app_data::AppDataGate::default(),
+            degraded: Default::default(),
+            data_set_locks: Default::default(),
+            space_moves: Default::default(),
+            failed_moves: Default::default(),
+            copies_line: Default::default(),
+            removals_wait: Default::default(),
+            log_to_empty: std::sync::atomic::AtomicBool::new(true),
             deferred_runs: Mutex::new(std::collections::HashMap::new()),
             effect_inflight: Mutex::new(std::collections::HashMap::new()),
+            unsaved_marks: Default::default(),
+            use_app: Default::default(),
             queue_wake: tokio::sync::Notify::new(),
             resume_wake: tokio::sync::Notify::new(),
             queue_starting: Mutex::new(HashSet::new()),
@@ -668,7 +704,10 @@ impl SqliteWorkflowStore {
             model_catalog: std::sync::RwLock::new(std::sync::Arc::new(
                 vam_inference::ModelCatalog::from_records(Vec::new()),
             )),
+            voice_target: std::sync::RwLock::default(),
+            live_calls: crate::voice_live::LiveCalls::default(),
             streams: std::sync::Arc::default(),
+            live: crate::live_reply::LiveReplies::default(),
             suspend_config: std::sync::RwLock::new(None),
             dirty_tracked: std::sync::Mutex::default(),
         };
@@ -718,6 +757,7 @@ impl SqliteWorkflowStore {
             crate::node_notify::initialize_schema(&connection)?;
             crate::node_sharing::initialize_schema(&connection)?;
             crate::node_theme::initialize_schema(&connection)?;
+            crate::voice_use::initialize_schema(&connection)?;
             crate::connectors::initialize_schema(&connection)?;
             crate::connector_client::initialize_schema(&connection)?;
             crate::marketplace::store::initialize_schema(&connection)?;
@@ -733,7 +773,12 @@ impl SqliteWorkflowStore {
             crate::run_status::initialize_schema(&connection)?;
             crate::pages::initialize_schema(&connection)?;
             crate::pins::initialize_schema(&connection)?;
+            crate::data_sets::initialize_schema(&connection)?;
+            crate::cleanup::initialize_schema(&connection)?;
+            crate::copies::initialize_schema(&connection)?;
             crate::pin_stored_calls::initialize_schema(&connection)?;
+            crate::saved_choices::initialize_schema(&connection)?;
+            crate::whose_words::initialize_schema(&connection)?;
             // After every schema: a failed fill logs and never stops a start.
             if let Err(e) = crate::apps::fill_personal_apps(&connection) {
                 tracing::warn!("personal app startup fill failed: {e}");
@@ -930,6 +975,7 @@ impl SqliteWorkflowStore {
             expires_at,
             None,
             card,
+            crate::choice_use::Ask::Other,
         )
     }
 
@@ -958,6 +1004,36 @@ impl SqliteWorkflowStore {
             expires_at,
             custom,
             None,
+            crate::choice_use::Ask::Other,
+        )
+    }
+
+    /// [`Self::register_hitl_suspend_card`] for the policy's own ask, which says what kind of ask
+    /// it is, so that a released card can say why it asks every time.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn register_hitl_suspend_asked(
+        &self,
+        key: &AttemptKey,
+        session_id: &str,
+        request_id: &ResourceId,
+        tool_name: &str,
+        requested_args_json: &str,
+        args_digest: &str,
+        expires_at: Option<i64>,
+        card: Option<&crate::hitl::AskApprovalCard>,
+        ask: crate::choice_use::Ask,
+    ) -> Result<(), OrchestratorError> {
+        self.register_hitl_suspend_inner(
+            key,
+            session_id,
+            request_id,
+            tool_name,
+            requested_args_json,
+            args_digest,
+            expires_at,
+            None,
+            card,
+            ask,
         )
     }
 
@@ -973,6 +1049,7 @@ impl SqliteWorkflowStore {
         expires_at: Option<i64>,
         custom: Option<&crate::hitl::StartPlaybookApproval>,
         card: Option<&crate::hitl::AskApprovalCard>,
+        ask: crate::choice_use::Ask,
     ) -> Result<(), OrchestratorError> {
         validate_requested_args_size(requested_args_json)?;
         request_id
@@ -1013,6 +1090,9 @@ impl SqliteWorkflowStore {
             }
         };
         let created_at = unix_timestamp();
+        // Before the lock: the checks read and write through the same connection.
+        let whose = crate::whose_words::check_session(self, session_id);
+        let homeless = crate::choice_use::has_no_choice_workspace(self, &whose, &key.run_id);
 
         let connection = self
             .connection
@@ -1021,7 +1101,7 @@ impl SqliteWorkflowStore {
         let transaction = connection.unchecked_transaction()?;
         // The target is read from the session's own row now and stored with the
         // approval. It is never recomputed from the live connection or agent.
-        let mut stamp = session_target_stamp(&transaction, session_id, tool_name)?;
+        let (mut stamp, every_time) = session_target_stamp(&transaction, session_id, tool_name)?;
         if custom.is_some() {
             stamp.always_offered = false;
             stamp.locked_reason = if let Some(reason) = custom.and_then(|c| c.locked_reason.clone())
@@ -1034,6 +1114,37 @@ impl SqliteWorkflowStore {
             } else {
                 "a playbook step with values from tool output is confirmed each time".to_string()
             };
+        }
+        // A card of a released run or of the owner's own draft run offers "Always" for a plain
+        // ask in the owner's own words, and otherwise says why it asks every time. A released
+        // card keeps its text when there is no more to say than that.
+        let kind = crate::choice_use::run_kind(stamp.always_offered, &stamp.locked_reason);
+        if custom.is_none() && every_time {
+            // Once only: no "Always" and no "This run".
+            stamp.always_offered = false;
+            stamp.locked_reason = crate::choice_use::every_time_reason(
+                ask,
+                &key.step_id,
+                &whose,
+                &stamp.locked_reason,
+            )
+            .to_string();
+        } else if let Some(kind) = kind {
+            if !stamp.target.is_empty()
+                && crate::choice_use::offers_always(ask, &key.step_id, &whose, homeless)
+            {
+                stamp.always_offered = true;
+                stamp.locked_reason = String::new();
+            } else {
+                stamp.always_offered = false;
+                if let Some(reason) =
+                    crate::choice_use::locked_reason(ask, &key.step_id, &whose, homeless)
+                {
+                    stamp.locked_reason = reason.to_string();
+                } else if kind == crate::choice_use::RunKind::OwnDraft {
+                    stamp.locked_reason = crate::choice_use::DRAFT_ONCE_ONLY_REASON.to_string();
+                }
+            }
         }
         let state: String = transaction.query_row(
             "SELECT state FROM attempts WHERE run_id = ?1 AND step_id = ?2 AND attempt_id = ?3",
@@ -1447,6 +1558,45 @@ impl SqliteWorkflowStore {
             expected_revision,
             response_json,
             surface,
+            None,
+        )
+    }
+
+    /// A press that keeps a choice: "Allow for this run", or "Always" on a released run. The
+    /// choice, the decision and the button are written in one transaction, or nothing is. The
+    /// waiting call gets no lasting grant, so it goes by the choices and pauses in force when it
+    /// resumes. Only "Allow for this run" leaves it a one-call pass, in two cases: a released run
+    /// that is clear and holds an "Always deny", and a draft run that is not clear.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn decide_approval_remembering(
+        &self,
+        request_id: &ResourceId,
+        token_id: &ResourceId,
+        button: crate::saved_choices::Button,
+        reviewer_principal: &str,
+        caller_user_id: &str,
+        rejection_reason: Option<&str>,
+        expected_revision: Option<i64>,
+        surface: &str,
+    ) -> Result<ApprovalRecord, OrchestratorError> {
+        use crate::saved_choices::{Button, Decision};
+        let decision = match button {
+            Button::Always(Decision::Deny) => "REJECTED",
+            Button::Always(Decision::Allow) | Button::ThisRun => "APPROVED",
+        };
+        self.decide_approval_inner(
+            request_id,
+            token_id,
+            decision,
+            reviewer_principal,
+            caller_user_id,
+            caller_user_id,
+            rejection_reason,
+            None,
+            expected_revision,
+            None,
+            surface,
+            Some(button),
         )
     }
 
@@ -1479,6 +1629,7 @@ impl SqliteWorkflowStore {
             None,
             response_json,
             surface,
+            None,
         )
     }
 
@@ -1496,6 +1647,8 @@ impl SqliteWorkflowStore {
         expected_revision: Option<i64>,
         response_json: Option<&str>,
         surface: &str,
+        // The button that keeps a choice, saved with the decision.
+        remember: Option<crate::saved_choices::Button>,
     ) -> Result<ApprovalRecord, OrchestratorError> {
         if !matches!(
             decision,
@@ -1512,6 +1665,13 @@ impl SqliteWorkflowStore {
         if !HitlApprover::parse(&stored.approver_user_id).allows_decider(lookup_user_id) {
             return Err(OrchestratorError::PermissionDenied(
                 "caller is not the selected HITL approver".into(),
+            ));
+        }
+        if remember.is_some() && stored.kind != crate::hitl::APPROVAL_KIND_TOOL_CALL {
+            return Err(OrchestratorError::Conflict(
+                "Always allow and Always deny apply to tool approvals, not gates or questions. \
+                 Decide this one without `remember`."
+                    .into(),
             ));
         }
         let is_gate = stored.kind == APPROVAL_KIND_GATE;
@@ -1672,6 +1832,34 @@ impl SqliteWorkflowStore {
             None
         };
 
+        // What an approval leaves behind. Read before the lock: it reads through the same
+        // connection. A press that keeps a choice leaves no session grant; the choice answers for
+        // it, and the two cases that need a one-call pass are below.
+        let leaves = (remember.is_none() && !is_gate && matches!(decision, "APPROVED" | "AMENDED"))
+            .then(|| crate::choice_use::Grant::of(self, &stored));
+
+        // "Allow for this run": whether the run pins a draft, and whose words drive its current
+        // session. Read before the lock, which `check_session` takes itself; a pause that lands
+        // after this counts as after the press.
+        let this_run = if remember == Some(crate::saved_choices::Button::ThisRun) {
+            let draft = crate::policy_legacy::run_pins_a_draft(self, &stored.run_id)?;
+            let session: Option<String> = self
+                .connection
+                .lock()
+                .map_err(|_| OrchestratorError::StorageUnavailable)?
+                .query_row(
+                    "SELECT session_id FROM runs WHERE run_id = ?1",
+                    [&stored.run_id],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .flatten();
+            let whose = crate::whose_words::check_session(self, &session.unwrap_or_default());
+            Some((draft, whose))
+        } else {
+            None
+        };
+
         let connection = self
             .connection
             .lock()
@@ -1681,7 +1869,8 @@ impl SqliteWorkflowStore {
             .query_row(
                 "SELECT run_id, step_id, attempt_id, checkpoint_digest, continuation_generation,
                         decision, decision_revision, session_id, tool_name, args_digest,
-                        amendable_schema_json, published, expires_at
+                        amendable_schema_json, published, expires_at,
+                        always_offered, locked_reason, target
                  FROM approvals WHERE request_id = ?1",
                 [&request_id.urn],
                 |row| {
@@ -1699,6 +1888,11 @@ impl SqliteWorkflowStore {
                         row.get::<_, String>(10)?,
                         row.get::<_, i64>(11)?,
                         row.get::<_, Option<i64>>(12)?,
+                        (
+                            row.get::<_, i64>(13)? != 0,
+                            row.get::<_, String>(14)?,
+                            row.get::<_, String>(15)?,
+                        ),
                     ))
                 },
             )
@@ -1729,9 +1923,10 @@ impl SqliteWorkflowStore {
                 request_id.urn.clone(),
             ));
         }
-        // A reconnect resumes the run: never past the park's deadline, even before the expiry
-        // sweep has marked it (a node that was stopped when it passed recovers parks at start).
-        if decision == crate::hitl::DECISION_RECONNECTED
+        // A reconnect resumes the run, and an "Always" press saves a choice: neither goes past
+        // the card's deadline, even before the expiry sweep has marked it (a node that was stopped
+        // when it passed recovers parks at start).
+        if (decision == crate::hitl::DECISION_RECONNECTED || remember.is_some())
             && record.12.is_some_and(|at| at <= unix_timestamp())
         {
             return Err(OrchestratorError::Conflict(format!(
@@ -1748,6 +1943,53 @@ impl SqliteWorkflowStore {
             }
         }
 
+        // Where a press keeps the choice. The card must have offered it, by the stamp made when
+        // it was opened: a chat paused since then is found when the call resumes.
+        let keep_in = match remember {
+            None => None,
+            Some(button) => {
+                let (offered, locked_reason, target) = &record.13;
+                if !offered || target.is_empty() {
+                    let why = if locked_reason.is_empty() {
+                        "this approval was not offered Always"
+                    } else {
+                        locked_reason.as_str()
+                    };
+                    return Err(OrchestratorError::Conflict(format!(
+                        "cannot save a rule for this tool: {why}. Only Allow once is possible."
+                    )));
+                }
+                let unchecked = || {
+                    OrchestratorError::Conflict(
+                        "cannot save a rule for this tool: could not check whose words are in \
+                         this chat. Only Allow once is possible."
+                            .into(),
+                    )
+                };
+                let Ok(Some(workspace)) =
+                    crate::whose_words::choice_workspace_on(&transaction, &record.0)
+                else {
+                    return Err(unchecked());
+                };
+                // A this-run row is written for the approval's run, which is the lease's run as
+                // the guest echoed it: a card from another run's session must not open it.
+                if button == crate::saved_choices::Button::ThisRun {
+                    let bound: Option<String> = transaction
+                        .query_row(
+                            "SELECT run_id FROM runs WHERE session_id = ?1 \
+                             ORDER BY rowid DESC LIMIT 1",
+                            [&record.7],
+                            |row| row.get(0),
+                        )
+                        .optional()?;
+                    if bound.is_some_and(|run| run != record.0) {
+                        return Err(unchecked());
+                    }
+                }
+                Some((button, workspace, target.as_str()))
+            }
+        };
+
         let amended_digest = if let Some(payload) = row_payload.as_deref() {
             let value: serde_json::Value = serde_json::from_str(payload).map_err(|e| {
                 OrchestratorError::InvalidContract(format!("approval payload invalid: {e}"))
@@ -1762,11 +2004,11 @@ impl SqliteWorkflowStore {
         let new_revision = record.6 + 1;
         let next_continuation = record.4 + 1;
 
-        transaction.execute(
+        let decided = transaction.execute(
             "UPDATE approvals SET decision = ?1, consumed_token_id = ?2,
              reviewer_principal = ?3, decision_revision = ?4,
              amended_args_json = ?5, amended_args_digest = ?6, rejection_reason = ?7,
-             decided_at = ?9, decided_surface = ?10, decided_by_user_id = ?11
+             decided_at = ?9, decided_surface = ?10, decided_by_user_id = ?11, remember = ?12
              WHERE request_id = ?8 AND decision IS NULL",
             params![
                 decision,
@@ -1783,8 +2025,88 @@ impl SqliteWorkflowStore {
                 unix_timestamp(),
                 surface,
                 caller_user_id,
+                remember.map(crate::saved_choices::Button::as_str),
             ],
         )?;
+
+        if let Some((button, workspace, target)) = keep_in.as_ref() {
+            if decided != 1 {
+                return Err(OrchestratorError::ApprovalAlreadyDecided(
+                    request_id.urn.clone(),
+                ));
+            }
+            let owner = crate::owner::resolved_owner(lookup_user_id);
+            match button {
+                crate::saved_choices::Button::Always(choice) => {
+                    crate::saved_choices::save_choice_tx(
+                        &transaction,
+                        owner,
+                        workspace,
+                        target,
+                        *choice,
+                        &request_id.urn,
+                    )?
+                }
+                crate::saved_choices::Button::ThisRun => crate::saved_choices::save_run_choice_tx(
+                    &transaction,
+                    owner,
+                    workspace,
+                    &record.0,
+                    target,
+                    &request_id.urn,
+                )?,
+            }
+            // No grant outlives a reset: an earlier "Allow once" of this same call goes too, in
+            // every session of the run. A resume that is in flight copies grants from an earlier
+            // session after this, so a grant left there would be carried forward. A resumed
+            // session is found by its resume key (`resume-<prior session>-<generation>`).
+            transaction.execute(
+                "WITH RECURSIVE of_run(session_id) AS ( \
+                     SELECT ?1 \
+                     UNION SELECT session_id FROM runs WHERE run_id = ?4 \
+                     UNION SELECT session_id FROM approvals WHERE run_id = ?4 \
+                     UNION SELECT session_id FROM hitl_pending WHERE run_id = ?4 \
+                     UNION SELECT s.session_id FROM sessions s JOIN of_run o \
+                         ON instr(s.idempotency_key, 'resume-' || o.session_id || '-') = 1 \
+                 ) \
+                 DELETE FROM hitl_grants WHERE tool_name = ?2 AND args_digest = ?3 \
+                 AND session_id IN (SELECT session_id FROM of_run)",
+                params![record.7, record.8, record.9, record.0],
+            )?;
+            // "Allow for this run" leaves the waiting call one pass in two cases. A released run
+            // that is clear and holds an "Always deny": the pass is made over that deny. A draft
+            // run that is not clear reads no this-run row, so the person's answer is the pass.
+            if let Some((draft, whose)) = this_run.as_ref() {
+                let clear = matches!(
+                    whose,
+                    crate::whose_words::Verdict::Clear(clear)
+                        if clear.run_id() == record.0 && clear.workspace() == workspace
+                );
+                let pass_over: Option<String> = if *draft {
+                    (!clear).then(String::new)
+                } else if clear {
+                    transaction
+                        .query_row(
+                            "SELECT choice_id FROM tool_choices WHERE space_id = ?1 \
+                             AND run_id = '' AND target = ?2 AND decision = 'deny'",
+                            params![workspace, target],
+                            |row| row.get(0),
+                        )
+                        .optional()?
+                } else {
+                    None
+                };
+                if let Some(pass_over) = pass_over {
+                    transaction.execute(
+                        "INSERT INTO hitl_grants (session_id, tool_name, args_digest, pass_over)
+                         VALUES (?1, ?2, ?3, ?4)
+                         ON CONFLICT (session_id, tool_name, args_digest)
+                         DO UPDATE SET pass_over = excluded.pass_over",
+                        params![record.7, record.8, record.9, pass_over],
+                    )?;
+                }
+            }
+        }
 
         crate::notifications::resolve(
             &transaction,
@@ -1812,12 +2134,17 @@ impl SqliteWorkflowStore {
             )
         {
             // A reconnect is not a permission: it resumes the call but never mints a grant.
-            if decision != crate::hitl::DECISION_RECONNECTED {
+            if decision != crate::hitl::DECISION_RECONNECTED && remember.is_none() {
                 let digest = amended_digest.as_deref().unwrap_or(&record.9);
+                let pass_over = leaves
+                    .as_ref()
+                    .and_then(|grant| grant.pass_over(&transaction));
                 transaction.execute(
-                    "INSERT OR IGNORE INTO hitl_grants (session_id, tool_name, args_digest)
-                     VALUES (?1, ?2, ?3)",
-                    params![record.7, record.8, digest],
+                    "INSERT INTO hitl_grants (session_id, tool_name, args_digest, pass_over)
+                     VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT (session_id, tool_name, args_digest)
+                     DO UPDATE SET pass_over = excluded.pass_over",
+                    params![record.7, record.8, digest, pass_over],
                 )?;
             }
             transaction.execute(
@@ -1875,23 +2202,40 @@ impl SqliteWorkflowStore {
             .connection
             .lock()
             .map_err(|_| OrchestratorError::StorageUnavailable)?;
-        connection.execute(
+        let transaction = connection.unchecked_transaction()?;
+        // A single-use pass moves, so it is never in two sessions. Where the new session holds
+        // the same grant already, that one becomes single-use too.
+        transaction.execute(
+            "INSERT INTO hitl_grants (session_id, tool_name, args_digest, pass_over)
+             SELECT ?1, tool_name, args_digest, pass_over FROM hitl_grants
+             WHERE session_id = ?2 AND pass_over IS NOT NULL
+             ON CONFLICT (session_id, tool_name, args_digest)
+             DO UPDATE SET pass_over = excluded.pass_over",
+            params![to_session, from_session],
+        )?;
+        transaction.execute(
+            "DELETE FROM hitl_grants WHERE session_id = ?1 AND pass_over IS NOT NULL",
+            params![from_session],
+        )?;
+        transaction.execute(
             "INSERT OR IGNORE INTO hitl_grants (session_id, tool_name, args_digest)
              SELECT ?1, tool_name, args_digest FROM hitl_grants WHERE session_id = ?2",
             params![to_session, from_session],
         )?;
-        // An `ask_person`, `request_reply` or `request_decline` grant is a one-time approval of
-        // one send or one end: it moves to the resumed session and never lives in two, so a
+        // An `ask_person`, `request_reply`, `request_decline` or `use_app` grant is a one-time
+        // approval of one send, one end or one press: it moves to the resumed session and never lives in two, so a
         // second resume of the same parked session cannot hand the same approval out again.
-        connection.execute(
-            "DELETE FROM hitl_grants WHERE session_id = ?1 AND tool_name IN (?2, ?3, ?4)",
+        transaction.execute(
+            "DELETE FROM hitl_grants WHERE session_id = ?1 AND tool_name IN (?2, ?3, ?4, ?5)",
             params![
                 from_session,
                 crate::ask_person::TOOL,
                 crate::request_reply::REPLY_TOOL,
-                crate::request_reply::DECLINE_TOOL
+                crate::request_reply::DECLINE_TOOL,
+                crate::use_app::TOOL,
             ],
         )?;
+        transaction.commit()?;
         Ok(())
     }
 
@@ -1905,6 +2249,49 @@ impl SqliteWorkflowStore {
         }
     }
 
+    /// Uses up the single-use pass for this call, if there is one, and returns the saved choice
+    /// it was made over. One statement, so two calls never share a pass. An error is "no pass".
+    pub(crate) fn take_pass(
+        &self,
+        session_id: &str,
+        tool_name: &str,
+        args_digest: &str,
+    ) -> Option<String> {
+        let connection = self.connection.lock().ok()?;
+        connection
+            .query_row(
+                "DELETE FROM hitl_grants WHERE session_id = ?1 AND tool_name = ?2 \
+                 AND args_digest = ?3 AND pass_over IS NOT NULL RETURNING pass_over",
+                params![session_id, tool_name, args_digest],
+                |row| row.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+    }
+
+    /// [`Self::take_pass`] without using the pass up, for a call whose pass is used where it
+    /// runs. An error is "no pass".
+    pub(crate) fn peek_pass(
+        &self,
+        session_id: &str,
+        tool_name: &str,
+        args_digest: &str,
+    ) -> Option<String> {
+        let connection = self.connection.lock().ok()?;
+        connection
+            .query_row(
+                "SELECT pass_over FROM hitl_grants WHERE session_id = ?1 AND tool_name = ?2 \
+                 AND args_digest = ?3 AND pass_over IS NOT NULL",
+                params![session_id, tool_name, args_digest],
+                |row| row.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+    }
+
+    /// The session grant. A single-use pass is not one: see [`Self::take_pass`].
     pub fn has_hitl_grant(&self, session_id: &str, tool_name: &str, args_digest: &str) -> bool {
         let connection = match self.connection.lock() {
             Ok(c) => c,
@@ -1912,7 +2299,8 @@ impl SqliteWorkflowStore {
         };
         connection
             .query_row(
-                "SELECT 1 FROM hitl_grants WHERE session_id = ?1 AND tool_name = ?2 AND args_digest = ?3",
+                "SELECT 1 FROM hitl_grants WHERE session_id = ?1 AND tool_name = ?2 AND args_digest = ?3 \
+                 AND pass_over IS NULL",
                 params![session_id, tool_name, args_digest],
                 |_| Ok(()),
             )
@@ -2626,6 +3014,10 @@ impl SqliteWorkflowStore {
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
+        // A workspace that is being emptied or deleted is reserved by that (DS-R444).
+        if crate::app_retention::removing::space_is_going_in(&transaction, workspace_id)? {
+            return Err(crate::app_retention::removing::space_is_going_error());
+        }
         match existing {
             Some((holder, _)) if holder != run_id => {
                 return Err(OrchestratorError::Conflict(format!(
@@ -2890,6 +3282,9 @@ impl SqliteWorkflowStore {
             });
         }
         transaction.commit()?;
+        for run in &expired {
+            self.live.end_run(&run.run_id);
+        }
         Ok(expired)
     }
 
@@ -3016,13 +3411,9 @@ impl SqliteWorkflowStore {
         budget: std::sync::Arc<vam_inference::SessionBudget>,
     ) {
         if let Ok(Some(run_id)) = self.find_run_id_for_session(session_id) {
-            if let Ok(Some(metering)) = self.get_run_metering(&run_id) {
-                budget.absorb_baseline(
-                    metering.spend_micro,
-                    metering.token_count,
-                    metering.prompt_tokens,
-                    metering.completion_tokens,
-                );
+            let metering = self.get_run_metering(&run_id);
+            if let (Ok(metering), Ok(connection)) = (metering, self.connection.lock()) {
+                absorb_run_totals(&connection, &run_id, metering.as_ref(), &budget);
             }
         }
         if let Ok(mut lock) = self.session_budgets.write() {
@@ -3129,16 +3520,7 @@ impl SqliteWorkflowStore {
                 map_run_metering,
             )
             .optional()?;
-        if let Some(metering) = existing.as_ref() {
-            budget.absorb_baseline(
-                metering.spend_micro,
-                metering.token_count,
-                metering.prompt_tokens,
-                metering.completion_tokens,
-            );
-        } else {
-            budget.absorb_baseline(0, 0, 0, 0);
-        }
+        absorb_run_totals(&transaction, run_id, existing.as_ref(), budget);
         transaction.execute(
             "INSERT INTO run_metering (
                 run_id, iteration, spend_micro, token_count, prompt_tokens, completion_tokens
@@ -3192,6 +3574,7 @@ impl SqliteWorkflowStore {
     pub fn remove_thread_recorder(&self, session_id: &str) {
         crate::skill_cards::forget_session(session_id);
         self.app_data.forget(session_id);
+        self.session_ends.forget_guest(session_id);
         if let Ok(mut lock) = self.thread_recorders.write() {
             lock.remove(session_id);
         }
@@ -5118,28 +5501,55 @@ fn map_run_metering(row: &rusqlite::Row<'_>) -> rusqlite::Result<RunMetering> {
     })
 }
 
+/// Adds the run's totals so far to a new session's budget, once. The starting cost is the higher
+/// of the metered spend (written only at tool checks) and the cost of the run's recorded calls,
+/// embeddings left out, without what this budget already counted itself.
+fn absorb_run_totals(
+    connection: &Connection,
+    run_id: &str,
+    metering: Option<&RunMetering>,
+    budget: &vam_inference::SessionBudget,
+) {
+    let recorded: i64 = connection
+        .query_row(
+            "SELECT IFNULL(SUM(cost_micro), 0) FROM run_models WHERE run_id = ?1 AND role <> ?2",
+            params![run_id, crate::run_facts::ROLE_EMBEDDING],
+            |row| row.get(0),
+        )
+        .unwrap_or(0);
+    let recorded = recorded.saturating_sub(budget.get_accumulated_cost());
+    budget.absorb_baseline(
+        metering.map_or(0, |m| m.spend_micro).max(recorded).max(0),
+        metering.map_or(0, |m| m.token_count),
+        metering.map_or(0, |m| m.prompt_tokens),
+        metering.map_or(0, |m| m.completion_tokens),
+    );
+}
+
 /// The target stamp for a suspending tool, read in the suspend transaction. A
 /// session with no row for the tool is a legacy session.
 fn session_target_stamp(
     transaction: &Transaction<'_>,
     session_id: &str,
     tool_name: &str,
-) -> Result<crate::session_targets::ApprovalStamp, OrchestratorError> {
+) -> Result<(crate::session_targets::ApprovalStamp, bool), OrchestratorError> {
     let stamp = transaction
         .query_row(
-            "SELECT target, always_offered, locked_reason FROM session_tool_targets
+            "SELECT target, always_offered, locked_reason, agent_rule FROM session_tool_targets
              WHERE session_id = ?1 AND tool_name = ?2",
             params![session_id, tool_name],
             |row| {
-                Ok(crate::session_targets::ApprovalStamp {
+                let stamp = crate::session_targets::ApprovalStamp {
                     target: row.get(0)?,
                     always_offered: row.get::<_, i64>(1)? != 0,
                     locked_reason: row.get(2)?,
-                })
+                };
+                let rule: String = row.get(3)?;
+                Ok((stamp, rule == ScopeRule::AskEveryTime.as_str()))
             },
         )
         .optional()?;
-    Ok(stamp.unwrap_or_else(crate::session_targets::ApprovalStamp::legacy))
+    Ok(stamp.unwrap_or_else(|| (crate::session_targets::ApprovalStamp::legacy(), false)))
 }
 
 fn map_stored_approval_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredApproval> {
@@ -5856,7 +6266,6 @@ mod tests {
     #[test]
     fn approval_carries_the_target_stamped_at_suspend_time() {
         use crate::session_targets::{SessionToolTarget, SourceKind};
-        use vam_security::ScopeRule;
 
         let store = SqliteWorkflowStore::in_memory().expect("store should initialize");
         let run_id = resource("run", "run-1");
@@ -5881,7 +6290,11 @@ mod tests {
         store
             .record_session_tool_targets(
                 "sess-test",
-                &[row("mcp:mcp.atlassian.com/create_issue", true, "")],
+                &[row(
+                    "mcp:mcp.atlassian.com/create_issue",
+                    false,
+                    "jira requires approval",
+                )],
             )
             .expect("rows");
 
@@ -5924,12 +6337,150 @@ mod tests {
         let listed = store.list_published_approvals().expect("list");
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].target, "mcp:mcp.atlassian.com/create_issue");
-        assert!(listed[0].always_offered);
-        assert_eq!(listed[0].locked_reason, "");
+        assert!(!listed[0].always_offered);
+        assert_eq!(listed[0].locked_reason, "jira requires approval");
         let fetched = store
             .get_approval(&listed[0].request_id)
             .expect("get approval");
         assert_eq!(fetched.target, listed[0].target);
+    }
+
+    #[test]
+    fn paused_card_says_why() {
+        use crate::outside_action_confirm::OUTSIDE_ACTION_STEP;
+        use crate::session_targets::{SessionToolTarget, SourceKind, RELEASED_LOCKED_REASON};
+        use crate::whose_words::testing::Chat;
+
+        // The `lockedReason` of a card opened by a session whose run started from `source`.
+        let card = |source: Option<&str>,
+                    step: &str,
+                    stamped: &str,
+                    screened: bool,
+                    flagged: bool,
+                    custom: Option<&str>| {
+            let chat = Chat::new();
+            chat.run("run-bound", "sess-1", source);
+            if screened {
+                crate::whose_words::screen_run(&chat.store, "run-bound", &[], true);
+            }
+            if flagged {
+                crate::whose_words::note_flagged(&chat.store, "sess-1", "run-bound");
+            }
+            let store = &chat.store;
+            store
+                .create_run(&resource("run", "run-1"))
+                .expect("run should be created");
+            let mut lease = lease();
+            lease.step_id = step.to_string();
+            store.issue_lease(&lease).expect("lease should be issued");
+            store
+                .record_session_tool_targets(
+                    "sess-1",
+                    &[SessionToolTarget {
+                        tool_name: "write_file".to_string(),
+                        target: "builtin:write_file".to_string(),
+                        source_kind: SourceKind::Builtin,
+                        side_effect: 2,
+                        source_rule: ScopeRule::None,
+                        source_label: String::new(),
+                        agent_rule: ScopeRule::Ask,
+                        agent_label: String::new(),
+                        org_rule: ScopeRule::None,
+                        deciding_scope: "agent".to_string(),
+                        deciding_rule: String::new(),
+                        always_offered: false,
+                        locked_reason: stamped.to_string(),
+                    }],
+                )
+                .expect("rows");
+            let key = attempt_key(&lease).expect("lease should have an attempt key");
+            let request = resource("hitl", "approval-1");
+            let custom = custom.map(|reason| crate::hitl::StartPlaybookApproval {
+                message: "m".to_string(),
+                amendable_schema: serde_json::json!({}),
+                locked_reason: Some(reason.to_string()),
+            });
+            store
+                .register_hitl_suspend_inner(
+                    &key,
+                    "sess-1",
+                    &request,
+                    "write_file",
+                    "{}",
+                    "abc123",
+                    None,
+                    custom.as_ref(),
+                    None,
+                    crate::choice_use::Ask::Other,
+                )
+                .expect("register");
+            let connection = store.connection.lock().expect("lock");
+            let (offered, reason): (i64, String) = connection
+                .query_row(
+                    "SELECT always_offered, locked_reason FROM hitl_pending",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .expect("pending row");
+            assert_eq!(offered, 0, "nothing is offered");
+            reason
+        };
+        let released = |source, screened, flagged| {
+            card(
+                source,
+                "step-1",
+                RELEASED_LOCKED_REASON,
+                screened,
+                flagged,
+                None,
+            )
+        };
+
+        assert_eq!(released(None, true, false), RELEASED_LOCKED_REASON);
+        assert_eq!(
+            released(Some("broker:vam.web"), true, false),
+            "started by an outside trigger: asks every time"
+        );
+        assert_eq!(
+            released(Some("request:rq_1"), true, false),
+            "a colleague's words are in this chat: asks every time"
+        );
+        assert_eq!(
+            released(None, true, true),
+            "suspicious text in this chat: asks every time, a new chat starts clean"
+        );
+        assert_eq!(
+            released(None, false, false),
+            "could not check whose words are in this chat: asks every time"
+        );
+
+        let trigger = Some("broker:vam.web");
+        assert_eq!(
+            card(
+                trigger,
+                OUTSIDE_ACTION_STEP,
+                RELEASED_LOCKED_REASON,
+                true,
+                false,
+                None
+            ),
+            "a page button asks every time"
+        );
+        assert_eq!(
+            card(trigger, "step-1", "legacy policy", true, false, None),
+            "legacy policy"
+        );
+        assert_eq!(
+            card(
+                trigger,
+                "step-1",
+                RELEASED_LOCKED_REASON,
+                true,
+                false,
+                Some("a question is asked each time")
+            ),
+            "a question is asked each time"
+        );
     }
 
     #[test]
@@ -7156,6 +7707,156 @@ mod tests {
         );
     }
 
+    /// A this-run choice of `run_id`, and two rows that its end must leave.
+    fn seed_run_choices(store: &SqliteWorkflowStore, run_id: &str) {
+        let connection = store.connection.lock().expect("lock");
+        connection
+            .execute("DELETE FROM tool_choices", [])
+            .expect("clear");
+        for (id, run) in [("own", run_id), ("always", ""), ("other", "run-other")] {
+            connection
+                .execute(
+                    "INSERT INTO tool_choices \
+                     (choice_id, space_id, run_id, target, decision, created_at, approval_id) \
+                     VALUES (?1, 'sp', ?2, 'builtin:write_file', 'allow', 0, 'a')",
+                    params![id, run],
+                )
+                .expect("choice");
+        }
+    }
+
+    fn run_choices_left(store: &SqliteWorkflowStore) -> String {
+        let connection = store.connection.lock().expect("lock");
+        connection
+            .query_row(
+                "SELECT group_concat(choice_id) FROM \
+                 (SELECT choice_id FROM tool_choices ORDER BY choice_id)",
+                [],
+                |row| row.get(0),
+            )
+            .expect("choices")
+    }
+
+    /// The run is in `state`, so its writer was reached, and only its own choice is gone.
+    #[track_caller]
+    fn assert_run_choices_ended(store: &SqliteWorkflowStore, run_id: &str, state: &str) {
+        assert_eq!(store.get_run_state(run_id).expect("run"), state);
+        assert_eq!(run_choices_left(store), "always,other", "{state}");
+    }
+
+    #[test]
+    fn every_way_a_run_ends_deletes_its_choices() {
+        const ALL: &str = "always,other,own";
+
+        // `update_run_state`, for each end state; a pause or a resume is no end.
+        for end in crate::receipt::TERMINAL_STATES {
+            let (store, run_id) = fresh("choices-state");
+            seed_run_choices(&store, &run_id);
+            for live in ["RUNNING", "PAUSED", "RUNNING"] {
+                store.update_run_state(&run_id, live).expect("state");
+                assert_eq!(run_choices_left(&store), ALL, "{live}");
+            }
+            store.update_run_state(&run_id, end).expect("end");
+            assert_run_choices_ended(&store, &run_id, end);
+        }
+
+        // The result of a run.
+        let (store, run_id) = fresh("choices-result");
+        seed_run_choices(&store, &run_id);
+        store
+            .complete_run_with_result_now(&run_id, "SUCCEEDED", "{}")
+            .expect("complete");
+        assert_run_choices_ended(&store, &run_id, "SUCCEEDED");
+
+        // A tool card nobody answered.
+        let store = SqliteWorkflowStore::in_memory().expect("store");
+        let run = resource("run", "choices-card");
+        store.create_run(&run).expect("run");
+        let lease = lease_for_run("choices-card");
+        store.issue_lease(&lease).expect("lease");
+        let key = attempt_key(&lease).expect("key");
+        store
+            .connection
+            .lock()
+            .expect("lock")
+            .execute(
+                "INSERT INTO approvals (
+                    request_id, run_id, step_id, attempt_id, checkpoint_digest,
+                    continuation_generation, session_id, published, expires_at
+                 ) VALUES ('urn:vam:hitl:local.vam.dev/acme/old', ?1, ?2, ?3, 'abc', 0,
+                    'sess-old', 1, 1)",
+                params![key.run_id, key.step_id, key.attempt_id],
+            )
+            .expect("expired approval");
+        seed_run_choices(&store, &run.urn);
+        store.expire_stale_approvals().expect("expire");
+        assert_run_choices_ended(&store, &run.urn, "FAILED");
+
+        // A gate with no `on_timeout`.
+        let (store, run_id) = fresh("choices-gate-expire");
+        store
+            .init_playbook_run(&run_id, &pin(), &spec(vec![branch_gate("approve", &[])]))
+            .expect("init");
+        age_approval(&store, &gate_request(&run_id, "approve"));
+        seed_run_choices(&store, &run_id);
+        store.expire_stale_approvals().expect("expire");
+        assert_run_choices_ended(&store, &run_id, "EXPIRED");
+
+        // A gate whose `on_timeout` ends the playbook, both ways.
+        for (terminal, state) in [
+            (OutcomeTerminal::Succeeded, "SUCCEEDED"),
+            (OutcomeTerminal::Failed, "FAILED"),
+        ] {
+            let (store, run_id) = fresh("choices-gate-timeout");
+            let mut gate = gate_step("approve", &[]);
+            gate.options = vec![open("approved"), labeled("over", terminal)];
+            gate.on_timeout = "over".to_string();
+            store
+                .init_playbook_run(&run_id, &pin(), &spec(vec![gate]))
+                .expect("init");
+            age_approval(&store, &gate_request(&run_id, "approve"));
+            seed_run_choices(&store, &run_id);
+            store.apply_gate_timeouts().expect("timeout");
+            assert_run_choices_ended(&store, &run_id, state);
+        }
+
+        // Over the active time budget.
+        let store = SqliteWorkflowStore::in_memory().expect("store");
+        let run_id = "urn:vam:run:local.vam.dev/acme/choices-budget";
+        store
+            .persist_run_spec(
+                run_id,
+                r#"{"maxDuration":"30s"}"#,
+                None,
+                "urn:vam:agent:test",
+                None,
+                "User::\"tester\"",
+            )
+            .expect("spec");
+        store.begin_active_segment(run_id, 1_000).expect("segment");
+        seed_run_choices(&store, run_id);
+        store.expire_over_active_budget(1_050).expect("expire");
+        assert_run_choices_ended(&store, run_id, "FAILED");
+
+        // `ended_at` is set already, so `runs_ended_at` skips the run.
+        let (store, run_id) = fresh("choices-ended-at");
+        store.update_run_state(&run_id, "RUNNING").expect("running");
+        store
+            .connection
+            .lock()
+            .expect("lock")
+            .execute("UPDATE runs SET ended_at = 5 WHERE run_id = ?1", [&run_id])
+            .expect("ended_at");
+        seed_run_choices(&store, &run_id);
+        store.update_run_state(&run_id, "FAILED").expect("end");
+        assert_run_choices_ended(&store, &run_id, "FAILED");
+
+        // A run that ends again.
+        seed_run_choices(&store, &run_id);
+        store.update_run_state(&run_id, "CANCELLED").expect("again");
+        assert_run_choices_ended(&store, &run_id, "CANCELLED");
+    }
+
     #[test]
     fn a_run_waits_only_on_gates_once_the_last_task_step_is_done() {
         let (store, run_id) = fresh("gate-only-wait");
@@ -7730,9 +8431,7 @@ mod tests {
         {
             let store = SqliteWorkflowStore::open(&path).expect("open");
             let budget = vam_inference::SessionBudget::new(None);
-            budget
-                .record_usage(6, 4, 1_000_000, 1_000_000)
-                .expect("usage");
+            budget.record_usage(6, 4, 1_000_000, 1_000_000);
             let first = store.apply_run_metering(run_id, &budget).expect("first");
             assert_eq!(first.iteration, 1);
             assert_eq!(first.spend_micro, 10);
@@ -7796,6 +8495,89 @@ mod tests {
         let stale = std::sync::Arc::new(vam_inference::SessionBudget::new(None));
         store.register_session_budget("sess-a", stale.clone());
         assert_eq!(stale.get_accumulated_cost(), 0);
+    }
+
+    #[test]
+    fn a_resumed_run_counts_calls_made_after_its_last_tool() {
+        let store = SqliteWorkflowStore::in_memory().expect("store");
+        let run_id = "urn:vam:run:local.vam.dev/acme/late";
+        store
+            .persist_run_spec(run_id, "{}", Some("sess-a"), "a", None, "User::\"tester\"")
+            .expect("bind");
+        let call = |cost_micro: i64, role: &'static str| {
+            store
+                .record_model_usage(&crate::run_facts::ModelUsage {
+                    run_id,
+                    model_id: "m",
+                    model: "m",
+                    provider: "mock",
+                    endpoint_host: "",
+                    prompt_tokens: 1,
+                    completion_tokens: 0,
+                    cost_micro,
+                    cache_read_tokens: 0,
+                    cache_write_tokens: 0,
+                    cache_reported: false,
+                    role,
+                    review: None,
+                })
+                .expect("usage");
+        };
+        // The first session meters 20,000 at a tool check, then makes two more calls and an
+        // embedding call.
+        let first = vam_inference::SessionBudget::new(None);
+        first.record_usage(20_000, 0, 1_000_000, 0);
+        call(20_000, "main");
+        store
+            .apply_run_metering(run_id, &first)
+            .expect("tool check");
+        call(30_000, "main");
+        call(5_000, "judge");
+        call(7_000, crate::run_facts::ROLE_EMBEDDING);
+
+        store
+            .set_run_session_id(run_id, "sess-b")
+            .expect("rebind session");
+        let resumed = std::sync::Arc::new(vam_inference::SessionBudget::new(None));
+        store.register_session_budget("sess-b", resumed.clone());
+        assert_eq!(resumed.get_accumulated_cost(), 55_000);
+        // The token counters stay the metered ones, and the next tool check adds nothing twice.
+        assert_eq!(resumed.get_accumulated_tokens(), 20_000);
+        resumed.record_usage(1_000, 0, 1_000_000, 0);
+        call(1_000, "main");
+        let metering = store.apply_run_metering(run_id, &resumed).expect("check");
+        assert_eq!(metering.spend_micro, 56_000);
+
+        // A run with no tool check at all still counts its calls, and a session that meets the
+        // run only after its own calls does not count those twice.
+        let other = "urn:vam:run:local.vam.dev/acme/no-tool";
+        store
+            .persist_run_spec(other, "{}", Some("sess-c"), "a", None, "User::\"tester\"")
+            .expect("bind");
+        store
+            .record_model_usage(&crate::run_facts::ModelUsage {
+                run_id: other,
+                model_id: "m",
+                model: "m",
+                provider: "mock",
+                endpoint_host: "",
+                prompt_tokens: 1,
+                completion_tokens: 0,
+                cost_micro: 9_000,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+                cache_reported: false,
+                role: "main",
+                review: None,
+            })
+            .expect("usage");
+        let fresh = std::sync::Arc::new(vam_inference::SessionBudget::new(None));
+        store.register_session_budget("sess-c", fresh.clone());
+        assert_eq!(fresh.get_accumulated_cost(), 9_000);
+        let late = vam_inference::SessionBudget::new(None);
+        late.record_usage(4_000, 0, 1_000_000, 0);
+        store.apply_run_metering(other, &late).expect("check");
+        assert_eq!(late.get_accumulated_cost(), 9_000);
     }
 
     fn park_fixture(

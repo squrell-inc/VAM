@@ -191,8 +191,8 @@ message GetNodeStatusResponse {
   NodeStatus status = 1;
 }
 
-// Operator-published model ids this node may use on CreateRun (`inputs.model`).
-// Empty list means unrestricted (operator has not published yet).
+// Model ids this node may use on CreateRun (`inputs.model`), set by an organization admin or the
+// operator. Empty list means unrestricted (none published yet).
 message GetOperatorAllowedModelsRequest {}
 
 message GetOperatorAllowedModelsResponse {
@@ -208,8 +208,13 @@ message GetOperatorAllowedModelsResponse {
   // The node's document reader: a vision model that turns page images into text for runs whose
   // model reads text only. Always present; empty when none is set.
   optional string document_reader_model = 5;
+  // The money limit a new session's run gets, in micro-USD; 0 is no limit. Always present;
+  // 5000000 (5 USD) until one is set. A run's own maxFinancialBudget replaces it.
+  optional int64 run_cost_limit_micro = 6;
 }
 
+// Needs `users:admin` or `brokers:admin`; `default_gateway` and `document_reader_model` need
+// `brokers:admin`.
 message PutOperatorAllowedModelsRequest {
   repeated string models = 1;
   // Absent leaves the stored default as is; an empty string clears it. Must be on a
@@ -220,6 +225,9 @@ message PutOperatorAllowedModelsRequest {
   // Absent leaves the stored document reader as is; an empty string clears it. Must name an
   // enabled model record that reads images and makes text, on a non-empty list.
   optional string document_reader_model = 4;
+  // Absent leaves the stored money limit per run as is. 0 (no limit) or 10000 to 10000000000
+  // micro-USD ($0.01 to $10,000).
+  optional int64 run_cost_limit_micro = 5;
 }
 
 message PutOperatorAllowedModelsResponse {
@@ -228,15 +236,27 @@ message PutOperatorAllowedModelsResponse {
   string default_gateway = 3;
   // Always present; empty when none is set.
   optional string document_reader_model = 4;
+  // Always present: the money limit a new session's run gets, in micro-USD; 0 is no limit.
+  optional int64 run_cost_limit_micro = 5;
 }
 
 // Model records: GET /v1/models, PUT and DELETE /v1/node/models/{id}.
-// Micro-USD per million tokens; 0 on a cache price means "use the input price".
+// Micro-USD per million tokens; 0 on a cache price means "use the input price" (the long cache
+// write price first uses the cache write price). Input and output both 0 means unpriced.
 message ModelPrices {
   int64 input_micro = 1;
   int64 output_micro = 2;
   int64 cache_read_micro = 3;
   int64 cache_write_micro = 4;
+  // Cache write price for the one-hour cache.
+  int64 cache_write_long_micro = 5;
+}
+
+// One price that is not per token. The only unit today is `audio_minute`.
+message UnitPrice {
+  string unit = 1;
+  // Micro-USD per unit, above 0.
+  int64 micro = 2;
 }
 
 // One effective model record. No endpoint or secret name: those never leave the host.
@@ -257,10 +277,12 @@ message ModelRecord {
   optional bool supports_structured_output = 10;
   ModelPrices prices = 11;
   optional bool enabled = 12;
-  // True when the record is enabled and the allowlist is empty or names `model_name`.
+  // True when the record is enabled, reads text (a record that lists no input counts as text) and
+  // the allowlist is empty or names `model_name`.
   optional bool allowed = 13;
   // `builtin` or `operator`.
   string source = 14;
+  repeated UnitPrice unit_prices = 15;
 }
 
 message ListModelsResponse {
@@ -278,6 +300,8 @@ message ModelUsageRow {
   int64 completion_tokens = 6;
   // Micro-USD: the broker's per-call estimate.
   int64 cost_micro = 7;
+  // Seconds of sound sent to a voice model.
+  int64 audio_seconds = 8;
 }
 
 message ModelUsageTotals {
@@ -285,9 +309,11 @@ message ModelUsageTotals {
   int64 prompt_tokens = 2;
   int64 completion_tokens = 3;
   int64 cost_micro = 4;
+  int64 audio_seconds = 5;
 }
 
-// Usage by the UTC day each run first called the model, `from` to `to` inclusive.
+// Usage by the UTC day each run first called the model, or a voice call started, `from` to `to`
+// inclusive.
 message GetNodeModelUsageResponse {
   string from = 1;
   string to = 2;
@@ -351,6 +377,74 @@ message PutNodeModelRequest {
   ModelPrices prices = 10;
   // Absent means enabled.
   optional bool enabled = 11;
+  // PUT replaces the record: left out means none.
+  repeated UnitPrice unit_prices = 12;
+}
+
+// `GET /v1/node/voice`: the voice setting and whether the caller can use it now.
+message NodeVoice {
+  bool enabled = 1;
+  // Record id of the model that hears; empty for none.
+  string hear_model = 2;
+  // `recording`; `live`: words while the person speaks; or `chat`: a chat model that hears a
+  // recording and fixes the words too.
+  string hear_as = 3;
+  // Record id of the model that fixes the words; empty for no fixing.
+  string fix_model = 4;
+  bool ready = 5;
+  // Why voice is not ready, as a sentence a person can read; empty when it is.
+  string problem = 6;
+  int32 max_seconds = 7;
+  // Only for a caller who may change the setting.
+  VoiceTotals last_30_days = 8;
+  // Record id of the model that takes recordings while `hear_as` is `live`; empty otherwise.
+  string record_model = 9;
+}
+
+// Voice calls that were answered.
+message VoiceTotals {
+  int64 seconds = 1;
+  // Micro-USD.
+  int64 cost_micro = 2;
+}
+
+// `PUT /v1/node/voice` replaces the whole setting. A model left out is empty.
+message PutNodeVoiceRequest {
+  // Required.
+  optional bool enabled = 1;
+  string hear_model = 2;
+  // Required.
+  string hear_as = 3;
+  string fix_model = 4;
+  // Needed to turn `live` on. Saved as empty with any other `hear_as`.
+  string record_model = 5;
+}
+
+// `POST /v1/voice/fix`: words to correct, and the thread that may hold the right names. The two ids
+// go together.
+message VoiceFixRequest {
+  string text = 1;
+  string space_id = 2;
+  string thread_id = 3;
+}
+
+message VoiceFixed {
+  // The fixed words, or the text as it was sent.
+  string text = 1;
+  // `fixed`, `same` or `kept`.
+  string outcome = 2;
+  // Only with `kept`: `not_your_words`, `too_slow`, `failed` or `secret`.
+  optional string reason = 3;
+}
+
+// The answer of `POST /v1/voice/transcribe`.
+message VoiceTranscript {
+  // Empty when nothing was said.
+  string text = 1;
+  // Seconds of sound, rounded up.
+  int32 seconds = 2;
+  // The same words corrected, only from a chat model that hears.
+  optional string fixed = 3;
 }
 
 message HealthResponse {

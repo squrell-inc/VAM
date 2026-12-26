@@ -63,6 +63,11 @@ impl Drive9Layout {
         self.root.join("cache")
     }
 
+    /// Whole files put together from pieces, each under [`crate::gc::cached_file_name`].
+    pub fn cached_files_dir(&self) -> PathBuf {
+        self.cache_dir().join("files")
+    }
+
     pub fn cache_db_path(&self) -> PathBuf {
         self.cache_dir().join("db.sqlite")
     }
@@ -75,8 +80,8 @@ impl Drive9Layout {
         self.sessions_dir().join(session_id)
     }
 
-    /// Where a session tree whose commit failed is kept. Outside `sessions/`,
-    /// which `WorkspaceManager::gc` sweeps, so nothing here is ever collected.
+    /// Where a session tree whose commit failed is kept. The daily clean-up removes what has
+    /// been here for 30 counted days, unless an app's data is not safe (DS-R422).
     pub fn kept_dir(&self) -> PathBuf {
         self.root.join("kept")
     }
@@ -85,8 +90,26 @@ impl Drive9Layout {
         self.kept_dir().join(kept_id)
     }
 
+    /// The history files of apps' data, one per data set. A history goes only
+    /// when its data set is deleted, never because nothing names it (DS-R412).
+    pub fn data_sets_dir(&self) -> PathBuf {
+        self.root.join("data-sets")
+    }
+
+    /// `id` must have passed the history file's own id check.
+    pub fn data_set_path(&self, id: &str) -> PathBuf {
+        self.data_sets_dir().join(format!("{id}.db"))
+    }
+
     pub fn session_image_path(&self, session_id: &str) -> PathBuf {
         self.session_dir(session_id).join("drive9.ext4")
+    }
+
+    /// Where the directory backend keeps the data folders of a turn commit, whose manifest does
+    /// not hold them. Host only, and pruned with the turn copies of the image backend.
+    pub fn session_turn_data_dir(&self, session_id: &str, round: u32) -> PathBuf {
+        self.session_turns_dir(session_id)
+            .join(format!("{round}.data"))
     }
 
     /// Private copies of the session image, one per turn commit
@@ -104,6 +127,10 @@ impl Drive9Layout {
         self.root.join("templates")
     }
 
+    pub fn workspace_templates_dir(&self, workspace_id: &str) -> PathBuf {
+        self.templates_dir().join(workspace_id)
+    }
+
     /// Golden ext4 template for `(workspace_id, head_hash | "empty", skills_digest)`.
     ///
     /// `workspace_id` is the host-prefixed id (`{owner}--{suffix}`). There is
@@ -115,8 +142,7 @@ impl Drive9Layout {
         head_hash: &str,
         skills_digest: &str,
     ) -> PathBuf {
-        self.templates_dir()
-            .join(workspace_id)
+        self.workspace_templates_dir(workspace_id)
             .join(format!("{}_{}.ext4", head_hash, skills_digest))
     }
 }

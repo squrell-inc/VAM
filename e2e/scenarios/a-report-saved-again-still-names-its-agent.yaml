@@ -1,0 +1,63 @@
+id: a-report-saved-again-still-names-its-agent
+title: A report that is saved again still names its agent
+tags: [delegation, context]
+needs: process
+description: >
+  A member's assistant produces large output, then hands a job to a second agent. The report comes back into the
+  thread. A later long run shortens the old output, so the report is saved again. Every record of the report still
+  names the second agent as its author, and none says it is the member's own message.
+given:
+  - { piece: org-member, as: member }
+  - { piece: agent-that-delegates, as: boss }
+  - { piece: agent-plain, as: kid }
+when:
+  - chat: { text: "e2e-step:ask Count, then ask {{name:kid}} to write the note", agent: boss, as: member, harness: { loop: { detect: false } } }
+  - expect: { approval: pending, tool: delegate_run }
+  - approve: { as: member }
+  - expect: { run: succeeded }
+  - wait-run: { agent: kid, label: child }
+  - expect: { run: succeeded }
+  - wait-run: { agent: boss }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:long Check in a few times", thread: continue, agent: boss, as: member, harness: { loop: { detect: false }, context: { clearing: { everyRounds: 1 } } } }
+  - expect: { run: succeeded }
+  - expect: { thread-records: { kind: rollback, any: true, fields: { run: "{{run:3}}", detail.reason: prefix_mismatch } } }
+  - expect: { thread-records: { kind: message, role: user, contains: "<vam:report", any: true, fields: { run: "{{run:3}}" } } }
+then:
+  - expect: { thread-records: { kind: message, role: user, contains: "<vam:report", fields: { author.kind: your_agent, author.agentUrn: { contains: "{{name:kid}}" } } } }
+  - expect: { thread-records: { kind: message, role: user, contains: "<vam:report", any: true, fields: { origin.run: { present: true } } } }
+guards:
+  - vam:crates/vam-orchestrator/src/thread_recorder.rs
+  - vam:crates/vam-orchestrator/src/api/threads.rs
+  - vam:crates/vam-orchestrator/src/delegation/report.rs
+  - vam:crates/vam-runtime/src/context_window.rs
+mock:
+  - when: { contains: "<vam:report" }
+    reply: { text: "Kid says the note is done." }
+  - when: { step: ask, lastRole: user, contains: "has already executed" }
+    reply: { text: "Started. I will report back." }
+  - when: { step: ask, toolName: run, anyContains: "[s3]" }
+    reply: { toolCall: { name: delegate_run, args: { agentUrn: "urn:vam:agent:local.vam.dev/e2e/{{last:kid-}}", title: "Write the note", message: "e2e-step:child Write the note and say done. mock-script:a-report-saved-again-still-names-its-agent" } } }
+  - when: { step: ask, toolName: run, anyContains: "[s2]" }
+    reply: { text: "[s3]", toolCall: { name: run, args: { command: "seq 1 3000" } } }
+  - when: { step: ask, toolName: run, anyContains: "[s1]" }
+    reply: { text: "[s2]", toolCall: { name: run, args: { command: "seq 1 3000" } } }
+  - when: { step: ask, stepStart: true }
+    reply: { text: "[s1]", toolCall: { name: run, args: { command: "seq 1 3000" } } }
+  - when: { step: child, stepStart: true }
+    reply: { text: done }
+  - when: { step: long, toolName: run, anyContains: "[k6]" }
+    reply: { text: "Checked in." }
+  - when: { step: long, toolName: run, anyContains: "[k5]" }
+    reply: { text: "[k6]", toolCall: { name: run, args: { command: "echo ok" } } }
+  - when: { step: long, toolName: run, anyContains: "[k4]" }
+    reply: { text: "[k5]", toolCall: { name: run, args: { command: "echo ok" } } }
+  - when: { step: long, toolName: run, anyContains: "[k3]" }
+    reply: { text: "[k4]", toolCall: { name: run, args: { command: "echo ok" } } }
+  - when: { step: long, toolName: run, anyContains: "[k2]" }
+    reply: { text: "[k3]", toolCall: { name: run, args: { command: "echo ok" } } }
+  - when: { step: long, toolName: run, anyContains: "[k1]" }
+    reply: { text: "[k2]", toolCall: { name: run, args: { command: "echo ok" } } }
+  - when: { step: long, stepStart: true }
+    reply: { text: "[k1]", toolCall: { name: run, args: { command: "echo ok" } } }
+status: active

@@ -3,7 +3,6 @@ title: Catalog
 description: Agents, skills, skill packages, playbooks and policies as catalog entries, with drafts, releases and the checks the host runs.
 status: shipped
 proves:
-  - released-agent-approvals-are-once-only
   - member-draft-agent-is-private-and-in-the-members-namespace
   - member-lists-skills-and-sees-only-released-rows
   - crates/vam-orchestrator/tests/member_draft_agents_tests.rs
@@ -37,8 +36,8 @@ An owner keeps one draft of an entry. A **release** snapshots that draft at a ve
 only the owner can change an entry; another user's write is a 403. A caller reads their own
 drafts and every released version; an org admin reading with `users:admin` also sees other
 people's drafts. A member owns the draft agents they save, and only the owner and a caller with `users:admin` can read them (`member-draft-agent-is-private-and-in-the-members-namespace`). The rules for those drafts are on [Member agents](/orchestrator/member-agents/). A run that names an agent without a version uses the latest release. A member
-can chat with a released agent (`member-chats-with-a-released-agent`), and a released agent's
-approvals are once-only (`released-agent-approvals-are-once-only`).
+can chat with a released agent (`member-chats-with-a-released-agent`), and can save "Always allow" or "Always deny"
+for their own workspace without changing the release ([Permissions](/security/permissions/#saved-choices-on-released-agents)).
 
 ## Who may use an agent
 
@@ -49,8 +48,9 @@ Each agent has an access policy, `(visibility, mode)`, set by an admin of the ag
 What a version's runs added up to is one read away: `GET /v1/agents/{urn}/outcomes` (see the API
 page). Runs are grouped by the version their receipt pins; a draft's runs are grouped by the
 digest of the draft content, so an edit to the draft starts a new group, and the `draft` entry
-is the content a release would freeze. Cost uses the model maker's list price, so a gateway
-never sets the price; an unpriced model (the mock) leaves the cost out and is named.
+is the content a release would freeze. Cost uses the prices the model records hold when you read
+it ([Prices](/runtime/inference/#prices)); a model without a price leaves the cost out and is
+named.
 
 `vam agent stats <agent> [--version X.Y.Z|draft] [--k N] [--diff] [--json]` prints these numbers;
 without `--version` it lists the versions that have runs, and `--diff` compares the version (the
@@ -80,12 +80,12 @@ checked by `vam_spec::package::check_skills_md`). The package also needs `manife
 
 ## Allowed models
 
-The operator can set a list of allowed models with `GET` and `PUT /v1/node/allowed-models`
+An organization admin or the operator can set a list of allowed models with `GET` and `PUT /v1/node/allowed-models`
 (`api/allowed_models.rs`). A model a caller names that is off a non-empty list is refused with a
 400 that names the allowed models. Proved by `allowed_models_tests.rs`.
 
-The same `PUT` can name a document reader with `documentReaderModel`: a vision model whose record
-is enabled, reads images and makes text, and that is on a non-empty list. A run whose model reads
+The same `PUT`, from the operator only, can name a document reader with `documentReaderModel`: a vision model whose record
+is enabled, reads images and text and makes text, and that is on a non-empty list. A run whose model reads
 text only is then offered `view_page`, and vamd turns each page image into text with the reader
 before the run's model sees it, marked `[page text read by the document reader, may contain
 errors]`. A transcript is reused for the same image in the session. A failed reader call sends

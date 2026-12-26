@@ -55,11 +55,19 @@ process-mode node serves the mock model only (decision S5), and a run on one is 
 provider key never goes through the runner: it lives in the vault of a **bench node** you start on
 a persistent state dir, and the runner only asks that node whether it can serve the model.
 
-Gates, in order (each refuses with exit 2 before anything is spent): the model is in the catalog;
+Gates, in order (each refuses with exit 2 before anything is spent): the model has a price in
+[`bench/prices.json`](../bench/prices.json); the model is in the catalog (its prices there are not used);
 `--real` is given; `--firecracker` is given; the node reports `guestMode: vm` (`GET /v1/node`);
 the node's org secret store holds the catalog's `secret_ref` for the model, `anthropic/api-key`
 for the Claude models (`GET /v1/secrets?scope=org`, metadata only: the runner never reads a
 value). A missing credential prints the `vam secrets set` command that adds it.
+
+**Prices.** Every bench cost (scenario, slice, live check, `--recorded`, and the cap) comes from
+`bench/prices.json`, never from the model catalog, vamd's receipt or the gateway's charge. Each call pays its own
+model's price for uncached, cached, written and output tokens. A new model needs an entry there first: gateway id,
+USD per million tokens (`input`, `cachedInput`, `output`, and `cacheWrite` when the maker charges for cache writes),
+the `source` link and the date it was read (`readOn`). Known gaps: Haiku 5.5's higher price above 100K prompt tokens and Anthropic's 1-hour cache
+write price are not counted. A call that reports no tokens makes the whole cost missing, never 0.
 
 `--state-dir DIR` (on `run` and `node`) keeps the node's state, including its vault, in `DIR`.
 `VAMD_SECRETS_MASTER_KEY` **must** come from your environment (64 hex characters, e.g.
@@ -129,7 +137,7 @@ name.
    Anthropic direct: drop `--provider vercel` and use `--model claude-haiku-5-5`.
    Check `/tmp/lima/bench-smoke/bench-results.json`: four trials, `mock: false`, `endpoint`
    `ai-gateway.vercel.sh` and `provider: vercel` (direct: `api.anthropic.com`), a cost on every
-   row at the maker's list price (`priceSource`; `gatewayCostPerSuccess` is internal and null while
+   row at the maker's list price (`priceSource`: `list price, bench/prices.json, read <date>`; `gatewayCostPerSuccess` is internal and null while
    the gateway's own charge is not captured), no key anywhere
    (`grep -rE 'sk-|vck_' /tmp/lima/bench-smoke` finds nothing). A trial that fails its checks is a
    measurement, not an error. A "results:" write error for `bench/results` is expected (the
@@ -151,7 +159,9 @@ name.
 `workflow_dispatch` only (no push or pull request trigger), so the secret never reaches a fork PR. Two benches never
 overlap (`concurrency: bench`, no cancel).
 
-- **Secret.** The repository secret `VERCEL_AI_GATEWAY_API_KEY` (Settings, Secrets and variables, Actions). In a real
+- **Secret.** `key` picks the repository secret (Settings, Secrets and variables, Actions): `credits` (default) is
+  `VERCEL_AI_GATEWAY_API_KEY`, `token-pass` is `VERCEL_TOKEN_PASS_KEY`. The Token Pass key runs only the four pass
+  models, and they run only with it; a run never falls back to the other key. In a real
   run the job starts a throwaway bench node with a fresh master key, binds the key into its vault as `vercel/api-key`
   (`vam secrets set --from-env`), stops the node and runs the bench on that state dir. The key is in one step's
   environment only, is never written to an uploaded file, and a key grep (`sk-` or `vck_` plus 10 key characters) over the
@@ -170,8 +180,16 @@ overlap (`concurrency: bench`, no cancel).
   one case's tools over MCP at `https://bench-bridge.invalid/mcp` and grades it with BFCL's own checker. Each case is one
   trial, once: one line in `bench-cases.jsonl`, rows per (slice, category, model) in `bench-results.json` (never
   publishable; `bench-merge` refuses them). `--cases N` takes the first N; `--mock` runs one scripted case per category.
+  `--resume <bench-cases.jsonl>` keeps a stopped run's finished cases and runs the rest (same model and slice, a new
+  `--out`; `--max-usd` then covers only the cases it runs). `bench.yml` does not take it yet.
   Exit 3 at the cap, 4 after three bench or three infra faults in a row. The job prints the case lines between
   `BENCH-CASES-JSONL-BEGIN`/`-END`. Free dry run: `gh workflow run bench.yml --ref <branch> -f mock=true -f slices=bfcl`.
+- **Fair scoring (BB4).** A single-turn case passes or fails on the model's first step (the bench calls of its first
+  message with one, read from the thread, calls vamd refused included), as BFCL scores it, and ends there: the
+  bridge holds the tool's answer until the runner has stopped the run (`ended: "firstStep"`). A case that never
+  got a model reply, or whose key was refused (401, 403), is an infra fault. A question to the user before the last turn is stopped and the
+  case goes on with its next turn (`questionsAsked` counts them). Costs and the cap use
+  `bench/prices.json`, and a real model without an entry there is refused.
 - **Slice inputs and cards (BB3).** `cases` (default `all`; or 1-200, the first N slice cases; only with `slices`)
   passes `--cases`: the probe is `cases=3`, Beast `cases=100`. Before the case lines each slice job prints one
   `BENCH-META {...}` line (commit, ref, run, job link, model, profile, cap, cases, mock, slice versions, times).
@@ -190,6 +208,7 @@ overlap (`concurrency: bench`, no cancel).
     -f models=anthropic/claude-sonnet-5.5,anthropic/claude-haiku-5.5 -f profiles=base -f k=5 -f max_usd_per_job=2
   ```
 - **Inputs.** `ref` (default the dispatched ref), `task_set` (default `0.1.0`), `models` (comma list of catalog ids),
+  `key` (`credits` or `token-pass`, default `credits`),
   `profiles` (comma list, default `base`), `mode` (`on`; `off` and `both` are refused until the runner has a
   machine-off flag), `k` (default 5), `max_usd_per_job` (default 2), `scenarios` (comma list of scenario ids; default
   the four 0.1.0 bench scenarios), `grid` (comma list of grid switch names, default none; see `--grid` below), `mock`
@@ -218,7 +237,7 @@ sent and the node uses `base`, as before. A name the node does not know (`base`,
 refused with exit 2 before any trial. `open-strong` and `open-small` have pending evidence, so they run only when named.
 
 `--max-usd <amount>` (with `--bench`) caps the run's spend, summed after each trial from the same cost the rows
-publish (the maker's list price). When the sum passes the cap the runner starts no further trial (a running trial is
+publish (the maker's list price, `bench/prices.json`). When the sum passes the cap the runner starts no further trial (a running trial is
 not killed), writes `bench-results.json` with `stoppedAt: "max-usd"`, `maxUsd` and `spendMicro`, and exits 3. A trial
 whose cost is unknown stops the run too (`stoppedAt: "cost-missing"`). A stopped result is never copied to `bench/results`.
 Under `--mock` the cap counts 1 micro-USD per token, so it can be tried for free.
@@ -294,8 +313,8 @@ changes because of it. It spends money (about 1 USD), so it runs only on the own
 - **Results.** `pass` (every `then` step and every evidence item), `fail`, `error` (no model call
   completed: the endpoint is down), `not_run` (after a stop) and `skipped` (the `advisor` entry
   without `--advisor-model`).
-- **The cap.** `--max-usd` (default 1) is checked between entries only, from each run's own receipt
-  and events (the bench cost rule; no operator key, no `GET /v1/node/model-usage`). A running entry
+- **The cap.** `--max-usd` (default 1) is checked between entries only, from each run's
+  events at `bench/prices.json` (the bench cost rule; no operator key, no `GET /v1/node/model-usage`). A running entry
   is never killed, so a run can pass the cap by at most one entry, which its 200,000-token run
   ceiling bounds. An entry with calls and no known cost stops the run too. A stop exits 3.
 - **Output** (`--out`): `live-results.json`, `live-report.md` (Ready, Experimental and Not run lists
@@ -390,6 +409,9 @@ are in `e2e/world/`. Copy `agent-workspaces-are-isolated.yaml`.
   stop a task that is still running); `stop-session: {}` terminates the latest
   run's session and waits for the run to end; `restart-vamd: {}` restarts vamd
   and waits for health (durable state must survive).
+  `thread-context: { fail: true }` makes the node fail to stage a thread's past for a run, until
+  `{ fail: false }` or the end of the scenario (a marker file in the node's state, read only by a
+  `process-guest` build).
 - Steps that talk to a task while it works: `send { text, mode: steer|queue,
   refused, as }` posts a message on the latest run's thread (`POST /v1/runs`
   with `inboxMode`, one post, no busy retry); a `queue` message becomes a run
@@ -420,6 +442,8 @@ are in `e2e/world/`. Copy `agent-workspaces-are-isolated.yaml`.
   given); at least `min` (default 1) must exist and every one must match `fields` (dotted paths
   into the record: exact, `contains`, `matches`, `present`, `absent`), so `detail.source.kind`
   or `author: { absent: true }` can be said of all of them. It is waited like `thread`.
+  With `absent: true` (no `min` or `max`) it passes when no record matches (`fields` select too),
+  read once the run has ended.
 - `expect: { thread-info: { fields } }` reads `GET /v1/workspaces/{ws}/threads/{thread}` of the
   latest run's thread, as the identity that started it, and matches `fields` (`children: []`
   is an exact empty list).
@@ -429,6 +453,8 @@ are in `e2e/world/`. Copy `agent-workspaces-are-isolated.yaml`.
 - Mock rules also read what the request offers: `offersTool: <name>` holds when the request's tool
   list has a tool of that name, and `systemContains: <text>` when a system message contains the text.
   Use both to show that a tool and its prompt section are present for one agent and absent for another.
+- `systemAt: { index, contains, lacks }` holds when the system message at that position (from 0) holds every
+  `contains` text and none of the `lacks` texts.
 - An `agent` piece with `copies: n` (1 to 50, no `fixedUrn`) makes `n` agents from its body, named
   `<name>-1` to `<name>-<n>` and released like the piece. `{{urn:<piece>}}` is the first copy's URN. Use
   it to fill the catalog with usable agents beside the ones a scenario names.
@@ -589,6 +615,7 @@ without a `username` a refused create is class `harness`. `world/org-member-emai
 - A scenario whose mock script calls `page_publish` gets the pages its identities own deleted at teardown (the bootstrap key's and each `org` piece's: `GET /v1/pages`, then `DELETE /v1/pages/{id}` for each), also when it ends red before its own steps could. The node and the bootstrap key (`org-admin`) are shared by every scenario of a run, and `GET /v1/pages?kind=app` lists the owner's own, so a page left by one scenario would show in the next one's list. Best effort: a refused delete is skipped.
 - An app session a call started outlives the scenario (it ends after `VAMD_APP_IDLE_SECS` idle). vamd commits and ends every live app session when it stops on SIGTERM, which `vam-e2e` sends at the end of a run (and waits up to 30 s for), so `check-leftovers.sh` finds no `vm-sess-app-*` state or socket.
 - A scenario that writes `/v1/node/sharing` gets org sharing switched back on (`{ orgSharing: true }`, bootstrap key) at teardown, before the marketplace reset. A 404 or 405 (route missing) is ignored.
+- A scenario that writes `/v1/node/allowed-models` or uses `set-node` gets the runner's model list back before the next scenario. If an `identity-request` that the node accepted sent `runCostLimitMicro`, the money limit per run goes back to 5000000 in the same request.
 - A scenario that writes the node default assistant (`identity-request` to `/v1/node/primary-agent`, or `cli` `node pa`) gets it cleared at teardown with the bootstrap key (an empty `agentUrn`), before the marketplace reset, so a default naming an installed agent does not outlive it. A 404 or 405 (route missing) is ignored.
 
 ## Receipt expectations and offline verify
@@ -890,6 +917,47 @@ count. Duplicates are counted here, never by the journal under test.
   one folder per suspended run; a node parks one run at a time in a scenario), while the run is
   parked, so its next decision finds the snapshot gone. No folder is `product` (the run was not
   suspended); a node without a state folder of its own is `env`.
+- `damage-app-data: {}` flips the first 4 KiB of the newest history file under the node's
+  `<state>/drive9/data-sets`, the data of the app pressed last, as a failing disk would. No file is
+  `product` (the app's data was never saved there).
+- `clean-up-after: { days: N }` stops vamd, adds N days to the time it counted (table
+  `cleanup_clock`), starts it and waits (up to 90s) until the clean-up of old app data has finished
+  a pass. No finished pass is `product`.
+- `node-files-lack: { text }` fails as `product` if VAM's database or any file below the node's
+  drive9 and snapshot folders holds the text. Records of runs (`<state>/spool`) don't count. With
+  `present: true` one file must hold it: use that before a delete, to show that the search works.
+- `mock-object-storage` (kind `mock-provider`, `provider: object-storage`) is a pretend S3 storage at
+  `https://storage.example`, empty at the start of each scenario. It checks signatures and conditions.
+  Set `nodeEnv: { VAMD_PROCESS_COPIES_EVERY_SECS: "1" }` so that a round starts every second.
+- `copies-key: { as }` makes a recovery key, stores its check code and remembers the public key as
+  `{{<as>}}`. The key itself stays in the runner.
+- `copies-settings: { key, off, startOver, storage, status, fields }` is a `PUT /v1/node/copies` as the
+  operator, based on the settings of now. The first one stores the storage's password as
+  `copies/storage-password` (alias `copies-password` for `secret-absent`). `storage` replaces single
+  fields. Default status 200, and copies on unless `off: true`.
+- `copies-storage:` takes one of `answers: well|nothing|access-denied|no-safe-replace|no-note`
+  (`no-note` stores no take-over note, so the old machine of a restore goes on),
+  `damage: <page id>` (cuts the newest piece of that app's data in half),
+  `another-machine: <page id>` (replaces that app's list as a second machine with the same key would),
+  `another-machines-people: true` (does so with the newest set's list of people and apps) and
+  `taken-over: true` (writes the signed note that a restore elsewhere leaves).
+- `expect: { copies: { key, sets, app, absent, has, owner, lacks, another-machines-list-stays, node } }`
+  opens the storage with the remembered key alone, and `node` compares fields of
+  `GET /v1/node/copies`. It is read again for up to 60s, until everything holds.
+- `empty-machine: { admin }` prepares a second machine beside the node: the same environment, an empty data
+  folder, not started. With `admin: true` vamd was started there once to make its first admin, `setup`.
+  The end of the scenario stops and removes it.
+- `restore: { key, on, stopped, check, answers, exit, contains, absent }` runs `vamd --restore` in a terminal and
+  types the storage's password, the remembered key and `answers` (default: `yes` to each question). `on` is
+  `empty` (default) or `first`, the node itself; `stopped` stops its vamd meanwhile. It is `product` when
+  the exit code differs (default 0), when a secret is shown, or when a rehearsal or a restore on the node changes a
+  file there or on the storage (only below `drive9` while vamd runs, and never SQLite's `-shm`).
+- `use-machine: { which: empty|first }` sends the later steps to that machine, and starts it if needed.
+- `expect: { same-data: [<page id>] }`: both machines have the same versions of those apps' data, with the same
+  numbers, checksums and files.
+- `space-of-app: { space, app, ref }` stops vamd, makes the personal Space the shared App's Space of
+  that ref, and starts vamd. A shared App's own runs can't publish a page, but Spaces from before
+  App switches existed hold published apps; this makes one. A Space that isn't there is `env`.
 - `wait-suspended: {}` waits (up to 90s: the keep-warm sweep runs once a minute) until a folder
   under the node's drive9 `suspend/` is sealed (its three `.enc` files there, no plaintext file
   left), so the parked run was suspended. None is `product`.
@@ -1416,3 +1484,11 @@ are accepted on purpose, so a refusal comes from the envelope and not from a mis
 ### Streams
 
 `stream-open: { name, as, lastEventId, after, status }` opens `GET /v1/stream` in the background (a `curl -N` child; the bearer goes to curl on stdin). On 200 it checks `text/event-stream` and `Cache-Control: no-cache`. `stream-expect: { name, event, fields, count, absent, within, remember }` waits for frames; `fields` are dotted paths over `{ id, event, data }` (`data.runId`, `data.payload.version`); `count` means exactly that many; `absent` means none within `within` (3 s default); `remember: { field, as }` keeps the first match's field (default `id`) as `{{as}}`, for `lastEventId`. `stream-close: { name }` drops the connection. Streams end with the scenario.
+
+### Live speech
+
+`voice-live: { as, credential, signIn, path, status, seconds, send, end, name, messages, code, lacks }` opens `GET /v1/voice/live` (a WebSocket), waits for `ready`, sends `seconds` of sound in pieces of a tenth, then `send` (`{ text }` or `{ bytes: n }`), and ends as `end` says: `stop` (default), `wait` (send nothing more, read to the end), `drop` (close once a `text` came) or `hold` (keep it as `name`). `signIn` is `header` (default), `protocol` (as a browser; the answer must name only `vam-voice.v1`) or `none`. The sign-in must be in no answer header and not in the server's log. `status` means a plain refusal before the connection. `messages` must arrive in that order, others between them allowed. `voice-live-end: { name, end, messages, code }` ends a held one.
+
+`stream-text: { name, run, reply, equals | startsWith | absent, before, minPieces, spread, within }` checks the live answer text (`reply.delta` frames only). It joins pieces by run and reply number, and fails on a piece with an `id`, on an `at` that is not the UTF-16 length of that reply's text so far, and on a reply number lower than an earlier one of its run (a `stream.reset` starts the texts again). `run` (`{{run:0}}`) keeps one run's pieces. `reply` is a count from 0 in order of arrival, or `"{{var}}"` holding a reply number kept with `stream-expect ... remember: { field: data.payload.reply, as: var }`. Exactly one of `equals`, `startsWith` (both need `reply`) and `absent` (a list of texts no reply may contain; without `run`, no reply of any run; it also needs at least `minPieces` pieces, so a silent stream does not pass). `before: { event, fields }`: the reply's pieces all arrive before the first such frame (with `absent`, the event is only waited for). `minPieces` (default 1) and `spread` (the least time between the first and the last piece's arrival) show that the text came while it was written. `within` defaults to 30 s.
+
+The mock reply key `pieces: [..]` streams exactly those deltas, in place of `text` (not with `text` or `fillerBytes`), pausing `delayMs` / number of pieces after each, the last included.

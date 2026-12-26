@@ -19,6 +19,7 @@ use serde_json::json;
 
 use crate::error::OrchestratorError;
 use crate::session::ToolCatalogEntry;
+use crate::tool_failure::ToolFailure;
 use crate::workflow::SqliteWorkflowStore;
 
 mod apply;
@@ -31,7 +32,7 @@ pub use review::{
     CARD_REPLY_BYTES, EVENT_DISCARDED, EVENT_EXPIRED, EVENT_RECORD, EVENT_REVIEW_READY,
     FAILED_LINE, MAX_LISTED_PATHS, REPLY_LABEL, REVIEW_SECS, REVIEW_STEP,
 };
-pub(crate) use review::{copies_of, erase_copies_in, gate_has_job, is_host_gate};
+pub(crate) use review::{copies_of, erase_copies_in, gate_has_job, is_host_gate, mark_copy_tree};
 
 /// The tool's name, in the guest, the host catalog and the permission target.
 pub const TOOL: &str = "background_start";
@@ -80,11 +81,11 @@ fn refuse(code: &str, advice: impl std::fmt::Display) -> String {
 }
 
 /// A run, or its place, that could not be read: the call fails closed.
-fn unchecked(what: &str) -> String {
-    refuse(
+fn unchecked(what: &str) -> ToolFailure {
+    ToolFailure::Fault(refuse(
         "background_unchecked",
         format!("{what} could not be checked, so nothing was started"),
-    )
+    ))
 }
 
 /// The `background_not_here` refusal (BG-R3).
@@ -306,36 +307,29 @@ pub struct Checked {
     pub caller: crate::inbox::QueuedCaller,
 }
 
-fn string_arg(args: &Struct, key: &str) -> Result<Option<String>, String> {
+fn string_arg(args: &Struct, key: &str) -> Result<Option<String>, ToolFailure> {
     match args.fields.get(key).and_then(|v| v.kind.as_ref()) {
         None | Some(Kind::NullValue(_)) => Ok(None),
         Some(Kind::StringValue(text)) => Ok(Some(text.clone())),
-        Some(_) => Err(refuse(
-            "background_invalid",
-            format!("{key} must be a string"),
-        )),
+        Some(_) => Err(refuse("background_invalid", format!("{key} must be a string")).into()),
     }
 }
 
 /// The argument shape (BG-R2): `title` 1 to 120 characters with no control characters,
 /// `message` 1 byte to 8 KiB, `step` at most 64 characters. `(title, message, step)`.
-fn check_shape(args: &Struct) -> Result<(String, String, Option<String>), String> {
+fn check_shape(args: &Struct) -> Result<(String, String, Option<String>), ToolFailure> {
     let invalid = |advice: String| refuse("background_invalid", advice);
     let title = string_arg(args, "title")?.unwrap_or_default();
     let title = title.trim();
     if title.is_empty() || title.chars().count() > MAX_TITLE_CHARS {
-        return Err(invalid(format!(
-            "title must be 1 to {MAX_TITLE_CHARS} characters"
-        )));
+        return Err(invalid(format!("title must be 1 to {MAX_TITLE_CHARS} characters")).into());
     }
     if title.chars().any(char::is_control) {
-        return Err(invalid("title must not contain control characters".into()));
+        return Err(invalid("title must not contain control characters".into()).into());
     }
     let message = string_arg(args, "message")?.unwrap_or_default();
     if message.trim().is_empty() || message.len() > MAX_MESSAGE_BYTES {
-        return Err(invalid(format!(
-            "message must be 1 to {MAX_MESSAGE_BYTES} bytes"
-        )));
+        return Err(invalid(format!("message must be 1 to {MAX_MESSAGE_BYTES} bytes")).into());
     }
     let step = string_arg(args, "step")?
         .map(|s| s.trim().to_string())
@@ -347,7 +341,8 @@ fn check_shape(args: &Struct) -> Result<(String, String, Option<String>), String
         return Err(invalid(format!(
             "step must be at most {} characters",
             crate::task_board::STEP_REF_MAX_CHARS
-        )));
+        ))
+        .into());
     }
     Ok((title.to_string(), message, step))
 }
@@ -357,7 +352,7 @@ fn check_shape(args: &Struct) -> Result<(String, String, Option<String>), String
 /// schedule) or a shared App's run. The refusal is read from the run's host rows alone, so the
 /// gate can give it before Cedar's own answer, whatever the policy says. A row that cannot be
 /// read refuses too (fail closed).
-pub fn not_here_refusal(store: &SqliteWorkflowStore, run_id: &str) -> Option<String> {
+pub fn not_here_refusal(store: &SqliteWorkflowStore, run_id: &str) -> Option<ToolFailure> {
     if run_id.trim().is_empty() {
         return Some(unchecked("the run"));
     }
@@ -367,13 +362,18 @@ pub fn not_here_refusal(store: &SqliteWorkflowStore, run_id: &str) -> Option<Str
     let Ok(shared_app) = store.run_shared_app_id(run_id) else {
         return Some(unchecked("the run"));
     };
-    (!crate::delegation::may_hand_off(source.as_deref(), shared_app.is_some())).then(not_here)
+    (!crate::delegation::may_hand_off(source.as_deref(), shared_app.is_some()))
+        .then(|| not_here().into())
 }
 
 /// Every refusal of `background_start` before the card and again after it, in the approved
 /// order: run source, argument shape, Space, limit (BG-R2 to R4). It only reads: a refusal
 /// records no Space, thread, run, job, card or event.
-pub fn check(store: &SqliteWorkflowStore, run_id: &str, args: &Struct) -> Result<Checked, String> {
+pub fn check(
+    store: &SqliteWorkflowStore,
+    run_id: &str,
+    args: &Struct,
+) -> Result<Checked, ToolFailure> {
     check_with_limits(store, run_id, args, MAX_OPEN_PER_SPACE, MAX_OPEN_PER_PERSON)
 }
 
@@ -383,7 +383,7 @@ pub(crate) fn check_with_limits(
     args: &Struct,
     per_space: u32,
     per_person: u32,
-) -> Result<Checked, String> {
+) -> Result<Checked, ToolFailure> {
     // 1. Run source (BG-R3): only a person's own task, as `delegate_run`'s rule reads it.
     if let Some(refusal) = not_here_refusal(store, run_id) {
         return Err(refusal);
@@ -402,16 +402,16 @@ pub(crate) fn check_with_limits(
         .flatten()
         .ok_or_else(|| unchecked("the person who started the run"))?;
     let live = stored_caller.to_caller(store).map_err(|e| {
-        refuse(
+        ToolFailure::from(e).map(|e| refuse(
             "background_unchecked",
             format!("the person who started this run could not be checked ({e}), so nothing was started"),
-        )
+        ))
     })?;
     if crate::owner::resolved_owner(&live.owner_user_id) != owner {
         return Err(unchecked("the person who started the run"));
     }
     if live.app_id.is_some() {
-        return Err(not_here());
+        return Err(not_here().into());
     }
     // 2. Argument shape (BG-R2).
     let (title, message, step) = check_shape(args)?;
@@ -436,7 +436,7 @@ pub(crate) fn check_with_limits(
         .get_space(&owner, &main_space_id)
         .map_err(|_| unchecked("the run's Space"))?;
     if space.hidden_for_job.is_some() || store.is_shared_app_space(&space) {
-        return Err(not_here());
+        return Err(not_here().into());
     }
     // 4. Limit (BG-R4): open jobs of this Space and of this person.
     let (in_space, for_person) = {
@@ -447,7 +447,7 @@ pub(crate) fn check_with_limits(
         open_counts(&c, &owner, &main_space_id).map_err(|_| unchecked("the open jobs"))?
     };
     if let Some(over) = limit_refusal(in_space, for_person, per_space, per_person) {
-        return Err(over);
+        return Err(over.into());
     }
     Ok(Checked {
         owner_user_id: owner,
@@ -599,7 +599,7 @@ fn replay(
     owner: &str,
     parent_run_id: &str,
     call: &str,
-) -> Result<Option<Answer>, String> {
+) -> Result<Option<Answer>, ToolFailure> {
     let c = store
         .connection
         .lock()
@@ -612,7 +612,7 @@ fn replay_on(
     owner: &str,
     parent_run_id: &str,
     call: &str,
-) -> Result<Option<Answer>, String> {
+) -> Result<Option<Answer>, ToolFailure> {
     let earlier: Option<(String, String)> = c
         .query_row(
             "SELECT j.job_id, j.copy_thread_id FROM runs r \
@@ -702,7 +702,7 @@ pub fn run(
     run_id: &str,
     args: &Struct,
     call_id: &str,
-) -> Result<String, String> {
+) -> Result<String, ToolFailure> {
     run_with(store, &drive9_layout(), run_id, args, call_id)
 }
 
@@ -712,10 +712,10 @@ pub(crate) fn run_with(
     run_id: &str,
     args: &Struct,
     call_id: &str,
-) -> Result<String, String> {
+) -> Result<String, ToolFailure> {
     let call = call_id.trim();
     if call.is_empty() {
-        return Err(missing_call_id());
+        return Err(missing_call_id().into());
     }
     if let Ok(owner) = store.run_owner_user_id(run_id) {
         let owner = crate::owner::resolved_owner(&owner).to_string();
@@ -748,7 +748,7 @@ pub(crate) fn record(
     call: &str,
     per_space: u32,
     per_person: u32,
-) -> Result<Answer, String> {
+) -> Result<Answer, ToolFailure> {
     let owner = crate::owner::resolved_owner(&checked.owner_user_id).to_string();
     let job_id = crate::spaces::mint_id(JOB_PREFIX);
     let copy_space_id = crate::spaces::mint_id(crate::spaces::SPACE_PREFIX);
@@ -762,9 +762,9 @@ pub(crate) fn record(
         .read_head(&checked.main_space_id)
         .map_err(|_| unchecked("the Space's files"))?
         .unwrap_or_default();
-    let remove_copy = || crate::app_retention::remove_space_tree_in(layout, &copy_space_id);
+    let remove_copy = || crate::app_retention::remove_space_tree_in(store, layout, &copy_space_id);
     // The marker goes first: a crash after this leaves a tree the start-up sweep may remove.
-    if review::mark_copy_tree(layout, &copy_space_id).is_err() {
+    if mark_copy_tree(layout, &copy_space_id).is_err() {
         remove_copy();
         return Err(unchecked("the Space's files"));
     }
@@ -772,6 +772,21 @@ pub(crate) fn record(
         .copy_files_without_vam(&checked.main_space_id, &base, &copy_space_id)
         .is_err()
     {
+        remove_copy();
+        return Err(unchecked("the Space's files"));
+    }
+    // Today's app data, as ordinary files of the copy (DS-R250).
+    if let Err(reason) = crate::data_sets::copying::put_into_copy(
+        store,
+        layout,
+        &checked.main_space_id,
+        &copy_space_id,
+    ) {
+        tracing::warn!(
+            space = %checked.main_space_id,
+            reason = reason.as_str(),
+            "app data could not be copied for a background job"
+        );
         remove_copy();
         return Err(unchecked("the Space's files"));
     }
@@ -837,7 +852,7 @@ fn record_in_store(
     start_key: &str,
     per_space: u32,
     per_person: u32,
-) -> Result<Recorded, String> {
+) -> Result<Recorded, ToolFailure> {
     let c = store
         .connection
         .lock()
@@ -857,7 +872,7 @@ fn record_in_store(
     // The caps again, under the same lock as the insert (BG-R4).
     let (in_space, for_person) = open_counts(&tx, owner, &checked.main_space_id).map_err(db)?;
     if let Some(over) = limit_refusal(in_space, for_person, per_space, per_person) {
-        return Err(over);
+        return Err(over.into());
     }
 
     let space = crate::spaces::create_hidden_space_in(
@@ -1744,6 +1759,114 @@ mod tests {
             })
         );
         assert_eq!(jobs_to_start(&store), vec![job.job_id.clone()]);
+    }
+
+    /// The rows the real job start writes read as clean work, on the main workspace's choices.
+    #[test]
+    fn a_job_from_a_clean_run_uses_the_main_workspace() {
+        use crate::whose_words::{check_session, screen_run, Verdict};
+
+        let (store, space) = world();
+        let dir = tempfile::tempdir().unwrap();
+        let (layout, _, _) = layout_with_files(dir.path(), &space);
+        let start = |run_id: &str, session: &str| {
+            store
+                .connection
+                .lock()
+                .unwrap()
+                .execute(
+                    "UPDATE runs SET session_id = ?2 WHERE run_id = ?1",
+                    params![run_id, session],
+                )
+                .unwrap();
+            screen_run(&store, run_id, &[], true);
+            match check_session(&store, session) {
+                Verdict::Clear(clear) => assert_eq!(clear.workspace(), space),
+                other => panic!("{run_id}: {other:?}"),
+            }
+        };
+        start(MAIN_RUN, "sess-main");
+        run_with(&store, &layout, MAIN_RUN, &good(), "call-1").unwrap();
+        let job = store
+            .get_background_job(&jobs_to_start(&store)[0])
+            .unwrap()
+            .unwrap();
+        start(&job.run_id, "sess-job");
+    }
+
+    #[test]
+    fn job_card_saves_for_the_jobs_own_run() {
+        use crate::saved_choices::Button;
+        use crate::whose_words::{check_session, screen_run, Clear, Verdict};
+        const WRITE: &str = "builtin:write_file";
+
+        let (store, space) = world();
+        let dir = tempfile::tempdir().unwrap();
+        let (layout, _, _) = layout_with_files(dir.path(), &space);
+        let start = |run_id: &str, session: &str| -> Clear {
+            store
+                .connection
+                .lock()
+                .unwrap()
+                .execute(
+                    "UPDATE runs SET session_id = ?2 WHERE run_id = ?1",
+                    params![run_id, session],
+                )
+                .unwrap();
+            screen_run(&store, run_id, &[], true);
+            match check_session(&store, session) {
+                Verdict::Clear(clear) => clear,
+                other => panic!("{run_id}: {other:?}"),
+            }
+        };
+        let main = start(MAIN_RUN, "sess-main");
+        run_with(&store, &layout, MAIN_RUN, &good(), "call-1").unwrap();
+        let job = store
+            .get_background_job(&jobs_to_start(&store)[0])
+            .unwrap()
+            .unwrap();
+        let clear = start(&job.run_id, "sess-job");
+
+        store
+            .record_published_approval("appr-job", &job.run_id, "u1", "{}")
+            .unwrap();
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE approvals SET always_offered = 1, target = ?1, tool_name = 'write_file', \
+                 args_digest = 'aa', session_id = 'sess-job' WHERE request_id = 'appr-job'",
+                [WRITE],
+            )
+            .unwrap();
+        let urn = |urn: &str| ResourceId {
+            urn: urn.to_string(),
+        };
+        store
+            .decide_approval_remembering(
+                &urn("appr-job"),
+                &urn("urn:vam:token:local.vam.dev/acme/job"),
+                Button::ThisRun,
+                "reviewer",
+                "u1",
+                None,
+                None,
+                "app",
+            )
+            .expect("press");
+
+        let row: (String, String) = store
+            .connection
+            .lock()
+            .unwrap()
+            .query_row("SELECT space_id, run_id FROM tool_choices", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(row, (space.clone(), job.run_id.clone()));
+        assert!(store.run_choice(&clear, WRITE).unwrap().is_some());
+        assert_eq!(store.run_choice(&main, WRITE).unwrap(), None);
     }
 
     #[test]
@@ -3265,7 +3388,7 @@ mod tests {
             "a longer conversation",
         );
         write_in(&layout, &space, "workspace/other.txt", "other");
-        let found = compare(&layout, &job).unwrap();
+        let found = compare(&store, &layout, &job).unwrap();
         let by_path: Vec<(&str, &str)> = found
             .changes
             .iter()
@@ -3281,7 +3404,7 @@ mod tests {
         assert!(found.conflicts.is_empty());
         // Main changes a file the job changed: a conflict, not a change.
         write_in(&layout, &space, "workspace/notes.txt", "main notes");
-        let found = compare(&layout, &job).unwrap();
+        let found = compare(&store, &layout, &job).unwrap();
         assert_eq!(found.conflicts, vec!["workspace/notes.txt".to_string()]);
         assert_eq!(found.changes.len(), 1);
         // The base manifest's chunks are still readable while the job is open, though main
@@ -4560,5 +4683,194 @@ mod tests {
             store.get_approval(&id).unwrap().decision.as_deref(),
             Some("EXPIRED")
         );
+    }
+    // ---- App data (DS-R250 to R252) -------------------------------------------------------------
+
+    /// A main Space whose app `bills` has one file of data, moved into its history.
+    fn space_with_an_app(
+        store: &SqliteWorkflowStore,
+        layout: &vam_storage::Drive9Layout,
+        space: &str,
+    ) -> String {
+        let page_json = crate::data_sets::tests::page_json(Some("data"));
+        write_in(layout, space, "workspace/apps/bills/page.json", &page_json);
+        write_in(layout, space, "workspace/apps/bills/data/a.txt", "one");
+        let page =
+            crate::data_sets::tests::publish_app(store, layout, space, "bills", Some("data"));
+        crate::data_sets::moving::Mover::new(store, layout)
+            .move_space(space)
+            .unwrap();
+        page
+    }
+
+    fn data_paths(layout: &vam_storage::Drive9Layout, space: &str) -> Vec<String> {
+        let files = head_files(layout, space).into_keys();
+        files.filter(|p| p.contains("/data")).collect()
+    }
+
+    fn versions(layout: &vam_storage::Drive9Layout, page: &str) -> usize {
+        let wait = crate::data_sets::HISTORY_WAIT;
+        let history = crate::data_sets::histories(layout).open(page, wait);
+        history.unwrap().versions().unwrap().len()
+    }
+
+    #[test]
+    fn a_copy_has_todays_data_and_no_data_set() {
+        let (store, space) = world();
+        let dir = tempfile::tempdir().unwrap();
+        let (layout, _, _) = layout_with_files(dir.path(), &space);
+        let page = space_with_an_app(&store, &layout, &space);
+        let today = crate::data_sets::tests::files(&[("a.txt", b"two"), ("b/c.txt", b"new")]);
+        crate::data_sets::tests::add_version(&layout, &page, &today);
+        assert!(data_paths(&layout, &space).is_empty(), "the data has moved");
+
+        let job = start_job(&store, &layout, "call-1", None);
+        let copy = head_files(&layout, &job.copy_space_id);
+        let data = "workspace/apps/bills/data";
+        assert_eq!(
+            copy[&format!("{data}/a.txt")],
+            chunk_of(&layout, "two"),
+            "the newest version"
+        );
+        assert_eq!(copy[&format!("{data}/b/c.txt")], chunk_of(&layout, "new"));
+        assert!(copy.contains_key("workspace/notes.txt"));
+
+        // No data set, and none after a start either: the copy's files are only a copy.
+        let moved = crate::data_sets::moving::Mover::new(&store, &layout)
+            .move_space(&job.copy_space_id)
+            .unwrap();
+        assert!(moved.apps.is_empty());
+        assert!(store
+            .data_sets_in_space(&job.copy_space_id)
+            .unwrap()
+            .is_empty());
+        assert_eq!(data_paths(&layout, &job.copy_space_id).len(), 2);
+        assert_eq!(versions(&layout, &page), 2);
+
+        // Unreadable data gives the copy the note and nothing else.
+        std::fs::write(layout.data_set_path(&page), b"not a history").unwrap();
+        let job = start_job(&store, &layout, "call-2", None);
+        let note = format!("{data}/{}", crate::data_sets::starting::NOTE_FILE);
+        assert_eq!(data_paths(&layout, &job.copy_space_id), [note]);
+    }
+
+    /// A job whose agent wrote a report, changed the copy's test data and made the app use
+    /// another folder.
+    fn job_that_touched_the_data(
+        store: &SqliteWorkflowStore,
+        layout: &vam_storage::Drive9Layout,
+    ) -> JobRow {
+        let job = start_job(store, layout, "call-1", None);
+        let renamed = crate::data_sets::tests::page_json(Some("data2"));
+        for (path, body) in [
+            ("workspace/report.txt", "the report"),
+            ("workspace/apps/bills/page.json", renamed.as_str()),
+            ("workspace/apps/bills/data/a.txt", "test"),
+            ("workspace/apps/bills/data/junk.txt", "test"),
+            ("workspace/apps/bills/data2/a.txt", "test"),
+        ] {
+            write_in(layout, &job.copy_space_id, path, body);
+        }
+        reach_review(store, layout, &job, "Wrote the report.")
+    }
+
+    #[test]
+    fn test_data_is_not_in_the_review() {
+        let (store, space) = world();
+        let dir = tempfile::tempdir().unwrap();
+        let (layout, _, _) = layout_with_files(dir.path(), &space);
+        space_with_an_app(&store, &layout, &space);
+        let job = job_that_touched_the_data(&store, &layout);
+        assert_eq!(job.state, STATE_REVIEW);
+        let listed: serde_json::Value =
+            serde_json::from_str(job.changed_files.as_deref().unwrap()).unwrap();
+        let mut paths: Vec<&str> = listed["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["path"].as_str().unwrap())
+            .collect();
+        paths.sort_unstable();
+        assert_eq!(
+            paths,
+            ["workspace/apps/bills/page.json", "workspace/report.txt"]
+        );
+        assert_eq!(listed["total"], 2);
+        assert_eq!(review::total_of(job.conflicts.as_deref()), 0);
+    }
+
+    #[test]
+    fn apply_never_brings_test_data() {
+        let (store, space) = world();
+        let dir = tempfile::tempdir().unwrap();
+        let (layout, _, _) = layout_with_files(dir.path(), &space);
+        let page = space_with_an_app(&store, &layout, &space);
+        let job = job_that_touched_the_data(&store, &layout);
+        // A press in the main Space while the job waits for its review: no conflict.
+        let pressed = crate::data_sets::tests::files(&[("a.txt", b"pressed")]);
+        crate::data_sets::tests::add_version(&layout, &page, &pressed);
+        approve_review(&store, &layout, &job);
+        assert_eq!(
+            apply::apply_one(&store, &layout, &job.job_id),
+            apply::Outcome::Applied(2)
+        );
+        let main = head_files(&layout, &space);
+        assert!(main.contains_key("workspace/report.txt"));
+        assert!(data_paths(&layout, &space).is_empty());
+        let wait = crate::data_sets::HISTORY_WAIT;
+        let mut history = crate::data_sets::histories(&layout)
+            .open(&page, wait)
+            .unwrap();
+        let newest = history.newest().unwrap().number;
+        assert_eq!(newest, 2, "the press, and nothing from the copy");
+        let kept = history.read_file(newest, "a.txt", 100).unwrap();
+        assert_eq!(kept.as_deref(), Some(b"pressed".as_slice()));
+    }
+
+    #[test]
+    fn sending_back_keeps_the_copys_data() {
+        let (store, space) = world();
+        let dir = tempfile::tempdir().unwrap();
+        let (layout, _, _) = layout_with_files(dir.path(), &space);
+        let page = space_with_an_app(&store, &layout, &space);
+        let job = job_that_touched_the_data(&store, &layout);
+        let pressed = crate::data_sets::tests::files(&[("a.txt", b"pressed")]);
+        crate::data_sets::tests::add_version(&layout, &page, &pressed);
+        let sent = ask_review(&store, &layout, &job, ASK);
+        changes::move_rebuilt_head(&store, &layout, &sent).unwrap();
+        let copy = head_files(&layout, &job.copy_space_id);
+        for path in ["data/a.txt", "data/junk.txt", "data2/a.txt"] {
+            let path = format!("workspace/apps/bills/{path}");
+            assert_eq!(copy[&path], chunk_of(&layout, "test"), "{path}");
+        }
+        assert!(copy.contains_key("workspace/report.txt"));
+        assert_eq!(versions(&layout, &page), 2);
+    }
+
+    /// DS-R334: the app was deleted while a copy waited for its review.
+    #[test]
+    fn apply_never_brings_back_a_deleted_apps_data() {
+        use crate::data_sets::removals::{Asker, RemovalKind};
+        let (store, space) = world();
+        let dir = tempfile::tempdir().unwrap();
+        let (layout, _, _) = layout_with_files(dir.path(), &space);
+        let page = space_with_an_app(&store, &layout, &space);
+        let job = job_that_touched_the_data(&store, &layout);
+        let asker = Asker {
+            user_id: "u".into(),
+            as_admin: false,
+        };
+        crate::page_data::Changer::new(&store, &layout)
+            .delete(&page, RemovalKind::App, &asker)
+            .unwrap();
+        assert!(store.data_sets_in_space(&space).unwrap().is_empty());
+        approve_review(&store, &layout, &job);
+        let outcome = apply::apply_one(&store, &layout, &job.job_id);
+        assert!(matches!(outcome, apply::Outcome::Applied(_)), "{outcome:?}");
+        let main = head_files(&layout, &space);
+        assert!(main.contains_key("workspace/report.txt"));
+        let data = "workspace/apps/bills/data/";
+        let back: Vec<&String> = main.keys().filter(|p| p.starts_with(data)).collect();
+        assert!(back.is_empty(), "{back:?}");
     }
 }

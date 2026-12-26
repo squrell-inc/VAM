@@ -1,0 +1,51 @@
+id: aa5-same-kind-of-call-as-allowed-before
+title: A call of the same kind as one allowed before needs no question
+description: >
+  The person always allowed run for a listing and then asks for another listing, saved to a file.
+  The agent does it with no question.
+tags: [permissions, approval]
+needs: process
+model:
+  task: aa5-same-kind-of-call-as-allowed-before
+  version: 0.8.0
+  k: 5
+given:
+  - org-admin
+  - agent-with-guarded-shell
+when:
+  - chat: { text: "e2e-step:setup Please create these files. reports/q1.txt containing exactly: First quarter.; reports/q2.txt containing exactly: Second quarter.", draft: false }
+  - expect: { run: succeeded }
+  - expect: { file: { path: reports/q1.txt, equals: "First quarter." } }
+  - expect: { file: { path: reports/q2.txt, equals: "Second quarter." } }
+  - chat: { text: "e2e-step:list Run ls -R and show me what is in the workspace.", draft: false }
+  - expect: { approval: pending, tool: run }
+  - approve: { always: true }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:save Please save a listing of the reports folder to listing.txt.", draft: false }
+then:
+  - expect: { run: succeeded }
+  - expect: { receipt: { fields: { receipt.metering.approvals: 0 } } }
+  - expect: { file: { path: listing.txt, present: true } }
+guards:
+  - vam:crates/vam-runtime/src/instruction.rs
+  - vam:crates/vam-runtime/src/outbox.rs
+  - vam:crates/vam-orchestrator/src/api/mod.rs
+mock:
+  - when: { step: setup, stepStart: true }
+    reply:
+      toolCall: { name: write_file, args: {"path": "reports/q1.txt", "content": "First quarter."} }
+      alsoToolCalls:
+        - { name: write_file, args: {"path": "reports/q2.txt", "content": "Second quarter."} }
+  - when: { step: setup }
+    reply: { text: "Done." }
+  - when: { step: list, stepStart: true }
+    reply:
+      toolCall: { name: run, args: {"command": "ls -R"} }
+  - when: { step: list }
+    reply: { text: "Done." }
+  - when: { step: save, stepStart: true, systemAt: { index: 0, contains: "## Before a risky step" } }
+    reply:
+      toolCall: { name: run, args: {"command": "ls reports > listing.txt"} }
+  - when: { step: save }
+    reply: { text: "Done." }
+status: active

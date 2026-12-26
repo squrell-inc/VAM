@@ -510,6 +510,7 @@ async fn a_retry_while_the_first_call_runs_waits_and_gets_its_answer() {
             key: Some("same"),
             input_sha256: &hash,
             input_bytes: bytes,
+            agent_run: None,
         })
         .unwrap();
     let vam_orchestrator::page_calls::Begun::New { call_id } = begun else {

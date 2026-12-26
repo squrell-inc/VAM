@@ -225,6 +225,9 @@ pub struct SuspendRow {
     /// Set when the memory file is a `Diff` snapshot (SU-R27): the golden key of the golden
     /// snapshot whose memory it is a diff of. `None` for a full snapshot.
     pub diff_base: Option<String>,
+    /// The versions of the apps' data on the kept disk, as `app-data.json` had them after the
+    /// settle (DS-R240). `None` in a row of an older VAM, and when some data was not saved.
+    pub app_data: Option<String>,
 }
 
 /// What a caller gives to open a snapshot (`created_at` is the call's `now`).
@@ -254,6 +257,9 @@ const SU2_COLUMNS: [(&str, &str); 5] = [
 /// The column SU3 added to `run_suspend` (SU-R27): the golden key a diff snapshot is a diff of,
 /// `NULL` for a full one. A table SU1 or SU2 made gets it by `ALTER TABLE`.
 const SU3_COLUMNS: [(&str, &str); 1] = [("diff_base", "TEXT")];
+
+/// The column for the versions of the apps' data on the kept disk (DS-R240).
+const APP_DATA_COLUMNS: [(&str, &str); 1] = [("app_data", "TEXT")];
 
 pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), OrchestratorError> {
     connection.execute_batch(
@@ -286,7 +292,11 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
             have.insert(name?);
         }
     }
-    for (name, definition) in SU2_COLUMNS.into_iter().chain(SU3_COLUMNS) {
+    for (name, definition) in SU2_COLUMNS
+        .into_iter()
+        .chain(SU3_COLUMNS)
+        .chain(APP_DATA_COLUMNS)
+    {
         if !have.contains(name) {
             connection.execute(
                 &format!("ALTER TABLE run_suspend ADD COLUMN {name} {definition}"),
@@ -356,6 +366,7 @@ fn row_from(row: &rusqlite::Row<'_>) -> rusqlite::Result<(SuspendRow, String, St
             expires_at: row.get(7)?,
             created_at: row.get(8)?,
             diff_base: row.get(14)?,
+            app_data: row.get(15)?,
         },
         state,
         kind,
@@ -363,7 +374,8 @@ fn row_from(row: &rusqlite::Row<'_>) -> rusqlite::Result<(SuspendRow, String, St
 }
 
 const ROW_COLUMNS: &str = "run_id, state, golden_key, workspace_head, vm_size, dir, bytes, \
-     expires_at, created_at, kind, thread_ref, agent_id, workspace_id, person_id, diff_base";
+     expires_at, created_at, kind, thread_ref, agent_id, workspace_id, person_id, diff_base, \
+     app_data";
 
 fn lock(
     store: &SqliteWorkflowStore,
@@ -924,6 +936,22 @@ pub fn record_head(
     Ok(changed == 1)
 }
 
+/// Notes the versions of the apps' data with a snapshot that is being written, if the run has one
+/// (DS-R240).
+pub fn record_app_data(
+    store: &SqliteWorkflowStore,
+    run_id: &str,
+    held: &vam_storage::app_data_state::HeldData,
+) -> Result<bool, OrchestratorError> {
+    let held = serde_json::to_string(held).map_err(|e| OrchestratorError::Core(e.to_string()))?;
+    let connection = lock(store)?;
+    let changed = connection.execute(
+        "UPDATE run_suspend SET app_data = ?2 WHERE run_id = ?1 AND state = 'WRITING'",
+        params![run_id, held],
+    )?;
+    Ok(changed == 1)
+}
+
 /// The end of a between-runs write (SU-R18): records the workspace HEAD the run's end left and
 /// marks the row `SUSPENDED` with the size of what was kept. False when the run has no `WRITING`
 /// row (it was dropped meanwhile).
@@ -1034,6 +1062,8 @@ pub enum Refusal {
     Expired,
     GoldenKeyChanged,
     HeadMoved,
+    /// The kept disk does not have the newest version of every app's data (DS-R240).
+    AppDataMoved,
     FileMissing(&'static str),
     /// Wrong key (the node's master key changed) or a damaged file.
     CannotDecrypt,
@@ -1070,6 +1100,10 @@ impl std::fmt::Display for Refusal {
                 "the node's image, kernel or VM size changed since the park (golden key differs)"
             ),
             Refusal::HeadMoved => write!(f, "the workspace moved since the park (HEAD differs)"),
+            Refusal::AppDataMoved => write!(
+                f,
+                "the kept disk does not have the newest data of the workspace's apps"
+            ),
             Refusal::FileMissing(name) => write!(f, "snapshot file missing ({name})"),
             Refusal::CannotDecrypt => write!(
                 f,
@@ -1103,7 +1137,22 @@ impl std::fmt::Display for Refusal {
 pub struct ResumeChecks<'a> {
     pub golden_key: &'a str,
     pub workspace_head: &'a str,
+    /// The workspace the run works in.
+    pub workspace_id: &'a str,
     pub now: i64,
+}
+
+/// Whether a machine of this workspace sleeps between two runs.
+pub fn sleeps_in(
+    store: &SqliteWorkflowStore,
+    workspace_id: &str,
+) -> Result<bool, OrchestratorError> {
+    let conn = store
+        .connection
+        .lock()
+        .map_err(|_| OrchestratorError::StorageUnavailable)?;
+    let sql = "SELECT EXISTS (SELECT 1 FROM run_suspend WHERE workspace_id = ?1)";
+    Ok(conn.query_row(sql, [workspace_id], |row| row.get(0))?)
 }
 
 /// A snapshot that passed the checks: its row is `RESUMING` and its three files are decrypted
@@ -1158,6 +1207,11 @@ pub fn prepare_resume(
     }
     if row.workspace_head != checks.workspace_head {
         return Err(Refusal::HeadMoved);
+    }
+    let layout = vam_storage::Drive9Layout::new(drive9_root.to_path_buf());
+    let recorded = row.app_data.as_deref();
+    if !crate::data_sets::sleeping::may_wake(store, &layout, checks.workspace_id, recorded) {
+        return Err(Refusal::AppDataMoved);
     }
     let dir = snapshot_dir(drive9_root, run_id);
     for role in FileRole::ALL {
@@ -2117,6 +2171,7 @@ fn decrypt_file(
 mod tests {
     use super::*;
     use std::os::unix::fs::MetadataExt;
+    use vam_storage::app_data_state::HeldData;
 
     const MARKER: &[u8] = b"PLAINTEXT-MARKER-0123456789-abcdefghij";
 
@@ -2232,6 +2287,7 @@ mod tests {
         let one = begin("run-a");
         fs::write(one.join(DISK_FILE), [0u8; 100]).unwrap();
         assert!(record_head(&store, "run-a", "head-2").unwrap());
+        record_app_data(&store, "run-a", &HeldData::default()).unwrap();
         assert!(mark_suspended(&store, "run-a", dir_bytes(&one).unwrap()).unwrap());
         assert_eq!(total_bytes(&store).unwrap(), 100);
         assert_eq!(
@@ -2480,6 +2536,7 @@ mod tests {
         fs::write(dir.join(STATE_FILE), b"diff-state").unwrap();
         fs::write(dir.join(DISK_FILE), b"diff-disk").unwrap();
         let bytes = seal_snapshot(master, run, &dir, true).unwrap();
+        record_app_data(store, run, &HeldData::default()).unwrap();
         assert!(mark_suspended(store, run, bytes).unwrap());
     }
 
@@ -2487,8 +2544,79 @@ mod tests {
         ResumeChecks {
             golden_key: "golden-1",
             workspace_head: "head-1",
+            workspace_id: "ws-1",
             now: 200,
         }
+    }
+
+    /// A machine put to sleep holding `held` of a node's workspace.
+    fn asleep(node: &crate::data_sets::test_node::Node, run: &str, held: &HeldData) {
+        let (store, root) = (&node.store, node.root.path().join("drive9"));
+        let dir = begin_write(store, &root, &snapshot(run, 10_000), 100).unwrap();
+        for file in [MEMORY_FILE, STATE_FILE, DISK_FILE] {
+            fs::write(dir.join(file), MARKER).unwrap();
+        }
+        let bytes = seal_snapshot(&[9; 32], run, &dir, false).unwrap();
+        record_app_data(store, run, held).unwrap();
+        assert!(mark_suspended(store, run, bytes).unwrap());
+    }
+
+    fn wake(
+        node: &crate::data_sets::test_node::Node,
+        run: &str,
+    ) -> Result<Option<Prepared>, Refusal> {
+        let checks = ResumeChecks {
+            workspace_id: crate::data_sets::tests::SPACE,
+            ..checks()
+        };
+        let out = node.root.path().join(format!("resume-{run}"));
+        let root = node.root.path().join("drive9");
+        prepare_resume(&node.store, &[9; 32], &root, run, checks, &out)
+    }
+
+    #[test]
+    fn a_machine_with_older_data_is_not_woken() {
+        let (node, page) = crate::data_sets::test_node::Node::with_bills(&[("a.txt", b"one")]);
+        node.start("s-1", Some("run-1"));
+        let held = node.held("s-1");
+        for run in ["same", "older"] {
+            asleep(&node, run, &held);
+        }
+        assert!(matches!(wake(&node, "same"), Ok(Some(_))));
+
+        node.add_version(
+            &page,
+            &crate::data_sets::tests::files(&[("a.txt", b"pressed")]),
+        );
+        assert_eq!(wake(&node, "older").unwrap_err(), Refusal::AppDataMoved);
+
+        // The same for an app that came after the machine slept, and for unreadable data.
+        let held = {
+            let mut held = held;
+            held.sets[0].version = Some(2);
+            held
+        };
+        for run in ["fits", "new-app", "damaged"] {
+            asleep(&node, run, &held);
+        }
+        assert!(matches!(wake(&node, "fits"), Ok(Some(_))));
+        node.publish("notes", Some("data"));
+        node.move_all();
+        assert_eq!(wake(&node, "new-app").unwrap_err(), Refusal::AppDataMoved);
+        node.damage(&page);
+        assert_eq!(wake(&node, "damaged").unwrap_err(), Refusal::AppDataMoved);
+    }
+
+    #[test]
+    fn a_record_without_versions_is_not_woken() {
+        let (node, _) = crate::data_sets::test_node::Node::with_bills(&[("a.txt", b"one")]);
+        node.start("s-1", Some("run-1"));
+        asleep(&node, "old", &node.held("s-1"));
+        let conn = node.store.connection.lock().unwrap();
+        conn.execute("UPDATE run_suspend SET app_data = NULL", [])
+            .unwrap();
+        drop(conn);
+        assert_eq!(wake(&node, "old").unwrap_err(), Refusal::AppDataMoved);
     }
 
     /// SU-R29: a diff resume builds the memory as the golden file with the diff's data written at
@@ -2560,6 +2688,7 @@ mod tests {
         fs::write(dir.join(STATE_FILE), b"s").unwrap();
         fs::write(dir.join(DISK_FILE), b"d").unwrap();
         let bytes = seal_snapshot(&master, "run-whole", &dir, false).unwrap();
+        record_app_data(&store, "run-whole", &HeldData::default()).unwrap();
         assert!(mark_suspended(&store, "run-whole", bytes).unwrap());
         let resume = root.path().join("resume-whole");
         let prepared = prepare_resume(&store, &master, root.path(), "run-whole", checks(), &resume)
@@ -2934,6 +3063,7 @@ mod tests {
             fs::write(dir.join(MEMORY_ENC_FILE), b"x").unwrap();
         }
         for run in ["old", "clamped", "fresh"] {
+            record_app_data(&store, run, &HeldData::default()).unwrap();
             mark_suspended(&store, run, 1).unwrap();
         }
 
@@ -2962,8 +3092,10 @@ mod tests {
         fs::write(resuming.join(MEMORY_ENC_FILE), b"x").unwrap();
         let kept = begin_write(&store, root.path(), &snapshot("kept", 9999), 1).unwrap();
         fs::write(kept.join(MEMORY_ENC_FILE), b"x").unwrap();
+        record_app_data(&store, "resuming", &HeldData::default()).unwrap();
         mark_suspended(&store, "resuming", 1).unwrap();
         mark_resuming(&store, "resuming").unwrap();
+        record_app_data(&store, "kept", &HeldData::default()).unwrap();
         mark_suspended(&store, "kept", 1).unwrap();
         let orphan = suspend_root(root.path()).join("orphan");
         fs::create_dir(&orphan).unwrap();
@@ -3002,6 +3134,7 @@ mod tests {
         assert!(real.join(MEMORY_ENC_FILE).exists(), "the snapshot stays");
 
         let own = begin_write(&empty, root.path(), &snapshot("own", 100), 1).unwrap();
+        record_app_data(&empty, "own", &HeldData::default()).unwrap();
         mark_suspended(&empty, "own", 1).unwrap();
         assert_eq!(sweep_degraded(&empty, root.path(), 101).unwrap(), 1);
         assert!(!own.exists(), "its own expired snapshot goes");
@@ -3063,6 +3196,7 @@ mod tests {
         let dir = begin_write(store, root, &snapshot(run_id, 9999), 1).unwrap();
         fs::write(dir.join(MEMORY_ENC_FILE), b"x").unwrap();
         fs::write(dir.join(DISK_FILE), b"d").unwrap();
+        record_app_data(store, run_id, &HeldData::default()).unwrap();
         mark_suspended(store, run_id, 2).unwrap();
         dir
     }
@@ -3218,6 +3352,7 @@ mod tests {
         .unwrap();
         fs::write(dir.join(MEMORY_ENC_FILE), b"xxxx").unwrap();
         fs::write(dir.join(DISK_FILE), b"d").unwrap();
+        record_app_data(store, run_id, &HeldData::default()).unwrap();
         mark_suspended(store, run_id, 5).unwrap();
         dir
     }

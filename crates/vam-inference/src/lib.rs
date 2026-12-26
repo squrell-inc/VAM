@@ -8,6 +8,7 @@ pub mod image_check;
 pub mod mock_script;
 pub mod provider;
 pub mod spend_limit;
+pub mod voice;
 pub mod wire;
 
 pub use broker::{

@@ -355,6 +355,7 @@ async fn run_on_new_session(
 
     // 3. What the guest starts from.
     let mut inputs = super::stored_resume_inputs(&store, run_id);
+    crate::question_skips::add_resume_input(&store, run_id, &mut inputs);
     let mut task_prompt = prompt.clone();
     let mut dangling = false;
     let mut rounds_before = 0usize;
@@ -393,7 +394,8 @@ async fn run_on_new_session(
             let (spec_json, _, agent_urn) = store
                 .get_run_spec_context(run_id)
                 .unwrap_or((None, None, None));
-            match super::prepare_thread_context(
+            let mut holder = Some(std::mem::take(&mut inputs));
+            let started = super::prepare_thread_context(
                 &materialized,
                 workspace_id,
                 &thread_ref,
@@ -402,22 +404,26 @@ async fn run_on_new_session(
                 "",
                 spec_json.as_deref().unwrap_or("{}"),
                 &prompt,
-            ) {
-                Ok(start) => {
-                    let mut holder = Some(std::mem::take(&mut inputs));
-                    task_prompt = super::apply_thread_start(
-                        &store,
-                        &layout,
-                        run_id,
-                        session_id,
-                        &prompt,
-                        start,
-                        &mut holder,
-                    );
+            )
+            .and_then(|start| {
+                super::apply_thread_start(
+                    &store,
+                    &layout,
+                    run_id,
+                    session_id,
+                    &prompt,
+                    start,
+                    &mut holder,
+                )
+            });
+            match started {
+                Ok(started) => {
+                    task_prompt = started;
                     inputs = holder.unwrap_or_default();
                 }
                 Err(e) => {
-                    end_new_session_failed(
+                    let result = super::report_thread_load_failure(&store, run_id, &e);
+                    end_new_session_with(
                         state,
                         run_id,
                         session_id,
@@ -425,8 +431,7 @@ async fn run_on_new_session(
                         &thread_ref,
                         &prompt,
                         &model,
-                        crate::resume::REASON_RESUME_UNAVAILABLE,
-                        &format!("the thread could not be prepared: {e}"),
+                        &result,
                     )
                     .await;
                     return;
@@ -532,10 +537,35 @@ async fn end_new_session_failed(
     reason: &str,
     message: &str,
 ) {
-    let store = &state.store;
     let result = serde_json::json!({ "error": message, "reason": reason }).to_string();
+    end_new_session_with(
+        state,
+        run_id,
+        session_id,
+        workspace_id,
+        thread_ref,
+        prompt,
+        model,
+        &result,
+    )
+    .await;
+}
+
+/// [`end_new_session_failed`] with the whole stored result.
+#[allow(clippy::too_many_arguments)]
+async fn end_new_session_with(
+    state: &AppState,
+    run_id: &str,
+    session_id: &str,
+    workspace_id: &str,
+    thread_ref: &str,
+    prompt: &str,
+    model: &str,
+    result: &str,
+) {
+    let store = &state.store;
     let _ = store.end_resume_claimed(run_id);
-    if let Err(e) = store.complete_run_with_result(run_id, "FAILED", &result) {
+    if let Err(e) = store.complete_run_with_result(run_id, "FAILED", result) {
         tracing::error!(run_id, "resumed run not completed: {e}");
     }
     let _ = store.release_run_reservation(run_id);
@@ -557,4 +587,127 @@ async fn end_new_session_failed(
         },
     )
     .await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::manager::ManagerCommand;
+    use std::sync::atomic::AtomicBool;
+    use vam_storage::thread_log::{
+        kind, message_body, LogMessage, NewRecord, ThreadStore, TreeThreadStore, WireMessage,
+    };
+
+    const RUN: &str = "urn:vam:run:local.vam.dev/acme/run-restart";
+
+    fn app(store: Arc<SqliteWorkflowStore>) -> AppState {
+        let (manager, mut rx) = SessionManager::new(
+            store.clone(),
+            Arc::new(vam_core::CidAllocator::default()),
+            Arc::new(|_, _| Box::new(vam_core::MockVmm::new())),
+        );
+        tokio::spawn(async move {
+            while let Some(command) = rx.recv().await {
+                if let ManagerCommand::TerminateSession { reply, .. } = command {
+                    let _ = reply.send(Ok(()));
+                }
+            }
+        });
+        AppState {
+            store: store.clone(),
+            vault: crate::secrets::SecretsVault::for_tests(store),
+            manager,
+            pdp: Arc::new(crate::api::ControlPlanePdp::new().expect("pdp")),
+            listen_addr: "127.0.0.1:0".to_string(),
+            draining: Arc::new(AtomicBool::new(false)),
+            ready: Arc::new(AtomicBool::new(true)),
+            e2e_mock_scripts: false,
+        }
+    }
+
+    /// A run whose log holds its request and nothing the model decided.
+    fn restart(session: &str) -> (AppState, ResumeRow) {
+        let store = Arc::new(SqliteWorkflowStore::in_memory().unwrap());
+        store.initialize_catalog_schema().unwrap();
+        store
+            .persist_run_spec(
+                RUN,
+                r#"{"inputs":{"prompt":"go"}}"#,
+                Some(session),
+                "urn:vam:agent:t",
+                None,
+                "User::\"t\"",
+            )
+            .unwrap();
+        let tree = super::super::materialized_dir_for_session(session);
+        std::fs::create_dir_all(&tree).unwrap();
+        let message = LogMessage::from_wire(&WireMessage {
+            role: "user".into(),
+            content: "go".into(),
+            tool_calls: vec![],
+            tool_call_id: String::new(),
+            images: Vec::new(),
+            tool_references: Vec::new(),
+        });
+        let mut record = NewRecord::new(kind::MESSAGE, "broker", message_body(&message, None));
+        record.run = RUN.into();
+        TreeThreadStore::new(&tree)
+            .append("main", vec![record])
+            .unwrap();
+        let claimed = ResumeRow {
+            run_id: RUN.to_string(),
+            state: crate::resume_store::ResumeState::Pending,
+            reason: crate::resume_store::REASON_GUEST_CRASHED.to_string(),
+            crashes: 1,
+            restarts: 0,
+            workspace_id: "ws-restart".to_string(),
+            prior_session_id: "sess-prior".to_string(),
+        };
+        (app(store), claimed)
+    }
+
+    async fn assert_stops(state: &AppState, claimed: &ResumeRow, session: &str) {
+        run_on_new_session(state, claimed, "ws-restart", session, 2).await;
+        assert_eq!(state.store.get_run_state(RUN).unwrap(), "FAILED");
+        let result = state.store.get_run_result_json(RUN).unwrap().unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&result).unwrap(),
+            serde_json::json!({
+                "error": "Could not load this conversation. Nothing was lost, please try again.",
+                "reason": "thread_context_unavailable",
+            })
+        );
+        let types: Vec<String> = state
+            .store
+            .read_outbox_for_run(RUN, 0)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.event_type)
+            .collect();
+        let count = |t: &str| types.iter().filter(|x| *x == t).count();
+        assert_eq!(count("vam.v1.thread.context_unavailable"), 1, "{types:?}");
+        assert_eq!(count(crate::events::TYPE_RUN_RESUMED), 0, "{types:?}");
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)] // one test at a time may point drive9 elsewhere
+    async fn a_restart_from_the_beginning_stops_when_the_past_cannot_load() {
+        let root = tempfile::tempdir().unwrap();
+        let _env = crate::skill_packages::DRIVE9_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        std::env::set_var("VAM_DRIVE9_ROOT", root.path());
+        let layout = vam_storage::Drive9Layout::new(root.path());
+
+        // The thread cannot be prepared.
+        let (state, claimed) = restart("sess-prepare");
+        let tree = super::super::materialized_dir_for_session("sess-prepare");
+        std::fs::write(tree.join(".vam/workspace.json"), "not json").unwrap();
+        assert_stops(&state, &claimed, "sess-prepare").await;
+
+        // The context cannot be staged.
+        let (state, claimed) = restart("sess-stage");
+        std::fs::write(layout.session_dir("sess-stage").join("thread-context"), b"").unwrap();
+        assert_stops(&state, &claimed, "sess-stage").await;
+    }
 }

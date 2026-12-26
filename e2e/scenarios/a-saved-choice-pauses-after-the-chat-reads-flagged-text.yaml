@@ -1,0 +1,61 @@
+id: a-saved-choice-pauses-after-the-chat-reads-flagged-text
+title: After a chat reads flagged text a saved allow no longer counts there, and a new chat starts clean
+description: >
+  With a saved allow, a run writes with no card, then reads text the scan flags, and its next call asks once only. Always allow is refused and the card stays open. The next message in that chat asks too; a new chat does not.
+tags: [permissions, approval]
+needs: process
+given:
+  - org-admin
+  - flagging-test-broker
+  - agent-that-reads-a-page-and-asks-before-writing
+when:
+  - chat: { text: "e2e-step:fl1 Write one", draft: false }
+  - expect: { approval: pending, tool: write_file, fields: { alwaysOffered: true, lockedReason: { absent: true }, target: "builtin:write_file" } }
+  - approve: { always: true }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:fl2 Write two, read the page and write again", draft: false }
+  - expect: { event: host_tool.completed, tool: echo_read_page }
+  - expect: { approval: pending, tool: write_file, fields: { alwaysOffered: false, lockedReason: "suspicious text in this chat: asks every time, a new chat starts clean" } }
+  - approve: { always: true, refused: true }
+  - expect: { approval: pending, tool: write_file, fields: { alwaysOffered: false, lockedReason: "suspicious text in this chat: asks every time, a new chat starts clean" } }
+  - approve: latest
+  - expect: { run: succeeded }
+  - expect: { file: { path: two.txt, present: true } }
+  - chat: { text: "e2e-step:fl3 Write three", draft: false, thread: continue }
+  - expect: { approval: pending, tool: write_file, fields: { alwaysOffered: false, lockedReason: "suspicious text in this chat: asks every time, a new chat starts clean" } }
+  - deny: latest
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:fl4 Write four", draft: false }
+then:
+  - expect: { run: succeeded }
+  - expect: { file: { path: four.txt, present: true } }
+  - expect: { file: { path: three.txt, absent: true } }
+guards:
+  - vam:crates/vam-orchestrator/src/session_targets.rs
+  - vam:crates/vam-orchestrator/src/security.rs
+  - vam:crates/vam-orchestrator/src/workflow.rs
+  - vam:crates/vam-orchestrator/src/api/decide.rs
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+mock:
+  - when: { step: fl1, stepStart: true }
+    reply: { toolCall: { name: write_file, args: { path: one.txt, content: e2e } } }
+  - when: { step: fl1 }
+    reply: { text: done }
+  - when: { step: fl2, stepStart: true }
+    reply: { toolCall: { name: write_file, args: { path: two.txt, content: e2e } } }
+  - when: { step: fl2, notAfterTool: echo_read_page, toolName: write_file }
+    reply: { toolCall: { name: echo_read_page, args: {} } }
+  - when: { step: fl2, toolName: echo_read_page }
+    reply: { toolCall: { name: write_file, args: { path: again.txt, content: e2e } } }
+  - when: { step: fl2 }
+    reply: { text: done }
+  - when: { step: fl3, stepStart: true }
+    reply: { toolCall: { name: write_file, args: { path: three.txt, content: e2e } } }
+  - when: { step: fl3 }
+    reply: { text: done }
+  - when: { step: fl4, stepStart: true }
+    reply: { toolCall: { name: write_file, args: { path: four.txt, content: e2e } } }
+  - when: { step: fl4 }
+    reply: { text: done }
+# when.6 cannot pass as written: the run waits on its next card, so two.txt is not committed yet.
+status: active

@@ -1,0 +1,20 @@
+piece: agent-that-tests-apps-but-may-not-run-commands
+kind: agent
+release: true
+body:
+  spec:
+    resourceId: { urn: "urn:vam:agent:local.vam.dev/e2e/{{name}}" }
+    displayName: Agent with a rule for the app test that may not run commands
+    description: Agent with read_file, write_file, page_publish and try_app allowed and run denied; default deny
+    role: Tester
+    systemInstructions: Use the tools when asked. Finish with task_complete.
+    allowAnyPlaybook: true
+    permissions:
+      tools:
+        default: deny
+        rules:
+          - { target: "builtin:read_file", decision: allow }
+          - { target: "builtin:write_file", decision: allow }
+          - { target: "builtin:page_publish", decision: allow }
+          - { target: "builtin:try_app", decision: allow }
+          - { target: "builtin:run", decision: deny }

@@ -4,7 +4,7 @@
 //! This module is a child of `engine`, so it reads the engine's private state; the shared
 //! runner files only register the three steps.
 
-use super::{conn, decide_body, is_terminal, Engine, Fail, Probe, RunRec};
+use super::{approval_kinds, conn, decide_body, is_terminal, Engine, Fail, Probe, RunRec};
 use crate::api::seg;
 use crate::scenario::Class;
 use serde::Deserialize;
@@ -76,6 +76,9 @@ pub struct DecideTogether {
     #[serde(rename = "as")]
     pub as_: Option<String>,
 }
+
+/// How often a parked run's approvals are read, 250 ms apart, before giving up.
+const PARKED_READS: u32 = 20;
 
 fn refusal(r: &crate::api::Reply, what: &str) -> Result<(), Fail> {
     if (400..500).contains(&r.status) {
@@ -240,6 +243,75 @@ impl Engine {
             })
         })
         .map_err(|e| self.wait_fail(e, "the run ends after the stop", Some(i)))
+    }
+
+    /// The kinds of the approvals the latest run is parked on; empty when it is not parked. An
+    /// error when a parked run lists none: what it waits on is then unknown, not "nothing".
+    pub fn last_run_parked_on(&mut self) -> Result<Vec<String>, Fail> {
+        let Ok(i) = self.last_run() else {
+            return Ok(Vec::new());
+        };
+        if self.ctx.runs[i].state != "RUN_STATE_PAUSED" {
+            return Ok(Vec::new());
+        }
+        let run_id = self.ctx.runs[i].run_id.clone();
+        let key = self.run_key(i);
+        for _ in 0..PARKED_READS {
+            let kinds = approval_kinds(&self.listed_approvals(&run_id, key.as_deref())?);
+            if !kinds.is_empty() {
+                return Ok(kinds);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+        Err(Fail::new(
+            Class::Harness,
+            "the parked run lists its approval",
+            "the run is parked, but no approval is listed for it",
+        ))
+    }
+
+    /// Stops the latest run through its stop route and waits for its end.
+    pub fn stop_last_run(&mut self) -> Result<(), Fail> {
+        self.stop(&Stop::default())
+    }
+
+    /// Watches the latest run until it ends or parks (`false`), or until `done(its thread's
+    /// messages, its events)` says so while it is still going (`true`). A thread that can't be
+    /// read yet is asked for again.
+    pub fn watch_last_run(
+        &mut self,
+        budget: std::time::Duration,
+        mut done: impl FnMut(&Value, &[Value]) -> bool,
+    ) -> Result<bool, Fail> {
+        let i = self.last_run()?;
+        let mut hit = false;
+        self.wait_for(budget, Some(i), |e| {
+            let r = &e.ctx.runs[i];
+            if is_terminal(&r.state) || r.state == "RUN_STATE_PAUSED" {
+                return Ok(Probe::Met);
+            }
+            if r.workspace_id.is_empty() || r.thread_id.is_empty() {
+                return Ok(Probe::Pending);
+            }
+            let path = format!(
+                "/v1/workspaces/{}/threads/{}/messages?view=all&limit=500",
+                seg(&r.workspace_id),
+                seg(&r.thread_id)
+            );
+            let key = e.run_key(i);
+            let read = e.api.get_as(key.as_deref(), &path).map_err(conn)?;
+            hit = read.ok() && done(&read.json(), &e.ctx.runs[i].events);
+            Ok(if hit { Probe::Met } else { Probe::Pending })
+        })
+        .map_err(|e| self.wait_fail(e, "the run is terminal or parked", Some(i)))?;
+        Ok(hit)
+    }
+
+    /// Whether the latest run has ended, read now.
+    pub fn last_run_ended(&mut self) -> Result<bool, Fail> {
+        let i = self.last_run()?;
+        self.refresh(i)?;
+        Ok(is_terminal(&self.ctx.runs[i].state))
     }
 
     pub(super) fn answer(&mut self, a: &Answer) -> Result<(), Fail> {

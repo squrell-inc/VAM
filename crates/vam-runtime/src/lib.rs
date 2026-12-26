@@ -12,7 +12,9 @@ compile_error!(
 );
 
 pub mod agent;
+pub mod app_ask;
 pub mod app_handler;
+mod call_failure;
 pub mod compaction;
 pub mod context_window;
 pub mod denial_line;
@@ -32,6 +34,7 @@ pub mod memory;
 pub mod outbox;
 pub mod pep;
 pub mod primitives;
+pub mod read_threads;
 pub mod resample;
 pub mod review;
 pub mod seccomp;
@@ -40,7 +43,9 @@ pub mod skills;
 pub mod telemetry;
 pub mod tool_examples;
 pub mod tool_search;
+pub mod tool_words;
 pub mod triage;
+pub mod try_app;
 pub mod view_page;
 
 pub use agent::{run_react_agent_loop, run_react_agent_loop_with_trace};
@@ -94,6 +99,8 @@ pub enum RuntimeError {
     Serialization(String),
     #[error("task handler failed: {0}")]
     Handler(String),
+    #[error("task handler failed: arguments digest: {0}")]
+    InvalidArguments(String),
 }
 
 /// A local task implementation. Implementations must run subprocesses

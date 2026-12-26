@@ -1,0 +1,62 @@
+# Proves: ET-R8, ET-R10, ET-R12
+id: a-scheduled-run-cannot-read-other-threads-but-its-thread-can-be-read
+title: A scheduled run cannot read other threads, but the person can read its thread
+description: >
+  A schedule fires in a new thread. That run is not offered read_threads and is told it cannot read
+  other threads. The person then starts a new thread, names the scheduled thread and the agent opens
+  it.
+tags: [chat, schedule, permissions]
+needs: process
+given:
+  - org-admin
+  - agent-with-schedule-tools
+  - schedule-broker
+when:
+  - chat: "e2e-step:create Check the tally in ten seconds"
+  - expect: { approval: pending, tool: schedule_create }
+  - approve: latest
+  - expect: { run: succeeded }
+  - wait-scheduled-run: { within: 30s, label: fired }
+  - expect: { run: succeeded }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/runs?pageSize=1", status: 200, remember: { field: statuses.0.threadId, as: ths } }
+  - chat: { text: "e2e-step:open Open thread {{ths}}", thread: new }
+  - expect: { run: succeeded }
+then:
+  - expect: { of: 1, thread: { role: assistant, contains: "Not offered on a schedule." } }
+  - expect: { of: 2, thread-records: { kind: message, role: tool, contains: "The marigold tally is 317.", and: "source=vam:threads", fields: { kind: message } } }
+  - expect: { of: 2, thread: { role: assistant, contains: "Read the scheduled thread." } }
+guards:
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+  - vam:crates/vam-orchestrator/src/session_targets.rs
+  - vam:crates/vam-runtime/src/instruction.rs
+  - vam:crates/vam-runtime/src/skills.rs
+  - vam:crates/vam-runtime/src/agent.rs
+  - vam:crates/vam-orchestrator/src/grants.rs
+mock:
+  - when: { step: create, stepStart: true }
+    reply:
+      toolCall:
+        name: schedule_create
+        args:
+          title: Tally check
+          when: { once: { in: PT10S } }
+          run:
+            message: "e2e-step:fired Check the tally mock-script:a-scheduled-run-cannot-read-other-threads-but-its-thread-can-be-read"
+            workspace: { mode: SAME }
+            thread: { mode: NEW, name: tally-check }
+            onBusy: QUEUE
+  - when: { step: create }
+    reply: { text: Scheduled. }
+  - when: { step: fired, offersTool: read_threads }
+    reply: { text: "Offered on a schedule." }
+  - when: { step: fired, systemAt: { index: 0, contains: "You can't read other threads. Say so at once and ask for a short recap. Don't search the disk for them. What you saved in files or memory is still yours to use.", lacks: "Earlier threads in this Space" } }
+    reply: { text: "Not offered on a schedule. The marigold tally is 317." }
+  - when: { step: fired }
+    reply: { text: "Not offered, but told the wrong thing." }
+  - when: { step: open, toolName: read_threads }
+    reply: { text: "Read the scheduled thread." }
+  - when: { step: open, offersTool: read_threads, systemAt: { index: 0, contains: "## Other threads\n\nEarlier threads in this Space: use read_threads. If more than one fits, ask which. Say which thread you used.", lacks: "You can't read other threads." } }
+    reply: { toolCall: { name: read_threads, args: { open: "{{last:th_}}" } } }
+  - when: { step: open }
+    reply: { text: "No tool to read threads." }
+status: active

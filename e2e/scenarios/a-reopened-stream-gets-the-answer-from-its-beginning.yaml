@@ -1,0 +1,28 @@
+id: a-reopened-stream-gets-the-answer-from-its-beginning
+title: A stream reopened during an answer gets that answer from its beginning
+tags: [chat]
+needs: process
+status: active
+description: >
+  The member's stream drops after the first words of a slow answer. The stream they open next sends
+  the same reply from offset 0, and it goes on to the end before the run ends.
+given:
+  - { piece: org-member, as: member }
+  - agent-plain
+when:
+  - stream-open: { name: first, as: member }
+  - chat: { text: "e2e-step:say Count the herons", as: member, wait: false }
+then:
+  - stream-text: { name: first, run: "{{run:0}}", reply: 0, startsWith: "One heron stands, " }
+  - stream-expect: { name: first, event: reply.delta, fields: { data.runId: "{{run:0}}" }, remember: { field: data.payload.reply, as: answer } }
+  - stream-close: { name: first }
+  - stream-open: { name: again, as: member }
+  - stream-text: { name: again, run: "{{run:0}}", reply: "{{answer}}", equals: "One heron stands, two herons wade, three herons fish, four herons fly.", minPieces: 2, spread: 2s, before: { event: run.completed, fields: { data.runId: "{{run:0}}" } } }
+  - stream-close: { name: again }
+guards:
+  - vam:crates/vam-orchestrator/src/stream.rs
+  - vam:crates/vam-orchestrator/src/thread_recorder.rs
+  - vam:crates/vam-inference/src/broker.rs
+mock:
+  - when: { step: say }
+    reply: { pieces: ["One heron stands, ", "two herons wade, ", "three herons fish, ", "four herons fly."], delayMs: 12000 }

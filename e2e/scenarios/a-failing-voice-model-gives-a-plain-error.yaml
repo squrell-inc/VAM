@@ -1,0 +1,20 @@
+# Proves: VI-R14
+id: a-failing-voice-model-gives-a-plain-error
+title: A failing voice model gives a plain error
+description: >
+  When the provider answers with a server error, the member gets a 502 with VAM's own sentence, never the provider's text.
+tags: [permissions]
+needs: process
+given:
+  - { piece: org-admin, as: operator }
+  - { piece: org-administrator, as: admin }
+  - { piece: org-member, as: member }
+when:
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/models/mock-voice-down, status: 200, body: { provider: mock, modelName: mock-voice-down, inputModalities: [audio], outputModalities: [text], unitPrices: [{ unit: audio_minute, micro: 6402 }], enabled: true } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/voice, status: 200, body: { enabled: true, hearModel: mock-voice-down, hearAs: recording } }
+then:
+  - identity-request: { as: member, credential: key, method: post, path: /v1/voice/transcribe, status: 502, bodyFile: voice/one-second.wav, contentType: audio/wav, lacks: MARKER-FROM-THE-PROVIDER, fields: { code: Unavailable, errorCode: voice_provider_failed, retryable: false, message: mock could not turn the recording into text. } }
+guards:
+  - vam:crates/vam-orchestrator/src/api/voice.rs
+  - vam:crates/vam-inference/src/voice.rs
+status: active

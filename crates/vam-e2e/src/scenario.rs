@@ -205,6 +205,10 @@ pub enum Step {
     RestartVamd(Reserved),
     /// `sleep: { secs }`: waits that long (1 to 60), for a timer on the node (an idle sweep).
     Sleep(Sleep),
+    /// `thread-context: { fail }`: while `true`, the node cannot stage a thread's past for a run
+    /// (a marker file in its state dir, read only by a `process-guest` build). The runner removes
+    /// it when the scenario ends.
+    ThreadContext(ThreadContext),
     /// `verify-receipt: { tamper, pack, file, trustedKeys }`: runs the built `vam` (`VAM_E2E_CLI`) offline over the
     /// latest run's receipt, or over its evidence pack with `pack: true`.
     VerifyReceipt(VerifyReceipt),
@@ -222,6 +226,34 @@ pub enum Step {
     /// `remove-snapshot: {}`: removes the parked run's snapshot folder under the node's drive9
     /// `suspend/` (fails as `product` when the run left none).
     RemoveSnapshot(crate::engine::effects::RemoveSnapshot),
+    /// `damage-app-data: {}`: flips the first 4 KiB of the history file of the app pressed last
+    /// (fails as `product` when the node has none).
+    DamageAppData(crate::engine::effects::DamageAppData),
+    /// `clean-up-after: { days: N }`: stops vamd, adds N days to the time it counted, starts it
+    /// and waits (up to 90 s) for a finished pass of the app data clean-up.
+    CleanUpAfter(crate::engine::cleanup::CleanUpAfter),
+    /// `node-files-lack: { text }`: no file of the node holds the text: not its database, and
+    /// none below its drive9 and snapshot folders. With `present: true` one must.
+    NodeFilesLack(crate::engine::cleanup::NodeFilesLack),
+    /// `space-of-app: { space, app, ref }`: stops vamd, makes a personal Space the shared App's
+    /// Space of that ref, starts vamd.
+    SpaceOfApp(crate::engine::cleanup::SpaceOfApp),
+    /// `copies-key: { as }`: the runner makes a recovery key for copies of app data and stores its
+    /// check code; `{{<as>}}` is the public half.
+    CopiesKey(crate::engine::copies::CopiesKey),
+    /// `copies-settings: { key, off, startOver, storage, status, fields }`: `PUT /v1/node/copies` as
+    /// the operator, with the runner's pretend storage.
+    CopiesSettings(crate::engine::copies::CopiesSettings),
+    /// `copies-storage: { answers | another-machine | taken-over }`: what the pretend storage does,
+    /// or what another machine writes there.
+    CopiesStorage(crate::engine::copies::CopiesStorage),
+    /// `empty-machine: { admin }`: an empty data folder beside the node's own, for a `restore`.
+    EmptyMachine(crate::engine::restoring::EmptyMachine),
+    /// `restore: { key, on, check, answers, exit, contains, absent }`: `vamd --restore`, typed into a
+    /// terminal.
+    Restore(crate::engine::restoring::Restore),
+    /// `use-machine: { which }`: later steps talk to the restored machine, or to the first again.
+    UseMachine(crate::engine::restoring::UseMachine),
     /// `suspend-dir-empty: {}`: the node's drive9 `suspend/` holds no folder (waits up to 20 s).
     SuspendDirEmpty(crate::engine::effects::SuspendDirEmpty),
     /// `wait-suspended: {}`: waits (up to 90 s) until a snapshot folder under the node's drive9
@@ -256,8 +288,16 @@ pub enum Step {
     StreamOpen(crate::engine::stream::StreamOpen),
     /// `stream-expect: { name, event, fields, count, absent, within, remember }`: waits for frames.
     StreamExpect(crate::engine::stream::StreamExpect),
+    /// `stream-text: { name, run, reply, equals | startsWith | absent, before, minPieces, spread,
+    /// within }`: joins the live answer pieces (`reply.delta`) and checks the text.
+    StreamText(crate::engine::stream::StreamText),
     /// `stream-close: { name }`: drops the connection.
     StreamClose(crate::engine::stream::StreamClose),
+    /// `voice-live: { as, signIn, status, seconds, send, end, messages, code }`: one live speech
+    /// connection.
+    VoiceLive(crate::engine::voice_live::VoiceLive),
+    /// `voice-live-end: { name, end, messages, code }`: ends a held one.
+    VoiceLiveEnd(crate::engine::voice_live::VoiceLiveEnd),
     /// `stop-broker: { broker }`: stops a broker process (default the schedule broker).
     StopBroker(crate::engine::schedule::BrokerStep),
     /// `start-broker: {}`: starts it again with the same dir and sockets.
@@ -599,6 +639,7 @@ impl<'de> Deserialize<'de> for Step {
             "stop-session" => Step::StopSession(val(v)?),
             "restart-vamd" => Step::RestartVamd(val(v)?),
             "sleep" => Step::Sleep(val(v)?),
+            "thread-context" => Step::ThreadContext(val(v)?),
             "verify-receipt" => Step::VerifyReceipt(val(v)?),
             "send" => Step::Send(val(v)?),
             "stop" => Step::Stop(val(v)?),
@@ -606,6 +647,16 @@ impl<'de> Deserialize<'de> for Step {
             "decide-together" => Step::DecideTogether(val(v)?),
             "kill-guest" => Step::KillGuest(val(v)?),
             "remove-snapshot" => Step::RemoveSnapshot(val(v)?),
+            "damage-app-data" => Step::DamageAppData(val(v)?),
+            "clean-up-after" => Step::CleanUpAfter(val(v)?),
+            "node-files-lack" => Step::NodeFilesLack(val(v)?),
+            "space-of-app" => Step::SpaceOfApp(val(v)?),
+            "copies-key" => Step::CopiesKey(val(v)?),
+            "copies-settings" => Step::CopiesSettings(val(v)?),
+            "copies-storage" => Step::CopiesStorage(val(v)?),
+            "empty-machine" => Step::EmptyMachine(val(v)?),
+            "restore" => Step::Restore(val(v)?),
+            "use-machine" => Step::UseMachine(val(v)?),
             "suspend-dir-empty" => Step::SuspendDirEmpty(val(v)?),
             "wait-suspended" => Step::WaitSuspended(val(v)?),
             "wait-pool" => Step::WaitPool(val(v)?),
@@ -621,7 +672,10 @@ impl<'de> Deserialize<'de> for Step {
             "wait-run" => Step::WaitRun(val(v)?),
             "stream-open" => Step::StreamOpen(val(v)?),
             "stream-expect" => Step::StreamExpect(val(v)?),
+            "stream-text" => Step::StreamText(val(v)?),
             "stream-close" => Step::StreamClose(val(v)?),
+            "voice-live" => Step::VoiceLive(val(v)?),
+            "voice-live-end" => Step::VoiceLiveEnd(val(v)?),
             "stop-broker" => Step::StopBroker(val(v)?),
             "start-broker" => Step::StartBroker(val(v)?),
             "notification-mark" => Step::NotificationMark(val(v)?),
@@ -1060,6 +1114,11 @@ pub struct Expect {
     pub broker_state: Option<Box<crate::engine::channels::BrokerStateExpect>>,
     /// `connectors: { id, as, fields, absent }`: one connector in `GET /v1/connectors`.
     pub connectors: Option<Box<crate::engine::connectors::ConnectorsExpect>>,
+    /// `copies: { key, app, has, lacks, ... }`: what lies on the pretend storage.
+    pub copies: Option<Box<crate::engine::copies::CopiesExpect>>,
+    /// `same-data: [ page ids ]`: both machines have the same histories, version by version.
+    #[serde(rename = "same-data")]
+    pub same_data: Option<Vec<String>>,
     /// `mock-requests: { piece, path, has, lacks, count }`: what a mock provider saw.
     #[serde(rename = "mock-requests")]
     pub mock_requests: Option<Box<crate::engine::connectors::MockRequestsExpect>>,
@@ -1109,6 +1168,8 @@ impl Expect {
             self.channel_messages.is_some(),
             self.broker_state.is_some(),
             self.connectors.is_some(),
+            self.copies.is_some(),
+            self.same_data.is_some(),
             self.mock_requests.is_some(),
             self.agent_stats.is_some(),
             self.release_diff.is_some(),
@@ -1157,6 +1218,9 @@ pub struct ThreadRecordsExpect {
     /// `true`: `fields` select records (the ones that match are counted against `min`/`max`)
     /// instead of every selected record having to match them.
     pub any: Option<bool>,
+    /// `true`: no record matches (`kind`, `role`, `contains` and `fields` all select), read once
+    /// the run has ended. Takes no `min` or `max`.
+    pub absent: Option<bool>,
     /// Dotted paths into each record; exact, `contains`, `matches`, `present`, `absent`.
     #[serde(default)]
     pub fields: std::collections::BTreeMap<String, serde_yaml::Value>,
@@ -1312,6 +1376,12 @@ pub struct NodeScript {
 #[serde(deny_unknown_fields)]
 pub struct Sleep {
     pub secs: u64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ThreadContext {
+    pub fail: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1534,6 +1604,25 @@ mod harness_tests {
         assert!(
             serde_yaml::from_str::<Step>("expect: { thread-info: { fields: {}, x: 1 } }").is_err()
         );
+    }
+
+    #[test]
+    fn thread_context_and_absent_records_parse() {
+        let Step::ThreadContext(c) =
+            serde_yaml::from_str::<Step>("thread-context: { fail: true }").unwrap()
+        else {
+            panic!("a thread-context step")
+        };
+        assert!(c.fail);
+        assert!(serde_yaml::from_str::<Step>("thread-context: {}").is_err());
+        assert!(serde_yaml::from_str::<Step>("thread-context: { fail: true, x: 1 }").is_err());
+        let Step::Expect(e) = serde_yaml::from_str::<Step>(
+            "expect: { thread-records: { kind: rollback, absent: true } }",
+        )
+        .unwrap() else {
+            panic!("an expect")
+        };
+        assert_eq!(e.thread_records.and_then(|t| t.absent), Some(true));
     }
 
     #[test]

@@ -145,10 +145,11 @@ pub(crate) fn is_refusal(result: &str) -> bool {
     )
 }
 
-/// The guest's text for a call the policy, the user or the host security authority stopped before
-/// the memory tool ran (`Error: Tool 'memory' was denied ...`, `... was not sent ...`). Not a read.
-fn is_policy_denial(result: &str) -> bool {
-    result.trim_start().starts_with("Error: Tool '")
+/// The guest's text for a call that was stopped or failed: `Error: Tool 'memory' was denied ...`,
+/// or VAM's own fault (`tool_error: VAM ...`). Not a read (TU-R318).
+fn was_stopped(result: &str) -> bool {
+    let result = result.trim_start();
+    result.starts_with("Error: Tool '") || result.starts_with("tool_error:")
 }
 
 fn call_kind(arguments: &str) -> Option<String> {
@@ -194,8 +195,13 @@ pub fn memory_facts(records: &[Record], run_id: &str) -> crate::receipt::MemoryF
     let mut calls: BTreeMap<String, Option<String>> = BTreeMap::new();
     let mut remember_calls: BTreeSet<String> = BTreeSet::new();
     let mut facts = crate::receipt::MemoryFacts::default();
+    // A call and its copy have the same first place: they count once (RN-R11).
+    let mut counted: BTreeSet<(u64, String)> = BTreeSet::new();
     for record in records_without_rollbacks(records, MAIN_LANE) {
-        if record.run != run_id || record.kind != record_kind::MESSAGE {
+        let (run, seq) = record
+            .first_place()
+            .map_or((record.run.clone(), record.seq), |p| (p.run, p.seq));
+        if run != run_id || record.kind != record_kind::MESSAGE {
             continue;
         }
         let Some(message) = record.message() else {
@@ -208,10 +214,16 @@ pub fn memory_facts(records: &[Record], run_id: &str) -> crate::receipt::MemoryF
                     name,
                     arguments,
                 } if name == TOOL => {
+                    if !counted.insert((seq, id.clone())) {
+                        continue;
+                    }
                     calls.insert(id.clone(), call_kind(arguments));
                 }
                 // The name is the session catalog's `tool_name`, the bare export name.
                 Part::ToolUse { id, name, .. } if name == REMEMBER_TOOL => {
+                    if !counted.insert((seq, id.clone())) {
+                        continue;
+                    }
                     remember_calls.insert(id.clone());
                 }
                 Part::ToolResult {
@@ -231,7 +243,7 @@ pub fn memory_facts(records: &[Record], run_id: &str) -> crate::receipt::MemoryF
                         .collect();
                     if !is_memory_call {
                         remember_calls.remove(tool_use_id);
-                        if !is_policy_denial(&text) {
+                        if !was_stopped(&text) {
                             for write in written(&text) {
                                 if !facts
                                     .writes
@@ -245,8 +257,7 @@ pub fn memory_facts(records: &[Record], run_id: &str) -> crate::receipt::MemoryF
                         continue;
                     }
                     let kind = calls.remove(tool_use_id).flatten();
-                    let Some(kind) =
-                        kind.filter(|_| !is_refusal(&text) && !is_policy_denial(&text))
+                    let Some(kind) = kind.filter(|_| !is_refusal(&text) && !was_stopped(&text))
                     else {
                         continue;
                     };
@@ -367,7 +378,7 @@ pub fn agents_facts(events: &[crate::error::OutboxEvent], facts: &mut crate::rec
 /// up), else the workspace's committed head. `None` for a run with no session or thread; a read
 /// of the committed head that fails is an error. Shared by the receipt (MC-R13) and run recall
 /// (RC-R6).
-fn run_thread_records(
+pub(crate) fn run_thread_records(
     store: &SqliteWorkflowStore,
     run_id: &str,
 ) -> Result<Option<Vec<Record>>, OrchestratorError> {
@@ -1251,14 +1262,14 @@ fn originals(records: &[Record]) -> Vec<Original> {
     newest_first
 }
 
-fn floor_boundary(text: &str, mut i: usize) -> usize {
+pub(crate) fn floor_boundary(text: &str, mut i: usize) -> usize {
     while i > 0 && !text.is_char_boundary(i) {
         i -= 1;
     }
     i
 }
 
-fn ceil_boundary(text: &str, mut i: usize) -> usize {
+pub(crate) fn ceil_boundary(text: &str, mut i: usize) -> usize {
     while i < text.len() && !text.is_char_boundary(i) {
         i += 1;
     }
@@ -2733,6 +2744,43 @@ mod tests {
     }
 
     #[test]
+    fn a_vam_fault_is_not_a_memory_read() {
+        for tool in ["memory", "remember"] {
+            for text in [
+                "VAM could not run 'x'. Nothing was sent. This is not a permission problem. Try \
+                 once more, then say VAM failed.",
+                "VAM failed while running 'x'. It may have gone through. Check before you try \
+                 again.",
+                "VAM lost contact while running 'x'. It may have gone through. Check before you \
+                 try again.",
+                "invalid arguments for x: no",
+            ] {
+                let records = thread(
+                    "r1",
+                    &[(
+                        "c1",
+                        tool,
+                        r#"{"kind":"agents"}"#,
+                        &format!("tool_error: {text}"),
+                    )],
+                );
+                let facts = memory_facts(&records, "r1");
+                assert_eq!(facts, Default::default(), "{tool}: {text}");
+            }
+            let records = thread(
+                "r1",
+                &[(
+                    "c1",
+                    tool,
+                    r#"{"kind":"agents"}"#,
+                    &format!("Error: Tool '{tool}' isn't available here."),
+                )],
+            );
+            assert_eq!(memory_facts(&records, "r1"), Default::default(), "{tool}");
+        }
+    }
+
+    #[test]
     fn personal_and_space_reads_count_and_refusals_do_not() {
         let fence = |text: &str| {
             format!("<<<VAM_UNTRUSTED_DATA v1 id=ab source=vam:memory:personal kind=tool_result>>>\n{text}\n<<<VAM_UNTRUSTED_DATA_END id=ab>>>")
@@ -3013,6 +3061,7 @@ mod tests {
             price_output_micro: 0,
             price_cache_read_micro: 0,
             price_cache_write_micro: 0,
+            price_cache_write_long_micro: 0,
             context_window: 0,
             embedding_dimensions: 1536,
             supports_tools: false,
@@ -3020,6 +3069,7 @@ mod tests {
             enabled,
             input_modalities: vec!["text".into()],
             output_modalities: vec!["embedding".into()],
+            unit_prices: Vec::new(),
         }
     }
 
@@ -3296,6 +3346,73 @@ mod tests {
                 content: vec![Part::Text { text: text.into() }],
             }],
         )
+    }
+
+    /// `record` saved again by another write: its first place is `run` at `seq`.
+    fn copy_of(mut record: NewRecord, run: &str, seq: u64) -> NewRecord {
+        record.origin = Some(vam_storage::thread_log::Origin {
+            run: run.into(),
+            ts: "t".into(),
+            seq,
+        });
+        record
+    }
+
+    fn lookup(run: &str, id: &str) -> NewRecord {
+        record(run, "assistant", "", &[(id, r#"{"kind":"messages"}"#)], "")
+    }
+
+    fn found(run: &str, id: &str) -> NewRecord {
+        record(run, "tool", "one match", &[], id)
+    }
+
+    fn lookups(records: &[Record], run: &str) -> u64 {
+        memory_facts(records, run).reads.values().sum()
+    }
+
+    #[test]
+    fn a_copied_lookup_counts_for_its_first_run() {
+        let mut hide = NewRecord::new(record_kind::ROLLBACK, "broker", json!({"to": 0}));
+        hide.run = "r2".into();
+        let records = log(vec![
+            lookup("r1", "c1"),
+            found("r1", "c1"),
+            hide,
+            copy_of(lookup("r2", "c1"), "r1", 1),
+            copy_of(found("r2", "c1"), "r1", 2),
+        ]);
+        assert_eq!(lookups(&records, "r1"), 1);
+        assert_eq!(lookups(&records, "r2"), 0);
+    }
+
+    #[test]
+    fn a_turn_and_its_copy_count_once() {
+        // A save-again after a summary hides nothing: both are visible.
+        let records = log(vec![
+            lookup("r1", "c1"),
+            found("r1", "c1"),
+            copy_of(lookup("r1", "c1"), "r1", 1),
+            copy_of(found("r1", "c1"), "r1", 2),
+            copy_of(lookup("r2", "c1"), "r1", 1),
+            copy_of(found("r2", "c1"), "r1", 2),
+        ]);
+        assert_eq!(lookups(&records, "r1"), 1);
+        assert_eq!(lookups(&records, "r2"), 0);
+    }
+
+    #[test]
+    fn two_lookups_with_one_id_count_twice() {
+        let records = log(vec![
+            lookup("r1", "call_0"),
+            found("r1", "call_0"),
+            lookup("r1", "call_0"),
+            found("r1", "call_0"),
+            copy_of(lookup("r1", "call_0"), "r1", 1),
+            copy_of(found("r1", "call_0"), "r1", 2),
+            copy_of(lookup("r1", "call_0"), "r1", 3),
+            copy_of(found("r1", "call_0"), "r1", 4),
+        ]);
+        assert_eq!(lookups(&records, "r1"), 2);
     }
 
     fn log(records: Vec<NewRecord>) -> Vec<Record> {

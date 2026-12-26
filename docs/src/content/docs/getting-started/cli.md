@@ -3,6 +3,7 @@ title: VAM CLI Command Reference
 description: Complete reference for the vam command-line client — managing runs, approvals, secrets, sessions, keys, and catalog specs.
 status: shipped
 proves:
+  - deleting-a-workspace-with-app-data-needs-a-choice
   - a-developer-creates-a-shared-app-pinned-to-a-released-version
   - an-app-cannot-be-created-for-an-agent-the-owner-may-not-use
   - a-first-run-makes-a-personal-app-and-nothing-else-changes
@@ -34,6 +35,7 @@ proves:
   - an-agent-admin-decides-requests-from-the-cli
   - an-agent-admin-names-other-admins-from-the-cli
   - the-cli-tells-a-member-how-to-ask-for-an-agent
+  - copies-that-fail-the-test-are-refused
 ---
 
 The **`vam`** binary (`crates/vam-cli`) is a control-plane client that communicates exclusively with the `vamd` daemon via HTTP REST APIs. It enforces a strict security boundary by never directly touching Firecracker, cgroups, or host SQLite databases.
@@ -596,6 +598,7 @@ vam apps quota set app_01 --max-concurrent-runs 4   # per-App caps; over them a 
 vam apps usage app_01 --since 1790000000          # runs, tokens and spend per Space
 vam apps spaces keep app_01 sp_01                 # App key: this Space is never deleted for being idle
 vam apps spaces delete app_01 sp_01               # erase a Space and its workspace now
+vam apps spaces delete app_01 sp_01 --app-data keep   # its apps with data stay (or: delete)
 printf %s "$TOKEN" | vam apps secrets set app_01 api-token   # the App's own secret; its runs never read yours
 vam apps secrets list app_01                      # names and fingerprints, never values
 vam apps runs list app_01 --space sp_...           # RUN SPACE STATE of the App's runs, newest first
@@ -710,6 +713,8 @@ vam config show
 vam login --username local
 ```
 
+- `vam node copies` shows how the locked copies of app data on your own storage are doing (org admins and the operator). `vam node copies new-key` makes the recovery key, on your own computer, and `vam node copies set` changes the settings, for example `--on`, `--off`, `--bucket` or `--start-over` (operator only). See [Copies elsewhere](/storage/copies-elsewhere/).
+- `vam node restore` brings people, apps and their data back from those copies onto an empty machine. `--check` rehearses it and changes nothing. It asks for the storage's password and the recovery key on a terminal. See [When the machine is lost](/storage/when-the-machine-is-lost/).
 - `vam node init --broker web,schedule,notify` installs and registers the first-party brokers. See [Hosted Brokers](/hosted/overview/#install-the-brokers-with-the-node).
 
 ---

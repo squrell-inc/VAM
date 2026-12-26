@@ -1,0 +1,91 @@
+id: a-machine-with-data-is-never-restored-over
+title: A machine with data is never restored over
+description: >
+  The command refuses a machine that has apps, while VAM runs there and also while it is stopped, and so does
+  a machine that was just restored. It asks for no password and changes no file.
+tags: [workspace, apps]
+needs: process
+nodeEnv:
+  VAMD_PROCESS_COPIES_EVERY_SECS: "1"
+given:
+  - org-admin
+  - org-administrator
+  - org-member
+  - agent-that-builds-apps
+  - mock-object-storage
+when:
+  - chat: { as: org-member, text: "e2e-step:write-manifest Write the manifest" }
+  - expect: { run: succeeded }
+  - chat: { as: org-member, text: "e2e-step:write-blocks Write the page", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { as: org-member, text: "e2e-step:write-handler Write the handler", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { as: org-member, text: "e2e-step:publish-app Publish the app", thread: continue }
+  - expect: { run: succeeded }
+  - identity-request: { as: org-member, credential: key, method: get, path: "/v1/pages?kind=app", status: 200, remember: { field: pages.0.pageId, as: pg }, fields: { pages.0.title: Notes } }
+  - copies-key: { as: first }
+  - copies-settings: { key: first, fields: { enabled: true, state: working, key.recipient: "{{first}}" } }
+  - identity-request: { as: org-member, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: k1, body: { action: add, input: { note: marker-stays-83be } }, fields: { status: ok, durable: true, result.count: 0 } }
+  - expect: { copies: { key: first, app: "{{pg}}", has: marker-stays-83be, node: { state: working, appsWaiting: 0 } } }
+then:
+  - restore: { key: first, on: first, exit: 5, contains: ["VAM is running, stop it first"], absent: ["Storage password", "Recovery key"] }
+  - restore: { key: first, on: first, stopped: true, exit: 5, contains: ["never overwrites"], absent: ["Storage password", "Recovery key"] }
+  - empty-machine: {}
+  - restore: { key: first }
+  - restore: { key: first, exit: 5, contains: ["never overwrites"], absent: ["Storage password", "Recovery key"] }
+  - expect: { same-data: ["{{pg}}"] }
+  - identity-request: { as: org-member, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: k2, body: { action: add, input: { note: marker-stays-83be } }, fields: { status: ok, durable: true, result.count: 1 } }
+guards:
+  - vam:crates/vam-orchestrator/src/restore/machine.rs
+  - vam:crates/vam-orchestrator/src/restore.rs
+mock:
+  - when: { step: write-manifest, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/notes/page.json
+          content: |
+            {
+              "v": 1,
+              "format": "blocks/1",
+              "page": "page.blocks",
+              "handler": { "command": ["python3", "handler.py"], "timeoutSecs": 10 },
+              "actions": {
+                "add": { "askFirst": false, "input": { "note": { "type": "string", "required": true, "maxLength": 100 } } }
+              },
+              "dataFolder": "data/",
+              "schema": { "type": "object", "properties": { "headline": { "type": "string" } } }
+            }
+  - when: { step: write-blocks, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/notes/page.blocks
+          content: |
+            root = Page("Notes", [Text(data.headline), Form("add", [Input("note", "Note", required: true)])])
+  - when: { step: write-handler, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/notes/handler.py
+          content: |
+            import json, os, sys
+
+            req = json.load(sys.stdin)
+            path = "data/notes.txt"
+            os.makedirs("data", exist_ok=True)
+            before = open(path).read() if os.path.exists(path) else ""
+            with open(path, "w") as f:
+                f.write(before + req["input"]["note"] + "\n")
+            result = {"message": "Saved", "count": len(before.splitlines())}
+            sys.stdout.write(json.dumps({"ok": True, "result": result, "state": {"headline": "Notes"}}))
+  - when: { step: publish-app, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/notes/page.json, kind: app, title: Notes } } }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+status: active

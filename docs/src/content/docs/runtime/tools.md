@@ -7,6 +7,11 @@ proves:
   - thread-history-lists-tool-results
   - tool-call-first-try-saves-a-draft
   - invalid-tool-arguments-return-a-typed-error
+  - a-tool-that-is-not-here-is-not-called-a-refusal
+  - a-cut-file-says-where-to-read-on
+  - a-connected-service-gets-whole-numbers
+  - a-skill-script-gets-whole-numbers
+  - a-json-answer-with-a-name-is-an-answer
   - host-tool-output-fits-frame
   - progress-shows-while-the-task-runs
   - an-agent-finds-a-held-back-connection-tool
@@ -52,6 +57,14 @@ proves:
   - the-assistant-recalls-a-personal-preference-in-a-new-thread
   - space-memory-is-shared-within-its-space-only
   - memory-kinds-are-absent-without-the-memory-broker
+  - an-empty-memory-search-says-it-covers-this-conversation-only
+  - a-new-thread-continues-an-earlier-one
+  - a-long-earlier-thread-opens-at-its-newest-page
+  - only-your-own-threads-in-this-space-are-found
+  - a-scheduled-run-cannot-read-other-threads-but-its-thread-can-be-read
+  - an-agent-that-may-not-read-threads-is-not-offered-the-tool
+  - a-tool-description-names-only-tools-the-run-has
+  - crates/vam-runtime/src/tool_words.rs::a_pointer_needs_its_tool
 ---
 
 A tool call goes from the model to the guest loop, then to the host for a policy check, then runs either
@@ -69,6 +82,7 @@ These run in the guest, against the workspace (`crates/vam-runtime/src/primitive
 | `todo_write` | keep the todo list in `.vam/agent/todos.json`; vamd mirrors it onto the thread's task board ([below](#todo_write-and-the-task-board)) |
 | `load_skill` | read a skill ([Agent loop](/runtime/agent/)) |
 | `find_tools` | find tools that are held back from the request ([below](#finding-tools-on-demand)); offered only when the run's `tools.deferred` switch is on |
+| `try_app` | press an app's buttons on a throwaway copy before publishing it ([below](#testing-an-app)); offered only beside `page_publish` and `run` |
 | `choose_route` | pick how to help, with a one-line why ([below](#choose_route)); offered only when the run's `loop.triage` switch is on |
 
 The loop adds `task_complete` when a run asks for an explicit claim (`agent.rs:748`) and `start_playbook` while a
@@ -76,7 +90,18 @@ playbook may be started. Three more come from the talk-back path: `post_message`
 switch) and `ask_user` ([Jig](/runtime/jig/), [Inbox and outbox](/runtime/inbox-outbox/)). A call that names none
 of these goes to the host or to MCP.
 
-Proved by `thread-history-lists-tool-results` (results appear in the thread) and
+`ask_user` is for when the agent cannot go on without you, or before a
+[risky step](/runtime/agent/#risky-steps). The agent says what will change and what can't be undone, recommends
+the safer option, and offers one that also means "don't ask about this again".
+
+Twelve tools have a description that says when to use them, when not to and what to use instead
+(`crates/vam-runtime/src/tool_words.rs`): `read_file`, `edit_file`, `delete_file`, `glob`, `grep`, `run`, `load_skill`,
+`post_message`, `page_publish`, `delegate_run`, `background_start` and `ask_person`. A sentence that points to another
+tool is shown only when the run is offered that tool, so an agent that can't write files is never told to use
+`write_file`. The list of such sentences is fixed; the text is never searched for tool names. The words are worked out
+when a run starts or resumes, and stay the same until it ends or waits.
+
+Proved by `a-tool-description-names-only-tools-the-run-has`, `thread-history-lists-tool-results` (results appear in the thread) and
 `tool-call-first-try-saves-a-draft`.
 
 ## `choose_route`
@@ -184,6 +209,26 @@ Proved by `an-agent-finds-a-held-back-connection-tool`, `with-tool-search-off-ev
 `a-search-that-finds-nothing-names-the-connections`, `an-agent-calls-a-held-back-tool-without-searching` and
 `tool-search-never-finds-a-denied-tool`. Resume order, clearing, the fixed tool list and the references are proved by unit tests only (`held_back_tools_are_sent_deferred`, `tool_list_is_stable_across_loads`, `compacted_references_undefer_their_tools`, `tool_references_round_trip_the_thread_log`, `resume_keeps_tool_references`, `unknown_tool_reference_is_refused`, `filtered_out_reference_is_refused`); the seven scenarios also guard what the other providers are offered.
 
+## Testing an app
+
+`try_app {path, data, presses}` tests a page app that an agent wrote, before `page_publish`. `path` is the app's
+`page.json`, `data` is `copy` (today's data, the default) or `empty`, and `presses` holds up to 40
+`{button, values}`. The guest copies the app folder out of the workspace, checks `page.json` with the rules of
+publishing, draws the page in the limited `vam-doc` child, and runs `handler.py` for each press as a real press does:
+no internet, no secrets, the same limits. The copy is the only place the handler can write to, and it is deleted when
+the call ends. Links are not copied. A test writes no app call, no receipt line of its own and no workspace file.
+
+The answer is one JSON object:
+
+- `page`: `ok`, the text of the fault, or `not_checked`.
+- `presses`: each with `result` (`worked`, `value_refused`, `app_refused`, `failed`, `timed_out`, `no_such_button`,
+  `connected_tool`, `not_run`), and with `error`, `field`, `message`, `errorOutput` and `page` where they say more.
+- `notPressed`: the buttons whose handler did not run.
+- `state`: the data at the end, or its first 16 KiB in `stateStart` with the full size in `stateBytes`.
+
+A test ends after 120 seconds, or 10 seconds before the step's own time does. The rule `builtin:try_app` decides the
+tool, and it doesn't ask because `run` asks. An agent that may not use `run` or `page_publish` never gets it.
+
 ## `todo_write` and the task board
 
 `todo_write {todos: [...]}` merges steps by `id` into the agent's own note, `.vam/agent/todos.json`. Each item has
@@ -268,6 +313,28 @@ Unparsable or non-object arguments are not turned into `{}`; a schema violation 
 `invalid arguments for` and names the field and the fix. Proved by `invalid-tool-arguments-return-a-typed-error`.
 With the `adapter.resampleOnInvalid` switch the loop asks the model once more first.
 
+## When a call fails
+
+The answer says what is known of the call. The guest picks the words from the code vamd sends
+(`crates/vam-runtime/src/call_failure.rs`), never from a text a service wrote:
+
+| What happened | What the model reads |
+|---|---|
+| A rule, a person or a limit said no | `Error: Tool 'x' was denied by security policy: …`, with a [suggested fix](/orchestrator/denials/) when vamd has one |
+| The tool isn't in this run | `Error: Tool 'x' isn't available here.` |
+| Bad arguments | `tool_error: invalid arguments for x: …` |
+| VAM failed before the call left | `tool_error: VAM could not run 'x'. Nothing was sent. …` |
+| VAM failed and the call may have left | `tool_error: VAM failed while running 'x'. It may have gone through. Check before you try again.` |
+| The guest lost vamd while the call ran | `tool_error: VAM lost contact while running 'x'. It may have gone through. …` |
+
+"Nothing was sent" is said only when it is certain: a new call that got no yes, or a call whose journal row shows no
+attempt. A call from a restored round or an approval never says it for a failed check. The raw reason goes to the
+node's log only. A service's own error passes through as written, and the note after an approval agrees with the answer.
+
+`read_file` ends a cut file with the next `offset`. `glob`, `grep` and `run` say how to get the rest. A number with
+no fraction reaches a connected service, a skill's web call and a skill's script as a whole number (`5`, not `5.0`).
+A reply that is JSON with a `name` is an answer, unless the name is a tool of that request or it carries tool inputs.
+
 ## Custom tools and `run`
 
 A skill can carry its own tools, and `run` starts shell commands. Both go through `execute_tool_subprocess`
@@ -297,7 +364,7 @@ An agent the owner has opted in (a permission rule naming `builtin:delegate_run`
 characters, one line), `message` (1 to 32 KiB), an optional `threadId` to continue an earlier child thread and an
 optional `step` that links a board step to the hand-off ([Hand-offs and the board](#hand-offs-and-the-board)). The
 host takes the person, the Space and the asking task from the leased run, never from the arguments; the agent list in
-the schema is a hint only: `agentUrn` accepts any URN (the schema has no `enum`), the list names at most 5 recently used agents, and the description says to find others with `memory`. A call is refused, with nothing recorded, for a bad shape, the assistant itself, an agent
+the schema is a hint only: `agentUrn` accepts any URN (the schema has no `enum`), the list names at most 5 recently used agents, and the description says to find others with `memory` when the run can look up agents there. A call is refused, with nothing recorded, for a bad shape, the assistant itself, an agent
 the person may not use, a thread that is not theirs, or a fifth delegation in one task (the limit is
 `VAMD_MAX_DELEGATIONS_PER_TASK`, default 4). A delegated agent does not get the tool.
 
@@ -323,6 +390,78 @@ the child run. The receipts name each side: `delegations`, `requestDelegate` and
 Proved by `the-assistant-hands-work-to-another-agent-and-reports-back` (held at one `then` that waits on an owner
 decision) and the scenarios of the delegation lane; the scheduled hand-off by
 `a-scheduled-assistant-hands-work-off-and-reports-back` and `a-scheduled-hand-off-to-a-busy-space-waits-and-reports`.
+
+## Using apps
+
+A run in its owner's own workspace is offered `use_app`, a host tool for the page apps of that workspace, decided like
+any built-in by the agent's rule on `builtin:use_app` or its default. A shared App's run and a background job do not get
+it (`app_not_here`). It takes `app`, `button`, `values` and `query`, and nothing else:
+
+| Call | What it does |
+|---|---|
+| nothing | Lists the workspace's apps, newest first, at most 50 |
+| `app` | Reads one app: its buttons, the values each takes, whether it asks first, the data the page would open with, and the tables of its database |
+| `app`, `button`, `values` | Presses a button, as the person's own press does |
+| `app`, `query` | Asks the app's data with one SQL query, which only reads |
+
+`app` is the app's folder, the path of its `page.json`, its page id or its exact title. The host checks a press against the
+published version first: a fault (`app_not_found`, `button_not_found`, `input_invalid`, `input_too_large`) is answered
+with no card and nothing run. A button that calls a connected tool is refused with `button_needs_tool`: the agent calls
+that tool itself.
+
+A press shows the person a card with "Allow once" and "Deny" when the button is not marked `askFirst: false`, when the
+check of whose words are in the chat does not come back clear, or when the agent's rule is `ask`. The card names the
+app, the button and the values, and says why it asks. One yes is for one press: there is no "Always", a saved choice
+does not count, and an app published again while the card waits asks again. Under an `ask` rule, listing and reading ask too.
+
+The press runs only on the machine of the agent's own run, in the workspace's one-at-a-time line, and the app's logic is
+told `by: {"kind": "agent", "name": "<agent>"}`. Agents may press one app 30 times a minute (10 at once), counted apart
+from the person's presses. A failed press starts with its code and says that nothing was pressed, that it may
+have saved something, or what the app itself answered. The same call sent twice gets the first answer. Text from an app is marked as data and scanned,
+with the source `vam:app`; data is cut at 16 KiB and a result at 4 KiB. The press is on the
+[Run Receipt](/security/run-receipt/) with `by` `agent`.
+
+Proved by `an-agent-finds-reads-and-presses-an-app`, `an-agent-press-asks-where-the-app-is-marked`,
+`an-agent-press-with-bad-values-shows-no-card`, `an-agent-press-asks-after-the-chat-reads-flagged-text`,
+`an-agent-sees-why-a-press-failed` and `a-shared-app-and-a-background-job-get-no-use-app`.
+
+### Asking an app's data
+
+For a number or a list from an app, the agent sends one SQLite `SELECT` (at most 8 KiB) as `query`. The host sends it to
+the machine of the agent's own run, where a small program, `vam-ask`, opens the app's database read-only. VAM's own
+process never opens it. Nothing is saved: no press, no new version of the data, no stored answer. A question shows no
+card, also when someone else's words are in the chat. Only an `ask` rule shows one, with the query on it.
+
+The answer has `query`, `columns`, `rows` and `cut`: at most 200 rows and 16 KiB, and `cut` is true if there was more.
+One query runs for at most 5 seconds. Agents may ask one app 30 times a minute (10 at once), counted apart from presses.
+Questions wait in the same line as presses.
+
+The database is `database.file` of `page.json`, or without it the only SQLite file in `dataFolder`. `database.tables`
+holds the builder's notes, up to 6 KiB. Reading the app shows them with its tables, whole up to 30 tables or 8 KiB:
+
+```json
+"database": { "file": "data/cash.db", "tables": { "claim": {
+  "note": "one row per expense claim", "columns": { "amount": "rupees, tax included" } } } }
+```
+
+A failed question starts with its code and says that nothing was changed:
+
+| Code | When |
+|---|---|
+| `query_not_allowed` | Not one statement that reads: a change, two statements, `PRAGMA`, a parameter, a search table (FTS5, R-Tree) |
+| `query_failed` | SQLite's own message, such as `no such column: amout`; or a database over 256 MiB, or no room, after a cut-off write |
+| `query_too_slow` | Over 5 seconds |
+| `query_busy` | No turn in line, no answer in time, or the data kept changing |
+| `app_no_database` | No `dataFolder`, no SQLite file yet, or several without `database.file` |
+| `rate_limited`, `run_ended`, `app_not_found`, `app_unclear`, `app_not_here`, `app_bad_request`, `storage_unavailable` | As for a press |
+| `machine_unavailable` | The machine could not run it, or its image has no `vam-ask` and must be updated |
+
+Rows, names, notes and SQLite's messages are marked as data and scanned like any text from an app. The query is in the
+run's steps; no log holds the query or the rows.
+
+Proved by `an-agent-asks-an-apps-data-and-nothing-changes`, `a-query-that-would-change-data-is-refused`,
+`an-agent-reads-an-apps-tables-and-notes`, `an-agent-corrects-a-query-from-sqlites-message` and
+`an-ask-rule-shows-the-query-on-the-card`.
 
 ## Background jobs
 
@@ -414,6 +553,9 @@ newest 64 MB of results are searched. The answer is fenced as data with source `
 VM's results first. If `vamd` cannot read the log in 20 seconds, or is too old to answer, the tool answers
 `memory_unavailable: the conversation log could not be read right now; re-run the tool to get the result again`.
 The harness switch `context.recallFromLog` (on by default) turns run recall off.
+A `query` that finds nothing, in the VM or in `vamd`'s readable answer, is answered
+`{"results": [], "note": "Covers this conversation only, not other threads."}`. With the lever off, or when
+the answer cannot be read, there is no note.
 
 `kind: agents` finds an agent of the organisation by what it does. It is offered only where `delegate_run` is offered
 and the run may hand off (a person's run or a schedule run, never a shared App run); `query` is required. The runtime
@@ -459,6 +601,49 @@ cannot be read, the receipt is not issued yet, so it is never signed without the
 
 `vamd` and the rebuilt guest image roll out together. A new `vamd` with an old image has no `memory` tool in the
 guest, and a new image with an old `vamd` is not offered it.
+
+## Earlier threads
+
+`read_threads` is a read-only built-in that lists, searches and opens the person's own earlier threads in the same
+Space. `vamd` answers it from the thread logs it already keeps.
+
+**Who gets it.** A run that the person's own message started, in a Space, not in a shared App, in a thread that a
+person or a schedule started. It is kept under `default: deny` and `default: ask` and runs without an approval card. A
+rule that names `builtin:read_threads` wins (see [Permissions](/security/permissions/)). Runs started by a schedule,
+another trigger, another agent, a report, a colleague's request, a card refresh or a background job don't get it, and
+neither do request, sub-agent and background threads or the steps of a plan job. `vamd` checks this again on every
+call. A guest gets the tool only when `vamd` advertises it, so it needs a new `vamd` and a rebuilt guest image.
+
+**Which threads.** Only threads of the same person and Space, started by a person or a schedule, other than the current
+one and with at least one message to show. Threads started by a webhook or another trigger can't be read.
+
+**Calls.**
+
+| Arguments | Answer |
+|---|---|
+| none, or `limit` (1 to 10, default 5) | `{"threads": [...]}`, latest message first: `thread`, `title`, `started`, `lastMessage`, `messages` |
+| `query`, and `limit` | the same list, only threads whose title and messages hold every word, in any letter case, each with a `snippet` of at most 200 characters |
+| `open` (a thread id), and `offset` | the title, the dates and one page of at most 16 KB, the newest one without `offset` |
+
+A page starts with `[earlier: offset N]` when text comes before it and ends with `[more: offset M]` when text follows.
+Pass the number back as `offset`; no text is skipped, and two pages may overlap.
+
+**What a thread shows.** The person's messages, the agent's written answers (with the summary it finished with),
+sub-agent reports and colleague replies, and the names of the tools used. Tool arguments and results, cards, form
+answers, images, reasoning and automatic summaries are never shown. A scheduled thread's first message is shown as
+"Schedule". Messages that the person typed while a run was working are not shown if the run was before the release
+that added this tool.
+
+The answer is fenced as data with source `vam:threads`, is not cut by `calls.resultCap`, and is scanned like other
+outside text: after a hit, `remember` asks first in that run. As with run recall, web addresses in an opened thread
+join the ones the run may fetch.
+
+**Limits and errors.** A call reads at most 64 MB of logs, for at most 15 seconds, newest threads first. It then answers
+with what it has and says so: `"more": true` in a list (also when more threads fit than `limit`, or one could not be
+read), or `[more: true, older messages were not read]` as the first line of a page. Errors start with a fixed prefix:
+`threads_not_found:` (one text for any id that may not be opened), `threads_unavailable_here:` (this run may not read),
+`threads_bad_request:` (an unknown field, a bad value or combination, or an offset past the end) and
+`threads_unavailable:` (no answer in 20 seconds, `vamd` restarted, or the thread could not be read). The run goes on.
 
 ## Host tools
 

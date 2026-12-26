@@ -19,6 +19,8 @@ pub const SOURCE_STAMP_PREFIX: &str = "Source: ";
 const MAX_READ_BYTES: usize = 256 * 1024;
 const MAX_GLOB_RESULTS: usize = 200;
 const MAX_GREP_RESULTS: usize = 200;
+/// Added to the note of a search that left matches out (TU-R323).
+const NARROW: &str = "Narrow the pattern, or set path.";
 const TODO_FILE: &str = ".vam/agent/todos.json";
 
 pub fn is_builtin(tool_name: &str) -> bool {
@@ -327,6 +329,8 @@ pub fn execute_builtin(
         // The text line only: the agent loop runs `view_page` itself to attach the image part
         // and apply the live-image limit (`crate::view_page`).
         "view_page" => crate::view_page::run(&args, 0)?.text,
+        // It needs the round's remaining time and the run's lease (`crate::try_app`).
+        crate::try_app::TOOL_NAME => return Err("try_app runs in the agent loop only".to_string()),
         other => return Err(format!("unknown builtin tool '{}'", other)),
     };
 
@@ -345,6 +349,111 @@ fn get_selector(args: &Struct, key: &str) -> Option<String> {
     get_string(args, key)
         .or_else(|| get_i64(args, key).map(|n| n.to_string()))
         .filter(|s| !s.trim().is_empty())
+}
+
+/// The lines of `content` from `offset` (from 1), at most `limit` of them and at most
+/// [`MAX_READ_BYTES`] of whole lines, then a note that names the next offset when any are left
+/// (TU-R320, TU-R321). A first line over the size limit is cut between two letters (TU-R322).
+fn read_lines(content: &str, offset: usize, limit: Option<usize>) -> String {
+    let lines: Vec<&str> = content.lines().collect();
+    let start = offset.saturating_sub(1);
+    let Some(first) = lines.get(start) else {
+        return String::new();
+    };
+    if first.len() > MAX_READ_BYTES {
+        return format!(
+            "{}\n\n[Truncated: line {} is longer than 256 KB. Use run to read part of it, such as \
+             cut -c.{}]",
+            vam_spec::compaction::cap_str(first, MAX_READ_BYTES),
+            start + 1,
+            after_line(start + 1, lines.len())
+        );
+    }
+    let last = limit.map_or(lines.len(), |l| start.saturating_add(l).min(lines.len()));
+    let mut end = start + 1;
+    let mut size = first.len();
+    while end < last && size + 1 + lines[end].len() <= MAX_READ_BYTES {
+        size += 1 + lines[end].len();
+        end += 1;
+    }
+    let mut body = lines[start..end].join("\n");
+    if end < lines.len() {
+        if !body.is_empty() {
+            body.push('\n');
+        }
+        body.push('\n');
+        body.push_str(&read_on_note(start + 1, end, lines.len()));
+    }
+    body
+}
+
+const READ_ON_PREFIX: &str = "[Truncated: showing lines ";
+
+/// The note under a file that is not shown whole.
+fn read_on_note(from: usize, to: usize, total: usize) -> String {
+    format!(
+        "{READ_ON_PREFIX}{from}-{to} of {total} total. Read on with offset {}.]",
+        to + 1
+    )
+}
+
+/// Ends the note on a line that is too long to show: where the lines after it start (TU-R321).
+fn after_line(line: usize, total: usize) -> String {
+    if line < total {
+        format!(" For the lines after it, use offset {}.", line + 1)
+    } else {
+        String::new()
+    }
+}
+
+/// [`read_on_note`] read back: the first and last line shown and the file's total.
+fn parse_read_on_note(note: &str) -> Option<(usize, usize, usize)> {
+    let (range, rest) = note.strip_prefix(READ_ON_PREFIX)?.split_once(" of ")?;
+    let (from, to) = range.split_once('-')?;
+    let total = rest.split_once(' ')?.0;
+    let parsed = (from.parse().ok()?, to.parse().ok()?, total.parse().ok()?);
+    (read_on_note(parsed.0, parsed.1, parsed.2) == note).then_some(parsed)
+}
+
+/// Cuts a `read_file` result again, to at most `room` bytes of whole lines, and corrects its
+/// [`read_on_note`] to the lines still shown. `None` when the result does not end in that note.
+/// The returned note belongs after everything else in the message.
+pub(crate) fn recut_read(text: &str, room: usize) -> Option<(String, String)> {
+    let (body, note) = text.rsplit_once('\n')?;
+    let (from, _, total) = parse_read_on_note(note)?;
+    let body = body.strip_suffix('\n').unwrap_or(body);
+    // The `Source:` line of a skill file is not one of the file's lines.
+    let (stamp, lines) = match body.split_once('\n') {
+        Some((stamp, rest)) if stamp.starts_with(SOURCE_STAMP_PREFIX) => (Some(stamp), rest),
+        _ => (None, body),
+    };
+    let room = room.saturating_sub(stamp.map_or(0, |s| s.len() + 1));
+    let kept = vam_spec::compaction::cap_str(lines, room);
+    let whole = if kept.len() == lines.len() || lines.as_bytes().get(kept.len()) == Some(&b'\n') {
+        Some(kept.as_str())
+    } else {
+        kept.rfind('\n').map(|end| &kept[..end])
+    };
+    let (kept, note) = match whole {
+        Some(whole) => (
+            whole,
+            read_on_note(from, from + whole.matches('\n').count(), total),
+        ),
+        // Not even the first line fits: an offset would not move the reader on.
+        None => (
+            kept.as_str(),
+            format!(
+                "[Truncated: line {from} is too long to show whole here. Use run to read part of \
+                 it, such as cut -c.{}]",
+                after_line(from, total)
+            ),
+        ),
+    };
+    let kept = match stamp {
+        Some(stamp) => format!("{stamp}\n{kept}"),
+        None => kept.to_string(),
+    };
+    Some((kept, note))
 }
 
 fn read_file(args: &Struct) -> Result<String, String> {
@@ -377,34 +486,7 @@ fn read_file(args: &Struct) -> Result<String, String> {
         }
     };
 
-    let lines: Vec<&str> = content.lines().collect();
-    let start_idx = offset.saturating_sub(1);
-    let mut out = if start_idx >= lines.len() {
-        String::new()
-    } else {
-        let end_idx = limit
-            .map(|l| (start_idx + l).min(lines.len()))
-            .unwrap_or(lines.len());
-
-        let mut body = lines[start_idx..end_idx].join("\n");
-        if end_idx < lines.len() {
-            if !body.is_empty() {
-                body.push('\n');
-            }
-            body.push_str(&format!(
-                "\n[Truncated: showing lines {}-{} of {} total]",
-                start_idx + 1,
-                end_idx,
-                lines.len()
-            ));
-        }
-        body
-    };
-
-    if out.len() > MAX_READ_BYTES {
-        out.truncate(MAX_READ_BYTES);
-        out.push_str("\n[Truncated: file content exceeded size limit]");
-    }
+    let mut out = read_lines(&content, offset, limit);
 
     if let Some(guest) = guest_source {
         out = stamp_source(out, &guest);
@@ -819,6 +901,7 @@ fn glob_search(args: &Struct) -> Result<String, String> {
     }
 
     matches.sort_by_key(|m| std::cmp::Reverse(m.0));
+    let more = matches.len() > MAX_GLOB_RESULTS;
     matches.truncate(MAX_GLOB_RESULTS);
 
     let lines: Vec<String> = matches
@@ -832,9 +915,9 @@ fn glob_search(args: &Struct) -> Result<String, String> {
         .collect();
 
     let mut out = lines.join("\n");
-    if matches.len() >= MAX_GLOB_RESULTS {
+    if more {
         out.push_str(&format!(
-            "\n[Truncated: showing newest {} matches]",
+            "\n[Truncated: showing newest {} matches. {NARROW}]",
             MAX_GLOB_RESULTS
         ));
     }
@@ -879,17 +962,19 @@ fn grep_search(args: &Struct) -> Result<String, String> {
         for (line_no, line) in content.lines().enumerate() {
             if re.is_match(line) {
                 results.push(format!("{}:{}:{}", display, line_no + 1, line));
-                if results.len() >= MAX_GREP_RESULTS {
+                if results.len() > MAX_GREP_RESULTS {
                     break 'walk;
                 }
             }
         }
     }
 
+    let more = results.len() > MAX_GREP_RESULTS;
+    results.truncate(MAX_GREP_RESULTS);
     let mut out = results.join("\n");
-    if results.len() >= MAX_GREP_RESULTS {
+    if more {
         out.push_str(&format!(
-            "\n[Truncated: showing first {} matches]",
+            "\n[Truncated: showing first {} matches. {NARROW}]",
             MAX_GREP_RESULTS
         ));
     }
@@ -985,13 +1070,15 @@ completed or canceled. Set `assignee` (self, background, agent:<name> or person:
 someone else does a step. Use `blocked` with a `note` saying what it waits on. A step's `content` \
 is at most 500 characters, its `note` at most 200, and the list holds at most 50 steps.";
 
+/// The runtime's built-in tools. A tool with an empty text here has its words in
+/// [`crate::tool_words`].
 pub fn builtin_tool_specs() -> Vec<ToolSpec> {
     reserved_builtin_tool_names()
         .iter()
         .map(|name| {
             let (description, schema, side_effect) = match *name {
                 "read_file" => (
-                    "Read a file from the workspace. Optional offset (1-based line) and limit for text files. For a PDF, Word (DOCX), PowerPoint (PPTX) or spreadsheet (XLSX, XLS, ODS) file, path alone returns a short outline card; then pages (\"7\" or \"3-9\", at most 20) reads PDF pages, slides or Word parts, and sheet with an optional A1 range (such as \"A1:H40\") reads spreadsheet cells, at most 50 rows a call.",
+                    "",
                     r#"{"type":"object","properties":{"path":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"},"pages":{"type":"string","description":"Documents only: PDF pages, PPTX slides or DOCX parts, \"7\" or \"3-9\", at most 20"},"sheet":{"type":"string","description":"Spreadsheets only: sheet name from the card"},"range":{"type":"string","description":"Spreadsheets only, with sheet: A1 range such as \"A1:H40\"; default the first 50 rows"}},"required":["path"]}"#,
                     SideEffectClass::ReadOnly as i32,
                 ),
@@ -1001,32 +1088,32 @@ pub fn builtin_tool_specs() -> Vec<ToolSpec> {
                     SideEffectClass::MutableLocal as i32,
                 ),
                 "edit_file" => (
-                    "Replace a unique old_string with new_string in a workspace file.",
+                    "",
                     r#"{"type":"object","properties":{"path":{"type":"string"},"old_string":{"type":"string"},"new_string":{"type":"string"},"replace_all":{"type":"boolean"}},"required":["path","old_string","new_string"]}"#,
                     SideEffectClass::MutableLocal as i32,
                 ),
                 "delete_file" => (
-                    "Delete a file under the workspace jail.",
+                    "",
                     r#"{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}"#,
                     SideEffectClass::MutableLocal as i32,
                 ),
                 "glob" => (
-                    "Find files matching a glob pattern (newest first, capped). Optional path scopes search to a workspace directory or skills mount.",
+                    "",
                     r#"{"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string","description":"Optional directory: workspace-relative or absolute /mnt/drive9/skills/..."}},"required":["pattern"]}"#,
                     SideEffectClass::ReadOnly as i32,
                 ),
                 "grep" => (
-                    "Search files with a regex pattern. Optional path scopes search to a workspace directory or skills mount.",
+                    "",
                     r#"{"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string","description":"Optional directory: workspace-relative or absolute /mnt/drive9/skills/..."}},"required":["pattern"]}"#,
                     SideEffectClass::ReadOnly as i32,
                 ),
                 "load_skill" => (
-                    "Load a skill by catalog id (directory name under /mnt/drive9/skills). Injects SKILLS.md instructions and registers that skill's tools.",
+                    "",
                     r#"{"type":"object","properties":{"skill":{"type":"string","description":"Skill directory name, e.g. assistant-tools"}},"required":["skill"]}"#,
                     SideEffectClass::ReadOnly as i32,
                 ),
                 "run" => (
-                    "Run a shell command in the workspace directory via sh. Don't write files with run (no heredocs or echo into files); use write_file.",
+                    "",
                     r#"{"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}"#,
                     SideEffectClass::MutableLocal as i32,
                 ),
@@ -1045,12 +1132,22 @@ pub fn builtin_tool_specs() -> Vec<ToolSpec> {
                     crate::tool_search::INPUT_SCHEMA,
                     SideEffectClass::ReadOnly as i32,
                 ),
+                crate::try_app::TOOL_NAME => (
+                    crate::try_app::DESCRIPTION,
+                    crate::try_app::INPUT_SCHEMA,
+                    SideEffectClass::MutableLocal as i32,
+                ),
                 _ => unreachable!(),
+            };
+            let description = if description.is_empty() {
+                crate::tool_words::full(name, &[], &[])
+            } else {
+                description.to_string()
             };
 
             ToolSpec {
                 name: (*name).to_string(),
-                description: description.to_string(),
+                description,
                 input_schema_json: schema.to_string(),
                 execution_provider: Some(vam_spec::v1::tool_spec::ExecutionProvider::Builtin(
                     vam_spec::v1::BuiltinExecSpec {
@@ -1311,7 +1408,7 @@ mod tests {
                 .into_owned();
         assert!(out.starts_with("Source: /mnt/drive9/skills/db-tools/SCHEMA.md"));
         assert!(out.contains("l1"));
-        assert!(out.contains("[Truncated: showing lines 1-2 of 4 total]"));
+        assert!(out.contains("[Truncated: showing lines 1-2 of 4 total. Read on with offset 3.]"));
         assert!(!out.contains("l3"));
     }
 
@@ -1334,8 +1431,140 @@ mod tests {
             String::from_utf8_lossy(&execute_builtin("read_file", Some(&args)).unwrap().stdout)
                 .into_owned();
         assert!(out.starts_with("Source: /mnt/drive9/skills/db-tools/BIG.md"));
-        assert!(out.contains("[Truncated: file content exceeded size limit]"));
+        assert!(out.ends_with("[Truncated: line 1 is longer than 256 KB. Use run to read part of it, such as cut -c.]"));
         assert!(!out.contains(skills_dir.path().to_str().unwrap()));
+    }
+
+    fn read_text(fields: &[(&str, prost_types::value::Kind)]) -> String {
+        let mut args = Struct::default();
+        for (key, kind) in fields {
+            args.fields.insert(
+                (*key).to_string(),
+                Value {
+                    kind: Some(kind.clone()),
+                },
+            );
+        }
+        String::from_utf8(execute_builtin("read_file", Some(&args)).unwrap().stdout).unwrap()
+    }
+
+    fn text(s: &str) -> prost_types::value::Kind {
+        prost_types::value::Kind::StringValue(s.to_string())
+    }
+
+    fn number(n: usize) -> prost_types::value::Kind {
+        prost_types::value::Kind::NumberValue(n as f64)
+    }
+
+    /// TU-R322: the size cap can land inside a letter of two or three bytes.
+    #[test]
+    fn a_cut_inside_a_letter_does_not_panic() {
+        let _guard = test_guard();
+        let (_dir, ws) = setup_workspace();
+        for letter in ["é", "अ"] {
+            for lead in (0..letter.len()).rev() {
+                let line = "x".repeat(lead) + &letter.repeat(MAX_READ_BYTES / letter.len() + 8);
+                std::fs::write(ws.join("long.txt"), format!("{line}\nnext\n")).unwrap();
+                let out = read_text(&[("path", text("long.txt"))]);
+                let (kept, note) = out.rsplit_once('\n').unwrap();
+                assert_eq!(
+                    note,
+                    "[Truncated: line 1 is longer than 256 KB. Use run to read part of it, such as cut -c. For the lines after it, use offset 2.]"
+                );
+                let kept = kept.trim_end();
+                assert!(kept.len() <= MAX_READ_BYTES && line.starts_with(kept));
+                assert!(kept.len() > MAX_READ_BYTES - 8);
+            }
+        }
+    }
+
+    /// TU-R320, TU-R321: following the notes reads every line once, whatever stops each read.
+    #[test]
+    fn the_next_offset_is_right_with_offset_limit_and_cap() {
+        let _guard = test_guard();
+        let (_dir, ws) = setup_workspace();
+        // Lines of 0 to 999 bytes with letters of two bytes, about 1.2 MB in all, none at the end.
+        let lines: Vec<String> = (0..2400)
+            .map(|i| format!("{i}:{}", "é".repeat((i * 7) % 500)))
+            .chain([String::new(), String::new(), "last".to_string()])
+            .collect();
+        std::fs::write(ws.join("big.txt"), lines.join("\n")).unwrap();
+        for limit in [None, Some(1), Some(700), Some(100_000)] {
+            let (mut offset, mut seen, mut reads) = (3, Vec::new(), 0);
+            loop {
+                let mut args = vec![("path", text("big.txt")), ("offset", number(offset))];
+                if let Some(limit) = limit {
+                    args.push(("limit", number(limit)));
+                }
+                let out = read_text(&args);
+                reads += 1;
+                let Some((body, note)) = out
+                    .rsplit_once('\n')
+                    .filter(|(_, note)| note.starts_with("[Truncated"))
+                else {
+                    seen.extend(out.split('\n').map(str::to_string));
+                    break;
+                };
+                let (from, to, total) = parse_read_on_note(note).expect(note);
+                assert_eq!((from, total), (offset, lines.len()), "{note}");
+                assert!(body.len() <= MAX_READ_BYTES + 1);
+                // An empty first line leaves no blank line above the note.
+                let body = body.strip_suffix('\n').unwrap_or(body);
+                let shown: Vec<String> = body.split('\n').map(str::to_string).collect();
+                assert_eq!(shown.len(), to + 1 - from, "{note}");
+                assert!(note.ends_with(&format!("Read on with offset {}.]", to + 1)));
+                seen.extend(shown);
+                offset = to + 1;
+            }
+            assert_eq!(seen, lines[2..], "limit {limit:?}");
+            assert!(reads > 3 || limit.is_none());
+        }
+        // The size cap is never passed by a line that would just fit without its line break.
+        std::fs::write(
+            ws.join("edge.txt"),
+            format!("{}\n{}\n", "a".repeat(MAX_READ_BYTES), "b"),
+        )
+        .unwrap();
+        let out = read_text(&[("path", text("edge.txt"))]);
+        assert!(out.ends_with("[Truncated: showing lines 1-1 of 2 total. Read on with offset 2.]"));
+    }
+
+    /// TU-R323: at 200 matches nothing was left out, so there is no note.
+    #[test]
+    fn two_hundred_and_one_matches_say_how_to_narrow() {
+        let _guard = test_guard();
+        let (_dir, ws) = setup_workspace();
+        for i in 0..200 {
+            std::fs::write(ws.join(format!("f{i}.txt")), "needle\n").unwrap();
+        }
+        let search = |tool: &str, pattern: &str| {
+            let mut args = Struct::default();
+            let (key, value) = string_field("pattern", pattern);
+            args.fields.insert(key, value);
+            String::from_utf8(execute_builtin(tool, Some(&args)).unwrap().stdout).unwrap()
+        };
+        for (tool, pattern) in [("glob", "*.txt"), ("grep", "needle")] {
+            let out = search(tool, pattern);
+            assert_eq!(out.lines().count(), 200, "{tool}");
+            assert!(!out.contains("[Truncated"), "{tool}");
+        }
+        std::fs::write(ws.join("one-more.txt"), "needle\n").unwrap();
+        for (tool, pattern, note) in [
+            (
+                "glob",
+                "*.txt",
+                "[Truncated: showing newest 200 matches. Narrow the pattern, or set path.]",
+            ),
+            (
+                "grep",
+                "needle",
+                "[Truncated: showing first 200 matches. Narrow the pattern, or set path.]",
+            ),
+        ] {
+            let out = search(tool, pattern);
+            assert_eq!(out.lines().count(), 201, "{tool}");
+            assert_eq!(out.lines().last(), Some(note));
+        }
     }
 
     #[test]
@@ -1881,9 +2110,9 @@ mod tests {
             .into_iter()
             .find(|t| t.name == "run")
             .unwrap();
-        assert!(run.description.contains(
-            "Don't write files with run (no heredocs or echo into files); use write_file."
-        ));
+        assert!(run
+            .description
+            .contains("To write a file use write_file, not a heredoc or echo."));
     }
 
     /// RA-R17: read_file's schema has the new optional selectors and keeps path, offset and

@@ -44,7 +44,7 @@ Below is an annotated `run.json` based on the Jira assistant workflow:
   "maxDuration": "1800s",
   "maxFinancialBudget": {
     "currency": "USD",
-    "micros": 1000000
+    "microAmount": 1000000
   },
   "idempotencyKey": "9d8e3b12-4c5a-4b71-9f20-1a8c9e4210f0"
 }
@@ -122,9 +122,9 @@ These keys are also host-owned and are stripped before the playbook schema is ch
 
 ### 4. Budgets & Idempotency
 - **`maxDuration`**: Active time for the task. When the caller omits it, or sends a non-positive value, `vamd` stores 30 minutes (`"1800s"`). A positive caller value is kept. Parked time, including human waits and keep-warm, does not count. The next guest task receives only the budget that is left.
-- **`maxFinancialBudget`**: Upper financial limit for LLM inference calls across the run:
+- **`maxFinancialBudget`**: The run's own money limit for model calls. When it is set, this amount alone applies, also when it is higher than the node's [money limit per run](/runtime/inference/#money-limit-per-run) or the node has none; when it is left out, the node's limit applies. The answer that crosses it is kept and the next call is refused.
   - `currency`: ISO currency code (`"USD"`).
-  - `micros`: Budget in micro-units ($1.00 = `1000000` micros).
+  - `microAmount`: the amount in micro-units ($1.00 = `1000000`). `0` lets no model call through.
 - **`idempotencyKey`**: UUID to prevent duplicate executions if a network retry occurs.
 
 ---

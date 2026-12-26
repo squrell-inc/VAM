@@ -1,0 +1,130 @@
+id: an-owner-goes-back-to-older-app-data
+title: An owner goes back to older app data
+description: >
+  Two presses write row 1 and row 2. The owner goes back to the data of the first press. The page shows row 1, the next press builds on it and the file agrees. The versions from before are kept, so the owner can go forward to row 2 again.
+tags: [workspace, apps]
+needs: process
+given:
+  - org-admin
+  - agent-that-builds-apps
+when:
+  - chat: "e2e-step:write-manifest Write the manifest"
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:write-blocks Write the page", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:write-handler Write the handler", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish-app Publish the app", thread: continue }
+  - expect: { run: succeeded }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, remember: { field: pages.0.pageId, as: pg }, fields: { pages.0.kind: app, pages.0.title: Counter } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: b1, body: {"action": "row", "input": {"n": "1"}}, fields: { status: ok, durable: true } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: b2, body: {"action": "row", "input": {"n": "2"}}, fields: { status: ok, durable: true } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/data/restore", status: 200, body: { version: 2 }, fields: { version: 4, restoredFrom: 2, changed: true } }
+then:
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, lacks: "Row 2", fields: { version.html: { contains: "Row 1" } } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 409, idempotencyKey: b2, body: {"action": "row", "input": {"n": "2"}}, fields: { errorCode: idempotency_conflict } }
+  - expect: { file: { path: apps/counter/data/rows.txt, equals: "1" } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: b3, body: {"action": "row", "input": {"n": "3"}}, fields: { status: ok, durable: true, result.before: "1" } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}/data", status: 200, fields: { currentVersion: 5, versions.1.cause: went_back, versions.1.by.kind: user, versions.2.version: 3 } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/data/restore", status: 200, body: { version: 3 }, fields: { version: 6, restoredFrom: 3, changed: true } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/data/restore", status: 200, body: { version: 3 }, fields: { version: 6, changed: false } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: b4, body: {"action": "row", "input": {"n": "4"}}, fields: { status: ok, durable: true, result.before: "1,2" } }
+  - expect: { file: { path: apps/counter/data/rows.txt, equals: "1,2,4" } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/data/restore", status: 404, body: { version: 99 }, fields: { errorCode: data_version_gone } }
+guards:
+  - vam:crates/vam-orchestrator/src/api/page_data.rs
+  - vam:crates/vam-orchestrator/src/page_data.rs
+  - vam:crates/vam-orchestrator/src/page_data/turn.rs
+mock:
+  - when: { step: write-manifest, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/counter/page.json
+          content: |
+            {
+              "v": 1,
+              "format": "blocks/1",
+              "page": "page.blocks",
+              "handler": { "command": ["python3", "handler.py"], "timeoutSecs": 10 },
+              "actions": {
+                "row": {
+                  "askFirst": false,
+                  "input": {
+                    "n": { "type": "integer", "required": true, "min": 0, "max": 1000 }
+                  }
+                },
+                "fail": {
+                  "askFirst": false,
+                  "input": {
+                    "n": { "type": "integer", "required": true, "min": 0, "max": 1000 }
+                  }
+                },
+                "many": {
+                  "askFirst": false,
+                  "input": {
+                    "n": { "type": "integer", "required": true, "min": 0, "max": 1000 }
+                  }
+                },
+                "tidy": {
+                  "askFirst": false,
+                  "input": {
+                    "n": { "type": "integer", "required": true, "min": 0, "max": 1000 }
+                  }
+                }
+              },
+              "snapshot": "data/snapshot.json",
+              "dataFolder": "data/",
+              "schema": {
+                "type": "object",
+                "properties": { "count": { "type": "integer" }, "headline": { "type": "string" } }
+              }
+            }
+  - when: { step: write-blocks, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/counter/page.blocks
+          content: |
+            root = Page("Counter", [Text(data.headline), Form("row", [Number("n", "N", required: true)])])
+  - when: { step: write-handler, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/counter/handler.py
+          content: |
+            import json, os, sys
+
+            req = json.load(sys.stdin)
+            action = req["action"]
+            n = int(req["input"]["n"])
+            rows = "data/rows.txt"
+            os.makedirs("data", exist_ok=True)
+            before = open(rows).read() if os.path.exists(rows) else ""
+            with open(rows, "w") as f:
+                f.write(before + ("," if before else "") + str(n))
+            for i in range(5):
+                extra = "data/f%d.txt" % i
+                if action == "many":
+                    with open(extra, "w") as f:
+                        f.write("x")
+                elif action == "tidy" and os.path.exists(extra):
+                    os.remove(extra)
+            state = {"count": n, "headline": "Row %d" % n}
+            with open("data/snapshot.json", "w") as f:
+                json.dump(state, f)
+            if action == "fail":
+                answer = {"ok": False, "error": {"code": "no_good", "message": "The counter said no"}}
+            else:
+                answer = {"ok": True, "result": {"message": "Saved", "before": before}, "state": state}
+            sys.stdout.write(json.dumps(answer))
+  - when: { step: publish-app, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/counter/page.json, kind: app, title: Counter } } }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+status: active

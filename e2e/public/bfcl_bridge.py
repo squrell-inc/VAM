@@ -10,7 +10,7 @@ classes, and grades the case with BFCL's own checker. Standard library plus bfcl
     python3 -I e2e/public/bfcl_bridge.py mock-scripts --out DIR
     python3 -I e2e/public/bfcl_bridge.py self-check
 
-Spec: spec/features/bench-baseline/2-bfcl-bridge-and-runner.md.
+Specs: spec/features/bench-baseline/2-bfcl-bridge-and-runner.md and 4-fair-scoring-and-token-pass.md.
 """
 
 import argparse
@@ -77,7 +77,18 @@ def int_args(value, schema):
         props = schema.get("properties") or {}
         return {k: int_args(v, props.get(k)) for k, v in value.items()}
     return value
+
+
 SELF_CHECK_SECONDS = 60
+# The answer of a single-turn bench tool (BB-R62): it says the call counts and that a retry is no use.
+SINGLE_TURN_REPLY = {
+    "ok": True,
+    "note": "Call recorded. This test tool returns no data, and calling it again returns the same answer.",
+}
+# How long the answer to a single-turn call waits for the runner to stop the run (BB-R73).
+HOLD_SECONDS = 20
+# The question a mock multi_turn_miss_param case asks in its first turn (BB-R70).
+MOCK_QUESTION = {"jig": "vam.question", "data": {"question": "Which value should I use?"}}
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_SLICE = os.path.join(HERE, "bfcl-slice.yaml")
 MORE_FUNCTIONS_TEXT = "I have updated some more functions you can choose from. What about now?"
@@ -281,6 +292,7 @@ class Bridge:
                     raise HttpError(404, {"error": f"unknown case {case_id}"})
                 base, added = self.data.functions(case_id)
                 self._drop_globals("vam_bench_live_")
+                self._release()
                 self.loads += 1
                 self.case = {
                     "id": case_id,
@@ -292,6 +304,7 @@ class Bridge:
                     "turns_seen": 1,
                     "calls": [],
                     "live_key": f"{case_id}_l{self.loads}",
+                    "over": threading.Event(),
                 }
                 self.case["docs"] = base + added.get(0, [])
                 return self._case_answer(True)
@@ -340,15 +353,37 @@ class Bridge:
                 return _rpc(rid, {})
             return _rpc_error(rid, -32601, f"method {method} is not served")
 
+    def hold(self, req):
+        """Keeps the answer to a single-turn tool call back until the case is graded, so the runner
+        can stop the run before the model is asked again (BB-R73). Never called under the lock."""
+        with self.lock:
+            c = self.case
+        if req.get("method") == "tools/call" and c and not is_multi_turn(c["category"]):
+            c["over"].wait(HOLD_SECONDS)
+
+    def let_go(self, after_ms):
+        """Lets a held answer go in `after_ms`: the runner asks for it just before it stops the run.
+        vamd kills the guest first, then waits for its open calls."""
+        with self.lock:
+            if self.case is None:
+                raise HttpError(409, {"error": "no bench case is loaded"})
+            t = threading.Timer(after_ms / 1000, self.case["over"].set)
+            t.daemon = True
+            t.start()
+        return {"ok": True}
+
+    def _release(self):
+        if self.case:
+            self.case["over"].set()
+
     def call(self, name, args):
         c = self.case
         name = bfcl_name(name)
         doc = next((d for d in c["docs"] if re.sub(r"\.", "_", d["name"]) == name), None)
-        if doc is not None and isinstance(args, dict):
-            args = int_args(args, dict(doc.get("parameters") or {}, type="dict"))
+        args = _doc_args(doc, args)
         c["calls"].append({"name": name, "arguments": args, "turn": c["turn"]})
         if not is_multi_turn(c["category"]):
-            return json.dumps({"ok": True})
+            return json.dumps(SINGLE_TURN_REPLY)
         # Only a listed function, with plain keyword names, is ever turned into Python call text
         # (vamd only offers listed tools, but the bridge does not rely on that).
         if doc is None or not isinstance(args, dict):
@@ -369,38 +404,70 @@ class Bridge:
         return results[0]
 
     # -- grading
-    def grade(self, reply=""):
+    def grade(self, reply="", first_step=None):
+        """Grades the loaded case. `first_step` holds the bench calls of the model's first message
+        with one, as the runner read them from the thread: `[{name, arguments}]`, the name without
+        `bench__` and the arguments as the model's own JSON text (BB-R61)."""
         with self.lock:
             c = self.case
             if c is None:
                 raise HttpError(409, {"error": "no bench case is loaded"})
+            self._release()
+            single = not is_multi_turn(c["category"])
+            if single and not isinstance(first_step, list):
+                raise HttpError(400, {"error": f"case {c['id']} is graded on its first step: send firstStep"})
+            # A single-turn case is its first step alone: later calls count nowhere (BB-R60).
+            calls = (self._first_step_calls(c, first_step) or []) if single else c["calls"]
             try:
-                passed, err, expected = self._check(c)
-            except HttpError:
-                raise
+                passed, err, expected = self._check(c, calls)
             except Exception as ex:  # the checker threw: a bench fault, never the model's
                 raise HttpError(500, {"error": f"{type(ex).__name__}: {ex}"})
             return dict(
                 {"pass": passed, "bfclError": None if passed else err,
-                 "calls": [{"name": k["name"], "arguments": k["arguments"]} for k in c["calls"]],
+                 "firstStepCalls": len(first_step) if single else None,
+                 "calls": [dict(k) for k in calls],
+                 "recordedCalls": len(c["calls"]),
                  "expected": expected},
-                **facts(c, expected),
+                **facts(c, calls, expected),
             )
 
-    def _check(self, c):
+    @staticmethod
+    def _first_step_calls(c, sent):
+        """The first step's calls as recorded calls look (BFCL's names, integers as ints), or None
+        when some arguments are not a JSON object (BFCL can't decode such a step)."""
+        out = []
+        for k in sent:
+            # The model writes vamd's name of a tool; an unknown one keeps the name it wrote.
+            name = str(k.get("name", ""))
+            doc = next((d for d in c["docs"] if vam_name(listed_name(d["name"])) == name), None)
+            try:
+                args = json.loads(k.get("arguments"))
+            except (TypeError, ValueError):
+                return None
+            if not isinstance(args, dict):
+                return None
+            name = re.sub(r"\.", "_", doc["name"]) if doc else bfcl_name(name)
+            out.append({"name": name, "arguments": _doc_args(doc, args), "turn": 0})
+        return out
+
+    def _check_ast(self, c, calls):
+        """BFCL's AST checker over `calls`: (valid, error type)."""
+        if not calls:
+            return False, "ast_decoder:decoder_failed"
+        out = [{k["name"]: k["arguments"]} for k in calls]
+        r = ast_checker(c["entry"]["function"], out, self.data.truth.get(c["id"]), Language.PYTHON,
+                        c["category"], MODEL)
+        return r["valid"], r.get("error_type")
+
+    def _check(self, c, calls):
         cat = c["category"]
-        calls = c["calls"]
         truth = self.data.truth.get(c["id"])
         if cat in IRRELEVANCE:
             return (not calls), "irrelevance_error:decoder_success", []
         if cat in RELEVANCE:
             return bool(calls), "relevance_error:decoder_failed", []
         if not is_multi_turn(cat):
-            if not calls:
-                return False, "ast_decoder:decoder_failed", truth
-            out = [{k["name"]: k["arguments"]} for k in calls]
-            r = ast_checker(c["entry"]["function"], out, truth, Language.PYTHON, cat, MODEL)
-            return r["valid"], r.get("error_type"), truth
+            return (*self._check_ast(c, calls), truth)
         if c["turns_seen"] != len(truth):
             return False, "multi_turn:force_terminated", truth
         decoded = [[] for _ in truth]
@@ -417,6 +484,13 @@ class Bridge:
         g = vars(multi_turn_utils)
         for k in [k for k in g if k.startswith(prefixes) and k.endswith("_instance")]:
             del g[k]
+
+
+def _doc_args(doc, args):
+    """Arguments with integral floats as ints where the function's doc says integer."""
+    if doc is None or not isinstance(args, dict):
+        return args
+    return int_args(args, dict(doc.get("parameters") or {}, type="dict"))
 
 
 def _rpc(rid, result):
@@ -437,10 +511,9 @@ def _call_name(s):
     return s.split("(", 1)[0].strip()
 
 
-def facts(c, expected):
+def facts(c, calls, expected):
     """The tool-choice facts of design section 5."""
     cat = c["category"]
-    calls = c["calls"]
     names = [k["name"] for k in calls]
     if cat in IRRELEVANCE:
         return {"firstCallRight": False, "wrongTool": False, "noCall": not calls,
@@ -540,6 +613,11 @@ def replay_plan(data, case_id):
     return [[parse_call(s, docs) for s in turn] for turn in truth]
 
 
+def first_step_of(plan):
+    """A plan's first turn as the runner sends a first step: vamd's names, arguments as JSON text."""
+    return [{"name": vam_name(listed_name(n)), "arguments": json.dumps(a)} for n, a in plan[0]]
+
+
 def self_check(data, bridge=None):
     """Replays every slice case's ground truth through the bridge; returns (passed, failures)."""
     bridge = bridge or Bridge(data)
@@ -550,7 +628,7 @@ def self_check(data, bridge=None):
             bridge.load_case(case_id, turn)
             for name, args in calls:
                 bridge.call(listed_name(name), args)
-        g = bridge.grade("")
+        g = bridge.grade("", first_step_of(plan))
         if not g["pass"]:
             failures.append((case_id, g["bfclError"]))
     with bridge.lock:
@@ -562,12 +640,16 @@ def mock_script(data, case_id):
     """The mock script of one case, or None when it can't be scripted (BB-R28)."""
     plan = replay_plan(data, case_id)
     cat = data.category[case_id]
+    # BB-R70: a simple_python case would repeat its call after the first answer, but the runner
+    # stops it first; a multi_turn_miss_param case ends its first turn with a question to the user.
+    ask = cat == "multi_turn_miss_param" and len(plan) > 1
     rules = []
     for turn, calls in enumerate(plan):
         step = f"t{turn}"
+        last = {"toolCall": {"name": "ask_user", "args": MOCK_QUESTION}} if ask and turn == 0 else None
         names = [TOOL_PREFIX + vam_name(listed_name(n)) for n, _ in calls]
         if not calls:
-            rules.append({"when": {"step": step}, "reply": {"text": "No tool fits that request."}})
+            rules.append({"when": {"step": step}, "reply": last or {"text": "No tool fits that request."}})
             continue
         tc = [{"name": TOOL_PREFIX + vam_name(listed_name(n)), "args": a} for n, a in calls]
         if not is_multi_turn(cat):
@@ -575,6 +657,9 @@ def mock_script(data, case_id):
             if len(tc) > 1:
                 first["alsoToolCalls"] = tc[1:]
             rules.append({"when": {"step": step, "stepStart": True}, "reply": first})
+            if cat == "simple_python":
+                rules.append({"when": {"step": step, "toolName": names[0], "notAfterTool": names[0]},
+                              "reply": first})
             rules.append({"when": {"step": step}, "reply": {"text": "Done."}})
             continue
         if len(set(names)) != len(names):
@@ -582,7 +667,7 @@ def mock_script(data, case_id):
         rules.append({"when": {"step": step, "stepStart": True}, "reply": {"toolCall": tc[0]}})
         for prev, nxt in zip(names, tc[1:]):
             rules.append({"when": {"step": step, "toolName": prev}, "reply": {"toolCall": nxt}})
-        rules.append({"when": {"step": step, "toolName": names[-1]}, "reply": {"text": "Done."}})
+        rules.append({"when": {"step": step, "toolName": names[-1]}, "reply": last or {"text": "Done."}})
     return {"id": f"bfcl-{case_id}", "rules": rules}
 
 
@@ -646,6 +731,7 @@ def make_handler(bridge, token):
                         out = [r for r in (bridge.mcp(x) for x in req) if r is not None]
                         return self._send(200, out) if out else self._send(202)
                     r = bridge.mcp(req)
+                    bridge.hold(req)
                     if r is None:
                         return self._send(202)
                     return self._send(200, r, {"Mcp-Session-Id": "bfcl-bench"})
@@ -656,8 +742,10 @@ def make_handler(bridge, token):
                 body = self._body()
                 if self.path == "/control/case":
                     return self._send(200, bridge.load_case(str(body.get("id")), int(body.get("turn", 0))))
+                if self.path == "/control/let-go":
+                    return self._send(200, bridge.let_go(int(body.get("afterMs", 0))))
                 if self.path == "/control/grade":
-                    return self._send(200, bridge.grade(body.get("reply") or ""))
+                    return self._send(200, bridge.grade(body.get("reply") or "", body.get("firstStep")))
                 return self._send(404, {"error": "not served"})
             except HttpError as e:
                 return self._send(e.status, e.body)

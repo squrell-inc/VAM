@@ -239,7 +239,7 @@ pub fn resolve_secrets_for_caller(
     caller_user_id: &str,
     bindings: &[ManifestSecretBinding],
     egress_domains: &[String],
-) -> Result<HashMap<String, String>, String> {
+) -> Result<HashMap<String, String>, crate::tool_failure::ToolFailure> {
     resolve_bindings(vault, caller_user_id, bindings, egress_domains, None)
 }
 
@@ -254,7 +254,7 @@ pub fn resolve_secrets_skipping_refused(
     bindings: &[ManifestSecretBinding],
     egress_domains: &[String],
     skip_refused: &str,
-) -> Result<HashMap<String, String>, String> {
+) -> Result<HashMap<String, String>, crate::tool_failure::ToolFailure> {
     resolve_bindings(
         vault,
         caller_user_id,
@@ -270,14 +270,11 @@ fn resolve_bindings(
     bindings: &[ManifestSecretBinding],
     egress_domains: &[String],
     skip_refused: Option<&str>,
-) -> Result<HashMap<String, String>, String> {
+) -> Result<HashMap<String, String>, crate::tool_failure::ToolFailure> {
     let mut resolved = HashMap::new();
     for binding in bindings {
         if binding.required && binding.vault_key.trim().is_empty() {
-            return Err(format!(
-                "hsp denied: unbound secret: {}",
-                binding.logical_name
-            ));
+            return Err(format!("hsp denied: unbound secret: {}", binding.logical_name).into());
         }
         match vault {
             Some(vault) => {
@@ -311,22 +308,24 @@ fn resolve_bindings(
                         return Err(format!(
                             "hsp denied: secret not permitted for this broker: {}",
                             binding.logical_name
-                        ));
+                        )
+                        .into());
+                    }
+                    Err(e) if binding.required && e.is_host_fault() => {
+                        return Err(crate::tool_failure::ToolFailure::fault(e));
                     }
                     Err(_) if binding.required => {
                         return Err(format!(
                             "hsp denied: unbound secret: {}",
                             binding.logical_name
-                        ));
+                        )
+                        .into());
                     }
                     Err(_) => {}
                 }
             }
             None if binding.required => {
-                return Err(format!(
-                    "hsp denied: unbound secret: {}",
-                    binding.logical_name
-                ));
+                return Err(format!("hsp denied: unbound secret: {}", binding.logical_name).into());
             }
             None => {}
         }

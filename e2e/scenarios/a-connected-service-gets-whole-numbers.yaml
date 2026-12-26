@@ -1,0 +1,27 @@
+id: a-connected-service-gets-whole-numbers
+title: A connected service gets 5, not 5.0, and a real fraction stays as it is
+description: >
+  The member connects Linear and the agent calls a read tool with whole numbers at the top, in an object and
+  in a list, beside a fraction. The mock server logs each number as it arrived.
+tags: [connectors]
+needs: process
+given:
+  - org-member
+  - org-administrator
+  - mock-linear-server
+  - agent-plain
+when:
+  - connector-node: { id: linear, enabled: true, as: org-administrator }
+  - connector-connect: { id: linear, piece: mock-linear-server, as: org-member }
+  - chat: { text: "e2e-step:read Read five issues", as: org-member }
+  - expect: { run: succeeded }
+then:
+  - expect: { mock-requests: { piece: mock-linear-server, path: /mcp, has: [tool=list_issues, arg.first=5, arg.filter.page=2, arg.filter.ids.0=7, arg.share=0.5] } }
+guards:
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+mock:
+  - when: { step: read, toolName: linear__list_issues }
+    reply: { text: Read. }
+  - when: { step: read, stepStart: true }
+    reply: { toolCall: { name: linear__list_issues, args: { first: 5, share: 0.5, filter: { page: 2, ids: [7] } } } }
+status: active

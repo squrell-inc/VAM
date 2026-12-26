@@ -4,7 +4,6 @@
 use serde_json::Value;
 use std::path::Path;
 use vam_e2e::usage::{measure, Measure, RunInput};
-use vam_inference::ModelCatalog;
 
 fn measured(name: &str) -> Measure {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -21,7 +20,7 @@ fn measured(name: &str) -> Measure {
             thread_key: r["key"].as_str().unwrap_or_default(),
         })
         .collect();
-    measure(&inputs, 1000, &ModelCatalog::new())
+    measure(&inputs, 1000)
 }
 
 /// The scenario sends three chats with bad arguments. The mock's repeat rule matches again

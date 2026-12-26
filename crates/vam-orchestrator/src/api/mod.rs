@@ -11,6 +11,7 @@ pub mod change_requests;
 mod composition;
 pub mod connectors;
 pub mod contacts;
+pub(crate) mod copies_secrets;
 pub mod decide;
 pub mod delegate_start;
 pub mod error;
@@ -23,6 +24,7 @@ pub mod mcp_connections;
 pub mod mcp_oauth;
 pub mod me;
 pub mod models;
+pub mod node_copies;
 pub mod node_notify;
 pub mod node_primary_agent;
 pub mod node_sharing;
@@ -32,6 +34,7 @@ pub mod org_secrets_admin;
 mod outcomes;
 pub mod page_actions;
 pub mod page_calls;
+pub mod page_data;
 pub mod page_templates;
 pub mod pages;
 mod paging;
@@ -63,6 +66,9 @@ pub mod telemetry_stream;
 pub mod threads;
 pub mod users_admin;
 pub mod users_keys_admin;
+mod voice;
+pub(crate) use voice::log_failure as log_voice_failure;
+mod voice_live;
 pub mod workspace_files;
 mod yank;
 
@@ -84,13 +90,13 @@ use crate::hsp_registry::HspRegistry;
 use crate::hsp_store::HspBrokerToolSnapshot;
 use crate::keys::{mint_api_key_secret, ApiKeyRecord, BOOTSTRAP_SCOPES, BROKERS_ADMIN_SCOPE};
 use crate::manager::{SessionManager, SnapshotKind};
+use crate::saved_choices::{Button, Decision};
 use crate::secrets::{
     authorize_org_secret_write, resolve_secret_scope, vault_owner_user_id,
     HostSecretMetadata as StoreSecretMetadata, SecretKind, SecretScope, SecretsVault,
 };
 use crate::session::{DesiredState, ObservedState, SessionRecord};
 use crate::workflow::{PlaybookStepRecord, PlaybookStepState, SqliteWorkflowStore};
-use vam_security::ScopeRule;
 use vam_spec::v1::{
     ApiKeyRecord as ProtoApiKeyRecord, ApprovalRequest, ApprovalStatus, CreateApiKeyRequest,
     CreateApiKeyResponse, CreateRunRequest, CreateRunResponse, CreateSessionRequest,
@@ -199,6 +205,11 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/models", get(models::list_models))
         .route("/v1/node/models/{id}", models::node_model_route())
         .route("/v1/node/model-usage", get(models::get_model_usage))
+        .route("/v1/node/voice", voice::node_voice_route())
+        .route("/v1/voice/transcribe", voice::transcribe_route())
+        .route("/v1/voice/fix", voice::fix_route())
+        // The literal, not the constant: the route sweep of `tests/apps_api.rs` reads literals.
+        .route("/v1/voice/live", get(voice_live::live))
         .route("/v1/node/gap-notes", get(gap_notes::get_gap_notes))
         .route(
             "/v1/node/primary-agent",
@@ -264,9 +275,11 @@ pub fn router(state: AppState) -> Router {
         .merge(space_upgrade::routes())
         .merge(notifications::routes())
         .merge(contacts::routes())
+        .merge(node_copies::routes())
         .merge(node_notify::routes())
         .merge(node_sharing::routes())
         .merge(node_theme::routes())
+        .merge(page_data::routes())
         .merge(pages::routes())
         .merge(page_calls::routes())
         .merge(page_actions::routes())
@@ -336,6 +349,8 @@ pub fn router(state: AppState) -> Router {
         }))
         .layer(middleware::from_fn_with_state(limits, rate_limit::ip_layer))
         .layer(TraceLayer::new_for_http())
+        // Outside of everything that logs, counts or checks a sign-in.
+        .layer(middleware::from_fn(voice_live::protocol_sign_in))
         .with_state(state)
 }
 
@@ -825,6 +840,10 @@ async fn delete_agent_wildcard(
     Path(rest): Path<String>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
+    // A saved choice is reset here, before the catalog's refusal to delete.
+    if let Some((agent, choice_id)) = permissions::choice_target(&rest) {
+        return permissions::delete_choice(&state, &auth, agent, choice_id);
+    }
     // `DELETE …/access` withdraws or leaves, before the catalog's refusal to delete.
     if let Some(urn) = agent_access::access_urn(&rest) {
         return agent_access::delete_access(&state, &auth, &urn, &headers);
@@ -2032,16 +2051,19 @@ async fn decide_approval(
     let _idempotency = require_idempotency_key(&headers).map_err(ApiError::from)?;
     let req: DecideApprovalRequest = parse_json_body("vam.v1.DecideApprovalRequest", &body)?;
     let remember = Remember::try_from(req.remember).map_err(|_| {
-        OrchestratorError::InvalidContract("remember must be ALWAYS_ALLOW or ALWAYS_DENY".into())
+        OrchestratorError::InvalidContract(
+            "remember must be ALWAYS_ALLOW, ALWAYS_DENY or THIS_RUN".into(),
+        )
     })?;
-    // "Always allow" is an approval and "Always deny" a rejection; the decision
-    // field, when set, must agree.
-    let remembered_rule = match remember {
+    // "Always allow" and "Allow for this run" are approvals and "Always deny" a rejection; the
+    // decision field, when set, must agree.
+    let remembered = match remember {
         Remember::Unspecified => None,
-        Remember::AlwaysAllow => Some((ScopeRule::Allow, 1, "APPROVED")),
-        Remember::AlwaysDeny => Some((ScopeRule::Deny, 2, "REJECTED")),
+        Remember::AlwaysAllow => Some((Button::Always(Decision::Allow), 1, "APPROVED")),
+        Remember::AlwaysDeny => Some((Button::Always(Decision::Deny), 2, "REJECTED")),
+        Remember::ThisRun => Some((Button::ThisRun, 1, "APPROVED")),
     };
-    let decision = match (req.decision, remembered_rule) {
+    let decision = match (req.decision, remembered) {
         (0, Some((_, _, forced))) => forced,
         (given, Some((_, wanted, forced))) if given == wanted => forced,
         (_, Some((_, _, forced))) => {
@@ -2095,7 +2117,7 @@ async fn decide_approval(
         request_id,
         decide::DecideInput {
             decision,
-            remember: remembered_rule.map(|(rule, _, _)| rule),
+            remember: remembered.map(|(button, _, _)| button),
             rejection_reason: req.rejection_reason.clone(),
             amended_args_json: amended_json,
             response_json,
@@ -2397,6 +2419,7 @@ async fn put_secret(
         .pdp
         .authorize(&auth, "PutHostSecret", "secrets:write")?;
     let idempotency = require_idempotency_key(&headers).map_err(ApiError::from)?;
+    copies_secrets::refuse_recovery_key(&body)?;
     let req: PutHostSecretRequest = parse_json_body("vam.v1.PutHostSecretRequest", &body)?;
     if req.binding_id.is_empty() {
         return Err(OrchestratorError::InvalidContract("binding_id is required".into()).into());
@@ -2405,20 +2428,36 @@ async fn put_secret(
     let scope = resolve_secret_scope(SecretScope::from_proto(req.scope)?, auth.role());
     authorize_org_secret_write(scope, auth.role())?;
     refuse_connector_row(scope, &req.binding_id)?;
+    let for_copies = copies_secrets::is_for_operator(&state, &auth, &req.binding_id)?;
     let idem = if req.idempotency_key.is_empty() {
         Some(idempotency.as_str())
     } else {
         Some(req.idempotency_key.as_str())
     };
-    let meta = state.vault.put_secret_at(
-        &req.binding_id,
-        &req.value,
-        kind,
-        &req.allowed_destinations,
-        idem,
-        scope,
-        vault_owner_user_id(scope, auth.owner_user_id()),
-    )?;
+    let meta = if for_copies {
+        copies_secrets::org_scope_only(scope)?;
+        let put = state.vault.put_copies_secret(
+            &req.binding_id,
+            &req.value,
+            kind,
+            &req.allowed_destinations,
+            idem,
+        );
+        match put {
+            Ok(meta) => meta,
+            Err(e) => return copies_secrets::refused(e),
+        }
+    } else {
+        state.vault.put_secret_at(
+            &req.binding_id,
+            &req.value,
+            kind,
+            &req.allowed_destinations,
+            idem,
+            scope,
+            vault_owner_user_id(scope, auth.owner_user_id()),
+        )?
+    };
     let resp = PutHostSecretResponse {
         secret: Some(to_proto_secret(&meta)),
     };
@@ -2468,6 +2507,7 @@ async fn list_secrets(
         .authorize(&auth, "ListHostSecrets", "secrets:write")?;
     let filter = requested_secret_scope(&query)?;
     let mut secrets = state.vault.list_visible_metadata(auth.owner_user_id())?;
+    copies_secrets::add_to_list(&state, &auth, &mut secrets)?;
     if let Some(scope) = filter {
         secrets.retain(|meta| meta.scope == scope);
     }
@@ -2495,11 +2535,14 @@ async fn get_secret(
     let binding_id = percent_decode_path(&id);
     let scope = resolve_secret_scope(requested_secret_scope(&query)?, auth.role());
     refuse_connector_row(scope, &binding_id)?;
-    let meta = state.vault.get_metadata_at(
-        scope,
-        vault_owner_user_id(scope, auth.owner_user_id()),
-        &binding_id,
-    )?;
+    let owner = vault_owner_user_id(scope, auth.owner_user_id());
+    let meta = if copies_secrets::is_for_operator(&state, &auth, &binding_id)? {
+        state
+            .vault
+            .copies_secret_metadata(scope, owner, &binding_id)?
+    } else {
+        state.vault.get_metadata_at(scope, owner, &binding_id)?
+    };
     let resp = HostSecretMetadata {
         ..to_proto_secret(&meta)
     };
@@ -2523,11 +2566,15 @@ async fn delete_secret(
     let scope = resolve_secret_scope(requested_secret_scope(&query)?, auth.role());
     authorize_org_secret_write(scope, auth.role())?;
     refuse_connector_row(scope, &binding_id)?;
-    let meta = state.vault.delete_secret_at(
-        scope,
-        vault_owner_user_id(scope, auth.owner_user_id()),
-        &binding_id,
-    )?;
+    let owner = vault_owner_user_id(scope, auth.owner_user_id());
+    let meta = if copies_secrets::is_for_operator(&state, &auth, &binding_id)? {
+        match state.vault.delete_copies_secret(scope, owner, &binding_id) {
+            Ok(meta) => meta,
+            Err(e) => return copies_secrets::refused(e),
+        }
+    } else {
+        state.vault.delete_secret_at(scope, owner, &binding_id)?
+    };
     let resp = DeleteHostSecretResponse {
         secret: Some(to_proto_secret(&meta)),
     };
@@ -2552,11 +2599,16 @@ async fn resolve_secret_requirements(
         .authorize(&auth, "ListHostSecrets", "secrets:write")?;
     let req: ResolveSecretRequirementsRequest =
         parse_json_body("vam.v1.ResolveSecretRequirementsRequest", &body)?;
-    let statuses = crate::secret_requirements::discover_requirements(
+    for asked in &req.requirements {
+        copies_secrets::is_for_operator(&state, &auth, &asked.name)?;
+    }
+    let mut statuses = crate::secret_requirements::discover_requirements(
         &state.vault,
         auth.owner_user_id(),
         &req.requirements,
     )?;
+    // Only the operator gets here with such a name.
+    copies_secrets::mark_stored(&state, &mut statuses)?;
     let missing: Vec<vam_spec::v1::SecretRequirementStatus> = statuses
         .iter()
         .filter(|s| s.required && !s.configured)
@@ -3188,7 +3240,7 @@ async fn run_lifecycle(
     let prep_span = tracing::info_span!("prepare_thread_context", workspace_id = %workspace_id, thread_ref = %thread_ref);
     let thread_start = {
         let _prep_guard = prep_span.enter();
-        match prepare_thread_context(
+        prepare_thread_context(
             &materialized,
             &workspace_id,
             &thread_ref,
@@ -3197,29 +3249,30 @@ async fn run_lifecycle(
             &agent_digest,
             &spec_json,
             &user_prompt,
-        ) {
-            Ok(p) => p,
-            Err(e) => {
-                tracing::error!("[orchestrator] thread context setup failed: {}", e);
-                let result_json =
-                    serde_json::json!({ "error": format!("thread context setup failed: {e}") })
-                        .to_string();
-                store.remove_thread_recorder(&session_id);
-                let _ = store.complete_run_with_result(&run_id, "FAILED", &result_json);
-                let _ = manager.terminate_session(session_id).await;
-                return;
-            }
+        )
+    };
+    // No past, no run: it ends before `task_start`, so the log gets nothing and
+    // no model request is made (RN-R51).
+    let replayed_prompt = match thread_start.and_then(|start| {
+        apply_thread_start(
+            store.as_ref(),
+            &vam_storage::Drive9Layout::new(drive9_root()),
+            &run_id,
+            &session_id,
+            &user_prompt,
+            start,
+            &mut run_inputs,
+        )
+    }) {
+        Ok(prompt) => prompt,
+        Err(e) => {
+            let result_json = report_thread_load_failure(store.as_ref(), &run_id, &e);
+            store.remove_thread_recorder(&session_id);
+            let _ = store.complete_run_with_result(&run_id, "FAILED", &result_json);
+            let _ = manager.terminate_session(session_id).await;
+            return;
         }
     };
-    let replayed_prompt = apply_thread_start(
-        store.as_ref(),
-        &vam_storage::Drive9Layout::new(drive9_root()),
-        &run_id,
-        &session_id,
-        &user_prompt,
-        thread_start,
-        &mut run_inputs,
-    );
 
     // The thread log opens the task before the guest can send a request. The
     // prompt is the one the user typed, not the replayed history.
@@ -3485,9 +3538,9 @@ async fn finalize_run_session(
         let answer = if outcome.succeeded || !outcome.answer.is_empty() {
             outcome.answer.as_str()
         } else if stopped {
-            "(the task was stopped)"
+            TURN_STOPPED_ANSWER
         } else {
-            "(the task did not finish)"
+            TURN_UNFINISHED_ANSWER
         };
         let turn_workspace = end_summary
             .as_ref()
@@ -3772,6 +3825,59 @@ enum ThreadStart {
     Log(Box<crate::thread_context::BuiltContext>),
 }
 
+const THREAD_LOAD_FAILED: &str =
+    "Could not load this conversation. Nothing was lost, please try again.";
+/// Trying again cannot help a past that is over the size guard (RN-R55).
+const THREAD_TOO_LONG: &str =
+    "This conversation is too long to continue. Nothing was lost, please start a new thread.";
+
+/// Why a thread's past could not be loaded for a run, with the technical cause.
+#[derive(Debug)]
+enum ThreadLoadError {
+    TooLarge(String),
+    Other(String),
+}
+
+impl ThreadLoadError {
+    fn other(cause: impl std::fmt::Display) -> Self {
+        Self::Other(cause.to_string())
+    }
+}
+
+impl From<crate::thread_context::ContextError> for ThreadLoadError {
+    fn from(e: crate::thread_context::ContextError) -> Self {
+        match e {
+            crate::thread_context::ContextError::TooLarge(_) => Self::TooLarge(e.to_string()),
+            other => Self::other(other),
+        }
+    }
+}
+
+/// The one way a run that cannot load its past is reported: one
+/// `context_unavailable` event and a log line with the cause, and the result
+/// (without the cause) the caller ends the run with.
+fn report_thread_load_failure(
+    store: &SqliteWorkflowStore,
+    run_id: &str,
+    error: &ThreadLoadError,
+) -> String {
+    let (message, cause) = match error {
+        ThreadLoadError::TooLarge(cause) => (THREAD_TOO_LONG, cause),
+        ThreadLoadError::Other(cause) => (THREAD_LOAD_FAILED, cause),
+    };
+    tracing::error!("thread context for {run_id} could not be loaded: {cause}");
+    let _ = store.append_outbox_event(
+        run_id,
+        "vam.v1.thread.context_unavailable",
+        &serde_json::json!({ "error": cause }).to_string(),
+    );
+    serde_json::json!({
+        "error": message,
+        "reason": crate::resume::REASON_THREAD_CONTEXT_UNAVAILABLE,
+    })
+    .to_string()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn prepare_thread_context(
     materialized: &std::path::Path,
@@ -3782,7 +3888,7 @@ fn prepare_thread_context(
     agent_digest: &str,
     spec_json: &str,
     user_prompt: &str,
-) -> Result<ThreadStart, OrchestratorError> {
+) -> Result<ThreadStart, ThreadLoadError> {
     let parsed: Option<vam_spec::v1::RunSpec> =
         vam_spec::encoding::json_to_proto("vam.v1.RunSpec", spec_json).ok();
     // A run stamped with an App resolved its version on the App's pin (`app_runs`): when the
@@ -3794,8 +3900,7 @@ fn prepare_thread_context(
     // The run's pin came from the Space row, which is the authority; a file that still holds
     // the version last run here moves to it (an upgrade or a rollback in between).
     if let Some(pin) = agent_version.as_ref() {
-        vam_storage::repin_workspace_json(materialized, pin)
-            .map_err(|e| OrchestratorError::Core(e.to_string()))?;
+        vam_storage::repin_workspace_json(materialized, pin).map_err(ThreadLoadError::other)?;
     }
     vam_storage::ensure_workspace_json(
         materialized,
@@ -3807,20 +3912,19 @@ fn prepare_thread_context(
             repin,
         }),
     )
-    .map_err(|e| OrchestratorError::Core(e.to_string()))?;
+    .map_err(ThreadLoadError::other)?;
     vam_storage::ensure_thread_json(materialized, thread_ref, agent_urn, agent_digest)
-        .map_err(|e| OrchestratorError::Core(e.to_string()))?;
+        .map_err(ThreadLoadError::other)?;
     let sources: Vec<Box<dyn crate::thread_context::ContextSource>> = vec![Box::new(
         crate::thread_context::ThreadLogSource::new(materialized, thread_ref)
             .with_images(crate::thread_context::image_store(workspace_id)),
     )];
-    let built = crate::thread_context::build_context(run_id, &sources)
-        .map_err(|e| OrchestratorError::Core(e.to_string()))?;
+    let built = crate::thread_context::build_context(run_id, &sources)?;
     if !built.context.messages.is_empty() {
         return Ok(ThreadStart::Log(Box::new(built)));
     }
-    let timeline = vam_storage::read_timeline(materialized, thread_ref)
-        .map_err(|e| OrchestratorError::Core(e.to_string()))?;
+    let timeline =
+        vam_storage::read_timeline(materialized, thread_ref).map_err(ThreadLoadError::other)?;
     if timeline.is_empty() {
         return Ok(ThreadStart::Fresh);
     }
@@ -3843,6 +3947,10 @@ fn prepare_thread_context(
     })
 }
 
+/// The saved timeline's answer of a task that gave none: vamd's words, not the agent's.
+pub(crate) const TURN_STOPPED_ANSWER: &str = "(the task was stopped)";
+pub(crate) const TURN_UNFINISHED_ANSWER: &str = "(the task did not finish)";
+
 /// Input keys only the host may set; a caller's copy is removed.
 const RESERVED_CONTEXT_INPUTS: [&str; 2] = [
     vam_spec::thread_context::THREAD_HEAD_DIGEST_INPUT,
@@ -3858,6 +3966,11 @@ fn stage_context(
     session_id: &str,
     built: &crate::thread_context::BuiltContext,
 ) -> Result<(), String> {
+    // Test seam (runner step `thread-context`): staging fails while the marker is there.
+    #[cfg(feature = "process-guest")]
+    if drive9_root().join(".e2e-fail-thread-context").exists() {
+        return Err("test-only thread context load failure".to_string());
+    }
     crate::thread_context::write_context(layout, session_id, built)
         .map_err(|e| e.to_string())
         .and_then(|_| {
@@ -3885,9 +3998,16 @@ fn set_context_inputs(
     );
 }
 
-/// An approval or denial resumes from the thread log when the run was parked
-/// after the switch: the log's latest `suspend` of this run is newer than any
-/// legacy `run_checkpoints` row. A run parked before keeps its legacy digest.
+/// Gives a resumed run its past from the thread log.
+///
+/// An approval, denial or answer resumes with the suspended call when the run
+/// was parked after the switch: the log's latest `suspend` of this run is newer
+/// than any legacy `run_checkpoints` row. A run parked before keeps its legacy
+/// digest. A gate has no suspended call: without a legacy checkpoint it gets the
+/// context a new run would (RN-R60).
+///
+/// `Err` ends the run (RN-R56). That includes a damaged log that shows no
+/// `suspend` of this run when there is no legacy checkpoint to resume from.
 fn attach_log_resume_context(
     store: &SqliteWorkflowStore,
     layout: &vam_storage::Drive9Layout,
@@ -3895,15 +4015,18 @@ fn attach_log_resume_context(
     run_id: &str,
     thread_ref: &str,
     inputs: &mut prost_types::Struct,
-) {
+) -> Result<(), ThreadLoadError> {
     let flag = |key: &str| {
         matches!(
             inputs.fields.get(key).and_then(|v| v.kind.as_ref()),
             Some(prost_types::value::Kind::BoolValue(true))
         )
     };
-    if !(flag("hitl_denied") || inputs.fields.contains_key("approved_tool")) {
-        return;
+    let decided_call = flag("hitl_denied") || inputs.fields.contains_key("approved_tool");
+    // A gate decided beside a tool call or question arrives as that call's inputs.
+    let gate = !decided_call && inputs.fields.contains_key("gate_step_id");
+    if !(decided_call || gate) {
+        return Ok(());
     }
     let legacy_generation = match inputs
         .fields
@@ -3913,43 +4036,46 @@ fn attach_log_resume_context(
         Some(prost_types::value::Kind::StringValue(g)) => g.parse::<i64>().ok(),
         _ => None,
     };
-    let materialized = layout.session_dir(session_id).join("materialized");
-    let suspend = match crate::thread_context::latest_suspend(&materialized, thread_ref, run_id) {
-        Ok(Some(suspend)) => suspend,
-        Ok(None) => return,
-        Err(e) => {
-            tracing::warn!("resume context for {run_id} unavailable: {e}");
-            return;
-        }
-    };
-    if legacy_generation.is_some_and(|g| g >= suspend.lifecycle_generation) {
-        return;
+    if gate && legacy_generation.is_some() {
+        return Ok(());
     }
+    let materialized = layout.session_dir(session_id).join("materialized");
+    let (suspend, integrity) =
+        crate::thread_context::latest_suspend(&materialized, thread_ref, run_id)?;
+    if let vam_storage::thread_log::Integrity::BrokenAt { seq, reason } = integrity {
+        if suspend.is_none() && legacy_generation.is_none() {
+            return Err(ThreadLoadError::Other(format!(
+                "thread log broken at seq {seq}: {reason}; no suspend record of this run before it"
+            )));
+        }
+    }
+    let suspend = match suspend {
+        _ if gate => None,
+        Some(s) if legacy_generation.is_none_or(|g| g < s.lifecycle_generation) => Some(s),
+        _ => return Ok(()),
+    };
     let sources: Vec<Box<dyn crate::thread_context::ContextSource>> = vec![Box::new(
         crate::thread_context::ThreadLogSource::new(&materialized, thread_ref)
             .with_images(crate::thread_context::image_store_for_run(store, run_id)),
     )];
-    let built = match crate::thread_context::build_context_with(run_id, &sources, Some(suspend)) {
-        Ok(built) => built,
-        Err(e) => {
-            tracing::error!("resume context for {run_id} could not be built: {e}");
-            return;
-        }
-    };
-    if let Err(e) = stage_context(store, layout, run_id, session_id, &built) {
-        tracing::error!("resume context for {run_id} could not be staged: {e}");
-        return;
+    let built = crate::thread_context::build_context_with(run_id, &sources, suspend)?;
+    // An empty log has no past to hand over.
+    if gate && built.context.messages.is_empty() {
+        return Ok(());
     }
+    stage_context(store, layout, run_id, session_id, &built).map_err(ThreadLoadError::Other)?;
     inputs.fields.remove("hitl_continuation_digest");
     inputs.fields.remove("hitl_continuation_generation");
     let mut holder = Some(std::mem::take(inputs));
     set_context_inputs(&mut holder, &built);
     *inputs = holder.unwrap_or_default();
+    Ok(())
 }
 
 /// Turns a [`ThreadStart`] into the prompt the guest gets and the context
 /// inputs: writes the assembled context beside the session, grants its digest
-/// to this run, and inherits the context URLs of the runs it contains.
+/// to this run, and inherits the context URLs of the runs it contains. A
+/// context the guest could not fetch is an error, never the plain prompt.
 fn apply_thread_start(
     store: &SqliteWorkflowStore,
     layout: &vam_storage::Drive9Layout,
@@ -3958,13 +4084,20 @@ fn apply_thread_start(
     user_prompt: &str,
     start: ThreadStart,
     inputs: &mut Option<prost_types::Struct>,
-) -> String {
+) -> Result<String, ThreadLoadError> {
     if let Some(inputs) = inputs.as_mut() {
         for key in RESERVED_CONTEXT_INPUTS {
             inputs.fields.remove(key);
         }
     }
-    match start {
+    // Before the first model call: whose words are in the history this task starts from.
+    let (seen_runs, history_whole): (&[String], bool) = match &start {
+        ThreadStart::Fresh => (&[], true),
+        ThreadStart::Legacy { runs, .. } => (runs, true),
+        ThreadStart::Log(built) => (&built.runs, built.warnings.is_empty()),
+    };
+    crate::whose_words::screen_run(store, run_id, seen_runs, history_whole);
+    Ok(match start {
         ThreadStart::Fresh => user_prompt.to_string(),
         ThreadStart::Legacy { prompt, runs } => {
             if let Err(e) = store.inherit_context_urls(run_id, &runs) {
@@ -3973,18 +4106,8 @@ fn apply_thread_start(
             prompt
         }
         ThreadStart::Log(built) => {
-            let written = stage_context(store, layout, run_id, session_id, &built);
-            if let Err(e) = written {
-                // The guest cannot fetch it. The run proceeds with the plain
-                // prompt and the failure is visible on the run's events.
-                tracing::error!("thread context for {run_id} could not be staged: {e}");
-                let _ = store.append_outbox_event(
-                    run_id,
-                    "vam.v1.thread.context_unavailable",
-                    &serde_json::json!({ "error": e }).to_string(),
-                );
-                return user_prompt.to_string();
-            }
+            stage_context(store, layout, run_id, session_id, &built)
+                .map_err(ThreadLoadError::Other)?;
             for warning in &built.warnings {
                 let _ = store.append_outbox_event(
                     run_id,
@@ -3998,7 +4121,7 @@ fn apply_thread_start(
             set_context_inputs(inputs, &built);
             user_prompt.to_string()
         }
-    }
+    })
 }
 
 pub(crate) fn find_active_session_on_workspace(
@@ -4376,6 +4499,7 @@ fn build_gate_resume_inputs(
     if let Some(checkpoint) = crate::run_checkpoint::resume_checkpoint(store, run_id)? {
         insert_hitl_checkpoint_ref(&mut inputs, checkpoint);
     }
+    crate::question_skips::add_resume_input(store, run_id, &mut inputs);
     Ok(inputs)
 }
 
@@ -4426,6 +4550,7 @@ pub(crate) fn build_hitl_resume_inputs(
     if let Some(checkpoint) = crate::run_checkpoint::resume_checkpoint(store, run_id)? {
         insert_hitl_checkpoint_ref(&mut inputs, checkpoint);
     }
+    crate::question_skips::add_resume_input(store, run_id, &mut inputs);
     Ok(inputs)
 }
 
@@ -4510,16 +4635,20 @@ pub(crate) fn resume_inputs_for(
                 .unwrap_or("Denied by user");
             // A denied background start answers that nothing was started (BG-R5).
             let rejection_reason = if record.tool_name == crate::background::TOOL {
-                crate::background::NOT_STARTED_REASON
+                crate::background::NOT_STARTED_REASON.to_string()
+            } else if record.tool_name == crate::use_app::TOOL {
+                // A denied press or question says so, with the person's own reason (UA-R28).
+                let nothing = crate::use_app::nothing_done(&stored.requested_args_json);
+                format!("{rejection_reason}; {nothing}")
             } else {
-                rejection_reason
+                rejection_reason.to_string()
             };
             build_hitl_rejection_resume_inputs(
                 store,
                 &record.run_id,
                 &record.tool_name,
                 &stored.requested_args_json,
-                rejection_reason,
+                &rejection_reason,
             )
         }
         HitlResumeKind::Gate => {
@@ -4611,6 +4740,10 @@ fn hitl_resume_kind(decision: Option<&str>, approval_kind: &str) -> HitlResumeKi
         return HitlResumeKind::Gate;
     }
     if crate::hitl::is_answer_kind(approval_kind) && decision == Some("SUBMITTED") {
+        return HitlResumeKind::Answered;
+    }
+    // A skipped question goes on like an answered one; a turned-down proposal is a refusal.
+    if approval_kind == crate::hitl::APPROVAL_KIND_QUESTION && decision == Some("REJECTED") {
         return HitlResumeKind::Answered;
     }
     match decision {
@@ -4811,10 +4944,21 @@ async fn fail_parked_resume(
     session_id: Option<&str>,
     message: &str,
 ) {
+    let result_json = serde_json::json!({ "error": message }).to_string();
+    fail_parked_resume_with(manager, store, run_id, session_id, &result_json).await;
+}
+
+/// [`fail_parked_resume`] with the whole stored result.
+async fn fail_parked_resume_with(
+    manager: &SessionManager,
+    store: &SqliteWorkflowStore,
+    run_id: &str,
+    session_id: Option<&str>,
+    result_json: &str,
+) {
     let _ = store.release_run_reservation(run_id);
     let _ = store.clear_keep_warm(run_id);
-    let result_json = serde_json::json!({ "error": message }).to_string();
-    let _ = store.complete_run_with_result(run_id, "FAILED", &result_json);
+    let _ = store.complete_run_with_result(run_id, "FAILED", result_json);
     if let Some(session_id) = session_id {
         let _ = manager.terminate_session(session_id.to_string()).await;
     }
@@ -5028,6 +5172,30 @@ async fn resume_run_after_hitl_decision(
     let mut resume_inputs =
         resume_decisions::compose_resume_inputs(&store, &record, resume_inputs).await;
 
+    // The past is loaded before a lease or an active segment is opened and before anything
+    // reaches the guest: a run that cannot load it ends here, the approved tool not run.
+    if let Err(e) = attach_log_resume_context(
+        store.as_ref(),
+        &vam_storage::Drive9Layout::new(drive9_root()),
+        &session_id,
+        &record.run_id,
+        &thread_ref,
+        &mut resume_inputs,
+    ) {
+        let result_json = report_thread_load_failure(store.as_ref(), &record.run_id, &e);
+        store.remove_thread_recorder(&session_id);
+        fail_parked_resume_with(
+            &manager,
+            store.as_ref(),
+            &record.run_id,
+            Some(&session_id),
+            &result_json,
+        )
+        .await;
+        // `Ok`: the run is ended. A caller would replace its result with a raw error.
+        return Ok(());
+    }
+
     // From here a stop of this session is settled by this function's finalizer.
     let _tracking =
         crate::session_end::RunTracking::new(store.clone(), &session_id, &record.run_id);
@@ -5038,14 +5206,6 @@ async fn resume_run_after_hitl_decision(
     let vsock_path = vam_core::jail::vsock_uds_path(&session.vm_id);
     let timeout_secs = guest_task_timeout_secs(store.as_ref(), &record.run_id);
     let _ = store.begin_active_segment(&record.run_id, unix_now_secs());
-    attach_log_resume_context(
-        store.as_ref(),
-        &vam_storage::Drive9Layout::new(drive9_root()),
-        &session_id,
-        &record.run_id,
-        &thread_ref,
-        &mut resume_inputs,
-    );
     if let Some(recorder) = store.thread_recorder(&session_id) {
         let source = store.run_task_source(&record.run_id);
         recorder
@@ -5087,11 +5247,13 @@ async fn drive_resumed_guest(
     inputs: prost_types::Struct,
     timeout_secs: u64,
 ) -> Result<(), OrchestratorError> {
+    // AA-R504: written again from what is stored now, for this task only.
+    let inputs = crate::risky_step_facts::apply(store, run_id, session_id, Some(inputs));
     let task_outcome = match crate::driver::run_task_on_guest_classified(
         vsock_path,
         lease,
         prompt,
-        Some(inputs),
+        inputs,
         timeout_secs,
         None,
     )
@@ -5449,6 +5611,8 @@ async fn dispatch_run_prompt(
     }
     let timeout_secs = guest_task_timeout_secs(store.as_ref(), &run_id);
     let _ = store.begin_active_segment(&run_id, unix_now_secs());
+    // AA-R504: the facts of this task. They go to the guest and are never stored with the run.
+    let inputs = crate::risky_step_facts::apply(store.as_ref(), &run_id, &session_id, inputs);
     let outcome = crate::driver::run_task_on_guest_classified(
         &vsock_path,
         &lease,
@@ -5923,6 +6087,12 @@ mod cold_resume_binding_tests {
             0,
         )
         .unwrap();
+        crate::suspend::record_app_data(
+            &store,
+            run_id,
+            &vam_storage::app_data_state::HeldData::default(),
+        )
+        .unwrap();
         assert!(crate::suspend::mark_suspended(&store, run_id, 1).unwrap());
         store
             .set_session_image(
@@ -5978,6 +6148,15 @@ mod hitl_resume_tests {
         assert_eq!(
             hitl_resume_kind(Some("SUBMITTED"), crate::hitl::APPROVAL_KIND_TOOL_CALL),
             HitlResumeKind::None
+        );
+        // A skipped question goes on; a turned-down proposal is still a refusal.
+        assert_eq!(
+            hitl_resume_kind(Some("REJECTED"), crate::hitl::APPROVAL_KIND_QUESTION),
+            HitlResumeKind::Answered
+        );
+        assert_eq!(
+            hitl_resume_kind(Some("REJECTED"), crate::hitl::APPROVAL_KIND_CHANGE_PROPOSAL),
+            HitlResumeKind::Rejected
         );
     }
 
@@ -6695,6 +6874,89 @@ mod hitl_resume_tests {
             string_from_struct_field(&inputs, "hitl_continuation_generation").as_deref(),
             Some("2")
         );
+    }
+
+    #[test]
+    fn build_gate_resume_inputs_says_what_the_last_try_after_a_skip_lacked() {
+        use vam_storage::thread_log::{
+            kind, message_body, LogMessage, NewRecord, ThreadStore, TreeThreadStore, WireMessage,
+        };
+        let _env = crate::skill_packages::DRIVE9_ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let dir = tempfile::tempdir().expect("dir");
+        std::env::set_var("VAM_DRIVE9_ROOT", dir.path());
+        let store = SqliteWorkflowStore::in_memory().expect("store");
+        let (run_id, session_id) = ("urn:vam:run:local.vam.dev/acme/skip-gate", "sess-skip-gate");
+        store
+            .create_session(session_id, None, "vm-skip", "ws-skip", "default")
+            .expect("session");
+        store
+            .persist_run_spec(
+                run_id,
+                "{}",
+                Some(session_id),
+                "urn:vam:agent:local.vam.dev/acme/a",
+                None,
+                "User::\"tester\"",
+            )
+            .expect("spec");
+        let input = || {
+            let inputs = build_gate_resume_inputs(&store, run_id, "approve", "approved", "{}")
+                .expect("inputs");
+            vam_spec::harness::struct_to_json(&inputs)
+                .get(vam_spec::outbox::QUESTION_SKIPPED_INPUT)
+                .and_then(serde_json::Value::as_f64)
+        };
+        assert_eq!(input(), None);
+
+        store
+            .connection
+            .lock()
+            .expect("connection")
+            .execute(
+                "INSERT INTO approvals (
+                    request_id, run_id, step_id, attempt_id, checkpoint_digest,
+                    continuation_generation, decision, published, kind, tool_name,
+                    decided_at, created_at
+                 ) VALUES ('q-1', ?1, 's', 'a', 'd', 1, 'REJECTED', 1, 'question', 'ask_user',
+                    100, 100)",
+                [run_id],
+            )
+            .expect("skip");
+        assert_eq!(input(), Some(0.0));
+
+        let materialized = vam_storage::Drive9Layout::new(dir.path())
+            .session_dir(session_id)
+            .join("materialized");
+        std::fs::create_dir_all(&materialized).expect("tree");
+        let tree = TreeThreadStore::new(materialized);
+        let logged = |role: &str, content: &str| {
+            let message = LogMessage::from_wire(&WireMessage {
+                role: role.into(),
+                content: content.into(),
+                tool_calls: Vec::new(),
+                tool_call_id: String::new(),
+                images: Vec::new(),
+                tool_references: Vec::new(),
+            });
+            let mut record = NewRecord::new(kind::MESSAGE, "broker", message_body(&message, None));
+            record.run = run_id.into();
+            record
+        };
+        tree.append(
+            crate::run_context::DEFAULT_THREAD_REF,
+            vec![
+                logged("user", "The person skipped your question \"Name?\"."),
+                logged(
+                    "user",
+                    "Playbook finish is incomplete. Do not end the task yet.\n\
+                     Missing required steps: prepare, approve.",
+                ),
+            ],
+        )
+        .expect("append");
+        assert_eq!(input(), Some(2.0));
     }
 
     #[test]
@@ -7610,6 +7872,86 @@ mod thread_start_tests {
     }
 
     #[test]
+    fn the_history_a_task_starts_from_is_screened() {
+        use crate::whose_words::{check_session, testing::Chat, Cause, Verdict};
+
+        let dir = tempfile::tempdir().unwrap();
+        TreeThreadStore::new(dir.path())
+            .append("main", vec![user_record("run-old", "earlier")])
+            .unwrap();
+        for flagged in [false, true] {
+            let chat = Chat::new();
+            // A run from before marks were kept: only its flagged text says anything.
+            chat.run("run-old", "sess-old", None);
+            if flagged {
+                chat.store
+                    .append_outbox_event(
+                        "run-old",
+                        crate::host_tools::EVENT_VENDOR_TEXT_FLAGGED,
+                        "{}",
+                    )
+                    .unwrap();
+            }
+            chat.run(RUN, "sess-next", None);
+            let root = tempfile::tempdir().unwrap();
+            apply_thread_start(
+                &chat.store,
+                &vam_storage::Drive9Layout::new(root.path()),
+                RUN,
+                "sess-next",
+                "next",
+                prepare(dir.path()),
+                &mut None,
+            )
+            .unwrap();
+            let verdict = check_session(&chat.store, "sess-next");
+            if flagged {
+                assert_eq!(verdict, Verdict::Paused(Cause::SuspiciousText));
+            } else {
+                assert!(matches!(verdict, Verdict::Clear(_)), "{verdict:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_history_that_cannot_all_be_read_is_not_clear() {
+        use crate::whose_words::{check_session, testing::Chat, Unchecked, Verdict};
+
+        let dir = tempfile::tempdir().unwrap();
+        TreeThreadStore::new(dir.path())
+            .append(
+                "main",
+                vec![
+                    user_record("run-old", "earlier"),
+                    user_record("run-old", "later"),
+                ],
+            )
+            .unwrap();
+        let segment = dir.path().join(".vam/threads/main/log/00000001.jsonl");
+        let text = std::fs::read_to_string(&segment).unwrap();
+        std::fs::write(&segment, text.replace("later", "LATER")).unwrap();
+
+        let chat = Chat::new();
+        chat.run("run-old", "sess-old", None);
+        chat.run(RUN, "sess-next", None);
+        let root = tempfile::tempdir().unwrap();
+        apply_thread_start(
+            &chat.store,
+            &vam_storage::Drive9Layout::new(root.path()),
+            RUN,
+            "sess-next",
+            "next",
+            prepare(dir.path()),
+            &mut None,
+        )
+        .unwrap();
+        assert_eq!(
+            check_session(&chat.store, "sess-next"),
+            Verdict::CouldNotCheck(Unchecked::History)
+        );
+    }
+
+    #[test]
     fn a_thread_with_a_log_starts_from_the_granted_context_and_inherits_urls() {
         let dir = tempfile::tempdir().unwrap();
         TreeThreadStore::new(dir.path())
@@ -7670,7 +8012,8 @@ mod thread_start_tests {
             "What does the note say?",
             start,
             &mut inputs,
-        );
+        )
+        .expect("staged");
         assert_eq!(
             prompt, "What does the note say?",
             "the raw prompt, not a replay"
@@ -7783,7 +8126,8 @@ mod thread_start_tests {
             )
             .unwrap();
         let mut inputs = resume_inputs(None);
-        attach_log_resume_context(&store, &layout, "sess-next", RUN, "main", &mut inputs);
+        attach_log_resume_context(&store, &layout, "sess-next", RUN, "main", &mut inputs)
+            .expect("loaded");
         let digest = string_field(&inputs, "thread_head_digest").expect("digest input");
         assert!(store.run_context_granted(RUN, &digest));
         let path = crate::thread_context::context_path(&layout, "sess-next", &digest).unwrap();
@@ -7815,18 +8159,350 @@ mod thread_start_tests {
             .unwrap();
         // Legacy generation 5 is newer than the log's suspend (2): unchanged.
         let mut legacy = resume_inputs(Some("5"));
-        attach_log_resume_context(&store, &layout, "sess-next", RUN, "main", &mut legacy);
+        attach_log_resume_context(&store, &layout, "sess-next", RUN, "main", &mut legacy)
+            .expect("loaded");
         assert!(string_field(&legacy, "thread_head_digest").is_none());
         assert!(string_field(&legacy, "hitl_continuation_digest").is_some());
         // Legacy generation 1 is older: the log wins and the legacy digest is dropped.
         let mut older = resume_inputs(Some("1"));
-        attach_log_resume_context(&store, &layout, "sess-next", RUN, "main", &mut older);
+        attach_log_resume_context(&store, &layout, "sess-next", RUN, "main", &mut older)
+            .expect("loaded");
         assert!(string_field(&older, "thread_head_digest").is_some());
         assert!(string_field(&older, "hitl_continuation_digest").is_none());
-        // A gate decision (no tool) is left alone.
-        let mut gate = prost_types::Struct::default();
-        attach_log_resume_context(&store, &layout, "sess-next", RUN, "main", &mut gate);
-        assert!(gate.fields.is_empty());
+        // A gate decision with an older checkpoint is left alone; one with none
+        // gets the log's context (RN-R60).
+        let mut gate = gate_inputs();
+        gate.fields.extend(resume_inputs(Some("1")).fields);
+        gate.fields.remove("approved_tool");
+        let before = gate.clone();
+        attach_log_resume_context(&store, &layout, "sess-next", RUN, "main", &mut gate)
+            .expect("as today");
+        assert_eq!(gate, before);
+        let mut gate = gate_inputs();
+        attach_log_resume_context(&store, &layout, "sess-next", RUN, "main", &mut gate)
+            .expect("loaded");
+        assert!(string_field(&gate, "thread_head_digest").is_some());
+    }
+
+    fn gate_inputs() -> prost_types::Struct {
+        prost_types::Struct {
+            fields: [(
+                "gate_step_id".to_string(),
+                prost_types::Value {
+                    kind: Some(prost_types::value::Kind::StringValue("confirm".into())),
+                },
+            )]
+            .into_iter()
+            .collect(),
+        }
+    }
+
+    fn bool_value(b: bool) -> prost_types::Value {
+        prost_types::Value {
+            kind: Some(prost_types::value::Kind::BoolValue(b)),
+        }
+    }
+
+    fn run_store(session: &str) -> Arc<SqliteWorkflowStore> {
+        let store = Arc::new(SqliteWorkflowStore::in_memory().unwrap());
+        store.initialize_catalog_schema().unwrap();
+        store
+            .persist_run_spec(
+                RUN,
+                "{}",
+                Some(session),
+                "urn:vam:agent:t",
+                None,
+                "User::\"t\"",
+            )
+            .unwrap();
+        store
+    }
+
+    fn events(store: &SqliteWorkflowStore, event_type: &str) -> Vec<String> {
+        store
+            .read_outbox_for_run(RUN, 0)
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.event_type == event_type)
+            .map(|e| e.payload)
+            .collect()
+    }
+
+    const UNAVAILABLE: &str = "vam.v1.thread.context_unavailable";
+
+    fn assert_load_result(json: &str, message: &str) {
+        let value: serde_json::Value = serde_json::from_str(json).unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({ "error": message, "reason": "thread_context_unavailable" })
+        );
+    }
+
+    const COULD_NOT_LOAD: &str =
+        "Could not load this conversation. Nothing was lost, please try again.";
+
+    #[test]
+    fn a_failed_load_is_one_event_and_keeps_the_cause_out_of_the_result() {
+        let store = run_store("sess-next");
+        let dir = tempfile::tempdir().unwrap();
+        TreeThreadStore::new(dir.path())
+            .append("main", vec![user_record("run-old", "Save it")])
+            .unwrap();
+        // The session's context folder cannot be made: staging fails for real.
+        let root = tempfile::tempdir().unwrap();
+        let layout = vam_storage::Drive9Layout::new(root.path());
+        std::fs::create_dir_all(layout.session_dir("sess-next")).unwrap();
+        std::fs::write(layout.session_dir("sess-next").join("thread-context"), b"").unwrap();
+        let error = apply_thread_start(
+            &store,
+            &layout,
+            RUN,
+            "sess-next",
+            "next",
+            prepare(dir.path()),
+            &mut None,
+        )
+        .expect_err("no plain prompt");
+        let result = report_thread_load_failure(&store, RUN, &error);
+        assert_load_result(&result, COULD_NOT_LOAD);
+        let logged = events(&store, UNAVAILABLE);
+        assert_eq!(logged.len(), 1, "{logged:?}");
+        let cause = serde_json::from_str::<serde_json::Value>(&logged[0]).unwrap()["error"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(cause.contains("thread context I/O failed"), "{cause}");
+        assert!(!result.contains(&cause));
+    }
+
+    #[test]
+    fn a_past_over_the_size_guard_asks_for_a_new_thread() {
+        let store = run_store("sess-next");
+        let dir = tempfile::tempdir().unwrap();
+        let big = "x".repeat(vam_spec::thread_context::MAX_THREAD_CONTEXT_BYTES / 8 + 1);
+        let records = (0..8).map(|_| user_record("run-old", &big)).collect();
+        TreeThreadStore::new(dir.path())
+            .append("main", records)
+            .unwrap();
+        let error = prepare_thread_context(
+            dir.path(),
+            "ws-1",
+            "main",
+            RUN,
+            "urn:vam:agent:t",
+            "digest",
+            "{}",
+            "next",
+        )
+        .err()
+        .expect("over the guard");
+        assert!(matches!(error, ThreadLoadError::TooLarge(_)), "{error:?}");
+        assert_load_result(
+            &report_thread_load_failure(&store, RUN, &error),
+            "This conversation is too long to continue. Nothing was lost, please start a new thread.",
+        );
+    }
+
+    /// A manager that boots and ends sessions without a VM, and calls `booted`
+    /// with each new session (to lay down its tree, as a boot would).
+    fn accepting_manager(
+        store: Arc<SqliteWorkflowStore>,
+        booted: impl Fn(&str) + Send + 'static,
+    ) -> (SessionManager, Arc<std::sync::Mutex<Vec<String>>>) {
+        let (manager, mut rx) = SessionManager::new(
+            store,
+            Arc::new(vam_core::CidAllocator::default()),
+            Arc::new(|_, _| Box::new(vam_core::MockVmm::new())),
+        );
+        let ended = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = ended.clone();
+        tokio::spawn(async move {
+            use crate::manager::ManagerCommand;
+            while let Some(command) = rx.recv().await {
+                match command {
+                    ManagerCommand::CreateSession {
+                        session_id, reply, ..
+                    } => {
+                        booted(&session_id);
+                        let _ = reply.send(Ok(()));
+                    }
+                    ManagerCommand::TerminateSession {
+                        session_id, reply, ..
+                    } => {
+                        seen.lock().unwrap().push(session_id);
+                        let _ = reply.send(Ok(()));
+                    }
+                    _ => {}
+                }
+            }
+        });
+        (manager, ended)
+    }
+
+    fn unreadable_log(materialized: &std::path::Path) {
+        let segment = materialized.join(".vam/threads/main/log");
+        std::fs::create_dir_all(&segment).unwrap();
+        std::fs::write(segment.join("00000001.jsonl"), "{\"v\":2,\"seq\":1}\n").unwrap();
+    }
+
+    /// One message, then a line that breaks the log's chain.
+    fn damaged_log(materialized: &std::path::Path) {
+        std::fs::create_dir_all(materialized).unwrap();
+        TreeThreadStore::new(materialized)
+            .append("main", vec![user_record(RUN, "go")])
+            .unwrap();
+        let segment = materialized.join(".vam/threads/main/log/00000001.jsonl");
+        let mut text = std::fs::read_to_string(&segment).unwrap();
+        text.push_str("{not a record}\n");
+        std::fs::write(&segment, text).unwrap();
+    }
+
+    fn drive9_env(root: &std::path::Path) -> std::sync::MutexGuard<'static, ()> {
+        let guard = crate::skill_packages::DRIVE9_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        std::env::set_var("VAM_DRIVE9_ROOT", root);
+        guard
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)] // one test at a time may point drive9 elsewhere
+    async fn a_failed_prepare_ends_the_run_with_the_load_result() {
+        let root = tempfile::tempdir().unwrap();
+        let _env = drive9_env(root.path());
+        let store = run_store("sess-new");
+        unreadable_log(&materialized_dir_for_session("sess-new"));
+        let (manager, ended) = accepting_manager(store.clone(), |_| {});
+        run_lifecycle(
+            manager,
+            store.clone(),
+            RUN.to_string(),
+            "sess-new".to_string(),
+            "ws-new".to_string(),
+            "main".to_string(),
+            "idem".to_string(),
+            "{}".to_string(),
+            "urn:vam:agent:t".to_string(),
+            "digest".to_string(),
+            "next".to_string(),
+            None,
+            "mock".to_string(),
+            "User::\"t\"".to_string(),
+            "local".to_string(),
+            None,
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(store.get_run_state(RUN).unwrap(), "FAILED");
+        let result = store.get_run_result_json(RUN).unwrap().unwrap();
+        assert_load_result(&result, COULD_NOT_LOAD);
+        assert_eq!(events(&store, UNAVAILABLE).len(), 1);
+        assert_eq!(*ended.lock().unwrap(), ["sess-new"]);
+    }
+
+    /// Resumes a cold parked run whose new session's log is what `log` writes.
+    async fn resume_over(log: fn(&std::path::Path), inputs: prost_types::Struct) {
+        let store = run_store("sess-prior");
+        store
+            .create_session("sess-prior", None, "vm-prior", "ws-resume", "default")
+            .unwrap();
+        store
+            .update_observed_state("sess-prior", crate::session::ObservedState::Terminated)
+            .unwrap();
+        store.update_run_state(RUN, "PAUSED").unwrap();
+        let record = crate::error::ApprovalRecord {
+            request_id: "urn:vam:hitl:local.vam.dev/acme/approval-load".to_string(),
+            run_id: RUN.to_string(),
+            step_id: "confirm".to_string(),
+            attempt_id: "attempt-1".to_string(),
+            session_id: "sess-prior".to_string(),
+            checkpoint_digest: String::new(),
+            continuation_generation: 2,
+            tool_name: "write_file".to_string(),
+            args_digest: "digest".to_string(),
+            decision_revision: 1,
+        };
+        let (manager, ended) = accepting_manager(store.clone(), move |session| {
+            log(&materialized_dir_for_session(session));
+        });
+        resume_run_after_hitl_decision(manager, store.clone(), record, inputs)
+            .await
+            .expect("the run is ended here, not by the caller");
+        assert_eq!(store.get_run_state(RUN).unwrap(), "FAILED");
+        let result = store.get_run_result_json(RUN).unwrap().unwrap();
+        assert_load_result(&result, COULD_NOT_LOAD);
+        assert_eq!(events(&store, UNAVAILABLE).len(), 1);
+        let (_, session, _) = store.get_run_spec_context(RUN).unwrap();
+        assert_eq!(*ended.lock().unwrap(), [session.unwrap()]);
+        assert!(store.workspace_reservation("ws-resume").unwrap().is_none());
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)] // one test at a time may point drive9 elsewhere
+    async fn a_failed_resume_load_ends_the_run_for_every_decision() {
+        let root = tempfile::tempdir().unwrap();
+        let _env = drive9_env(root.path());
+        let store = run_store("sess-prior");
+        let approval = build_hitl_resume_inputs(&store, RUN, "write_file", "{}").unwrap();
+        let denial =
+            build_hitl_rejection_resume_inputs(&store, RUN, "write_file", "{}", "no").unwrap();
+        let mut answer = build_hitl_resume_inputs(&store, RUN, "ask_user", "{}").unwrap();
+        answer.fields.insert("hitl_answer".into(), bool_value(true));
+        let gate = build_gate_resume_inputs(&store, RUN, "confirm", "go", "{}").unwrap();
+        for inputs in [&approval, &denial, &answer, &gate] {
+            resume_over(unreadable_log, inputs.clone()).await;
+        }
+        for inputs in [approval, gate] {
+            resume_over(damaged_log, inputs).await;
+        }
+    }
+
+    #[test]
+    fn a_resume_without_a_suspend_record_goes_on_as_today() {
+        let store = run_store("sess-next");
+        let root = tempfile::tempdir().unwrap();
+        let layout = vam_storage::Drive9Layout::new(root.path());
+        let tree = layout.session_dir("sess-next").join("materialized");
+        std::fs::create_dir_all(&tree).unwrap();
+        TreeThreadStore::new(&tree)
+            .append("main", vec![user_record(RUN, "go")])
+            .unwrap();
+        let mut denial = prost_types::Struct::default();
+        denial.fields.insert("hitl_denied".into(), bool_value(true));
+        let unchanged = |mut inputs: prost_types::Struct| {
+            let before = inputs.clone();
+            attach_log_resume_context(&store, &layout, "sess-next", RUN, "main", &mut inputs)
+                .expect("goes on");
+            assert_eq!(inputs, before);
+        };
+        unchanged(resume_inputs(None));
+        unchanged(denial);
+        // A damaged log still resumes from an older checkpoint.
+        std::fs::remove_dir_all(&tree).unwrap();
+        damaged_log(&tree);
+        unchanged(resume_inputs(Some("1")));
+    }
+
+    #[test]
+    fn a_gate_beside_an_undecided_call_gets_the_log_with_the_call_in_it() {
+        let root = tempfile::tempdir().unwrap();
+        let layout = suspended_session(root.path());
+        let store = run_store("sess-next");
+        let mut inputs = gate_inputs();
+        attach_log_resume_context(&store, &layout, "sess-next", RUN, "main", &mut inputs)
+            .expect("loaded");
+        let digest = string_field(&inputs, "thread_head_digest").expect("digest input");
+        assert!(store.run_context_granted(RUN, &digest));
+        let path = crate::thread_context::context_path(&layout, "sess-next", &digest).unwrap();
+        let ctx = vam_spec::thread_context::ThreadContext::from_verified_bytes(
+            &std::fs::read(path).unwrap(),
+            &digest,
+        )
+        .unwrap();
+        assert!(ctx.suspend.is_none(), "the guest is not resuming that call");
+        assert_eq!(ctx.messages.last().unwrap().tool_calls[0].id, "c1");
     }
 
     /// The receipt the finalizer issues is the complete one: it carries the HEAD
@@ -8006,3 +8682,10 @@ mod approval_card_tests {
 
 #[cfg(test)]
 mod suspend_end_tests;
+
+#[cfg(test)]
+#[path = "risky_step_facts_dispatch_tests.rs"]
+mod risky_step_facts_dispatch;
+
+#[cfg(test)]
+mod tests;

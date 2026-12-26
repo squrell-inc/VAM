@@ -1049,6 +1049,168 @@ fn a_question_renders_as_a_select_with_choices_and_a_text_area_without() {
     assert!(ir.contains("TextArea") && !ir.contains("Select"), "{ir}");
 }
 
+fn question_rendering(data: Value) -> NotificationRendering {
+    let a = approval(
+        "question",
+        "ask_user",
+        json!({"jig": "vam.question", "data": data}),
+    );
+    build_rendering(
+        &facts(Kind::QuestionAsked, "q1"),
+        Some(&a),
+        Some("https://vam.example.test"),
+    )
+}
+
+#[test]
+fn an_options_card_is_a_pick_list_in_slack() {
+    let r = question_rendering(json!({"question": "Which?", "options": [
+        {"label": "Rewrite it", "detail": "x"}, {"label": "Keep it", "detail": "y"}]}));
+    let ir = ir_json(&r);
+    assert!(ir.contains("Select") && !ir.contains("TextArea"), "{ir}");
+    assert!(ir.contains(r#"["Rewrite it","Keep it"]"#), "{ir}");
+    assert_eq!(r.actions.len(), 1);
+    assert_eq!(r.actions[0].decision, "SUBMITTED");
+    assert!(!r.open_url.is_empty());
+}
+
+#[test]
+fn slack_text_has_background_and_options() {
+    let r = question_rendering(json!({
+        "question": "What now?",
+        "context": "Two teams link to it.",
+        "points": ["Changed in March.", "A draft exists."],
+        "options": [
+            {"label": "Rewrite it", "detail": "I replace it.", "good": "Fresh", "bad": "Old text goes"},
+            {"label": "Keep it", "detail": "I leave it."}
+        ],
+        "recommended": "Keep it",
+        "recommendedReason": "Nothing is lost."
+    }));
+    let text = r.agent_text.unwrap();
+    assert_eq!(
+        text.label,
+        "written by researcher, not verified by the host"
+    );
+    assert_eq!(
+        text.text,
+        "What now?\n\nTwo teams link to it.\n\n- Changed in March.\n- A draft exists.\n\n\
+         A. Rewrite it\n   I replace it.\n   + Fresh\n   - Old text goes\n\
+         B. Keep it\n   Recommended: Nothing is lost.\n   I leave it."
+    );
+    // Background beside `choices` is written too, and the choices stay the pick list.
+    let r = question_rendering(json!({"question": "Q?", "context": "C.", "choices": ["a"]}));
+    assert!(ir_json(&r).contains("Select"));
+    assert_eq!(r.agent_text.unwrap().text, "Q?\n\nC.");
+}
+
+#[test]
+fn long_slack_text_keeps_every_option_name() {
+    // What the broker draws: the label and the fenced text, both escaped.
+    let section = |t: &vam_spec::v1::AgentText| {
+        let esc = |s: &str| {
+            s.replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;")
+        };
+        format!("*{}*\n```{}```", esc(&t.label), esc(&t.text))
+            .chars()
+            .count()
+    };
+    for fill in ["x", "&", "<", "\u{1F600}"] {
+        let long = |n: usize| fill.repeat(n);
+        let names: Vec<String> = ["1", "2", "3", "4"]
+            .iter()
+            .map(|i| format!("{i}{}", long(74)))
+            .collect();
+        let options: Vec<Value> = names
+            .iter()
+            .map(|n| json!({"label": n, "detail": long(200), "good": long(120), "bad": long(120)}))
+            .collect();
+        let r = question_rendering(json!({
+            "question": long(2000),
+            "context": long(800),
+            "points": vec![long(200); 5],
+            "options": options,
+            "recommended": names[3],
+            "recommendedReason": long(200)
+        }));
+        let text = r.agent_text.unwrap();
+        assert!(text.text.len() <= QUESTION_TEXT_MAX_BYTES, "{fill}");
+        assert!(section(&text) <= 3000, "{fill}: {}", section(&text));
+        for (name, letter) in names.iter().zip(["A", "B", "C", "D"]) {
+            assert!(text.text.contains(&format!("{letter}. {name}")), "{fill}");
+        }
+        assert!(text.text.contains("Recommended"), "{fill}");
+        assert!(text.text.ends_with("(The rest is in the app.)"), "{fill}");
+    }
+    // The background goes first; what comes later in the order stays whole.
+    let r = question_rendering(json!({
+        "question": "q".repeat(300),
+        "context": "c".repeat(800),
+        "points": vec!["p".repeat(200); 5],
+        "options": [
+            {"label": "a", "detail": "d".repeat(200), "good": "g".repeat(120)},
+            {"label": "b", "detail": "e".repeat(200), "bad": "h".repeat(120)}
+        ]
+    }));
+    let text = r.agent_text.unwrap().text;
+    assert!(text.len() <= QUESTION_TEXT_MAX_BYTES);
+    assert!(text.len() > QUESTION_TEXT_MAX_BYTES - 4, "{}", text.len());
+    assert!(text.contains("c\u{2026}\n\n- p"), "{text}");
+    assert_eq!(text.matches(&"p".repeat(200)).count(), 5);
+    for whole in [
+        "q".repeat(300),
+        "d".repeat(200),
+        "g".repeat(120),
+        "h".repeat(120),
+    ] {
+        assert!(text.contains(&whole));
+    }
+}
+
+/// One letter per kind of text, used nowhere else in the block, so its count says how much is left.
+#[test]
+fn slack_text_is_cut_in_order() {
+    let order = [
+        ('\u{e7}', 800),  // background
+        ('\u{fe}', 1000), // points
+        ('\u{f0}', 240),  // good and bad points
+        ('\u{f8}', 400),  // details
+        ('\u{e6}', 200),  // the reason
+    ];
+    let fill = |i: usize, n: usize| order[i].0.to_string().repeat(n);
+    let mut cut_somewhere = [false; 5];
+    for question in (1..=2000).step_by(25) {
+        let r = question_rendering(json!({
+            "question": "\u{df}".repeat(question),
+            "context": fill(0, 800),
+            "points": vec![fill(1, 200); 5],
+            "options": [
+                {"label": "1", "detail": fill(3, 200), "good": fill(2, 120)},
+                {"label": "2", "detail": fill(3, 200), "bad": fill(2, 120)}
+            ],
+            "recommended": "1",
+            "recommendedReason": fill(4, 200)
+        }));
+        let text = r.agent_text.unwrap().text;
+        let left: Vec<usize> = order
+            .iter()
+            .map(|(c, _)| text.matches(*c).count())
+            .collect();
+        for i in 0..order.len() {
+            if left[i] < order[i].1 {
+                cut_somewhere[i] = true;
+                assert!(left[..i].iter().all(|n| *n == 0), "{question}: {left:?}");
+            }
+        }
+        if text.matches('\u{df}').count() < question {
+            assert!(left.iter().all(|n| *n == 0), "{question}: {left:?}");
+        }
+    }
+    assert_eq!(cut_somewhere, [true; 5]);
+}
+
 #[test]
 fn native_means_every_primitive_in_the_set_and_only_submit_actions() {
     let ok = json!({"nodes": {"a": {"type": "Stack"}, "b": {"type": "Button", "props": {"action": {"event": "submit"}}}}});

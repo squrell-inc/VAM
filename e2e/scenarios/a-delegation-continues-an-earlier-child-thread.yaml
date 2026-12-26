@@ -25,7 +25,7 @@ when:
   - expect: { run: succeeded }
 then:
   - expect: { thread-info: { fields: { origin.kind: sub_agent } } }
-  - identity-request: { as: member, credential: key, path: /v1/spaces, status: 200, remember: { field: "spaces.name={{name:kid}}.spaceId", as: ksp } }
+  - identity-request: { as: member, credential: key, path: "/v1/spaces?pageSize=1000", status: 200, remember: { field: "spaces.name={{name:kid}}.spaceId", as: ksp } }
   - identity-request: { as: member, credential: key, path: "/v1/spaces/{{ksp}}", status: 200, fields: { "threads.0.origin.kind": sub_agent, "threads.1": { absent: true } } }
 guards:
   - vam:crates/vam-orchestrator/src/host_tools.rs

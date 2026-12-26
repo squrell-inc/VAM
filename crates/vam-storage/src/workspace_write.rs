@@ -48,17 +48,35 @@ pub fn put_workspace_file_to_head(
     rel_path: &str,
     bytes: &[u8],
 ) -> Result<PutWorkspaceFile, Drive9Error> {
+    put_workspace_file_checked(layout, workspace_id, rel_path, bytes, |_| Ok(Vec::new()))
+}
+
+/// [`put_workspace_file_to_head`] that asks `allowed` about the normalized path once it holds
+/// `HEAD.lock`, and changes nothing when that refuses. It answers
+/// the folders of app data, which no HEAD holds. A move of app data takes the same lock, so
+/// an upload is in the moved data or is refused, never accepted and lost (DS-R207, DS-R255).
+pub fn put_workspace_file_checked<E: From<Drive9Error>>(
+    layout: &Drive9Layout,
+    workspace_id: &str,
+    rel_path: &str,
+    bytes: &[u8],
+    allowed: impl FnOnce(&str) -> Result<Vec<String>, E>,
+) -> Result<PutWorkspaceFile, E> {
     let path = normalize_workspace_write_path(rel_path)?;
     let size_bytes = bytes.len() as u64;
     if size_bytes > MAX_DOWNLOAD_BYTES {
         return Err(Drive9Error::FileTooLarge {
             size: size_bytes,
             max: MAX_DOWNLOAD_BYTES,
-        });
+        }
+        .into());
     }
 
     let chunk_store = ChunkStore::new(layout.clone());
     let manifest_manager = ManifestManager::new(layout.clone(), chunk_store.clone());
+
+    let lock = manifest_manager.lock_head(workspace_id)?;
+    let app_data = allowed(&path)?;
 
     let mut chunk_hashes = Vec::new();
     for chunk in chunk_bytes(bytes) {
@@ -71,6 +89,7 @@ pub fn put_workspace_file_to_head(
         None => MerkleManifest::new(workspace_id.to_string(), None),
     };
     manifest.parent_manifest_hash = previous.clone();
+    manifest.leave_out(&app_data);
 
     let entry = ManifestFile {
         path: path.clone(),
@@ -85,7 +104,7 @@ pub fn put_workspace_file_to_head(
     }
 
     let head = manifest_manager.commit_manifest(&manifest)?;
-    manifest_manager.write_head(workspace_id, &head)?;
+    manifest_manager.set_head(&lock, &head)?;
 
     Ok(PutWorkspaceFile {
         path,
@@ -221,6 +240,53 @@ mod tests {
         );
         assert_eq!(manifest.files.len(), 2);
         assert!(manifest.files.iter().any(|f| f.path == "workspace/b.txt"));
+    }
+
+    #[test]
+    fn an_upload_waits_for_the_head_lock() {
+        let (_dir, layout) = layout();
+        put_workspace_file_to_head(&layout, "ws", "workspace/a.txt", b"a").unwrap();
+        let manager = ManifestManager::new(layout.clone(), ChunkStore::new(layout.clone()));
+        let lock = manager.lock_head("ws").unwrap();
+        let before = manager.read_head("ws").unwrap();
+        let (asked, was_asked) = std::sync::mpsc::channel();
+        let upload = {
+            let layout = layout.clone();
+            std::thread::spawn(move || {
+                put_workspace_file_checked(&layout, "ws", "workspace/b.txt", b"b", |path| {
+                    asked.send(path.to_string()).unwrap();
+                    Ok::<Vec<String>, Drive9Error>(Vec::new())
+                })
+            })
+        };
+        let early = was_asked.recv_timeout(std::time::Duration::from_millis(300));
+        assert!(early.is_err(), "it looked before it had the lock");
+        assert_eq!(manager.read_head("ws").unwrap(), before);
+        // What the holder writes is what the upload builds on.
+        let mut head = load_head(&layout, "ws");
+        head.files[0].path = "workspace/moved.txt".into();
+        let hash = manager.commit_manifest(&head).unwrap();
+        manager.set_head_durably(&lock, &hash).unwrap();
+        drop(lock);
+        upload.join().unwrap().unwrap();
+        assert_eq!(was_asked.recv().unwrap(), "workspace/b.txt");
+        let paths: Vec<String> = load_head(&layout, "ws")
+            .files
+            .into_iter()
+            .map(|f| f.path)
+            .collect();
+        assert_eq!(paths, ["workspace/moved.txt", "workspace/b.txt"]);
+    }
+
+    #[test]
+    fn a_refused_upload_changes_nothing() {
+        let (_dir, layout) = layout();
+        let first = put_workspace_file_to_head(&layout, "ws", "workspace/a.txt", b"a").unwrap();
+        let refused = put_workspace_file_checked(&layout, "ws", "workspace/b.txt", b"b", |_| {
+            Err(Drive9Error::Layout("no".into()))
+        });
+        assert!(matches!(refused, Err(Drive9Error::Layout(_))));
+        assert_eq!(manifest_manager_head(&layout, "ws"), Some(first.head));
     }
 
     fn load_head(layout: &Drive9Layout, workspace_id: &str) -> MerkleManifest {

@@ -139,6 +139,9 @@ mod tests {
         }
     }
 
+    /// Size of the test step that told agents to delete `data/app.db` (UA-R56).
+    const OLD_TEST_STEP_BYTES: usize = 377;
+
     #[test]
     fn vam_pages_app_example_passes_the_checks() {
         for part in [
@@ -153,6 +156,25 @@ mod tests {
         ] {
             assert!(APPS_MD.contains(part), "apps.md lacks {part}");
         }
+        // UA-R56: the test step works on a copy, and no step deletes an app's data.
+        let from = APPS_MD.find("\n2. ").expect("step 2");
+        let step = &APPS_MD[from..from + APPS_MD[from..].find("\n3. ").expect("step 3")];
+        for part in [
+            "`try_app`",
+            "`data: \"copy\"`",
+            "`notPressed`",
+            "`/tmp`",
+            "`run`",
+        ] {
+            assert!(step.contains(part), "step 2 lacks {part}");
+        }
+        assert!(
+            step.len() <= OLD_TEST_STEP_BYTES,
+            "step 2: {} bytes",
+            step.len()
+        );
+        assert!(!APPS_MD.contains("rm -"), "apps.md deletes files");
+        assert!(!APPS_MD.contains("remove the test data"));
         let manifest: serde_json::Value =
             serde_json::from_str(fence_after(APPS_MD, "`apps/todo/page.json`")).unwrap();
         let parsed = crate::app_manifest::validate(&manifest).expect("example page.json is valid");
@@ -168,8 +190,122 @@ mod tests {
             APPS_MD.contains(r#"`apps/todo/data/snapshot.json`: `{"todos": [], "open_count": 0}`"#)
         );
         let opts = vam_spec::blocks::CheckOptions::new(vam_spec::blocks::Kind::App);
-        vam_spec::blocks::check(program, Some(&manifest), Some(&snapshot), &opts)
-            .expect("example page.blocks passes the Blocks check");
+        // With its schema the example draws for the starting data and for data that lacks fields.
+        assert!(manifest["schema"].is_object());
+        for data in [
+            snapshot,
+            serde_json::json!({}),
+            serde_json::json!({ "open_count": 1 }),
+            serde_json::json!({ "open_count": 1, "todos": [{ "id": 1 }] }),
+        ] {
+            let checked = vam_spec::blocks::check(program, Some(&manifest), Some(&data), &opts)
+                .expect("example page.blocks passes the Blocks check");
+            vam_spec::blocks::render(&checked, &data, &Default::default(), &NoFiles)
+                .unwrap_or_else(|issues| panic!("{data} is not drawn: {issues:?}"));
+        }
+        assert!(APPS_MD.contains("`page.json` `actions` or `effects`"));
+
+        // UA-R14: both actions are marked and described, and the example publishes with no warning.
+        let app = crate::app_manifest::validate(&manifest).unwrap();
+        for name in &app.actions {
+            let action = &manifest["actions"][name];
+            assert!(action["askFirst"].is_boolean(), "{name}");
+            assert!(action["description"].is_string(), "{name}");
+        }
+        let checked = vam_spec::blocks::check(program, Some(&manifest), None, &opts).unwrap();
+        crate::app_manifest::check_publish_rules(&app, &checked.asking_actions)
+            .expect("the example passes the publish rules");
+        assert!(crate::app_manifest::risky_name_warnings(&app).is_empty());
+        assert!(checked.warnings.is_empty(), "{:?}", checked.warnings);
+        let words = APPS_MD.split_whitespace().collect::<Vec<_>>().join(" ");
+        for sentence in [
+            "Every entry in `actions` needs `askFirst`",
+            "- `true` when the press deletes, sends, pays, approves, can't be undone or reaches other people, or when the page asks \"Are you sure?\"",
+            "- `false` for the rest.",
+            "Read `warnings` in the answer",
+            "which buttons you may press freely and which ask them first",
+            // UA-R15
+            "\"by\": {\"kind\": \"person\", \"name\": \"Ana\"}}` (`by`: who pressed; `kind` is `person` or `agent`)",
+            "Save all rows or none",
+            "Only an agent can send rows",
+        ] {
+            assert!(words.contains(sentence), "apps.md lacks: {sentence}");
+        }
+    }
+
+    /// UA-R15.
+    #[test]
+    fn the_list_example_passes_the_checks() {
+        let mut manifest: serde_json::Value =
+            serde_json::from_str(fence_after(APPS_MD, "`apps/todo/page.json`")).unwrap();
+        let example: serde_json::Value =
+            serde_json::from_str(fence_after(APPS_MD, "## Many rows in one press")).unwrap();
+        manifest["actions"]["add_many"] = example["add_many"].clone();
+        let app = crate::app_manifest::validate(&manifest).expect("the list example is valid");
+        let program = fence_after(APPS_MD, "`apps/todo/page.blocks`");
+        let opts = vam_spec::blocks::CheckOptions::new(vam_spec::blocks::Kind::App);
+        let checked = vam_spec::blocks::check(program, Some(&manifest), None, &opts).unwrap();
+        assert!(checked.warnings.is_empty(), "{:?}", checked.warnings);
+        crate::app_manifest::check_publish_rules(&app, &checked.asking_actions).unwrap();
+        let rows = serde_json::json!({ "rows": [{ "title": "a" }, { "title": "b" }] });
+        crate::page_calls::check_input(
+            manifest.pointer("/actions/add_many/input"),
+            rows.as_object().unwrap(),
+        )
+        .expect("rows pass the example's own check");
+    }
+
+    struct NoFiles;
+
+    impl vam_spec::blocks::FileSource for NoFiles {
+        fn read(&self, _: &str, _: usize) -> Result<Vec<u8>, vam_page::ReadError> {
+            Err(vam_page::ReadError::Missing)
+        }
+    }
+
+    #[test]
+    fn the_effects_example_passes_validate_and_the_blocks_check() {
+        let mut manifest: serde_json::Value =
+            serde_json::from_str(fence_after(APPS_MD, "`apps/todo/page.json`")).unwrap();
+        let example: serde_json::Value = serde_json::from_str(fence_after(
+            APPS_MD,
+            "## Buttons that call a connected tool",
+        ))
+        .unwrap();
+        manifest["effects"] = example["effects"].clone();
+        let parsed = crate::app_manifest::validate(&manifest).expect("effects example is valid");
+        assert_eq!(parsed.effects, ["file_issue"]);
+        let button = r#"Button("File issue", "file_issue", values: {title: item.title})"#;
+        assert!(APPS_MD.contains(button));
+        let program = fence_after(APPS_MD, "`apps/todo/page.blocks`")
+            .replace("actions: [Button(", &format!("actions: [{button}, Button("));
+        assert!(program.contains(button));
+        let opts = vam_spec::blocks::CheckOptions::new(vam_spec::blocks::Kind::App);
+        vam_spec::blocks::check(&program, Some(&manifest), None, &opts)
+            .expect("a button that uses the effect passes the Blocks check");
+    }
+
+    #[test]
+    fn vam_pages_print_example_passes_the_print_css_check() {
+        struct One(&'static str);
+        impl vam_spec::blocks::FileSource for One {
+            fn read(&self, path: &str, _: usize) -> Result<Vec<u8>, vam_page::ReadError> {
+                match path {
+                    "print.css" => Ok(self.0.as_bytes().to_vec()),
+                    _ => Err(vam_page::ReadError::Missing),
+                }
+            }
+        }
+        assert!(APPS_MD.contains(r#""printCss": "print.css""#));
+        let css = vam_spec::blocks::print_css(
+            "print.css",
+            &One(fence_after(APPS_MD, "`apps/todo/print.css`")),
+        )
+        .expect("example print.css passes the check");
+        assert!(
+            css.contains("landscape") && css.contains(".vam-b-tabpanel"),
+            "{css}"
+        );
     }
 
     #[test]

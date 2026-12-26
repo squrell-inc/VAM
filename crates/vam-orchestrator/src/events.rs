@@ -46,6 +46,16 @@ pub const TYPE_WORKSPACE_APP_DATA_CHECKPOINT_FAILED: &str =
 /// DF-R31). Payload: dir (the folder under the workspace root), checkpointAt (the checkpoint's
 /// `taken_at_ms`).
 pub const TYPE_WORKSPACE_APP_DATA_KEPT: &str = "vam.v1.workspace.app_data_kept";
+/// An app's data moved out of the workspace's files into its own history (DS-R200, DS-R256).
+pub const TYPE_WORKSPACE_APP_DATA_MOVED: &str = "vam.v1.workspace.app_data_moved";
+/// An app's data could not be moved. It stays in the workspace's files (DS-R213).
+pub const TYPE_WORKSPACE_APP_DATA_MOVE_FAILED: &str = "vam.v1.workspace.app_data_move_failed";
+/// A run started in a workspace with an app whose data can't be read (DS-R229).
+pub const TYPE_WORKSPACE_APP_DATA_UNREADABLE: &str = "vam.v1.workspace.app_data_unreadable";
+/// A pass of the daily clean-up ended (DS-R411). Numbers and reasons only.
+pub const TYPE_WORKSPACE_APP_DATA_CLEANED: &str = "vam.v1.workspace.app_data_cleaned";
+/// App data that no page or register row points to, and that nobody deleted, stays (DS-R412).
+pub const TYPE_WORKSPACE_APP_DATA_ORPHAN_KEPT: &str = "vam.v1.workspace.app_data_orphan_kept";
 pub const TYPE_EGRESS_DECIDED: &str = "vam.v1.egress.decided";
 pub const TYPE_SECRET_ACCESSED: &str = "vam.v1.secret.accessed";
 pub const TYPE_SESSION_BOOTED: &str = "vam.v1.session.booted";

@@ -248,10 +248,13 @@ pub fn run_startup_reconciliation(
     let mut dead_trees = Vec::new();
     if let Some(root) = drive9_root {
         let layout = vam_storage::Drive9Layout::new(root);
-        // Page manifests are written before their rows: drop any a crash left without one.
-        crate::page_publish::sweep_orphan_manifests(store, &layout);
-        // A background copy's files are written before its rows: drop any tree a crash left.
-        crate::background::sweep_orphan_copies(store, &layout);
+        // On the empty stand-in database everything would look like an orphan (DS-R407).
+        if !store.is_degraded() {
+            // Page manifests are written before their rows: drop any a crash left without one.
+            crate::page_publish::sweep_orphan_manifests(store, &layout);
+            // A background copy's files are written before its rows: drop any tree a crash left.
+            crate::background::sweep_orphan_copies(store, &layout);
+        }
         for session in &sessions {
             let keep_lock = session
                 .vmm_pid
@@ -342,6 +345,7 @@ mod tests {
                 key: Some("k"),
                 input_sha256: "h",
                 input_bytes: 2,
+                agent_run: None,
             })
             .unwrap();
         let crate::page_calls::Begun::New { call_id } = begun else {
@@ -353,6 +357,28 @@ mod tests {
         assert_eq!(row.error_code.as_deref(), Some("machine_unavailable"));
         assert_eq!(row.reply().unwrap().http_status, 503);
         assert_eq!(row.idempotency_key.as_deref(), Some("k"));
+    }
+
+    /// DS-R407: the empty stand-in database knows no page and no copy.
+    #[test]
+    fn no_sweep_runs_on_the_fallback_store() {
+        let root = tempfile::tempdir().unwrap();
+        let layout = vam_storage::Drive9Layout::new(root.path());
+        let list = layout.manifest_path("alice--ws", &format!("page-{}", "ab".repeat(32)));
+        std::fs::create_dir_all(list.parent().unwrap()).unwrap();
+        std::fs::write(&list, "{}").unwrap();
+        let copy = crate::spaces::mint_id(crate::spaces::SPACE_PREFIX);
+        crate::background::mark_copy_tree(&layout, &copy).unwrap();
+        for degraded in [true, false] {
+            let store = SqliteWorkflowStore::in_memory().unwrap();
+            if degraded {
+                store.set_degraded();
+            }
+            let cids = CidAllocator::default();
+            run_startup_reconciliation(&store, &cids, Some(vec![]), Some(root.path())).unwrap();
+            assert_eq!(list.exists(), degraded);
+            assert_eq!(layout.workspace_dir(&copy).exists(), degraded);
+        }
     }
 
     #[test]

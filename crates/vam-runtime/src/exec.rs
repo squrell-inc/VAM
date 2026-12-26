@@ -38,6 +38,22 @@ pub fn unregister_active_lease(lease_id: &str) {
     }
 }
 
+/// Puts another process group on a lease that is still registered. `false` when it is not, so
+/// the task was cancelled. Group 0 stands for a tool that has no process at the moment: a cancel
+/// then kills nothing, and the tool sees it at its next call here.
+pub(crate) fn swap_active_lease(lease_id: &str, pgid: u32) -> bool {
+    let Ok(mut lock) = ACTIVE_PROCESS_GROUPS.lock() else {
+        return false;
+    };
+    match lock.get_mut(lease_id) {
+        Some(slot) => {
+            *slot = pgid;
+            true
+        }
+        None => false,
+    }
+}
+
 /// Cancel a task by sending SIGKILL to its process group.
 pub fn cancel_active_lease(lease_id: &str) -> bool {
     if let Ok(mut lock) = ACTIVE_PROCESS_GROUPS.lock() {
@@ -659,7 +675,8 @@ pub async fn execute_tool_subprocess_with_token(
     cmd.stderr(Stdio::piped());
 
     let stdin_bytes = if let Some(s) = effective_args_ref {
-        let json_val = struct_to_json(s);
+        // 5 arrives as 5, not 5.0 (TU-R328).
+        let json_val = vam_spec::whole_numbers::restored(struct_to_json(s));
         Some(json_val.to_string())
     } else {
         None
@@ -817,7 +834,7 @@ pub async fn execute_tool_subprocess_with_token(
                             if stdout_bytes.len() + n > max_cap {
                                 let rem = max_cap.saturating_sub(stdout_bytes.len());
                                 stdout_bytes.extend_from_slice(&stdout_buf[..rem]);
-                                stdout_bytes.extend_from_slice(b"\n[Stdout truncated at limit]");
+                                stdout_bytes.extend_from_slice(cut_note("Stdout", tool_name).as_bytes());
                                 stdout_truncated = true;
                             } else {
                                 stdout_bytes.extend_from_slice(&stdout_buf[..n]);
@@ -837,7 +854,7 @@ pub async fn execute_tool_subprocess_with_token(
                             if stderr_bytes.len() + n > max_cap {
                                 let rem = max_cap.saturating_sub(stderr_bytes.len());
                                 stderr_bytes.extend_from_slice(&stderr_buf[..rem]);
-                                stderr_bytes.extend_from_slice(b"\n[Stderr truncated at limit]");
+                                stderr_bytes.extend_from_slice(cut_note("Stderr", tool_name).as_bytes());
                                 stderr_truncated = true;
                             } else {
                                 stderr_bytes.extend_from_slice(&stderr_buf[..n]);
@@ -1196,6 +1213,18 @@ fn make_detail_any(key: &str, value: &str) -> prost_types::Any {
     }
 }
 
+/// The line that says a stream was cut. A command of the agent's own can be run again another way;
+/// a skill's script keeps the short line (TU-R324).
+pub(crate) fn cut_note(stream: &str, tool_name: &str) -> String {
+    if tool_name == "run" {
+        format!("\n[{stream} truncated at limit. {RUN_CUT_ADVICE}]")
+    } else {
+        format!("\n[{stream} truncated at limit]")
+    }
+}
+
+const RUN_CUT_ADVICE: &str = "Send the output to a file, then read the part you need.";
+
 fn struct_to_json(s: &prost_types::Struct) -> serde_json::Value {
     let mut map = serde_json::Map::new();
     for (k, v) in &s.fields {
@@ -1318,7 +1347,7 @@ fn nproc_limit(max_procs: u64) -> Option<libc::rlimit> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #[test]
     fn a_vm_guest_without_landlock_refuses_the_command() {
         // Default build, uid 0, no Landlock: refuse. A kernel with Landlock runs it.
@@ -1357,7 +1386,7 @@ mod tests {
 
     /// Serializes the tests that drain the process-wide telemetry buffer, so
     /// one test's drain cannot take another test's frames mid-check.
-    fn telemetry_test_guard() -> std::sync::MutexGuard<'static, ()> {
+    pub(crate) fn telemetry_test_guard() -> std::sync::MutexGuard<'static, ()> {
         static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
         LOCK.get_or_init(|| std::sync::Mutex::new(()))
             .lock()
@@ -1577,6 +1606,68 @@ mod tests {
             .unwrap();
         assert_eq!(res.exit_code, 0);
         assert!(String::from_utf8_lossy(&res.stdout).contains("hello-run-builtin"));
+    }
+
+    fn text_arg(key: &str, text: &str) -> (String, prost_types::Value) {
+        (
+            key.to_string(),
+            prost_types::Value {
+                kind: Some(prost_types::value::Kind::StringValue(text.to_string())),
+            },
+        )
+    }
+
+    /// TU-R324: the agent can run its own command another way; a skill's script it cannot.
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn a_cut_run_says_send_it_to_a_file() {
+        let _ws = workspace_root_guard();
+        let mut args = prost_types::Struct::default();
+        let (key, value) = text_arg("command", "head -c 12000000 /dev/zero | tr '\\0' x");
+        args.fields.insert(key, value);
+        let res = execute_tool_subprocess("run", Some(&args), Duration::from_secs(20), None)
+            .await
+            .unwrap();
+        let out = String::from_utf8(res.stdout).unwrap();
+        assert!(out.ends_with(
+            "x\n[Stdout truncated at limit. Send the output to a file, then read the part you need.]"
+        ));
+        assert_eq!(
+            super::cut_note("Stderr", "ms365_mail_search"),
+            "\n[Stderr truncated at limit]"
+        );
+    }
+
+    /// TU-R328: a script reads the whole numbers the model wrote.
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn stdin_has_whole_numbers() {
+        let _ws = workspace_root_guard();
+        let number = |n: f64| prost_types::Value {
+            kind: Some(prost_types::value::Kind::NumberValue(n)),
+        };
+        let mut args = prost_types::Struct::default();
+        args.fields.insert("limit".into(), number(5.0));
+        args.fields.insert("ratio".into(), number(0.5));
+        args.fields.insert(
+            "pages".into(),
+            prost_types::Value {
+                kind: Some(prost_types::value::Kind::ListValue(
+                    prost_types::ListValue {
+                        values: vec![number(2.0), number(-0.0)],
+                    },
+                )),
+            },
+        );
+        let res = execute_tool_subprocess("cat", Some(&args), Duration::from_secs(5), None)
+            .await
+            .unwrap();
+        let out = String::from_utf8(res.stdout).unwrap();
+        assert!(
+            out.contains(r#""limit":5,"#) && out.contains(r#""ratio":0.5"#),
+            "{out}"
+        );
+        assert!(out.contains(r#""pages":[2,0]"#), "{out}");
     }
 
     #[tokio::test]
