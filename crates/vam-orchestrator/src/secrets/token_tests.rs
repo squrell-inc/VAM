@@ -442,6 +442,11 @@ fn only_a_refused_login_is_tried_the_other_way() {
         tries(&[(401, None), (400, Some("invalid_scope"))]),
         (scopes.into(), vec![false, true])
     );
+    // Which way is refused how doesn't matter once the service said that it is the login.
+    assert_eq!(
+        tries(&[(401, Some("invalid_client")), (403, None)]),
+        (text("invalid_client"), vec![false, true])
+    );
     let address = "The token address answered HTTP 404. Check the address in Settings: n";
     assert_eq!(tries(&[(404, None)]), (address.into(), vec![false]));
 }
@@ -607,6 +612,29 @@ async fn a_redirect_or_a_large_answer_gives_no_token() {
     let _server = TokenServer::start(host, vec![answer("200 OK", large)]);
     save(&vault, "bank/token", SECRET, &client(host), None).unwrap();
     assert!(sent(&session(&vault, "ada")).await.is_err());
+}
+
+/// KT-R213: an address that answers a byte at a time ends after 10 seconds, for everyone who waits.
+#[tokio::test]
+async fn a_slow_answer_ends_in_time() {
+    let host = "slow.token.example";
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    test_seam::serve(host, Url::parse(&address).unwrap());
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        read_request(&stream);
+        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 60000\r\n\r\n");
+        while stream.write_all(b" ").is_ok() {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    });
+    let vault = vault();
+    save(&vault, "bank/token", SECRET, &client(host), None).unwrap();
+    let start = Instant::now();
+    let reason = sent(&session(&vault, "ada")).await.unwrap_err();
+    assert!(reason.contains("doesn't answer now"), "{reason}");
+    assert!((9..14).contains(&start.elapsed().as_secs()));
 }
 
 /// KT-R214, KT-R215.

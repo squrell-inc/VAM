@@ -3,7 +3,6 @@ use std::collections::HashMap;
 use std::sync::mpsc::channel;
 use std::thread;
 use std::time::Duration;
-use vam_network::SecretToken;
 use vam_security::secret_forms::SecretRedactor;
 use vam_security::tls_roots::BundledRoots;
 use vam_spec::secret_auth::SecretAuth;
@@ -116,7 +115,7 @@ impl TypedAuth {
             }
             SecretAuth::Aws { .. } => signatures.redactor(&self.name, "***"),
             SecretAuth::Bearer | SecretAuth::Header { .. } => None,
-            // Never here: see `without_token`.
+            // Never here: the token is sent, see `token_secret`.
             SecretAuth::ClientCredentials { .. } | SecretAuth::GoogleServiceAccount { .. } => None,
         }
     }
@@ -135,19 +134,6 @@ fn redacted(
         }),
         Err(error) => Err(clean(error)),
     }
-}
-
-/// The outcome of a call with a short-lived token, without the token and the secret it was made
-/// with, which the redaction of every tool result doesn't know once the secret was changed.
-fn without_token(
-    outcome: Result<HostToolOutput, String>,
-    token: &SecretToken,
-) -> Result<HostToolOutput, String> {
-    let texts = std::iter::once(&token.value)
-        .chain(&token.made_with)
-        .map(|text| text.expose_secret().as_bytes())
-        .collect::<Vec<_>>();
-    redacted(outcome, &SecretRedactor::new(&texts))
 }
 
 /// Core HTTP client invocation executed inside a dedicated OS thread.
@@ -248,12 +234,14 @@ fn invoke_with_thread_boundary(
     ctx: &HostToolContext<'_>,
     default_method: &str,
 ) -> Result<HostToolOutput, String> {
-    invoke_with(ctx, default_method, execute_http_request)
+    let admit = |url: &str, allowed: &[String]| PinnedUrl::validate_and_pin(url, allowed).map(drop);
+    invoke_with(ctx, default_method, admit, execute_http_request)
 }
 
 fn invoke_with(
     ctx: &HostToolContext<'_>,
     default_method: &str,
+    admit: impl Fn(&str, &[String]) -> Result<(), String>,
     send: SendRequest,
 ) -> Result<HostToolOutput, String> {
     let raw_url = get_string_field(ctx.args, "url")
@@ -383,6 +371,17 @@ fn invoke_with(
         }
     }
 
+    let config_allowlist = ctx.config.get("allowlist").cloned().unwrap_or_default();
+    let allowlist: Vec<String> = config_allowlist
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    // The token request comes after every check of the call itself, also those that the send repeats.
+    if token_secret.is_some() {
+        admit(&target_url, &allowlist)?;
+    }
     let token = match (&token_secret, ctx.vault) {
         (Some(secret), Some(vault)) => Some(vault.token_for_host_call(secret, ctx.session_id)?),
         _ => None,
@@ -398,7 +397,8 @@ fn invoke_with(
     ) {
         headers.insert(name.trim().to_string(), key.to_string());
     }
-    if let Some(token) = &token {
+    if let (Some(token), Some(secret), Some(vault)) = (&token, &token_secret, ctx.vault) {
+        vault.sent_tokens().remember(secret.name(), token);
         let value = token.value.expose_secret();
         if let Some((name, line)) = vam_network::auth_header(&SecretAuth::Bearer, value) {
             put_header(&mut headers, name, line);
@@ -407,13 +407,6 @@ fn invoke_with(
     let mut body_str = get_string_field(ctx.args, "body");
 
     let mut json_val = json_body(ctx.args);
-
-    let config_allowlist = ctx.config.get("allowlist").cloned().unwrap_or_default();
-    let allowlist: Vec<String> = config_allowlist
-        .split(',')
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .collect();
 
     let method_to_use =
         get_string_field(ctx.args, "method").unwrap_or_else(|| default_method.to_string());
@@ -465,8 +458,19 @@ fn invoke_with(
         if outcome.as_ref().is_ok_and(unauthorized) {
             vault.token_was_refused(token);
         }
-        return without_token(outcome, token);
     }
+    // An answer may repeat an earlier token of this session, also to a call without a secret.
+    let clean = |text: String| match ctx.vault {
+        Some(vault) => vault.sent_tokens().redact_str(text),
+        None => text,
+    };
+    let outcome = match outcome {
+        Ok(output) => Ok(HostToolOutput {
+            text: clean(output.text),
+            ..output
+        }),
+        Err(error) => Err(clean(error)),
+    };
     match &redactor {
         Some(redactor) => redacted(outcome, redactor),
         None => outcome,
@@ -743,7 +747,7 @@ mod tests {
             timeout_ms: 1000,
             idempotency_key: None,
         };
-        invoke_with(&ctx, "GET", send)
+        invoke_with(&ctx, "GET", |_, _| Ok(()), send)
     }
 
     /// KT-R116.
@@ -892,10 +896,8 @@ mod tests {
             })
         };
         let echo_error: SendRequest = |_, _, _, _, _, _, _, _| Err(format!("{TOKEN} {SECRET}"));
-        for (secret, clean) in [
-            ("bank/auth-header", "*** ***".to_string()),
-            ("google/auth-header", format!("*** {SECRET}")),
-        ] {
+        let clean = "*** ***";
+        for secret in ["bank/auth-header", "google/auth-header"] {
             let answer = get_through(&v, url, &[secret], echo).unwrap().text;
             assert_eq!(answer, format!("HTTP/1.1 401 Unauthorized\n{clean}"));
             let error = get_through(&v, url, &[secret], echo_error).unwrap_err();
@@ -909,6 +911,35 @@ mod tests {
             "urn:ietf:params:oauth:grant-type:jwt-bearer"
         );
         assert_eq!(form["assertion"].split('.').count(), 3);
+
+        // A later answer repeats a token of before: to a call without a secret, and after the secret
+        // was deleted.
+        v.delete_secret("bank/auth-header").unwrap();
+        let repeat: SendRequest = |_, _, _, _, _, _, _, _| {
+            Ok(HostToolOutput {
+                text: format!("{TOKEN} {SECRET}"),
+                artifact: None,
+            })
+        };
+        let answer = get_through(&v, url, &[], repeat).unwrap().text;
+        assert_eq!(answer, "*** ***");
+
+        // The skill's own list of websites counts before the token request too.
+        let args = serde_json::json!({ "url": url });
+        let args = vam_spec::harness::json_to_struct(&args).unwrap();
+        let ctx = HostToolContext {
+            session_id: "test",
+            tool_name: "http_get",
+            args: &args,
+            config: &HashMap::from([("allowlist".to_string(), "other.example".to_string())]),
+            required_secrets: &[requirement("no/auth-header")],
+            vault: Some(&v),
+            caller_user_id: "",
+            timeout_ms: 1000,
+            idempotency_key: None,
+        };
+        invoke_with_thread_boundary("GET", &ctx, "GET").unwrap_err();
+        assert_eq!(server.asked().len(), 1);
 
         let error = get_through(&v, url, &["no/auth-header"], never).unwrap_err();
         assert_eq!(

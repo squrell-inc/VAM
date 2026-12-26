@@ -187,7 +187,7 @@ pub type EgressDecisionCallback = Arc<dyn Fn(&str, u32, &str, &str) + Send + Syn
 pub struct BrokerGate {
     policy_container: Arc<ActivePolicyContainer>,
     secret_provider: Arc<dyn SecretProvider>,
-    sent_tokens: Mutex<SentTokens>,
+    sent_tokens: SentTokens,
     bindings: Arc<Mutex<Vec<SecretBinding>>>,
     total_egress_bytes: Arc<AtomicU64>,
     max_egress_bytes: Arc<AtomicU64>,
@@ -303,7 +303,7 @@ impl BrokerGate {
         Self {
             policy_container,
             secret_provider,
-            sent_tokens: Mutex::default(),
+            sent_tokens: SentTokens::default(),
             bindings,
             total_egress_bytes: Arc::new(AtomicU64::new(0)),
             max_egress_bytes: Arc::new(AtomicU64::new(0)),
@@ -322,6 +322,11 @@ impl BrokerGate {
     }
 
     /// Remember signatures in `signatures`, which the session's host tools share.
+    pub fn with_sent_tokens(mut self, sent_tokens: SentTokens) -> Self {
+        self.sent_tokens = sent_tokens;
+        self
+    }
+
     pub fn with_signatures(mut self, signatures: SignatureMemory) -> Self {
         self.signatures = signatures;
         self
@@ -476,12 +481,6 @@ impl BrokerGate {
         }
     }
 
-    fn sent_tokens(&self) -> std::sync::MutexGuard<'_, SentTokens> {
-        self.sent_tokens
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
     /// `shown_host` replaces `host` in the refusal (ES-R3). A short-lived token comes last, when
     /// nothing else can refuse the request.
     async fn phase2(
@@ -511,8 +510,8 @@ impl BrokerGate {
             egress_trace(format!("Secret Injection Phase 2 Error: {}", err));
             err
         })?;
-        Ok(sent.map(|(stand_in, token)| {
-            self.sent_tokens().note(&stand_in, &token);
+        Ok(sent.map(|(secret_ref, token)| {
+            self.sent_tokens.remember(&secret_ref, &token);
             SentToken {
                 provider: Arc::clone(&self.secret_provider),
                 token,
@@ -525,8 +524,8 @@ impl BrokerGate {
             let bindings = self.bindings();
             scrub_response(resp, &bindings, &*self.secret_provider);
             self.signatures.scrub(resp, &bindings);
+            self.sent_tokens.scrub(resp, &bindings);
         }
-        self.sent_tokens().scrub(resp);
         if let Some(source) = &self.connection_tokens {
             source.scrub(resp);
         }

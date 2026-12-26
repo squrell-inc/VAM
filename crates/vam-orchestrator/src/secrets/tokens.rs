@@ -524,7 +524,9 @@ fn fetch(auth: &SecretAuth, value: &SecretString, form_first: bool) -> Result<Fe
             token_url,
             scopes,
         } => {
-            let (client, url) = client_for(token_url, &SystemResolver)?;
+            let address = token_url.clone();
+            let (client, url) = in_time(move || client_for(&address, &SystemResolver))
+                .unwrap_or(Err(NoToken::NoAnswer))?;
             let scope = scopes.join(" ");
             let ask = |in_form: bool| {
                 let mut form = vec![("grant_type", "client_credentials")];
@@ -546,7 +548,8 @@ fn fetch(auth: &SecretAuth, value: &SecretString, form_first: bool) -> Result<Fe
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |since| since.as_secs());
             let assertion = signed_assertion(&file, scopes, now)?;
-            let (client, url) = client_for(GOOGLE_TOKEN_URL, &SystemResolver)?;
+            let (client, url) = in_time(|| client_for(GOOGLE_TOKEN_URL, &SystemResolver))
+                .unwrap_or(Err(NoToken::NoAnswer))?;
             let form = [("grant_type", GOOGLE_GRANT), ("assertion", &assertion)];
             let fetched = post(&client, &url, &form, None).map_err(|failed| match failed {
                 Failed::Refused(refusal) => reason(refusal, NoToken::Google),
@@ -583,12 +586,12 @@ fn client_token(
         Ok(fetched) => Ok((fetched, !form_first)),
         Err(Failed::Other(why)) => Err(why),
         Err(Failed::Refused(second)) => {
-            let both = matches!(second.status, 400 | 401) && second.code != Some("invalid_scope");
-            let told = if both && first.code == Some("invalid_client") {
-                first
-            } else {
-                second
-            };
+            let told =
+                if second.code != Some("invalid_scope") && first.code == Some("invalid_client") {
+                    first
+                } else {
+                    second
+                };
             Err(reason(told, NoToken::Client))
         }
     }
@@ -639,18 +642,37 @@ fn client_for(token_url: &str, resolver: &dyn HostResolver) -> Result<(Client, U
     Ok((client, pinned.final_url))
 }
 
+/// The time a token request has in all. The client's own limit starts again at every part of an
+/// answer, so an address that answers a byte at a time would never end.
+const TIME_IN_ALL: Duration = Duration::from_secs(10);
+
+/// What `work` gives, or `None` if it isn't done in time. It then ends unseen.
+fn in_time<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let (tell, answer) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("token-request-io".into())
+        .spawn(move || tell.send(work()))
+        .ok()?;
+    answer.recv_timeout(TIME_IN_ALL).ok()
+}
+
 fn post(
     client: &Client,
     url: &Url,
     form: &[(&str, &str)],
     login: Option<(&str, &str)>,
 ) -> Result<Fetched, Failed> {
-    let sent = Instant::now();
     let request = client
         .post(url.clone())
         .header(reqwest::header::ACCEPT, "application/json")
         .form(form);
-    let response = with_basic_client_auth(request, login)
+    let request = with_basic_client_auth(request, login);
+    in_time(move || answer_of(request)).unwrap_or(Err(Failed::Other(NoToken::NoAnswer)))
+}
+
+fn answer_of(request: reqwest::blocking::RequestBuilder) -> Result<Fetched, Failed> {
+    let sent = Instant::now();
+    let response = request
         .send()
         .map_err(|_| Failed::Other(NoToken::NoAnswer))?;
     let status = response.status().as_u16();
@@ -660,13 +682,13 @@ fn post(
             429 => Failed::Other(NoToken::Busy),
             _ => Failed::Refused(Refusal {
                 status,
-                code: read_answer(response)
+                code: read_answer(response, sent)
                     .ok()
                     .and_then(|body| known_code(&body)),
             }),
         });
     }
-    let body = read_answer(response).map_err(Failed::Other)?;
+    let body = read_answer(response, sent).map_err(Failed::Other)?;
     let (token, life) = usable_token(&body).ok_or(Failed::Other(NoToken::Unusable))?;
     Ok(Fetched {
         token,
@@ -677,16 +699,21 @@ fn post(
     })
 }
 
-fn read_answer(response: Response) -> Result<Vec<u8>, NoToken> {
+/// The body, up to the limit. It stops reading when the time since `sent` is over.
+fn read_answer(mut response: Response, sent: Instant) -> Result<Vec<u8>, NoToken> {
     let mut body = Vec::new();
-    response
-        .take(MAX_ANSWER + 1)
-        .read_to_end(&mut body)
-        .map_err(|_| NoToken::NoAnswer)?;
-    if body.len() as u64 > MAX_ANSWER {
-        return Err(NoToken::Unusable);
+    let mut part = [0; 4096];
+    while sent.elapsed() < TIME_IN_ALL {
+        match response.read(&mut part) {
+            Ok(0) => return Ok(body),
+            Ok(length) => body.extend_from_slice(&part[..length]),
+            Err(_) => return Err(NoToken::NoAnswer),
+        }
+        if body.len() as u64 > MAX_ANSWER {
+            return Err(NoToken::Unusable);
+        }
     }
-    Ok(body)
+    Err(NoToken::NoAnswer)
 }
 
 fn known_code(body: &[u8]) -> Option<&'static str> {

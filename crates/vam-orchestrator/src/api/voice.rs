@@ -126,10 +126,12 @@ pub(super) fn provider_key(
     }
     match state
         .vault
-        .decrypt_secret_for_caller(auth.owner_user_id(), &record.secret_ref)
+        .decrypt_plain_value(Some(auth.owner_user_id()), &record.secret_ref)
     {
         Ok(key) => Ok(Ok(Some(key))),
         Err(OrchestratorError::NotFound(_)) => Ok(Err(missing_key(&record.provider))),
+        // Its key type says that the value itself is never sent (KT-R202).
+        Err(OrchestratorError::PermissionDenied(why)) => Ok(Err(why)),
         Err(e) => Err(e),
     }
 }

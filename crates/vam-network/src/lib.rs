@@ -46,6 +46,6 @@ pub use pool::{NetResourcePool, TapLeaseOutcome};
 pub use secrets::{
     destination_holds_secret, generate_placeholder, inject_secrets, normalize_effective_url,
     phase1_substitute_url_secrets, phase2_inject_secrets, scrub_response, InMemorySecretProvider,
-    SecretInjectionPlan, SecretProvider, SecretRow, SecretToken, TokenWait,
+    SecretInjectionPlan, SecretProvider, SecretRow, SecretToken, SentTokens, TokenWait,
 };
 pub use typed_secrets::auth_header;

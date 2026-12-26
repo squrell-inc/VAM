@@ -1601,10 +1601,11 @@ impl SessionSecurityContext {
             if let Ok(Some(approval)) = store.get_hsp_broker_approval(&broker_id) {
                 for binding in &approval.manifest.secret_bindings {
                     if let Some(vault) = vault {
-                        if let Ok(value) =
-                            vault.decrypt_secret_for_caller(caller_user_id, &binding.vault_key)
-                        {
-                            secret_values.push(value.expose_secret().to_string());
+                        let texts =
+                            vault.hidden_texts_for_caller(caller_user_id, &binding.vault_key);
+                        if !texts.is_empty() {
+                            let texts = texts.iter().map(|text| text.expose_secret().to_string());
+                            secret_values.extend(texts);
                             emit(&binding.vault_key, &broker_id);
                         }
                     }

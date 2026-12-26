@@ -286,7 +286,7 @@ impl SortedSecrets {
         if let Some((name, line)) = auth_header(auth, token.value.expose_secret()) {
             request.headers.insert(name, line);
         }
-        Ok(Some((stand_in.clone(), token)))
+        Ok(Some((binding.secret_ref.clone(), token)))
     }
 }
 

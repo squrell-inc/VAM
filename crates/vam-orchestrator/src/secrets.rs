@@ -436,6 +436,7 @@ pub struct SecretsVault {
     store: Arc<SqliteWorkflowStore>,
     tokens: Arc<tokens::TokenStore>,
     signatures: vam_network::SignatureMemory,
+    sent_tokens: vam_network::SentTokens,
 }
 
 impl std::fmt::Debug for SecretsVault {
@@ -451,16 +452,22 @@ impl SecretsVault {
             store,
             tokens: Arc::default(),
             signatures: Default::default(),
+            sent_tokens: Default::default(),
         }
     }
 
     /// The same vault for one session: every way a request leaves the session shares the last
-    /// signatures that were made in it, and no other session does. Tokens are shared by all.
+    /// signatures that were made in it, and no other session does. It
+    /// also has its own memory of the tokens it sent. The tokens themselves serve every session.
     pub(crate) fn for_session(&self) -> Self {
         Self {
             tokens: Arc::clone(&self.tokens),
             ..Self::new(Arc::clone(&self.store), self.master_key)
         }
+    }
+
+    pub(crate) fn sent_tokens(&self) -> &vam_network::SentTokens {
+        &self.sent_tokens
     }
 
     pub(crate) fn signatures(&self) -> &vam_network::SignatureMemory {
@@ -774,8 +781,13 @@ impl SecretsVault {
         binding_id: &str,
     ) -> Vec<SecretString> {
         let caller = Some(caller_user_id).filter(|caller| !caller.is_empty());
-        let Ok(row) = self.row_in_use(caller, binding_id) else {
-            return Vec::new();
+        let row = match self.row_in_use(caller, binding_id) {
+            Ok(row) => row,
+            // A key type of a newer version: it is never sent, and its value is hidden whole.
+            Err(_) => {
+                let value = self.decrypt_secret_for_caller(caller_user_id, binding_id);
+                return value.into_iter().collect();
+            }
         };
         let row = MaskingRow {
             nonce: row.nonce,
@@ -997,7 +1009,7 @@ impl SecretsVault {
     /// The value for a component of the host that sends it as it is (a model, a voice call): the
     /// caller's own row, else the org's. Without a caller the org's only. A key type whose value
     /// isn't sent as it is, is refused before any decryption, and the org's row doesn't stand in.
-    fn decrypt_plain_value(
+    pub(crate) fn decrypt_plain_value(
         &self,
         caller_user_id: Option<&str>,
         binding_id: &str,
