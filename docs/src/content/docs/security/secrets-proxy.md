@@ -90,6 +90,8 @@ goes in. No setting beside the value is secret.
 | `bearer` | the token | `Authorization: Bearer <value>` |
 | `header` | a header name, the key, and optionally a text before it | `<headerName>: <prefix><value>` |
 | `basic` | a user name and a password | `Authorization: Basic <base64 of username:value>` |
+| `client_credentials` | a client id, a client secret, a token address, and optionally scopes | `Authorization: Bearer <short-lived token>` (see [Short-lived tokens](#short-lived-tokens)) |
+| `google_service_account` | a Google service account's JSON key file, and scopes | the same, with a token from Google |
 | `aws` | an access key id, a secret access key, a region and a service | a signature made with the secret key, never the key itself (see [AWS keys](#aws-keys)) |
 
 The agent writes the stand-in in that header, alone or after the type's own word or text:
@@ -117,10 +119,48 @@ doesn't work, because curl encodes the stand-in before VAM can see it.
 
 A skill's own HTTP tool on the host follows the key type of a secret whose name ends in
 `auth-header`, over https only. Brokers and Slack notifications get the plain value and ignore the
-type. For an `aws` secret they are refused, because its value is never sent.
+type. For the types whose value is never sent (`client_credentials`, `google_service_account`,
+`aws`) they are refused, and so are models and voice.
 
 An older VAM on the same database doesn't know the key type and sends such a secret by its name, so
 check those secrets by hand before you go back to one.
+
+### Short-lived tokens
+
+VAM keeps the client secret or the key file, gets a token with it, and sends only the token to the
+service (`crates/vam-orchestrator/src/secrets/tokens.rs`).
+
+| Key type | The token request |
+|---|---|
+| `client_credentials` | `POST` to the secret's token address, with the client id and secret in the `Authorization` header. If that is refused, once more with both in the form. The way that worked comes first from then on |
+| `google_service_account` | `POST` to `https://oauth2.googleapis.com/token` with a request signed by the key file's private key. The address in the key file (`token_uri`) isn't used. The key must be RSA with 2048, 3072 or 4096 bits |
+
+A token request goes out only after every check of the agent's call has passed, over https, to a host
+whose every address is public, and it follows no redirect. The token address needn't be one of the
+secret's websites, and the agent can't reach it because of this.
+
+A token is kept in memory only. It serves every call with the same saved secret until shortly before
+it ends, and calls at the same time share one token request. Saving or deleting the secret, or a
+restart, drops it. A `401` from the service drops a token that is at least 60 seconds old, so the next
+call gets a new one; VAM doesn't send the refused call again.
+
+When there is no token, the call isn't sent and the agent gets the reason, never a word of what the
+token address wrote:
+
+| What the agent sees | VAM asks again |
+|---|---|
+| `The service refused the client id and secret (invalid_client). Check them in Settings: …` | after 60 seconds |
+| `Google refused the key file (invalid_grant). Check the key, its scopes and this node's clock: …` | after 60 seconds |
+| `The token address refused the scopes (invalid_scope). …` or `The token address answered HTTP 404. Check the address …` | after 60 seconds |
+| `The token address doesn't answer now. Try again later: …` | after 10 seconds, or 60 if it asked VAM to slow down (`429`) |
+| `The token address isn't a public address: …` or `… gave no usable token: …` | after 10 seconds |
+| `The secret was changed. Send the request again: …` | at once |
+
+Saving the secret again ends the wait. VAM never tries by itself.
+
+The last four tokens of a secret in the session, and the secret they were made with, are removed from
+answers like any other secret. Of a key file only the private key is hidden, because the rest holds
+common words such as `googleapis.com`.
 
 ### AWS keys
 

@@ -758,6 +758,12 @@ without a `username` a refused create is class `harness`. `world/org-member-emai
 - `mock-provider` with `provider: aws-service` (`mock-aws-service`) stands in for AWS at `shelf.objects.example`: it works
   each signature out again with its own code (`src/aws_service.rs`), logs `signed-by=<alias>` or `signed-by=nobody`, and
   answers a wrong one with a 403 that repeats it. `secret-absent` with the piece's name looks for every signature it got.
+- `mock-provider` with `provider: token-service` (`mock-token-service`) stands in for three token addresses:
+  `login.keybank.example`, `oauth2.googleapis.com` and `tokens.elsewhere.example` (the `token_uri` of a key file, which
+  VAM must not use). It checks the client secret, or the signature and claims, with its own code (`src/token_service.rs`),
+  logs at `/<host>/token` how VAM signed in and with which piece, never a value, and gives a new token that
+  `mock-key-service` logs as `token-1`, `token-2` and so on. `hold` holds its answers. A `secret` piece with
+  `auth: { type: google_service_account }` (`google-key-file`) gets a key file with a new RSA key at each run.
 - The fake origin `oversize.e2e.test` and the `egress_probe` adapter exist only in a `process-guest`
   `vamd` started with `VAMD_E2E_MOCK_SCRIPTS`: a default `vamd` does not compile them in
   (`scripts/e2e/check-vamd-build.sh` checks for `oversize.e2e.test`). The origin echoes the

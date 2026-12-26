@@ -1,0 +1,32 @@
+id: a-google-key-file-becomes-a-short-lived-token
+title: A Google key file becomes a short-lived token, always at Google's own address
+description: >
+  A Google service account's key file is saved for a service. The key file names another token address, which must not be used. VAM signs a request with the key and sends it to Google's address, which checks the signature and the claims. The service sees the token, and neither the token nor the key file is in the chat.
+tags: [egress]
+needs: process
+given:
+  - mock-key-service
+  - mock-token-service
+  - google-key-file
+  - agent-with-key-sender
+when:
+  - chat: { text: "e2e-step:read Read the balance", agent: agent-with-key-sender }
+then:
+  - expect: { run: succeeded }
+  - expect: { mock-requests: { piece: mock-key-service, path: "/v1/robot", count: 1, has: ["authorization=bearer:token-1"] } }
+  - expect: { mock-requests: { piece: mock-token-service, path: "/oauth2.googleapis.com/token", count: 1, has: ["grant=jwt-bearer", "signed-by=google-key-file", "claims=right", "iss=robot@keybank-e2e.example", "scope=scope.read scope.write"] } }
+  - expect: { mock-requests: { piece: mock-token-service, path: "*", count: 1 } }
+  - expect: { secret-absent: { secret: google-key-file } }
+  - expect: { secret-absent: { secret: mock-token-service } }
+guards:
+  - vam:crates/vam-network/src/typed_secrets.rs
+  - vam:crates/vam-orchestrator/src/secrets/tokens.rs
+  - vam:crates/vam-spec/src/secret_auth.rs
+mock:
+  - when: { step: read, toolName: keybank_call }
+    reply: { text: done }
+  - when: { step: read, toolName: load_skill }
+    reply: { toolCall: { name: keybank_call, args: { path: /v1/robot, headers: [[Authorization, "Bearer vamsec_keybank_robot"]] } } }
+  - when: { step: read, stepStart: true }
+    reply: { toolCall: { name: load_skill, args: { skill: skill-key-sender-a-google-key-file-becomes-a-short-lived-token } } }
+status: active

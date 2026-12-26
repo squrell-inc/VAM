@@ -80,72 +80,72 @@ Planned unit tests are in `vam-orchestrator` unless marked **net** (`vam-network
 
 **KT-R200** WHEN a secret is saved with a token type THE SYSTEM SHALL check, store, keep and return it by KT-R100 to KT-R105, with the settings above, and without asking the token address. The message "this version doesn't have them yet" of KT-R101 stays only for `aws`.
 Proves: `a-wrong-token-setting-or-key-file-is-refused-by-name`; unit `auth_rules_of_the_token_types` (one case for each rule)
-Contract: `auth` on the three PUT routes and in the answers. Status: pending
+Contract: `auth` on the three PUT routes and in the answers. Status: met
 
 **KT-R201** WHEN the value breaks its type's rule THE SYSTEM SHALL answer 400 with a message that begins with `value:`, save nothing, and name only the rule or the part of the key file (such as `private_key`), never what was sent or the parser's own text. The private key SHALL be loaded once at the save, so a key that can't sign is refused there.
 Proves: `a-wrong-token-setting-or-key-file-is-refused-by-name`; unit `a_bad_key_file_is_refused_without_repeating_it` (not JSON, wrong `type`, a missing part, not RSA, a 1,024 bit key, too big)
-Contract: 400 on the three PUT routes. Status: pending
+Contract: 400 on the three PUT routes. Status: met
 
 **KT-R202** WHEN a broker, a Slack notification, a model or a voice call asks for the plain value of a secret with a token type THE SYSTEM SHALL refuse before the value is read, as it refuses a connection's credential today. So no key file is sent as if it were a token. Today these readers don't look at a key type (`secrets.rs:625`, `:681`, `:755`). For the simple types and the older way nothing changes.
-Proves: unit `a_token_type_is_never_given_out_as_a_plain_value` (each reader). Status: pending
+Proves: unit `a_token_type_is_never_given_out_as_a_plain_value` (each reader). Status: met
 
 **KT-R203** WHEN VAM hides stored secrets in a text (answers of tools, live text, voice) THE SYSTEM SHALL look for the text of `private_key` between its first and last line, and not for the rest of a Google key file. This holds for every place that hides secrets, and for answers from every website, not only the secret's own. Today any 12 characters in a row of a value are hidden (`secret_forms.rs`), so a key file would also hide `googleapis.com` and the project's name.
-Proves: unit `only_the_private_key_of_a_key_file_is_hidden` (host tools, `masking_values`, `known_values`, `scrub_response`; the key with real and with escaped line ends). Status: pending
+Proves: unit `only_the_private_key_of_a_key_file_is_hidden` (host tools, `masking_values`, `known_values`, `scrub_response`; the key with real and with escaped line ends). Status: met
 
 ### Getting a token (VAM)
 
 **KT-R210** WHEN a request carries the stand-in of a secret with a token type THE SYSTEM SHALL treat it as KT1 treats `bearer`, with the token as the value. All checks for every secret in the request (KT-R110 to KT-R114, KT-R118, the agent's allowed websites, address and port) SHALL pass before the first token request. A refused request makes none.
-Proves: `a-refused-call-asks-for-no-token`; `a-client-id-and-secret-becomes-a-short-lived-token`; unit `every_check_comes_before_the_token_request`. Status: pending
+Proves: `a-refused-call-asks-for-no-token`; `a-client-id-and-secret-becomes-a-short-lived-token`; unit `every_check_comes_before_the_token_request`. Status: met
 
 **KT-R211** WHEN a token is needed for `client_credentials` THE SYSTEM SHALL send one POST with the form `grant_type=client_credentials` and, if there are scopes, `scope` (joined with a space), and with the client id and secret, each form-encoded, as HTTP Basic (RFC 6749, 2.3.1; `with_basic_client_auth`, `mcp_oauth_refresh.rs:487`). If the answer is 400 or 401 and its code isn't `invalid_scope`, it SHALL try once more with `client_id` and `client_secret` in the form and no `Authorization` header. The way that worked is used first for that saved secret until VAM restarts or the secret changes.
-Proves: `a-client-id-and-secret-becomes-a-short-lived-token`; unit `the_header_first_then_the_form_once`. Status: pending
+Proves: `a-client-id-and-secret-becomes-a-short-lived-token`; unit `the_header_first_then_the_form_once`. Status: met
 
 **KT-R212** WHEN a token is needed for `google_service_account` THE SYSTEM SHALL send one POST with the form `grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer` and `assertion`, a JWT signed with RS256 by the crate `ring`, which is there already. Its header has `alg`, `typ` and, if the file has it, `kid`. Its claims are `iss` (`client_email`), `scope` (joined with a space), `aud` (the token address), `iat` (VAM's clock less 10 seconds) and `exp` (`iat` plus 3,600).
-Proves: `a-google-key-file-becomes-a-short-lived-token`; unit `the_signed_request_has_these_claims_and_verifies`. Status: pending
+Proves: `a-google-key-file-becomes-a-short-lived-token`; unit `the_signed_request_has_these_claims_and_verifies`. Status: met
 
 **KT-R213** WHEN VAM sends a token request THE SYSTEM SHALL use https, a host whose every address is public by the strict rule (`is_restricted_ip_strict`, `ssrf_guard.rs:88`), the checked address pinned, no proxy, no redirect, `Accept: application/json`, 5 seconds to connect and 10 seconds in all, and SHALL read at most 64 KiB (as `client_builder` and `read_bounded` do for connectors). The token address needn't be among the agent's allowed websites, and is not opened to the agent: the request is VAM's own, and its address comes from the saved secret, never from the agent.
-Proves: unit `a_token_request_goes_only_to_a_public_https_address`; unit `a_redirect_or_a_large_answer_gives_no_token`. Status: pending
+Proves: unit `a_token_request_goes_only_to_a_public_https_address`; unit `a_redirect_or_a_large_answer_gives_no_token`. Status: met
 
 **KT-R214** WHEN the token address answers with a 2xx status THE SYSTEM SHALL accept only a JSON object whose `access_token` has 16 to 16,384 printable ASCII characters without spaces, and whose `token_type` is `Bearer` in any letter case or is missing. All else in the answer is ignored, also a `refresh_token`.
-Proves: unit `only_a_usable_bearer_token_is_accepted`. Status: pending
+Proves: unit `only_a_usable_bearer_token_is_accepted`. Status: met
 
 **KT-R215** WHILE a token is valid THE SYSTEM SHALL use it again for the same saved secret. Its life is `expires_in` in seconds, counted from when the request was sent. More than 24 hours counts as 24 hours. If it is missing, or not a whole number above 0 (which may be in quotes), the life is 5 minutes. It gets a new one at the next call once less than 2 minutes, or less than a quarter of the life if that is shorter, are left.
-Proves: `a-client-id-and-secret-becomes-a-short-lived-token` (two calls, one token request); unit `a_token_is_renewed_before_it_ends`. Status: pending
+Proves: `a-client-id-and-secret-becomes-a-short-lived-token` (two calls, one token request); unit `a_token_is_renewed_before_it_ends`. Status: met
 
 **KT-R216** WHEN a token is looked up THE SYSTEM SHALL first read the secret's row as KT-R114 says, and then find the token only by that row's vault, owner, name and `nonce`, which is new at every save (`encrypt_value`, `secrets.rs:1783`; `updated_at` counts whole seconds and can't tell two saves apart). So a changed value, type, setting or website never uses an old token, and a personal secret's token never serves another person. A company secret's token serves everyone who may use that secret.
-Proves: `a-changed-secret-gets-a-new-token`; unit `a_token_belongs_to_one_save_of_one_row` (two saves in one second, two owners, own before company). Status: pending
+Proves: `a-changed-secret-gets-a-new-token`; unit `a_token_belongs_to_one_save_of_one_row` (two saves in one second, two owners, own before company). Status: met
 
 **KT-R217** WHEN several calls need the same token at the same time THE SYSTEM SHALL make one token request, and give all of them its token or its reason. A caller that goes away SHALL not stop it for the others.
-Proves: `two-tasks-share-one-token-request`; unit `a_cancelled_caller_does_not_stop_the_request`. Status: pending
+Proves: `two-tasks-share-one-token-request`; unit `a_cancelled_caller_does_not_stop_the_request`. Status: met
 
 **KT-R218** WHEN a secret is saved again or deleted THE SYSTEM SHALL drop its token at once. After every token request it SHALL read the row again, and if the row changed meanwhile, drop the new token and refuse the call, which can be sent again.
-Proves: `a-changed-secret-gets-a-new-token`; unit `a_save_during_a_token_request_wins`. Status: pending
+Proves: `a-changed-secret-gets-a-new-token`; unit `a_save_during_a_token_request_wins`. Status: met
 
 **KT-R219** WHILE VAM runs THE SYSTEM SHALL keep tokens and pauses (KT-R221) only in memory, at most 1,000, dropping the longest unused first. No token, client secret, private key, signed request or answer text SHALL be on disk, in a log, an event, a receipt or an error. A token request counts as a use of the secret: its "last used" time, and the event `vam.v1.secret.accessed` with the secret's name and the source `token_request`.
-Proves: `a-client-id-and-secret-becomes-a-short-lived-token` (`secret-absent`); unit `the_token_store_is_bounded_and_prints_nothing`. Status: pending
+Proves: `a-client-id-and-secret-becomes-a-short-lived-token` (`secret-absent`); unit `the_token_store_is_bounded_and_prints_nothing`. Status: met
 
 ### Failures and answers (VAM)
 
 **KT-R220** WHEN no token can be had THE SYSTEM SHALL refuse the call as KT1 refuses a wrong place, send nothing to the service, and give the reason from the table "What the agent is told". Of the token address's answer it SHALL repeat only its status number or an error code from the fixed list `KNOWN_OAUTH_ERRORS` (`mcp_oauth_refresh.rs:30`). The reason comes before the secret's name, because the proxy cuts a refusal at 200 bytes (`proxy/mod.rs:814`).
-Proves: `a-refused-client-secret-says-why-and-is-not-tried-again`; unit `each_token_failure_has_its_fixed_text`. Status: pending
+Proves: `a-refused-client-secret-says-why-and-is-not-tried-again`; unit `each_token_failure_has_its_fixed_text`. Status: met
 
 **KT-R221** WHEN a token request fails THE SYSTEM SHALL give every call for that saved secret the same reason, without a new token request, for 60 seconds after a refusal (any status but 2xx, 408 and 5xx, so also 429) and for 10 seconds after any other failure. The next call after that tries again. Saving the secret again, or a restart, ends the pause at once. VAM never tries by itself.
-Proves: `a-refused-client-secret-says-why-and-is-not-tried-again`; unit `a_pause_ends_by_time_or_by_a_save`. Status: pending
+Proves: `a-refused-client-secret-says-why-and-is-not-tried-again`; unit `a_pause_ends_by_time_or_by_a_save`. Status: met
 
 **KT-R222** WHEN the service itself answers 401 to a call with a token THE SYSTEM SHALL pass the answer on, not send the call again (it may have changed something), and drop that token if VAM has had it for 60 seconds or more. So the next call gets a new one, and a service that always says 401 doesn't cause a token request for each call.
-Proves: unit `a_401_drops_an_older_token_and_never_repeats_the_call`. Status: pending
+Proves: unit `a_401_drops_an_older_token_and_never_repeats_the_call`. Status: met
 
 **KT-R223** WHEN an answer comes from a website of a secret with a token type THE SYSTEM SHALL remove what `scrub_response` removes today, for these values: the last four tokens sent for that secret in the session (as `SCRUB_KEEP` does for connections), and the client secret or private key they were made with, also when the token was dropped or the secret was changed or deleted meanwhile. An answer too large to check is refused, as today (`oversize_with_secret`).
-Proves: `a-client-id-and-secret-becomes-a-short-lived-token` (the service repeats the token); unit (net) `an_earlier_token_and_the_secret_behind_it_are_removed_too`; `oversize-response-with-a-secret-never-reaches-the-guest` (existing). Status: pending
+Proves: `a-client-id-and-secret-becomes-a-short-lived-token` (the service repeats the token); unit (net) `an_earlier_token_and_the_secret_behind_it_are_removed_too`; `oversize-response-with-a-secret-never-reaches-the-guest` (existing). Status: met
 
 **KT-R224** WHEN a service repeats a header in its answer THE SYSTEM SHALL remove secrets and tokens from every line of it. Today only the first line is cleaned, and another line passes as it came (`reconcile_response_headers`, `proxy/mitm.rs:718`). This holds for all key types.
 Proves: unit (net, proxy) `every_line_of_a_repeated_answer_header_is_cleaned`. Status: met
 
 **KT-R225** WHEN a skill's host HTTP tool sends a secret with a token type whose name ends in `auth-header` THE SYSTEM SHALL follow KT-R116 with the token as the value, get it after the website check, and remove what KT-R223 names from the tool's result and errors. A token failure counts as "nothing was sent". A secret with a token type whose name ends in `base-url` SHALL be refused before it is read, because its value is no address (`host_tools_http.rs`, `invoke_with_thread_boundary`).
-Proves: unit `the_host_http_tool_sends_a_token` (both types, a refused token, an answer that repeats the token, a `base-url` name). Status: pending
+Proves: unit `the_host_http_tool_sends_a_token` (both types, a refused token, an answer that repeats the token, a `base-url` name). Status: met
 
 **KT-R226** WHEN KT2 merges into the lane THE SYSTEM SHALL describe the two types, the token request, the pauses and the reasons in `docs/api/openapi.yaml` and `docs/src/content/docs/security/secrets-proxy.md`.
-Proves: Unproven (documentation, as KT-R117). Status: pending
+Proves: Unproven (documentation, as KT-R117). Status: met
 
 **What the agent is told** (`<name>` is the secret's name, `<code>` an error code of the list or `HTTP` and the status)
 
