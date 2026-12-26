@@ -251,6 +251,21 @@ pub(crate) const PAGE_COLUMNS: &str = "page_id, owner_user_id, space_id, path, k
      refresh_note, agent_urn, agent_version, origin_thread_id, current_version, created_at, \
      updated_at, seq, template_scope, audience, snapshot_manifest, snapshot_at, cols, rows";
 
+/// The page when `owner` owns it; a foreign or missing id is `None` alike.
+pub(crate) fn page_of(
+    conn: &Connection,
+    owner: &str,
+    page_id: &str,
+) -> Result<Option<PageRow>, OrchestratorError> {
+    Ok(conn
+        .query_row(
+            &format!("SELECT {PAGE_COLUMNS} FROM pages WHERE page_id = ?1 AND owner_user_id = ?2"),
+            params![page_id, owner],
+            page_from_row,
+        )
+        .optional()?)
+}
+
 pub(crate) fn page_from_row(r: &Row<'_>) -> rusqlite::Result<PageRow> {
     let (size, cols, rows): (Option<String>, _, _) = (r.get(6)?, r.get(19)?, r.get(20)?);
     Ok(PageRow {
@@ -532,16 +547,8 @@ impl SqliteWorkflowStore {
         owner: &str,
         page_id: &str,
     ) -> Result<Option<PageRow>, OrchestratorError> {
-        let conn = self.pages_conn()?;
-        Ok(conn
-            .query_row(
-                &format!(
-                    "SELECT {PAGE_COLUMNS} FROM pages WHERE page_id = ?1 AND owner_user_id = ?2"
-                ),
-                params![page_id, crate::owner::resolved_owner(owner)],
-                page_from_row,
-            )
-            .optional()?)
+        let owner = crate::owner::resolved_owner(owner);
+        page_of(&*self.pages_conn()?, owner, page_id)
     }
 
     /// The page by id whoever owns it. Only the call route reads this way: it must tell a
