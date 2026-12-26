@@ -1,0 +1,44 @@
+id: turning-the-setting-off-pauses-private-marketplaces
+title: Turning the setting off pauses private marketplaces
+description: >
+  The node restarts with the setting off. Its private marketplaces stay in the list with their listings, but refresh, install, update and a new key are refused. The installed agent still chats, and a key can be removed. With the setting on again, the marketplace that kept its key is read without typing it again.
+tags: [connectors]
+needs: process
+nodeEnv: { VAMD_PRIVATE_MARKETPLACES: "on" }
+given:
+  - { piece: org-admin, as: admin }
+  - marketplace-private
+  - marketplace-private-second
+when:
+  - marketplace-add: { piece: marketplace-private, key: right, as: admin }
+  - marketplace-add: { piece: marketplace-private-second, key: right, as: admin }
+  - marketplace-install: { marketplace: marketplace-private, listing: open-notes, as: admin }
+  - restart-vamd: { nodeEnv: { VAMD_PRIVATE_MARKETPLACES: "off" } }
+  - expect: { marketplaces: { marketplace: marketplace-private, as: admin, list: { privateAllowed: false }, fields: { private: true, accessKeyAddedAt: { present: true } }, absent: [lastError] } }
+  - expect: { listings: { marketplace: marketplace-private, listing: kept-notes, as: admin, fields: { ref: kept-notes-v1.0.0 } } }
+  - marketplace-refresh: { marketplace: marketplace-private, as: admin, refused: true, contains: "Private marketplaces are off on this node." }
+  - marketplace-install: { marketplace: marketplace-private, listing: kept-notes, as: admin, refused: true, contains: "Private marketplaces are off on this node." }
+  - marketplace-update: { marketplace: marketplace-private, listing: open-notes, as: admin, refused: true, contains: "Private marketplaces are off on this node." }
+  - marketplace-put: { marketplace: marketplace-private, key: right, as: admin, refused: true, contains: "Private marketplaces are off on this node." }
+  - chat: { text: "e2e-step:hi Hello", agent: "urn:vam:agent:access.community.example/community/open-helper", as: admin }
+  - expect: { run: succeeded }
+  - marketplace-put: { marketplace: marketplace-private, enabled: false, as: admin }
+  - marketplace-put: { marketplace: marketplace-private, key: empty, as: admin }
+  - expect: { marketplaces: { marketplace: marketplace-private, as: admin, fields: { private: false, enabled: false }, absent: [accessKeyAddedAt] } }
+  - restart-vamd: { nodeEnv: { VAMD_PRIVATE_MARKETPLACES: "on" } }
+then:
+  - marketplace-refresh: { marketplace: marketplace-private-second, as: admin }
+  - expect: { marketplaces: { marketplace: marketplace-private-second, as: admin, list: { privateAllowed: true }, fields: { private: true, accessKeyAddedAt: { present: true } }, absent: [lastError] } }
+  - marketplace-install: { marketplace: marketplace-private-second, listing: assistant-pa, as: admin }
+  - expect: { secret-absent: { secret: marketplace-private, node: true } }
+  - expect: { secret-absent: { secret: marketplace-private-second, node: true } }
+guards:
+  - vam:crates/vam-orchestrator/src/api/marketplaces.rs
+  - vam:crates/vam-orchestrator/src/marketplace/mod.rs
+  - vam:crates/vam-orchestrator/src/marketplace/fetch.rs
+  - vam:crates/vam-orchestrator/src/marketplace/store.rs
+mock:
+  - when: { step: hi, stepStart: true }
+    reply: { text: Hello. }
+status: pending
+expectFail: { step: when.0, class: product }

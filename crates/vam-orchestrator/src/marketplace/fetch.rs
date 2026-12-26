@@ -19,8 +19,9 @@
 //! - each call has a wall-clock timeout, an output cap, and (for a fetch) a cap on how far the
 //!   cache may grow; a call that exceeds one is killed together with its child processes.
 //!
-//! The `file://` transport exists only in test builds and in a `process-guest` vamd, where the
-//! runner's repositories are mapped to the https URL the node is told about.
+//! The `file://` and loopback `http://` transports exist only in test builds and in a
+//! `process-guest` vamd, where the runner's repositories are mapped to the https URL the node is
+//! told about.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -43,6 +44,10 @@ pub enum Remote {
     /// A local bare repository standing in for an https URL (tests and process-guest nodes).
     #[cfg(any(test, feature = "process-guest"))]
     File { url: String },
+    /// A repository served over loopback `http`, standing in for a private https one (tests and
+    /// process-guest nodes).
+    #[cfg(any(test, feature = "process-guest"))]
+    Loopback { url: String },
 }
 
 impl Remote {
@@ -51,11 +56,11 @@ impl Remote {
     pub fn for_url(u: &MarketplaceUrl) -> Remote {
         #[cfg(test)]
         if let Some(file) = TEST_SEAM.with(|m| m.borrow().get(&u.canonical).cloned()) {
-            return Remote::File { url: file };
+            return Remote::stand_in(file);
         }
         #[cfg(feature = "process-guest")]
         if let Some(file) = crate::process_mode::map_marketplace_url(&u.canonical) {
-            return Remote::File { url: file };
+            return Remote::stand_in(file);
         }
         Remote::Https {
             url: u.canonical.clone(),
@@ -63,11 +68,20 @@ impl Remote {
         }
     }
 
+    #[cfg(any(test, feature = "process-guest"))]
+    fn stand_in(url: String) -> Remote {
+        if url.starts_with("http://") {
+            Remote::Loopback { url }
+        } else {
+            Remote::File { url }
+        }
+    }
+
     fn url(&self) -> &str {
         match self {
             Remote::Https { url, .. } => url,
             #[cfg(any(test, feature = "process-guest"))]
-            Remote::File { url } => url,
+            Remote::File { url } | Remote::Loopback { url } => url,
         }
     }
 }
@@ -211,6 +225,8 @@ pub(crate) fn config_args(remote: Option<&Remote>, proxy: Option<&str>) -> Vec<S
         }
         #[cfg(any(test, feature = "process-guest"))]
         Some(Remote::File { .. }) => a.push("protocol.file.allow=always".into()),
+        #[cfg(any(test, feature = "process-guest"))]
+        Some(Remote::Loopback { .. }) => a.push("protocol.http.allow=always".into()),
         None => {}
     }
     a.into_iter().flat_map(|v| ["-c".to_string(), v]).collect()
@@ -231,6 +247,8 @@ pub(crate) fn child_env(
         Some(Remote::Https { .. }) => "https",
         #[cfg(any(test, feature = "process-guest"))]
         Some(Remote::File { .. }) => "file",
+        #[cfg(any(test, feature = "process-guest"))]
+        Some(Remote::Loopback { .. }) => "http",
         None => "none",
     };
     [
@@ -353,7 +371,7 @@ impl Fetcher {
                 .map(|g| Some(g.lease()))
                 .map_err(FetchError::Io),
             #[cfg(any(test, feature = "process-guest"))]
-            Remote::File { .. } => Ok(None),
+            Remote::File { .. } | Remote::Loopback { .. } => Ok(None),
         }
     }
 
@@ -509,7 +527,7 @@ impl Fetcher {
         match remote {
             Remote::Https { host, .. } => Ok(check_host_public_system(host)?),
             #[cfg(any(test, feature = "process-guest"))]
-            Remote::File { .. } => Ok(()),
+            Remote::File { .. } | Remote::Loopback { .. } => Ok(()),
         }
     }
 

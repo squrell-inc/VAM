@@ -110,8 +110,8 @@ agents from (`manager.rs:176-180`).
 
 Process-guest builds (test only) add `VAMD_PROCESS_*` seams: `VAMD_PROCESS_CONNECTOR_ENDPOINTS` maps
 connector endpoints to local mocks, and `VAMD_PROCESS_MARKETPLACE_URLS` maps a marketplace's https URL to a
-local `file://` bare repository (`process_mode.rs:30-36`). A default `vamd` refuses every `VAMD_PROCESS_*`
-variable and has no `file://` transport; the release gate checks both.
+local `file://` or loopback `http` repository (`process_mode.rs`). A default `vamd` refuses every `VAMD_PROCESS_*`
+variable and has neither transport; the release gate checks both.
 
 ## Not proved here
 

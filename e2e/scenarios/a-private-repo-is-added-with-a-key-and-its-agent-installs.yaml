@@ -1,0 +1,30 @@
+id: a-private-repo-is-added-with-a-key-and-its-agent-installs
+title: A private repo is added with a key and its agent installs
+description: >
+  An admin adds a private github.com repo with a read-only key. The node says that private marketplaces are allowed and shows this one as private. Its agent installs and chats like any other. The key, and the login header made from it, are in no answer, no log and no file of the node.
+tags: [connectors]
+needs: process
+nodeEnv: { VAMD_PRIVATE_MARKETPLACES: "on" }
+given:
+  - { piece: org-admin, as: admin }
+  - marketplace-private
+when:
+  - marketplace-add: { piece: marketplace-private, key: right, as: admin }
+  - expect: { marketplaces: { marketplace: marketplace-private, as: admin, list: { privateAllowed: true }, fields: { private: true, accessKeyAddedAt: { present: true }, enabled: true }, absent: [lastError, accessKey] } }
+  - marketplace-refresh: { marketplace: marketplace-private, as: admin }
+  - expect: { listings: { marketplace: marketplace-private, listing: open-notes, as: admin, fields: { ref: open-notes-v1.0.0, installed: null }, absent: [error] } }
+  - marketplace-install: { marketplace: marketplace-private, listing: open-notes, as: admin }
+  - chat: { text: "e2e-step:hi Hello", agent: "urn:vam:agent:access.community.example/community/open-helper", as: admin }
+then:
+  - expect: { run: succeeded }
+  - expect: { secret-absent: { secret: marketplace-private, node: true } }
+guards:
+  - vam:crates/vam-orchestrator/src/api/marketplaces.rs
+  - vam:crates/vam-orchestrator/src/marketplace/mod.rs
+  - vam:crates/vam-orchestrator/src/marketplace/fetch.rs
+  - vam:crates/vam-orchestrator/src/marketplace/store.rs
+mock:
+  - when: { step: hi, stepStart: true }
+    reply: { text: Hello. }
+status: pending
+expectFail: { step: when.0, class: product }
