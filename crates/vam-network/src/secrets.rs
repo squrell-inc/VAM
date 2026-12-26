@@ -1,8 +1,8 @@
 use crate::error::VamNetworkError;
 use secrecy::{ExposeSecret, SecretString};
 use sha2::Digest;
-use std::collections::HashMap;
-use std::sync::Mutex;
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex, PoisonError};
 use vam_security::secret_forms::SecretRedactor;
 use vam_spec::secret_auth::SecretAuth;
 use vam_spec::v1::{EgressRequest, EgressResponse, SecretBinding};
@@ -17,6 +17,22 @@ pub struct SecretRow {
     pub allowed_destinations: Vec<String>,
 }
 
+/// A short-lived token that VAM got with a secret, for one request.
+#[derive(Debug, Clone)]
+pub struct SecretToken {
+    /// Names the token to the provider it came from.
+    pub id: u64,
+    pub value: SecretString,
+    /// The texts of the secret it was made with that must not come back in an answer.
+    pub made_with: Vec<SecretString>,
+}
+
+/// A token that may still have to be fetched. Dropping it doesn't stop the fetch, which others may
+/// be waiting for.
+pub type TokenWait = std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<SecretToken, VamNetworkError>> + Send>,
+>;
+
 pub trait SecretProvider: Send + Sync + std::fmt::Debug {
     /// The key type of the row that is in use now, without reading its value. `None` also when
     /// there is no such row.
@@ -30,6 +46,22 @@ pub trait SecretProvider: Send + Sync + std::fmt::Debug {
         secret_ref: &str,
         accept: &dyn Fn(&SecretRow) -> Result<(), VamNetworkError>,
     ) -> Result<(SecretString, SecretRow), VamNetworkError>;
+
+    /// The token of a secret whose key type sends one ([`SecretAuth::is_token`]). `accept` judges
+    /// the row before anything is asked of the token address. If the row changes while the token
+    /// is fetched, the wait ends with a refusal.
+    fn token(
+        &self,
+        secret_ref: &str,
+        _accept: &dyn Fn(&SecretRow) -> Result<(), VamNetworkError>,
+    ) -> Result<TokenWait, VamNetworkError> {
+        Err(VamNetworkError::SecretNotFound {
+            key: secret_ref.to_string(),
+        })
+    }
+
+    /// The service answered 401 to a call with this token.
+    fn token_refused(&self, _token: &SecretToken) {}
 
     /// The value for a use that sends it nowhere.
     fn get_secret(&self, secret_ref: &str) -> Result<SecretString, VamNetworkError> {
@@ -562,22 +594,92 @@ pub fn scrub_response(
                 Some(SecretAuth::Basic { username }) => {
                     SecretRedactor::for_basic(username, secret_val, &binding.placeholder)
                 }
-                _ => {
-                    SecretRedactor::with_replacement(&[secret_val.as_bytes()], &binding.placeholder)
+                auth => {
+                    let texts = SecretAuth::hidden_texts(auth.as_ref(), secret_val);
+                    SecretRedactor::with_replacement(&texts, &binding.placeholder)
                 }
             };
+            redact_answer(response, &redactor);
+        }
+    }
+}
 
-            // Scrub headers
-            for val in response.headers.values_mut() {
-                if let std::borrow::Cow::Owned(scrubbed) = redactor.redact_str(val) {
-                    *val = scrubbed;
-                }
-            }
+fn redact_answer(response: &mut EgressResponse, redactor: &SecretRedactor) {
+    for val in response.headers.values_mut() {
+        if let std::borrow::Cow::Owned(scrubbed) = redactor.redact_str(val) {
+            *val = scrubbed;
+        }
+    }
+    // As bytes: a binary body keeps every byte outside the runs.
+    if let std::borrow::Cow::Owned(scrubbed) = redactor.redact_bytes(&response.body) {
+        response.body = scrubbed;
+    }
+}
 
-            // Scrub body, as bytes: a binary body keeps every byte outside the runs.
-            if let std::borrow::Cow::Owned(scrubbed) = redactor.redact_bytes(&response.body) {
-                response.body = scrubbed;
-            }
+/// The tokens a session sent, so that an answer can be cleaned of them and of the secrets they were
+/// made with, also after a token ended or its secret was changed or deleted (KT-R223). Copies share
+/// one memory: every way a request leaves the session has one.
+#[derive(Clone, Default)]
+pub struct SentTokens(Arc<Mutex<HashMap<String, VecDeque<SecretToken>>>>);
+
+/// How many tokens of one secret are kept.
+const TOKENS_KEPT: usize = 4;
+
+impl std::fmt::Debug for SentTokens {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SentTokens").finish_non_exhaustive()
+    }
+}
+
+impl SentTokens {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, VecDeque<SecretToken>>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Call it before the request with the token leaves.
+    pub fn remember(&self, secret_ref: &str, token: &SecretToken) {
+        let mut all = self.lock();
+        let sent = all.entry(secret_ref.to_string()).or_default();
+        sent.retain(|earlier| earlier.id != token.id);
+        sent.push_back(token.clone());
+        if sent.len() > TOKENS_KEPT {
+            sent.pop_front();
+        }
+    }
+
+    /// For each secret, what removes its tokens and the secrets behind them from a text.
+    /// `replacement` gets the secret's name.
+    fn redactors(&self, replacement: impl Fn(&str) -> String) -> Vec<SecretRedactor> {
+        let all = self.lock();
+        let of_secret = |(secret_ref, sent): (&String, &VecDeque<SecretToken>)| {
+            let mut texts = sent
+                .iter()
+                .flat_map(|token| std::iter::once(&token.value).chain(&token.made_with))
+                .map(|text| text.expose_secret().as_bytes())
+                .collect::<Vec<_>>();
+            texts.sort_unstable();
+            texts.dedup();
+            SecretRedactor::with_replacement(&texts, &replacement(secret_ref))
+        };
+        all.iter().map(of_secret).collect()
+    }
+
+    /// `text` with `***` in place of each remembered token and secret.
+    pub fn redact_str(&self, mut text: String) -> String {
+        for redactor in self.redactors(|_| "***".to_string()) {
+            text = redactor.redact_str(&text).into_owned();
+        }
+        text
+    }
+
+    /// Puts the stand-in in place of each remembered token and secret in an answer.
+    pub(crate) fn scrub(&self, response: &mut EgressResponse, bindings: &[SecretBinding]) {
+        let stand_in = |secret_ref: &str| {
+            let of_secret = bindings.iter().find(|b| b.secret_ref == secret_ref);
+            of_secret.map_or("***".to_string(), |b| b.placeholder.clone())
+        };
+        for redactor in self.redactors(stand_in) {
+            redact_answer(response, &redactor);
         }
     }
 }

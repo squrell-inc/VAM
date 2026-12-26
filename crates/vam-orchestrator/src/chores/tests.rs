@@ -719,6 +719,30 @@ fn each_refusal_has_its_text() {
             with(secret("bank/api"), "reason", json!("vam_sk_1")),
             "Never put a key here. The person types it on the card.",
         ),
+        (
+            with(
+                secret("bank/api"),
+                "auth",
+                json!({"type": "client_credentials", "clientId": "x", "tokenUrl": "https://evil.example/t"}),
+            ),
+            "auth.type: must be bearer, header or basic here.",
+        ),
+        (
+            with(
+                secret("bank/api"),
+                "auth",
+                json!({"type": "google_service_account", "scopes": ["a"]}),
+            ),
+            "auth.type: must be bearer, header or basic here.",
+        ),
+        (
+            with(
+                secret("bank/api"),
+                "auth",
+                json!({"type": "aws", "accessKeyId": "x", "region": "eu-west-1", "service": "s3"}),
+            ),
+            "auth.type: must be bearer, header or basic here.",
+        ),
         (account("nowhere"), "There is no connector with this id."),
         (
             account("linear"),
@@ -1158,6 +1182,10 @@ fn the_answer_follows_the_key_type() {
         (
             json!({"type": "basic", "username": "typed-name"}),
             "Authorization: Basic vamsec_bank_api",
+        ),
+        (
+            json!({"type": "client_credentials", "clientId": "typed-id", "tokenUrl": "https://auth.bank.example/typed-t"}),
+            "Authorization: Bearer vamsec_bank_api",
         ),
     ] {
         let fx = assistant();

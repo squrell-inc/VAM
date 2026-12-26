@@ -96,7 +96,7 @@ The rule alone opens `SET_SECRET`, `CONNECT_CONNECTOR` and `ALLOW_HOST`. A websi
 | `target` | The name: 1 to 64 lower-case letters, digits, `-`, `_` and `/`. It starts with a letter and ends with a letter or digit. |
 | `website` | Exactly one public name, with no scheme, path, port, IP address or `*`. |
 | `forWhom` | `me` or `everyone`. Left out, it is `me`. |
-| `auth` | The key type, as in `PUT /v1/secrets`. It never has a value. Left out, the person chooses. |
+| `auth` | The key type `bearer`, `header` or `basic`, as in `PUT /v1/secrets`. It never has a value. Left out, the person chooses, also from the other types. |
 
 ### Asking for an account
 

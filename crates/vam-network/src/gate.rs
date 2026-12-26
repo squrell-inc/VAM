@@ -6,8 +6,11 @@
 use async_trait::async_trait;
 use std::io;
 use std::net::{SocketAddr, ToSocketAddrs};
+use std::sync::Arc;
 use thiserror::Error;
 use vam_spec::v1::{EgressRequest, EgressResponse};
+
+use crate::secrets::{SecretProvider, SecretToken};
 
 /// How the proxy handles traffic to an allowed destination.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,8 +58,27 @@ pub struct PreparedEgress {
     /// The headers VAM wrote a secret with a key type into. Each leaves exactly once, as it is in
     /// `request`, in place of every line of that name the guest sent (KT-R110).
     pub single_headers: Vec<String>,
+    /// The short-lived token in the request. The caller tells it the status of the answer.
+    pub token: Option<SentToken>,
     /// Keep them until [`EgressGate::finish`] has cleaned the answer.
     pub signatures: Vec<crate::SignatureInUse>,
+}
+
+/// A short-lived token on its way to a service.
+#[derive(Debug, Clone)]
+pub struct SentToken {
+    pub(crate) provider: Arc<dyn SecretProvider>,
+    pub(crate) token: SecretToken,
+}
+
+impl SentToken {
+    /// The service's answer. After a 401 the next call may get a new token; this one isn't sent
+    /// again (KT-R222).
+    pub fn answered(&self, status: u16) {
+        if status == 401 {
+            self.provider.token_refused(&self.token);
+        }
+    }
 }
 
 impl std::fmt::Debug for PreparedEgress {
@@ -66,6 +88,7 @@ impl std::fmt::Debug for PreparedEgress {
             .field("secret_bound", &self.secret_bound)
             .field("ticket", &self.ticket.is_some())
             .field("single_headers", &self.single_headers)
+            .field("token", &self.token.is_some())
             .finish()
     }
 }

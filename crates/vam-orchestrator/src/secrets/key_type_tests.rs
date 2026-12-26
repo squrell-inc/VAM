@@ -615,14 +615,38 @@ async fn a_deleted_secrets_stand_in_is_refused() {
     }
 }
 
-/// KT-R302: those who send a value as it is get the simple types and never an AWS key. It is
-/// refused before the value is read, and the company's secret of that name doesn't stand in.
+/// KT-R302.
 #[test]
 fn an_aws_key_is_never_given_out_as_a_plain_value() {
-    let vault = vault();
     let aws = key_type(json!({
         "type": "aws", "accessKeyId": "AKIAIOSFODNN7EXAMPLE", "region": "eu-west-1", "service": "s3"
     }));
+    // The host HTTP tool signs with it.
+    let vault = no_plain_value_leaves(&aws, "the-value");
+    let found = vault.decrypt_secret_for_host_call("bob", "bank/token", false);
+    assert!(found.is_ok());
+}
+
+/// KT-R202.
+#[test]
+fn a_token_type_is_never_given_out_as_a_plain_value() {
+    let client = key_type(json!({
+        "type": "client_credentials", "clientId": "vam", "tokenUrl": "https://login.bank.example/token"
+    }));
+    let google = key_type(json!({ "type": "google_service_account", "scopes": ["one"] }));
+    let file = super::token_tests::key_file(|_| ());
+    for (auth, value) in [(&client, "the-value"), (&google, file.as_str())] {
+        let vault = no_plain_value_leaves(auth, value);
+        // The host HTTP tool gets a token, and never the value it is made with.
+        let found = vault.decrypt_secret_for_host_call("bob", "bank/token", false);
+        assert!(matches!(found, Err(OrchestratorError::PermissionDenied(_))));
+    }
+}
+
+/// Those who send a value as it is get the simple types and never one of the type `auth`. It is
+/// refused before the value is read, and the company's secret of that name doesn't stand in.
+fn no_plain_value_leaves(auth: &SecretAuth, value: &str) -> Arc<SecretsVault> {
+    let vault = vault();
     let here = sites(&[BANK]);
     let save = |scope, auth: &SecretAuth| {
         vault
@@ -633,7 +657,11 @@ fn an_aws_key_is_never_given_out_as_a_plain_value() {
                 } else {
                     ""
                 },
-                ..bank("the-value", Some(auth), &here)
+                ..bank(
+                    if auth.is_plain() { "the-value" } else { value },
+                    Some(auth),
+                    &here,
+                )
             })
             .unwrap()
     };
@@ -650,7 +678,7 @@ fn an_aws_key_is_never_given_out_as_a_plain_value() {
     assert!(vault.decrypt_secret_for_broker("ada", name, &here).is_ok());
     assert!(vault.decrypt_secret_not_connection(name).is_ok());
     assert!(models(None).is_some());
-    save(SecretScope::User, &aws);
+    save(SecretScope::User, auth);
     let used = |scope| {
         let row = vault.get_metadata_at(scope, "ada", name).unwrap();
         row.last_used_at
@@ -666,7 +694,7 @@ fn an_aws_key_is_never_given_out_as_a_plain_value() {
     assert!(models(Some("ada")).is_none());
     assert_eq!(used(SecretScope::User), None);
 
-    save(SecretScope::Org, &aws);
+    save(SecretScope::Org, auth);
     let before = used(SecretScope::Org);
     refused(vault.decrypt_secret_for_broker("bob", name, &here));
     refused(vault.decrypt_secret_not_connection(name));
@@ -675,9 +703,7 @@ fn an_aws_key_is_never_given_out_as_a_plain_value() {
     let address = vault.decrypt_secret_for_host_call("bob", name, true);
     refused(address.map(|found| found.value));
     assert_eq!(used(SecretScope::Org), before);
-    // The host HTTP tool signs with it, and results are cleaned of it.
-    assert!(vault
-        .decrypt_secret_for_host_call("bob", name, false)
-        .is_ok());
+    // Results are cleaned of it.
     assert!(vault.decrypt_secret_for_caller("bob", name).is_ok());
+    vault
 }

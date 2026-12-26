@@ -40,7 +40,7 @@ As in the design and each spec.
 |---|---|---|---|
 | KT1 | Bearer, Header, and User name and password | | verified 2026-12-26 |
 | CH1 | An assistant proposes a secret or an account | KT1 | verified 2026-12-26 |
-| KT2 | Short-lived tokens | KT1 | spec approved |
+| KT2 | Short-lived tokens | KT1 | verified 2026-12-26 |
 | KT3 | AWS signing | KT1 | verified 2026-12-26 |
 | CH2 | The card in Squrell App | CH1 | spec approved |
 | KT4, CH3, CH4, CH5 | See `design/chores.md`, section 8 | | |
@@ -81,6 +81,49 @@ CI: none on lanes; each wave runs its tests in the thread.
 Verified 2026-12-26: the unit tests of `vam-spec`, `vam-security`, `vam-network`, `vam-cli`, `vam-e2e` and
 `vam-orchestrator`, 31 process scenarios, and in Squrell-App vitest and `e2e/secret-key-types.spec.ts` pass. The review
 marks every requirement met. Not run: the microVM lane, a real node with a real service, the desktop app.
+
+### Phase KT2: short-lived tokens
+
+**Plan:** inside the approved spec `2-short-lived-tokens.md`; the coordinator approves wave plans under Roshan's
+instruction of 2026-12-26
+**Exit:** KT-R200 to KT-R236 `met`, the seven scenarios active and green.
+
+**Scenario delta** (all new, process lane)
+
+| Scenario | Why |
+|---|---|
+| `a-client-id-and-secret-becomes-a-short-lived-token` | KT-R210, R211, R216, R223 |
+| `a-google-key-file-becomes-a-short-lived-token` | KT-R212 |
+| `a-changed-secret-gets-a-new-token` | KT-R216, R218 |
+| `a-refused-client-secret-says-why-and-is-not-tried-again` | KT-R211, R220, R221 |
+| `two-tasks-share-one-token-request` | KT-R217 |
+| `a-refused-call-asks-for-no-token` | KT-R210 |
+| `a-wrong-token-setting-or-key-file-is-refused-by-name` | KT-R200, R201 |
+
+**Items**
+
+- [x] `KT-2.0` clean every line of a repeated answer header (KT-R224)
+- [x] `KT-2.1` save the types, check a key file, and never give the value out as a plain value (KT-R200 to R203)
+- [x] `KT-2.2` get, keep, renew and drop tokens; the pauses and the reasons (KT-R210 to R223)
+- [x] `KT-2.3` a token in the host HTTP tool (KT-R225)
+- [x] `KT-2.4` `openapi.yaml` and the secrets proxy page (KT-R226)
+- [x] `KT-2.5` the form (KT-R230 to R236)
+
+**Waves**
+
+| Wave | Items | Repo | Status | PR |
+|---|---|---|---|---|
+| 0 | KT-2.0 | VAM | [x] | #564 |
+| 1 | KT-2.1 to KT-2.4 and the scenarios | VAM | [x] | #571 |
+| 2 | KT-2.5 | Squrell-App | [x] | Squrell-App #155 |
+
+CI: none on lanes; each wave runs its tests in the thread.
+
+Verified 2026-12-26: the unit tests of `vam-spec`, `vam-security`, `vam-network`, `vam-cli`, `vam-e2e` and
+`vam-orchestrator`, clippy in both builds, the seven new scenarios and 60 older ones around secrets, connections and
+voice pass, and in Squrell-App vitest and `e2e/secret-key-types.spec.ts`. Two reviews of VAM and one of the app; what
+they found is fixed. Not run: a real Google account or token service, the microVM lane, a real node with the app, the
+desktop app, most integration tests of `vam-orchestrator`.
 
 ### Phase KT3: AWS keys
 
@@ -171,6 +214,9 @@ microVM lane (so `CH-R142` with a saved snapshot too), a real node with a real s
 - Adding a secret "By its name" over a typed one of the same name keeps the type, and the form doesn't say so.
 - From the review of KT3, older than it and for every secret: an answer that is compressed (`Accept-Encoding` is passed
   on) or cut with `Range` can carry a key or a signature that the cleaning doesn't see.
+- From KT2, older than it: after a secret is deleted, a new session sends its stand-in to the service as plain text. No
+  secret leaves, but the agent isn't told that the secret is gone, as it is in an open session.
+- `audience` as a setting of "Client id and secret", which some services need.
 - A secret with a key type of a newer version, after going back to an older one: a broker still gets its plain value, as
   for every type.
 - From the review of CH1. (1) An agent without a `permissions` block may reach the website of every secret it can use, so

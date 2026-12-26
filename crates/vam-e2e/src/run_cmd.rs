@@ -18,6 +18,8 @@ pub struct RunOpts {
     pub tags: Vec<String>,
     pub all: bool,
     pub smoke: bool,
+    /// `--part`: only this part of the selection.
+    pub part: Option<Part>,
     pub firecracker: bool,
     pub budget: Duration,
     /// `--step-budget`: overrides the step budget of any run.
@@ -419,6 +421,41 @@ fn rand_hex(n: usize) -> String {
     s
 }
 
+/// One of several equal parts of a selection, for jobs that run side by side.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Part {
+    index: usize,
+    of: usize,
+}
+
+impl std::str::FromStr for Part {
+    type Err = String;
+
+    /// `2/4`: the second of four parts.
+    fn from_str(s: &str) -> Result<Self, String> {
+        let part = s.split_once('/').and_then(|(index, of)| {
+            Some(Part {
+                index: index.parse().ok()?,
+                of: of.parse().ok()?,
+            })
+        });
+        match part {
+            Some(p) if (1..=p.of).contains(&p.index) => Ok(p),
+            _ => Err(format!("`{s}` is not a part like 2/4")),
+        }
+    }
+}
+
+impl Part {
+    /// Every `of`-th entry, so that neighbours, which often are alike, go to different parts.
+    fn of_list<T>(self, all: Vec<T>) -> Vec<T> {
+        all.into_iter()
+            .skip(self.index - 1)
+            .step_by(self.of)
+            .collect()
+    }
+}
+
 /// The scenarios a selection names, or a usage error.
 pub fn select<'a>(c: &'a Catalog, o: &RunOpts) -> Result<Vec<&'a Scenario>, String> {
     if o.firecracker && o.smoke {
@@ -437,7 +474,8 @@ pub fn select<'a>(c: &'a Catalog, o: &RunOpts) -> Result<Vec<&'a Scenario>, Stri
             return Err(format!("unknown tag `{t}` (tags are areas)"));
         }
     }
-    Ok(c.scenarios
+    let selected = c
+        .scenarios
         .iter()
         .map(|(_, s)| s)
         .filter(|s| {
@@ -450,7 +488,11 @@ pub fn select<'a>(c: &'a Catalog, o: &RunOpts) -> Result<Vec<&'a Scenario>, Stri
                     && !s.tags.iter().any(|t| t == "slow"))
                 || (o.firecracker && s.needs == Needs::Firecracker && s.status != Status::Retired)
         })
-        .collect())
+        .collect();
+    Ok(match o.part {
+        Some(part) => part.of_list(selected),
+        None => selected,
+    })
 }
 
 /// The `--bench` scenarios: those with a `model` block that are not retired, narrowed by
@@ -1561,6 +1603,22 @@ mod tests {
             firecracker: true,
             mock: true,
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn the_parts_of_a_selection_hold_every_scenario_once() {
+        let mut seen = Vec::new();
+        for i in 1..=4 {
+            let part: Part = format!("{i}/4").parse().unwrap();
+            let held = part.of_list((0..10).collect());
+            assert!((2..=3).contains(&held.len()), "{held:?}");
+            seen.extend(held);
+        }
+        seen.sort_unstable();
+        assert_eq!(seen, (0..10).collect::<Vec<_>>());
+        for bad in ["0/4", "5/4", "1/0", "1", "a/4", "1/4/2"] {
+            assert!(bad.parse::<Part>().is_err(), "{bad}");
         }
     }
 

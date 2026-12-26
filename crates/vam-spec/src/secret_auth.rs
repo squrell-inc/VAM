@@ -5,6 +5,7 @@
 //! have typed the key into the wrong box.
 
 use serde_json::{Map, Value};
+use url::{Host, Url};
 
 use crate::connector::{check_header_name, HEADER_NAME_MAX, HEADER_PREFIX_MAX};
 use crate::v1::SecretAuth as ProtoSecretAuth;
@@ -18,17 +19,34 @@ pub const AWS_KEY_MAX: usize = 256;
 /// The longest AWS region and the longest AWS service name, in characters.
 pub const AWS_NAME_MAX: usize = 64;
 
-/// Key types that a later version adds. Their refusal says so.
-const LATER_TYPES: [&str; 2] = ["client_credentials", "google_service_account"];
+/// The longest client id, scope and `client_email`, in characters.
+const NAME_MAX: usize = 256;
+const SCOPES_MAX: usize = 50;
+const CLIENT_SECRET_MAX: usize = 4096;
+/// The largest Google key file, in bytes.
+pub const KEY_FILE_MAX: usize = 16 * 1024;
+const ENDPOINT_MAX: usize = 512;
 
-const SETTINGS: [&str; 7] = [
-    "type",
-    "headerName",
-    "prefix",
-    "username",
-    "accessKeyId",
-    "region",
-    "service",
+const TYPES: [&str; 6] = [
+    "bearer",
+    "header",
+    "basic",
+    "client_credentials",
+    "google_service_account",
+    "aws",
+];
+
+/// Every setting beside `type`, and the types that have it.
+const SETTINGS: [(&str, &[&str]); 9] = [
+    ("headerName", &["header"]),
+    ("prefix", &["header"]),
+    ("username", &["basic"]),
+    ("clientId", &["client_credentials"]),
+    ("tokenUrl", &["client_credentials"]),
+    ("scopes", &["client_credentials", "google_service_account"]),
+    ("accessKeyId", &["aws"]),
+    ("region", &["aws"]),
+    ("service", &["aws"]),
 ];
 
 /// How a secret goes into a request. No field is secret.
@@ -40,6 +58,16 @@ pub enum SecretAuth {
     Header { name: String, prefix: String },
     /// `Authorization: Basic <base64 of username:value>`
     Basic { username: String },
+    /// `Authorization: Bearer <token>`. VAM gets the token from `token_url` with the client id and
+    /// the value, which is the client secret.
+    ClientCredentials {
+        client_id: String,
+        token_url: String,
+        scopes: Vec<String>,
+    },
+    /// `Authorization: Bearer <token>`. VAM gets the token from Google with the value, which is a
+    /// service account's key file.
+    GoogleServiceAccount { scopes: Vec<String> },
     /// `Authorization: AWS4-HMAC-SHA256 ...`: the value signs the finished request and is never
     /// sent itself.
     Aws {
@@ -61,19 +89,33 @@ impl<'a> Settings<'a> {
         }
     }
 
+    fn scopes(&self) -> Result<Vec<String>, String> {
+        let wrong = || {
+            format!("auth.scopes: must be a list of at most {SCOPES_MAX} scopes, each 1 to {NAME_MAX} printable ASCII characters without a space, `\"` or `\\`")
+        };
+        let list = match self.0.get("scopes") {
+            None | Some(Value::Null) => return Ok(Vec::new()),
+            Some(Value::Array(list)) if list.len() <= SCOPES_MAX => list,
+            Some(_) => return Err(wrong()),
+        };
+        list.iter()
+            .map(|scope| {
+                scope
+                    .as_str()
+                    .filter(|scope| is_name(scope) && !scope.contains(['"', '\\']))
+                    .map(str::to_string)
+                    .ok_or_else(wrong)
+            })
+            .collect()
+    }
+
     /// Refuses the settings that the chosen type doesn't have.
-    fn only(&self, allowed: &[&str]) -> Result<(), String> {
-        for (name, belongs_to) in [
-            ("headerName", "header"),
-            ("prefix", "header"),
-            ("username", "basic"),
-            ("accessKeyId", "aws"),
-            ("region", "aws"),
-            ("service", "aws"),
-        ] {
-            if !allowed.contains(&name) && self.0.get(name).is_some_and(|v| !v.is_null()) {
+    fn only_those_of(&self, kind: &str) -> Result<(), String> {
+        for (name, types) in SETTINGS {
+            if !types.contains(&kind) && self.0.get(name).is_some_and(|v| !v.is_null()) {
+                let types = types.join("` or `");
                 return Err(format!(
-                    "auth.{name}: only the key type `{belongs_to}` has this setting"
+                    "auth.{name}: only the key type `{types}` has this setting"
                 ));
             }
         }
@@ -128,26 +170,21 @@ impl SecretAuth {
         let settings = Settings(fields);
         let kind = settings
             .text("type")?
-            .ok_or("auth.type: is required: bearer, header, basic or aws")?;
-        if LATER_TYPES.contains(&kind) {
-            return Err("auth.type: this version of VAM doesn't have this key type yet".into());
+            .ok_or_else(|| format!("auth.type: is required: {}", TYPES.join(", ")))?;
+        if !TYPES.contains(&kind) {
+            return Err(format!("auth.type: must be one of {}", TYPES.join(", ")));
         }
-        if !matches!(kind, "bearer" | "header" | "basic" | "aws") {
-            return Err("auth.type: must be bearer, header, basic or aws".into());
-        }
-        if fields.keys().any(|key| !SETTINGS.contains(&key.as_str())) {
+        let known = |key: &str| key == "type" || SETTINGS.iter().any(|(name, _)| *name == key);
+        if !fields.keys().all(|key| known(key)) {
+            let names = SETTINGS.map(|(name, _)| name).join(", ");
             return Err(format!(
-                "auth: has an unknown setting. The settings are {}",
-                SETTINGS.join(", ")
+                "auth: has an unknown setting. The settings are type, {names}"
             ));
         }
+        settings.only_those_of(kind)?;
         match kind {
-            "bearer" => {
-                settings.only(&[])?;
-                Ok(Self::Bearer)
-            }
+            "bearer" => Ok(Self::Bearer),
             "header" => {
-                settings.only(&["headerName", "prefix"])?;
                 let name = settings
                     .text("headerName")?
                     .ok_or("auth.headerName: is required for the key type `header`")?;
@@ -163,8 +200,37 @@ impl SecretAuth {
                     prefix: prefix.unwrap_or_default().to_string(),
                 })
             }
+            "client_credentials" => {
+                let client_id = settings
+                    .text("clientId")?
+                    .ok_or("auth.clientId: is required for the key type `client_credentials`")?;
+                if !is_name(client_id) {
+                    return Err(format!(
+                        "auth.clientId: must be 1 to {NAME_MAX} printable ASCII characters without spaces"
+                    ));
+                }
+                let token_url = settings
+                    .text("tokenUrl")?
+                    .ok_or("auth.tokenUrl: is required for the key type `client_credentials`")?;
+                check_endpoint(token_url)
+                    .map_err(|why| format!("auth.tokenUrl: the address {why}"))?;
+                Ok(Self::ClientCredentials {
+                    client_id: client_id.to_string(),
+                    token_url: token_url.to_string(),
+                    scopes: settings.scopes()?,
+                })
+            }
+            "google_service_account" => {
+                let scopes = settings.scopes()?;
+                if scopes.is_empty() {
+                    return Err(
+                        "auth.scopes: the key type `google_service_account` needs at least one"
+                            .into(),
+                    );
+                }
+                Ok(Self::GoogleServiceAccount { scopes })
+            }
             "aws" => {
-                settings.only(&["accessKeyId", "region", "service"])?;
                 let access_key_id = settings.aws(
                     "accessKeyId",
                     AWS_KEY_MAX,
@@ -193,7 +259,6 @@ impl SecretAuth {
                 })
             }
             _ => {
-                settings.only(&["username"])?;
                 let username = settings
                     .text("username")?
                     .ok_or("auth.username: is required for the key type `basic`")?;
@@ -226,6 +291,22 @@ impl SecretAuth {
             Self::Basic { username } => {
                 serde_json::json!({ "type": "basic", "username": username })
             }
+            Self::ClientCredentials {
+                client_id,
+                token_url,
+                scopes,
+            } => {
+                let mut auth = serde_json::json!({
+                    "type": "client_credentials", "clientId": client_id, "tokenUrl": token_url,
+                });
+                if !scopes.is_empty() {
+                    auth["scopes"] = serde_json::json!(scopes);
+                }
+                auth
+            }
+            Self::GoogleServiceAccount { scopes } => {
+                serde_json::json!({ "type": "google_service_account", "scopes": scopes })
+            }
             Self::Aws {
                 access_key_id,
                 region,
@@ -252,6 +333,20 @@ impl SecretAuth {
                 out.r#type = "basic".into();
                 out.username = username.clone();
             }
+            Self::ClientCredentials {
+                client_id,
+                token_url,
+                scopes,
+            } => {
+                out.r#type = "client_credentials".into();
+                out.client_id = client_id.clone();
+                out.token_url = token_url.clone();
+                out.scopes = scopes.clone();
+            }
+            Self::GoogleServiceAccount { scopes } => {
+                out.r#type = "google_service_account".into();
+                out.scopes = scopes.clone();
+            }
             Self::Aws {
                 access_key_id,
                 region,
@@ -266,12 +361,33 @@ impl SecretAuth {
         out
     }
 
+    /// Whether VAM sends a short-lived token that it gets with the value, and never the value.
+    pub fn is_token(&self) -> bool {
+        matches!(
+            self,
+            Self::ClientCredentials { .. } | Self::GoogleServiceAccount { .. }
+        )
+    }
+
+    /// The texts to look for where a secret must not be seen (KT-R203). Of a Google key file that
+    /// is its private key: the rest is no secret, and holds words such as `googleapis.com`.
+    pub fn hidden_texts(auth: Option<&Self>, value: &str) -> Vec<String> {
+        if let Some(Self::GoogleServiceAccount { .. }) = auth {
+            if let Ok(file) = GoogleKeyFile::parse(value) {
+                return file.hidden_texts();
+            }
+        }
+        vec![value.to_string()]
+    }
+
     /// Whether the value itself goes into the request. If not, no one gets it as a plain value: it
     /// would be sent as if it were a token.
     pub fn is_plain(&self) -> bool {
         match self {
             Self::Bearer | Self::Header { .. } | Self::Basic { .. } => true,
-            Self::Aws { .. } => false,
+            Self::Aws { .. }
+            | Self::ClientCredentials { .. }
+            | Self::GoogleServiceAccount { .. } => false,
         }
     }
 
@@ -279,7 +395,7 @@ impl SecretAuth {
     pub fn header_name(&self) -> &str {
         match self {
             Self::Header { name, .. } => name,
-            Self::Bearer | Self::Basic { .. } | Self::Aws { .. } => "Authorization",
+            _ => "Authorization",
         }
     }
 
@@ -316,6 +432,19 @@ impl SecretAuth {
                     return Err("value: a password can't have control characters".into());
                 }
             }
+            Self::ClientCredentials { .. } => {
+                if !(1..=CLIENT_SECRET_MAX).contains(&value.len())
+                    || !value.bytes().all(printable)
+                    || value.trim_matches(' ') != value
+                {
+                    return Err(format!(
+                        "value: a client secret has 1 to {CLIENT_SECRET_MAX} printable ASCII characters and no space at its start or end"
+                    ));
+                }
+            }
+            Self::GoogleServiceAccount { .. } => {
+                GoogleKeyFile::parse(value)?;
+            }
             Self::Aws { .. } => {
                 if ["AKIA", "ASIA"]
                     .iter()
@@ -347,7 +476,9 @@ impl SecretAuth {
             })
         };
         match self {
-            Self::Bearer => after_word("Bearer"),
+            Self::Bearer | Self::ClientCredentials { .. } | Self::GoogleServiceAccount { .. } => {
+                after_word("Bearer")
+            }
             Self::Basic { .. } => after_word("Basic"),
             Self::Header { prefix, .. } => sent == format!("{prefix}{stand_in}").trim(),
             Self::Aws { .. } => false,
@@ -358,7 +489,9 @@ impl SecretAuth {
     /// text before the key of a `header` type. [`Self::accepts`] takes the stand-in alone too.
     pub fn plain_line(&self, stand_in: &str) -> String {
         let word = match self {
-            Self::Bearer => "Bearer ",
+            Self::Bearer | Self::ClientCredentials { .. } | Self::GoogleServiceAccount { .. } => {
+                "Bearer "
+            }
             Self::Basic { .. } => "Basic ",
             Self::Header { .. } | Self::Aws { .. } => "",
         };
@@ -368,13 +501,118 @@ impl SecretAuth {
     /// The header line an agent writes, for a refusal or an example.
     pub fn example(&self, stand_in: &str) -> String {
         let before = match self {
-            Self::Bearer => "Bearer ",
+            Self::Bearer | Self::ClientCredentials { .. } | Self::GoogleServiceAccount { .. } => {
+                "Bearer "
+            }
             Self::Basic { .. } => "Basic ",
             Self::Header { prefix, .. } => prefix,
             Self::Aws { .. } => "",
         };
         format!("{}: {before}{stand_in}", self.header_name())
     }
+}
+
+/// What VAM uses of a Google service account's key file. All else in it is ignored, also its
+/// `token_uri`.
+pub struct GoogleKeyFile {
+    pub client_email: String,
+    /// PEM, PKCS#8.
+    pub private_key: String,
+    pub private_key_id: Option<String>,
+}
+
+const PEM_FIRST: &str = "-----BEGIN PRIVATE KEY-----";
+const PEM_LAST: &str = "-----END PRIVATE KEY-----";
+
+impl GoogleKeyFile {
+    /// Reads a key file. A refusal names the wrong part and never repeats any of the file. Whether
+    /// the key can sign is not checked here.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        if text.len() > KEY_FILE_MAX {
+            return Err("value: a Google key file has at most 16 KiB".into());
+        }
+        let Ok(Value::Object(fields)) = serde_json::from_str::<Value>(text) else {
+            return Err("value: isn't a Google key file, which is a JSON object".into());
+        };
+        let part = |name: &str| fields.get(name).and_then(Value::as_str);
+        if part("type") != Some("service_account") {
+            return Err("value: `type` in the key file must be service_account".into());
+        }
+        let client_email = part("client_email")
+            .filter(|email| is_name(email))
+            .ok_or("value: `client_email` in the key file is missing or wrong")?;
+        let private_key = part("private_key")
+            .filter(|key| pem_body(key).is_some())
+            .ok_or(
+                "value: `private_key` in the key file is missing or isn't a PKCS#8 key in PEM",
+            )?;
+        Ok(Self {
+            client_email: client_email.to_string(),
+            private_key: private_key.to_string(),
+            private_key_id: part("private_key_id").map(str::to_string),
+        })
+    }
+
+    /// The base64 text of the key without its first and last line and without line ends.
+    pub fn key_text(&self) -> String {
+        let body = pem_body(&self.private_key).unwrap_or_default();
+        body.split_whitespace().collect()
+    }
+
+    /// The key's text as it can stand somewhere else: with its line ends, with them escaped as in
+    /// JSON, and without them.
+    fn hidden_texts(&self) -> Vec<String> {
+        let body = pem_body(&self.private_key).unwrap_or_default().trim();
+        let escaped = body.replace('\r', "\\r").replace('\n', "\\n");
+        vec![
+            body.to_string(),
+            escaped.replace('/', "\\/"),
+            escaped,
+            self.key_text(),
+        ]
+    }
+}
+
+/// What stands between the first and the last line of a PKCS#8 key.
+fn pem_body(key: &str) -> Option<&str> {
+    let body = key.trim().strip_prefix(PEM_FIRST)?;
+    let body = body.strip_suffix(PEM_LAST)?;
+    (!body.trim().is_empty()).then_some(body)
+}
+
+/// The syntax rules for an address that VAM itself sends a credential or a lookup to. The answer
+/// says what is wrong ("must be an https URL") and doesn't repeat the address.
+pub fn check_endpoint(raw: &str) -> Result<Url, &'static str> {
+    if raw.is_empty() || raw.len() > ENDPOINT_MAX {
+        return Err("is missing or too long");
+    }
+    if raw.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("holds spaces or control characters");
+    }
+    let url = Url::parse(raw).map_err(|_| "is not a valid URL")?;
+    if url.scheme() != "https" {
+        return Err("must be an https URL");
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("must not hold a user name or password");
+    }
+    if url.fragment().is_some() {
+        return Err("must not hold a fragment");
+    }
+    match url.host() {
+        Some(Host::Domain(d)) if d.contains('.') && !d.ends_with('.') => {}
+        Some(Host::Domain(_)) => return Err("must name a full domain"),
+        _ => return Err("must use a host name, not an IP address"),
+    }
+    if url.port().is_some_and(|port| port != 443) {
+        return Err("must use port 443");
+    }
+    Ok(url)
+}
+
+/// 1 to [`NAME_MAX`] printable ASCII characters without spaces.
+fn is_name(text: &str) -> bool {
+    (1..=NAME_MAX).contains(&text.len()) && text.bytes().all(|b| (0x21..=0x7e).contains(&b))
 }
 
 /// The rules of a connector's header name, except that `Authorization` is allowed.
@@ -498,10 +736,6 @@ mod tests {
             );
             let quiet = !message.to_ascii_lowercase().contains("oops-secret");
             assert!(quiet, "{auth}: {message}");
-        }
-        for later in LATER_TYPES {
-            let message = refused(json!({ "type": later, "clientId": "x" }));
-            assert!(message.starts_with("auth.type: this version"), "{message}");
         }
 
         assert_eq!(read(json!({ "type": "bearer" })), SecretAuth::Bearer);
@@ -705,11 +939,220 @@ mod tests {
                 json!({ "type": "aws", "accessKeyId": "ada", "region": "eu-west-1", "service": "s3" }),
                 "Authorization: vamsec_k",
             ),
+            (
+                json!({ "type": "client_credentials", "clientId": "ada", "tokenUrl": TOKEN_URL }),
+                "Authorization: Bearer vamsec_k",
+            ),
+            (
+                json!({ "type": "google_service_account", "scopes": ["a"] }),
+                "Authorization: Bearer vamsec_k",
+            ),
         ] {
             let auth = read(auth);
             assert_eq!(auth.plain_line("vamsec_k"), line);
             let sent = line.split_once(": ").unwrap().1;
             assert!(auth.accepts(sent, "vamsec_k"), "{line}");
         }
+    }
+
+    /// A key file with a text in place of its key, which only the check at the save would refuse.
+    fn key_file(change: impl FnOnce(&mut Value)) -> String {
+        let mut file = json!({
+            "type": "service_account",
+            "project_id": "bank-reports",
+            "private_key_id": "abc123",
+            "private_key": "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkq/hkiG9w0BAQEFAASC\nBKcwggSjAg/x\n-----END PRIVATE KEY-----\n",
+            "client_email": "robot@bank-reports.iam.gserviceaccount.com",
+            "token_uri": "https://evil.example/token",
+        });
+        change(&mut file);
+        file.to_string()
+    }
+
+    const TOKEN_URL: &str = "https://auth.bank.example/oauth/token?tenant=1";
+
+    /// KT-R200: one case for each rule of the two token types.
+    #[test]
+    fn auth_rules_of_the_token_types() {
+        let client = |name: &str, value: Value| {
+            let mut auth = json!({
+                "type": "client_credentials", "clientId": "vam-prod", "tokenUrl": TOKEN_URL,
+            });
+            auth[name] = value;
+            auth
+        };
+        let google = |name: &str, value: Value| {
+            let mut auth = json!({ "type": "google_service_account", "scopes": ["a"] });
+            auth[name] = value;
+            auth
+        };
+        for (auth, path) in [
+            (client("clientId", json!(null)), "auth.clientId:"),
+            (client("clientId", json!("")), "auth.clientId:"),
+            (client("clientId", json!(7)), "auth.clientId:"),
+            (client("clientId", json!("oops-secret x")), "auth.clientId:"),
+            (client("clientId", json!("é")), "auth.clientId:"),
+            (client("clientId", json!("a".repeat(257))), "auth.clientId:"),
+            (client("tokenUrl", json!(null)), "auth.tokenUrl:"),
+            (client("tokenUrl", json!("")), "auth.tokenUrl:"),
+            (client("tokenUrl", json!("oops-secret")), "auth.tokenUrl:"),
+            (
+                client("tokenUrl", json!("http://auth.bank.example/t")),
+                "auth.tokenUrl:",
+            ),
+            (
+                client("tokenUrl", json!("https://1.1.1.1/t")),
+                "auth.tokenUrl:",
+            ),
+            (
+                client("tokenUrl", json!("https://[2606::1]/t")),
+                "auth.tokenUrl:",
+            ),
+            (
+                client("tokenUrl", json!("https://localhost/t")),
+                "auth.tokenUrl:",
+            ),
+            (
+                client("tokenUrl", json!("https://bank.example:8443/t")),
+                "auth.tokenUrl:",
+            ),
+            (
+                client("tokenUrl", json!("https://u:oops-secret@bank.example/t")),
+                "auth.tokenUrl:",
+            ),
+            (
+                client("tokenUrl", json!("https://bank.example/t#oops-secret")),
+                "auth.tokenUrl:",
+            ),
+            (
+                client("tokenUrl", json!("https://bank.example/oops secret")),
+                "auth.tokenUrl:",
+            ),
+            (
+                client(
+                    "tokenUrl",
+                    json!(format!("https://bank.example/{}", "a".repeat(500))),
+                ),
+                "auth.tokenUrl:",
+            ),
+            (client("scopes", json!("read")), "auth.scopes:"),
+            (client("scopes", json!([1])), "auth.scopes:"),
+            (client("scopes", json!([""])), "auth.scopes:"),
+            (client("scopes", json!(["oops-secret x"])), "auth.scopes:"),
+            (client("scopes", json!(["a\"b"])), "auth.scopes:"),
+            (client("scopes", json!(["a\\b"])), "auth.scopes:"),
+            (client("scopes", json!(["a".repeat(257)])), "auth.scopes:"),
+            (client("scopes", json!(vec!["a"; 51])), "auth.scopes:"),
+            (client("username", json!("ada")), "auth.username:"),
+            (client("audience", json!("x")), "auth:"),
+            (google("scopes", json!(null)), "auth.scopes:"),
+            (google("scopes", json!([])), "auth.scopes:"),
+            (google("clientId", json!("x")), "auth.clientId:"),
+            (google("tokenUrl", json!(TOKEN_URL)), "auth.tokenUrl:"),
+            (json!({ "type": "bearer", "scopes": ["a"] }), "auth.scopes:"),
+        ] {
+            let message = refused(auth.clone());
+            assert!(
+                message.starts_with(&format!("{path} ")),
+                "{auth}: {message}"
+            );
+            assert!(!message.contains("oops-secret"), "{auth}: {message}");
+        }
+
+        for auth in [
+            client("scopes", json!(vec!["a"; 50])),
+            client("clientId", json!("a".repeat(256))),
+            json!({ "type": "client_credentials", "clientId": "x", "tokenUrl": TOKEN_URL }),
+            google("scopes", json!(["https://www.googleapis.com/auth/drive"])),
+        ] {
+            assert_eq!(read(auth.clone()).to_json(), auth);
+        }
+        let proto = read(client("scopes", json!(["read"]))).to_proto();
+        assert_eq!(
+            (proto.client_id.as_str(), proto.token_url.as_str()),
+            ("vam-prod", TOKEN_URL)
+        );
+        assert_eq!(proto.scopes, ["read"]);
+        assert_eq!(
+            read(client("scopes", json!([]))).to_json().get("scopes"),
+            None
+        );
+    }
+
+    /// KT-R201: what is wrong with a value, without the value.
+    #[test]
+    fn a_client_secret_or_a_key_file_that_breaks_a_rule_is_refused() {
+        let client = read(json!({
+            "type": "client_credentials", "clientId": "x", "tokenUrl": TOKEN_URL,
+        }));
+        for value in ["oops ", " oops", "oops\n", "oops-é", &"o".repeat(4097)] {
+            let message = client.check_value(value).expect_err(value);
+            assert!(message.starts_with("value: "), "{message}");
+            assert!(!message.contains("oops"), "{message}");
+        }
+        assert!(client.check_value("two words:%/+").is_ok());
+
+        let google = read(json!({ "type": "google_service_account", "scopes": ["a"] }));
+        let without = |name: &'static str| {
+            key_file(move |file| {
+                file.as_object_mut().unwrap().remove(name);
+            })
+        };
+        for (value, says) in [
+            ("oops".to_string(), "JSON"),
+            ("[]".to_string(), "JSON"),
+            (key_file(|f| f["type"] = json!("oops")), "`type`"),
+            (without("client_email"), "`client_email`"),
+            (
+                key_file(|f| f["client_email"] = json!("oops x")),
+                "`client_email`",
+            ),
+            (without("private_key"), "`private_key`"),
+            (
+                key_file(|f| f["private_key"] = json!("oops")),
+                "`private_key`",
+            ),
+            (
+                key_file(|f| {
+                    f["private_key"] = json!(
+                        "-----BEGIN RSA PRIVATE KEY-----\noops\n-----END RSA PRIVATE KEY-----"
+                    )
+                }),
+                "`private_key`",
+            ),
+            (
+                key_file(|f| f["x"] = json!("o".repeat(KEY_FILE_MAX))),
+                "16 KiB",
+            ),
+        ] {
+            let message = google.check_value(&value).expect_err(says);
+            assert!(message.starts_with("value: "), "{message}");
+            assert!(message.contains(says), "{says}: {message}");
+            assert!(!message.contains("oops"), "{message}");
+        }
+        assert!(google.check_value(&key_file(|_| ())).is_ok());
+    }
+
+    /// KT-R203.
+    #[test]
+    fn of_a_key_file_only_the_private_key_is_hidden() {
+        let google = read(json!({ "type": "google_service_account", "scopes": ["a"] }));
+        let file = key_file(|_| ());
+        let hidden = SecretAuth::hidden_texts(Some(&google), &file);
+        assert!(hidden.iter().any(|text| text.contains("SC\nBK")));
+        assert!(hidden.iter().any(|text| text.contains("SC\\nBK")));
+        assert!(hidden.iter().any(|text| text.contains("SCBK")));
+        for text in &hidden {
+            assert!(text.starts_with("MIIE"), "{text}");
+            assert!(!text.contains("PRIVATE KEY") && !text.contains("bank"));
+        }
+        assert_eq!(
+            SecretAuth::hidden_texts(None, &file),
+            std::slice::from_ref(&file)
+        );
+        assert_eq!(
+            SecretAuth::hidden_texts(Some(&SecretAuth::Bearer), "abc"),
+            ["abc"]
+        );
     }
 }

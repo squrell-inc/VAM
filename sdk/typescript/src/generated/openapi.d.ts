@@ -16790,8 +16790,10 @@ export interface components {
             auth?: components["schemas"]["SecretAuth"];
         };
         /** @description The key type of a secret of kind EGRESS: the one header its value goes in, and how. With
-         *     `aws` the value is never sent: it signs the request. No setting is secret. An agent writes the secret's stand-in (`vamsec_` and the secret's name,
-         *     with `/` and `-` as `_`) in that header, and VAM sends the value from there, over https and
+         *     `aws` the value signs the request, and with `client_credentials` and `google_service_account`
+         *     VAM gets a short-lived token with it; these three never send the value to the service. No
+         *     setting is secret. An agent writes the secret's stand-in (`vamsec_` and the secret's name,
+         *     with `/` and `-` as `_`) in that header, and VAM sends the header from there, over https and
          *     only to the secret's websites.
          *
          *     | `type` | Header sent |
@@ -16799,6 +16801,8 @@ export interface components {
          *     | `bearer` | `Authorization: Bearer <value>` |
          *     | `header` | `<headerName>: <prefix><value>` |
          *     | `basic` | `Authorization: Basic <base64 of username:value>` |
+         *     | `client_credentials` | `Authorization: Bearer <short-lived token>` |
+         *     | `google_service_account` | `Authorization: Bearer <short-lived token>` |
          *     | `aws` | `Authorization: AWS4-HMAC-SHA256 Credential=<accessKeyId>/<day>/<region>/<service>/aws4_request, SignedHeaders=<names>, Signature=<64 hex digits>` |
          *
          *     For `aws` the agent sends a plain request with `Authorization: <stand-in>` alone. VAM sets
@@ -16808,13 +16812,23 @@ export interface components {
          *     signatures piece by piece, for several regions (SigV4A) or of version 2, and none for live
          *     event streams.
          *
+         *     For `client_credentials` the value is the client secret. VAM sends the grant
+         *     `client_credentials` (OAuth 2.0, RFC 6749) to `tokenUrl`, with the client id and secret in the
+         *     `Authorization` header, and once more with both in the form if that is refused. For
+         *     `google_service_account` the value is the whole JSON key file. VAM signs a JWT with its private
+         *     key (RFC 7523) and sends it to `https://oauth2.googleapis.com/token`, always Google's own
+         *     address: the file's `token_uri` isn't used. A token stays in memory, is used again until it is
+         *     about to end, and is dropped when the secret is saved or deleted. When there is no token the
+         *     call isn't sent, and the agent gets the reason. VAM then asks again after 60 seconds if the
+         *     token address refused, or after 10 seconds if it didn't answer, or at once when the secret is
+         *     saved again.
+         *
          *     A setting that the type doesn't use is refused in a request, and absent or empty in an
-         *     answer. `client_credentials` and `google_service_account` are refused: this version doesn't
-         *     have them yet.
+         *     answer.
          *      */
         SecretAuth: {
             /** @enum {string} */
-            type: "bearer" | "header" | "basic" | "aws";
+            type: "bearer" | "header" | "basic" | "client_credentials" | "google_service_account" | "aws";
             /**
              * @description Only for `header`, required. A valid HTTP header name, and not one that steers the request or holds other credentials (such as `Host` or `Cookie`). `Authorization` is allowed.
              * @example X-Api-Token
@@ -16830,6 +16844,23 @@ export interface components {
              * @example ada@example.com
              */
             username?: string;
+            /**
+             * @description Only for `client_credentials`, required. Not hidden. Printable ASCII without spaces. The value is the client secret: 1 to 4,096 printable ASCII characters, with no space at its start or end.
+             * @example vam-prod
+             */
+            clientId?: string;
+            /**
+             * @description Only for `client_credentials`, required. The https address that gives the token: a full host name, no IP address, no port but 443, no user name and no fragment. VAM sends the client secret there, and only if every address of the host is public. It needn't be one of the secret's websites.
+             * @example https://login.example.com/oauth/token
+             */
+            tokenUrl?: string;
+            /**
+             * @description For `client_credentials`, optional, and for `google_service_account`, at least one. Each is printable ASCII without a space, `"` or `\`.
+             * @example [
+             *       "https://www.googleapis.com/auth/cloud-platform"
+             *     ]
+             */
+            scopes?: string[];
             /**
              * @description Only for `aws`, required. Not hidden. Not a temporary key (`ASIA` and 16 capital letters or digits). The value is the secret access key: 1 to 256 printable ASCII characters without spaces.
              * @example AKIAIOSFODNN7EXAMPLE

@@ -43,6 +43,7 @@ const NAME_KEPT: &str = "propose_change: This name is kept for VAM. Choose anoth
 const NAME_RULE: &str = "propose_change: target: must be 1 to 64 lower-case letters, digits, `-`, `_` and `/`. It starts with a letter, ends with a letter or digit, and has no `//`.";
 const NAME_WAITING: &str = "propose_change: This name is already waiting for a person.";
 const NO_KEYS: &str = "propose_change: Never put a key here. The person types it on the card.";
+const OTHER_TYPE: &str = "propose_change: auth.type: must be bearer, header or basic here. Leave `auth` out for another key type: the person chooses it on the card.";
 const NO_CONNECTOR: &str = "propose_change: There is no connector with this id.";
 const NOTHING_TO_ASK: &str = "propose_change: Nothing to ask.";
 
@@ -354,6 +355,14 @@ fn plan_secret(
         Some(auth) => {
             let auth =
                 SecretAuth::from_json(auth).map_err(|rule| format!("propose_change: {rule}"))?;
+            // The other types have more than the header that the card names. A client secret, say,
+            // goes to a token address too, and an agent must not choose that one.
+            if !matches!(
+                &auth,
+                SecretAuth::Bearer | SecretAuth::Header { .. } | SecretAuth::Basic { .. }
+            ) {
+                return Err(OTHER_TYPE.into());
+            }
             if matches!(&auth, SecretAuth::Basic { username } if !plain(username)) {
                 return Err("propose_change: auth.username: must be plain text.".into());
             }
@@ -623,12 +632,8 @@ pub(crate) fn row_card(row: &ChangeRow) -> Value {
         "The person signs in themselves.".to_string()
     };
     if let Some(auth) = parse_auth(&row.auth) {
-        let kind = match auth {
-            SecretAuth::Bearer => "bearer",
-            SecretAuth::Header { .. } => "header",
-            SecretAuth::Basic { .. } => "basic",
-            SecretAuth::Aws { .. } => "aws",
-        };
+        let json = auth.to_json();
+        let kind = json["type"].as_str().unwrap_or("");
         effect.push_str(&format!(
             " Proposed key type: {kind}, in the header {}.",
             auth.header_name()

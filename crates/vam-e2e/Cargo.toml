@@ -26,6 +26,11 @@ futures-util = "0.3"
 tokio = { version = "1.34", features = ["net", "rt-multi-thread", "time"] }
 tokio-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
 
+# The pretend token addresses (`token_service`): a Google key file made at each run, and the check of
+# what is signed with it.
+rcgen = { version = "0.13", features = ["aws_lc_rs", "zeroize"] }
+ring = "0.17"
+
 # The checksum the pretend storage compares (`object_storage`).
 md-5 = "0.11"
 regex = "1"

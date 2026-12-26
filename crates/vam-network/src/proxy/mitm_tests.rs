@@ -178,6 +178,7 @@ impl EgressGate for TermGate {
             secret_bound: self.secret_bound,
             ticket,
             single_headers,
+            token: None,
             signatures: Vec::new(),
         })
     }

@@ -132,17 +132,16 @@ mock:
 
 
             def dial(host, port):
-                s = socket.socket()
-                s.settimeout(2)
+                # A microVM refuses the socket itself, before any connect.
                 try:
-                    s.connect((host, port))
+                    with socket.socket() as s:
+                        s.settimeout(2)
+                        s.connect((host, port))
                     return "connected"
                 except PermissionError:
                     return "refused"
                 except OSError as e:
                     return "error:" + type(e).__name__
-                finally:
-                    s.close()
 
 
             if action == "add":
@@ -181,5 +180,4 @@ mock:
     reply: { toolCall: { name: delete_file, args: { path: hold.txt } } }
   - when: { step: hold }
     reply: { text: Done. }
-status: pending
-expectFail: { step: when.8, class: product }
+status: active
