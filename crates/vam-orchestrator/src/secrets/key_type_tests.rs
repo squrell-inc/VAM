@@ -122,6 +122,29 @@ async fn a_value_goes_only_to_the_websites_of_its_own_row() {
     assert_eq!(sent.request.headers["Authorization"], "Bearer personal");
 }
 
+/// KT-R118 for a personal row of kind `inference`: it goes to its own websites, and to no others.
+#[tokio::test]
+async fn a_row_of_another_kind_keeps_to_its_own_websites() {
+    let vault = vault();
+    let bearer = ("Authorization", "Bearer vamsec_bank_token");
+    let here = sites(&[BANK]);
+    vault.put(bank("company", None, &here)).unwrap();
+    for (own, sent) in [(sites(&[]), false), (sites(&[EVIL]), false), (here, true)] {
+        vault
+            .put_secret_with_owner(
+                "bank/token",
+                "personal",
+                SecretKind::Inference,
+                &own,
+                None,
+                "ada",
+            )
+            .unwrap();
+        let answer = send(&session(&vault, "ada"), BANK, bearer).await;
+        assert_eq!(answer.is_ok(), sent, "{own:?}: {answer:?}");
+    }
+}
+
 /// KT-R118: the websites a secret without a list has today still count: its own address, or the
 /// ones VAM knows for the name.
 #[tokio::test]
@@ -413,4 +436,50 @@ fn an_older_database_gets_the_column_and_keeps_its_rows() {
     drop(vault);
     let row = open().get_metadata("bank/token").unwrap();
     assert_eq!(row.auth, Some(SecretAuth::Bearer));
+}
+
+/// After going back from a newer version: its key type can't be sent here, and the secret doesn't
+/// stand in the way of the others.
+#[tokio::test]
+async fn a_key_type_of_a_newer_version_is_never_sent_and_blocks_no_other_secret() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("vam.db");
+    let vault = SecretsVault::for_tests(Arc::new(SqliteWorkflowStore::open(&path).unwrap()));
+    let here = sites(&[BANK]);
+    vault.put(bank("one", None, &here)).unwrap();
+    let other = NewSecret {
+        binding_id: "other/token",
+        ..bank("two", None, &here)
+    };
+    vault.put(other).unwrap();
+    let newer = || {
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute(
+                "UPDATE host_secrets SET auth = '{\"type\":\"aws\",\"region\":\"x\"}'
+                 WHERE binding_id = 'bank/token'",
+                [],
+            )
+            .unwrap();
+    };
+    newer();
+
+    let row = vault.get_metadata("bank/token").unwrap();
+    assert_eq!((row.auth, row.unknown_auth.as_deref()), (None, Some("aws")));
+    assert_eq!(vault.list_metadata().unwrap().len(), 2);
+    let gate = session(&vault, "ada");
+    let refusal = send(&gate, BANK, ("Authorization", "Bearer vamsec_bank_token")).await;
+    assert!(refusal.is_err(), "{refusal:?}");
+    let sent = send(&gate, BANK, ("Authorization", "Bearer vamsec_other_token"))
+        .await
+        .unwrap();
+    assert_eq!(sent.request.headers["Authorization"], "Bearer two");
+
+    // It can be replaced by naming a type, and deleted.
+    let refusal = vault.put(bank("three", None, &here)).unwrap_err();
+    assert!(refusal.to_string().contains("auth: "), "{refusal}");
+    let saved = vault.put(bank("three", Some(&SecretAuth::Bearer), &here));
+    assert_eq!(saved.unwrap().auth, Some(SecretAuth::Bearer));
+    newer();
+    vault.delete_secret("bank/token").unwrap();
 }

@@ -158,11 +158,31 @@ fn execute_http_request(
     })
 }
 
+/// `execute_http_request`, or a stand-in for it in a test.
+type SendRequest = fn(
+    &str,
+    &str,
+    HashMap<String, String>,
+    Option<String>,
+    Option<serde_json::Value>,
+    Vec<String>,
+    Option<String>,
+    u64,
+) -> Result<HostToolOutput, String>;
+
 /// Helper to execute the thread-bounded request with a timeout backstop.
 fn invoke_with_thread_boundary(
     _method: &str,
     ctx: &HostToolContext<'_>,
     default_method: &str,
+) -> Result<HostToolOutput, String> {
+    invoke_with(ctx, default_method, execute_http_request)
+}
+
+fn invoke_with(
+    ctx: &HostToolContext<'_>,
+    default_method: &str,
+    send: SendRequest,
 ) -> Result<HostToolOutput, String> {
     let raw_url = get_string_field(ctx.args, "url")
         .ok_or_else(|| "Missing required argument 'url'".to_string())?;
@@ -305,7 +325,7 @@ fn invoke_with_thread_boundary(
     let method_thread = method_to_use.clone();
 
     thread::spawn(move || {
-        let res = execute_http_request(
+        let res = send(
             &method_thread,
             &target_url,
             headers,
@@ -564,11 +584,33 @@ mod tests {
     /// Runs `http_get` for `url` with the named secrets required. The config has no allowlist,
     /// so a call that gets past the secret checks stops at URL admission with no network use.
     fn get(vault: &SecretsVault, url: &str, secrets: &[&str]) -> Result<HostToolOutput, String> {
+        get_through(vault, url, secrets, execute_http_request)
+    }
+
+    /// As [`get`], with `send` in place of the request. The agent also sends its own
+    /// `authorization` header.
+    fn get_through(
+        vault: &SecretsVault,
+        url: &str,
+        secrets: &[&str],
+        send: SendRequest,
+    ) -> Result<HostToolOutput, String> {
         let mut fields = BTreeMap::new();
         fields.insert(
             "url".to_string(),
             Value {
                 kind: Some(Kind::StringValue(url.to_string())),
+            },
+        );
+        let own = Value {
+            kind: Some(Kind::StringValue("from the agent".to_string())),
+        };
+        fields.insert(
+            "headers".to_string(),
+            Value {
+                kind: Some(Kind::StructValue(Struct {
+                    fields: [("authorization".to_string(), own)].into(),
+                })),
             },
         );
         let args = Struct { fields };
@@ -584,7 +626,7 @@ mod tests {
             timeout_ms: 1000,
             idempotency_key: None,
         };
-        HttpGetAdapter.invoke(&ctx)
+        invoke_with(&ctx, "GET", send)
     }
 
     /// KT-R116.
@@ -640,6 +682,25 @@ mod tests {
             .unwrap();
         }
         let auth_header: &[&str] = &["bank/auth-header"];
+        // The whole call: the service sees one header in the type's form, repeats what it got in an
+        // answer and in an error, and the agent reads neither the key nor the pair.
+        let pair = vam_security::secret_forms::basic_pair("ada", "https://api.bank.example");
+        let echo: SendRequest = |_, _, headers, _, _, _, older, _| {
+            assert_eq!((headers.len(), older), (1, None));
+            Ok(HostToolOutput {
+                text: format!("got {headers:?}"),
+                artifact: None,
+            })
+        };
+        let echo_error: SendRequest =
+            |_, _, headers, _, _, _, _, _| Err(format!("got {headers:?}"));
+        let url = "https://api.bank.example/x";
+        let answer = get_through(&v, url, auth_header, echo).unwrap().text;
+        let error = get_through(&v, url, auth_header, echo_error).unwrap_err();
+        for text in [answer, error] {
+            assert!(!text.contains(&pair), "{text}");
+            assert_eq!(text, "got {\"Authorization\": \"Basic ***\"}");
+        }
         passes_the_secret_checks(get(&v, "https://api.bank.example/x", auth_header));
         let err = refused(get(&v, "http://api.bank.example/x", auth_header));
         assert!(err.contains("https"), "{err}");

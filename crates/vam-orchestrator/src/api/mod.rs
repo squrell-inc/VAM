@@ -2705,7 +2705,13 @@ pub(crate) fn to_proto_secret(meta: &StoreSecretMetadata) -> HostSecretMetadata 
         }),
         scope: meta.scope.to_proto(),
         owner_user_id: meta.owner_user_id.clone(),
-        auth: meta.auth.as_ref().map(|auth| auth.to_proto()),
+        auth: meta.auth_or_name(
+            |auth| auth.to_proto(),
+            |name| vam_spec::v1::SecretAuth {
+                r#type: name.to_string(),
+                ..Default::default()
+            },
+        ),
     }
 }
 

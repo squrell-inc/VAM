@@ -365,8 +365,23 @@ pub struct HostSecretMetadata {
     /// Empty for org-scope. User-scope is the owning `users.user_id`.
     pub owner_user_id: String,
     pub scope: SecretScope,
-    /// The key type of an egress secret. `None`: its name decides where it goes.
+    /// The key type of an egress secret. `None`: its name decides where it goes, unless
+    /// `unknown_auth` is set.
     pub auth: Option<SecretAuth>,
+    /// The name of a key type that a newer version saved. Such a secret is never sent.
+    pub unknown_auth: Option<String>,
+}
+
+impl HostSecretMetadata {
+    /// The key type as an API answers it: whole, or only the name of one from a newer version.
+    pub(crate) fn auth_or_name<T>(
+        &self,
+        whole: impl Fn(&SecretAuth) -> T,
+        name: impl Fn(&str) -> T,
+    ) -> Option<T> {
+        let unknown = || self.unknown_auth.as_deref().map(name);
+        self.auth.as_ref().map(whole).or_else(unknown)
+    }
 }
 
 /// One secret to save. See [`SecretsVault::put`].
@@ -575,13 +590,23 @@ impl SecretsVault {
                 |row| read_auth(row, 0),
             )
             .optional()?
-            .flatten();
+            .unwrap_or(StoredAuth::None);
         let kind = kind.unwrap_or(match saved {
-            Some(_) => SecretKind::Egress,
-            None => SecretKind::Inference,
+            StoredAuth::None => SecretKind::Inference,
+            _ => SecretKind::Egress,
         });
         if kind == SecretKind::Egress {
-            if let Some(auth) = auth.or(saved.as_ref()) {
+            let kept = match &saved {
+                StoredAuth::Known(saved) => Some(saved),
+                // Its rules for a value aren't known here, so the value can't be checked.
+                StoredAuth::Unknown(_) if auth.is_none() => {
+                    return Err(OrchestratorError::InvalidContract(
+                        "auth: this version of VAM doesn't have the saved key type. Name another one, or delete the secret".into(),
+                    ));
+                }
+                _ => None,
+            };
+            if let Some(auth) = auth.or(kept) {
                 auth.check_value(value)
                     .map_err(OrchestratorError::InvalidContract)?;
             }
@@ -835,6 +860,12 @@ impl SecretsVault {
             let (meta, nonce, ciphertext) = self
                 .store
                 .load_host_secret_with_metadata(scope, owner, binding_id)?;
+            // Not knowing the type is no reason to send the secret by its name.
+            if meta.unknown_auth.is_some() {
+                return Err(OrchestratorError::InvalidContract(format!(
+                    "secret '{binding_id}' has a key type that this version of VAM doesn't have"
+                )));
+            }
             Ok(StoredRow {
                 meta,
                 nonce,
@@ -1182,10 +1213,14 @@ fn destinations_of(
     meta: &HostSecretMetadata,
     value: impl FnOnce() -> Option<SecretString>,
 ) -> Cow<'_, [String]> {
-    if meta.kind != SecretKind::Egress {
-        return Cow::Owned(Vec::new());
+    match meta.kind {
+        SecretKind::Egress => {}
+        // A row of another kind can hold the name of a company's network secret.
+        SecretKind::Inference => return Cow::Borrowed(&meta.allowed_destinations),
+        SecretKind::Connection => return Cow::Owned(Vec::new()),
     }
-    if !meta.allowed_destinations.is_empty() || meta.auth.is_some() {
+    let has_type = meta.auth.is_some() || meta.unknown_auth.is_some();
+    if !meta.allowed_destinations.is_empty() || has_type {
         return Cow::Borrowed(&meta.allowed_destinations);
     }
     let known = WELL_KNOWN_EGRESS
@@ -2000,17 +2035,23 @@ fn decrypt_value(
         .map_err(|_| OrchestratorError::SecretDecryptFailed("invalid utf-8".into()))
 }
 
-/// The `auth` column. A stored type that this version can't read is an error, so such a secret is
-/// never sent the older way by mistake.
-fn read_auth(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<Option<SecretAuth>> {
+/// The `auth` column.
+enum StoredAuth {
+    None,
+    Known(SecretAuth),
+    /// A type that this version doesn't have, saved by a newer one. The secret can be listed,
+    /// replaced and deleted, and is never sent.
+    Unknown(String),
+}
+
+fn read_auth(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<StoredAuth> {
     let Some(text) = row.get::<_, Option<String>>(index)? else {
-        return Ok(None);
+        return Ok(StoredAuth::None);
     };
-    let auth = serde_json::from_str(&text)
-        .map_err(|e| e.to_string())
-        .and_then(|json| SecretAuth::from_json(&json));
-    auth.map(Some).map_err(|e| {
-        rusqlite::Error::FromSqlConversionFailure(index, rusqlite::types::Type::Text, e.into())
+    let json: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+    Ok(match SecretAuth::from_json(&json) {
+        Ok(auth) => StoredAuth::Known(auth),
+        Err(_) => StoredAuth::Unknown(json["type"].as_str().unwrap_or("unknown").to_string()),
     })
 }
 
@@ -2023,6 +2064,11 @@ fn parse_metadata_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<HostSecretMet
     let scope_str: String = row.get(8)?;
     let scope = SecretScope::parse(&scope_str).unwrap_or(SecretScope::Org);
     let owner = owner_user_id.unwrap_or_default();
+    let (auth, unknown_auth) = match read_auth(row, 9)? {
+        StoredAuth::None => (None, None),
+        StoredAuth::Known(auth) => (Some(auth), None),
+        StoredAuth::Unknown(name) => (None, Some(name)),
+    };
     Ok(HostSecretMetadata {
         binding_id: row.get(0)?,
         kind: SecretKind::parse(&kind_str).unwrap_or(SecretKind::Inference),
@@ -2042,7 +2088,8 @@ fn parse_metadata_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<HostSecretMet
             }
         },
         scope,
-        auth: read_auth(row, 9)?,
+        auth,
+        unknown_auth,
     })
 }
 

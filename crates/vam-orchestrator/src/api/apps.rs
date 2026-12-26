@@ -93,7 +93,7 @@ fn secret_json(meta: &crate::secrets::HostSecretMetadata) -> serde_json::Value {
         "createdAt": meta.created_at,
         "updatedAt": meta.updated_at,
         "lastUsedAt": meta.last_used_at,
-        "auth": meta.auth.as_ref().map(|auth| auth.to_json()),
+        "auth": meta.auth_or_name(|auth| auth.to_json(), |name| serde_json::json!({ "type": name })),
     })
 }
 

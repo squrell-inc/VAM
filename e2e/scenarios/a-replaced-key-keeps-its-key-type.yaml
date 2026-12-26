@@ -16,7 +16,7 @@ when:
   - expect: { mock-requests: { piece: mock-key-service, path: /v1/first, count: 1, has: ["authorization=basic ada@keybank.example:typed-key-basic"] } }
   - identity-request: { as: org-admin, credential: key, method: put, path: /v1/secrets, status: 200, body: { bindingId: keybank/login, value: "{{value:new-key-value}}", kind: 2, scope: 1, allowedDestinations: [api.keybank.example] }, fields: { secret.auth.type: basic, secret.auth.username: ada@keybank.example } }
   - identity-request: { as: org-admin, credential: key, method: get, path: "/v1/secrets/keybank%2Flogin", status: 200, fields: { auth.type: basic, auth.username: ada@keybank.example } }
-  - chat: { text: "e2e-step:second Read the balance again", agent: agent-with-key-sender }
+  - chat: { text: "e2e-step:second Read the balance again", agent: agent-with-key-sender, thread: continue }
 then:
   - expect: { run: succeeded }
   - expect: { mock-requests: { piece: mock-key-service, path: /v1/second, count: 1, has: ["authorization=basic ada@keybank.example:new-key-value"] } }

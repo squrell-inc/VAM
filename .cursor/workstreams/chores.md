@@ -83,3 +83,7 @@ CI: none on lanes; each wave runs its tests in the thread.
 - A key type in `vam secrets set`.
 - A form for a shared app's secrets, which Squrell App doesn't have.
 - "Verify Binding" on Marketplace, Secrets checks nothing.
+- From the review of KT1, all older than it: a key that is replaced between a request and its answer isn't removed from
+  that answer; the host HTTP tool sends a `Host` header that the agent wrote; the guest's own proxy joins two lines of
+  one header, so the second counts and the request isn't refused as KT-R111 says.
+- Adding a secret "By its name" over a typed one of the same name keeps the type, and the form doesn't say so.
