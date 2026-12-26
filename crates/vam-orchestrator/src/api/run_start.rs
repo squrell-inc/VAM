@@ -889,7 +889,7 @@ pub async fn start_run(
     };
     spec.inputs = crate::delegation::insert_agents(spec.inputs.clone(), &delegate_agents);
     // The person's own assistant may ask them for a secret or an account (CH-R100).
-    let chores = crate::chores::offered_at_start(&state.store, &agent, &spec, &caller);
+    let chores = crate::chores::offered_at_start(&state.store, &agent, &spec, caller);
     spec.inputs = crate::chores::insert_offer(spec.inputs.clone(), chores);
     // The `memory` kinds this run is offered (MD-R1): `agents` only where `delegate_run` is
     // offered and the run may hand off (the one source rule, PA-R204 as amended by DS-R1).

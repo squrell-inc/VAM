@@ -774,7 +774,7 @@ pub(crate) fn answer(
 /// CH-R142: the person just connected an account whose connector has an MCP server, so the run
 /// must go on in a machine that lists its tools.
 pub(crate) fn needs_fresh_machine(store: &SqliteWorkflowStore, request_id: &str) -> bool {
-    let connected = store
+    store
         .get_change_row(request_id)
         .ok()
         .flatten()
@@ -784,8 +784,7 @@ pub(crate) fn needs_fresh_machine(store: &SqliteWorkflowStore, request_id: &str)
                 && store
                     .connector_entry(&row.target)
                     .map_or(true, |entry| entry.is_some_and(|e| e.def.mcp.is_some()))
-        });
-    connected
+        })
 }
 
 // ---- records -----------------------------------------------------------------------------------
