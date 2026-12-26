@@ -409,6 +409,9 @@ are in `e2e/world/`. Copy `agent-workspaces-are-isolated.yaml`.
   stop a task that is still running); `stop-session: {}` terminates the latest
   run's session and waits for the run to end; `restart-vamd: {}` restarts vamd
   and waits for health (durable state must survive).
+  `thread-context: { fail: true }` makes the node fail to stage a thread's past for a run, until
+  `{ fail: false }` or the end of the scenario (a marker file in the node's state, read only by a
+  `process-guest` build).
 - Steps that talk to a task while it works: `send { text, mode: steer|queue,
   refused, as }` posts a message on the latest run's thread (`POST /v1/runs`
   with `inboxMode`, one post, no busy retry); a `queue` message becomes a run
@@ -439,6 +442,8 @@ are in `e2e/world/`. Copy `agent-workspaces-are-isolated.yaml`.
   given); at least `min` (default 1) must exist and every one must match `fields` (dotted paths
   into the record: exact, `contains`, `matches`, `present`, `absent`), so `detail.source.kind`
   or `author: { absent: true }` can be said of all of them. It is waited like `thread`.
+  With `absent: true` (no `min` or `max`) it passes when no record matches (`fields` select too),
+  read once the run has ended.
 - `expect: { thread-info: { fields } }` reads `GET /v1/workspaces/{ws}/threads/{thread}` of the
   latest run's thread, as the identity that started it, and matches `fields` (`children: []`
   is an exact empty list).

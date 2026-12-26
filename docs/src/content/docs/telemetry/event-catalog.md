@@ -42,6 +42,7 @@ $$\text{vam} \cdot \text{v1} \cdot \langle\text{domain}\rangle \cdot \langle\tex
 | `vam.v1.hsp.hook.completed` | Host Orchestrator | HSP lifecycle hook returned OK. | hook audit payload |
 | `vam.v1.hsp.hook.degraded` | Host Orchestrator | Optional hook timed out or unreachable. | hook audit payload |
 | `vam.v1.hsp.hook.failed` | Host Orchestrator | Required hook FAIL / timeout aborted the wave. | hook audit payload |
+| `vam.v1.thread.context_unavailable` | Host Orchestrator | A thread's past could not be loaded for a run (a new run, a resume after a decision, or a restart from the beginning). Sent once; the run then ends `FAILED` with `reason: thread_context_unavailable`, before anything reaches the agent. | `{error}`: the technical cause, which the run's result does not carry |
 | `vam.v1.thread.turn` | Host Storage | Successful run appended to volume timeline. | `ThreadTurnPayload` |
 | `vam.v1.tool.completed` | Host Orchestrator (guest `StreamLogs` ingest) | Guest `tool.exec` with `exit_code == 0`. Observational; not trajectory-authoritative. | JSON (`tool_name`, `exit_code`, `duration_ns`, `lease_id`, `capture`, optional digests / preview) |
 | `vam.v1.tool.failed` | Host Orchestrator (guest `StreamLogs` ingest) | Guest `tool.exec` with `exit_code != 0`. | same as completed |
@@ -221,7 +222,7 @@ This dual-sequence pattern ensures that consumer systems can reconstruct the pre
 
 This section lists names only; it documents no payloads.
 
-The run stream also carries `vam.v1.model.resolved` (the model a run got and why), `vam.v1.run.state`, `vam.v1.run.attested`, `vam.v1.lineage.emitted`, `vam.v1.playbook.step`, `vam.v1.playbook.state`, `vam.v1.policy.resolution`, `vam.v1.thread.context_unavailable`, `vam.v1.thread.log_warning` and `vam.v1.vendor_text.flagged`. Their payloads are not documented here; read the call sites named in `events.rs` and `api/mod.rs`.
+The run stream also carries `vam.v1.model.resolved` (the model a run got and why), `vam.v1.run.state`, `vam.v1.run.attested`, `vam.v1.lineage.emitted`, `vam.v1.playbook.step`, `vam.v1.playbook.state`, `vam.v1.policy.resolution`, `vam.v1.thread.log_warning` and `vam.v1.vendor_text.flagged`. Their payloads are not documented here; read the call sites named in `events.rs` and `api/mod.rs`.
 
 Guest runtime start and stop, and a workspace-sync event, are not emitted: earlier versions of this page listed `agent.started`, `agent.stopped` and `workspace.synced`, and no code produces them. `vam.v1.session.booted` is emitted (`manager.rs:1750`, `:1976`; `events.rs:406-436`) and is in the table above.
 

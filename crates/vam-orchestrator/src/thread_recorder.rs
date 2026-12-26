@@ -56,13 +56,16 @@ use vam_storage::log_quota::{LogQuota, LogUsage};
 use vam_storage::prompt_store::{PromptKind, PromptStore, PromptStoreError};
 use vam_storage::thread_log::{
     assemble_context, kind, message_body, wire_sha256, Integrity, LogHead, LogMessage, NewRecord,
-    Part, ThreadLogError, ThreadLogReader, ThreadStore, TreeThreadStore, WireMessage, MAIN_LANE,
-    MAX_CONTEXT_BYTES,
+    Origin, Part, Record, ThreadLogError, ThreadLogReader, ThreadStore, TreeThreadStore,
+    WireMessage, MAIN_LANE, MAX_CONTEXT_BYTES,
 };
 use vam_storage::{sha256_hex, Drive9Layout};
 
 use crate::error::OrchestratorError;
 use crate::workflow::SqliteWorkflowStore;
+
+mod origin;
+use origin::{copied_origins, Entry, Turn};
 
 /// Where a session's run writes, as the host knows it.
 #[derive(Clone)]
@@ -95,8 +98,8 @@ pub struct RecorderStats {
 #[derive(Default)]
 struct State {
     loaded: bool,
-    /// `(seq, msg_sha256)` of the messages the model would see next.
-    context: Vec<(u64, String)>,
+    /// The messages the model would see next.
+    context: Vec<Entry>,
     head: Option<LogHead>,
     system_sha: Option<String>,
     tools_sha: Option<String>,
@@ -306,6 +309,8 @@ fn spec_wire(m: &vam_spec::v1::ChatMessage) -> vam_spec::thread_context::WireMes
 /// history: a replayed history repeats all three, while the same call asked again in a later
 /// turn (same id, arguments and result) is the next of its kind.
 struct NewToolResult {
+    /// Its place in the request's messages.
+    at: usize,
     tool: String,
     call_id: String,
     content: String,
@@ -350,6 +355,7 @@ fn new_tool_results(rest: &[vam_spec::v1::ChatMessage], start: usize) -> Vec<New
                 .filter(|(j, _)| asked(*j).is_some_and(|(a, _)| digests(*j, a) == pair))
                 .count();
             Some(NewToolResult {
+                at: i,
                 tool: name,
                 call_id: m.tool_call_id.clone(),
                 content: m.content.clone(),
@@ -624,6 +630,29 @@ impl ThreadRecorder {
         rec
     }
 
+    /// The entry of a turn this recorder has just written, as `load` would read it back.
+    fn written_entry(
+        scope: &RecorderScope,
+        ts: &str,
+        seq: u64,
+        sha: String,
+        turn: Turn,
+        origin: Option<Origin>,
+    ) -> Entry {
+        let own = || Origin {
+            run: scope.run_id.clone(),
+            ts: ts.to_string(),
+            seq,
+        };
+        Entry {
+            seq,
+            sha,
+            first: Some(origin.unwrap_or_else(own)).filter(Origin::is_readable),
+            turn,
+            summary: false,
+        }
+    }
+
     /// Reads the thread's recorded context once; later calls reuse it.
     async fn load(&self, scope: &RecorderScope, st: &mut State) -> Result<(), String> {
         if st.loaded {
@@ -653,19 +682,30 @@ impl ThreadRecorder {
                 .find(|r| r.lane == cmp::NOTE_LANE && r.kind == kind::MESSAGE)
                 .and_then(|r| r.message())
                 .map(|m| m.msg_sha256());
-            assemble_context(&records, MAIN_LANE).map(|ctx| (ctx, last_note))
+            let ctx = assemble_context(&records, MAIN_LANE)?;
+            // Where each turn first came from is read back from the record headers.
+            let by_seq: HashMap<u64, &Record> = records.iter().map(|r| (r.seq, r)).collect();
+            let context: Vec<Entry> = ctx
+                .seqs
+                .iter()
+                .zip(&ctx.messages)
+                .filter_map(|(seq, m)| {
+                    let sha = m.msg_sha256();
+                    if ctx.compaction_seq == Some(*seq) {
+                        return Some(Entry::summary(*seq, sha));
+                    }
+                    let record = by_seq.get(seq)?;
+                    Some(Entry::logged(*seq, &m.to_wire(), sha, record))
+                })
+                .collect();
+            Ok::<_, ThreadLogError>((ctx, context, last_note))
         })
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())?;
-        let (assembled, last_note) = assembled;
+        let (assembled, context, last_note) = assembled;
         st.last_note = last_note;
-        st.context = assembled
-            .seqs
-            .iter()
-            .zip(&assembled.messages)
-            .map(|(seq, m)| (*seq, m.msg_sha256()))
-            .collect();
+        st.context = context;
         st.head = assembled.head;
         st.compaction_seq = assembled.compaction_seq;
         st.system_sha = assembled.system_sha256;
@@ -946,13 +986,22 @@ impl ThreadRecorder {
     /// The skill's `show` card for a tool the guest ran (CN-3.4): at the first sight of its
     /// result in the thread. Host-run tools were handled where they ran (`catalog.command ==
     /// "host"`), and a call is only ever carded once. The result is the guest's word, like `show`.
-    fn attach_guest_tool_cards(&self, rest: &[vam_spec::v1::ChatMessage], start: usize) {
+    fn attach_guest_tool_cards(
+        &self,
+        rest: &[vam_spec::v1::ChatMessage],
+        start: usize,
+        origins: &[Option<Origin>],
+    ) {
         let Some(store) = self.commits.as_ref() else {
             return;
         };
         let seeded = crate::skill_cards::is_seeded(&self.session_id);
         let mut run_id: Option<Option<String>> = None;
         for r in new_tool_results(rest, start) {
+            // A result with an origin is an old one saved again: not a first sight (RN-R21).
+            if origins.get(r.at - start).is_some_and(Option::is_some) {
+                continue;
+            }
             if seeded && crate::skill_cards::cards_for(&self.session_id, &r.tool).is_none() {
                 continue; // a tool without a card
             }
@@ -1210,7 +1259,7 @@ impl ThreadRecorder {
         // Match the request against the recorded context.
         let hashes: Vec<String> = rest.iter().map(|m| wire_sha256(&to_wire(m))).collect();
         let mut k = 0;
-        while k < st.context.len() && k < hashes.len() && st.context[k].1 == hashes[k] {
+        while k < st.context.len() && k < hashes.len() && st.context[k].sha == hashes[k] {
             k += 1;
         }
         let mut batch: Vec<NewRecord> = Vec::new();
@@ -1256,9 +1305,9 @@ impl ThreadRecorder {
         // rebase: a fresh compaction takes the request's own start, and older
         // messages stay hidden. A rollback may never reach below the
         // compaction, or the messages it hid would come back.
-        let head_len = st.compaction_seq.map_or(0, |c| {
-            st.context.iter().take_while(|(seq, _)| *seq <= c).count()
-        });
+        let head_len = st
+            .compaction_seq
+            .map_or(0, |c| st.context.iter().take_while(|e| e.seq <= c).count());
         let rebase = diverged && k < head_len && !rest.is_empty();
         let mut start = k;
         if rebase {
@@ -1279,9 +1328,9 @@ impl ThreadRecorder {
         } else if diverged {
             let floor = st.compaction_seq.unwrap_or(0);
             let to = if k > 0 {
-                st.context[k - 1].0.max(floor)
+                st.context[k - 1].seq.max(floor)
             } else {
-                st.context[0].0.saturating_sub(1).max(floor)
+                st.context[0].seq.saturating_sub(1).max(floor)
             };
             // A resample drops the reply it replaces; the reply stays in the append-only
             // log, named by `discarded_seq`, so nothing is lost.
@@ -1290,7 +1339,7 @@ impl ThreadRecorder {
                     "to": to,
                     "reason": cmp::REASON_RESAMPLE,
                     "dropped": 1,
-                    "discarded_seq": st.context[k].0,
+                    "discarded_seq": st.context[k].seq,
                 })
             } else {
                 json!({
@@ -1303,19 +1352,35 @@ impl ThreadRecorder {
         }
         let rebase_sha = rebase.then(|| hashes[0].clone());
         let rebase_index = batch.len().saturating_sub(1);
-        let mut added: Vec<(usize, String)> = Vec::new();
+        let turns: Vec<(String, Turn)> = hashes
+            .iter()
+            .cloned()
+            .zip(rest.iter().map(|m| Turn::of(&to_wire(m))))
+            .collect();
+        // Turns saved again keep their origin. After a changed summary (`k == 0` in a
+        // rebase) nothing can be matched.
+        let saved_again = diverged && !resample_ok && !(rebase && k == 0);
+        let origins = if saved_again {
+            copied_origins(&st.context, &turns, start)
+        } else {
+            Vec::new()
+        };
+        let mut added: Vec<(usize, String, Turn, Option<Origin>)> = Vec::new();
         for (i, m) in rest.iter().enumerate().skip(start) {
             let message = LogMessage::from_wire(&to_wire(m));
-            added.push((batch.len(), hashes[i].clone()));
-            batch.push(Self::record(
+            let (sha, turn) = turns[i].clone();
+            let mut rec = Self::record(
                 &scope,
                 kind::MESSAGE,
                 "broker",
                 round,
                 message_body(&message, None),
-            ));
+            );
+            rec.origin = origins.get(i - start).cloned().flatten();
+            added.push((batch.len(), sha, turn, rec.origin.clone()));
+            batch.push(rec);
         }
-        self.attach_guest_tool_cards(rest, start);
+        self.attach_guest_tool_cards(rest, start, &origins);
         // The instruction of a verified summary request goes to the summary
         // lane, after the main-lane messages it extends.
         if summary_plan.is_some() {
@@ -1372,19 +1437,27 @@ impl ThreadRecorder {
                 if let Some(sha) = rebase_sha {
                     let seq = receipt.first_seq + rebase_index as u64;
                     st.context.clear();
-                    st.context.push((seq, sha));
+                    st.context.push(Entry::summary(seq, sha));
                     st.compaction_seq = Some(seq);
                 } else {
                     st.context.truncate(k);
                 }
-                for (index, sha) in added {
-                    st.context.push((receipt.first_seq + index as u64, sha));
+                for (index, sha, turn, origin) in added {
+                    let seq = receipt.first_seq + index as u64;
+                    st.context.push(Self::written_entry(
+                        &scope,
+                        &receipt.ts,
+                        seq,
+                        sha,
+                        turn,
+                        origin,
+                    ));
                 }
                 let mut lane = note_lane;
                 if let Some(mut plan) = summary_plan.take() {
                     // The kept message's seq is read from the host's record.
-                    if let Some((seq, _)) = st.context.get(plan.keep_index) {
-                        plan.keep_from_seq = *seq;
+                    if let Some(entry) = st.context.get(plan.keep_index) {
+                        plan.keep_from_seq = entry.seq;
                         if let Ok(mut map) = self.summaries.lock() {
                             map.insert(req.exchange_id, plan);
                             lane = ExchangeLane::Summary;
@@ -1671,7 +1744,7 @@ impl ThreadRecorder {
                 .context
                 .iter()
                 .zip(prefix)
-                .any(|((_, sha), m)| *sha != wire_sha256(&to_wire(m)))
+                .any(|(e, m)| e.sha != wire_sha256(&to_wire(m)))
         {
             return Err(
                 "the conversation before the summary request does not extend the recorded one"
@@ -1744,7 +1817,7 @@ impl ThreadRecorder {
         let still_valid = st
             .context
             .get(plan.keep_index)
-            .is_some_and(|(seq, _)| *seq == plan.keep_from_seq);
+            .is_some_and(|e| e.seq == plan.keep_from_seq);
         let mut compaction: Option<(usize, String, i64, i64)> = None;
         if usable && still_valid {
             let summary = cmp::summary_message(&resp.text, &plan.summarised_users);
@@ -1784,8 +1857,10 @@ impl ThreadRecorder {
                 st.consecutive_failures = 0;
                 if let Some((index, sha, before, after)) = compaction {
                     let seq = receipt.first_seq + index as u64;
-                    let kept: Vec<(u64, String)> = st.context[plan.keep_index..].to_vec();
-                    st.context = std::iter::once((seq, sha)).chain(kept).collect();
+                    let kept = st.context[plan.keep_index..].to_vec();
+                    st.context = std::iter::once(Entry::summary(seq, sha))
+                        .chain(kept)
+                        .collect();
                     st.compaction_seq = Some(seq);
                     self.emit_compacted(scope, seq, before, after, &plan);
                 }
@@ -1951,11 +2026,12 @@ impl ThreadRecorder {
         if tail.is_empty() {
             return;
         }
-        let (Some((boundary_seq, _)), Some(head)) = (st.context.last(), st.head.as_ref()) else {
+        let (Some(last), Some(head)) = (st.context.last(), st.head.as_ref()) else {
             return;
         };
         let digest = vam_spec::thread_context::tail_digest(tail);
-        match store.match_turn_commit_tail(&scope.run_id, &digest, *boundary_seq, &head.digest) {
+        let boundary_seq = last.seq;
+        match store.match_turn_commit_tail(&scope.run_id, &digest, boundary_seq, &head.digest) {
             Ok(Some((round, completed))) => {
                 tracing::debug!(
                     run = %scope.run_id, round, completed,
@@ -2110,9 +2186,13 @@ impl ThreadRecorder {
         }
         match self.append(&scope, batch).await {
             Ok(receipt) => {
-                st.context.push((
+                st.context.push(Self::written_entry(
+                    &scope,
+                    &receipt.ts,
                     receipt.first_seq + message_index as u64,
                     message.msg_sha256(),
+                    Turn::of(&wire),
+                    None,
                 ));
                 st.head = Some(receipt.head);
                 st.carried_gap = None;
@@ -2200,10 +2280,10 @@ impl ThreadRecorder {
                 }
             };
         }
-        let (last_seq, _) = st
+        let last_seq = st
             .context
             .last()
-            .cloned()
+            .map(|e| e.seq)
             .ok_or_else(|| "no recorded assistant message awaits results".to_string())?;
         let tree = self.tree.clone();
         let thread = scope.thread_ref.clone();
@@ -2246,7 +2326,7 @@ impl ThreadRecorder {
         let round = self.round.load(Ordering::Relaxed);
         let mut batch = self.with_carried_gap(&scope, &mut st, Vec::new());
         let first_message = batch.len();
-        let mut added: Vec<String> = Vec::new();
+        let mut added: Vec<(String, Turn)> = Vec::new();
         for message in &tail.messages {
             let wire = WireMessage {
                 role: message.role.clone(),
@@ -2257,7 +2337,7 @@ impl ThreadRecorder {
                 tool_references: message.tool_references.clone(),
             };
             let log_message = LogMessage::from_wire(&wire);
-            added.push(log_message.msg_sha256());
+            added.push((log_message.msg_sha256(), Turn::of(&wire)));
             let mut rec = Self::record(
                 &scope,
                 kind::MESSAGE,
@@ -2287,9 +2367,16 @@ impl ThreadRecorder {
         ));
         match self.append(&scope, batch).await {
             Ok(receipt) => {
-                for (index, sha) in added.into_iter().enumerate() {
-                    st.context
-                        .push((receipt.first_seq + (first_message + index) as u64, sha));
+                for (index, (sha, turn)) in added.into_iter().enumerate() {
+                    let seq = receipt.first_seq + (first_message + index) as u64;
+                    st.context.push(Self::written_entry(
+                        &scope,
+                        &receipt.ts,
+                        seq,
+                        sha,
+                        turn,
+                        None,
+                    ));
                 }
                 st.head = Some(receipt.head);
                 st.carried_gap = None;
@@ -2433,7 +2520,9 @@ impl ThreadRecorder {
                     page.records
                         .iter()
                         .filter(|r| {
-                            r.run == run
+                            // A copy of an older message is not the prompt (RN-R17).
+                            r.origin.is_none()
+                                && r.run == run
                                 && r.lane == vam_storage::thread_log::MAIN_LANE
                                 && r.message().is_some_and(|m| m.role == "user")
                         })
@@ -2445,8 +2534,9 @@ impl ThreadRecorder {
             }
         }
 
-        // The messages after the floor that are still in the context.
-        let after: Vec<(u64, WireMessage)> = match floor {
+        // The messages after the floor that are still in the context, each with where it was
+        // first saved. A copy stands at its first place (RN-R16).
+        let after: Vec<(Option<Origin>, WireMessage)> = match floor {
             Some(floor) => {
                 let tree = self.tree.clone();
                 let thread = scope.thread_ref.clone();
@@ -2458,11 +2548,17 @@ impl ThreadRecorder {
                 match page {
                     Ok(page) => {
                         let live: std::collections::HashSet<u64> =
-                            st.context.iter().map(|(seq, _)| *seq).collect();
+                            st.context.iter().map(|e| e.seq).collect();
                         page.records
                             .iter()
                             .filter(|r| r.kind == kind::MESSAGE && live.contains(&r.seq))
-                            .filter_map(|r| r.message().map(|m| (r.seq, m.to_wire())))
+                            .filter_map(|r| {
+                                let first = r.first_place();
+                                if first.as_ref().map_or(r.seq, |p| p.seq) <= floor {
+                                    return None;
+                                }
+                                r.message().map(|m| (first, m.to_wire()))
+                            })
                             .collect()
                     }
                     Err(e) => {
@@ -2513,7 +2609,7 @@ impl ThreadRecorder {
                 // The files roll back; an effect outside the VM does not. Each journaled host
                 // effect after the floor is appended again, the call and its outcome (Q6).
                 let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-                for (_, message) in &after {
+                for (i, (first, message)) in after.iter().enumerate() {
                     if message.role != "assistant" {
                         continue;
                     }
@@ -2541,16 +2637,26 @@ impl ThreadRecorder {
                             images: Vec::new(),
                             tool_references: Vec::new(),
                         };
-                        for wire in [call_wire, result_wire] {
+                        // The result this rollback hides, if the log held one (RN-R7).
+                        let hidden_result = after[i + 1..]
+                            .iter()
+                            .take_while(|(_, m)| m.tool_calls.iter().all(|c| c.0 != call.0))
+                            .find(|(_, m)| m.role == "tool" && m.tool_call_id == call.0)
+                            .and_then(|(first, _)| first.clone());
+                        for (wire, origin) in
+                            [(call_wire, first.clone()), (result_wire, hidden_result)]
+                        {
                             let message = LogMessage::from_wire(&wire);
                             host_results.push(message.msg_sha256());
-                            batch.push(Self::record(
+                            let mut rec = Self::record(
                                 &scope,
                                 kind::MESSAGE,
                                 "host",
                                 round,
                                 message_body(&message, None),
-                            ));
+                            );
+                            rec.origin = origin;
+                            batch.push(rec);
                         }
                     }
                 }
@@ -2629,6 +2735,8 @@ impl ThreadRecorder {
                     }
                     st.head = Some(receipt.head.clone());
                     st.carried_gap = None;
+                    // The view in memory is stale: the next use reads the log (RN-R5).
+                    st.loaded = false;
                     Some(receipt.head)
                 }
                 Err(e) => {
@@ -2672,6 +2780,7 @@ impl ThreadRecorder {
                 }
                 st.head = Some(receipt.head.clone());
                 st.carried_gap = None;
+                st.loaded = false;
                 Some(receipt.head)
             }
             Err(e) => {

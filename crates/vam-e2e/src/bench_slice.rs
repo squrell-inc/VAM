@@ -1563,6 +1563,7 @@ mod tests {
                 cases: None,
                 mock,
                 model: model.into(),
+                resume: None,
             };
             let b = crate::run_cmd::BenchOpts {
                 provider: crate::bench::PROVIDER_VERCEL.into(),

@@ -43,6 +43,7 @@ pub const KNOWN_EVENTS: &[&str] = &[
     "secret.accessed",
     "session.booted",
     "skill.loaded",
+    "thread.context_unavailable",
     "tool.completed",
     "tool.failed",
     "tool.invoked",

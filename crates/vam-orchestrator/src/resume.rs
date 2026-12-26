@@ -74,6 +74,8 @@ pub enum InterruptEnd {
 /// The reasons a run ends instead of resuming.
 pub const REASON_NOT_RESUMABLE: &str = "not_resumable";
 pub const REASON_RESUME_UNAVAILABLE: &str = "resume_unavailable";
+/// A run's `reason` when its thread's past could not be loaded (RN-R52).
+pub const REASON_THREAD_CONTEXT_UNAVAILABLE: &str = "thread_context_unavailable";
 
 fn failed(error: &str, reason: &str) -> InterruptEnd {
     InterruptEnd::Failed(serde_json::json!({ "error": error, "reason": reason }).to_string())
@@ -251,9 +253,12 @@ pub fn log_facts(materialized: &Path, thread_ref: &str, run_id: &str) -> Result<
         if record.kind == kind::GAP {
             facts.gap = true;
         }
-        if record.message().is_some_and(|m| {
-            m.role == "assistant" && record.lane == vam_storage::thread_log::MAIN_LANE
-        }) {
+        // A copy is not a step (RN-R13).
+        let is_step = record.origin.is_none()
+            && record.message().is_some_and(|m| {
+                m.role == "assistant" && record.lane == vam_storage::thread_log::MAIN_LANE
+            });
+        if is_step {
             facts.model_requests += 1;
         }
     }

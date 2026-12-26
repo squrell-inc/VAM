@@ -11172,6 +11172,13 @@ export interface paths {
                                 id?: string;
                                 ts?: string;
                                 run?: string;
+                                /** @description Where a saved-again turn was first saved; `run` is the run that wrote this copy. `view=all` only, and absent on every other record. Not the `origin` of the thread detail, which tells who started the thread. */
+                                origin?: {
+                                    run: string;
+                                    /** Format: date-time */
+                                    ts: string;
+                                    seq: number;
+                                };
                                 lane?: string;
                                 agent?: string;
                                 parentLane?: string;

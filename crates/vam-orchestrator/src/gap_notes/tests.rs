@@ -222,6 +222,7 @@ fn log_record(
         src: "test".into(),
         kind: vam_storage::thread_log::kind::MESSAGE.into(),
         body_sha256: String::new(),
+        origin: None,
         body: Some(
             serde_json::json!({"msg": {"role": role, "parts": [{"type": "text", "text": text}]}}),
         ),
@@ -1049,4 +1050,18 @@ fn gap_notes_text_is_read_by_no_other_source() {
         .next()
         .unwrap()
         .contains("text"));
+}
+
+#[test]
+fn a_copied_loop_warning_counts_once() {
+    use vam_storage::thread_log::{Origin, MAIN_LANE};
+    let warn = format!("{LOOP_OBSERVATION_PREFIX} you repeated the same call");
+    let mut copy = log_record(2, RUN, MAIN_LANE, "user", &warn);
+    copy.origin = Some(Origin {
+        run: RUN.into(),
+        ts: "t".into(),
+        seq: 1,
+    });
+    let records = vec![log_record(1, RUN, MAIN_LANE, "user", &warn), copy];
+    assert_eq!(count_loop_warnings(&records, RUN), 1);
 }

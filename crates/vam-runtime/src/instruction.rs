@@ -951,7 +951,9 @@ Most calls need no question. Stop when a call is a clear step up from what the p
     fn the_rule_is_there_with_an_own_system_file() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join(".vam")).unwrap();
-        std::fs::write(dir.path().join(".vam/SYSTEM.md"), "My own prompt.").unwrap();
+        let own =
+            format!("---\ntemplate_version: {DEFAULT_TEMPLATE_VERSION}\n---\n\nMy own prompt.");
+        std::fs::write(dir.path().join(".vam/SYSTEM.md"), own).unwrap();
         let tools = risky_tools();
         let parts = build_system_parts_with(dir.path(), None, &tools, "", "", true);
         assert!(parts.fixed.starts_with("My own prompt."));

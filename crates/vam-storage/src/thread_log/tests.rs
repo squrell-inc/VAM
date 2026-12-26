@@ -344,18 +344,22 @@ fn segments_rotate_and_an_oversize_record_gets_its_own() {
 fn a_record_over_the_cap_becomes_a_gap() {
     let (_dir, store) = new_store();
     let enormous = "z".repeat(MAX_RECORD_BYTES + 10);
+    let mut too_large = msg_record(1, &wire("user", &enormous));
+    too_large.origin = Some(Origin {
+        run: "urn:vam:run:first".into(),
+        ts: "2023-11-14T22:13:20.123Z".into(),
+        seq: 4,
+    });
     store
         .append(
             "main",
-            vec![
-                msg_record(1, &wire("user", &enormous)),
-                msg_record(1, &wire("user", "next")),
-            ],
+            vec![too_large, msg_record(1, &wire("user", "next"))],
         )
         .unwrap();
     let page = store.read("main", 0, 10).unwrap();
     assert_eq!(page.integrity, Integrity::Ok);
     assert_eq!(page.records[0].kind, kind::GAP);
+    assert_eq!(page.records[0].origin, None, "a gap is not a copy");
     let body = page.records[0].body.as_ref().unwrap();
     assert_eq!(body["reason"], "record_too_large");
     assert_eq!(body["original_kind"], kind::MESSAGE);
@@ -1211,4 +1215,182 @@ fn task_start_with_and_without_source_reads_as_v1() {
         let v: Value = serde_json::from_str(line).unwrap();
         assert_eq!(v["v"], 1);
     }
+}
+
+// ---- the `origin` header field (run names, RN-R8) ----
+
+fn first_origin() -> Origin {
+    Origin {
+        run: "urn:vam:run:first".into(),
+        ts: "2023-11-14T22:13:20.123Z".into(),
+        seq: 4,
+    }
+}
+
+fn copy_record(content: &str) -> NewRecord {
+    let mut r = msg_record(2, &wire("assistant", content));
+    r.origin = Some(first_origin());
+    r
+}
+
+#[test]
+fn a_record_without_origin_is_written_as_before() {
+    let mut record = NewRecord::new(kind::MESSAGE, "broker", json!({"x": 1}));
+    record.run = "urn:vam:run:t".into();
+    record.agent = "urn:vam:agent:t".into();
+    record.round = 2;
+    let (line, digest, _) = build_line(&record, 1, &genesis_digest(), 1_700_000_000_123);
+    // Worked out from the version 1 format, not by `build_line`.
+    let before = concat!(
+        r#"{"agent":"urn:vam:agent:t","body":{"x":1},"#,
+        r#""body_sha256":"5041bf1f713df204784353e82f6a4a535931cb64f1f4b4a5aeaffcb720918b22","#,
+        r#""id":"01HF7YAT3VTE60XWYP5XQF6P3S","kind":"message","lane":"main","#,
+        r#""prev":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","#,
+        r#""round":2,"run":"urn:vam:run:t","seq":1,"src":"broker","#,
+        r#""ts":"2023-11-14T22:13:20.123Z","v":1}"#
+    );
+    assert_eq!(line, before);
+    assert_eq!(
+        digest,
+        "195f86ba710d4c34bd62a94254cc77f6117846e6f245fc6f144f58d645698d2b"
+    );
+    // With an origin, the only difference in the line is that one header field.
+    record.origin = Some(first_origin());
+    let (with, with_digest, _) = build_line(&record, 1, &genesis_digest(), 1_700_000_000_123);
+    let field = concat!(
+        r#""origin":{"run":"urn:vam:run:first","seq":4,"ts":"2023-11-14T22:13:20.123Z"},"#,
+        r#""prev""#
+    );
+    assert_eq!(with, before.replacen(r#""prev""#, field, 1));
+    assert_ne!(with_digest, digest);
+}
+
+#[test]
+fn changing_an_origin_breaks_the_chain() {
+    for what in ["run", "ts", "seq", "removed"] {
+        let (dir, store) = new_store();
+        let receipt = store
+            .append(
+                "main",
+                vec![copy_record("a"), msg_record(2, &wire("user", "b"))],
+            )
+            .unwrap();
+        let written = store.read("main", 0, 10).unwrap();
+        assert_eq!(written.integrity, Integrity::Ok);
+        assert_eq!(written.records[0].origin, Some(first_origin()));
+        assert_eq!(written.records[1].origin, None);
+        assert!(written.records.iter().all(|r| r.ts == receipt.ts));
+        edit_line(&log_path(dir.path(), "main", 1), 0, |m| match what {
+            "removed" => {
+                m.remove("origin");
+            }
+            field => {
+                m["origin"][field] = if field == "seq" {
+                    json!(9)
+                } else {
+                    json!("changed")
+                };
+            }
+        });
+        let page = TreeThreadStore::new(dir.path())
+            .read("main", 0, 10)
+            .unwrap();
+        assert_eq!(page.integrity.as_api_string(), "broken_at:2", "{what}");
+    }
+}
+
+#[test]
+fn a_record_with_an_unknown_header_field_still_verifies() {
+    // What a version that does not know `origin` does with it: the field is part of the
+    // header digest, whatever it is.
+    let (dir, store) = new_store();
+    store
+        .append(
+            "main",
+            vec![copy_record("a"), msg_record(2, &wire("user", "b"))],
+        )
+        .unwrap();
+    let path = log_path(dir.path(), "main", 1);
+    let lines: Vec<Map<String, Value>> = fs::read_to_string(&path)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    // Write the chain again as a later version would, with one more header field.
+    let mut first = lines[0].clone();
+    first.insert("later_field".into(), json!({"x": 1}));
+    let mut header = first.clone();
+    header.remove("body");
+    let mut second = lines[1].clone();
+    second.insert("prev".into(), json!(header_digest(&header)));
+    let text = format!(
+        "{}\n{}\n",
+        canonical_json(&Value::Object(first)),
+        canonical_json(&Value::Object(second))
+    );
+    fs::write(&path, text).unwrap();
+    let page = TreeThreadStore::new(dir.path())
+        .read("main", 0, 10)
+        .unwrap();
+    assert_eq!(page.integrity, Integrity::Ok);
+    assert_eq!(msgs(&page), ["a", "b"]);
+    assert_eq!(page.records[0].origin, Some(first_origin()));
+}
+
+#[test]
+fn an_origin_of_a_wrong_shape_reads_as_unreadable() {
+    let (dir, store) = new_store();
+    store
+        .append("main", vec![msg_record(1, &wire("user", "a"))])
+        .unwrap();
+    edit_line(&log_path(dir.path(), "main", 1), 0, |m| {
+        m.insert("origin".into(), json!("run 1"));
+    });
+    let page = TreeThreadStore::new(dir.path())
+        .read("main", 0, 10)
+        .unwrap();
+    let record = &page.records[0];
+    assert_eq!(record.origin, Some(Origin::default()));
+    assert_eq!(record.first_place(), None);
+}
+
+#[test]
+fn copies_name_their_first_runs_in_the_context() {
+    let (_dir, store) = new_store();
+    let by = |run: &str, content: &str, origin: Option<Origin>| {
+        let mut r = msg_record(0, &wire("user", content));
+        r.run = run.into();
+        r.origin = origin;
+        r
+    };
+    let first = |run: &str, seq: u64| {
+        Some(Origin {
+            run: run.into(),
+            ts: "t".into(),
+            seq,
+        })
+    };
+    store
+        .append(
+            "main",
+            vec![by("run-1", "one", None), by("run-2", "two", None)],
+        )
+        .unwrap();
+    store
+        .append(
+            "main",
+            vec![
+                rec(kind::ROLLBACK, json!({"to": 0})),
+                by("run-3", "one", first("run-1", 1)),
+                by("run-3", "two", first("run-2", 2)),
+                by("run-3", "three", None),
+                // One that cannot be read is the writer's.
+                by("run-4", "four", Some(Origin::default())),
+            ],
+        )
+        .unwrap();
+    let records = store.read("main", 0, usize::MAX).unwrap().records;
+    let ctx = assemble_context(&records, MAIN_LANE).unwrap();
+    assert_eq!(ctx.runs, ["run-1", "run-2", "run-3", "run-4"]);
+    assert_eq!(ctx.seqs, [4, 5, 6, 7]);
 }
