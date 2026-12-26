@@ -183,12 +183,17 @@ impl EgressBrokerClient {
 
 pub type EgressDecisionCallback = Arc<dyn Fn(&str, u32, &str, &str) + Send + Sync>;
 
+/// The network secrets of a session, read when a request needs them.
+pub type LiveBindings = Arc<dyn Fn() -> Vec<SecretBinding> + Send + Sync>;
+
 /// Session egress policy: DNS pinning, deny set, allowlist, quota, and secrets.
 pub struct BrokerGate {
     policy_container: Arc<ActivePolicyContainer>,
     secret_provider: Arc<dyn SecretProvider>,
     sent_tokens: SentTokens,
     bindings: Arc<Mutex<Vec<SecretBinding>>>,
+    /// Read for every request in place of `bindings`, so a secret saved during the session works.
+    live_bindings: Option<LiveBindings>,
     total_egress_bytes: Arc<AtomicU64>,
     max_egress_bytes: Arc<AtomicU64>,
     decision_callback: Option<EgressDecisionCallback>,
@@ -307,6 +312,7 @@ impl BrokerGate {
             secret_provider,
             sent_tokens: SentTokens::default(),
             bindings,
+            live_bindings: None,
             total_egress_bytes: Arc::new(AtomicU64::new(0)),
             max_egress_bytes: Arc::new(AtomicU64::new(0)),
             decision_callback: None,
@@ -433,10 +439,23 @@ impl BrokerGate {
         self
     }
 
-    fn bindings(&self) -> std::sync::MutexGuard<'_, Vec<SecretBinding>> {
-        self.bindings
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    /// Reads the session's secrets through `read`, once for each request.
+    pub fn with_live_bindings(mut self, read: LiveBindings) -> Self {
+        self.live_bindings = Some(read);
+        self
+    }
+
+    /// The secrets as they are now. A request takes one list and keeps it from start to end: the
+    /// injection plan points into it by position.
+    fn current_bindings(&self) -> Vec<SecretBinding> {
+        match &self.live_bindings {
+            Some(read) => read(),
+            None => self
+                .bindings
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone(),
+        }
     }
 
     fn enforce_quota(&self, req_len: u64) -> Result<(), VamNetworkError> {
@@ -460,11 +479,11 @@ impl BrokerGate {
         &self,
         req: &mut EgressRequest,
         repeated: &[(String, String)],
+        bindings: &[SecretBinding],
     ) -> Result<(SortedSecrets, SecretInjectionPlan), VamNetworkError> {
-        let bindings = self.bindings();
         // The URL as the guest sent it: after phase 1 it may hold a URL-site secret (ES-R4).
         let raw_url = req.url.clone();
-        let substituted = SortedSecrets::sort(req, repeated, &bindings, &*self.secret_provider)
+        let substituted = SortedSecrets::sort(req, repeated, bindings, &*self.secret_provider)
             .and_then(|secrets| {
                 let typed_headers = secrets.take_headers(req);
                 let plan =
@@ -528,7 +547,7 @@ impl BrokerGate {
 
     fn scrub(&self, resp: &mut EgressResponse) {
         {
-            let bindings = self.bindings();
+            let bindings = self.current_bindings();
             scrub_response(resp, &bindings, &*self.secret_provider);
             self.signatures.scrub(resp, &bindings);
             self.sent_tokens.scrub(resp, &bindings);
@@ -777,7 +796,8 @@ impl BrokerGate {
 
         egress_trace(format!("Incoming Guest Egress {} {}", req.method, req.url));
 
-        let (secrets, plan) = self.phase1(&mut req, repeated)?;
+        let bindings = self.current_bindings();
+        let (secrets, plan) = self.phase1(&mut req, repeated, &bindings)?;
         // Phase 1 already checked both URLs; these refusals stay fixed text, with no URL (ES-R2).
         let url = reqwest::Url::parse(&req.url).map_err(|_| {
             egress_trace("Effective URL Parse Error".to_string());
@@ -802,10 +822,7 @@ impl BrokerGate {
         };
         let port = url.port_or_known_default().unwrap_or(443);
         let scheme = url.scheme().to_string();
-        {
-            let bindings = self.bindings();
-            refuse_placeholders_over_plain_http(&req, &bindings, &plan, &scheme)?;
-        }
+        refuse_placeholders_over_plain_http(&req, &bindings, &plan, &scheme)?;
 
         // Connection placeholders: the envelope decides before DNS and before any token is
         // read. A request that carries one is either admitted for the active tool call or
@@ -855,7 +872,7 @@ impl BrokerGate {
                 .as_ref()
                 .is_some_and(|source| source.binds_host(&host));
         let secret_bound = !plan.url_substituted.is_empty()
-            || destination_holds_secret(&self.bindings(), &host)
+            || destination_holds_secret(&bindings, &host)
             || connection_bound;
         Ok(PreparedCall {
             req,

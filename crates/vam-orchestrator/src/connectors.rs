@@ -715,6 +715,85 @@ pub fn caller_state(
     connection.unwrap_or(CallerState::Connect)
 }
 
+/// The caller's own connection to a connector, as a state and the account to show: from their MCP
+/// row for an MCP connector, from their `connector_connections` row for a REST one (`None`: no
+/// connection yet). `node` and `client` are the pair the caller read in one snapshot: the state is
+/// judged against that client, never against one read again here.
+pub(crate) fn connection_state(
+    store: &SqliteWorkflowStore,
+    user: &str,
+    def: &Connector,
+    node: Option<&NodeConnector>,
+    client: Option<&crate::connector_client::NodeClient>,
+) -> (Option<CallerState>, Option<String>) {
+    let id = connector_id(def);
+    let id = id.as_str();
+    let scope = SecretScope::User;
+    let owner = crate::secrets::vault_owner_user_id(scope, user).to_string();
+    let Some(policy) = store.mcp_policy(id).ok().flatten() else {
+        let Ok(Some(conn)) = store.connector_connection(&owner, id) else {
+            return (None, None);
+        };
+        // An `oauth` connector's connection is judged against the token endpoint of the node's
+        // client as well (a connection made against another is not this company's). An `api_key`
+        // connection is judged by its key's pin against the filled hosts (`rest_state_for`).
+        let st = rest_state_for(
+            store,
+            def,
+            &owner,
+            &conn,
+            node,
+            || {
+                store
+                    .host_secret_exists(scope, &owner, &refresh_token_binding_id(id))
+                    .unwrap_or(false)
+            },
+            client.map(|c| c.token_endpoint.as_str()),
+        );
+        return (Some(st), conn.label);
+    };
+    let Ok(conn) = store.get_mcp_connection(scope, &owner, id) else {
+        return (None, None);
+    };
+    // An MCP connector with an API key has a static row and a header row, never a refresh token.
+    if is_api_key(def) {
+        let has_header = store
+            .host_secret_exists(
+                scope,
+                &conn.owner_user_id,
+                &crate::mcp_registry::mcp_auth_binding_id(&conn.connection_id),
+            )
+            .unwrap_or(false);
+        return (mcp_api_key_state(&policy, Some(&conn), has_header), None);
+    }
+    let has_tokens = store
+        .host_secret_exists(
+            scope,
+            &conn.owner_user_id,
+            &crate::mcp_registry::mcp_oauth_refresh_token_binding_id(&conn.connection_id),
+        )
+        .unwrap_or(false);
+    (mcp_connection_state(&policy, Some(&conn), has_tokens), None)
+}
+
+/// The state of one connector for `user`, as `GET /v1/connectors` lists it; `None` for an id that
+/// this node doesn't have.
+pub(crate) fn state_for(
+    store: &SqliteWorkflowStore,
+    user: &str,
+    id: &str,
+) -> Result<Option<CallerState>, OrchestratorError> {
+    let (entries, nodes, clients) = store.connector_listing()?;
+    let Some(entry) = entries.iter().find(|e| e.id() == id) else {
+        return Ok(None);
+    };
+    let node = nodes.iter().find(|n| n.connector_id == id);
+    let client = clients.iter().find(|c| c.connector_id == id);
+    let def = entry_for_node(entry, node).def;
+    let (connection, _) = connection_state(store, user, &def, node, client);
+    Ok(Some(caller_state(&def, node, connection)))
+}
+
 /// One entry of `GET /v1/connectors`.
 ///
 /// A connector the node has not enabled shows name, icon, description and publisher only (no
@@ -2782,7 +2861,7 @@ pub(crate) fn put_node_connector_in(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn mcp_policy(id: &str) -> Option<McpPolicy> {
@@ -3093,7 +3172,7 @@ mod tests {
         }
     }
 
-    fn set_enabled(store: &SqliteWorkflowStore, enabled: bool) {
+    pub(crate) fn set_enabled(store: &SqliteWorkflowStore, enabled: bool) {
         store
             .put_node_connector(&NodeConnector {
                 tenant_subdomain: None,
@@ -3108,7 +3187,7 @@ mod tests {
             .unwrap();
     }
 
-    fn connect_linear(store: &SqliteWorkflowStore, user: &str, url: &str) {
+    pub(crate) fn connect_linear(store: &SqliteWorkflowStore, user: &str, url: &str) {
         let policy = mcp_policy("linear").unwrap();
         let listed = [
             "list_issues",

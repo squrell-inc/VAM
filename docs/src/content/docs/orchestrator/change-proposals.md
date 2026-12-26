@@ -7,6 +7,12 @@ proves:
   - proposal-for-an-undeclared-connector-is-refused
   - proposal-cannot-be-approved-from-a-notification
   - proposal-the-member-cannot-apply-goes-to-the-admin
+  - only-the-chosen-assistant-with-the-rule-offers-chores
+  - a-chore-that-is-not-allowed-gets-its-reason
+  - a-secret-added-from-the-chat-works-in-that-chat
+  - a-secret-card-waits-for-the-right-secret
+  - a-company-secret-goes-to-an-admin-who-saves-it-first
+  - an-assistant-gets-any-account-connected-in-the-same-chat
 description: How an agent proposes one change from a closed list, what the host checks, who decides it, and how it is applied.
 ---
 
@@ -14,7 +20,9 @@ An agent that needs a host, a tool, a secret or a connector can only fail unless
 
 ## Turning it on
 
-The tool is off. An owner turns it on for a run with the harness switch `human.proposeChange` (`harness: { human: { proposeChange: true } }`). With the switch off the tool is not in the model's catalog, and a call is refused.
+The tool is off. An owner turns it on for a run with the harness switch `human.proposeChange` (`harness: { human: { proposeChange: true } }`). With the switch off, and without the rule for [chores](#chores-a-persons-own-assistant), the tool is not in the model's catalog, and a call is refused.
+
+This part of the page is about a run with the switch. A person's own assistant asks for secrets and accounts in another way, described under [Chores](#chores-a-persons-own-assistant).
 
 ## The call
 
@@ -60,18 +68,109 @@ The host applies the change with the approver's own rights and tells the agent w
 
 Cedar still gates the next call; a change that was applied is a normal write.
 
+## Chores: a person's own assistant
+
+You ask your assistant to add a secret or to connect an account. It fills in the form, VAM checks it and writes the card, and you type the value or sign in outside the agent. The same chat then goes on with it. The agent never sees the value.
+
+### Who may ask
+
+The tool opens for chores, also with the switch off, when all of these hold. VAM checks them when the run starts and again at each call.
+
+- The released version of the agent has an `allow` rule for exactly `builtin:propose_change`. A default, a pattern like `builtin:*`, an `ask` rule or a draft doesn't open it.
+- The person started the run themselves: not a schedule, a trigger, another agent, an App or an App's key.
+- The agent is the person's chosen assistant: their own pick, or else the company's default.
+
+The rule alone opens `SET_SECRET`, `CONNECT_CONNECTOR` and `ALLOW_HOST`. A website is then always for this task only, and an org admin decides. The other changes still need the switch.
+
+### Asking for a secret
+
+`SET_SECRET` takes three more inputs. No other change takes them, and neither does a run that may not do chores.
+
+```json
+{ "change": "SET_SECRET", "target": "bank/api", "reason": "To read your balance",
+  "website": "api.bank.com", "forWhom": "me", "auth": { "type": "header", "headerName": "X-Api-Token" } }
+```
+
+| Input | Rule |
+|---|---|
+| `target` | The name: 1 to 64 lower-case letters, digits, `-`, `_` and `/`. It starts with a letter and ends with a letter or digit. |
+| `website` | Exactly one public name, with no scheme, path, port, IP address or `*`. |
+| `forWhom` | `me` or `everyone`. Left out, it is `me`. |
+| `auth` | The key type `bearer`, `header` or `basic`, as in `PUT /v1/secrets`. It never has a value. Left out, the person chooses, also from the other types. |
+
+### Asking for an account
+
+`CONNECT_CONNECTOR` takes any connector that is switched on for the company and that the person isn't connected to, or must sign in to again. No skill needs to declare it.
+
+### What is refused
+
+Nothing is stored for a refused call, and no card is made. Each text begins with `propose_change:`.
+
+| Case | Text |
+|---|---|
+| No person started the run | "A person must be in the chat." |
+| A new input in a run that may not do chores, or an agent with the rule that isn't the person's assistant, with the switch off | "Only the person's own assistant can ask for this." |
+| A new input with another change than `SET_SECRET` | "website, forWhom, auth are only for SET_SECRET." |
+| `ALLOW_TOOL` or `ENABLE_CONNECTOR` with the switch off | "this run may ask only for SET_SECRET, CONNECT_CONNECTOR, ALLOW_HOST." |
+| No website, or not one exact public name | "Give one website, like api.bank.com." |
+| The person or the company has a secret with this name, or with its stand-in | "Choose another name. Changing a secret is done in Settings." |
+| The person has a card or a request open for the name | "This name is already waiting for a person." |
+| A name that VAM keeps for itself, such as a model's key | "This name is kept for VAM. Choose another name." |
+| A wrong name, `forWhom` or `auth` | The rule, after the name of the field |
+| Something that looks like a key | "Never put a key here. The person types it on the card." |
+| No connector has the id | "There is no connector with this id." |
+| The account is connected already | "Nothing to ask." |
+| The connector is off, or waits for an admin's consent | "An admin must switch it on first, on this page: #/org-settings/connectors" |
+
+The [limits](#limits) are the same.
+
+### The card's extra fields
+
+| Field | Value |
+|---|---|
+| `form` | `secret`, `connect`, or `none` when an admin must finish it |
+| `website`, `forWhom`, `auth` | For a secret, from the checked call |
+| `agentName` | The name of the agent that asks |
+| `wordsNote` | VAM's line when the words in the chat may not be the person's |
+
+A card made the older way has none of them.
+
+### Confirming
+
+First save the secret (`PUT /v1/secrets`) or connect the account, then approve the card. VAM looks whether it is really there. If it isn't, `POST /v1/approvals/{id}/decide` answers 409, nothing is recorded, and the card stays open:
+
+| What is wrong | Text of the 409 |
+|---|---|
+| No secret has this name where the card wants it: only for the person, or for everyone | "Save the value first, for you only." or "Save the value first, for everyone." |
+| It is saved for another website, or for more than one | "Save it again with only this website: api.bank.com" |
+| It is another kind of secret, or has no key type | "Save it again with a key type." |
+| The account isn't connected | "Connect the account first." |
+| The agent isn't the person's assistant any more | The reason. A saved secret stays. |
+
+The key type that was saved counts, also when it is another one than on the card. A chore can't be decided from a notification, nor with "Always allow" or "Allow for this run".
+
+The agent then gets `outcome`, `website`, `standIn` (`vamsec_bank_api`) and `header`, the line to write (`X-Api-Token: vamsec_bank_api`). It never gets the user name or the text before the key. The secret works from the next request, in every open chat it belongs to. It opens no website: `note` says when the agent can't reach this one yet, and how to ask for it. After an account with an MCP server, the run goes on in a fresh machine, because tools are listed only when a machine starts.
+
+### A secret for everyone
+
+An org admin saves it and finishes on their own card. When anyone else approves, the request goes to the admins, and the run goes on at once with `sent`. The admin saves the value for everyone, then approves the change request. Before that, `POST /v1/change-requests/{id}/decide` answers 409 with the same texts, and the request stays open.
+
+The run's [receipt](/security/run-receipt/) lists each chore that was answered, under `changes`.
+
 ## When the approver cannot apply it
 
 The host sends the proposal to the people who can (the agent's owner, or org admins), and the run resumes at once with the result `sent`: "Nothing has changed yet; carry on without it or tell the user." They see it in `GET /v1/change-requests` and get a `change.requested` notification. The requester gets `change.decided` when it is decided.
 
 ## Routes and commands
 
+Each row of a list has `website`, `forWhom` and `proposedBy` (the agent that asked). They are empty for a proposal that isn't a chore.
+
 | Route | Use |
 |---|---|
-| `GET /v1/change-requests?state=pending\|approved\|refused\|failed\|all` | Proposals waiting for the caller. An org admin sees the ones for org admins and every agent's; an agent owner or admin sees their agents'. |
-| `GET /v1/change-requests?scope=mine` | The caller's own proposals, every state. |
-| `POST /v1/change-requests/{id}/decide` `{ "decision": "approve" \| "refuse", "reason"?: "..." }` | Decide a queued proposal with the caller's rights. An unknown id or one the caller cannot see is 404; one already decided is 409; an approver who cannot write the draft gets 403 and the row stays open. |
+| `GET /v1/change-requests?state=pending\|approved\|refused\|failed\|all` | Proposals waiting for the caller. An org admin sees the ones for org admins; an agent's owner sees that agent's. |
+| `GET /v1/change-requests?scope=mine` | The caller's own proposals. `state` works here too. |
+| `POST /v1/change-requests/{id}/decide` `{ "decision": "approve" \| "refuse", "reason"?: "..." }` | Decide a queued proposal with the caller's rights. An unknown id or one the caller cannot see is 404; one already decided is 409; an approver who cannot write the draft gets 403 and the row stays open. A chore answers 409 until its secret is saved. |
 
-`vam change-requests ls [--mine] [--state S] [--all]`, `vam change-requests approve <id>` and `vam change-requests refuse <id>` call these. `vam approve ls` prints the decide command under a parked `propose_change`. The CLI cleans the agent's reason and prints it under "the agent says".
+`vam change-requests ls [--mine] [--state S] [--all]`, `vam change-requests approve <id>` and `vam change-requests refuse <id>` call these. `vam approve ls` prints the decide command under a parked `propose_change`. Both lists print the website of a chore's secret and who it is for. The CLI cleans the agent's reason and prints it under "the agent says".
 
 Squrell shows the card in the chat, and the Org Settings section "Change requests" lists the queue.

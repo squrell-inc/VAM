@@ -492,6 +492,129 @@ async fn a_key_type_of_a_newer_version_is_never_sent_and_blocks_no_other_secret(
     vault.delete_secret("bank/token").unwrap();
 }
 
+/// The gate of an open session of `caller`: its websites are those of `gate`, its secrets are live.
+fn open_session(vault: &Arc<SecretsVault>, caller: &str) -> BrokerGate {
+    let at_start = vault.session_egress_bindings_for_caller(caller).unwrap();
+    session(vault, caller).with_live_bindings(live_egress_bindings(
+        vault.clone(),
+        caller.into(),
+        at_start,
+    ))
+}
+
+fn save_own(vault: &SecretsVault, owner: &str, name: &str, site: &str, auth: &SecretAuth) {
+    vault
+        .put(NewSecret {
+            binding_id: name,
+            value: "own-value",
+            scope: SecretScope::User,
+            owner_user_id: owner,
+            ..bank("", Some(auth), &sites(&[site]))
+        })
+        .unwrap();
+}
+
+/// CH-R140: saved, changed and shared secrets work from the next request.
+#[tokio::test]
+async fn a_new_secret_reaches_an_open_session() {
+    let vault = vault();
+    let gate = open_session(&vault, "ada");
+    let other = open_session(&vault, "ben");
+    let bearer = ("Authorization", "Bearer vamsec_new_key");
+    let header = ("X-Token", "vamsec_new_key");
+
+    save_own(
+        &vault,
+        "ada",
+        "new/key",
+        BANK,
+        &key_type(json!({"type": "bearer"})),
+    );
+    let sent = send(&gate, BANK, bearer).await.unwrap();
+    assert_eq!(sent.request.headers["Authorization"], "Bearer own-value");
+    // Another person's chat doesn't get it.
+    let theirs = send(&other, BANK, bearer).await;
+    assert!(
+        !matches!(&theirs, Ok(p) if p.request.headers["Authorization"].contains("own-value")),
+        "{theirs:?}"
+    );
+    // Another type, and another website.
+    let by_header = key_type(json!({"type": "header", "headerName": "X-Token"}));
+    save_own(&vault, "ada", "new/key", BANK, &by_header);
+    let sent = send(&gate, BANK, header).await.unwrap();
+    assert_eq!(sent.request.headers["X-Token"], "own-value");
+    save_own(&vault, "ada", "new/key", EVIL, &by_header);
+    assert!(send(&gate, BANK, header).await.is_err());
+    // An admin saves one for everyone: both open chats have it.
+    let here = sites(&[BANK]);
+    let auth = key_type(json!({"type": "bearer"}));
+    vault.put(bank("company", Some(&auth), &here)).unwrap();
+    for gate in [&gate, &other] {
+        let sent = send(gate, BANK, ("Authorization", "Bearer vamsec_bank_token")).await;
+        assert_eq!(
+            sent.unwrap().request.headers["Authorization"],
+            "Bearer company"
+        );
+    }
+}
+
+/// CH-R141: the agent's own websites decide first, whatever a new secret names.
+#[tokio::test]
+async fn a_new_secret_opens_no_website() {
+    let vault = vault();
+    let snapshot = NetworkPolicySnapshot {
+        policy: Some(NetworkPolicy {
+            allowed_domains: vec![BANK.into()],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let gate = BrokerGate::new(
+        Arc::new(ActivePolicyContainer::new(snapshot)),
+        Arc::new(VaultSecretProvider::new(vault.clone()).with_caller("ada".into())),
+        Arc::new(Mutex::new(Vec::new())),
+    )
+    .with_resolver(Arc::new(Fixed))
+    .with_live_bindings(live_egress_bindings(
+        vault.clone(),
+        "ada".into(),
+        Vec::new(),
+    ));
+    let bearer = key_type(json!({"type": "bearer"}));
+    save_own(&vault, "ada", "new/key", EVIL, &bearer);
+    let refused = send(&gate, EVIL, ("Authorization", "Bearer vamsec_new_key")).await;
+    assert!(refused.is_err(), "{refused:?}");
+    assert!(send(&gate, BANK, ("X-Other", "1")).await.is_ok());
+}
+
+/// CH-R141: a stand-in never goes out as text, neither when its secret was there at the start nor
+/// when it came and went during the chat.
+#[tokio::test]
+async fn a_deleted_secrets_stand_in_is_refused() {
+    let vault = vault();
+    let bearer = key_type(json!({"type": "bearer"}));
+    save_own(&vault, "ada", "old/key", BANK, &bearer);
+    let gate = open_session(&vault, "ada");
+    save_own(&vault, "ada", "new/key", BANK, &bearer);
+    for (name, stand_in) in [
+        ("old/key", "Bearer vamsec_old_key"),
+        ("new/key", "Bearer vamsec_new_key"),
+    ] {
+        let header = ("Authorization", stand_in);
+        assert!(send(&gate, BANK, header).await.is_ok(), "{name}");
+        vault
+            .store
+            .delete_host_secret(SecretScope::User, "ada", name)
+            .unwrap();
+        for host in [BANK, EVIL] {
+            let refused = send(&gate, host, header).await;
+            assert!(refused.is_err(), "{name} {host}: {refused:?}");
+        }
+        // The rest of the session goes on.
+        assert!(send(&gate, BANK, ("X-Other", "1")).await.is_ok());
+    }
+}
+
 /// KT-R302.
 #[test]
 fn an_aws_key_is_never_given_out_as_a_plain_value() {

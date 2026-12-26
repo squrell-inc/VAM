@@ -39,7 +39,7 @@ As in the design and each spec.
 | Phase | What | Depends on | Status |
 |---|---|---|---|
 | KT1 | Bearer, Header, and User name and password | | verified 2026-12-26 |
-| CH1 | An assistant proposes a secret or an account | KT1 | spec approved |
+| CH1 | An assistant proposes a secret or an account | KT1 | verified 2026-12-26 |
 | KT2 | Short-lived tokens | KT1 | verified 2026-12-26 |
 | KT3 | AWS signing | KT1 | verified 2026-12-26 |
 | CH2 | The card in Squrell App | CH1 | spec approved |
@@ -167,6 +167,44 @@ Verified 2026-12-26: the unit tests of `vam-spec`, `vam-security`, `vam-network`
 and `e2e/secret-key-types.spec.ts` pass. The review marks every requirement met. Not run: a real AWS account, the
 microVM lane, a real node with the app, the desktop app, most integration tests of `vam-orchestrator`.
 
+### Phase CH1: Secrets and accounts in VAM
+
+**Plan:** inside the approved spec `2-secrets-and-accounts.md`; the coordinator approves wave plans under Roshan's
+instruction of 2026-12-26
+**Exit:** CH-R100 to CH-R151 `met`, the six scenarios active and green.
+
+**Scenario delta** (all new, process lane)
+
+| Scenario | Why |
+|---|---|
+| `a-secret-added-from-the-chat-works-in-that-chat` | CH-R110, R123, R140, R150 |
+| `a-secret-card-waits-for-the-right-secret` | CH-R120, R123 |
+| `only-the-chosen-assistant-with-the-rule-offers-chores` | CH-R100, R121 |
+| `a-chore-that-is-not-allowed-gets-its-reason` | CH-R103 to R106 |
+| `a-company-secret-goes-to-an-admin-who-saves-it-first` | CH-R122, R130 to R132 |
+| `an-assistant-gets-any-account-connected-in-the-same-chat` | CH-R107, R120, R142 |
+
+**Items**
+
+- [x] `CH-1.1` the network secrets of an open session are read live, one list for each request (CH-R140, R141)
+- [x] `CH-1.2` the card's optional fields, the tool's inputs, and who gets them (CH-R100, R112)
+- [x] `CH-1.3` `chores.rs`: who may ask, the checks and the card (CH-R101 to R111)
+- [x] `CH-1.4` confirming, the admin's request and a fresh machine (CH-R120 to R132, R142)
+- [x] `CH-1.5` the CLI, the receipt, `openapi.yaml` and the page on proposals (CH-R124, R150, R151)
+
+**Waves**
+
+| Wave | Items | Repo | Status | PR |
+|---|---|---|---|---|
+| 1 | CH-1.1 to CH-1.5 and the scenarios | VAM | [x] | #569 |
+
+CI: none on lanes; the thread runs the tests.
+
+Verified 2026-12-26: every unit test of the repository, five groups of integration tests of `vam-orchestrator`, the six
+new scenarios and about 270 older ones pass, and after KT3 came in the unit tests and scenarios around secrets again. The
+review found no unmet requirement after its fixes. Not run: the rest of the smoke set and of the integration tests, the
+microVM lane (so `CH-R142` with a saved snapshot too), a real node with a real service.
+
 ## Follow-ups
 
 - A key type in `vam secrets set`.
@@ -183,3 +221,14 @@ microVM lane, a real node with the app, the desktop app, most integration tests 
 - `audience` as a setting of "Client id and secret", which some services need.
 - A secret with a key type of a newer version, after going back to an older one: a broker still gets its plain value, as
   for every type.
+- From the review of CH1. (1) An agent without a `permissions` block may reach the website of every secret it can use, so
+  a secret from a card opens its website for such agents, as one saved in Settings does. (2) When a secret of the name
+  exists for another website by the time a request is answered (two members ask for one name, say), the 409 says to save
+  it again with the new website, and that would replace the first one. (3) The refusal of KT-R111 shows the text that a
+  person typed before the key of a `header` type; the answer of CH-R123 doesn't. (4) The stand-in of a secret that was
+  saved in Settings and deleted during a chat is forgotten when the chat goes on in a new machine, and then leaves as
+  plain text. The key never does. (5) If a run could wait on two cards, only the one answered last decides whether it
+  gets a fresh machine (CH-R142).
+- **The assistant may propose only bearer, header and basic keys (CH-R106).** Let it propose the
+  token types and AWS too once the card and the admin's row show the token address, because the
+  client secret is sent there. The person can save any type today.

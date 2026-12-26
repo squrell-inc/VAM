@@ -20,7 +20,7 @@ pub use adapter::{KernelNetAdapter, LinuxKernelNetAdapter, MockKernelAdapter};
 pub use aws_signing::{sign_aws, SignatureInUse, SignatureMemory};
 pub use broker::{
     make_envelope, make_error_envelope, BrokerGate, EgressBrokerClient, EgressBrokerServer,
-    EgressDecisionCallback,
+    EgressDecisionCallback, LiveBindings,
 };
 pub use capability::NetworkCapabilities;
 pub use config::{AllowedPortRange, NetworkConfig, NetworkMode, SessionNetworkSpec};

@@ -18,7 +18,6 @@ use crate::api::{ensure_ready, json_http_response, AppState};
 use crate::connectors::{self, PutNodeRequest};
 use crate::error::OrchestratorError;
 use crate::keys::USERS_ADMIN_SCOPE;
-use crate::mcp_registry::{mcp_auth_binding_id, mcp_oauth_refresh_token_binding_id};
 use crate::secrets::{vault_owner_user_id, SecretScope};
 use crate::{connector_client, connector_discovery, connector_exchange};
 use vam_spec::v1::VamErrorCode;
@@ -64,7 +63,8 @@ async fn list_connectors(
             let e = &connectors::entry_for_node(e, node);
             let def = &e.def;
             let client = clients.iter().find(|c| c.connector_id == id);
-            let (mine, account) = caller_connection_state(&state, &auth, def, node, client);
+            let (mine, account) =
+                connectors::connection_state(&state.store, auth.owner_user_id(), def, node, client);
             let mut entry = connectors::list_entry(def, &cfg, node, mine, admin);
             connectors::show_account(
                 &mut entry,
@@ -82,76 +82,6 @@ async fn list_connectors(
     ))
 }
 
-/// The caller's own connection to a connector, as a state and the account to show: from their MCP
-/// row for an MCP connector, from their `connector_connections` row for a REST one (`None`: no
-/// connection yet). `node` and `client` are the pair the caller read in one snapshot: the state is
-/// judged against that client, never against one read again here.
-fn caller_connection_state(
-    state: &AppState,
-    auth: &AuthContext,
-    def: &vam_spec::connector::Connector,
-    node: Option<&connectors::NodeConnector>,
-    client: Option<&connector_client::NodeClient>,
-) -> (Option<connectors::CallerState>, Option<String>) {
-    let id = connectors::connector_id(def);
-    let id = id.as_str();
-    let scope = SecretScope::User;
-    let owner = vault_owner_user_id(scope, auth.owner_user_id()).to_string();
-    let Some(policy) = state.store.mcp_policy(id).ok().flatten() else {
-        let Ok(Some(conn)) = state.store.connector_connection(&owner, id) else {
-            return (None, None);
-        };
-        // An `oauth` connector's connection is judged against the token endpoint of the node's
-        // client as well (a connection made against another is not this company's). An `api_key`
-        // connection is judged by its key's pin against the filled hosts (`rest_state_for`).
-        let st = connectors::rest_state_for(
-            &state.store,
-            def,
-            &owner,
-            &conn,
-            node,
-            || {
-                state
-                    .vault
-                    .has_binding_at(scope, &owner, &connectors::refresh_token_binding_id(id))
-                    .unwrap_or(false)
-            },
-            client.map(|c| c.token_endpoint.as_str()),
-        );
-        return (Some(st), conn.label);
-    };
-    let Ok(conn) = state.store.get_mcp_connection(scope, &owner, id) else {
-        return (None, None);
-    };
-    // An MCP connector with an API key has a static row and a header row, never a refresh token.
-    if connectors::is_api_key(def) {
-        let has_header = state
-            .vault
-            .has_binding_at(
-                scope,
-                &conn.owner_user_id,
-                &mcp_auth_binding_id(&conn.connection_id),
-            )
-            .unwrap_or(false);
-        return (
-            connectors::mcp_api_key_state(&policy, Some(&conn), has_header),
-            None,
-        );
-    }
-    let has_tokens = state
-        .vault
-        .has_binding_at(
-            scope,
-            &conn.owner_user_id,
-            &mcp_oauth_refresh_token_binding_id(&conn.connection_id),
-        )
-        .unwrap_or(false);
-    (
-        connectors::mcp_connection_state(&policy, Some(&conn), has_tokens),
-        None,
-    )
-}
-
 /// The caller's list entry for one connector, after a write.
 fn entry_for(
     state: &AppState,
@@ -164,7 +94,13 @@ fn entry_for(
     // caller resolved before it (an admin's save or an update may have landed between).
     let e = &connectors::entry_for_node(e, node.as_ref());
     let def = &e.def;
-    let (mine, account) = caller_connection_state(state, auth, def, node.as_ref(), client.as_ref());
+    let (mine, account) = connectors::connection_state(
+        &state.store,
+        auth.owner_user_id(),
+        def,
+        node.as_ref(),
+        client.as_ref(),
+    );
     let mut entry = connectors::list_entry(
         def,
         &connectors::config(),
@@ -290,9 +226,9 @@ async fn put_node(
     }
     // The node row and the client are the ones this save committed, read in its transaction: a
     // concurrent save cannot pair this node row with another save's client (or with none).
-    let (mine, account) = caller_connection_state(
-        &state,
-        &auth,
+    let (mine, account) = connectors::connection_state(
+        &state.store,
+        auth.owner_user_id(),
         &def,
         Some(&saved.node),
         saved.client.as_ref(),

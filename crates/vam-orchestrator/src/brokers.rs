@@ -1316,6 +1316,14 @@ pub async fn spawn_session_brokers(
                     Vec::new()
                 })
         };
+        let live_bindings = (!app_session).then(|| {
+            crate::secrets::live_egress_bindings(
+                vault_clone_54.clone(),
+                session_owner_54.clone(),
+                egress_bindings.clone(),
+            )
+        });
+        // The sites a session may reach are fixed here. A secret saved later opens none (CH-R141).
         let allowed_domains = crate::secrets::broker_allowed_domains(&egress_bindings);
         let authorizer = if app_session {
             SessionEgressAuthorizer::deny_all()
@@ -1432,6 +1440,9 @@ pub async fn spawn_session_brokers(
             .with_max_egress_bytes(installed_egress_max_bytes())
             .with_signatures(signatures)
             .with_sent_tokens(sent_tokens);
+        if let Some(read) = live_bindings {
+            gate = gate.with_live_bindings(read);
+        }
         // TEST ONLY (process-guest builds): `graph.microsoft.com` is answered by the runner's
         // loopback Graph mock. The code does not exist in any other build.
         #[cfg(feature = "process-guest")]

@@ -7030,8 +7030,8 @@ paths:
                 $ref: "#/components/schemas/DecideApprovalResponse"
         "400":
           description: |
-            Invalid request: a `decision` that disagrees with `remember`, or `amendedArgs` sent with
-            `remember` on a released run.
+            Invalid request: a `decision` that disagrees with `remember`, `amendedArgs` sent with
+            `remember` on a released run, or `remember` on a change that an agent proposed.
         "403":
           description: The key lacks `approvals:write`, or the caller is not the selected approver.
         "404":
@@ -7039,7 +7039,9 @@ paths:
         "409":
           description: |
             Already decided, a finished run, or `remember` on a card that does not offer it or is past
-            its deadline.
+            its deadline. Also for a secret or an account that a person's own assistant asked for, while it
+            isn't there yet, and when that agent isn't the person's assistant any more: the message says
+            what to do, nothing is recorded, and the card stays open.
         "412":
           description: A stale `expectedDecisionRevision`.
 
@@ -7144,6 +7146,49 @@ paths:
               schema:
                 $ref: "#/components/schemas/DeleteHostSecretResponse"
 
+  /v1/change-requests:
+    get:
+      summary: List change requests
+      description: |
+        The changes that agents proposed and that fix cards asked for, newest first. By default the ones
+        that the caller may decide: an org admin sees those for the admins, and an agent's owner sees that
+        agent's. `scope=mine` lists the caller's own.
+      parameters:
+        - name: state
+          in: query
+          schema:
+            type: string
+            enum: [pending, approved, refused, failed, all]
+            default: pending
+        - name: scope
+          in: query
+          schema:
+            type: string
+            enum: [administered, mine]
+            default: administered
+        - { name: pageSize, in: query, required: false, schema: { type: integer } }
+        - { name: pageToken, in: query, required: false, schema: { type: string } }
+      responses:
+        "200":
+          description: One page of rows.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  requests:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/ChangeRequest"
+                  pagination:
+                    type: object
+                    properties:
+                      nextPageToken: { type: string }
+        "400":
+          description: An unknown `state` or `scope`, or a bad `pageSize` or `pageToken`.
+        "403":
+          description: The key lacks `catalog:read`.
+
   /v1/change-requests/{id}/decide:
     post:
       summary: Decide a change request, or answer a refusal's fix card
@@ -7199,7 +7244,11 @@ paths:
                 $ref: "#/components/schemas/ApiError"
               example: { code: NotFound, message: denial not found, retryable: false }
         "409":
-          description: Already answered, or nobody can be asked right now (an installed agent, a deleted agent, an owner who is the requester or deactivated).
+          description: |
+            Already answered, or nobody can be asked right now (an installed agent, a deleted agent, an
+            owner who is the requester or deactivated). Also for a company secret that a person's own
+            assistant asked for, while it isn't saved for everyone, with a key type and with exactly the
+            row's website: the message says what to save, and the row stays open.
         "429":
           description: Too many new host asks for this agent in 24 hours.
 
@@ -12267,6 +12316,65 @@ components:
             Present with `denial`.
           items:
             $ref: "#/components/schemas/Denial"
+    ChangeRequest:
+      type: object
+      description: One change that waits for a person or was decided.
+      properties:
+        id:
+          type: string
+          description: The row id; for a denial answer this is the `decisionRef`.
+        source:
+          type: string
+          enum: [proposal, denial]
+        state:
+          type: string
+          enum: [pending, approved, refused, failed]
+        agentUrn:
+          type: string
+        change:
+          type: string
+          description: Such as `SET_SECRET` or `CONNECT_CONNECTOR`.
+        target:
+          type: string
+        website:
+          type: string
+          description: The one website of a secret that a person's own assistant asked for. Empty in every other row.
+        forWhom:
+          type: string
+          enum: ["", me, everyone]
+          description: Who can use that secret. Empty in every other row.
+        proposedBy:
+          type: string
+          description: The URN of the person's own assistant that asked for a secret or an account. Empty in every other row.
+        agentReason:
+          type: string
+          description: The agent's own words.
+        requester:
+          type: string
+        routedTo:
+          type: string
+        decidedBy:
+          type: string
+        decisionReason:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        decidedAt:
+          type: [string, "null"]
+          format: date-time
+        card:
+          type: object
+          description: >
+            The host's words on the change. For a secret that an assistant asked for, `effect` also names the
+            proposed key type and its header, never the user name.
+          properties:
+            title:
+              type: string
+            effect:
+              type: string
+            risk:
+              type: string
     DenialFixAnswer:
       type: object
       description: >
@@ -12274,24 +12382,7 @@ components:
         next. Only host text: nothing the agent wrote.
       properties:
         request:
-          type: object
-          description: The row, as `GET /v1/change-requests` lists it.
-          properties:
-            id:
-              type: string
-              description: The row id; for a denial answer this is the `decisionRef`.
-            source:
-              type: string
-              enum: [proposal, denial]
-            state:
-              type: string
-              enum: [pending, approved, refused, failed]
-            change:
-              type: string
-            target:
-              type: string
-            routedTo:
-              type: string
+          $ref: "#/components/schemas/ChangeRequest"
         note:
           type: string
           description: A host sentence for the card, such as `Sent to an org admin. Nothing has changed yet.`

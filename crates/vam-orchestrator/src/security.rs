@@ -3421,6 +3421,7 @@ impl SessionSecurityContext {
             .unwrap_or("");
         let args = request.arguments.clone().unwrap_or_default();
         let now = unix_timestamp();
+        let _one_at_a_time = crate::chores::one_at_a_time();
         let checked = crate::change_proposal::plan(
             store,
             &self.session_id,

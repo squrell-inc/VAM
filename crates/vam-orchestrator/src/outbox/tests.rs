@@ -13,8 +13,8 @@ use vam_spec::v1::{
     ToolIntentResponse, ToolPermissions, Version,
 };
 
-const AGENT: &str = "urn:vam:agent:local.vam.dev/acme/outbox-agent";
-const SESSION: &str = "sess-outbox";
+pub(crate) const AGENT: &str = "urn:vam:agent:local.vam.dev/acme/outbox-agent";
+pub(crate) const SESSION: &str = "sess-outbox";
 
 /// Each fixture has its own run: the rate window is keyed by run id and the tests
 /// run in one process.
@@ -54,18 +54,19 @@ fn lease(run: &str) -> ExecutionLease {
 }
 
 /// How the agent's permissions are written.
-enum Perms {
+pub(crate) enum Perms {
     /// No `permissions`: the legacy policy path.
     Legacy,
     Rules(ToolDefault, Vec<(&'static str, PermissionDecision)>),
-    /// Tools denied by default, and the internet denied by default (an agent with no site).
-    NoInternet,
+    /// Tools denied by default but for these, and the internet denied by default (an agent with
+    /// no site).
+    NoInternet(Vec<(&'static str, PermissionDecision)>),
 }
 
-struct Fx {
-    store: Arc<SqliteWorkflowStore>,
+pub(crate) struct Fx {
+    pub(crate) store: Arc<SqliteWorkflowStore>,
     ctx: SessionSecurityContext,
-    run: String,
+    pub(crate) run: String,
 }
 
 impl Fx {
@@ -84,6 +85,21 @@ fn fixture(perms: Perms, jig: bool) -> Fx {
 }
 
 fn fixture_with(perms: Perms, overrides: serde_json::Value) -> Fx {
+    fixture_for(LOCAL_USER_ID, perms, overrides)
+}
+
+fn rules_of(rules: Vec<(&'static str, PermissionDecision)>) -> Vec<PermissionRule> {
+    rules
+        .into_iter()
+        .map(|(target, decision)| PermissionRule {
+            target: target.to_string(),
+            decision: decision as i32,
+        })
+        .collect()
+}
+
+/// The same for a run of `owner`.
+pub(crate) fn fixture_for(owner: &str, perms: Perms, overrides: serde_json::Value) -> Fx {
     let run = fresh_run();
     #[allow(non_snake_case)]
     let RUN = run.as_str();
@@ -91,6 +107,9 @@ fn fixture_with(perms: Perms, overrides: serde_json::Value) -> Fx {
     store
         .create_session(SESSION, None, "vm", "ws", "storage-default")
         .expect("session");
+    if owner != LOCAL_USER_ID {
+        store.create_user(owner, owner).expect("owner");
+    }
     let (permissions, capability_policy) = match perms {
         Perms::Legacy => (
             None,
@@ -99,11 +118,11 @@ fn fixture_with(perms: Perms, overrides: serde_json::Value) -> Fx {
                 ..Default::default()
             }),
         ),
-        Perms::NoInternet => (
+        Perms::NoInternet(rules) => (
             Some(AgentPermissions {
                 tools: Some(ToolPermissions {
                     default: ToolDefault::Deny as i32,
-                    rules: vec![],
+                    rules: rules_of(rules),
                 }),
                 internet: Some(vam_spec::v1::InternetPermissions {
                     default: vam_spec::v1::HostDefault::Deny as i32,
@@ -117,13 +136,7 @@ fn fixture_with(perms: Perms, overrides: serde_json::Value) -> Fx {
             Some(AgentPermissions {
                 tools: Some(ToolPermissions {
                     default: default as i32,
-                    rules: rules
-                        .into_iter()
-                        .map(|(target, decision)| PermissionRule {
-                            target: target.to_string(),
-                            decision: decision as i32,
-                        })
-                        .collect(),
+                    rules: rules_of(rules),
                 }),
                 ..Default::default()
             }),
@@ -179,7 +192,7 @@ fn fixture_with(perms: Perms, overrides: serde_json::Value) -> Fx {
             AGENT,
             None,
             "User::\"local\"",
-            LOCAL_USER_ID,
+            owner,
         )
         .expect("run");
     store.issue_lease(&lease(RUN)).expect("lease");
@@ -217,7 +230,7 @@ fn default_deny() -> Fx {
     )
 }
 
-fn intent(fx: &Fx, tool: &str, args: &prost_types::Struct) -> ToolIntentResponse {
+pub(crate) fn intent(fx: &Fx, tool: &str, args: &prost_types::Struct) -> ToolIntentResponse {
     fx.ctx.handle_tool_intent_request(
         &fx.store,
         ToolIntentRequest {
@@ -771,13 +784,13 @@ fn ask_args(jig: &str, data: serde_json::Value) -> prost_types::Struct {
     vam_spec::outbox::card_args(jig, &data).expect("object data")
 }
 
-fn rid_of(resp: &ToolIntentResponse) -> String {
+pub(crate) fn rid_of(resp: &ToolIntentResponse) -> String {
     resp.approval_request_id.clone().expect("approval id").urn
 }
 
 /// What the guest's suspend does after the intent: record the outcome and
 /// publish the approval.
-fn publish_question(fx: &Fx, request_id: &str) {
+pub(crate) fn publish_question(fx: &Fx, request_id: &str) {
     use vam_spec::v1::{ArtifactRef, Digest, TaskOutcome, TaskOutcomeState};
     let key = AttemptKey {
         run_id: fx.run.clone(),
@@ -1813,7 +1826,7 @@ fn a_connector_park_keeps_its_text_and_carries_a_connect_denial_with_a_row() {
     assert!(policy_decided(&fx, "run").is_empty());
 }
 
-fn propose_args(change: &str, target: &str, reason: &str) -> prost_types::Struct {
+pub(crate) fn propose_args(change: &str, target: &str, reason: &str) -> prost_types::Struct {
     vam_spec::harness::json_to_struct(
         &json!({"change": change, "target": target, "reason": reason}),
     )
@@ -1972,6 +1985,7 @@ fn the_run_cap_and_the_refusal_cooldown_are_enforced_from_stored_rows() {
         reason: String::new(),
         scope: "lasting".into(),
         card: json!({}),
+        chore: None,
     };
     let now = 1_000_000;
     for (i, host) in ["a.example", "b.example", "c.example"].iter().enumerate() {
@@ -2155,6 +2169,7 @@ fn guided_changes_are_approved_without_a_write_and_enabling_needs_an_admin() {
             reason: String::new(),
             scope: "lasting".into(),
             card: json!({}),
+            chore: None,
         };
         fx.store
             .insert_change_proposal(id, "run-g", &facts, AGENT, &planned, 1)
@@ -2497,12 +2512,12 @@ fn a_task_only_ask_is_refused_for_app_legacy_and_permissionless_sessions() {
     const TEXT: &str =
         "propose_change: a site for this task can only be asked in an agent's own chat.";
     // The ask is fine in an agent's own permissions-mode chat (the control).
-    let own = task_fx(Perms::NoInternet);
+    let own = task_fx(Perms::NoInternet(vec![]));
     let checked = plan_task_host(&own, true).expect("own chat is asked");
     assert_eq!(checked.planned.scope, crate::change_proposal::SCOPE_TASK);
 
     // An App session (`origin = 'app'`), even under permissions.
-    let app = task_fx(Perms::NoInternet);
+    let app = task_fx(Perms::NoInternet(vec![]));
     app.store
         .proposals_conn()
         .unwrap()
@@ -2523,7 +2538,7 @@ fn a_task_only_ask_is_refused_for_app_legacy_and_permissionless_sessions() {
     assert_eq!(proposal_rows(&legacy), 0);
 
     // A session that does not run under permissions, whatever its agent says.
-    let none = task_fx(Perms::NoInternet);
+    let none = task_fx(Perms::NoInternet(vec![]));
     assert_eq!(plan_task_host(&none, false).unwrap_err().to_string(), TEXT);
     assert_eq!(proposal_rows(&none), 0);
 
@@ -2540,7 +2555,7 @@ fn a_task_only_ask_is_refused_for_app_legacy_and_permissionless_sessions() {
 #[test]
 fn a_task_only_ask_for_a_host_an_app_limit_forbids_says_a_rule_refuses() {
     const APP_ID_NOTE: &str = "alice";
-    let fx = task_fx(Perms::NoInternet);
+    let fx = task_fx(Perms::NoInternet(vec![]));
     let app = fx
         .store
         .create_shared_app_once(APP_ID_NOTE, "k", "n", AGENT, "1.0.0")

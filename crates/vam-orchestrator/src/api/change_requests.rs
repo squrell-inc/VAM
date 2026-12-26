@@ -38,7 +38,7 @@ fn rfc3339(secs: i64) -> String {
 }
 
 /// The row as the API shows it. `reason` is the agent's own text and is labelled as such.
-fn row_json(row: &ChangeRow) -> Value {
+pub(crate) fn row_json(row: &ChangeRow) -> Value {
     json!({
         "id": row.proposal_id,
         "agentUrn": row.agent_urn,
@@ -53,7 +53,10 @@ fn row_json(row: &ChangeRow) -> Value {
         "createdAt": rfc3339(row.created_at),
         "decidedAt": row.decided_at.map(rfc3339),
         "source": row.source,
-        "card": crate::change_proposal::card_for_scope(&row.change, &row.target, &row.scope),
+        "website": row.website,
+        "forWhom": row.for_whom,
+        "proposedBy": row.proposed_by,
+        "card": row.card(),
     })
 }
 
@@ -208,8 +211,9 @@ pub(crate) async fn post_decide(
         .as_ref()
         .is_some_and(|r| r.scope == crate::change_proposal::SCOPE_TASK);
     // Approving writes the owner's draft permissions: it needs the draft-write gate. A task-only
-    // row writes no draft, so only `may_decide` (org admin) gates it.
-    if !is_task {
+    // row and a chore write no draft, so only `may_decide` (org admin) gates them.
+    let is_chore = existing.as_ref().is_some_and(ChangeRow::is_chore);
+    if !is_task && !is_chore {
         require_agent_draft_write(&auth)?;
     }
     let _key = require_replay_key(&headers)?;
@@ -217,7 +221,7 @@ pub(crate) async fn post_decide(
     let approver = Approver {
         user_id: auth.owner_user_id(),
         users_admin: auth.has_users_admin(),
-        can_write_drafts: true, // `require_agent_draft_write` above; a task row never reads it
+        can_write_drafts: true, // `require_agent_draft_write` above; the other rows never read it
     };
     if let Some(row) = existing.filter(|_| is_task) {
         return decide_task(&state, &auth, &row, approve, &reason).await;
@@ -232,6 +236,7 @@ pub(crate) async fn post_decide(
             "change request '{id}' is already decided"
         ))
         .into()),
+        Err(QueueError::NotReady(why)) => Err(OrchestratorError::Conflict(why).into()),
         Err(QueueError::CannotApply(why)) => {
             Err(OrchestratorError::PermissionDenied(why.to_string()).into())
         }
@@ -313,7 +318,8 @@ fn not_found(id: &str) -> OrchestratorError {
 /// sentence on what happened, and `existing` when an earlier row already covers it.
 fn answer(row: &ChangeRow, note: Option<&str>, existing: bool) -> Response {
     let mut body = json!({ "request": row_json(row) });
-    if let Some(next) = denial_fix::next_for_row(row) {
+    // A chore is approved after its value is saved, so no form is left to open.
+    if let Some(next) = denial_fix::next_for_row(row).filter(|_| !row.is_chore()) {
         body["next"] = next;
     }
     if let Some(note) = note {
