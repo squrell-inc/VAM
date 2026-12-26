@@ -1,0 +1,25 @@
+# Proves: VI-R9, VI-R10
+id: a-bad-recording-is-refused
+title: A bad recording is refused
+description: >
+  A file that is not a WAV, one with two channels and one without sound are 400. Sound of 301 seconds and a body over 10 MB are 413. A recording whose header was written before its length was known is heard.
+tags: [permissions]
+needs: process
+given:
+  - { piece: org-admin, as: operator }
+  - { piece: org-administrator, as: admin }
+  - { piece: org-member, as: member }
+when:
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/models/mock-voice, status: 200, body: { provider: mock, modelName: mock-voice, inputModalities: [audio], outputModalities: [text], unitPrices: [{ unit: audio_minute, micro: 6402 }], enabled: true } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/voice, status: 200, body: { enabled: true, hearModel: mock-voice, hearAs: recording } }
+then:
+  - identity-request: { as: member, credential: key, method: post, path: /v1/voice/transcribe, status: 400, bodyFile: fonts/not-a-font.txt, contentType: audio/wav, fields: { code: InvalidArgument, errorCode: bad_recording, retryable: false } }
+  - identity-request: { as: member, credential: key, method: post, path: /v1/voice/transcribe, status: 400, bodyFile: voice/two-channels.wav, contentType: audio/wav, fields: { code: InvalidArgument, errorCode: bad_recording, retryable: false } }
+  - identity-request: { as: member, credential: key, method: post, path: /v1/voice/transcribe, status: 400, bodyFile: voice/no-sound.wav, contentType: audio/wav, fields: { code: InvalidArgument, errorCode: empty_recording, retryable: false } }
+  - identity-request: { as: member, credential: key, method: post, path: /v1/voice/transcribe, status: 413, bodyFile: voice/one-second-streaming.wav, contentType: audio/wav, padTo: 9632044, fields: { code: ResourceExhausted, errorCode: recording_too_long, retryable: false } }
+  - identity-request: { as: member, credential: key, method: post, path: /v1/voice/transcribe, status: 413, bodyFile: voice/one-second-streaming.wav, contentType: audio/wav, padTo: 10000001, fields: { code: ResourceExhausted, errorCode: recording_too_long, retryable: false } }
+  - identity-request: { as: member, credential: key, method: post, path: /v1/voice/transcribe, status: 200, bodyFile: voice/one-second-streaming.wav, contentType: audio/wav, fields: { seconds: 1 } }
+guards:
+  - vam:crates/vam-orchestrator/src/api/voice.rs
+  - vam:crates/vam-inference/src/voice/wav.rs
+status: active

@@ -254,6 +254,8 @@ struct Ctx {
     mkt: marketplace::MktState,
     /// Open `stream-open` connections by name (`stream.rs`); dropped with the scenario.
     streams: HashMap<String, stream::Handle>,
+    /// Held `voice-live` connections by name (`voice_live.rs`); dropped with the scenario.
+    voice_lives: HashMap<String, voice_live::Live>,
 }
 
 type Check = Box<dyn Fn(&mut Engine) -> Result<Probe, Fail>>;
@@ -308,6 +310,8 @@ pub mod steer;
 pub mod stream;
 #[path = "triggers.rs"]
 pub mod triggers;
+#[path = "voice_live.rs"]
+pub mod voice_live;
 
 pub struct Engine {
     key_seq: u32,
@@ -351,6 +355,8 @@ pub struct Engine {
     pages_published: bool,
     /// A step wrote `/v1/node/sharing`; the teardown puts org sharing back on.
     node_sharing_touched: bool,
+    /// A step wrote `/v1/node/voice`; the teardown turns voice off and clears its models.
+    node_voice_touched: bool,
     /// A scenario named a default gateway; the next scenario puts `vercel` back.
     node_gateway_touched: bool,
     /// The node's document reader was set; the reset clears it with the models.
@@ -404,6 +410,7 @@ impl Engine {
             node_theme_touched: false,
             pages_published: false,
             node_sharing_touched: false,
+            node_voice_touched: false,
             node_gateway_touched: false,
             node_reader_touched: false,
             node_env_applied: std::collections::BTreeMap::new(),
@@ -1150,6 +1157,15 @@ impl Engine {
         }
     }
 
+    /// Puts the voice setting back to never set. Best effort, like the default assistant.
+    fn cleanup_node_voice(&mut self) {
+        if std::mem::take(&mut self.node_voice_touched) {
+            let off =
+                json!({ "enabled": false, "hearModel": "", "hearAs": "recording", "fixModel": "" });
+            let _ = self.api.put("/v1/node/voice", &off);
+        }
+    }
+
     /// Cancels the scenario's runs and ends their sessions. Catalog entries stay: their names are
     /// run-unique and the vamd is throwaway.
     fn cleanup_inner(&mut self) {
@@ -1161,6 +1177,7 @@ impl Engine {
         // be cleared while the connector is installed, and removing its marketplace uninstalls it.
         self.cleanup_connectors();
         self.cleanup_node_primary();
+        self.cleanup_node_voice();
         self.cleanup_node_records();
         self.cleanup_node_theme();
         self.cleanup_pages();
@@ -3320,6 +3337,8 @@ impl Engine {
             Step::StreamOpen(x) => self.stream_open(x),
             Step::StreamExpect(x) => self.stream_expect(x),
             Step::StreamClose(x) => self.stream_close(x),
+            Step::VoiceLive(x) => self.voice_live(x),
+            Step::VoiceLiveEnd(x) => self.voice_live_end(x),
             Step::StopBroker(x) => self.stop_broker(x),
             Step::StartBroker(x) => self.start_broker(x),
             Step::NotificationMark(m) => self.notification_mark(m),

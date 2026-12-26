@@ -85,7 +85,7 @@ An organization admin or the operator can set a list of allowed models with `GET
 400 that names the allowed models. Proved by `allowed_models_tests.rs`.
 
 The same `PUT`, from the operator only, can name a document reader with `documentReaderModel`: a vision model whose record
-is enabled, reads images and makes text, and that is on a non-empty list. A run whose model reads
+is enabled, reads images and text and makes text, and that is on a non-empty list. A run whose model reads
 text only is then offered `view_page`, and vamd turns each page image into text with the reader
 before the run's model sees it, marked `[page text read by the document reader, may contain
 errors]`. A transcript is reused for the same image in the session. A failed reader call sends

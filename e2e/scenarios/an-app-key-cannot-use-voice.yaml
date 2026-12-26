@@ -1,0 +1,28 @@
+# Proves: VI-R8, VI-R212, VI-R405
+id: an-app-key-cannot-use-voice
+title: An App key cannot use voice
+description: >
+  The voice routes refuse an App key with 403, with voice on.
+tags: [apps, permissions]
+needs: process
+given:
+  - { piece: org-admin, as: operator }
+  - { piece: org-administrator, as: admin }
+  - { piece: org-member, as: member }
+  - org-publisher
+  - agent-plain
+  - shared-app
+when:
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/models/mock-voice, status: 200, body: { provider: mock, modelName: mock-voice, inputModalities: [audio], outputModalities: [text], unitPrices: [{ unit: audio_minute, micro: 6402 }], enabled: true } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/voice, status: 200, body: { enabled: true, hearModel: mock-voice, hearAs: recording } }
+then:
+  - identity-request: { as: shared-app, credential: app-key, method: get, path: /v1/node/voice, status: 403, contains: App key }
+  - identity-request: { as: shared-app, credential: app-key, method: put, path: /v1/node/voice, status: 403, body: { enabled: false, hearAs: recording }, contains: App key }
+  - identity-request: { as: shared-app, credential: app-key, method: post, path: /v1/voice/transcribe, status: 403, bodyFile: voice/one-second.wav, contentType: audio/wav, contains: App key }
+  - identity-request: { as: shared-app, credential: app-key, method: post, path: /v1/voice/fix, status: 403, body: { text: Hello Seraphs }, contains: App key }
+  - voice-live: { as: shared-app, credential: app-key, status: 403 }
+  - identity-request: { as: member, credential: key, method: get, path: /v1/node/voice, status: 200, fields: { enabled: true } }
+guards:
+  - vam:crates/vam-orchestrator/src/api/voice.rs
+  - vam:crates/vam-orchestrator/src/api/auth.rs
+status: active

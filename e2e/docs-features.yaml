@@ -298,6 +298,40 @@ features:
     proves:
       - crates/vam-orchestrator/tests/allowed_models_tests.rs
     pending_page: true
+  - id: a-recording-becomes-text
+    area: "Agents and specs"
+    surface: "API /v1/node/voice, /v1/voice/transcribe; unitPrices on model records; vam node models --price-audio-minute"
+    dev: []
+    arch: [runtime/inference, orchestrator/api]
+    proves:
+      - an-admin-turns-voice-on-and-a-member-is-heard
+      - an-eleventh-recording-in-a-minute-is-told-to-wait
+      - a-recording-is-taken-while-live
+      - crates/vam-orchestrator/tests/voice_tests.rs
+  - id: heard-words-are-corrected
+    area: "Agents and specs"
+    surface: "API /v1/voice/fix; hearAs chat on /v1/node/voice"
+    dev: []
+    arch: [runtime/inference, orchestrator/api]
+    proves:
+      - heard-words-are-fixed-from-the-thread
+      - an-answer-in-place-of-a-fix-is-not-used
+      - a-chat-model-that-hears-gives-both-texts
+      - crates/vam-orchestrator/tests/voice_tests.rs
+  - id: words-come-while-a-person-speaks
+    area: "Agents and specs"
+    surface: "API GET /v1/voice/live (WebSocket)"
+    dev: []
+    arch: [orchestrator/api, runtime/inference]
+    proves:
+      - a-person-sees-words-while-speaking
+      - live-refusals-say-why
+      - a-browser-signs-in-to-live-and-nothing-repeats-the-token
+      - a-second-live-connection-is-refused
+      - live-and-recordings-share-the-minute-limit
+      - a-cancelled-live-call-is-still-counted
+      - a-failing-live-model-gives-a-plain-error
+      - crates/vam-orchestrator/tests/voice_live_tests.rs
   - id: a-workspace-pins-its-agent-version
     area: "Agents and specs"
     surface: "behaviour"

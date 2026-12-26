@@ -1,0 +1,28 @@
+# Proves: VI-R4
+id: a-voice-model-is-refused-for-chat
+title: A voice model is refused for chat
+description: >
+  A record that reads only sound is not offered for chat, even on the allowed list, and a run that names it, or gets it as the default, is refused.
+tags: [chat, permissions]
+needs: process
+given:
+  - { piece: org-admin, as: operator }
+  - { piece: org-administrator, as: admin }
+  - { piece: org-member, as: member }
+  - agent-plain
+when:
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/models/mock-voice, status: 200, body: { provider: mock, modelName: mock-voice, inputModalities: [audio], outputModalities: [text], unitPrices: [{ unit: audio_minute, micro: 6402 }], enabled: true } }
+then:
+  - set-node: { allowedModels: ["mock-model", "mock-voice"], defaultModel: mock-voice }
+  - identity-request: { as: member, credential: key, method: get, path: /v1/models, status: 200, fields: { models.id=mock-voice.allowed: false, models.id=mock-voice.enabled: true } }
+  - chat: { text: "e2e-step:hi Say hi", model: mock-voice, refused: true }
+  - expect: { refused: true, contains: "model 'mock-voice' can't be used for chat" }
+  - chat: { text: "e2e-step:hi Say hi", model: none, refused: true }
+  - expect: { refused: true, contains: "model 'mock-voice' can't be used for chat" }
+guards:
+  - vam:crates/vam-orchestrator/src/allowed_models.rs
+  - vam:crates/vam-orchestrator/src/api/models.rs
+mock:
+  - when: { step: hi }
+    reply: { text: hi }
+status: active

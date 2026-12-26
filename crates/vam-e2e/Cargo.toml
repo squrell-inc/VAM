@@ -20,6 +20,10 @@ anyhow = "1.0"
 clap = { version = "4.5", features = ["derive"] }
 base64 = "0.22"
 flate2 = "1.0"
+# The client of the `voice-live` step (a WebSocket). The same version as axum's `ws`.
+futures-util = "0.3"
+tokio = { version = "1.34", features = ["net", "rt-multi-thread", "time"] }
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
 regex = "1"
 reqwest = { workspace = true, features = ["blocking", "json", "multipart"] }
 serde = { workspace = true, features = ["derive"] }

@@ -483,10 +483,10 @@ fn apply_image_gates(
     }
 }
 
-/// The harness options of an advisor, judge or document reader call: thinking off, and on
+/// The harness options of an advisor, judge, document reader or voice call: thinking off, and on
 /// Claude, where thinking cannot be switched off (HB-R35), the lowest effort. No `tool_choice`:
 /// the call has no tools.
-fn side_call_adapter(
+pub(crate) fn side_call_adapter(
     entry: &crate::catalog::ModelCatalogEntry,
     adapter: &vam_spec::harness::Adapter,
 ) -> vam_spec::harness::Adapter {

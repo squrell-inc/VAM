@@ -166,6 +166,9 @@ pub struct ModelFlags {
     /// Cache write price for the one-hour cache.
     #[arg(long)]
     price_cache_write_long: Option<f64>,
+    /// Price of a minute of sound, for a voice model (`0` removes it).
+    #[arg(long, value_name = "DOLLARS")]
+    price_audio_minute: Option<f64>,
 }
 
 #[derive(Subcommand)]
@@ -645,6 +648,9 @@ fn micro(dollars: f64) -> i64 {
     (dollars * 1_000_000.0).round() as i64
 }
 
+/// The unit of `--price-audio-minute` in `unitPrices`.
+const AUDIO_MINUTE: &str = "audio_minute";
+
 /// The `PUT` body: the current record (or an empty new one) with the named flags laid over it.
 /// Only the fields the route accepts are kept (`id`, `source`, `allowed` are not sent).
 pub fn merge_model(
@@ -666,6 +672,7 @@ pub fn merge_model(
                 "supportsTools",
                 "supportsStructuredOutput",
                 "enabled",
+                "unitPrices",
             ] {
                 if let Some(v) = cur.get(key) {
                     o.insert(key.into(), v.clone());
@@ -741,6 +748,22 @@ pub fn merge_model(
                 .expect("prices")
                 .insert(key.into(), json!(micro(d)));
         }
+    }
+    if let Some(d) = f.price_audio_minute {
+        if !(d.is_finite() && d >= 0.0) {
+            anyhow::bail!("Wrong: a price of {d}.\nFix: give dollars per minute, 0 or more.");
+        }
+        // The other units of the list stay.
+        let mut list: Vec<Value> = o
+            .get("unitPrices")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        list.retain(|p| p["unit"] != AUDIO_MINUTE);
+        if d > 0.0 {
+            list.push(json!({"unit": AUDIO_MINUTE, "micro": micro(d)}));
+        }
+        o.insert("unitPrices".into(), Value::Array(list));
     }
     Ok(out)
 }
@@ -1132,6 +1155,31 @@ mod tests {
         };
         let body = merge_model(Some(&cur), &change).unwrap();
         assert_eq!(body["prices"]["cacheWriteLongMicro"], 1_600_000);
+    }
+
+    #[test]
+    fn the_audio_price_is_sent_kept_and_removed() {
+        let flags = |dollars| ModelFlags {
+            price_audio_minute: Some(dollars),
+            ..Default::default()
+        };
+        let price = serde_json::json!([{"unit": "audio_minute", "micro": 6402}]);
+        let body = merge_model(None, &flags(0.006402)).unwrap();
+        assert_eq!(body["unitPrices"], price);
+        // `set`, `disable` and `enable` lay their flags over the stored record.
+        let stored =
+            r#"{"models":[{"id":"ears","unitPrices":[{"unit":"audio_minute","micro":"6402"}]}]}"#;
+        let cur = find_model(stored, "ears").unwrap();
+        let body = merge_model(Some(&cur), &ModelFlags::default()).unwrap();
+        assert_eq!(body["unitPrices"], cur["unitPrices"]);
+        let body = merge_model(Some(&cur), &flags(0.01)).unwrap();
+        assert_eq!(
+            body["unitPrices"],
+            serde_json::json!([{"unit": "audio_minute", "micro": 10_000}])
+        );
+        let body = merge_model(Some(&cur), &flags(0.0)).unwrap();
+        assert_eq!(body["unitPrices"], serde_json::json!([]));
+        assert!(merge_model(None, &flags(-1.0)).is_err());
     }
 
     #[test]

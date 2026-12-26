@@ -1625,7 +1625,28 @@ fn check_scenario(
                     ));
                 }
             }
-            Step::StreamClose(_) => {}
+            Step::StreamClose(_) | Step::VoiceLiveEnd(_) => {}
+            Step::VoiceLive(x) => {
+                if x.credential == crate::engine::identity::Credential::AppKey {
+                    if !app_aliases.contains(&x.as_) {
+                        errors.push(CheckError::new(
+                            p,
+                            "step-alias",
+                            format!("{pos}: `as: {}` is not an app piece in `given`", x.as_),
+                        ));
+                    }
+                } else {
+                    refer_org(errors, p, &pos, &org_aliases, Some(&x.as_));
+                }
+                let held = x.end == crate::engine::voice_live::End::Hold;
+                if held != x.name.is_some() {
+                    errors.push(CheckError::new(
+                        p,
+                        "voice-live",
+                        format!("{pos}: `name` and `end: hold` go together"),
+                    ));
+                }
+            }
             Step::WaitRun(w) => {
                 refer(errors, p, &pos, &aliases, Some(&w.agent));
                 refer_org(errors, p, &pos, &org_aliases, w.as_.as_deref());

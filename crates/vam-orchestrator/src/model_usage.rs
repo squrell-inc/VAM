@@ -1,4 +1,5 @@
-//! Usage and cost by provider or model over a UTC date range (MR-R26 to MR-R29).
+//! Usage and cost by provider or model over a UTC date range (MR-R26 to MR-R29): the calls of runs
+//! (`run_models`) and the voice calls that were answered (`voice_use`, VI-R16).
 
 use chrono::{Duration, NaiveDate};
 use rusqlite::params;
@@ -34,6 +35,8 @@ pub struct UsageRow {
     pub prompt_tokens: i64,
     pub completion_tokens: i64,
     pub cost_micro: i64,
+    /// Seconds of sound sent to a voice model.
+    pub audio_seconds: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -112,8 +115,20 @@ fn day_start(day: NaiveDate) -> i64 {
         .unwrap_or(0)
 }
 
+/// Every counted call of the range (`?1` to `?2`) in one shape. A voice call is on the day it
+/// started; a failed one is not counted, and only hearing has seconds.
+const COUNTED: &str = "
+    SELECT provider, model_id, model, calls, prompt_tokens, completion_tokens, cost_micro,
+           0 AS audio_seconds
+    FROM run_models WHERE first_at >= ?1 AND first_at < ?2
+    UNION ALL
+    SELECT provider, model_id, model, 1, prompt_tokens, completion_tokens, cost_micro,
+           CASE step WHEN 'hear' THEN seconds ELSE 0 END
+    FROM voice_use WHERE ok = 1 AND at >= ?1 AND at < ?2";
+
 impl SqliteWorkflowStore {
-    /// Sums `run_models` rows whose `first_at` falls on the UTC days `from` to `to` inclusive.
+    /// Sums the calls on the UTC days `from` to `to` inclusive: a run's calls by the day it first
+    /// called the model, and the answered voice calls.
     pub fn model_usage(
         &self,
         from: NaiveDate,
@@ -126,22 +141,20 @@ impl SqliteWorkflowStore {
             .connection
             .lock()
             .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        const SUMS: &str = "SUM(calls), SUM(prompt_tokens), SUM(completion_tokens), \
+                            SUM(cost_micro), SUM(audio_seconds)";
         let sql = match by {
-            UsageBy::Provider => {
-                "SELECT provider, '', '', SUM(calls), SUM(prompt_tokens),
-                        SUM(completion_tokens), SUM(cost_micro)
-                 FROM run_models WHERE first_at >= ?1 AND first_at < ?2
+            UsageBy::Provider => format!(
+                "SELECT provider, '', '', {SUMS} FROM ({COUNTED})
                  GROUP BY provider ORDER BY SUM(cost_micro) DESC, provider"
-            }
-            UsageBy::Model => {
-                "SELECT provider, model_id, model, SUM(calls), SUM(prompt_tokens),
-                        SUM(completion_tokens), SUM(cost_micro)
-                 FROM run_models WHERE first_at >= ?1 AND first_at < ?2
+            ),
+            UsageBy::Model => format!(
+                "SELECT provider, model_id, model, {SUMS} FROM ({COUNTED})
                  GROUP BY provider, model_id, model
                  ORDER BY SUM(cost_micro) DESC, provider, model_id, model"
-            }
+            ),
         };
-        let mut statement = connection.prepare(sql)?;
+        let mut statement = connection.prepare(&sql)?;
         let rows = statement
             .query_map(params![start, end], |row| {
                 Ok(UsageRow {
@@ -152,12 +165,15 @@ impl SqliteWorkflowStore {
                     prompt_tokens: row.get(4)?,
                     completion_tokens: row.get(5)?,
                     cost_micro: row.get(6)?,
+                    audio_seconds: row.get(7)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
         let unpriced_calls: i64 = connection.query_row(
-            "SELECT IFNULL(SUM(calls), 0) FROM run_models
-             WHERE first_at >= ?1 AND first_at < ?2 AND cost_micro = 0 AND model_id = ''",
+            &format!(
+                "SELECT IFNULL(SUM(calls), 0) FROM ({COUNTED})
+                 WHERE cost_micro = 0 AND model_id = ''"
+            ),
             params![start, end],
             |row| row.get(0),
         )?;
@@ -167,6 +183,7 @@ impl SqliteWorkflowStore {
             totals.prompt_tokens += row.prompt_tokens;
             totals.completion_tokens += row.completion_tokens;
             totals.cost_micro += row.cost_micro;
+            totals.audio_seconds += row.audio_seconds;
         }
         Ok(UsageReport {
             from,
@@ -230,6 +247,92 @@ mod tests {
         assert_eq!(report.unpriced_calls, 2);
         assert_eq!(report.totals.calls, 4);
         assert_eq!(report.totals.cost_micro, 700);
+    }
+
+    /// One voice call of `seconds` at `at`, priced by the minute unless `minute` is 0.
+    fn hear(store: &SqliteWorkflowStore, at: i64, seconds: i64, minute: i64, answered: bool) {
+        let mut record = crate::model_records::ModelRow::from_builtin(&Default::default());
+        record.id = "ears".into();
+        record.model_name = "acme/ears".into();
+        record.provider = "openai".into();
+        if minute > 0 {
+            record.unit_prices = vec![crate::model_records::UnitPrice {
+                unit: crate::model_records::UNIT_AUDIO_MINUTE.into(),
+                micro: minute,
+            }];
+        }
+        let start = store
+            .begin_hearing("ada", &record, seconds, at, [None; 2])
+            .unwrap();
+        let crate::voice_use::HearingStart::Counted(row) = start else {
+            panic!("{start:?}");
+        };
+        if answered {
+            store
+                .finish_hearing(row, &record, seconds, Some((3, 4)))
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn voice_rows_add_to_rows_totals_and_unpriced_calls() {
+        let store = store();
+        let now = day_start(today()) + 100;
+        put(&store, "r1", "openai", "ears", "acme/ears", 100);
+        put(&store, "r2", "openai", "c", "c", 50);
+        hear(&store, now, 60, 600, true);
+        hear(&store, now, 30, 0, true);
+        // Neither a failed call nor one of another day is counted.
+        hear(&store, now, 90, 600, false);
+        hear(&store, now - DAY_SECONDS, 60, 600, true);
+        // A fixing call (VI2) has tokens and cost, and no seconds.
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO voice_use (user_id, at, step, model_id, model, provider, seconds,
+                                        prompt_tokens, completion_tokens, cost_micro, ok)
+                 VALUES ('ada', ?1, 'fix', 'c', 'c', 'openai', 9, 1, 1, 7, 1)",
+                params![now],
+            )
+            .unwrap();
+        let by_model = store.model_usage(today(), today(), UsageBy::Model).unwrap();
+        let rows: Vec<_> = by_model
+            .rows
+            .iter()
+            .map(|r| {
+                (
+                    r.model_id.as_str(),
+                    r.model.as_str(),
+                    r.calls,
+                    r.prompt_tokens,
+                    r.completion_tokens,
+                    r.cost_micro,
+                    r.audio_seconds,
+                )
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("ears", "acme/ears", 2, 13, 9, 700, 60),
+                ("c", "c", 2, 11, 6, 57, 0),
+                ("", "acme/ears", 1, 3, 4, 0, 30),
+            ]
+        );
+        let by_provider = store
+            .model_usage(today(), today(), UsageBy::Provider)
+            .unwrap();
+        assert_eq!(by_provider.rows.len(), 1);
+        for sum in [&by_provider.rows[0], &by_provider.totals, &by_model.totals] {
+            assert_eq!(
+                (sum.calls, sum.prompt_tokens, sum.completion_tokens),
+                (5, 27, 19)
+            );
+            assert_eq!((sum.cost_micro, sum.audio_seconds), (757, 90));
+        }
+        assert_eq!(by_model.unpriced_calls, 1);
     }
 
     #[test]

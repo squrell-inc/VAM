@@ -1,0 +1,28 @@
+# Proves: VI-R401, VI-R402, VI-R405, VI-R406, VI-R409
+id: live-refusals-say-why
+title: Live refusals say why
+description: >
+  With voice off, with voice set to recordings, and after a piece of an odd size, the live connection ends with a code and a sentence. A model of another provider can not be set to live. Without a sign-in the answer is a plain 401.
+tags: [permissions]
+needs: process
+given:
+  - { piece: org-admin, as: operator }
+  - { piece: org-administrator, as: admin }
+  - { piece: org-member, as: member }
+when:
+  - voice-live: { as: member, code: 1011, messages: [{ type: error, code: voice_not_ready, message: Voice is off. }] }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/models/mock-voice, status: 200, body: { provider: mock, modelName: mock-voice, inputModalities: [audio], outputModalities: [text], unitPrices: [{ unit: audio_minute, micro: 6402 }], enabled: true } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/models/openai-voice, status: 200, body: { provider: openai, modelName: openai-voice, inputModalities: [audio], outputModalities: [text], unitPrices: [{ unit: audio_minute, micro: 6402 }], enabled: true } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/voice, status: 200, body: { enabled: true, hearModel: mock-voice, hearAs: recording } }
+then:
+  - voice-live: { as: member, code: 1011, messages: [{ type: error, code: voice_not_ready, message: "Voice is set to recordings, not live." }] }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/voice, status: 400, body: { enabled: true, hearModel: openai-voice, hearAs: live, recordModel: mock-voice }, contains: "Live words do not work with openai yet." }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/voice, status: 200, body: { enabled: true, hearModel: mock-voice, hearAs: live, recordModel: mock-voice } }
+  - voice-live: { as: member, seconds: 1, send: { bytes: 3 }, end: wait, code: 1011, messages: [{ type: ready }, { type: error, code: bad_message, message: VAM could not read what the app sent. }] }
+  - voice-live: { as: member, signIn: none, status: 401 }
+  - identity-request: { as: member, credential: key, method: get, path: /v1/voice/live, status: 400 }
+guards:
+  - vam:crates/vam-orchestrator/src/api/voice_live.rs
+  - vam:crates/vam-orchestrator/src/voice_live.rs
+  - vam:crates/vam-inference/src/voice/live.rs
+status: active

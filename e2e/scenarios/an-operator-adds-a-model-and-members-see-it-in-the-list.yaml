@@ -1,4 +1,4 @@
-# Proves: MS-R16
+# Proves: MS-R16, VI-R1
 id: an-operator-adds-a-model-and-members-see-it-in-the-list
 title: An operator adds a model and members see it in the list
 description: >
@@ -17,6 +17,8 @@ then:
   - set-node: { allowedModels: ["mock-model", "team-haiku"], defaultModel: mock-model }
   - identity-request: { as: member, credential: key, method: get, path: /v1/models, status: 200, contains: '"allowed":true,"source":"operator"' }
   - identity-request: { as: member, credential: key, method: get, path: /v1/models, status: 200, fields: { models.id=team-haiku.prices.cacheWriteLongMicro: "1600000" } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/models/team-ears, status: 200, body: { provider: openai, modelName: team-ears, inputModalities: [audio], outputModalities: [text], unitPrices: [{ unit: audio_minute, micro: 6402 }], enabled: true }, fields: { unitPrices.0.unit: audio_minute, unitPrices.0.micro: "6402", allowed: false } }
+  - identity-request: { as: member, credential: key, method: get, path: /v1/models, status: 200, fields: { models.id=team-ears.unitPrices.0.unit: audio_minute, models.id=team-ears.unitPrices.0.micro: "6402", models.id=team-haiku.unitPrices: { absent: true } } }
 guards:
   - vam:crates/vam-orchestrator/src/model_records.rs
   - vam:crates/vam-orchestrator/src/api/models.rs

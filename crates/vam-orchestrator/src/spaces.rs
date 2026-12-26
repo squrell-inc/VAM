@@ -1137,7 +1137,7 @@ pub(crate) fn not_found_thread() -> OrchestratorError {
 
 /// The Space a route names: an `sp_…` id the owner holds. A name is a label, not a key, so it
 /// reaches nothing; a foreign id is "not found" like a missing one. A background job's hidden
-/// copy Space is not found either (BG-R11): only the thread read routes reach it
+/// copy Space is not found either (BG-R11): only the routes that read a thread reach it
 /// ([`space_for_thread_read`]), and Stop goes by run id.
 pub fn space_for_route(
     store: &SqliteWorkflowStore,
@@ -1147,9 +1147,10 @@ pub fn space_for_route(
     routed_space(store, owner, raw, false)
 }
 
-/// [`space_for_route`] for the two routes that read a thread by id, which also reach the
-/// background thread of a hidden copy Space (BG-R11, BG-R15). Nothing else may call it: files,
-/// renames, upgrades, sessions and the thread list answer not found for a hidden Space.
+/// [`space_for_route`] for the two routes that read a thread by id, and the two voice routes that
+/// take names from one (VI-R203). They also reach the background thread of a hidden copy Space
+/// (BG-R11, BG-R15). Nothing else may call it: files, renames, upgrades, sessions and the thread
+/// list answer not found for a hidden Space.
 pub fn space_for_thread_read(
     store: &SqliteWorkflowStore,
     owner: &str,

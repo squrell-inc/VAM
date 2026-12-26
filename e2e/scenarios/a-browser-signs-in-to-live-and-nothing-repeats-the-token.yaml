@@ -1,0 +1,22 @@
+# Proves: VI-R403, VI-R404
+id: a-browser-signs-in-to-live-and-nothing-repeats-the-token
+title: A browser signs in to live and nothing repeats the token
+description: >
+  A browser sends its sign-in as a WebSocket protocol. It works on the live path, the answer names only the public protocol, and neither the answer nor the server log holds the sign-in. On any other path the same header is no sign-in.
+tags: [permissions]
+needs: process
+given:
+  - { piece: org-admin, as: operator }
+  - { piece: org-administrator, as: admin }
+  - { piece: org-member, as: member }
+when:
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/models/mock-voice, status: 200, body: { provider: mock, modelName: mock-voice, inputModalities: [audio], outputModalities: [text], unitPrices: [{ unit: audio_minute, micro: 6402 }], enabled: true } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/voice, status: 200, body: { enabled: true, hearModel: mock-voice, hearAs: live, recordModel: mock-voice } }
+then:
+  - voice-live: { as: member, signIn: protocol, seconds: 1, code: 1000, messages: [{ type: ready }, { type: done, seconds: 1 }] }
+  - voice-live: { as: member, signIn: protocol, path: /v1/me, status: 401 }
+guards:
+  - vam:crates/vam-orchestrator/src/api/voice_live.rs
+  - vam:crates/vam-orchestrator/src/voice_live.rs
+  - vam:crates/vam-inference/src/voice/live.rs
+status: active

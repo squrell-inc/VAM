@@ -1,4 +1,4 @@
-# Proves: MS-R18
+# Proves: MS-R18, VI-R3
 id: an-operator-manages-models-from-the-cli
 title: An operator manages models from the CLI
 description: >
@@ -16,6 +16,14 @@ then:
   - identity-request: { as: admin, credential: key, method: get, path: /v1/models, status: 200, fields: { models.id=team-haiku.prices.cacheWriteLongMicro: "1600000" } }
   - cli: { as: admin, args: [node, models, remove, team-haiku], root: { from: version/empty }, exit: ok, contains: ["team-haiku"] }
   - cli: { as: admin, args: [node, models, add, bad, --provider, acme, --model-name, x, --output, text], root: { from: version/empty }, exit: fail, contains: ["provider"] }
+  - cli: { as: admin, args: [node, models, add, team-ears, --provider, openai, --model-name, team-ears, --input, audio, --output, text, --price-audio-minute, "0.006402"], root: { from: version/empty }, exit: ok, contains: ["team-ears"] }
+  - identity-request: { as: admin, credential: key, method: get, path: /v1/models, status: 200, fields: { models.id=team-ears.unitPrices.0.micro: "6402" } }
+  - cli: { as: admin, args: [node, models, disable, team-ears], root: { from: version/empty }, exit: ok, contains: ["team-ears"] }
+  - cli: { as: admin, args: [node, models, enable, team-ears], root: { from: version/empty }, exit: ok, contains: ["team-ears"] }
+  - cli: { as: admin, args: [node, models, set, team-ears, --display-name, Ears], root: { from: version/empty }, exit: ok, contains: ["team-ears"] }
+  - identity-request: { as: admin, credential: key, method: get, path: /v1/models, status: 200, fields: { models.id=team-ears.unitPrices.0.micro: "6402", models.id=team-ears.displayName: Ears } }
+  - cli: { as: admin, args: [node, models, set, team-ears, --price-audio-minute, "0"], root: { from: version/empty }, exit: ok, contains: ["team-ears"] }
+  - identity-request: { as: admin, credential: key, method: get, path: /v1/models, status: 200, fields: { models.id=team-ears.unitPrices: { absent: true }, models.id=team-ears.displayName: Ears } }
 guards:
   - vam:crates/vam-orchestrator/src/model_records.rs
   - vam:crates/vam-orchestrator/src/api/models.rs

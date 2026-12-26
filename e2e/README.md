@@ -1438,3 +1438,7 @@ are accepted on purpose, so a refusal comes from the envelope and not from a mis
 ### Streams
 
 `stream-open: { name, as, lastEventId, after, status }` opens `GET /v1/stream` in the background (a `curl -N` child; the bearer goes to curl on stdin). On 200 it checks `text/event-stream` and `Cache-Control: no-cache`. `stream-expect: { name, event, fields, count, absent, within, remember }` waits for frames; `fields` are dotted paths over `{ id, event, data }` (`data.runId`, `data.payload.version`); `count` means exactly that many; `absent` means none within `within` (3 s default); `remember: { field, as }` keeps the first match's field (default `id`) as `{{as}}`, for `lastEventId`. `stream-close: { name }` drops the connection. Streams end with the scenario.
+
+### Live speech
+
+`voice-live: { as, credential, signIn, path, status, seconds, send, end, name, messages, code, lacks }` opens `GET /v1/voice/live` (a WebSocket), waits for `ready`, sends `seconds` of sound in pieces of a tenth, then `send` (`{ text }` or `{ bytes: n }`), and ends as `end` says: `stop` (default), `wait` (send nothing more, read to the end), `drop` (close once a `text` came) or `hold` (keep it as `name`). `signIn` is `header` (default), `protocol` (as a browser; the answer must name only `vam-voice.v1`) or `none`. The sign-in must be in no answer header and not in the server's log. `status` means a plain refusal before the connection. `messages` must arrive in that order, others between them allowed. `voice-live-end: { name, end, messages, code }` ends a held one.

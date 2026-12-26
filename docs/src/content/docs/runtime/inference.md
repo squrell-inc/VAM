@@ -15,6 +15,12 @@ proves:
   - crates/vam-inference/src/catalog.rs::an_own_vercel_record_keeps_the_makers_thinking_settings
   - crates/vam-inference/src/budget.rs::the_call_that_crosses_the_limit_is_kept_and_the_next_is_refused
   - crates/vam-inference/src/budget.rs::no_limit_never_refuses
+  - an-admin-turns-voice-on-and-a-member-is-heard
+  - a-voice-model-is-refused-for-chat
+  - a-cancelled-live-call-is-still-counted
+  - crates/vam-orchestrator/tests/voice_live_tests.rs
+  - heard-words-are-fixed-from-the-thread
+  - a-chat-model-that-hears-gives-both-texts
   - a-run-stops-at-its-money-limit
   - an-operator-sets-the-money-limit-per-run
   - a-resumed-run-takes-the-new-money-limit
@@ -116,6 +122,11 @@ OpenRouter. Without either, the call is unpriced. A record whose input and outpu
 unpriced too, whatever its cache prices are, and the maker's record is not looked at. An unpriced call costs
 0, has no record id and counts in `unpricedCalls`.
 
+A record can also carry `unitPrices`, prices per unit of something other than tokens. The one unit is
+`audio_minute`: `"unitPrices": [{"unit": "audio_minute", "micro": "6402"}]` is 6,402 micro-USD per minute of
+sound. `PUT` replaces the whole record, so a list that is left out is cleared. In the CLI it is
+`vam node models add` or `set` with `--price-audio-minute <dollars>`; 0 removes it, and `set` without the flag keeps it.
+
 A call sent to Vercel stays on Vercel whatever provider its record names. It takes price, context size,
 types and support flags from the record with its exact name, and its thinking settings and harness profile
 from the maker's entry in the code.
@@ -128,6 +139,37 @@ price. A one-hour cache write costs the record's long cache price, else its cach
 price. `SessionBudget` (`budget.rs`) adds up the cost ([Money limit per run](#money-limit-per-run)). The usage counters read from a run's
 recorded events are checked on recorded smoke runs by `crates/vam-e2e/tests/usage_recorded.rs`. Export of the cost records is in
 [Telemetry](/telemetry/overview/).
+
+## Voice
+
+`POST /v1/voice/transcribe` turns a recording into text with the model an admin chose in `/v1/node/voice`
+([API](/orchestrator/api/#voice)). The host makes the call (`voice.rs`); no machine or agent takes part. It goes to
+Vercel, OpenAI or OpenRouter, once, with the caller's own provider key, else the organization's. The model must read
+`audio` and make `text`. The list of allowed models is for chat and does not apply to it. A model that does not read
+`text` can't be used for chat: `allowed` on `GET /v1/models` is false and a run that names it is a 400.
+
+The sound and the words are in memory for the call only: they are in no table, log, trace or audit event. One row per
+call keeps the person, model, seconds, tokens and cost. An answered call costs its seconds times the record's
+`audio_minute` price, divided by 60. Without that price it costs the tokens the provider reported at the record's input
+and output prices, and without either it is unpriced. Answered calls count in `GET /v1/node/model-usage`, their sound
+in `audioSeconds`.
+
+`POST /v1/voice/fix` asks a chat model (`voice/fix.rs`) to correct the words with the help of the thread. It works with
+Vercel, OpenAI, OpenRouter and Anthropic. The call has no tools and as little reasoning as the model can be told to do;
+the text and the thread sit between tags with a random id, as material to read. vamd then checks that the answer still
+is what the person said (`voice_fix.rs`): more than half of the words must be there in order, and the length must be
+close. A fix costs its tokens, never a price per minute.
+
+With `hearAs` `live`, `GET /v1/voice/live` sends the sound to Vercel's live gateway while the person speaks (`voice/live.rs`,
+`voice_live.rs`) and the words come back as they are heard. A live call is counted by the sound that was sent, also when
+the person cancels it. The log filter keeps the WebSocket library quiet at every `RUST_LOG`, because it would write keys and words.
+
+With `hearAs` `chat` a chat model that reads `audio` and `text` hears and corrects in one call. It gets the sound and
+the thread both, and its corrected words pass the same check. That call is counted and priced as a recording.
+
+Voice is outside the money limit per run, because it belongs to no run. The limits per person hold it instead.
+
+The requests to the providers, live ones included, are checked against a stand-in server only, not yet against the real ones.
 
 ## Money limit per run
 

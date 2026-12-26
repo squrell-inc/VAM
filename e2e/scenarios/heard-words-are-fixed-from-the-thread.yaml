@@ -1,0 +1,32 @@
+# Proves: VI-R200, VI-R203
+id: heard-words-are-fixed-from-the-thread
+title: Heard words are fixed from the thread
+description: >
+  A member says Cerebras in a thread. Words heard as Seraphs come back as Cerebras when the thread is named, and unchanged without it.
+tags: [permissions]
+needs: process
+given:
+  - { piece: org-admin, as: operator }
+  - { piece: org-administrator, as: admin }
+  - { piece: org-member, as: member }
+  - agent-plain
+when:
+  - chat: { text: "e2e-step:talk Deploy it to Cerebras.", agent: agent-plain, as: member }
+  - expect: { run: succeeded }
+  - identity-request: { as: member, credential: key, path: "/v1/spaces?agentUrn={{urn:agent-plain}}", status: 200, remember: { field: spaces.0.spaceId, as: sp } }
+  - identity-request: { as: member, credential: key, path: "/v1/spaces/{{sp}}", status: 200, remember: { field: threads.0.threadId, as: th } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/models/mock-voice, status: 200, body: { provider: mock, modelName: mock-voice, inputModalities: [audio], outputModalities: [text], unitPrices: [{ unit: audio_minute, micro: 6402 }], enabled: true } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/models/mock-fix-names, status: 200, body: { provider: mock, modelName: mock-fix-names, inputModalities: [text], outputModalities: [text], enabled: true } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/voice, status: 200, body: { enabled: true, hearModel: mock-voice, hearAs: recording, fixModel: mock-fix-names } }
+then:
+  - identity-request: { as: member, credential: key, method: post, path: /v1/voice/fix, status: 200, body: { text: "Please check the deploy for Seraphs today.", spaceId: "{{sp}}", threadId: "{{th}}" }, fields: { text: "Please check the deploy for Cerebras today.", outcome: fixed, reason: { absent: true } } }
+  - identity-request: { as: member, credential: key, method: post, path: /v1/voice/fix, status: 200, body: { text: "Please check the deploy for Seraphs today." }, fields: { text: "Please check the deploy for Seraphs today.", outcome: same, reason: { absent: true } } }
+  - identity-request: { as: member, credential: key, method: post, path: /v1/voice/fix, status: 200, body: { text: "Please check the deploy for Seraphs today.", spaceId: "", threadId: "" }, fields: { text: "Please check the deploy for Seraphs today.", outcome: same } }
+guards:
+  - vam:crates/vam-orchestrator/src/api/voice.rs
+  - vam:crates/vam-orchestrator/src/voice_fix.rs
+  - vam:crates/vam-inference/src/voice/fix.rs
+mock:
+  - when: { step: talk, stepStart: true }
+    reply: { text: "Done." }
+status: active
