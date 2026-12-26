@@ -41,6 +41,10 @@ enum Cmd {
         /// Every non-retired `needs: process` scenario.
         #[arg(long)]
         smoke: bool,
+        /// Only one part of the selection, for jobs that run side by side: `2/4` is the second of
+        /// four parts
+        #[arg(long)]
+        part: Option<vam_e2e::run_cmd::Part>,
         /// Every non-retired `needs: firecracker` scenario, on a real microVM node. Assets come
         /// from VAMD_FIRECRACKER_BIN, VAMD_JAILER_BIN, VAM_KERNEL_PATH and VAM_ROOTFS_PATH.
         #[arg(long)]
@@ -270,6 +274,7 @@ fn main() -> ExitCode {
             tags,
             all,
             smoke,
+            part,
             firecracker,
             budget,
             step_budget,
@@ -349,6 +354,7 @@ fn main() -> ExitCode {
                         tags,
                         all,
                         smoke,
+                        part,
                         firecracker,
                         budget,
                         step_budget,
@@ -428,6 +434,7 @@ fn main() -> ExitCode {
                     tags,
                     all,
                     smoke,
+                    part,
                     firecracker,
                     budget,
                     step_budget,
@@ -513,6 +520,7 @@ fn main() -> ExitCode {
                 tags,
                 all,
                 smoke,
+                part,
                 firecracker,
                 budget,
                 step_budget,

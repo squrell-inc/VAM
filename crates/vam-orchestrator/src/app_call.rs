@@ -790,7 +790,8 @@ pub async fn ensure_session(job: &CallJob, ctx: &CallContext) -> Result<Target, 
 /// of an outside action (OA-R19). No handler is called here.
 pub(crate) async fn ensure_session_for(need: &SessionNeed<'_>) -> Result<Target, Reply> {
     let store = need.store;
-    let live = settled_live_session(store, need.space_id).await?;
+    let layout = crate::manager::drive9_layout();
+    let live = settled_live_session(store, &layout, need.space_id, RUN_LET_GO).await?;
     if let Some(live) = live {
         if live.origin == "app" {
             return if live.state == ObservedState::Running {
@@ -870,23 +871,48 @@ pub(crate) fn run_is_ending(store: &SqliteWorkflowStore, session_id: &str) -> bo
 
 /// The Space's live session, after a run that has ended had a moment to let go of it (its
 /// finalizer commits the workspace and frees it; the call then starts an app session).
+///
+/// A run whose machine is down already has no live session, while its finalizer still writes the
+/// files back and holds the workspace: a machine started now could not have them. After a machine
+/// died that takes seconds.
 async fn settled_live_session(
     store: &SqliteWorkflowStore,
+    layout: &vam_storage::Drive9Layout,
     space_id: &str,
+    let_go: Duration,
 ) -> Result<Option<LiveSession>, Reply> {
-    let deadline = Instant::now() + RUN_LET_GO;
+    let deadline = Instant::now() + let_go;
     loop {
         let live = store
             .live_session_on_workspace(space_id)
             .map_err(|_| storage_unavailable())?;
-        let ending = live
-            .as_ref()
-            .is_some_and(|l| l.origin != "app" && run_is_ending(store, &l.session_id));
-        if !ending || Instant::now() >= deadline {
+        let ending = match &live {
+            Some(l) => l.origin != "app" && run_is_ending(store, &l.session_id),
+            None => files_are_settling(store, layout, space_id),
+        };
+        if !ending {
             return Ok(live);
+        }
+        if Instant::now() >= deadline {
+            return match live {
+                Some(_) => Ok(live),
+                None => Err(app_busy("the agent run in this Space is ending")),
+            };
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+}
+
+/// The workspace is held by a session whose machine is down and whose files are not written back.
+fn files_are_settling(
+    store: &SqliteWorkflowStore,
+    layout: &vam_storage::Drive9Layout,
+    space_id: &str,
+) -> bool {
+    matches!(
+        vam_storage::read_workspace_lock_holder(layout, space_id),
+        Ok(Some(holder)) if store.session_ends.settle_pending(&holder)
+    )
 }
 
 async fn start_session(need: &SessionNeed<'_>) -> Result<Target, Reply> {
@@ -1899,6 +1925,37 @@ mod tests {
             refused(inside(&node, &call).await),
             unavailable("newer_format")
         );
+    }
+
+    /// After a machine died its run has no live session, and its finalizer still holds the files.
+    #[tokio::test]
+    async fn a_press_waits_for_the_files_of_a_run_whose_machine_is_gone() {
+        let (node, _) = Node::with_bills(&[("a", b"one")]);
+        let (store, layout) = (&node.store, node.wm.layout());
+        node.wm.acquire_lock(SPACE, "sess-dead").unwrap();
+        store.session_ends.track("sess-dead");
+        // The lock of a session that has nothing left to write back is not waited for.
+        let brief = Duration::from_millis(300);
+        let live = settled_live_session(store, layout, SPACE, brief).await;
+        assert!(live.unwrap().is_none());
+        store.session_ends.begin_finalize("sess-dead");
+        let busy = settled_live_session(store, layout, SPACE, brief).await;
+        assert_eq!(
+            busy.expect_err("still settling").error_code(),
+            Some("app_busy")
+        );
+        let settle = async {
+            tokio::time::sleep(brief).await;
+            node.wm.release_lock(SPACE, "sess-dead").unwrap();
+            store.session_ends.finish_settle("sess-dead");
+        };
+        let started = Instant::now();
+        let (live, ()) = tokio::join!(
+            settled_live_session(store, layout, SPACE, RUN_LET_GO),
+            settle
+        );
+        assert!(live.unwrap().is_none());
+        assert!(started.elapsed() >= brief);
     }
 
     #[tokio::test]

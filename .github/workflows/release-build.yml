@@ -324,6 +324,14 @@ jobs:
           # GITHUB_PATH reaches later steps only: put cargo on this step's PATH for the cargo installs
           export PATH="$CARGO_HOME/bin:$PATH"
           scripts/release/install-tool.sh cargo-auditable cargo-audit
+      # A dev build is named after the nearest tag. On a pull request that raises the version there
+      # is no tag for it yet: without the older tags the build is `<version>+dev`, which the
+      # installer accepts for that version.
+      - name: Name a dev build of a version with no tag yet
+        if: ${{ needs.meta.outputs.channel != 'release' }}
+        run: |
+          set -euo pipefail
+          git rev-parse -q --verify "refs/tags/v$VERSION" > /dev/null || git tag -l 'v[0-9]*' | xargs git tag -d > /dev/null
       - name: Build vam (native gcc, glibc 2.34)
         run: scripts/release/build.sh "$TARGET" --set cli --out "$RUNNER_TEMP/bin"
       - name: Package
@@ -378,6 +386,14 @@ jobs:
           persist-credentials: false
       - name: Install the pinned build tools
         run: scripts/release/install-tool.sh cargo-auditable cargo-audit
+      # A dev build is named after the nearest tag. On a pull request that raises the version there
+      # is no tag for it yet: without the older tags the build is `<version>+dev`, which the
+      # installer accepts for that version.
+      - name: Name a dev build of a version with no tag yet
+        if: ${{ needs.meta.outputs.channel != 'release' }}
+        run: |
+          set -euo pipefail
+          git rev-parse -q --verify "refs/tags/v$VERSION" > /dev/null || git tag -l 'v[0-9]*' | xargs git tag -d > /dev/null
       - name: Build vam
         run: scripts/release/build.sh "$TARGET" --set cli --out "$RUNNER_TEMP/bin"
       - name: Package

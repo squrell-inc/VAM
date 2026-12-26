@@ -419,10 +419,18 @@ pub fn read_pid_file(jail_root: &Path, exec_name: &OsStr) -> Option<u32> {
 
 /// True when `pid` is a process whose root directory is this jail. Needs root;
 /// anything unreadable is "no", so a reused pid is never signalled.
+///
+/// The directories are compared, not their names: the jailer pivots into its own mount
+/// namespace, where the link of a real Firecracker reads `/`.
 pub fn pid_is_in_jail(pid: u32, jail_root: &Path) -> bool {
-    fs::read_link(format!("/proc/{pid}/root"))
-        .map(|r| r == jail_root)
-        .unwrap_or(false)
+    let same = |a: fs::Metadata, b: fs::Metadata| (a.dev(), a.ino()) == (b.dev(), b.ino());
+    match (
+        fs::metadata(format!("/proc/{pid}/root")),
+        fs::metadata(jail_root),
+    ) {
+        (Ok(theirs), Ok(jail)) => same(theirs, jail),
+        _ => false,
+    }
 }
 
 /// Replaces whatever is at `link` with a symlink to `target`. Fails closed if
@@ -1087,6 +1095,19 @@ mod tests {
         let dir = d.path().join("dir");
         fs::create_dir(&dir).unwrap();
         assert!(replace_symlink(&dir, Path::new("/c")).is_err());
+    }
+
+    #[test]
+    fn a_process_is_in_its_jail_whatever_its_root_link_reads() {
+        let d = tempfile::tempdir().unwrap();
+        let me = std::process::id();
+        let other_name = d.path().join("root");
+        symlink("/", &other_name).unwrap();
+        assert!(pid_is_in_jail(me, Path::new("/")));
+        assert!(pid_is_in_jail(me, &other_name));
+        assert!(!pid_is_in_jail(me, d.path()));
+        assert!(!pid_is_in_jail(me, &d.path().join("gone")));
+        assert!(!pid_is_in_jail(u32::MAX / 2, Path::new("/")));
     }
 
     #[test]

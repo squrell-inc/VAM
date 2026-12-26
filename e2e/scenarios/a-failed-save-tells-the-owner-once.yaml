@@ -22,14 +22,15 @@ when:
   - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: f1, body: {"action": "many", "input": {"n": "1"}}, fields: { status: ok, durable: false } }
   - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: f2, body: {"action": "many", "input": {"n": "2"}}, fields: { status: ok, durable: false } }
 then:
+  # The node may hold resolved notices of other apps: ours is the newest one, before and after.
   - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}/data", status: 200, fields: { state: not_saved, stateReason: over_entries, currentVersion: 1 } }
-  - identity-request: { as: org-admin, credential: key, path: "/v1/notifications?kind=app_data.not_saved&state=open", status: 200, fields: { records.0.severity: warn, records.0.action.target.kind: page, records.0.action.target.id: "{{pg}}", records.1: { absent: true } } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/notifications?kind=app_data.not_saved&state=open", status: 200, fields: { records.0.severity: warn, records.0.action.target.kind: page, records.0.action.target.id: "{{pg}}", records.1: { absent: true } }, remember: { field: records.0.id, as: told } }
   - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: f3, body: {"action": "tidy", "input": {"n": "3"}}, fields: { status: ok, durable: true } }
   - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}/data", status: 200, fields: { state: safe, stateReason: { absent: true } } }
   - identity-request: { as: org-admin, credential: key, path: "/v1/notifications?kind=app_data.not_saved&state=open", status: 200, fields: { records.0: { absent: true } } }
-  - identity-request: { as: org-admin, credential: key, path: "/v1/notifications?kind=app_data.not_saved&state=all", status: 200, fields: { records.0.resolvedReason: saved, records.1: { absent: true } } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/notifications?kind=app_data.not_saved&state=all", status: 200, fields: { records.0.id: "{{told}}", records.0.resolvedReason: saved } }
   - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: f4, body: {"action": "many", "input": {"n": "4"}}, fields: { status: ok, durable: false } }
-  - identity-request: { as: org-admin, credential: key, path: "/v1/notifications?kind=app_data.not_saved&state=all", status: 200, fields: { records.0.resolvedReason: saved, records.1: { absent: true } } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/notifications?kind=app_data.not_saved&state=all", status: 200, fields: { records.0.id: "{{told}}", records.0.resolvedReason: saved } }
 guards:
   - vam:crates/vam-orchestrator/src/notifications.rs
   - vam:crates/vam-orchestrator/src/data_sets/saving.rs
