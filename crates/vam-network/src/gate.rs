@@ -60,6 +60,8 @@ pub struct PreparedEgress {
     pub single_headers: Vec<String>,
     /// The short-lived token in the request. The caller tells it the status of the answer.
     pub token: Option<SentToken>,
+    /// Keep them until [`EgressGate::finish`] has cleaned the answer.
+    pub signatures: Vec<crate::SignatureInUse>,
 }
 
 /// A short-lived token on its way to a service.

@@ -161,9 +161,12 @@ mod tests {
                 .map(|(name, value)| (name.to_ascii_lowercase(), text(value)))
                 .collect();
             let body = text(&case["body"]);
-            let at = i64::try_from(case["time"].as_u64().unwrap()).unwrap();
-            assert_eq!(at, 1_798_761_845, "the time below is this one");
-            headers.insert("x-amz-date".into(), "20270101T000405Z".into());
+            let time = match case["time"].as_u64().unwrap() {
+                1_798_761_845 => "20270101T000405Z",
+                1_767_225_600 => "20260101T000000Z",
+                other => panic!("write {other} here as a date"),
+            };
+            headers.insert("x-amz-date".into(), time.into());
             headers.insert("x-amz-content-sha256".into(), hex(&hash(body.as_bytes())));
             headers.insert("authorization".into(), text(&case["authorization"]));
             let read = |keys| {

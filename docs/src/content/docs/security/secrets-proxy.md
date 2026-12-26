@@ -182,7 +182,7 @@ storage of another company.
 | One secret is for one region and one service | Save one secret for each, with the same key |
 | AWS's command line and libraries (`aws`, `boto3`) can't use the stand-in: they need a direct https connection, which an agent's machine doesn't have | Send plain requests |
 | About 64 KiB is the most for one request or answer from an agent's machine, for any website | Read a larger file in parts, with the header `Range`. Saving a larger one doesn't work yet |
-| Temporary keys (`ASIA…`), signed web addresses and uploads signed piece by piece aren't supported | Use a key that begins with `AKIA`, and send the plain file |
+| Temporary keys (`ASIA…`), signed web addresses, uploads signed piece by piece, signatures for several regions (SigV4A) or of version 2, and live event streams aren't supported | Use a key that begins with `AKIA`, and send the plain file |
 | A signed header that comes twice, or has other than printable ASCII | The call isn't sent: `secret_not_signed`, with the header's name |
 
 An error from AWS reaches the agent with its status and text, such as a wrong region. AWS repeats the

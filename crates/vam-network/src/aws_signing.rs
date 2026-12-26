@@ -5,7 +5,7 @@
 //! key is never sent. [`SignatureMemory`] keeps the last signatures of a session, because AWS
 //! repeats a signature in some errors and the agent must not read it.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -291,9 +291,21 @@ impl Query {
     }
 }
 
+/// Held with a signed request until its answer is cleaned: its signature is remembered for as long,
+/// however many others are made meanwhile.
+pub struct SignatureInUse {
+    _signature: Arc<String>,
+}
+
+impl std::fmt::Debug for SignatureInUse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SignatureInUse").finish_non_exhaustive()
+    }
+}
+
 /// The last signatures of a session, by secret. Clones share them. Only in memory.
 #[derive(Clone, Default)]
-pub struct SignatureMemory(Arc<Mutex<HashMap<String, VecDeque<String>>>>);
+pub struct SignatureMemory(Arc<Mutex<HashMap<String, Vec<Arc<String>>>>>);
 
 impl std::fmt::Debug for SignatureMemory {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -302,23 +314,31 @@ impl std::fmt::Debug for SignatureMemory {
 }
 
 impl SignatureMemory {
-    fn lock(&self) -> MutexGuard<'_, HashMap<String, VecDeque<String>>> {
+    fn lock(&self) -> MutexGuard<'_, HashMap<String, Vec<Arc<String>>>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Call it before the signed request leaves.
-    pub fn remember(&self, secret_ref: &str, signature: String) {
+    pub fn remember(&self, secret_ref: &str, signature: String) -> SignatureInUse {
+        let signature = Arc::new(signature);
         let mut all = self.lock();
         let of_secret = all.entry(secret_ref.to_string()).or_default();
-        if of_secret.len() == REMEMBERED {
-            of_secret.pop_front();
+        of_secret.push(Arc::clone(&signature));
+        let mut too_many = of_secret.len().saturating_sub(REMEMBERED);
+        of_secret.retain(|old| {
+            let forget = too_many > 0 && Arc::strong_count(old) == 1;
+            too_many = too_many.saturating_sub(1);
+            !forget
+        });
+        SignatureInUse {
+            _signature: signature,
         }
-        of_secret.push_back(signature);
     }
 
     /// What removes the signatures of `secret_ref` from a text, or `None` when there are none.
     pub fn redactor(&self, secret_ref: &str, replacement: &str) -> Option<SecretRedactor> {
-        let signatures = Vec::from(self.lock().get(secret_ref)?.clone());
+        let all = self.lock();
+        let signatures: Vec<&str> = all.get(secret_ref)?.iter().map(|s| s.as_str()).collect();
         Some(SecretRedactor::with_replacement(&signatures, replacement))
     }
 

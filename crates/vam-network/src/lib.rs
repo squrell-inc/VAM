@@ -17,7 +17,7 @@ mod typed_secrets;
 pub mod upstream;
 
 pub use adapter::{KernelNetAdapter, LinuxKernelNetAdapter, MockKernelAdapter};
-pub use aws_signing::{sign_aws, SignatureMemory};
+pub use aws_signing::{sign_aws, SignatureInUse, SignatureMemory};
 pub use broker::{
     make_envelope, make_error_envelope, BrokerGate, EgressBrokerClient, EgressBrokerServer,
     EgressDecisionCallback,

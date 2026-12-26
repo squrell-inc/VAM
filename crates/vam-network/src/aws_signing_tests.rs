@@ -308,6 +308,32 @@ async fn signing_prints_nothing() {
     }
 }
 
+/// KT-R317: a guest can't push a signature out of memory while its answer is on its way.
+#[tokio::test]
+async fn an_answer_on_its_way_loses_its_signature_whatever_is_signed_meanwhile() {
+    let gate = signing_gate("files.example", "s3");
+    let ask = |path: usize| {
+        request(
+            &format!("https://files.example/{path}"),
+            &[("Authorization", STAND_IN)],
+        )
+    };
+    let first = gate.prepare_request(ask(0)).await.unwrap();
+    for path in 1..40 {
+        gate.prepare_request(ask(path)).await.unwrap();
+    }
+    let (_, signature) = first.request.headers["Authorization"]
+        .split_once("Signature=")
+        .unwrap();
+    let answer = EgressResponse {
+        status_code: 200,
+        body: signature.into(),
+        ..Default::default()
+    };
+    let answer = gate.finish(answer).await.unwrap();
+    assert_eq!(answer.body, STAND_IN.as_bytes());
+}
+
 /// KT-R311.
 #[test]
 fn known_requests_give_the_known_signatures() {
@@ -412,7 +438,8 @@ fn the_agents_date_host_and_session_token_are_not_used() {
     assert_eq!(own.headers.len(), 5);
 }
 
-/// KT-R313, for one map of headers. Both ways out: `broker::tests`.
+/// KT-R313, for one map of headers. Both ways out: `what_leaves_is_what_was_signed` and
+/// `what_leaves_the_proxy_is_what_was_signed`.
 #[test]
 fn a_repeated_signed_header_is_refused() {
     for name in ["content-type", "x-amz-meta-a", "host", "x-amz-date"] {
@@ -496,6 +523,19 @@ fn earlier_signatures_are_removed_too() {
         body,
         format!("{}{}", signatures[0], "\nvamsec_aws".repeat(32))
     );
+    // One that is still on its way is kept, whatever is signed meanwhile.
+    let on_its_way = memory.remember("aws", "f".repeat(64));
+    for signature in &signatures {
+        memory.remember("aws", signature.clone());
+    }
+    let knows_it = || {
+        let redactor = memory.redactor("aws", "***").unwrap();
+        redactor.redact_str(&"f".repeat(64)) == "***"
+    };
+    assert!(knows_it());
+    drop(on_its_way);
+    memory.remember("aws", signatures[0].clone());
+    assert!(!knows_it());
     let encoded: String = signatures[5].bytes().map(|b| format!("{b:02x}")).collect();
     let redactor = memory.redactor("aws", "***").unwrap();
     assert_eq!(redactor.redact_str(&encoded), "***");

@@ -15,7 +15,7 @@ use vam_spec::v1::{
 };
 use vam_vsock::frame::{Frame, FrameType, MAX_PAYLOAD_SIZE};
 
-use crate::aws_signing::SignatureMemory;
+use crate::aws_signing::{SignatureInUse, SignatureMemory};
 use crate::connection::{ConnectionGrant, ConnectionRequest, ConnectionTokenSource};
 use crate::error::VamNetworkError;
 use crate::gate::{
@@ -286,6 +286,8 @@ struct PreparedCall {
     single_headers: Vec<String>,
     /// See [`PreparedEgress::token`].
     token: Option<SentToken>,
+    /// See [`PreparedEgress::signatures`].
+    signatures: Vec<SignatureInUse>,
 }
 
 /// A refused destination and the rule that refused it.
@@ -491,16 +493,19 @@ impl BrokerGate {
         shown_host: &str,
         secrets: &SortedSecrets,
         plan: &SecretInjectionPlan,
-    ) -> Result<Option<SentToken>, VamNetworkError> {
+    ) -> Result<(Option<SentToken>, Vec<SignatureInUse>), VamNetworkError> {
         let provider = &*self.secret_provider;
         secrets.take_headers(req);
         let injected = match phase2_inject_secrets(req, &secrets.by_name, provider, host, plan)
             .and_then(|()| secrets.write_headers(req, repeated, provider, host, &self.signatures))
         {
-            Ok(()) => secrets.write_token(req, provider, host).await,
+            Ok(signatures) => secrets
+                .write_token(req, provider, host)
+                .await
+                .map(|sent| (sent, signatures)),
             Err(err) => Err(err),
         };
-        let sent = injected.map_err(|err| {
+        let (sent, signatures) = injected.map_err(|err| {
             let err = match err {
                 VamNetworkError::EgressForbidden { reason } => VamNetworkError::EgressForbidden {
                     reason: shown(reason, host, shown_host),
@@ -510,13 +515,14 @@ impl BrokerGate {
             egress_trace(format!("Secret Injection Phase 2 Error: {}", err));
             err
         })?;
-        Ok(sent.map(|(secret_ref, token)| {
+        let sent = sent.map(|(secret_ref, token)| {
             self.sent_tokens.remember(&secret_ref, &token);
             SentToken {
                 provider: Arc::clone(&self.secret_provider),
                 token,
             }
-        }))
+        });
+        Ok((sent, signatures))
     }
 
     fn scrub(&self, resp: &mut EgressResponse) {
@@ -834,7 +840,7 @@ impl BrokerGate {
             ticket = source.reserve_write(grant).await?;
             source.attach(grant, &mut req.headers).await?;
         }
-        let token = self
+        let (token, signatures) = self
             .phase2(&mut req, repeated, &host, &shown_host, &secrets, &plan)
             .await?;
         // Bound by destination, not by this request: see `PreparedEgress::secret_bound`.
@@ -859,6 +865,7 @@ impl BrokerGate {
             shown_host,
             single_headers: secrets.header_names(),
             token,
+            signatures,
         })
     }
 }
@@ -904,6 +911,7 @@ impl EgressGate for BrokerGate {
                 ticket: prepared.ticket,
                 single_headers: prepared.single_headers,
                 token: prepared.token,
+                signatures: prepared.signatures,
             }),
             Err(failure) => {
                 // Port 54 reports its refusals itself; the MITM path only gets the error.
@@ -1186,6 +1194,7 @@ impl EgressBrokerServer {
             mut ticket,
             shown_host,
             token,
+            signatures: _signatures,
             ..
         } = self.gate.prepare_with_decision(req, &[]).await?;
 

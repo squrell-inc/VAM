@@ -80,7 +80,7 @@ Proves: `a-wrong-aws-setting-is-refused-by-name`; unit `a_swapped_or_temporary_k
 Contract: 400 on the three PUT routes. Status: met
 
 **KT-R302** WHEN a broker, a Slack notification, a model or a voice call asks for the plain value of a secret of type `aws` THE SYSTEM SHALL refuse before the value is read, as KT-R202 does for its types. If KT3 is built first, it makes that check and KT2 adds its types.
-Proves: unit `an_aws_key_is_never_given_out_as_a_plain_value` (each reader). Status: met
+Proves: unit `an_aws_key_is_never_given_out_as_a_plain_value`; unit `voice_never_gets_an_aws_key`. Status: met
 
 ### Signing (VAM)
 
@@ -106,7 +106,7 @@ Proves: `an-aws-stand-in-in-the-wrong-place-is-refused`. Status: met
 Proves: `an-aws-error-reaches-the-agent-without-the-signature`. Status: met
 
 **KT-R317** WHEN an answer comes from a website of the secret THE SYSTEM SHALL remove the secret key as today, and also the last 32 signatures made for that secret in the session, in every form that `scrub_secret` knows. AWS repeats a signature in some errors. The access key id isn't hidden: it is a setting, as the user name in KT-R134.
-Proves: `an-aws-error-reaches-the-agent-without-the-signature`; `an-aws-key-signs-the-request-and-is-never-sent`; unit (net) `earlier_signatures_are_removed_too`. Status: met
+Proves: `an-aws-error-reaches-the-agent-without-the-signature`; `an-aws-key-signs-the-request-and-is-never-sent`; unit (net) `earlier_signatures_are_removed_too`; unit (net) `an_answer_on_its_way_loses_its_signature_whatever_is_signed_meanwhile`. Status: met
 
 **KT-R318** WHILE VAM signs THE SYSTEM SHALL keep the secret key, the keys worked out from it and the signatures only in memory, wipe the two kinds of keys after use, and write none of them, nor the text that is signed, to a log, an event, a receipt or an error.
 Proves: `an-aws-key-signs-the-request-and-is-never-sent` (`secret-absent`); unit (net) `signing_prints_nothing`; Unproven for wiping the keys (read in the spec review). Status: met
@@ -179,3 +179,5 @@ After KT1, together with KT-R224. Nodes first, then the app. A node without this
 
 | Date | Requirement | Class | Approved by | PR | Note |
 |---|---|---|---|---|---|
+| 2026-12-26 | KT-R317 | A | the build, stricter only | #565 | A signature whose answer is still on its way is also remembered beyond the last 32, so an agent can't push it out with other requests |
+| 2026-12-26 | KT-R302 | A | the build, tests only | #565 | Voice has its own reader, so its own test |
