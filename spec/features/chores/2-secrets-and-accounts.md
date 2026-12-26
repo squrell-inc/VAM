@@ -236,4 +236,4 @@ An older VAM on the same database would approve a waiting chore without the chec
 | Date | Requirement | Class | Approved by | PR | Note |
 |---|---|---|---|---|---|
 | 2026-12-26 | CH-R107 | A | the coordinator, under Roshan's instruction of 2026-12-26 | #569 | The refusal's link is always `#/org-settings/connectors`, from the CH2 spec, and not the app's full address |
-| 2026-12-26 | CH-R106 | A | the coordinator is told at the merge | #569 | The agent may propose only the three types of KT1, which this spec was written for. A token type sends the value to a second address, and an agent must not choose it unseen. The person may still save any type (CH-R120) |
+| 2026-12-26 | CH-R106 | A | the coordinator, under Roshan's instruction of 2026-12-26 | #569 | The agent may propose only the three types of KT1, which this spec was written for. A token type sends the value to a second address, and an agent must not choose it unseen. The person may still save any type (CH-R120) |

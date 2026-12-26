@@ -227,3 +227,6 @@ microVM lane (so `CH-R142` with a saved snapshot too), a real node with a real s
   saved in Settings and deleted during a chat is forgotten when the chat goes on in a new machine, and then leaves as
   plain text. The key never does. (5) If a run could wait on two cards, only the one answered last decides whether it
   gets a fresh machine (CH-R142).
+- **The assistant may propose only bearer, header and basic keys (CH-R106).** Let it propose the
+  token types and AWS too once the card and the admin's row show the token address, because the
+  client secret is sent there. The person can save any type today.
