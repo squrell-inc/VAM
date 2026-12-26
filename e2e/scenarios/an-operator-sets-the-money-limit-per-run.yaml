@@ -1,0 +1,30 @@
+# Proves: MS-R19, MS-R20
+id: an-operator-sets-the-money-limit-per-run
+title: An operator sets the money limit per run, and a member can only read it
+description: >
+  The limit reads 5 USD before anyone sets it. The admin saves 2.50 USD, a write without the field
+  keeps it, and 0 (no limit) is saved. A negative, too small or too large value is refused 400 naming
+  the field, and the model list sent with it is not saved. A member reads the limit and is refused 403
+  on a write.
+tags: [permissions]
+needs: process
+given:
+  - { piece: org-admin, as: admin }
+  - { piece: org-member, as: member }
+when:
+  - identity-request: { as: admin, credential: key, method: get, path: /v1/node/allowed-models, status: 200, fields: { runCostLimitMicro: "5000000" } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/allowed-models, status: 200, body: { models: [mock-model], runCostLimitMicro: 2500000 }, fields: { runCostLimitMicro: "2500000" } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/allowed-models, status: 200, body: { models: [mock-model] }, fields: { runCostLimitMicro: "2500000" } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/allowed-models, status: 200, body: { models: [mock-model], runCostLimitMicro: 0 }, fields: { runCostLimitMicro: "0" } }
+then:
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/allowed-models, status: 400, body: { models: [mock-model, claude-haiku-5-5], runCostLimitMicro: -1 }, contains: runCostLimitMicro, lacks: deserialize }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/allowed-models, status: 400, body: { models: [mock-model, claude-haiku-5-5], runCostLimitMicro: 9999 }, contains: runCostLimitMicro, lacks: deserialize }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/allowed-models, status: 400, body: { models: [mock-model, claude-haiku-5-5], runCostLimitMicro: 10000000001 }, contains: runCostLimitMicro, lacks: deserialize }
+  - identity-request: { as: admin, credential: key, method: get, path: /v1/node/allowed-models, status: 200, contains: '"models":["mock-model"]', fields: { runCostLimitMicro: "0" } }
+  - identity-request: { as: member, credential: key, method: get, path: /v1/node/allowed-models, status: 200, fields: { runCostLimitMicro: "0" } }
+  - identity-request: { as: member, credential: key, method: put, path: /v1/node/allowed-models, status: 403, body: { models: [mock-model], runCostLimitMicro: 2500000 } }
+  - identity-request: { as: admin, credential: key, method: get, path: /v1/node/allowed-models, status: 200, fields: { runCostLimitMicro: "0" } }
+guards:
+  - vam:crates/vam-orchestrator/src/allowed_models.rs
+  - vam:crates/vam-orchestrator/src/api/allowed_models.rs
+status: active

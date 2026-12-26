@@ -18,6 +18,8 @@ pub struct RunOpts {
     pub tags: Vec<String>,
     pub all: bool,
     pub smoke: bool,
+    /// `--part`: only this part of the selection.
+    pub part: Option<Part>,
     pub firecracker: bool,
     pub budget: Duration,
     /// `--step-budget`: overrides the step budget of any run.
@@ -189,6 +191,7 @@ pub struct SliceFlags {
     pub bench: bool,
     pub slice: Option<String>,
     pub cases: Option<String>,
+    pub resume: Option<PathBuf>,
     pub firecracker: bool,
     pub mock: bool,
     pub real: bool,
@@ -209,6 +212,8 @@ pub struct SliceOpts {
     pub slice: String,
     /// `None` = all; `Some(n)` = the first n slice cases.
     pub cases: Option<usize>,
+    /// Case lines of a stopped run whose finished cases are kept.
+    pub resume: Option<PathBuf>,
     pub mock: bool,
     /// The one model (`mock-model` with `--mock`).
     pub model: String,
@@ -220,7 +225,12 @@ pub const SLICES: &[&str] = &["bfcl"];
 /// Checks a `--slice` run's flags; `Err` is the one-line reason (exit 2, nothing built or started).
 pub fn slice_flags(f: &SliceFlags) -> Result<SliceOpts, String> {
     let Some(slice) = f.slice.clone() else {
-        return Err("--cases needs --slice".into());
+        let flag = if f.cases.is_some() {
+            "--cases"
+        } else {
+            "--resume"
+        };
+        return Err(format!("{flag} needs --slice"));
     };
     if !SLICES.contains(&slice.as_str()) {
         return Err(format!(
@@ -274,6 +284,7 @@ pub fn slice_flags(f: &SliceFlags) -> Result<SliceOpts, String> {
     Ok(SliceOpts {
         slice,
         cases,
+        resume: f.resume.clone(),
         mock: f.mock,
         model,
     })
@@ -410,6 +421,41 @@ fn rand_hex(n: usize) -> String {
     s
 }
 
+/// One of several equal parts of a selection, for jobs that run side by side.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Part {
+    index: usize,
+    of: usize,
+}
+
+impl std::str::FromStr for Part {
+    type Err = String;
+
+    /// `2/4`: the second of four parts.
+    fn from_str(s: &str) -> Result<Self, String> {
+        let part = s.split_once('/').and_then(|(index, of)| {
+            Some(Part {
+                index: index.parse().ok()?,
+                of: of.parse().ok()?,
+            })
+        });
+        match part {
+            Some(p) if (1..=p.of).contains(&p.index) => Ok(p),
+            _ => Err(format!("`{s}` is not a part like 2/4")),
+        }
+    }
+}
+
+impl Part {
+    /// Every `of`-th entry, so that neighbours, which often are alike, go to different parts.
+    fn of_list<T>(self, all: Vec<T>) -> Vec<T> {
+        all.into_iter()
+            .skip(self.index - 1)
+            .step_by(self.of)
+            .collect()
+    }
+}
+
 /// The scenarios a selection names, or a usage error.
 pub fn select<'a>(c: &'a Catalog, o: &RunOpts) -> Result<Vec<&'a Scenario>, String> {
     if o.firecracker && o.smoke {
@@ -428,7 +474,8 @@ pub fn select<'a>(c: &'a Catalog, o: &RunOpts) -> Result<Vec<&'a Scenario>, Stri
             return Err(format!("unknown tag `{t}` (tags are areas)"));
         }
     }
-    Ok(c.scenarios
+    let selected = c
+        .scenarios
         .iter()
         .map(|(_, s)| s)
         .filter(|s| {
@@ -441,7 +488,11 @@ pub fn select<'a>(c: &'a Catalog, o: &RunOpts) -> Result<Vec<&'a Scenario>, Stri
                     && !s.tags.iter().any(|t| t == "slow"))
                 || (o.firecracker && s.needs == Needs::Firecracker && s.status != Status::Retired)
         })
-        .collect())
+        .collect();
+    Ok(match o.part {
+        Some(part) => part.of_list(selected),
+        None => selected,
+    })
 }
 
 /// The `--bench` scenarios: those with a `model` block that are not retired, narrowed by
@@ -1114,7 +1165,6 @@ pub fn run(o: RunOpts) -> i32 {
         _ => run_list.iter().map(|s| (*s, None, None)).collect(),
     };
     let cap = o.bench.as_ref().and_then(|b| b.max_usd_micro);
-    let cap_catalog = vam_inference::ModelCatalog::new();
     let mut spent: i64 = 0;
     let mut stopped: Option<crate::bench::CapStop> = None;
     let mut trial_models: Vec<Option<String>> = Vec::new();
@@ -1184,7 +1234,7 @@ pub fn run(o: RunOpts) -> i32 {
         }
         // The cap: sum the trial's cost as the rows will, and start no further trial past it.
         if let (Some(cap), Some(_)) = (cap, trial) {
-            let c = crate::bench::cap_cost_micro(&res.measure(&cap_catalog));
+            let c = crate::bench::cap_cost_micro(&res.measure());
             match crate::bench::cap_check(spent, c, cap) {
                 Ok(total) => spent = total,
                 Err(stop) => stopped = Some(stop),
@@ -1192,7 +1242,7 @@ pub fn run(o: RunOpts) -> i32 {
         }
         // The live cap: checked between entries only (HH-R146).
         if let (Some(l), Some(_)) = (&o.live, &live_plan) {
-            let c = crate::bench::cap_cost_micro(&res.measure(&cap_catalog));
+            let c = crate::bench::cap_cost_micro(&res.measure());
             spent = spent.saturating_add(c.unwrap_or(0));
             let more = results.len() + 1 < work.len();
             if let Some(reason) = crate::live::cap_stop(spent, l.max_usd_micro, Some(c)) {
@@ -1298,7 +1348,7 @@ pub fn run(o: RunOpts) -> i32 {
                     pass: r.report == crate::runner::Report::Pass,
                     timed_out: r.timed_out,
                     route: m.route.clone(),
-                    measure: r.measure(&catalog),
+                    measure: r.measure(),
                     variant: variant.clone(),
                     grid_pinned: *pinned,
                 })
@@ -1429,7 +1479,6 @@ fn live_rows(
     keys: &[&str],
 ) -> Vec<crate::live::Row> {
     use crate::live::{LiveResult, Row};
-    let catalog = vam_inference::ModelCatalog::new();
     let _ = std::fs::create_dir_all(out.join("recorded"));
     let mut ran = results.iter();
     let mut rows = Vec::new();
@@ -1456,7 +1505,7 @@ fn live_rows(
             rows.push(base);
             continue;
         };
-        let m = r.measure(&catalog);
+        let m = r.measure();
         let ev = &r.evidence;
         let receipt = ev.extras.last().and_then(|x| x.receipt.as_ref());
         let (result, reason) = crate::live::classify(
@@ -1554,6 +1603,22 @@ mod tests {
             firecracker: true,
             mock: true,
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn the_parts_of_a_selection_hold_every_scenario_once() {
+        let mut seen = Vec::new();
+        for i in 1..=4 {
+            let part: Part = format!("{i}/4").parse().unwrap();
+            let held = part.of_list((0..10).collect());
+            assert!((2..=3).contains(&held.len()), "{held:?}");
+            seen.extend(held);
+        }
+        seen.sort_unstable();
+        assert_eq!(seen, (0..10).collect::<Vec<_>>());
+        for bad in ["0/4", "5/4", "1/0", "1", "a/4", "1/4/2"] {
+            assert!(bad.parse::<Part>().is_err(), "{bad}");
         }
     }
 

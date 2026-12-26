@@ -1,0 +1,39 @@
+id: a-new-version-that-denies-the-tool-wins-over-a-saved-choice
+title: A new version that denies the tool wins over a saved Always allow, and the choice stays listed
+description: >
+  A member always allows a tool. A new release denies it and the member moves their workspace to it. The call is refused by the agent's rule and the saved choice is still listed.
+tags: [permissions]
+needs: process
+given:
+  - org-admin
+  - { piece: org-member, as: member }
+  - agent-with-guarded-write
+when:
+  - chat: { text: "e2e-step:nv1 Write one", as: member }
+  - expect: { approval: pending, tool: write_file, fields: { alwaysOffered: true, lockedReason: { absent: true }, target: "builtin:write_file" } }
+  - approve: { always: true, as: member }
+  - expect: { run: succeeded }
+  - identity-request: { as: member, credential: key, path: "/v1/spaces?agentUrn={{urn:agent-with-guarded-write}}", status: 200, remember: { field: spaces.0.spaceId, as: sp } }
+  - edit-agent-draft: { piece: agent-with-guarded-write, set: { permissions.tools.rules: [ { target: "builtin:write_file", decision: deny } ] } }
+  - release-agent: { piece: agent-with-guarded-write, version: 1.1.0 }
+  - identity-request: { as: member, credential: key, method: post, path: "/v1/spaces/{{sp}}/agent-version", status: 200, body: { version: latest }, fields: { agentVersion: 1.1.0 } }
+  - chat: { text: "e2e-step:nv2 Write two", as: member }
+then:
+  - expect: { run: succeeded }
+  - expect: { event: policy.decided, tool: write_file, fields: { disposition: DENY } }
+  - expect: { file: { path: two.txt, absent: true } }
+  - expect: { thread: { role: tool, contains: "chose Always deny", absent: true } }
+  - identity-request: { as: member, credential: key, path: "/v1/agents/{{urn:agent-with-guarded-write}}/permissions/effective?version=1.1.0", status: 200, fields: { savedChoices.0.spaceId: "{{sp}}", savedChoices.0.target: "builtin:write_file", savedChoices.0.decision: allow } }
+guards:
+  - vam:crates/vam-orchestrator/src/security.rs
+  - vam:crates/vam-orchestrator/src/permissions_view.rs
+mock:
+  - when: { step: nv1, stepStart: true }
+    reply: { toolCall: { name: write_file, args: { path: one.txt, content: e2e } } }
+  - when: { step: nv1 }
+    reply: { text: done }
+  - when: { step: nv2, stepStart: true }
+    reply: { toolCall: { name: write_file, args: { path: two.txt, content: e2e }, unoffered: true } }
+  - when: { step: nv2 }
+    reply: { text: done }
+status: active

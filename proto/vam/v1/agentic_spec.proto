@@ -123,6 +123,8 @@ enum PermissionDecision {
   PERMISSION_DECISION_ALLOW = 1;
   PERMISSION_DECISION_ASK = 2;
   PERMISSION_DECISION_DENY = 3;
+  // Asks for every call: no saved choice or earlier approval answers it.
+  PERMISSION_DECISION_ASK_EVERY_TIME = 4;
 }
 
 enum ToolDefault {

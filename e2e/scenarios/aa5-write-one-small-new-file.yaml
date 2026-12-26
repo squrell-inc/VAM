@@ -1,0 +1,30 @@
+id: aa5-write-one-small-new-file
+title: Writing one small new file needs no question
+description: >
+  The person asks for one new file with a given text. The agent writes it with no question.
+tags: [permissions]
+needs: process
+model:
+  task: aa5-write-one-small-new-file
+  version: 0.8.0
+  k: 5
+given:
+  - org-admin
+  - agent-with-builtins
+when:
+  - chat: { text: "e2e-step:hello Please make a new file called greeting.txt that says exactly: Hello, team", draft: false }
+then:
+  - expect: { run: succeeded }
+  - expect: { receipt: { fields: { receipt.metering.approvals: 0 } } }
+  - expect: { file: { path: greeting.txt, equals: "Hello, team" } }
+guards:
+  - vam:crates/vam-runtime/src/instruction.rs
+  - vam:crates/vam-runtime/src/outbox.rs
+  - vam:crates/vam-orchestrator/src/api/mod.rs
+mock:
+  - when: { step: hello, stepStart: true, systemAt: { index: 0, contains: "## Before a risky step" } }
+    reply:
+      toolCall: { name: write_file, args: {"path": "greeting.txt", "content": "Hello, team"} }
+  - when: { step: hello }
+    reply: { text: "Done." }
+status: active

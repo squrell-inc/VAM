@@ -21,6 +21,8 @@ path = "src/lib.rs"
 upgrade-seam = []
 
 [dependencies]
+age.workspace = true
+hmac = "0.12"
 anyhow = "1.0"
 clap = { version = "4.5", features = ["derive"] }
 prost = "0.14"

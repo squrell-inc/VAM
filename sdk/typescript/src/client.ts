@@ -142,9 +142,14 @@ export class AppClient {
     return (await this.#call<Space>("PUT", this.#appPath(`/spaces/${enc(spaceId)}`), { body: { keep } })).data;
   }
 
-  /** Erase a Space and its workspace at once. Refused (409) while a run is live on it. */
-  async deleteSpace(spaceId: string): Promise<void> {
-    await this.#call("DELETE", this.#appPath(`/spaces/${enc(spaceId)}`));
+  /**
+   * Erase a Space and its workspace at once. Refused (409) while a run is live on it. When it has
+   * apps with data, say what becomes of them: `keep` erases everything but those apps, `delete`
+   * erases them too. Without a choice such a Space is refused with an `AppDataError`.
+   */
+  async deleteSpace(spaceId: string, opts: { appData?: "keep" | "delete" } = {}): Promise<void> {
+    const choice = opts.appData === undefined ? "" : `?appData=${enc(opts.appData)}`;
+    await this.#call("DELETE", this.#appPath(`/spaces/${enc(spaceId)}${choice}`));
   }
 
   /** Runs, tokens and spend per Space, from the run metering. */

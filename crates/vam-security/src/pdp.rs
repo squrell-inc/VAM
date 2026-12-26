@@ -73,6 +73,9 @@ impl DecisionOutcome {
 pub enum ScopeRule {
     Allow,
     Ask,
+    /// An ask that no saved choice or earlier approval answers.
+    #[serde(rename = "askEveryTime")]
+    AskEveryTime,
     Deny,
     None,
 }
@@ -82,8 +85,17 @@ impl ScopeRule {
         match self {
             ScopeRule::Allow => "allow",
             ScopeRule::Ask => "ask",
+            ScopeRule::AskEveryTime => "askEveryTime",
             ScopeRule::Deny => "deny",
             ScopeRule::None => "none",
+        }
+    }
+
+    /// The word Cedar reads. The policy knows no every-time ask: it is an ask.
+    pub fn cedar_word(self) -> &'static str {
+        match self {
+            ScopeRule::AskEveryTime => ScopeRule::Ask.as_str(),
+            other => other.as_str(),
         }
     }
 }
@@ -144,9 +156,9 @@ impl ToolEntity {
         serde_json::json!({
             "uid": {"type": "Tool", "id": self.id},
             "attrs": {
-                "agent_rule": self.agent_rule.as_str(),
-                "source_rule": self.source_rule.as_str(),
-                "org_rule": self.org_rule.as_str(),
+                "agent_rule": self.agent_rule.cedar_word(),
+                "source_rule": self.source_rule.cedar_word(),
+                "org_rule": self.org_rule.cedar_word(),
                 "target": self.target,
             },
             "parents": [],

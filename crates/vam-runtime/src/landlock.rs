@@ -157,6 +157,20 @@ impl LandlockPolicy {
         }
     }
 
+    /// Rules for an app's logic in a test (UA-R50): it reads what a real press reads, and writes
+    /// only to `folders` (the copy and its temp folder) and `/dev`.
+    pub fn for_app_test(folders: &[&std::path::Path]) -> Self {
+        use std::os::unix::ffi::OsStrExt;
+        let mut policy = Self::from_configured_roots();
+        policy.read_only.append(&mut policy.read_write);
+        policy.read_write = folders
+            .iter()
+            .filter_map(|p| std::ffi::CString::new(p.as_os_str().as_bytes()).ok())
+            .chain(std::ffi::CString::new("/dev").ok())
+            .collect();
+        policy
+    }
+
     /// The microVM rules: the fixed `/mnt/drive9` mounts.
     pub fn default_vm() -> Self {
         Self::for_roots(

@@ -1,0 +1,26 @@
+id: an-answer-arrives-live-while-it-is-written
+title: An answer arrives on the stream in pieces while it is written
+tags: [chat]
+needs: process
+status: active
+description: >
+  The model writes an answer slowly. The member who started the chat gets it on their open stream as
+  several reply.delta pieces with no id, spread over time, whose offsets (UTF-16 code units, over
+  accents and an emoji) join into the whole answer before the run ends.
+given:
+  - { piece: org-member, as: member }
+  - agent-plain
+when:
+  - stream-open: { name: live, as: member }
+  - chat: { text: "e2e-step:say Tell me about the harbour", as: member }
+  - expect: { run: succeeded }
+then:
+  - stream-text: { name: live, run: "{{run:0}}", reply: 0, equals: "Café lanterns 😀 glow over the harbour while the otter naps.", minPieces: 3, spread: 2s, before: { event: run.completed, fields: { data.runId: "{{run:0}}" } } }
+  - stream-close: { name: live }
+guards:
+  - vam:crates/vam-orchestrator/src/stream.rs
+  - vam:crates/vam-orchestrator/src/thread_recorder.rs
+  - vam:crates/vam-inference/src/broker.rs
+mock:
+  - when: { step: say }
+    reply: { pieces: ["Café lanterns 😀 ", "glow over the ", "harbour while ", "the otter naps."], delayMs: 6000 }

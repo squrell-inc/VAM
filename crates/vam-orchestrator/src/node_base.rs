@@ -341,6 +341,23 @@ fn scan_images(dir: &Path, vm_node: bool) -> (Vec<HeldImage>, Vec<(usize, PathBu
     (held, to_hash)
 }
 
+/// The names of the images on this machine by their manifests, without reading an image. `None`
+/// when there are none on a process node, which then runs every agent.
+pub fn names_on_disk(vm_node: bool) -> Option<Vec<String>> {
+    let over = std::env::var(BASE_MANIFEST_VAR)
+        .ok()
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    let rootfs = crate::golden::resolve_rootfs_path();
+    let default = over.or_else(|| sibling_manifest_path(&rootfs));
+    let extra = find_images(&images_dir()).into_iter().map(|f| f.manifest);
+    let manifests = default.into_iter().chain(extra);
+    let names: Vec<String> = manifests
+        .filter_map(|path| Some(read_manifest(&path)?.name))
+        .collect();
+    (vm_node || !names.is_empty()).then_some(names)
+}
+
 /// `VAMD_IMAGES_DIR`, or the default when unset.
 pub fn images_dir() -> PathBuf {
     std::env::var(IMAGES_DIR_VAR)
@@ -609,8 +626,29 @@ pub fn check_requires_runtime(manifest: &SkillManifest) -> Result<(), Orchestrat
     check_any_image(|base| check_against(base, manifest))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The images that this test's node holds, in place of the process-wide ones.
+    static TEST_HELD: std::cell::RefCell<Option<Vec<LoadedBase>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The node of this test, on this thread, holds one image with this name.
+#[cfg(test)]
+pub(crate) fn hold_for_test(name: &str) {
+    let base = LoadedBase {
+        name: name.into(),
+        ..unverified_empty(true)
+    };
+    TEST_HELD.set(Some(vec![base]));
+}
+
 /// Every image the node holds: the default first, then each extra that is not the default.
 fn held_bases() -> Vec<LoadedBase> {
+    #[cfg(test)]
+    if let Some(held) = TEST_HELD.with_borrow(Clone::clone) {
+        return held;
+    }
     let extra = IMAGES.read().unwrap_or_else(|e| e.into_inner());
     let default = BASE.get();
     default
@@ -1047,7 +1085,7 @@ mod node_base_tests {
             format!(
                 r#"{{"name": "vam/base:2", "version": "2", "digest": "sha256:{HEX}",
                 "runtimes": {{"python": "3.13.5"}},
-                "tools": {{"vamDoc": "sha256:{HEX}", "vamDocRender": "", "pdfium": ""}}}}"#
+                "tools": {{"vamDoc": "sha256:{HEX}", "vamDocRender": "", "pdfium": "", "vamAsk": ""}}}}"#
             ),
         )
         .expect("write");

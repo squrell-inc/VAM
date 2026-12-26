@@ -1,0 +1,92 @@
+id: an-old-machine-stops-copying-after-a-takeover
+title: A machine stops copying once its copies were brought back on another one
+description: >
+  A restore on another machine leaves a note beside the copies. This machine then sends nothing more,
+  says so, and tells the operator and the org admins. Presses here go on working. Starting over makes a new copy.
+tags: [workspace, apps]
+needs: process
+nodeEnv:
+  VAMD_PROCESS_COPIES_EVERY_SECS: "1"
+given:
+  - org-admin
+  - org-administrator
+  - agent-that-builds-apps
+  - mock-object-storage
+when:
+  - chat: "e2e-step:write-manifest Write the manifest"
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:write-blocks Write the page", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:write-handler Write the handler", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish-app Publish the app", thread: continue }
+  - expect: { run: succeeded }
+  - identity-request: { as: org-admin, credential: key, method: get, path: "/v1/pages?kind=app", status: 200, remember: { field: pages.0.pageId, as: pg }, fields: { pages.0.title: Notes } }
+  - copies-key: { as: first }
+  - copies-settings: { key: first, fields: { enabled: true, state: working, key.recipient: "{{first}}" } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: k1, body: { action: add, input: { note: marker-before-the-note-2f47 } }, fields: { status: ok, durable: true, result.count: 0 } }
+  - expect: { copies: { key: first, app: "{{pg}}", has: marker-before-the-note-2f47, node: { appsWaiting: 0 } } }
+  - copies-storage: { taken-over: true }
+  - expect: { copies: { node: { state: taken_over, enabled: true } } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: k2, body: { action: add, input: { note: marker-after-the-note-90cd } }, fields: { status: ok, durable: true, result.count: 1 } }
+  - sleep: { secs: 5 }
+  - expect: { copies: { key: first, app: "{{pg}}", has: marker-before-the-note-2f47, lacks: marker-after-the-note-90cd, node: { state: taken_over } } }
+  - expect: { notifications: { as: org-administrator, kind: copies.stopped, state: open, fields: { severity: warn, action.target.kind: node_setting, action.target.id: copies } } }
+  - copies-settings: { startOver: true, fields: { state: working } }
+then:
+  - expect: { copies: { sets: 2, node: { state: working, appsWaiting: 0, olderCopies.0.why: taken_over } } }
+  - expect: { notifications: { as: org-administrator, kind: copies.stopped, state: open, absent: true } }
+guards:
+  - vam:crates/vam-orchestrator/src/copies/round.rs
+  - vam:crates/vam-orchestrator/src/copies/notice.rs
+mock:
+  - when: { step: write-manifest, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/notes/page.json
+          content: |
+            {
+              "v": 1,
+              "format": "blocks/1",
+              "page": "page.blocks",
+              "handler": { "command": ["python3", "handler.py"], "timeoutSecs": 10 },
+              "actions": {
+                "add": { "askFirst": false, "input": { "note": { "type": "string", "required": true, "maxLength": 100 } } }
+              },
+              "dataFolder": "data/",
+              "schema": { "type": "object", "properties": { "headline": { "type": "string" } } }
+            }
+  - when: { step: write-blocks, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/notes/page.blocks
+          content: |
+            root = Page("Notes", [Text(data.headline), Form("add", [Input("note", "Note", required: true)])])
+  - when: { step: write-handler, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/notes/handler.py
+          content: |
+            import json, os, sys
+
+            req = json.load(sys.stdin)
+            path = "data/notes.txt"
+            os.makedirs("data", exist_ok=True)
+            before = open(path).read() if os.path.exists(path) else ""
+            with open(path, "w") as f:
+                f.write(before + req["input"]["note"] + "\n")
+            result = {"message": "Saved", "count": len(before.splitlines())}
+            sys.stdout.write(json.dumps({"ok": True, "result": result, "state": {"headline": "Notes"}}))
+  - when: { step: publish-app, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/notes/page.json, kind: app, title: Notes } } }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+status: active

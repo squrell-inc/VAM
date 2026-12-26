@@ -4095,3 +4095,591 @@ mod apps_tests {
         assert!(text(&out).1.contains("--keep-keys"), "{:?}", text(&out));
     }
 }
+
+/// Runs `vam apps spaces delete app_1 sp_1` against an answer; its exit code, stdout and stderr.
+fn delete_space(choice: &[&str], status: u16, body: &str) -> (bool, String, String) {
+    let server = MockServer::start();
+    let asked = server.mock(|when, then| {
+        let when = when
+            .method(httpmock::Method::DELETE)
+            .path("/v1/apps/app_1/spaces/sp_1");
+        match choice {
+            [_, value] => when.query_param("appData", *value),
+            _ => when.query_param_missing("appData"),
+        };
+        then.status(status)
+            .header("content-type", "application/json")
+            .body(body);
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let url = server.base_url();
+    let mut args = vec!["--host", &url, "--token", "vam_sk_test", "apps", "spaces"];
+    args.extend(["delete", "app_1", "sp_1"]);
+    args.extend(choice);
+    let output = run_vam(dir.path(), &args);
+    asked.assert();
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    (
+        output.status.success(),
+        text(&output.stdout),
+        text(&output.stderr),
+    )
+}
+
+#[test]
+fn deleting_a_space_with_app_data_asks_for_the_choice() {
+    let needed = r#"{"code":"Aborted","errorCode":"app_data_choice_needed","apps":2,
+        "message":"this workspace has 2 apps with data","choices":["keep","delete"]}"#;
+    let (ok, _, stderr) = delete_space(&[], 409, needed);
+    assert!(!ok);
+    for part in [
+        "2 apps with data",
+        "vam apps spaces delete app_1 sp_1 --app-data keep",
+        "vam apps spaces delete app_1 sp_1 --app-data delete",
+    ] {
+        assert!(stderr.contains(part), "{part}: {stderr}");
+    }
+    let kept = r#"{"spaceId":"sp_1","deleted":false,"emptied":true,"appsKept":2}"#;
+    let (ok, stdout, _) = delete_space(&["--app-data", "keep"], 200, kept);
+    assert!(
+        ok && stdout.contains("2 apps and their data stay"),
+        "{stdout}"
+    );
+    let gone = r#"{"spaceId":"sp_1","deleted":true}"#;
+    for choice in [&["--app-data", "delete"][..], &[]] {
+        let (ok, stdout, _) = delete_space(choice, 200, gone);
+        assert!(ok && stdout.contains("sp_1 erased"), "{stdout}");
+    }
+}
+
+#[test]
+fn a_failed_space_delete_lists_the_apps() {
+    let failed = r#"{"code":"Unavailable","errorCode":"app_data_not_saved","reason":"disk_full",
+        "message":"the workspace was not deleted","deletedPageIds":["pg_a","pg_b"],
+        "failedPageId":"pg_c"}"#;
+    let (ok, _, stderr) = delete_space(&["--app-data", "delete"], 503, failed);
+    assert!(!ok);
+    for part in ["pg_a, pg_b", "Failed at app: pg_c", "disk_full"] {
+        assert!(stderr.contains(part), "{part}: {stderr}");
+    }
+    let begun = r#"{"code":"Aborted","errorCode":"app_data_delete_begun","message":"begun",
+        "deletedPageIds":[]}"#;
+    let (ok, _, stderr) = delete_space(&["--app-data", "keep"], 409, begun);
+    assert!(!ok);
+    assert!(stderr.contains("Apps already deleted: none"), "{stderr}");
+    assert!(stderr.contains("sp_1 --app-data delete"), "{stderr}");
+}
+
+// ---- vam node copies ---------------------------------------------------------------------------
+
+#[path = "common/copies.rs"]
+mod copies;
+
+use copies::{no_settings, working_settings, PretendNode};
+use serde_json::{json, Value};
+use vam_cli::cmd::node_copies::{lines, new_key, set, SetArgs, Terminal};
+
+/// Stands in for a person at a terminal. `answers` go first; after them it answers rightly.
+#[derive(Default)]
+struct Person {
+    away: bool,
+    answers: Vec<&'static str>,
+    questions: Vec<String>,
+    shown: String,
+    key: Option<String>,
+    cleared: usize,
+}
+
+impl Terminal for Person {
+    fn is_there(&self) -> bool {
+        !self.away
+    }
+    fn show(&mut self, text: &str) -> anyhow::Result<()> {
+        self.shown.push_str(text);
+        self.shown.push('\n');
+        self.key = self.key.take().or_else(|| copies::key_in(&self.shown));
+        Ok(())
+    }
+    fn ask(&mut self, question: &str) -> anyhow::Result<String> {
+        self.questions.push(question.to_string());
+        if !self.answers.is_empty() {
+            return Ok(self.answers.remove(0).to_string());
+        }
+        match &self.key {
+            Some(key) => Ok(copies::right_answer(key, question)),
+            None => Ok("yes".into()),
+        }
+    }
+    fn clear(&mut self) -> anyhow::Result<()> {
+        self.cleared += 1;
+        Ok(())
+    }
+}
+
+fn copies_client(node: &PretendNode) -> Client {
+    let config = ResolvedConfig {
+        host: node.url.clone(),
+        api_key: "vam_sk_test".into(),
+    };
+    Client::new(&config).unwrap()
+}
+
+fn make_key(node: &PretendNode, person: &mut Person) -> anyhow::Result<()> {
+    vam_cli::output::set_json(false);
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(new_key(&copies_client(node), person, &node.url, true))
+}
+
+fn change(node: &PretendNode, person: &mut Person, args: SetArgs) -> anyhow::Result<Value> {
+    vam_cli::output::set_json(false);
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let answer = runtime.block_on(set(&copies_client(node), person, &args))?;
+    Ok(serde_json::from_str(&answer).unwrap())
+}
+
+/// DS-R607. The real program with its output sent elsewhere, and `--json`.
+#[test]
+fn new_key_needs_a_terminal() {
+    let node = PretendNode::start(no_settings());
+    for more in [&[][..], &["--json"][..]] {
+        let out = Command::new(env!("CARGO_BIN_EXE_vam"))
+            .args(["--host", &node.url, "--token", "vam_sk_test"])
+            .args(more)
+            .args(["node", "copies", "new-key", "--on-this-computer"])
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        let said = [out.stdout, out.stderr].concat();
+        let said = String::from_utf8(said).unwrap();
+        assert!(said.contains("only on a terminal"), "{said}");
+        assert!(!said.contains("AGE-SECRET-KEY"));
+    }
+    assert!(node.state.lock().unwrap().requests.is_empty());
+}
+
+/// DS-R607.
+#[test]
+fn new_key_refuses_on_the_vam_machine() {
+    let _process = PROCESS_STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    vam_cli::output::set_json(false);
+    let node = PretendNode::start(no_settings());
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let mut person = Person::default();
+    let done = runtime.block_on(new_key(
+        &copies_client(&node),
+        &mut person,
+        &node.url,
+        false,
+    ));
+    let error = done.unwrap_err().to_string();
+    assert!(error.contains("--on-this-computer"), "{error}");
+    assert!(person.key.is_none());
+    assert!(node.state.lock().unwrap().requests.is_empty());
+
+    make_key(&node, &mut person).unwrap();
+    assert!(person.shown.contains("could have read the key"));
+}
+
+/// DS-R608.
+#[test]
+fn new_key_asks_for_two_parts_of_the_key() {
+    let _process = PROCESS_STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let node = PretendNode::start(no_settings());
+    let mut person = Person {
+        answers: vec!["AAAAAA", ""],
+        ..Default::default()
+    };
+    make_key(&node, &mut person).unwrap();
+    // Two wrong ones, the right end, the right middle.
+    assert_eq!(person.questions.len(), 4);
+    assert!(person.questions[2].contains("last 6"));
+    assert!(person.questions[3].contains("6 characters that come after"));
+    for words in [
+        "open every app's data",
+        "Without this key nobody can open the copies, Squrell included",
+        "two trusted people",
+        "address, region, bucket and folder, and a way to a new storage password",
+        "Clear the terminal's scrollback",
+    ] {
+        assert!(person.shown.contains(words), "{words}");
+    }
+    assert_eq!((person.cleared, node.changes()), (1, 2));
+
+    let node = PretendNode::start(no_settings());
+    let mut person = Person {
+        answers: vec!["AAAAAA", "", "the key"],
+        ..Default::default()
+    };
+    let error = make_key(&node, &mut person).unwrap_err().to_string();
+    assert!(error.contains("Nothing was sent"), "{error}");
+    assert_eq!((person.cleared, node.changes()), (1, 0));
+}
+
+/// DS-R608.
+#[test]
+fn a_second_key_asks_first() {
+    let _process = PROCESS_STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let node = PretendNode::start(working_settings());
+    let mut person = Person {
+        answers: vec!["no"],
+        ..Default::default()
+    };
+    let error = make_key(&node, &mut person).unwrap_err().to_string();
+    assert!(error.contains("nothing was changed"), "{error}");
+    assert!(person.shown.contains("removes the old copy app by app"));
+    assert!(person.shown.contains("Keep the old key until"));
+    assert!(person.key.is_none(), "a key was made before the yes");
+    assert_eq!(node.changes(), 0);
+
+    let mut person = Person::default();
+    make_key(&node, &mut person).unwrap();
+    let sent = &node.bodies("PUT /v1/node/copies ")[0];
+    let today = working_settings();
+    assert_eq!(sent["storage"], today["storage"]);
+    assert_eq!(sent["enabled"], true);
+    assert_eq!(sent["basedOn"], today["updatedAt"]);
+    assert_ne!(sent["key"], today["key"]);
+}
+
+/// DS-R608: what it says at the end is what VAM says, not what it sent.
+#[test]
+fn new_key_reads_the_settings_back() {
+    let _process = PROCESS_STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let node = PretendNode::start(no_settings());
+    let mut person = Person::default();
+    make_key(&node, &mut person).unwrap();
+    assert!(person.shown.contains("VAM uses this key now"));
+    let requests = node.state.lock().unwrap().requests.clone();
+    assert!(requests.last().unwrap().starts_with("GET /v1/node/copies "));
+
+    // VAM refuses it.
+    let node = PretendNode::start(no_settings());
+    let refusal = json!({
+        "errorCode": "copies_settings_changed", "message": "changed", "retryable": false,
+    });
+    node.state.lock().unwrap().refuse = Some((409, refusal));
+    let mut person = Person::default();
+    let error = make_key(&node, &mut person).unwrap_err().to_string();
+    assert!(
+        error.contains("changed the settings at the same moment"),
+        "{error}"
+    );
+    assert!(person.shown.contains("VAM doesn't use this key"));
+
+    // VAM can't be asked any more.
+    let node = PretendNode::start(no_settings());
+    node.state.lock().unwrap().reads = Some(1);
+    let mut person = Person::default();
+    make_key(&node, &mut person).unwrap_err();
+    assert!(person
+        .shown
+        .contains("It isn't known whether VAM uses this key"));
+    assert!(person.shown.contains("Keep the key"));
+}
+
+/// DS-R607: the real program on a real terminal. What it shows, what is on the screen after the
+/// clearing, and every file it wrote.
+#[cfg(target_os = "linux")]
+#[test]
+fn new_key_on_a_real_terminal() {
+    use std::io::{Read, Write};
+    let node = PretendNode::start(no_settings());
+    let home = tempfile::tempdir().unwrap();
+    let command = format!(
+        "{} --host {} --token vam_sk_test node copies new-key --on-this-computer",
+        env!("CARGO_BIN_EXE_vam"),
+        node.url
+    );
+    let mut child = Command::new("script")
+        .args(["-qec", &command, "/dev/null"])
+        .current_dir(home.path())
+        .env("HOME", home.path())
+        .env("TMPDIR", home.path())
+        .env("XDG_CONFIG_HOME", home.path())
+        .env("RUST_LOG", "trace")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut keyboard = child.stdin.take().unwrap();
+    let mut screen = child.stdout.take().unwrap();
+    let (mut shown, mut read, mut asked) = (String::new(), [0; 4096], 0);
+    loop {
+        let more = screen.read(&mut read).unwrap_or(0);
+        if more == 0 {
+            break;
+        }
+        shown.push_str(&String::from_utf8_lossy(&read[..more]));
+        let questions = ["where you saved it: ", " in it: "];
+        if asked < 2 && shown.ends_with(questions[asked]) {
+            let key = copies::key_in(&shown).unwrap();
+            let question = shown.lines().last().unwrap();
+            writeln!(keyboard, "{}", copies::right_answer(&key, question)).unwrap();
+            asked += 1;
+        }
+    }
+    assert!(child.wait().unwrap().success(), "asked {asked} questions");
+    let (before, after) = shown.split_once("\x1b[3J").unwrap();
+    let key = copies::key_in(before).unwrap();
+    let secret = &key["AGE-SECRET-KEY-1".len()..];
+    assert_eq!(shown.matches(secret).count(), 1, "shown more than once");
+    assert!(!after.contains("AGE-SECRET-KEY") && after.contains("VAM uses this key now"));
+    let requests = node.state.lock().unwrap().requests.join("\n");
+    assert!(!requests.to_uppercase().contains(&secret[..8]));
+    assert_eq!(node.changes(), 2);
+    let mut folders = vec![home.path().to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for file in std::fs::read_dir(folder).unwrap() {
+            let path = file.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+                continue;
+            }
+            let text = String::from_utf8_lossy(&std::fs::read(&path).unwrap()).to_uppercase();
+            assert!(!text.contains(&secret[..8]), "{path:?}");
+        }
+    }
+}
+
+/// DS-R644.
+#[test]
+fn copies_set_lays_changes_over_the_settings() {
+    let _process = PROCESS_STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let node = PretendNode::start(working_settings());
+    let mut away = Person {
+        away: true,
+        ..Default::default()
+    };
+    let args = SetArgs {
+        region: Some("eu-west-1".into()),
+        password_ref: Some("copies/new-password".into()),
+        forget_older: vec!["vam/9c1f".into()],
+        ..Default::default()
+    };
+    change(&node, &mut away, args).unwrap();
+    let mut storage = working_settings()["storage"].clone();
+    storage["region"] = json!("eu-west-1");
+    storage["secretKeyRef"] = json!("copies/new-password");
+    let sent = json!({
+        "enabled": true, "storage": storage, "key": { "recipient": "age1old" },
+        "basedOn": "2026-12-24T17:00:00Z", "forgetOlder": ["vam/9c1f"],
+    });
+    assert_eq!(node.bodies("PUT /v1/node/copies "), [sent]);
+
+    // Starting over asks first, and never without a person.
+    let start_over = || SetArgs {
+        start_over: true,
+        ..Default::default()
+    };
+    let error = change(&node, &mut away, start_over()).unwrap_err();
+    assert!(error.to_string().contains("needs a terminal"), "{error}");
+    let mut person = Person {
+        answers: vec!["n"],
+        ..Default::default()
+    };
+    change(&node, &mut person, start_over()).unwrap_err();
+    assert!(person.shown.contains("Later deletes don't reach it"));
+    assert_eq!(node.changes(), 1);
+    change(&node, &mut Person::default(), start_over()).unwrap();
+    assert_eq!(node.bodies("PUT /v1/node/copies ")[1]["startOver"], true);
+
+    // The first time everything has to be named, and nothing is sent before that.
+    let node = PretendNode::start(no_settings());
+    let args = SetArgs {
+        on: true,
+        endpoint: Some("https://storage.example".into()),
+        region: Some("auto".into()),
+        ..Default::default()
+    };
+    let error = change(&node, &mut away, args).unwrap_err().to_string();
+    for flag in ["--bucket", "--folder", "--access-key-id", "--password-ref"] {
+        assert!(error.contains(flag), "{error}");
+    }
+    assert!(!error.contains("--region"), "{error}");
+    let error = change(&node, &mut away, SetArgs::default()).unwrap_err();
+    assert!(error.to_string().contains("nothing to change"), "{error}");
+    assert_eq!(node.changes(), 0);
+
+    // An org admin doesn't see the place, so must not send half of it.
+    let mut admins = working_settings();
+    for field in ["storage", "key", "olderCopies"] {
+        admins.as_object_mut().unwrap().remove(field);
+    }
+    let node = PretendNode::start(admins);
+    let off = SetArgs {
+        off: true,
+        ..Default::default()
+    };
+    let error = change(&node, &mut away, off).unwrap_err().to_string();
+    assert!(error.contains("only the operator"), "{error}");
+    assert_eq!(node.changes(), 0);
+}
+
+/// The reason of a failed test is told in plain words (DS-R602).
+#[test]
+fn copies_set_says_why_the_storage_was_refused() {
+    let _process = PROCESS_STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let node = PretendNode::start(working_settings());
+    let refusal = json!({
+        "errorCode": "copies_test_failed", "reason": "no_safe_replace",
+        "storageCode": "Not\u{1b}[2JImplemented", "message": "failed", "retryable": false,
+    });
+    node.state.lock().unwrap().refuse = Some((422, refusal));
+    let args = SetArgs {
+        bucket: Some("other".into()),
+        ..Default::default()
+    };
+    let error = change(&node, &mut Person::default(), args).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Wrong: VAM tried the storage and the storage can't replace a file only if nobody changed \
+         it, so VAM can't use it safely (the storage said Not[2JImplemented).\n\
+         Fix: put that right, then run the command again. Nothing was changed."
+    );
+}
+
+fn shown(settings: &Value) -> String {
+    lines(settings).join("\n")
+}
+
+/// DS-R644.
+#[test]
+fn copies_show_in_plain_words() {
+    let first = shown(&no_settings());
+    assert!(first.starts_with("Copies are off."), "{first}");
+    assert!(first.contains("none yet, make one with `vam node copies new-key`"));
+
+    let mut now = working_settings();
+    let text = shown(&now);
+    for words in [
+        "Copies are on and working.",
+        "https://storage.example",
+        "the stored secret copies/storage-password",
+        "age1old",
+        "everything was copied at 2026-12-24T18:07:11Z",
+    ] {
+        assert!(text.contains(words), "{words}\n{text}");
+    }
+    now["state"] = json!("stopped");
+    now["appsWaiting"] = json!(3);
+    now["deletionsWaiting"] = json!(1);
+    now["lastError"] = json!({
+        "code": "refused", "at": "2026-12-24T19:07:11Z", "storageCode": "AccessDenied",
+    });
+    let text = shown(&now);
+    for words in [
+        "Nothing got through for an hour or longer",
+        "Apps waiting        3",
+        "Deletions waiting   1",
+        "Last error: the storage refused the access key or the password (the storage said \
+         AccessDenied), at 2026-12-24T19:07:11Z.",
+    ] {
+        assert!(text.contains(words), "{words}\n{text}");
+    }
+    now["state"] = json!("taken_over");
+    assert!(shown(&now).contains("brought back on another machine"));
+    now["lastError"]["code"] = json!("a_new_one");
+    assert!(shown(&now).contains("Last error: no reason given"));
+
+    // What an org admin gets has no place and no key, and nothing is made up for them.
+    for field in ["storage", "key", "olderCopies"] {
+        now.as_object_mut().unwrap().remove(field);
+    }
+    let text = shown(&now);
+    assert!(
+        !text.contains("Storage") && !text.contains("Public key"),
+        "{text}"
+    );
+}
+
+/// DS-R644.
+#[test]
+fn copies_off_says_what_stays() {
+    let _process = PROCESS_STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut settings = working_settings();
+    settings["deletionsWaiting"] = json!(2);
+    let node = PretendNode::start(settings);
+    let off = SetArgs {
+        off: true,
+        ..Default::default()
+    };
+    let answer = change(&node, &mut Person::default(), off).unwrap();
+    assert_eq!(node.bodies("PUT /v1/node/copies ")[0]["enabled"], false);
+    let text = shown(&answer);
+    assert!(
+        text.contains(
+            "What was sent stays on the storage, and so does the data of 2 deleted apps that waits \
+             to be removed there: https://storage.example, bucket acme-vam, folder vam."
+        ),
+        "{text}"
+    );
+}
+
+/// DS-R605.
+#[test]
+fn copies_show_warns_about_old_files() {
+    let mut now = working_settings();
+    assert!(!shown(&now).contains("keeps old files"));
+    now["storageKeepsOldFiles"] = json!(true);
+    let text = shown(&now);
+    assert!(text.contains("deleted data would stay there"), "{text}");
+    assert!(
+        text.contains("Turn off versioning for the bucket"),
+        "{text}"
+    );
+}
+
+/// DS-R636.
+#[test]
+fn copies_show_names_older_copies() {
+    let mut now = working_settings();
+    let older = |why: &str, deleted: u64| {
+        json!({
+            "endpoint": "https://old.example", "bucket": "old", "path": "vam/9c1f", "why": why,
+            "since": null, "deletedInside": deleted,
+        })
+    };
+    for why in ["moved", "started_over", "restored"] {
+        now["olderCopies"] = json!([older(why, 1)]);
+        let text = shown(&now);
+        for words in [
+            "https://old.example, bucket old, folder vam/9c1f, with the data of 1 deleted app in it",
+            "delete that folder on the storage yourself",
+            "`vam node copies set --forget-older vam/9c1f`",
+        ] {
+            assert!(text.contains(words), "{why}: {words}\n{text}");
+        }
+    }
+    now["olderCopies"] = json!([older("moved", 0)]);
+    let text = shown(&now);
+    assert!(text.contains("still holds app data. Later deletes don't reach it"));
+    // VAM removes this one itself, and another machine that one. Nobody is told to delete them.
+    for why in ["new_key", "taken_over", "unknown", "something new"] {
+        now["olderCopies"] = json!([older(why, 0)]);
+        assert!(!shown(&now).contains("yourself"), "{why}");
+    }
+}
+
+/// DS-R622, R639, R646.
+#[test]
+fn copies_show_says_what_is_not_copied() {
+    let mut now = working_settings();
+    let left_out = "The copies are not a full backup of VAM. Not in them: chats, other workspace \
+                    files, connections, stored passwords, API keys, statistics of share pages, \
+                    pins, older published versions, calls of apps, and apps without data.";
+    assert!(shown(&now).contains(left_out) && shown(&no_settings()).contains(left_out));
+    now["problems"] = json!([
+        { "pageId": "pg_1", "code": "too_large", "versionsNotCopied": 1 },
+        { "pageId": "pg_2", "code": "data_unreadable", "versionsNotCopied": null },
+        { "pageId": null, "code": "records_missing", "versionsNotCopied": null },
+    ]);
+    let text = shown(&now);
+    for words in [
+        "- app pg_1: a version is too large to copy. Not in the copy: 1 version.",
+        "- app pg_2: the app's data here can't be read. How many versions are missing can't be read.",
+        "- a copy that belongs to no app here: VAM has lost its record",
+    ] {
+        assert!(text.contains(words), "{words}\n{text}");
+    }
+}

@@ -113,7 +113,7 @@ pub use semconv::{
     OTEL_GENAI_SEMCONV_VERSION, OTEL_SEMCONV_VERSION, VAM_TENANT_ID, VAM_USER_ID,
 };
 pub use slo::{report_slo_observation, CapacityMetrics, SloAlert, SloEvaluator, SloTier};
-pub use subscriber::{init_telemetry, init_telemetry_with_otlp, shutdown_telemetry};
+pub use subscriber::{init_telemetry, init_telemetry_with_otlp, log_filter, shutdown_telemetry};
 pub use tenant::{
     current_audit_partition, current_tenant_id, install_tenant_context, resolve_tenant_spool_dir,
     CollectorTlsConfig, TenantContext, TenantId, TenantSpoolManager, DEFAULT_TENANT_ID,

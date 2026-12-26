@@ -160,6 +160,9 @@ pub enum OrchestratorError {
     NotFound(String),
     #[error("conflict: {0}")]
     Conflict(String),
+    /// The check code of a set of copies can't be changed while the set uses it (DS-R610).
+    #[error("a set of copies uses this check code, so it can't be changed or deleted")]
+    CopiesCheckCodeInUse,
     /// A release names dependencies that have no released version. One entry per
     /// dependency, each ending in the fix. Maps to HTTP 409.
     #[error("{}", .0.join("\n"))]
@@ -248,6 +251,22 @@ pub enum OrchestratorError {
     PasswordHash,
     #[error("password hash is not a valid argon2id PHC string")]
     InvalidPasswordHash,
+}
+
+impl OrchestratorError {
+    /// VAM could not read, write or build something it needs: not an answer about the request.
+    pub(crate) fn is_host_fault(&self) -> bool {
+        matches!(
+            self,
+            Self::StorageUnavailable
+                | Self::Database(_)
+                | Self::CorruptState(_)
+                | Self::Io(_)
+                | Self::Core(_)
+                | Self::SecretsMasterKey(_)
+                | Self::SecretDecryptFailed(_)
+        )
+    }
 }
 
 /// Operator command that cancels a run and releases a parked workspace.

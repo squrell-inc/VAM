@@ -184,6 +184,7 @@ fn shorten_permission_enum_json(json: String) -> String {
         ("\"PERMISSION_DECISION_ALLOW\"", "\"allow\""),
         ("\"PERMISSION_DECISION_ASK\"", "\"ask\""),
         ("\"PERMISSION_DECISION_DENY\"", "\"deny\""),
+        ("\"PERMISSION_DECISION_ASK_EVERY_TIME\"", "\"askEveryTime\""),
         ("\"PERMISSION_CHANGE_KIND_LOOSENED\"", "\"loosened\""),
         ("\"PERMISSION_CHANGE_KIND_TIGHTENED\"", "\"tightened\""),
         ("\"PERMISSION_CHANGE_KIND_ADDED\"", "\"added\""),
@@ -215,6 +216,7 @@ fn expand_permission_enum_json<'a>(
         && !json.contains("\"allow\"")
         && !json.contains("\"ask\"")
         && !json.contains("\"deny\"")
+        && !json.contains("\"askEveryTime\"")
         && !json.contains("\"loosened\"")
         && !json.contains("\"tightened\"")
         && !json.contains("\"added\"")
@@ -295,6 +297,12 @@ fn expand_enum_value(enum_name: &str, slot: &mut Value) -> bool {
     let Value::String(token) = slot else {
         return false;
     };
+    // `tools.default` has no askEveryTime value. An unknown enum number still decodes, so
+    // validation can refuse it and name the field.
+    if enum_name == "vam.v1.ToolDefault" && token == "askEveryTime" {
+        *slot = Value::from(99);
+        return true;
+    }
     let Some(proto_name) = permission_enum_proto_name(enum_name, token) else {
         return false;
     };
@@ -313,6 +321,7 @@ fn permission_enum_proto_name(enum_name: &str, token: &str) -> Option<&'static s
         ("vam.v1.PermissionDecision", "allow") => Some("PERMISSION_DECISION_ALLOW"),
         ("vam.v1.PermissionDecision", "ask") => Some("PERMISSION_DECISION_ASK"),
         ("vam.v1.PermissionDecision", "deny") => Some("PERMISSION_DECISION_DENY"),
+        ("vam.v1.PermissionDecision", "askEveryTime") => Some("PERMISSION_DECISION_ASK_EVERY_TIME"),
         ("vam.v1.PermissionChangeKind", "loosened") => Some("PERMISSION_CHANGE_KIND_LOOSENED"),
         ("vam.v1.PermissionChangeKind", "tightened") => Some("PERMISSION_CHANGE_KIND_TIGHTENED"),
         ("vam.v1.PermissionChangeKind", "added") => Some("PERMISSION_CHANGE_KIND_ADDED"),

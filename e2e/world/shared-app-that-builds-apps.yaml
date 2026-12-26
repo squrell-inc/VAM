@@ -1,0 +1,8 @@
+piece: shared-app-that-builds-apps
+kind: app
+# A shared App owned by the publisher, pinned to the released agent that writes page apps and
+# publishes them, with one App key.
+requires: [org-publisher, agent-that-builds-apps]
+agent: agent-that-builds-apps
+body:
+  name: "{{name}}"

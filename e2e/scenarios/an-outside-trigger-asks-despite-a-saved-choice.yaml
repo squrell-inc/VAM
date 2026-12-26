@@ -1,0 +1,61 @@
+id: an-outside-trigger-asks-despite-a-saved-choice
+title: A run started by an outside trigger asks although the owner saved Always allow
+description: >
+  The owner always allows a tool and their own chat runs it with no card. A trigger then starts a run in the same workspace, which asks once only and names the trigger.
+tags: [permissions, triggers]
+needs: process
+given:
+  - org-admin
+  - trigger-test-broker
+  - agent-with-trigger-tool-that-asks-before-writing
+when:
+  - chat: { text: "e2e-step:tr1 Write one", draft: false }
+  - expect: { approval: pending, tool: write_file, fields: { alwaysOffered: true, lockedReason: { absent: true }, target: "builtin:write_file" } }
+  - approve: { always: true }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:tr2 Write two", draft: false }
+  - expect: { run: succeeded }
+  - expect: { file: { path: two.txt, present: true } }
+  - chat: { text: "e2e-step:arm Arm the trigger", draft: false }
+  - expect: { approval: pending, tool: echo_arm_trigger }
+  - approve: latest
+  - expect: { run: succeeded }
+  - fire-trigger: { key: fire-1, label: fired }
+then:
+  - expect: { fire: { outcomes: [ACCEPTED] } }
+  - expect: { approval: pending, tool: write_file, fields: { alwaysOffered: false, lockedReason: "started by an outside trigger: asks every time" } }
+  - deny: latest
+  - expect: { run: succeeded }
+  - expect: { file: { path: fired.txt, absent: true } }
+guards:
+  - vam:crates/vam-orchestrator/src/session_targets.rs
+  - vam:crates/vam-orchestrator/src/security.rs
+  - vam:crates/vam-orchestrator/src/workflow.rs
+  - vam:crates/vam-orchestrator/src/api/decide.rs
+  - vam:crates/vam-orchestrator/src/grants.rs
+  - vam:crates/vam-orchestrator/src/gateway.rs
+mock:
+  - when: { step: tr1, stepStart: true }
+    reply: { toolCall: { name: write_file, args: { path: one.txt, content: e2e } } }
+  - when: { step: tr1 }
+    reply: { text: done }
+  - when: { step: tr2, stepStart: true }
+    reply: { toolCall: { name: write_file, args: { path: two.txt, content: e2e } } }
+  - when: { step: tr2 }
+    reply: { text: done }
+  - when: { afterTool: echo_arm_trigger }
+    reply: { text: Armed. }
+  - when: { step: arm, stepStart: true }
+    reply:
+      toolCall:
+        name: echo_arm_trigger
+        args:
+          run:
+            message: "e2e-step:fired Write fired.txt mock-script:an-outside-trigger-asks-despite-a-saved-choice"
+            workspace: { mode: SAME }
+            thread: { mode: SAME }
+  - when: { step: fired, stepStart: true }
+    reply: { toolCall: { name: write_file, args: { path: fired.txt, content: e2e } } }
+  - when: { step: fired }
+    reply: { text: done }
+status: active

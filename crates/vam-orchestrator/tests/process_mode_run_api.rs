@@ -183,6 +183,7 @@ async fn runs_on_any_model_but_mock_model_are_refused_in_process_mode() {
         state_root: "/tmp/vam-process-mode-test".into(),
         connector_endpoints: Default::default(),
         marketplace_urls: Default::default(),
+        copies_every_secs: None,
     });
     assert_eq!(vam_orchestrator::guest_mode(), "process");
     for (i, model) in ["openai/gpt-4o", "anthropic/claude-sonnet-4", "mock-model-2"]

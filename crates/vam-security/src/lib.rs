@@ -47,7 +47,7 @@ pub use permissions::{
 };
 pub use platform_policy::{
     compile_egress_policy, compose_platform_policy, evaluate_egress, evaluate_tool_decision,
-    EgressDecision, PLATFORM_TOOL_POLICY,
+    EgressDecision, PLATFORM_ASK_POLICY_ID, PLATFORM_TOOL_POLICY,
 };
 pub use token::{
     mint_capability_token, parse_capability_claims, verify_capability_token, CapabilityClaims,

@@ -17,7 +17,7 @@ use vam_spec::v1::{
 
 use crate::api::auth::{require_idempotency_key, AuthContext};
 use crate::api::error::{json_response, parse_json_body, ApiError};
-use crate::api::{ensure_ready, json_http_response, paging, AppState};
+use crate::api::{copies_secrets, ensure_ready, json_http_response, paging, AppState};
 use crate::apps::AppRow;
 use crate::error::OrchestratorError;
 
@@ -136,6 +136,10 @@ async fn put_app_secret(
     let app = manageable_shared_app(&state, &auth, &id)?;
     ensure_secret_writable(&state, &auth, &app)?;
     let name = secret_name(&name)?;
+    copies_secrets::refuse_recovery_key(&body)?;
+    if copies_secrets::is_for_operator(&state, &auth, &name)? {
+        copies_secrets::org_scope_only(crate::secrets::SecretScope::User)?;
+    }
     let value: serde_json::Value =
         serde_json::from_str(&body).map_err(|e| bad(&format!("invalid JSON body: {e}")))?;
     let secret = value
@@ -199,11 +203,14 @@ async fn get_app_secret(
     let app = state
         .store
         .get_app(auth.owner_user_id(), id.trim(), auth.has_users_admin())?;
-    let meta = state.vault.get_metadata_at(
-        crate::secrets::SecretScope::User,
-        &app.app_id,
-        &secret_name(&name)?,
-    )?;
+    let (scope, name) = (crate::secrets::SecretScope::User, secret_name(&name)?);
+    let meta = if copies_secrets::is_for_operator(&state, &auth, &name)? {
+        state
+            .vault
+            .copies_secret_metadata(scope, &app.app_id, &name)?
+    } else {
+        state.vault.get_metadata_at(scope, &app.app_id, &name)?
+    };
     json_ok(secret_json(&meta))
 }
 
@@ -217,11 +224,14 @@ async fn delete_app_secret(
     state.pdp.authorize(&auth, "DeleteAppSecret", SCOPE)?;
     let app = manageable_shared_app(&state, &auth, &id)?;
     ensure_secret_writable(&state, &auth, &app)?;
-    let meta = state.vault.delete_secret_at(
-        crate::secrets::SecretScope::User,
-        &app.app_id,
-        &secret_name(&name)?,
-    )?;
+    let (scope, name) = (crate::secrets::SecretScope::User, secret_name(&name)?);
+    let meta = if copies_secrets::is_for_operator(&state, &auth, &name)? {
+        state
+            .vault
+            .delete_copies_secret(scope, &app.app_id, &name)?
+    } else {
+        state.vault.delete_secret_at(scope, &app.app_id, &name)?
+    };
     json_ok(secret_json(&meta))
 }
 
@@ -882,10 +892,18 @@ async fn reap_now(State(state): State<AppState>, auth: AuthContext) -> Result<Re
         .into());
     }
     let layout = vam_storage::Drive9Layout::new(crate::api::drive9_root());
-    let reaped = state
-        .store
-        .reap_expired_spaces(crate::spaces::now(), &layout)?;
-    json_ok(serde_json::json!({ "reaped": reaped.len(), "spaceIds": reaped }))
+    let store = state.store.clone();
+    let round = tokio::task::spawn_blocking(move || {
+        let queues = crate::app_queue::queues();
+        crate::app_retention::reaping::reap(&store, &layout, queues, crate::spaces::now(), true)
+    });
+    let reaped = round
+        .await
+        .map_err(|e| OrchestratorError::Core(format!("the reaper stopped: {e}")))??;
+    json_ok(serde_json::json!({
+        "reaped": reaped.deleted.len(), "spaceIds": reaped.deleted,
+        "emptied": reaped.emptied.len(), "emptiedSpaceIds": reaped.emptied,
+    }))
 }
 
 fn quota_json(app_id: &str, q: crate::app_quota::AppQuota) -> serde_json::Value {

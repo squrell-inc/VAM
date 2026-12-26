@@ -16,6 +16,7 @@ use prost_types::Struct;
 use vam_spec::v1::{SideEffectClass, StepKind};
 
 use crate::run_context::{resolve_binding_arguments, template_inputs_json, TemplateSource};
+use crate::tool_failure::ToolFailure;
 use crate::workflow::{PlaybookStepRecord, SqliteWorkflowStore};
 
 /// The host tool name of a bound-step run.
@@ -56,8 +57,8 @@ pub fn plan_bound_step(
     session_id: &str,
     run_id: &str,
     step_id: &str,
-) -> Result<BoundStepPlan, String> {
-    let spec = store.get_playbook_spec(run_id).map_err(|e| e.to_string())?;
+) -> Result<BoundStepPlan, ToolFailure> {
+    let spec = store.get_playbook_spec(run_id)?;
     let step = spec
         .steps
         .iter()
@@ -69,9 +70,7 @@ pub fn plan_bound_step(
         .ok_or_else(|| format!("run_step only executes bound steps; '{step_id}' has no binding"))?;
     let templated = is_templated(binding.arguments.as_ref());
     let (arguments, sources) = if templated {
-        let records = store
-            .list_playbook_steps(run_id)
-            .map_err(|e| e.to_string())?;
+        let records = store.list_playbook_steps(run_id)?;
         let inputs = store.run_template_inputs(run_id);
         let resolved = resolve_binding_arguments(
             binding.arguments.as_ref(),

@@ -243,7 +243,6 @@ pub fn summary(
     mock: bool,
     trials: &[Option<(String, u32)>],
 ) -> Value {
-    let catalog = vam_inference::ModelCatalog::new();
     let count = |r: Report| rows.iter().filter(|(_, x, _)| x.report == r).count();
     json!({
         "runTag": tag,
@@ -285,7 +284,7 @@ pub fn summary(
             }
             // Usage, harness, repairs and loop detections (H-0.8), on every run. The node is the
             // mock, so the numbers are estimates and never scored (benchmark decision 4).
-            if let (Some(o), Some(extra)) = (v.as_object_mut(), r.measure(&catalog).summary_fields().as_object()) {
+            if let (Some(o), Some(extra)) = (v.as_object_mut(), r.measure().summary_fields().as_object()) {
                 o.extend(extra.clone());
             }
             v
@@ -329,6 +328,7 @@ mod trial_tests {
                     thread: Some(
                         json!({ "records": [{ "role": "user", "content": format!("hello {n}") }] }),
                     ),
+                    ..Default::default()
                 }],
                 refusal: None,
                 vamd_log: String::new(),

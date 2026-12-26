@@ -26,6 +26,30 @@ pub const DEFAULT_TOOL_HITL_TIMEOUT_SECS: i64 = 3600;
 /// Same ceiling as a playbook gate timeout.
 pub const MAX_TOOL_HITL_TIMEOUT_SECS: i64 = 30 * 24 * 60 * 60;
 
+/// The money limit per run, in micro-USD, when the operator set none: 5 USD.
+pub const DEFAULT_RUN_COST_LIMIT_MICRO: i64 = 5_000_000;
+/// The smallest and largest limit a PUT takes, beside 0 (no limit): $0.01 and $10,000.
+pub const MIN_RUN_COST_LIMIT_MICRO: i64 = 10_000;
+pub const MAX_RUN_COST_LIMIT_MICRO: i64 = 10_000_000_000;
+
+/// 0 (no limit), or $0.01 to $10,000; anything else is refused.
+pub fn validate_run_cost_limit(micro: i64) -> Result<i64, OrchestratorError> {
+    if micro == 0 || (MIN_RUN_COST_LIMIT_MICRO..=MAX_RUN_COST_LIMIT_MICRO).contains(&micro) {
+        return Ok(micro);
+    }
+    Err(OrchestratorError::InvalidContract(format!(
+        "runCostLimitMicro must be 0 (no limit) or between {MIN_RUN_COST_LIMIT_MICRO} and \
+         {MAX_RUN_COST_LIMIT_MICRO}"
+    )))
+}
+
+/// The limit a stored value stands for: itself when valid, else the default.
+fn effective_run_cost_limit(stored: Option<i64>) -> i64 {
+    stored
+        .filter(|micro| validate_run_cost_limit(*micro).is_ok())
+        .unwrap_or(DEFAULT_RUN_COST_LIMIT_MICRO)
+}
+
 pub fn normalize_tool_hitl_timeout_secs(secs: i64) -> Result<i64, OrchestratorError> {
     if secs <= 0 {
         return Err(OrchestratorError::InvalidContract(
@@ -77,6 +101,10 @@ impl SqliteWorkflowStore {
         );
         let _ = connection.execute(
             "ALTER TABLE node_operator_settings ADD COLUMN document_reader_model TEXT",
+            [],
+        );
+        let _ = connection.execute(
+            "ALTER TABLE node_operator_settings ADD COLUMN run_cost_limit_micro INTEGER",
             [],
         );
         Ok(())
@@ -168,6 +196,45 @@ impl SqliteWorkflowStore {
             params![SETTINGS_ROW_ID, updated_at, secs],
         )?;
         Ok(())
+    }
+
+    /// The money limit per run in micro-USD (0 is none). An empty, unreadable or out of range
+    /// value is [`DEFAULT_RUN_COST_LIMIT_MICRO`].
+    pub fn run_cost_limit_micro(&self) -> i64 {
+        let stored = self.connection.lock().ok().and_then(|connection| {
+            connection
+                .query_row(
+                    "SELECT run_cost_limit_micro FROM node_operator_settings WHERE id = ?1",
+                    params![SETTINGS_ROW_ID],
+                    |row| row.get::<_, Option<i64>>(0),
+                )
+                .ok()
+                .flatten()
+        });
+        effective_run_cost_limit(stored)
+    }
+
+    /// The money limit of a session's run, `None` for no limit: the run's own
+    /// `maxFinancialBudget` alone when set, else the node's limit. A session with no run, or a
+    /// run whose spec cannot be read, gets the node's limit.
+    pub fn session_money_limit(&self, session_id: &str) -> Option<vam_spec::v1::Cost> {
+        let own = self
+            .find_run_id_for_session(session_id)
+            .ok()
+            .flatten()
+            .and_then(|run_id| self.get_run_spec_context(&run_id).ok())
+            .and_then(|(spec_json, _, _)| spec_json)
+            .and_then(|json| {
+                vam_spec::encoding::json_to_proto::<RunSpec>("vam.v1.RunSpec", &json).ok()
+            })
+            .and_then(|spec| spec.max_financial_budget);
+        own.or_else(|| {
+            let micro_amount = self.run_cost_limit_micro();
+            (micro_amount != 0).then(|| vam_spec::v1::Cost {
+                currency: "USD".to_string(),
+                micro_amount,
+            })
+        })
     }
 
     pub fn list_operator_allowed_models(&self) -> Result<Vec<String>, OrchestratorError> {
@@ -334,21 +401,24 @@ impl SqliteWorkflowStore {
         models: &[String],
         default: Option<&str>,
     ) -> Result<(Vec<String>, Option<String>), OrchestratorError> {
-        let saved = self.replace_operator_model_settings(models, default, None, &[])?;
+        let saved = self.replace_operator_model_settings(models, default, None, None, &[])?;
         Ok((saved.models, saved.default_model))
     }
 
     /// [`Self::replace_operator_models`] with the document reader (JA-R29): `reader` `Some`
     /// names a new one (`Some("")` clears it) and is checked against `records`; `None` keeps
-    /// the stored one, which must still be on the new list. Nothing is written on a refusal.
+    /// the stored one, which must still be on the new list. `run_cost_limit` `Some` sets the
+    /// money limit per run, `None` keeps it. Nothing is written on a refusal.
     pub fn replace_operator_model_settings(
         &self,
         models: &[String],
         default: Option<&str>,
         reader: Option<&str>,
+        run_cost_limit: Option<i64>,
         records: &[ModelRow],
     ) -> Result<OperatorModelSettings, OrchestratorError> {
         let normalized = normalize_allowed_models(models)?;
+        let run_cost_limit = run_cost_limit.map(validate_run_cost_limit).transpose()?;
         // The stored values are read, checked and replaced under one lock, so two PUTs at once
         // never overwrite each other's settings.
         let connection = self
@@ -394,17 +464,34 @@ impl SqliteWorkflowStore {
         let updated_at = unix_now_secs()?;
         connection.execute(
             "
-            INSERT INTO node_operator_settings (id, allowed_models_json, updated_at, default_model, document_reader_model)
-            VALUES (?1, ?2, ?3, ?4, ?5)
+            INSERT INTO node_operator_settings (id, allowed_models_json, updated_at, default_model, document_reader_model, run_cost_limit_micro)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6)
             ON CONFLICT(id) DO UPDATE SET
                 allowed_models_json = excluded.allowed_models_json,
                 default_model = excluded.default_model,
                 document_reader_model = excluded.document_reader_model,
+                run_cost_limit_micro = COALESCE(excluded.run_cost_limit_micro, run_cost_limit_micro),
                 updated_at = excluded.updated_at
             ",
-            params![SETTINGS_ROW_ID, json, updated_at, wanted, wanted_reader],
+            params![
+                SETTINGS_ROW_ID,
+                json,
+                updated_at,
+                wanted,
+                wanted_reader,
+                run_cost_limit
+            ],
         )?;
+        let stored_limit: Option<i64> = connection
+            .query_row(
+                "SELECT run_cost_limit_micro FROM node_operator_settings WHERE id = ?1",
+                params![SETTINGS_ROW_ID],
+                |row| row.get(0),
+            )
+            .ok()
+            .flatten();
         Ok(OperatorModelSettings {
+            run_cost_limit_micro: effective_run_cost_limit(stored_limit),
             models: normalized,
             default_model: wanted,
             document_reader_model: wanted_reader,
@@ -418,16 +505,15 @@ pub struct OperatorModelSettings {
     pub models: Vec<String>,
     pub default_model: Option<String>,
     pub document_reader_model: Option<String>,
+    /// The effective money limit per run after the write (0 is none).
+    pub run_cost_limit_micro: i64,
 }
 
-/// The record a document reader may use (JA-R29): enabled, reads `image`, makes text. Matched
+/// The record a document reader may use (JA-R29): enabled, reads `image` and text, makes text. Matched
 /// by model name or record id.
 pub fn reader_record<'a>(records: &'a [ModelRow], wanted: &str) -> Option<&'a ModelRow> {
     records.iter().find(|r| {
-        (r.model_name == wanted || r.id == wanted)
-            && r.enabled
-            && r.input_modalities.iter().any(|m| m == "image")
-            && r.makes("text")
+        (r.model_name == wanted || r.id == wanted) && r.enabled && r.reads("image") && r.can_chat()
     })
 }
 
@@ -445,7 +531,7 @@ pub fn validate_document_reader(
     }
     let Some(record) = reader_record(records, wanted) else {
         return Err(OrchestratorError::InvalidContract(format!(
-            "documentReaderModel '{wanted}' must name an enabled model record that reads images and makes text"
+            "documentReaderModel '{wanted}' must name an enabled model record that reads images and text and makes text"
         )));
     };
     if !allowlist.contains(&record.model_name) {
@@ -710,7 +796,8 @@ pub const INPUT_MODEL_SOURCE: &str = "model_source";
 /// `reliability.fallback` is off, the caller pinned the model, or the operator has not published
 /// an allowlist (nothing to move to). The candidates are the allowlist in its order; the broker
 /// skips the failing model and any without a credential. The agent has no way to exclude a model
-/// yet, so none is left out here. `serve_as_mock` is for a process-guest test node.
+/// yet, so none is left out for that. One whose record a run could not name is left out
+/// ([`usable_candidates`]). `serve_as_mock` is for a process-guest test node.
 pub fn fallback_plan_for(
     spec: &RunSpec,
     allowlist: &[String],
@@ -731,6 +818,14 @@ pub fn fallback_plan_for(
     })
 }
 
+/// The allowlist without the models a run could not name: disabled, or not for chat (VI-R4).
+fn usable_candidates(records: &[ModelRow], allowlist: Vec<String>) -> Vec<String> {
+    allowlist
+        .into_iter()
+        .filter(|model| record_refusal(records, model).is_none())
+        .collect()
+}
+
 impl SqliteWorkflowStore {
     /// [`fallback_plan_for`] for the run now bound to `session_id`, read for every request from
     /// the stored spec and the current allowlist. `None` on any failure to read them.
@@ -742,6 +837,7 @@ impl SqliteWorkflowStore {
         let (json, _, _) = self.get_run_spec_context(&run_id).ok()?;
         let spec = vam_spec::encoding::json_to_proto::<RunSpec>("vam.v1.RunSpec", &json?).ok()?;
         let (allowlist, _) = self.node_model_settings().ok()?;
+        let allowlist = usable_candidates(&self.effective_models().ok()?, allowlist);
         #[cfg(feature = "process-guest")]
         let as_mock = crate::process_mode::is_active();
         #[cfg(not(feature = "process-guest"))]
@@ -775,7 +871,7 @@ fn set_input_string(spec: &mut RunSpec, key: &str, value: &str) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RecordRefusal {
     Disabled,
-    NoText,
+    NotChat,
 }
 
 impl RecordRefusal {
@@ -785,13 +881,14 @@ impl RecordRefusal {
             (RecordRefusal::Disabled, true) => {
                 format!("the node's default model '{model}' is disabled")
             }
-            (RecordRefusal::NoText, _) => format!("model '{model}' can't be used for chat"),
+            (RecordRefusal::NotChat, _) => format!("model '{model}' can't be used for chat"),
         }
     }
 }
 
 /// The one rule every run's model passes: the records named `model` (by model name or id)
-/// are all disabled, or none of the enabled ones makes `text`. No record, no refusal.
+/// are all disabled, or none of the enabled ones both reads and makes `text` (VI-R4). No record,
+/// no refusal.
 fn record_refusal(records: &[ModelRow], model: &str) -> Option<RecordRefusal> {
     let mut matching = records
         .iter()
@@ -801,8 +898,8 @@ fn record_refusal(records: &[ModelRow], model: &str) -> Option<RecordRefusal> {
     let enabled: Vec<&ModelRow> = matching.filter(|r| r.enabled).collect();
     if enabled.is_empty() {
         Some(RecordRefusal::Disabled)
-    } else if enabled.iter().all(|r| !r.makes("text")) {
-        Some(RecordRefusal::NoText)
+    } else if enabled.iter().all(|r| !r.can_chat()) {
+        Some(RecordRefusal::NotChat)
     } else {
         None
     }
@@ -818,7 +915,7 @@ fn first_allowed_preferred(
         if name.is_empty() {
             return None;
         }
-        // A preference the node would refuse (disabled, or it can't make text) is skipped,
+        // A preference the node would refuse (disabled, or it can't read and make text) is skipped,
         // like an off-allowlist one.
         if record_refusal(records, name).is_some() {
             return None;
@@ -928,7 +1025,7 @@ pub struct ResolvedRoles {
 
 /// Resolves the agent's `model_roles` against the node (JA-R4, JA-R5) and writes the host-only
 /// inputs: `model_roles` (absent when no role is left) and `model_roles_notes`. Each role takes a
-/// model name or record id, must match a record that is enabled and makes text, must be on a
+/// model name or record id, must match a record that is enabled and can chat, must be on a
 /// published allowlist by exact model name, and the helper's record must support tools (its
 /// request carries the run's tool definitions). A role equal to the run's model is left out. It
 /// never refuses the run.
@@ -1055,7 +1152,7 @@ fn resolve_one_role(
         .collect();
     let usable = enabled
         .iter()
-        .find(|r| r.makes("text") && (role != "helper" || r.supports_tools));
+        .find(|r| r.can_chat() && (role != "helper" || r.supports_tools));
     let Some(record) = usable else {
         return Err(not_allowed());
     };
@@ -1236,6 +1333,29 @@ mod tests {
     }
 
     #[test]
+    fn the_fallback_plan_of_a_run_leaves_a_voice_model_out() {
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        let mut voice = ModelRow::from_builtin(&vam_inference::ModelCatalogEntry::default());
+        voice.id = "ears".into();
+        voice.model_name = "ears".into();
+        voice.display_name = "Ears".into();
+        voice.provider = "openai".into();
+        voice.input_modalities = vec!["audio".into()];
+        voice.output_modalities = vec!["text".into()];
+        store.put_operator_model("alice", voice, false).unwrap();
+        store
+            .replace_operator_models(&["ears".to_string(), "a/one".to_string()], None)
+            .unwrap();
+        let spec = run_with(Some("node-default"), true);
+        let json = vam_spec::encoding::proto_to_json("vam.v1.RunSpec", &spec).unwrap();
+        store
+            .persist_run_spec("run-1", &json, Some("s1"), "agent", None, "User::\"t\"")
+            .unwrap();
+        let plan = store.fallback_plan_for_session("s1").expect("a plan");
+        assert_eq!(plan.candidates, ["a/one"]);
+    }
+
+    #[test]
     fn fallback_plan_lists_the_allowlist_in_order_for_a_chosen_model() {
         for source in ["preference", "node-default", "allowlist", "catalog-default"] {
             let plan = fallback_plan_for(&run_with(Some(source), true), &two(), true)
@@ -1381,6 +1501,86 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(run("", &agent, &node).unwrap().model, "ok");
+    }
+
+    /// Reads only sound, makes text: a voice model.
+    fn ears(id: &str) -> ModelRow {
+        let mut row = rec(id, true, &["text"]);
+        row.input_modalities = vec!["audio".into()];
+        row.supports_tools = true;
+        row
+    }
+
+    #[test]
+    fn a_model_that_reads_no_text_is_never_chosen() {
+        let mut no_input = rec("bare", true, &["text"]);
+        no_input.input_modalities.clear();
+        let mut both = ears("both");
+        both.input_modalities.push("text".into());
+        let mut eyes = ears("eyes");
+        eyes.input_modalities = vec!["image".into()];
+        let records = vec![
+            ears("ears"),
+            no_input,
+            both,
+            eyes,
+            rec("ok", true, &["text"]),
+        ];
+        let allowlist = list(&["ears", "bare", "both", "eyes", "ok"]);
+        let node = |default| NodeModels {
+            allowlist: &allowlist,
+            default,
+            catalog_default: "ok",
+            records: &records,
+        };
+        // Named by the caller, and as the default.
+        for (asked, default) in [(Some("ears"), None), (None, Some("ears")), (None, None)] {
+            let error = resolve_run_model(
+                &mut spec_with_model(asked),
+                &AgentSpec::default(),
+                &node(default),
+            )
+            .unwrap_err();
+            assert!(
+                matches!(&error, OrchestratorError::InvalidContract(m)
+                    if m == "model 'ears' can't be used for chat"),
+                "{error:?}"
+            );
+        }
+        // No list of what it reads counts as text; a chat model that also hears stays usable.
+        for model in ["bare", "both"] {
+            let mut spec = spec_with_model(Some(model));
+            resolve_run_model(&mut spec, &AgentSpec::default(), &node(None)).unwrap();
+        }
+        // A preference is passed over.
+        let agent = agent_with_preferred(&["ears", "ok"]);
+        let picked = resolve_run_model(&mut spec_with_model(None), &agent, &node(None)).unwrap();
+        assert_eq!(picked.model, "ok");
+        // Neither a helper, an advisor nor a document reader.
+        let roles = vam_spec::v1::ModelRoles {
+            helper: "ears".into(),
+            advisor: "ears".into(),
+        };
+        let resolved =
+            resolve_model_roles(&mut RunSpec::default(), Some(&roles), "ok", &node(None));
+        assert_eq!((resolved.helper, resolved.advisor), (None, None));
+        assert_eq!(resolved.notes.len(), 2);
+        assert!(reader_record(&records, "eyes").is_none());
+    }
+
+    #[test]
+    fn a_fallback_skips_a_model_a_run_could_not_name() {
+        let records = vec![
+            ears("ears"),
+            rec("off", false, &["text"]),
+            rec("emb", true, &["embedding"]),
+            rec("ok", true, &["text"]),
+        ];
+        let allowlist = list(&["ears", "off", "gateway/unrecorded", "emb", "ok"]);
+        assert_eq!(
+            usable_candidates(&records, allowlist),
+            ["gateway/unrecorded", "ok"]
+        );
     }
 
     fn list(models: &[&str]) -> Vec<String> {
@@ -2008,7 +2208,7 @@ mod model_roles_tests {
         let records = reader_records();
         let list = strs(&["main", "eyes"]);
         let saved = store
-            .replace_operator_model_settings(&list, None, Some("eyes"), &records)
+            .replace_operator_model_settings(&list, None, Some("eyes"), None, &records)
             .unwrap();
         assert_eq!(saved.document_reader_model.as_deref(), Some("eyes"));
         assert_eq!(
@@ -2016,7 +2216,7 @@ mod model_roles_tests {
             Some("eyes")
         );
         let kept = store
-            .replace_operator_model_settings(&list, None, None, &records)
+            .replace_operator_model_settings(&list, None, None, None, &records)
             .unwrap();
         assert_eq!(kept.document_reader_model.as_deref(), Some("eyes"));
         let dropped = store
@@ -2028,7 +2228,7 @@ mod model_roles_tests {
         );
         assert_eq!(store.list_operator_allowed_models().unwrap(), list);
         let cleared = store
-            .replace_operator_model_settings(&strs(&["main"]), None, Some(""), &records)
+            .replace_operator_model_settings(&strs(&["main"]), None, Some(""), None, &records)
             .unwrap();
         assert_eq!(cleared.document_reader_model, None);
         assert_eq!(store.get_operator_document_reader().unwrap(), None);
@@ -2044,7 +2244,7 @@ mod model_roles_tests {
         store.replace_operator_models(&list, None).unwrap();
         for bad in ["blind", "off-eyes", "nope"] {
             let err = store
-                .replace_operator_model_settings(&list, None, Some(bad), &records)
+                .replace_operator_model_settings(&list, None, Some(bad), None, &records)
                 .unwrap_err();
             assert!(
                 err.to_string().contains("documentReaderModel"),
@@ -2052,14 +2252,14 @@ mod model_roles_tests {
             );
         }
         let err = store
-            .replace_operator_model_settings(&strs(&["main"]), None, Some("eyes"), &records)
+            .replace_operator_model_settings(&strs(&["main"]), None, Some("eyes"), None, &records)
             .unwrap_err();
         assert!(
             err.to_string().contains("not on the operator allowlist"),
             "{err}"
         );
         let err = store
-            .replace_operator_model_settings(&[], None, Some("eyes"), &records)
+            .replace_operator_model_settings(&[], None, Some("eyes"), None, &records)
             .unwrap_err();
         assert_eq!(
             err.to_string(),
@@ -2117,5 +2317,151 @@ mod model_roles_tests {
             resolve_document_reader(&mut RunSpec::default(), Some("eyes"), &unrestricted),
             None
         );
+    }
+
+    // ---- the money limit per run ----
+
+    fn set_limit(store: &SqliteWorkflowStore, micro: i64) -> i64 {
+        store
+            .replace_operator_model_settings(&[], None, None, Some(micro), &[])
+            .expect("limit saved")
+            .run_cost_limit_micro
+    }
+
+    /// A run bound to `session` with the given `maxFinancialBudget`.
+    fn bind_run(store: &SqliteWorkflowStore, session: &str, budget: Option<(&str, i64)>) {
+        let spec = RunSpec {
+            max_financial_budget: budget.map(|(currency, micro_amount)| vam_spec::v1::Cost {
+                currency: currency.to_string(),
+                micro_amount,
+            }),
+            ..Default::default()
+        };
+        let json = vam_spec::encoding::proto_to_json("vam.v1.RunSpec", &spec).expect("spec");
+        store
+            .persist_run_spec(
+                &format!("run-{session}"),
+                &json,
+                Some(session),
+                "agent",
+                None,
+                "User::\"tester\"",
+            )
+            .expect("run");
+    }
+
+    fn limit_of(store: &SqliteWorkflowStore, session: &str) -> Option<(String, i64)> {
+        store
+            .session_money_limit(session)
+            .map(|c| (c.currency, c.micro_amount))
+    }
+
+    fn usd(micro: i64) -> Option<(String, i64)> {
+        Some(("USD".to_string(), micro))
+    }
+
+    #[test]
+    fn the_run_cost_limit_falls_back_to_five_dollars() {
+        let store = SqliteWorkflowStore::in_memory().expect("store");
+        assert_eq!(store.run_cost_limit_micro(), 5_000_000);
+        assert_eq!(limit_of(&store, "no-run"), usd(5_000_000));
+
+        for valid in [10_000, 10_000_000_000, 2_500_000] {
+            assert_eq!(set_limit(&store, valid), valid);
+            assert_eq!(limit_of(&store, "no-run"), usd(valid));
+        }
+        // A write without the field keeps it; a value out of range saves nothing.
+        store
+            .replace_operator_models(&strs(&["a"]), None)
+            .expect("models");
+        assert_eq!(store.run_cost_limit_micro(), 2_500_000);
+        for bad in [-1, 1, 9_999, 10_000_000_001] {
+            let error = store
+                .replace_operator_model_settings(&strs(&["b"]), None, None, Some(bad), &[])
+                .unwrap_err();
+            assert!(error.to_string().contains("runCostLimitMicro"), "{error}");
+        }
+        assert_eq!(store.run_cost_limit_micro(), 2_500_000);
+        assert_eq!(store.list_operator_allowed_models().unwrap(), strs(&["a"]));
+
+        // Out of range or unreadable in the database reads as the default.
+        for stored in ["-1", "9999", "10000000001", "'five'", "NULL"] {
+            store
+                .connection
+                .lock()
+                .unwrap()
+                .execute(
+                    &format!("UPDATE node_operator_settings SET run_cost_limit_micro = {stored}"),
+                    [],
+                )
+                .unwrap();
+            assert_eq!(store.run_cost_limit_micro(), 5_000_000, "{stored}");
+        }
+        assert_eq!(set_limit(&store, 0), 0);
+        assert_eq!(limit_of(&store, "no-run"), None);
+    }
+
+    #[test]
+    fn a_runs_own_budget_replaces_the_node_limit() {
+        let store = SqliteWorkflowStore::in_memory().expect("store");
+        bind_run(&store, "plain", None);
+        bind_run(&store, "higher", Some(("USD", 9_000_000)));
+        bind_run(&store, "lower", Some(("USD", 20_000)));
+        bind_run(&store, "zero", Some(("USD", 0)));
+        bind_run(&store, "euro", Some(("EUR", 3_000_000)));
+        for node in [2_500_000, 0] {
+            set_limit(&store, node);
+            assert_eq!(
+                limit_of(&store, "plain"),
+                (node != 0).then(|| ("USD".into(), node))
+            );
+            assert_eq!(limit_of(&store, "higher"), usd(9_000_000));
+            assert_eq!(limit_of(&store, "lower"), usd(20_000));
+            assert_eq!(limit_of(&store, "zero"), usd(0));
+            assert_eq!(limit_of(&store, "euro"), Some(("EUR".into(), 3_000_000)));
+        }
+    }
+
+    #[test]
+    fn a_delegated_run_gets_the_node_limit() {
+        use crate::delegation::tests as delegation;
+        let store = delegation::world();
+        set_limit(&store, 2_500_000);
+        let person = delegation::person_run(&store);
+        delegation::busy_kid_space(&store);
+        // The asking run has its own, much larger, budget.
+        let parent = RunSpec {
+            max_financial_budget: Some(vam_spec::v1::Cost {
+                currency: "USD".to_string(),
+                micro_amount: 90_000_000,
+            }),
+            ..stored_spec(&store, &person)
+        };
+        let json = vam_spec::encoding::proto_to_json("vam.v1.RunSpec", &parent).expect("spec");
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE runs SET spec_json = ?2 WHERE run_id = ?1",
+                params![person, json],
+            )
+            .unwrap();
+        store
+            .set_run_session_id(&person, "sess-parent")
+            .expect("bind parent");
+
+        let child = delegation::queued_child(&store, &person, "call-1");
+        store
+            .set_run_session_id(&child, "sess-child")
+            .expect("bind child");
+
+        assert_eq!(limit_of(&store, "sess-parent"), usd(90_000_000));
+        assert_eq!(limit_of(&store, "sess-child"), usd(2_500_000));
+    }
+
+    fn stored_spec(store: &SqliteWorkflowStore, run_id: &str) -> RunSpec {
+        let (json, _, _) = store.get_run_spec_context(run_id).expect("run");
+        vam_spec::encoding::json_to_proto("vam.v1.RunSpec", &json.expect("spec")).expect("parse")
     }
 }

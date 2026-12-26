@@ -88,8 +88,8 @@ VAM implements **Host-Brokered Services** as a structural boundary:
 
 The Drive9 workspace under `/mnt/drive9/workspace/` is not just a scratch pad — the agent is expected to **maintain** durable files across runs on the same volume:
 
-* **`PLAN.md`** — living plan (goals, status, next steps); host seeds a stub when missing.
-* **`notes/`** — research dumps and durable notes the agent creates with `write_file`.
+* **The to-do list** — the steps of the work, kept with `todo_write`. An agent without that tool keeps its plan in `PLAN.md`; the host seeds a stub when it is missing.
+* **`notes/`** — findings and durable notes the agent creates with `write_file`.
 * **`.vam/host-artifacts/`** — large host tool payloads written by the guest after M4 execute.
 
 Follow-up runs materialize the same volume HEAD. The orchestrator replays a bounded thread window plus `touched_paths` and hints the agent to `read_file` / `glob` `PLAN.md` and `notes/` when relevant — chat replay alone is not the source of truth for long research.

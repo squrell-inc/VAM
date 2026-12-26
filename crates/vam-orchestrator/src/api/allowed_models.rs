@@ -44,6 +44,7 @@ async fn get_allowed_models(
                 .get_operator_document_reader()?
                 .unwrap_or_default(),
         ),
+        run_cost_limit_micro: Some(state.store.run_cost_limit_micro()),
     };
     let (code, json) = json_response("vam.v1.GetOperatorAllowedModelsResponse", &resp)?;
     Ok(json_http_response(code, json))
@@ -58,10 +59,15 @@ async fn put_allowed_models(
     ensure_ready(&state, true)?;
     state
         .pdp
-        .authorize(&auth, "PutOperatorAllowedModels", BROKERS_ADMIN_SCOPE)?;
+        .authorize_model_change(&auth, "PutOperatorAllowedModels")?;
     let _idempotency = require_idempotency_key(&headers).map_err(ApiError::from)?;
     let req: PutOperatorAllowedModelsRequest =
         parse_json_body("vam.v1.PutOperatorAllowedModelsRequest", &body)?;
+    if req.default_gateway.is_some() || req.document_reader_model.is_some() {
+        state
+            .pdp
+            .authorize(&auth, "PutOperatorAllowedModels", BROKERS_ADMIN_SCOPE)?;
+    }
     for model in &req.models {
         require_scripted_mode_for_model(model, state.e2e_mock_scripts)?;
     }
@@ -77,6 +83,7 @@ async fn put_allowed_models(
         &req.models,
         req.default_model.as_deref(),
         req.document_reader_model.as_deref(),
+        req.run_cost_limit_micro,
         &records,
     )?;
     let default_gateway = match req.default_gateway.as_deref() {
@@ -88,6 +95,7 @@ async fn put_allowed_models(
         default_model: saved.default_model,
         default_gateway,
         document_reader_model: Some(saved.document_reader_model.unwrap_or_default()),
+        run_cost_limit_micro: Some(saved.run_cost_limit_micro),
     };
     let (code, json) = json_response("vam.v1.PutOperatorAllowedModelsResponse", &resp)?;
     Ok(json_http_response(code, json))

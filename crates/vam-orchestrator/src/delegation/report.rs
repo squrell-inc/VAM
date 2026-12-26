@@ -108,6 +108,64 @@ pub fn report_message(f: &ReportFacts) -> String {
     out
 }
 
+/// The inverse of [`report_message`], for a prompt of one report or several joined by a blank
+/// line: each one's `agent` attribute and the child's reply as written there (no escaping
+/// undone, without the note of a cut), `None` when it had none. `None` for the whole prompt when
+/// any part of it does not parse. A reply can't end its own frame: it went in neutralised.
+pub(crate) fn report_replies(prompt: &str) -> Option<Vec<(&str, Option<&str>)>> {
+    let mut rest = prompt;
+    let mut replies = Vec::new();
+    loop {
+        let (head, body) = rest
+            .strip_prefix("<vam:report agent=\"")?
+            .split_once("\">\n")?;
+        let mut attrs = head.split("\" ");
+        let agent = attrs.next()?;
+        for name in ["outcome=\"", "run=\"", "receipt=\""] {
+            attrs.next()?.strip_prefix(name)?;
+        }
+        if attrs.next().is_some() || head.contains('\n') {
+            return None;
+        }
+        let (body, after) = body.split_once("\n</vam:report>")?;
+        let (_title, mut body) = body.strip_prefix("Title: ")?.split_once('\n')?;
+        if let Some(reason) = body.strip_prefix("Reason: ") {
+            body = reason.split_once('\n')?.1;
+        }
+        let (counts, body) = body.strip_prefix("Approvals: ")?.split_once('\n')?;
+        let (allowed, denied) = counts.strip_suffix(" denied")?.split_once(" allowed, ")?;
+        allowed.parse::<u32>().ok()?;
+        denied.parse::<u32>().ok()?;
+        let reply = body
+            .strip_prefix("Final reply (")?
+            .strip_prefix(NOT_CHECKED)?
+            .strip_prefix("):\n")?;
+        replies.push((
+            agent,
+            (reply != "(no reply)").then(|| without_cut_note(reply)),
+        ));
+        if after.is_empty() {
+            return Some(replies);
+        }
+        rest = after.strip_prefix("\n\n")?;
+    }
+}
+
+/// `reply` without the line [`crate::host_tools::cap_output_noted`] ends a cut one with.
+fn without_cut_note(reply: &str) -> &str {
+    reply
+        .rsplit_once("\n[truncated: kept ")
+        .filter(|(kept, note)| {
+            note.strip_suffix(" bytes]")
+                .and_then(|n| n.split_once(" of "))
+                .is_some_and(|(len, of)| {
+                    len.parse() == Ok(kept.len())
+                        && of.parse::<u64>().is_ok_and(|of| of > MAX_REPLY_BYTES)
+                })
+        })
+        .map_or(reply, |(kept, _)| kept)
+}
+
 /// An attribute value: host text only, still escaped so no value can end the tag.
 pub(crate) fn attr(text: &str) -> String {
     text.replace('&', "&amp;")
@@ -1224,6 +1282,28 @@ fn joined_agents_author(
         })
         .collect();
     serde_json::json!({ "kind": "your_agent", "label": labels.join(", ") })
+}
+
+/// The names of the agents whose reports a report run holds (its `source` names `child`, its
+/// oldest), by the `agent` attribute [`report_message`] writes for each.
+pub(crate) fn reported_agent_names(
+    store: &SqliteWorkflowStore,
+    owner: &str,
+    org_admin: bool,
+    report_run_id: &str,
+    child: &str,
+) -> HashMap<String, String> {
+    let mut agents = agents_reported_in(store, report_run_id);
+    let oldest = store.get_delegation(child).ok().flatten();
+    agents.extend(oldest.map(|row| row.agent_urn));
+    agents
+        .iter()
+        .filter(|urn| !urn.trim().is_empty())
+        .filter_map(|urn| {
+            let author = your_agent_author(store, urn, owner, org_admin);
+            Some((attr(urn), author["label"].as_str()?.to_string()))
+        })
+        .collect()
 }
 
 /// The authors of user messages an agent wrote, by seq. `user_messages` are the thread's

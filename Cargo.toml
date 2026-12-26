@@ -16,6 +16,7 @@ members = [
     "crates/vam-telemetry",
     "crates/vam-page",
     "crates/vam-doc",
+    "crates/vam-ask",
     "brokers/vam-web",
     "brokers/vam-schedule",
     "brokers/vam-notify",
@@ -24,6 +25,19 @@ members = [
 ]
 # Vendored third-party crate with a local patch (see third_party/ext4-view/VAM-PATCH.txt).
 exclude = ["third_party/ext4-view"]
+
+# Checksums and locking are hundreds of times slower unoptimized, and tests of app data and its
+# copies do little else.
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.dev.package.md-5]
+opt-level = 3
+[profile.dev.package.chacha20]
+opt-level = 3
+[profile.dev.package.poly1305]
+opt-level = 3
+[profile.dev.package.chacha20poly1305]
+opt-level = 3
 
 [profile.release-guest]
 inherits = "release"
@@ -34,7 +48,7 @@ panic = "unwind"
 strip = true
 
 [workspace.package]
-version = "0.1.0-rc.9"
+version = "0.1.0-rc.10"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/squrell-inc/VAM"
@@ -47,6 +61,8 @@ rusqlite = { version = "0.43", features = ["bundled"] }
 sha2 = "0.10"
 # Sortable ids for the memory broker's event log (MIT OR Apache-2.0).
 ulid = "1"
+# Locks the copies of app data that leave the machine (MIT OR Apache-2.0). VAM holds only the public half of the key.
+age = { version = "0.11", default-features = false }
 # Host HTTPS client: rustls only (aws-lc-rs provider), no OpenSSL. Clients trust the bundled
 # Mozilla roots through vam_security::tls_roots, not the platform store.
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "charset", "form", "query"] }

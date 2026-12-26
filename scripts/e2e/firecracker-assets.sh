@@ -117,7 +117,7 @@ if [ "$check" -eq 1 ]; then
   exit 0
 fi
 
-want="$(cat scripts/build-rootfs.sh scripts/release/build-guest.sh | sha256sum | cut -d' ' -f1)-$(git ls-files crates/vam-runtime Cargo.lock | xargs cat | sha256sum | cut -d' ' -f1)-$(git ls-files scripts/base scripts/images | xargs cat | sha256sum | cut -d' ' -f1)-${VAM_BASE}-${VAM_EXTRA_IMAGES}-doc${VAM_ASSETS_DOC:-0}"
+want="$(cat scripts/build-rootfs.sh scripts/release/build-guest.sh | sha256sum | cut -d' ' -f1)-$(git ls-files crates/vam-runtime crates/vam-ask Cargo.lock | xargs cat | sha256sum | cut -d' ' -f1)-$(git ls-files scripts/base scripts/images | xargs cat | sha256sum | cut -d' ' -f1)-${VAM_BASE}-${VAM_EXTRA_IMAGES}-doc${VAM_ASSETS_DOC:-0}"
 if [ -f "$ROOTFS" ] && [ -f "$BASE_MANIFEST" ] && [ "$(cat "$STAMP" 2>/dev/null)" = "$want" ]; then
   echo "rootfs up to date"
   # A cached assets folder also holds images that earlier lane runs built (`vam image build`
@@ -142,7 +142,8 @@ else
   case "$VAM_BASE" in python|node) std_base=standard ;; *) std_base="$VAM_BASE" ;; esac
   doc_env=()
   if [ "${VAM_ASSETS_DOC:-0}" = 1 ] && [ "$std_base" = standard ]; then
-    doc_env=("VAM_DOC_PATH=$(scripts/release/build-reader.sh doc --out "$assets/reader" | tail -n 1)")
+    doc_env=("VAM_DOC_PATH=$(scripts/release/build-reader.sh doc --out "$assets/reader" | tail -n 1)"
+      "VAM_ASK_PATH=$(scripts/release/build-reader.sh ask --out "$assets/reader" | tail -n 1)")
   fi
   env "${doc_env[@]}" VAM_ROOTFS_OUT="$ROOTFS" VAM_BASE="$std_base" VAM_IMAGE="$VAM_DEFAULT_IMAGE" VAM_ROOTFS_SKIP_BUN="$skip_bun" scripts/build-rootfs.sh --runtime "$guest_bin" --no-doc
   # Extra images: one folder each (rootfs.ext4 and rootfs.base.json), the layout `vam node init

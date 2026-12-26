@@ -1,0 +1,7 @@
+piece: shared-app-that-uses-apps
+kind: app
+# A shared App owned by the publisher on an agent offered use_app.
+requires: [org-publisher, agent-that-uses-apps]
+agent: agent-that-uses-apps
+body:
+  name: "{{name}}"

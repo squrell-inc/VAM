@@ -1,0 +1,36 @@
+# Proves: VI-R203, VI-R209
+id: a-fix-needs-a-thread-you-can-read
+title: A fix needs a thread you can read
+description: >
+  Another member who names the member's Space and thread gets a 404 on a fix, and on a recording for a chat model that hears. The owner of the thread gets both.
+tags: [permissions]
+needs: process
+given:
+  - { piece: org-admin, as: operator }
+  - { piece: org-administrator, as: admin }
+  - { piece: org-member, as: member }
+  - { piece: org-member, as: other }
+  - agent-plain
+when:
+  - chat: { text: "e2e-step:talk Deploy it to Cerebras.", agent: agent-plain, as: member }
+  - expect: { run: succeeded }
+  - identity-request: { as: member, credential: key, path: "/v1/spaces?agentUrn={{urn:agent-plain}}", status: 200, remember: { field: spaces.0.spaceId, as: sp } }
+  - identity-request: { as: member, credential: key, path: "/v1/spaces/{{sp}}", status: 200, remember: { field: threads.0.threadId, as: th } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/models/mock-voice, status: 200, body: { provider: mock, modelName: mock-voice, inputModalities: [audio], outputModalities: [text], unitPrices: [{ unit: audio_minute, micro: 6402 }], enabled: true } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/models/mock-fix-names, status: 200, body: { provider: mock, modelName: mock-fix-names, inputModalities: [text], outputModalities: [text], enabled: true } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/voice, status: 200, body: { enabled: true, hearModel: mock-voice, hearAs: recording, fixModel: mock-fix-names } }
+then:
+  - identity-request: { as: other, credential: key, method: post, path: /v1/voice/fix, status: 404, body: { text: "Please check the deploy for Seraphs today.", spaceId: "{{sp}}", threadId: "{{th}}" }, fields: { code: NotFound, errorCode: thread_not_found, retryable: false } }
+  - identity-request: { as: member, credential: key, method: post, path: /v1/voice/fix, status: 200, body: { text: "Please check the deploy for Seraphs today.", spaceId: "{{sp}}", threadId: "{{th}}" }, fields: { outcome: fixed } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/models/mock-voice-chat, status: 200, body: { provider: mock, modelName: mock-voice-chat, inputModalities: [text, audio], outputModalities: [text], enabled: true } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/voice, status: 200, body: { enabled: true, hearModel: mock-voice-chat, hearAs: chat } }
+  - identity-request: { as: other, credential: key, method: post, path: "/v1/voice/transcribe?spaceId={{sp}}&threadId={{th}}", status: 404, bodyFile: voice/one-second.wav, contentType: audio/wav, fields: { code: NotFound, errorCode: thread_not_found, retryable: false } }
+  - identity-request: { as: member, credential: key, method: post, path: "/v1/voice/transcribe?spaceId={{sp}}&threadId={{th}}", status: 200, bodyFile: voice/one-second.wav, contentType: audio/wav }
+guards:
+  - vam:crates/vam-orchestrator/src/api/voice.rs
+  - vam:crates/vam-orchestrator/src/voice_fix.rs
+  - vam:crates/vam-orchestrator/src/spaces.rs
+mock:
+  - when: { step: talk, stepStart: true }
+    reply: { text: "Done." }
+status: active

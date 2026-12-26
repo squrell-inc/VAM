@@ -683,6 +683,21 @@ mod tests {
     }
 
     #[test]
+    fn live_refuses_an_unpriced_advisor() {
+        let cat = Catalog::load(&repo_root());
+        let o = opts(
+            Some("claude-haiku-5-5"),
+            true,
+            Some("claude-3-5-sonnet-latest"),
+        );
+        let e = crate::run_cmd::prepare_live(&cat, &o, true).err().unwrap();
+        assert!(
+            e.contains("claude-3-5-sonnet-latest") && e.contains("bench/prices.json"),
+            "{e}"
+        );
+    }
+
+    #[test]
     fn live_runs_listed_scenarios_on_the_vm_node() {
         let cat = Catalog::load(&repo_root());
         let p = crate::run_cmd::prepare_live(&cat, &opts(None, false, None), false).unwrap();

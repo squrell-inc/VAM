@@ -48,10 +48,13 @@ of vamd reads one shared list built from the table. Members and the app read the
 ## Allowed routes
 
 `GET /v1/models` (`node:read`), `PUT /v1/node/models/{id}` and `DELETE /v1/node/models/{id}`
-(`brokers:admin`, `Idempotency-Key` required). Shapes in `docs/api/openapi.yaml`, messages in
+(`users:admin` or `brokers:admin`, `Idempotency-Key` required). Shapes in `docs/api/openapi.yaml`, messages in
 `proto/vam/v1/orchestrator.proto`. No other route, and no guest or broker protocol change.
 
 ## Requirements
+
+Prices changed by models-screen MS2 (`spec/features/models-screen/2-prices-only-from-records.md`): MR-R1 to MR-R4, MR-R7, MR-R11, MR-R12, MR-R15, MR-R21 and MR-R22
+read with MS-R10 to MS-R18.
 
 ### Table and seed
 
@@ -104,7 +107,7 @@ Status: met
 
 ### Writing `PUT /v1/node/models/{id}`
 
-**MR-R11.** WHEN a `brokers:admin` caller sends a PUT, THE SYSTEM SHALL refuse with 400 and save nothing if: the id does not match `[a-z0-9][a-z0-9._-]{0,63}`; the provider is not `anthropic`, `openai`, `openrouter` or `vercel` (`mock` only on a node in scripted mock mode, as the allowlist does); a modality is unknown, input lists `embedding`, or output is empty; a price is negative or above 10,000,000,000 micro-USD per million tokens; `contextWindow` is negative; `embeddingDimensions` is not above 0 for a record that makes `embedding`, or not 0 for one that doesn't; a text field is empty (`modelName`) or over 256 characters; `modelName` belongs to another effective record; or the node would hold more than 500 records. The message names the reason.
+**MR-R11.** WHEN a caller allowed by MS-R50 sends a PUT, THE SYSTEM SHALL refuse with 400 and save nothing if: the id does not match `[a-z0-9][a-z0-9._-]{0,63}`; the provider is not `anthropic`, `openai`, `openrouter` or `vercel` (`mock` only on a node in scripted mock mode, as the allowlist does); a modality is unknown, input lists `embedding`, or output is empty; a price is negative or above 10,000,000,000 micro-USD per million tokens; `contextWindow` is negative; `embeddingDimensions` is not above 0 for a record that makes `embedding`, or not 0 for one that doesn't; a text field is empty (`modelName`) or over 256 characters; `modelName` belongs to another effective record; or the node would hold more than 500 records. The message names the reason.
 Scenario: `a-bad-model-record-is-refused-and-nothing-is-saved` (new)
 Contract: openapi `PUT /v1/node/models/{id}` (400)
 Status: met
@@ -119,7 +122,7 @@ Scenario: `an-operator-overrides-a-built-in-model-and-removing-it-restores-the-b
 Contract: openapi `PUT /v1/node/models/{id}`
 Status: met
 
-**MR-R14.** WHEN a PUT has no `Idempotency-Key`, or the caller lacks `brokers:admin`, THE SYSTEM SHALL refuse it (400 or 403, as `PUT /v1/node/allowed-models` does) and save nothing.
+**MR-R14.** WHEN a PUT has no `Idempotency-Key`, or the caller lacks both `users:admin` and `brokers:admin` (MS-R50), THE SYSTEM SHALL refuse it (400 or 403, as `PUT /v1/node/allowed-models` does) and save nothing.
 Scenario: `a-member-cannot-change-model-records` (new)
 Contract: openapi `PUT /v1/node/models/{id}` (403)
 Status: met
@@ -130,7 +133,7 @@ Status: met
 
 ### Removing `DELETE /v1/node/models/{id}`
 
-**MR-R16.** WHEN a `brokers:admin` caller deletes an operator-only id, THE SYSTEM SHALL remove it and answer 204; WHEN the id overrides a built-in, THE SYSTEM SHALL remove the operator row and answer 200 with the built-in record now in effect.
+**MR-R16.** WHEN a caller allowed by MS-R50 deletes an operator-only id, THE SYSTEM SHALL remove it and answer 204; WHEN the id overrides a built-in, THE SYSTEM SHALL remove the operator row and answer 200 with the built-in record now in effect.
 Scenario: `an-operator-overrides-a-built-in-model-and-removing-it-restores-the-built-in` (new)
 Contract: openapi `DELETE /v1/node/models/{id}` (200, 204)
 Status: met

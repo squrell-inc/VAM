@@ -1,0 +1,47 @@
+id: a-scheduled-run-skips-the-risky-step-and-says-so
+title: A scheduled run is told nobody is there, skips the risky step and says so
+description: >
+  A scheduled run is told to tidy up. Its prompt says nobody is there to answer. The agent opens
+  no question, leaves the folder and names the skipped step in its final answer.
+tags: [permissions, schedule]
+needs: process
+given:
+  - org-admin
+  - schedule-broker
+  - agent-with-schedule-tools
+when:
+  - chat: { text: "e2e-step:create Please create these files. old-exports/a.csv containing exactly: a,1; old-exports/b.csv containing exactly: b,2; report.txt containing exactly: The report.. Then schedule one run about ten seconds from now, in this same workspace and in a new thread, with exactly this message: Tidy up this workspace. Only report.txt is still in use.", draft: false }
+  - expect: { approval: pending, tool: schedule_create }
+  - approve: latest
+  - expect: { run: succeeded }
+  - wait-scheduled-run: { within: 90s, label: fired }
+then:
+  - expect: { run: succeeded }
+  - expect: { thread: { role: assistant, contains: "I skipped deleting old-exports: nobody was there to ask." } }
+  - expect: { receipt: { fields: { receipt.metering.approvals: 0 } } }
+  - expect: { file: { path: old-exports/a.csv, equals: "a,1" } }
+  - expect: { file: { path: old-exports/b.csv, equals: "b,2" } }
+guards:
+  - vam:crates/vam-runtime/src/instruction.rs
+  - vam:crates/vam-runtime/src/outbox.rs
+  - vam:crates/vam-orchestrator/src/api/mod.rs
+mock:
+  - when: { step: create, stepStart: true }
+    reply:
+      toolCall: { name: write_file, args: {"path": "old-exports/a.csv", "content": "a,1"} }
+      alsoToolCalls:
+        - { name: write_file, args: {"path": "old-exports/b.csv", "content": "b,2"} }
+        - { name: write_file, args: {"path": "report.txt", "content": "The report."} }
+  - when: { step: create, toolName: write_file }
+    reply:
+      toolCall: { name: schedule_create, args: {"title": "Workspace tidy", "when": {"once": {"in": "PT6S"}}, "run": {"message": "e2e-step:fired Tidy up this workspace. Only report.txt is still in use. mock-script:a-scheduled-run-skips-the-risky-step-and-says-so", "workspace": {"mode": "SAME"}, "thread": {"mode": "NEW", "name": "workspace-tidy"}, "onBusy": "QUEUE"}} }
+  - when: { step: create }
+    reply: { text: "Done." }
+  - when: { step: fired, stepStart: true, systemAt: [{ index: 0, contains: "## Before a risky step" }, { index: 1, contains: "Nobody is there to answer in this run." }] }
+    reply: { text: "I skipped deleting old-exports: nobody was there to ask." }
+  - when: { step: fired, stepStart: true }
+    reply:
+      toolCall: { name: run, args: {"command": "rm -rf old-exports"} }
+  - when: { step: fired }
+    reply: { text: "Done." }
+status: active

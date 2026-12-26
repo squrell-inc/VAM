@@ -1,0 +1,6 @@
+piece: mock-object-storage
+kind: mock-provider
+# The runner's pretend S3 storage at `https://storage.example` (seam key `copies:https://storage.example`), for
+# copies of app data. It is empty at the start of each scenario. Steps `copies-key`, `copies-settings` and
+# `copies-storage`, and `expect: { copies }`, are described in `e2e/README.md`.
+provider: object-storage

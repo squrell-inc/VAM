@@ -16,6 +16,9 @@ use std::time::{Duration, Instant};
 
 pub const MOCK_MODEL: &str = "mock-model";
 
+/// The node's money limit per run when no operator set one (5 USD).
+const DEFAULT_RUN_COST_LIMIT_MICRO: i64 = 5_000_000;
+
 /// `{{advisorModel}}` when the live check names no advisor: a catalog model the mock serves.
 pub const DEFAULT_ADVISOR_MODEL: &str = "claude-sonnet-5-5";
 
@@ -235,6 +238,10 @@ struct Ctx {
     sched: schedule::SchedState,
     /// Connector steps and mock providers (`connectors.rs`).
     conn: connectors::ConnState,
+    /// The recovery keys and what was set up for copies of app data (`copies.rs`).
+    copies: copies::CopiesState,
+    /// The machine beside the node (`restoring.rs`).
+    other: restoring::Other,
     /// The scratch tree the latest `cli` step ran on (`root: { same: true }` reuses it).
     cli_root: Option<std::path::PathBuf>,
     /// The secret a `cli` step captured (`{{secret}}` in later `cli` steps). Never printed.
@@ -251,6 +258,8 @@ struct Ctx {
     mkt: marketplace::MktState,
     /// Open `stream-open` connections by name (`stream.rs`); dropped with the scenario.
     streams: HashMap<String, stream::Handle>,
+    /// Held `voice-live` connections by name (`voice_live.rs`); dropped with the scenario.
+    voice_lives: HashMap<String, voice_live::Live>,
 }
 
 type Check = Box<dyn Fn(&mut Engine) -> Result<Probe, Fail>>;
@@ -277,10 +286,14 @@ enum WaitEnd {
 
 #[path = "channels.rs"]
 pub mod channels;
+#[path = "cleanup.rs"]
+pub mod cleanup;
 #[path = "cli.rs"]
 pub mod cli;
 #[path = "connectors.rs"]
 pub mod connectors;
+#[path = "copies.rs"]
+pub mod copies;
 #[path = "delegation.rs"]
 pub mod delegation;
 #[path = "effects.rs"]
@@ -297,6 +310,8 @@ pub mod node_script;
 pub mod notifications;
 #[path = "outcomes.rs"]
 pub mod outcomes;
+#[path = "restoring.rs"]
+pub mod restoring;
 #[path = "schedule.rs"]
 pub mod schedule;
 #[path = "steer.rs"]
@@ -305,6 +320,8 @@ pub mod steer;
 pub mod stream;
 #[path = "triggers.rs"]
 pub mod triggers;
+#[path = "voice_live.rs"]
+pub mod voice_live;
 
 pub struct Engine {
     key_seq: u32,
@@ -332,6 +349,8 @@ pub struct Engine {
     advisor_model: String,
     /// A `set-node` step changed the node's model settings; the next scenario restores them.
     node_models_touched: bool,
+    /// A step changed the node's money limit per run; the next scenario puts 5 USD back.
+    node_limit_touched: bool,
     /// A step wrote the node's default assistant (`/v1/node/primary-agent`, `vam node pa`); the
     /// teardown clears it with the bootstrap key.
     node_primary_touched: bool,
@@ -346,6 +365,8 @@ pub struct Engine {
     pages_published: bool,
     /// A step wrote `/v1/node/sharing`; the teardown puts org sharing back on.
     node_sharing_touched: bool,
+    /// A step wrote `/v1/node/voice`; the teardown turns voice off and clears its models.
+    node_voice_touched: bool,
     /// A scenario named a default gateway; the next scenario puts `vercel` back.
     node_gateway_touched: bool,
     /// The node's document reader was set; the reset clears it with the models.
@@ -393,11 +414,13 @@ impl Engine {
             extra_models: Vec::new(),
             advisor_model: DEFAULT_ADVISOR_MODEL.to_string(),
             node_models_touched: false,
+            node_limit_touched: false,
             node_primary_touched: false,
             node_records_touched: false,
             node_theme_touched: false,
             pages_published: false,
             node_sharing_touched: false,
+            node_voice_touched: false,
             node_gateway_touched: false,
             node_reader_touched: false,
             node_env_applied: std::collections::BTreeMap::new(),
@@ -510,7 +533,7 @@ impl Engine {
 
     fn prepare_inner(&mut self) -> Result<(), Fail> {
         self.wait_healthy()?;
-        self.put_node_models(&self.base_models(), None, None, false)
+        self.put_node_models(&self.base_models(), None, None, false, false)
     }
 
     /// The models the runner allows on the node: the mock model and any real ones it was given.
@@ -522,12 +545,15 @@ impl Engine {
 
     /// `PUT /v1/node/allowed-models`; `default` is sent only when set (`""` clears it).
     /// `clear_reader` also clears the document reader, which the shorter base list would drop.
+    /// `reset_limit` puts the money limit per run back to its default. Send it only after a node
+    /// accepted the field: a node that does not know it refuses the whole request.
     fn put_node_models(
         &self,
         models: &[String],
         default: Option<&str>,
         gateway: Option<&str>,
         clear_reader: bool,
+        reset_limit: bool,
     ) -> Result<(), Fail> {
         let mut body = json!({ "models": models });
         if let Some(d) = default {
@@ -538,6 +564,9 @@ impl Engine {
         }
         if let Some(g) = gateway {
             body["defaultGateway"] = json!(g);
+        }
+        if reset_limit {
+            body["runCostLimitMicro"] = json!(DEFAULT_RUN_COST_LIMIT_MICRO);
         }
         let r = self
             .api
@@ -654,9 +683,11 @@ impl Engine {
                     Some(""),
                     gateway,
                     self.node_reader_touched,
+                    self.node_limit_touched,
                 )
                 .err();
             self.node_models_touched = false;
+            self.node_limit_touched = false;
             self.node_reader_touched = false;
             self.node_gateway_touched = false;
         }
@@ -1136,9 +1167,42 @@ impl Engine {
         }
     }
 
+    /// Puts the voice setting back to never set. Best effort, like the default assistant.
+    fn cleanup_node_voice(&mut self) {
+        if std::mem::take(&mut self.node_voice_touched) {
+            let off =
+                json!({ "enabled": false, "hearModel": "", "hearAs": "recording", "fixModel": "" });
+            let _ = self.api.put("/v1/node/voice", &off);
+        }
+    }
+
+    /// Where a `process-guest` node looks for the test-only load failure
+    /// (`vam-orchestrator`, `stage_context`).
+    fn thread_context_marker(&self) -> Option<std::path::PathBuf> {
+        self.vamd
+            .state_dir()
+            .map(|d| d.join("drive9").join(".e2e-fail-thread-context"))
+    }
+
+    fn thread_context(&mut self, fail: bool) -> Result<(), Fail> {
+        let env = |e: String| Fail::new(Class::Env, "the node's thread-context marker", e);
+        let path = self
+            .thread_context_marker()
+            .ok_or_else(|| env("the runner does not own the node's state dir".into()))?;
+        set_marker(&path, fail).map_err(|e| env(format!("{}: {e}", path.display())))
+    }
+
     /// Cancels the scenario's runs and ends their sessions. Catalog entries stay: their names are
     /// run-unique and the vamd is throwaway.
     fn cleanup_inner(&mut self) {
+        // The first machine is the one that the rest cleans up.
+        self.cleanup_other_machine();
+        // First: the node is shared, so the next scenario must load its threads again.
+        if let Some(path) = self.thread_context_marker() {
+            if let Err(e) = set_marker(&path, false) {
+                eprintln!("vam-e2e: cleanup: {} stays: {e}", path.display());
+            }
+        }
         let runs = self.ctx.runs.clone();
         self.revoke_app_keys();
         self.stop_brokers();
@@ -1147,8 +1211,10 @@ impl Engine {
         // be cleared while the connector is installed, and removing its marketplace uninstalls it.
         self.cleanup_connectors();
         self.cleanup_node_primary();
+        self.cleanup_node_voice();
         self.cleanup_node_records();
         self.cleanup_node_theme();
+        self.cleanup_copies();
         self.cleanup_pages();
         self.cleanup_node_sharing();
         self.cleanup_marketplaces();
@@ -2713,6 +2779,12 @@ impl Engine {
         if let Some(x) = &e.connectors {
             return self.expect_connectors(x);
         }
+        if let Some(x) = &e.copies {
+            return self.expect_copies(x);
+        }
+        if let Some(pages) = &e.same_data {
+            return self.expect_same_data(pages);
+        }
         if let Some(x) = &e.mock_requests {
             return self.expect_mock_requests(x);
         }
@@ -3129,7 +3201,13 @@ impl Engine {
         };
         let budget = self.cfg.step_budget;
         let mut seen = String::from("(not read)");
+        let absent = matches!(&read, ThreadRead::Records(t) if t.absent == Some(true));
         let r = self.wait_for(budget, Some(idx), |en| {
+            // Records can still be written while the run lives: judge an absence after it.
+            if absent && !is_terminal(&en.ctx.runs[idx].state) {
+                seen = format!("the run is {}", en.ctx.runs[idx].state);
+                return Ok(Probe::Pending);
+            }
             let key = en.run_key(idx);
             let r = en.api.get_as(key.as_deref(), &path).map_err(conn)?;
             if !r.ok() {
@@ -3150,6 +3228,10 @@ impl Engine {
             };
             Ok(match verdict {
                 Ok(_) => Probe::Met,
+                Err(why) if absent => {
+                    seen = why.clone();
+                    Probe::Impossible(why)
+                }
                 Err(why) => {
                     seen = why;
                     Probe::Pending
@@ -3278,6 +3360,7 @@ impl Engine {
                 Ok(())
             }
             Step::Expect(e) => self.expect(e),
+            Step::ThreadContext(c) => self.thread_context(c.fail),
             Step::VerifyReceipt(v) => self.verify_receipt(v),
             Step::Send(m) => self.send(m, &s.id),
             Step::Stop(x) => self.stop(x),
@@ -3285,6 +3368,16 @@ impl Engine {
             Step::DecideTogether(d) => self.decide_together(d),
             Step::KillGuest(k) => self.kill_guest(k),
             Step::RemoveSnapshot(r) => self.remove_snapshot(r),
+            Step::DamageAppData(d) => self.damage_app_data(d),
+            Step::CleanUpAfter(c) => self.clean_up_after(c),
+            Step::NodeFilesLack(n) => self.node_files_lack(n),
+            Step::SpaceOfApp(a) => self.space_of_app(a),
+            Step::CopiesKey(k) => self.copies_key(k),
+            Step::CopiesSettings(c) => self.copies_settings(c),
+            Step::CopiesStorage(c) => self.copies_storage(c),
+            Step::EmptyMachine(m) => self.empty_machine(m),
+            Step::Restore(r) => self.restore(r),
+            Step::UseMachine(m) => self.use_machine(m),
             Step::SuspendDirEmpty(c) => self.suspend_dir_empty(c),
             Step::WaitSuspended(w) => self.wait_suspended(w),
             Step::WaitPool(w) => self.wait_pool(w),
@@ -3305,7 +3398,10 @@ impl Engine {
             Step::WaitRun(w) => self.wait_run(w),
             Step::StreamOpen(x) => self.stream_open(x),
             Step::StreamExpect(x) => self.stream_expect(x),
+            Step::StreamText(x) => self.stream_text(x),
             Step::StreamClose(x) => self.stream_close(x),
+            Step::VoiceLive(x) => self.voice_live(x),
+            Step::VoiceLiveEnd(x) => self.voice_live_end(x),
             Step::StopBroker(x) => self.stop_broker(x),
             Step::StartBroker(x) => self.start_broker(x),
             Step::NotificationMark(m) => self.notification_mark(m),
@@ -3411,6 +3507,20 @@ fn part_text(part: &Value, out: &mut String) {
     }
 }
 
+/// Creates (`true`) or removes (`false`) a marker file; a missing one is already removed.
+fn set_marker(path: &std::path::Path, on: bool) -> std::io::Result<()> {
+    if on {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        return std::fs::write(path, b"");
+    }
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
 enum ThreadRead<'a> {
     Records(&'a crate::scenario::ThreadRecordsExpect),
     Info(&'a crate::scenario::ThreadInfoExpect),
@@ -3441,8 +3551,17 @@ pub fn thread_records_verdict(
                 text.contains(want) && t.and.as_deref().is_none_or(|b| text.contains(b))
             })
         })
-        .filter(|r| t.any != Some(true) || field_problems(r, &t.fields).is_empty())
+        .filter(|r| {
+            (t.any != Some(true) && t.absent != Some(true))
+                || field_problems(r, &t.fields).is_empty()
+        })
         .collect();
+    if t.absent == Some(true) {
+        return match picked.len() {
+            0 => Ok(0),
+            n => Err(format!("{n} matching records (want none)")),
+        };
+    }
     if t.max.is_some_and(|m| picked.len() > m) {
         return Err(format!(
             "{} matching records (want at most {})",
@@ -3886,15 +4005,23 @@ impl Engine {
                 }
                 if !ws.is_empty() && !th.is_empty() {
                     // As the run's own identity: a member's space is not the bootstrap key's.
-                    let r = self.api.get_as(
-                        key.as_deref(),
-                        &format!(
-                            "/v1/workspaces/{}/threads/{}/messages?view=all&limit=500",
-                            seg(&ws),
-                            seg(&th)
-                        ),
-                    );
-                    extra.thread = r.ok().filter(|r| r.ok()).map(|r| r.json());
+                    extra.thread = all_pages(|after| {
+                        let r = self.api.get_as(
+                            key.as_deref(),
+                            &format!(
+                                "/v1/workspaces/{}/threads/{}/messages?view=all&limit=500&after={after}",
+                                seg(&ws),
+                                seg(&th)
+                            ),
+                        );
+                        r.ok().filter(|r| r.ok()).map(|r| r.json())
+                    });
+                }
+                if self.ctx.runs[i].state == "RUN_STATE_PAUSED" {
+                    extra.parked_on = self
+                        .listed_approvals(&run_id, key.as_deref())
+                        .map(|a| approval_kinds(&a))
+                        .unwrap_or_default();
                 }
             }
             out.push(extra);
@@ -3907,6 +4034,30 @@ impl Engine {
     pub fn guest_logs(&self) -> Vec<std::path::PathBuf> {
         self.vamd.guest_logs()
     }
+}
+
+/// Every page of a thread messages read as one body: the first page with every page's records.
+/// `None` when a page can't be read, so a caller never takes part of a thread for all of it.
+pub fn all_pages(mut page: impl FnMut(u64) -> Option<Value>) -> Option<Value> {
+    let mut body = page(0)?;
+    let mut after = 0;
+    let mut last = body.clone();
+    while last["hasMore"].as_bool() == Some(true) {
+        let next = last["nextAfter"].as_u64().filter(|n| *n > after)?;
+        after = next;
+        last = page(after)?;
+        let more = last["records"].as_array()?.clone();
+        body["records"].as_array_mut()?.extend(more);
+    }
+    body["hasMore"] = json!(false);
+    Some(body)
+}
+
+fn approval_kinds(claims: &[Value]) -> Vec<String> {
+    claims
+        .iter()
+        .map(|c| c["kind"].as_str().unwrap_or_default().to_string())
+        .collect()
 }
 
 /// How long usage measurement waits for a receipt that is not issued yet.
@@ -4940,6 +5091,52 @@ mod tests {
         assert!(!field_matches(&body, "alwaysOffered", &want("false")));
         assert!(field_matches(&body, "alwaysOffered", &want("true")));
         assert!(!field_matches(&body, "missing", &want("x")));
+    }
+
+    #[test]
+    fn all_pages_reads_every_page_or_nothing() {
+        let page = |after: u64| match after {
+            0 => {
+                Some(json!({"records": [1, 2], "hasMore": true, "nextAfter": 2, "integrity": "ok"}))
+            }
+            2 => Some(json!({"records": [3], "hasMore": false, "nextAfter": 3})),
+            _ => None,
+        };
+        let v = all_pages(page).unwrap();
+        assert_eq!(v["records"], json!([1, 2, 3]));
+        assert_eq!(
+            (&v["integrity"], &v["hasMore"]),
+            (&json!("ok"), &json!(false))
+        );
+        // A page that fails, or a cursor that does not move, is no thread at all.
+        assert!(all_pages(|a| if a == 0 { page(0) } else { None }).is_none());
+        assert!(
+            all_pages(|_| Some(json!({"records": [], "hasMore": true, "nextAfter": 0}))).is_none()
+        );
+    }
+
+    #[test]
+    fn absent_records_hold_only_when_nothing_matches() {
+        let body = serde_json::json!({ "records": [{ "kind": "rollback", "reason": "a" }] });
+        let t =
+            |y: &str| -> crate::scenario::ThreadRecordsExpect { serde_yaml::from_str(y).unwrap() };
+        let none = t("{ kind: compaction, absent: true }");
+        assert_eq!(super::thread_records_verdict(&body, &none), Ok(0));
+        let other = t("{ kind: rollback, absent: true, fields: { reason: b } }");
+        assert_eq!(super::thread_records_verdict(&body, &other), Ok(0));
+        let hit = t("{ kind: rollback, absent: true }");
+        assert!(super::thread_records_verdict(&body, &hit).is_err());
+    }
+
+    #[test]
+    fn a_marker_is_set_and_removed_twice() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sub").join("marker");
+        super::set_marker(&path, true).unwrap();
+        assert!(path.exists());
+        super::set_marker(&path, false).unwrap();
+        super::set_marker(&path, false).unwrap();
+        assert!(!path.exists());
     }
 
     #[test]

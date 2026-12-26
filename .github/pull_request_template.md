@@ -2,13 +2,15 @@
 
 <!-- One change. What it does and why. Link the issue, design doc or tracker phase. -->
 
-<!-- PRs not into main run the fast CI tier. To ask for more, put one line at the very start of a line (outside this comment), every key optional: CI: scenarios=<id>,<id> tests=workspace lane=yes release-build=yes   or   CI: full -->
+<!-- CI runs only on PRs into main. For a PR into a lane or working branch, run the checks yourself and list below what passed and what was not run. -->
 
 ## How it is proved
 
 <!-- Scenarios turned green or added (e2e/scenarios/), tests added, docs checks. -->
 
-- [ ] `scripts/ci/local.sh --full` passes
+- [ ] Into a lane or working branch: `scripts/ci/local.sh --fast --base origin/<branch>` passes, plus this PR's scenarios (`--scenarios a,b`)
+- [ ] Into `main`: CI is green
+- Not run:
 - [ ] Docs changed: `cargo run -p vam-e2e -- check` passes
 
 ## Checklist

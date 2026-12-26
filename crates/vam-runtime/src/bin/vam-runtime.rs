@@ -26,9 +26,10 @@ use prost::Message;
 use prost_types::Timestamp;
 use std::time::{SystemTime, UNIX_EPOCH};
 use vam_spec::v1::{
-    CancelTaskRequest, CancelTaskResponse, ErrorStatus, ExecuteTaskRequest, ExecuteTaskResponse,
-    ExecuteToolRequest, ExecuteToolResponse, PingRequest, PingResponse, RunAppHandlerRequest,
-    ShutdownRequest, ShutdownResponse, TaskOutcome, TaskOutcomeState, ToolResult, VsockEnvelope,
+    AskAppDataRequest, CancelTaskRequest, CancelTaskResponse, ErrorStatus, ExecuteTaskRequest,
+    ExecuteTaskResponse, ExecuteToolRequest, ExecuteToolResponse, PingRequest, PingResponse,
+    RunAppHandlerRequest, ShutdownRequest, ShutdownResponse, TaskOutcome, TaskOutcomeState,
+    ToolResult, VsockEnvelope,
 };
 #[cfg(not(feature = "process-guest"))]
 use vam_spec::v1::{ResumeFromSnapshotRequest, ResumeFromSnapshotResponse};
@@ -714,20 +715,42 @@ where
                     error,
                     trace_context: None,
                 };
-                let env_bytes = env_out.encode_to_vec();
-                let frames = if env_bytes.len() <= vam_vsock::frame::MAX_PAYLOAD_SIZE {
-                    vec![Frame {
-                        frame_type: FrameType::ControlGrpc,
-                        correlation_id: env.correlation_id,
-                        payload: Bytes::from(env_bytes),
-                    }]
-                } else {
-                    vam_vsock::frame::split_payload(
-                        &env_bytes,
-                        env.correlation_id,
-                        vam_runtime::app_handler::RESPONSE_STREAM_FRAME,
-                    )
+                let frames = vam_runtime::app_handler::response_frames(&env_out);
+                for frame_out in frames {
+                    frame_out
+                        .write_to(&mut stream)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                }
+            }
+            "AskAppData" => {
+                let req = AskAppDataRequest::decode(&*env.payload).map_err(|e| e.to_string())?;
+                // vamd sends nothing more on this connection: when it closes, nobody waits for
+                // the answer and the question ends (UA-R82).
+                let answer = tokio::select! {
+                    answer = vam_runtime::app_ask::ask_app_data(&req) => answer,
+                    _ = tokio::io::AsyncReadExt::read_u8(&mut stream) => return Ok(()),
                 };
+                let (payload, error) = match answer {
+                    Ok(resp) => (resp.encode_to_vec(), None),
+                    Err(e) => (
+                        Vec::new(),
+                        Some(ErrorStatus {
+                            code: e.code(),
+                            message: e.to_string(),
+                            details: Vec::new(),
+                            retryable: false,
+                        }),
+                    ),
+                };
+                let env_out = VsockEnvelope {
+                    method: "AskAppDataResponse".to_string(),
+                    correlation_id: env.correlation_id,
+                    payload,
+                    error,
+                    trace_context: None,
+                };
+                let frames = vam_runtime::app_handler::response_frames(&env_out);
                 for frame_out in frames {
                     frame_out
                         .write_to(&mut stream)

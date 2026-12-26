@@ -4,7 +4,8 @@ code: BB (BB1 used BB-R1 to BB-R16; BB2 uses BB-R20 to BB-R39; BB3 starts at BB-
 lane: feat/bench-baseline
 phase: BB2
 title: BFCL bridge and runner
-status: verified
+status: shipped
+shipped: 2026-12-26   # with v0.1.0-rc.10
 approved_by: Roshan (thread "Spec the BFCL bridge and runner (BB2)", 2026-12-19 03:45Z: "Ok", questions 1 to 5 as recommended)
 approved_at: 2026-12-19
 verified_at: 2026-12-19 (VAM PR 498: Python tests 26 pass, self-check 200/200; mock slice bench.yml run 50443062024 15/15 pass; mock tasks run 50441714725 green; spec review all of BB-R20..R39 met)

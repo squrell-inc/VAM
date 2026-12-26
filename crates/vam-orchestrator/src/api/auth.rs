@@ -9,7 +9,7 @@ use axum::response::{IntoResponse, Response};
 use vam_security::{CedarPolicyEngine, PolicyDecisionPoint, PolicyMode};
 
 use crate::error::OrchestratorError;
-use crate::keys::AuthenticatedKey;
+use crate::keys::{AuthenticatedKey, BROKERS_ADMIN_SCOPE, USERS_ADMIN_SCOPE};
 use crate::workflow::SqliteWorkflowStore;
 
 pub const CONTROL_PLANE_POLICY: &str = r#"
@@ -102,6 +102,18 @@ impl ControlPlanePdp {
                 required_scope
             )))
         }
+    }
+
+    /// Changing the node's models, their prices and the money limit per run is open to an
+    /// organization admin as well as the operator (MS-R50). Any other node setting stays with
+    /// `brokers:admin`.
+    pub fn authorize_model_change(
+        &self,
+        auth: &AuthContext,
+        action: &str,
+    ) -> Result<(), OrchestratorError> {
+        self.authorize(auth, action, BROKERS_ADMIN_SCOPE)
+            .or_else(|_| self.authorize(auth, action, USERS_ADMIN_SCOPE))
     }
 }
 
@@ -860,6 +872,37 @@ mod tests {
         for uri in ["/v1/me/display-name", "/v1/users/usr_abc/display-name"] {
             let (status, body) = status_of(&app_router, "PUT", uri).await;
             assert_eq!(status, StatusCode::FORBIDDEN, "{uri}");
+            assert!(body.contains(APP_KEY_REFUSAL), "{body}");
+        }
+    }
+
+    /// DS-R308.
+    #[tokio::test]
+    async fn app_keys_cannot_reach_app_data() {
+        use axum::routing::{get, post};
+        let looked_up = || async { "looked up" };
+        let router = axum::Router::new()
+            .route("/v1/pages/{id}/data", get(looked_up).delete(looked_up))
+            .route("/v1/pages/{id}/data/restore", post(looked_up))
+            .layer(axum::middleware::from_fn(app_key_narrowing_layer));
+        let ctx = app_context(APP);
+        let router = router.layer(axum::middleware::from_fn(
+            move |mut req: Request<Body>, next: Next| {
+                let ctx = ctx.clone();
+                async move {
+                    req.extensions_mut().insert(ctx);
+                    next.run(req).await
+                }
+            },
+        ));
+        for (method, uri) in [
+            ("GET", "/v1/pages/pg_abc/data"),
+            ("GET", "/v1/pages/pg_abc/data?limit=1"),
+            ("DELETE", "/v1/pages/pg_abc/data"),
+            ("POST", "/v1/pages/pg_abc/data/restore"),
+        ] {
+            let (status, body) = status_of(&router, method, uri).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}");
             assert!(body.contains(APP_KEY_REFUSAL), "{body}");
         }
     }

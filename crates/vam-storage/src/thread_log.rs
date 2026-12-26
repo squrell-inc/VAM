@@ -433,6 +433,21 @@ pub fn message_body(message: &LogMessage, usage: Option<Value>) -> Value {
 // ---------------------------------------------------------------------------
 // Records
 
+/// Where a saved-again turn was first saved: the header field `origin`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Origin {
+    pub run: String,
+    pub ts: String,
+    pub seq: u64,
+}
+
+impl Origin {
+    /// Whether it names a run and a time. A header field of a wrong shape reads as empty.
+    pub fn is_readable(&self) -> bool {
+        !self.run.is_empty() && !self.ts.is_empty()
+    }
+}
+
 /// One parsed, header-verified record.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Record {
@@ -449,6 +464,8 @@ pub struct Record {
     pub src: String,
     pub kind: String,
     pub body_sha256: String,
+    /// Set on a turn that was saved again.
+    pub origin: Option<Origin>,
     /// `None` when the body was removed (see `redact`).
     pub body: Option<Value>,
     /// Digest of this record's canonical header; the next record's `prev`.
@@ -463,6 +480,17 @@ impl Record {
         }
         let msg = self.body.as_ref()?.get("msg")?;
         serde_json::from_value(msg.clone()).ok()
+    }
+
+    /// Where the turn was first saved: `origin`, else the record itself. `None` when
+    /// the run or the time cannot be read.
+    pub fn first_place(&self) -> Option<Origin> {
+        let place = self.origin.clone().unwrap_or_else(|| Origin {
+            run: self.run.clone(),
+            ts: self.ts.clone(),
+            seq: self.seq,
+        });
+        place.is_readable().then_some(place)
     }
 
     pub fn head(&self) -> LogHead {
@@ -483,6 +511,8 @@ pub struct NewRecord {
     pub round: u64,
     pub src: String,
     pub kind: String,
+    /// Only for a turn that is saved again; left out of the header when `None`.
+    pub origin: Option<Origin>,
     pub body: Value,
 }
 
@@ -496,6 +526,7 @@ impl NewRecord {
             round: 0,
             src: src.to_string(),
             kind: kind.to_string(),
+            origin: None,
             body,
         }
     }
@@ -511,6 +542,8 @@ pub struct LogHead {
 pub struct AppendReceipt {
     pub first_seq: u64,
     pub head: LogHead,
+    /// The `ts` written on every record of the batch.
+    pub ts: String,
 }
 
 /// Result of verifying a chain.
@@ -593,6 +626,9 @@ fn parse_line(line: &[u8]) -> Result<Record, LineFail> {
         src: get_str(&map, "src")?,
         kind: get_str(&map, "kind")?,
         body_sha256: get_str(&map, "body_sha256")?,
+        origin: map
+            .get("origin")
+            .map(|v| serde_json::from_value(v.clone()).unwrap_or_default()),
         body,
         digest: header_digest,
     })
@@ -620,6 +656,12 @@ fn build_line(
     header.insert("round".into(), Value::from(rec.round));
     header.insert("src".into(), Value::String(rec.src.clone()));
     header.insert("kind".into(), Value::String(rec.kind.clone()));
+    if let Some(origin) = &rec.origin {
+        header.insert(
+            "origin".into(),
+            serde_json::json!({"run": origin.run, "ts": origin.ts, "seq": origin.seq}),
+        );
+    }
     header.insert(
         "body_sha256".into(),
         Value::String(sha256_hex(canonical_json(&rec.body).as_bytes())),

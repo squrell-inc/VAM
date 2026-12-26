@@ -1,0 +1,96 @@
+# Proves: UA-R1, UA-R2
+id: an-app-with-unmarked-or-contradicting-buttons-is-not-published
+title: An app with an unmarked button, or one marked against its own page, is not published
+description: >
+  A run publishes two apps. In the first, the action add has no askFirst and clear has the text "no" in it; the answer is manifest_invalid and names both, and not count, which is marked. In the second, wipe has askFirst false on a button that asks "Wipe everything?"; the answer names wipe and says to set askFirst to true. The owner's list of app pages stays empty.
+tags: [chat, apps]
+needs: process
+given:
+  - org-admin
+  - agent-that-builds-apps
+when:
+  - chat: "e2e-step:write-unmarked-manifest Write unmarked"
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:write-unmarked-blocks Write the unmarked page", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish-unmarked Publish unmarked", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:write-contradicting-manifest Write contradicting", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:write-contradicting-blocks Write the contradicting page", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish-contradicting Publish contradicting", thread: continue }
+  - expect: { run: succeeded }
+then:
+  - expect: { thread: { role: tool, contains: "manifest_invalid: /actions/add/askFirst: set askFirst to true or false on: add, clear" } }
+  - expect: { thread: { role: tool, contains: "manifest_invalid: /actions/wipe/askFirst: set askFirst to true on: wipe" } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, fields: { pages: [] } }
+guards:
+  - vam:crates/vam-orchestrator/src/page_publish.rs
+  - vam:crates/vam-spec/src/app_manifest.rs
+  - vam:crates/vam-spec/src/blocks/check.rs
+mock:
+  - when: { step: write-unmarked-manifest, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/unmarked/page.json
+          content: |
+            {
+              "v": 1,
+              "format": "blocks/1",
+              "page": "page.blocks",
+              "handler": { "command": ["python3", "handler.py"], "timeoutSecs": 10 },
+              "actions": {
+                "add": {"input": {"item": {"type": "string", "required": true}}},
+                "clear": {"description": "Clears the list", "askFirst": "no", "input": {}},
+                "count": {"askFirst": false, "input": {}}
+              },
+              "snapshot": "snapshot.json",
+              "schema": { "type": "object", "properties": {"items": {"type": "array", "items": {"type": "object", "properties": {"item": {"type": "string"}}}}} }
+            }
+  - when: { step: write-unmarked-blocks, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/unmarked/page.blocks
+          content: |
+            root = Page("List", [Form("add", [Input("item", "Item", required: true)]), Button("Clear", "clear"), Button("Count", "count")])
+  - when: { step: publish-unmarked, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/unmarked/page.json, kind: app, title: Unmarked } } }
+  - when: { step: write-contradicting-manifest, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/contradicting/page.json
+          content: |
+            {
+              "v": 1,
+              "format": "blocks/1",
+              "page": "page.blocks",
+              "handler": { "command": ["python3", "handler.py"], "timeoutSecs": 10 },
+              "actions": {
+                "add": {"askFirst": false, "input": {"item": {"type": "string", "required": true}}},
+                "wipe": {"askFirst": false, "input": {}}
+              },
+              "snapshot": "snapshot.json",
+              "schema": { "type": "object", "properties": {"items": {"type": "array", "items": {"type": "object", "properties": {"item": {"type": "string"}}}}} }
+            }
+  - when: { step: write-contradicting-blocks, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/contradicting/page.blocks
+          content: |
+            root = Page("List", [Form("add", [Input("item", "Item", required: true)]), Button("Wipe", "wipe", confirm: "Wipe everything?")])
+  - when: { step: publish-contradicting, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/contradicting/page.json, kind: app, title: Contradicting } } }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+status: active

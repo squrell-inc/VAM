@@ -4,7 +4,8 @@ code: BB (BB1 uses BB-R1 to BB-R16; BB2 starts at BB-R20)
 lane: feat/bench-baseline
 phase: BB1
 title: Bench seam (test-only `bench-bridge` build feature)
-status: verified
+status: shipped
+shipped: 2026-12-26   # with v0.1.0-rc.10
 approved_by: Roshan (thread "Spec the benchmark bench seam (BB1)", 2026-12-18 18:31Z: "OK", questions 1 to 3 as recommended)
 approved_at: 2026-12-18
 design: design/bench-baseline-part-1.md (sections 3 issues 1 and 3, 6 "New test-only build feature", 7 "Normal nodes", 12, 13 row BB1, 15 answer 1)

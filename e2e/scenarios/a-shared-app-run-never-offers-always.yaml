@@ -1,0 +1,33 @@
+id: a-shared-app-run-never-offers-always
+title: A guarded tool in a shared App asks once only and says the App is shared
+description: >
+  A run in a shared App reaches a guarded tool. The card offers no Always and says why, pressing Always is refused, and Allow once still works.
+tags: [apps, approval]
+needs: process
+given:
+  - org-publisher
+  - agent-with-guarded-tool
+  - shared-app-guarded
+when:
+  - identity-request: { as: org-publisher, credential: key, method: put, path: "/v1/apps/{{app:shared-app-guarded}}/surface", status: 200, body: { preset: agent } }
+  - identity-request: { as: shared-app-guarded, credential: app-key, method: post, path: "/v1/apps/{{app:shared-app-guarded}}/spaces", status: 201, body: { ref: c }, remember: { field: spaceId, as: sp } }
+  - chat: { text: "e2e-step:sa1 Write the note", app: shared-app-guarded, space: "{{sp}}", wait: true }
+  - expect: { approval: pending, tool: write_file, fields: { alwaysOffered: false, lockedReason: "shared App: asks every time" } }
+  - approve: { always: true, refused: true }
+  - expect: { approval: pending, tool: write_file, fields: { alwaysOffered: false, lockedReason: "shared App: asks every time" } }
+then:
+  - approve: latest
+  - expect: { run: succeeded }
+  - expect: { event: tool.completed, tool: write_file }
+guards:
+  - vam:crates/vam-orchestrator/src/session_targets.rs
+  - vam:crates/vam-orchestrator/src/security.rs
+  - vam:crates/vam-orchestrator/src/workflow.rs
+  - vam:crates/vam-orchestrator/src/api/decide.rs
+  - vam:crates/vam-orchestrator/src/catalog.rs
+mock:
+  - when: { step: sa1, stepStart: true }
+    reply: { toolCall: { name: write_file, args: { path: note.txt, content: e2e } } }
+  - when: { step: sa1 }
+    reply: { text: done }
+status: active

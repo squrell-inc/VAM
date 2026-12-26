@@ -1,0 +1,59 @@
+# Proves: UA-R5
+id: a-free-button-with-a-risky-name-is-published-with-a-warning
+title: An app with a free button named like a delete is published, with a warning for the agent
+description: >
+  A run publishes an app whose action delete_row has askFirst false and no confirm on the page. The app is published and in the owner's list, and the tool answer carries a warning that names delete_row and askFirst.
+tags: [chat, apps]
+needs: process
+given:
+  - org-admin
+  - agent-that-builds-apps
+when:
+  - chat: "e2e-step:write-manifest Write the manifest"
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:write-blocks Write the page", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish-app Publish the app", thread: continue }
+  - expect: { run: succeeded }
+then:
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, fields: { pages.0.kind: app, pages.0.title: Rows } }
+  - expect: { thread: { role: tool, contains: "warnings" } }
+  - expect: { thread: { role: tool, contains: "action delete_row has askFirst false" } }
+guards:
+  - vam:crates/vam-orchestrator/src/page_publish.rs
+  - vam:crates/vam-spec/src/app_manifest.rs
+mock:
+  - when: { step: write-manifest, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/rows/page.json
+          content: |
+            {
+              "v": 1,
+              "format": "blocks/1",
+              "page": "page.blocks",
+              "handler": { "command": ["python3", "handler.py"], "timeoutSecs": 10 },
+              "actions": {
+                "add": {"askFirst": false, "input": {"item": {"type": "string", "required": true}}},
+                "delete_row": {"description": "Deletes one row", "askFirst": false, "input": {"item": {"type": "string", "required": true}}}
+              },
+              "snapshot": "snapshot.json",
+              "schema": { "type": "object", "properties": {"items": {"type": "array", "items": {"type": "object", "properties": {"item": {"type": "string"}}}}} }
+            }
+  - when: { step: write-blocks, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/rows/page.blocks
+          content: |
+            root = Page("Rows", [Form("add", [Input("item", "Item", required: true)]), Table(data.items, [Col("Item", item.item)], actions: [Button("Delete", "delete_row", values: {item: item.item})])])
+  - when: { step: publish-app, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/rows/page.json, kind: app, title: Rows } } }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+status: active

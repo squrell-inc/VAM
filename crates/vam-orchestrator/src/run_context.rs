@@ -53,6 +53,7 @@ const HOST_INPUT_FIELDS: &[&str] = &[
     crate::app_surface::INPUT_KEY,
     crate::app_surface::NOTE_FIELD,
     crate::capability_map::FIELD,
+    crate::risky_step_facts::FIELD,
 ];
 
 /// Run-input string with the task model's context window in tokens (host-owned).
@@ -399,11 +400,12 @@ pub fn resolve_run_budgets(
 /// gateway id resolves through its maker's entry) unless that profile's evidence is
 /// `pending` (a pending profile is never selected implicitly). `None` means `base`.
 pub fn catalog_profile_for(catalog: &vam_inference::ModelCatalog, model: &str) -> Option<String> {
-    let entry = catalog
+    // A record of its own carries no profile: the maker's applies (MS-R13).
+    let profile = catalog
         .get(model)
-        .cloned()
-        .or_else(|| catalog.gateway_entry(model))?;
-    implicit_profile(entry.profile.as_deref())
+        .and_then(|entry| entry.profile.clone())
+        .or_else(|| catalog.gateway_entry(model)?.profile);
+    implicit_profile(profile.as_deref())
 }
 
 /// `profile` when it names a harness profile whose evidence is not `pending`.
@@ -563,11 +565,14 @@ fn insert_string_input(inputs: &mut prost_types::Struct, key: &str, value: &str)
     );
 }
 
+/// The prompt of a run that was given none.
+pub(crate) const DEFAULT_RUN_PROMPT: &str = "Execute the assigned run task.";
+
 pub fn extract_prompt_from_inputs(spec: &RunSpec) -> String {
     spec.inputs
         .as_ref()
         .and_then(string_from_inputs_field("prompt"))
-        .unwrap_or_else(|| "Execute the assigned run task.".to_string())
+        .unwrap_or_else(|| DEFAULT_RUN_PROMPT.to_string())
 }
 
 fn string_from_inputs_field(key: &str) -> impl Fn(&prost_types::Struct) -> Option<String> + '_ {

@@ -63,9 +63,10 @@ message AgentOutcomes {
   // success. `turns_per_success` likewise, from the receipts that record turns.
   double tokens_per_success = 11;
   double turns_per_success = 12;
-  // Priced on read from the receipts' per-model tokens at the model maker's list price in the
-  // compiled-in catalog (a gateway is transport); integer micro-USD per success. Absent, with
-  // `cost_missing` naming the models, when any model has no price (the mock).
+  // Priced on each read from the receipts' per-model tokens with the prices the model records hold
+  // then (a model's own record, else its maker's); integer micro-USD per success. Absent, with
+  // `cost_missing` naming the models, when any model has no price. `price_source` reads
+  // `model records`.
   int64 cost_per_success_micro_usd = 13;
   string price_source = 14;
   string catalog_version = 15;

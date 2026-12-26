@@ -382,9 +382,13 @@ mod tests {
     #[test]
     fn the_reaper_erases_idle_spaces_spares_kept_ones_and_follows_a_deactivated_app() {
         use crate::app_retention::{Retention, DEACTIVATION_GRACE_SECS};
-        let s = store();
+        let s = std::sync::Arc::new(store());
         people(&s);
         let app = shared(&s, "alice", "k1");
+        let queues = crate::app_queue::SpaceQueues::default();
+        let reap = |now, layout: &vam_storage::Drive9Layout| {
+            crate::app_retention::reaping::reap(&s, layout, &queues, now, false).unwrap()
+        };
         s.set_app_retention("alice", &app, false, Retention::IdleTtl(0))
             .unwrap();
         let dir = tempfile::tempdir().unwrap();
@@ -398,7 +402,7 @@ mod tests {
         s.set_app_space_keep("alice", &app, &kept.space_id, true)
             .unwrap();
         let t = now();
-        let reaped = s.reap_expired_spaces(t + 1, &layout).unwrap();
+        let reaped = reap(t + 1, &layout).deleted;
         assert_eq!(reaped, vec![idle.space_id.clone()]);
         assert!(s.get_app_space("alice", &app, &idle.space_id).is_err());
         assert!(s.get_app_space("alice", &app, &kept.space_id).is_ok());
@@ -409,10 +413,8 @@ mod tests {
         assert!(made && again.space_id != idle.space_id);
         // A deactivated App's Spaces, kept ones too, go once the grace has passed.
         s.deactivate_app("alice", &app, false).unwrap();
-        assert!(s.reap_expired_spaces(t + 10, &layout).unwrap().is_empty());
-        let gone = s
-            .reap_expired_spaces(t + DEACTIVATION_GRACE_SECS + 10, &layout)
-            .unwrap();
+        assert!(reap(t + 10, &layout).deleted.is_empty());
+        let gone = reap(t + DEACTIVATION_GRACE_SECS + 10, &layout).deleted;
         assert_eq!(gone.len(), 2);
     }
 

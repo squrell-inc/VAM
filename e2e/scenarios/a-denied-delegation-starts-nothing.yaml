@@ -15,7 +15,7 @@ when:
   - expect: { run: succeeded }
 then:
   - expect: { thread-info: { fields: { children: [] } } }
-  - identity-request: { as: member, credential: key, path: /v1/spaces, status: 200, fields: { "spaces.name={{name:kid}}": { absent: true } } }
+  - identity-request: { as: member, credential: key, path: "/v1/spaces?pageSize=1000", status: 200, fields: { "spaces.name={{name:kid}}": { absent: true } } }
   - identity-request: { as: member, credential: key, path: "/v1/runs?pageSize=1000", status: 200, fields: { "statuses.agentUrn={{urn:kid}}": { absent: true } } }
 guards:
   - vam:crates/vam-orchestrator/src/host_tools.rs

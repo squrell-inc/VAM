@@ -1,0 +1,21 @@
+piece: agent-that-uses-apps
+kind: agent
+release: true
+# echo_read_page comes from flagging-test-broker, where a scenario gives it.
+body:
+  spec:
+    resourceId: { urn: "urn:vam:agent:local.vam.dev/e2e/{{name}}" }
+    displayName: Petty cash helper
+    description: Agent that publishes a page app and uses it; offered use_app, write_file, page_publish and a page reader (allowed) and background_start (asks); default deny
+    role: Tester
+    systemInstructions: Use the tools when asked. Finish with task_complete.
+    allowAnyPlaybook: true
+    permissions:
+      tools:
+        default: deny
+        rules:
+          - { target: "builtin:write_file", decision: allow }
+          - { target: "builtin:page_publish", decision: allow }
+          - { target: "builtin:use_app", decision: allow }
+          - { target: "builtin:echo_read_page", decision: allow }
+          - { target: "builtin:background_start", decision: ask }

@@ -1,0 +1,207 @@
+id: applying-a-background-job-leaves-app-data-alone
+title: Applying a background job leaves app data alone
+description: >
+  A background job tries the app out on its own copy of the data and writes a report. Meanwhile a button is pressed in the main workspace, and its machine ends. The review names only the report, with no conflict, and applying it leaves the app's rows as the buttons made them.
+tags: [workspace, apps, delegation]
+needs: process
+nodeEnv:
+  VAMD_APP_IDLE_SECS: "5"
+given:
+  - org-admin
+  - agent-that-builds-apps-and-starts-background-jobs
+when:
+  - chat: "e2e-step:write-manifest Write the manifest"
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:write-blocks Write the page", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:write-handler Write the handler", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish-app Publish the app", thread: continue }
+  - expect: { run: succeeded }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, remember: { field: pages.0.pageId, as: pg }, fields: { pages.0.kind: app, pages.0.title: Counter } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: a1, body: {"action": "row", "input": {"n": "1"}}, fields: { status: ok, durable: true } }
+  - chat: { text: "e2e-step:go Count the rows in the background", thread: continue }
+  - expect: { approval: pending, tool: background_start }
+  - approve: latest
+  - expect: { run: succeeded }
+  - wait-run: { agent: agent-that-builds-apps-and-starts-background-jobs, label: bg }
+  - expect: { run: succeeded }
+  - expect: { gate: pending, step: background_review, fields: { approvalMessage: { contains: "Review ready: 1 file changed, 0 conflicts" } } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: a2, body: {"action": "row", "input": {"n": "2"}}, fields: { status: ok, durable: true } }
+  - sleep: { secs: 25 }
+then:
+  - approve: { gate: background_review }
+  - expect: { of: 0, file: { path: report.txt, equals: "done" } }
+  - expect: { of: 0, file: { path: apps/counter/data/rows.txt, equals: "1,2" } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: a3, body: {"action": "row", "input": {"n": "3"}}, fields: { status: ok, durable: true, result.before: "1,2" } }
+guards:
+  - vam:crates/vam-orchestrator/src/data_sets/copying.rs
+  - vam:crates/vam-orchestrator/src/background/review.rs
+  - vam:crates/vam-orchestrator/src/background/apply.rs
+mock:
+  - when: { step: go, lastRole: user, contains: "has already executed" }
+    reply: { text: "Started." }
+  - when: { step: go, stepStart: true }
+    reply:
+      toolCall:
+        name: background_start
+        args:
+          title: "Count the rows"
+          message: "e2e-step:bg Count the rows. mock-script:applying-a-background-job-leaves-app-data-alone"
+  - when: { step: bg, toolName: run }
+    reply: { text: Done. }
+  - when: { step: bg, stepStart: true }
+    reply: { toolCall: { name: run, args: { command: "printf test > apps/counter/data/rows.txt; printf junk > apps/counter/data/junk.txt; printf done > report.txt" } } }
+  - when: { step: write-manifest, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/counter/page.json
+          content: |
+            {
+              "v": 1,
+              "format": "blocks/1",
+              "page": "page.blocks",
+              "handler": {
+                "command": [
+                  "python3",
+                  "handler.py"
+                ],
+                "timeoutSecs": 10
+              },
+              "actions": {
+                "row": {
+                  "askFirst": false,
+                  "input": {
+                    "n": {
+                      "type": "integer",
+                      "required": true,
+                      "min": 0,
+                      "max": 1000
+                    }
+                  }
+                },
+                "tidy": {
+                  "askFirst": false,
+                  "input": {
+                    "n": {
+                      "type": "integer",
+                      "required": true,
+                      "min": 0,
+                      "max": 1000
+                    }
+                  }
+                },
+                "scratch": {
+                  "askFirst": false,
+                  "input": {
+                    "n": {
+                      "type": "integer",
+                      "required": true,
+                      "min": 0,
+                      "max": 1000
+                    }
+                  }
+                },
+                "many": {
+                  "askFirst": false,
+                  "input": {
+                    "n": {
+                      "type": "integer",
+                      "required": true,
+                      "min": 0,
+                      "max": 1000
+                    }
+                  }
+                },
+                "both": {
+                  "askFirst": false,
+                  "input": {
+                    "n": {
+                      "type": "integer",
+                      "required": true,
+                      "min": 0,
+                      "max": 1000
+                    }
+                  }
+                },
+                "over": {
+                  "askFirst": false,
+                  "input": {
+                    "n": {
+                      "type": "integer",
+                      "required": true,
+                      "min": 0,
+                      "max": 1000
+                    }
+                  }
+                }
+              },
+              "snapshot": "data/snapshot.json",
+              "dataFolder": "data/",
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "count": {
+                    "type": "integer"
+                  },
+                  "headline": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+  - when: { step: write-blocks, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/counter/page.blocks
+          content: |
+            root = Page("Counter", [Text(data.headline), Form("row", [Number("n", "N", required: true)]), Button("Many", "many", values: {n: 1})])
+  - when: { step: write-handler, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/counter/handler.py
+          content: |
+            import json, os, sys
+
+            req = json.load(sys.stdin)
+            action = req["action"]
+            n = int(req["input"]["n"])
+
+
+            def put(path, text):
+                os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+                before = open(path).read() if os.path.exists(path) else ""
+                with open(path, "w") as f:
+                    f.write(before + ("," if before else "") + text)
+                return before
+
+
+            if action == "tidy":
+                for i in range(5):
+                    os.remove("data/f%d.txt" % i)
+            before = put("data/rows.txt", str(n))
+            if action == "scratch":
+                put("scratch.txt", str(n))
+            elif action == "many":
+                for i in range(5):
+                    put("data/f%d.txt" % i, "x")
+            elif action == "both":
+                put("store/rows.txt", str(n))
+            elif action == "over":
+                for i in range(4):
+                    put("data/f%d.txt" % i, "x")
+            state = {"count": n, "headline": "Row %d" % n}
+            sys.stdout.write(json.dumps({"ok": True, "result": {"message": "Saved", "before": before}, "state": state}))
+  - when: { step: publish-app, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/counter/page.json, kind: app, title: Counter } } }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+status: active

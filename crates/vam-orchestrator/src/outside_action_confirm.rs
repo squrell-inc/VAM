@@ -515,7 +515,7 @@ pub(crate) async fn after_approval_with<H: ActionHost>(
 }
 
 /// Ends a system run of outside actions (never a person's run) and issues its receipt.
-fn end_system_run(store: &SqliteWorkflowStore, run_id: &str, ok: bool) {
+pub(crate) fn end_system_run(store: &SqliteWorkflowStore, run_id: &str, ok: bool) {
     if !run_id.starts_with(SYSTEM_RUN_PREFIX) {
         return;
     }
@@ -644,6 +644,7 @@ pub(crate) fn seed_targets(
     crate::session::gate_image_tools(&mut builtins, store, session_id);
     crate::session::gate_find_tools(&mut builtins, store, session_id);
     crate::session::gate_triage(&mut builtins, store, session_id);
+    crate::session::gate_read_threads(&mut builtins, store, session_id);
     builtins.extend(crate::outbox::catalog_entries());
     builtins.push(crate::memory_tool::catalog_entry());
     builtins.push(crate::gap_notes::note_gap_catalog_entry());
@@ -679,10 +680,7 @@ pub(crate) fn security_context(
         crate::security::resolve_session_policy(store, session_id, identity.as_resolved())
             .map_err(fail)?;
     let budget = store.get_session_budget(session_id).unwrap_or_else(|| {
-        let mut budget = vam_inference::SessionBudget::new(Some(vam_spec::v1::Cost {
-            currency: "USD".to_string(),
-            micro_amount: 500_000,
-        }));
+        let mut budget = vam_inference::SessionBudget::new(store.session_money_limit(session_id));
         if let Ok(owner) = store.session_owner_user_id(session_id) {
             budget = budget.with_user_id(owner);
         }
@@ -753,6 +751,16 @@ impl LiveHost {
     }
 }
 
+/// The stored reason of an action the security check stopped: a fault of VAM's own is never
+/// recorded as a refusal (TU-R334).
+fn stopped_reason(response: &vam_spec::v1::ToolIntentResponse) -> &'static str {
+    match response.error.as_ref().map(|e| e.code) {
+        Some(14) => "effect_journal_unavailable",
+        Some(crate::tool_failure::FAULT | crate::tool_failure::UNSENT) => "tool_failed",
+        _ => "policy_denied",
+    }
+}
+
 impl ActionHost for LiveHost {
     type Call = LiveCall;
 
@@ -763,6 +771,7 @@ impl ActionHost for LiveHost {
         resume: Option<Resume>,
     ) -> Result<Prepared<LiveCall>, String> {
         let store = &self.store;
+        let asked_at = crate::catalog::unix_timestamp();
         let agent = self.agent_of(row)?;
         let agent_urn = agent
             .resource_id
@@ -774,6 +783,13 @@ impl ActionHost for LiveHost {
             .call_turn(&row.space_id)
             .await
             .map_err(|_| "app_busy".to_string())?;
+        // Its values may come from data that was deleted while this waited (DS-R330).
+        if store
+            .data_deleted_since(&row.page_id, asked_at)
+            .map_err(|_| "storage_unavailable".to_string())?
+        {
+            return Err("data_deleted".to_string());
+        }
         let (session_id, run_id, expires_at) = match resume {
             Some(resume) => {
                 // The approval was raised in this session; its grant is on it. A session that
@@ -920,14 +936,7 @@ impl ActionHost for LiveHost {
                 Some(id) if !id.urn.is_empty() => Intent::Suspended(id.urn),
                 _ => Intent::Denied("no_approval".to_string()),
             },
-            _ => Intent::Denied(
-                if response.error.as_ref().is_some_and(|e| e.code == 14) {
-                    "effect_journal_unavailable"
-                } else {
-                    "policy_denied"
-                }
-                .to_string(),
-            ),
+            _ => Intent::Denied(stopped_reason(&response).to_string()),
         }
     }
 
@@ -1419,6 +1428,27 @@ mod tests {
             .unwrap());
     }
 
+    /// TU-R334: a check that failed inside VAM is not stored as the policy's refusal.
+    #[test]
+    fn a_vam_fault_is_not_policy_denied() {
+        let reason = |broken: &str| {
+            let (store, ctx, call) = crate::security::tests::allowed_call();
+            store
+                .connection
+                .lock()
+                .unwrap()
+                .execute_batch(broken)
+                .unwrap();
+            stopped_reason(&ctx.handle_tool_intent_request(&store, call))
+        };
+        assert_eq!(reason("DROP TABLE session_tool_targets"), "tool_failed");
+        assert_eq!(
+            reason("DROP TABLE effect_journal"),
+            "effect_journal_unavailable"
+        );
+        assert_eq!(reason("DELETE FROM session_tool_targets"), "policy_denied");
+    }
+
     /// OA-R19 (security): after a confirm seeded the owner's connector tools onto an app
     /// session and bound a system run to it, guest code in that session (a page-app handler)
     /// that asks port 52 for one of those tools is refused, even under a policy that allows it.
@@ -1491,17 +1521,9 @@ mod tests {
         let guest = crate::brokers::guest_tool_intent(&ctx(app), &w.store, request("g-1"), clear());
         assert_eq!(disposition(&guest), Disposition::Denied);
         assert!(guest.capability_token.is_none());
-        assert!(crate::brokers::app_session_refuses(
-            &w.store,
-            app,
-            "linear__save_issue"
-        ));
+        assert!(crate::brokers::app_session_refuses(&w.store, app, "linear__save_issue").is_some());
         // A built-in tool of the app session is decided as before.
-        assert!(!crate::brokers::app_session_refuses(
-            &w.store,
-            app,
-            "read_file"
-        ));
+        assert!(crate::brokers::app_session_refuses(&w.store, app, "read_file").is_none());
 
         // The same policy authorizes vamd's own call after the owner confirmed (the leak the
         // guard closes), and a run's session is unchanged.
@@ -1510,11 +1532,10 @@ mod tests {
         let run =
             crate::brokers::guest_tool_intent(&ctx(run_session), &w.store, request("r-1"), clear());
         assert_eq!(disposition(&run), Disposition::Authorized);
-        assert!(!crate::brokers::app_session_refuses(
-            &w.store,
-            run_session,
-            "linear__save_issue"
-        ));
+        assert!(
+            crate::brokers::app_session_refuses(&w.store, run_session, "linear__save_issue")
+                .is_none()
+        );
     }
 
     /// OA-R27: once the journal row of a confirm is `sent`, a later execute with its token is

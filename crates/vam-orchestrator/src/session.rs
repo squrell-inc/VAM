@@ -807,6 +807,32 @@ impl SqliteWorkflowStore {
         Ok(None)
     }
 
+    /// Makes the newest snapshot of a workspace name another file list, durably: a lost HEAD is
+    /// restored from it (DS-R419).
+    pub(crate) fn point_newest_snapshot_at(
+        &self,
+        workspace_id: &str,
+        manifest_hash: &str,
+    ) -> Result<(), OrchestratorError> {
+        let Some(mut meta) = self.find_latest_snapshot_for_workspace(workspace_id)? else {
+            return Ok(());
+        };
+        if meta.drive9_manifest_hash == manifest_hash {
+            return Ok(());
+        }
+        meta.drive9_manifest_hash = manifest_hash.to_string();
+        let text =
+            serde_json::to_string(&meta).map_err(|e| OrchestratorError::Core(e.to_string()))?;
+        self.durably(|conn| {
+            conn.execute(
+                "UPDATE snapshots SET drive9_manifest_hash = ?2, metadata_json = ?3
+                 WHERE snapshot_id = ?1",
+                params![meta.snapshot_id, manifest_hash, text],
+            )
+        })?;
+        Ok(())
+    }
+
     pub fn record_tool_catalog(
         &self,
         session_id: &str,
@@ -1203,13 +1229,41 @@ pub fn gate_triage(
     }
 }
 
+/// Adds `read_threads` to a session's catalog only when the session's run may read the person's
+/// earlier threads (ET-R7, ET-R8): with no catalog row the tool is not advertised, the guest does
+/// not offer it, and the PEP denies a call to it.
+pub fn gate_read_threads(
+    builtins: &mut Vec<ToolCatalogEntry>,
+    store: &SqliteWorkflowStore,
+    session_id: &str,
+) {
+    let run = store.find_run_id_for_session(session_id).ok().flatten();
+    if run.is_some_and(|run| crate::read_threads::may_read(store, &run)) {
+        builtins.push(crate::read_threads::catalog_entry());
+    }
+}
+
+/// Adds `use_app` to a session's catalog only when its run works in its owner's own workspace
+/// (UA-R18): with no catalog row the tool is not advertised and the PEP refuses a call to it.
+pub fn gate_use_app(
+    builtins: &mut Vec<ToolCatalogEntry>,
+    store: &SqliteWorkflowStore,
+    session_id: &str,
+) {
+    let run = store.find_run_id_for_session(session_id).ok().flatten();
+    if run.is_some_and(|run| crate::use_app::may_use(store, &run)) {
+        builtins.push(crate::use_app::catalog_entry());
+    }
+}
+
 /// Merge runtime builtins with skill and hosted tools; fail-closed on name collision.
 pub fn merge_tool_catalog(
     builtins: Vec<ToolCatalogEntry>,
     skills: Vec<ToolCatalogEntry>,
     hosted: Vec<ToolCatalogEntry>,
 ) -> Result<Vec<ToolCatalogEntry>, OrchestratorError> {
-    let mut seen = std::collections::HashSet::new();
+    // The name stays VAM's own in a session that is not offered the tool, too (UA-R19).
+    let mut seen = std::collections::HashSet::from([crate::use_app::TOOL.to_string()]);
     let mut merged = Vec::with_capacity(builtins.len() + skills.len() + hosted.len());
     for entry in builtins {
         seen.insert(entry.tool_name.clone());
@@ -1554,7 +1608,7 @@ mod tests {
     #[test]
     fn test_builtin_tool_catalog_digest() {
         let catalog = builtin_tool_catalog();
-        assert_eq!(catalog.len(), 11);
+        assert_eq!(catalog.len(), 12);
         assert!(catalog
             .iter()
             .any(|e| e.tool_name == "read_file" && e.command == "builtin"));
@@ -1587,6 +1641,23 @@ mod tests {
     }
 
     #[test]
+    fn a_skill_named_read_threads_is_refused() {
+        let mut builtins = builtin_tool_catalog();
+        builtins.push(crate::read_threads::catalog_entry());
+        let clash = ToolCatalogEntry {
+            command: "bun".to_string(),
+            skill_name: "notes".to_string(),
+            ..crate::read_threads::catalog_entry()
+        };
+        for (skills, hosted) in [(vec![clash.clone()], vec![]), (vec![], vec![clash])] {
+            let refused = merge_tool_catalog(builtins.clone(), skills, hosted).unwrap_err();
+            assert!(refused
+                .to_string()
+                .contains("name collision: 'read_threads'"));
+        }
+    }
+
+    #[test]
     fn test_merge_tool_catalog_accepts_disjoint_skills() {
         let builtins = builtin_tool_catalog();
         let skills = vec![ToolCatalogEntry {
@@ -1599,7 +1670,7 @@ mod tests {
             approval_required: false,
         }];
         let merged = merge_tool_catalog(builtins, skills, vec![]).unwrap();
-        assert_eq!(merged.len(), 12);
+        assert_eq!(merged.len(), 13);
     }
 
     #[test]

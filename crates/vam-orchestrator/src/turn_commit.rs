@@ -28,6 +28,7 @@ use thiserror::Error;
 use vam_spec::v1::{
     CommitTurnRequest, CommitTurnResponse, ErrorStatus, TurnCommitState as WireState,
 };
+use vam_storage::app_data_state::{saved_folder, SessionData};
 
 use crate::error::OrchestratorError;
 use crate::run_checkpoint::bind_checkpoint_lease;
@@ -87,16 +88,6 @@ pub struct TurnCommitRequest {
     pub wrote_files: bool,
 }
 
-/// What a committer needs to read a session's data folders into a checkpoint (DF-R8).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DataCheckpointRequest {
-    pub workspace_id: String,
-    pub session_id: String,
-    /// The session's data folders, from its `app-data.json` (never from HEAD): manifest paths.
-    pub dirs: Vec<String>,
-    pub limits: vam_storage::DataLimits,
-}
-
 /// Opaque handle to a snapshot taken by [`TurnCommitter::snapshot`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SnapshotHandle(pub String);
@@ -132,71 +123,11 @@ pub trait TurnCommitter: Send + Sync {
     /// State of a recorded turn commit, if any.
     fn status(&self, run_id: &str, round: u32) -> Result<Option<TurnCommitState>, TurnCommitError>;
 
-    /// The data folders of a session, as `app-data.json` fixed them at its start (DF-R5). Empty
-    /// for a session with none. The default is unavailable (data checkpoints not enabled).
-    fn app_data_dirs(&self, _session_id: &str) -> Result<Vec<String>, TurnCommitError> {
-        Err(TurnCommitError::Unavailable(
-            "data checkpoints not enabled".into(),
-        ))
+    /// The files of the node's sessions, for the saves of app data. `None`: this node has no turn
+    /// commits and saves no app data.
+    fn workspaces(&self) -> Option<&Arc<vam_storage::WorkspaceManager>> {
+        None
     }
-
-    /// Reads the data folders into chunks and a manifest and stores them (DF-R8). The guest has
-    /// its filesystem frozen while this runs. Moves no pointer. Blocking.
-    fn checkpoint_data(
-        &self,
-        _request: &DataCheckpointRequest,
-    ) -> Result<vam_storage::DataCheckpoint, vam_storage::DataCheckpointError> {
-        Err(vam_storage::DataCheckpointError::ReadFailed(
-            vam_storage::Drive9Error::Layout("data checkpoints not enabled".into()),
-        ))
-    }
-
-    /// Moves the session's pointer in `app-data.json` to a manifest `checkpoint_data` stored
-    /// (DF-R9), under the session's lock. Blocking.
-    fn record_data_checkpoint(
-        &self,
-        _workspace_id: &str,
-        _session_id: &str,
-        _checkpoint: vam_storage::app_data_state::AppDataCheckpoint,
-    ) -> Result<(), TurnCommitError> {
-        Err(TurnCommitError::Unavailable(
-            "data checkpoints not enabled".into(),
-        ))
-    }
-}
-
-/// The data checkpoint methods of a committer that has a workspace manager.
-macro_rules! workspace_data_checkpoint {
-    () => {
-        fn app_data_dirs(&self, session_id: &str) -> Result<Vec<String>, TurnCommitError> {
-            vam_storage::app_data_state::read_app_data_state(self.workspaces.layout(), session_id)
-                .map(|state| state.dirs)
-                .map_err(|e| TurnCommitError::Snapshot(e.to_string()))
-        }
-
-        fn checkpoint_data(
-            &self,
-            request: &DataCheckpointRequest,
-        ) -> Result<vam_storage::DataCheckpoint, vam_storage::DataCheckpointError> {
-            self.workspaces.checkpoint_data(
-                &request.session_id,
-                &request.workspace_id,
-                &request.dirs,
-                &request.limits,
-            )
-        }
-
-        fn record_data_checkpoint(
-            &self,
-            workspace_id: &str,
-            session_id: &str,
-            checkpoint: vam_storage::app_data_state::AppDataCheckpoint,
-        ) -> Result<(), TurnCommitError> {
-            self.workspaces
-                .record_data_checkpoint(workspace_id, session_id, checkpoint)
-                .map_err(|e| TurnCommitError::Snapshot(e.to_string()))
-        }
-    };
 }
 
 /// Refuses every commit. The committer of backends that have none.
@@ -231,18 +162,63 @@ impl TurnCommitter for NoopTurnCommitter {
 /// a turn commit is a manifest of that tree (the host `.vam/` left out) built
 /// while the guest waits. Cost grows with the workspace: this is the test-node
 /// backend; the image backend's copy-on-write committer is Wave 6.
+///
+/// App data is not in the manifest. A copy of it stays beside the session for the newest complete
+/// turn and at most [`MAX_PENDING_TURN_COPIES`] pending ones (DS-R234).
 pub struct DirectoryTurnCommitter {
     workspaces: Arc<vam_storage::WorkspaceManager>,
+    store: Arc<SqliteWorkflowStore>,
 }
 
 impl DirectoryTurnCommitter {
-    pub fn new(workspaces: Arc<vam_storage::WorkspaceManager>) -> Self {
-        Self { workspaces }
+    pub fn new(
+        workspaces: Arc<vam_storage::WorkspaceManager>,
+        store: Arc<SqliteWorkflowStore>,
+    ) -> Self {
+        Self { workspaces, store }
+    }
+
+    fn keep_data(&self, request: &TurnCommitRequest) -> Result<(), TurnCommitError> {
+        let failed = |e: vam_storage::Drive9Error| TurnCommitError::Snapshot(e.to_string());
+        let layout = self.workspaces.layout();
+        let state = vam_storage::app_data_state::read_session_data(layout, &request.session_id);
+        let SessionData::Held(held) = state.map_err(failed)? else {
+            return Ok(());
+        };
+        let mut folders: Vec<String> = held.sets.iter().map(|s| saved_folder(&s.folder)).collect();
+        // The list leaves out what an agent writes where an app's data was deleted. A publish
+        // takes it from the copy (DS-R334).
+        let marked = self.store.marked_folders(&request.workspace_id)?;
+        folders.extend(marked.iter().map(|folder| saved_folder(folder)));
+        if folders.is_empty() {
+            return Ok(());
+        }
+        let rows = self
+            .store
+            .turn_commit_rows(&request.run_id, &request.session_id)?;
+        let complete = |r: &&TurnCommitRow| r.state == TurnCommitState::Complete;
+        let newest = rows.iter().filter(complete).map(|r| r.round).max();
+        let mut keep: Vec<u32> = rows
+            .iter()
+            .filter(|r| r.state == TurnCommitState::Pending && Some(r.round) > newest)
+            .map(|r| r.round)
+            .collect();
+        keep.sort_unstable();
+        // Room for the copy about to be taken.
+        keep.drain(..keep.len().saturating_sub(MAX_PENDING_TURN_COPIES - 1));
+        keep.extend(newest);
+        self.workspaces
+            .prune_turn_copies(&request.session_id, &keep)
+            .map_err(failed)?;
+        self.workspaces
+            .snapshot_turn_data(&request.session_id, request.round, &folders)
+            .map_err(failed)
     }
 }
 
 impl TurnCommitter for DirectoryTurnCommitter {
     fn snapshot(&self, request: &TurnCommitRequest) -> Result<SnapshotHandle, TurnCommitError> {
+        self.keep_data(request)?;
         self.workspaces
             .snapshot_tree_manifest(&request.session_id, &request.workspace_id)
             .map(SnapshotHandle)
@@ -254,7 +230,9 @@ impl TurnCommitter for DirectoryTurnCommitter {
         Box::pin(async move { Ok(handle.0) })
     }
 
-    workspace_data_checkpoint!();
+    fn workspaces(&self) -> Option<&Arc<vam_storage::WorkspaceManager>> {
+        Some(&self.workspaces)
+    }
 
     fn status(
         &self,
@@ -273,9 +251,10 @@ pub fn committer_for(
     store: &Arc<SqliteWorkflowStore>,
 ) -> Arc<dyn TurnCommitter> {
     match workspaces.backend() {
-        vam_storage::Drive9Backend::Directory => {
-            Arc::new(DirectoryTurnCommitter::new(workspaces.clone()))
-        }
+        vam_storage::Drive9Backend::Directory => Arc::new(DirectoryTurnCommitter::new(
+            workspaces.clone(),
+            store.clone(),
+        )),
         vam_storage::Drive9Backend::Ext4Image => {
             Arc::new(ImageTurnCommitter::new(workspaces.clone(), store.clone()))
         }
@@ -411,7 +390,9 @@ impl TurnCommitter for ImageTurnCommitter {
         Box::pin(async move { Ok(handle.0) })
     }
 
-    workspace_data_checkpoint!();
+    fn workspaces(&self) -> Option<&Arc<vam_storage::WorkspaceManager>> {
+        Some(&self.workspaces)
+    }
 
     fn status(
         &self,

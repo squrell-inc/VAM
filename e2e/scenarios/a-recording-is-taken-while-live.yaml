@@ -1,0 +1,25 @@
+# Proves: VI-R402, VI-R419
+id: a-recording-is-taken-while-live
+title: A recording is taken while voice is live
+description: >
+  Live without a model for recordings is refused and nothing is saved. With one, a member's recording goes to that model and is counted there. The second model is forgotten when voice goes back to recordings.
+tags: [permissions]
+needs: process
+given:
+  - { piece: org-admin, as: operator }
+  - { piece: org-administrator, as: admin }
+  - { piece: org-member, as: member }
+when:
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/models/mock-voice, status: 200, body: { provider: mock, modelName: mock-voice, inputModalities: [audio], outputModalities: [text], unitPrices: [{ unit: audio_minute, micro: 6402 }], enabled: true } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/models/mock-voice-tape, status: 200, body: { provider: mock, modelName: mock-voice-tape, inputModalities: [audio], outputModalities: [text], unitPrices: [{ unit: audio_minute, micro: 6402 }], enabled: true } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/voice, status: 400, body: { enabled: true, hearModel: mock-voice, hearAs: live }, contains: "Choose a model for recordings too." }
+  - identity-request: { as: member, credential: key, method: get, path: /v1/node/voice, status: 200, fields: { enabled: false, hearAs: recording, recordModel: "" } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/voice, status: 200, body: { enabled: true, hearModel: mock-voice, hearAs: live, recordModel: mock-voice-tape }, fields: { hearAs: live, recordModel: mock-voice-tape, ready: true } }
+  - identity-request: { as: member, credential: key, method: post, path: /v1/voice/transcribe, bodyFile: voice/one-second.wav, contentType: audio/wav, status: 200, fields: { text: { matches: "[A-Za-z]" }, seconds: 1 } }
+then:
+  - identity-request: { as: operator, credential: key, method: get, path: "/v1/node/model-usage?by=model", status: 200, fields: { rows.modelId=mock-voice-tape.calls: "1", rows.modelId=mock-voice-tape.audioSeconds: "1" } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/voice, status: 200, body: { enabled: true, hearModel: mock-voice, hearAs: recording, recordModel: mock-voice-tape }, fields: { hearAs: recording, recordModel: "" } }
+guards:
+  - vam:crates/vam-orchestrator/src/api/voice.rs
+  - vam:crates/vam-orchestrator/src/node_voice.rs
+status: active

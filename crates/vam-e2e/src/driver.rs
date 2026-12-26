@@ -120,7 +120,7 @@ pub fn run_scenario_with(
 
 impl ScenarioResult {
     /// What the scenario's runs cost and how their tool calls went.
-    pub fn measure(&self, catalog: &vam_inference::ModelCatalog) -> crate::usage::Measure {
+    pub fn measure(&self) -> crate::usage::Measure {
         let ev = &self.evidence;
         let keys: Vec<String> = ev
             .runs
@@ -145,7 +145,7 @@ impl ScenarioResult {
                 thread_key: &keys[i],
             })
             .collect();
-        let mut m = crate::usage::measure(&runs, self.duration_ms, catalog);
+        let mut m = crate::usage::measure(&runs, self.duration_ms);
         m.duplicate_effects = crate::usage::duplicate_effects(&ev.ledger);
         m.lost_tasks = ev
             .runs

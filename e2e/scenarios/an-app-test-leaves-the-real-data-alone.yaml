@@ -1,0 +1,133 @@
+# Proves: UA-R45, UA-R50, UA-R55
+id: an-app-test-leaves-the-real-data-alone
+title: An app test leaves the real data alone
+description: >
+  The owner presses Add in a published app (count 1). The agent tests on a copy: Add gives count 2 there, and a button that writes to the real data file by its full path is refused. The command that needs approval asks, the test shows no card. The owner presses again and gets count 2, not 3, and the run's receipt has no app call.
+tags: [chat, apps]
+needs: process
+given:
+  - org-admin
+  - agent-that-tests-apps
+when:
+  - chat: "e2e-step:build Write the app"
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish Publish the app", thread: continue }
+  - expect: { run: succeeded }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, remember: { field: pages.0.pageId, as: pg }, fields: { pages.0.kind: app } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: r1, body: {"action": "add", "input": {"by": "1"}}, fields: { status: ok, state.count: 1 } }
+  - chat: { text: "e2e-step:test Test the app", thread: continue }
+  - expect: { approval: pending, tool: run }
+  - approve: latest
+  - expect: { run: succeeded }
+then:
+  - expect: { thread: { role: tool, contains: "{\"button\":\"add\",\"result\":\"worked\",\"message\":\"Added\"}" } }
+  - expect: { thread: { role: tool, contains: "{\"button\":\"real\",\"result\":\"worked\",\"message\":\"Real data refused: " } }
+  - expect: { thread: { role: tool, contains: "\"state\":{\"count\":2}" } }
+  - expect: { receipt: { fields: { receipt.appCalls: { absent: true } } } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: r2, body: {"action": "add", "input": {"by": "1"}}, fields: { status: ok, state.count: 2 } }
+guards:
+  - vam:crates/vam-runtime/src/try_app/mod.rs
+  - vam:crates/vam-runtime/src/app_handler.rs
+  - vam:crates/vam-runtime/src/agent.rs
+  - vam:crates/vam-orchestrator/src/session.rs
+  - vam:crates/vam-doc/src/app_page.rs
+mock:
+  - when: { step: build, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/counter/page.json
+          content: |
+            {
+              "v": 1,
+              "format": "blocks/1",
+              "page": "page.blocks",
+              "handler": {
+                "command": [
+                  "python3",
+                  "handler.py"
+                ],
+                "timeoutSecs": 10
+              },
+              "actions": {
+                "add": {
+                  "input": {
+                    "by": {
+                      "type": "integer",
+                      "required": true,
+                      "min": 0,
+                      "max": 1000
+                    }
+                  },
+                  "askFirst": false
+                },
+                "real": {
+                  "input": {},
+                  "askFirst": false
+                }
+              },
+              "snapshot": "data/snapshot.json",
+              "dataFolder": "data",
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "count": {
+                    "type": "integer"
+                  }
+                }
+              }
+            }
+      alsoToolCalls:
+        - name: write_file
+          args:
+            path: apps/counter/page.blocks
+            content: |
+              root = Page("Counter", [Stat("Count", number(data.count)), Form("add", [Number("by", "By", required: true)]), Button("Real", "real")])
+        - name: write_file
+          args:
+            path: apps/counter/handler.py
+            content: |
+              import json, os, sys
+
+              req = json.load(sys.stdin)
+              action = req["action"]
+              try:
+                  state = json.load(open("data/snapshot.json"))
+              except Exception:
+                  state = {"count": 0}
+
+
+              def done(message):
+                  sys.stdout.write(json.dumps({"ok": True, "result": {"message": message}, "state": state}))
+
+
+              if action == "add":
+                  state["count"] += int(req["input"]["by"])
+                  done("Added")
+              elif action == "real":
+                  real = open("where.txt").read().strip() + "/apps/counter/data/snapshot.json"
+                  try:
+                      with open(real, "w") as f:
+                          f.write('{"count": 99}')
+                      done("Real data changed")
+                  except OSError as e:
+                      done("Real data refused: " + type(e).__name__)
+        - name: write_file
+          args:
+            path: apps/counter/data/snapshot.json
+            content: |
+              {"count": 0}
+  - when: { step: build }
+    reply: { text: Written. }
+  - when: { step: publish, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/counter/page.json, kind: app, title: Counter } } }
+  - when: { step: publish }
+    reply: { text: Published. }
+  - when: { step: test, stepStart: true }
+    reply: { toolCall: { name: run, args: { command: "pwd > apps/counter/where.txt" } } }
+  - when: { step: test, lastRole: user, contains: "Human approval was granted" }
+    reply: { toolCall: {"name": "try_app", "args": {"path": "apps/counter/page.json", "presses": [{"button": "add", "values": {"by": 1}}, {"button": "real", "values": {}}]}} }
+  - when: { step: test, toolName: try_app }
+    reply: { text: Tested. }
+status: active

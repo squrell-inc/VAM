@@ -24,7 +24,7 @@ then:
   - expect: { file: { path: note.txt, present: true } }
   - expect: { file: { path: third.txt, present: true } }
   - chat: { text: "e2e-step:a5 Write released", draft: false }
-  - expect: { approval: pending, tool: write_file, fields: { lockedReason: { contains: "once only" } } }
+  - expect: { approval: pending, tool: write_file, fields: { alwaysOffered: true, lockedReason: { absent: true } } }
 guards:
   - vam:crates/vam-orchestrator/src/session_targets.rs
   - vam:crates/vam-orchestrator/src/catalog_publish.rs

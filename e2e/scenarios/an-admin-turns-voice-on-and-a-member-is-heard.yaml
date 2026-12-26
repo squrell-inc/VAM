@@ -1,0 +1,27 @@
+# Proves: VI-R5, VI-R6, VI-R14
+id: an-admin-turns-voice-on-and-a-member-is-heard
+title: An admin turns voice on and a member is heard
+description: >
+  Voice is off at first. An organization admin turns it on with a voice model; a member, who may not change it and sees no totals, sends one second of sound and gets the words. The admin then sees the seconds used.
+tags: [permissions]
+needs: process
+given:
+  - { piece: org-admin, as: operator }
+  - { piece: org-administrator, as: admin }
+  - { piece: org-member, as: member }
+when:
+  - identity-request: { as: member, credential: key, method: get, path: /v1/node/voice, status: 200, fields: { enabled: false, hearModel: "", hearAs: recording, fixModel: "", recordModel: "", ready: false, problem: Voice is off., maxSeconds: 300, last30Days: { absent: true } } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/models/mock-voice, status: 200, body: { provider: mock, modelName: mock-voice, inputModalities: [audio], outputModalities: [text], unitPrices: [{ unit: audio_minute, micro: 6402 }], enabled: true } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/voice, status: 200, body: { enabled: true, hearModel: mock-voice, hearAs: recording }, fields: { enabled: true, hearModel: mock-voice, hearAs: recording, fixModel: "", ready: true, problem: "", maxSeconds: 300, last30Days: { present: true } } }
+  - identity-request: { as: member, credential: key, method: post, path: /v1/voice/transcribe, status: 200, bodyFile: voice/one-second.wav, contentType: audio/wav, fields: { text: { matches: "[A-Za-z]" }, seconds: 1 } }
+then:
+  - identity-request: { as: member, credential: key, method: get, path: /v1/node/voice, status: 200, fields: { enabled: true, ready: true, hearModel: mock-voice, last30Days: { absent: true } } }
+  - identity-request: { as: admin, credential: key, method: get, path: /v1/node/voice, status: 200, fields: { last30Days.seconds: { matches: "^[1-9][0-9]*$" }, last30Days.costMicro: { matches: "^[1-9][0-9]*$" } } }
+  - identity-request: { as: member, credential: key, method: put, path: /v1/node/voice, status: 403, body: { enabled: false, hearAs: recording } }
+  - identity-request: { as: member, credential: key, method: get, path: /v1/node/voice, status: 200, fields: { enabled: true } }
+guards:
+  - vam:crates/vam-orchestrator/src/api/voice.rs
+  - vam:crates/vam-orchestrator/src/node_voice.rs
+  - vam:crates/vam-orchestrator/src/voice_use.rs
+  - vam:crates/vam-inference/src/voice.rs
+status: active

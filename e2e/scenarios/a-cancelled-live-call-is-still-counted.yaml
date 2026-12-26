@@ -1,0 +1,23 @@
+# Proves: VI-R414, VI-R416
+id: a-cancelled-live-call-is-still-counted
+title: A cancelled live call is still counted
+description: >
+  A member sends one second of sound and closes without stopping. The provider charges for it, so the usage report shows the call with one second and its cost.
+tags: [permissions]
+needs: process
+given:
+  - { piece: org-admin, as: operator }
+  - { piece: org-administrator, as: admin }
+  - { piece: org-member, as: member }
+when:
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/models/mock-voice-cancelled, status: 200, body: { provider: mock, modelName: mock-voice-cancelled, inputModalities: [audio], outputModalities: [text], unitPrices: [{ unit: audio_minute, micro: 6402 }], enabled: true } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/voice, status: 200, body: { enabled: true, hearModel: mock-voice-cancelled, hearAs: live, recordModel: mock-voice-cancelled } }
+  - voice-live: { as: member, seconds: 1, end: drop, messages: [{ type: ready }, { type: text }] }
+  - sleep: { secs: 1 }
+then:
+  - identity-request: { as: operator, credential: key, method: get, path: "/v1/node/model-usage?by=model", status: 200, fields: { rows.modelId=mock-voice-cancelled.calls: "1", rows.modelId=mock-voice-cancelled.audioSeconds: "1", rows.modelId=mock-voice-cancelled.costMicro: "106" } }
+guards:
+  - vam:crates/vam-orchestrator/src/api/voice_live.rs
+  - vam:crates/vam-orchestrator/src/voice_live.rs
+  - vam:crates/vam-orchestrator/src/voice_use.rs
+status: active

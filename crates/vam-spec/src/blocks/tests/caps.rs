@@ -931,8 +931,8 @@ mod catalog_additive {
 
 /// BK-R24
 mod jig_unchanged {
-    /// The Jig digest at the start of 1c; the catalog for Blocks lives outside `spec/jig/`.
-    const JIG_DIGEST: &str = "1e06f2a9c3f05c124c1818d6eda1f3024ede9def562ee98c54696450cce5d46c";
+    /// The Jig digest (moved only by a change under `spec/jig/`); the catalog for Blocks lives outside it.
+    const JIG_DIGEST: &str = "b836aa2cb1b2c5dba878ff682b19487717d2661337ffe0c3d0a5707fe10b7ddd";
 
     #[test]
     fn blocks_leaves_the_jig_digest_alone() {

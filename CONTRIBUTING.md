@@ -31,16 +31,11 @@ scripts/ci/local.sh --fast   # fmt, protos, manifests, cargo check, affected cra
 scripts/ci/local.sh --full   # --fast plus clippy (-D warnings) and cargo test --workspace
 ```
 
-Run `--fast` before you open a pull request (`--base origin/<branch>` when it
-does not target `main`). On GitHub Actions a pull request into `main` runs the
-full suite. One into any other branch runs the fast tier (checks, clippy, the
-tests of the crates it changes and their dependents); ask for more with one line
-at the start of a line in its body, every key optional:
-
-```
-CI: scenarios=<id>,<id> tests=workspace lane=yes release-build=yes
-CI: full
-```
+CI runs only on pull requests into `main`, and there it runs the full suite. A
+pull request into any other branch runs no CI, so run `--fast --base
+origin/<branch>` and the scenarios you touched (`--scenarios a,b`), and write in
+its body what passed and what you did not run. Run `--fast` before opening a pull
+request into `main` too.
 
 Use `--full` to reproduce a CI failure locally.
 For a single crate, `cargo test -p <crate>` is fine while you iterate.

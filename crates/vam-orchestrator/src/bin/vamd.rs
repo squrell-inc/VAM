@@ -98,6 +98,45 @@ fn run_preflight(config: &DaemonConfig) -> ! {
     std::process::exit(i32::from(failed));
 }
 
+/// `vamd --restore`: brings everything back from the copies of app data elsewhere. The storage
+/// password and the recovery key are typed here and are in no other process.
+async fn run_restore(config: &DaemonConfig, args: &[String]) -> ! {
+    use vam_orchestrator::restore::{ask, machine::Machine, no_core_dumps, Build, Command, Exit};
+    let stop = |exit: Exit, text: &str| -> ! {
+        eprintln!("{text}");
+        std::process::exit(exit as i32)
+    };
+    no_core_dumps();
+    let options = match ask::Options::parse(&args[1..]) {
+        Ok(options) => options,
+        Err(why) => stop(Exit::Usage, &format!("vamd: {why}")),
+    };
+    let info = vam_spec::build_info!();
+    let build = Build {
+        version: info.version.to_string(),
+        dev: info.channel != "release",
+    };
+    let root = vam_orchestrator::restore::root_from_env();
+    let machine = Machine::new(&config.db_path, &root);
+    let images = vam_orchestrator::node_base::names_on_disk(vam_orchestrator::guest_mode() == "vm");
+    let rt = tokio::runtime::Handle::current();
+    // It blocks, and asks the storage on this runtime.
+    let done = tokio::task::spawn_blocking(move || {
+        let mut terminal = ask::RealTerminal;
+        let mut command = Command::new(machine, options, &mut terminal, build, rt);
+        command.images = images;
+        command.run()
+    });
+    match done.await {
+        Ok(Ok(exit)) => std::process::exit(exit as i32),
+        Ok(Err(halt)) => stop(halt.exit, &halt.text),
+        Err(_) => stop(
+            Exit::Failure,
+            "The restore stopped because of a fault in VAM.",
+        ),
+    }
+}
+
 /// `vamd --init`: the state dir is created 0700 when it does not exist (an existing one is
 /// left as the operator made it).
 fn prepare_state_dir(dir: &std::path::Path) {
@@ -199,6 +238,7 @@ async fn main() {
     if let Some(target) = &bench_bridge {
         vam_orchestrator::bench_bridge::install(target.clone());
     }
+    let restores = args.iter().skip(1).any(|a| a == "--restore");
     let config = DaemonConfig::parse();
     if config.preflight_oneshot {
         run_preflight(&config);
@@ -226,6 +266,28 @@ async fn main() {
                 eprintln!("{refusal}");
                 std::process::exit(1);
             }
+        }
+    };
+    if restores {
+        #[cfg(feature = "process-guest")]
+        if let Some(mode) = &process_mode {
+            vam_orchestrator::process_mode::install(mode.clone());
+        }
+        run_restore(&config, &args).await;
+    }
+    // One vamd at a time, and none on half a restore (DS-R702, R703). Before anything is opened.
+    let serves = config.reset_password_user.is_none()
+        && config.rename_user.is_none()
+        && !config.bootstrap_admin_oneshot;
+    let _lock = match vam_orchestrator::restore::hold_for_vamd(
+        &config.db_path,
+        &vam_orchestrator::restore::root_from_env(),
+        serves,
+    ) {
+        Ok(lock) => lock,
+        Err(why) => {
+            eprintln!("vamd: {why}");
+            std::process::exit(1);
         }
     };
     // How the API is served (TLS by default). A bad or half-set certificate pair stops
@@ -419,7 +481,10 @@ async fn main() {
                 e
             );
             degraded_store = true;
-            Arc::new(SqliteWorkflowStore::in_memory().or_exit("cannot open the in-memory database"))
+            let store =
+                SqliteWorkflowStore::in_memory().or_exit("cannot open the in-memory database");
+            store.set_degraded();
+            Arc::new(store)
         }
     };
 
@@ -573,6 +638,9 @@ async fn main() {
 
     let audit_ledger = Arc::new(vam_telemetry::PartitionedAuditLedger::new());
     store.set_audit_ledger(audit_ledger);
+    if let Err(e) = vam_orchestrator::copies::restored::audit_what_is_owed(&store) {
+        tracing::error!("the restore of this machine isn't in the audit log yet: {e}");
+    }
     tracing::info!(
         tenant_id = tenant_id.as_str(),
         audit_dir = %tenant_ctx.tenant_audit_dir().display(),
@@ -742,6 +810,24 @@ async fn main() {
         Ok(n) => tracing::info!("[vamd] removed {n} finished run hook context row(s)"),
         Err(e) => tracing::warn!("[vamd] hook context sweep failed: {e}"),
     }
+    // Deletes of app data that the last stop cut off, before any machine starts (DS-R340).
+    if let Err(e) = vam_orchestrator::page_data::turn::finish_where_free(
+        &store,
+        &drive9_layout(),
+        vam_orchestrator::app_queue::queues(),
+    ) {
+        tracing::error!("deletes of app data that were cut off: {e}");
+    }
+    // The same for whole workspaces (DS-R444).
+    if let Err(e) = vam_orchestrator::app_retention::reaping::finish_removals(
+        &store,
+        &drive9_layout(),
+        vam_orchestrator::app_queue::queues(),
+        vam_orchestrator::spaces::now(),
+        true,
+    ) {
+        tracing::error!("removals of workspaces that were cut off: {e}");
+    }
     // Suspend snapshots: files of half-written or half-resumed ones go, kept ones stay, and a
     // folder with no row goes (SU-R13).
     // On the in-memory fallback store every snapshot folder would look like an orphan: only the
@@ -882,6 +968,7 @@ async fn main() {
     // Sessions that died holding their workspace: commit what they did (or keep
     // it) before anything else can take the workspace. Process guests were
     // swept above, so nothing is still writing.
+    vam_orchestrator::data_sets::starting::bind(&store, &workspace_manager);
     let settled = vam_orchestrator::session_end::settle_dead_trees(
         &store,
         &workspace_manager,
@@ -1018,6 +1105,7 @@ async fn main() {
     let ready = Arc::new(AtomicBool::new(true));
 
     let vault_for_delivery = vault.clone();
+    let copies_vault = vault.clone();
     let app_state = AppState {
         store: store.clone(),
         vault,
@@ -1084,6 +1172,36 @@ async fn main() {
             }
         });
     }
+
+    // App data that no start or publish has moved into its history yet (DS-R258).
+    tokio::spawn(vam_orchestrator::data_sets::daily::run(
+        store.clone(),
+        drive9_layout(),
+    ));
+
+    // Deletes of app data that could not be finished yet, and the database's log (DS-R327, R340).
+    tokio::spawn(vam_orchestrator::page_data::turn::run(
+        store.clone(),
+        drive9_layout(),
+    ));
+
+    // Old copies of app data, old versions and what a delete left behind (DS-R405).
+    tokio::spawn(vam_orchestrator::cleanup::run(
+        store.clone(),
+        drive9_layout(),
+        vam_orchestrator::cleanup::Places::in_node(&config.spool_dir),
+    ));
+
+    // Locked copies of app data on storage the company owns (DS-R615).
+    let copies =
+        vam_orchestrator::copies::round::Sender::new(store.clone(), copies_vault, drive9_layout());
+    #[cfg(feature = "process-guest")]
+    let copies_every = vam_orchestrator::process_mode::active()
+        .and_then(|mode| mode.copies_every_secs)
+        .map(std::time::Duration::from_secs);
+    #[cfg(not(feature = "process-guest"))]
+    let copies_every = None;
+    tokio::spawn(vam_orchestrator::copies::sender::run(copies, copies_every));
 
     // Idle app sessions (AP-R26): its own short tick, touching only `origin = 'app'` sessions.
     let app_idle_secs = vam_orchestrator::app_idle::app_idle_secs();
@@ -1197,12 +1315,28 @@ async fn main() {
                 }
                 Err(e) => tracing::error!("[vamd] gate timeout sweeper error: {}", e),
             }
-            match store_sweeper
-                .reap_expired_spaces(vam_orchestrator::spaces::now(), &sweeper_layout)
-            {
-                Ok(reaped) if reaped.is_empty() => {}
-                Ok(reaped) => tracing::info!("[vamd] reaped {} idle Space(s)", reaped.len()),
-                Err(e) => tracing::error!("[vamd] Space reaper error: {e}"),
+            let (reaper_store, reaper_layout) = (store_sweeper.clone(), sweeper_layout.clone());
+            let round = tokio::task::spawn_blocking(move || {
+                vam_orchestrator::app_retention::reaping::reap(
+                    &reaper_store,
+                    &reaper_layout,
+                    vam_orchestrator::app_queue::queues(),
+                    vam_orchestrator::spaces::now(),
+                    false,
+                )
+            });
+            match round.await {
+                Ok(Ok(reaped)) => {
+                    if !reaped.deleted.is_empty() || !reaped.emptied.is_empty() {
+                        tracing::info!(
+                            "[vamd] reaped {} idle Space(s), emptied {}",
+                            reaped.deleted.len(),
+                            reaped.emptied.len()
+                        );
+                    }
+                }
+                Ok(Err(e)) => tracing::error!("[vamd] Space reaper error: {e}"),
+                Err(e) => tracing::error!("[vamd] Space reaper stopped: {e}"),
             }
             match sweep_expired_approvals(&store_sweeper, &manager_sweeper, &sweeper_layout).await {
                 Ok(0) => {}
@@ -1409,6 +1543,7 @@ async fn main() {
 
     draining.store(true, Ordering::SeqCst);
     ready.store(false, Ordering::SeqCst);
+    app_shutdown_store.live_calls.end_all().await;
     // App sessions outlive their calls (they end after VAMD_APP_IDLE_SECS idle), so a graceful
     // stop ends them here: each is committed and its machine, state and sockets go. The server
     // stays up until then so a running call can finish; no new call starts (draining).

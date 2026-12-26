@@ -339,7 +339,6 @@ async fn stream_plan(
     plan: MockPlan,
 ) {
     let delayed = plan.delay_ms > 0;
-    let pause = Duration::from_millis(plan.delay_ms / mock_script::DELAY_PIECES as u64);
     // The reply's reasoning goes first, as a reasoning model streams it.
     if let Some(reasoning) = plan.reasoning.as_deref().filter(|r| !r.is_empty()) {
         let chunk = InferenceResponseChunk {
@@ -350,7 +349,8 @@ async fn stream_plan(
             return;
         }
     }
-    for piece in mock_script::stream_pieces(&plan.text, delayed) {
+    let (deltas, pause) = mock_script::plan_deltas(&plan);
+    for piece in deltas {
         let chunk = InferenceResponseChunk {
             delta: piece.to_string(),
             tool_calls: vec![],

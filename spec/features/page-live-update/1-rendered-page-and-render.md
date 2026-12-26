@@ -176,3 +176,4 @@ Status: met (VAM PR 493, Squrell-App PR 115)
 |---|---|---|---|---|---|
 | 2026-12-16 | PL-R8 (Squrell-App) | A | - | Squrell-App 115 | `validateAppMessage` added to bridge.ts as the validator the PL-R8 test uses; no caller yet (PL2 uses it before sending `render`). |
 | 2026-12-16 | PL-R15 | A | - | VAM 493 | Beyond inert parsing, the runtime also drops `<script>` elements and `on*` attributes from a rendered body (defence in depth). |
+| 2026-12-24 | PL-R10, PL-R11 | B | Roshan 2026-12-24 03:49Z (chat-order CO2 spec, CO-R118 to CO-R121) | VAM 501 | A swap also keeps the open tab, open sections and toggled parts, put back before the scroll and focus. |

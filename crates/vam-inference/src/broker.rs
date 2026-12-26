@@ -161,6 +161,8 @@ pub struct ExchangeRequest {
     /// The guest's label for the request (a compaction's summary exchange).
     /// Untrusted: the observer verifies it against what it recorded.
     pub context_hint: Option<vam_spec::v1::ContextHint>,
+    /// As in [`ExchangeResponse::sent_tools`].
+    pub sent_tools: Vec<String>,
 }
 
 /// What the provider answered, complete.
@@ -176,6 +178,9 @@ pub struct ExchangeResponse {
     pub reasoning: Option<String>,
     /// True size of the reasoning in bytes (0 when none).
     pub reasoning_bytes: usize,
+    /// The names of the tools the guest sent with the request, before the host removed any: a
+    /// reply that holds JSON is read against the list the guest itself uses (TU-R332).
+    pub sent_tools: Vec<String>,
 }
 
 /// An observer's refusal of a request: the host could not record it, so the
@@ -219,6 +224,9 @@ pub trait ExchangeObserver: Send + Sync {
         &self,
         request: ExchangeRequest,
     ) -> futures_util::future::BoxFuture<'_, Result<ExchangeLane, ExchangeRefusal>>;
+    /// The reply's next text, as the model writes it (never reasoning, never a native
+    /// call). On the path of every chunk: it must only take the text and return.
+    fn on_text(&self, _exchange_id: u64, _text: &str) {}
     /// Awaited before the final `end_of_message` frame is sent, so the response
     /// is durable before the guest can act on it.
     fn on_response(&self, response: ExchangeResponse) -> futures_util::future::BoxFuture<'_, ()>;
@@ -480,10 +488,10 @@ fn apply_image_gates(
     }
 }
 
-/// The harness options of an advisor, judge or document reader call: thinking off, and on
+/// The harness options of an advisor, judge, document reader or voice call: thinking off, and on
 /// Claude, where thinking cannot be switched off (HB-R35), the lowest effort. No `tool_choice`:
 /// the call has no tools.
-fn side_call_adapter(
+pub(crate) fn side_call_adapter(
     entry: &crate::catalog::ModelCatalogEntry,
     adapter: &vam_spec::harness::Adapter,
 ) -> vam_spec::harness::Adapter {
@@ -592,7 +600,7 @@ fn reader_request(
 /// made is told to `on_usage` with role `reader`, charged to the budget (JA-R34); a failed one
 /// with 0 tokens.
 async fn read_page(part: &vam_spec::v1::ImagePart, call: &ReaderCall<'_>) -> Option<String> {
-    let mut entry = call.catalog.get(call.model)?.clone();
+    let mut entry = call.catalog.callable_entry(call.model)?;
     if call.as_mock {
         entry.provider = "mock".to_string();
     }
@@ -686,7 +694,7 @@ async fn read_page(part: &vam_spec::v1::ImagePart, call: &ReaderCall<'_>) -> Opt
         Some(usage) => {
             // Charged like any other exchange; an over-budget answer is still used, and the
             // next pre-flight refuses.
-            let _ = call.budget.record_exchange(&usage, &entry);
+            call.budget.record_exchange(&usage, &entry);
             if let Some(cb) = call.hook.on_usage.as_ref() {
                 cb(&RoleUsage {
                     model: entry.model_name.clone(),
@@ -742,7 +750,7 @@ fn pick_fallback(
         if name == failed {
             continue;
         }
-        let Some(mut entry) = catalog.get(name).cloned() else {
+        let Some(mut entry) = catalog.callable_entry(name) else {
             continue;
         };
         if plan.serve_as_mock {
@@ -1070,6 +1078,8 @@ impl InferenceBrokerServer {
         let mut req = InferenceRequest::decode(payload.as_ref())
             .map_err(|e| VamInferenceError::Serialization(e.to_string()))?;
 
+        let sent_tools: Vec<String> = req.tools.iter().map(|t| t.name.clone()).collect();
+
         // 1a. Defense-in-depth: intersect guest tools with host-advertised names. A deferred
         // tool is filtered exactly like the others (TS-R16).
         if let Some(ref provider) = advertised_tools {
@@ -1275,7 +1285,7 @@ impl InferenceBrokerServer {
                 });
             let resolved = match run_pref {
                 Some(pref) => catalog.resolve(Some(&pref), None).ok(),
-                None => catalog.get(&model).cloned(),
+                None => catalog.callable_entry(&model),
             };
             let Some(mut found) = resolved else {
                 Self::send_error(
@@ -1351,8 +1361,7 @@ impl InferenceBrokerServer {
             .filter(|_| side_entry.is_none())
         {
             if switched.from == entry.model_name {
-                if let Some(next) = catalog.get(&switched.to) {
-                    let mut next = next.clone();
+                if let Some(mut next) = catalog.callable_entry(&switched.to) {
                     if switched.as_mock {
                         next.provider = "mock".to_string();
                     }
@@ -1403,10 +1412,11 @@ impl InferenceBrokerServer {
                 "system" => "📋 [System Prompt]",
                 _ => "💬 [Message]",
             };
-            let content_cleaned = last_msg.content.replace('\n', " ");
+            let content_cleaned = traced_content(&req.messages).replace('\n', " ");
             let is_tool_error = last_msg.role == "tool"
                 && (last_msg.content.contains("tool_error:")
                     || last_msg.content.contains("denied by security policy")
+                    || last_msg.content.starts_with("Error:")
                     || last_msg.content.starts_with("error"));
             if is_tool_error {
                 let preview: String = if content_cleaned.chars().count() > 500 {
@@ -1494,6 +1504,7 @@ impl InferenceBrokerServer {
                     tools: req.tools.clone(),
                     model: entry.clone(),
                     context_hint: req.context_hint.clone(),
+                    sent_tools: sent_tools.clone(),
                 })
                 .await;
             if let Err(refusal) = seen {
@@ -1722,7 +1733,7 @@ impl InferenceBrokerServer {
                         cb(&h_entry.model_name, &h_entry.provider, ROLE_HELPER);
                     }
                 };
-                if let Some(mut h_entry) = catalog.get(&helper).cloned() {
+                if let Some(mut h_entry) = catalog.callable_entry(&helper) {
                     if plan_roles.serve_as_mock {
                         h_entry.provider = "mock".to_string();
                     }
@@ -1927,13 +1938,16 @@ impl InferenceBrokerServer {
                     }
                     if !chunk.delta.is_empty() {
                         accumulated_assistant.push_str(&chunk.delta);
+                        if let Some(observer) = &observer {
+                            observer.on_text(exchange_id, &chunk.delta);
+                        }
                     }
                     accumulated_tool_calls.extend(chunk.tool_calls.clone());
                     for tc in &chunk.tool_calls {
                         println!(
                             "[broker:trace] 🤖 [LLM Decision] Tool Call -> {}({})",
                             tc.name,
-                            logged_arguments(tc)
+                            traced_arguments(tc)
                         );
                     }
 
@@ -1955,20 +1969,9 @@ impl InferenceBrokerServer {
                             unknown: usage.cached_tokens_unknown,
                         };
                         total_spend_micro = Some(entry.cost_micro(usage));
-                        if let Err(e) = budget.record_exchange(usage, &entry) {
-                            // The call reached the provider, so a side or job call still
-                            // counts on the receipt (JA-R20, LV-R27).
-                            side_failed(&entry);
-                            abort(&observer);
-                            Self::send_error(
-                                correlation_id,
-                                VamErrorCode::ResourceExhausted,
-                                &e.to_string(),
-                                &tx,
-                            )
-                            .await;
-                            return Ok(());
-                        }
+                        // An answer that crosses the money limit is kept: only the next
+                        // call's pre-flight refuses.
+                        budget.record_exchange(usage, &entry);
                     }
 
                     let mut chunk_payload = Vec::new();
@@ -2039,6 +2042,7 @@ impl InferenceBrokerServer {
                         usage: last_usage,
                         reasoning: kept,
                         reasoning_bytes,
+                        sent_tools: sent_tools.clone(),
                     })
                     .await;
             }
@@ -2113,8 +2117,11 @@ impl InferenceBrokerServer {
             reasoning_bytes: (reasoning_bytes > 0).then_some(reasoning_bytes as i64),
             reasoning_tool_markup: (reasoning_bytes > 0)
                 .then(|| {
-                    vam_spec::text_tool_calls::extract_tool_calls_from_text(&reasoning_text).len()
-                        as i64
+                    vam_spec::text_tool_calls::extract_tool_calls_from_text(
+                        &reasoning_text,
+                        &sent_tools,
+                    )
+                    .len() as i64
                 })
                 .filter(|n| *n > 0),
             reasoning_mode: (reasoning_bytes > 0 || wire.plan.thinking != ThinkingMode::Drop)
@@ -2218,6 +2225,40 @@ fn logged_arguments(tc: &vam_spec::v1::ToolCall) -> &str {
     }
 }
 
+/// [`logged_arguments`] for the log alone, which never holds a question about an app's data
+/// (agent-apps UA-R93). The run's own record keeps the query.
+fn traced_arguments(tc: &vam_spec::v1::ToolCall) -> std::borrow::Cow<'_, str> {
+    if tc.name != USE_APP || !tc.arguments.contains("query") {
+        return logged_arguments(tc).into();
+    }
+    let Ok(mut args) = serde_json::from_str::<serde_json::Value>(&tc.arguments) else {
+        return "(left out)".into();
+    };
+    if let Some(query) = args.get_mut("query") {
+        *query = "(left out)".into();
+    }
+    args.to_string().into()
+}
+
+/// The last message as the log may show it: without what `use_app` read from an app (UA-R93).
+fn traced_content(messages: &[vam_spec::v1::ChatMessage]) -> &str {
+    let Some(last) = messages.last() else {
+        return "";
+    };
+    let from_an_app = last.role == "tool"
+        && messages
+            .iter()
+            .flat_map(|m| &m.tool_calls)
+            .any(|call| call.id == last.tool_call_id && call.name == USE_APP);
+    if from_an_app {
+        "(an answer of use_app, left out)"
+    } else {
+        &last.content
+    }
+}
+
+const USE_APP: &str = "use_app";
+
 /// The tool calls handed to the completion callback, which captures them to CAS and the
 /// `inference.completed` preview. Empty when the turn made no call.
 fn captured_tool_calls_json(calls: &[vam_spec::v1::ToolCall]) -> String {
@@ -2259,6 +2300,38 @@ mod capture_tests {
         assert!(json.contains("a.txt"));
         assert_eq!(super::logged_arguments(&calls[0]), "{}");
         assert_eq!(super::captured_tool_calls_json(&[]), "");
+    }
+
+    /// agent-apps UA-R93: the log has neither the query nor the rows, the run's record has the query.
+    #[test]
+    fn a_question_about_an_apps_data_stays_out_of_the_log() {
+        let call = |arguments: &str| vam_spec::v1::ToolCall {
+            id: "c1".into(),
+            name: super::USE_APP.into(),
+            arguments: arguments.into(),
+        };
+        let ask = call(r#"{"app":"apps/cash","query":"SELECT secret"}"#);
+        let traced = super::traced_arguments(&ask);
+        assert!(traced.contains("apps/cash") && !traced.contains("secret"));
+        assert!(!super::traced_arguments(&call(r#"{"query":"SELECT secret"#)).contains("secret"));
+        assert!(super::captured_tool_calls_json(std::slice::from_ref(&ask)).contains("secret"));
+        let press = call(r#"{"app":"apps/cash","button":"add"}"#);
+        assert_eq!(super::traced_arguments(&press), press.arguments);
+
+        let message = |role: &str, content: &str, id: &str| vam_spec::v1::ChatMessage {
+            role: role.into(),
+            content: content.into(),
+            tool_call_id: id.into(),
+            ..Default::default()
+        };
+        let asked = vam_spec::v1::ChatMessage {
+            tool_calls: vec![ask],
+            ..message("assistant", "", "")
+        };
+        let rows = message("tool", "tool_error: 245.5", "c1");
+        assert!(!super::traced_content(&[asked.clone(), rows]).contains("245.5"));
+        let other = message("tool", "a file", "c2");
+        assert_eq!(super::traced_content(&[asked, other]), "a file");
     }
 }
 
@@ -2706,6 +2779,8 @@ mod tests {
         let responses = observer.responses.lock().unwrap();
         assert_eq!(responses[0].exchange_id, requests[0].exchange_id);
         assert_eq!(responses[0].tool_calls[0].name, "echo");
+        // The reply is read against the list the guest sent, not the filtered one (TU-R332).
+        assert_eq!(responses[0].sent_tools, ["echo", "secret_tool"]);
     }
 
     #[tokio::test]
@@ -4415,6 +4490,16 @@ data: [DONE]\n\n";
 
     const READER: &str = "claude-haiku-5-5";
 
+    /// The built-in list with a test price on the reader's record.
+    fn priced_reader_catalog() -> ModelCatalog {
+        let mut catalog = ModelCatalog::new();
+        let mut entry = catalog.get(READER).cloned().unwrap_or_default();
+        entry.price_prompt_micro = 1_000_000;
+        entry.price_completion_micro = 5_000_000;
+        catalog.add_entry(entry);
+        catalog
+    }
+
     /// A small PNG part with its sha256, as the guest's `view_page` sends it.
     fn page_part(shade: u8) -> vam_spec::v1::ImagePart {
         use sha2::{Digest, Sha256};
@@ -4505,7 +4590,7 @@ data: [DONE]\n\n";
         let switches: Arc<Mutex<Vec<ModelFallback>>> = Arc::default();
         let seen = usages.clone();
         let mut server = InferenceBrokerServer::new(
-            Arc::new(ModelCatalog::new()),
+            Arc::new(priced_reader_catalog()),
             Arc::new(SessionBudget::new(None)),
             Arc::new(SimpleSecretLookup::new()),
         )

@@ -66,9 +66,11 @@ This cheatsheet provides a prompt-ready summary of VAM primitives, JSON schemas,
     "prompt": "Find issue VAM-123 and update status to In Progress"
   },
   "maxDuration": "1800s",
-  "maxFinancialBudget": { "currency": "USD", "micros": 1000000 }
+  "maxFinancialBudget": { "currency": "USD", "microAmount": 1000000 }
 }
 ```
+
+`maxFinancialBudget` is the run's own money limit and replaces the node's (5 USD by default); leave it out to use the node's. `0` lets no model call through ([Money limit per run](/runtime/inference/#money-limit-per-run)).
 
 ### `SKILL.md` (`vam.v1.SkillManifest`)
 ```markdown

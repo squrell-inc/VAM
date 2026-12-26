@@ -23,10 +23,14 @@ use vam_spec::v1::VamErrorCode;
 
 use crate::api::auth::AuthContext;
 use crate::api::error::ApiError;
+use crate::api::page_calls::reply_response;
+use crate::api::page_data::bad_version;
 use crate::api::paging::{self, PageQuery};
 use crate::api::{ensure_ready, json_http_response, AppState};
+use crate::data_sets::removals::{Asker, RemovalKind};
 use crate::error::OrchestratorError;
-use crate::page_publish;
+use crate::page_data::{looking, page_not_found, Refusal};
+use crate::page_publish::{self, DrawError};
 use crate::page_share::{self, Access, Caller};
 use crate::pages::{PageFilter, PageRow, VersionRow};
 
@@ -64,16 +68,7 @@ fn bad(msg: &str) -> ApiError {
 
 pub(crate) fn page_json(state: &AppState, row: &PageRow) -> Value {
     let name = crate::delegation::agent_label(&state.store, &row.owner_user_id, &row.agent_urn);
-    let display = state
-        .store
-        .get_user(&row.owner_user_id)
-        .ok()
-        .map(|u| {
-            u.display_name
-                .filter(|d| !d.trim().is_empty())
-                .unwrap_or(u.username)
-        })
-        .unwrap_or_default();
+    let display = state.store.shown_name(&row.owner_user_id);
     json!({
         "pageId": row.page_id,
         "kind": row.kind,
@@ -206,6 +201,20 @@ async fn get_page(
 ) -> Result<Response, ApiError> {
     ensure_ready(&state, false)?;
     state.pdp.authorize(&auth, "GetPage", SCOPE)?;
+    let data_version = match extra.get("dataVersion") {
+        None => None,
+        Some(raw) => match raw.trim().parse::<u64>().ok().filter(|n| *n >= 1) {
+            None => return Ok(bad_version("dataVersion")),
+            number => number,
+        },
+    };
+    // Only an owner looks at older data, and only an app has any (DS-R306, DS-R312).
+    if data_version.is_some() {
+        let own = state.store.get_page(auth.owner_user_id(), &id)?;
+        if own.is_none_or(|page| page.kind != "app") {
+            return Ok(reply_response(page_not_found()));
+        }
+    }
     let (page, viewer) = match reach(&state, &auth, &id)? {
         Access::Owner(page) => (page, false),
         Access::Viewer(page) => (page, true),
@@ -221,6 +230,7 @@ async fn get_page(
     // A page is drawn here from its stored sources, with the org theme and the clock.
     let theme = crate::app_call_page::node_theme(&state.store);
     let is_app = page.kind == "app";
+    let mut looked = None;
     // A page of kind app is the owner's: a viewer gets the missing-page 404.
     if is_app && viewer {
         return Err(missing());
@@ -228,7 +238,27 @@ async fn get_page(
     let (stored, files, effects) = if is_app {
         // An app is drawn from its pinned page.blocks with the newest data (AP-R35, PG-R47); a
         // page open starts no machine.
-        let data = app_data(&state, &page)?;
+        let data = match data_version {
+            None => app_data(&state, &page)?,
+            Some(number) => {
+                let (store, layout) = (state.store.clone(), layout.clone());
+                let (row, hash) = (page.clone(), hash.clone());
+                let look = tokio::task::spawn_blocking(move || {
+                    looking::look(&store, &layout, &row, &hash, number)
+                });
+                match look.await.unwrap_or(Err(Refusal::Storage)) {
+                    Ok(look) => {
+                        looked = Some(look.data);
+                        look.picture
+                    }
+                    Err(refusal) => {
+                        return Ok(reply_response(
+                            refusal.reply(&state.store, auth.owner_user_id()),
+                        ))
+                    }
+                }
+            }
+        };
         let (layout_for_effects, space_for_effects, hash_for_effects) =
             (layout.clone(), space.clone(), hash.clone());
         let files = {
@@ -243,7 +273,7 @@ async fn get_page(
                 OrchestratorError::StorageUnavailable
             })?
         };
-        let stored = page_publish::read_app_rendered_guarded(
+        let drawn = page_publish::read_app_rendered_guarded(
             layout,
             space,
             hash,
@@ -251,12 +281,12 @@ async fn get_page(
             data,
             theme,
         )
-        .await
-        .map_err(|_| OrchestratorError::StorageUnavailable)?
-        .map_err(|e| {
-            tracing::warn!("page {id} version {version} not drawn: {e}");
-            OrchestratorError::StorageUnavailable
-        })?;
+        .await;
+        let stored = match opened(&id, version, "drawn", true, drawn) {
+            Ok(stored) => stored,
+            // A viewer never gets here for an app (404 above).
+            Err(reason) => return Ok(unopened(reason)),
+        };
         // OA-R6: the names of the outside actions this version declares (names only).
         let effects = {
             let (layout, space, hash) = (layout_for_effects, space_for_effects, hash_for_effects);
@@ -266,13 +296,12 @@ async fn get_page(
         };
         (stored, Some(files), Some(effects))
     } else {
-        let stored = page_publish::read_version_guarded(layout, space, hash, theme)
-            .await
-            .map_err(|_| OrchestratorError::StorageUnavailable)?
-            .map_err(|e| {
-                tracing::warn!("page {id} version {version} not readable: {e}");
-                OrchestratorError::StorageUnavailable
-            })?;
+        let read = page_publish::read_version_guarded(layout, space, hash, theme).await;
+        // A card is drawn on open; a document or a deck is only read.
+        let stored = match opened(&id, version, "readable", page.kind == "card", read) {
+            Ok(stored) => stored,
+            Err(reason) => return Ok(unopened(reason.filter(|_| !viewer))),
+        };
         (stored, None, None)
     };
     let assets = asset_list(&stored);
@@ -303,6 +332,9 @@ async fn get_page(
         "clean": clean,
         "assets": assets,
     });
+    if let Some(data) = looked {
+        body["data"] = data;
+    }
     if let Some(effects) = effects {
         body["version"]["effects"] = json!(effects);
     }
@@ -314,6 +346,38 @@ async fn get_page(
             .into();
     }
     Ok(json_http_response(StatusCode::OK, body.to_string()))
+}
+
+/// The `reason` for a drawing that went over its time limit or crashed (AR-R5).
+const DRAWING_FAILED: &str = "Drawing this page took more than 5 seconds or failed.";
+
+/// What the guarded read or drawing of a page gave: the version, or why the page cannot open. The
+/// error holds the text its owner may read, only when the page itself is the cause (AR-R4 to
+/// AR-R6). `drawn` says the page is drawn on open, so that a timeout or crash is the drawing's.
+fn opened(
+    id: &str,
+    version: i64,
+    what: &str,
+    drawn: bool,
+    outcome: Result<Result<page_publish::StoredVersion, DrawError>, ()>,
+) -> Result<page_publish::StoredVersion, Option<String>> {
+    match outcome {
+        Ok(Ok(stored)) => Ok(stored),
+        Ok(Err(e)) => {
+            tracing::warn!("page {id} version {version} not {what}: {e}");
+            match e {
+                DrawError::Page(reason) => Err(Some(reason)),
+                DrawError::Storage(_) => Err(None),
+            }
+        }
+        // The guard has already logged it.
+        Err(()) => Err(drawn.then(|| DRAWING_FAILED.to_string())),
+    }
+}
+
+/// Today's 503 for a page that cannot open, with the owner's `reason` when there is one.
+fn unopened(reason: Option<String>) -> Response {
+    ApiError::from(OrchestratorError::StorageUnavailable).into_response_with_reason(reason)
 }
 
 /// The `effects` names of the `page.json` a version pins; empty when it has none or cannot be read.
@@ -451,22 +515,33 @@ async fn delete_page(
 ) -> Result<Response, ApiError> {
     ensure_ready(&state, true)?;
     state.pdp.authorize(&auth, "DeletePage", SCOPE)?;
-    let (space, hashes) = state
-        .store
-        .delete_page(auth.owner_user_id(), &id)?
-        .ok_or_else(missing)?;
-    let layout = crate::manager::drive9_layout();
-    for hash in hashes {
-        // Another version (or page) may share the same manifest bytes: keep the file then.
-        if !state.store.page_manifest_in_use(&hash)? {
-            page_publish::delete_manifest(&layout, &space, &hash);
-        }
-    }
-    Ok(StatusCode::NO_CONTENT.into_response())
+    let owner = auth.owner_user_id();
+    let space = match state.store.get_page(owner, &id)? {
+        Some(page) => page.space_id,
+        // The page is gone, and the rest of its delete was cut off (DS-R340).
+        None => state
+            .store
+            .started_removal(&id)?
+            .filter(|mark| mark.owner_user_id == crate::owner::resolved_owner(owner))
+            .map(|mark| mark.space_id)
+            .ok_or_else(missing)?,
+    };
+    let asker = Asker {
+        user_id: crate::owner::resolved_owner(owner).to_string(),
+        as_admin: false,
+    };
+    // An app goes after its data (DS-R331).
+    let changes = crate::api::page_data::changes(&state);
+    Ok(
+        match changes.delete(id, space, RemovalKind::App, asker).await {
+            Ok(()) => StatusCode::NO_CONTENT.into_response(),
+            Err(refusal) => reply_response(refusal.reply(&state.store, owner)),
+        },
+    )
 }
 
 fn refuse(status: u16, vam_code: &str, error_code: &str, message: &str) -> Response {
-    crate::api::page_calls::reply_response(crate::page_calls::Reply::error(
+    reply_response(crate::page_calls::Reply::error(
         status, vam_code, error_code, message,
     ))
 }
@@ -659,4 +734,72 @@ async fn put_audience(
         StatusCode::OK,
         audience_body(&state, &page)?.to_string(),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::data_sets::test_node::Node;
+    use crate::data_sets::tests::files;
+    use crate::page_clean::guarded;
+
+    async fn late() -> Result<Result<page_publish::StoredVersion, DrawError>, ()> {
+        guarded(Duration::from_millis(20), || {
+            std::thread::sleep(Duration::from_millis(300));
+            Err(DrawError::Storage("late".into()))
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn a_drawing_over_the_limit_gives_the_fixed_reason() {
+        let fixed = Some("Drawing this page took more than 5 seconds or failed.".to_string());
+        let over = opened("pg_1", 1, "drawn", true, late().await);
+        assert_eq!(over.unwrap_err(), fixed);
+        let crashed = guarded(Duration::from_secs(5), || panic!("/srv/secret crash text")).await;
+        assert_eq!(
+            opened("pg_1", 1, "drawn", true, crashed).unwrap_err(),
+            fixed
+        );
+        // A document or a deck is only read: no drawing, so no reason.
+        let read = opened("pg_1", 1, "readable", false, late().await);
+        assert_eq!(read.unwrap_err(), None);
+    }
+
+    /// DS-R312. The answers as `GET /v1/pages/{id}?dataVersion=` gives them.
+    #[test]
+    fn a_look_at_a_gone_or_damaged_version_is_refused() {
+        let (node, page) = Node::with_bills(&[("a", b"one")]);
+        node.add_version(&page, &files(&[("a", b"two")]));
+        let plain = node.publish("plain", None);
+        let look = |page: &str, number: u64| {
+            let row = node.store.get_page_any_owner(page).unwrap().unwrap();
+            let hash = node.store.get_page_version(page, 1).unwrap().unwrap();
+            let look = looking::look(&node.store, &node.layout, &row, &hash.manifest_hash, number);
+            look.map(|look| look.data["version"].clone()).map_err(|e| {
+                let reply = e.reply(&node.store, "alice");
+                let reason = reply.body.get("reason").cloned().unwrap_or_default();
+                (
+                    reply.http_status,
+                    reply.error_code().unwrap().to_string(),
+                    reason,
+                )
+            })
+        };
+        let no = |status: u16, code: &str| Err((status, code.to_string(), Value::Null));
+        assert_eq!(look(&page, 1), Ok(json!(1)));
+        assert_eq!(look(&page, 3), no(404, "data_version_gone"));
+        assert_eq!(look(&plain, 1), no(404, "page_not_found"));
+        // One row of version 1 is not what was written; version 2 still opens.
+        let conn = rusqlite::Connection::open(node.history_path(&page)).unwrap();
+        conn.execute("UPDATE file SET size = size + 1 WHERE from_n = 1", [])
+            .unwrap();
+        drop(conn);
+        let unreadable = Err((503, "app_data_unavailable".to_string(), json!("unreadable")));
+        assert_eq!(look(&page, 1), unreadable);
+        node.damage(&page);
+        assert_eq!(look(&page, 2), unreadable);
+    }
 }

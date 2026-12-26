@@ -1,0 +1,28 @@
+# Proves: VI-R7, VI-R9
+id: voice-says-why-it-is-not-ready
+title: Voice says why it is not ready
+description: >
+  When voice is off, when its model was disabled after it was chosen, and when nobody has the key of its provider, reading the setting gives a sentence that says so, and a recording is refused with the same sentence.
+tags: [permissions]
+needs: process
+given:
+  - { piece: org-admin, as: operator }
+  - { piece: org-administrator, as: admin }
+  - { piece: org-member, as: member }
+when:
+  - identity-request: { as: member, credential: key, method: get, path: /v1/node/voice, status: 200, fields: { ready: false, problem: "Voice is off." } }
+  - identity-request: { as: member, credential: key, method: post, path: /v1/voice/transcribe, status: 412, bodyFile: voice/one-second.wav, contentType: audio/wav, fields: { code: FailedPrecondition, errorCode: voice_not_ready, retryable: false, message: "Voice is off." } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/models/mock-voice, status: 200, body: { provider: mock, modelName: mock-voice, inputModalities: [audio], outputModalities: [text], unitPrices: [{ unit: audio_minute, micro: 6402 }], enabled: true } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/voice, status: 200, body: { enabled: true, hearModel: mock-voice, hearAs: recording } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/models/mock-voice, status: 200, body: { provider: mock, modelName: mock-voice, inputModalities: [audio], outputModalities: [text], unitPrices: [{ unit: audio_minute, micro: 6402 }], enabled: false } }
+then:
+  - identity-request: { as: member, credential: key, method: get, path: /v1/node/voice, status: 200, fields: { ready: false, problem: "The voice model 'mock-voice' is turned off." } }
+  - identity-request: { as: member, credential: key, method: post, path: /v1/voice/transcribe, status: 412, bodyFile: voice/one-second.wav, contentType: audio/wav, fields: { code: FailedPrecondition, errorCode: voice_not_ready, retryable: false, message: "The voice model 'mock-voice' is turned off." } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/models/openai-voice, status: 200, body: { provider: openai, modelName: openai-voice, inputModalities: [audio], outputModalities: [text], unitPrices: [{ unit: audio_minute, micro: 6402 }], enabled: true } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/voice, status: 200, body: { enabled: true, hearModel: openai-voice, hearAs: recording }, fields: { enabled: true, ready: false, problem: There is no key for openai. } }
+  - identity-request: { as: member, credential: key, method: get, path: /v1/node/voice, status: 200, fields: { ready: false, problem: "There is no key for openai." } }
+  - identity-request: { as: member, credential: key, method: post, path: /v1/voice/transcribe, status: 412, bodyFile: voice/one-second.wav, contentType: audio/wav, fields: { code: FailedPrecondition, errorCode: voice_not_ready, retryable: false, message: "There is no key for openai." } }
+guards:
+  - vam:crates/vam-orchestrator/src/api/voice.rs
+  - vam:crates/vam-orchestrator/src/node_voice.rs
+status: active

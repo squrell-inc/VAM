@@ -2,11 +2,13 @@
 //! validation of operator rows, and the one shared `ModelCatalog` vamd serves from them.
 //!
 //! The built-in list (`vam_inference::ModelCatalog::new()`) is only seed data. Every start
-//! writes it as `source: builtin` rows; operators add, override, disable and remove records
-//! with `PUT` and `DELETE /v1/node/models/{id}` (`source: operator`). An operator row wins over
-//! the built-in row with the same id. Every reader takes [`SqliteWorkflowStore::model_catalog`]
-//! instead of building its own copy. Harness-only fields (adapter, profile, cache mode,
-//! retention, long-cache price) never leave code: see `ModelCatalog::from_records`.
+//! writes it as `source: builtin` rows, leaving the prices of a row that exists (the list holds
+//! none); operators add, override, disable and remove records with `PUT` and
+//! `DELETE /v1/node/models/{id}` (`source: operator`). An operator row wins over the built-in
+//! row with the same id or model name. Every reader takes
+//! [`SqliteWorkflowStore::model_catalog`] instead of building its own copy. Harness-only fields
+//! (adapter, profile, cache mode, retention) never leave code: see
+//! `ModelCatalog::from_records`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -17,6 +19,7 @@ use vam_inference::{builtin_record_id, ModelCatalog, ModelCatalogEntry};
 
 use crate::allowed_models::require_scripted_mode_for_model;
 use crate::error::OrchestratorError;
+use crate::spaces::add_column_if_missing;
 use crate::workflow::SqliteWorkflowStore;
 
 pub const SOURCE_BUILTIN: &str = "builtin";
@@ -34,7 +37,16 @@ pub const OUTPUT_MODALITIES: [&str; 5] = ["text", "image", "audio", "video", "em
 pub const MAX_PRICE_MICRO: i64 = 10_000_000_000;
 pub const MAX_RECORDS: usize = 500;
 pub const MAX_TEXT_LEN: usize = 256;
+/// The one unit a [`UnitPrice`] may name: a minute of sound (VI-R1).
+pub const UNIT_AUDIO_MINUTE: &str = "audio_minute";
 const SEED_UPDATED_BY: &str = "vamd";
+
+/// A price that is not per token: micro-USD per `unit` (VI-R1).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct UnitPrice {
+    pub unit: String,
+    pub micro: i64,
+}
 
 /// One stored model record.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,6 +62,7 @@ pub struct ModelRow {
     pub price_output_micro: i64,
     pub price_cache_read_micro: i64,
     pub price_cache_write_micro: i64,
+    pub price_cache_write_long_micro: i64,
     pub context_window: i32,
     pub embedding_dimensions: i32,
     pub supports_tools: bool,
@@ -57,6 +70,7 @@ pub struct ModelRow {
     pub enabled: bool,
     pub input_modalities: Vec<String>,
     pub output_modalities: Vec<String>,
+    pub unit_prices: Vec<UnitPrice>,
 }
 
 impl ModelRow {
@@ -74,6 +88,7 @@ impl ModelRow {
             price_output_micro: entry.price_completion_micro,
             price_cache_read_micro: entry.price_cache_read_micro,
             price_cache_write_micro: entry.price_cache_write_micro,
+            price_cache_write_long_micro: entry.price_cache_write_long_micro,
             context_window: entry.context_window,
             embedding_dimensions: 0,
             supports_tools: entry.supports_tools,
@@ -86,6 +101,7 @@ impl ModelRow {
                 vec!["text".to_string()]
             },
             output_modalities: vec!["text".to_string()],
+            unit_prices: Vec::new(),
         }
     }
 
@@ -93,9 +109,30 @@ impl ModelRow {
         self.output_modalities.iter().any(|m| m == modality)
     }
 
+    /// True when the record reads `modality`. A record that lists no input reads text.
+    pub fn reads(&self, modality: &str) -> bool {
+        if self.input_modalities.is_empty() {
+            return modality == "text";
+        }
+        self.input_modalities.iter().any(|m| m == modality)
+    }
+
+    /// A chat model reads text and makes text (VI-R4).
+    pub fn can_chat(&self) -> bool {
+        self.reads("text") && self.makes("text")
+    }
+
+    /// The price of `unit` in micro-USD, if the record has one.
+    pub fn unit_price(&self, unit: &str) -> Option<i64> {
+        self.unit_prices
+            .iter()
+            .find(|p| p.unit == unit)
+            .map(|p| p.micro)
+    }
+
     /// The catalog entry the shared list carries for this row. Harness-only fields are filled
     /// by `ModelCatalog::from_records`.
-    fn to_entry(&self) -> ModelCatalogEntry {
+    pub(crate) fn to_entry(&self) -> ModelCatalogEntry {
         ModelCatalogEntry {
             provider: self.provider.clone(),
             model_name: self.model_name.clone(),
@@ -105,6 +142,7 @@ impl ModelRow {
             price_completion_micro: self.price_output_micro,
             price_cache_read_micro: self.price_cache_read_micro,
             price_cache_write_micro: self.price_cache_write_micro,
+            price_cache_write_long_micro: self.price_cache_write_long_micro,
             context_window: self.context_window,
             supports_tools: self.supports_tools,
             supports_structured_output: self.supports_structured_output,
@@ -159,6 +197,11 @@ impl ModelRow {
             "prices.cacheWriteMicro",
             self.price_cache_write_micro != other.price_cache_write_micro,
         );
+        check(
+            "prices.cacheWriteLongMicro",
+            self.price_cache_write_long_micro != other.price_cache_write_long_micro,
+        );
+        check("unitPrices", self.unit_prices != other.unit_prices);
         check("enabled", self.enabled != other.enabled);
         changed
     }
@@ -240,11 +283,32 @@ pub fn validate_row(row: &ModelRow, scripted_mocks: bool) -> Result<(), Orchestr
         ("outputMicro", row.price_output_micro),
         ("cacheReadMicro", row.price_cache_read_micro),
         ("cacheWriteMicro", row.price_cache_write_micro),
+        ("cacheWriteLongMicro", row.price_cache_write_long_micro),
     ] {
         if !(0..=MAX_PRICE_MICRO).contains(&value) {
             return refuse(format!(
                 "price {name} must be between 0 and {MAX_PRICE_MICRO} micro-USD per million tokens"
             ));
+        }
+    }
+    for (index, price) in row.unit_prices.iter().enumerate() {
+        if price.unit != UNIT_AUDIO_MINUTE {
+            return refuse(format!(
+                "unitPrices has unknown unit '{}': use {UNIT_AUDIO_MINUTE}",
+                price.unit
+            ));
+        }
+        if !(1..=MAX_PRICE_MICRO).contains(&price.micro) {
+            return refuse(format!(
+                "unitPrices micro for {UNIT_AUDIO_MINUTE} must be between 1 and {MAX_PRICE_MICRO} \
+                 micro-USD per minute"
+            ));
+        }
+        if row.unit_prices[..index]
+            .iter()
+            .any(|p| p.unit == price.unit)
+        {
+            return refuse(format!("unitPrices names {} twice", price.unit));
         }
     }
     if row.context_window < 0 {
@@ -272,7 +336,7 @@ impl ModelRow {
 
 /// The effective list of `rows` (MR-R3): per id the operator row when it validates, else the
 /// built-in row. An invalid operator row is skipped with a warning. When two effective records
-/// share a `modelName`, the built-in one stays and the other is skipped with a warning. Sorted
+/// share a `modelName`, the operator's one stays and the other is skipped with a warning. Sorted
 /// by id.
 pub fn effective_rows(rows: Vec<ModelRow>) -> Vec<ModelRow> {
     let mut by_id: BTreeMap<String, (Option<ModelRow>, Option<ModelRow>)> = BTreeMap::new();
@@ -299,9 +363,9 @@ pub fn effective_rows(rows: Vec<ModelRow>) -> Vec<ModelRow> {
             chosen.push(row);
         }
     }
-    // One effective record per modelName; built-in rows first, then by id.
+    // One effective record per modelName; operator rows first, then by id.
     chosen.sort_by(|a, b| {
-        (a.source != SOURCE_BUILTIN, &a.id).cmp(&(b.source != SOURCE_BUILTIN, &b.id))
+        (a.source != SOURCE_OPERATOR, &a.id).cmp(&(b.source != SOURCE_OPERATOR, &b.id))
     });
     let mut seen: HashSet<String> = HashSet::new();
     let mut effective: Vec<ModelRow> = Vec::new();
@@ -333,7 +397,7 @@ fn provider_defaults(provider: &str) -> Option<(String, String)> {
 const COLUMNS: &str = "id, source, provider, model_name, display_name, endpoint, secret_ref, \
     price_input_micro, price_output_micro, price_cache_read_micro, price_cache_write_micro, \
     context_window, embedding_dimensions, supports_tools, supports_structured_output, enabled, \
-    input_modalities, output_modalities";
+    input_modalities, output_modalities, price_cache_write_long_micro, unit_prices";
 
 fn row_from_sql(row: &rusqlite::Row<'_>) -> rusqlite::Result<ModelRow> {
     let modalities = |idx: usize| -> rusqlite::Result<Vec<String>> {
@@ -359,6 +423,8 @@ fn row_from_sql(row: &rusqlite::Row<'_>) -> rusqlite::Result<ModelRow> {
         enabled: row.get::<_, i64>(15)? != 0,
         input_modalities: modalities(16)?,
         output_modalities: modalities(17)?,
+        price_cache_write_long_micro: row.get(18)?,
+        unit_prices: serde_json::from_str(&row.get::<_, String>(19)?).unwrap_or_default(),
     })
 }
 
@@ -377,23 +443,38 @@ fn unix_now_secs() -> i64 {
         .unwrap_or(0)
 }
 
+/// Who is writing a row: the seed leaves the prices of an existing row as they are.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Writer {
+    Seed,
+    Operator,
+}
+
 fn write_row(
     connection: &Connection,
     row: &ModelRow,
     updated_by: &str,
+    writer: Writer,
 ) -> Result<(), OrchestratorError> {
+    let prices = match writer {
+        Writer::Seed => "",
+        Writer::Operator => {
+            "price_input_micro = excluded.price_input_micro,
+             price_output_micro = excluded.price_output_micro,
+             price_cache_read_micro = excluded.price_cache_read_micro,
+             price_cache_write_micro = excluded.price_cache_write_micro,
+             price_cache_write_long_micro = excluded.price_cache_write_long_micro,
+             unit_prices = excluded.unit_prices,"
+        }
+    };
     connection.execute(
         &format!(
             "INSERT INTO models ({COLUMNS}, updated_at, updated_by)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)
              ON CONFLICT(id, source) DO UPDATE SET
                 provider = excluded.provider, model_name = excluded.model_name,
                 display_name = excluded.display_name, endpoint = excluded.endpoint,
-                secret_ref = excluded.secret_ref,
-                price_input_micro = excluded.price_input_micro,
-                price_output_micro = excluded.price_output_micro,
-                price_cache_read_micro = excluded.price_cache_read_micro,
-                price_cache_write_micro = excluded.price_cache_write_micro,
+                secret_ref = excluded.secret_ref, {prices}
                 context_window = excluded.context_window,
                 embedding_dimensions = excluded.embedding_dimensions,
                 supports_tools = excluded.supports_tools,
@@ -422,6 +503,8 @@ fn write_row(
             row.enabled as i64,
             serde_json::to_string(&row.input_modalities).unwrap_or_else(|_| "[]".into()),
             serde_json::to_string(&row.output_modalities).unwrap_or_else(|_| "[]".into()),
+            row.price_cache_write_long_micro,
+            serde_json::to_string(&row.unit_prices).unwrap_or_else(|_| "[]".into()),
             unix_now_secs(),
             updated_by,
         ],
@@ -474,13 +557,25 @@ impl SqliteWorkflowStore {
                 );
                 ",
             )?;
+            add_column_if_missing(
+                &connection,
+                "models",
+                "price_cache_write_long_micro",
+                "INTEGER NOT NULL DEFAULT 0",
+            )?;
+            add_column_if_missing(
+                &connection,
+                "models",
+                "unit_prices",
+                "TEXT NOT NULL DEFAULT '[]'",
+            )?;
         }
         self.seed_builtin_models()
     }
 
     /// Writes every built-in catalog entry as a `builtin` row in one transaction (insert or
-    /// refresh) and drops built-in rows the list no longer has. Operator rows are neither
-    /// read nor changed. Then rebuilds the shared list.
+    /// refresh, never touching the prices of a row that exists) and drops built-in rows the list
+    /// no longer has. Operator rows are neither read nor changed. Then rebuilds the shared list.
     pub fn seed_builtin_models(&self) -> Result<(), OrchestratorError> {
         let mut connection = self
             .connection
@@ -492,7 +587,7 @@ impl SqliteWorkflowStore {
             .collect();
         let transaction = connection.transaction()?;
         for row in &seed {
-            write_row(&transaction, row, SEED_UPDATED_BY)?;
+            write_row(&transaction, row, SEED_UPDATED_BY, Writer::Seed)?;
         }
         let keep: HashSet<&str> = seed.iter().map(|r| r.id.as_str()).collect();
         let stale: Vec<String> = {
@@ -616,7 +711,7 @@ impl SqliteWorkflowStore {
                 )));
             }
             let previous = effective.into_iter().find(|r| r.id == row.id);
-            write_row(&connection, &row, operator)?;
+            write_row(&connection, &row, operator, Writer::Operator)?;
             self.rebuild_model_catalog_locked(&connection)?;
             (previous, row)
         };
@@ -746,6 +841,7 @@ mod tests {
             price_output_micro: 4_000_000,
             price_cache_read_micro: 80_000,
             price_cache_write_micro: 1_000_000,
+            price_cache_write_long_micro: 1_600_000,
             context_window: 200_000,
             embedding_dimensions: 0,
             supports_tools: true,
@@ -753,6 +849,7 @@ mod tests {
             enabled: true,
             input_modalities: vec!["text".into()],
             output_modalities: vec!["text".into()],
+            unit_prices: Vec::new(),
         }
     }
 
@@ -761,8 +858,25 @@ mod tests {
         read_all_rows(&connection).unwrap()
     }
 
+    fn prices(row: &ModelRow) -> [i64; 5] {
+        [
+            row.price_input_micro,
+            row.price_output_micro,
+            row.price_cache_read_micro,
+            row.price_cache_write_micro,
+            row.price_cache_write_long_micro,
+        ]
+    }
+
+    fn builtin_row(store: &SqliteWorkflowStore, id: &str) -> ModelRow {
+        rows(store)
+            .into_iter()
+            .find(|r| r.id == id && r.source == SOURCE_BUILTIN)
+            .unwrap()
+    }
+
     #[test]
-    fn seed_writes_builtin_rows_and_keeps_operator_rows() {
+    fn a_restart_keeps_the_prices_in_the_database() {
         let store = store();
         let builtin = ModelCatalog::new().entries().count();
         assert_eq!(
@@ -779,12 +893,15 @@ mod tests {
         over.provider = "openai".into();
         over.price_input_micro = 424_242;
         store.put_operator_model("operator", over, false).unwrap();
-        // Corrupt a built-in row; the next seed refreshes it and leaves the operator rows alone.
+        // A built-in row an earlier version priced, with a stale field beside the prices.
         {
             let connection = store.connection.lock().unwrap();
             connection
                 .execute(
-                    "UPDATE models SET price_input_micro = 1 WHERE source = 'builtin' AND id = 'gpt-4o'",
+                    "UPDATE models SET price_input_micro = 1, price_output_micro = 2, \
+                     price_cache_read_micro = 3, price_cache_write_micro = 4, \
+                     price_cache_write_long_micro = 5, context_window = 1 \
+                     WHERE source = 'builtin' AND id = 'gpt-4o'",
                     [],
                 )
                 .unwrap();
@@ -793,14 +910,11 @@ mod tests {
             .into_iter()
             .filter(|r| r.source == SOURCE_OPERATOR)
             .collect();
-        store.seed_builtin_models().unwrap();
-        let after = rows(&store);
-        let seeded = after
-            .iter()
-            .find(|r| r.id == "gpt-4o" && r.source == SOURCE_BUILTIN)
-            .unwrap();
-        assert_eq!(seeded.price_input_micro, 5_000_000);
-        let operator_after: Vec<ModelRow> = after
+        store.initialize_models().unwrap();
+        let seeded = builtin_row(&store, "gpt-4o");
+        assert_eq!(prices(&seeded), [1, 2, 3, 4, 5]);
+        assert_eq!(seeded.context_window, 128_000);
+        let operator_after: Vec<ModelRow> = rows(&store)
             .into_iter()
             .filter(|r| r.source == SOURCE_OPERATOR)
             .collect();
@@ -808,6 +922,256 @@ mod tests {
         for row in &before {
             assert!(operator_after.contains(row), "{} changed", row.id);
         }
+    }
+
+    #[test]
+    fn a_fresh_node_starts_unpriced() {
+        let store = store();
+        let held = rows(&store);
+        assert!(!held.is_empty());
+        for row in &held {
+            assert_eq!(prices(row), [0; 5], "{}", row.id);
+        }
+        let catalog = store.model_catalog();
+        for name in ["claude-sonnet-5-5", "anthropic/claude-haiku-5.5", "gpt-4o"] {
+            assert_eq!(catalog.pricing_record_id(name), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn an_own_record_beats_a_built_in_one_with_the_same_name() {
+        let store = store();
+        // An own record under one id, and a built-in of the same name under another: what a
+        // later built-in list can bring.
+        store
+            .put_operator_model("operator", operator_row("team-x", "team-x"), false)
+            .unwrap();
+        {
+            let connection = store.connection.lock().unwrap();
+            let mut later = ModelRow::from_builtin(&ModelCatalogEntry {
+                provider: "anthropic".into(),
+                model_name: "team-x".into(),
+                ..Default::default()
+            });
+            later.id = "aaa-team-x".into();
+            later.price_input_micro = 1;
+            write_row(&connection, &later, SEED_UPDATED_BY, Writer::Seed).unwrap();
+            store.rebuild_model_catalog_locked(&connection).unwrap();
+        }
+        let named: Vec<ModelRow> = store
+            .effective_models()
+            .unwrap()
+            .into_iter()
+            .filter(|r| r.model_name == "team-x")
+            .collect();
+        assert_eq!(named.len(), 1);
+        assert_eq!(named[0].id, "team-x");
+        let catalog = store.model_catalog();
+        assert_eq!(
+            catalog.pricing_record_id("team-x").as_deref(),
+            Some("team-x")
+        );
+        assert_eq!(catalog.get("team-x").unwrap().price_prompt_micro, 800_000);
+        // Saving the hidden built-in id under that name is still refused.
+        let error = store
+            .put_operator_model("operator", operator_row("aaa-team-x", "team-x"), false)
+            .unwrap_err();
+        assert!(matches!(error, OrchestratorError::InvalidContract(m) if m.contains("modelName")));
+    }
+
+    #[test]
+    fn rows_from_before_get_no_long_cache_price() {
+        let store = store();
+        store
+            .put_operator_model("operator", operator_row("team-haiku", "team-haiku"), false)
+            .unwrap();
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(
+                "ALTER TABLE models DROP COLUMN price_cache_write_long_micro",
+                [],
+            )
+            .unwrap();
+        // The upgrade, and a second start.
+        store.initialize_models().unwrap();
+        store.initialize_models().unwrap();
+        let held = rows(&store);
+        assert!(held.iter().all(|r| r.price_cache_write_long_micro == 0));
+        let team = store.effective_model("team-haiku").unwrap().unwrap();
+        assert_eq!(team.price_input_micro, 800_000);
+    }
+
+    fn minute(micro: i64) -> Vec<UnitPrice> {
+        vec![UnitPrice {
+            unit: UNIT_AUDIO_MINUTE.into(),
+            micro,
+        }]
+    }
+
+    #[test]
+    fn rows_from_before_get_no_unit_prices() {
+        let store = store();
+        store
+            .put_operator_model("operator", operator_row("team-haiku", "team-haiku"), false)
+            .unwrap();
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute("ALTER TABLE models DROP COLUMN unit_prices", [])
+            .unwrap();
+        // The upgrade, and a second start.
+        store.initialize_models().unwrap();
+        store.initialize_models().unwrap();
+        assert!(rows(&store).iter().all(|r| r.unit_prices.is_empty()));
+        let team = store.effective_model("team-haiku").unwrap().unwrap();
+        assert_eq!(team.price_input_micro, 800_000);
+    }
+
+    #[test]
+    fn a_restart_keeps_unit_prices() {
+        let store = store();
+        let mut row = operator_row("team-ears", "team-ears");
+        row.unit_prices = minute(6_402);
+        store.put_operator_model("operator", row, false).unwrap();
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE models SET unit_prices = '[{\"unit\":\"audio_minute\",\"micro\":7}]' \
+                 WHERE source = 'builtin' AND id = 'gpt-4o'",
+                [],
+            )
+            .unwrap();
+        store.initialize_models().unwrap();
+        assert_eq!(builtin_row(&store, "gpt-4o").unit_prices, minute(7));
+        let team = store.effective_model("team-ears").unwrap().unwrap();
+        assert_eq!(team.unit_price(UNIT_AUDIO_MINUTE), Some(6_402));
+    }
+
+    #[test]
+    fn left_out_unit_prices_are_cleared_and_audited() {
+        let mut row = operator_row("team-ears", "team-ears");
+        row.unit_prices = minute(6_402);
+        let request: vam_spec::v1::PutNodeModelRequest = crate::api::error::parse_json_body(
+            "vam.v1.PutNodeModelRequest",
+            r#"{"provider":"anthropic","modelName":"team-ears"}"#,
+        )
+        .unwrap();
+        assert!(request.unit_prices.is_empty());
+        let store = store();
+        let ledger = Arc::new(vam_telemetry::PartitionedAuditLedger::new());
+        store.set_audit_ledger(ledger.clone());
+        store
+            .put_operator_model("alice", row.clone(), false)
+            .unwrap();
+        row.unit_prices.clear();
+        store.put_operator_model("alice", row, false).unwrap();
+        let saved = store.effective_model("team-ears").unwrap().unwrap();
+        assert!(saved.unit_prices.is_empty());
+        let key = vam_telemetry::tenant::TenantContext::partition_key(
+            vam_telemetry::current_tenant_id().as_str(),
+            crate::workflow::IDENTITY_AUDIT_PARTITION,
+        );
+        use sha2::{Digest, Sha256};
+        let expected = serde_json::json!({
+            "action": "put",
+            "id": "team-ears",
+            "source": SOURCE_OPERATOR,
+            "created": false,
+            "overrides": false,
+            "changedFields": ["unitPrices"],
+        });
+        assert_eq!(
+            ledger.read_partition(&key)[1].payload_digest,
+            format!("{:x}", Sha256::digest(expected.to_string().as_bytes()))
+        );
+    }
+
+    #[test]
+    fn a_bad_unit_price_is_refused_by_name() {
+        let refused = |prices: Vec<UnitPrice>| {
+            let mut row = operator_row("team-ears", "team-ears");
+            row.unit_prices = prices;
+            validate_row(&row, false).unwrap_err().to_string()
+        };
+        let unit = |unit: &str| {
+            vec![UnitPrice {
+                unit: unit.into(),
+                micro: 1,
+            }]
+        };
+        let twice = [minute(1), minute(2)].concat();
+        for prices in [
+            unit("image"),
+            unit(""),
+            minute(0),
+            minute(-1),
+            minute(MAX_PRICE_MICRO + 1),
+            twice,
+        ] {
+            let message = refused(prices.clone());
+            assert!(message.contains("unitPrices"), "{prices:?}: {message}");
+        }
+        for micro in [1, MAX_PRICE_MICRO] {
+            let mut row = operator_row("team-ears", "team-ears");
+            row.unit_prices = minute(micro);
+            validate_row(&row, false).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_left_out_long_cache_price_is_zero() {
+        let request: vam_spec::v1::PutNodeModelRequest = crate::api::error::parse_json_body(
+            "vam.v1.PutNodeModelRequest",
+            r#"{"provider":"anthropic","modelName":"team-haiku","prices":{"inputMicro":1}}"#,
+        )
+        .unwrap();
+        assert_eq!(request.prices.unwrap().cache_write_long_micro, 0);
+        // A PUT replaces the record, so the stored long price goes back to 0.
+        let store = store();
+        let mut row = operator_row("team-haiku", "team-haiku");
+        store
+            .put_operator_model("operator", row.clone(), false)
+            .unwrap();
+        row.price_cache_write_long_micro = 0;
+        store.put_operator_model("operator", row, false).unwrap();
+        let saved = store.effective_model("team-haiku").unwrap().unwrap();
+        assert_eq!(saved.price_cache_write_long_micro, 0);
+    }
+
+    #[test]
+    fn a_long_cache_price_change_is_audited() {
+        let store = store();
+        let ledger = Arc::new(vam_telemetry::PartitionedAuditLedger::new());
+        store.set_audit_ledger(ledger.clone());
+        let mut row = operator_row("team-haiku", "team-haiku");
+        store
+            .put_operator_model("alice", row.clone(), false)
+            .unwrap();
+        row.price_cache_write_long_micro = 2_000_000;
+        store.put_operator_model("alice", row, false).unwrap();
+        let key = vam_telemetry::tenant::TenantContext::partition_key(
+            vam_telemetry::current_tenant_id().as_str(),
+            crate::workflow::IDENTITY_AUDIT_PARTITION,
+        );
+        let records = ledger.read_partition(&key);
+        use sha2::{Digest, Sha256};
+        let expected = serde_json::json!({
+            "action": "put",
+            "id": "team-haiku",
+            "source": SOURCE_OPERATOR,
+            "created": false,
+            "overrides": false,
+            "changedFields": ["prices.cacheWriteLongMicro"],
+        });
+        assert_eq!(
+            records[1].payload_digest,
+            format!("{:x}", Sha256::digest(expected.to_string().as_bytes()))
+        );
     }
 
     #[test]
@@ -831,10 +1195,6 @@ mod tests {
             assert_eq!(row.output_modalities, vec!["text"]);
             assert_eq!(row.embedding_dimensions, 0);
             assert!(row.enabled);
-            assert_eq!(row.price_input_micro, entry.price_prompt_micro);
-            assert_eq!(row.price_output_micro, entry.price_completion_micro);
-            assert_eq!(row.price_cache_read_micro, entry.price_cache_read_micro);
-            assert_eq!(row.price_cache_write_micro, entry.price_cache_write_micro);
             assert_eq!(row.context_window, entry.context_window);
             assert_eq!(row.supports_tools, entry.supports_tools);
             assert_eq!(
@@ -874,7 +1234,7 @@ mod tests {
             .find(|r| r.id == "claude-haiku-5-5")
             .unwrap();
         assert_eq!(haiku.source, SOURCE_BUILTIN);
-        assert_eq!(haiku.price_input_micro, 100_000);
+        assert_eq!(haiku.price_input_micro, 0);
     }
 
     #[test]
@@ -903,7 +1263,7 @@ mod tests {
         store.put_operator_model("operator", over, false).unwrap();
         assert_eq!(
             snapshot.get("claude-haiku-5-5").unwrap().price_prompt_micro,
-            100_000
+            0
         );
         assert_eq!(
             store
@@ -974,6 +1334,8 @@ mod tests {
         bad_provider.provider = "acme".into();
         let mut negative = operator_row("neg", "neg");
         negative.price_input_micro = -1;
+        let mut long_price = operator_row("long-price", "long-price");
+        long_price.price_cache_write_long_micro = MAX_PRICE_MICRO + 1;
         let mut huge = operator_row("huge", "huge");
         huge.price_output_micro = MAX_PRICE_MICRO + 1;
         let mut embedding = operator_row("emb", "emb");
@@ -997,6 +1359,7 @@ mod tests {
             (bad_provider, "provider"),
             (negative, "price"),
             (huge, "price"),
+            (long_price, "cacheWriteLongMicro"),
             (embedding, "embeddingDimensions"),
             (embedding_input, "inputModalities"),
             (dims_on_text, "embeddingDimensions"),
@@ -1069,7 +1432,7 @@ mod tests {
         match store.delete_operator_model("operator", "gpt-4o").unwrap() {
             DeleteOutcome::Restored(row) => {
                 assert_eq!(row.source, SOURCE_BUILTIN);
-                assert_eq!(row.price_input_micro, 5_000_000);
+                assert_eq!(row.price_input_micro, 0);
             }
             other => panic!("{other:?}"),
         }

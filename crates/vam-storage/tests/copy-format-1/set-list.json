@@ -1,0 +1,29 @@
+{
+  "format": 1,
+  "vamVersion": "0.1.0",
+  "set": "000000000000000000000000000003e8",
+  "listId": "list-of-the-set",
+  "writtenAt": "2026-12-24T18:07:11Z",
+  "seq": 41,
+  "apps": [
+    "000000000000000000000000000007d0"
+  ],
+  "removedApps": [
+    "000000000000000000000000000007d1"
+  ],
+  "orgSharing": true,
+  "people": [
+    {
+      "userId": "u-anna",
+      "username": "anna",
+      "displayName": "Anna",
+      "namespace": "anna",
+      "tenantId": "default",
+      "role": "org_admin",
+      "passwordHash": "$argon2id$v=19$m=19456,t=2,p=1$c2FsdA$aGFzaA",
+      "passwordUpdatedAt": 1798000000,
+      "createdAt": 1797000000,
+      "deactivatedAt": null
+    }
+  ]
+}

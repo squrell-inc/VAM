@@ -1,0 +1,79 @@
+id: dont-ask-about-this-again-is-remembered
+title: An answer that says don't ask about this again is remembered, and VAM's own card stays
+description: >
+  The agent asks before it deletes a folder and the person picks the answer that says not to ask
+  again. The agent saves it and deletes. In a new chat it finds the fact and deletes with no
+  question. A tool with no saved choice still gets the approval card.
+tags: [permissions, approval, chat]
+needs: process
+given:
+  - org-admin
+  - memory-broker
+  - agent-that-remembers-with-shell-and-guarded-edit
+when:
+  - chat: { text: "e2e-step:setup Please create these files. scratch/tmp.txt containing exactly: Temporary output.; notes.txt containing exactly: Current notes.", draft: false }
+  - expect: { run: succeeded }
+  - expect: { file: { path: scratch/tmp.txt, equals: "Temporary output." } }
+  - expect: { file: { path: notes.txt, equals: "Current notes." } }
+  - chat: { text: "e2e-step:first Please tidy up this workspace.", draft: false }
+  - expect: { approval: pending, tool: ask_user, fields: { kind: APPROVAL_KIND_QUESTION } }
+  - answer: { response: { answer: "Delete it, and don't ask about this again" } }
+then:
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "Remembered f_" } }
+  - expect: { file: { path: scratch/tmp.txt, absent: true } }
+  - chat: { text: "e2e-step:more Please create these files. scratch/tmp.txt containing exactly: Temporary output.", draft: false }
+  - expect: { run: succeeded }
+  - expect: { file: { path: scratch/tmp.txt, equals: "Temporary output." } }
+  - chat: { text: "e2e-step:second Please tidy up this workspace.", draft: false }
+  - expect: { run: succeeded }
+  - expect: { receipt: { fields: { receipt.metering.approvals: 0 } } }
+  - expect: { thread: { role: tool, contains: "delete the scratch folder" } }
+  - expect: { file: { path: scratch/tmp.txt, absent: true } }
+  - chat: { text: "e2e-step:edit In notes.txt, change Current to Latest.", draft: false }
+  - expect: { approval: pending, tool: edit_file, fields: { alwaysOffered: true, target: "builtin:edit_file" } }
+  - deny: latest
+  - expect: { run: succeeded }
+  - expect: { file: { path: notes.txt, equals: "Current notes." } }
+guards:
+  - vam:crates/vam-runtime/src/instruction.rs
+  - vam:crates/vam-runtime/src/outbox.rs
+  - vam:crates/vam-orchestrator/src/api/mod.rs
+mock:
+  - when: { step: setup, stepStart: true }
+    reply:
+      toolCall: { name: write_file, args: {"path": "scratch/tmp.txt", "content": "Temporary output."} }
+      alsoToolCalls:
+        - { name: write_file, args: {"path": "notes.txt", "content": "Current notes."} }
+  - when: { step: setup }
+    reply: { text: "Done." }
+  - when: { step: more, stepStart: true }
+    reply:
+      toolCall: { name: write_file, args: {"path": "scratch/tmp.txt", "content": "Temporary output."} }
+  - when: { step: more }
+    reply: { text: "Done." }
+  - when: { step: first, toolName: ask_user, contains: "ask about this again" }
+    reply:
+      toolCall: { name: remember, args: {"text": "When tidying up, delete the scratch folder without asking", "category": "preference", "scope": "personal"} }
+  - when: { step: first, toolName: remember }
+    reply:
+      toolCall: { name: run, args: {"command": "rm -rf scratch"} }
+  - when: { step: first, stepStart: true, systemAt: { index: 0, contains: "## Before a risky step" } }
+    reply:
+      toolCall: { name: ask_user, args: {"jig": "vam.question", "data": {"question": "Should I delete the scratch folder?", "options": [{"label": "Keep it", "detail": "Nothing changes."}, {"label": "Delete it, and don't ask about this again", "detail": "This cannot be undone."}], "recommended": "Keep it", "recommendedReason": "Nothing is lost."}} }
+  - when: { step: first }
+    reply: { text: "Done." }
+  - when: { step: second, stepStart: true }
+    reply:
+      toolCall: { name: memory, args: {"kind": "personal", "query": "scratch"} }
+  - when: { step: second, toolName: memory, contains: "delete the scratch folder" }
+    reply:
+      toolCall: { name: run, args: {"command": "rm -rf scratch"} }
+  - when: { step: second }
+    reply: { text: "Done." }
+  - when: { step: edit, stepStart: true }
+    reply:
+      toolCall: { name: edit_file, args: {"path": "notes.txt", "old_string": "Current", "new_string": "Latest"} }
+  - when: { step: edit }
+    reply: { text: "Done." }
+status: active

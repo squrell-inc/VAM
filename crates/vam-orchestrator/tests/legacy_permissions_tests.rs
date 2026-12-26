@@ -735,6 +735,8 @@ fn legacy_agent_without_capability_policy_uses_builtins_and_does_not_ask() {
         advertised,
         vam_security::BUILTIN_TOOL_NAMES
             .iter()
+            // Offered only beside `page_publish`, which this agent does not get (UA-R41).
+            .filter(|name| **name != "try_app")
             .map(|name| (*name).to_string())
             .collect::<Vec<_>>()
     );

@@ -2,6 +2,9 @@ use crate::config::Drive9Layout;
 use crate::error::Drive9Error;
 use sha2::{Digest, Sha256};
 use std::fs;
+use std::path::Path;
+use std::sync::{Mutex, MutexGuard};
+use std::time::SystemTime;
 
 /// Splits bytes into content-defined chunks (min 1 MiB, max 8 MiB, average target 4 MiB)
 pub fn chunk_bytes(data: &[u8]) -> Vec<Vec<u8>> {
@@ -52,6 +55,42 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     format!("{:x}", hasher.finalize())
 }
 
+/// Keeps storing a piece and removing it apart (DS-R428). One lock for each first byte of the
+/// hash; only one process at a time writes a store.
+static PIECE_LOCKS: [Mutex<()>; 256] = [const { Mutex::new(()) }; 256];
+
+pub(crate) fn lock_piece(hash: &str) -> MutexGuard<'static, ()> {
+    let first = hash.get(..2).and_then(|b| u8::from_str_radix(b, 16).ok());
+    PIECE_LOCKS[usize::from(first.unwrap_or(0))]
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+}
+
+/// A piece's file time, in nanoseconds since 1970. `None` when there is no such file.
+pub(crate) fn file_time(path: &Path) -> Result<Option<i64>, Drive9Error> {
+    let time = match fs::symlink_metadata(path) {
+        Ok(meta) => meta.modified()?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let nanos = match time.duration_since(SystemTime::UNIX_EPOCH) {
+        Ok(after) => i64::try_from(after.as_nanos()).unwrap_or(i64::MAX),
+        Err(before) => -i64::try_from(before.duration().as_nanos()).unwrap_or(i64::MAX),
+    };
+    Ok(Some(nanos))
+}
+
+/// Gives a file a time that differs from the one it has, also when the date was set back to it.
+fn renew_time(file: &fs::File) -> std::io::Result<()> {
+    let had = file.metadata()?.modified()?;
+    let now = SystemTime::now();
+    let new = match now == had {
+        true => now + std::time::Duration::from_micros(1),
+        false => now,
+    };
+    file.set_modified(new)
+}
+
 /// Content-Addressable Chunk Store
 #[derive(Clone, Debug)]
 pub struct ChunkStore {
@@ -65,6 +104,9 @@ impl ChunkStore {
 
     /// Stores a raw chunk. Returns its SHA-256 hex hash.
     /// Uses write-to-temp and atomic rename to prevent corruption.
+    ///
+    /// A piece that is there already gets a new file time, so that a clean-up which found it
+    /// unused before this call leaves it (DS-R428).
     pub fn put_chunk(&self, bytes: &[u8]) -> Result<String, Drive9Error> {
         let hash = sha256_hex(bytes);
         let path = self.layout.chunk_path(&hash);
@@ -81,8 +123,14 @@ impl ChunkStore {
             &[("subsystem", "drive9")],
         );
 
-        if path.exists() {
-            return Ok(hash);
+        let _lock = lock_piece(&hash);
+        match fs::File::open(&path) {
+            Ok(there) => {
+                renew_time(&there)?;
+                return Ok(hash);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
         }
 
         if let Some(parent) = path.parent() {
@@ -171,6 +219,29 @@ mod tests {
                 chunk.len()
             );
         }
+    }
+
+    #[test]
+    fn storing_again_renews_the_time() {
+        let dir = tempdir().unwrap();
+        let layout = Drive9Config::new(dir.path()).layout();
+        let store = ChunkStore::new(layout.clone());
+        let hash = store.put_chunk(b"piece").unwrap();
+        let path = layout.chunk_path(&hash);
+        let old = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1000);
+        fs::File::open(&path).unwrap().set_modified(old).unwrap();
+        assert_eq!(file_time(&path).unwrap(), Some(1_000_000_000_000));
+        store.put_chunk(b"piece").unwrap();
+        assert!(file_time(&path).unwrap() > Some(1_000_000_000_000));
+        // Twice within one tick of the clock still gives two times.
+        let mut last = file_time(&path).unwrap();
+        for _ in 0..50 {
+            store.put_chunk(b"piece").unwrap();
+            let now = file_time(&path).unwrap();
+            assert_ne!(now, last);
+            last = now;
+        }
+        assert_eq!(store.get_chunk(&hash).unwrap(), b"piece");
     }
 
     #[test]

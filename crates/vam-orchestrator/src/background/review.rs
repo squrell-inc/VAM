@@ -169,29 +169,46 @@ pub(super) fn job_event(job: &JobRow, state: &str, counts: serde_json::Value) ->
 /// The three file lists compared: base (the main Space's HEAD when the copy was made, named by
 /// `base_manifest`), the copy's HEAD now and the main Space's HEAD now. Paths outside `.vam/`,
 /// each by its chunk list (see `vam_storage::three_way`). W3's apply calls this again.
-pub fn compare(layout: &Drive9Layout, job: &JobRow) -> Result<ThreeWay, Drive9Error> {
+pub fn compare(
+    store: &SqliteWorkflowStore,
+    layout: &Drive9Layout,
+    job: &JobRow,
+) -> Result<ThreeWay, Drive9Error> {
     let manifests = ManifestManager::new(layout.clone(), ChunkStore::new(layout.clone()));
     let main_head = manifests.read_head(&job.main_space_id)?;
-    compare_at(&manifests, job, main_head.as_deref())
+    compare_at(store, &manifests, job, main_head.as_deref())
 }
 
 /// [`compare`] with the main Space's HEAD named, so an apply compares the very HEAD it then
 /// writes over (BG-R25).
 pub(crate) fn compare_at(
+    store: &SqliteWorkflowStore,
     manifests: &ManifestManager,
     job: &JobRow,
     main_head: Option<&str>,
 ) -> Result<ThreeWay, Drive9Error> {
-    let (base, copy, main) = sides_at(manifests, job, main_head)?;
-    Ok(vam_storage::three_way(&base, &copy, &main))
+    let sides = sides_at(store, manifests, job, main_head)?;
+    Ok(vam_storage::three_way(
+        &sides.base,
+        &sides.copy,
+        &sides.main,
+    ))
 }
 
-/// Base, copy and main file lists.
-pub(super) type Sides = (Vec<ManifestFile>, Vec<ManifestFile>, Vec<ManifestFile>);
+/// Base, copy and main file lists, without app data: what a background agent did to its copy of
+/// it is a test and never comes back (DS-R251).
+pub(super) struct Sides {
+    pub base: Vec<ManifestFile>,
+    pub copy: Vec<ManifestFile>,
+    pub main: Vec<ManifestFile>,
+    /// The copy's own app data, as the agent left it (DS-R252).
+    pub copy_data: Vec<ManifestFile>,
+}
 
 /// The three file lists of a job: base (named by `base_manifest`, read under the main Space),
 /// the copy's HEAD now and the main Space's manifest `main_head` (empty when it has no HEAD).
 pub(super) fn sides_at(
+    store: &SqliteWorkflowStore,
     manifests: &ManifestManager,
     job: &JobRow,
     main_head: Option<&str>,
@@ -228,7 +245,22 @@ pub(super) fn sides_at(
         })
         .transpose()?
         .unwrap_or_default();
-    Ok((base, copy, main))
+    let hidden = crate::data_sets::copying::hidden_folders(
+        store,
+        manifests.chunk_store(),
+        &job.main_space_id,
+        job.created_at,
+        &copy,
+    )
+    .map_err(|_| Drive9Error::Layout("the register of app data was not read".to_string()))?;
+    let ordinary = |files| crate::data_sets::copying::split(files, &hidden);
+    let (copy, copy_data) = ordinary(copy);
+    Ok(Sides {
+        base: ordinary(base).0,
+        copy,
+        main: ordinary(main).0,
+        copy_data,
+    })
 }
 
 /// Most characters of a path the card and the stored lists keep; a longer one is cut and ends
@@ -456,7 +488,7 @@ pub(super) fn final_reply(store: &SqliteWorkflowStore, run_id: &str) -> String {
 }
 
 fn raise_review(store: &SqliteWorkflowStore, layout: &Drive9Layout, job: &JobRow) {
-    let kind = match compare(layout, job) {
+    let kind = match compare(store, layout, job) {
         Ok(found) => GateKind::Review {
             reply: final_reply(store, &job.run_id),
             changes: found.changes,
@@ -792,7 +824,7 @@ pub(crate) fn settle(
         (events, before, !run_live)
     };
     if dropped {
-        crate::app_retention::remove_space_tree_in(layout, &before.copy_space_id);
+        crate::app_retention::remove_space_tree_in(store, layout, &before.copy_space_id);
     }
     publish(store, events);
     // A failed job's step was already canceled when it failed.
@@ -1021,7 +1053,7 @@ fn drop_copy_now(store: &SqliteWorkflowStore, layout: &Drive9Layout, job: &JobRo
         })
         .is_some();
     if dropped {
-        crate::app_retention::remove_space_tree_in(layout, &job.copy_space_id);
+        crate::app_retention::remove_space_tree_in(store, layout, &job.copy_space_id);
     }
 }
 
@@ -1106,7 +1138,7 @@ pub fn sweep_orphan_copies(store: &SqliteWorkflowStore, layout: &Drive9Layout) -
             .ok()
         });
         if known == Some(0) {
-            crate::app_retention::remove_space_tree_in(layout, &name);
+            crate::app_retention::remove_space_tree_in(store, layout, &name);
             removed += 1;
         }
     }
@@ -1234,6 +1266,9 @@ pub fn decide(
     let job = store
         .get_background_job_of_gate(d.request_id)?
         .ok_or_else(|| OrchestratorError::ApprovalNotFound(d.request_id.to_string()))?;
+    if changes.is_some() || d.decision == "APPROVED" {
+        store.refuse_if_space_is_going(&job.main_space_id)?;
+    }
     if let Some(message) = changes {
         // Ask for changes: the job goes back to `running` on a fresh copy, with a new run that
         // carries the message (BG-R39 to R50).
