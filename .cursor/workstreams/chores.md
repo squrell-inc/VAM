@@ -118,7 +118,7 @@ of 2026-12-26
 CI: none on lanes; each wave runs its tests in the thread.
 
 Verified 2026-12-26: the unit tests of `vam-spec`, `vam-security`, `vam-network`, `vam-cli`, `vam-e2e` and
-`vam-orchestrator`, the five new scenarios and 166 older ones around secrets and connections, and in Squrell-App vitest
+`vam-orchestrator`, the five new scenarios and 161 older ones around secrets and connections, and in Squrell-App vitest
 and `e2e/secret-key-types.spec.ts` pass. The review marks every requirement met. Not run: a real AWS account, the
 microVM lane, a real node with the app, the desktop app, most integration tests of `vam-orchestrator`.
 
