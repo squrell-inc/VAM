@@ -444,7 +444,9 @@ use vam_security::secret_forms::StreamPatterns;
 
 /// The next reply of alice's run, with nothing to mask.
 fn reply(store: &SqliteWorkflowStore, run_id: &str) -> Arc<LiveReply> {
-    let reply = store.start_live_reply(run_id, "alice").expect("reply");
+    let reply = store
+        .start_live_reply(run_id, "alice", Vec::new())
+        .expect("reply");
     let none: [&str; 0] = [];
     reply.mask_with(Arc::new(StreamPatterns::new(&none).expect("patterns")));
     reply

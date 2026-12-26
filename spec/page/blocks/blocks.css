@@ -151,3 +151,10 @@
   .vam-b-scroll th, .vam-b-scroll td { white-space: nowrap; }
   .vam-b-scroll th:first-child, .vam-b-scroll td:first-child { position: sticky; left: 0; background: var(--vam-surface, #fff); }
 }
+
+/* On paper, controls mean nothing: buttons, tab bars, table search boxes and the actions column. An
+ * app's own print style (`printCss`) comes later in the page with the same weight, so it wins. */
+@media print {
+  button, .vam-b-btn, input[type=button], input[type=submit], input[type=reset],
+  .vam-b-bform, .vam-b-formactions, .vam-b-tablist, .vam-b-search, .vam-b-actions { display: none; }
+}

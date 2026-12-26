@@ -46,7 +46,7 @@ impl Exchange {
 impl ThreadRecorder {
     /// Starts the live text of an exchange whose request was just recorded as main, when the
     /// session's run is one to show.
-    pub(super) fn go_live(&self, exchange_id: u64) {
+    pub(super) fn go_live(&self, exchange_id: u64, sent_tools: Vec<String>) {
         let Some(store) = self.commits.clone() else {
             return;
         };
@@ -54,7 +54,7 @@ impl ThreadRecorder {
         let Some(run) = store.live_run_of_session(&self.session_id) else {
             return;
         };
-        let Some(reply) = store.start_live_reply(&run.run_id, &run.owner) else {
+        let Some(reply) = store.start_live_reply(&run.run_id, &run.owner, sent_tools) else {
             return;
         };
         let masked = reply.clone();

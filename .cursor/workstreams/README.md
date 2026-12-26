@@ -42,6 +42,8 @@ New tracker: copy `_template.md` to `<slug>.md` and add a row below. Team norms 
 | `tool-use` | Tool use: one short set of rules for agents (TU1), clearer tool descriptions (TU2), true tool answers (TU3) (`design/tool-use-part-1.md` to `-3.md`, specs in `spec/features/tool-use/`); branch `fix/tool-use` | active | TU1, TU2 and TU3 verified 2026-12-25 |
 | `always-allow` | Always allow: saved "Always allow" and "Always deny" choices per workspace on released agents, the firm rule that pauses them, list and reset (`design/always-allow.md`, specs in `spec/features/always-allow/`); branch `feat/always-allow` | active | AA1 verified 2026-12-24; AA2, AA3, AA4 and AA5 2026-12-25; AA5 paid run open; next AA6 or release |
 | `live-stream` | Live answers in the chat: `GET /v1/stream` sends the main answer as it is written, secrets masked (`design/live-stream.md`, specs in `spec/features/live-stream/`); branch `feat/live-stream` | active | LS1 to LS3 verified 2026-12-25 |
+| `agent-apps` | Agents test and use apps: button settings, `use_app`, `try_app`, "Fix this" (`design/agent-apps.md`, specs in `spec/features/agent-apps/`); branch `feat/agent-apps` (VAM, Squrell-App, vam-marketplace) | active | UA1 to UA4 and DS9 verified; UA5 waits for a model key |
+| `app-repairs` | App repairs: the Share window for apps, the reason a page cannot open, the app guide (spec in `spec/features/app-repairs/`); branch `fix/app-repairs` (VAM and Squrell-App) | active | AR1 verified 2026-12-24 (#519, Squrell-App #131); release with the combined release |
 
 ## Backlog (no tracker)
 

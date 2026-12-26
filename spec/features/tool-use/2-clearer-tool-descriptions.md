@@ -99,6 +99,8 @@ Contract:
 | `grep` | To find a file by name, use glob. | `glob` |
 | `run` | To write a file use write_file, not a heredoc or echo. | `write_file` |
 | `page_publish` | Load the `vam-pages` skill before you write a card, document, deck or app. | `load_skill` |
+| `page_publish` | Test an app with try_app before you publish it. | `try_app` |
+| `page_publish` | To work with an app that is already published here, use use_app. | `use_app` |
 | `delegate_run` | For a long job you could do yourself, use background_start. | `background_start` |
 | `delegate_run` | To ask a colleague, use ask_person. | `ask_person` |
 | `delegate_run` | This list is a hint: find others with memory. (after the agents) | `memory` with the kind `agents` |
@@ -140,7 +142,8 @@ Contract, the text:
 > deck (the images and fonts it names go along), a card's `page.blocks`, or an app's `page.json` (its
 > page, handler and files go along). `title` is 1 to 120 characters. `size` (`s`, `m`, `l`) is for
 > cards. `refresh` is a note, up to 1000 characters, on how to refresh it. `show` (default true) posts
-> it in chat. The same path again adds a new version. Only the person can share it with others.
+> it in chat. The same path again adds a new version. Only the person can share it with others. Test an
+> app with try_app before you publish it. To work with an app that is already published here, use use_app.
 
 Status: met
 
@@ -226,3 +229,4 @@ Changed: none. No existing scenario matches on the old texts.
 | 2026-12-24 | TU-R201, TU-R207 | B | coordinator for Roshan | (spec approval) | Four corrections to the design's texts. HP-R14 stays: the pages skill is named in the first sentence |
 | 2026-12-24 | HP-R14 | A | inside TU-R203 | TU2 wave 1 | Found in the review, no change to behaviour: a run without `load_skill` can't load the pages skill (HP-R10 hides it too), so `page_publish` leaves that sentence out there. With `load_skill` HP-R14 holds as written |
 | 2026-12-24 | TU-R211, TU-R212 | A | inside the plan | TU2 wave 1 | Scenario setup only: its first agent is one that may not publish. The plain test agent has no rules, so it is offered `page_publish`. What the scenario expects is unchanged |
+| 2026-12-26 | TU-R203, TU-R207 | A | the design asks for it (Part 2, "For the merge") | release | The lanes met: `page_publish` ends with two pointers, to `try_app` and `use_app` |

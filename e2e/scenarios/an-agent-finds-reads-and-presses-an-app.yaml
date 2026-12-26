@@ -1,0 +1,122 @@
+# Proves: UA-R20, UA-R22, UA-R30, UA-R34, UA-R39
+id: an-agent-finds-reads-and-presses-an-app
+title: An agent finds an app, reads it and presses its button
+description: >
+  The agent lists the apps of its workspace, reads the petty cash app and presses add, with no card. The page shows the new row, the app's logic was told that this agent pressed, and the receipt line says agent.
+tags: [chat, apps]
+needs: process
+given:
+  - org-admin
+  - agent-that-uses-apps
+when:
+  - chat: "e2e-step:build Write the petty cash app"
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish Publish it", thread: continue }
+  - expect: { run: succeeded }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, remember: { field: pages.0.pageId, as: pg }, fields: { pages.0.title: Petty cash } }
+  - chat: { text: "e2e-step:use Add coffee for 4 to petty cash", thread: continue }
+  - expect: { run: succeeded }
+then:
+  - expect: { thread: { role: tool, contains: '"app":"apps/petty-cash"' } }
+  - expect: { thread: { role: tool, contains: '"asksFirst":true' } }
+  - expect: { thread: { role: tool, contains: "Book: Paper 12, Tea 5." } }
+  - expect: { thread: { role: tool, contains: Added Coffee } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, fields: { version.html: { contains: "Book: Paper 12, Tea 5, Coffee 4. Pressed by agent Petty cash helper." } } }
+  - expect: { receipt: { fields: { receipt.appCalls.lines.0.action: add, receipt.appCalls.lines.0.by: agent, receipt.appCalls.lines.0.note: { contains: "pressed by the agent" }, receipt.appCalls.lines.1: { absent: true } } } }
+guards:
+  - vam:crates/vam-orchestrator/src/use_app.rs
+  - vam:crates/vam-orchestrator/src/app_call.rs
+  - vam:crates/vam-orchestrator/src/security.rs
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+  - vam:crates/vam-orchestrator/src/session.rs
+  - vam:crates/vam-runtime/src/skills.rs
+  - vam:crates/vam-orchestrator/src/receipt.rs
+mock:
+  - when: { step: use, toolName: use_app, contains: '"result":' }
+    reply: { text: Added. }
+  - when: { step: use, toolName: use_app, contains: '"buttons":' }
+    reply: { toolCall: { name: use_app, args: { app: apps/petty-cash, button: add, values: { what: Coffee, amount: 4 } } } }
+  - when: { step: use, toolName: use_app, contains: '"apps":' }
+    reply: { toolCall: { name: use_app, args: { app: petty cash } } }
+  - when: { step: use, stepStart: true }
+    reply: { toolCall: { name: use_app, args: {} } }
+  - when: { step: use }
+    reply: { text: No app tool. }
+  - when: { step: build, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/petty-cash/page.json
+          content: |
+            {
+              "v": 1,
+              "format": "blocks/1",
+              "page": "page.blocks",
+              "handler": { "command": ["python3", "handler.py"], "timeoutSecs": 10 },
+              "actions": {
+                "add": {
+                  "description": "Adds one row to the petty cash book",
+                  "askFirst": false,
+                  "input": {
+                    "what": { "type": "string", "required": true, "maxLength": 80 },
+                    "amount": { "type": "number", "required": true, "min": 0 }
+                  }
+                },
+                "delete_row": {
+                  "description": "Deletes one row for good",
+                  "askFirst": true,
+                  "input": { "row": { "type": "integer", "required": true, "min": 1 } }
+                },
+                "crash": { "description": "Stops with an error", "askFirst": false, "input": {} }
+              },
+              "snapshot": "snapshot.json",
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "headline": { "type": "string" },
+                  "rows": { "type": "array" }
+                }
+              }
+            }
+      alsoToolCalls:
+        - name: write_file
+          args:
+            path: apps/petty-cash/page.blocks
+            content: |
+              root = Page("Petty cash", [Text(data.headline), Form("add", [Input("what", "What", required: true), Number("amount", "Amount", required: true)]), Form("delete_row", [Number("row", "Row", required: true)])])
+        - name: write_file
+          args:
+            path: apps/petty-cash/snapshot.json
+            content: |
+              { "headline": "Book: Paper 12, Tea 5.", "rows": [["Paper", 12], ["Tea", 5]] }
+        - name: write_file
+          args:
+            path: apps/petty-cash/handler.py
+            content: |
+              import json, sys
+
+              req = json.load(sys.stdin)
+              value = req["input"]
+              rows = json.load(open("snapshot.json"))["rows"]
+              if req["action"] == "crash":
+                  sys.stderr.write("boom: the book is locked\n")
+                  sys.exit(3)
+              elif req["action"] == "add":
+                  rows.append([value["what"], value["amount"]])
+                  message = "Added " + value["what"]
+              else:
+                  gone = rows.pop(value["row"] - 1)
+                  message = "Deleted " + gone[0]
+              by = req.get("by") or {}
+              book = ", ".join("%s %g" % (r[0], r[1]) for r in rows)
+              state = {"rows": rows}
+              state["headline"] = "Book: %s. Pressed by %s %s." % (book, by.get("kind"), by.get("name"))
+              print(json.dumps({"ok": True, "result": {"message": message}, "state": state}))
+  - when: { step: publish, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/petty-cash/page.json, kind: app, title: Petty cash } } }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+status: active

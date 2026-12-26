@@ -172,6 +172,7 @@ pub mod stream;
 pub mod suspend;
 mod suspend_end;
 pub mod ttl;
+pub mod use_app;
 pub mod vm_size;
 pub mod warm_pool;
 pub use vam_security::ssrf_guard;

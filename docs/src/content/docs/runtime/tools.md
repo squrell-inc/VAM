@@ -82,6 +82,7 @@ These run in the guest, against the workspace (`crates/vam-runtime/src/primitive
 | `todo_write` | keep the todo list in `.vam/agent/todos.json`; vamd mirrors it onto the thread's task board ([below](#todo_write-and-the-task-board)) |
 | `load_skill` | read a skill ([Agent loop](/runtime/agent/)) |
 | `find_tools` | find tools that are held back from the request ([below](#finding-tools-on-demand)); offered only when the run's `tools.deferred` switch is on |
+| `try_app` | press an app's buttons on a throwaway copy before publishing it ([below](#testing-an-app)); offered only beside `page_publish` and `run` |
 | `choose_route` | pick how to help, with a one-line why ([below](#choose_route)); offered only when the run's `loop.triage` switch is on |
 
 The loop adds `task_complete` when a run asks for an explicit claim (`agent.rs:748`) and `start_playbook` while a
@@ -207,6 +208,26 @@ Proved by `an-agent-finds-a-held-back-connection-tool`, `with-tool-search-off-ev
 `a-small-connection-is-not-held-back`, `an-agent-loads-held-back-tools-by-name`,
 `a-search-that-finds-nothing-names-the-connections`, `an-agent-calls-a-held-back-tool-without-searching` and
 `tool-search-never-finds-a-denied-tool`. Resume order, clearing, the fixed tool list and the references are proved by unit tests only (`held_back_tools_are_sent_deferred`, `tool_list_is_stable_across_loads`, `compacted_references_undefer_their_tools`, `tool_references_round_trip_the_thread_log`, `resume_keeps_tool_references`, `unknown_tool_reference_is_refused`, `filtered_out_reference_is_refused`); the seven scenarios also guard what the other providers are offered.
+
+## Testing an app
+
+`try_app {path, data, presses}` tests a page app that an agent wrote, before `page_publish`. `path` is the app's
+`page.json`, `data` is `copy` (today's data, the default) or `empty`, and `presses` holds up to 40
+`{button, values}`. The guest copies the app folder out of the workspace, checks `page.json` with the rules of
+publishing, draws the page in the limited `vam-doc` child, and runs `handler.py` for each press as a real press does:
+no internet, no secrets, the same limits. The copy is the only place the handler can write to, and it is deleted when
+the call ends. Links are not copied. A test writes no app call, no receipt line of its own and no workspace file.
+
+The answer is one JSON object:
+
+- `page`: `ok`, the text of the fault, or `not_checked`.
+- `presses`: each with `result` (`worked`, `value_refused`, `app_refused`, `failed`, `timed_out`, `no_such_button`,
+  `connected_tool`, `not_run`), and with `error`, `field`, `message`, `errorOutput` and `page` where they say more.
+- `notPressed`: the buttons whose handler did not run.
+- `state`: the data at the end, or its first 16 KiB in `stateStart` with the full size in `stateBytes`.
+
+A test ends after 120 seconds, or 10 seconds before the step's own time does. The rule `builtin:try_app` decides the
+tool, and it doesn't ask because `run` asks. An agent that may not use `run` or `page_publish` never gets it.
 
 ## `todo_write` and the task board
 
@@ -369,6 +390,78 @@ the child run. The receipts name each side: `delegations`, `requestDelegate` and
 Proved by `the-assistant-hands-work-to-another-agent-and-reports-back` (held at one `then` that waits on an owner
 decision) and the scenarios of the delegation lane; the scheduled hand-off by
 `a-scheduled-assistant-hands-work-off-and-reports-back` and `a-scheduled-hand-off-to-a-busy-space-waits-and-reports`.
+
+## Using apps
+
+A run in its owner's own workspace is offered `use_app`, a host tool for the page apps of that workspace, decided like
+any built-in by the agent's rule on `builtin:use_app` or its default. A shared App's run and a background job do not get
+it (`app_not_here`). It takes `app`, `button`, `values` and `query`, and nothing else:
+
+| Call | What it does |
+|---|---|
+| nothing | Lists the workspace's apps, newest first, at most 50 |
+| `app` | Reads one app: its buttons, the values each takes, whether it asks first, the data the page would open with, and the tables of its database |
+| `app`, `button`, `values` | Presses a button, as the person's own press does |
+| `app`, `query` | Asks the app's data with one SQL query, which only reads |
+
+`app` is the app's folder, the path of its `page.json`, its page id or its exact title. The host checks a press against the
+published version first: a fault (`app_not_found`, `button_not_found`, `input_invalid`, `input_too_large`) is answered
+with no card and nothing run. A button that calls a connected tool is refused with `button_needs_tool`: the agent calls
+that tool itself.
+
+A press shows the person a card with "Allow once" and "Deny" when the button is not marked `askFirst: false`, when the
+check of whose words are in the chat does not come back clear, or when the agent's rule is `ask`. The card names the
+app, the button and the values, and says why it asks. One yes is for one press: there is no "Always", a saved choice
+does not count, and an app published again while the card waits asks again. Under an `ask` rule, listing and reading ask too.
+
+The press runs only on the machine of the agent's own run, in the workspace's one-at-a-time line, and the app's logic is
+told `by: {"kind": "agent", "name": "<agent>"}`. Agents may press one app 30 times a minute (10 at once), counted apart
+from the person's presses. A failed press starts with its code and says that nothing was pressed, that it may
+have saved something, or what the app itself answered. The same call sent twice gets the first answer. Text from an app is marked as data and scanned,
+with the source `vam:app`; data is cut at 16 KiB and a result at 4 KiB. The press is on the
+[Run Receipt](/security/run-receipt/) with `by` `agent`.
+
+Proved by `an-agent-finds-reads-and-presses-an-app`, `an-agent-press-asks-where-the-app-is-marked`,
+`an-agent-press-with-bad-values-shows-no-card`, `an-agent-press-asks-after-the-chat-reads-flagged-text`,
+`an-agent-sees-why-a-press-failed` and `a-shared-app-and-a-background-job-get-no-use-app`.
+
+### Asking an app's data
+
+For a number or a list from an app, the agent sends one SQLite `SELECT` (at most 8 KiB) as `query`. The host sends it to
+the machine of the agent's own run, where a small program, `vam-ask`, opens the app's database read-only. VAM's own
+process never opens it. Nothing is saved: no press, no new version of the data, no stored answer. A question shows no
+card, also when someone else's words are in the chat. Only an `ask` rule shows one, with the query on it.
+
+The answer has `query`, `columns`, `rows` and `cut`: at most 200 rows and 16 KiB, and `cut` is true if there was more.
+One query runs for at most 5 seconds. Agents may ask one app 30 times a minute (10 at once), counted apart from presses.
+Questions wait in the same line as presses.
+
+The database is `database.file` of `page.json`, or without it the only SQLite file in `dataFolder`. `database.tables`
+holds the builder's notes, up to 6 KiB. Reading the app shows them with its tables, whole up to 30 tables or 8 KiB:
+
+```json
+"database": { "file": "data/cash.db", "tables": { "claim": {
+  "note": "one row per expense claim", "columns": { "amount": "rupees, tax included" } } } }
+```
+
+A failed question starts with its code and says that nothing was changed:
+
+| Code | When |
+|---|---|
+| `query_not_allowed` | Not one statement that reads: a change, two statements, `PRAGMA`, a parameter, a search table (FTS5, R-Tree) |
+| `query_failed` | SQLite's own message, such as `no such column: amout`; or a database over 256 MiB, or no room, after a cut-off write |
+| `query_too_slow` | Over 5 seconds |
+| `query_busy` | No turn in line, no answer in time, or the data kept changing |
+| `app_no_database` | No `dataFolder`, no SQLite file yet, or several without `database.file` |
+| `rate_limited`, `run_ended`, `app_not_found`, `app_unclear`, `app_not_here`, `app_bad_request`, `storage_unavailable` | As for a press |
+| `machine_unavailable` | The machine could not run it, or its image has no `vam-ask` and must be updated |
+
+Rows, names, notes and SQLite's messages are marked as data and scanned like any text from an app. The query is in the
+run's steps; no log holds the query or the rows.
+
+Proved by `an-agent-asks-an-apps-data-and-nothing-changes`, `a-query-that-would-change-data-is-refused`,
+`an-agent-reads-an-apps-tables-and-notes`, `an-agent-corrects-a-query-from-sqlites-message` and
+`an-ask-rule-shows-the-query-on-the-card`.
 
 ## Background jobs
 

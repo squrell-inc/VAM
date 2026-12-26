@@ -160,6 +160,9 @@ pub(crate) fn check_unsent(tool: &str, why: &str) -> ErrorStatus {
 
 /// The answer to a tool the run does not have.
 pub(crate) fn not_in_catalog(tool: &str) -> ErrorStatus {
+    if tool == crate::use_app::TOOL {
+        return status(NOT_FOUND, &crate::use_app::not_here());
+    }
     status(NOT_FOUND, &format!("Tool '{tool}' isn't available here."))
 }
 

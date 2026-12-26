@@ -50,6 +50,11 @@ pub const DELEGATE_AGENTS_INPUT: &str = "delegate_agents";
 pub const ASK_PERSON_TOOL_NAME: &str = "ask_person";
 /// Name of the host tool that hands a long or side job to a background agent (BG-R1).
 pub const BACKGROUND_START_TOOL_NAME: &str = "background_start";
+/// Name of the host tool that lists, reads and presses the apps of the workspace (UA-R18).
+pub const USE_APP_TOOL_NAME: &str = "use_app";
+/// Refusal of a press that does not fit in one message to the host (UA-R37).
+pub(crate) const USE_APP_TOO_LARGE: &str =
+    "input_too_large: the values are too big for one call, send fewer rows; nothing was pressed";
 pub const REQUEST_REPLY_TOOL_NAME: &str = "request_reply";
 pub const REQUEST_DECLINE_TOOL_NAME: &str = "request_decline";
 /// Run input with the people tagged in the task's first message (host-written JSON
@@ -790,6 +795,41 @@ pub fn background_start_tool_spec() -> ToolSpec {
     }
 }
 
+/// Host-exec tool for the page apps of the run's workspace (UA-R40). The host decides whether it
+/// is offered, checks every call against the published app, and asks the person on a card of its
+/// own where the button, the chat or the agent's rule wants it.
+pub fn use_app_tool_spec() -> ToolSpec {
+    let schema = serde_json::json!({
+        "type": "object",
+        "properties": {
+            "app": {"type": "string",
+                    "description": "The app's folder, such as apps/petty-cash, or its title. Leave out to list the apps."},
+            "button": {"type": "string",
+                       "description": "The button to press. Leave out to read the app."},
+            "values": {"type": "object",
+                       "description": "The button's values, named as the app lists them."},
+            "query": {"type": "string",
+                      "description": "One SQL SELECT for SQLite on the app's data. Goes with `app` alone."}
+        }
+    });
+    ToolSpec {
+        name: USE_APP_TOOL_NAME.to_string(),
+        description: "Use an app in this workspace. When the person asks for something an app here does, use this tool and not the app's files. With nothing it lists the apps; with `app` it reads one: its buttons, the values each takes, and its data now; with `button` and `values` it presses a button. Read the app first. A press is real: it runs the app and changes its saved data, and the person may be asked to approve it. If a button takes a list, send many rows in one press. If a press fails, read the app before you press again. When the person wants a number or a list from an app's data, ask it with one SQL query in `query`: it only reads. Read the app first for its tables, and let the query count and add. When you give a number from the data, put the query at the end of your answer.".to_string(),
+        input_schema_json: schema.to_string(),
+        execution_provider: Some(vam_spec::v1::tool_spec::ExecutionProvider::HostExec(
+            HostExecSpec {
+                adapter_id: USE_APP_TOOL_NAME.to_string(),
+                config: Default::default(),
+            },
+        )),
+        required_secrets: vec![],
+        side_effect: SideEffectClass::MutableLocal as i32,
+        output_schema_json: String::new(),
+        timeout: None,
+        ..Default::default()
+    }
+}
+
 /// A person tagged in the task's first message (run input `mentioned_people`).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 pub struct MentionedPerson {
@@ -1051,6 +1091,8 @@ pub fn boot_candidate_tools(
     tools.push(delegate_run_tool_spec(&current_delegate_agents()));
     // Offered only when the host advertises it (a rule on `builtin:background_start`).
     tools.push(background_start_tool_spec());
+    // Offered only when the host advertises it (a run in its owner's own workspace).
+    tools.push(use_app_tool_spec());
     // Offered only when the host advertises it (a rule of exactly `ask` on `builtin:ask_person`).
     tools.push(ask_person_tool_spec(&current_mentioned_people()));
     // Offered only when the host advertises them (a rule of exactly `ask` on
@@ -1741,6 +1783,47 @@ mod tests {
         assert!(spec.description.contains("`step`"));
         let boot = boot_candidate_tools(&[], "", false);
         assert!(boot.iter().any(|t| t.name == BACKGROUND_START_TOOL_NAME));
+    }
+
+    #[test]
+    fn use_app_schema_and_description() {
+        use vam_spec::validation::Validate;
+        // UA-R40, UA-R98: what the description says, within 1,000 characters. UA-R19, UA-R80: four
+        // arguments.
+        let spec = use_app_tool_spec();
+        assert_eq!(spec.name, USE_APP_TOOL_NAME);
+        assert!(matches!(
+            spec.execution_provider,
+            Some(vam_spec::v1::tool_spec::ExecutionProvider::HostExec(ref h))
+                if h.adapter_id == USE_APP_TOOL_NAME
+        ));
+        assert!(spec.validate().is_ok());
+        assert!(spec.description.chars().count() <= 1_000);
+        for says in [
+            "asks for something an app here does",
+            "wants a number or a list from an app's data, ask it with one SQL query",
+            "Read the app first for its tables",
+            "let the query count and add",
+            "put the query at the end of your answer",
+            "Read the app first",
+            "A press is real",
+            "send many rows in one press",
+        ] {
+            assert!(spec.description.contains(says), "{says}");
+        }
+        let check = |args: serde_json::Value| {
+            vam_spec::call_check::check_args(&spec.name, &args, &spec.input_schema_json, false)
+        };
+        assert!(check(serde_json::json!({})).is_ok());
+        assert!(check(serde_json::json!({"app": "apps/x"})).is_ok());
+        assert!(check(
+            serde_json::json!({"app": "apps/x", "button": "add", "values": {"rows": [{"a": 1}]}})
+        )
+        .is_ok());
+        assert!(check(serde_json::json!({"app": "apps/x", "query": "SELECT 1"})).is_ok());
+        assert!(check(serde_json::json!({"app": "apps/x", "query": 1})).is_err());
+        let boot = boot_candidate_tools(&[], "", false);
+        assert!(boot.iter().any(|t| t.name == USE_APP_TOOL_NAME));
     }
 
     #[test]

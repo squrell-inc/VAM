@@ -154,6 +154,7 @@ async fn run_react_loop(
             Vec::new()
         }
     };
+    let allowed_names = crate::try_app::allowed_for(allowed_names);
     // HH-R63: read_file tells a run with no view_page why an image shows only its size.
     crate::primitives::set_view_page_offered(
         allowed_names
@@ -1287,6 +1288,21 @@ async fn run_react_loop(
                     }
                 }
 
+                // A press too big for one message to the host never leaves the machine (UA-R37).
+                if tool_name == crate::skills::USE_APP_TOOL_NAME
+                    && !crate::pep::host_tool_call_fits(lease, tool_name, &args_struct, &tc.id)
+                {
+                    messages.push(ChatMessage {
+                        role: "tool".to_string(),
+                        content: crate::skills::USE_APP_TOO_LARGE.to_string(),
+                        tool_calls: vec![],
+                        tool_call_id: tc.id.clone(),
+                        images: Vec::new(),
+                        tool_references: Vec::new(),
+                    });
+                    continue;
+                }
+
                 let script_digest_opt = resolve_script_digest(
                     tool_name,
                     &args_struct,
@@ -1452,7 +1468,7 @@ async fn run_react_loop(
                                     tool_name,
                                     recorded,
                                     &ws_root,
-                                    harness.calls.result_cap as usize,
+                                    host_result_cap(tool_name, harness.calls.result_cap as usize),
                                 ),
                                 None => call_failure::replay_without_answer(),
                             };
@@ -1670,6 +1686,35 @@ async fn run_react_loop(
                         &answer,
                     );
                     answer
+                } else if tool_name == crate::try_app::TOOL_NAME {
+                    // It ends by itself before the round's time does (UA-R52).
+                    let started = std::time::Instant::now();
+                    let remaining = budget.remaining();
+                    let lease_urn = lease.lease_id.as_ref().map(|id| id.urn.as_str());
+                    let agent_name = crate::instruction::agent_name(inputs);
+                    let test = crate::try_app::run(&args_struct, &agent_name, lease_urn, remaining);
+                    let tested = match budget.guest_step(test).await {
+                        Ok(tested) => tested,
+                        Err(_) => {
+                            return Ok(step_timeout_outcome(
+                                lease,
+                                step_timeout_secs,
+                                round,
+                                &total_tokens,
+                            ));
+                        }
+                    };
+                    let refused = tested.is_err();
+                    let answer = tested.unwrap_or_else(|e| format!("tool_error: {e}"));
+                    crate::exec::record_local_tool_exec(
+                        tool_name,
+                        lease_urn,
+                        refused,
+                        started.elapsed(),
+                        trace_context,
+                        &answer,
+                    );
+                    answer
                 } else if crate::triage::is_tool(tool_name) {
                     // The pick passed the guest check and the PEP allowed it; it is answered here,
                     // in the same loop, and only now counted: a pick the host refused does not use
@@ -1698,7 +1743,7 @@ async fn run_react_loop(
                                 &args_struct,
                                 token,
                                 &ws_root,
-                                harness.calls.result_cap as usize,
+                                host_result_cap(tool_name, harness.calls.result_cap as usize),
                                 &tc.id,
                             )
                             .await
@@ -2510,6 +2555,11 @@ impl RoundBudget {
         }
     }
 
+    /// What is left of the round's time.
+    fn remaining(&self) -> Duration {
+        self.limit.saturating_sub(self.spent)
+    }
+
     /// Await one guest-side step with the round's remaining time. The elapsed
     /// time is charged even when the step runs out of time.
     async fn guest_step<F: std::future::Future>(
@@ -2517,7 +2567,7 @@ impl RoundBudget {
         step: F,
     ) -> Result<F::Output, tokio::time::error::Elapsed> {
         let started = std::time::Instant::now();
-        let remaining = self.limit.saturating_sub(self.spent);
+        let remaining = self.remaining();
         let outcome = tokio::time::timeout(remaining, step).await;
         self.spent += started.elapsed();
         outcome
@@ -3610,6 +3660,7 @@ async fn execute_hitl_approved_tool_observation(
     route_state: &mut crate::triage::RouteState,
 ) -> Result<Answer, TaskOutcome> {
     let ws_root = crate::primitives::workspace_root();
+    let result_cap = host_result_cap(tool_name, result_cap);
     if let Err(e) = ensure_skill_for_tool(skills_runtime, tool_name) {
         return Ok(format!("tool_error: {}", e).into());
     }
@@ -3997,6 +4048,16 @@ fn write_host_artifact(
     let path = dir.join(&safe_name);
     std::fs::write(&path, bytes).map_err(|e| format!("failed to write host artifact: {}", e))?;
     Ok(format!("{}/{}", HOST_ARTIFACTS_DIR, safe_name))
+}
+
+/// The limit on a host tool's answer. An answer of `use_app` has limits of its own, set by the
+/// host, and is never cut again here (UA-R36).
+fn host_result_cap(tool_name: &str, result_cap: usize) -> usize {
+    if tool_name == crate::skills::USE_APP_TOOL_NAME {
+        usize::MAX
+    } else {
+        result_cap
+    }
 }
 
 async fn execute_host_tool_call(
@@ -5866,6 +5927,26 @@ request_decline 3 host:request_decline c517dc893763235a 88eaf149c1c75e0d
             std::fs::read(dir.path().join(&second)).unwrap(),
             vec![0x89, b'P']
         );
+    }
+
+    #[test]
+    fn an_answer_of_use_app_is_not_cut_again() {
+        // UA-R36: the first answer and a replayed one go through the same function.
+        let answer = |tool: &str| {
+            let resp = vam_spec::v1::ExecuteHostToolResponse {
+                text_result: "x".repeat(50_000),
+                ..Default::default()
+            };
+            render_host_response(
+                tool,
+                resp,
+                std::path::Path::new("/"),
+                host_result_cap(tool, 2_000),
+            )
+            .text
+        };
+        assert_eq!(answer("use_app").len(), 50_000);
+        assert!(answer("other_tool").contains("[truncated: kept 2000 of 50000 bytes"));
     }
 
     #[test]

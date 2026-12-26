@@ -909,6 +909,28 @@ fn test_max_host_tool_timeout() -> Option<Duration> {
     test_budget::current().map(|budget| budget.max_host_tool)
 }
 
+/// Room in one message for what goes with a call's arguments and is not known before the host
+/// answers: the capability token and the envelope.
+const HOST_TOOL_CALL_ROOM: usize = 4 * 1024;
+
+/// Whether a host tool call fits in one message to the host, the authorization request as well as
+/// the call itself.
+pub(crate) fn host_tool_call_fits(
+    lease: &ExecutionLease,
+    tool_name: &str,
+    arguments: &prost_types::Struct,
+    call_id: &str,
+) -> bool {
+    let call = vam_spec::v1::ExecuteHostToolRequest {
+        lease: Some(lease.clone()),
+        tool_name: tool_name.to_string(),
+        arguments: Some(arguments.clone()),
+        capability_token: None,
+        call_id: call_id.to_string(),
+    };
+    call.encoded_len() + HOST_TOOL_CALL_ROOM <= vam_vsock::frame::MAX_PAYLOAD_SIZE
+}
+
 pub async fn execute_host_tool(
     lease: &ExecutionLease,
     tool_name: &str,
@@ -1760,6 +1782,25 @@ mod tests {
             err.to_string().contains("failed digest verification"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn a_host_tool_call_must_fit_in_one_message() {
+        // UA-R37: what goes with the values has room, so what fits also goes through.
+        let args = |bytes: usize| prost_types::Struct {
+            fields: [(
+                "values".to_string(),
+                prost_types::Value {
+                    kind: Some(prost_types::value::Kind::StringValue("x".repeat(bytes))),
+                },
+            )]
+            .into(),
+        };
+        let fits = |bytes| host_tool_call_fits(&lease(), "use_app", &args(bytes), "call_1");
+        assert!(fits(100));
+        assert!(fits(58 * 1024));
+        assert!(!fits(61 * 1024));
+        assert!(!fits(64 * 1024));
     }
 
     #[tokio::test]

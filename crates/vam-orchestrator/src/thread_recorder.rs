@@ -2860,10 +2860,11 @@ impl ExchangeObserver for ThreadRecorder {
     ) -> futures_util::future::BoxFuture<'_, Result<ExchangeLane, ExchangeRefusal>> {
         Box::pin(async move {
             let exchange_id = request.exchange_id;
+            let sent_tools = request.sent_tools.clone();
             let mut main = false;
             let answer = self.record_request(request, &mut main).await;
             if main && answer.is_ok() {
-                self.go_live(exchange_id);
+                self.go_live(exchange_id, sent_tools);
             }
             answer
         })

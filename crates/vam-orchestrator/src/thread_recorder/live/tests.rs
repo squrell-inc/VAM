@@ -145,6 +145,7 @@ fn request(id: u64, system: &str, rest: &[ChatMessage], tools: bool) -> Exchange
             ..Default::default()
         },
         context_hint: None,
+        sent_tools: vec![],
     }
 }
 

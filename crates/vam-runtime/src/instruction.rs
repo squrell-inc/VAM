@@ -206,6 +206,11 @@ pub fn machine_facts_at(root: &Path) -> String {
     facts.join("\n")
 }
 
+/// The agent's name as people see it.
+pub(crate) fn agent_name(inputs: Option<&Struct>) -> String {
+    field_str(inputs, "agent_display_name")
+}
+
 fn field_str(inputs: Option<&Struct>, key: &str) -> String {
     inputs
         .and_then(|s| s.fields.get(key))

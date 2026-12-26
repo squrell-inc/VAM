@@ -1,0 +1,361 @@
+//! Running a cleared `use_app` call (UA-R30 to UA-R35). A press takes the same path as a press by
+//! the person: one at a time per workspace, the same time limit and the same saving of data. It
+//! differs in where it may run, which is only the machine of the agent's own run, and in being
+//! counted and recorded apart.
+
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+use prost_types::Struct;
+use serde_json::json;
+use vam_spec::app_press::PressedBy;
+
+use super::answer::{self, Answer};
+use super::ask;
+use super::{
+    earlier_press, is_question, not_changed, not_here, not_pressed, parse, place, press_hash,
+    press_key, refused, unavailable, CheckedPress, Cleared, Place, Published, Request,
+};
+use crate::api::rate_limit::PerUserLimiter;
+use crate::app_call::{
+    self, busy_reply, check_rate, forward, refuse, run_is_ending, CallContext, Target,
+};
+use crate::app_queue::queues;
+use crate::page_calls::{status, Begun, CallRow, Finish, NewCall, Reply};
+use crate::page_publish;
+use crate::session::ObservedState;
+use crate::workflow::SqliteWorkflowStore;
+
+/// How long a repeat waits for the first press, past the longest time a press may take.
+const REPEAT_WAIT_EXTRA: Duration = Duration::from_secs(120);
+
+/// The call as the machine sent it, with the session and the run that VAM knows it by.
+pub(crate) struct Call<'a> {
+    pub session_id: &'a str,
+    pub run_id: &'a str,
+    pub call_id: &'a str,
+    pub args_digest: &'a str,
+    pub args: &'a Struct,
+}
+
+/// Runs one call and gives the text for the model, and whether it failed.
+pub(crate) async fn run(store: &SqliteWorkflowStore, call: &Call<'_>) -> (String, bool) {
+    let answer = answer(store, call).await.unwrap_or_else(Answer::refusal);
+    (
+        answer.text(store, call.session_id, call.run_id),
+        answer.failed,
+    )
+}
+
+async fn answer(store: &SqliteWorkflowStore, call: &Call<'_>) -> Result<Answer, String> {
+    let place = place(store, call.run_id).ok_or_else(not_here)?;
+    let asking = is_question(call.args);
+    if !asking {
+        if let Some(row) = earlier_press(store, call.run_id, call.call_id).map_err(not_pressed)? {
+            return repeat(store, call, row).await;
+        }
+    }
+    let cleared = store
+        .use_app
+        .take(call.session_id, call.call_id, call.args_digest);
+    match cleared {
+        Some(Cleared::Fault(fault)) => Ok(fault),
+        Some(Cleared::List) => Ok(answer::list(&super::apps(store, &place)?)),
+        Some(Cleared::Read(app)) => read(store, call, *app).await,
+        Some(Cleared::Ask(question)) => Ok(ask::run(store, call, &place, *question).await),
+        Some(Cleared::Press(press)) => Ok(run_press(store, call, &place, *press).await),
+        // The gate saw a row that is gone, or VAM restarted since the check.
+        Some(Cleared::Repeat) | None => {
+            let changed = refused(
+                "app_changed",
+                "VAM no longer has the version it checked for this call, call again",
+            );
+            Err(if asking {
+                not_changed(changed)
+            } else {
+                not_pressed(changed)
+            })
+        }
+    }
+}
+
+/// The app with the data a page open would use now (AP-R35) and the tables of its database
+/// (UA-R94). Starts no app logic.
+async fn read(
+    store: &SqliteWorkflowStore,
+    call: &Call<'_>,
+    app: Published,
+) -> Result<Answer, String> {
+    let tables = ask::tables(store, call, &app).await;
+    let data = crate::app_call_page::open_data(store, &app.page).map_err(|_| unavailable())?;
+    let layout = super::layout();
+    tokio::task::spawn_blocking(move || {
+        let data = page_publish::app_data_value(
+            &layout,
+            &app.page,
+            app.manifest.snapshot.as_deref(),
+            data,
+        )
+        .map_err(|e| {
+            tracing::warn!("app {} data not readable: {e}", app.page.page_id);
+            unavailable()
+        })?;
+        Ok(answer::read(&app, data, tables))
+    })
+    .await
+    .map_err(|_| unavailable())?
+}
+
+// ---- a press --------------------------------------------------------------------------------
+
+/// The agents' presses, counted apart from the person's (UA-R32).
+fn rate_limiter() -> &'static PerUserLimiter {
+    static LIMITER: OnceLock<PerUserLimiter> = OnceLock::new();
+    LIMITER.get_or_init(PerUserLimiter::new)
+}
+
+/// Ends the row of a press whose task was dropped before it had an answer, so that a repeat of
+/// the call is told and does not wait.
+struct RowGuard<'a> {
+    store: &'a SqliteWorkflowStore,
+    call_id: String,
+}
+
+impl Drop for RowGuard<'_> {
+    fn drop(&mut self) {
+        // A row that already ended is left alone.
+        let reply = Reply::error(
+            503,
+            "Unavailable",
+            "machine_unavailable",
+            "the press was cut short because the machine or VAM stopped",
+        );
+        let cut_short = Finish {
+            status: status::FAILED,
+            error_code: Some("machine_unavailable"),
+            exit_code: None,
+            stderr_tail: None,
+            session_id: None,
+            cold_start: false,
+            release_key: false,
+        };
+        let _ = self
+            .store
+            .finish_app_call(&self.call_id, &cut_short, &reply);
+    }
+}
+
+async fn run_press(
+    store: &SqliteWorkflowStore,
+    call: &Call<'_>,
+    place: &Place,
+    press: CheckedPress,
+) -> Answer {
+    let page = &press.app.page;
+    let begun = store.begin_app_call(&NewCall {
+        page_id: &page.page_id,
+        version: page.current_version,
+        space_id: &page.space_id,
+        user_id: &place.owner,
+        action: &press.button,
+        key: Some(&press_key(call.run_id, call.call_id)),
+        input_sha256: &press.input_sha256,
+        input_bytes: press.input_bytes,
+        agent_run: Some(call.run_id),
+    });
+    let call_id = match begun {
+        Ok(Begun::New { call_id }) => call_id,
+        Ok(Begun::Existing(row)) => {
+            return repeat(store, call, *row)
+                .await
+                .unwrap_or_else(Answer::refusal)
+        }
+        Err(_) => return Answer::refusal(not_pressed(unavailable())),
+    };
+    let snapshot = answer::snapshot_file(page, press.app.manifest.snapshot.as_deref());
+    {
+        let guard = RowGuard {
+            store,
+            call_id: call_id.clone(),
+        };
+        go(store, call, place, press, &guard.call_id).await;
+    }
+    match store.app_call(&call_id) {
+        Ok(Some(row)) => answer::pressed(&row, snapshot.as_deref()),
+        // The press may have run and its record can't be read.
+        _ => Answer::refusal(format!("{}; {}", unavailable(), answer::MAY_HAVE_SAVED)),
+    }
+}
+
+/// Runs the press and ends its row.
+async fn go(
+    store: &SqliteWorkflowStore,
+    call: &Call<'_>,
+    place: &Place,
+    press: CheckedPress,
+    call_id: &str,
+) {
+    let page = press.app.page;
+    let agent = match app_call::runnable_agent(store, &page) {
+        Ok(agent) => agent,
+        Err(reply) => {
+            refuse(store, call_id, reply);
+            return;
+        }
+    };
+    if let Err(reply) = check_rate(rate_limiter(), &place.owner, &page.page_id, Instant::now()) {
+        let mut reply = reply;
+        reply.body["message"] = json!(
+            "too many presses of this app in a minute; if the button takes a list, send many rows in one press"
+        );
+        refuse(store, call_id, reply);
+        return;
+    }
+    let _turn = match queues().call_turn(&page.space_id).await {
+        Ok(turn) => turn,
+        Err(busy) => {
+            refuse(store, call_id, busy_reply(busy));
+            return;
+        }
+    };
+    // Looked at only now: the press may have waited in line for a while.
+    let target = match own_machine(store, call, &page.space_id) {
+        Ok(target) => target,
+        Err(reply) => {
+            refuse(store, call_id, reply);
+            return;
+        }
+    };
+    match store.get_page_any_owner(&page.page_id) {
+        Ok(Some(now)) if now.current_version == page.current_version => {}
+        Ok(_) => {
+            refuse(
+                store,
+                call_id,
+                Reply::error(
+                    409,
+                    "FailedPrecondition",
+                    "app_changed",
+                    "the app was published again or deleted since VAM checked this press, call again",
+                ),
+            );
+            return;
+        }
+        Err(_) => {
+            refuse(store, call_id, app_call::storage_unavailable());
+            return;
+        }
+    }
+    let ctx = CallContext {
+        call_id: call_id.to_string(),
+        space_id: page.space_id.clone(),
+        owner: place.owner.clone(),
+        agent,
+        manifest: press.app.manifest,
+        action: press.button,
+        input: press.input,
+        started: Instant::now(),
+        by: PressedBy::Agent {
+            name: agent_name(store, place),
+        },
+        page,
+    };
+    forward(store, &ctx, &target).await;
+}
+
+/// The name of the run's agent, or "" when it can't be read (UA-R30).
+pub(super) fn agent_name(store: &SqliteWorkflowStore, place: &Place) -> String {
+    store
+        .get_agent_record_admitted(&place.agent_urn, &place.owner, true)
+        .ok()
+        .and_then(|record| record.spec)
+        .map(|spec| spec.display_name.trim().to_string())
+        .unwrap_or_default()
+}
+
+/// The machine of the agent's own run, and no other (UA-R31): a run that was stopped or has ended
+/// presses nothing.
+pub(super) fn own_machine(
+    store: &SqliteWorkflowStore,
+    call: &Call<'_>,
+    space_id: &str,
+) -> Result<Target, Reply> {
+    let bound = store
+        .find_run_id_for_session(call.session_id)
+        .map_err(|_| app_call::storage_unavailable())?;
+    let live = store
+        .live_session_on_workspace(space_id)
+        .map_err(|_| app_call::storage_unavailable())?;
+    live.filter(|live| {
+        live.session_id == call.session_id
+            && live.state == ObservedState::Running
+            && bound.as_deref() == Some(call.run_id)
+            && !run_is_ending(store, call.session_id)
+    })
+    .map(|live| Target {
+        session_id: live.session_id,
+        vm_id: live.vm_id,
+        cold_start: false,
+    })
+    .ok_or_else(|| {
+        Reply::error(
+            409,
+            "FailedPrecondition",
+            "run_ended",
+            "the run was stopped or has ended",
+        )
+    })
+}
+
+// ---- the same call again (UA-R33) -----------------------------------------------------------
+
+/// The first answer of a call that was already made, once there is one.
+async fn repeat(
+    store: &SqliteWorkflowStore,
+    call: &Call<'_>,
+    mut row: CallRow,
+) -> Result<Answer, String> {
+    let same = match parse(call.args) {
+        Ok(Request::Press {
+            app,
+            button,
+            values,
+        }) => row.input_sha256.as_deref() == Some(press_hash(&app, &button, &values).as_str()),
+        _ => false,
+    };
+    if !same {
+        return Err(not_pressed(refused(
+            "app_bad_request",
+            "this call id was already used for another press",
+        )));
+    }
+    let deadline = Instant::now()
+        + Duration::from_secs(crate::app_manifest::call_max_secs())
+        + REPEAT_WAIT_EXTRA;
+    while row.status == status::RUNNING {
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "{}; {}",
+                refused("app_busy", "this press is still running"),
+                answer::MAY_HAVE_SAVED
+            ));
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        row = store
+            .app_call(&row.call_id)
+            .ok()
+            .flatten()
+            .ok_or_else(|| format!("{}; {}", unavailable(), answer::MAY_HAVE_SAVED))?;
+    }
+    let snapshot = snapshot_of(store, &row);
+    Ok(answer::pressed(&row, snapshot.as_deref()))
+}
+
+/// The data file of the app version a press ran on.
+fn snapshot_of(store: &SqliteWorkflowStore, row: &CallRow) -> Option<String> {
+    let page = store.get_page_any_owner(row.page_id.as_deref()?).ok()??;
+    let version = store.get_page_version(&page.page_id, row.version?).ok()??;
+    let manifest =
+        app_call::read_pinned_manifest(&super::layout(), &page, &version.manifest_hash).ok()?;
+    answer::snapshot_file(&page, manifest.snapshot.as_deref())
+}

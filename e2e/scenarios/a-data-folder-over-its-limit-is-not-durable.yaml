@@ -50,6 +50,7 @@ mock:
               },
               "actions": {
                 "row": {
+                  "askFirst": false,
                   "input": {
                     "n": {
                       "type": "integer",
@@ -60,6 +61,7 @@ mock:
                   }
                 },
                 "scratch": {
+                  "askFirst": false,
                   "input": {
                     "n": {
                       "type": "integer",
@@ -70,6 +72,7 @@ mock:
                   }
                 },
                 "many": {
+                  "askFirst": false,
                   "input": {
                     "n": {
                       "type": "integer",
@@ -80,6 +83,7 @@ mock:
                   }
                 },
                 "both": {
+                  "askFirst": false,
                   "input": {
                     "n": {
                       "type": "integer",
@@ -90,6 +94,7 @@ mock:
                   }
                 },
                 "over": {
+                  "askFirst": false,
                   "input": {
                     "n": {
                       "type": "integer",

@@ -161,6 +161,8 @@ pub struct ExchangeRequest {
     /// The guest's label for the request (a compaction's summary exchange).
     /// Untrusted: the observer verifies it against what it recorded.
     pub context_hint: Option<vam_spec::v1::ContextHint>,
+    /// As in [`ExchangeResponse::sent_tools`].
+    pub sent_tools: Vec<String>,
 }
 
 /// What the provider answered, complete.
@@ -1410,7 +1412,7 @@ impl InferenceBrokerServer {
                 "system" => "📋 [System Prompt]",
                 _ => "💬 [Message]",
             };
-            let content_cleaned = last_msg.content.replace('\n', " ");
+            let content_cleaned = traced_content(&req.messages).replace('\n', " ");
             let is_tool_error = last_msg.role == "tool"
                 && (last_msg.content.contains("tool_error:")
                     || last_msg.content.contains("denied by security policy")
@@ -1502,6 +1504,7 @@ impl InferenceBrokerServer {
                     tools: req.tools.clone(),
                     model: entry.clone(),
                     context_hint: req.context_hint.clone(),
+                    sent_tools: sent_tools.clone(),
                 })
                 .await;
             if let Err(refusal) = seen {
@@ -1944,7 +1947,7 @@ impl InferenceBrokerServer {
                         println!(
                             "[broker:trace] 🤖 [LLM Decision] Tool Call -> {}({})",
                             tc.name,
-                            logged_arguments(tc)
+                            traced_arguments(tc)
                         );
                     }
 
@@ -2222,6 +2225,40 @@ fn logged_arguments(tc: &vam_spec::v1::ToolCall) -> &str {
     }
 }
 
+/// [`logged_arguments`] for the log alone, which never holds a question about an app's data
+/// (agent-apps UA-R93). The run's own record keeps the query.
+fn traced_arguments(tc: &vam_spec::v1::ToolCall) -> std::borrow::Cow<'_, str> {
+    if tc.name != USE_APP || !tc.arguments.contains("query") {
+        return logged_arguments(tc).into();
+    }
+    let Ok(mut args) = serde_json::from_str::<serde_json::Value>(&tc.arguments) else {
+        return "(left out)".into();
+    };
+    if let Some(query) = args.get_mut("query") {
+        *query = "(left out)".into();
+    }
+    args.to_string().into()
+}
+
+/// The last message as the log may show it: without what `use_app` read from an app (UA-R93).
+fn traced_content(messages: &[vam_spec::v1::ChatMessage]) -> &str {
+    let Some(last) = messages.last() else {
+        return "";
+    };
+    let from_an_app = last.role == "tool"
+        && messages
+            .iter()
+            .flat_map(|m| &m.tool_calls)
+            .any(|call| call.id == last.tool_call_id && call.name == USE_APP);
+    if from_an_app {
+        "(an answer of use_app, left out)"
+    } else {
+        &last.content
+    }
+}
+
+const USE_APP: &str = "use_app";
+
 /// The tool calls handed to the completion callback, which captures them to CAS and the
 /// `inference.completed` preview. Empty when the turn made no call.
 fn captured_tool_calls_json(calls: &[vam_spec::v1::ToolCall]) -> String {
@@ -2263,6 +2300,38 @@ mod capture_tests {
         assert!(json.contains("a.txt"));
         assert_eq!(super::logged_arguments(&calls[0]), "{}");
         assert_eq!(super::captured_tool_calls_json(&[]), "");
+    }
+
+    /// agent-apps UA-R93: the log has neither the query nor the rows, the run's record has the query.
+    #[test]
+    fn a_question_about_an_apps_data_stays_out_of_the_log() {
+        let call = |arguments: &str| vam_spec::v1::ToolCall {
+            id: "c1".into(),
+            name: super::USE_APP.into(),
+            arguments: arguments.into(),
+        };
+        let ask = call(r#"{"app":"apps/cash","query":"SELECT secret"}"#);
+        let traced = super::traced_arguments(&ask);
+        assert!(traced.contains("apps/cash") && !traced.contains("secret"));
+        assert!(!super::traced_arguments(&call(r#"{"query":"SELECT secret"#)).contains("secret"));
+        assert!(super::captured_tool_calls_json(std::slice::from_ref(&ask)).contains("secret"));
+        let press = call(r#"{"app":"apps/cash","button":"add"}"#);
+        assert_eq!(super::traced_arguments(&press), press.arguments);
+
+        let message = |role: &str, content: &str, id: &str| vam_spec::v1::ChatMessage {
+            role: role.into(),
+            content: content.into(),
+            tool_call_id: id.into(),
+            ..Default::default()
+        };
+        let asked = vam_spec::v1::ChatMessage {
+            tool_calls: vec![ask],
+            ..message("assistant", "", "")
+        };
+        let rows = message("tool", "tool_error: 245.5", "c1");
+        assert!(!super::traced_content(&[asked.clone(), rows]).contains("245.5"));
+        let other = message("tool", "a file", "c2");
+        assert_eq!(super::traced_content(&[asked, other]), "a file");
     }
 }
 

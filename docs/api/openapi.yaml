@@ -926,6 +926,26 @@ paths:
         "401": { description: Missing or invalid bearer token. }
         "403": { description: "Missing `runs:write`, or an App key." }
         "404": { description: "No such page or version, the caller is outside its audience, or a viewer asked for a version other than the current one." }
+        "503":
+          description: |
+            The page cannot be opened now (`code` `Unavailable`, `message` "workflow storage is
+            unavailable", `retryable` true). When the page itself is the cause, the owner's body
+            also has `reason`; a viewer's never does. A storage fault has no `reason`.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiError"
+                  - type: object
+                    properties:
+                      reason:
+                        type: string
+                        maxLength: 2000
+                        description: >
+                          Owner only, on a page drawn on open (an app or a Blocks card): what the
+                          Blocks check, the drawing or the parse refused, one problem per line, cut
+                          to 1,999 characters and "…". For a drawing that took more than 5 seconds
+                          or failed, a fixed text.
     delete:
       summary: Delete a page
       description: Drops the page, all its versions and their manifest files. Scope `runs:write`.
@@ -1144,7 +1164,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/AppCallResult" }
         "400":
-          description: "`idempotency_key_missing`, `idempotency_key_invalid`, or `input_invalid` (with `field`; also a body that is not an action)."
+          description: "`idempotency_key_missing`, `idempotency_key_invalid`, or `input_invalid` (with `field`; also a body that is not an action). For a bad row of a `list`, `field` is the list and `message` names the row and its value: `row 3, amount: must be a number`."
           content:
             application/json:
               schema: { $ref: "#/components/schemas/AppCallError" }
@@ -12341,7 +12361,7 @@ components:
         input:
           type: object
           additionalProperties: true
-          description: The action's fields. Strings are converted to the manifest's number, integer and boolean types before the check.
+          description: "The action's fields. Strings are converted to the manifest's number, integer and boolean types before the check, and a number with no fraction is taken as a whole number (`5.0` is `5`). A field of type `list` takes an array of rows, each an object of plain values."
     AppCallResult:
       type: object
       required: [callId, status, result, coldStart, durationMs, durable]
@@ -12378,7 +12398,7 @@ components:
         values:
           type: object
           additionalProperties: true
-          description: The values the manifest entry declares. Nothing else from the page reaches the tool.
+          description: The values the manifest entry declares. A number with no fraction is taken as a whole number (`5.0` is `5`). Nothing else from the page reaches the tool.
         idempotency_key: { type: string, minLength: 1, maxLength: 255 }
     OutsideActionConfirmRequest:
       type: object

@@ -108,3 +108,4 @@ No existing scenario's `then` changes.
 
 | Date | Requirement | Class | Approved by | PR | Note |
 |---|---|---|---|---|---|
+| 2026-12-24 | HH-R45 | B | coordinator 2026-12-24 19:53Z | #531 | `make` off also refuses `try_app`, with the same answer (UA-R42 (`agent-apps/3-try-app.md`)). |

@@ -69,6 +69,7 @@ pub fn is_internal_adapter(name: &str) -> bool {
             | "page_publish"
             | "memory"
             | "read_threads"
+            | "use_app"
     )
 }
 

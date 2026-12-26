@@ -203,6 +203,8 @@ pub(crate) struct JsonGate {
     start: usize,
     /// That object's text so far.
     object: String,
+    /// The names of the tools sent with the request, as the log reads the reply (TU-R332).
+    sent_tools: Vec<String>,
 }
 
 impl Default for JsonGate {
@@ -212,11 +214,19 @@ impl Default for JsonGate {
             seen: 0,
             start: 0,
             object: String::new(),
+            sent_tools: Vec::new(),
         }
     }
 }
 
 impl JsonGate {
+    pub(crate) fn new(sent_tools: Vec<String>) -> Self {
+        Self {
+            sent_tools,
+            ..Self::default()
+        }
+    }
+
     /// Reads the next piece of the reply.
     pub(crate) fn push(&mut self, piece: &str) {
         let mut again: Vec<char> = Vec::new();
@@ -259,7 +269,10 @@ impl JsonGate {
         let call_waits = match self.state {
             State::Blocked => true,
             // Cut off: the parser can still find a call inside it.
-            _ => self.holding() && !extract_tool_calls_from_text(&self.object).is_empty(),
+            _ => {
+                self.holding()
+                    && !extract_tool_calls_from_text(&self.object, &self.sent_tools).is_empty()
+            }
         };
         if calls_read_from_text && call_waits {
             self.start
@@ -308,7 +321,8 @@ impl JsonGate {
                     Read::NotJson => return false,
                     Read::Complete => {
                         let call = matches!(judged, Judged::Held)
-                            && !extract_tool_calls_from_text(&self.object).is_empty();
+                            && !extract_tool_calls_from_text(&self.object, &self.sent_tools)
+                                .is_empty();
                         self.state = if call { State::Blocked } else { State::Outside };
                     }
                 }

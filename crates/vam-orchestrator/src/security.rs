@@ -19,6 +19,7 @@ use vam_spec::v1::{
     tool_intent_response::Disposition, ErrorStatus, ExecutionLease, GuardArgsWithin, PlaybookGuard,
     ResourceId, ToolIntentRequest, ToolIntentResponse,
 };
+use vam_spec::validation::{TRY_APP_NEEDS, TRY_APP_TOOL};
 use vam_storage::ChunkStore;
 use vam_telemetry::TelemetryCapture;
 
@@ -581,8 +582,9 @@ fn resolve_permissions_session_policy(
 
 fn fs_path_limb_action(tool_name: &str) -> Option<&'static str> {
     match tool_name {
-        // `view_page` reads a file as `read_file` does (read-anything RA-R26).
-        "read_file" | "glob" | "grep" | "view_page" => Some("ReadFile"),
+        // `view_page` reads a file as `read_file` does (read-anything RA-R26), and `try_app` reads
+        // the app its `path` names (agent-apps UA-R43).
+        "read_file" | "glob" | "grep" | "view_page" | TRY_APP_TOOL => Some("ReadFile"),
         "write_file" | "edit_file" | "delete_file" | "todo_write" => Some("WriteFile"),
         _ => None,
     }
@@ -659,13 +661,16 @@ fn resolve_fs_path_for_tool(tool_name: &str, args: &serde_json::Value) -> Result
                 Ok(format!("{WORKSPACE_MOUNT}/"))
             }
         }
-        "read_file" | "view_page" | "write_file" | "edit_file" | "delete_file" => {
+        "read_file" | "view_page" | TRY_APP_TOOL | "write_file" | "edit_file" | "delete_file" => {
             let raw = extract_raw_path_arg(args).ok_or_else(|| {
                 format!(
                     "{} requires a path argument for filesystem authorization",
                     tool_name
                 )
             })?;
+            if tool_name == TRY_APP_TOOL {
+                return normalize_cedar_path(vam_spec::validation::entry_path(&raw));
+            }
             normalize_cedar_path(&raw)
         }
         other => Err(format!("tool '{}' is not a filesystem primitive", other)),
@@ -1028,7 +1033,7 @@ impl SessionSecurityContext {
             Err(_) => return Vec::new(),
         };
 
-        catalog
+        let mut names: Vec<String> = catalog
             .into_iter()
             .filter_map(|entry| {
                 // Fail closed: a tool with no row is not advertised.
@@ -1039,7 +1044,29 @@ impl SessionSecurityContext {
                     None
                 }
             })
-            .collect()
+            .collect();
+        // UA-R41: no app test without the tools it stands on, whatever its own rule says.
+        if TRY_APP_NEEDS.iter().any(|t| !names.iter().any(|n| n == t)) {
+            names.retain(|n| n != TRY_APP_TOOL);
+        }
+        names
+    }
+
+    /// Why a `try_app` call is refused whatever its own rule says (UA-R41): the agent may not
+    /// publish or may not run commands, by a rule or by its default. An ask counts as may.
+    fn try_app_refusal(&self, store: &SqliteWorkflowStore) -> Option<String> {
+        let missing = TRY_APP_NEEDS.into_iter().find(|tool| {
+            // Fail closed: a tool that cannot be read counts as denied.
+            let Ok(Some(entry)) = store.get_tool(&self.session_id, tool) else {
+                return true;
+            };
+            !self
+                .entities_for(store, tool)
+                .is_ok_and(|entities| self.is_advertisable(tool, entry.side_effect, entities))
+        })?;
+        Some(format!(
+            "{TRY_APP_TOOL} is not available to this agent, because it may not use {missing}"
+        ))
     }
 
     fn is_advertisable(
@@ -1707,9 +1734,27 @@ impl SessionSecurityContext {
             decided_by = crate::run_facts::decided_by::APP_LIMIT;
         }
 
+        // try_app: refused before any card when the agent may not publish or run commands
+        // (UA-R41). It only refuses; an App's own refusal keeps its text (UA-R42).
+        let try_app_refused =
+            tool_name == TRY_APP_TOOL && decided_by != crate::run_facts::decided_by::APP_LIMIT && {
+                match self.try_app_refusal(store) {
+                    Some(reason) => {
+                        decided_by = crate::run_facts::decided_by::GATE;
+                        used = None;
+                        outcome = DecisionOutcome::Deny {
+                            diagnostic_message: reason,
+                            matching_policies: vec![],
+                        };
+                        true
+                    }
+                    None => false,
+                }
+            };
+
         // Two-pass Cedar Suspend: Deny without hitl_approved, shadow Allow with hitl_approved → Suspend.
         // A saved deny has answered the ask already.
-        if matches!(outcome, DecisionOutcome::Deny { .. }) && !saved_deny {
+        if matches!(outcome, DecisionOutcome::Deny { .. }) && !saved_deny && !try_app_refused {
             let mut shadow_ctx = eval_context.clone();
             shadow_ctx.hitl_approved = Some(true);
             let shadow_request = EvaluationRequest {
@@ -1751,6 +1796,7 @@ impl SessionSecurityContext {
                     };
                 } else if tool_name == crate::ask_person::TOOL
                     || tool_name == crate::background::TOOL
+                    || tool_name == crate::use_app::TOOL
                     || crate::request_reply::is_reply_tool(&tool_name)
                 {
                     // Cedar's generic suspend would stamp an "always" choice on the card. The
@@ -1948,6 +1994,44 @@ impl SessionSecurityContext {
                     &computed_digest,
                     outcome,
                     held,
+                ),
+                &mut fault,
+            );
+            if !outcome.is_allowed() {
+                decided_by = crate::run_facts::decided_by::GATE;
+            }
+        }
+
+        // use_app: Cedar allowed the call (or answered `ask`). The host checks the call, and asks
+        // on its own card when the button, the words in the chat or the agent's rule want it. It
+        // never allows what Cedar refused.
+        // A yes is spent on sight, also by a call that is refused: it never waits for a later one.
+        let app_yes =
+            tool_name == crate::use_app::TOOL && self.spend_use_app_grant(store, &computed_digest);
+        if tool_name == crate::use_app::TOOL && outcome.is_allowed() {
+            let mut unapproved = eval_context.clone();
+            unapproved.hitl_approved = None;
+            let rule_asks = !self
+                .pdp
+                .evaluate(&EvaluationRequest {
+                    principal: eval_request.principal.clone(),
+                    action: eval_request.action.clone(),
+                    resource: eval_request.resource.clone(),
+                    context: unapproved,
+                    entities: eval_request.entities.clone(),
+                })
+                .is_allowed();
+            outcome = decided(
+                self.gate_use_app(
+                    store,
+                    &request,
+                    &bound_run,
+                    &canonical_args_json,
+                    &computed_digest,
+                    rule_asks,
+                    outcome,
+                    approvals_refused.as_deref(),
+                    app_yes || held,
                 ),
                 &mut fault,
             );
@@ -3125,6 +3209,104 @@ impl SessionSecurityContext {
                     "Starting the background job \"{}\" needs the person's approval",
                     checked.title
                 ),
+            }),
+            Err(e) => Err(ToolFailure::Fault(format!(
+                "failed to register HITL suspend: {e}"
+            ))),
+        }
+    }
+
+    /// Uses up the person's yes to this exact `use_app` call. Whether there was one.
+    fn spend_use_app_grant(&self, store: &SqliteWorkflowStore, args_digest: &str) -> bool {
+        let granted = self.store_has_grant(store, crate::use_app::TOOL, args_digest);
+        if granted {
+            store.delete_hitl_grant(&self.session_id, crate::use_app::TOOL, args_digest);
+        }
+        granted
+    }
+
+    /// Decide a `use_app` call after Cedar allowed it (or answered `ask`).
+    ///
+    /// 1. [`crate::use_app::plan`] looks for the press this call already made, then checks the
+    ///    call against the published version. A fault or a repeat goes on with no card: the tool
+    ///    answers with the fault, or with the first answer (UA-R24, UA-R33).
+    /// 2. `said_yes`: the person allowed this exact call, and that yes is spent already. It counts
+    ///    only for the version it was given to (UA-R27, UA-R29); for another one even a free button
+    ///    asks.
+    /// 3. A call that must ask parks on the host's own card, with no "always" and nothing to amend.
+    ///
+    /// What was checked is kept for the call that follows: the tool presses nothing else.
+    #[allow(clippy::too_many_arguments)]
+    fn gate_use_app(
+        &self,
+        store: &SqliteWorkflowStore,
+        request: &ToolIntentRequest,
+        run_id: &str,
+        canonical_args: &serde_json::Value,
+        args_digest: &str,
+        rule_asks: bool,
+        allowed: DecisionOutcome,
+        refuse_park: Option<&str>,
+        said_yes: bool,
+    ) -> Gated {
+        let Some(place) = crate::use_app::place(store, run_id) else {
+            return Err(ToolFailure::refused(crate::use_app::not_here()));
+        };
+        let args = request.arguments.clone().unwrap_or_default();
+        let plan = crate::use_app::plan(store, &place, &request.call_id, &args, rule_asks, || {
+            crate::whose_words::check_session(store, &self.session_id)
+        });
+        let card = match (&plan.card, said_yes) {
+            (card, false) => card.clone(),
+            (_, true) if crate::use_app::yes_stands(store, run_id, args_digest, &plan) => None,
+            // The yes was for another version or app, so even a free button asks (UA-R29).
+            (card, true) => card
+                .clone()
+                .or_else(|| crate::use_app::card::Card::not_the_one_asked(&plan.cleared)),
+        };
+        let Some(card) = card else {
+            store.use_app.keep(
+                &self.session_id,
+                &request.call_id,
+                args_digest,
+                plan.cleared,
+            );
+            return Ok(allowed);
+        };
+        // An App that denies approvals never parks a call for a person (AS-R28).
+        if let Some(text) = refuse_park {
+            return Err(ToolFailure::refused(text));
+        }
+        let Some(key) = lease_attempt_key(request.lease.as_ref()) else {
+            return Err(ToolFailure::fault(NO_LEASE));
+        };
+        let approval = crate::hitl::StartPlaybookApproval {
+            // Nothing can be edited: the person approves exactly this call.
+            amendable_schema: serde_json::json!({}),
+            message: card.message.clone(),
+            locked_reason: Some(card.locked_reason.to_string()),
+        };
+        let request_id = self.allocate_hitl_request_id();
+        let timeout_secs = store
+            .tool_hitl_timeout_secs()
+            .unwrap_or(crate::allowed_models::DEFAULT_TOOL_HITL_TIMEOUT_SECS);
+        let expires_at = unix_timestamp().saturating_add(timeout_secs);
+        match store.register_hitl_suspend_custom(
+            &key,
+            &self.session_id,
+            &ResourceId {
+                urn: request_id.clone(),
+            },
+            crate::use_app::TOOL,
+            // The resumed call is made from these args, so they are the call's own.
+            &canonical_args.to_string(),
+            args_digest,
+            Some(expires_at),
+            Some(&approval),
+        ) {
+            Ok(()) => Ok(DecisionOutcome::Suspend {
+                approval_request_id: request_id,
+                diagnostic_message: "Using the app needs the person's approval".to_string(),
             }),
             Err(e) => Err(ToolFailure::Fault(format!(
                 "failed to register HITL suspend: {e}"
@@ -8074,6 +8256,165 @@ pub(crate) mod permissions_mode_tests {
         }
         let store = setup(Some(with_default(ToolDefault::Allow, &[])), draft_ver());
         assert!(!crate::notifications_tool::session_opted_in(&store, SESSION).unwrap());
+    }
+
+    fn try_app_call(
+        ctx: &SessionSecurityContext,
+        store: &SqliteWorkflowStore,
+        path: &str,
+    ) -> ToolIntentResponse {
+        let mut args = prost_types::Struct::default();
+        args.fields.insert(
+            "path".to_string(),
+            prost_types::Value {
+                kind: Some(prost_types::value::Kind::StringValue(path.to_string())),
+            },
+        );
+        ctx.handle_tool_intent_request(
+            store,
+            ToolIntentRequest {
+                lease: Some(lease()),
+                tool_name: TRY_APP_TOOL.to_string(),
+                arguments: Some(args),
+                arguments_digest: None,
+                script_digest: Some(vam_spec::v1::Digest {
+                    algorithm: 1,
+                    hex_hash: vam_spec::validation::builtin_tool_digest(TRY_APP_TOOL),
+                }),
+                call_id: String::new(),
+            },
+        )
+    }
+
+    const APP_PATH: &str = "apps/todo/page.json";
+
+    #[test]
+    fn try_app_follows_its_own_rule() {
+        use PermissionDecision::{Allow, Ask, Deny};
+        let (publish, run) = (("builtin:page_publish", Allow), ("builtin:run", Allow));
+        for (rule, offered, disposition) in [
+            (Allow, true, Disposition::Authorized),
+            (Ask, true, Disposition::Suspended),
+            (Deny, false, Disposition::Denied),
+        ] {
+            let rules = [publish, run, ("builtin:try_app", rule)];
+            let store = setup(Some(deny_default(&rules)), draft_ver());
+            let ctx = context(&store);
+            assert_eq!(
+                ctx.advertised_tool_names(&store)
+                    .contains(&TRY_APP_TOOL.to_string()),
+                offered,
+                "{rule:?}"
+            );
+            let answer = try_app_call(&ctx, &store, APP_PATH);
+            assert_eq!(answer.disposition, disposition as i32, "{answer:?}");
+        }
+    }
+
+    #[test]
+    fn try_app_runs_with_no_card_where_run_asks() {
+        use PermissionDecision::{Allow, Ask};
+        let rules = [
+            ("builtin:page_publish", Allow),
+            ("builtin:run", Ask),
+            ("builtin:try_app", Allow),
+        ];
+        let store = setup(Some(deny_default(&rules)), draft_ver());
+        let ctx = context(&store);
+        assert!(ctx
+            .advertised_tool_names(&store)
+            .contains(&TRY_APP_TOOL.to_string()));
+        let answer = try_app_call(&ctx, &store, APP_PATH);
+        assert_eq!(answer.disposition, Disposition::Authorized as i32);
+    }
+
+    #[test]
+    fn try_app_is_not_offered_and_refused_without_run_or_page_publish() {
+        use PermissionDecision::{Allow, Ask, Deny};
+        // Each needed tool, denied by a rule and by the default; its own rule allows or asks.
+        for (missing, other) in [("run", "page_publish"), ("page_publish", "run")] {
+            let (missing_target, other_target) =
+                (format!("builtin:{missing}"), format!("builtin:{other}"));
+            for own in [Allow, Ask] {
+                let base = [(other_target.as_str(), Allow), ("builtin:try_app", own)];
+                let mut by_rule = base.to_vec();
+                by_rule.push((missing_target.as_str(), Deny));
+                for permissions in [
+                    deny_default(&base),
+                    with_default(ToolDefault::Allow, &by_rule),
+                ] {
+                    let store = setup(Some(permissions), draft_ver());
+                    let ctx = context(&store);
+                    assert!(!ctx
+                        .advertised_tool_names(&store)
+                        .contains(&TRY_APP_TOOL.to_string()));
+                    let answer = try_app_call(&ctx, &store, APP_PATH);
+                    // Denied, not suspended: no card for a call that can never run.
+                    assert_eq!(answer.disposition, Disposition::Denied as i32);
+                    assert!(
+                        format!("{answer:?}").contains(&format!("it may not use {missing}")),
+                        "{answer:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn try_app_path_is_checked_as_a_file_read() {
+        let args = serde_json::json!({"path": APP_PATH});
+        assert_eq!(fs_path_limb_action(TRY_APP_TOOL), Some("ReadFile"));
+        assert_eq!(
+            resolve_fs_path_for_tool(TRY_APP_TOOL, &args),
+            resolve_fs_path_for_tool("read_file", &args)
+        );
+        let rules = ["page_publish", "run", "try_app"]
+            .map(|tool| (format!("builtin:{tool}"), PermissionDecision::Allow));
+        let rules: Vec<_> = rules.iter().map(|(t, d)| (t.as_str(), *d)).collect();
+        for written in [
+            "workspace/apps/todo/page.json",
+            "/workspace/apps/todo/page.json",
+        ] {
+            let args = serde_json::json!({ "path": written });
+            let read = resolve_fs_path_for_tool(TRY_APP_TOOL, &args).unwrap();
+            assert_eq!(read, format!("{WORKSPACE_MOUNT}/{APP_PATH}"));
+        }
+        let store = setup(Some(deny_default(&rules)), draft_ver());
+        // The read is refused outside the workspace, though the tool itself is allowed.
+        let ctx = context(&store);
+        let allowed = try_app_call(&ctx, &store, APP_PATH);
+        assert_eq!(allowed.disposition, Disposition::Authorized as i32);
+        for path in ["../secret/page.json", "/etc/page.json"] {
+            let answer = try_app_call(&ctx, &store, path);
+            assert_eq!(answer.disposition, Disposition::Denied as i32, "{path}");
+        }
+        // A policy that forbids the read of one folder.
+        let resolved = resolve_session_policy(&store, SESSION, Some(AGENT)).expect("resolve");
+        let cedar = format!(
+            "{}\nforbid (principal, action == Action::\"ReadFile\", resource) \
+             when {{ context has path && context.path like \"*/apps/private/*\" }};\n",
+            resolved.cedar
+        );
+        let ctx = SessionSecurityContext::new(
+            SESSION.to_string(),
+            AGENT.to_string(),
+            &cedar,
+            PolicyMode::Enforce,
+            1,
+            ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]),
+            None,
+            Arc::new(SessionBudget::new(None)),
+        )
+        .expect("context")
+        .with_policy_mode(resolved.mode);
+        let denied = try_app_call(&ctx, &store, "apps/private/page.json");
+        assert_eq!(denied.disposition, Disposition::Denied as i32);
+        let allowed = try_app_call(&ctx, &store, APP_PATH);
+        assert_eq!(
+            allowed.disposition,
+            Disposition::Authorized as i32,
+            "{allowed:?}"
+        );
     }
 
     #[test]

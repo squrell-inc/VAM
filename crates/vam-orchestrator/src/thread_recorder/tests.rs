@@ -139,6 +139,7 @@ fn request(id: u64, system: &str, rest: Vec<ChatMessage>, tools: Vec<ToolSpec>) 
             ..Default::default()
         },
         context_hint: None,
+        sent_tools: vec![],
     }
 }
 

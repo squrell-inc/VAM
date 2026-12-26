@@ -19,6 +19,7 @@
 //! the files the cleaner names). Limits: 10 publishes a minute per run, 40 assets and 20 MiB a
 //! version, 200 pages a Space, 20 versions a page.
 
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -106,6 +107,9 @@ fn publish_rate() -> &'static PublishRate {
     static RATE: std::sync::OnceLock<PublishRate> = std::sync::OnceLock::new();
     RATE.get_or_init(PublishRate::default)
 }
+
+/// Most warnings the answer for an app carries (UA-R5). The stored report keeps all of them.
+const MAX_ANSWER_WARNINGS: usize = 10;
 
 /// The content types the asset route serves (lane 1's allow-list).
 pub const ASSET_TYPES: &[&str] = &[
@@ -251,11 +255,7 @@ fn normalize_entry_path(raw: &str) -> Result<String, PublishError> {
             "page_not_found_in_workspace: `{raw}` is not a file in the workspace"
         ))
     };
-    let trimmed = raw.trim().trim_start_matches("./");
-    let rel = trimmed
-        .strip_prefix("/workspace/")
-        .or_else(|| trimmed.strip_prefix("workspace/"))
-        .unwrap_or(trimmed);
+    let rel = vam_spec::validation::entry_path(raw);
     if rel.is_empty() || rel.starts_with('/') {
         return Err(not_found());
     }
@@ -475,11 +475,28 @@ impl FileSource for AppFolder<'_> {
     }
 }
 
+/// The files a version is about to pin, as a print style may use them: a file that is not pinned
+/// (in the data folder, say) would be gone when the page is opened (CO-R209).
+struct PinnedNow<'a>(&'a [(String, Result<Vec<u8>, ReadError>)]);
+
+impl FileSource for PinnedNow<'_> {
+    fn read(&self, path: &str, max_bytes: usize) -> Result<Vec<u8>, ReadError> {
+        match self.0.iter().find(|(rel, _)| rel == path) {
+            Some((_, Ok(b))) if b.len() > max_bytes => Err(ReadError::TooLarge {
+                bytes: b.len() as u64,
+            }),
+            Some((_, read)) => read.clone(),
+            None => Err(ReadError::Missing),
+        }
+    }
+}
+
 /// What a checked app folder hands the store.
 struct AppOut {
     /// Paths relative to the app folder, bytes.
     pinned: Vec<(String, Vec<u8>)>,
-    warnings: Vec<Value>,
+    /// `(path, message)`: the settings' warnings, then the Blocks check's (UA-R5).
+    warnings: Vec<(String, String)>,
 }
 
 fn manifest_error(e: crate::app_manifest::ManifestError) -> PublishError {
@@ -515,6 +532,7 @@ fn app_job(entry: &str) -> Job<AppOut> {
 /// `snapshot` file.
 fn check_app(entry: &str, files: &dyn PageFiles) -> Result<AppOut, PublishError> {
     use crate::app_manifest as am;
+    use vam_spec::blocks::PrintCssError;
     let root = root_of(entry);
     let folder = AppFolder {
         files,
@@ -526,6 +544,7 @@ fn check_app(entry: &str, files: &dyn PageFiles) -> Result<AppOut, PublishError>
     let value: Value = serde_json::from_slice(&raw)
         .map_err(|e| invalid_at("", format!("page.json is not valid JSON ({e})")))?;
     let manifest = am::validate(&value).map_err(manifest_error)?;
+    let print_file = manifest.print_css.clone().map_err(manifest_error)?;
 
     // The files to pin (AP-R6); every one counts against the version caps.
     let skip_dir = manifest.data_folder.as_ref().map(|d| format!("{d}/"));
@@ -559,6 +578,10 @@ fn check_app(entry: &str, files: &dyn PageFiles) -> Result<AppOut, PublishError>
         .snapshot
         .as_ref()
         .map(|name| (name, folder.read(name, am::MAX_SNAPSHOT_BYTES)));
+
+    let print_check = print_file
+        .as_deref()
+        .map(|name| (name, vam_spec::blocks::print_css(name, &PinnedNow(&pinned))));
 
     let program = program.map_err(|e| {
         invalid_at(
@@ -614,11 +637,24 @@ fn check_app(entry: &str, files: &dyn PageFiles) -> Result<AppOut, PublishError>
                     .join("\n");
                 typed(format!("page_refused: {list}"))
             })?;
-    let warnings = checked
-        .warnings
-        .iter()
-        .map(|w| json!({ "path": w.path, "message": w.message }))
-        .collect();
+    let mut warnings = am::risky_name_warnings(&manifest);
+    warnings.extend(
+        checked
+            .warnings
+            .iter()
+            .map(|w| (w.path.clone(), w.message.clone())),
+    );
+
+    // The print style is checked here, because publishing does not draw the page (CO-R206).
+    match print_check {
+        Some((name, Err(e @ PrintCssError::Missing))) => {
+            return Err(invalid_at("/printCss", format!("{name}: {e}")))
+        }
+        Some((_, Err(PrintCssError::Refused(why)))) => {
+            return Err(typed(format!("page_refused: {why}")))
+        }
+        None | Some((_, Ok(_))) => {}
+    }
 
     let mut out = Vec::with_capacity(pinned.len());
     for (rel, read) in pinned {
@@ -626,6 +662,8 @@ fn check_app(entry: &str, files: &dyn PageFiles) -> Result<AppOut, PublishError>
             read.map_err(|e| typed(format!("page_not_saved: `{rel}`: {}", read_error_text(&e))))?;
         out.push((rel, bytes));
     }
+    // Last, so every other refusal reads as it did before the settings existed (UA-R4).
+    am::check_publish_rules(&manifest, &checked.asking_actions).map_err(manifest_error)?;
     Ok(AppOut {
         pinned: out,
         warnings,
@@ -636,11 +674,20 @@ fn check_app(entry: &str, files: &dyn PageFiles) -> Result<AppOut, PublishError>
 /// against lane 2's caps (PG-R12).
 fn prepare_app(read: Read<AppOut>) -> Prepared {
     let AppOut { pinned, warnings } = read.value;
+    let report: Vec<Value> = warnings
+        .iter()
+        .map(|(path, message)| json!({ "path": path, "message": message }))
+        .collect();
     Prepared {
         asset_count: pinned.len(),
         asset_bytes: pinned.iter().map(|(_, b)| b.len()).sum(),
-        clean_report: serde_json::to_string(&warnings).unwrap_or_else(|_| "[]".into()),
+        clean_report: serde_json::to_string(&report).unwrap_or_else(|_| "[]".into()),
         files: pinned,
+        answer_warnings: warnings
+            .into_iter()
+            .map(|(_, message)| message)
+            .take(MAX_ANSWER_WARNINGS)
+            .collect(),
     }
 }
 
@@ -844,7 +891,8 @@ fn run_context(
     })
 }
 
-/// Runs one call: `Ok` is the tool result text (`{"pageId","version","kind","title"}`).
+/// Runs one call: `Ok` is the tool result text (`{"pageId","version","kind","title"}`, and
+/// `"warnings"` for an app that has any).
 pub async fn run(
     store: &SqliteWorkflowStore,
     layout: Drive9Layout,
@@ -928,6 +976,7 @@ pub async fn run(
     };
 
     let clean_report = prepared.clean_report;
+    let warnings = prepared.answer_warnings;
     let size = (args.kind == "card").then(|| args.size.clone().unwrap_or_else(|| "s".into()));
     let published = store
         .publish_page_version(&NewVersion {
@@ -976,13 +1025,16 @@ pub async fn run(
             &page_card_offers(&args.kind, schedule_offered),
         );
     }
-    Ok(json!({
+    let mut answer = json!({
         "pageId": published.page_id,
         "version": published.version,
         "kind": args.kind,
         "title": args.title,
-    })
-    .to_string())
+    });
+    if !warnings.is_empty() {
+        answer["warnings"] = json!(warnings);
+    }
+    Ok(answer.to_string())
 }
 
 /// Where a page's files come from.
@@ -1436,6 +1488,8 @@ struct Prepared {
     asset_count: usize,
     asset_bytes: usize,
     clean_report: String,
+    /// The warnings the tool answer carries (UA-R5). Only an app has them.
+    answer_warnings: Vec<String>,
 }
 
 fn file_of(read: &HashMap<String, Vec<u8>>, path: &str) -> Result<Vec<u8>, PublishError> {
@@ -1463,6 +1517,7 @@ fn prepare_blocks(read: Read<BlocksOut>) -> Result<Prepared, PublishError> {
         asset_count: out.assets.len(),
         asset_bytes,
         clean_report: out.report.to_string(),
+        answer_warnings: Vec::new(),
     })
 }
 
@@ -1494,6 +1549,7 @@ fn prepare_document(read: Read<CleanPage>, entry: &str) -> Result<Prepared, Publ
         asset_bytes,
         clean_report: serde_json::to_string(&page.warnings).unwrap_or_else(|_| "[]".into()),
         files: stored,
+        answer_warnings: Vec::new(),
     })
 }
 
@@ -1569,6 +1625,38 @@ pub struct AssetMeta {
     pub sha256: String,
 }
 
+/// Why a stored page could not be read or drawn. Only the text of a [`DrawError::Page`] may
+/// reach the page's owner (AR-R4, AR-R6). `Display` is the text alone, as the log lines write it.
+/// Anything not known to be the page's own fault is [`DrawError::Storage`], so a plain `?` on a
+/// `String` makes that kind.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum DrawError {
+    /// The Blocks check or the drawing refuses the page, or its own files are not valid.
+    #[error("{0}")]
+    Page(String),
+    /// A stored file that is missing or cannot be read, or anything else on the node's side.
+    #[error("{0}")]
+    Storage(String),
+}
+
+impl From<String> for DrawError {
+    fn from(text: String) -> Self {
+        DrawError::Storage(text)
+    }
+}
+
+impl From<&str> for DrawError {
+    fn from(text: &str) -> Self {
+        DrawError::Storage(text.to_string())
+    }
+}
+
+impl From<DrawError> for String {
+    fn from(e: DrawError) -> Self {
+        e.to_string()
+    }
+}
+
 /// A stored version read back from its page manifest.
 #[derive(Debug, Clone)]
 pub struct StoredVersion {
@@ -1602,29 +1690,73 @@ fn read_file(
     Ok(Some(data))
 }
 
-/// The files of a stored Blocks version as the renderer asks for them: an asset path is read
-/// from `assets/<path>` of the page manifest (PG-R46).
-struct StoredAssets<'a> {
+/// The files a version's manifest lists, read for the checker and the renderer. Both only hear
+/// "missing" from a file source, so what went wrong in storage is remembered here and
+/// [`Listed::settle`] reports it (AR-R6).
+struct Listed<'a> {
     chunks: &'a ChunkStore,
     manifest: &'a MerkleManifest,
+    /// A listed file that could not be read.
+    unreadable: RefCell<Option<String>>,
+    /// A file asked for that the manifest does not list.
+    unlisted: Cell<bool>,
 }
+
+impl<'a> Listed<'a> {
+    fn new(chunks: &'a ChunkStore, manifest: &'a MerkleManifest) -> Self {
+        Listed {
+            chunks,
+            manifest,
+            unreadable: RefCell::new(None),
+            unlisted: Cell::new(false),
+        }
+    }
+
+    fn read_listed(&self, name: &str, max_bytes: usize) -> Result<Vec<u8>, ReadError> {
+        match self.manifest.files.iter().find(|f| f.path == name) {
+            Some(f) if f.size_bytes > max_bytes as u64 => Err(ReadError::TooLarge {
+                bytes: f.size_bytes,
+            }),
+            Some(_) => match read_file(self.chunks, self.manifest, name) {
+                Ok(Some(bytes)) => Ok(bytes),
+                Ok(None) => Err(ReadError::Missing),
+                Err(e) => {
+                    self.unreadable.borrow_mut().get_or_insert(e);
+                    Err(ReadError::Missing)
+                }
+            },
+            None => {
+                self.unlisted.set(true);
+                Err(ReadError::Missing)
+            }
+        }
+    }
+
+    /// The outcome of a check and render over these files. A file that could not be read makes it
+    /// a storage fault whatever they said, a success included; a file that is not listed makes a
+    /// failure a storage fault. A failure keeps its own text for the log.
+    fn settle<T>(&self, outcome: Result<T, DrawError>) -> Result<T, DrawError> {
+        match (outcome, self.unreadable.borrow().as_ref()) {
+            (Err(e), Some(_)) => Err(DrawError::Storage(e.to_string())),
+            (Ok(_), Some(read)) => Err(DrawError::Storage(read.clone())),
+            (Err(DrawError::Page(text)), None) if self.unlisted.get() => {
+                Err(DrawError::Storage(text))
+            }
+            (outcome, None) => outcome,
+        }
+    }
+}
+
+/// The files of a stored Blocks version as the renderer asks for them: an asset path is read
+/// from `assets/<path>` of the page manifest (PG-R46).
+struct StoredAssets<'a>(Listed<'a>);
 
 impl FileSource for StoredAssets<'_> {
     fn read(&self, path: &str, max_bytes: usize) -> Result<Vec<u8>, ReadError> {
         let Some(rel) = join_path("", path) else {
             return Err(ReadError::Missing);
         };
-        let name = format!("{ASSET_DIR}{rel}");
-        match self.manifest.files.iter().find(|f| f.path == name) {
-            Some(f) if f.size_bytes > max_bytes as u64 => Err(ReadError::TooLarge {
-                bytes: f.size_bytes,
-            }),
-            Some(_) => match read_file(self.chunks, self.manifest, &name) {
-                Ok(Some(bytes)) => Ok(bytes),
-                _ => Err(ReadError::Missing),
-            },
-            None => Err(ReadError::Missing),
-        }
+        self.0.read_listed(&format!("{ASSET_DIR}{rel}"), max_bytes)
     }
 }
 
@@ -1634,27 +1766,33 @@ fn render_blocks(
     chunks: &ChunkStore,
     manifest: &MerkleManifest,
     theme: &vam_spec::blocks::Theme,
-) -> Result<CleanPage, String> {
+) -> Result<CleanPage, DrawError> {
     use vam_spec::blocks::{check, render, CheckOptions, Kind};
     let program = read_file(chunks, manifest, BLOCKS_FILE)?.ok_or("page.blocks missing")?;
-    let program = String::from_utf8(program).map_err(|e| e.to_string())?;
-    let json_of = |name: &str| -> Result<Option<Value>, String> {
+    let program = String::from_utf8(program).map_err(|e| DrawError::Page(e.to_string()))?;
+    let json_of = |name: &str| -> Result<Option<Value>, DrawError> {
         read_file(chunks, manifest, name)?
-            .map(|b| serde_json::from_slice(&b).map_err(|e| format!("{name}: {e}")))
+            .map(|b| {
+                serde_json::from_slice(&b).map_err(|e| DrawError::Page(format!("{name}: {e}")))
+            })
             .transpose()
     };
     let page_json = json_of(BLOCKS_JSON)?;
     let snapshot = json_of(BLOCKS_SNAPSHOT)?;
-    let files = StoredAssets { chunks, manifest };
+    let files = StoredAssets(Listed::new(chunks, manifest));
     let opts = CheckOptions {
         kind: Kind::Card,
         files: Some(&files),
     };
-    let checked =
-        check(&program, page_json.as_ref(), snapshot.as_ref(), &opts).map_err(|f| f.to_text())?;
-    let empty = Value::Object(Default::default());
-    render(&checked, snapshot.as_ref().unwrap_or(&empty), theme, &files)
-        .map_err(|issues| issues_text(&issues))
+    let draw = || {
+        let checked = check(&program, page_json.as_ref(), snapshot.as_ref(), &opts)
+            .map_err(|f| DrawError::Page(f.to_text()))?;
+        let empty = Value::Object(Default::default());
+        render(&checked, snapshot.as_ref().unwrap_or(&empty), theme, &files)
+            .map_err(|issues| DrawError::Page(issues_text(&issues)))
+    };
+    let outcome = draw();
+    files.0.settle(outcome)
 }
 
 /// Where an app page's data comes from when it is opened (AP-R35).
@@ -1689,50 +1827,75 @@ impl AppData {
             _ => AppData::Head,
         }
     }
-}
 
-/// The pinned files of an app version as the renderer asks for them: a path relative to the app
-/// folder, read from the version's own manifest.
-struct PinnedFiles<'a> {
-    chunks: &'a ChunkStore,
-    manifest: &'a MerkleManifest,
-}
-
-impl FileSource for PinnedFiles<'_> {
-    fn read(&self, path: &str, max_bytes: usize) -> Result<Vec<u8>, ReadError> {
-        match self.manifest.files.iter().find(|f| f.path == path) {
-            Some(f) if f.size_bytes > max_bytes as u64 => Err(ReadError::TooLarge {
-                bytes: f.size_bytes,
-            }),
-            Some(_) => match read_file(self.chunks, self.manifest, path) {
-                Ok(Some(bytes)) => Ok(bytes),
-                _ => Err(ReadError::Missing),
-            },
-            None => Err(ReadError::Missing),
+    /// The value itself, `None` when there is none yet. `snapshot` is the file the app's
+    /// `page.json` names.
+    fn read(
+        &self,
+        layout: &Drive9Layout,
+        space_id: &str,
+        page_path: &str,
+        snapshot: Option<&str>,
+    ) -> Result<Option<Value>, DrawError> {
+        match (self, snapshot) {
+            (AppData::Call(state) | AppData::Stored(state), _) => Ok(Some(state.clone())),
+            (AppData::Head, Some(name)) => head_snapshot(layout, space_id, page_path, name),
+            (AppData::Head, None) => Ok(None),
         }
     }
 }
 
+/// The data an app page would open with (AP-R35), the empty state when there is none.
+pub(crate) fn app_data_value(
+    layout: &Drive9Layout,
+    page: &crate::pages::PageRow,
+    snapshot: Option<&str>,
+    data: AppData,
+) -> Result<Value, String> {
+    data.read(layout, &page.space_id, &page.path, snapshot)
+        .map(|value| value.unwrap_or_else(|| Value::Object(Default::default())))
+        .map_err(String::from)
+}
+
+/// The pinned files of an app version as the renderer asks for them: a path relative to the app
+/// folder, read from the version's own manifest.
+struct PinnedFiles<'a>(Listed<'a>);
+
+impl FileSource for PinnedFiles<'_> {
+    fn read(&self, path: &str, max_bytes: usize) -> Result<Vec<u8>, ReadError> {
+        self.0.read_listed(path, max_bytes)
+    }
+}
+
 /// The snapshot file of an app in the Space's workspace HEAD, or `None` when there is no HEAD, no
-/// file or the file is not JSON (the empty state). `page_path` is the page's `page.json` path.
+/// file, the file is not JSON or it is over the size limit (the empty state). A HEAD, manifest or
+/// chunk that is there and cannot be read is a storage fault (AR-R6). `page_path` is the page's
+/// `page.json` path.
 fn head_snapshot(
     layout: &Drive9Layout,
     space_id: &str,
     page_path: &str,
     snapshot: &str,
-) -> Option<Value> {
+) -> Result<Option<Value>, DrawError> {
     let chunks = ChunkStore::new(layout.clone());
     let manager = ManifestManager::new(layout.clone(), chunks.clone());
-    let head = manager.read_head(space_id).ok().flatten()?;
-    let manifest = manager.get_manifest(space_id, &head).ok()?;
-    let rel = join_path(&root_of(page_path), snapshot)?;
+    let Some(head) = manager.read_head(space_id).map_err(|e| e.to_string())? else {
+        return Ok(None);
+    };
+    let manifest = manager
+        .get_manifest(space_id, &head)
+        .map_err(|e| e.to_string())?;
+    let Some(rel) = join_path(&root_of(page_path), snapshot) else {
+        return Ok(None);
+    };
     let full = format!("workspace/{rel}");
-    let file = manifest.files.iter().find(|f| f.path == full)?;
+    let Some(file) = manifest.files.iter().find(|f| f.path == full) else {
+        return Ok(None);
+    };
     if file.size_bytes > crate::app_manifest::MAX_SNAPSHOT_BYTES as u64 {
-        return None;
+        return Ok(None);
     }
-    let bytes = read_file(&chunks, &manifest, &full).ok()??;
-    serde_json::from_slice(&bytes).ok()
+    Ok(read_file(&chunks, &manifest, &full)?.and_then(|bytes| serde_json::from_slice(&bytes).ok()))
 }
 
 /// The snapshot of the app whose `page.json` is `page_path`, read from the manifest `head_hash`:
@@ -1796,43 +1959,66 @@ pub fn read_app_rendered(
     page_path: &str,
     data: &AppData,
     theme: &vam_spec::blocks::Theme,
-) -> Result<StoredVersion, String> {
-    use vam_spec::blocks::{check, render, CheckOptions, Kind};
+) -> Result<StoredVersion, DrawError> {
+    use vam_spec::blocks::{check_app_page, draw_app_page};
     let manifest = load_manifest(layout, space_id, manifest_hash)?;
     let chunks = ChunkStore::new(layout.clone());
-    let files = PinnedFiles {
-        chunks: &chunks,
-        manifest: &manifest,
-    };
+    let files = PinnedFiles(Listed::new(&chunks, &manifest));
     let raw = read_file(&chunks, &manifest, crate::app_manifest::MANIFEST_FILE)?
         .ok_or("the version pins no page.json")?;
-    let value: Value = serde_json::from_slice(&raw).map_err(|e| format!("page.json: {e}"))?;
-    let app = crate::app_manifest::validate(&value).map_err(|e| e.text())?;
+    let value: Value =
+        serde_json::from_slice(&raw).map_err(|e| DrawError::Page(format!("page.json: {e}")))?;
+    let app = crate::app_manifest::validate(&value).map_err(|e| DrawError::Page(e.text()))?;
     let program =
         read_file(&chunks, &manifest, &app.page)?.ok_or_else(|| format!("{} missing", app.page))?;
-    let program = String::from_utf8(program).map_err(|e| e.to_string())?;
-    let snapshot = match data {
-        AppData::Call(state) | AppData::Stored(state) => Some(state.clone()),
-        AppData::Head => app
-            .snapshot
-            .as_deref()
-            .and_then(|name| head_snapshot(layout, space_id, page_path, name)),
+    let program = String::from_utf8(program).map_err(|e| DrawError::Page(e.to_string()))?;
+    let snapshot = data.read(layout, space_id, page_path, app.snapshot.as_deref())?;
+    // The print style reads through its own source, so a fault in it never counts against the page.
+    let print_files = PinnedFiles(Listed::new(&chunks, &manifest));
+    let draw = || {
+        let checked =
+            check_app_page(&program, &value, snapshot.as_ref(), &files).map_err(DrawError::Page)?;
+        let render = |source: &PinnedFiles<'_>, print: Option<&str>| {
+            draw_app_page(&checked, snapshot.as_ref(), theme, source, print)
+                .map_err(DrawError::Page)
+        };
+        // A print style that no longer fits (with this data the page is over a cap, say) never
+        // stops the page from opening (CO-R210).
+        if let Some(css) = app_print_css(&app, &print_files) {
+            match print_files.0.settle(render(&print_files, Some(&css))) {
+                Ok(page) => return Ok(page),
+                Err(with_style) => {
+                    tracing::warn!("{page_path}: drawn without its print style: {with_style}");
+                }
+            }
+        }
+        render(&files, None)
     };
-    let opts = CheckOptions {
-        kind: Kind::App,
-        files: Some(&files),
-    };
-    let checked =
-        check(&program, Some(&value), snapshot.as_ref(), &opts).map_err(|f| f.to_text())?;
-    let empty = Value::Object(Default::default());
-    let page = render(&checked, snapshot.as_ref().unwrap_or(&empty), theme, &files)
-        .map_err(|issues| issues_text(&issues))?;
+    let outcome = draw();
+    let page = files.0.settle(outcome)?;
     let clean = serde_json::to_value(&page).map_err(|e| e.to_string())?;
     Ok(StoredVersion {
         html: index_html(&page),
         assets: assets_of(&clean),
         clean,
     })
+}
+
+/// The app's own print style, ready for the page. One that is wrong is left out with a warning.
+fn app_print_css(
+    app: &crate::app_manifest::AppManifest,
+    files: &PinnedFiles<'_>,
+) -> Option<String> {
+    let name = match &app.print_css {
+        Ok(name) => name.as_deref()?,
+        Err(e) => {
+            tracing::warn!("app print style ignored: {}", e.text());
+            return None;
+        }
+    };
+    vam_spec::blocks::print_css(name, files)
+        .map_err(|e| tracing::warn!("app print style {name} ignored: {e}"))
+        .ok()
 }
 
 /// [`read_app_rendered`] on the guarded thread (big stack, time budget).
@@ -1843,7 +2029,7 @@ pub async fn read_app_rendered_guarded(
     page_path: String,
     data: AppData,
     theme: vam_spec::blocks::Theme,
-) -> Result<Result<StoredVersion, String>, ()> {
+) -> Result<Result<StoredVersion, DrawError>, ()> {
     guarded(Duration::from_secs(5), move || {
         read_app_rendered(
             &layout,
@@ -1883,7 +2069,7 @@ pub fn read_version(
     layout: &Drive9Layout,
     space_id: &str,
     manifest_hash: &str,
-) -> Result<StoredVersion, String> {
+) -> Result<StoredVersion, DrawError> {
     read_version_themed(
         layout,
         space_id,
@@ -1899,7 +2085,7 @@ pub fn read_version_themed(
     space_id: &str,
     manifest_hash: &str,
     theme: &vam_spec::blocks::Theme,
-) -> Result<StoredVersion, String> {
+) -> Result<StoredVersion, DrawError> {
     let manifest = load_manifest(layout, space_id, manifest_hash)?;
     let chunks = ChunkStore::new(layout.clone());
     let (html, clean) = if manifest.files.iter().any(|f| f.path == BLOCKS_FILE) {
@@ -1931,7 +2117,7 @@ pub async fn read_version_guarded(
     space_id: String,
     manifest_hash: String,
     theme: vam_spec::blocks::Theme,
-) -> Result<Result<StoredVersion, String>, ()> {
+) -> Result<Result<StoredVersion, DrawError>, ()> {
     guarded(Duration::from_secs(5), move || {
         read_version_themed(&layout, &space_id, &manifest_hash, &theme)
     })
@@ -2557,8 +2743,8 @@ mod tests {
             "v": 1, "format": "blocks/1", "page": "page.blocks",
             "handler": { "command": ["python3", "handler.py"], "timeoutSecs": 10 },
             "actions": {
-                "add": { "input": { "by": { "type": "integer", "required": true } } },
-                "fail": { "input": {} }
+                "add": { "askFirst": false, "input": { "by": { "type": "integer", "required": true } } },
+                "fail": { "askFirst": false, "input": {} }
             },
             "snapshot": "data/snapshot.json", "dataFolder": "data/",
             "schema": { "type": "object", "properties": {
@@ -2700,6 +2886,119 @@ mod tests {
         assert!(f.store.page_versions_for_run(&f.run).unwrap().is_empty());
     }
 
+    /// UA-R1 to UA-R4: the settings are checked at publish, after every other fault.
+    #[tokio::test]
+    async fn button_settings_are_checked_last_and_store_nothing() {
+        let mut m = app_manifest();
+        m["actions"]["add"]
+            .as_object_mut()
+            .unwrap()
+            .remove("askFirst");
+        m["actions"]["fail"]["description"] = json!("two\nlines");
+        let page = r#"root = Page("Counter", [Text(data.headline), Form("add", [Number("by", "By", required: true)]), Button("Fail", "fail", confirm: "Sure?")])"#;
+        let (f, out) = publish_app(&m, page, &[]).await;
+        let text = text_of(out);
+        assert!(
+            text.starts_with(
+                "manifest_invalid: /actions/add/askFirst: set askFirst to true or false on: add."
+            ),
+            "{text}"
+        );
+        assert_eq!(text.lines().count(), 3, "{text}");
+        assert!(text.contains("set askFirst to true on: fail"), "{text}");
+        assert!(text.contains("the description of fail"), "{text}");
+        assert!(f.store.page_versions_for_run(&f.run).unwrap().is_empty());
+
+        // The page's own fault, the schema and the print style are named before the settings.
+        let (_, out) = publish_app(&m, r#"root = Page("T", [Text(data.nope)])"#, &[]).await;
+        assert!(text_of(out).starts_with("page_refused:"));
+        let mut print = m.clone();
+        print["printCss"] = json!("gone.css");
+        let (_, out) = publish_app(&print, page, &[]).await;
+        assert!(text_of(out).starts_with("manifest_invalid: /printCss"));
+        m.as_object_mut().unwrap().remove("schema");
+        let (_, out) = publish_app(&m, page, &[]).await;
+        assert!(text_of(out).starts_with("manifest_invalid: /schema"));
+    }
+
+    /// UA-R5: the names' warnings first, then the Blocks check's; at most 10 in the answer, all
+    /// of them in the stored report, and no field when there are none.
+    #[tokio::test]
+    async fn an_apps_warnings_are_in_the_answer_and_the_report() {
+        let (_, out) = publish_app(&app_manifest(), APP_PAGE, &[]).await;
+        let answer: Value = serde_json::from_str(&out.unwrap()).unwrap();
+        assert!(answer.get("warnings").is_none(), "{answer}");
+
+        let mut m = app_manifest();
+        for i in 0..9 {
+            m["actions"][format!("extra{i}")] = json!({ "askFirst": false });
+        }
+        m["actions"]["delete_row"] = json!({ "askFirst": false });
+        m["actions"]["pay"] = json!({ "askFirst": false });
+        let (f, out) = publish_app(&m, APP_PAGE, &[]).await;
+        let answer: Value = serde_json::from_str(&out.unwrap()).unwrap();
+        let shown = answer["warnings"].as_array().unwrap();
+        assert_eq!(shown.len(), 10);
+        assert!(shown[0]
+            .as_str()
+            .unwrap()
+            .starts_with("action delete_row has askFirst false"));
+        assert!(shown[1]
+            .as_str()
+            .unwrap()
+            .starts_with("action pay has askFirst false"));
+        assert!(shown[2..].iter().all(|w| w
+            .as_str()
+            .unwrap()
+            .contains("is not used by any Form or Button")));
+        let v = f
+            .store
+            .page_versions_for_run(&f.run)
+            .unwrap()
+            .pop()
+            .unwrap();
+        let report: Vec<Value> = serde_json::from_str(&v.clean_report).unwrap();
+        // Two names, and eleven actions no button uses.
+        assert_eq!(report.len(), 13);
+        assert_eq!(report[0]["path"], "/actions/delete_row/askFirst");
+        assert_eq!(report[0]["message"], shown[0]);
+        assert_eq!(report[12].as_object().unwrap().len(), 2);
+    }
+
+    /// UA-R6: a version published before the settings existed opens, and a copy keeps its marks.
+    #[tokio::test]
+    async fn an_unmarked_version_still_opens() {
+        let (f, hash) = published_app().await;
+        let mut old = app_manifest();
+        old["actions"]["add"]
+            .as_object_mut()
+            .unwrap()
+            .remove("askFirst");
+        old["actions"]["fail"]["description"] = json!(3);
+        let files = [("page.json".to_string(), old.to_string().into_bytes())];
+        let hash = repin(&f, &hash, &files);
+        assert!(draw(&f, &hash, &AppData::Head).is_ok());
+        let pinned = read_app_file(&f.layout, "sp_one", &hash, "page.json")
+            .unwrap()
+            .unwrap();
+        let app = crate::app_manifest::validate(&serde_json::from_slice(&pinned).unwrap()).unwrap();
+        assert!(app.asks_first("add") && !app.asks_first("fail"));
+        let copy = publish_copy(
+            &f.store,
+            &f.layout,
+            &CopyRequest {
+                template: &page_of(&f).await,
+                manifest_hash: &hash,
+                owner: "",
+                space_id: "sp_copy",
+            },
+        )
+        .unwrap();
+        let row = f.store.get_page_version(&copy.page_id, 1).unwrap().unwrap();
+        let copied = read_app_file(&f.layout, "sp_copy", &row.manifest_hash, "page.json").unwrap();
+        assert_eq!(copied, Some(pinned));
+    }
+
     #[tokio::test]
     async fn app_manifest_schema_or_snapshot() {
         let mut m = app_manifest();
@@ -2799,6 +3098,25 @@ mod tests {
         (f, v.manifest_hash)
     }
 
+    /// Pins `files` as an app version, unchecked. The hash of its manifest.
+    fn store_version(f: &Fixture, files: &[(&str, &[u8])]) -> String {
+        let chunks = ChunkStore::new(f.layout.clone());
+        let mut version = MerkleManifest::new(f.space.clone(), None);
+        for (path, bytes) in files {
+            let hashes = chunk_bytes(bytes)
+                .into_iter()
+                .map(|c| chunks.put_chunk(&c).unwrap())
+                .collect();
+            version.files.push(ManifestFile {
+                path: path.to_string(),
+                size_bytes: bytes.len() as u64,
+                mode_permissions: 0o100644,
+                chunks: hashes,
+            });
+        }
+        write_page_manifest(&f.layout, &f.space, &version).unwrap()
+    }
+
     /// Writes the Space's workspace HEAD holding `files` (paths relative to the workspace).
     fn write_head(f: &Fixture, files: &[(&str, &[u8])]) {
         let chunks = ChunkStore::new(f.layout.clone());
@@ -2820,7 +3138,7 @@ mod tests {
         manager.write_head(&f.space, &hash).unwrap();
     }
 
-    fn draw(f: &Fixture, hash: &str, data: &AppData) -> Result<StoredVersion, String> {
+    fn draw(f: &Fixture, hash: &str, data: &AppData) -> Result<StoredVersion, DrawError> {
         read_app_rendered(
             &f.layout,
             &f.space,
@@ -2829,6 +3147,63 @@ mod tests {
             data,
             &vam_spec::blocks::Theme::default(),
         )
+    }
+
+    /// UA-R51: the page check of a test (`vam-doc app-page`) and opening the app give one result.
+    #[tokio::test]
+    async fn the_page_check_of_a_test_gives_what_opening_the_app_gives() {
+        use vam_doc::app_page::{draw as check, AppPageExport, AppPageRequest};
+        let page = |image: &str| {
+            format!(
+                r#"root = Page("C", [Stat("Count", number(data.count)), Image("{image}", "Logo"), Button("Add", "add")])"#
+            )
+        };
+        let manifest = json!({
+            "v": 1, "format": "blocks/1", "page": "page.blocks",
+            "handler": { "command": ["python3", "handler.py"] },
+            "actions": { "add": { "input": {} } },
+            "snapshot": "data/snapshot.json", "dataFolder": "data"
+        });
+        let good = json!({ "count": 1 });
+        // A page, its data when opened, and whether it opens.
+        for (image, bad_image, data, opens) in [
+            ("logo.png", false, good.clone(), true),
+            ("logo.png", false, json!({ "total": 1 }), false),
+            ("logo.png", true, good.clone(), false),
+            ("data/logo.png", false, good.clone(), false),
+        ] {
+            let f = fixture();
+            let (program, manifest_text) = (page(image), manifest.to_string());
+            let logo: &[u8] = if bad_image { b"not a picture" } else { PNG };
+            let files: Vec<(&str, &[u8])> = vec![
+                ("page.json", manifest_text.as_bytes()),
+                ("page.blocks", program.as_bytes()),
+                ("handler.py", b"print('{}')"),
+                ("logo.png", logo),
+            ];
+            // Stored as a version directly: publishing would refuse the bad pages itself.
+            let hash = store_version(&f, &files);
+            let opened = draw(&f, &hash, &AppData::Call(data.clone()));
+
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::create_dir(dir.path().join("data")).unwrap();
+            std::fs::write(dir.path().join("data/logo.png"), PNG).unwrap();
+            for (name, bytes) in &files {
+                std::fs::write(dir.path().join(name), bytes).unwrap();
+            }
+            let tested = check(&AppPageRequest {
+                dir: dir.path().to_string_lossy().into_owned(),
+                files: files.iter().map(|(name, _)| name.to_string()).collect(),
+                program: program.clone(),
+                manifest: manifest.clone(),
+                data: Some(data),
+            });
+            match opened {
+                Ok(_) => assert_eq!(tested, AppPageExport::Ok),
+                Err(e) => assert_eq!(tested, AppPageExport::Fault(e.to_string())),
+            }
+            assert_eq!(tested == AppPageExport::Ok, opens, "{image}: {tested:?}");
+        }
     }
 
     #[tokio::test]
@@ -2874,6 +3249,174 @@ mod tests {
         assert!(!page.html.contains("Count is 2"));
     }
 
+    const PRINT: &str = "@page { size: A4 landscape }\n.vam-b-tablist { display: flex }";
+
+    fn hash_of(f: &Fixture, out: &str) -> String {
+        let out: Value = serde_json::from_str(out).unwrap();
+        f.store
+            .get_page_version(out["pageId"].as_str().unwrap(), 1)
+            .unwrap()
+            .unwrap()
+            .manifest_hash
+    }
+
+    fn css_of(v: &StoredVersion) -> String {
+        v.clean["css"].as_str().unwrap().to_string()
+    }
+
+    #[tokio::test]
+    async fn print_css_of_an_app_is_pinned_and_drawn_after_the_default() {
+        let mut m = app_manifest();
+        m["printCss"] = json!("./style/print.css");
+        let (f, out) = publish_app(
+            &m,
+            APP_PAGE,
+            &[("apps/c/style/print.css", PRINT.as_bytes())],
+        )
+        .await;
+        let hash = hash_of(&f, &out.unwrap());
+        let css = css_of(&draw(&f, &hash, &AppData::Head).unwrap());
+        assert!(css.contains("landscape"), "{css}");
+        assert_eq!(css.matches("@media print").count(), 2);
+
+        // Without the field the app has the default only.
+        let (f, out) =
+            publish_app(&app_manifest(), APP_PAGE, &[("apps/c/print.css", b"p {")]).await;
+        let hash = hash_of(&f, &out.unwrap());
+        let css = css_of(&draw(&f, &hash, &AppData::Head).unwrap());
+        assert_eq!(css.matches("@media print").count(), 1);
+    }
+
+    #[tokio::test]
+    async fn print_css_that_breaks_a_rule_is_refused_and_stores_nothing() {
+        for (name, file, want) in [
+            (
+                json!("print.css"),
+                None,
+                "manifest_invalid: /printCss: print.css",
+            ),
+            (
+                json!("print.txt"),
+                Some("p {}"),
+                "manifest_invalid: /printCss",
+            ),
+            (
+                json!("../print.css"),
+                Some("p {}"),
+                "manifest_invalid: /printCss",
+            ),
+            (
+                json!("data/print.css"),
+                Some("p {}"),
+                "manifest_invalid: /printCss",
+            ),
+            (json!(7), Some("p {}"), "manifest_invalid: /printCss"),
+            (
+                json!("./ print.css"),
+                Some("p {}"),
+                "manifest_invalid: /printCss",
+            ),
+            (
+                json!("print.css?.css"),
+                Some("p {}"),
+                "manifest_invalid: /printCss",
+            ),
+            (
+                json!("print.css"),
+                Some("p { background: url(data/logo.png) }"),
+                "page_refused: print.css:1:",
+            ),
+            (
+                json!("print.css"),
+                Some("p {}\n}"),
+                "page_refused: print.css:2:",
+            ),
+            (
+                json!("print.css"),
+                Some("p { background: url(https://example.com/x.png) }"),
+                "page_refused: print.css:1:",
+            ),
+        ] {
+            let mut m = app_manifest();
+            m["printCss"] = name.clone();
+            let mut files: Vec<(&str, &[u8])> = file
+                .iter()
+                .map(|css| ("apps/c/print.css", css.as_bytes()))
+                .collect();
+            // There, but in the data folder, which a version does not pin.
+            files.push(("apps/c/data/logo.png", b"\x89PNG\r\n\x1a\n"));
+            let (f, out) = publish_app(&m, APP_PAGE, &files).await;
+            let text = text_of(out);
+            assert!(text.starts_with(want), "{name} gave {text}");
+            assert!(f.store.page_versions_for_run(&f.run).unwrap().is_empty());
+        }
+    }
+
+    /// Stores the version `hash` again with `files` put in or replaced, past the publish check.
+    fn repin(f: &Fixture, hash: &str, files: &[(String, Vec<u8>)]) -> String {
+        let chunks = ChunkStore::new(f.layout.clone());
+        let mut manifest = load_manifest(&f.layout, &f.space, hash).unwrap();
+        for (path, bytes) in files {
+            manifest.files.retain(|m| m.path != *path);
+            manifest.files.push(ManifestFile {
+                path: path.clone(),
+                size_bytes: bytes.len() as u64,
+                mode_permissions: 0o100644,
+                chunks: chunk_bytes(bytes)
+                    .into_iter()
+                    .map(|c| chunks.put_chunk(&c).unwrap())
+                    .collect(),
+            });
+        }
+        write_page_manifest(&f.layout, &f.space, &manifest).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_print_style_never_stops_a_page_from_opening() {
+        let mut m = app_manifest();
+        m["printCss"] = json!("print.css");
+        let (f, out) = publish_app(&m, APP_PAGE, &[("apps/c/print.css", PRINT.as_bytes())]).await;
+        let good = hash_of(&f, &out.unwrap());
+        let defaults_only = |hash: &str| {
+            let drawn = draw(&f, hash, &AppData::Head).unwrap();
+            assert_eq!(css_of(&drawn).matches("@media print").count(), 1);
+            drawn
+        };
+
+        // The file itself is wrong.
+        defaults_only(&repin(&f, &good, &[("print.css".into(), b"p {".to_vec())]));
+
+        // The file is fine and so is the page, but together they name 50 images; the cap is 40.
+        let mut files: Vec<(String, Vec<u8>)> = (0..50u8)
+            .map(|n| {
+                let png = [b"\x89PNG\r\n\x1a\n".as_slice(), &[n]].concat();
+                (format!("i{n}.png"), png)
+            })
+            .collect();
+        let images: Vec<String> = (0..25)
+            .map(|n| format!(r#"Image("i{n}.png", "x")"#))
+            .collect();
+        let css: String = (25..50)
+            .map(|n| format!(".a{n} {{ background: url(i{n}.png) }}\n"))
+            .collect();
+        files.push((
+            "page.blocks".into(),
+            format!(r#"root = Page("Counter", [{}])"#, images.join(", ")).into_bytes(),
+        ));
+        files.push(("print.css".into(), css.into_bytes()));
+        let hash = repin(&f, &good, &files);
+        assert_eq!(defaults_only(&hash).assets.len(), 25);
+    }
+
+    #[test]
+    fn a_wrong_print_css_field_of_an_old_version_does_not_break_the_manifest() {
+        // The field had no meaning before: a version pinned then may hold anything there.
+        let mut m = app_manifest();
+        m["printCss"] = json!(["old"]);
+        let parsed = crate::app_manifest::validate(&m).unwrap();
+        assert!(parsed.print_css.is_err());
+    }
+
     #[test]
     fn a_live_session_picks_the_call_state_else_the_head() {
         let state = json!({ "count": 3 });
@@ -2883,6 +3426,205 @@ mod tests {
         );
         assert_eq!(AppData::pick(false, Some(state), None), AppData::Head);
         assert_eq!(AppData::pick(true, None, None), AppData::Head);
+    }
+
+    // ---- why a page cannot open (AR-R4, AR-R6) ----
+
+    fn stored_version(files: &[(&str, &[u8])]) -> (tempfile::TempDir, Drive9Layout, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = Drive9Config::new(dir.path()).layout();
+        let files: Vec<(String, Vec<u8>)> = files
+            .iter()
+            .map(|(p, b)| (p.to_string(), b.to_vec()))
+            .collect();
+        let stored = store_files(&layout, "sp_r", &files, 0).unwrap();
+        (dir, layout, stored.manifest_hash)
+    }
+
+    fn drop_chunk(layout: &Drive9Layout, space: &str, hash: &str, path: &str) {
+        let manifest = load_manifest(layout, space, hash).unwrap();
+        let file = manifest.files.iter().find(|f| f.path == path).unwrap();
+        std::fs::remove_file(layout.chunk_path(&file.chunks[0])).unwrap();
+    }
+
+    const LINK_PAGE: &[u8] = br#"root = Page("P", [Link("Open", data.url)])"#;
+    const BAD_URL: &[u8] = br#"{"url":"javascript:alert(1)"}"#;
+    const IMAGE_PAGE: &[u8] = br#"root = Page("P", [Image("logo.png", "Logo")])"#;
+
+    #[test]
+    fn each_page_fault_gives_a_reason_app_and_card() {
+        let manifest = app_manifest().to_string();
+        let mut open = app_manifest();
+        open["schema"] = json!({ "type": "object", "properties": { "url": { "type": "string" } } });
+        let open = open.to_string();
+        let app = |json: &[u8], page: &[u8], data: AppData| {
+            let (_dir, layout, hash) =
+                stored_version(&[("page.json", json), ("page.blocks", page)]);
+            read_app_rendered(
+                &layout,
+                "sp_r",
+                &hash,
+                "apps/c/page.json",
+                &data,
+                &vam_spec::blocks::Theme::default(),
+            )
+        };
+        let url: Value = serde_json::from_slice(BAD_URL).unwrap();
+        let cases = [
+            (app(b"nope", b"x", AppData::Head), "page.json: "),
+            (app(b"{}", b"x", AppData::Head), "manifest_invalid: "),
+            (app(manifest.as_bytes(), b"\xff", AppData::Head), "utf-8"),
+            (
+                app(
+                    manifest.as_bytes(),
+                    br#"root = Page("P", [Text(data.nope)])"#,
+                    AppData::Head,
+                ),
+                "data has no field 'nope'",
+            ),
+            (
+                app(open.as_bytes(), LINK_PAGE, AppData::Call(url)),
+                "bad_url",
+            ),
+        ];
+        for (got, want) in cases {
+            match got {
+                Err(DrawError::Page(reason)) => assert!(reason.contains(want), "{reason}"),
+                other => panic!("{want}: {other:?}"),
+            }
+        }
+
+        let card = |files: &[(&str, &[u8])]| {
+            let (_dir, layout, hash) = stored_version(files);
+            read_version(&layout, "sp_r", &hash)
+        };
+        let ok: &[u8] = br#"root = Page("P", [Text("Hi")])"#;
+        let cases = [
+            (card(&[("blocks/page.blocks", b"\xff")]), "utf-8"),
+            (
+                card(&[("blocks/page.blocks", br#"root = Nope("x")"#)]),
+                "page.blocks:",
+            ),
+            (
+                card(&[("blocks/page.blocks", ok), ("blocks/page.json", b"nope")]),
+                "page.json: ",
+            ),
+            (
+                card(&[
+                    ("blocks/page.blocks", ok),
+                    ("blocks/snapshot.json", b"nope"),
+                ]),
+                "snapshot.json: ",
+            ),
+            (
+                card(&[
+                    ("blocks/page.blocks", LINK_PAGE),
+                    ("blocks/snapshot.json", BAD_URL),
+                ]),
+                "bad_url",
+            ),
+        ];
+        for (got, want) in cases {
+            match got {
+                Err(DrawError::Page(reason)) => assert!(reason.contains(want), "{reason}"),
+                other => panic!("{want}: {other:?}"),
+            }
+        }
+    }
+
+    fn is_storage(got: Result<StoredVersion, DrawError>) {
+        assert!(matches!(got, Err(DrawError::Storage(_))), "{got:?}");
+    }
+
+    #[tokio::test]
+    async fn a_missing_manifest_chunk_image_or_head_snapshot_chunk_gives_no_reason_and_no_path() {
+        let theme = vam_spec::blocks::Theme::default();
+        // A version manifest that is not there.
+        let (_dir, layout, _) = stored_version(&[("blocks/page.blocks", IMAGE_PAGE)]);
+        is_storage(read_version(&layout, "sp_r", &"0".repeat(64)));
+
+        // A card: a stored file's chunk, a stored image's chunk, and an image that is not listed.
+        let card: &[(&str, &[u8])] =
+            &[("blocks/page.blocks", IMAGE_PAGE), ("assets/logo.png", PNG)];
+        let (_dir, layout, hash) = stored_version(card);
+        read_version(&layout, "sp_r", &hash).unwrap();
+        drop_chunk(&layout, "sp_r", &hash, "assets/logo.png");
+        is_storage(read_version(&layout, "sp_r", &hash));
+        drop_chunk(&layout, "sp_r", &hash, "blocks/page.blocks");
+        is_storage(read_version(&layout, "sp_r", &hash));
+        let (_dir, layout, hash) = stored_version(&card[..1]);
+        is_storage(read_version(&layout, "sp_r", &hash));
+
+        // The same for an app.
+        let manifest = app_manifest().to_string();
+        let app: &[(&str, &[u8])] = &[
+            ("page.json", manifest.as_bytes()),
+            ("page.blocks", IMAGE_PAGE),
+            ("logo.png", PNG),
+        ];
+        let draw_app = |layout: &Drive9Layout, hash: &str| {
+            read_app_rendered(
+                layout,
+                "sp_r",
+                hash,
+                "apps/c/page.json",
+                &AppData::Call(json!({})),
+                &theme,
+            )
+        };
+        let (_dir, layout, hash) = stored_version(app);
+        draw_app(&layout, &hash).unwrap();
+        drop_chunk(&layout, "sp_r", &hash, "logo.png");
+        is_storage(draw_app(&layout, &hash));
+        drop_chunk(&layout, "sp_r", &hash, "page.blocks");
+        is_storage(draw_app(&layout, &hash));
+        for files in [&app[..2], &app[..1], &app[1..]] {
+            let (_dir, layout, hash) = stored_version(files);
+            is_storage(draw_app(&layout, &hash));
+        }
+
+        // The workspace HEAD: a snapshot chunk, the manifest, and HEAD itself.
+        let snapshot: &[u8] = br#"{"count":2,"headline":"Count is 2"}"#;
+        let files: &[(&str, &[u8])] = &[("apps/c/data/snapshot.json", snapshot)];
+        let head_of = |f: &Fixture| {
+            ManifestManager::new(f.layout.clone(), ChunkStore::new(f.layout.clone()))
+                .read_head(&f.space)
+                .unwrap()
+                .unwrap()
+        };
+        let (f, hash) = published_app().await;
+        write_head(&f, files);
+        let head = ManifestManager::new(f.layout.clone(), ChunkStore::new(f.layout.clone()))
+            .get_manifest(&f.space, &head_of(&f))
+            .unwrap();
+        std::fs::remove_file(f.layout.chunk_path(&head.files[0].chunks[0])).unwrap();
+        is_storage(draw(&f, &hash, &AppData::Head));
+        write_head(&f, files);
+        std::fs::remove_file(f.layout.manifest_path(&f.space, &head_of(&f))).unwrap();
+        is_storage(draw(&f, &hash, &AppData::Head));
+        std::fs::remove_file(f.layout.head_path(&f.space)).unwrap();
+        std::fs::create_dir(f.layout.head_path(&f.space)).unwrap();
+        is_storage(draw(&f, &hash, &AppData::Head));
+    }
+
+    /// AR-R6: absent or not JSON is still the empty state, which may then fail the check.
+    #[tokio::test]
+    async fn an_absent_or_not_json_head_snapshot_is_still_empty_data() {
+        let (f, hash) = published_app().await;
+        let empty = draw(&f, &hash, &AppData::Head).unwrap().html;
+        write_head(&f, &[("apps/c/data/snapshot.json", b"nope")]);
+        assert_eq!(draw(&f, &hash, &AppData::Head).unwrap().html, empty);
+    }
+
+    #[test]
+    fn a_file_that_could_not_be_read_wins_over_a_good_drawing() {
+        let (_dir, layout, hash) = stored_version(&[("logo.png", PNG)]);
+        drop_chunk(&layout, "sp_r", &hash, "logo.png");
+        let manifest = load_manifest(&layout, "sp_r", &hash).unwrap();
+        let chunks = ChunkStore::new(layout.clone());
+        let files = Listed::new(&chunks, &manifest);
+        assert_eq!(files.read_listed("logo.png", 1024), Err(ReadError::Missing));
+        assert!(matches!(files.settle(Ok(())), Err(DrawError::Storage(_))));
     }
 
     // ---- the snapshot kept at a session end (DF-R23 to DF-R25) ----
@@ -3041,6 +3783,28 @@ mod tests {
         let row = f.store.get_page_any_owner(&copy.page_id).unwrap().unwrap();
         assert_eq!(row.snapshot_manifest, None);
         assert_eq!(row.snapshot_at, None);
+    }
+
+    #[tokio::test]
+    async fn a_template_copy_keeps_the_print_style() {
+        let mut m = app_manifest();
+        m["printCss"] = json!("print.css");
+        let (f, out) = publish_app(&m, APP_PAGE, &[("apps/c/print.css", PRINT.as_bytes())]).await;
+        let hash = hash_of(&f, &out.unwrap());
+        let copy = publish_copy(
+            &f.store,
+            &f.layout,
+            &CopyRequest {
+                template: &page_of(&f).await,
+                manifest_hash: &hash,
+                owner: "",
+                space_id: "sp_copy",
+            },
+        )
+        .unwrap();
+        let row = f.store.get_page_version(&copy.page_id, 1).unwrap().unwrap();
+        let file = read_app_file(&f.layout, "sp_copy", &row.manifest_hash, "print.css").unwrap();
+        assert_eq!(file.as_deref(), Some(PRINT.as_bytes()));
     }
 
     #[tokio::test]

@@ -170,6 +170,8 @@ service VamGuestService {
   // A kernel without that rule answers an envelope error of code UNAVAILABLE whose
   // message starts with "machine_unavailable".
   rpc RunAppHandler(RunAppHandlerRequest) returns (RunAppHandlerResponse);
+  // Asks an app's SQLite file one read-only question, or lists its tables (agent-apps UA-R80).
+  rpc AskAppData(AskAppDataRequest) returns (AskAppDataResponse);
 }
 
 message ExecuteToolRequest {
@@ -199,6 +201,19 @@ message RunAppHandlerResponse {
   ResourceUsage resource_usage = 6;
   bool stdout_truncated = 7;              // Output passed max_output_bytes; the handler was killed
   string snapshot_error = 8;              // Set when the handler asked for a snapshot and the write failed
+}
+
+message AskAppDataRequest {
+  string cwd = 1;                         // App folder, absolute, inside the workspace
+  string data_folder = 2;                 // Relative to cwd; from the pinned page manifest
+  string file = 3;                        // Relative to cwd; empty = the only SQLite file there
+  string query = 4;                       // Empty = list the tables
+  bytes notes_json = 5;                   // The notes on the tables, by table name
+  google.protobuf.Duration timeout = 6;   // For the whole question, copies and repeats included
+}
+
+message AskAppDataResponse {
+  bytes answer_json = 1;                  // vam_spec::app_ask::AskAnswer
 }
 
 message ExecuteToolResponse {

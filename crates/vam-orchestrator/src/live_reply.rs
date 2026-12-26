@@ -96,7 +96,6 @@ struct Incoming {
 }
 
 /// What masks and cuts one reply.
-#[derive(Default)]
 struct Work {
     mask: Option<RedactStream>,
     gate: JsonGate,
@@ -132,11 +131,14 @@ impl std::fmt::Debug for LiveReply {
 }
 
 impl LiveReply {
-    fn new(number: u64) -> Self {
+    fn new(number: u64, sent_tools: Vec<String>) -> Self {
         Self {
             number,
             incoming: Mutex::default(),
-            work: Mutex::new(Some(Work::default())),
+            work: Mutex::new(Some(Work {
+                mask: None,
+                gate: JsonGate::new(sent_tools),
+            })),
             shown: Mutex::default(),
         }
     }
@@ -344,6 +346,7 @@ impl LiveReplies {
         owner: &str,
         now_ms: u64,
         floor_ms: u64,
+        sent_tools: Vec<String>,
     ) -> Option<Arc<LiveReply>> {
         let mut runs = lock(&self.runs);
         let run = runs.entry(run_id.to_string()).or_default();
@@ -359,7 +362,7 @@ impl LiveReplies {
                 before.drop_text();
             }
         }
-        let reply = Arc::new(LiveReply::new(run.last));
+        let reply = Arc::new(LiveReply::new(run.last, sent_tools));
         run.current = Some(reply.clone());
         Some(reply)
     }
@@ -461,8 +464,14 @@ fn now_ms() -> u64 {
 
 impl SqliteWorkflowStore {
     /// Starts the live text of a run's next reply. `None` when the run has none: it is off,
-    /// or the store cannot say where its numbers must start.
-    pub(crate) fn start_live_reply(&self, run_id: &str, owner: &str) -> Option<Arc<LiveReply>> {
+    /// or the store cannot say where its numbers must start. `sent_tools` are the names of the
+    /// tools the guest sent with the request.
+    pub(crate) fn start_live_reply(
+        &self,
+        run_id: &str,
+        owner: &str,
+        sent_tools: Vec<String>,
+    ) -> Option<Arc<LiveReply>> {
         // Only the first reply of a run in this process asks the database, outside the lock.
         let floor = if self.live.knows(run_id) {
             0
@@ -475,7 +484,7 @@ impl SqliteWorkflowStore {
                 }
             }
         };
-        self.live.start(run_id, owner, now_ms(), floor)
+        self.live.start(run_id, owner, now_ms(), floor, sent_tools)
     }
 
     fn read_live_run(&self, filter: &str, value: &str) -> Option<LiveRun> {

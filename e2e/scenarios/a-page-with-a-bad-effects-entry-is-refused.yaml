@@ -67,6 +67,7 @@ mock:
                 },
                 "actions": {
                   "add": {
+                    "askFirst": false,
                     "input": {
                       "by": {
                         "type": "integer",
@@ -134,6 +135,7 @@ mock:
                 },
                 "actions": {
                   "add": {
+                    "askFirst": false,
                     "input": {
                       "by": {
                         "type": "integer",
@@ -197,6 +199,7 @@ mock:
                 },
                 "actions": {
                   "add": {
+                    "askFirst": false,
                     "input": {
                       "by": {
                         "type": "integer",

@@ -16,6 +16,7 @@ members = [
     "crates/vam-telemetry",
     "crates/vam-page",
     "crates/vam-doc",
+    "crates/vam-ask",
     "brokers/vam-web",
     "brokers/vam-schedule",
     "brokers/vam-notify",

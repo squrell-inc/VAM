@@ -5060,6 +5060,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
 
 [[package]]
+name = "vam-ask"
+version = "0.1.0-rc.9"
+dependencies = [
+ "libc",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "vam-spec",
+]
+
+[[package]]
 name = "vam-cli"
 version = "0.1.0-rc.9"
 dependencies = [
@@ -5113,7 +5126,10 @@ dependencies = [
  "quick-xml",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 1.0.69",
+ "vam-page",
+ "vam-spec",
  "zip",
 ]
 
@@ -5347,6 +5363,7 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "vam-core",
+ "vam-doc",
  "vam-inference",
  "vam-network",
  "vam-orchestrator",

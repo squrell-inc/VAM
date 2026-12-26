@@ -317,6 +317,14 @@ Squrell-App `e2e/page-apps.spec.ts`, Desktop Web, vamd mocked:
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
+| 2026-12-24 | AP-R12 | B | coordinator 2026-12-24 19:49Z (for Roshan) | UA2 (agent-apps) | The owner's agent may press too, only through the `use_app` tool in a run of the owner in that Space (UA-R18 to UA-R31). |
+| 2026-12-24 | AP-R16 | B | coordinator 2026-12-24 19:49Z (for Roshan) | UA2 (agent-apps) | Presses by the owner's agents have their own count, with the same limits (UA-R32). |
+| 2026-12-24 | AP-R18 | A | coordinator 2026-12-24 19:49Z (for Roshan) | UA2 (agent-apps) | A repeat of an agent's press is found by its run and call id; a person's stays by its key (UA-R33). |
+| 2026-12-24 | AP-R24 | B | coordinator 2026-12-24 19:49Z (for Roshan) | UA2 (agent-apps) | A receipt line's `by` can be `agent`, with its own `note`, and is found by the run too (UA-R39). |
+| 2026-12-24 | AP-R1, AP-R2 | B | coordinator 2026-12-24 19:42Z (UA1 spec) | #526 | `actions` entries gain `description`, `askFirst` (needed at publish) and the value type `list` (UA-R1 to UA-R4, UA-R7). |
+| 2026-12-24 | AP-R10, AP-R11 | B | coordinator 2026-12-24 19:42Z (UA1 spec) | #526 | Whole numbers such as `5.0` pass, and a bad row is named in `message` (UA-R9 to UA-R11). A date is a real day written as YYYY-MM-DD, nothing looser. |
+| 2026-12-24 | AP-R27 | B | coordinator 2026-12-24 19:42Z (UA1 spec) | #526 | The handler's input gains `by`, who pressed (UA-R12, UA-R13). |
+| 2026-12-24 | AP-R1 | B | Roshan 2026-12-24 03:37Z (chat-order design, question 1) | fix/chat-order (CO3) | `page.json` gains the optional `printCss`, a `.css` file in the app folder applied only on paper (CO-R205 to CO-R212). |
 | 2026-12-08 | AP-R35 | A | coordinator 21:08Z | W0 | Live-session render uses the newest successful call's `state`, not a guest file read (no new vsock method; G5 dropped). Known gap, follow-up: a live agent run that edits the snapshot file shows older data until it commits. |
 | 2026-12-08 | AP-R32, AP-R38 | B | coordinator 21:07Z (extra field on an approved route) | W0 | The 422 `handler_exit` / `handler_bad_output` body adds `stderrTail` so the app can show "Details" (G3). |
 | 2026-12-08 | AP-R40 | B | coordinator 21:07Z (extra field on an approved route) | W0 | An app version's `GET /v1/pages/{id}` adds `version.files: [{path, bytes}]` for the share dialog (G4). |
@@ -330,3 +338,5 @@ Squrell-App `e2e/page-apps.spec.ts`, Desktop Web, vamd mocked:
 | 2026-12-09 | AP-R51 | A | lane thread (wording) | SA (Squrell-App PR 84) | "Change this" shows on any app page the user owns (the API does not mark copies; pages are owner-only, so a viewer is always the owner). |
 | 2026-12-15 | AP-R36 | B | Roshan, scope card 2026-12-15 12:10Z (recorded 2026-12-16 with PL1) | Squrell-App fix/app-live-ux (LU1, #111); feat/page-live-update | An ok press answers with no message and the page is read again at once (was: message shown, re-read after about 800 ms); scenario `an-app-button-shows-a-tick-and-the-new-data` changes its then (LU-R2, LU-R3). With PL2, a usable `page` on the calls answer is rendered in place (bridge `render`) instead of the read (PL-R1, PL-R9). |
 | 2026-12-09 | AP-R28, AP-R29, AP-R49 | A | coordinator 03:50Z | close | Proved by unit tests that run for real on the CI kernel (Landlock TCP deny, seccomp socket and io_uring deny, env scrub, deny-all egress authorizer). The two microVM scenarios stay pending: on the microVM lane a page published in a live session is not listed until the VM commits (follow-up with lane 2's microVM publish). |
+| 2026-12-24 | AP-R1 | B | coordinator 2026-12-24 20:05Z | #544 | A publish also checks `database` in `page.json` (UA-R97; design section 3). An app that already has a key with that name for something else must rename it to publish again. From DS9, `agent-apps/6-ask-the-data.md`. |
+| 2026-12-24 | AP-R17 | A | coordinator 2026-12-24 20:05Z | #544 | Questions and readings wait in the same line as presses and count among its 4 places (UA-R85, UA-R96). From DS9, `agent-apps/6-ask-the-data.md`. |

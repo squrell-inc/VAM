@@ -26,8 +26,13 @@ fn patterns<S: AsRef<[u8]>>(secrets: &[S]) -> Arc<StreamPatterns> {
     Arc::new(StreamPatterns::new(secrets).unwrap())
 }
 
+/// The tools sent with the request.
+fn sent() -> Vec<String> {
+    vec!["write_file".into()]
+}
+
 fn reply_with(secrets: &[&str]) -> LiveReply {
-    let reply = LiveReply::new(1);
+    let reply = LiveReply::new(1, sent());
     reply.mask_with(patterns(secrets));
     reply
 }
@@ -66,7 +71,7 @@ fn written(reply: &LiveReply, raw: &str, calls_read: bool) -> (String, String) {
 
 /// The same, for a reply where the log reads calls as the recorder does: from the whole text.
 fn written_as_logged(raw: &str) -> (String, String) {
-    let calls = !vam_spec::text_tool_calls::extract_tool_calls_from_text(raw).is_empty();
+    let calls = !vam_spec::text_tool_calls::extract_tool_calls_from_text(raw, &sent()).is_empty();
     written(&reply_with(&[]), raw, calls)
 }
 
@@ -90,7 +95,7 @@ fn a_rotated_secret_is_masked_in_the_next_reply() {
         .unwrap();
     let text = format!("{first} {second} {own} {other}");
     let masked = |patterns: Arc<StreamPatterns>| {
-        let reply = LiveReply::new(1);
+        let reply = LiveReply::new(1, sent());
         reply.mask_with(patterns);
         written(&reply, &text, false).1
     };
@@ -166,14 +171,14 @@ fn unreadable_secret_means_no_live_text() {
     unreadable(&store);
 
     // Turned off, the run's earlier text is gone and it gets no more.
-    let reply = store.start_live_reply("run-1", OWNER).unwrap();
+    let reply = store.start_live_reply("run-1", OWNER, sent()).unwrap();
     reply.mask_with(patterns::<&str>(&[]));
     reply.push("before");
     reply.advance();
     store.live.turn_off("run-1");
     assert_eq!(reply.state(), ReplyState::Dropped);
     assert_eq!(text_of(&reply), "");
-    assert!(store.start_live_reply("run-1", OWNER).is_none());
+    assert!(store.start_live_reply("run-1", OWNER, sent()).is_none());
     assert!(store.live.of_owner(OWNER).is_empty());
 }
 
@@ -286,7 +291,7 @@ fn a_call_after_broken_json_stays_hidden() {
         raw.push_str(" after");
         let (open, done) = written_as_logged(&raw);
         assert!(!open.contains(call), "{raw:?} shows {open:?}");
-        if vam_spec::text_tool_calls::extract_tool_calls_from_text(&raw).is_empty() {
+        if vam_spec::text_tool_calls::extract_tool_calls_from_text(&raw, &sent()).is_empty() {
             assert_eq!(done, raw);
         }
     }
@@ -305,6 +310,8 @@ fn held_json_that_is_no_call_is_sent_in_place() {
     // Complete and not a call: shown at once, also a `cmd` that is no list.
     for json in [
         r#"{"name": 7}"#,
+        // Only names a tool that was not sent, as the log reads it (TU-R330).
+        r#"{"name": "Asha", "age": 30}"#,
         r#"{"cmd": "ls"}"#,
         r#"{"args": [1, 2]}"#,
         r#"{"name": "a", }"#,
@@ -403,16 +410,34 @@ fn each_reply_gets_a_larger_number() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("vam.db");
     let store = SqliteWorkflowStore::open(&path).unwrap();
-    let first = store.start_live_reply("run-1", OWNER).unwrap().number();
+    let first = store
+        .start_live_reply("run-1", OWNER, sent())
+        .unwrap()
+        .number();
     // The next round, and a retry after a failure.
-    let failed = store.start_live_reply("run-1", OWNER).unwrap();
+    let failed = store.start_live_reply("run-1", OWNER, sent()).unwrap();
     failed.drop_text();
-    let retry = store.start_live_reply("run-1", OWNER).unwrap().number();
+    let retry = store
+        .start_live_reply("run-1", OWNER, sent())
+        .unwrap()
+        .number();
     assert!(first < failed.number() && failed.number() < retry);
     // Two replies in the same millisecond, and a clock set back.
-    let one = store.live.start("run-2", OWNER, 5_000, 0).unwrap().number();
-    let two = store.live.start("run-2", OWNER, 5_000, 0).unwrap().number();
-    let three = store.live.start("run-2", OWNER, 10, 0).unwrap().number();
+    let one = store
+        .live
+        .start("run-2", OWNER, 5_000, 0, sent())
+        .unwrap()
+        .number();
+    let two = store
+        .live
+        .start("run-2", OWNER, 5_000, 0, sent())
+        .unwrap()
+        .number();
+    let three = store
+        .live
+        .start("run-2", OWNER, 10, 0, sent())
+        .unwrap()
+        .number();
     assert_eq!((one, two, three), (5_000, 5_001, 5_002));
 
     // After a node restart with the clock behind the run's stored events.
@@ -431,7 +456,10 @@ fn each_reply_gets_a_larger_number() {
         .unwrap();
     drop(store);
     let store = SqliteWorkflowStore::open(&path).unwrap();
-    let after = store.start_live_reply("run-1", OWNER).unwrap().number();
+    let after = store
+        .start_live_reply("run-1", OWNER, sent())
+        .unwrap()
+        .number();
     assert_eq!(after, (stored_at + 1) * 1000);
     assert!(after > retry && after < 1 << 53);
 }
@@ -440,7 +468,7 @@ fn each_reply_gets_a_larger_number() {
 fn only_the_newest_reply_and_the_complete_one_before_are_kept() {
     let store = SqliteWorkflowStore::in_memory().unwrap();
     let start = |raw: &str| {
-        let reply = store.start_live_reply("run-1", OWNER).unwrap();
+        let reply = store.start_live_reply("run-1", OWNER, sent()).unwrap();
         reply.mask_with(patterns::<&str>(&[]));
         reply.push(raw);
         reply.advance();
@@ -481,7 +509,7 @@ fn only_the_newest_reply_and_the_complete_one_before_are_kept() {
 
 #[test]
 fn nothing_is_shown_without_secrets_and_debug_prints_no_text() {
-    let reply = LiveReply::new(7);
+    let reply = LiveReply::new(7, sent());
     reply.push("words");
     reply.advance();
     assert_eq!(text_of(&reply), "");

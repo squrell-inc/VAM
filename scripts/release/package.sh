@@ -2,11 +2,12 @@
 # Packs built binaries into the release assets of design §5.1.
 #
 #   scripts/release/package.sh --kind node|cli|runtime --target TRIPLE --version V --bins DIR --out DIR
-#                              [--runtime PATH] [--doc PATH --doc-render PATH --pdfium DIR]
+#                              [--runtime PATH] [--doc PATH --doc-render PATH --pdfium DIR --ask PATH]
 #
 #   node     vam-node-<V>-<TRIPLE>.tar.gz   top directory vam-node-<V>-<TRIPLE>/ holding vamd, vam,
 #            vam-web-broker, vam-schedule-broker, vam-notify-broker, vam-memory-broker, vam-runtime (from --runtime),
 #            vam-doc and vam-doc-render (the document reader, from --doc and --doc-render),
+#            vam-ask (the door to an app's data, from --ask),
 #            scripts/assets.pins, LICENSE-APACHE, LICENSE-MIT, NOTICE, README.md and
 #            share/vam/base/ (build-rootfs.sh, Dockerfile, pins, resolve-pins.sh, images/*/Dockerfile,
 #            pdfium/libpdfium.so and pdfium/licenses/ from --pdfium, manifest.json)
@@ -26,13 +27,14 @@ die() { echo "package.sh: $*" >&2; exit 1; }
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="${PACKAGE_REPO:-$(cd "$here/../.." && pwd)}"
 
-kind=""; target=""; version=""; bins=""; out=""; runtime=""; doc=""; doc_render=""; pdfium=""
+kind=""; target=""; version=""; bins=""; out=""; runtime=""; doc=""; doc_render=""; pdfium=""; ask=""
 while [ $# -gt 0 ]; do
   [ $# -ge 2 ] || die "$1 needs a value"
   case "$1" in
     --kind) kind="$2" ;; --target) target="$2" ;; --version) version="$2" ;;
     --bins) bins="$2" ;; --out) out="$2" ;; --runtime) runtime="$2" ;;
     --doc) doc="$2" ;; --doc-render) doc_render="$2" ;; --pdfium) pdfium="$2" ;;
+    --ask) ask="$2" ;;
     *) die "unknown option $1" ;;
   esac
   shift 2
@@ -90,6 +92,9 @@ case "$kind" in
     # The document reader goes into every node bundle (harness-hardening HH-R10, R11).
     [ -n "$doc" ] && [ -n "$doc_render" ] && [ -n "$pdfium" ] || die "--doc, --doc-render and --pdfium are required for --kind node"
     need_file "$doc"; need_file "$doc_render"; need_file "$pdfium/libpdfium.so"
+    # So does the door to an app's data (agent-apps UA-R99); only a bundle from before it has none.
+    [ -n "$ask" ] || die "--ask is required for --kind node"
+    need_file "$ask"
     top="vam-node-$version-$target"; asset="$out/$top.tar.gz"
     d="$stage/$top"; base="$d/share/vam/base"
     mkdir -p "$d/scripts" "$base"
@@ -98,6 +103,7 @@ case "$kind" in
     done
     need_file "$runtime"; install -m 755 "$runtime" "$d/vam-runtime"
     install -m 755 "$doc" "$d/vam-doc"; install -m 755 "$doc_render" "$d/vam-doc-render"
+    install -m 755 "$ask" "$d/vam-ask"
     mkdir -p "$base/pdfium/licenses"; install -m 644 "$pdfium/libpdfium.so" "$base/pdfium/libpdfium.so"
     lic=0
     for f in "$pdfium"/licenses/*; do [ -f "$f" ] && install -m 644 "$f" "$base/pdfium/licenses/" && lic=$((lic + 1)); done

@@ -12,6 +12,7 @@ compile_error!(
 );
 
 pub mod agent;
+pub mod app_ask;
 pub mod app_handler;
 mod call_failure;
 pub mod compaction;
@@ -44,6 +45,7 @@ pub mod tool_examples;
 pub mod tool_search;
 pub mod tool_words;
 pub mod triage;
+pub mod try_app;
 pub mod view_page;
 
 pub use agent::{run_react_agent_loop, run_react_agent_loop_with_trace};

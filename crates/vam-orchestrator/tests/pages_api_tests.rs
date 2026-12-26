@@ -323,6 +323,126 @@ fn publish_app(w: &World, owner: &str) -> String {
         .page_id
 }
 
+// ---- A page that cannot open (AR-R3, AR-R4, AR-R8) --------------------------------------------
+
+/// Today's 503, byte for byte.
+const UNOPENED: &str =
+    r#"{"code":"Unavailable","message":"workflow storage is unavailable","retryable":true}"#;
+
+/// A stored page of `kind` whose program names a field its snapshot does not have.
+fn publish_broken(w: &World, owner: &str, kind: &str) -> (String, String) {
+    let dir = if kind == "app" { "" } else { "blocks/" };
+    let mut files: Vec<(String, Vec<u8>)> = vec![(
+        format!("{dir}page.blocks"),
+        format!("root = Page(\"{kind} {owner}\", [Text(data.headline)])").into_bytes(),
+    )];
+    let snapshot = br#"{"count":1}"#.to_vec();
+    if kind == "app" {
+        files.push((
+            "page.json".into(),
+            br#"{"v":1,"format":"blocks/1","page":"page.blocks","handler":{"command":["python3","h.py"],"timeoutSecs":5},"actions":{"ping":{"input":{}}},"schema":{"type":"object","properties":{"count":{"type":"integer"}}}}"#.to_vec(),
+        ));
+    } else {
+        files.push((format!("{dir}snapshot.json"), snapshot));
+    }
+    let stored =
+        vam_orchestrator::page_publish::store_files(&w.layout, &w.space, &files, 0).unwrap();
+    let path = format!("apps/{kind}/page.json");
+    let id = w
+        .store
+        .publish_page_version(&NewVersion {
+            owner_user_id: owner,
+            space_id: &w.space,
+            path: &path,
+            kind,
+            title: "Broken",
+            size: None,
+            refresh_note: None,
+            agent_urn: "urn:vam:agent:x",
+            agent_version: "1.0.0",
+            thread_id: "th_1",
+            manifest_hash: &stored.manifest_hash,
+            source_manifest: None,
+            run_id: "run-1",
+            call_id: kind,
+            bytes_total: stored.bytes_total,
+            asset_count: 0,
+            clean_report: "[]",
+        })
+        .unwrap()
+        .page_id;
+    (id, stored.manifest_hash)
+}
+
+#[tokio::test]
+async fn vam_orchestrator_each_page_fault_gives_a_reason_app_and_card() {
+    let w = world();
+    let alice = key(&w, "alice", MEMBER_SCOPES);
+    for kind in ["app", "card"] {
+        let (id, _) = publish_broken(&w, "alice", kind);
+        let (s, v, text) = get_json(&w, &format!("/v1/pages/{id}"), &alice).await;
+        assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{text}");
+        assert_eq!(v["code"], "Unavailable");
+        assert_eq!(v["message"], "workflow storage is unavailable");
+        assert_eq!(v["retryable"], true);
+        let reason = v["reason"].as_str().unwrap();
+        assert!(reason.contains("data has no field 'headline'"), "{reason}");
+    }
+}
+
+#[tokio::test]
+async fn vam_orchestrator_a_viewer_gets_no_reason() {
+    let w = world();
+    let alice = key(&w, "alice", MEMBER_SCOPES);
+    let bob = key(&w, "bob", MEMBER_SCOPES);
+    let (card, _) = publish_broken(&w, "alice", "card");
+    share_with(&w, &alice, &card, &["bob"]).await;
+    let (s, _, text) = get_json(&w, &format!("/v1/pages/{card}"), &bob).await;
+    assert_eq!(
+        (s, text.as_str()),
+        (StatusCode::SERVICE_UNAVAILABLE, UNOPENED)
+    );
+    // An app stays the missing page's 404.
+    let (app, _) = publish_broken(&w, "alice", "app");
+    let (s, _, text) = get_json(&w, &format!("/v1/pages/{app}"), &bob).await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "{text}");
+    assert!(!text.contains("reason"));
+}
+
+#[tokio::test]
+async fn vam_orchestrator_a_storage_fault_answers_as_today() {
+    let w = world();
+    let alice = key(&w, "alice", MEMBER_SCOPES);
+    for kind in ["app", "card"] {
+        let (id, hash) = publish_broken(&w, "alice", kind);
+        std::fs::remove_file(w.layout.manifest_path(&w.space, &format!("page-{hash}"))).unwrap();
+        let (s, _, text) = get_json(&w, &format!("/v1/pages/{id}"), &alice).await;
+        assert_eq!(
+            (s, text.as_str()),
+            (StatusCode::SERVICE_UNAVAILABLE, UNOPENED)
+        );
+    }
+}
+
+/// AR-R3: an audience already stored on an app stays stored and gives nobody access.
+#[tokio::test]
+async fn vam_orchestrator_an_app_with_a_stored_audience_still_reads_as_missing() {
+    let w = world();
+    let alice = key(&w, "alice", MEMBER_SCOPES);
+    let bob = key(&w, "bob", MEMBER_SCOPES);
+    let app = publish_app(&w, "alice");
+    share_with(&w, &alice, &app, &["bob"]).await;
+    let (s, v, _) = get_json(&w, &format!("/v1/pages/{app}"), &alice).await;
+    assert_eq!(
+        (s, &v["audience"]),
+        (StatusCode::OK, &serde_json::json!("users"))
+    );
+    let (s, _, shared) = get_json(&w, &format!("/v1/pages/{app}"), &bob).await;
+    let (m, _, missing) = get_json(&w, "/v1/pages/pg_nosuchpage00", &bob).await;
+    assert_eq!((s, m), (StatusCode::NOT_FOUND, StatusCode::NOT_FOUND));
+    assert_eq!(shared, missing);
+}
+
 // ---- Share links -----------------------------------------------------------------------------
 
 async fn send_json(

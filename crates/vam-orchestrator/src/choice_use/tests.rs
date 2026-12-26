@@ -173,7 +173,7 @@ pub(crate) fn space(w: &World) -> String {
 }
 
 /// Saves a choice for the run's workspace, replacing one for the target; returns its id.
-fn save(w: &World, target: &str, decision: &str) -> String {
+pub(crate) fn save(w: &World, target: &str, decision: &str) -> String {
     let space = space(w);
     let n = count(w, "SELECT total_changes()");
     let id = format!("choice-{n}");
@@ -1401,7 +1401,7 @@ fn each_condition_of_the_offer_refuses_on_its_own() {
 }
 
 /// "Allow for this run" of `target`, for the run and its workspace.
-fn save_run(w: &World, target: &str) {
+pub(crate) fn save_run(w: &World, target: &str) {
     let space = space(w);
     let connection = w.store.connection.lock().unwrap();
     crate::saved_choices::save_run_choice_tx(&connection, LOCAL_USER_ID, &space, RUN, target, "a")

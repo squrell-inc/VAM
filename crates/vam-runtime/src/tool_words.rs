@@ -93,6 +93,14 @@ const PAGE_PUBLISH: &[Part] = &[
         "Load the `vam-pages` skill before you write a card, document, deck or app.",
     ),
     Say("This tool publishes a page you wrote in the workspace, so the person can open it again: a `card` (a small summary), a `document`, a `deck` (slides) or an `app`. Use it for something to keep, look at or use. For a short answer, just reply. Save the file in one step and publish in the next. `path` is the HTML file of a document or deck (the images and fonts it names go along), a card's `page.blocks`, or an app's `page.json` (its page, handler and files go along). `title` is 1 to 120 characters. `size` (`s`, `m`, `l`) is for cards. `refresh` is a note, up to 1000 characters, on how to refresh it. `show` (default true) posts it in chat. The same path again adds a new version. Only the person can share it with others."),
+    Point(
+        Tool("try_app"),
+        "Test an app with try_app before you publish it.",
+    ),
+    Point(
+        Tool("use_app"),
+        "To work with an app that is already published here, use use_app.",
+    ),
 ];
 
 const DELEGATE_RUN: &[Part] = &[
@@ -288,7 +296,7 @@ mod tests {
         ),
         (
             "page_publish",
-            r#"Load the `vam-pages` skill before you write a card, document, deck or app. This tool publishes a page you wrote in the workspace, so the person can open it again: a `card` (a small summary), a `document`, a `deck` (slides) or an `app`. Use it for something to keep, look at or use. For a short answer, just reply. Save the file in one step and publish in the next. `path` is the HTML file of a document or deck (the images and fonts it names go along), a card's `page.blocks`, or an app's `page.json` (its page, handler and files go along). `title` is 1 to 120 characters. `size` (`s`, `m`, `l`) is for cards. `refresh` is a note, up to 1000 characters, on how to refresh it. `show` (default true) posts it in chat. The same path again adds a new version. Only the person can share it with others."#,
+            r#"Load the `vam-pages` skill before you write a card, document, deck or app. This tool publishes a page you wrote in the workspace, so the person can open it again: a `card` (a small summary), a `document`, a `deck` (slides) or an `app`. Use it for something to keep, look at or use. For a short answer, just reply. Save the file in one step and publish in the next. `path` is the HTML file of a document or deck (the images and fonts it names go along), a card's `page.blocks`, or an app's `page.json` (its page, handler and files go along). `title` is 1 to 120 characters. `size` (`s`, `m`, `l`) is for cards. `refresh` is a note, up to 1000 characters, on how to refresh it. `show` (default true) posts it in chat. The same path again adds a new version. Only the person can share it with others. Test an app with try_app before you publish it. To work with an app that is already published here, use use_app."#,
         ),
         (
             "delegate_run",
@@ -305,7 +313,7 @@ mod tests {
     ];
 
     /// Every pointer of TU-R203: the tool, the sentence and what it needs.
-    const POINTERS: [(&str, &str, &str); 13] = [
+    const POINTERS: [(&str, &str, &str); 15] = [
         (
             "edit_file",
             "For a new file or a full rewrite, use write_file.",
@@ -322,6 +330,16 @@ mod tests {
             "page_publish",
             "Load the `vam-pages` skill before you write a card, document, deck or app.",
             "load_skill",
+        ),
+        (
+            "page_publish",
+            "Test an app with try_app before you publish it.",
+            "try_app",
+        ),
+        (
+            "page_publish",
+            "To work with an app that is already published here, use use_app.",
+            "use_app",
         ),
         (
             "delegate_run",

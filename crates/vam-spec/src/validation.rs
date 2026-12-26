@@ -2782,12 +2782,17 @@ impl Validate for ToolSpec {
                     ),
                     "is_adapter_id",
                 );
-            } else if host.adapter_id == "background_start" && self.name != "background_start" {
-                // The adapter starts a background job; only the tool of that name carries the
-                // owner's locked approval.
+            } else if matches!(host.adapter_id.as_str(), "background_start" | "use_app")
+                && self.name != host.adapter_id
+            {
+                // One starts a background job, the other presses an app's button; only the tool
+                // of that name goes through the host's own card.
                 errors.push(
                     "host_exec.adapter_id",
-                    "the adapter 'background_start' belongs to the tool of that name",
+                    format!(
+                        "the adapter '{}' belongs to the tool of that name",
+                        host.adapter_id
+                    ),
                     "reserved_adapter_id",
                 );
             }
@@ -3751,6 +3756,24 @@ pub fn is_tool_name(value: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
+/// The built-in that presses an app's buttons on a throwaway copy, in the guest (agent-apps UA3).
+pub const TRY_APP_TOOL: &str = "try_app";
+
+/// The tools a run must also be offered to get [`TRY_APP_TOOL`] (UA-R41): a test is a step
+/// before publishing, and it runs the app's own code.
+pub const TRY_APP_NEEDS: [&str; 2] = ["page_publish", "run"];
+
+/// The `path` of `page_publish` and `try_app` as written from the workspace: agents also write it
+/// as `./x`, `workspace/x` or `/workspace/x`. The permission check of `try_app` and the tool
+/// itself both read it through here, so they mean the same file.
+pub fn entry_path(raw: &str) -> &str {
+    let trimmed = raw.trim().trim_start_matches("./");
+    trimmed
+        .strip_prefix("/workspace/")
+        .or_else(|| trimmed.strip_prefix("workspace/"))
+        .unwrap_or(trimmed)
+}
+
 /// Reserved tool names owned by the runtime builtin primitive set (M1).
 pub fn reserved_builtin_tool_names() -> &'static [&'static str] {
     &[
@@ -3765,6 +3788,7 @@ pub fn reserved_builtin_tool_names() -> &'static [&'static str] {
         "load_skill",
         "view_page",
         "find_tools",
+        TRY_APP_TOOL,
     ]
 }
 
@@ -5136,26 +5160,28 @@ mod tests {
     }
 
     #[test]
-    fn background_start_adapter_belongs_to_the_tool_of_that_name() {
-        let tool = |name: &str| ToolSpec {
+    fn reserved_adapters_belong_to_the_tool_of_that_name() {
+        let tool = |name: &str, adapter: &str| ToolSpec {
             name: name.into(),
             description: "d".into(),
             input_schema_json: "{}".into(),
             output_schema_json: "{\"type\":\"object\"}".into(),
             execution_provider: Some(crate::v1::tool_spec::ExecutionProvider::HostExec(
                 crate::v1::HostExecSpec {
-                    adapter_id: "background_start".into(),
+                    adapter_id: adapter.into(),
                     ..Default::default()
                 },
             )),
             ..Default::default()
         };
-        assert!(tool("background_start").validate().is_ok());
-        let err = tool("start_side_job").validate().unwrap_err();
-        assert!(err
-            .field_violations
-            .iter()
-            .any(|v| v.field_path == "host_exec.adapter_id"));
+        for adapter in ["background_start", "use_app"] {
+            assert!(tool(adapter, adapter).validate().is_ok());
+            let err = tool("start_side_job", adapter).validate().unwrap_err();
+            assert!(err
+                .field_violations
+                .iter()
+                .any(|v| v.field_path == "host_exec.adapter_id"));
+        }
     }
 
     #[test]

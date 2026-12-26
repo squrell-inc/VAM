@@ -253,6 +253,7 @@ mod tests {
                 ..Default::default()
             },
             context_hint: None,
+            sent_tools: vec![],
         }
     }
 

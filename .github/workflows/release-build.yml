@@ -19,7 +19,7 @@ name: Release build
 #
 # Assets (one workflow artifact each, named asset-<name>):
 #   vam-node-<v>-x86_64-unknown-linux-gnu.tar.gz   node bundle (vamd, vam, brokers, vam-runtime, the document
-#                                                  reader vam-doc + vam-doc-render, base kit with PDFium)
+#                                                  reader vam-doc + vam-doc-render, vam-ask, base kit with PDFium)
 #   vam-runtime-<v>-x86_64-unknown-linux-musl      the guest init alone
 #   vam-<v>-<target>.tar.gz                        vam for x86_64/aarch64 Linux gnu and macOS arm64/x86_64
 # `install.sh` is no build output: assemble copies scripts/release/install.sh into the release, and
@@ -170,6 +170,18 @@ jobs:
           path: ${{ runner.temp }}/reader/vam-doc
           if-no-files-found: error
           retention-days: 7
+      # The door to an app's data (agent-apps UA-R99), for the node bundle too.
+      - name: Build vam-ask (static musl)
+        run: |
+          set -euo pipefail
+          scripts/release/build-reader.sh ask --out "$RUNNER_TEMP/ask"
+          file "$RUNNER_TEMP/ask/vam-ask" | tee /dev/stderr | grep -Eq 'statically linked|static-pie linked'
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: vam-ask-x86_64-unknown-linux-musl
+          path: ${{ runner.temp }}/ask/vam-ask
+          if-no-files-found: error
+          retention-days: 7
 
   # The x86_64 Linux node bundle: host binaries built in AlmaLinux 9, the guest init from `guest`.
   node-x86_64:
@@ -220,6 +232,10 @@ jobs:
         with:
           name: reader-vam-doc-x86_64-unknown-linux-musl
           path: reader
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: vam-ask-x86_64-unknown-linux-musl
+          path: ask
       # The reader's glibc half and the pinned PDFium (fetch-pdfium.sh checks its sha256).
       - name: Build vam-doc-render and fetch PDFium
         run: |
@@ -235,7 +251,8 @@ jobs:
           mkdir -p dist
           scripts/release/package.sh --kind node --target "$TARGET" --version "$VERSION" \
             --bins "$RUNNER_TEMP/bin" --runtime "guest/vam-runtime-$VERSION-x86_64-unknown-linux-musl" \
-            --doc reader/vam-doc --doc-render reader/vam-doc-render --pdfium "$RUNNER_TEMP/pdfium" --out dist
+            --doc reader/vam-doc --doc-render reader/vam-doc-render --pdfium "$RUNNER_TEMP/pdfium" \
+            --ask ask/vam-ask --out dist
           ls -l dist
       # What a user gets: unpack the bundle and run it.
       - name: Check the bundle
@@ -248,6 +265,7 @@ jobs:
           for b in vam-web-broker vam-schedule-broker vam-notify-broker vam-memory-broker; do "$d/$b" --version; done
           file "$d/vam-runtime" | tee /dev/stderr | grep -Eq 'statically linked|static-pie linked'
           file "$d/vam-doc" | tee /dev/stderr | grep -Eq 'statically linked|static-pie linked'
+          file "$d/vam-ask" | tee /dev/stderr | grep -Eq 'statically linked|static-pie linked'
           file "$d/vam-doc-render" | tee /dev/stderr | grep -q 'ELF 64-bit LSB .*x86-64'
           jq -e '.files["pdfium/libpdfium.so"]' "$d/share/vam/base/manifest.json" >/dev/null
           jq -e --arg v "$VERSION" '.name == "vam/base:2" and .version == $v and (.files | length) > 0' "$d/share/vam/base/manifest.json"

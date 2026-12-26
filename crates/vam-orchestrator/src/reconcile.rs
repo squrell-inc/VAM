@@ -342,6 +342,7 @@ mod tests {
                 key: Some("k"),
                 input_sha256: "h",
                 input_bytes: 2,
+                agent_run: None,
             })
             .unwrap();
         let crate::page_calls::Begun::New { call_id } = begun else {

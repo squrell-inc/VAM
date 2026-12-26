@@ -5,6 +5,7 @@
 //! renderer and the cache layout, so `vam-runtime` renders `read_file` results with exactly the
 //! code the CLI uses (RA-R16) while every parse runs in a limited child process (RA-R10).
 
+pub mod app_page;
 pub mod cache;
 pub mod error;
 pub mod model;
