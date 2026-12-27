@@ -15,6 +15,7 @@ use vam_spec::v1::{
 
 use crate::brief::{self, Brief};
 use crate::embed::{Embedder, Embedding, EmbeddingConfig, KEY_NAME};
+use crate::erase;
 use crate::error::ToolError;
 use crate::gate::Caller;
 use crate::ingest::{self, IngestCall};
@@ -188,6 +189,9 @@ impl MemoryBroker {
                 embedding,
             )
             .map(|answer| json!({ "result": answer })),
+            tools::ERASE => {
+                erase::erase(&inner.store, &caller, &args).map(|answer| json!({ "result": answer }))
+            }
             _ => Err(ToolError::bad_request("unknown tool")),
         }?;
         // MEB-R16: one entry per embedding request this call sent, on success and fallback alike.
@@ -427,7 +431,7 @@ mod tests {
             .unwrap()
             .into_inner();
         let names: Vec<_> = r.tools.iter().map(|t| t.name.as_str()).collect();
-        assert_eq!(names, ["remember", "recall", "ingest"]);
+        assert_eq!(names, ["remember", "recall", "ingest", "erase"]);
         assert!(r.tools[0].description.contains("Allowed categories"));
     }
 

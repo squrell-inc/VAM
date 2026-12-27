@@ -3357,6 +3357,66 @@ mod tests {
         assert_eq!(drop_for_person(&store, "alice").unwrap(), 0);
     }
 
+    /// A store with one waiting run of alice and one of bob, each with its snapshot.
+    fn waiting_runs(root: &Path) -> (SqliteWorkflowStore, Vec<PathBuf>) {
+        let store = store();
+        sql(&store, "PRAGMA foreign_keys = OFF");
+        let mut dirs = Vec::new();
+        for (id, owner) in [("run-a", "alice"), ("run-b", "bob")] {
+            run(&store, id);
+            sql(
+                &store,
+                &format!("UPDATE runs SET owner_user_id = '{owner}' WHERE run_id = '{id}'"),
+            );
+            dirs.push(kept(&store, root, id));
+        }
+        (store, dirs)
+    }
+
+    #[test]
+    fn a_replace_drops_the_persons_snapshots() {
+        let root = tempfile::tempdir().unwrap();
+        let (store, dirs) = waiting_runs(root.path());
+        let similar = "memory_similar: not saved yet\n- f_01ARZ3NDEKTSV4RRFFQ69G5FAV \"x\"";
+        assert_eq!(
+            crate::memory_tool::forget_answered(&store, "alice", similar),
+            0
+        );
+        let replaced = "{\"result\":\"Remembered f_01ARZ3NDEKTSV4RRFFQ69G5FAW (space), \
+             replaced f_01ARZ3NDEKTSV4RRFFQ69G5FAV (space)\"}";
+        assert_eq!(
+            crate::memory_tool::forget_answered(&store, "alice", replaced),
+            1
+        );
+        assert!(!dirs[0].exists() && dirs[1].exists());
+    }
+
+    #[test]
+    fn an_unfinished_forget_drops_the_persons_snapshots() {
+        let text = |name: &str| {
+            let kind = Some(prost_types::value::Kind::StringValue("f_1".into()));
+            prost_types::Struct {
+                fields: [(name.to_string(), prost_types::Value { kind })].into(),
+            }
+        };
+        let unfinished = "memory_unavailable: try again";
+        for (name, error, gone) in [
+            ("forget", Some(unfinished), true),
+            ("replaces", Some(unfinished), true),
+            ("text", Some(unfinished), false),
+            ("forget", Some("memory_not_found: no such fact"), false),
+            ("forget", None, true),
+            ("text", None, false),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let (store, dirs) = waiting_runs(root.path());
+            let went = crate::memory_tool::forget_unfinished(&store, "alice", &text(name), error);
+            assert_eq!(went, usize::from(gone), "{name} {error:?}");
+            assert_eq!(dirs[0].exists(), !gone);
+            assert!(dirs[1].exists());
+        }
+    }
+
     /// A kept between-runs snapshot of `thread` in `workspace`, for `agent` and `person`.
     fn kept_for_thread(
         store: &SqliteWorkflowStore,

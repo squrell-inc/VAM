@@ -12,6 +12,7 @@ pub mod cleanup;
 pub mod cli;
 pub mod clock;
 pub mod embed;
+pub mod erase;
 pub mod error;
 pub mod gate;
 #[cfg(feature = "bench")]

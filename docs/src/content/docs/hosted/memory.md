@@ -17,7 +17,8 @@ proves:
   - brokers/vam-memory/src/remember.rs::a_retry_with_the_same_key_appends_nothing
   - brokers/vam-memory/src/recall.rs::scope_comes_from_the_caller_only
   - brokers/vam-memory/src/recall.rs::answers_fit_4_kb
-  - brokers/vam-memory/src/recall.rs::only_a_person_run_refreshes_last_used
+  - brokers/vam-memory/src/recall.rs::a_schedule_and_a_report_turn_count_as_use
+  - brokers/vam-memory/src/recall.rs::no_other_source_counts_as_use
   - brokers/vam-memory/src/rules.rs::categories_follow_may_and_must_not
   - brokers/vam-memory/src/store.rs::unused_facts_retire_after_the_retention_days
   - brokers/vam-memory/src/store.rs::events_never_hold_fact_text
@@ -34,6 +35,14 @@ proves:
   - recall-finds-a-fact-by-meaning-with-the-org-embedding-model
   - recall-falls-back-to-keywords-when-the-embedder-is-down
   - node-init-installs-the-memory-broker-with-an-embedding-model
+  - a-correction-replaces-the-saved-fact
+  - two-similar-facts-are-both-kept-when-the-agent-says-so
+  - a-similar-fact-is-found-by-meaning
+  - the-similar-check-never-shows-another-members-fact
+  - forgetting-a-fact-removes-the-message-it-came-from
+  - a-message-that-asks-to-forget-is-not-kept
+  - a-deleted-workspaces-facts-are-erased-when-memory-is-back
+  - erase-is-never-offered-to-the-model
 ---
 
 `vam.memory` is a first-party HSP broker (package `vam-memory`, binary `vam-memory-broker`, source in `brokers/vam-memory`). It keeps facts a person told an agent, so a later conversation can use them. It holds only what a person said: nothing about how VAM works, and nothing an agent worked out alone.
@@ -44,7 +53,8 @@ proves:
 |---|---|---|
 | `remember` | Local write, idempotent | The model, when its agent's policy allows `builtin:remember`. |
 | `recall` | Read only | `vamd` alone, from M5 (the `memory` tool's personal and Space kinds). The manifest names it in the label `vam.host_only`, so `vamd` never offers it to a model and refuses a model call to it. |
-| `ingest` | Local write, idempotent | `vamd` alone, when a person's run ends (see [Episodes](#episodes)). Also named in the label `vam.host_only` (`recall,ingest`). |
+| `ingest` | Local write, idempotent | `vamd` alone, when a person's run ends (see [Episodes](#episodes)). Also named in the label `vam.host_only`. |
+| `erase` | Local write, idempotent | `vamd` alone, when a Space is deleted or emptied (see [When a Space is deleted](#when-a-space-is-deleted)). Also named in the label `vam.host_only` (`recall,ingest,erase`). |
 
 The manifest is first party tier, needs no secrets and names no egress domains unless the broker was installed with an embedding model (see [Embeddings](#embeddings)), declares one hook (`OnRequest`, not required; see [The pinned brief](#the-pinned-brief)), and requires the tenant, user and agent identity. `vam-memory-broker manifest` prints it.
 
@@ -72,7 +82,7 @@ sudo ./vam node init --broker memory --embedding-model <record id>
 
 **Key and egress.** The provider decides both. `openai`: vault key `openai/api-key`, host `api.openai.com`. `openrouter`: `openrouter/api-key`, `openrouter.ai`. `vercel`: `vercel/api-key`, `ai-gateway.vercel.sh`. The manifest adds that host to the broker's egress list and an optional secret binding `embedding-api-key`. `vamd` hands the broker the key with each call and the broker keeps it only for that call: never in a file, a table or a log. Set the key with `vam secrets set`; the node's chat provider key is the same row.
 
-**What is embedded.** Only the text of a live fact or episode and the `recall` query, one request per call (at most 2 seconds), with the model name. No ids, scopes, categories or dates leave the broker. A saved fact is committed first and embedded in the same call; a failed embedding changes nothing and leaves the fact pending. A save or an episode ingest also embeds up to 32 pending facts of the same scope, oldest first, so facts saved before the model was set, or during an outage, fill in gradually. A `recall` in a scope with no vectors yet answers by keyword and sends no request, so the backfill of such a scope starts at its next save or ingest. There is no background job.
+**What is embedded.** Only the text of a live fact or episode and the `recall` query, one request per call (at most 2 seconds), with the model name. No ids, scopes, categories or dates leave the broker. A new fact is embedded in the call that saves it, before the save, because the same vector tells whether [a similar fact](#corrections-and-similar-facts) exists; a failed embedding never stops a save and leaves the fact pending. A save or an episode ingest also embeds up to 32 pending facts of the same scope, oldest first, so facts saved before the model was set, or during an outage, fill in gradually. A `recall` in a scope with no vectors yet answers by keyword and sends no request, so the backfill of such a scope starts at its next save or ingest. There is no background job.
 
 **Recall.** The keyword list and the vector list (cosine 0.30 or more, same scope only) are fused by reciprocal rank fusion, and the answer has the same shape, limit and 4 KB as before.
 
@@ -86,7 +96,7 @@ sudo ./vam node init --broker memory --embedding-model <record id>
 
 Each tenant has its own SQLite file, `<state-dir>/tenants/<tenant>.db`, mode `0600`. The file holds:
 
-* **An event log**, append-only (the database refuses an update or a delete): `added`, `retired`, `pinned` and `unpinned`, each with a ULID and the time. An event holds the fact's id and a SHA-256 of its text, never the text.
+* **An event log**, append-only: `added`, `retired`, `pinned` and `unpinned`, each with a ULID and the time. An event holds the fact's id and a SHA-256 of its text, never the text. The database refuses a delete, and every update but one: when a fact is gone, the hash and the category are cleared.
 * **The text**, one row per fact in its own table, so the words can be removed on their own.
 * **The facts** and a keyword index, derived from the log in the same transaction as each event.
 
@@ -94,7 +104,19 @@ Each tenant has its own SQLite file, `<state-dir>/tenants/<tenant>.db`, mode `06
 
 A fact is scoped to a person and an agent (`personal`) or to a Space (`space`). The tenant, user, agent and Space always come from the context `vamd` stamps on the call. A model cannot name them, and an id in the arguments is ignored.
 
-**Forgotten text stays in the tenant file.** `forget` retires the fact: it leaves every answer, but the text row stays in the file until purge and erase arrive. Do not say a forgotten fact is erased.
+## What a delete removes
+
+A fact is gone when it is forgotten, replaced, [unused for too long](#unused-facts), or its Space is deleted. Before the broker answers, its words leave every file in the state directory: the text, the keyword index, the vectors, the journal and the free space in the database. The event log keeps ids, the cause and dates.
+
+* **The message goes too.** Forgetting or replacing a fact also removes the messages that this person sent in the run that saved it (see [Episodes](#episodes)). If the run had several, all of them go: the broker can't tell which one the fact came from. Other facts from that run stay. A Space fact somebody else saved takes no message with it.
+* **A request to forget isn't kept either.** A run in which a person asked to forget something keeps none of its messages, whatever the answer was.
+* **When it can't finish** (a full disk, a crash), the call answers `memory_unavailable:`. The fact is in no answer any more, and the broker finishes at the next call or start. Asking again answers `Forgot` once the words are off the disk.
+* **Time.** The broker rewrites the tenant's file, so a delete takes longer in a large one: about 1.3 seconds for 20,000 messages with vectors (180 MB). Other calls wait meanwhile.
+* **What stays.** Chats, the records of runs, stored prompts and approval cards hold what was said there. So do a backup, a disk snapshot, blocks the file system has freed, and what was sent to an embedding provider. A pinned fact stays in the prompt of a run that is waiting.
+
+### When a Space is deleted
+
+When a Space is deleted, or emptied with only its apps kept, `vamd` calls `erase` and the broker removes the Space's facts. An emptied Space keeps what was saved after it was emptied. Messages people sent in that Space are in their own memory and stay. The delete never waits for the broker: `vamd` writes the Space down in the same transaction (table `memory_erasures`) and tries at once, every minute and at each start until the broker answers `Erased`.
 
 ## The rules file
 
@@ -115,7 +137,7 @@ max_facts:                  # each 1 to 10000
   pinned: 10
 ```
 
-The `remember` tool's description and input schema are built from these rules when the broker lists its tools: the `must` lines, `may` as the `category` choices, the `must_not` categories, the 300-character limit, `space` as a scope only when `space_memory` is true, and the forget, pin and unpin forms.
+The `remember` tool's description and input schema are built from these rules when the broker lists its tools: the `must` lines, `may` as the `category` choices, the `must_not` categories, the 300-character limit, `space` as a scope only when `space_memory` is true, and the replace, keep both, forget, pin and unpin forms.
 
 ## Locked rules
 
@@ -134,19 +156,31 @@ One call does exactly one of these.
 
 | Form | Arguments | Answer |
 |---|---|---|
-| Save | `text`, `category`, `scope` (`personal` or `space`), optional `pin: true` | `Remembered f_<id> (personal)` or `(space)` |
+| Save | `text`, `category`, `scope` (`personal` or `space`), optional `pin: true` | `Remembered f_<id> (personal)` or `(space)`, or `memory_similar:` |
+| Replace | A save with `replaces: id` | `Remembered f_<new> (<scope>), replaced f_<old> (<scope>)` |
+| Keep both | A save with `keep_both: true` | As a save |
 | Forget | `forget: id` | `Forgot f_<id> (<scope>)` |
 | Pin | `pin: id` | `Pinned f_<id> (<scope>)` |
 | Unpin | `unpin: id` | `Unpinned f_<id> (<scope>)` |
 
 Every answer ends with the scope of the fact, so the model and the person can see where it went. A retry with the same idempotency key answers the stored text.
 
-Order of checks for a save: the locked gate, the arguments, the secret check, then the rules (`must_not` category, a category outside `may`, `space` while `space_memory` is false), then the caps. The text is stored trimmed. The lobe is `correction` or `current_work` when the category has that name, `profile` otherwise.
+Order of checks for a save: the locked gate, the arguments, the secret check, then the rules (`must_not` category, a category outside `may`, `space` while `space_memory` is false), then a duplicate, then similar facts, then the caps. The text is stored trimmed. The lobe is `correction` or `current_work` when the category has that name, `profile` otherwise.
 
 * **Duplicates.** Saving a live fact's exact text, in the same scope, answers that fact's id and appends nothing, as `Remembered f_<id> (<scope>, already saved)`. With `pin: true` on an unpinned one it pins it, within the pinned cap, and answers the same text.
 * **Caps.** A save that would pass `max_facts.personal` or `max_facts.space`, or a pin that would pass `max_facts.pinned`, answers `memory_full:` and appends nothing. A duplicate is checked before the caps.
 * **Ids.** Forget, pin and unpin act only on a live fact of the caller: the same tenant, user and agent for a personal fact, or the same tenant and Space for a Space fact, whichever person's run it is. Any other id (unknown, already retired, another person's, another agent's or another Space's) answers the same `memory_not_found:`, so an answer never tells whether someone else's fact exists. Pinning a pinned fact or unpinning an unpinned one answers normally and appends nothing.
 * **Retries.** A call that carries an idempotency key already recorded for the same tenant and scope answers what it answered the first time and appends nothing. The same key in another scope is a new call. A refused call records no key.
+
+### Corrections and similar facts
+
+A save looks for similar facts in its own scope first. When there are any, nothing is saved, and the answer starts with `memory_similar:` and names up to three of them with id and text, closest first. The agent then calls again, with `replaces` when the new fact corrects one of them, or with `keep_both: true` when both are true. This is a normal answer, not an error.
+
+* **What is similar.** With an embedding model, two texts whose meaning is close (cosine 0.60 or more). Without one, or for a fact that has no vector yet, two texts that share at least half of the shorter one's words. Common words such as "the", "likes" and "always" don't count.
+* **What is compared.** Only live facts of the scope the save goes to, never a message and never another person's fact.
+* **A replace** removes the old fact as a forget does and saves the new one in one transaction. Anyone who may forget a fact may replace it. The new fact keeps the pin unless the call says `pin: false`. It works when the list is full.
+* **When the new text is saved already**, that fact stays, takes over the pin, and only the named one goes: `Remembered f_<kept> (<scope>, already saved), replaced f_<old> (<scope>)`.
+* **What can't be replaced.** An unknown or foreign id answers `memory_not_found:`. A message, or a fact of the other scope, answers `memory_bad_request:`.
 
 ### Errors
 
@@ -156,8 +190,8 @@ Order of checks for a save: the locked gate, the arguments, the secret check, th
 | `memory_refused:` | The text broke a rule: a secret, over 300 characters, a `must_not` or unlisted category, `space` while it is off. |
 | `memory_full:` | A cap in `max_facts` is used up. |
 | `memory_not_found:` | The id is not a live fact of the caller. The same text for every cause. |
-| `memory_bad_request:` | None or more than one of `text`, `forget`, `pin` and `unpin`; empty text; text without `category` or `scope`; an unknown scope; a value of the wrong type. |
-| `memory_unavailable:` | The store failed. The cause is in the broker's log. |
+| `memory_bad_request:` | None or more than one of `text`, `forget`, `pin` and `unpin`; `replaces` or `keep_both` without `text`, or both; an id that `replaces` can't take; empty text; text without `category` or `scope`; an unknown scope; a value of the wrong type. |
+| `memory_unavailable:` | The store failed, or the words of a removed fact are not off the disk yet. The cause is in the broker's log. |
 
 ## `recall`
 
@@ -165,15 +199,15 @@ Order of checks for a save: the locked gate, the arguments, the secret check, th
 
 * The keyword search matches live facts of the scope on any word of `query`. Each word is quoted, so no search syntax gets through. Results are ordered by match quality, then newest first.
 * The answer is `{"facts":[{"id","text","category","date","pinned"}],"more":bool}`, with `date` the day the fact was recorded. It holds at most `limit` facts (1 to 10, default 5) and fits in 4 KB: whole facts are dropped, never cut, and `more` is set.
-* When the call has no `run_source`, the returned facts get `last_used` set to now. A call with a `run_source` changes nothing.
+* In a person's run the returned facts get `last_used` set to now. So do they, outside an App, in a run that a schedule started and in the turn that reports a hand-off back. Any other run with a `run_source` changes nothing.
 * A missing or unknown `scope`, an empty `query` or one over 500 characters, a `limit` outside 1 to 10, or a value of the wrong type answers `memory_bad_request:`.
 
 ## In a run
 
 * **`personal`** is offered to a run only when it is not a shared App run. **`space`** is offered when the run has a Space. A shared App run is Space-only: its context carries the App id, so the broker refuses `scope: personal` for `remember` and `recall`, and Space memory only answers when `shared_app_memory` is true. `vamd` checks the same conditions again from the leased run when the call arrives.
-* **A flagged run asks before it changes memory.** Once a run has read web or tool text that the security scan flagged, each `remember` call (save, forget, pin or unpin) stops on the usual approval card with the locked reason "a memory change after flagged web or tool text is confirmed each time", unless the person already allowed those exact arguments. A run that read nothing flagged saves with no card.
+* **A flagged run asks before it changes memory.** Once a run has read web or tool text that the security scan flagged, each `remember` call (save, replace, forget, pin or unpin) stops on the usual approval card with the locked reason "a memory change after flagged web or tool text is confirmed each time", unless the person already allowed those exact arguments. A run that read nothing flagged saves with no card.
 * **"Don't ask about this again."** When you pick that option before a [risky step](/runtime/agent/#risky-steps), the agent is told to save it with `remember` as a personal preference. Later chats with that agent can find it. Where it can't be saved, the answer holds in that chat only. It only makes the agent ask less: rules and VAM's own cards still apply. An unused, unpinned fact is retired ([Unused facts](#unused-facts)).
-* **The receipt** lists the reads per kind and each saved or forgotten fact (id, action, scope), never the text or the query.
+* **The receipt** lists the reads per kind and each saved, replaced or forgotten fact (id, action, scope), never the text or the query.
 
 ## The pinned brief
 
@@ -207,15 +241,21 @@ When a run that a person started ends (and, for a message sent to the running ta
 
 **Recall.** `recall` ranks episodes and facts in one list (match quality, then newest first). An episode of more than 300 characters comes back as a snippet of its matched words, at most 300 characters, with `…` where text was cut; a shorter one comes back whole.
 
-**Forget by id.** The person can forget an episode as a fact (`forget: f_<id>`); it leaves every answer. Pin and unpin refuse an episode (`memory_refused: an episode cannot be pinned`), so an episode never reaches the brief. A fact saved with an episode's words is a new fact.
+**Forget by id.** The person can forget an episode as a fact (`forget: f_<id>`): [its words are removed](#what-a-delete-removes), and facts saved in that run stay. Pin and unpin refuse an episode (`memory_refused: an episode cannot be pinned`), so an episode never reaches the brief. A fact saved with an episode's words is a new fact.
 
-**Forgotten words stay in the tenant file** until purge and erase arrive (M10 and M12), as with a forgotten fact. Do not say a forgotten episode is erased.
-
-**Upgrading.** The manifest gains the `ingest` tool and the label value `recall,ingest`, so a node that approved the earlier manifest approves again and re-registers `vam.memory` before episodes are kept. Until then `vamd` calls nothing. Ship `vamd` and the broker together: an older broker answers `ingest` as unknown, and the outcome is `unavailable`.
+**Upgrading.** A node that approved a manifest without the `ingest` tool approves again before episodes are kept. Until then `vamd` calls nothing.
 
 ## Unused facts
 
-A fact nobody reads goes away. Episodes never retire this way. Every `remember` and `recall` call first retires, with the reason `unused`, the unpinned live facts of its scope whose `last_used` (or recorded time, when never used) is older than `retention_days_unused`. Pinned facts never retire this way. There is no background sweep: a scope is tidied when it is next used.
+A fact nobody reads goes away. Episodes never retire this way. Every `remember` and `recall` call first retires, with the reason `unused`, the unpinned live facts of its scope whose `last_used` (or recorded time, when never used) is older than `retention_days_unused`. Pinned facts never retire this way. The broker also looks at every scope at its start and once a day. An unused fact loses its words like a forgotten one, but the message it came from stays: nobody asked to remove it.
+
+## Upgrading
+
+* **Order.** Upgrade `vamd` first, or both together as `vam upgrade` does. With a broker that has no `erase` yet, `vamd` keeps its list of deleted Spaces and tries again.
+* **One approval.** The tool `erase` changes the manifest, so the operator registers it once: `vam upgrade` runs `node init`, or use `PUT /v1/hosted/brokers`. Until then everything but `erase` works.
+* **The first start** cleans the file of each tenant once: the words of facts that are gone already, and the messages of personal facts that were forgotten. It needs free disk space of about the largest file. Calls of a tenant answer `memory_unavailable:` while its file is cleaned.
+* **Spaces deleted before the upgrade** are not on `vamd`'s list, so their facts are not erased. Nobody can read them any more, and unpinned ones go when they expire.
+* **Going back** to an earlier version needs a copy of the state directory from before the upgrade.
 
 ## Logs
 
@@ -224,6 +264,5 @@ The broker logs fact ids, tenant ids and outcomes. It never writes fact text or 
 ## Not built yet
 
 * External vector stores, other embedding providers (Anthropic, Voyage, Cohere, Bedrock, local) and custom endpoints, and a costed re-embed on a model change.
-* Strength scoring, tiers and a daily sweep. Purge and erase of retired text.
-* Finding similar facts, `replaces`, and the review of what a run learned.
+* Strength scoring and tiers. Erasing everything about one person.
 * Splitting a long message into several episodes, a receipt count of kept episodes, and the review of what a run learned.

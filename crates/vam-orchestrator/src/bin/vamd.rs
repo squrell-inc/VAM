@@ -1203,6 +1203,9 @@ async fn main() {
     let copies_every = None;
     tokio::spawn(vam_orchestrator::copies::sender::run(copies, copies_every));
 
+    // Memory of Spaces that are no more, until the memory service has erased it (ME-R114).
+    tokio::spawn(vam_orchestrator::memory_erase::run(store.clone()));
+
     // Idle app sessions (AP-R26): its own short tick, touching only `origin = 'app'` sessions.
     let app_idle_secs = vam_orchestrator::app_idle::app_idle_secs();
     tracing::info!("app sessions end after {app_idle_secs}s without a call");

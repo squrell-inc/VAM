@@ -19,7 +19,7 @@ App data is what a page app stores when people use it. This page says what happe
 |---|---|---|
 | An app's data | Every version of the data, the app's picture and its stored answers. | The app. It starts empty. |
 | An app | The app with all of that. | The workspace. |
-| A Space of a shared App with `appData=delete` | Its chats, files and apps, with their data. | The [records of its runs](#what-stays). |
+| A Space of a shared App with `appData=delete` | Its chats, files and apps, with their data, and [what agents remember for the Space](/hosted/memory/#when-a-space-is-deleted). | The [records of its runs](#what-stays). |
 | A Space with `appData=keep` | Everything but its apps that have data. | Those apps with their address, pins, people and history. |
 
 A Space that has an app with data can't be deleted without saying which of the two you mean: VAM answers 409 `app_data_choice_needed`. With the CLI:
