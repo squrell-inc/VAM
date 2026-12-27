@@ -43,7 +43,7 @@ As in the design and each spec.
 | KT2 | Short-lived tokens | KT1 | verified 2026-12-26 |
 | KT3 | AWS signing | KT1 | verified 2026-12-26 |
 | CH2 | The card in Squrell App | CH1 | verified 2026-12-27 |
-| CH5 | Pin and unpin an app from the chat, with Undo. `feat/app-home` is merged in before its build | CH1, AH4 of App home | building |
+| CH5 | Pin and unpin an app from the chat, with Undo. `feat/app-home` is merged in before its build | CH1, AH4 of App home | verified 2026-12-27, but the listing (CH-R530), after CH3 |
 | CH4 | A website or a tool for the person's own agents. Released together with CH2 | CH2 | spec approved |
 | KT4, CH3 | See `design/chores.md`, section 8 | | |
 
@@ -263,11 +263,16 @@ instruction of 2026-12-26
 
 | Wave | Items | Repo | Status | PR |
 |---|---|---|---|---|
-| 1 | CH-5.2, CH-5.3 and the scenarios | VAM | [x] | |
+| 1 | CH-5.2, CH-5.3 and the scenarios | VAM | [x] | #577 |
 | 2 | CH-5.4 | Squrell-App | [x] | Squrell-App #162 |
 | 3 | CH-5.5 | vam-marketplace | held | |
 
 CI: none on lanes; the thread runs the tests.
+
+Verified 2026-12-27, with CH2 merged in: all unit tests of the four changed crates and of Squrell-App, the five new
+scenarios and 63 older ones around pins, chores and receipts, the five browser scenarios on web and phone width and 160
+older ones pass. Two independent reviews; what they found is fixed or in the follow-ups. Not run: the rest of the smoke
+set, the other integration tests, microVMs, a real node with a real model, the Mac app, a real phone.
 
 **Open to change by Roshan:** pinning also when other people's words are in the chat (nothing in `chores::standing` or
 `pin_app.rs` asks about it, so a check would go in `pin_app::answer`), and the event's `source` (`SOURCE` in
