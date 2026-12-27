@@ -153,7 +153,7 @@ Proves: unit `an_erased_workspace_keeps_no_questions`. Status: met
 ### Words and docs
 
 **TM-R513** WHEN the tool is offered THE SYSTEM SHALL describe it in at most 600 characters: it opens a thread that waits for the person, starts nothing, needs one key for each subject, and is for a question the agent can't go on without. It SHALL say to ask in the open chat when the person is there. The docs SHALL describe the tool (`docs/src/content/docs/runtime/tools.md`) and the field (`docs/api/openapi.yaml`).
-Proves: unit (run) `open_thread_schema_and_description`. Docs: Unproven (read in review; the OpenAPI file by `crates/vam-spec/tests/openapi_yaml.rs`). Status: pending
+Proves: unit (run) `open_thread_schema_and_description`. Docs: Unproven (read in review; the OpenAPI file by `crates/vam-spec/tests/openapi_yaml.rs`). Status: met
 
 ## Scenarios (new)
 
