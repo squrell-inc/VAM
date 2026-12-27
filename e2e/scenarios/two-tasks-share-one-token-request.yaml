@@ -1,0 +1,41 @@
+id: two-tasks-share-one-token-request
+title: Two tasks that need the same token share one token request
+description: >
+  The token address is held, and two tasks of one person each call the service. Both wait on one token request. Once it is answered, both calls succeed with the same token.
+tags: [egress]
+needs: process
+given:
+  - mock-key-service
+  - mock-token-service
+  - client-secret
+  - { piece: agent-with-key-sender, as: tasks-a }
+  - { piece: agent-with-key-sender, as: tasks-b }
+when:
+  - mock-provider: { piece: mock-token-service, hold: true }
+  - chat: { text: "e2e-step:one Read the balance", agent: tasks-a, wait: false }
+  - chat: { text: "e2e-step:two Read the balance too", agent: tasks-b, wait: false }
+  - expect: { mock-requests: { piece: mock-token-service, path: "*", atLeast: 1 } }
+  - expect: { event: tool.invoked, tool: keybank_call }
+  - sleep: { secs: 3 }
+  - mock-provider: { piece: mock-token-service, hold: false }
+then:
+  - expect: { run: succeeded }
+  - expect: { mock-requests: { piece: mock-key-service, path: "/v1/one", count: 1, has: ["authorization=bearer:token-1"] } }
+  - expect: { mock-requests: { piece: mock-key-service, path: "/v1/two", count: 1, has: ["authorization=bearer:token-1"] } }
+  - expect: { mock-requests: { piece: mock-token-service, path: "*", count: 1 } }
+guards:
+  - vam:crates/vam-orchestrator/src/secrets/tokens.rs
+mock:
+  - when: { step: one, toolName: keybank_call }
+    reply: { text: done }
+  - when: { step: one, toolName: load_skill }
+    reply: { toolCall: { name: keybank_call, args: { path: /v1/one, headers: [[Authorization, "Bearer vamsec_keybank_client"]] } } }
+  - when: { step: one, stepStart: true }
+    reply: { toolCall: { name: load_skill, args: { skill: skill-key-sender-two-tasks-share-one-token-request } } }
+  - when: { step: two, toolName: keybank_call }
+    reply: { text: done }
+  - when: { step: two, toolName: load_skill }
+    reply: { toolCall: { name: keybank_call, args: { path: /v1/two, headers: [[Authorization, "Bearer vamsec_keybank_client"]] } } }
+  - when: { step: two, stepStart: true }
+    reply: { toolCall: { name: load_skill, args: { skill: skill-key-sender-two-tasks-share-one-token-request } } }
+status: active

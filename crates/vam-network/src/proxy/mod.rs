@@ -186,7 +186,7 @@ where
         .map_err(gate_fail)?;
     let body = conn.read_body(&request.method, &request.headers).await?;
     let prepared = gate
-        .prepare(EgressRequest {
+        .prepare_unjournaled(EgressRequest {
             method: request.method.clone(),
             url: url.clone(),
             headers: egress_headers(&request.headers),
@@ -194,11 +194,14 @@ where
         })
         .await
         .map_err(gate_fail)?;
-    if prepared.body.len() > MAX_REQUEST_BODY {
+    if prepared.request.body.len() > MAX_REQUEST_BODY {
         return Err(ProxyFail::BodyTooLarge);
     }
-    let upstream = dispatch_upstream(&decision, prepared).await?;
-    let finished = gate.finish(upstream).await.map_err(gate_fail)?;
+    let upstream = dispatch_upstream(&decision, prepared.request).await?;
+    let finished = gate
+        .finish_asked(upstream, &prepared.asked)
+        .await
+        .map_err(gate_fail)?;
     if finished.body.len() > MAX_RESPONSE_BODY {
         return Err(ProxyFail::Upstream("upstream response too large"));
     }

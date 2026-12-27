@@ -3172,6 +3172,312 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/dashboards": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the caller's named dashboards
+         * @description In order. The main dashboard, id `main`, is not in the list: everybody has it. Nobody else
+         *     sees a person's dashboards. Scope `runs:write`; an App key is refused (403).
+         *
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The named dashboards. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            dashboards: components["schemas"]["Dashboard"][];
+                        };
+                    };
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `runs:write`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        put?: never;
+        /**
+         * Add a named dashboard
+         * @description At the end of the list. The name is saved without spaces at its ends and with one space for
+         *     each run of them. Scope `runs:write`.
+         *
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["DashboardName"];
+                };
+            };
+            responses: {
+                /** @description The dashboard. */
+                201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Dashboard"];
+                    };
+                };
+                /** @description A name with less than 1 or more than 60 characters, or with a control character. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `runs:write`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description `name_taken`: another dashboard of the caller has the name, capital letters aside, or it is Main or Sidebar. `too_many`: the caller has 20. */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/dashboards/order": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set the order of the named dashboards
+         * @description `{dashboardIds}` must name each of the caller's named dashboards exactly once. Anything
+         *     else is 400 `order_mismatch` and nothing changes. Scope `runs:write`.
+         *
+         */
+        put: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        dashboardIds: string[];
+                    };
+                };
+            };
+            responses: {
+                /** @description Stored. */
+                204: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description `order_mismatch`, or a body that is not a list of ids. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `runs:write`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/dashboards/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete a named dashboard
+         * @description Its pins move to the end of the main dashboard in their order, in the same step. The
+         *     sidebar does not change. Scope `runs:write`.
+         *
+         */
+        delete: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Deleted. */
+                204: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `runs:write`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description No such dashboard, or the caller does not own it. `main` is not one. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        options?: never;
+        head?: never;
+        /**
+         * Rename a named dashboard
+         * @description The rules for the name are those of `POST /v1/dashboards`. Scope `runs:write`.
+         */
+        patch: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["DashboardName"];
+                };
+            };
+            responses: {
+                /** @description The dashboard. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Dashboard"];
+                    };
+                };
+                /** @description No name, or a bad one. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `runs:write`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description No such dashboard, or the caller does not own it. `main` is not one. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description `name_taken`. */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        trace?: never;
+    };
     "/v1/pins": {
         parameters: {
             query?: never;
@@ -3238,9 +3544,14 @@ export interface paths {
         /**
          * Pin a page, a skill tool card or the Inbox
          * @description `{kind: "page", pageId}`, `{kind: "tool_card", runId, callId}` or `{kind: "inbox"}`, with an
-         *     optional `size`. A page pin takes the page's size, else `m`; a tool card pin `m`; the Inbox
-         *     `s`; the request's `size` wins. The pin goes after the caller's last pin. A tool card pin
-         *     copies the call's arguments from the run's thread log. Scope `runs:write`.
+         *     optional size: `cols` (1 to 4) with `rows` (1 to 3), or an old `size`. A page pin takes the
+         *     page's size, else 2 by 1; a tool card pin 2 by 1; the Inbox 1 by 1; the request's own
+         *     size wins. A tool card pin copies the call's arguments from the run's thread log.
+         *
+         *     Where it goes: with neither `dashboardId` nor `sidebar` it is on the main dashboard, and an
+         *     app is also in the sidebar. With one of the two it is only there. It goes to the end, or to
+         *     `position` and `sidebarPosition`, where the pins at or after that number move one on.
+         *     Scope `runs:write`.
          *
          */
         post: {
@@ -3265,7 +3576,7 @@ export interface paths {
                         "application/json": components["schemas"]["Pin"];
                     };
                 };
-                /** @description Unknown `kind`, bad `size` or a missing field. */
+                /** @description Unknown `kind`, a bad size, `cols` or `rows` alone, a missing field, no place at all, a bad place number, `sidebarPosition` without `sidebar: true`, or `sidebar: true` for anything but an app. Nothing is saved. */
                 400: {
                     headers: {
                         [name: string]: unknown;
@@ -3286,14 +3597,14 @@ export interface paths {
                     };
                     content?: never;
                 };
-                /** @description A page or run the caller does not own, or a `callId` with no stored card event. */
+                /** @description A page, run or dashboard the caller does not own, or a `callId` with no stored card event. */
                 404: {
                     headers: {
                         [name: string]: unknown;
                     };
                     content?: never;
                 };
-                /** @description `already_pinned`: the page or the Inbox is already pinned. */
+                /** @description `already_pinned`: the page or the Inbox is already pinned, wherever it is. */
                 409: {
                     headers: {
                         [name: string]: unknown;
@@ -3318,8 +3629,10 @@ export interface paths {
         get?: never;
         /**
          * Set the board order
-         * @description `{pinIds}` must name every one of the caller's pins exactly once; the first is position 0.
-         *     Anything else is 400 `order_mismatch` and nothing changes. Scope `runs:write`.
+         * @description `{pinIds}` must name every one of the caller's pins exactly once, also those on other
+         *     dashboards and on none; the first is position 0. With `list: "sidebar"` it must name every
+         *     pin in the sidebar exactly once, and stores only the order of the sidebar. Anything else is
+         *     400 `order_mismatch` and nothing changes. Scope `runs:write`.
          *
          */
         put: {
@@ -3333,6 +3646,11 @@ export interface paths {
                 content: {
                     "application/json": {
                         pinIds: string[];
+                        /**
+                         * @description Orders the sidebar in place of the board.
+                         * @enum {string}
+                         */
+                        list?: "sidebar";
                     };
                 };
             };
@@ -3344,7 +3662,7 @@ export interface paths {
                     };
                     content?: never;
                 };
-                /** @description `order_mismatch`, or a body that is not a list of ids. */
+                /** @description `order_mismatch`, another `list`, or a body that is not a list of ids. */
                 400: {
                     headers: {
                         [name: string]: unknown;
@@ -3432,8 +3750,16 @@ export interface paths {
         options?: never;
         head?: never;
         /**
-         * Resize a pin
-         * @description `{size}` of `s`, `m` or `l`. Scope `runs:write`.
+         * Resize or move a pin
+         * @description `{cols, rows}`, any whole numbers from 1 to 4 and from 1 to 3, or `{size}` with an old
+         *     name. `cols` with `rows` counts when both are sent. Only this route and the pin's own
+         *     `POST` write its size: a new version of the page never does.
+         *
+         *     `dashboardId` and `sidebar` change where it is; what is not named stays. A pin that comes
+         *     to another dashboard or into the sidebar goes to the end there. A size and places in one
+         *     body are saved together, or not at all. It never unpins: no place left is 400.
+         *     Scope `runs:write`.
+         *
          */
         patch: {
             parameters: {
@@ -3447,8 +3773,19 @@ export interface paths {
             requestBody: {
                 content: {
                     "application/json": {
-                        /** @enum {string} */
-                        size: "s" | "m" | "l";
+                        /** @description Columns wide. Always sent with `rows`. */
+                        cols?: number;
+                        /** @description Rows tall. Always sent with `cols`. */
+                        rows?: number;
+                        /**
+                         * @description An old name: `s` is 1 by 1, `m` 2 by 1, `l` 2 by 2. `cols` with `rows` counts when both are sent.
+                         * @enum {string}
+                         */
+                        size?: "s" | "m" | "l";
+                        /** @description `main` or the id of a named dashboard. `null`: on no dashboard, which only an app in the sidebar can be. */
+                        dashboardId?: string | null;
+                        /** @description Whether it is in the sidebar. `true` only for an app. */
+                        sidebar?: boolean;
                     };
                 };
             };
@@ -3462,7 +3799,7 @@ export interface paths {
                         "application/json": components["schemas"]["Pin"];
                     };
                 };
-                /** @description `size` is not s, m or l. */
+                /** @description Neither a size nor a place, a bad size, `cols` or `rows` alone, no place left, or `sidebar: true` for anything but an app. Nothing is saved. */
                 400: {
                     headers: {
                         [name: string]: unknown;
@@ -3483,7 +3820,7 @@ export interface paths {
                     };
                     content?: never;
                 };
-                /** @description No such pin, or the caller does not own it. */
+                /** @description No such pin or dashboard, or the caller does not own it. */
                 404: {
                     headers: {
                         [name: string]: unknown;
@@ -6749,6 +7086,18 @@ export interface paths {
                     };
                     content: {
                         "application/json": components["schemas"]["PutHostSecretResponse"];
+                    };
+                };
+                /** @description Invalid request. A message about the key type begins with the field's path, such as
+                 *     `auth.headerName:`, and one about a value that the key type can't send begins with
+                 *     `value:`. Neither repeats what was sent, and nothing is saved.
+                 *      */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ApiError"];
                     };
                 };
                 /** @description Caller lacks `users:admin`, or is not operator/org_admin. */
@@ -11314,7 +11663,7 @@ export interface paths {
             };
             requestBody?: never;
             responses: {
-                /** @description `{secrets: [{name, kind, fingerprint, allowedDestinations, createdAt, updatedAt, lastUsedAt}]}`. */
+                /** @description `{secrets: [{name, kind, fingerprint, allowedDestinations, createdAt, updatedAt, lastUsedAt, auth}]}`. `auth` is the key type (SecretAuth) or null. */
                 200: {
                     headers: {
                         [name: string]: unknown;
@@ -11376,11 +11725,13 @@ export interface paths {
         };
         /**
          * Store a value in a shared App's own vault
-         * @description Stores `{value, kind?, allowedDestinations?}` under `name` in the App's own vault
+         * @description Stores `{value, kind?, allowedDestinations?, auth?}` under `name` in the App's own vault
          *     partition (owner or `users:admin`). Runs of the App read their secrets and connected
          *     accounts from this partition and never from the owner's, so an owner's own secrets are
          *     invisible to them; org rows stay visible as for every run. The value is write-only. A
-         *     personal App is 400 (it uses its owner's secrets), a deactivated App 409.
+         *     personal App is 400 (it uses its owner's secrets), a deactivated App 409. Without `kind`,
+         *     a secret that has a key type keeps its kind, and any other becomes `inference`. Without
+         *     `auth`, a saved key type is kept.
          *
          */
         put: {
@@ -11400,18 +11751,19 @@ export interface paths {
                         /** @enum {string} */
                         kind?: "inference" | "egress";
                         allowedDestinations?: string[];
+                        auth?: components["schemas"]["SecretAuth"];
                     };
                 };
             };
             responses: {
-                /** @description The secret's metadata (never the value). */
+                /** @description The secret's metadata with its `auth` (never the value). */
                 200: {
                     headers: {
                         [name: string]: unknown;
                     };
                     content?: never;
                 };
-                /** @description No value */
+                /** @description No value, a bad name or kind, a wrong key type setting (the message begins with the field's path, such as `auth.headerName:`), a value the key type can't send (`value:`), or a personal App. */
                 400: {
                     headers: {
                         [name: string]: unknown;
@@ -13173,8 +13525,8 @@ export interface paths {
                         "application/json": components["schemas"]["DecideApprovalResponse"];
                     };
                 };
-                /** @description Invalid request: a `decision` that disagrees with `remember`, or `amendedArgs` sent with
-                 *     `remember` on a released run.
+                /** @description Invalid request: a `decision` that disagrees with `remember`, `amendedArgs` sent with
+                 *     `remember` on a released run, or `remember` on a change that an agent proposed.
                  *      */
                 400: {
                     headers: {
@@ -13197,7 +13549,11 @@ export interface paths {
                     content?: never;
                 };
                 /** @description Already decided, a finished run, or `remember` on a card that does not offer it or is past
-                 *     its deadline.
+                 *     its deadline. Also for a secret or an account that a person's own assistant asked for, while it
+                 *     isn't there yet, and when that agent isn't the person's assistant any more: the message says
+                 *     what to do, nothing is recorded, and the card stays open.
+                 *     The same for a website or a tool of another agent, when that agent isn't the person's own any
+                 *     more, the sign-in may not write drafts, or its draft changed so that the card isn't true.
                  *      */
                 409: {
                     headers: {
@@ -13291,6 +13647,18 @@ export interface paths {
                         "application/json": components["schemas"]["PutHostSecretResponse"];
                     };
                 };
+                /** @description Invalid request. A message about the key type begins with the field's path, such as
+                 *     `auth.headerName:`, and one about a value that the key type can't send begins with
+                 *     `value:`. Neither repeats what was sent, and nothing is saved.
+                 *      */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ApiError"];
+                    };
+                };
             };
         };
         post?: never;
@@ -13379,6 +13747,72 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/change-requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List change requests
+         * @description The changes that agents proposed and that fix cards asked for, newest first. By default the ones
+         *     that the caller may decide: an org admin sees those for the admins, and an agent's owner sees that
+         *     agent's. `scope=mine` lists the caller's own.
+         *
+         */
+        get: {
+            parameters: {
+                query?: {
+                    state?: "pending" | "approved" | "refused" | "failed" | "all";
+                    scope?: "administered" | "mine";
+                    pageSize?: number;
+                    pageToken?: string;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description One page of rows. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            requests?: components["schemas"]["ChangeRequest"][];
+                            pagination?: {
+                                nextPageToken?: string;
+                            };
+                        };
+                    };
+                };
+                /** @description An unknown `state` or `scope`, or a bad `pageSize` or `pageToken`. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The key lacks `catalog:read`. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/change-requests/{id}/decide": {
         parameters: {
             query?: never;
@@ -13462,7 +13896,11 @@ export interface paths {
                         "application/json": components["schemas"]["ApiError"];
                     };
                 };
-                /** @description Already answered, or nobody can be asked right now (an installed agent, a deleted agent, an owner who is the requester or deactivated). */
+                /** @description Already answered, or nobody can be asked right now (an installed agent, a deleted agent, an
+                 *     owner who is the requester or deactivated). Also for a company secret that a person's own
+                 *     assistant asked for, while it isn't saved for everyone, with a key type and with exactly the
+                 *     row's website: the message says what to save, and the row stays open.
+                 *      */
                 409: {
                     headers: {
                         [name: string]: unknown;
@@ -16687,6 +17125,96 @@ export interface components {
             scope?: number;
             /** @description Empty for org-scope. User-scope is the owning users.user_id. */
             ownerUserId?: string;
+            /** @description The key type. Absent or null: the secret's name decides where it goes. */
+            auth?: components["schemas"]["SecretAuth"];
+        };
+        /** @description The key type of a secret of kind EGRESS: the one header its value goes in, and how. With
+         *     `aws` the value signs the request, and with `client_credentials` and `google_service_account`
+         *     VAM gets a short-lived token with it; these three never send the value to the service. No
+         *     setting is secret. An agent writes the secret's stand-in (`vamsec_` and the secret's name,
+         *     with `/` and `-` as `_`) in that header, and VAM sends the header from there, over https and
+         *     only to the secret's websites.
+         *
+         *     | `type` | Header sent |
+         *     |---|---|
+         *     | `bearer` | `Authorization: Bearer <value>` |
+         *     | `header` | `<headerName>: <prefix><value>` |
+         *     | `basic` | `Authorization: Basic <base64 of username:value>` |
+         *     | `client_credentials` | `Authorization: Bearer <short-lived token>` |
+         *     | `google_service_account` | `Authorization: Bearer <short-lived token>` |
+         *     | `aws` | `Authorization: AWS4-HMAC-SHA256 Credential=<accessKeyId>/<day>/<region>/<service>/aws4_request, SignedHeaders=<names>, Signature=<64 hex digits>` |
+         *
+         *     For `aws` the agent sends a plain request with `Authorization: <stand-in>` alone. VAM sets
+         *     `Host`, `x-amz-date` and `x-amz-content-sha256` and signs the finished request (AWS Signature
+         *     Version 4). AWS's command line and libraries can't use the stand-in, temporary keys are
+         *     refused, and one secret is for one region and one service. VAM makes no signed addresses, no
+         *     signatures piece by piece, for several regions (SigV4A) or of version 2, and none for live
+         *     event streams.
+         *
+         *     For `client_credentials` the value is the client secret. VAM sends the grant
+         *     `client_credentials` (OAuth 2.0, RFC 6749) to `tokenUrl`, with the client id and secret in the
+         *     `Authorization` header, and once more with both in the form if that is refused. For
+         *     `google_service_account` the value is the whole JSON key file. VAM signs a JWT with its private
+         *     key (RFC 7523) and sends it to `https://oauth2.googleapis.com/token`, always Google's own
+         *     address: the file's `token_uri` isn't used. A token stays in memory, is used again until it is
+         *     about to end, and is dropped when the secret is saved or deleted. When there is no token the
+         *     call isn't sent, and the agent gets the reason. VAM then asks again after 60 seconds if the
+         *     token address refused, or after 10 seconds if it didn't answer, or at once when the secret is
+         *     saved again.
+         *
+         *     A setting that the type doesn't use is refused in a request, and absent or empty in an
+         *     answer.
+         *      */
+        SecretAuth: {
+            /** @enum {string} */
+            type: "bearer" | "header" | "basic" | "client_credentials" | "google_service_account" | "aws";
+            /**
+             * @description Only for `header`, required. A valid HTTP header name, and not one that steers the request or holds other credentials (such as `Host` or `Cookie`). `Authorization` is allowed.
+             * @example X-Api-Token
+             */
+            headerName?: string;
+            /**
+             * @description Only for `header`, optional. Printable ASCII before the value, kept exactly, also a space at the end.
+             * @example Token
+             */
+            prefix?: string;
+            /**
+             * @description Only for `basic`, required. Not hidden. No `:` and no control characters.
+             * @example ada@example.com
+             */
+            username?: string;
+            /**
+             * @description Only for `client_credentials`, required. Not hidden. Printable ASCII without spaces. The value is the client secret: 1 to 4,096 printable ASCII characters, with no space at its start or end.
+             * @example vam-prod
+             */
+            clientId?: string;
+            /**
+             * @description Only for `client_credentials`, required. The https address that gives the token: a full host name, no IP address, no port but 443, no user name and no fragment. VAM sends the client secret there, and only if every address of the host is public. It needn't be one of the secret's websites.
+             * @example https://login.example.com/oauth/token
+             */
+            tokenUrl?: string;
+            /**
+             * @description For `client_credentials`, optional, and for `google_service_account`, at least one. Each is printable ASCII without a space, `"` or `\`.
+             * @example [
+             *       "https://www.googleapis.com/auth/cloud-platform"
+             *     ]
+             */
+            scopes?: string[];
+            /**
+             * @description Only for `aws`, required. Not hidden. Not a temporary key (`ASIA` and 16 capital letters or digits). The value is the secret access key: 1 to 256 printable ASCII characters without spaces.
+             * @example AKIAIOSFODNN7EXAMPLE
+             */
+            accessKeyId?: string;
+            /**
+             * @description Only for `aws`, required.
+             * @example eu-west-1
+             */
+            region?: string;
+            /**
+             * @description Only for `aws`, required. AWS's name of the service for signing, such as `s3`, `dynamodb` or `execute-api`.
+             * @example s3
+             */
+            service?: string;
         };
         PutHostSecretRequest: {
             /** @example openai_api_key */
@@ -16705,6 +17233,8 @@ export interface components {
              * @example 1
              */
             scope?: number;
+            /** @description Only for kind EGRESS. Left out: a secret that has a key type keeps it, unless `kind` is another kind, which removes it. */
+            auth?: components["schemas"]["SecretAuth"];
         };
         PutHostSecretResponse: {
             secret?: components["schemas"]["HostSecretMetadata"];
@@ -17308,21 +17838,49 @@ export interface components {
              *      */
             denials?: components["schemas"]["Denial"][];
         };
+        /** @description One change that waits for a person or was decided. */
+        ChangeRequest: {
+            /** @description The row id; for a denial answer this is the `decisionRef`. */
+            id?: string;
+            /** @enum {string} */
+            source?: "proposal" | "denial";
+            /** @enum {string} */
+            state?: "pending" | "approved" | "refused" | "failed";
+            agentUrn?: string;
+            /** @description Such as `SET_SECRET` or `CONNECT_CONNECTOR`. */
+            change?: string;
+            target?: string;
+            /** @description The one website of a secret that a person's own assistant asked for. Empty in every other row. */
+            website?: string;
+            /**
+             * @description Who can use that secret. Empty in every other row.
+             * @enum {string}
+             */
+            forWhom?: "" | "me" | "everyone";
+            /** @description The URN of the person's own assistant that asked for a secret, an account, or a website or tool of another agent (`agentUrn`). Empty in every other row. */
+            proposedBy?: string;
+            /** @description The agent's own words. */
+            agentReason?: string;
+            requester?: string;
+            routedTo?: string;
+            decidedBy?: string;
+            decisionReason?: string;
+            /** Format: date-time */
+            createdAt?: string;
+            /** Format: date-time */
+            decidedAt?: string | null;
+            /** @description The host's words on the change. For a secret that an assistant asked for, `effect` also names the proposed key type and its header, never the user name.
+             *      */
+            card?: {
+                title?: string;
+                effect?: string;
+                risk?: string;
+            };
+        };
         /** @description The change-request row a decide left, plus, for a fix card click, what the card shows next. Only host text: nothing the agent wrote.
          *      */
         DenialFixAnswer: {
-            /** @description The row, as `GET /v1/change-requests` lists it. */
-            request?: {
-                /** @description The row id; for a denial answer this is the `decisionRef`. */
-                id?: string;
-                /** @enum {string} */
-                source?: "proposal" | "denial";
-                /** @enum {string} */
-                state?: "pending" | "approved" | "refused" | "failed";
-                change?: string;
-                target?: string;
-                routedTo?: string;
-            };
+            request?: components["schemas"]["ChangeRequest"];
             /** @description A host sentence for the card, such as `Sent to an org admin. Nothing has changed yet.` */
             note?: string;
             /** @description True when an ask for the same fix is already waiting; nobody was told again. */
@@ -17583,6 +18141,15 @@ export interface components {
             /** Format: date-time */
             updatedAt: string;
         };
+        Dashboard: {
+            /** @description `db_` and 26 characters. */
+            dashboardId: string;
+            name: string;
+            position: number;
+        };
+        DashboardName: {
+            name: string;
+        };
         PinCreate: {
             /** @enum {string} */
             kind: "page" | "tool_card" | "inbox";
@@ -17592,8 +18159,23 @@ export interface components {
             runId?: string;
             /** @description Kind `tool_card`: the card event's call id. */
             callId?: string;
-            /** @enum {string} */
+            /** @description Columns wide. Always sent with `rows`. */
+            cols?: number;
+            /** @description Rows tall. Always sent with `cols`. */
+            rows?: number;
+            /**
+             * @description An old name: `s` is 1 by 1, `m` 2 by 1, `l` 2 by 2. `cols` with `rows` counts when both are sent.
+             * @enum {string}
+             */
             size?: "s" | "m" | "l";
+            /** @description `main` or the id of a named dashboard. `null`: on no dashboard, which only an app in the sidebar can be. */
+            dashboardId?: string | null;
+            /** @description Whether it is in the sidebar. `true` only for an app. */
+            sidebar?: boolean;
+            /** @description The number to stand at in the line of all pins; the end when absent, `null` or past it. */
+            position?: number | null;
+            /** @description The same in the sidebar. Needs `sidebar: true`. */
+            sidebarPosition?: number | null;
         };
         StoredCall: {
             /** @enum {string} */
@@ -17621,9 +18203,23 @@ export interface components {
             pinId: string;
             /** @enum {string} */
             kind: "page" | "tool_card" | "inbox";
-            /** @enum {string} */
+            /** @description Columns wide. */
+            cols: number;
+            /** @description Rows tall. */
+            rows: number;
+            /**
+             * @description The nearest old name, for an app that knows no other: `s` for 1 by 1, `m` for any other size of 1 row, `l` for 2 or 3 rows.
+             * @enum {string}
+             */
             size: "s" | "m" | "l";
+            /** @description Its place in one line over all of the caller's pins. A dashboard shows its own in that order. */
             position: number;
+            /** @description `main`, the id of a named dashboard, or `null` for an app that is only in the sidebar. */
+            dashboardId: string | null;
+            /** @description Whether it is in the sidebar. Always `false` for anything but an app. */
+            sidebar: boolean;
+            /** @description Its place in the sidebar, `null` when it is not there. */
+            sidebarPosition: number | null;
             /** @description Unix seconds. */
             pinnedAt: number;
             /** @description Unix seconds: the last refresh, else the page's update, else the pin. */

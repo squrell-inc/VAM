@@ -1,0 +1,54 @@
+id: a-wrong-key-type-setting-is-refused-by-name
+title: A wrong key type setting is refused by its name, and the saved secret stays
+description: >
+  A user name and password are saved, for the organization and for a shared app. Then each of the three routes that save a secret gets wrong settings: a header that may not hold a key, a user name with a colon, a setting of another type, an AWS key without its settings, a value that can't be sent, and a type on a secret that isn't for the network. A name reserved for copies takes no type either. Each is refused with 400 and a message that begins with the field's path and doesn't repeat what was typed. The saved secrets are unchanged, and the next call still works.
+tags: [permissions, egress]
+needs: process
+given:
+  - org-admin
+  - org-publisher
+  - mock-key-service
+  - typed-key-basic
+  - agent-with-key-sender
+  - shared-app-key-sender
+when:
+  - identity-request: { as: org-publisher, credential: key, method: put, path: "/v1/apps/{{app:shared-app-key-sender}}/secrets/keybank%2Flogin", status: 200, body: { value: app-key-e2e, kind: egress, allowedDestinations: [api.keybank.example], auth: { type: basic, username: app@keybank.example } }, fields: { auth.type: basic } }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/secrets", status: 400, body: { bindingId: keybank/login, value: typed-in-e2e, kind: 2, scope: 1, allowedDestinations: [api.keybank.example], auth: { type: header, headerName: Cookie } }, contains: "auth.headerName:", lacks: typed-in-e2e }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/secrets", status: 400, body: { bindingId: keybank/login, value: typed-in-e2e, kind: 2, scope: 1, allowedDestinations: [api.keybank.example], auth: { type: basic, username: "no:colon" } }, contains: "auth.username:", lacks: typed-in-e2e }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/secrets", status: 400, body: { bindingId: keybank/login, value: typed-in-e2e, kind: 2, scope: 1, allowedDestinations: [api.keybank.example], auth: { type: bearer, username: ada } }, contains: "auth.username:", lacks: typed-in-e2e }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/secrets", status: 400, body: { bindingId: keybank/login, value: typed-in-e2e, kind: 2, scope: 1, allowedDestinations: [api.keybank.example], auth: { type: aws } }, contains: "auth.accessKeyId:", lacks: typed-in-e2e }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/secrets", status: 400, body: { bindingId: keybank/login, value: "two words e2e", kind: 2, scope: 1, allowedDestinations: [api.keybank.example], auth: { type: bearer } }, contains: "value:", lacks: two words }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/secrets", status: 400, body: { bindingId: keybank/login, value: typed-in-e2e, kind: 1, scope: 1, allowedDestinations: [api.keybank.example], auth: { type: bearer } }, contains: "auth:" }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/org/secrets", status: 400, body: { bindingId: keybank/login, value: typed-in-e2e, kind: 2, scope: 1, allowedDestinations: [api.keybank.example], auth: { type: header, headerName: Cookie } }, contains: "auth.headerName:", lacks: typed-in-e2e }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/org/secrets", status: 400, body: { bindingId: keybank/login, value: typed-in-e2e, kind: 2, scope: 1, allowedDestinations: [api.keybank.example], auth: { type: basic, username: "no:colon" } }, contains: "auth.username:", lacks: typed-in-e2e }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/org/secrets", status: 400, body: { bindingId: keybank/login, value: typed-in-e2e, kind: 2, scope: 1, allowedDestinations: [api.keybank.example], auth: { type: bearer, username: ada } }, contains: "auth.username:", lacks: typed-in-e2e }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/org/secrets", status: 400, body: { bindingId: keybank/login, value: typed-in-e2e, kind: 2, scope: 1, allowedDestinations: [api.keybank.example], auth: { type: aws } }, contains: "auth.accessKeyId:", lacks: typed-in-e2e }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/org/secrets", status: 400, body: { bindingId: keybank/login, value: "two words e2e", kind: 2, scope: 1, allowedDestinations: [api.keybank.example], auth: { type: bearer } }, contains: "value:", lacks: two words }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/org/secrets", status: 400, body: { bindingId: keybank/login, value: typed-in-e2e, kind: 1, scope: 1, allowedDestinations: [api.keybank.example], auth: { type: bearer } }, contains: "auth:" }
+  - identity-request: { as: org-publisher, credential: key, method: put, path: "/v1/apps/{{app:shared-app-key-sender}}/secrets/keybank%2Flogin", status: 400, body: { value: typed-in-e2e, kind: egress, allowedDestinations: [api.keybank.example], auth: { type: header, headerName: Cookie } }, contains: "auth.headerName:", lacks: typed-in-e2e }
+  - identity-request: { as: org-publisher, credential: key, method: put, path: "/v1/apps/{{app:shared-app-key-sender}}/secrets/keybank%2Flogin", status: 400, body: { value: typed-in-e2e, kind: egress, allowedDestinations: [api.keybank.example], auth: { type: basic, username: "no:colon" } }, contains: "auth.username:", lacks: typed-in-e2e }
+  - identity-request: { as: org-publisher, credential: key, method: put, path: "/v1/apps/{{app:shared-app-key-sender}}/secrets/keybank%2Flogin", status: 400, body: { value: typed-in-e2e, kind: egress, allowedDestinations: [api.keybank.example], auth: { type: bearer, username: ada } }, contains: "auth.username:", lacks: typed-in-e2e }
+  - identity-request: { as: org-publisher, credential: key, method: put, path: "/v1/apps/{{app:shared-app-key-sender}}/secrets/keybank%2Flogin", status: 400, body: { value: typed-in-e2e, kind: egress, allowedDestinations: [api.keybank.example], auth: { type: aws } }, contains: "auth.accessKeyId:", lacks: typed-in-e2e }
+  - identity-request: { as: org-publisher, credential: key, method: put, path: "/v1/apps/{{app:shared-app-key-sender}}/secrets/keybank%2Flogin", status: 400, body: { value: "two words e2e", kind: egress, allowedDestinations: [api.keybank.example], auth: { type: bearer } }, contains: "value:", lacks: two words }
+  - identity-request: { as: org-publisher, credential: key, method: put, path: "/v1/apps/{{app:shared-app-key-sender}}/secrets/keybank%2Flogin", status: 400, body: { value: typed-in-e2e, kind: inference, allowedDestinations: [api.keybank.example], auth: { type: bearer } }, contains: "auth:" }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/org/secrets", status: 400, body: { bindingId: copies/typed, value: typed-in-e2e, kind: 2, scope: 1, auth: { type: bearer } }, contains: "auth:" }
+  - identity-request: { as: org-admin, credential: key, method: get, path: "/v1/secrets/keybank%2Flogin", status: 200, fields: { auth.type: basic, auth.username: ada@keybank.example } }
+  - identity-request: { as: org-publisher, credential: key, method: get, path: "/v1/apps/{{app:shared-app-key-sender}}/secrets/keybank%2Flogin", status: 200, fields: { auth.type: basic, auth.username: app@keybank.example, kind: egress } }
+  - chat: { text: "e2e-step:after Read the balance", agent: agent-with-key-sender }
+then:
+  - expect: { run: succeeded }
+  - expect: { mock-requests: { piece: mock-key-service, path: /v1/after, count: 1, has: ["authorization=basic ada@keybank.example:typed-key-basic"] } }
+guards:
+  - vam:crates/vam-spec/src/secret_auth.rs
+  - vam:crates/vam-orchestrator/src/secrets.rs
+  - vam:crates/vam-orchestrator/src/api/mod.rs
+  - vam:crates/vam-orchestrator/src/api/org_secrets_admin.rs
+  - vam:crates/vam-orchestrator/src/api/apps.rs
+mock:
+  - when: { step: after, toolName: keybank_call }
+    reply: { text: done }
+  - when: { step: after, toolName: load_skill }
+    reply: { toolCall: { name: keybank_call, args: { path: /v1/after, headers: [[Authorization, vamsec_keybank_login]] } } }
+  - when: { step: after, stepStart: true }
+    reply: { toolCall: { name: load_skill, args: { skill: skill-key-sender-a-wrong-key-type-setting-is-refused-by-name } } }
+status: active

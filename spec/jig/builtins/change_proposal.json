@@ -1,6 +1,6 @@
 {
   "name": "vam.change_proposal",
-  "doc": "An agent-proposed change card. The host writes every field except `reason`, which is the agent's own words (at most 280 characters, shown as plain text and labelled as the agent's). Approve applies the change under the approver's rights; Refuse does not.",
+  "doc": "An agent-proposed change card. The host writes every field except `reason`, which is the agent's own words (at most 280 characters, shown as plain text and labelled as the agent's). Approve applies the change under the approver's rights; Refuse does not. The optional fields are only on what the person's own assistant asks for: `form` is the form that finishes it, `none` when there is none to fill in, and `auth` is the proposed key type of a secret, never a value.",
   "inputSchema": {
     "type": "object",
     "required": ["change", "title", "target", "risk", "effect"],
@@ -11,7 +11,13 @@
       "target": { "type": "string", "maxLength": 300 },
       "risk": { "type": "string", "enum": ["low", "medium", "high"] },
       "effect": { "type": "string", "maxLength": 300 },
-      "reason": { "type": "string", "maxLength": 280 }
+      "reason": { "type": "string", "maxLength": 280 },
+      "form": { "type": "string", "enum": ["secret", "connect", "none"] },
+      "website": { "type": "string", "maxLength": 253 },
+      "forWhom": { "type": "string", "enum": ["me", "everyone"] },
+      "auth": { "type": "object" },
+      "agentName": { "type": "string", "maxLength": 80 },
+      "wordsNote": { "type": "string", "maxLength": 300 }
     }
   },
   "resultSchema": {
@@ -29,9 +35,16 @@
     "root": "root",
     "state": { "decision": "" },
     "nodes": {
-      "root": { "type": "Stack", "props": { "gap": "medium" }, "children": ["title", "target", "effect", "why_label", "why", "row"] },
+      "root": { "type": "Stack", "props": { "gap": "medium" }, "children": ["title", "target", "agent_label", "agent", "website_label", "website", "for_label", "for", "effect", "words", "why_label", "why", "row"] },
       "title": { "type": "Text", "props": { "text": { "$data": "/title" }, "emphasis": "strong" } },
       "target": { "type": "Text", "props": { "text": { "$data": "/target" } } },
+      "agent_label": { "type": "Text", "props": { "text": "Asked by", "tone": "info" }, "visible": { "$data": "/agentName" } },
+      "agent": { "type": "Text", "props": { "text": { "$data": "/agentName" } }, "visible": { "$data": "/agentName" } },
+      "website_label": { "type": "Text", "props": { "text": "Only for this website", "tone": "info" }, "visible": { "$data": "/website" } },
+      "website": { "type": "Text", "props": { "text": { "$data": "/website" } }, "visible": { "$data": "/website" } },
+      "for_label": { "type": "Text", "props": { "text": "For", "tone": "info" }, "visible": { "$data": "/forWhom" } },
+      "for": { "type": "Text", "props": { "text": { "$data": "/forWhom" } }, "visible": { "$data": "/forWhom" } },
+      "words": { "type": "Text", "props": { "text": { "$data": "/wordsNote" }, "tone": "warning" }, "visible": { "$data": "/wordsNote" } },
       "effect": { "type": "Text", "props": { "text": { "$data": "/effect" }, "tone": "warning" } },
       "why_label": { "type": "Text", "props": { "text": "The agent's reason", "tone": "info" }, "visible": { "$data": "/reason" } },
       "why": { "type": "Text", "props": { "text": { "$data": "/reason" } }, "visible": { "$data": "/reason" } },

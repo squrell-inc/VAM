@@ -81,6 +81,9 @@ pub fn format_parked_runs(body: &str) -> String {
                 "    {}: vam approve decide {request_id} --decision submitted --response '{{\"decision\":\"approve\"}}'",
                 crate::cmd::access::clean(&message)
             ));
+            let card = json_field(claims, &["requestedArgs", "requested_args"])
+                .and_then(|args| args.get("data"));
+            lines.extend(card.and_then(crate::cmd::change_requests::for_site_line));
         }
     }
     lines.join("\n")
@@ -286,5 +289,34 @@ mod flag_tests {
         // An MCP park and a plain approval get no extra line.
         let mcp = r#"{"approvals":[{"claims":{"lockedReason":"reauth:user:u1:linear"}}]}"#;
         assert_eq!(format_parked_runs(mcp).lines().count(), 1);
+    }
+
+    #[test]
+    fn a_chore_shows_its_website_and_for_whom() {
+        let row = |data: &str| {
+            format!(
+                r#"{{"approvals":[{{"claims":{{"requestId":{{"urn":"urn:a"}},"targetToolName":"propose_change",
+                "approvalMessage":"Add the secret bank/api","requestedArgs":{{"data":{data}}}}}}}]}}"#
+            )
+        };
+        let own = row(r#"{"website":"api.bank.example","forWhom":"me"}"#);
+        assert!(format_parked_runs(&own).ends_with("\n    for api.bank.example, only you"));
+        let all = row(r#"{"website":"api.bank.example","forWhom":"everyone"}"#);
+        assert!(format_parked_runs(&all).ends_with("\n    for api.bank.example, everyone"));
+        // An account and a proposal of the older way have no such line.
+        assert_eq!(
+            format_parked_runs(&row(r#"{"target":"x"}"#))
+                .lines()
+                .count(),
+            2
+        );
+        let listed = crate::cmd::change_requests::format_list(
+            r#"{"requests":[
+                {"id":"r1","website":"api.bank.example","forWhom":"everyone"},
+                {"id":"r2","website":"","forWhom":""}]}"#,
+        );
+        let lines: Vec<&str> = listed.lines().collect();
+        assert_eq!(lines.len(), 4, "{listed}");
+        assert_eq!(lines[2], "    for api.bank.example, everyone");
     }
 }

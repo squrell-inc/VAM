@@ -1,0 +1,39 @@
+{
+  "spec": {
+    "resourceId": {
+      "urn": "urn:vam:agent:connectors.community.example/community/bank-assistant"
+    },
+    "displayName": "Bank assistant",
+    "description": "Reads the balance in Bank.",
+    "role": "Assistant",
+    "systemInstructions": "Load the bank-balance skill before using its tool. Be brief and finish with task_complete.",
+    "allowAnyPlaybook": true,
+    "skillRefs": [
+      {
+        "resourceId": {
+          "urn": "urn:vam:skill:connectors.community.example/community/bank-balance"
+        },
+        "version": {
+          "major": 1,
+          "minor": 0,
+          "patch": 0
+        }
+      }
+    ],
+    "permissions": {
+      "tools": {
+        "default": "deny",
+        "rules": [
+          {
+            "target": "builtin:load_skill",
+            "decision": "allow"
+          },
+          {
+            "target": "skill:bank-balance/balance_read",
+            "decision": "allow"
+          }
+        ]
+      }
+    }
+  }
+}

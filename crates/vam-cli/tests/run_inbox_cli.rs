@@ -74,6 +74,27 @@ fn answer_submits_or_declines() {
 }
 
 #[test]
+fn a_pin_event_prints_a_line() {
+    let line = |after: serde_json::Value| {
+        let card =
+            serde_json::json!({"source":"pin","title":"Sa\u{1b}les","before":null,"after":after});
+        outbox_line(&serde_json::json!({"eventType":"outbox.card","payload":card}))
+    };
+    let at = |dashboard: Option<&str>, sidebar: bool| {
+        line(serde_json::json!({"dashboardName":dashboard,"sidebar":sidebar})).unwrap()
+    };
+    assert_eq!(at(None, true), "[vam] Sales is pinned to: sidebar");
+    assert_eq!(
+        at(Some("Main"), true),
+        "[vam] Sales is pinned to: dashboard Main, sidebar"
+    );
+    assert_eq!(
+        line(serde_json::Value::Null).unwrap(),
+        "[vam] unpinned Sales"
+    );
+}
+
+#[test]
 fn events_print_outbox_messages_and_cards() {
     let m = serde_json::json!({"eventType":"outbox.message","payload":{"text":"Starting"}});
     let c = serde_json::json!({"eventType":"outbox.card","payload":{"jig":"vam.progress","data":{"done":1}}});

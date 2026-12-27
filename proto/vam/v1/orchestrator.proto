@@ -1379,6 +1379,21 @@ message GetApprovalResponse {
 // Host secrets vault (encrypted at rest; values never returned on GET/LIST)
 // ---------------------------------------------------------------------------
 
+// The key type of an egress secret: how the service wants its key. No field is secret. Which
+// settings a type takes, and their rules: `vam_spec::secret_auth`.
+message SecretAuth {
+  string type = 1; // bearer | header | basic | client_credentials | google_service_account | aws
+  string header_name = 2; // header
+  string prefix = 3; // header, optional
+  string username = 4; // basic
+  string client_id = 5; // client_credentials
+  string token_url = 6; // client_credentials
+  repeated string scopes = 7; // client_credentials (optional), google_service_account
+  string access_key_id = 10; // aws
+  string region = 11; // aws
+  string service = 12; // aws
+}
+
 message HostSecretMetadata {
   string binding_id = 1;
   enum Kind {
@@ -1404,6 +1419,8 @@ message HostSecretMetadata {
   Scope scope = 8;
   // Empty for org-scope. User-scope is the owning users.user_id.
   string owner_user_id = 9;
+  // Unset for a secret whose name decides where it goes.
+  SecretAuth auth = 10;
 }
 
 message PutHostSecretRequest {
@@ -1414,6 +1431,8 @@ message PutHostSecretRequest {
   string idempotency_key = 5;
   // Unspecified follows the caller's role default (org for operator/org_admin, user otherwise).
   HostSecretMetadata.Scope scope = 6;
+  // Egress secrets only. Unset keeps the type that is saved.
+  SecretAuth auth = 7;
 }
 
 message PutHostSecretResponse {

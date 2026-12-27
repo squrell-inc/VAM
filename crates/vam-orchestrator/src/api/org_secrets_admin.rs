@@ -13,7 +13,9 @@ use crate::api::{
 };
 use crate::error::OrchestratorError;
 use crate::keys::USERS_ADMIN_SCOPE;
-use crate::secrets::{authorize_org_secret_write, SecretKind, SecretScope, ORG_OWNER_USER_ID};
+use crate::secrets::{
+    authorize_org_secret_write, NewSecret, SecretKind, SecretScope, ORG_OWNER_USER_ID,
+};
 use vam_spec::v1::{
     DeleteHostSecretResponse, ListHostSecretsResponse, PutHostSecretRequest, PutHostSecretResponse,
 };
@@ -39,6 +41,7 @@ async fn put_org_secret(
     authorize_org_secret_write(SecretScope::Org, auth.role())?;
     let idempotency = require_idempotency_key(&headers).map_err(ApiError::from)?;
     copies_secrets::refuse_recovery_key(&body)?;
+    let auth_type = copies_secrets::key_type(&body)?;
     let req: PutHostSecretRequest = parse_json_body("vam.v1.PutHostSecretRequest", &body)?;
     if req.binding_id.is_empty() {
         return Err(OrchestratorError::InvalidContract("binding_id is required".into()).into());
@@ -51,6 +54,7 @@ async fn put_org_secret(
         Some(req.idempotency_key.as_str())
     };
     let meta = if copies_secrets::is_for_operator(&state, &auth, &req.binding_id)? {
+        copies_secrets::no_key_type(&auth_type)?;
         let put = state.vault.put_copies_secret(
             &req.binding_id,
             &req.value,
@@ -63,15 +67,16 @@ async fn put_org_secret(
             Err(e) => return copies_secrets::refused(e),
         }
     } else {
-        state.vault.put_secret_at(
-            &req.binding_id,
-            &req.value,
-            kind,
-            &req.allowed_destinations,
-            idem,
-            SecretScope::Org,
-            ORG_OWNER_USER_ID,
-        )?
+        state.vault.put(NewSecret {
+            binding_id: &req.binding_id,
+            value: &req.value,
+            kind: Some(kind),
+            auth: auth_type.as_ref(),
+            allowed_destinations: &req.allowed_destinations,
+            idempotency_key: idem,
+            scope: SecretScope::Org,
+            owner_user_id: ORG_OWNER_USER_ID,
+        })?
     };
     let resp = PutHostSecretResponse {
         secret: Some(to_proto_secret(&meta)),

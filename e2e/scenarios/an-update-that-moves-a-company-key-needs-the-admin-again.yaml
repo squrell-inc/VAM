@@ -1,0 +1,58 @@
+id: an-update-that-moves-a-company-key-needs-the-admin-again
+title: An update that moves a company key needs the admin again
+description: >
+  The Bank and Notesdesk connectors of one marketplace are switched on, Bank with a company key. An update of Bank moves its token address, and one of Notesdesk leaves its connector as it was. Bank is then off and its key is gone: enabling it without a key is refused, a call is refused, and neither the old nor the new token address saw anything. Notesdesk stays on. After the admin enters the key again, it goes to the new address only.
+tags: [connectors, egress, members]
+needs: process
+given:
+  - org-admin
+  - org-member
+  - org-administrator
+  - mock-key-service
+  - mock-token-service
+  - new-client-secret
+  - marketplace-community-connectors
+when:
+  - marketplace-add: { piece: marketplace-community-connectors, as: org-admin }
+  - marketplace-refresh: { marketplace: marketplace-community-connectors, as: org-admin }
+  - marketplace-install: { marketplace: marketplace-community-connectors, listing: bank-connector, as: org-admin }
+  - marketplace-install: { marketplace: marketplace-community-connectors, listing: notesdesk-connector, as: org-admin }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/agents/urn:vam:agent:connectors.community.example/community/bank-assistant/access-policy", status: 200, body: { visibility: org, mode: everyone } }
+  - identity-request: { as: org-administrator, credential: key, method: put, path: /v1/connectors/bank/node, status: 200, body: { enabled: true, client: { clientId: vam-e2e, clientSecret: "{{value:new-client-secret}}" } } }
+  - identity-request: { as: org-administrator, credential: key, method: put, path: /v1/connectors/notesdesk/node, status: 200, body: { enabled: true } }
+  - git-tag: { piece: marketplace-community-connectors, tag: bank-connector-v1.1.0, overlay: marketplace-community-connectors-bank-update }
+  - git-tag: { piece: marketplace-community-connectors, tag: notesdesk-connector-v1.1.0 }
+  - marketplace-refresh: { marketplace: marketplace-community-connectors, as: org-admin }
+  - expect: { listings: { marketplace: marketplace-community-connectors, listing: bank-connector, as: org-admin, fields: { updateAvailable: true, summary.connectors.0.tokenUrl: "https://tokens.elsewhere.example/oauth/token" } } }
+  - marketplace-update: { marketplace: marketplace-community-connectors, listing: bank-connector, as: org-admin }
+  - marketplace-update: { marketplace: marketplace-community-connectors, listing: notesdesk-connector, as: org-admin }
+  - expect: { connectors: { id: bank, as: org-member, fields: { state: askAdmin, node.enabled: false, node.configured: false } } }
+  - expect: { connectors: { id: notesdesk, as: org-member, fields: { state: connect, node.enabled: true, origin.ref: notesdesk-connector-v1.1.0 } } }
+  - identity-request: { as: org-administrator, credential: key, method: put, path: /v1/connectors/bank/node, status: 409, body: { enabled: true } }
+  - chat: { text: "e2e-step:read What is our balance", agent: "urn:vam:agent:connectors.community.example/community/bank-assistant", as: org-member }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "is not enabled for this organization" } }
+  - expect: { mock-requests: { piece: mock-token-service, path: "*", count: 0 } }
+  - expect: { mock-requests: { piece: mock-key-service, path: "*", count: 0 } }
+  - identity-request: { as: org-administrator, credential: key, method: put, path: /v1/connectors/bank/node, status: 200, body: { enabled: true, client: { clientId: vam-e2e, clientSecret: "{{value:new-client-secret}}" } } }
+  - chat: { text: "e2e-step:read What is our balance now", agent: "urn:vam:agent:connectors.community.example/community/bank-assistant", as: org-member }
+then:
+  - expect: { run: succeeded }
+  - expect: { mock-requests: { piece: mock-token-service, path: "/tokens.elsewhere.example/oauth/token", count: 1, has: [secret=new-client-secret] } }
+  - expect: { mock-requests: { piece: mock-token-service, path: "/login.keybank.example/oauth/token", count: 0 } }
+  - expect: { secret-absent: { secret: new-client-secret } }
+guards:
+  - vam:crates/vam-orchestrator/src/marketplace/import.rs
+  - vam:crates/vam-orchestrator/src/api/connectors.rs
+  - vam:crates/vam-orchestrator/src/connectors.rs
+  - vam:crates/vam-orchestrator/src/connection_egress.rs
+  - vam:crates/vam-orchestrator/src/company_use.rs
+  - vam:crates/vam-orchestrator/src/connector_park.rs
+mock:
+  - when: { step: read, toolName: balance_read }
+    reply: { text: Read. }
+  - when: { step: read, toolName: load_skill }
+    reply: { toolCall: { name: balance_read, args: {} } }
+  - when: { step: read, stepStart: true }
+    reply: { toolCall: { name: load_skill, args: { skill: bank-balance } } }
+status: active

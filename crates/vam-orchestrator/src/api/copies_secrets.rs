@@ -13,6 +13,7 @@ use crate::keys::BROKERS_ADMIN_SCOPE;
 use crate::page_calls::Reply;
 use crate::secret_requirements::{RequirementScope, SatisfiedScope};
 use crate::secrets::{is_copies_name, HostSecretMetadata, SecretScope};
+use vam_spec::secret_auth::SecretAuth;
 
 /// Refuses a body that holds a recovery key, before anything else reads it. The text is fixed, so
 /// nothing of the input is repeated.
@@ -44,6 +45,12 @@ pub(crate) fn holds_recovery_key(body: &str) -> bool {
     }
     in_text(body)
         || body.contains('\\') && serde_json::from_str(body).is_ok_and(|body| in_value(&body))
+}
+
+/// The key type in the body of a route that saves a secret, checked before anything else reads the
+/// body (KT-R101).
+pub(crate) fn key_type(body: &str) -> Result<Option<SecretAuth>, ApiError> {
+    SecretAuth::from_body(body).map_err(|e| OrchestratorError::InvalidContract(e).into())
 }
 
 fn is_operator(state: &AppState, auth: &AuthContext) -> bool {
@@ -105,6 +112,17 @@ pub(crate) fn mark_stored(
         }
     }
     Ok(())
+}
+
+/// The copies' secrets are used by VAM itself, so they have no key type (KT-R102).
+pub(crate) fn no_key_type(auth: &Option<SecretAuth>) -> Result<(), ApiError> {
+    if auth.is_none() {
+        return Ok(());
+    }
+    Err(OrchestratorError::InvalidContract(
+        "auth: secrets named copies/... have no key type".into(),
+    )
+    .into())
 }
 
 /// Org scope is the only one that the copies use.

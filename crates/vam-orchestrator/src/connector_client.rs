@@ -35,29 +35,27 @@ pub fn client_secret_binding_id(connector_id: &str) -> String {
     format!("connector/{connector_id}/oauth/client-secret")
 }
 
-/// True for an org-scope row that belongs to a connector's node state (the client secret). The
-/// secrets API neither lists, reads, writes nor deletes such a row (open question 11): the
-/// connector entry's `secretSet` is the only view.
+/// True for an org-scope row that belongs to a connector's node state (the client secret, or the
+/// company's key). The secrets API neither lists, reads, writes nor deletes such a row (open
+/// question 11): the connector entry's `secretSet` and `configured` are the only view.
 pub fn is_connector_org_row(scope: SecretScope, binding_id: &str) -> bool {
     scope == SecretScope::Org
         && binding_id.starts_with("connector/")
-        && binding_id.contains("/oauth/")
+        && (binding_id.contains("/oauth/") || binding_id.ends_with("/company-key"))
 }
 
 /// `provider.client` of a connector (`publisher` for a connector with no OAuth provider).
 pub fn client_kind(def: &Connector) -> ClientKind {
-    match &def.provider {
-        Provider::Oauth2(o) => o.client,
-        Provider::ApiKey(_) => ClientKind::Publisher,
-    }
+    def.provider
+        .oauth2()
+        .map_or(ClientKind::Publisher, |o| o.client)
 }
 
 /// `provider.clientSecret` of a connector (`none` for a connector with no OAuth provider).
 fn secret_kind(def: &Connector) -> ClientSecret {
-    match &def.provider {
-        Provider::Oauth2(o) => o.client_secret,
-        Provider::ApiKey(_) => ClientSecret::None,
-    }
+    def.provider
+        .oauth2()
+        .map_or(ClientSecret::None, |o| o.client_secret)
 }
 
 /// The `client` of `PUT /v1/connectors/{id}/node`. Holds a secret: no `Debug` output of it.
@@ -253,8 +251,9 @@ pub fn check_request(
             }
             Ok(ClientIntent::Keep)
         }
-        Some(_) if crate::connectors::is_api_key(def) => Err(invalid(format!(
-            "`{id}` signs in with an API key each member enters: it takes no OAuth client"
+        Some(_) if crate::connectors::is_typed(def) => Err(invalid(format!(
+            "`{id}` signs in with {} each member enters: it takes no OAuth client",
+            crate::connectors::typed_words(def)
         ))),
         Some(_) if !org => Err(invalid(format!(
             "`{id}` uses the publisher's own OAuth client; it takes no client"
@@ -1064,22 +1063,16 @@ impl SqliteWorkflowStore {
         if client_kind(&entry.def) != ClientKind::Org {
             return Ok(None);
         }
-        let scopes = match &entry.def.provider {
-            Provider::Oauth2(o) => o.scopes.clone(),
-            Provider::ApiKey(_) => Vec::new(),
-        };
+        let oauth = entry.def.provider.oauth2();
+        let scopes = oauth.map(|o| o.scopes.clone()).unwrap_or_default();
         let (mcp_url, tenant_subdomain, filled_token_endpoint) =
             if let Some(policy) = crate::connectors::policy_of(id, &entry.def) {
                 (Some(policy.url), None, None)
             } else if is_rest_oauth(&entry.def) {
-                let filled = match &entry.def.provider {
-                    Provider::Oauth2(o) => o
-                        .endpoints
-                        .as_ref()
-                        .map(|e| e.token.clone())
-                        .filter(|t| !crate::connectors::url_needs_address(t)),
-                    Provider::ApiKey(_) => None,
-                };
+                let filled = oauth
+                    .and_then(|o| o.endpoints.as_ref())
+                    .map(|e| e.token.clone())
+                    .filter(|t| !crate::connectors::url_needs_address(t));
                 let address = self.node_connector(id)?.and_then(|n| n.tenant_subdomain);
                 (None, address, filled)
             } else {

@@ -27,7 +27,7 @@ const MAX_RESPONSE_BYTES: u64 = 64 * 1024;
 
 /// OAuth `error` codes (RFC 6749 §5.2, RFC 8707) that may be echoed into
 /// `lastRefreshError`. Anything else from the AS is replaced by a fixed string.
-const KNOWN_OAUTH_ERRORS: &[&str] = &[
+pub(crate) const KNOWN_OAUTH_ERRORS: &[&str] = &[
     "invalid_grant",
     "invalid_client",
     "unauthorized_client",
@@ -262,7 +262,7 @@ fn refresh_target(
 /// The loopback stand-in for an authorization-server URL: the test-node seam of a process-mode
 /// `vamd` (the `oauth:<origin>` and Entra keys) and, in unit tests, [`test_seam`]. `None` on every
 /// other node, which then keeps the public-address rules.
-fn mapped_loopback(url: &str) -> Option<url::Url> {
+pub(crate) fn mapped_loopback(url: &str) -> Option<url::Url> {
     #[cfg(test)]
     if let Some(mapped) = test_seam::map(url) {
         return Some(mapped);
@@ -407,7 +407,7 @@ fn classify_pin_error(err: PinError) -> RefreshFailure {
     }
 }
 
-fn client_builder() -> reqwest::blocking::ClientBuilder {
+pub(crate) fn client_builder() -> reqwest::blocking::ClientBuilder {
     reqwest::blocking::Client::builder()
         .bundled_roots()
         .timeout(Duration::from_secs(10))
@@ -484,7 +484,7 @@ fn exchange(
 
 /// `client_secret_basic` (RFC 6749 §2.3.1): the client id and the secret, each
 /// `application/x-www-form-urlencoded`, are the user name and the password of HTTP Basic.
-fn with_basic_client_auth(
+pub(crate) fn with_basic_client_auth(
     request: reqwest::blocking::RequestBuilder,
     credentials: Option<(&str, &str)>,
 ) -> reqwest::blocking::RequestBuilder {

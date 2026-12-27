@@ -1,0 +1,8 @@
+piece: google-key-file
+kind: secret
+# The value is a key file as Google makes them, with a new RSA key at each run. Its `token_uri` names
+# `tokens.elsewhere.example`, where VAM must not send anything.
+egress:
+  bindingId: keybank/robot
+  allowedDestinations: [api.keybank.example]
+auth: { type: google_service_account, scopes: [scope.read, scope.write] }

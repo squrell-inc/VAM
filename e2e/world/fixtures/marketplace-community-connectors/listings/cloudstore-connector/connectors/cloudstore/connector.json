@@ -1,0 +1,28 @@
+{
+  "urn": "urn:vam:connector:connectors.community.example/community/cloudstore",
+  "version": "1.0.0",
+  "displayName": "Cloudstore",
+  "publisher": "Community Tools Ltd",
+  "description": "The company's stored objects, through the one Google key file that an admin enters.",
+  "icon": "cloudstore",
+  "provider": {
+    "kind": "google_service_account",
+    "scopes": [
+      "https://www.googleapis.com/auth/devstorage.read_only"
+    ]
+  },
+  "connection": {
+    "holder": "org",
+    "multiAccount": false,
+    "label": "none"
+  },
+  "bindings": [
+    {
+      "name": "api",
+      "placeholder": "vamsec_cloudstore_api",
+      "hosts": [
+        "api.keybank.example"
+      ]
+    }
+  ]
+}

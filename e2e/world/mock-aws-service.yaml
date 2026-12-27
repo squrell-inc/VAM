@@ -1,0 +1,8 @@
+piece: mock-aws-service
+kind: mock-provider
+# A runner-hosted loopback stand-in for AWS (fictional `shelf.objects.example`). It works each signature
+# out again with its own code and logs which key gives it and what for (`signed-by=<alias>`,
+# `signed-by=nobody` or `not-signed`, and `for=<access key id>/<region>/<service>`), never a value. A
+# right one is answered 200 with every header it got, any other 403 with the signature, as AWS does.
+# `secret-absent: { secret: mock-aws-service }` looks for every signature it got.
+provider: aws-service

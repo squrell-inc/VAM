@@ -1,0 +1,45 @@
+id: a-refused-company-key-sends-people-to-the-admin
+title: A refused company key sends people to the admin, and works after the admin corrects it
+description: >
+  The admin enters a client secret that the service does not know. The call of a member fails with the code of the service and names the admin, and the run does not wait. Nobody is asked to sign in, and the service saw nothing. After the admin enters the right secret, the next call works.
+tags: [connectors, egress, members]
+needs: process
+given:
+  - org-admin
+  - org-member
+  - org-administrator
+  - mock-key-service
+  - mock-token-service
+  - new-client-secret
+  - marketplace-community-connectors
+when:
+  - marketplace-add: { piece: marketplace-community-connectors, as: org-admin }
+  - marketplace-refresh: { marketplace: marketplace-community-connectors, as: org-admin }
+  - marketplace-install: { marketplace: marketplace-community-connectors, listing: bank-connector, as: org-admin }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/agents/urn:vam:agent:connectors.community.example/community/bank-assistant/access-policy", status: 200, body: { visibility: org, mode: everyone } }
+  - identity-request: { as: org-administrator, credential: key, method: put, path: /v1/connectors/bank/node, status: 200, body: { enabled: true, client: { clientId: vam-e2e, clientSecret: typed-in-e2e-client-secret } } }
+  - chat: { text: "e2e-step:read What is our balance", agent: "urn:vam:agent:connectors.community.example/community/bank-assistant", as: org-member }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "The service refused the client id and secret (invalid_client). Ask an admin to check `Bank` in Connectors" } }
+  - expect: { thread: { role: tool, contains: typed-in-e2e, absent: true } }
+  - expect: { connectors: { id: bank, as: org-member, fields: { state: connected } } }
+  - expect: { mock-requests: { piece: mock-key-service, path: "*", count: 0 } }
+  - identity-request: { as: org-administrator, credential: key, method: put, path: /v1/connectors/bank/node, status: 200, body: { enabled: true, client: { clientId: vam-e2e, clientSecret: "{{value:new-client-secret}}" } } }
+  - chat: { text: "e2e-step:read What is our balance now", agent: "urn:vam:agent:connectors.community.example/community/bank-assistant", as: org-member }
+then:
+  - expect: { run: succeeded }
+  - expect: { mock-requests: { piece: mock-key-service, path: "/v1/balance", count: 1, has: ["authorization=bearer:token-1"] } }
+  - expect: { secret-absent: { secret: new-client-secret } }
+guards:
+  - vam:crates/vam-orchestrator/src/connection_egress.rs
+  - vam:crates/vam-orchestrator/src/company_use.rs
+  - vam:crates/vam-orchestrator/src/connector_park.rs
+  - vam:crates/vam-orchestrator/src/secrets/tokens.rs
+mock:
+  - when: { step: read, toolName: balance_read }
+    reply: { text: Read. }
+  - when: { step: read, toolName: load_skill }
+    reply: { toolCall: { name: balance_read, args: {} } }
+  - when: { step: read, stepStart: true }
+    reply: { toolCall: { name: load_skill, args: { skill: bank-balance } } }
+status: active

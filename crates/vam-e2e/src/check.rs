@@ -86,6 +86,13 @@ pub fn check(root: &Path) -> Vec<CheckError> {
                 "`egress` belongs only to a `secret` piece".to_string(),
             ));
         }
+        if w.auth.is_some() && w.kind != PieceKind::Secret {
+            errors.push(CheckError::new(
+                &p,
+                "piece-body",
+                "`auth` belongs only to a `secret` piece".to_string(),
+            ));
+        }
         if let Some(e) = &w.egress {
             if e.binding_id.trim().is_empty() || e.allowed_destinations.is_empty() {
                 errors.push(CheckError::new(
@@ -157,12 +164,15 @@ pub fn check(root: &Path) -> Vec<CheckError> {
                             | "ticketdesk"
                             | "declared"
                             | "object-storage"
+                            | "key-service"
+                            | "aws-service"
+                            | "token-service"
                     )
                 ) {
                     errors.push(CheckError::new(
                         &p,
                         "piece-body",
-                        "a mock-provider piece needs `provider: microsoft-login`, `microsoft-graph`, `linear-server`, `filebox`, `ticketdesk`, `declared` or `object-storage`",
+                        "a mock-provider piece needs `provider: microsoft-login`, `microsoft-graph`, `linear-server`, `filebox`, `ticketdesk`, `declared`, `object-storage`, `key-service`, `aws-service` or `token-service`",
                     ));
                 }
                 if w.provider.as_deref() == Some("declared") {
@@ -428,6 +438,12 @@ fn check_scenario(
             .is_some_and(|w| w.kind == PieceKind::MockProvider)
         {
             mock_aliases.insert(alias.to_string());
+            // Its signatures or tokens.
+            if cat.piece(piece).is_some_and(|w| {
+                matches!(w.provider.as_deref(), Some("aws-service" | "token-service"))
+            }) {
+                secret_aliases.insert(alias.to_string());
+            }
             if cat
                 .piece(piece)
                 .is_some_and(|w| w.provider.as_deref() == Some("filebox"))
@@ -1301,11 +1317,11 @@ fn check_scenario(
                     ));
                 }
                 if let Some(a) = x.absent.as_deref() {
-                    if !holder_aliases.contains(a) {
+                    if !holder_aliases.contains(a) && !secret_aliases.contains(a) {
                         errors.push(CheckError::new(
                             p,
                             "refs",
-                            format!("{pos}: `api-call.absent` names `{a}`, which is not a filebox, ticketdesk, declared or linear-server mock-provider piece in `given`"),
+                            format!("{pos}: `api-call.absent` names `{a}`, which is not a secret piece, or a filebox, ticketdesk, declared or linear-server mock-provider piece in `given`"),
                         ));
                     }
                 }

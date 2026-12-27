@@ -1076,6 +1076,8 @@ pub enum Refusal {
     DifferentAgent,
     /// A between-runs snapshot belongs to another workspace than the new run's (SU-R22).
     DifferentWorkspace,
+    /// A between-runs snapshot holds other skills than the new run's session (KT-R427).
+    DifferentSkills,
     /// The snapshot is a diff against a golden snapshot that is no longer on the node, or is
     /// another bake of the same key (SU-R29): a diff memory file is never loaded without its base.
     GoldenBaseGone,
@@ -1116,6 +1118,9 @@ impl std::fmt::Display for Refusal {
             }
             Refusal::DifferentWorkspace => {
                 write!(f, "the snapshot was kept for a different workspace")
+            }
+            Refusal::DifferentSkills => {
+                write!(f, "the agent's skills changed since the snapshot was kept")
             }
             Refusal::GoldenBaseGone => write!(f, "the golden base is gone"),
             Refusal::ReseedFailed { timed_out: true } => write!(
@@ -1339,6 +1344,32 @@ pub fn check_follow_up(
         return Err(Refusal::DifferentAgent);
     }
     Ok(())
+}
+
+/// KT-R427: a kept machine still has the skills it booted with. A session that has others boots its
+/// own machine, so that what the session notes about its tools is true of the machine it runs on.
+pub(crate) fn check_kept_skills(
+    store: &SqliteWorkflowStore,
+    kept_run: &str,
+    session_id: &str,
+) -> Result<(), Refusal> {
+    // Every tool that a skill runs, and the skill of each one that reaches a service.
+    let skills_of = |session: &str| -> Result<_, OrchestratorError> {
+        let catalog = store.get_tool_catalog(session)?;
+        let code: std::collections::BTreeSet<_> = catalog
+            .into_iter()
+            .filter(|t| !matches!(t.command.as_str(), "builtin" | "host"))
+            .map(|t| (t.tool_name, t.command, t.entrypoint, t.digest))
+            .collect();
+        Ok((code, store.tool_skills(session)?))
+    };
+    let kept = store
+        .get_run_session_id(kept_run)
+        .and_then(|kept| skills_of(kept.as_deref().unwrap_or_default()));
+    match (kept, skills_of(session_id)) {
+        (Ok(kept), Ok(new)) if kept == new => Ok(()),
+        _ => Err(Refusal::DifferentSkills),
+    }
 }
 
 /// How long a decision waits for a park that is still writing its snapshot.
@@ -3492,6 +3523,56 @@ mod tests {
         // Another thread of the Space, or another Space, has no row.
         assert!(between_runs_row(&store, "sp_1", "side").unwrap().is_none());
         assert!(between_runs_row(&store, "sp_2", "main").unwrap().is_none());
+    }
+
+    #[test]
+    fn a_kept_machine_with_other_skills_is_not_used() {
+        let store = store();
+        store
+            .create_session("s-prev", None, "vm", "ws", "storage-default")
+            .unwrap();
+        store
+            .persist_run_spec_with_owner("run-prev", "{}", Some("s-prev"), "a", None, "", "")
+            .unwrap();
+        let mount = |session: &str, skill: &str| {
+            let tool = crate::connection_egress::ToolEgressRow {
+                tool: "find".into(),
+                requires_connector: None,
+                shapes: Vec::new(),
+                effect_class: None,
+            };
+            store
+                .record_tool_egress(session, std::slice::from_ref(&tool))
+                .unwrap();
+            let skills = [("notes".to_string(), skill.to_string())].into();
+            store
+                .record_tool_skills(session, &[("notes".to_string(), tool)], &skills)
+                .unwrap();
+        };
+        store
+            .create_session("s-same", None, "vm-2", "ws-2", "storage-default")
+            .unwrap();
+        mount("s-prev", "notes@1.0.0");
+        mount("s-same", "notes@1.0.0");
+        mount("s-new", "notes@2.0.0");
+        let check = |session| check_kept_skills(&store, "run-prev", session);
+        assert_eq!(check("s-same"), Ok(()));
+        assert_eq!(check("s-new"), Err(Refusal::DifferentSkills));
+        assert_eq!(check("s-none"), Err(Refusal::DifferentSkills));
+        // One more skill, whose tool reaches no service.
+        let more = crate::session::ToolCatalogEntry {
+            tool_name: "sort".into(),
+            command: "bun".into(),
+            entrypoint: "sort.js".into(),
+            digest: "d".into(),
+            side_effect: 1,
+            skill_name: "sorter".into(),
+            approval_required: false,
+        };
+        store.record_tool_catalog("s-same", &[more]).unwrap();
+        assert_eq!(check("s-same"), Err(Refusal::DifferentSkills));
+        // Neither has a tool of a skill.
+        assert_eq!(check_kept_skills(&store, "run-gone", "s-none"), Ok(()));
     }
 
     #[test]

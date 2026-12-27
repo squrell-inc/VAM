@@ -10,7 +10,7 @@ fn page_pin<'a>(page: &'a str) -> NewPin<'a> {
     NewPin {
         user_id: "local",
         kind: "page",
-        size: "m",
+        size: WidgetSize::MEDIUM,
         page_id: Some(page),
         ..Default::default()
     }
@@ -20,7 +20,7 @@ fn inbox() -> NewPin<'static> {
     NewPin {
         user_id: "local",
         kind: "inbox",
-        size: "s",
+        size: WidgetSize::SMALL,
         ..Default::default()
     }
 }
@@ -45,6 +45,11 @@ fn new_version<'a>(space: &'a str, path: &'a str, hash: &'a str) -> crate::pages
         asset_count: 0,
         clean_report: "[]",
     }
+}
+
+fn resize(s: &SqliteWorkflowStore, user: &str, pin: &str, size: WidgetSize) -> Option<PinRow> {
+    s.change_pin(user, pin, &Place::default(), Some(size))
+        .unwrap()
 }
 
 fn columns(store: &SqliteWorkflowStore) -> Vec<String> {
@@ -82,6 +87,10 @@ fn pins_table_exists_with_the_design_columns_and_checks() {
         "refresh_error",
         "pinned_at",
         "refreshed_at",
+        "cols",
+        "rows",
+        "dashboard_id",
+        "sidebar_position",
     ] {
         assert!(cols.contains(&want.to_string()), "pins.{want}");
     }
@@ -100,12 +109,485 @@ fn pins_table_exists_with_the_design_columns_and_checks() {
         [],
     );
     assert!(bad_size.is_err(), "size CHECK");
+    for (cols, rows) in [(0, 1), (5, 1), (1, 0), (1, 4)] {
+        let bad = conn.execute(
+            "INSERT INTO pins (pin_id, user_id, kind, size, position, pinned_at, cols, rows)
+             VALUES ('pn_w', 'u', 'inbox', 's', 0, 0, ?1, ?2)",
+            [cols, rows],
+        );
+        assert!(bad.is_err(), "cols and rows CHECK: {cols} by {rows}");
+    }
     let bad_state = conn.execute(
         "INSERT INTO pins (pin_id, user_id, kind, size, position, pinned_at, refresh_state)
          VALUES ('pn_z', 'u', 'inbox', 's', 0, 0, 'stuck')",
         [],
     );
     assert!(bad_state.is_err(), "refresh_state CHECK");
+}
+
+/// AH-R300.
+#[test]
+fn an_old_database_gains_empty_cols_and_rows() {
+    let s = store();
+    s.insert_pin(&inbox()).unwrap();
+    let version = crate::pages::NewVersion {
+        kind: "card",
+        size: Some(WidgetSize::LARGE),
+        ..new_version("sp_1", "a", "h1")
+    };
+    s.publish_page_version(&version).unwrap();
+    let conn = s.connection.lock().unwrap();
+    // What a VAM before this change left: the same tables without the two columns.
+    for table in ["pins", "pages"] {
+        for column in ["cols", "rows"] {
+            conn.execute(&format!("ALTER TABLE {table} DROP COLUMN {column}"), [])
+                .unwrap();
+        }
+    }
+    let changes = || -> i64 {
+        conn.query_row("SELECT total_changes()", [], |r| r.get(0))
+            .unwrap()
+    };
+    let before = changes();
+    // The second start finds them there.
+    for _ in 0..2 {
+        initialize_schema(&conn).unwrap();
+        crate::pages::initialize_schema(&conn).unwrap();
+    }
+    assert_eq!(changes(), before, "no row is written");
+    for (table, old) in [("pins", "s"), ("pages", "l")] {
+        let row: (String, Option<i64>, Option<i64>) = conn
+            .query_row(&format!("SELECT size, cols, rows FROM {table}"), [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .unwrap();
+        assert_eq!(row, (old.to_string(), None, None), "{table}");
+    }
+    drop(conn);
+    assert_eq!(s.list_pins("local").unwrap()[0].size, WidgetSize::SMALL);
+    let page = s.page_at("sp_1", "a").unwrap().unwrap();
+    assert_eq!(page.size, Some(WidgetSize::LARGE));
+}
+
+/// AH-R300: an older VAM writes the name alone, and what it wrote last counts.
+#[test]
+fn a_size_written_by_an_older_vam_counts() {
+    let s = store();
+    let large = WidgetSize::new(4, 2).unwrap();
+    let pin = s
+        .insert_pin(&NewPin {
+            size: large,
+            ..inbox()
+        })
+        .unwrap();
+    assert_eq!(pin.size, large);
+    let version = crate::pages::NewVersion {
+        kind: "app",
+        size: Some(large),
+        ..new_version("sp_1", "a", "h1")
+    };
+    s.publish_page_version(&version).unwrap();
+    let page = || s.page_at("sp_1", "a").unwrap().unwrap();
+    assert_eq!(page().size, Some(large));
+    let write = |sql: &str| s.connection.lock().unwrap().execute(sql, []).unwrap();
+    write("UPDATE pins SET size = 's'");
+    write("UPDATE pages SET size = NULL");
+    let read = s.get_pin("local", &pin.pin_id).unwrap().unwrap();
+    assert_eq!(read.size, WidgetSize::SMALL);
+    assert_eq!(page().size, None);
+    // The next size this VAM writes counts again.
+    let wide = WidgetSize::new(3, 1).unwrap();
+    let read = resize(&s, "local", &pin.pin_id, wide).unwrap();
+    assert_eq!(read.size, wide);
+}
+
+/// Publishes `path` as a page of this kind and gives its id. The owner is `local`.
+fn publish(s: &SqliteWorkflowStore, path: &str, kind: &str) -> String {
+    let version = crate::pages::NewVersion {
+        kind,
+        ..new_version("sp_1", path, path)
+    };
+    s.publish_page_version(&version).unwrap().page_id
+}
+
+fn on(dashboard: Option<&str>) -> Place {
+    Place {
+        dashboard: Some(dashboard.map(str::to_string)),
+        ..Default::default()
+    }
+}
+
+fn in_sidebar(on: bool) -> Place {
+    Place {
+        sidebar: Some(on),
+        ..Default::default()
+    }
+}
+
+/// Dashboard and place in the sidebar of each pin, in the order of the line.
+fn places(s: &SqliteWorkflowStore) -> Vec<(Option<String>, Option<i64>)> {
+    s.list_pins("local")
+        .unwrap()
+        .into_iter()
+        .map(|p| (p.dashboard_id, p.sidebar_position))
+        .collect()
+}
+
+/// Two apps with a document between them, pinned on a VAM from before the places.
+fn old_database() -> SqliteWorkflowStore {
+    let s = store();
+    for (path, kind) in [("a", "app"), ("b", "document"), ("c", "app")] {
+        let page = publish(&s, path, kind);
+        s.insert_pin(&page_pin(&page)).unwrap();
+    }
+    s.connection
+        .lock()
+        .unwrap()
+        .execute_batch(
+            "ALTER TABLE pins DROP COLUMN dashboard_id;
+             ALTER TABLE pins DROP COLUMN sidebar_position;
+             DROP TABLE dashboards;",
+        )
+        .unwrap();
+    s
+}
+
+fn main_id() -> Option<String> {
+    Some(MAIN_DASHBOARD.to_string())
+}
+
+/// AH-R400.
+#[test]
+fn an_old_database_keeps_apps_in_both_places() {
+    let s = old_database();
+    initialize_schema(&s.connection.lock().unwrap()).unwrap();
+    let want = vec![
+        (main_id(), Some(0)),
+        (main_id(), None),
+        (main_id(), Some(2)),
+    ];
+    assert_eq!(places(&s), want);
+    assert!(s.list_dashboards("local").unwrap().is_empty());
+}
+
+/// AH-R400.
+#[test]
+fn a_second_start_moves_no_pin() {
+    let s = old_database();
+    initialize_schema(&s.connection.lock().unwrap()).unwrap();
+    let pins = s.list_pins("local").unwrap();
+    s.change_pin("local", &pins[0].pin_id, &in_sidebar(false), None)
+        .unwrap();
+    s.change_pin("local", &pins[2].pin_id, &on(None), None)
+        .unwrap();
+    let before = places(&s);
+    assert_eq!(
+        before,
+        vec![(main_id(), None), (main_id(), None), (None, Some(2))]
+    );
+    {
+        let conn = s.connection.lock().unwrap();
+        let changes = || -> i64 {
+            conn.query_row("SELECT total_changes()", [], |r| r.get(0))
+                .unwrap()
+        };
+        let written = changes();
+        initialize_schema(&conn).unwrap();
+        assert_eq!(changes(), written, "no row is written");
+    }
+    assert_eq!(places(&s), before);
+}
+
+/// AH-R401.
+#[test]
+fn a_lost_place_reads_as_main() {
+    let s = store();
+    let app = publish(&s, "a", "app");
+    let finance = s.create_dashboard("local", "Finance").unwrap().dashboard_id;
+    let pin = s
+        .pin_page("local", &app, &on(Some(&finance)), None)
+        .unwrap();
+    assert_eq!(
+        (pin.dashboard_id.as_deref(), pin.sidebar_position),
+        (Some(finance.as_str()), None)
+    );
+    let write = |sql: &str| s.connection.lock().unwrap().execute(sql, []).unwrap();
+    let stored = || -> (Option<String>, Option<i64>) {
+        let conn = s.connection.lock().unwrap();
+        conn.query_row("SELECT dashboard_id, sidebar_position FROM pins", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap()
+    };
+    write("DELETE FROM dashboards");
+    assert_eq!(places(&s), vec![(main_id(), None)]);
+    // Someone else's dashboard counts as lost too.
+    write("INSERT INTO dashboards SELECT dashboard_id, 'bob', 'Theirs', 0 FROM pins");
+    assert_eq!(places(&s), vec![(main_id(), None)]);
+    assert_eq!(stored(), (Some(finance), None), "reading writes nothing");
+
+    // An app that is only in the sidebar is published again as a document.
+    s.change_pin("local", &pin.pin_id, &in_sidebar(true), None)
+        .unwrap();
+    s.change_pin("local", &pin.pin_id, &on(None), None).unwrap();
+    assert_eq!(places(&s), vec![(None, Some(0))]);
+    write("UPDATE pages SET kind = 'document'");
+    assert_eq!(places(&s), vec![(main_id(), None)]);
+    assert!(s.set_sidebar_order("local", &[]).unwrap());
+    resize(&s, "local", &pin.pin_id, WidgetSize::LARGE).unwrap();
+    assert_eq!(stored(), (None, Some(0)));
+    write("UPDATE pages SET kind = 'app'");
+    assert_eq!(places(&s), vec![(None, Some(0))]);
+}
+
+/// AH-R402: what each body asks for.
+#[test]
+fn a_new_place_is_read_from_the_body() {
+    let place = |body: Value| parse_new_place(&body);
+    assert_eq!(place(json!({})), Ok(Place::default()));
+    assert_eq!(place(json!({"dashboardId": null})), Ok(on(None)));
+    assert_eq!(place(json!({"dashboardId": "main"})), Ok(on(Some("main"))));
+    assert_eq!(place(json!({"sidebar": true})), Ok(in_sidebar(true)));
+    assert_eq!(place(json!({"sidebar": null})), Ok(Place::default()));
+    let numbers = json!({"sidebar": true, "position": 3, "sidebarPosition": 1.0});
+    let both = Place {
+        position: Some(3),
+        sidebar_position: Some(1),
+        ..in_sidebar(true)
+    };
+    assert_eq!(place(numbers), Ok(both));
+    let ends = json!({"position": null, "sidebarPosition": null});
+    assert_eq!(place(ends), Ok(Place::default()));
+    for bad in [
+        json!({"dashboardId": 1}),
+        json!({"dashboardId": " "}),
+        json!({"sidebar": "yes"}),
+        json!({"position": -1}),
+        json!({"position": 1.5}),
+        json!({"position": "1"}),
+        json!({"sidebar": true, "sidebarPosition": -1}),
+        json!({"sidebarPosition": 0}),
+        json!({"sidebar": false, "sidebarPosition": 0}),
+    ] {
+        assert!(place(bad.clone()).is_err(), "{bad}");
+    }
+}
+
+/// AH-R402.
+#[test]
+fn a_new_pin_goes_to_its_number_and_the_others_move_on() {
+    let s = store();
+    let pages: Vec<String> = ["a", "b", "c", "d"]
+        .iter()
+        .map(|p| publish(&s, p, "app"))
+        .collect();
+    let line = || -> Vec<(String, i64, Option<i64>)> {
+        let pins = s.list_pins("local").unwrap();
+        pins.into_iter()
+            .map(|p| (p.page_id.unwrap(), p.position, p.sidebar_position))
+            .collect()
+    };
+    let at = |position: i64, sidebar_position: i64| Place {
+        position: Some(position),
+        sidebar_position: Some(sidebar_position),
+        ..Default::default()
+    };
+    for page in &pages[..3] {
+        s.pin_page("local", page, &Place::default(), None).unwrap();
+    }
+    let gone = s.list_pins("local").unwrap()[1].clone();
+    s.delete_pin("local", &gone.pin_id).unwrap();
+    let back = Place {
+        dashboard: Some(main_id()),
+        sidebar: Some(true),
+        ..at(gone.position, gone.sidebar_position.unwrap())
+    };
+    s.pin_page("local", &pages[1], &back, None).unwrap();
+    let ids: Vec<String> = line().into_iter().map(|p| p.0).collect();
+    assert_eq!(ids, pages[..3]);
+    let far = Place {
+        sidebar: Some(true),
+        ..at(99, i64::MAX)
+    };
+    let last = s.pin_page("local", &pages[3], &far, None).unwrap();
+    assert_eq!(last.dashboard_id, None);
+    assert_eq!(line().last().unwrap().0, pages[3]);
+    assert!(last.position < 99 && last.sidebar_position.unwrap() < 99);
+    // A refusal moves nothing.
+    let before = line();
+    assert!(s.pin_page("local", &pages[0], &back, None).is_err());
+    assert_eq!(line(), before);
+}
+
+/// AH-R403.
+#[test]
+fn naming_the_place_a_pin_has_does_not_move_it() {
+    let s = store();
+    let finance = s.create_dashboard("local", "Finance").unwrap().dashboard_id;
+    let mut pins = Vec::new();
+    for path in ["a", "b", "c"] {
+        let page = publish(&s, path, "app");
+        pins.push(s.insert_pin(&page_pin(&page)).unwrap());
+    }
+    let change = |i: usize, place: &Place| {
+        s.change_pin("local", &pins[i].pin_id, place, None)
+            .unwrap()
+            .unwrap()
+    };
+    let same = Place {
+        sidebar: Some(true),
+        ..on(Some("main"))
+    };
+    assert_eq!(change(0, &same), pins[0]);
+    let moved = change(0, &on(Some(&finance)));
+    assert_eq!((moved.position, moved.sidebar_position), (3, Some(0)));
+    let out = change(1, &in_sidebar(false));
+    assert_eq!((out.position, out.sidebar_position), (1, None));
+    let back = change(1, &in_sidebar(true));
+    assert_eq!((back.position, back.sidebar_position), (1, Some(3)));
+}
+
+/// AH-R408.
+#[test]
+fn placing_a_page_returns_before_and_after() {
+    let s = store();
+    let version = crate::pages::NewVersion {
+        kind: "app",
+        size: Some(WidgetSize::LARGE),
+        ..new_version("sp_1", "a", "h1")
+    };
+    let page = s.publish_page_version(&version).unwrap().page_id;
+    let finance = s.create_dashboard("local", "Finance").unwrap().dashboard_id;
+    let first = s
+        .place_page("local", &page, &in_sidebar(true), None)
+        .unwrap();
+    assert_eq!(first.before, None);
+    let pin = first.after.unwrap();
+    assert_eq!((pin.size, &pin.dashboard_id), (WidgetSize::LARGE, &None));
+    let small = Some(WidgetSize::SMALL);
+    let second = s
+        .place_page("local", &page, &on(Some(&finance)), small)
+        .unwrap();
+    assert_eq!(second.before, Some(pin.clone()));
+    let after = second.after.unwrap();
+    assert_eq!(after.pin_id, pin.pin_id);
+    assert_eq!(after.dashboard_id, Some(finance));
+    assert_eq!(after.sidebar_position, Some(0));
+    assert_eq!(after.size, WidgetSize::SMALL);
+}
+
+/// AH-R408, and AH-R403 for the route, which never removes.
+#[test]
+fn no_place_left_removes_the_pin() {
+    let s = store();
+    let page = publish(&s, "a", "app");
+    let nowhere = Place {
+        sidebar: Some(false),
+        ..on(None)
+    };
+    let nothing = Placed {
+        before: None,
+        after: None,
+    };
+    assert_eq!(
+        s.place_page("local", &page, &nowhere, None).unwrap(),
+        nothing
+    );
+    assert!(s.pin_page("local", &page, &nowhere, None).is_err());
+    let pin = s.pin_page("local", &page, &Place::default(), None).unwrap();
+    assert!(matches!(
+        s.change_pin("local", &pin.pin_id, &nowhere, None),
+        Err(OrchestratorError::InvalidContract(_))
+    ));
+    assert_eq!(s.list_pins("local").unwrap(), vec![pin.clone()]);
+    let gone = s.place_page("local", &page, &nowhere, None).unwrap();
+    assert_eq!((gone.before, gone.after), (Some(pin), None));
+    assert!(s.list_pins("local").unwrap().is_empty());
+}
+
+/// AH-R408.
+#[test]
+fn placing_a_page_of_someone_else_is_not_found() {
+    let s = store();
+    let app = publish(&s, "a", "app");
+    let report = publish(&s, "b", "document");
+    let theirs = s.create_dashboard("bob", "Theirs").unwrap().dashboard_id;
+    let place = |user: &str, page: &str, place: &Place| s.place_page(user, page, place, None);
+    for refused in [
+        place("bob", &app, &Place::default()),
+        place("local", "pg_none", &Place::default()),
+        place("local", &app, &on(Some(&theirs))),
+        place("local", &app, &on(Some("db_none"))),
+    ] {
+        assert!(matches!(refused, Err(OrchestratorError::NotFound(_))));
+    }
+    assert!(matches!(
+        place("local", &report, &in_sidebar(true)),
+        Err(OrchestratorError::InvalidContract(_))
+    ));
+    assert!(s.list_pins("local").unwrap().is_empty());
+}
+
+/// AH-R407.
+#[test]
+fn a_deleted_dashboards_pins_go_to_the_end_of_main_in_their_order() {
+    let s = store();
+    let finance = s.create_dashboard("local", "Finance").unwrap().dashboard_id;
+    let pages: Vec<String> = ["a", "b", "c"]
+        .iter()
+        .map(|p| publish(&s, p, "app"))
+        .collect();
+    s.pin_page("local", &pages[0], &on(Some(&finance)), None)
+        .unwrap();
+    let both = Place {
+        sidebar: Some(true),
+        ..on(Some(&finance))
+    };
+    s.pin_page("local", &pages[1], &both, None).unwrap();
+    s.pin_page("local", &pages[2], &Place::default(), None)
+        .unwrap();
+    assert!(!s.delete_dashboard("bob", &finance).unwrap());
+    assert!(s.delete_dashboard("local", &finance).unwrap());
+    assert!(!s.delete_dashboard("local", &finance).unwrap());
+    let left: Vec<_> = s
+        .list_pins("local")
+        .unwrap()
+        .into_iter()
+        .map(|p| (p.page_id.unwrap(), p.dashboard_id, p.sidebar_position))
+        .collect();
+    let want = vec![
+        (pages[2].clone(), main_id(), Some(1)),
+        (pages[0].clone(), main_id(), None),
+        (pages[1].clone(), main_id(), Some(0)),
+    ];
+    assert_eq!(left, want);
+}
+
+/// AH-R303.
+#[test]
+fn one_of_cols_and_rows_alone_is_400() {
+    let size = |body: Value| parse_size(&body);
+    assert_eq!(
+        size(json!({"cols": 2})).unwrap_err(),
+        "cols and rows must be sent together"
+    );
+    assert!(size(json!({"rows": 1, "size": "s"})).is_err());
+    assert!(size(json!({"cols": 2, "rows": null})).is_err());
+    for bad in [
+        json!({"cols": 5, "rows": 1}),
+        json!({"cols": 1, "rows": 4}),
+        json!({"cols": 0, "rows": 1}),
+        json!({"cols": 1.5, "rows": 1}),
+        json!({"cols": "2", "rows": 1}),
+        json!({"cols": 2, "rows": 1, "size": "xl"}),
+        json!({"size": 3}),
+    ] {
+        assert!(size(bad.clone()).is_err(), "{bad}");
+    }
+    assert_eq!(size(json!({})), Ok(None));
+    assert_eq!(size(json!({"size": "l"})), Ok(Some(WidgetSize::LARGE)));
+    let both = json!({"cols": 3, "rows": 1, "size": "s"});
+    assert_eq!(size(both), Ok(WidgetSize::new(3, 1)));
 }
 
 #[test]
@@ -127,7 +609,7 @@ fn create_validation_refuses_unknown_kind_bad_size_and_missing_fields() {
         parse_create(&json!({"kind": "page", "pageId": "pg_1", "size": "l"})).unwrap(),
         CreatePin::Page {
             page_id: "pg_1".into(),
-            size: Some("l".into())
+            size: Some(WidgetSize::LARGE)
         }
     );
     assert_eq!(
@@ -197,14 +679,9 @@ fn order_needs_every_pin_once_and_a_refusal_changes_nothing() {
 fn size_and_delete_are_the_owners_only() {
     let s = store();
     let a = s.insert_pin(&page_pin("pg_1")).unwrap();
-    assert!(s.set_pin_size("bob", &a.pin_id, "l").unwrap().is_none());
-    assert_eq!(
-        s.set_pin_size("local", &a.pin_id, "l")
-            .unwrap()
-            .unwrap()
-            .size,
-        "l"
-    );
+    assert!(resize(&s, "bob", &a.pin_id, WidgetSize::LARGE).is_none());
+    let read = resize(&s, "local", &a.pin_id, WidgetSize::LARGE).unwrap();
+    assert_eq!(read.size, WidgetSize::LARGE);
     assert!(!s.delete_pin("bob", &a.pin_id).unwrap());
     assert!(s.delete_pin("local", &a.pin_id).unwrap());
     assert!(!s.delete_pin("local", &a.pin_id).unwrap());
@@ -246,7 +723,7 @@ fn app_erase_removes_pins_of_its_pages_and_tool_cards_in_it() {
     let card = |space: &'static str, call: &'static str| NewPin {
         user_id: "local",
         kind: "tool_card",
-        size: "m",
+        size: WidgetSize::MEDIUM,
         run_id: Some("run-1"),
         call_id: Some(call),
         tool: Some("mail_list"),
@@ -360,7 +837,7 @@ fn a_tool_card_pin_stores_its_copy_and_no_ir() {
         .insert_pin(&NewPin {
             user_id: "local",
             kind: "tool_card",
-            size: "m",
+            size: WidgetSize::MEDIUM,
             run_id: Some("run-1"),
             call_id: Some("call-1"),
             tool: Some("mail_list"),
@@ -600,7 +1077,7 @@ fn tool_pin(s: &SqliteWorkflowStore, refresh_run: &str) -> PinRow {
         .insert_pin(&NewPin {
             user_id: "local",
             kind: "tool_card",
-            size: "m",
+            size: WidgetSize::MEDIUM,
             run_id: Some("run-old"),
             call_id: Some("call-old"),
             tool: Some("mail_list"),

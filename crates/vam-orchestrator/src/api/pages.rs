@@ -20,6 +20,7 @@ use axum::routing::{get, put};
 use axum::Router;
 use serde_json::{json, Value};
 use vam_spec::v1::VamErrorCode;
+use vam_spec::widget_size::WidgetSize;
 
 use crate::api::auth::AuthContext;
 use crate::api::error::ApiError;
@@ -73,7 +74,7 @@ pub(crate) fn page_json(state: &AppState, row: &PageRow) -> Value {
         "pageId": row.page_id,
         "kind": row.kind,
         "title": row.title,
-        "size": row.size,
+        "size": row.size.map(WidgetSize::old_name),
         "spaceId": row.space_id,
         "path": row.path,
         "agent": { "urn": row.agent_urn, "name": name },

@@ -1550,6 +1550,103 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/AppCallError" }
 
+  /v1/dashboards:
+    get:
+      summary: List the caller's named dashboards
+      description: |
+        In order. The main dashboard, id `main`, is not in the list: everybody has it. Nobody else
+        sees a person's dashboards. Scope `runs:write`; an App key is refused (403).
+      responses:
+        "200":
+          description: The named dashboards.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [dashboards]
+                properties:
+                  dashboards:
+                    type: array
+                    items: { $ref: "#/components/schemas/Dashboard" }
+        "401": { description: Missing or invalid bearer token. }
+        "403": { description: "Missing `runs:write`, or an App key." }
+    post:
+      summary: Add a named dashboard
+      description: |
+        At the end of the list. The name is saved without spaces at its ends and with one space for
+        each run of them. Scope `runs:write`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DashboardName" }
+      responses:
+        "201":
+          description: The dashboard.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Dashboard" }
+        "400": { description: "A name with less than 1 or more than 60 characters, or with a control character." }
+        "401": { description: Missing or invalid bearer token. }
+        "403": { description: "Missing `runs:write`, or an App key." }
+        "409": { description: "`name_taken`: another dashboard of the caller has the name, capital letters aside, or it is Main or Sidebar. `too_many`: the caller has 20." }
+
+  /v1/dashboards/order:
+    put:
+      summary: Set the order of the named dashboards
+      description: |
+        `{dashboardIds}` must name each of the caller's named dashboards exactly once. Anything
+        else is 400 `order_mismatch` and nothing changes. Scope `runs:write`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [dashboardIds]
+              properties:
+                dashboardIds: { type: array, items: { type: string } }
+      responses:
+        "204": { description: Stored. }
+        "400": { description: "`order_mismatch`, or a body that is not a list of ids." }
+        "401": { description: Missing or invalid bearer token. }
+        "403": { description: "Missing `runs:write`, or an App key." }
+
+  /v1/dashboards/{id}:
+    patch:
+      summary: Rename a named dashboard
+      description: The rules for the name are those of `POST /v1/dashboards`. Scope `runs:write`.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DashboardName" }
+      responses:
+        "200":
+          description: The dashboard.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Dashboard" }
+        "400": { description: "No name, or a bad one." }
+        "401": { description: Missing or invalid bearer token. }
+        "403": { description: "Missing `runs:write`, or an App key." }
+        "404": { description: "No such dashboard, or the caller does not own it. `main` is not one." }
+        "409": { description: "`name_taken`." }
+    delete:
+      summary: Delete a named dashboard
+      description: |
+        Its pins move to the end of the main dashboard in their order, in the same step. The
+        sidebar does not change. Scope `runs:write`.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "204": { description: Deleted. }
+        "401": { description: Missing or invalid bearer token. }
+        "403": { description: "Missing `runs:write`, or an App key." }
+        "404": { description: "No such dashboard, or the caller does not own it. `main` is not one." }
+
   /v1/pins:
     get:
       summary: List the caller's dashboard pins
@@ -1583,9 +1680,14 @@ paths:
       summary: Pin a page, a skill tool card or the Inbox
       description: |
         `{kind: "page", pageId}`, `{kind: "tool_card", runId, callId}` or `{kind: "inbox"}`, with an
-        optional `size`. A page pin takes the page's size, else `m`; a tool card pin `m`; the Inbox
-        `s`; the request's `size` wins. The pin goes after the caller's last pin. A tool card pin
-        copies the call's arguments from the run's thread log. Scope `runs:write`.
+        optional size: `cols` (1 to 4) with `rows` (1 to 3), or an old `size`. A page pin takes the
+        page's size, else 2 by 1; a tool card pin 2 by 1; the Inbox 1 by 1; the request's own
+        size wins. A tool card pin copies the call's arguments from the run's thread log.
+
+        Where it goes: with neither `dashboardId` nor `sidebar` it is on the main dashboard, and an
+        app is also in the sidebar. With one of the two it is only there. It goes to the end, or to
+        `position` and `sidebarPosition`, where the pins at or after that number move one on.
+        Scope `runs:write`.
       requestBody:
         required: true
         content:
@@ -1597,18 +1699,20 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Pin" }
-        "400": { description: "Unknown `kind`, bad `size` or a missing field." }
+        "400": { description: "Unknown `kind`, a bad size, `cols` or `rows` alone, a missing field, no place at all, a bad place number, `sidebarPosition` without `sidebar: true`, or `sidebar: true` for anything but an app. Nothing is saved." }
         "401": { description: Missing or invalid bearer token. }
         "403": { description: "Missing `runs:write`, or an App key." }
-        "404": { description: "A page or run the caller does not own, or a `callId` with no stored card event." }
-        "409": { description: "`already_pinned`: the page or the Inbox is already pinned." }
+        "404": { description: "A page, run or dashboard the caller does not own, or a `callId` with no stored card event." }
+        "409": { description: "`already_pinned`: the page or the Inbox is already pinned, wherever it is." }
 
   /v1/pins/order:
     put:
       summary: Set the board order
       description: |
-        `{pinIds}` must name every one of the caller's pins exactly once; the first is position 0.
-        Anything else is 400 `order_mismatch` and nothing changes. Scope `runs:write`.
+        `{pinIds}` must name every one of the caller's pins exactly once, also those on other
+        dashboards and on none; the first is position 0. With `list: "sidebar"` it must name every
+        pin in the sidebar exactly once, and stores only the order of the sidebar. Anything else is
+        400 `order_mismatch` and nothing changes. Scope `runs:write`.
       requestBody:
         required: true
         content:
@@ -1618,16 +1722,25 @@ paths:
               required: [pinIds]
               properties:
                 pinIds: { type: array, items: { type: string } }
+                list: { type: string, enum: [sidebar], description: "Orders the sidebar in place of the board." }
       responses:
         "204": { description: Stored. }
-        "400": { description: "`order_mismatch`, or a body that is not a list of ids." }
+        "400": { description: "`order_mismatch`, another `list`, or a body that is not a list of ids." }
         "401": { description: Missing or invalid bearer token. }
         "403": { description: "Missing `runs:write`, or an App key." }
 
   /v1/pins/{id}:
     patch:
-      summary: Resize a pin
-      description: "`{size}` of `s`, `m` or `l`. Scope `runs:write`."
+      summary: Resize or move a pin
+      description: |
+        `{cols, rows}`, any whole numbers from 1 to 4 and from 1 to 3, or `{size}` with an old
+        name. `cols` with `rows` counts when both are sent. Only this route and the pin's own
+        `POST` write its size: a new version of the page never does.
+
+        `dashboardId` and `sidebar` change where it is; what is not named stays. A pin that comes
+        to another dashboard or into the sidebar goes to the end there. A size and places in one
+        body are saved together, or not at all. It never unpins: no place left is 400.
+        Scope `runs:write`.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
       requestBody:
@@ -1636,19 +1749,22 @@ paths:
           application/json:
             schema:
               type: object
-              required: [size]
               properties:
-                size: { type: string, enum: [s, m, l] }
+                cols: { type: integer, minimum: 1, maximum: 4, description: "Columns wide. Always sent with `rows`." }
+                rows: { type: integer, minimum: 1, maximum: 3, description: "Rows tall. Always sent with `cols`." }
+                size: { type: string, enum: [s, m, l], description: "An old name: `s` is 1 by 1, `m` 2 by 1, `l` 2 by 2. `cols` with `rows` counts when both are sent." }
+                dashboardId: { type: string, nullable: true, description: "`main` or the id of a named dashboard. `null`: on no dashboard, which only an app in the sidebar can be." }
+                sidebar: { type: boolean, description: "Whether it is in the sidebar. `true` only for an app." }
       responses:
         "200":
           description: The pin.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Pin" }
-        "400": { description: "`size` is not s, m or l." }
+        "400": { description: "Neither a size nor a place, a bad size, `cols` or `rows` alone, no place left, or `sidebar: true` for anything but an app. Nothing is saved." }
         "401": { description: Missing or invalid bearer token. }
         "403": { description: "Missing `runs:write`, or an App key." }
-        "404": { description: "No such pin, or the caller does not own it." }
+        "404": { description: "No such pin or dashboard, or the caller does not own it." }
     delete:
       summary: Unpin
       description: Drops the pin; the page or card it showed is untouched. Scope `runs:write`.
@@ -2964,8 +3080,9 @@ paths:
         `marketplace`) and `trust` (`squrell` or `unverified`); a marketplace
         connector adds `origin` (marketplace, listing, tag, commit) and, for
         an admin always and for others once it is enabled, `capabilities`
-        (publisher, sign-in profile, client id, scopes, MCP server, hosts,
-        vetted tools). Requires `node:read`
+        (publisher, sign-in profile or key type (`provider`), client id, scopes, MCP server,
+        hosts, vetted tools; and where the file has them `holder: org`, `tokenUrl`,
+        `region`, `service` and `mcpAuth: { headerName, prefix }`). Requires `node:read`
         (members have it). A connector the org admin has not enabled lists name,
         publisher, description and icon only, with state `askAdmin`: no scopes,
         client id or endpoint. An enabled one adds the public definition (the
@@ -2973,6 +3090,11 @@ paths:
         `askAdmin`, `waitingForConsent`, `connect`, `connected`,
         `needsReconnect`; `label` is the text for the tile. The answer never
         carries a vault id or a token.
+
+        A **company connector** (`capabilities.holder: org`: key type
+        `client_credentials`, `google_service_account` or `aws`) has two states. It is
+        `connected` for everyone while it is enabled and holds a usable company key, else
+        `askAdmin`. `node.configured` says that a key is stored; no answer gives any part of it.
       responses:
         "200":
           description: One entry per built-in connector.
@@ -3062,6 +3184,17 @@ paths:
         another host needs the secret entered again (409). `client: null` (only
         with `enabled: false`) removes the client and its secret. A disable
         keeps the client; `{ "enabled": true }` alone restores it.
+
+        **A company key (`connection.holder: org`).** The admin enters one key, and everyone who
+        may use an agent with this connector works through it. `client: { clientId, clientSecret }`
+        is for `client_credentials`, `companyKey: { keyFile }` for `google_service_account` and
+        `companyKey: { accessKeyId, secretAccessKey }` for `aws`. A key of another kind or a wrong
+        value is 400: the text names the field and never repeats a value. The key isn't tried at
+        the service. Omitting it keeps the stored one. Enabling with none stored is 409, and so is
+        a new company address without the whole key. A new client id or access key id without its
+        secret is 400. `client: null` or `companyKey: null`, only with `enabled: false`, deletes
+        the key. A listing update that changes the key type, the token address, scopes, hosts,
+        region or service deletes it too and disables the connector.
       parameters:
         - name: id
           in: path
@@ -3088,7 +3221,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ConnectorEntry"
         "400":
-          description: "Unknown body field, a tenant that is not a GUID, consent on a connector that takes none, a client on a connector that uses the publisher's own, a missing client secret, a malformed client, or a `client` or `consent` for an `api_key` connector (it takes neither: the member enters the key, and there is no OAuth client or admin consent; the text says \"API key\"). The answer never quotes the body."
+          description: "Unknown body field, a tenant that is not a GUID, consent on a connector that takes none, a client on a connector that uses the publisher's own, a missing client secret, a malformed client, or a `client` or `consent` for an `api_key` connector (it takes neither: the member enters the key, and there is no OAuth client or admin consent; the text says \"API key\"). Also a company key of another kind than the connector's, or a wrong part of it. The answer never quotes the body."
           content:
             application/json:
               schema:
@@ -3106,7 +3239,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ApiError"
         "409":
-          description: The connector is not configured on this node (its client id is the placeholder, or an admin-supplied client is not stored), or the provider's metadata cannot be used (no S256, an endpoint that is not public https, a moved token endpoint without a new secret).
+          description: The connector is not configured on this node (its client id is the placeholder, or an admin-supplied client or a company key is not stored), or the provider's metadata cannot be used (no S256, an endpoint that is not public https, a moved token endpoint without a new secret).
           content:
             application/json:
               schema:
@@ -3120,7 +3253,7 @@ paths:
 
   /v1/connectors/{id}/connection:
     put:
-      summary: Connect a REST connector (Microsoft 365, or an API key)
+      summary: Connect a connector with your own key, or Microsoft 365
       description: |
         **An API key** (a connector whose `provider.kind` is `api_key`). The member
         types the key and the app passes it here as `{ apiKey }` (`secrets:write`;
@@ -3140,7 +3273,8 @@ paths:
         the next call sends the new one. The key is attached by the node's egress gate
         only to a pinned host, inside the shape the calling tool declared, for an enabled
         connector, as `Authorization: Bearer <key>` (`inject: bearer`) or as the one
-        header the binding names (`inject: header`, `headerName`, optional `prefix`); a
+        header the binding names (`inject: header`, `headerName`, which may be `Authorization`,
+        and an optional `prefix`); a
         guest holds only the binding's placeholder. A connection whose key row is not
         pinned to the connector's current hosts (a listing update added a host) or whose
         address is not the node's reads `needsReconnect` until the key is entered
@@ -3149,13 +3283,23 @@ paths:
 
         **An API key for an MCP connector** (`provider.kind: api_key` with `mcp`) takes
         the same body, the same refusals and the same lock. The node writes the member's
-        static MCP row for the connector's id: the header is always
-        `Authorization: Bearer <key>`, sealed and pinned to the MCP host. The key is in
+        static MCP row for the connector's id: the header is `Authorization: Bearer <key>`, or
+        the one that the file names in `mcp.auth` (`headerName`, optional `prefix`), sealed and
+        pinned to the MCP host. After an update that names another header the connection reads
+        `needsReconnect`, and the key isn't sent. The key is in
         memory for the tool listing, only the connector's vetted tools are kept, its
         risk classes and ask rules are applied, and the header row and the MCP row are
         written in one transaction after the row is checked to be unchanged. A listing
         that fails writes no key and keeps any earlier row and key. `PUT
         /v1/mcp/connections` and `…/oauth/tokens` answer 400 for this connector's id.
+
+        **A user name and password** (`provider.kind: basic`) works in the same way, with the body
+        `{ username, password }`: a user name without a colon and a password of 1 to 4096 bytes
+        without control characters. The service gets `Authorization: Basic …`. `label` is the user
+        name, for the member only; with an MCP server it isn't shown.
+
+        **A company connector** has nothing to connect: 400, "Your company's account is used
+        here. There is nothing to connect".
 
         **Microsoft 365.** The app signs the member in with Microsoft and passes the tokens here
         (`secrets:write`; Idempotency-Key required). Only for a REST connector
@@ -3190,11 +3334,17 @@ paths:
               oneOf:
                 - $ref: "#/components/schemas/PutConnectorConnectionRequest"
                 - $ref: "#/components/schemas/PutConnectorApiKeyRequest"
+                - $ref: "#/components/schemas/PutConnectorPasswordRequest"
             examples:
               apiKey:
                 summary: An API key connector
                 value:
                   apiKey: ndk_live_0123456789abcdef
+              password:
+                summary: A connector with a user name and password
+                value:
+                  username: ada@example.com
+                  password: a password or API token
       responses:
         "200":
           description: Connected. The caller's list entry.
@@ -3203,7 +3353,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ConnectorEntry"
         "400":
-          description: Unknown body field, an empty token, an id token that cannot be read, or an OAuth MCP connector (an MCP connector with an API key takes `{ apiKey }`); for an API key connector, a body that is not `{ apiKey }` or a key outside the limits (a fixed text, the key is never quoted).
+          description: Unknown body field, an empty token, an id token that cannot be read, or an OAuth MCP connector (an MCP connector with an API key takes `{ apiKey }`); for an API key connector, a body that is not `{ apiKey }` or a key outside the limits (a fixed text, the key is never quoted); the same for a user name and password; or a company connector.
           content:
             application/json:
               schema:
@@ -3512,6 +3662,15 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/PutHostSecretResponse"
+        "400":
+          description: |
+            Invalid request. A message about the key type begins with the field's path, such as
+            `auth.headerName:`, and one about a value that the key type can't send begins with
+            `value:`. Neither repeats what was sent, and nothing is saved.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
         "403":
           description: Caller lacks `users:admin`, or is not operator/org_admin.
           content:
@@ -5801,18 +5960,20 @@ paths:
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
       responses:
-        "200": { description: "`{secrets: [{name, kind, fingerprint, allowedDestinations, createdAt, updatedAt, lastUsedAt}]}`." }
+        "200": { description: "`{secrets: [{name, kind, fingerprint, allowedDestinations, createdAt, updatedAt, lastUsedAt, auth}]}`. `auth` is the key type (SecretAuth) or null." }
         "404": { description: No such App. }
 
   /v1/apps/{id}/secrets/{name}:
     put:
       summary: Store a value in a shared App's own vault
       description: |
-        Stores `{value, kind?, allowedDestinations?}` under `name` in the App's own vault
+        Stores `{value, kind?, allowedDestinations?, auth?}` under `name` in the App's own vault
         partition (owner or `users:admin`). Runs of the App read their secrets and connected
         accounts from this partition and never from the owner's, so an owner's own secrets are
         invisible to them; org rows stay visible as for every run. The value is write-only. A
-        personal App is 400 (it uses its owner's secrets), a deactivated App 409.
+        personal App is 400 (it uses its owner's secrets), a deactivated App 409. Without `kind`,
+        a secret that has a key type keeps its kind, and any other becomes `inference`. Without
+        `auth`, a saved key type is kept.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
         - { name: name, in: path, required: true, schema: { type: string } }
@@ -5827,9 +5988,10 @@ paths:
                 value: { type: string }
                 kind: { type: string, enum: [inference, egress] }
                 allowedDestinations: { type: array, items: { type: string } }
+                auth: { $ref: "#/components/schemas/SecretAuth" }
       responses:
-        "200": { description: The secret's metadata (never the value). }
-        "400": { description: No value, a bad name or kind, or a personal App. }
+        "200": { description: "The secret's metadata with its `auth` (never the value)." }
+        "400": { description: "No value, a bad name or kind, a wrong key type setting (the message begins with the field's path, such as `auth.headerName:`), a value the key type can't send (`value:`), or a personal App." }
         "404": { description: No such App. }
         "409": { description: The App is deactivated. }
     get:
@@ -7018,8 +7180,8 @@ paths:
                 $ref: "#/components/schemas/DecideApprovalResponse"
         "400":
           description: |
-            Invalid request: a `decision` that disagrees with `remember`, or `amendedArgs` sent with
-            `remember` on a released run.
+            Invalid request: a `decision` that disagrees with `remember`, `amendedArgs` sent with
+            `remember` on a released run, or `remember` on a change that an agent proposed.
         "403":
           description: The key lacks `approvals:write`, or the caller is not the selected approver.
         "404":
@@ -7027,7 +7189,11 @@ paths:
         "409":
           description: |
             Already decided, a finished run, or `remember` on a card that does not offer it or is past
-            its deadline.
+            its deadline. Also for a secret or an account that a person's own assistant asked for, while it
+            isn't there yet, and when that agent isn't the person's assistant any more: the message says
+            what to do, nothing is recorded, and the card stays open.
+            The same for a website or a tool of another agent, when that agent isn't the person's own any
+            more, the sign-in may not write drafts, or its draft changed so that the card isn't true.
         "412":
           description: A stale `expectedDecisionRevision`.
 
@@ -7054,6 +7220,15 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/PutHostSecretResponse"
+        "400":
+          description: |
+            Invalid request. A message about the key type begins with the field's path, such as
+            `auth.headerName:`, and one about a value that the key type can't send begins with
+            `value:`. Neither repeats what was sent, and nothing is saved.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
     get:
       summary: List Secrets Metadata
       description: List metadata and fingerprints of org-scope secrets plus the caller's user-scope secrets. No user→org fallback.
@@ -7123,6 +7298,49 @@ paths:
               schema:
                 $ref: "#/components/schemas/DeleteHostSecretResponse"
 
+  /v1/change-requests:
+    get:
+      summary: List change requests
+      description: |
+        The changes that agents proposed and that fix cards asked for, newest first. By default the ones
+        that the caller may decide: an org admin sees those for the admins, and an agent's owner sees that
+        agent's. `scope=mine` lists the caller's own.
+      parameters:
+        - name: state
+          in: query
+          schema:
+            type: string
+            enum: [pending, approved, refused, failed, all]
+            default: pending
+        - name: scope
+          in: query
+          schema:
+            type: string
+            enum: [administered, mine]
+            default: administered
+        - { name: pageSize, in: query, required: false, schema: { type: integer } }
+        - { name: pageToken, in: query, required: false, schema: { type: string } }
+      responses:
+        "200":
+          description: One page of rows.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  requests:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/ChangeRequest"
+                  pagination:
+                    type: object
+                    properties:
+                      nextPageToken: { type: string }
+        "400":
+          description: An unknown `state` or `scope`, or a bad `pageSize` or `pageToken`.
+        "403":
+          description: The key lacks `catalog:read`.
+
   /v1/change-requests/{id}/decide:
     post:
       summary: Decide a change request, or answer a refusal's fix card
@@ -7178,7 +7396,11 @@ paths:
                 $ref: "#/components/schemas/ApiError"
               example: { code: NotFound, message: denial not found, retryable: false }
         "409":
-          description: Already answered, or nobody can be asked right now (an installed agent, a deleted agent, an owner who is the requester or deactivated).
+          description: |
+            Already answered, or nobody can be asked right now (an installed agent, a deleted agent, an
+            owner who is the requester or deactivated). Also for a company secret that a person's own
+            assistant asked for, while it isn't saved for everyone, with a key type and with exactly the
+            row's website: the message says what to save, and the row stays open.
         "429":
           description: Too many new host asks for this agent in 24 hours.
 
@@ -11075,6 +11297,115 @@ components:
         ownerUserId:
           type: string
           description: "Empty for org-scope. User-scope is the owning users.user_id."
+        auth:
+          description: "The key type. Absent or null: the secret's name decides where it goes."
+          allOf:
+            - $ref: "#/components/schemas/SecretAuth"
+
+    SecretAuth:
+      type: object
+      description: |
+        The key type of a secret of kind EGRESS: the one header its value goes in, and how. With
+        `aws` the value signs the request, and with `client_credentials` and `google_service_account`
+        VAM gets a short-lived token with it; these three never send the value to the service. No
+        setting is secret. An agent writes the secret's stand-in (`vamsec_` and the secret's name,
+        with `/` and `-` as `_`) in that header, and VAM sends the header from there, over https and
+        only to the secret's websites.
+
+        | `type` | Header sent |
+        |---|---|
+        | `bearer` | `Authorization: Bearer <value>` |
+        | `header` | `<headerName>: <prefix><value>` |
+        | `basic` | `Authorization: Basic <base64 of username:value>` |
+        | `client_credentials` | `Authorization: Bearer <short-lived token>` |
+        | `google_service_account` | `Authorization: Bearer <short-lived token>` |
+        | `aws` | `Authorization: AWS4-HMAC-SHA256 Credential=<accessKeyId>/<day>/<region>/<service>/aws4_request, SignedHeaders=<names>, Signature=<64 hex digits>` |
+
+        For `aws` the agent sends a plain request with `Authorization: <stand-in>` alone. VAM sets
+        `Host`, `x-amz-date` and `x-amz-content-sha256` and signs the finished request (AWS Signature
+        Version 4). AWS's command line and libraries can't use the stand-in, temporary keys are
+        refused, and one secret is for one region and one service. VAM makes no signed addresses, no
+        signatures piece by piece, for several regions (SigV4A) or of version 2, and none for live
+        event streams.
+
+        For `client_credentials` the value is the client secret. VAM sends the grant
+        `client_credentials` (OAuth 2.0, RFC 6749) to `tokenUrl`, with the client id and secret in the
+        `Authorization` header, and once more with both in the form if that is refused. For
+        `google_service_account` the value is the whole JSON key file. VAM signs a JWT with its private
+        key (RFC 7523) and sends it to `https://oauth2.googleapis.com/token`, always Google's own
+        address: the file's `token_uri` isn't used. A token stays in memory, is used again until it is
+        about to end, and is dropped when the secret is saved or deleted. When there is no token the
+        call isn't sent, and the agent gets the reason. VAM then asks again after 60 seconds if the
+        token address refused, or after 10 seconds if it didn't answer, or at once when the secret is
+        saved again.
+
+        A setting that the type doesn't use is refused in a request, and absent or empty in an
+        answer.
+      required: [type]
+      properties:
+        type:
+          type: string
+          enum: [bearer, header, basic, client_credentials, google_service_account, aws]
+        headerName:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: "Only for `header`, required. A valid HTTP header name, and not one that steers the request or holds other credentials (such as `Host` or `Cookie`). `Authorization` is allowed."
+          example: "X-Api-Token"
+        prefix:
+          type: string
+          minLength: 1
+          maxLength: 32
+          description: "Only for `header`, optional. Printable ASCII before the value, kept exactly, also a space at the end."
+          example: "Token "
+        username:
+          type: string
+          minLength: 1
+          maxLength: 256
+          description: "Only for `basic`, required. Not hidden. No `:` and no control characters."
+          example: "ada@example.com"
+        clientId:
+          type: string
+          minLength: 1
+          maxLength: 256
+          description: "Only for `client_credentials`, required. Not hidden. Printable ASCII without spaces. The value is the client secret: 1 to 4,096 printable ASCII characters, with no space at its start or end."
+          example: "vam-prod"
+        tokenUrl:
+          type: string
+          minLength: 1
+          maxLength: 512
+          description: "Only for `client_credentials`, required. The https address that gives the token: a full host name, no IP address, no port but 443, no user name and no fragment. VAM sends the client secret there, and only if every address of the host is public. It needn't be one of the secret's websites."
+          example: "https://login.example.com/oauth/token"
+        scopes:
+          type: array
+          maxItems: 50
+          items:
+            type: string
+            minLength: 1
+            maxLength: 256
+          description: "For `client_credentials`, optional, and for `google_service_account`, at least one. Each is printable ASCII without a space, `\"` or `\\`."
+          example: ["https://www.googleapis.com/auth/cloud-platform"]
+        accessKeyId:
+          type: string
+          minLength: 1
+          maxLength: 256
+          pattern: "^[A-Za-z0-9_.+=:@-]+$"
+          description: "Only for `aws`, required. Not hidden. Not a temporary key (`ASIA` and 16 capital letters or digits). The value is the secret access key: 1 to 256 printable ASCII characters without spaces."
+          example: "AKIAIOSFODNN7EXAMPLE"
+        region:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: "^[A-Za-z0-9_-]+$"
+          description: "Only for `aws`, required."
+          example: "eu-west-1"
+        service:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: "^[a-z0-9-]+$"
+          description: "Only for `aws`, required. AWS's name of the service for signing, such as `s3`, `dynamodb` or `execute-api`."
+          example: "s3"
 
     PutHostSecretRequest:
       type: object
@@ -11102,6 +11433,10 @@ components:
           type: integer
           description: "1=ORG, 2=USER. Unspecified follows the caller's role default."
           example: 1
+        auth:
+          description: "Only for kind EGRESS. Left out: a secret that has a key type keeps it, unless `kind` is another kind, which removes it."
+          allOf:
+            - $ref: "#/components/schemas/SecretAuth"
 
     PutHostSecretResponse:
       type: object
@@ -11889,6 +12224,30 @@ components:
               type: string
               writeOnly: true
               description: "Required the first time for `clientSecret: org_vault`; omitted keeps the stored secret. Never returned."
+        companyKey:
+          description: |
+            The company's key for a connector of kind `google_service_account` or `aws`
+            (`client_credentials` uses `client`). Omitted keeps the stored key; `null` removes it
+            (only with `enabled: false`). Never returned.
+          oneOf:
+            - type: "null"
+            - type: object
+              additionalProperties: false
+              required: [keyFile]
+              properties:
+                keyFile:
+                  type: string
+                  writeOnly: true
+                  description: The whole text of the Google service account's JSON key file.
+            - type: object
+              additionalProperties: false
+              required: [accessKeyId]
+              properties:
+                accessKeyId: { type: string }
+                secretAccessKey:
+                  type: string
+                  writeOnly: true
+                  description: Required the first time and with a new access key id.
     PutConnectorConnectionRequest:
       type: object
       additionalProperties: false
@@ -11915,6 +12274,18 @@ components:
           minLength: 8
           maxLength: 4096
           description: "The member's API key, kept exactly as typed: 8 to 4096 bytes, no whitespace or control character. Never returned, never logged, never in an error."
+    PutConnectorPasswordRequest:
+      type: object
+      additionalProperties: false
+      required: [username, password]
+      properties:
+        username: { type: string }
+        password:
+          type: string
+          writeOnly: true
+          minLength: 1
+          maxLength: 4096
+          description: "Kept exactly as typed. Never returned, never logged, never in an error."
     ConnectorEntry:
       type: object
       required: [id, displayName, publisher, description, icon, state, label, node]
@@ -11929,7 +12300,7 @@ components:
           enum: [askAdmin, waitingForConsent, connect, connected, needsReconnect]
         label:
           type: string
-          description: "The tile text; for a connected REST connector, the account (`preferred_username`)."
+          description: "The tile text; for a connected REST connector, the account (`preferred_username`, or the user name of a `basic` connector)."
         providerGrantMayRemain:
           type: boolean
           description: "Only on the answer to a REST disconnect, and only when true (the rows were deleted but the provider's grant may still be active: it was not revoked)."
@@ -11940,7 +12311,7 @@ components:
             enabled: { type: boolean }
             configured:
               type: boolean
-              description: False while the client id is the shipped placeholder.
+              description: False while the client id is the shipped placeholder. For a company connector, true while a company key is stored.
             consent:
               type: object
               properties:
@@ -11997,7 +12368,17 @@ components:
           description: Marketplace connectors only; for callers with `users:admin`, or for everyone once the connector is enabled. What the admin approves when enabling it; an update that changes it sets the connector back to not enabled.
           properties:
             publisher: { type: string }
-            provider: { type: string }
+            provider: { type: string, description: "The key type: `oauth2`, `api_key`, `basic`, `client_credentials`, `google_service_account` or `aws`." }
+            holder: { type: string, enum: [org], description: "Present when an admin enters one key for the whole company." }
+            tokenUrl: { type: string, description: "Where VAM sends the company's key to get a short-lived token." }
+            region: { type: string, description: "`aws` only." }
+            service: { type: string, description: "`aws` only." }
+            mcpAuth:
+              type: object
+              description: The header that carries the member's key to the MCP server, when it is not `Authorization`'s bearer.
+              properties:
+                headerName: { type: string }
+                prefix: { type: string }
             profile: { type: string }
             clientId: { type: string }
             client: { type: string, description: "`org` when the node's admin supplies the OAuth client (and, for `org_vault`, its secret) at Enable; absent for the file's own client." }
@@ -12133,6 +12514,65 @@ components:
             Present with `denial`.
           items:
             $ref: "#/components/schemas/Denial"
+    ChangeRequest:
+      type: object
+      description: One change that waits for a person or was decided.
+      properties:
+        id:
+          type: string
+          description: The row id; for a denial answer this is the `decisionRef`.
+        source:
+          type: string
+          enum: [proposal, denial]
+        state:
+          type: string
+          enum: [pending, approved, refused, failed]
+        agentUrn:
+          type: string
+        change:
+          type: string
+          description: Such as `SET_SECRET` or `CONNECT_CONNECTOR`.
+        target:
+          type: string
+        website:
+          type: string
+          description: The one website of a secret that a person's own assistant asked for. Empty in every other row.
+        forWhom:
+          type: string
+          enum: ["", me, everyone]
+          description: Who can use that secret. Empty in every other row.
+        proposedBy:
+          type: string
+          description: The URN of the person's own assistant that asked for a secret, an account, or a website or tool of another agent (`agentUrn`). Empty in every other row.
+        agentReason:
+          type: string
+          description: The agent's own words.
+        requester:
+          type: string
+        routedTo:
+          type: string
+        decidedBy:
+          type: string
+        decisionReason:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        decidedAt:
+          type: [string, "null"]
+          format: date-time
+        card:
+          type: object
+          description: >
+            The host's words on the change. For a secret that an assistant asked for, `effect` also names the
+            proposed key type and its header, never the user name.
+          properties:
+            title:
+              type: string
+            effect:
+              type: string
+            risk:
+              type: string
     DenialFixAnswer:
       type: object
       description: >
@@ -12140,24 +12580,7 @@ components:
         next. Only host text: nothing the agent wrote.
       properties:
         request:
-          type: object
-          description: The row, as `GET /v1/change-requests` lists it.
-          properties:
-            id:
-              type: string
-              description: The row id; for a denial answer this is the `decisionRef`.
-            source:
-              type: string
-              enum: [proposal, denial]
-            state:
-              type: string
-              enum: [pending, approved, refused, failed]
-            change:
-              type: string
-            target:
-              type: string
-            routedTo:
-              type: string
+          $ref: "#/components/schemas/ChangeRequest"
         note:
           type: string
           description: A host sentence for the card, such as `Sent to an org admin. Nothing has changed yet.`
@@ -12502,6 +12925,18 @@ components:
         ownerName: { type: string }
         agentUrn: { type: string }
         updatedAt: { type: string, format: date-time }
+    Dashboard:
+      type: object
+      required: [dashboardId, name, position]
+      properties:
+        dashboardId: { type: string, description: "`db_` and 26 characters." }
+        name: { type: string }
+        position: { type: integer }
+    DashboardName:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 60 }
     PinCreate:
       type: object
       required: [kind]
@@ -12510,7 +12945,13 @@ components:
         pageId: { type: string, description: "Kind `page`." }
         runId: { type: string, description: "Kind `tool_card`: the run that posted the card." }
         callId: { type: string, description: "Kind `tool_card`: the card event's call id." }
-        size: { type: string, enum: [s, m, l] }
+        cols: { type: integer, minimum: 1, maximum: 4, description: "Columns wide. Always sent with `rows`." }
+        rows: { type: integer, minimum: 1, maximum: 3, description: "Rows tall. Always sent with `cols`." }
+        size: { type: string, enum: [s, m, l], description: "An old name: `s` is 1 by 1, `m` 2 by 1, `l` 2 by 2. `cols` with `rows` counts when both are sent." }
+        dashboardId: { type: string, nullable: true, description: "`main` or the id of a named dashboard. `null`: on no dashboard, which only an app in the sidebar can be." }
+        sidebar: { type: boolean, description: "Whether it is in the sidebar. `true` only for an app." }
+        position: { type: integer, minimum: 0, nullable: true, description: "The number to stand at in the line of all pins; the end when absent, `null` or past it." }
+        sidebarPosition: { type: integer, minimum: 0, nullable: true, description: "The same in the sidebar. Needs `sidebar: true`." }
     StoredCall:
       type: object
       required: [state, floor_minutes]
@@ -12534,12 +12975,17 @@ components:
         retryable: { type: boolean }
     Pin:
       type: object
-      required: [pinId, kind, size, position, pinnedAt, refresh, updatedAt]
+      required: [pinId, kind, cols, rows, size, position, dashboardId, sidebar, sidebarPosition, pinnedAt, refresh, updatedAt]
       properties:
         pinId: { type: string, description: "`pn_` and 26 characters." }
         kind: { type: string, enum: [page, tool_card, inbox] }
-        size: { type: string, enum: [s, m, l] }
-        position: { type: integer }
+        cols: { type: integer, minimum: 1, maximum: 4, description: Columns wide. }
+        rows: { type: integer, minimum: 1, maximum: 3, description: Rows tall. }
+        size: { type: string, enum: [s, m, l], description: "The nearest old name, for an app that knows no other: `s` for 1 by 1, `m` for any other size of 1 row, `l` for 2 or 3 rows." }
+        position: { type: integer, description: "Its place in one line over all of the caller's pins. A dashboard shows its own in that order." }
+        dashboardId: { type: string, nullable: true, description: "`main`, the id of a named dashboard, or `null` for an app that is only in the sidebar." }
+        sidebar: { type: boolean, description: "Whether it is in the sidebar. Always `false` for anything but an app." }
+        sidebarPosition: { type: integer, nullable: true, description: "Its place in the sidebar, `null` when it is not there." }
         pinnedAt: { type: integer, description: Unix seconds. }
         updatedAt: { type: integer, description: "Unix seconds: the last refresh, else the page's update, else the pin." }
         refresh:

@@ -1,0 +1,6 @@
+piece: company-google-key
+kind: secret
+# Only a value: a key file as Google makes them, which an admin enters for a connector:
+# `{{value:company-google-key}}`.
+deferred: true
+auth: { type: google_service_account }

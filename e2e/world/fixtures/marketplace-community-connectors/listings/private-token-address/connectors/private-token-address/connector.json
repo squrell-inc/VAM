@@ -1,0 +1,29 @@
+{
+  "urn": "urn:vam:connector:connectors.community.example/community/private-token-address",
+  "version": "1.0.0",
+  "displayName": "Inner token",
+  "publisher": "Community Tools Ltd",
+  "description": "Refused.",
+  "icon": "private-token-address",
+  "provider": {
+    "kind": "client_credentials",
+    "tokenUrl": "https://login.internal/oauth/token",
+    "scopes": [
+      "read"
+    ]
+  },
+  "connection": {
+    "holder": "org",
+    "multiAccount": false,
+    "label": "none"
+  },
+  "bindings": [
+    {
+      "name": "api",
+      "placeholder": "vamsec_private-token-address_api",
+      "hosts": [
+        "api.keybank.example"
+      ]
+    }
+  ]
+}
