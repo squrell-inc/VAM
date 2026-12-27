@@ -219,7 +219,7 @@ Every message: `{"vam": "bridge", "v": 1, "type": "...", ...}`. Names `[a-z][a-z
 | frame to app | `scroll` | `y` (px from frame top) | 10/s |
 | frame to app | `open` | `url` (http, https, mailto; at most 2 048 chars) | 1/s |
 | frame to app | `action` | `name`, `values` (flat object, JSON at most 16 KiB), `clickId` (uuid), `state {screen, scrollY}` | 5/s |
-| frame to app | `ask` | `text` (at most 200 chars), `name` (at most 100) optional; one line, no control characters. Added 2026-12-27 within v1, on Roshan's word (TD-R53) | 1/s |
+| frame to app | `ask` | `text` (at most 200 chars), `name` (at most 100) optional; one line, no control characters and none that can't be seen. Added 2026-12-27 within v1, on Roshan's word (TD-R53) | 1/s |
 | app to frame | `init` | `mode` (`auto` or `fixed`), `readOnly` (bool), `restore {screen, scrollY}` optional | once per load |
 | app to frame | `print` | none | 1/s |
 | app to frame | `result` | `clickId`, `ok` (bool), `message` (text, at most 1 KiB) optional | per action |

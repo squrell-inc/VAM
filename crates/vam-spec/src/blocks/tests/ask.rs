@@ -76,6 +76,8 @@ fn filled_in_words_that_break_the_rule_switch_it_off() {
         "bell\u{7}",
         "line\u{2028}end",
         "turn\u{202e}ed",
+        "wide\u{200b}less",
+        "tag\u{e0041}ged",
     ];
     for note in off {
         let body = drawn(ROWS, &with_note(note));

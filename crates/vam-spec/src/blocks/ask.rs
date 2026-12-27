@@ -23,11 +23,14 @@ impl Fault {
     }
 }
 
-/// Line breaks, control characters, and the characters that turn the reading direction around:
-/// the person must see all that is sent.
+/// Line breaks, control characters, and the characters that have no shape or turn the reading
+/// direction around: the person must see all that is sent. The two joiners stay, since emoji and
+/// several scripts need them.
 fn hidden(c: char) -> bool {
     c.is_control()
-        || matches!(c, '\u{2028}' | '\u{2029}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        || matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}' | '\u{200e}' | '\u{200f}'
+            | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}'
+            | '\u{e0000}'..='\u{e03ff}')
 }
 
 /// Why `words` may not be used, if so.
