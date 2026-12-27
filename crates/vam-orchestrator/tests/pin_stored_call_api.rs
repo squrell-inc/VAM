@@ -17,6 +17,7 @@ use vam_orchestrator::secrets::SecretsVault;
 use vam_orchestrator::users::UserRole;
 use vam_orchestrator::workflow::SqliteWorkflowStore;
 use vam_orchestrator::VmmFactory;
+use vam_spec::widget_size::WidgetSize;
 
 fn app_state(store: Arc<SqliteWorkflowStore>) -> AppState {
     static LIMITS_OFF: std::sync::Once = std::sync::Once::new();
@@ -125,7 +126,7 @@ fn card(w: &World, user: &str, tool: &str, args: Option<&str>) -> PinRow {
         .insert_pin(&NewPin {
             user_id: user,
             kind: "tool_card",
-            size: "m",
+            size: WidgetSize::MEDIUM,
             run_id: Some("run-1"),
             call_id: Some("call-1"),
             tool: Some(tool),
@@ -245,7 +246,7 @@ async fn put_refuses_with_a_409_reason_in_the_documented_order() {
         .insert_pin(&NewPin {
             user_id: "ana",
             kind: "inbox",
-            size: "s",
+            size: WidgetSize::SMALL,
             ..Default::default()
         })
         .unwrap();

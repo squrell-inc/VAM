@@ -1383,6 +1383,7 @@ pub fn run_unavailable_text() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use vam_spec::widget_size::WidgetSize;
     use vam_storage::thread_log::NewRecord;
 
     #[test]
@@ -3704,7 +3705,7 @@ mod tests {
                 path,
                 kind: "card",
                 title,
-                size: Some("m"),
+                size: Some(WidgetSize::MEDIUM),
                 refresh_note: None,
                 agent_urn: ASSISTANT,
                 agent_version: "1.0.0",
@@ -3784,7 +3785,7 @@ mod tests {
             .insert_pin(&crate::pins::NewPin {
                 user_id: "u1",
                 kind: "page",
-                size: "m",
+                size: WidgetSize::MEDIUM,
                 page_id: Some(&sales),
                 run_id: None,
                 call_id: None,
@@ -3792,6 +3793,7 @@ mod tests {
                 skill: None,
                 args_json: None,
                 space_id: None,
+                place: Default::default(),
             })
             .unwrap();
         let all: Value =

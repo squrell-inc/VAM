@@ -302,3 +302,4 @@ Squrell-App `e2e/stored-call-refresh.spec.ts`, Desktop Web, vamd mocked:
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
 | 2026-12-09 | SR-R43 to SR-R49 (new) | B | Roshan 2026-12-09 03:50Z (via coordinator) | (none, docs) | Host tools made no tool cards, so no host-tool result could be pinned and 6b had nothing to refresh. Added one built-in generic data card for read host-tool results, a Blocks template on the existing `outbox.card` event and pin routes (no new route); Jig cards unchanged. Extras listed as follow-ups in Out of scope. |
+| 2026-12-26 | SR-R12 | B | coordinator for Roshan, 2026-12-26 (AH2 spec, `spec/features/app-home/2-clean-dashboard.md` in Squrell-App) | AH2 | The offer to keep a card fresh stands in the widget's menu ("Keep fresh"). |
