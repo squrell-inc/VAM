@@ -2782,11 +2782,13 @@ impl Validate for ToolSpec {
                     ),
                     "is_adapter_id",
                 );
-            } else if matches!(host.adapter_id.as_str(), "background_start" | "use_app")
-                && self.name != host.adapter_id
+            } else if matches!(
+                host.adapter_id.as_str(),
+                "background_start" | "use_app" | "pin_app"
+            ) && self.name != host.adapter_id
             {
-                // One starts a background job, the other presses an app's button; only the tool
-                // of that name goes through the host's own card.
+                // One starts a background job, one presses an app's button and one changes the
+                // person's pins; only the tool of that name goes through the host's own checks.
                 errors.push(
                     "host_exec.adapter_id",
                     format!(
@@ -5182,6 +5184,28 @@ mod tests {
                 .iter()
                 .any(|v| v.field_path == "host_exec.adapter_id"));
         }
+    }
+
+    #[test]
+    fn the_pin_app_adapter_is_reserved() {
+        let tool = |name: &str| ToolSpec {
+            name: name.into(),
+            description: "d".into(),
+            input_schema_json: "{}".into(),
+            output_schema_json: "{\"type\":\"object\"}".into(),
+            execution_provider: Some(crate::v1::tool_spec::ExecutionProvider::HostExec(
+                crate::v1::HostExecSpec {
+                    adapter_id: "pin_app".into(),
+                    ..Default::default()
+                },
+            )),
+            ..Default::default()
+        };
+        assert!(tool("pin_app").validate().is_ok());
+        let err = tool("tidy_up").validate().unwrap_err();
+        assert!(err.field_violations.iter().any(
+            |v| v.field_path == "host_exec.adapter_id" && v.constraint == "reserved_adapter_id"
+        ));
     }
 
     #[test]

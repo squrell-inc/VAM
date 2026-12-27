@@ -67,7 +67,7 @@ for stop versus terminate versus cancel.
 | `inbox.discarded` | A stop or cancel dropped it. |
 | `inbox.started` | A queued message began its task. |
 | `outbox.message` | The agent posted text (`post_message`). |
-| `outbox.card` | The agent showed a [jig](/runtime/jig/) card (`show`). |
+| `outbox.card` | The agent showed a [jig](/runtime/jig/) card (`show`), or pinned or unpinned an app ([`pin_app`](/orchestrator/change-proposals/#pinning-apps)). |
 
 `vam run events <run>` prints outbox messages and cards as readable lines
 (`agent: ...`, `card vam.progress: ...`) beside the JSON.

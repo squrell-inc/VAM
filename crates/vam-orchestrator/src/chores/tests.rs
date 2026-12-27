@@ -17,7 +17,7 @@ const RULE: (&str, PermissionDecision) = ("builtin:propose_change", PermissionDe
 const BANK: &str = "api.bank.example";
 const ON: &str = r#"{"human":{"proposeChange":true}}"#;
 
-fn caller(user: &str, role: UserRole) -> RunCaller {
+pub(crate) fn caller(user: &str, role: UserRole) -> RunCaller {
     RunCaller {
         owner_user_id: user.into(),
         principal: format!("User::\"{user}\""),
@@ -38,7 +38,11 @@ fn caller(user: &str, role: UserRole) -> RunCaller {
 }
 
 /// A run of `ada` or the admin `olga` with their assistant. `overrides` is the harness JSON.
-fn run_of(user: &str, rules: Vec<(&'static str, PermissionDecision)>, overrides: &str) -> Fx {
+pub(crate) fn run_of(
+    user: &str,
+    rules: Vec<(&'static str, PermissionDecision)>,
+    overrides: &str,
+) -> Fx {
     run_with(user, Perms::Rules(ToolDefault::Deny, rules), overrides)
 }
 
@@ -57,7 +61,7 @@ fn run_with(user: &str, perms: Perms, overrides: &str) -> Fx {
 }
 
 /// The run's first caller is the one that counts, so it is taken away first.
-fn started_by(fx: &Fx, caller: &RunCaller) {
+pub(crate) fn started_by(fx: &Fx, caller: &RunCaller) {
     sql(fx, "DELETE FROM run_requests");
     fx.store.record_run_request_for(&fx.run, caller).unwrap();
 }
@@ -66,7 +70,7 @@ fn assistant() -> Fx {
     run_of("ada", vec![RULE], "{}")
 }
 
-fn sql(fx: &Fx, statement: &str) {
+pub(crate) fn sql(fx: &Fx, statement: &str) {
     let conn = fx.store.connection.lock().unwrap();
     conn.execute(statement, []).unwrap();
 }
@@ -166,7 +170,7 @@ fn settle(fx: &Fx, id: &str, user: &str, admin: bool, answer: &str) -> Value {
 #[test]
 fn the_rule_must_name_the_tool() {
     let with_rules = |default: ToolDefault, rules: &[(&str, PermissionDecision)]| {
-        offers(Some(&AgentPermissions {
+        let permissions = AgentPermissions {
             tools: Some(ToolPermissions {
                 default: default as i32,
                 rules: rules
@@ -178,11 +182,12 @@ fn the_rule_must_name_the_tool() {
                     .collect(),
             }),
             ..Default::default()
-        }))
+        };
+        offers(Some(&permissions), TARGET)
     };
     use PermissionDecision::{Allow, Ask, Deny};
     assert!(with_rules(ToolDefault::Deny, &[RULE]));
-    assert!(!offers(None));
+    assert!(!offers(None, TARGET));
     assert!(!with_rules(ToolDefault::Allow, &[]));
     for (target, decision) in [
         ("builtin:*", Allow),
