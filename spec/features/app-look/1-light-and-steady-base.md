@@ -4,7 +4,7 @@ code: AL (AL1 uses AL-R100 to AL-R199)
 lane: feat/app-look
 phase: AL1 (size M)
 title: Light and steady base
-status: approved
+status: verified
 approved_by: Roshan
 approved_at: 2026-12-27 11:31 IST
 owner_page: https://claude.ai/artifact/WbQuuUPJ9d1yyjJsRyMfev
@@ -201,3 +201,4 @@ Approved by Roshan with this spec, 2026-12-27, as recommended. No route, field o
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
+| 2026-12-27 | AL-R100 | A | build thread | #581 | What paper leaves out (`@media print`) is one rule of the shared style and stays whole on every page. `an-app-prints-with-its-own-style` expects it. |

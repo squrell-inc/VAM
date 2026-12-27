@@ -1710,7 +1710,9 @@ fn issues_text(issues: &[vam_spec::blocks::Issue]) -> String {
 /// the snapshot file `page.json` names (else `snapshot.json` beside `page.blocks` if present) and
 /// the assets the program names (PG-R44).
 fn blocks_job(entry: &str) -> Job<BlocksOut> {
-    use vam_spec::blocks::{check, checked_images, draw_once, CheckOptions, Kind, Refused, Theme};
+    use vam_spec::blocks::{
+        check, draw_once, files_of_all_rows, CheckOptions, Kind, Refused, Theme,
+    };
     let entry = entry.to_string();
     Job::new(move |files| {
         let root = root_of(&entry);
@@ -1781,14 +1783,15 @@ fn blocks_job(entry: &str) -> Job<BlocksOut> {
             // Too big with all its rows: it must open with one row in each list (AL-R112). The
             // limit it gets is looked for later, with a time of its own.
             Err(first @ Refused::TooBig { .. }) => match draw(Some(1)) {
-                // Its images are those of all its rows, also of rows that are cut today.
-                Ok(_) => match first {
-                    Refused::TooBig { images, .. } => {
-                        let named = checked_images(&images, &scoped);
-                        (named.map_err(|i| refuse(issues_text(&i)))?, true)
+                Ok(page) => {
+                    let all = files_of_all_rows(&checked, data, &Theme::default(), &scoped);
+                    match all {
+                        Ok(names) => (names, true),
+                        // Too big even for that: the files of what is shown at least.
+                        Err(Refused::TooBig { .. }) => (paths(page), true),
+                        Err(other) => return Err(refused(other)),
                     }
-                    other => return Err(refused(other)),
-                },
+                }
                 Err(Refused::TooBig { .. }) => return Err(refused(first)),
                 Err(other) => return Err(refused(other)),
             },
@@ -3604,7 +3607,7 @@ mod tests {
         let mut f = fixture();
         let page = many_page(9, "").replacen(
             "[Table",
-            "[List(data.rows, Column([Text(item.a), Image(\"late.png\", \"x\", when: item.id == 40)]), limit: 200), Table",
+            "[Html(\"\"\"<style>.a { background: url(back.png) }</style><IMG src=\"html.png\" alt=\"x\"><div class=\"a\">x</div>\"\"\"), List(data.rows, Column([Text(item.a), Image(\"late.png\", \"x\", when: item.id == 40)]), limit: 200), Table",
             1,
         );
         let data = long_rows();
@@ -3612,6 +3615,8 @@ mod tests {
             ("c/page.blocks", page.as_bytes()),
             ("c/snapshot.json", data.as_bytes()),
             ("c/late.png", PNG),
+            ("c/back.png", PNG),
+            ("c/html.png", PNG),
         ]);
         let out = f.publish("c1", card_args("c/page.blocks")).await.unwrap();
         assert!(out.contains("this page is too big"), "{out}");
@@ -3621,7 +3626,9 @@ mod tests {
             .unwrap()
             .unwrap();
         let open = read_version(&f.layout, "sp_one", &version.manifest_hash).unwrap();
-        assert!(open.html.contains("late.png"));
+        for name in ["late.png", "back.png", "html.png"] {
+            assert!(open.html.contains(name), "{name}");
+        }
     }
 
     /// A picture that is missing is refused at publish, also when only a cut row shows it.
@@ -3639,6 +3646,14 @@ mod tests {
             ("c/snapshot.json", data.as_bytes()),
         ]);
         let out = f.publish("c1", card_args("c/page.blocks")).await;
+        assert!(format!("{:?}", out.unwrap_err()).contains("gone.png"));
+        // Nor one that is no picture.
+        f.commit(&[
+            ("c/page.blocks", page.as_bytes()),
+            ("c/snapshot.json", data.as_bytes()),
+            ("c/gone.png", b"not a picture".as_slice()),
+        ]);
+        let out = f.publish("c2", card_args("c/page.blocks")).await;
         assert!(format!("{:?}", out.unwrap_err()).contains("gone.png"));
     }
 

@@ -116,6 +116,9 @@ impl Limits {
 /// keeps the default.
 pub const MAX_DRAWN_ELEMENTS: usize = 15_000;
 
+/// See [`CleanOptions::whole`].
+pub const WHOLE_TIMES: usize = 8;
+
 /// Options for one [`clean`] call.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CleanOptions {
@@ -125,6 +128,10 @@ pub struct CleanOptions {
     /// VAM drew this page from Blocks: `limits.elements` may go up to [`MAX_DRAWN_ELEMENTS`].
     /// Never set it for HTML that an agent wrote.
     pub drawn: bool,
+    /// Only to learn which files a drawn page uses with all its rows: `limits.elements` and
+    /// `limits.html_bytes` may go up to [`WHOLE_TIMES`] those of a drawn page. The result is
+    /// never stored or shown.
+    pub whole: bool,
 }
 
 impl CleanOptions {
@@ -133,6 +140,10 @@ impl CleanOptions {
         let mut most = Limits::default();
         if self.drawn {
             most.elements = MAX_DRAWN_ELEMENTS;
+            if self.whole {
+                most.elements *= WHOLE_TIMES;
+                most.html_bytes *= WHOLE_TIMES;
+            }
         }
         self.limits.at_most(most)
     }

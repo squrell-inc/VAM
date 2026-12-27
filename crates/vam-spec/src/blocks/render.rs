@@ -15,10 +15,10 @@ use super::svg;
 use super::template::{self as t, fill, h, Slot};
 use super::{Checked, TONES};
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use vam_page::{
     clean, CleanOptions, CleanPage, FileSource, IssueKind, Limits, PageIssue, ReadError,
-    MAX_DRAWN_ELEMENTS,
+    MAX_DRAWN_ELEMENTS, WHOLE_TIMES,
 };
 
 /// The host CSS, emitted as the page CSS.
@@ -189,8 +189,6 @@ pub enum Refused {
     TooBig {
         issues: Vec<Issue>,
         longest: usize,
-        /// The tags of its images, as HTML, for [`checked_images`].
-        images: String,
     },
     Other(Vec<Issue>),
 }
@@ -221,9 +219,7 @@ pub fn draw(
                 row_limit: None,
             })
         }
-        Err(Refused::TooBig {
-            issues, longest, ..
-        }) => (issues, longest),
+        Err(Refused::TooBig { issues, longest }) => (issues, longest),
         Err(Refused::Other(issues)) => return Err(issues),
     };
     // Every limit below `low` fits, and none from `high` on.
@@ -271,6 +267,31 @@ pub fn draw_once(
     files: &dyn FileSource,
     print_css: Option<&str>,
     row_limit: Option<usize>,
+) -> Result<CleanPage, Refused> {
+    draw_with(checked, snapshot, theme, files, print_css, row_limit, false)
+}
+
+/// The files that a page too big to show uses with all its rows, checked as those of any page. So
+/// a file that only a later row uses is stored, or refused, as on a page that fits. `TooBig` when
+/// the page is over that by far.
+pub fn files_of_all_rows(
+    checked: &Checked,
+    snapshot: &Value,
+    theme: &Theme,
+    files: &dyn FileSource,
+) -> Result<Vec<String>, Refused> {
+    let page = draw_with(checked, snapshot, theme, files, None, None, true)?;
+    Ok(page.assets.into_iter().map(|a| a.path).collect())
+}
+
+fn draw_with(
+    checked: &Checked,
+    snapshot: &Value,
+    theme: &Theme,
+    files: &dyn FileSource,
+    print_css: Option<&str>,
+    row_limit: Option<usize>,
+    whole: bool,
 ) -> Result<CleanPage, Refused> {
     let cat = catalog().map_err(|e| {
         Refused::Other(vec![Issue::new(
@@ -335,12 +356,15 @@ pub fn draw_once(
         html: doc.into_bytes(),
         others: files,
     };
+    let times = if whole { WHOLE_TIMES } else { 1 };
     let opts = CleanOptions {
         limits: Limits {
-            elements: MAX_DRAWN_ELEMENTS,
+            elements: MAX_DRAWN_ELEMENTS * times,
+            html_bytes: Limits::default().html_bytes * times,
             ..Limits::default()
         },
         drawn: true,
+        whole,
         ..CleanOptions::default()
     };
     let list: Vec<_> = match clean(ENTRY, &mem, &opts) {
@@ -359,7 +383,6 @@ pub fn draw_once(
         Refused::TooBig {
             issues,
             longest: r.longest,
-            images: image_tags(&body),
         }
     } else {
         Refused::Other(issues)
@@ -392,39 +415,6 @@ fn cleaner_issues(list: Vec<PageIssue>) -> Vec<Issue> {
             )
         })
         .collect()
-}
-
-/// The different `<img ...>` tags of a drawn body, one after the other.
-fn image_tags(body: &str) -> String {
-    let mut seen = HashSet::new();
-    let mut out = String::new();
-    for (at, _) in body.match_indices("<img ") {
-        let mut quoted = false;
-        let end = body[at..].find(|c| {
-            quoted ^= c == '"';
-            c == '>' && !quoted
-        });
-        let Some(end) = end else { break };
-        let tag = &body[at..=at + end];
-        if seen.insert(tag) {
-            out.push_str(tag);
-        }
-    }
-    out
-}
-
-/// The image files of a page that was too big to be cleaned (`images` of [`Refused::TooBig`]),
-/// checked as the cleaner checks those of any page. So an image that only a later row shows is
-/// refused, or stored, as it is on a page that fits.
-pub fn checked_images(images: &str, files: &dyn FileSource) -> Result<Vec<String>, Vec<Issue>> {
-    let mem = Mem {
-        html: mini_page("").replace("<p>x</p>", images).into_bytes(),
-        others: files,
-    };
-    match clean(ENTRY, &mem, &CleanOptions::default()) {
-        Ok(page) => Ok(page.assets.into_iter().map(|a| a.path).collect()),
-        Err(list) => Err(cleaner_issues(list)),
-    }
 }
 
 impl<'a> R<'a> {

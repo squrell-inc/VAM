@@ -754,6 +754,18 @@ mod caps {
         };
         assert!(!refused(14_900, &drawn));
         assert!(refused(15_001, &drawn));
+        // To learn the files of all rows, never for a document.
+        let whole = |drawn| CleanOptions {
+            limits: Limits {
+                elements: usize::MAX,
+                ..Limits::default()
+            },
+            drawn,
+            whole: true,
+            ..CleanOptions::default()
+        };
+        assert!(!refused(15_001, &whole(true)));
+        assert!(refused(5_001, &whole(false)));
     }
 
     #[test]
