@@ -202,3 +202,4 @@ Approved by Roshan with this spec, 2026-12-27, as recommended. No route, field o
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
 | 2026-12-27 | AL-R100 | A | build thread | #581 | What paper leaves out (`@media print`) is one rule of the shared style and stays whole on every page. `an-app-prints-with-its-own-style` expects it. |
+| 2026-12-27 | AL-R100, AL-R125 | B | Roshan, 2026-12-27 (AL2 spec, `spec/features/app-look/2-look-and-layout.md`) | AL2 | The style is sent without spaces (AL-R204), and the app keeps the open screen too (AL-R213). |

@@ -456,3 +456,5 @@ Squrell-App `e2e/page-frame.spec.ts`, Desktop Web, vamd mocked:
 | 2026-12-27 | PP-R67 | B | Roshan, 2026-12-27 (AL1 spec, `spec/features/app-look/1-light-and-steady-base.md`) | AL1 | A Blocks page also gets the theme's body and heading fonts, and the code font when it uses one (AL-R130). |
 | 2026-12-27 | PP-R39 | B | Roshan, 2026-12-27 (AL1 spec, `spec/features/app-look/1-light-and-steady-base.md`) | AL1 | In `fixed` mode `scroll` is also sent while you scroll, at most 10 a second (AL-R125). |
 | 2026-12-27 | PP-R17 | B | Roshan, 2026-12-27 (AL1 spec, `spec/features/app-look/1-light-and-steady-base.md`) | AL1 | A locked company colour is forced on main buttons and links, no longer on danger and neutral buttons (AL-R140). |
+| 2026-12-27 | PP-R13, PP-R39 | B | Roshan, 2026-12-27 (AL2 spec, `spec/features/app-look/2-look-and-layout.md`) | AL2 | The script marks the chosen menu item and opens a screen at its top (AL-R212), and `scroll` carries the open screen (AL-R213). |
+| 2026-12-27 | PP-R57 | B | Roshan, 2026-12-27 (AL2 spec, `spec/features/app-look/2-look-and-layout.md`) | AL2 | A tile is marked as a widget (AL-R220). |
