@@ -1462,6 +1462,24 @@ mod reserved {
     fn other_data_vam_attributes_are_reserved_attribute() {
         refused("<p data-vam-run=\"x\">x</p>", IssueKind::ReservedAttribute);
         refused("<p data-vam-=\"x\">x</p>", IssueKind::ReservedAttribute);
+    }
+
+    /// TD-R52: only a page drawn from Blocks has the button that opens a chat.
+    #[test]
+    fn the_ask_button_is_refused_outside_blocks() {
+        for attr in ["data-vam-ask", "data-vam-ask-name", "DATA-VAM-ASK"] {
+            let html = doc(&format!("<p>a</p>\n<button {attr}=\"start 3\">x</button>"));
+            let issues = errors(&page(&html));
+            let issue = &issues[0];
+            assert_eq!(issue.kind, IssueKind::ReservedAttribute, "{attr}");
+            let line = html[..html.find("<button").unwrap()].matches('\n').count() + 1;
+            assert_eq!(issue.line as usize, line, "{attr}");
+            assert!(issue.fix.contains("Ask(label, text)"), "{}", issue.fix);
+        }
+    }
+
+    #[test]
+    fn names_near_the_reserved_ones_are_free() {
         refused("<p DATA-VAM-EVAL=\"x\">x</p>", IssueKind::ReservedAttribute);
         ok("<p data-vamish=\"x\" data-x.y=\"1\">x</p>");
     }

@@ -13,13 +13,18 @@ Use these with the pieces of `SKILLS.md`. The syntax and the rules are the same.
   you set it, and it brings its own icon. Hide it with `when:` when there is nothing to say.
 - `Icon(name; tone, size)`: a small picture. Screen readers skip it, so put words beside it.
 - `Avatar(name; label)`: a circle with the initials of a person. `label` is the text beside it.
+- `Ask(label, text; name, tone)`: a button that opens a new chat beside the app with `text` typed in. The
+  person reads it and sends it, so nothing starts by itself. Only in an app. Use it to start work on one
+  thing: `Ask("Start", "start {item.id}", name: "{item.id}. {item.title}")`. `text` is one line of at most
+  200 characters: put an id in it, not words that came from others. `name` names the chat, at most 100. Also
+  fits in `actions` and in the `actions` of a `Table`.
 
 `Icon` and `Avatar` may also be the value of a `Col`: `Col("Owner", Avatar(item.owner, label: item.owner))`.
 
 ## New options of the old pieces
 
 - `Page(title, [children]; actions)`, `Section(title, [children]; actions)`: `actions: [...]` puts 1 to 3
-  of `Button` and `Link` beside the title, for example `actions: [Button("Remind", "remind")]`. Put the main
+  of `Button`, `Link` and `Ask` beside the title, for example `actions: [Button("Remind", "remind")]`. Put the main
   button there. It acts at once: it can't open a form. A `Card` with `actions` needs a `title`. A
   `Section` with `collapsed: true` takes no `actions`.
 - `Stat(label, value; trend, trendBy)`: a small line under the number. `trend: data.weeks, trendBy: "sales"`

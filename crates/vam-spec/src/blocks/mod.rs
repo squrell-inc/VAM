@@ -8,6 +8,7 @@
 //! through `vam_page::clean`.
 
 mod app;
+mod ask;
 mod catalog;
 mod check;
 pub mod fit;

@@ -51,7 +51,8 @@ mod components {
                 "Card",
                 "Icon",
                 "Avatar",
-                "Banner"
+                "Banner",
+                "Ask"
             ]
         );
     }

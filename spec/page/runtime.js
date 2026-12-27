@@ -97,6 +97,7 @@
   // a page after 100 drops, so a slower rate leaves room for an app that is busy for a second (AL-R125).
   const SCROLLED_INTERVAL = 250;
   const OPEN_DEDUPE = 400; // a double click on the same url sends one open
+  const ASK_INTERVAL = 1100; // 1 per second; a little more, so the app never counts two as too fast
   const ACTION_TIMEOUT = 30000;
   const LAUNCH_TIME = 1000;
   const HASH = /^[0-9a-f]{64}$/;
@@ -565,11 +566,21 @@
       && (m.message === undefined || (typeof m.message === 'string' && m.message.length <= MAX_MESSAGE))) finishAction(m);
   }
 
+  /* A button that opens a new chat with its text in the box (TD-R53). The app checks the words. */
+  let asked = -ASK_INTERVAL;
+  function ask(el) {
+    const now = W.performance.now();
+    if (now - asked < ASK_INTERVAL) return;
+    asked = now;
+    const text = attr(el, 'data-vam-ask');
+    send('ask', hasAttr(el, 'data-vam-ask-name') ? { text, name: attr(el, 'data-vam-ask-name') } : { text });
+  }
+
   /* Events from the page */
   function onClick(e) {
     const t = e.target;
     if (!isEl(t)) return;
-    const el = closest(t, '[data-vam-go],[data-vam-toggle],button[data-vam-action],[data-vam-href],a[href],th');
+    const el = closest(t, '[data-vam-go],[data-vam-toggle],button[data-vam-action],[data-vam-href],[data-vam-ask],a[href],th');
     if (!el) return;
     if (hasAttr(el, 'data-vam-go')) { preventDefault(e); goTo(el); }
     else if (hasAttr(el, 'data-vam-toggle')) { preventDefault(e); toggle(el); }
@@ -585,6 +596,9 @@
           send('open', { url });
         }
       }
+    } else if (hasAttr(el, 'data-vam-ask')) {
+      preventDefault(e);
+      if (e.isTrusted === true && !hasAttr(el, 'disabled')) ask(el);
     } else if (localName(el) === 'a') {
       preventDefault(e);
       if (attr(el, 'href').charAt(0) === '#') hashLink(el);

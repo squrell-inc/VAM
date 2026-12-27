@@ -13,7 +13,7 @@ use super::parse::parse_inner;
 use super::style::style_of;
 use super::svg;
 use super::template::{self as t, fill, h, Slot};
-use super::{Checked, TONES};
+use super::{ask, Checked, TONES};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use vam_page::{
@@ -819,7 +819,7 @@ impl<'a> R<'a> {
             return false;
         };
         match call.name.as_str() {
-            "Button" | "Link" | "Badge" | "Icon" | "Avatar" => true,
+            "Button" | "Ask" | "Link" | "Badge" | "Icon" | "Avatar" => true,
             "Row" => {
                 let Some(list) = call.pos.first().or_else(|| {
                     let named = call.named.iter().find(|n| n.name == "children");
@@ -1131,6 +1131,7 @@ impl<'a> R<'a> {
             "BarChart" | "LineChart" | "PieChart" => self.chart(name, a, sc, &cls),
             "Form" => self.form(a, e, sc, &cls),
             "Button" => self.button(a, e, sc, &cls),
+            "Ask" => self.ask(a, sc, &cls),
             "Html" => self.html(a, e, &cls),
             "Card" => self.card(a, sc, &cls),
             "Icon" => self.icon_piece(a, sc, &cls),
@@ -1737,6 +1738,33 @@ impl<'a> R<'a> {
                 ("action", t::t(&action)),
                 ("hidden", h(&hidden)),
                 ("submit", h(&submit)),
+            ],
+        )
+    }
+
+    /// A button that opens a new chat with `text` in the box (TD-R50). It is switched off when the
+    /// filled in words may not be used (TD-R51).
+    fn ask(&mut self, a: &Args<'a>, sc: Scope<'a>, cls: &str) -> String {
+        let label = self.opt_text(a.get("label"), sc).unwrap_or_default();
+        let text = self.opt_text(a.get("text"), sc).unwrap_or_default();
+        let name = self.opt_text(a.get("name"), sc);
+        let bad_name = |n: &String| ask::fault(n, ask::MAX_NAME).is_some();
+        let words =
+            if ask::fault(&text, ask::MAX_TEXT).is_some() || name.as_ref().is_some_and(bad_name) {
+                " disabled".to_string()
+            } else {
+                let name = name.map(|n| format!(" data-vam-ask-name=\"{}\"", t::esc(&n)));
+                let text = t::esc(&text);
+                format!(" data-vam-ask=\"{text}\"{}", name.unwrap_or_default())
+            };
+        let tone = self.token(a.get("tone"), &["accent", "neutral", "danger"], "accent");
+        fill(
+            t::ASK,
+            &[
+                ("cls", t::t(cls)),
+                ("tone", t::t(&tone)),
+                ("ask", h(&words)),
+                ("label", t::t(&label)),
             ],
         )
     }

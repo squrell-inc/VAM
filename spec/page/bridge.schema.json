@@ -2,13 +2,14 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://vam.dev/spec/page/bridge.schema.json",
   "title": "VAM page bridge v1",
-  "description": "Every message between the app and the page frame (design 4.4). `x-direction` is frame-to-app or app-to-frame; `x-rate` is the most messages per second the receiver accepts (`once` means one per load). New app-to-frame messages may be added within v1; the frame ignores a message it does not know.",
+  "description": "Every message between the app and the page frame (design 4.4). `x-direction` is frame-to-app or app-to-frame; `x-rate` is the most messages per second the receiver accepts (`once` means one per load). New app-to-frame messages may be added within v1; the frame ignores a message it does not know. The app brings its own copy of the runtime, so a new frame-to-app message may be added too (`ask`).",
   "oneOf": [
     { "$ref": "#/$defs/ready" },
     { "$ref": "#/$defs/size" },
     { "$ref": "#/$defs/scroll" },
     { "$ref": "#/$defs/open" },
     { "$ref": "#/$defs/action" },
+    { "$ref": "#/$defs/ask" },
     { "$ref": "#/$defs/init" },
     { "$ref": "#/$defs/print" },
     { "$ref": "#/$defs/result" },
@@ -97,6 +98,20 @@
             "scrollY": { "type": "integer", "minimum": 0 }
           }
         }
+      }
+    },
+    "ask": {
+      "x-direction": "frame-to-app",
+      "x-rate": 1,
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["vam", "v", "type", "text"],
+      "properties": {
+        "vam": { "const": "bridge" },
+        "v": { "const": 1 },
+        "type": { "const": "ask" },
+        "text": { "type": "string", "maxLength": 200, "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u061c\\u180e\\u200b\\u200e\\u200f\\u2028-\\u202e\\u2060-\\u206f\\ufeff\\ufff9-\\ufffb\\udb40]+$", "description": "What the app puts in the box of a new chat; the person sends it" },
+        "name": { "type": "string", "maxLength": 100, "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u061c\\u180e\\u200b\\u200e\\u200f\\u2028-\\u202e\\u2060-\\u206f\\ufeff\\ufff9-\\ufffb\\udb40]+$", "description": "The name of that chat, never part of the message" }
       }
     },
     "init": {

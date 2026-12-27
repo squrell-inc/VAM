@@ -104,3 +104,21 @@ Proves: listing test.
 One pull request per repo into its lane, no CI. Blocks and the runtime come first, then the app, then Today.
 It waits for AL2, which changes the same Blocks files. It goes out with rc.11.
 Not tested before the release: a real model, the Mac app, a phone.
+
+## Spec changes
+
+| date | requirement | class | approved by | PR | note |
+|---|---|---|---|---|---|
+| 2026-12-27 | TD-R50 | A | | this wave | `Ask` also fits in the `actions` of a page, card, screen, section or table, as `Button` does |
+| 2026-12-27 | TD-R51, R59 | A | | this wave | Lengths count UTF-16 units, as JavaScript does. A text of only spaces counts as empty. Characters that have no shape or turn the direction of text (such as zero width spaces and Unicode tags) count as control characters, so the box shows all that it sends. The two joiners stay, since emoji and several scripts need them |
+| 2026-12-27 | TD-R50 to R52 | A | | this wave | The unit tests are in `blocks/tests/ask.rs` and in `vam-page` |
+| 2026-12-27 | TD-R53 | A | | this wave | jsdom can't make a real press, so the press and its limit are proven in Chromium, in the scenario of R54. The runtime test proves that the page's code sends nothing |
+| 2026-12-27 | TD-R55 | A | | this wave | The narrow screen is proven in the same scenario, in Chromium |
+| 2026-12-27 | TD-R56 | A | | this wave | It asks for any chat on screen that the new one replaces, and for files too. It does not ask when the box already holds the same text |
+| 2026-12-27 | TD-R57 | A | | this wave | The name goes to the chat that the button opened and to no other: leaving that chat forgets it, coming back brings it again |
+| 2026-12-27 | TD-R63 | B | open: asked Roshan | this wave | `requiresNode` ignores the `-rc` part of a version, so a node on rc.10 is still offered the listing. The README and the skill name rc.11; an older node refuses the page, and the old app goes on. The listing is released only after the nodes run rc.11 |
+
+## Built
+
+2026-12-27: R50 to R53 in VAM, R53 to R59 in Squrell-App, R60 to R63 in vam-marketplace. All are met except R63, which waits for Roshan (table above).
+To check by hand before the release: a real model with "start 3" and "continue 3", the Mac app, Safari, a phone.

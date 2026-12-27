@@ -107,6 +107,7 @@ pub(super) fn classes(piece: &str) -> Option<Vec<&'static [&'static str]>> {
         "PieChart" => &[CHART, SERIES, &["pie", "slice"]],
         "Form" => &[&["form", "formactions"], SUBMIT],
         "Button" => &[&["bform"], SUBMIT],
+        "Ask" => &[&["bform", "btn"]],
         "Input" | "Number" | "Date" | "Select" => &[FIELD],
         "Toggle" => &[FIELD, &["toggle"]],
         "Html" => &[&["html"]],

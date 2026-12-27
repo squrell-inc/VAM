@@ -1393,6 +1393,37 @@
      "type": "icon"
     }
    ]
+  },
+  {
+   "name": "Ask",
+   "group": "Actions",
+   "painted": true,
+   "positional": [
+    "label",
+    "text"
+   ],
+   "props": [
+    {
+     "name": "label",
+     "type": "text",
+     "required": true
+    },
+    {
+     "name": "text",
+     "type": "text",
+     "required": true
+    },
+    {
+     "name": "name",
+     "type": "text"
+    },
+    {
+     "name": "tone",
+     "type": "enum:accent|neutral|danger",
+     "default": "accent"
+    }
+   ],
+   "placement": "app"
   }
  ]
 }
