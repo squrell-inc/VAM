@@ -145,7 +145,7 @@ fn the_app_print_style_comes_after_the_default() {
     let css = own(".vam-b-tablist { display: flex }").unwrap();
     let page = draw(Some(&css)).css;
     let last = page.rfind(".vam-b-tablist").unwrap();
-    assert!(page.rfind("display: none").unwrap() < last, "{page}");
+    assert!(page.rfind("display:none").unwrap() < last, "{page}");
     assert_eq!(page.matches("@media print").count(), 2);
 }
 

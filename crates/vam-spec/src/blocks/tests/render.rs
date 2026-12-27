@@ -704,7 +704,7 @@ mod tabs {
         // The panel rules are `:checked` sibling selectors.
         assert!(p.css.contains(":checked"), "{}", p.css);
         assert!(p.css.contains("vam-b-tabpanel"));
-        assert!(p.css.contains("display: block"));
+        assert!(p.css.contains("display:block"));
     }
 }
 
@@ -721,11 +721,11 @@ mod host_css {
         let q = css.find("@container").expect("a container query");
         let rest = &css[q..];
         assert!(
-            rest.starts_with("@container (max-width: 519.98px)") || rest.contains("519.98px"),
+            rest.starts_with("@container (max-width:519.98px)") || rest.contains("519.98px"),
             "{rest}"
         );
         for want in [
-            ".vam-b-row:not(.vam-b-inline) > *",
+            ".vam-b-row:not(.vam-b-inline)>*",
             ".vam-b-grid",
             ".vam-b-allstat",
             ".vam-b-scroll",
@@ -733,11 +733,11 @@ mod host_css {
         ] {
             assert!(rest.contains(want), "narrow rules lack {want}: {rest}");
         }
-        assert!(css.contains("overflow-x: auto"));
+        assert!(css.contains("overflow-x:auto"));
         // One media query and no more: the small look, which also reaches the page's own margin.
         // The cleaner writes `max-width` as a range.
         assert_eq!(count(css, "@media (width"), 1);
-        assert!(rest.contains("@media (width <= 299.98px)"), "{css}");
+        assert!(rest.contains("@media (width<=299.98px)"), "{css}");
         assert!(!css.contains("@media (max-width"), "{css}");
         // The page wrapper is the container, the rows sit inside it.
         assert!(p.body.starts_with("<main class=\"vam-b-page\""));
@@ -1116,9 +1116,9 @@ mod html_blocks {
         let i1 = css.find(".vam-b-html-1").expect("scoped one");
         let i2 = css.find(".vam-b-html-2").expect("scoped two");
         assert!(i1 < i2);
-        assert!(css[i1..i2].contains("color: red") && css[i1..i2].contains("#00f"));
-        assert!(css[i2..].contains("color: green"));
-        assert!(!css[..i1].contains("color: red"));
+        assert!(css[i1..i2].contains("color:red") && css[i1..i2].contains("#00f"));
+        assert!(css[i2..].contains("color:green"));
+        assert!(!css[..i1].contains("color:red"));
         assert!(css.contains("@keyframes k"));
         // The host CSS comes first.
         assert!(css.find(".vam-b-page").unwrap() < i1);

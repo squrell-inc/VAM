@@ -125,7 +125,8 @@ pub struct CleanOptions {
     pub limits: Limits,
     /// Font families the page may name without a warning: the bundled and uploaded fonts.
     pub allowed_fonts: Vec<String>,
-    /// VAM drew this page from Blocks: `limits.elements` may go up to [`MAX_DRAWN_ELEMENTS`].
+    /// VAM drew this page from Blocks: `limits.elements` may go up to [`MAX_DRAWN_ELEMENTS`], and
+    /// the page CSS is printed without line breaks and extra spaces (AL-R204).
     /// Never set it for HTML that an agent wrote.
     pub drawn: bool,
     /// Only to learn which files a drawn page uses with all its rows: `limits.elements` and
@@ -198,6 +199,8 @@ pub fn clean(
 pub(crate) struct Cx<'a> {
     pub(crate) files: &'a dyn FileSource,
     pub(crate) limits: Limits,
+    /// Print the page CSS without line breaks and extra spaces.
+    pub(crate) tight_css: bool,
     /// The entry's workspace folder, empty or ending in `/`.
     pub(crate) root: String,
     pub(crate) issues: Vec<PageIssue>,

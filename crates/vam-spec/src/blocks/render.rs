@@ -350,7 +350,7 @@ fn draw_with(
     let doc = format!(
         "<!doctype html><html lang=\"{lang}\"><head><title>{}</title><style>{}</style></head><body>{body}{print}</body></html>",
         t::esc(&title),
-        style_of(&checked.program)
+        style_of(&checked.program, checked.kind)
     );
     let mem = Mem {
         html: doc.into_bytes(),

@@ -2,10 +2,12 @@
 //!
 //! A rule of `blocks.css` stays when the pieces of the program can bring every class it names. So
 //! the style depends on the program alone, never on the data: the app rebuilds an open page when
-//! its CSS changes, and a press only changes the data.
+//! its CSS changes, and a press only changes the data. Helpers that no rule reads and movement that
+//! no rule plays stay behind too, and the cleaner prints what is left without spaces (AL-R204).
 
 use super::model::{Call, Expr, ExprKind, Program};
 use super::render::HOST_CSS;
+use super::Kind;
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
@@ -104,6 +106,15 @@ pub(super) fn classes(piece: &str) -> Option<Vec<&'static [&'static str]>> {
     Some(own.to_vec())
 }
 
+/// The classes that only an option of a piece brings, so a page without the option leaves out
+/// their rules.
+pub(super) fn option_classes(_piece: &str, option: &str) -> &'static [&'static str] {
+    match option {
+        "span" => &["span-1", "span-2", "span-3", "span-4"],
+        _ => &[],
+    }
+}
+
 /// What the program can reach from `root`: hidden pieces, closed tabs and empty lists count too.
 #[derive(Default)]
 pub(super) struct Reached<'a> {
@@ -160,7 +171,26 @@ impl<'a> Reached<'a> {
 }
 
 /// The part of [`HOST_CSS`] that `program` can use, in the file's order.
-pub(super) fn style_of(program: &Program) -> String {
+pub(super) fn style_of(program: &Program, kind: Kind) -> String {
+    static SHEET: OnceLock<Vec<Rule>> = OnceLock::new();
+    let sheet = SHEET.get_or_init(|| parse(HOST_CSS));
+    let allowed = allowed(program);
+    let may = |selector: &Selector| {
+        let launch = kind == Kind::App || !selector.text.contains(LAUNCH);
+        launch
+            && allowed
+                .as_ref()
+                .is_none_or(|a| selector.classes.iter().all(|c| a.contains(c.as_str())))
+    };
+    let mut kept = keep(sheet, &may);
+    drop_unread(&mut kept);
+    let mut out = String::new();
+    write(&kept, &mut out);
+    out
+}
+
+/// The classes the pieces of `program` can bring. `None` for all of them.
+fn allowed(program: &Program) -> Option<HashSet<&'static str>> {
     let reached = Reached::of(program);
     let mut allowed: HashSet<&str> = SHARED.iter().copied().collect();
     for call in &reached.calls {
@@ -170,73 +200,148 @@ pub(super) fn style_of(program: &Program) -> String {
                 let low = html.to_ascii_lowercase();
                 low.contains(PREFIX) || low.contains("data-tone")
             });
-        let own = classes(&call.name).filter(|_| !borrows);
-        let Some(own) = own else {
-            return HOST_CSS.to_string();
-        };
-        allowed.extend(own.into_iter().flatten());
-        if call.named.iter().any(|n| n.name == "span") {
-            allowed.extend(["span-1", "span-2", "span-3", "span-4"]);
+        if borrows {
+            return None;
+        }
+        allowed.extend(classes(&call.name)?.into_iter().flatten());
+        for n in &call.named {
+            allowed.extend(option_classes(&call.name, &n.name));
         }
     }
-    static SHEET: OnceLock<Vec<Rule>> = OnceLock::new();
-    let mut out = String::new();
-    write(SHEET.get_or_init(|| parse(HOST_CSS)), &allowed, &mut out);
-    out
+    Some(allowed)
+}
+
+/// The mark the app sets on `<html>` for the first drawing of an app. A card never plays the
+/// launch, so it gets none of its rules (AL-R204).
+const LAUNCH: &str = "data-vam-launch";
+
+#[derive(Clone)]
+struct Selector {
+    text: String,
+    classes: Vec<String>,
 }
 
 /// A rule of the host CSS.
+#[derive(Clone)]
 enum Rule {
-    /// `selectors { body }`, each selector with the classes it names.
+    /// `selectors { name: value; ... }`.
     Style {
-        selectors: Vec<(String, Vec<String>)>,
-        body: String,
+        selectors: Vec<Selector>,
+        body: Vec<(String, String)>,
     },
     /// `@media` or `@container`, with the rules inside.
     Group { head: String, rules: Vec<Rule> },
+    /// `@keyframes name { body }`.
+    Keyframes { name: String, body: String },
 }
 
 const PRINT: &str = "@media print";
+const KEYFRAMES: &str = "@keyframes ";
 
-fn write(rules: &[Rule], allowed: &HashSet<&str>, out: &mut String) {
+/// The rules with a selector that `may` stay, each with only those.
+fn keep(rules: &[Rule], may: &dyn Fn(&Selector) -> bool) -> Vec<Rule> {
+    let mut out = Vec::new();
     for rule in rules {
         match rule {
             Rule::Style { selectors, body } => {
-                let kept: Vec<&str> = selectors
-                    .iter()
-                    .filter(|(_, names)| names.iter().all(|n| allowed.contains(n.as_str())))
-                    .map(|(text, _)| text.as_str())
-                    .collect();
+                let kept: Vec<Selector> = selectors.iter().filter(|s| may(s)).cloned().collect();
                 if !kept.is_empty() {
-                    out.push_str(&format!("{} {{{body}}}\n", kept.join(", ")));
+                    out.push(Rule::Style {
+                        selectors: kept,
+                        body: body.clone(),
+                    });
                 }
+            }
+            // What paper leaves out is one rule for every page, not the look of a piece.
+            Rule::Group { head, .. } if head == PRINT => out.push(rule.clone()),
+            Rule::Group { head, rules } => out.push(Rule::Group {
+                head: head.clone(),
+                rules: keep(rules, may),
+            }),
+            Rule::Keyframes { .. } => out.push(rule.clone()),
+        }
+    }
+    out
+}
+
+/// Drops the helpers (`--b-*`) that no rule reads and the movement that no rule plays (AL-R204).
+/// Dropping a helper can leave another one unread, so this repeats until nothing changes.
+fn drop_unread(rules: &mut Vec<Rule>) {
+    loop {
+        let (mut read, mut played) = (HashSet::new(), HashSet::new());
+        each_value(rules, &mut |name, value| {
+            read.extend(value.split("var(").skip(1).filter_map(|s| {
+                let end = s.find([',', ')'])?;
+                Some(s[..end].trim().to_string())
+            }));
+            if name.starts_with("animation") {
+                played.extend(value.split_whitespace().map(str::to_string));
+            }
+        });
+        if !drop_from(rules, &read, &played) {
+            return;
+        }
+    }
+}
+
+fn each_value(rules: &[Rule], see: &mut dyn FnMut(&str, &str)) {
+    for rule in rules {
+        match rule {
+            Rule::Style { body, .. } => body.iter().for_each(|(name, value)| see(name, value)),
+            Rule::Group { rules, .. } => each_value(rules, see),
+            Rule::Keyframes { .. } => {}
+        }
+    }
+}
+
+/// Whether anything was dropped.
+fn drop_from(rules: &mut Vec<Rule>, read: &HashSet<String>, played: &HashSet<String>) -> bool {
+    let mut dropped = false;
+    rules.retain_mut(|rule| {
+        let stays = match rule {
+            Rule::Style { body, .. } => {
+                let before = body.len();
+                body.retain(|(name, _)| !name.starts_with(HELPER) || read.contains(name));
+                dropped |= body.len() < before;
+                !body.is_empty()
+            }
+            Rule::Group { rules, .. } => {
+                dropped |= drop_from(rules, read, played);
+                !rules.is_empty()
+            }
+            Rule::Keyframes { name, .. } => played.contains(name),
+        };
+        dropped |= !stays;
+        stays
+    });
+    dropped
+}
+
+/// How the helpers of the host CSS start.
+const HELPER: &str = "--b-";
+
+fn write(rules: &[Rule], out: &mut String) {
+    for rule in rules {
+        match rule {
+            Rule::Style { selectors, body } => {
+                let heads: Vec<&str> = selectors.iter().map(|s| s.text.as_str()).collect();
+                let body: Vec<String> = body.iter().map(|(n, v)| format!("{n}: {v}")).collect();
+                out.push_str(&format!("{} {{ {} }}\n", heads.join(", "), body.join("; ")));
             }
             Rule::Group { head, rules } => {
-                let mut inner = String::new();
-                if head == PRINT {
-                    // What paper leaves out is one rule for every page, not the look of a piece.
-                    write_all(rules, &mut inner);
-                } else {
-                    write(rules, allowed, &mut inner);
-                }
-                if !inner.is_empty() {
-                    out.push_str(&format!("{head} {{\n{inner}}}\n"));
-                }
+                out.push_str(&format!("{head} {{\n"));
+                write(rules, out);
+                out.push_str("}\n");
+            }
+            Rule::Keyframes { name, body } => {
+                out.push_str(&format!("{KEYFRAMES}{name} {{{body}}}\n"));
             }
         }
     }
 }
 
-fn write_all(rules: &[Rule], out: &mut String) {
-    for rule in rules {
-        if let Rule::Style { selectors, body } = rule {
-            let texts: Vec<&str> = selectors.iter().map(|(text, _)| text.as_str()).collect();
-            out.push_str(&format!("{} {{{body}}}\n", texts.join(", ")));
-        }
-    }
-}
-
-/// Reads the host CSS, a file of ours: no braces in strings, and at-rules only as groups.
+/// Reads the host CSS, a file of ours: no braces or semicolons in strings, and at-rules only as
+/// groups and `@keyframes`.
 fn parse(css: &str) -> Vec<Rule> {
     super::render::split_rules(css)
         .iter()
@@ -244,7 +349,12 @@ fn parse(css: &str) -> Vec<Rule> {
             let (head, rest) = text.split_once('{')?;
             let head = head.trim();
             let body = &rest[..rest.rfind('}')?];
-            Some(if head.starts_with('@') {
+            Some(if let Some(name) = head.strip_prefix(KEYFRAMES) {
+                Rule::Keyframes {
+                    name: name.trim().to_string(),
+                    body: body.to_string(),
+                }
+            } else if head.starts_with('@') {
                 Rule::Group {
                     head: head.to_string(),
                     rules: parse(body),
@@ -252,7 +362,11 @@ fn parse(css: &str) -> Vec<Rule> {
             } else {
                 Rule::Style {
                     selectors: selectors(head),
-                    body: body.to_string(),
+                    body: body
+                        .split(';')
+                        .filter_map(|d| d.split_once(':'))
+                        .map(|(n, v)| (n.trim().to_string(), v.trim().to_string()))
+                        .collect(),
                 }
             })
         })
@@ -260,7 +374,7 @@ fn parse(css: &str) -> Vec<Rule> {
 }
 
 /// The selectors of a list, split at the commas outside brackets, with their class names.
-fn selectors(head: &str) -> Vec<(String, Vec<String>)> {
+fn selectors(head: &str) -> Vec<Selector> {
     let mut parts = vec![String::new()];
     let mut depth = 0i32;
     for c in head.chars() {
@@ -290,7 +404,7 @@ fn selectors(head: &str) -> Vec<(String, Vec<String>)> {
                     }
                 })
                 .collect::<Vec<_>>();
-            let names = asked
+            let classes = asked
                 .iter()
                 .flat_map(|s| s.split(PREFIX).skip(1))
                 .map(|s| {
@@ -299,36 +413,41 @@ fn selectors(head: &str) -> Vec<(String, Vec<String>)> {
                         .collect()
                 })
                 .collect();
-            (text.trim().to_string(), names)
+            Selector {
+                text: text.trim().to_string(),
+                classes,
+            }
         })
         .collect()
 }
 
 /// One selector of a style sheet with its rule, for the tests.
 #[cfg(test)]
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Clone)]
 pub(super) struct FlatRule {
-    head: String,
-    selector: String,
-    body: String,
+    /// The head of the group it is in, or empty.
+    pub(super) head: String,
+    pub(super) selector: String,
+    pub(super) body: Vec<(String, String)>,
     pub(super) classes: Vec<String>,
 }
 
-/// Every selector of `css` with its rule, in order.
+/// Every selector of `css` with its rule, in order. `@keyframes` are left out.
 #[cfg(test)]
 pub(super) fn flat(css: &str) -> Vec<FlatRule> {
     fn add(rules: Vec<Rule>, head: &str, out: &mut Vec<FlatRule>) {
         for rule in rules {
             match rule {
                 Rule::Style { selectors, body } => {
-                    out.extend(selectors.into_iter().map(|(selector, classes)| FlatRule {
+                    out.extend(selectors.into_iter().map(|s| FlatRule {
                         head: head.to_string(),
-                        selector,
+                        selector: s.text,
                         body: body.clone(),
-                        classes,
+                        classes: s.classes,
                     }))
                 }
                 Rule::Group { head, rules } => add(rules, &head, out),
+                Rule::Keyframes { .. } => {}
             }
         }
     }

@@ -1,6 +1,6 @@
 //! Only the style a page uses (AL-R100 to R104).
 
-use super::render::{go_with, ok, theme, Files};
+use super::render::{go_with, theme, Files};
 use super::*;
 use crate::blocks::style::{classes, flat, SHARED};
 use crate::blocks::{catalog, HOST_CSS};
@@ -193,11 +193,19 @@ fn the_style_is_the_same_for_any_data() {
 }
 
 /// AL-R102: every rule whose classes are all on the page is in the page's style, in the same order.
-fn assert_nothing_left_out(name: &str, page: &CleanPage) {
+/// Only a helper that nothing on the page reads may be missing, and the launch on a card (AL-R204).
+fn assert_nothing_left_out(name: &str, page: &CleanPage, kind: Kind) {
     let on_page = body_classes(&page.body);
     let sent = flat(&page.css);
     let mut at = 0;
-    for rule in flat(&whole()) {
+    for mut rule in flat(&whole()) {
+        rule.body.retain(|(prop, _)| {
+            !prop.starts_with("--b-") || page.css.contains(&format!("var({prop})"))
+        });
+        let launch = kind == Kind::Card && rule.selector.contains("data-vam-launch");
+        if rule.body.is_empty() || launch {
+            continue;
+        }
         if rule.classes.iter().all(|c| on_page.contains(c)) {
             let found = sent[at..].iter().position(|r| *r == rule);
             at += found.unwrap_or_else(|| panic!("{name}: {rule:?} is missing")) + 1;
@@ -210,7 +218,7 @@ fn assert_nothing_left_out(name: &str, page: &CleanPage) {
 fn no_matching_rule_is_left_out() {
     for (name, src) in PIECES {
         for data in [rows(3), json!({})] {
-            assert_nothing_left_out(name, &drawn(src, &data));
+            assert_nothing_left_out(name, &drawn(src, &data), Kind::App);
         }
     }
     let golden = blocks_dir().join("golden");
@@ -220,7 +228,12 @@ fn no_matching_rule_is_left_out() {
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
         if name.ends_with(".page.json") {
             let page = std::fs::read_to_string(&path).unwrap();
-            assert_nothing_left_out(&name, &serde_json::from_str(&page).unwrap());
+            let kind = if name.starts_with("card") {
+                Kind::Card
+            } else {
+                Kind::App
+            };
+            assert_nothing_left_out(&name, &serde_json::from_str(&page).unwrap(), kind);
             n += 1;
         }
     }
@@ -256,7 +269,7 @@ fn an_html_block_that_borrows_a_look_gets_the_whole_style() {
     assert!(whole.contains(".vam-b-stat") && whole.contains(".vam-b-tablist"));
     let css = |html: &str| {
         let src = format!("root = Page(\"T\", [h])\nh = Html(\"\"\"{html}\"\"\")\n");
-        ok(&src, &json!({})).css
+        drawn(&src, &json!({})).css
     };
     assert_eq!(css(r#"<b data-tone="danger">x</b>"#), whole);
     assert_eq!(css(r#"<p CLASS="VAM-B-badge">x</p>"#), whole);

@@ -7,6 +7,7 @@ use std::path::PathBuf;
 mod caps;
 mod corpus;
 mod data;
+mod look;
 mod print;
 mod render;
 mod rows;

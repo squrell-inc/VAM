@@ -3901,7 +3901,7 @@ mod tests {
     /// AH-R312: `blocks.css` is in no stored file, so what was published before the small look has it.
     #[tokio::test]
     async fn an_existing_card_is_drawn_with_the_small_look() {
-        const SMALL_LOOK: &str = "@media (width <= 299.98px)";
+        const SMALL_LOOK: &str = "@media (width<=299.98px)";
         let (app, app_hash) = published_app().await;
         let mut card = fixture();
         card.commit(&[("c/page.blocks", b"root = Page(\"T\", [Stat(\"A\", 1)])\n")]);
@@ -3927,6 +3927,32 @@ mod tests {
             assert!(drawn.html.contains(SMALL_LOOK), "{}", drawn.html);
             assert!(drawn.clean["css"].as_str().unwrap().contains(SMALL_LOOK));
         }
+    }
+
+    /// AL-R200: what was published before gets the new look when it is drawn, with no new publish.
+    #[tokio::test]
+    async fn an_existing_app_is_drawn_with_the_new_look() {
+        let (f, hash) = published_app().await;
+        let manifest = load_manifest(&f.layout, "sp_one", &hash).unwrap();
+        let chunks = ChunkStore::new(f.layout.clone());
+        for file in &manifest.files {
+            let bytes = read_file(&chunks, &manifest, &file.path).unwrap().unwrap();
+            assert!(
+                !String::from_utf8_lossy(&bytes).contains("--b-canvas"),
+                "{}",
+                file.path
+            );
+        }
+        let drawn = draw(&f, &hash, &AppData::Head).unwrap();
+        let css = drawn.clean["css"].as_str().unwrap();
+        for look in [
+            "background:var(--b-canvas)",
+            "min-height:36px",
+            "box-shadow:var(--b-shadow)",
+        ] {
+            assert!(css.contains(look), "{look}: {css}");
+        }
+        assert!(drawn.html.contains("--b-canvas"));
     }
 
     #[tokio::test]
