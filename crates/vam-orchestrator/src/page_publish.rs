@@ -3447,6 +3447,11 @@ mod tests {
         json!({ "rows": (0..n).map(row).collect::<Vec<_>>() }).to_string()
     }
 
+    /// 60 rows of long text: 9 tables of them are over 512 KB with few elements, so quick to draw.
+    fn long_rows() -> String {
+        many(60).replace("Waiting", &"word ".repeat(200))
+    }
+
     fn many_page(tables: usize, action: &str) -> String {
         let table = format!(
             "Table(data.rows, [Col(\"A\", item.a), Col(\"B\", item.b)], limit: 200{action})"
@@ -3529,7 +3534,7 @@ mod tests {
     /// AL-R113: neither a trial that fails nor one that is slow stops the publish.
     #[tokio::test]
     async fn a_failed_or_slow_trial_drawing_publishes_the_app() {
-        let data = many(200);
+        let data = long_rows();
         let snapshot: &[(&str, &[u8])] = &[("apps/c/data/snapshot.json", data.as_bytes())];
         // The picture is no picture, so the page can't be drawn. Publishing an app never said so.
         let page = many_page(5, ASKING).replacen("[Table", "[Image(\"a.png\", \"x\"), Table", 1);
@@ -3542,7 +3547,7 @@ mod tests {
         let trial = || {
             let data: Value = serde_json::from_str(&data).unwrap();
             let opts = vam_spec::blocks::CheckOptions::new(vam_spec::blocks::Kind::App);
-            let page = many_page(30, "");
+            let page = many_page(9, "");
             let checked =
                 vam_spec::blocks::check(&page, Some(&many_manifest()), Some(&data), &opts);
             Trial {
@@ -3562,7 +3567,7 @@ mod tests {
     #[tokio::test]
     async fn a_refresh_brings_no_rows_warning() {
         let mut f = fixture();
-        let (page, data) = (many_page(30, ""), many(200));
+        let (page, data) = (many_page(9, ""), long_rows());
         f.commit(&[
             ("c/page.blocks", page.as_bytes()),
             ("c/snapshot.json", data.as_bytes()),
@@ -3597,12 +3602,12 @@ mod tests {
     #[tokio::test]
     async fn a_card_that_is_too_big_keeps_every_picture_it_names() {
         let mut f = fixture();
-        let page = many_page(30, "").replacen(
+        let page = many_page(9, "").replacen(
             "[Table",
             "[List(data.rows, Column([Text(item.a), Image(\"late.png\", \"x\", when: item.id == 40)]), limit: 200), Table",
             1,
         );
-        let data = many(200);
+        let data = long_rows();
         f.commit(&[
             ("c/page.blocks", page.as_bytes()),
             ("c/snapshot.json", data.as_bytes()),
@@ -3623,12 +3628,12 @@ mod tests {
     #[tokio::test]
     async fn a_card_that_is_too_big_with_a_missing_picture_is_refused() {
         let mut f = fixture();
-        let page = many_page(30, "").replacen(
+        let page = many_page(9, "").replacen(
             "[Table",
             "[List(data.rows, Column([Text(item.a), Image(\"gone.png\", \"x\", when: item.id == 40)]), limit: 200), Table",
             1,
         );
-        let data = many(200);
+        let data = long_rows();
         f.commit(&[
             ("c/page.blocks", page.as_bytes()),
             ("c/snapshot.json", data.as_bytes()),
