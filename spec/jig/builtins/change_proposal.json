@@ -1,6 +1,6 @@
 {
   "name": "vam.change_proposal",
-  "doc": "An agent-proposed change card. The host writes every field except `reason`, which is the agent's own words (at most 280 characters, shown as plain text and labelled as the agent's). Approve applies the change under the approver's rights; Refuse does not. The optional fields are only on a secret or an account that the person's own assistant asks for: `form` is the form that finishes it, and `auth` is the proposed key type, never a value.",
+  "doc": "An agent-proposed change card. The host writes every field except `reason`, which is the agent's own words (at most 280 characters, shown as plain text and labelled as the agent's). Approve applies the change under the approver's rights; Refuse does not. The optional fields are only on what the person's own assistant asks for: `form` is the form that finishes it, `none` when there is none to fill in, and `auth` is the proposed key type of a secret, never a value.",
   "inputSchema": {
     "type": "object",
     "required": ["change", "title", "target", "risk", "effect"],

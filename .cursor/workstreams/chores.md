@@ -44,7 +44,7 @@ As in the design and each spec.
 | KT3 | AWS signing | KT1 | verified 2026-12-26 |
 | CH2 | The card in Squrell App | CH1 | verified 2026-12-27 |
 | CH5 | Pin and unpin an app from the chat, with Undo. `feat/app-home` is merged in before its build | CH1, AH4 of App home | spec approved |
-| CH4 | A website or a tool for the person's own agents. Released together with CH2 | CH2 | spec approved |
+| CH4 | A website or a tool for the person's own agents. Released together with CH2 | CH2 | in build |
 | KT4, CH3 | See `design/chores.md`, section 8 | | |
 
 ### Phase KT1: Simple key types
@@ -231,8 +231,40 @@ chats, secrets, connections and the dashboard pass, but one of App home's (see t
 lane with a made-up service, a secret for oneself, a company secret through an admin and an account with a key work.
 Not run: the Mac app, a real browser sign-in. An independent review read the code twice, and its findings are fixed.
 
+### Phase CH4: A website or a tool for the person's own agents
+
+**Plan:** inside the approved spec `5-a-website-or-tool-for-your-agents.md`; the coordinator approves wave plans under
+Roshan's instruction of 2026-12-26
+**Exit:** CH-R400 to CH-R450 `met`, the four scenarios here and the two browser scenarios in Squrell-App green.
+
+| Scenario | Why |
+|---|---|
+| `a-website-allowed-for-an-agent-works-after-its-release` | CH-R420, R431, R433 |
+| `a-tool-allowed-for-an-agent-is-saved-in-its-draft` | CH-R431, R432 |
+| `an-assistant-changes-only-the-persons-own-agents` | CH-R400, R401, R402, R411 |
+| `a-rule-the-person-wrote-is-not-undone-from-the-chat` | CH-R412, R430 |
+
+**Items**
+
+- [x] `CH-4.1` who may ask, and for which agent (CH-R400 to R402)
+- [x] `CH-4.2` the checks, the card and the row (CH-R410 to R421)
+- [x] `CH-4.3` confirming, one rule in one step, and the receipt (CH-R430 to R433)
+- [x] `CH-4.4` the pages on proposals and receipts, and the API file (CH-R450)
+- [ ] `CH-4.5` the card, its result and the agent's address (CH-R440 to R443)
+
+**Waves**
+
+| Wave | Items | Repo | Status | PR |
+|---|---|---|---|---|
+| 1 | CH-4.1 to CH-4.4 and the scenarios | VAM | [ ] | |
+| 2 | CH-4.5 | Squrell-App | [ ] | |
+
+CI: none on lanes; the thread runs the tests.
+
 ## Follow-ups
 
+- From CH4. A workspace keeps the version of the agent it began with, so a rule works there only after the release **and**
+  after the workspace is moved to the new version. The card says only "after the agent is released" (approved text).
 - From CH2. (1) `open-on-a-dashboard-app-shows-the-app-view` in Squrell-App's `app-home.spec.ts` fails on the lane, also
   without CH2: a widget's row of buttons lies over its own Open button. It is App home's to look at. (2) For up to about
   two seconds after a task goes on, its answer can stand above the finished card. (3) The fix card, as before, takes a

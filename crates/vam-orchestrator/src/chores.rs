@@ -1,4 +1,5 @@
-//! Chores (CH1, design/chores.md): the person's own assistant asks for a secret or an account.
+//! Chores (design/chores.md): the person's own assistant asks for a secret or an account (CH1), or
+//! for a website or a tool of another agent of the person (CH4, `chores/allow.rs`).
 //!
 //! A chore is a `propose_change` call that the agent's published rules open, in a run that the
 //! person started with their chosen assistant. The assistant fills in the form, VAM checks it and
@@ -6,13 +7,17 @@
 //! card works only once the secret or the account is really there. A chore's row in
 //! `change_proposals` has `proposed_by`; a proposal made the older way has none.
 
+pub(crate) mod allow;
+
 use std::collections::BTreeSet;
 
 use prost_types::value::Kind;
 use prost_types::Struct;
 use rusqlite::params;
 use serde_json::{json, Map, Value};
-use vam_spec::outbox::{CHORES_INPUT, CHORE_RULE_CHANGES, ONLY_OWN_ASSISTANT, SECRET_INPUTS};
+use vam_spec::outbox::{
+    AGENT_CHANGES, AGENT_INPUT, CHORES_INPUT, CHORE_RULE_CHANGES, ONLY_OWN_ASSISTANT, SECRET_INPUTS,
+};
 use vam_spec::secret_auth::SecretAuth;
 use vam_spec::v1::{AgentPermissions, AgentSpec, RunSpec};
 
@@ -46,6 +51,8 @@ const NO_KEYS: &str = "propose_change: Never put a key here. The person types it
 const OTHER_TYPE: &str = "propose_change: auth.type: must be bearer, header or basic here. Leave `auth` out for another key type: the person chooses it on the card.";
 const NO_CONNECTOR: &str = "propose_change: There is no connector with this id.";
 const NOTHING_TO_ASK: &str = "propose_change: Nothing to ask.";
+const AGENT_ONLY_FOR: &str = "propose_change: agent is only for ALLOW_HOST and ALLOW_TOOL.";
+const WHICH_AGENT: &str = "propose_change: Say which of the person's agents, in `agent`.";
 
 fn unreadable(what: &str) -> ToolFailure {
     ToolFailure::fault(format!("propose_change could not read {what}"))
@@ -205,13 +212,13 @@ pub(crate) fn standing(
 /// How one call is judged.
 #[derive(Debug)]
 pub(crate) enum Way {
-    /// A secret or an account, asked by the person's assistant.
+    /// Asked by the person's assistant: a secret, an account, or a rule for another agent.
     Chore(Asker),
     /// As before chores. `rule_only`: the switch is off, so a site is for this task only.
     Today { rule_only: bool },
 }
 
-/// CH-R102: which way a call goes. `args` are the call's, unchecked.
+/// CH-R102 and CH-R400: which way a call goes. `args` are the call's, unchecked.
 pub(crate) fn way(
     store: &SqliteWorkflowStore,
     session_id: &str,
@@ -219,7 +226,9 @@ pub(crate) fn way(
     args: &Value,
     switch_on: bool,
 ) -> Result<Way, ToolFailure> {
-    let new_input = SECRET_INPUTS.iter().any(|name| args.get(name).is_some());
+    let secret_input = SECRET_INPUTS.iter().any(|name| args.get(name).is_some());
+    let names_agent = args.get(AGENT_INPUT).is_some();
+    let new_input = secret_input || names_agent;
     let change = args.get("change").and_then(Value::as_str).unwrap_or("");
     let change = change.trim();
     let of_chores = matches!(change, "SET_SECRET" | "CONNECT_CONNECTOR");
@@ -231,6 +240,7 @@ pub(crate) fn way(
     let only_own = || ToolFailure::refused(format!("propose_change: {ONLY_OWN_ASSISTANT}"));
     let asker = match standing {
         Standing::Chores(asker) => asker,
+        _ if names_agent => return Err(only_own()),
         _ if switch_on && !new_input => return Ok(Way::Today { rule_only: false }),
         Standing::NoPerson if !switch_on => return Err(NEEDS_A_PERSON.into()),
         Standing::NoRule if !switch_on => {
@@ -242,7 +252,10 @@ pub(crate) fn way(
     if holds_a_key(args) {
         return Err(NO_KEYS.into());
     }
-    if change != "SET_SECRET" && new_input {
+    if names_agent && !AGENT_CHANGES.contains(&change) {
+        return Err(AGENT_ONLY_FOR.into());
+    }
+    if change != "SET_SECRET" && secret_input {
         return Err(format!(
             "propose_change: {} are only for SET_SECRET.",
             SECRET_INPUTS.join(", ")
@@ -250,8 +263,9 @@ pub(crate) fn way(
         .into());
     }
     match change {
-        _ if of_chores => Ok(Way::Chore(asker)),
+        _ if of_chores || names_agent => Ok(Way::Chore(asker)),
         "ALLOW_HOST" => Ok(Way::Today { rule_only: true }),
+        "ALLOW_TOOL" => Err(WHICH_AGENT.into()),
         _ => Err(format!(
             "propose_change: this run may ask only for {}.",
             CHORE_RULE_CHANGES.join(", ")
@@ -274,16 +288,16 @@ pub(crate) fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
 /// What only a chore has beside `change`, `target` and `reason`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Chore {
-    /// Empty for an account.
+    /// Only for a secret, else empty.
     pub website: String,
-    /// [`FOR_ME`], [`FOR_EVERYONE`], or empty for an account.
+    /// [`FOR_ME`], [`FOR_EVERYONE`], or empty when it isn't a secret.
     pub for_whom: String,
     pub proposed_by: String,
     /// The proposed key type as JSON, or empty. It never has a value.
     pub auth: String,
 }
 
-/// Checks a chore and writes its card. Nothing is stored. The run's limits come after this.
+/// Checks a secret or an account and writes its card. Nothing is stored. The run's limits come after this.
 pub(crate) fn plan(
     store: &SqliteWorkflowStore,
     session_id: &str,
@@ -619,6 +633,9 @@ fn parse_auth(stored: &str) -> Option<SecretAuth> {
 /// The host's lines of a chore's row in the list of change requests (CH-R130). The type and the
 /// header are named, never the user name.
 pub(crate) fn row_card(row: &ChangeRow) -> Value {
+    if row.is_allow_chore() {
+        return allow::row_card(row);
+    }
     let title = if row.change == "SET_SECRET" {
         format!("Add the secret {}", row.target)
     } else {
@@ -678,9 +695,24 @@ fn check_saved(store: &SqliteWorkflowStore, row: &ChangeRow) -> Result<HostSecre
     }
 }
 
-/// CH-R120 and CH-R121, before a person's yes is recorded. `Err` is the text of the 409. Nothing
-/// is written here.
-pub(crate) fn check_confirm(
+/// Everything a person's yes needs, before it is recorded. `Err` is the text of the 409. Nothing is
+/// written here. `requested` is the stored request with the card that the person saw.
+pub(crate) fn check_yes(
+    store: &SqliteWorkflowStore,
+    row: &ChangeRow,
+    users_admin: bool,
+    can_write_drafts: bool,
+    requested: &str,
+) -> Result<(), String> {
+    check_confirm(store, row, users_admin)?;
+    if row.is_allow_chore() {
+        allow::check_confirm(store, row, can_write_drafts, requested)?;
+    }
+    Ok(())
+}
+
+/// CH-R120 and CH-R121. A rule for another agent has more checks (`allow::check_confirm`).
+fn check_confirm(
     store: &SqliteWorkflowStore,
     row: &ChangeRow,
     users_admin: bool,
@@ -699,6 +731,9 @@ pub(crate) fn check_confirm(
             )
         }
         Err(_) => return Err("Your chosen assistant could not be read. Try again.".to_string()),
+    }
+    if row.is_allow_chore() {
+        return Ok(());
     }
     if row.change != "SET_SECRET" {
         return match crate::connectors::state_for(store, &row.requester_user_id, &row.target) {
@@ -724,7 +759,7 @@ pub(crate) fn needs_admin(row: &ChangeRow, users_admin: bool) -> bool {
     row.for_whom == FOR_EVERYONE && !users_admin
 }
 
-/// What the agent is told after a yes (CH-R123): `applied`, or `sent` to the admins.
+/// What the agent is told after a yes to a secret or an account (CH-R123): `applied`, or `sent` to the admins.
 pub(crate) fn answer(
     store: &SqliteWorkflowStore,
     row: &ChangeRow,
@@ -811,6 +846,8 @@ fn receipt_line(row: &ChangeRow) -> Option<Value> {
     let result = match (row.state.as_str(), row.routed_to.as_str()) {
         ("approved", _) => "applied",
         ("refused", _) => "refused",
+        // The person said yes, and the write failed (CH-R433).
+        ("failed", _) => "failed",
         ("pending" | "deciding", "self") => return None,
         ("pending" | "deciding", _) => "sent",
         _ => return None,

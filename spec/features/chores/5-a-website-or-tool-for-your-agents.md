@@ -106,41 +106,41 @@ Unit tests are in `vam-orchestrator` unless marked **run** (`vam-runtime`) or **
 ### Who may ask, and for which agent
 
 **CH-R400** WHEN a run may do chores (CH-R100, CH-R101) THE SYSTEM SHALL offer the input `agent`, and accept `ALLOW_HOST` and `ALLOW_TOOL` with it, with or without the switch. `ALLOW_HOST` without `agent` SHALL stay as in CH-R102. In every other run `agent` SHALL be refused with "Only the person's own assistant can ask for this.", and everything else SHALL be as before.
-Proves: `an-assistant-changes-only-the-persons-own-agents`; units `an_agent_opens_two_more_changes`, `an_agent_outside_chores_is_refused`; unit (run) `the_agent_input_is_offered_only_for_chores`. Status: pending
+Proves: `an-assistant-changes-only-the-persons-own-agents`; units `an_agent_opens_two_more_changes`, `an_agent_outside_chores_is_refused`; unit (run) `the_agent_input_is_offered_only_for_chores`. Status: met
 
 **CH-R401** WHEN `agent` is given THE SYSTEM SHALL first look whether it is the id or the name of the assistant itself (CH-R402), and then find it among the person's own agents: as an exact id, else as a name, in any letter case and without spaces around it. The name of an agent that isn't the person's own SHALL get "Agent not found", also when the person can see that agent. The other cases SHALL get their text in the table, and an agent that the person can't see SHALL get the same answer as one that doesn't exist.
-Proves: `an-assistant-changes-only-the-persons-own-agents`; units `an_agent_is_found_by_id_or_name`, `a_hidden_agent_is_like_a_missing_one`. Status: pending
+Proves: `an-assistant-changes-only-the-persons-own-agents`; units `an_agent_is_found_by_id_or_name`, `a_hidden_agent_is_like_a_missing_one`. Status: met
 
 **CH-R402** WHEN `agent` is the id of the assistant that asks, or its name and no own agent has the same one, THE SYSTEM SHALL refuse with its text in the table, also when the person owns the assistant.
-Proves: `an-assistant-changes-only-the-persons-own-agents`; unit `an_assistant_never_changes_itself`. Status: pending
+Proves: `an-assistant-changes-only-the-persons-own-agents`; unit `an_assistant_never_changes_itself`. Status: met
 
 ### Checking a proposal
 
 **CH-R410** WHEN a website is proposed for an agent THE SYSTEM SHALL take exactly one, with the check of CH-R103. No skill needs to declare it.
-Proves: unit `an_agents_website_is_one_exact_public_name`. Status: pending
+Proves: unit `an_agents_website_is_one_exact_public_name`. Status: met
 
 **CH-R411** WHEN a tool is proposed THE SYSTEM SHALL accept exactly one tool from the list that the person sees on that agent's page (`permissions_view::effective_permissions` of the draft, without other people's drafts), by its short or full name. For any other name it SHALL answer with at most ten names from that list that share a word of three or more letters with the asked name, or, if none does, tell the assistant to ask the person for the name on the agent's page.
-Proves: `an-assistant-changes-only-the-persons-own-agents`; units `only_a_listed_tool_can_be_allowed` (also that VAM's own switches and patterns are not accepted), `a_wrong_tool_name_gets_close_ones`. Status: pending
+Proves: `an-assistant-changes-only-the-persons-own-agents`; units `only_a_listed_tool_can_be_allowed` (also that VAM's own switches and patterns are not accepted), `a_wrong_tool_name_gets_close_ones`. Status: met
 
 **CH-R412** WHEN the target is known THE SYSTEM SHALL compare what the draft decides now with what it would decide with the new rule. It SHALL go on only if the decision becomes less strict and the general rule decides it now. A narrower rule in the draft that refuses or asks, such as `*.bank.com` or `skill:invoices/*`, SHALL never be replaced or overruled, and a rule outside the draft that still decides makes the change useless. Both get "Another rule decides this".
-Proves: `a-rule-the-person-wrote-is-not-undone-from-the-chat`; units `only_the_general_rule_can_be_overruled` (default, `tools:*`, `internet:*`, exact, wildcard, refuse, ask, ask every time), `a_change_without_effect_is_refused`. Status: pending
+Proves: `a-rule-the-person-wrote-is-not-undone-from-the-chat`; units `only_the_general_rule_can_be_overruled` (default, `tools:*`, `internet:*`, exact, wildcard, refuse, ask, ask every time), `a_change_without_effect_is_refused`. Status: met
 
 **CH-R413** WHEN an allow chore passes its checks THE SYSTEM SHALL apply CH-R108, together with the other chores of the run. The 24 hours after a refusal and "already waiting for a person" SHALL count for this agent and target, so that a refusal for one agent doesn't block another. It SHALL not count as one of the day's website requests to admins (`check_host_ask_cap`).
-Proves: units `an_allow_chore_shares_the_run_limit`, `a_refusal_counts_for_one_agent`. Status: pending
+Proves: units `an_allow_chore_shares_the_run_limit`, `a_refusal_counts_for_one_agent`. Status: met
 
 ### The card
 
 **CH-R420** WHEN an allow chore is stored THE SYSTEM SHALL write the card and the row as in "The settled shapes", with the before and after of CH-R412. The agent's name SHALL be plain text on one line, of at most 80 characters. If the name is empty, or another own agent has the same one, the title SHALL also have the last part of the id. `wordsNote` SHALL be as in CH-R111, because someone else's text may be why the assistant asks. A website's card SHALL say that saved keys for that website can be used too, because CH-R140 gives them to every session that may reach it. In the built-in card's description, the optional fields are no longer only for a secret or an account.
-Proves: `a-website-allowed-for-an-agent-works-after-its-release`; units `an_allow_card_says_before_and_after` (also saved keys and `wordsNote`), `two_agents_with_one_name_are_told_apart`, `todays_cards_keep_their_bytes` (existing). Status: pending
+Proves: `a-website-allowed-for-an-agent-works-after-its-release`; units `an_allow_card_says_before_and_after` (also saved keys and `wordsNote`), `two_agents_with_one_name_are_told_apart`, `todays_cards_keep_their_bytes` (existing). Status: met
 
 **CH-R421** WHEN an allow chore is listed in `GET /v1/change-requests?scope=mine` or by the CLI THE SYSTEM SHALL show it as a rule for that agent, named by the last part of its id, and never as an account. It SHALL never be in the list of an admin or of another person.
-Proves: unit `an_allow_row_names_its_agent`. Status: pending
+Proves: unit `an_allow_row_names_its_agent`. Status: met
 
 ### Confirming
 
 **CH-R430** WHEN the person confirms THE SYSTEM SHALL, before anything is recorded and beside CH-R121, check again: the agent is still their own, their sign-in may write drafts (`can_write_drafts`), and CH-R410 to R412 still give the same card. If not, it SHALL answer 409 with the text below, record no decision, change nothing and leave the card open. If the draft allows it by now, the yes counts, and nothing is written.
 Proves: `a-rule-the-person-wrote-is-not-undone-from-the-chat`; units `confirm_checks_the_agent_again` (each row, a rule added meanwhile, and an allow added meanwhile), `a_stranger_learns_nothing_from_confirming` (existing, with an allow chore)
-Contract: 409 on `POST /v1/approvals/{id}/decide` (CH-R120). Status: pending
+Contract: 409 on `POST /v1/approvals/{id}/decide` (CH-R120). Status: met
 
 | What is wrong | Text of the 409 |
 |---|---|
@@ -149,13 +149,13 @@ Contract: 409 on `POST /v1/approvals/{id}/decide` (CH-R120). Status: pending
 | The draft, the tool or a rule changed, so that the card isn't true any more | "This agent has changed. Refuse this card and ask again." |
 
 **CH-R431** WHEN the checks pass THE SYSTEM SHALL write exactly one rule, `allow` for the exact target, in the agent's draft with the person's rights (`update_draft_permissions`), and then settle the row. The check of CH-R412 SHALL be made once more on the very draft that is written, in one step with the write, so that a rule saved in between is not replaced and no other change of the draft is lost. No other rule, no default, no released version and no running session changes. If that check or the write fails, the row and the answer SHALL be `failed` as today, never `applied`. The request SHALL never be sent to an admin or another owner.
-Proves: `a-website-allowed-for-an-agent-works-after-its-release`; `a-tool-allowed-for-an-agent-is-saved-in-its-draft`; units `one_rule_is_written_and_nothing_else`, `a_rule_saved_in_between_wins`, `a_failed_write_is_not_applied`. Status: pending
+Proves: `a-website-allowed-for-an-agent-works-after-its-release`; `a-tool-allowed-for-an-agent-is-saved-in-its-draft`; units `one_rule_is_written_and_nothing_else`, `a_rule_saved_in_between_wins`, `a_failed_write_is_not_applied`. Status: met
 
 **CH-R432** WHEN the person refuses, the card runs out of time or the run is stopped THE SYSTEM SHALL change nothing in the draft.
-Proves: `a-tool-allowed-for-an-agent-is-saved-in-its-draft` (refused); unit `a_closed_allow_card_writes_nothing` (time, stopped run). Status: pending
+Proves: `a-tool-allowed-for-an-agent-is-saved-in-its-draft` (refused); unit `a_closed_allow_card_writes_nothing` (time, stopped run). Status: met
 
 **CH-R433** WHEN a run with an allow chore gets its receipt THE SYSTEM SHALL list it under `changes` as in CH-R150, with no other key. A yes whose write failed SHALL be listed with the result `failed`; today such a line is left out.
-Proves: `a-website-allowed-for-an-agent-works-after-its-release`; unit `an_allow_chore_is_in_the_receipt` (applied, refused, failed). Status: pending
+Proves: `a-website-allowed-for-an-agent-works-after-its-release`; unit `an_allow_chore_is_in_the_receipt` (applied, refused, failed). Status: met
 
 ### In Squrell App
 
@@ -175,7 +175,7 @@ Proves: `the-chores-card-works-on-a-phone-and-with-the-keyboard` (CH2's, with th
 ### Documentation
 
 **CH-R450** WHEN CH4 merges into the lane THE SYSTEM SHALL describe the input, the refusals, the 409s and the receipt's lines in `docs/src/content/docs/orchestrator/change-proposals.md`, `docs/src/content/docs/security/run-receipt.md` and `docs/api/openapi.yaml`.
-Proves: Unproven (documentation; `vam-e2e check` and the API file's checks run, the text is read in the spec review). Status: pending
+Proves: Unproven (documentation; `vam-e2e check` and the API file's checks run, the text is read in the spec review). Status: met
 
 ## New scenarios
 

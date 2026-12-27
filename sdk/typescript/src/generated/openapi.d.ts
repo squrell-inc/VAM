@@ -13552,6 +13552,8 @@ export interface paths {
                  *     its deadline. Also for a secret or an account that a person's own assistant asked for, while it
                  *     isn't there yet, and when that agent isn't the person's assistant any more: the message says
                  *     what to do, nothing is recorded, and the card stays open.
+                 *     The same for a website or a tool of another agent, when that agent isn't the person's own any
+                 *     more, the sign-in may not write drafts, or its draft changed so that the card isn't true.
                  *      */
                 409: {
                     headers: {
@@ -17855,7 +17857,7 @@ export interface components {
              * @enum {string}
              */
             forWhom?: "" | "me" | "everyone";
-            /** @description The URN of the person's own assistant that asked for a secret or an account. Empty in every other row. */
+            /** @description The URN of the person's own assistant that asked for a secret, an account, or a website or tool of another agent (`agentUrn`). Empty in every other row. */
             proposedBy?: string;
             /** @description The agent's own words. */
             agentReason?: string;

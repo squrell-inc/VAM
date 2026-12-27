@@ -831,7 +831,7 @@ fn validate_release_version(version: &Version) -> Result<(), OrchestratorError> 
 }
 
 /// A draft still on `capability_policy` or `hitl_policy`. AX-5.6b migrates it.
-fn is_legacy_permissions_draft(spec: &AgentSpec) -> bool {
+pub(crate) fn is_legacy_permissions_draft(spec: &AgentSpec) -> bool {
     spec.capability_policy.is_some() || spec.hitl_policy.is_some()
 }
 
@@ -959,6 +959,63 @@ fn write_draft_permissions(
         DraftWriter::Full => store.publish_agent_draft_with_owner(&spec, owner),
         DraftWriter::Restricted(max) => store.publish_agent_draft_restricted(&spec, owner, max),
     }
+}
+
+/// How often [`add_rule_if`] looks again when someone else saves the draft meanwhile.
+const ADD_RULE_TRIES: usize = 8;
+
+/// Saves one more rule in the owner's draft, in one step with the look that asks for it: `rule`
+/// gets the very draft that is then written. When the draft was saved in between, it is read and
+/// looked at again. `Ok(None)` from `rule` writes nothing. An `Err` of `rule` and of the store
+/// both write nothing.
+pub(crate) fn add_rule_if(
+    store: &SqliteWorkflowStore,
+    urn: &str,
+    owner: &str,
+    rule: impl Fn(&AgentSpec) -> Result<Option<PermissionRule>, OrchestratorError>,
+) -> Result<(), OrchestratorError> {
+    let owner = crate::owner::resolved_owner(owner);
+    let table = CatalogKind::Agent.table();
+    let read = |connection: &rusqlite::Connection| {
+        fetch_spec_draft_row(connection, table, urn)?
+            .filter(|row| crate::owner::resolved_owner(&row.owner_user_id) == owner)
+            .ok_or_else(|| crate::catalog::no_draft_error("agent", urn))
+    };
+    for _ in 0..ADD_RULE_TRIES {
+        let row = read(&*store.proposals_conn()?)?;
+        let seen = row.digest.clone();
+        let mut spec = decode_agent(row)?;
+        if is_legacy_permissions_draft(&spec) {
+            return Err(legacy_draft_conflict(urn));
+        }
+        let Some(rule) = rule(&spec)? else {
+            return Ok(());
+        };
+        upsert_permission_rule(spec.permissions.get_or_insert_with(Default::default), rule);
+        spec.validate()
+            .map_err(|e| OrchestratorError::InvalidContract(e.to_string()))?;
+        let (bytes, digest) = encode_spec(&spec)?;
+        crate::catalog_tier::reject_caller_platform_urn(urn, "agent")?;
+        let connection = store.proposals_conn()?;
+        if read(&connection)?.digest != seen {
+            continue;
+        }
+        upsert_spec_draft(
+            &connection,
+            CatalogKind::Agent,
+            urn,
+            &bytes,
+            &digest,
+            owner,
+            CATALOG_DRAFT_SLOT_MAJOR,
+            CATALOG_DRAFT_SLOT_MINOR,
+            CATALOG_DRAFT_SLOT_PATCH,
+        )?;
+        return Ok(());
+    }
+    Err(OrchestratorError::Conflict(format!(
+        "agent '{urn}' was saved too often at the same time"
+    )))
 }
 
 /// Insert `rule`, or replace the existing rule for the same target.

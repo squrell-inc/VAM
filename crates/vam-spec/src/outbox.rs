@@ -37,10 +37,19 @@ pub const PROPOSE_CHANGE_SWITCH: &str = "human.proposeChange";
 /// published rules name `propose_change`: it may ask for a secret or an account.
 pub const CHORES_INPUT: &str = "propose_chores";
 /// The changes that such a run may propose with the switch off.
-pub const CHORE_RULE_CHANGES: &[&str] = &["SET_SECRET", "CONNECT_CONNECTOR", "ALLOW_HOST"];
+pub const CHORE_RULE_CHANGES: &[&str] = &[
+    "SET_SECRET",
+    "CONNECT_CONNECTOR",
+    "ALLOW_HOST",
+    "ALLOW_TOOL",
+];
 /// The inputs of `propose_change` that only describe a secret.
 pub const SECRET_INPUTS: &[&str] = &["website", "forWhom", "auth"];
-/// The refusal of [`SECRET_INPUTS`] in any other run.
+/// The input that names another agent of the person, only with a change of [`AGENT_CHANGES`].
+pub const AGENT_INPUT: &str = "agent";
+/// The changes that an assistant may ask for another agent of the person.
+pub const AGENT_CHANGES: &[&str] = &["ALLOW_HOST", "ALLOW_TOOL"];
+/// The refusal of [`SECRET_INPUTS`] and [`AGENT_INPUT`] in any other run.
 pub const ONLY_OWN_ASSISTANT: &str = "Only the person's own assistant can ask for this.";
 
 /// The outbox tools. `ask_user` never posts: the host turns it into a question

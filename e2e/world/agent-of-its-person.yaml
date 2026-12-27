@@ -1,0 +1,21 @@
+piece: agent-of-its-person
+kind: agent
+# Not written at `given`: a `put-draft` step saves it as an identity's own agent. It may use a shell and no other
+# tool, and it reaches no website. One rule is written against a group of websites.
+deferred: true
+body:
+  spec:
+    resourceId: { urn: "urn:vam:agent:local.vam.dev/{{ns}}/{{name}}" }
+    displayName: Invoices
+    description: Agent of one person, with a shell and no website
+    role: Tester
+    systemInstructions: Use run when asked. Finish with task_complete.
+    permissions:
+      tools:
+        default: deny
+        rules:
+          - { target: "builtin:run", decision: allow }
+      internet:
+        default: deny
+        rules:
+          - { target: "*.bank.example", decision: deny }
