@@ -61,6 +61,11 @@ pub fn valid_exact_path(p: &str) -> bool {
         })
 }
 
+/// True when the exact path has an open slot.
+pub(crate) fn has_slot(p: &str) -> bool {
+    p.split('/').any(|seg| seg == SLOT)
+}
+
 /// What a slot takes: a request segment, percent-decoded once, of 1 to 512 ASCII letters, digits
 /// and `- _ . ~ : @ =`, starting with a letter or a digit. So it is never '.' or '..', holds no
 /// separator, and holds no '%' that another decoding could turn into one.

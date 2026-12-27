@@ -748,10 +748,14 @@ pub struct RuleSummary {
     pub decision: String,
 }
 
-/// A path scope in words: `/` is "any path on <host>".
+/// A path scope in words: `/` is "any path on <host>", and an exact path with an open slot says
+/// what the slot stands for.
 pub fn describe_reach(host: &str, reach: &PathReach) -> String {
+    use crate::skill_egress::{has_slot, SLOT};
     if reach.any_path {
         format!("any path on {host}")
+    } else if reach.exact && has_slot(&reach.path) {
+        format!("exactly {} where {SLOT} is any one part", reach.path)
     } else if reach.exact {
         format!("exactly {}", reach.path)
     } else {
