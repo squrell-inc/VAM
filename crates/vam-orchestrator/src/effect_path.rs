@@ -71,6 +71,7 @@ pub fn is_internal_adapter(name: &str) -> bool {
             | "read_threads"
             | "use_app"
             | "pin_app"
+            | "open_thread"
     )
 }
 

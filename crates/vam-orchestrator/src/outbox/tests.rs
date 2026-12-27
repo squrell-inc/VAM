@@ -231,6 +231,16 @@ fn default_deny() -> Fx {
 }
 
 pub(crate) fn intent(fx: &Fx, tool: &str, args: &prost_types::Struct) -> ToolIntentResponse {
+    intent_signed(fx, tool, args, vam_spec::outbox::tool_digest(tool))
+}
+
+/// [`intent`] for a tool whose catalog digest the guest signs.
+pub(crate) fn intent_signed(
+    fx: &Fx,
+    tool: &str,
+    args: &prost_types::Struct,
+    digest: String,
+) -> ToolIntentResponse {
     fx.ctx.handle_tool_intent_request(
         &fx.store,
         ToolIntentRequest {
@@ -240,7 +250,7 @@ pub(crate) fn intent(fx: &Fx, tool: &str, args: &prost_types::Struct) -> ToolInt
             arguments_digest: None,
             script_digest: Some(vam_spec::v1::Digest {
                 algorithm: 1,
-                hex_hash: vam_spec::outbox::tool_digest(tool),
+                hex_hash: digest,
             }),
             call_id: String::new(),
         },

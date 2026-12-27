@@ -1287,6 +1287,9 @@ impl SessionSecurityContext {
                 },
                 Err(refusal) => return tool_error_response(refusal),
             }
+        } else if adapter_id == crate::open_thread::TOOL && tool_name != crate::open_thread::TOOL {
+            // The adapter is reserved to the tool that the agent's rule names.
+            return tool_error_response("this tool may not use the open_thread adapter");
         } else if adapter_id == crate::ask_person::TOOL || tool_name == crate::ask_person::TOOL {
             // Reached only after the asker allowed the exact text on the card. Run, asker and
             // recipient checks come from the leased run and the host's rows, never from the

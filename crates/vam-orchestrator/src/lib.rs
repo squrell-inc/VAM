@@ -117,6 +117,7 @@ pub mod notifications;
 pub mod notifications_tool;
 pub mod notify_delivery;
 pub mod notify_gateway;
+pub mod open_thread;
 pub mod outbox;
 pub mod outcomes;
 pub mod outside_action;

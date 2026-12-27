@@ -54,6 +54,8 @@ pub const BACKGROUND_START_TOOL_NAME: &str = "background_start";
 pub const USE_APP_TOOL_NAME: &str = "use_app";
 /// Name of the host tool that pins and unpins the person's apps (CH-R500).
 pub const PIN_APP_TOOL_NAME: &str = "pin_app";
+/// Name of the host tool that opens a thread that waits for the person (TM-R500).
+pub const OPEN_THREAD_TOOL_NAME: &str = "open_thread";
 /// Refusal of a press that does not fit in one message to the host (UA-R37).
 pub(crate) const USE_APP_TOO_LARGE: &str =
     "input_too_large: the values are too big for one call, send fewer rows; nothing was pressed";
@@ -864,6 +866,40 @@ pub fn pin_app_tool_spec() -> ToolSpec {
     }
 }
 
+/// Host-exec tool that opens a thread holding the agent's question (TM-R513). The host decides
+/// whether it is offered and checks every call, with its own words for a field that is too long.
+pub fn open_thread_tool_spec() -> ToolSpec {
+    let schema = serde_json::json!({
+        "type": "object",
+        "properties": {
+            "title": {"type": "string",
+                      "description": "The thread's name: one line, at most 80 characters."},
+            "message": {"type": "string",
+                        "description": "Your question, at most 4096 bytes."},
+            "key": {"type": "string",
+                    "description": "What the thread is about, such as the id of a chat. At most 200 characters."}
+        },
+        "required": ["title", "message", "key"],
+        "additionalProperties": false
+    });
+    ToolSpec {
+        name: OPEN_THREAD_TOOL_NAME.to_string(),
+        description: "Open a thread that waits for the person, with your question in it. It starts nothing and messages nobody. When the person answers there, you get your question with their words. Use it only for a question you can't go on without. When the person is here in the open chat, ask there instead. Give one `key` for each subject, such as the id of a chat: while a thread with that key waits for an answer, no second one is opened, and you get that thread back with `opened: false`.".to_string(),
+        input_schema_json: schema.to_string(),
+        execution_provider: Some(vam_spec::v1::tool_spec::ExecutionProvider::HostExec(
+            HostExecSpec {
+                adapter_id: OPEN_THREAD_TOOL_NAME.to_string(),
+                config: Default::default(),
+            },
+        )),
+        required_secrets: vec![],
+        side_effect: SideEffectClass::MutableLocal as i32,
+        output_schema_json: String::new(),
+        timeout: None,
+        ..Default::default()
+    }
+}
+
 /// A person tagged in the task's first message (run input `mentioned_people`).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 pub struct MentionedPerson {
@@ -1130,6 +1166,9 @@ pub fn boot_candidate_tools(
     // Offered only when the host advertises it (the person's own assistant, with a rule on
     // `builtin:pin_app`).
     tools.push(pin_app_tool_spec());
+    // Offered only when the host advertises it (a rule of exactly `allow` on
+    // `builtin:open_thread`, in a run that may open a thread).
+    tools.push(open_thread_tool_spec());
     // Offered only when the host advertises it (a rule of exactly `ask` on `builtin:ask_person`).
     tools.push(ask_person_tool_spec(&current_mentioned_people()));
     // Offered only when the host advertises them (a rule of exactly `ask` on
@@ -1872,6 +1911,40 @@ mod tests {
         assert!(check(serde_json::json!({"app": "Sales", "action": "move"})).is_err());
         let boot = boot_candidate_tools(&[], "", false);
         assert!(boot.iter().any(|t| t.name == PIN_APP_TOOL_NAME));
+    }
+
+    #[test]
+    fn open_thread_schema_and_description() {
+        use vam_spec::validation::Validate;
+        // TM-R513: what the description says, within 600 characters.
+        let spec = open_thread_tool_spec();
+        assert_eq!(spec.name, OPEN_THREAD_TOOL_NAME);
+        assert!(spec.validate().is_ok());
+        assert!(spec.description.chars().count() <= 600);
+        for says in [
+            "a thread that waits for the person",
+            "starts nothing",
+            "one `key` for each subject",
+            "only for a question you can't go on without",
+            "in the open chat, ask there instead",
+        ] {
+            assert!(spec.description.contains(says), "{says}");
+        }
+        let check = |args: serde_json::Value| {
+            vam_spec::call_check::check_args(&spec.name, &args, &spec.input_schema_json, false)
+        };
+        let ok = serde_json::json!({"title": "Units", "message": "How many?", "key": "chat-1"});
+        assert!(check(ok.clone()).is_ok());
+        for field in ["title", "message", "key"] {
+            let mut less = ok.clone();
+            less.as_object_mut().unwrap().remove(field);
+            assert!(check(less).is_err(), "{field}");
+        }
+        // The schema names no other field; the host refuses one.
+        let schema: serde_json::Value = serde_json::from_str(&spec.input_schema_json).unwrap();
+        assert_eq!(schema["additionalProperties"], false);
+        let boot = boot_candidate_tools(&[], "", false);
+        assert!(boot.iter().any(|t| t.name == OPEN_THREAD_TOOL_NAME));
     }
 
     #[test]
