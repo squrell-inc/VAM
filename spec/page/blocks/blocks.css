@@ -232,6 +232,7 @@ summary.vam-b-section-title { cursor: pointer; }
 .vam-b-label { min-width: 0; font-size: 0.8125rem; font-weight: 600; }
 .vam-b-field input, .vam-b-field select, .vam-b-field textarea, .vam-b-search { min-height: 36px; padding: 6px 12px; border: 1px solid color-mix(in srgb, var(--b-edge), var(--b-ink) var(--b-tint)); border-radius: var(--b-ctl); background: var(--b-raised); color: var(--b-ink); font: inherit; }
 .vam-b-search { max-width: 20rem; }
+.vam-b-search::placeholder { color: var(--b-soft); }
 .vam-b-field input[type=checkbox] { width: 18px; min-height: 18px; }
 .vam-b-message { margin: 0; min-height: 0; }
 .vam-b-bform { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; }
@@ -393,15 +394,14 @@ summary.vam-b-section-title { cursor: pointer; }
 @media (hover: hover) and (pointer: fine) {
   .vam-b-scroll tbody tr:hover, .vam-b-tablabel:hover { background: var(--b-hover); }
   .vam-b-btn[data-tone=neutral]:hover { background-color: color-mix(in srgb, var(--b-alt), var(--b-ink) 5%); }
-  .vam-b-btn:not([data-tone=neutral]):hover { filter: brightness(0.92); }
-  /* The filter takes contrast away from the text too (AL-R633). */
-  :root[data-vam-contrast=high] .vam-b-btn:not([data-tone=neutral]):hover { filter: none; text-decoration: underline; }
-  .vam-b-btn.vam-b-quiet:hover { background: var(--b-hover); filter: none; }
+  /* A ring, for anything over the button would take contrast from its text (AL-R633). */
+  .vam-b-btn:not([data-tone=neutral], .vam-b-quiet, :focus-visible):hover { outline: 3px solid color-mix(in srgb, var(--b-tone) 35%, transparent); }
+  .vam-b-btn.vam-b-quiet:hover { background: var(--b-hover); }
   .vam-b-card:hover, .vam-b-stat:hover { box-shadow: var(--b-over); }
 }
 @media screen and (prefers-reduced-motion: no-preference) {
   .vam-b-scroll tbody tr, .vam-b-tablabel { transition: background-color var(--b-tone-time); }
-  .vam-b-btn { transition: background-color var(--b-tone-time), filter var(--b-tone-time), transform var(--b-dip); }
+  .vam-b-btn { transition: background-color var(--b-tone-time), transform var(--b-dip); }
   .vam-b-btn:active { transform: scale(0.96); }
   .vam-b-card, .vam-b-stat { transition: transform var(--b-lift-time) var(--b-ease), box-shadow var(--b-lift-time); }
   .vam-b-confirm:popover-open, .vam-b-morelist:popover-open { animation: vam-b-pop var(--b-open-time) var(--b-ease); }
