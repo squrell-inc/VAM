@@ -1091,6 +1091,51 @@ mod tests {
     }
 
     #[test]
+    fn microsoft_365_asks_for_these_sixteen_permissions() {
+        let c = parse_connector(builtin_file("microsoft-365.json")).unwrap();
+        assert_eq!(
+            c.urn,
+            "urn:vam:connector:hub.squrell.cloud/squrell/microsoft-365"
+        );
+        assert_eq!(c.version, "1.1.0");
+        let Provider::Oauth2(p) = &c.provider else {
+            panic!("microsoft-365 signs in with OAuth");
+        };
+        assert_eq!(p.profile, OAuthProfile::Entra);
+        assert_eq!(
+            p.client_id.as_deref(),
+            Some("082509e4-090b-47d8-878f-eb6b3b0985d2")
+        );
+        // The whole list: nothing here edits or deletes a message, or reads a file.
+        assert_eq!(
+            p.scopes,
+            [
+                "openid",
+                "profile",
+                "email",
+                "offline_access",
+                "User.Read",
+                "Mail.ReadWrite",
+                "Mail.Send",
+                "Calendars.ReadWrite",
+                "Chat.Read",
+                "ChatMessage.Send",
+                "Chat.Create",
+                "Team.ReadBasic.All",
+                "Channel.ReadBasic.All",
+                "ChannelMessage.Read.All",
+                "ChannelMessage.Send",
+                "User.ReadBasic.All",
+            ]
+        );
+        let bindings = c.bindings.unwrap_or_default();
+        assert_eq!(bindings.len(), 1);
+        assert_eq!(bindings[0].name, "graph");
+        assert_eq!(bindings[0].placeholder, "vamsec_m365_graph");
+        assert_eq!(bindings[0].hosts, ["graph.microsoft.com"]);
+    }
+
+    #[test]
     fn a_new_file_is_listed_and_a_duplicate_or_invalid_one_is_refused() {
         let mut files: Vec<(&str, &str)> = BUILTIN_CONNECTOR_FILES.to_vec();
         let mut extra = m365();

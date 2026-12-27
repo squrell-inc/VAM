@@ -3789,6 +3789,69 @@ pub(crate) mod tests {
         .unwrap()
     }
 
+    /// The permissions of the built-in file before it asked for Teams.
+    const EARLIER_SCOPES: [&str; 8] = [
+        "openid",
+        "profile",
+        "email",
+        "offline_access",
+        "User.Read",
+        "Mail.ReadWrite",
+        "Mail.Send",
+        "Calendars.ReadWrite",
+    ];
+
+    /// Every column of every row of `table`, as stored.
+    fn stored_rows(store: &SqliteWorkflowStore, table: &str) -> Vec<Vec<rusqlite::types::Value>> {
+        let connection = store.connection.lock().unwrap();
+        let mut statement = connection
+            .prepare(&format!("SELECT * FROM {table} ORDER BY 1, 2"))
+            .unwrap();
+        let columns = statement.column_count();
+        let rows = statement
+            .query_map([], |r| (0..columns).map(|i| r.get(i)).collect())
+            .unwrap();
+        rows.collect::<Result<_, _>>().unwrap()
+    }
+
+    /// TM-R2.
+    #[test]
+    fn an_update_of_the_built_in_file_keeps_consent_and_connections() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vamd.db");
+        let tables = ["node_enabled_connectors", "connector_connections"];
+        let before = {
+            let store = Arc::new(SqliteWorkflowStore::open(&path).unwrap());
+            let vault = SecretsVault::for_tests(store.clone());
+            let on = consented_node(Some(TENANT), true);
+            store.put_node_connector(&on).unwrap();
+            let req = conn_req(TENANT, "ada@contoso.com");
+            let mut plan = plan_connection(&m365(), Some(&on), &req, 100).unwrap();
+            plan.scopes = EARLIER_SCOPES.map(String::from).to_vec();
+            write_connection(&store, &vault, "ada", "microsoft-365", &plan, &req, None, 100)
+                .unwrap();
+            tables.map(|t| stored_rows(&store, t))
+        };
+        // The file this node was built with asks for more than the stored sign-in holds.
+        let provider = entra_provider(&m365()).unwrap().clone();
+        assert!(provider.scopes.len() > EARLIER_SCOPES.len());
+
+        let store = SqliteWorkflowStore::open(&path).unwrap();
+        assert_eq!(tables.map(|t| stored_rows(&store, t)), before);
+        let node = store.node_connector("microsoft-365").unwrap().unwrap();
+        assert!(node.enabled);
+        assert_eq!(node.consent_tenant_id.as_deref(), Some(TENANT));
+        let row = store
+            .connector_connection("ada", "microsoft-365")
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.scopes, EARLIER_SCOPES);
+        assert_eq!(
+            state_for(&store, "ada", "microsoft-365").unwrap(),
+            Some(CallerState::Connected)
+        );
+    }
+
     #[test]
     fn tokens_are_connection_kind_rows_and_the_table_holds_none() {
         let (store, vault) = rest_world();
