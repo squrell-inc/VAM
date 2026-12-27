@@ -124,6 +124,9 @@ Each item in the `tools` list represents a discrete capability exposed to the LL
   - `MUTABLE_LOCAL`: Mutates local workspace files inside the microVM.
   - `MUTABLE_EXTERNAL`: Mutates third-party state outside the VM (e.g. `jira_transition_issue`, `jira_create_issue`). Triggers HITL review when enforced by Cedar policies.
 - **`approvalRequired`** *(optional, default `false`)*: Source rule of `ask` for **this tool only**. JSON name `approvalRequired` (`approval_required` on the protobuf field). A skill can set it only on tools that skill declares; it has no syntax to name another skill's tool, and it cannot turn the rule off for anyone else (tighten-only). The session catalog records `skill_name` (the manifest `name`) and `approval_required` from each tool.
+- **`bringsOutsideWords`** *(optional, default `false`)*: The tool's answer may hold words that someone other than the member wrote, such as messages, mail or meeting text. Once a call is allowed, saved tool choices [pause in that chat](/security/permissions/#when-choices-pause), so later asks get a card. It is allowed on `localExec` and `hostExec` tools, not on a tool of an MCP server or a broker. The model is not told about it.
+  - Set it on every tool that returns such words.
+  - With a [connector](#skills-that-need-a-connector), also set it on every tool whose declared addresses return messages, even if the tool only sends. While a call is open, any program on the agent's machine can use that call's addresses.
 - **`timeout`**: Maximum execution duration before the runner kills the subprocess (e.g. `"30s"`, `"15s"`).
 
 ### Deprecated: `policy`
@@ -251,6 +254,22 @@ With `inject: header` the connector file names the header (`headerName`, for exa
 A connector refuses these `headerName` values when it is checked (`vam connector validate`) and again at import: the headers the node's egress filter strips before a request leaves (`Host`, `Connection`, `Keep-Alive`, `TE`, `Trailer`, `Trailers`, `Transfer-Encoding`, `Upgrade`, `Content-Length`, `X-Target-Url`, `Proxy-Authenticate`, `Proxy-Authorization`, `Proxy-Connection`, and every other `Proxy-*` name), and `Cookie`. `Authorization` is allowed, for a service that wants its own word there (`Token `) or none. Names are compared without regard to letter case. A key is never sent as a query parameter (`inject: query` is refused in a listing).
 
 An API key is entered by the member at Connect, stored on the node pinned to the connector's hosts, and used only for that member's own calls. Where the key goes is part of the connector's capability summary: an update that moves it (for example from `Authorization` to a named header) resets the admin's Enable, as a changed host does.
+
+**Open slots in exact paths.** `egress[].paths` lists exact paths, matched whole. Where a part of the path is an id that is only known at run time, write `{id}`:
+
+```json
+"egress": [{
+  "binding": "api",
+  "host": "{subdomain}.ticketdesk.example",
+  "methods": ["POST"],
+  "paths": ["/api/v2/tickets/{id}/comments"]
+}]
+```
+
+- `{id}` stands for one whole part of the path, so a request needs the same number of parts, with every other part equal.
+- The part it takes is 1 to 512 ASCII letters, digits and `- _ . ~ : @ =` after percent-decoding once, and starts with a letter or a digit.
+- A path has one to three slots. The first and the last part are never a slot, and no other braces are allowed.
+- `pathPrefixes` has no slots.
 
 **The key types of a connector.** `provider.kind` in the connector file says which key the service wants. A file never holds a key, a client id or an access key id.
 

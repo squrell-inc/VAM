@@ -862,6 +862,11 @@ background refresh for plain MCP connections.
 
 Not built yet: refresh before expiry for plain MCP connections (only connector bindings refresh early).
 
+A Microsoft 365 sign-in is renewed, before a call or when the connection is checked, with the permissions
+that were listed when the person signed in, less any that the connector file has since dropped. If none
+are left, or the stored list cannot be read, the renewal asks for the file's list. Permissions added to
+the file later are asked for when the person signs in again. A renewal does not change the stored list.
+
 ### MCP credentials are host-only
 
 Every row a connection writes (`{id}/auth-header`, `{id}/header/*`, `{id}/oauth/*`) has the vault

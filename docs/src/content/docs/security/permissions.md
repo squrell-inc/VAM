@@ -171,13 +171,20 @@ the choice stays saved. `lockedReason` says why.
 | A colleague's request or reply is in the chat | `a colleague's words are in this chat: asks every time` |
 | The scan marked suspicious text | `suspicious text in this chat: asks every time, a new chat starts clean` |
 | Whose words drive the run cannot be checked | `could not check whose words are in this chat: asks every time` |
+| A tool that [brings other people's words](/authoring/skill-manifest/#3-security--safety-attributes) was allowed in the chat | `other people's words are in this chat: asks every time, a new chat starts clean` |
 
 The pause lasts for every later run in that chat, also after the chat is shortened or the node
 restarts. It follows the run into hand-offs, background jobs, reports, and schedules or delayed
-messages made in that chat. A new chat in the same workspace starts clean
+messages made in that chat, except that a report does not carry the pause for other people's words. A new chat in the same workspace starts clean
 (`a-saved-choice-pauses-after-the-chat-reads-flagged-text`,
 `an-outside-trigger-asks-despite-a-saved-choice`, `a-colleagues-request-asks-despite-a-saved-choice`,
 `a-shared-app-run-never-offers-always`).
+
+The pause for other people's words starts when a call of such a tool is allowed, so it counts from the
+next decision. If it cannot be saved, the call is refused and the tool does not run. It is the weakest
+cause: when another one holds too, the card gives that one. A report back from another agent does not
+carry it to the chat that receives the report; hand-offs, background jobs, schedules and delayed messages
+do. A card for a change to settings says `Someone else's words are in this chat.`
 
 Other once only cards say `an attached policy asks every time`, `a card refresh asks every time`,
 `a page button asks every time`, `the agent's rule: asks every time`, `a question is asked each time`, `a change the agent proposes is
