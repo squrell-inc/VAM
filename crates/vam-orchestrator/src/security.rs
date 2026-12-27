@@ -2184,6 +2184,17 @@ impl SessionSecurityContext {
             }
         }
 
+        // A tool that brings other people's words: every gate and guard allowed the call, so saved
+        // choices pause in the run and its chat before the machine is answered (TM-R21). A pause
+        // that can't be written stops the call (TM-R22).
+        if catalog_entry.brings_outside_words && outcome.is_allowed() {
+            if let Err(e) = crate::whose_words::pause_for_outside_words(store, &self.session_id) {
+                decided_by = crate::run_facts::decided_by::HOST_ERROR;
+                let why = format!("saved choices could not be paused: {e}");
+                outcome = decided(Err(ToolFailure::fault(why)), &mut fault);
+            }
+        }
+
         // A call that does not go through leaves no pass behind.
         if step_arguments && !outcome.is_allowed() {
             let _ = store.take_pass(&self.session_id, &tool_name, &computed_digest);
@@ -9925,6 +9936,243 @@ pub(crate) mod tests {
         };
         let stopped = ctx.handle_tool_intent_request(&store, call);
         assert_fault("the token", &stopped, 13);
+    }
+}
+
+/// The pause of a tool that brings other people's words, at the call (TM-R21 to R23).
+#[cfg(test)]
+mod outside_words_tests {
+    use super::permissions_mode_tests::{call, lease, MCP_TOOL, RUN, SESSION};
+    use super::*;
+    use crate::choice_use::tests::{
+        approve, assert_asks, assert_runs, card, card_reason, last_record, recorded, save, sql,
+        text, world, write, World, FILE_A, WRITE,
+    };
+    use vam_spec::v1::tool_intent_response::Disposition;
+    use vam_spec::v1::PermissionDecision::{self, Allow, Ask, Deny};
+
+    /// A skill tool that only reads, so the rules by side effect allow it.
+    const READ: &str = "jira_search";
+    const READ_TARGET: &str = "skill:jira/jira_search";
+    const ISSUE_TARGET: &str = "mcp:mcp.atlassian.com/create_issue";
+    const OTHERS: &str =
+        "other people's words are in this chat: asks every time, a new chat starts clean";
+
+    fn mark(w: &World, tool: &str) {
+        sql(
+            w,
+            "UPDATE session_tool_catalog SET brings_outside_words = 1 \
+             WHERE session_id = ?1 AND tool_name = ?2",
+            [SESSION, tool],
+        );
+    }
+
+    /// A screened run in the owner's chat, where `read` brings other people's words.
+    fn marked(rules: &[(&str, PermissionDecision)]) -> World {
+        let w = world(rules);
+        mark(&w, READ);
+        w
+    }
+
+    /// The causes in the run's row and the chat's; `None`: no row.
+    fn causes(w: &World) -> (Option<String>, Option<String>) {
+        (
+            text(
+                w,
+                "SELECT (SELECT cause FROM paused_marks WHERE kind = 'run' AND key1 = ?1)",
+                [RUN],
+            ),
+            text(
+                w,
+                "SELECT (SELECT cause FROM paused_marks WHERE kind = 'chat')",
+                [],
+            ),
+        )
+    }
+
+    /// As the screened run starts.
+    fn clear() -> (Option<String>, Option<String>) {
+        (Some(String::new()), None)
+    }
+
+    fn paused() -> (Option<String>, Option<String>) {
+        (Some("others".into()), Some("others".into()))
+    }
+
+    fn request(tool: &str, call_id: &str) -> ToolIntentRequest {
+        ToolIntentRequest {
+            lease: Some(lease()),
+            tool_name: tool.to_string(),
+            arguments: None,
+            arguments_digest: None,
+            script_digest: None,
+            call_id: call_id.to_string(),
+        }
+    }
+
+    fn send(w: &World, request: ToolIntentRequest) -> ToolIntentResponse {
+        w.ctx.handle_tool_intent_request(&w.store, request)
+    }
+
+    #[track_caller]
+    fn assert_stopped(response: &ToolIntentResponse) {
+        assert_eq!(
+            response.disposition,
+            Disposition::Denied as i32,
+            "{response:?}"
+        );
+        assert!(response.capability_token.is_none(), "{response:?}");
+    }
+
+    /// Refused as a fault of VAM's own.
+    #[track_caller]
+    fn assert_fault(response: &ToolIntentResponse) {
+        assert_stopped(response);
+        let error = response.error.as_ref().expect("an error");
+        assert_eq!(
+            *error,
+            tool_failure::check_fault(READ, "as a fault is answered"),
+        );
+    }
+
+    #[test]
+    fn the_pause_is_there_before_the_answer() {
+        let w = marked(&[(WRITE, Ask), (READ_TARGET, Ask)]);
+        save(&w, WRITE, "allow");
+        save(&w, READ_TARGET, "allow");
+        assert_runs(&write(&w, FILE_A));
+        assert_eq!(causes(&w), clear());
+        // The marked call itself is decided without the pause: its saved choice answers it.
+        assert_runs(&call(&w.ctx, &w.store, READ));
+        assert_eq!(causes(&w), paused());
+        // Every call decided after it is decided with the pause.
+        let asked = assert_asks(&write(&w, FILE_A));
+        assert_eq!(card_reason(&w, &asked), OTHERS);
+
+        // It is there before the token is made: a call that then gets none has paused already.
+        let mut w = marked(&[]);
+        w.ctx.mint = |_, _| {
+            Err(vam_security::SecurityError::TokenSerialization(
+                "disk full".into(),
+            ))
+        };
+        assert_stopped(&call(&w.ctx, &w.store, READ));
+        assert_eq!(causes(&w), paused());
+
+        // And before the journal: the same for a call whose row can't be written.
+        let w = world(&[(ISSUE_TARGET, Allow)]);
+        mark(&w, MCP_TOOL);
+        sql(
+            &w,
+            "CREATE TRIGGER no_journal BEFORE INSERT ON effect_journal \
+             BEGIN SELECT RAISE(ABORT, 'no'); END",
+            [],
+        );
+        assert_stopped(&send(&w, request(MCP_TOOL, "c1")));
+        assert_eq!(causes(&w), paused());
+    }
+
+    #[test]
+    fn a_marked_tool_does_not_run_without_its_pause() {
+        for broken in [
+            "CREATE TRIGGER no_marks BEFORE INSERT ON paused_marks \
+             BEGIN SELECT RAISE(ABORT, 'no'); END",
+            // The chat can't be found out.
+            "UPDATE runs SET spec_json = '{' || spec_json",
+        ] {
+            let w = marked(&[(WRITE, Allow)]);
+            sql(&w, broken, []);
+            // A tool without the mark still runs: what stops the other is its pause.
+            assert_runs(&write(&w, FILE_A));
+            assert_fault(&call(&w.ctx, &w.store, READ));
+            assert_eq!(
+                last_record(&w),
+                recorded("denied", "host_error", false),
+                "{broken}"
+            );
+            assert_eq!(causes(&w), clear(), "{broken}");
+        }
+    }
+
+    #[test]
+    fn a_failed_pause_leaves_no_trace() {
+        // The run's row is written first and the chat's second.
+        const NO_CHAT: &str = "CREATE TRIGGER no_chat BEFORE INSERT ON paused_marks \
+                               WHEN NEW.kind = 'chat' BEGIN SELECT RAISE(ABORT, 'no'); END";
+        for screened in [true, false] {
+            let w = marked(&[(WRITE, Ask)]);
+            save(&w, WRITE, "allow");
+            if !screened {
+                sql(&w, "DELETE FROM paused_marks", []);
+            }
+            let before = causes(&w);
+            sql(&w, NO_CHAT, []);
+            assert_fault(&call(&w.ctx, &w.store, READ));
+            assert_eq!(causes(&w), before, "{screened}");
+            // Nothing waits in memory: the next check writes nothing from it.
+            sql(&w, "DROP TRIGGER no_chat", []);
+            if screened {
+                assert_runs(&write(&w, FILE_A));
+                assert_eq!(causes(&w), clear());
+            }
+        }
+    }
+
+    #[test]
+    fn only_an_allowed_call_pauses() {
+        // Refused by the rules.
+        let w = marked(&[(READ_TARGET, Deny)]);
+        assert_stopped(&call(&w.ctx, &w.store, READ));
+        assert_eq!(causes(&w), clear());
+
+        // Refused by a saved "Always deny".
+        let w = marked(&[(READ_TARGET, Ask)]);
+        save(&w, READ_TARGET, "deny");
+        assert_stopped(&call(&w.ctx, &w.store, READ));
+        assert_eq!(causes(&w), clear());
+
+        // Waiting for a card, then allowed.
+        let w = marked(&[(READ_TARGET, Ask)]);
+        let asked = card(&w, &call(&w.ctx, &w.store, READ));
+        assert_eq!(causes(&w), clear());
+        approve(&w, &asked);
+        assert_runs(&call(&w.ctx, &w.store, READ));
+        assert_eq!(causes(&w), paused());
+
+        // Refused for its connector, or waiting for a sign-in.
+        for gate in [
+            crate::connector_park::ConnectorGate::Refuse(
+                "not enabled".into(),
+                crate::connector_park::RefuseKind::Unknown,
+            ),
+            crate::connector_park::ConnectorGate::Park {
+                connector_id: "microsoft-365".into(),
+                name: "Microsoft 365".into(),
+                reconnect: false,
+            },
+        ] {
+            let w = marked(&[]);
+            let response =
+                w.ctx
+                    .handle_tool_intent_request_gated(&w.store, request(READ, "c1"), gate);
+            assert_ne!(
+                response.disposition,
+                Disposition::Authorized as i32,
+                "{response:?}"
+            );
+            assert_eq!(causes(&w), clear());
+        }
+
+        // Answered with its old answer again.
+        let w = world(&[(ISSUE_TARGET, Allow)]);
+        mark(&w, MCP_TOOL);
+        assert_runs(&send(&w, request(MCP_TOOL, "c1")));
+        assert_eq!(causes(&w), paused());
+        sql(&w, "UPDATE effect_journal SET state = 'confirmed'", []);
+        sql(&w, "DELETE FROM paused_marks", []);
+        let again = send(&w, request(MCP_TOOL, "c1"));
+        assert_eq!(again.disposition, Disposition::Replayed as i32, "{again:?}");
+        assert_eq!(causes(&w), (None, None));
     }
 }
 

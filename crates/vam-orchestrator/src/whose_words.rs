@@ -13,7 +13,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, MutexGuard};
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use vam_security::vendor_text::SCAN_LIMIT_BYTES;
 
 use crate::error::OrchestratorError;
@@ -678,6 +678,18 @@ fn write_mark(
         .connection
         .lock()
         .map_err(|_| OrchestratorError::StorageUnavailable)?;
+    write_mark_on(&connection, kind, key1, key2, cause)?;
+    Ok(())
+}
+
+/// [`write_mark`] on a connection the caller holds.
+fn write_mark_on(
+    connection: &Connection,
+    kind: &str,
+    key1: &str,
+    key2: &str,
+    cause: &str,
+) -> rusqlite::Result<()> {
     // Only from clear to a pause, and from a weaker pause to a stronger one: other people's words
     // give way to anything else, "unchecked" to a named cause. A pause is never lifted, and a
     // named cause is never replaced.
@@ -801,6 +813,38 @@ fn pause(store: &SqliteWorkflowStore, run_id: &str, chat: Option<&(String, Strin
         .unsaved_marks
         .put(MarkKey::Run(run_id.to_string()), mark);
     retry_unsaved(store);
+}
+
+/// Pauses saved choices for the words a marked tool is about to bring: the run bound to the
+/// session and its chat, both rows or none, and nothing kept in memory for later. A session with
+/// no run has no saved choices, so nothing is written. An error means the call must not run. It
+/// must return before the call is answered. Takes the store's connection.
+pub(crate) fn pause_for_outside_words(
+    store: &SqliteWorkflowStore,
+    session_id: &str,
+) -> Result<(), OrchestratorError> {
+    let connection = store
+        .connection
+        .lock()
+        .map_err(|_| OrchestratorError::StorageUnavailable)?;
+    let tx = Transaction::new_unchecked(&connection, TransactionBehavior::Immediate)?;
+    let Some(run_id) = bound_run(&tx, session_id)? else {
+        return Ok(());
+    };
+    let chat = chat_of_run(&tx, &run_id)?;
+    let others = Mark::Paused(Cause::Others);
+    // A run's own mark stands for all that is behind it. A run with none was never screened, and
+    // "others" there would stop at a report: what is behind it "could not be checked".
+    let run_mark = match stored_mark(&tx, "run", &run_id, "")? {
+        Some(_) => others,
+        None => Mark::Unchecked,
+    };
+    write_mark_on(&tx, "run", &run_id, "", run_mark.text())?;
+    if let Some((space, thread)) = &chat {
+        write_mark_on(&tx, "chat", space, thread, others.text())?;
+    }
+    tx.commit()?;
+    Ok(())
 }
 
 /// Checks a run before it is dispatched and records the answer. `seen_runs` are the runs whose
@@ -2370,6 +2414,82 @@ mod tests {
         );
         assert!(!started_by_another(&parent.store, "run-1"));
         assert!(!started_by_another(&parent.store, "run-c"));
+    }
+
+    #[test]
+    fn the_pause_of_a_marked_tool_covers_what_there_is() {
+        let pause = |chat: &Chat| pause_for_outside_words(&chat.store, "sess-1");
+        let marks = |chat: &Chat| -> i64 {
+            let conn = chat.store.connection.lock().unwrap();
+            conn.query_row("SELECT COUNT(*) FROM paused_marks", [], |row| row.get(0))
+                .unwrap()
+        };
+        // A session with no run has no saved choices.
+        let chat = Chat::new();
+        pause(&chat).unwrap();
+        assert_eq!(marks(&chat), 0);
+
+        // A run with no chat gets only its own mark.
+        let chat = Chat::new();
+        chat.clear_run("run-1", "sess-1");
+        chat.sql("UPDATE runs SET spec_json = NULL", []);
+        pause(&chat).unwrap();
+        assert_eq!(row_cause(&chat, "run"), "others");
+        assert_eq!(marks(&chat), 1);
+
+        // A run that was never screened could not be checked, and stays so behind a report.
+        let chat = Chat::new();
+        chat.run("run-1", "sess-1", None);
+        pause(&chat).unwrap();
+        assert_eq!(row_cause(&chat, "run"), "unchecked");
+        assert_eq!(row_cause(&chat, "chat"), "others");
+
+        // A stronger cause stays.
+        let chat = Chat::new();
+        chat.clear_run("run-1", "sess-1");
+        note_flagged(&chat.store, "sess-1", "run-1");
+        pause(&chat).unwrap();
+        assert_eq!(row_cause(&chat, "run"), "suspicious");
+        assert_eq!(row_cause(&chat, "chat"), "suspicious");
+
+        // A run or a chat that can't be found out is an error.
+        for sql in [
+            "UPDATE runs SET spec_json = '{' || spec_json",
+            "ALTER TABLE runs RENAME COLUMN session_id TO moved",
+        ] {
+            let chat = Chat::new();
+            chat.clear_run("run-1", "sess-1");
+            chat.sql(sql, []);
+            assert!(pause(&chat).is_err(), "{sql}");
+            assert_eq!(row_cause(&chat, "run"), "", "{sql}");
+            assert_eq!(marks(&chat), 1, "{sql}");
+        }
+    }
+
+    #[test]
+    fn the_pause_survives_a_restart_and_a_resume() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let open = || Arc::new(SqliteWorkflowStore::open(&path).unwrap());
+        let chat = Chat::on(open());
+        chat.clear_run("run-1", "sess-1");
+        pause_for_outside_words(&chat.store, "sess-1").unwrap();
+        let (space, thread) = (chat.space.clone(), chat.thread.clone());
+        drop(chat);
+
+        // After a restart, on the kept machine's session.
+        let chat = Chat {
+            store: open(),
+            space,
+            thread,
+        };
+        assert_eq!(check_session(&chat.store, "sess-1"), OTHERS);
+        // The run goes on in a new session, screened again.
+        chat.sql("UPDATE runs SET session_id = 'sess-2'", []);
+        screen_run(&chat.store, "run-1", &[], true);
+        assert_eq!(check_session(&chat.store, "sess-2"), OTHERS);
+        // And the chat's next message.
+        assert_eq!(chat.screened("run-2", "sess-3", None, &[]), OTHERS);
     }
 
     #[test]
