@@ -44,6 +44,7 @@ New tracker: copy `_template.md` to `<slug>.md` and add a row below. Team norms 
 | `live-stream` | Live answers in the chat: `GET /v1/stream` sends the main answer as it is written, secrets masked (`design/live-stream.md`, specs in `spec/features/live-stream/`); branch `feat/live-stream` | shipped | released to `main` 2026-12-26 with v0.1.0-rc.10; checklists out |
 | `agent-apps` | Agents test and use apps: button settings, `use_app`, `try_app`, "Fix this" (`design/agent-apps.md`, specs in `spec/features/agent-apps/`); branch `feat/agent-apps` (VAM, Squrell-App, vam-marketplace) | shipped | UA1 to UA4 and DS9 released to `main` 2026-12-26 with v0.1.0-rc.10; UA5 needs a real model |
 | `app-repairs` | App repairs: the Share window for apps, the reason a page cannot open, the app guide (spec in `spec/features/app-repairs/`); branch `fix/app-repairs` (VAM and Squrell-App) | shipped | released to `main` 2026-12-26 with v0.1.0-rc.10; checklists out |
+| `assistant` | Assistant: memory for every agent, the assistant's own sources and times, Teams (`design/memory-every-agent.md`, `design/own-assistant.md`, `design/teams-connector.md`); branch `feat/assistant` (VAM, Squrell-App, vam-marketplace) | active | ME2 verified 2026-12-27 |
 
 ## Backlog (no tracker)
 
