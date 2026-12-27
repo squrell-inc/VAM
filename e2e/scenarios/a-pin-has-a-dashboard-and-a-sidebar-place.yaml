@@ -1,0 +1,77 @@
+# Proves: AH-R401, AH-R402, AH-R403
+id: a-pin-has-a-dashboard-and-a-sidebar-place
+title: A pin has a dashboard, and an app also a place in the sidebar
+description: >
+  An app pinned with no place named is on the main dashboard and in the sidebar, as an older app expects; the Inbox is only on main. A PATCH moves each place alone: to a named dashboard, off every dashboard, out of the sidebar and back. The pin list shows where each pin is.
+tags: [chat, apps]
+needs: process
+given:
+  - org-admin
+  - agent-that-builds-apps
+when:
+  - chat: "e2e-step:write-tracker Write the manifest"
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:draw-tracker Write the page", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish-tracker Publish the app", thread: continue }
+  - expect: { run: succeeded }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, remember: { field: pages.0.pageId, as: pg } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: /v1/dashboards, status: 201, body: { name: Finance }, fields: { dashboardId: { matches: "^db_" }, name: Finance }, remember: { field: dashboardId, as: fin } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: /v1/pins, status: 201, body: { kind: page, pageId: "{{pg}}" }, fields: { kind: page, dashboardId: main, sidebar: true, sidebarPosition: 0 }, remember: { field: pinId, as: pin } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: /v1/pins, status: 201, body: { kind: inbox }, fields: { kind: inbox, dashboardId: main, sidebar: false, sidebarPosition: null }, remember: { field: pinId, as: ibx } }
+then:
+  - identity-request: { as: org-admin, credential: key, method: patch, path: "/v1/pins/{{pin}}", status: 200, body: { dashboardId: "{{fin}}" }, fields: { dashboardId: "{{fin}}", sidebar: true, sidebarPosition: 0 } }
+  - identity-request: { as: org-admin, credential: key, method: patch, path: "/v1/pins/{{pin}}", status: 200, body: { dashboardId: null }, fields: { dashboardId: null, sidebar: true } }
+  - identity-request: { as: org-admin, credential: key, path: /v1/pins, status: 200, fields: { pins.0.pinId: "{{ibx}}", pins.0.dashboardId: main, pins.1.pinId: "{{pin}}", pins.1.dashboardId: null, pins.1.sidebar: true, pins.1.sidebarPosition: 0 } }
+  - identity-request: { as: org-admin, credential: key, method: patch, path: "/v1/pins/{{pin}}", status: 200, body: { dashboardId: main, sidebar: false, cols: 3, rows: 1 }, fields: { dashboardId: main, sidebar: false, sidebarPosition: null, cols: 3, rows: 1 } }
+  - identity-request: { as: org-admin, credential: key, method: patch, path: "/v1/pins/{{pin}}", status: 200, body: { sidebar: true }, fields: { dashboardId: main, sidebar: true } }
+  - identity-request: { as: org-admin, credential: key, method: patch, path: "/v1/pins/{{ibx}}", status: 200, body: { dashboardId: "{{fin}}" }, fields: { dashboardId: "{{fin}}", sidebar: false } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: /v1/pins, status: 409, contains: already_pinned, body: { kind: page, pageId: "{{pg}}", sidebar: true } }
+  - identity-request: { as: org-admin, credential: key, method: delete, path: "/v1/pins/{{pin}}", status: 204 }
+  - identity-request: { as: org-admin, credential: key, method: post, path: /v1/pins, status: 201, body: { kind: page, pageId: "{{pg}}", sidebar: true }, fields: { dashboardId: null, sidebar: true }, remember: { field: pinId, as: pin2 } }
+  - identity-request: { as: org-admin, credential: key, method: delete, path: "/v1/pins/{{pin2}}", status: 204 }
+  - identity-request: { as: org-admin, credential: key, method: post, path: /v1/pins, status: 201, body: { kind: page, pageId: "{{pg}}", dashboardId: "{{fin}}" }, fields: { dashboardId: "{{fin}}", sidebar: false }, remember: { field: pinId, as: pin3 } }
+  # Cleanup: the node and its bootstrap key are shared by every scenario of a run.
+  - identity-request: { as: org-admin, credential: key, method: delete, path: "/v1/pins/{{pin3}}", status: 204 }
+  - identity-request: { as: org-admin, credential: key, method: delete, path: "/v1/pins/{{ibx}}", status: 204 }
+  - identity-request: { as: org-admin, credential: key, method: delete, path: "/v1/dashboards/{{fin}}", status: 204 }
+  - identity-request: { as: org-admin, credential: key, method: delete, path: "/v1/pages/{{pg}}", status: 204 }
+guards:
+  - vam:crates/vam-orchestrator/src/pins.rs
+  - vam:crates/vam-orchestrator/src/api/pins.rs
+  - vam:crates/vam-orchestrator/src/dashboards.rs
+  - vam:crates/vam-orchestrator/src/api/dashboards.rs
+mock:
+  - when: { step: write-tracker, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/tracker/page.json
+          content: |
+            {
+              "v": 1,
+              "format": "blocks/1",
+              "page": "page.blocks",
+              "handler": { "command": ["python3", "handler.py"], "timeoutSecs": 10 },
+              "actions": {
+                "add": {"description": "Adds a row", "askFirst": false, "input": {"item": {"type": "string", "required": true}}}
+              },
+              "snapshot": "snapshot.json",
+              "schema": { "type": "object", "properties": {"items": {"type": "array", "items": {"type": "object", "properties": {"a": {"type": "string"}}}}} }
+            }
+  - when: { step: draw-tracker, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/tracker/page.blocks
+          content: |
+            root = Page("Tracker", [Form("add", [Input("item", "Item", required: true)]), Table(data.items, [Col("A", item.a)])])
+  - when: { step: publish-tracker, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/tracker/page.json, kind: app, title: Tracker } } }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+status: active

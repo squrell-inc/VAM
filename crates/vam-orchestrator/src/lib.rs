@@ -46,6 +46,7 @@ pub mod contacts;
 pub mod copies;
 pub mod credentials;
 pub mod daemon;
+pub mod dashboards;
 pub mod data_sets;
 pub mod delegation;
 pub mod denial_fix;

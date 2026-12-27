@@ -516,3 +516,49 @@ fn openapi_has_pin_columns_and_rows() {
     limits(&patch["properties"]);
     assert!(patch["required"].is_null(), "either form of a size will do");
 }
+
+/// AH-R401 to AH-R409 (`app-home/4-named-dashboards.md` in Squrell-App).
+#[test]
+fn openapi_has_dashboards() {
+    let spec: serde_json::Value = serde_json::to_value(load()).unwrap();
+    let paths = &spec["paths"];
+    for (path, method, answers) in [
+        ("/v1/dashboards", "get", &["200", "401", "403"][..]),
+        ("/v1/dashboards", "post", &["201", "400", "403", "409"]),
+        ("/v1/dashboards/order", "put", &["204", "400", "403"]),
+        (
+            "/v1/dashboards/{id}",
+            "patch",
+            &["200", "400", "403", "404", "409"],
+        ),
+        ("/v1/dashboards/{id}", "delete", &["204", "403", "404"]),
+    ] {
+        for answer in answers {
+            let known = &paths[path][method]["responses"][answer];
+            assert!(known.is_object(), "{method} {path} {answer}");
+        }
+    }
+    let schemas = &spec["components"]["schemas"];
+    assert_eq!(
+        schemas["Dashboard"]["required"],
+        serde_json::json!(["dashboardId", "name", "position"])
+    );
+    let pin = &schemas["Pin"];
+    for field in ["dashboardId", "sidebar", "sidebarPosition"] {
+        assert!(pin["properties"][field].is_object(), "Pin.{field}");
+        let required = pin["required"].as_array().unwrap();
+        assert!(required.iter().any(|r| r == field), "{field}");
+    }
+    let body = |path: &str, method: &str| {
+        paths[path][method]["requestBody"]["content"]["application/json"]["schema"]["properties"]
+            .clone()
+    };
+    for field in ["dashboardId", "sidebar", "position", "sidebarPosition"] {
+        let known = &schemas["PinCreate"]["properties"][field];
+        assert!(known.is_object(), "PinCreate.{field}");
+    }
+    let patch = body("/v1/pins/{id}", "patch");
+    assert!(patch["dashboardId"].is_object() && patch["sidebar"].is_object());
+    let list = &body("/v1/pins/order", "put")["list"];
+    assert_eq!(list["enum"], serde_json::json!(["sidebar"]));
+}
