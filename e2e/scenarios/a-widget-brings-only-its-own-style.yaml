@@ -18,7 +18,7 @@ then:
   - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, fields: { version.clean.css: { contains: ".vam-b-stat-value" } } }
   - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, fields: { version.clean.css: { contains: ".vam-b-page" } } }
   - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, lacks: ".vam-b-scroll" }
-  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, lacks: ".vam-b-form {" }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, lacks: ".vam-b-form{" }
   - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, lacks: ".vam-b-tabs" }
   - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, lacks: ".vam-b-chart" }
 guards:

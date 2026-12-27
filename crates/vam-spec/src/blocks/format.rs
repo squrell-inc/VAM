@@ -39,6 +39,10 @@ pub(crate) struct Locale {
     more: &'static str,
     search: &'static str,
     cancel: &'static str,
+    /// What a screen reader calls the menu of an app.
+    menu: &'static str,
+    /// The button for the screens that a phone has no room for.
+    others: &'static str,
     /// `{n}` and `{total}`.
     points: &'static str,
 }
@@ -68,6 +72,8 @@ static LOCALES: [Locale; 12] = [
         more: "and {n} more",
         search: "Search",
         cancel: "Cancel",
+        menu: "Menu",
+        others: "More",
         points: "{n} of {total} points",
     },
     Locale {
@@ -101,6 +107,8 @@ static LOCALES: [Locale; 12] = [
         more: "und {n} weitere",
         search: "Suchen",
         cancel: "Abbrechen",
+        menu: "Men\u{fc}",
+        others: "Mehr",
         points: "{n} von {total} Punkten",
     },
     Locale {
@@ -134,6 +142,8 @@ static LOCALES: [Locale; 12] = [
         more: "et {n} de plus",
         search: "Rechercher",
         cancel: "Annuler",
+        menu: "Menu",
+        others: "Plus",
         points: "{n} points sur {total}",
     },
     Locale {
@@ -156,6 +166,8 @@ static LOCALES: [Locale; 12] = [
         more: "y {n} m\u{e1}s",
         search: "Buscar",
         cancel: "Cancelar",
+        menu: "Men\u{fa}",
+        others: "M\u{e1}s",
         points: "{n} de {total} puntos",
     },
     Locale {
@@ -178,6 +190,8 @@ static LOCALES: [Locale; 12] = [
         more: "e altri {n}",
         search: "Cerca",
         cancel: "Annulla",
+        menu: "Menu",
+        others: "Altro",
         points: "{n} di {total} punti",
     },
     Locale {
@@ -200,6 +214,8 @@ static LOCALES: [Locale; 12] = [
         more: "en {n} meer",
         search: "Zoeken",
         cancel: "Annuleren",
+        menu: "Menu",
+        others: "Meer",
         points: "{n} van {total} punten",
     },
     Locale {
@@ -223,6 +239,8 @@ static LOCALES: [Locale; 12] = [
         more: "e mais {n}",
         search: "Pesquisar",
         cancel: "Cancelar",
+        menu: "Menu",
+        others: "Mais",
         points: "{n} de {total} pontos",
     },
     Locale {
@@ -246,6 +264,8 @@ static LOCALES: [Locale; 12] = [
         more: "och {n} till",
         search: "S\u{f6}k",
         cancel: "Avbryt",
+        menu: "Meny",
+        others: "Mer",
         points: "{n} av {total} punkter",
     },
     Locale {
@@ -269,6 +289,8 @@ static LOCALES: [Locale; 12] = [
         more: "og {n} mere",
         search: "S\u{f8}g",
         cancel: "Annuller",
+        menu: "Menu",
+        others: "Mere",
         points: "{n} af {total} punkter",
     },
     Locale {
@@ -292,6 +314,8 @@ static LOCALES: [Locale; 12] = [
         more: "og {n} til",
         search: "S\u{f8}k",
         cancel: "Avbryt",
+        menu: "Meny",
+        others: "Mer",
         points: "{n} av {total} punkter",
     },
     Locale {
@@ -325,6 +349,8 @@ static LOCALES: [Locale; 12] = [
         more: "ja {n} muuta",
         search: "Hae",
         cancel: "Peruuta",
+        menu: "Valikko",
+        others: "Lis\u{e4}\u{e4}",
         points: "{n} / {total} pistett\u{e4}",
     },
     Locale {
@@ -358,6 +384,8 @@ static LOCALES: [Locale; 12] = [
         more: "i {n} wi\u{119}cej",
         search: "Szukaj",
         cancel: "Anuluj",
+        menu: "Menu",
+        others: "Wi\u{119}cej",
         points: "{n} z {total} punkt\u{f3}w",
     },
 ];
@@ -411,6 +439,12 @@ impl Locale {
     }
     pub(crate) fn cancel(&self) -> &'static str {
         self.cancel
+    }
+    pub(crate) fn menu(&self) -> &'static str {
+        self.menu
+    }
+    pub(crate) fn others(&self) -> &'static str {
+        self.others
     }
     pub(crate) fn points(&self, n: usize, total: usize) -> String {
         fill(

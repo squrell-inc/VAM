@@ -25,12 +25,18 @@ pub enum PropType {
     TonMap,
     Size,
     Gap,
+    /// One of [`Catalog::icons`], or a value that holds one.
+    Icon,
     Children,
     Source,
     Cols,
     Tabs,
+    /// The 2 to 8 screens of a menu (AL-R210).
+    Screens,
     Fields,
     Buttons,
+    /// The 1 to 3 buttons and links beside a title (AL-R246).
+    Actions,
     Template,
     Cell,
     Series,
@@ -69,12 +75,15 @@ impl PropType {
             "tonemap" => PropType::TonMap,
             "size" => PropType::Size,
             "gap" => PropType::Gap,
+            "icon" => PropType::Icon,
             "children" => PropType::Children,
             "source" => PropType::Source,
             "cols" => PropType::Cols,
             "tabs" => PropType::Tabs,
+            "screens" => PropType::Screens,
             "fields" => PropType::Fields,
             "buttons" => PropType::Buttons,
+            "actions" => PropType::Actions,
             "template" => PropType::Template,
             "cell" => PropType::Cell,
             "series" => PropType::Series,
@@ -105,6 +114,10 @@ pub struct PropSpec {
 pub enum Placement {
     Root,
     Tabs,
+    /// The only child of the `Page` of an app.
+    Menu,
+    /// In a `Nav`.
+    Screens,
     Columns,
     FormField,
     NotInForm,
@@ -158,7 +171,11 @@ pub struct Catalog {
     pub tones: Vec<String>,
     pub sizes: Vec<String>,
     pub gaps: Vec<String>,
+    /// The names of `icons.json`. One that is here stays (AL-R231).
+    pub icons: Vec<String>,
     pub token_hints: BTreeMap<String, String>,
+    /// Common words for an icon that has another name.
+    pub icon_hints: BTreeMap<String, String>,
     pub style_props: Vec<String>,
     pub aliases: BTreeMap<String, String>,
     pub common: Vec<PropSpec>,
@@ -207,6 +224,9 @@ struct RawTokens {
     tone: Vec<String>,
     size: Vec<String>,
     gap: Vec<String>,
+    // The frozen copy of the catalog is older than the icons.
+    #[serde(default)]
+    icon: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -221,6 +241,8 @@ struct RawFormat {
 struct Raw {
     tokens: RawTokens,
     token_hints: BTreeMap<String, String>,
+    #[serde(default)]
+    icon_hints: BTreeMap<String, String>,
     style_props: Vec<String>,
     aliases: BTreeMap<String, String>,
     common_props: Vec<RawProp>,
@@ -249,6 +271,8 @@ pub fn parse_catalog(json: &str) -> Result<Catalog, String> {
             None => None,
             Some("root") => Some(Placement::Root),
             Some("tabs") => Some(Placement::Tabs),
+            Some("menu") => Some(Placement::Menu),
+            Some("screens") => Some(Placement::Screens),
             Some("columns") => Some(Placement::Columns),
             Some("form_field") => Some(Placement::FormField),
             Some("not_in_form") => Some(Placement::NotInForm),
@@ -283,7 +307,9 @@ pub fn parse_catalog(json: &str) -> Result<Catalog, String> {
         tones: raw.tokens.tone,
         sizes: raw.tokens.size,
         gaps: raw.tokens.gap,
+        icons: raw.tokens.icon,
         token_hints: raw.token_hints,
+        icon_hints: raw.icon_hints,
         style_props: raw.style_props,
         aliases: raw.aliases,
         common: raw

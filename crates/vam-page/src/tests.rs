@@ -768,6 +768,25 @@ mod caps {
         assert!(refused(5_001, &whole(false)));
     }
 
+    /// AL-R204: the style of a page that VAM draws is printed tight, the one of a document is not.
+    #[test]
+    fn a_drawn_page_has_its_css_without_spaces() {
+        let html = "<style>.a > p, .b {\n  color: red;\n  margin: calc(1px + 2em)\n}\n@media print { p { top: 0 } }</style><style>.c { left: 0 }</style><p>x</p>";
+        let files = Files::default().with("p/index.html", html.as_bytes());
+        let css = |drawn| {
+            let opts = CleanOptions {
+                drawn,
+                ..CleanOptions::default()
+            };
+            clean("p/index.html", &files, &opts).unwrap().css
+        };
+        assert_eq!(
+            css(true),
+            ".a>p,.b{color:red;margin:calc(1px + 2em)}@media print{p{top:0}}.c{left:0}"
+        );
+        assert!(css(false).contains(".b {\n  color: red;"));
+    }
+
     #[test]
     fn too_many_elements() {
         let html = "<i></i>".repeat(5001);

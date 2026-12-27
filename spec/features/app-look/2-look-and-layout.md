@@ -4,7 +4,7 @@ code: AL (AL2 uses AL-R200 to AL-R299)
 lane: feat/app-look
 phase: AL2 (size M)
 title: Look and layout
-status: approved
+status: verified
 approved_by: Roshan
 approved_at: 2026-12-27 19:05 IST
 design: design/app-look-components.md (approved by Roshan, 2026-12-27 11:16 IST); https://claude.ai/artifact/7Z4MBeCcVpP1z2BnA1HtoX
@@ -55,7 +55,7 @@ VAM scenarios are `e2e/scenarios/<name>.yaml`. New ones there: `an-app-with-a-me
 ### The new look
 
 **AL-R200** WHEN VAM draws a Blocks page THE SYSTEM SHALL use the new look: boxes on a light grey background, 14 px text, larger numbers, tinted badges and changes, a table that reaches the edges of its box, and fields and buttons 36 px high (28 px in a table row). A box inside a `Section` or a `Card` loses its frame. On a touch screen, fields have 16 px text, so an iPhone doesn't zoom in. **Every card and app that exists gets this look when VAM is updated, with no new publish.** A pinned data card gets it at its next refresh, because its drawn page is stored (AH-R312).
-Scenario: unit `an_existing_app_is_drawn_with_the_new_look`; `text-in-the-new-look-is-easy-to-read`. Status: pending
+Scenario: unit `an_existing_app_is_drawn_with_the_new_look`; `text-in-the-new-look-is-easy-to-read`. Status: met
 
 **AL-R201** THE SYSTEM SHALL read every colour, corner, shadow, tint and time of movement through one set of `--b-*` helpers, set once at the top of `blocks.css` from the `--vam-*` values. The themes design asks that new pieces read named colours, but gives no names. AL2 fixes them here and AL6 sets them. Until then each has a fallback:
 
@@ -69,30 +69,31 @@ Scenario: unit `an_existing_app_is_drawn_with_the_new_look`; `text-in-the-new-lo
 | `--vam-motion` | A number that the times of R251 are multiplied by: `normal` 1, `none` 0; AL6 chooses the one for `calm`. The launch has no such factor: with `none` the app leaves its mark out | 1 |
 
 No colour stands in the file except as a fallback. AL2 sets none of these names. It SHALL use only the font weights 400, 600 and 700, no italic and no code font, so that AL-R131 stays true.
-Scenario: unit `the_helpers_are_set_in_one_place`, `each_theme_name_has_a_fallback`. Status: pending
+Scenario: unit `the_helpers_are_set_in_one_place`, `each_theme_name_has_a_fallback`. Status: met
 
 **AL-R202** WHILE the default theme is used THE SYSTEM SHALL keep text at 4.5 to 1 or more against what is behind it: on tints, buttons, the menu, counts and in boxes. The one exception is a `Link` outside a box, or in a table row under the pointer: at least 4.2 to 1, because the company colour of links is locked.
-Scenario: `text-in-the-new-look-is-easy-to-read`. Status: pending
+Scenario: `text-in-the-new-look-is-easy-to-read`. Status: met
 
 **AL-R203** THE SYSTEM SHALL use no browser feature that is newer than the one "Are you sure?" needs today (`popover`, Safari 17). In an older browser a tint is missing, and its text shows in the normal text colour. The test holds the list of at-rules, functions and selectors that the file may use, and a new one is added there by hand.
-Scenario: unit `the_style_uses_only_known_features`. An older Mac is a hand check. Status: pending
+Scenario: unit `the_style_uses_only_known_features`. An older Mac is a hand check. Status: met
 
 **AL-R204** WHEN VAM sends the style of a Blocks page THE SYSTEM SHALL send it without line breaks and extra spaces, and send a `@keyframes` rule only with a rule that uses it, a helper only when a sent rule reads it, and the rules of the launch only with an app, because a card never plays it. AL-R101 (the same style for any data), AL-R102 and AL-R104 (8 KB for a small widget, 24 KB for every piece) keep holding. The build writes the measured size of the whole style into this file, for AL3.
-Scenario: `a-widget-brings-only-its-own-style` (its checks change to the new spacing); unit `the_style_stays_small`, `the_style_is_the_same_for_any_data`, `movement_comes_only_with_its_piece`, `a_card_brings_no_launch_rules`. Status: pending
+**Measured after the build (2026-12-27): the whole style is 22,508 bytes of 24,576, so about 2 KB are left for AL3 and AL4. `card-small` is 7,933 of 8,192 bytes, so 0.25 KB are left there.**
+Scenario: `a-widget-brings-only-its-own-style` (its checks change to the new spacing); unit `the_style_stays_small`, `the_style_is_the_same_for_any_data`, `movement_comes_only_with_its_piece`, `a_card_brings_no_launch_rules`. Status: met
 
 ### The menu
 
 **AL-R210** WHEN an app has `Nav([Screen(name, [...]; icon, count)])` THE SYSTEM SHALL draw a menu and one screen for each `Screen`, with its name as a heading. `Nav` is the only child of `Page`, there is one, and it holds 2 to 8 screens. `Screen` stands only in `Nav`. Neither takes `when` or `span`. A card with a `Nav`, a second child beside it, or a `Nav` elsewhere is refused (`not_allowed_here`), and so is a wrong number of screens (`too_many`, or `wrong_type` for one), with the place and a fix. An `Html` block can't make a screen: `data-vam-*` is refused there today.
-Scenario: `an-app-with-a-menu-is-published-and-opens`; `a-card-with-a-menu-is-refused-with-a-fix`; unit `a_nav_stands_alone_and_only_in_an_app`, `a_nav_has_two_to_eight_screens`. Status: pending
+Scenario: `an-app-with-a-menu-is-published-and-opens`; `a-card-with-a-menu-is-refused-with-a-fix`; unit `a_nav_stands_alone_and_only_in_an_app`, `a_nav_has_two_to_eight_screens`. Status: met
 
 **AL-R211** WHEN VAM draws the screens THE SYSTEM SHALL use today's `data-vam-screen` and `data-vam-go`, name each screen by its place (`s1`, `s2`), hide all but the first, and mark the first menu item with `aria-current="page"`. So without the script the first screen shows.
-Scenario: unit `only_the_first_screen_shows_as_drawn`. Status: pending
+Scenario: unit `only_the_first_screen_shows_as_drawn`. Status: met
 
 **AL-R212** WHEN you choose another screen THE SYSTEM SHALL show it from its top, mark its menu item, and close "More" when you chose it there. The fixed script does this, only in `fixed` mode and only where a page marks an item. Documents and decks stay as they are. After a press, the page SHALL keep its screen, place and open tab, as today (PL-R9 to PL-R21).
-Scenario: `a-menu-opens-screens-at-their-top-and-keeps-them-after-a-press`; unit in `runtime.test.ts`. Status: pending
+Scenario: `a-menu-opens-screens-at-their-top-and-keeps-them-after-a-press`; unit in `runtime.test.ts`. Status: met
 
 **AL-R213** WHEN an open app is built again, for a new version or a changed theme, THE SYSTEM SHALL put you back on your screen and at your place. Today the app hears of the screen only with a press, so you would land on the first screen. For this the `scroll` message gets one optional field, `screen` (text or null, as in `action`), and is also sent when the screen changes, inside the same limit of messages. Without the field the app keeps the screen it knew. If that screen is gone, the app opens at the top of the first.
-Scenario: `an-app-comes-back-to-its-screen-when-it-is-built-again`; unit in `runtime.test.ts` and `bridge.test.ts`. Contract: `bridge.schema.json`, `scroll.screen`. Status: pending
+Scenario: `an-app-comes-back-to-its-screen-when-it-is-built-again`; unit in `runtime.test.ts` and `bridge.test.ts`. Contract: `bridge.schema.json`, `scroll.screen`. Status: met
 
 **AL-R214** THE SYSTEM SHALL fit the menu to the width of the app itself, not of the window:
 
@@ -103,24 +104,24 @@ Scenario: `an-app-comes-back-to-its-screen-when-it-is-built-again`; unit in `run
 | Under 520 px | A bar at the bottom, icons with small names. With more than five screens: the first four and "More" |
 
 The menu stays in view while you scroll. Nothing scrolls sideways except a table. The bar takes its own space, so it covers neither the last row nor "Are you sure?".
-Scenario: `an-app-with-a-menu-fits-every-width` (1200, 760, 640, 519, 390 and 320 px). Status: pending
+Scenario: `an-app-with-a-menu-fits-every-width` (1200, 760, 640, 519, 390 and 320 px). Status: met
 
 **AL-R215** WHILE only the icon of a menu item shows THE SYSTEM SHALL keep its name for screen readers and as a tip under the pointer. A screen without an icon gets the first letter of its name in a small square. Menu items, "More" and its list work with the keyboard, and Escape closes the list.
-Scenario: `an-app-with-a-menu-fits-every-width`; `more-opens-and-closes-on-a-phone`. Status: pending
+Scenario: `an-app-with-a-menu-fits-every-width`; `more-opens-and-closes-on-a-phone`. Status: met
 
 ### Widgets and paper
 
 **AL-R220** WHILE a page is a widget THE SYSTEM SHALL mark its document with `data-vam-widget`, and show an app with a `Nav` as its page title and first screen: no menu, no screen heading, no launch. A widget has a white background, no shadows, and nothing in it lifts. Existing `Tabs` keep working in an app that runs in a widget. `PageFrame` can't see where it stands, so it gets a new prop, `widget`. A `tile` always has it, and `PinTile` sets it for a pinned app that runs.
-Scenario: `a-widget-shows-the-first-screen-without-the-menu`. Status: pending
+Scenario: `a-widget-shows-the-first-screen-without-the-menu`. Status: met
 
 **AL-R221** WHILE a widget is narrower than 300 px THE SYSTEM SHALL keep the small look of AH-R311, with the title and the first number in view at 136 px. Boxes and the drawing of an empty list are left out there.
-Scenario: `a-small-widget-shows-its-number` (unchanged, with the new golden page). Status: pending
+Scenario: `a-small-widget-shows-its-number` (unchanged, with the new golden page). Status: met
 
 **AL-R222** WHEN VAM checks if an app fits its size (AH-R309) THE SYSTEM SHALL count only the first screen of a `Nav`, because only that one shows in the widget.
-Scenario: unit `only_the_first_screen_of_a_menu_counts`. Status: pending
+Scenario: unit `only_the_first_screen_of_a_menu_counts`. Status: met
 
 **AL-R223** WHEN an app with a `Nav` is printed THE SYSTEM SHALL print every screen with its heading, each after the first starting on a new sheet (a rule in `blocks.css`), and leave out the menu, on every platform (PP-R40, PP-R77). An app's own print style still wins (CO-R208). `Tabs` stay as they are (CO-R202).
-Scenario: `an-app-with-a-menu-prints-every-screen` (the print form and the frame's own document, made into a PDF in Chromium). Status: pending
+Scenario: `an-app-with-a-menu-prints-every-screen` (the print form and the frame's own document, made into a PDF in Chromium). Status: met
 
 ### The new pieces
 
@@ -133,50 +134,50 @@ Where they may stand. Anything else is refused with `not_allowed_here`, as today
 | Nav, Screen | R210 | no | no | no |
 
 **AL-R230** WHEN a program has `Card([...]; title, subtitle, icon)` THE SYSTEM SHALL draw a box with its parts. A `Card` in a `Card` or `Section` has no frame. An error no longer turns `Card` into `Section`.
-Scenario: unit `a_card_in_a_card_has_no_frame`, `the_new_pieces_stand_where_the_table_says`. Status: pending
+Scenario: unit `a_card_in_a_card_has_no_frame`, `the_new_pieces_stand_where_the_table_says`. Status: met
 
 **AL-R231** WHEN a program has `Icon(name; tone, size)`, or `icon:` on Screen, Card, Banner or Button, THE SYSTEM SHALL draw one of these 64 icons of lucide 1.69, the set that the Squrell App uses:
 
 `home`, `layout-dashboard`, `inbox`, `list`, `list-todo`, `calendar`, `clock`, `history`, `folder`, `search`, `settings`; `user`, `users`, `building-2`, `briefcase`, `handshake`; `wallet`, `credit-card`, `banknote`, `receipt`; `chart-column`, `chart-line`, `chart-pie`, `trending-up`, `trending-down`, `target`; `file-text`, `clipboard-list`, `clipboard-check`, `book-open`, `paperclip`, `image`; `package`, `truck`, `shopping-cart`, `store`, `tag`, `map-pin`, `plane`, `wrench`; `mail`, `phone`, `message-square`, `bell`, `send`, `globe`, `link`; `info`, `check`, `circle-check`, `circle-alert`, `triangle-alert`, `star`, `flag`, `lightbulb`, `shield-check`, `lock`; `plus`, `pencil`, `trash-2`, `copy`, `download`, `upload`, `refresh-cw`.
 
 A page defines each icon it uses once (`<symbol>`, inside `main`) and points to it. Icons are hidden from screen readers: the guide says to put words beside them. The names go into the catalog, and the test of BK-R74 keeps them for ever. `NOTICE` names lucide (ISC) and Feather (MIT), because 12 of these come from Feather.
-Scenario: `an-app-with-a-menu-is-published-and-opens`; unit `each_icon_is_defined_once`, `no_icon_name_is_ever_removed`. Status: pending
+Scenario: `an-app-with-a-menu-is-published-and-opens`; unit `each_icon_is_defined_once`, `no_icon_name_is_ever_removed`. Status: met
 
 **AL-R232** WHEN a program writes an icon name that doesn't exist THE SYSTEM SHALL refuse it (`bad_token`) with the closest names, also for common words such as `people` (`users`), `money` (`banknote`) and `warning` (`triangle-alert`). WHEN the name comes from `data` or `item` and doesn't exist, the page SHALL open with no icon there.
-Scenario: `a-card-with-a-menu-is-refused-with-a-fix` (a second try with a wrong icon name); unit `an_icon_from_live_data_never_stops_a_page`. Status: pending
+Scenario: `a-card-with-a-menu-is-refused-with-a-fix` (a second try with a wrong icon name); unit `an_icon_from_live_data_never_stops_a_page`. Status: met
 
 **AL-R233** WHEN a program has `Avatar(name; label)` THE SYSTEM SHALL draw a circle with up to two initials (the first and the last word), in one of the six chart colours, picked from the name, so that a person always has the same colour. `label` is the text beside it. Without a label, screen readers get the name. An empty name gives a grey circle with a dash.
-Scenario: unit `initials_and_colour_follow_the_name` (one word, three words, not Latin, empty). Status: pending
+Scenario: unit `initials_and_colour_follow_the_name` (one word, three words, not Latin, empty). Status: met
 
 **AL-R234** WHEN a program has `Banner(text; title, tone, icon)` THE SYSTEM SHALL draw a tinted strip. The tone is `info` unless set. The icon is `circle-check` for success, `triangle-alert` for warning, `circle-alert` for danger and `info` for the rest, unless set.
-Scenario: unit `a_banner_has_an_icon_for_its_tone`. Status: pending
+Scenario: unit `a_banner_has_an_icon_for_its_tone`. Status: met
 
 **AL-R235** WHILE a table is drawn THE SYSTEM SHALL also allow `Icon` and `Avatar` as the value of a `Col`, beside Badge, Link, Progress and Text.
-Scenario: unit `a_cell_takes_an_icon_and_an_avatar`. Status: pending
+Scenario: unit `a_cell_takes_an_icon_and_an_avatar`. Status: met
 
 ### New options
 
 **AL-R240** WHEN a `Stat` has `trend: data.x, trendBy: "field"` THE SYSTEM SHALL draw a small line under the number, in the tone of the `Stat`, or in the company colour when it has none. One without the other is refused, and so is a trend in a row template (`nested_rows`). Values that are not numbers are left out. The line shows the last 60 numbers, and with fewer than two numbers there is no line.
-Scenario: unit `a_trend_needs_two_numbers`, `a_trend_shows_the_last_60`. Status: pending
+Scenario: unit `a_trend_needs_two_numbers`, `a_trend_shows_the_last_60`. Status: met
 
 **AL-R241** WHEN a `Button` has `quiet: true` THE SYSTEM SHALL draw it without background or line: red with the tone `danger`, else in the text colour. It is sent as `neutral` or `danger`, so the locked company colour leaves it alone with no change to `base.css`. The menu items are drawn in the same way. `icon:` puts an icon before the label.
-Scenario: `a-quiet-button-and-the-menu-stay-quiet-with-a-locked-company-colour`; `delete-is-red-and-cancel-is-grey-with-a-locked-company-colour` (unchanged). Status: pending
+Scenario: `a-quiet-button-and-the-menu-stay-quiet-with-a-locked-company-colour`; `delete-is-red-and-cancel-is-grey-with-a-locked-company-colour` (unchanged). Status: met
 
 **AL-R242** WHEN a `Tab` or a `Screen` has a `count` THE SYSTEM SHALL show it in a small round mark, as "99+" when it is over 99, and show nothing when it is empty or 0. A count that changes after a press SHALL not close the open tab.
-Scenario: unit `a_count_of_nothing_shows_nothing`; `a-menu-opens-screens-at-their-top-and-keeps-them-after-a-press`. Status: pending
+Scenario: unit `a_count_of_nothing_shows_nothing`; `a-menu-opens-screens-at-their-top-and-keeps-them-after-a-press`. Status: met
 
 **AL-R243** WHEN a `List` has `cols` (1 to 4) THE SYSTEM SHALL show its items side by side, and one under the other when the app is under 520 px wide. WHEN a `Table` or `List` has no rows THE SYSTEM SHALL show its `empty` text as one small line at the left. A small drawing stands above it only if it is the first `Table` or `List` that is drawn on the page, or on its `Screen`, in the order of the program. If that first one has rows, no other gets a drawing, because an empty side list must stay small. Charts without data stay as today.
-Scenario: unit `a_list_has_columns`, `only_the_first_empty_list_has_a_drawing`. Status: pending
+Scenario: unit `a_list_has_columns`, `only_the_first_empty_list_has_a_drawing`. Status: met
 
 **AL-R244** WHEN a `Row` is drawn THE SYSTEM SHALL give each **fixed part** its own width, and share the rest among the other parts. A fixed part is a `Button`, `Link`, `Badge`, `Icon` or `Avatar`, or a `Row` of only these. Today every part gets an equal share, so buttons and labels stretch.
 
 - A `Row` of only fixed parts stays side by side at every width and wraps, as today for Button, Badge and Link. Its parts are centred from top to bottom. `align` still sets their place from left to right.
 - Under 520 px, the parts that are not fixed take a whole line, as today, except beside an `Icon` or `Avatar`, which keep their text beside them. Fixed parts never stretch to the line.
 
-Scenario: `an-app-uses-the-width-and-stacks-when-narrow`; unit `fixed_parts_keep_their_width`. Status: pending
+Scenario: `an-app-uses-the-width-and-stacks-when-narrow`; unit `fixed_parts_keep_their_width`. Status: met
 
 **AL-R245** WHILE an app is under 760 px wide THE SYSTEM SHALL show a `Grid` as one column, in the written order, if it holds a part with a `span` of 2 or more that is not a `Stat`. So a side column doesn't get too narrow beside a chat. Every other grid stays as today, also under 520 px, where a grid of only `Stat` keeps two columns.
-Scenario: `an-app-uses-the-width-and-stacks-when-narrow` (1000, 640 and 390 px). Status: pending
+Scenario: `an-app-uses-the-width-and-stacks-when-narrow` (1000, 640 and 390 px). Status: met
 
 **AL-R246** WHEN a `Page`, `Screen`, `Section` or `Card` has `actions: [...]` with 1 to 3 of `Button` and `Link` THE SYSTEM SHALL draw them at the right of its title, and under the title when there is no room.
 
@@ -186,26 +187,26 @@ Scenario: `an-app-uses-the-width-and-stacks-when-narrow` (1000, 640 and 390 px).
 - In a widget, the first screen's heading is hidden (R220), and its actions with it. Under 300 px all `actions` are hidden, so the first number stays in view (R221).
 - They are left out on paper, like every button.
 
-Scenario: `an-app-has-its-main-button-at-the-top` (a press works, at 1000 and 390 px); unit `actions_are_at_most_three_buttons_or_links`, `actions_need_a_title_that_does_not_fold`. Status: pending
+Scenario: `an-app-has-its-main-button-at-the-top` (a press works, at 1000 and 390 px); unit `actions_are_at_most_three_buttons_or_links`, `actions_need_a_title_that_does_not_fold`. Status: met
 
 ### Movement
 
 **AL-R250** WHEN an app opens for the first time since the Squrell App was loaded THE SYSTEM SHALL play the launch once: boxes rise one after another, trend lines draw, bars grow. It all ends within 1 second. The app marks that first document with `data-vam-launch`. The app keeps the page ids that have played, in memory only, and `PageView` alone passes the new `launch` prop of `PageFrame`, also for a person the app is shared with. The script removes the mark after 1 second, before the first new data, or when you choose a screen. A widget, a card, a document, an older version in History, and an app that is built again SHALL never play it.
-Scenario: `an-app-plays-its-launch-once` (app view, closed and opened again, a press in the first second, a new version). Status: pending
+Scenario: `an-app-plays-its-launch-once` (app view, closed and opened again, a press in the first second, a new version). Status: met
 
 **AL-R251** WHERE there is a real pointer THE SYSTEM SHALL lift a `Card` or `Stat` box by 2 px in 0.2 s, and change the colour of table rows, tabs, buttons and menu items in 0.15 s. A pressed button dips in 0.1 s, and a question opens in 0.25 s. Nothing can be reached only by pointing at it.
-Scenario: `a-card-lifts-under-the-pointer`; `nothing-moves-when-the-device-asks-for-none`. Status: pending
+Scenario: `a-card-lifts-under-the-pointer`; `nothing-moves-when-the-device-asks-for-none`. Status: met
 
 **AL-R252** WHILE the device asks for less movement, or the page is printed, THE SYSTEM SHALL move nothing. Colours may still change.
-Scenario: `nothing-moves-when-the-device-asks-for-none`; unit `movement_is_only_for_screens`. Status: pending
+Scenario: `nothing-moves-when-the-device-asks-for-none`; unit `movement_is_only_for_screens`. Status: met
 
 ### The agents' guide
 
 **AL-R260** WHEN VAM seeds the `vam-pages` skill THE SYSTEM SHALL add `pieces.md`, at most 8 KB for all phases, with AL2's pieces, options and icon names, when to use tabs (2 to 4 views) and a menu (5 to 8), "put the main number first, because a widget shows only the first screen", and one example that passes the check. It SHALL say that `actions` hold the main button. `SKILLS.head.md` SHALL tell agents to read it before they write an app or a card with these pieces. `apps.md` stays as it is. The layout guide is already in `reference.md` (VAM #584), and stays.
-Scenario: `an-agent-reads-the-guide-for-the-new-pieces`; unit `the_pieces_example_passes_the_check`, `vam_pages_stays_within_its_size`. Status: pending
+Scenario: `an-agent-reads-the-guide-for-the-new-pieces`; unit `the_pieces_example_passes_the_check`, `vam_pages_stays_within_its_size`. Status: met
 
 **AL-R261** THE SYSTEM SHALL fail a test when a piece, option or icon name of the catalog stands, between backticks, in neither `reference.md` nor `pieces.md`. Icon names count only in the icon list of `pieces.md`, because words like `list` and `link` stand elsewhere too. No test ties the guide and the catalog together today.
-Scenario: unit `the_guide_names_everything_in_the_catalog`. Status: pending
+Scenario: unit `the_guide_names_everything_in_the_catalog`. Status: met
 
 **AL-R262** WHEN `page_publish` saves an app whose layout wastes the width THE SYSTEM SHALL put one sentence for each cause first in `warnings` of its answer, with the place of the first case and the fix: `Grid([Column([...], span: 2), Column([...], span: 1)], cols: 3)`. It never refuses the app. The causes:
 
@@ -213,10 +214,10 @@ Scenario: unit `the_guide_names_everything_in_the_catalog`. Status: pending
 2. **A form in the way.** In one such stack a `Form` stands before the first `Table` or `List`, each alone or inside a `Section` or `Card`. A form in a collapsed `Section`, beside the list in a `Grid` or `Row`, or in a stack without a list brings no warning.
 
 Cards, documents and decks get none. The check reads the program only, so it is the same for any data. `SKILLS.head.md` SHALL say to change the layout and publish once more, and not again if a warning stays.
-Scenario: `an-agent-hears-that-its-app-is-one-long-column`; unit `a_stack_of_four_boxes_warns`, `a_form_before_its_list_warns`, `the_guides_examples_bring_no_warning`. Status: pending
+Scenario: `an-agent-hears-that-its-app-is-one-long-column`; unit `a_stack_of_four_boxes_warns`, `a_form_before_its_list_warns`, `the_guides_examples_bring_no_warning`. Status: met
 
 **AL-R263** WHEN VAM seeds the `vam-pages` skill THE SYSTEM SHALL add `recipes.md`, at most 8 KB for all phases, with three pages to start from, each a `page.blocks` with its `actions` and a sample of its data: **numbers** (3 to 4 numbers in a row, the main chart in two thirds, a short list beside it), **records** (numbers in a row, the table in two thirds, the form beside it) and **form** (the form in two thirds, help beside it). `SKILLS.head.md` SHALL tell agents to choose one before they write an app, and to change it to fit. Each recipe SHALL pass the check, bring no layout warning, and be drawn at 1000 and 390 px without sideways scroll.
-Scenario: `an-agent-reads-the-guide-for-the-new-pieces` (also reads `recipes.md`); unit `every_recipe_passes_the_check` (with no warning of R262); `an-app-uses-the-width-and-stacks-when-narrow` (also draws the three recipes). Status: pending
+Scenario: `an-agent-reads-the-guide-for-the-new-pieces` (also reads `recipes.md`); unit `every_recipe_passes_the_check` (with no warning of R262); `an-app-uses-the-width-and-stacks-when-narrow` (also draws the three recipes). Status: met
 
 ## Measured for this spec
 
@@ -299,3 +300,6 @@ Approved by Roshan with this spec, 2026-12-27 19:05 IST, all as recommended, poi
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
+| 2026-12-27 | AL-R262 | A | | this wave | The test page of `a-size-that-does-not-fit-is-published-with-a-warning` had its form above its table, which now brings a layout warning. The table comes first there; what the scenario checks is unchanged |
+| 2026-12-27 | AL-R262 | A | | this wave | The unit `an_app_hears_how_many_rows_it_shows_with_todays_data` expects the layout warning first; `the_narrow_rules_are_container_queries_under_520px` expects the media query of R245 |
+| 2026-12-27 | AL-R235 | A | | this wave | A table sorts and searches a column of `Avatar` by the name, so the name stands before the initials in the text |

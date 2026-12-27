@@ -17,8 +17,11 @@ use vam_page::{FileSource, ReadError};
 
 pub(crate) const MAX_COLS: usize = 12;
 pub(crate) const MAX_ROW_ACTIONS: usize = 3;
+pub(crate) const MAX_ACTIONS: usize = 3;
 pub(crate) const MAX_FIELDS: usize = 32;
 pub(crate) const MAX_TABS: usize = 8;
+/// The screens of a menu (AL-R210).
+pub(crate) const MAX_SCREENS: usize = 8;
 pub(crate) const MAX_SERIES: usize = 6;
 
 /// The caps of grammar.md section 12 that depend on the page kind.
@@ -62,7 +65,6 @@ impl Limits {
 struct Ctx {
     /// The row schema inside a Table, List or chart ({} when unknown).
     item: Option<Rc<Value>>,
-    item_src: String,
     parent: String,
     in_form: bool,
 }
@@ -533,12 +535,21 @@ impl<'a> Checker<'a> {
                 let t = self.cat.gaps.clone();
                 self.t_enum(e, &t, path)
             }
+            PropType::Icon => self.t_icon(e, path, ctx),
             PropType::TonMap => self.t_tonemap(e, path),
             PropType::Children => self.t_children(e, path, ctx, &[], self.lim.children, "children"),
             PropType::Cols => self.t_children(e, path, ctx, &["Col"], MAX_COLS, "columns"),
             PropType::Tabs => {
                 self.t_children(e, path, &ctx.parent("Tabs"), &["Tab"], MAX_TABS, "tabs")
             }
+            PropType::Screens => self.t_children(
+                e,
+                path,
+                &ctx.parent("Nav"),
+                &["Screen"],
+                MAX_SCREENS,
+                "screens",
+            ),
             PropType::Fields => {
                 let fc: Vec<&str> = self
                     .cat
@@ -560,6 +571,14 @@ impl<'a> Checker<'a> {
                 &["Button"],
                 MAX_ROW_ACTIONS,
                 "row actions",
+            ),
+            PropType::Actions => self.t_children(
+                e,
+                path,
+                &ctx.parent("Actions"),
+                &["Button", "Link"],
+                MAX_ACTIONS,
+                "actions",
             ),
             PropType::Template => match &e.kind {
                 ExprKind::Comp(_) => self.check_comp(e, path, ctx),
@@ -635,10 +654,25 @@ impl<'a> Checker<'a> {
                 path,
                 (e.line, e.col),
                 format!("{} items; limit {cap}", items.len()),
-                "split it into more than one group",
+                match what {
+                    "actions" => "keep the most important ones, and put the others in the page",
+                    "screens" => "put screens that belong together in one, with Tabs",
+                    _ => "split it into more than one group",
+                },
             );
         }
-        if items.is_empty() && matches!(what, "children" | "columns" | "fields" | "tabs") {
+        if what == "screens" && items.len() < 2 {
+            self.err(
+                Code::WrongType,
+                path,
+                (e.line, e.col),
+                format!("a Nav holds 2 to {cap} screens, found {}", items.len()),
+                "add a Screen, or leave the Nav out and put the parts in the Page",
+            );
+        }
+        if items.is_empty()
+            && matches!(what, "children" | "columns" | "fields" | "tabs" | "actions")
+        {
             self.err(
                 Code::WrongType,
                 path,
@@ -646,6 +680,9 @@ impl<'a> Checker<'a> {
                 "the list is empty",
                 "add at least one item",
             );
+        }
+        if what == "children" && ctx.parent == "Page" && self.kind == Kind::App {
+            self.nav_alone(items, path);
         }
         for (i, it) in items.iter().enumerate() {
             if self.aborted {
@@ -680,6 +717,27 @@ impl<'a> Checker<'a> {
             let keep = self.stack.len() - n;
             self.stack.truncate(keep);
         }
+    }
+
+    /// Nothing stands beside a `Nav`, and there is only one (AL-R210).
+    fn nav_alone(&mut self, items: &[Expr], path: &str) {
+        let is_nav = |it: &Expr| {
+            let it = self.deref_quiet(it);
+            it.is_some_and(|it| matches!(&it.kind, ExprKind::Comp(c) if c.name == "Nav"))
+        };
+        let Some(nav) = items.iter().position(is_nav) else {
+            return;
+        };
+        let Some((i, beside)) = items.iter().enumerate().find(|(i, _)| *i != nav) else {
+            return;
+        };
+        self.err(
+            Code::NotAllowedHere,
+            &format!("{path}/{i}"),
+            (beside.line, beside.col),
+            "a Nav stands alone in its Page",
+            "put this in a Screen of the Nav",
+        );
     }
 
     fn t_cell(&mut self, e: &Expr, path: &str, ctx: &Ctx) {
@@ -893,6 +951,56 @@ impl<'a> Checker<'a> {
             (e.line, e.col),
             format!("\"{v}\" is not one of {}", opts.join(", ")),
             near.map(|n| format!("use \"{n}\"")).unwrap_or_default(),
+        );
+    }
+
+    /// An icon by name, or a value of the data that holds one. What the data holds is never judged:
+    /// a page opens without an icon that doesn't exist (AL-R232).
+    fn t_icon(&mut self, e: &Expr, path: &str, ctx: &Ctx) {
+        let name = match &e.kind {
+            ExprKind::Path { root, parts } => {
+                self.resolve(*root, parts, e, path, ctx);
+                return;
+            }
+            ExprKind::Str(s) if s.contains(['{', '}']) => {
+                self.check_interp(e, s, path, ctx);
+                return;
+            }
+            ExprKind::Str(s) => s,
+            _ => {
+                self.wrong(e, path, "an icon name like \"home\", or a data path", "");
+                return;
+            }
+        };
+        let cat = self.cat;
+        if cat.icons.contains(name) {
+            return;
+        }
+        let low = name.trim().to_lowercase().replace([' ', '_'], "-");
+        let mut near: Vec<String> = cat.icon_hints.get(&low).cloned().into_iter().collect();
+        // A name of several words, like "user-group": what its words mean alone comes next.
+        let words = low.split('-').filter_map(|word| {
+            let own = cat.icons.iter().find(|icon| *icon == word);
+            own.or_else(|| cat.icon_hints.get(word)).cloned()
+        });
+        let close = nearest(&low, cat.icons.iter().map(String::as_str), 3);
+        for close in words.chain(close) {
+            if !near.contains(&close) {
+                near.push(close);
+            }
+        }
+        let fix = if near.is_empty() {
+            format!("icons: {}", cat.icons.join(", "))
+        } else {
+            let near: Vec<String> = near.iter().map(|n| format!("\"{n}\"")).collect();
+            format!("use {}", near.join(" or "))
+        };
+        self.err(
+            Code::BadToken,
+            path,
+            (e.line, e.col),
+            format!("there is no icon \"{name}\""),
+            fix,
         );
     }
 
@@ -1800,6 +1908,9 @@ impl<'a> Checker<'a> {
             if is_chart && pn != "rows" {
                 continue;
             }
+            if name == "Stat" && matches!(pn.as_str(), "trend" | "trendBy") {
+                continue;
+            }
             if pn == "when" {
                 self.check_expr(v, &PropType::Cond, &p, ctx);
             } else {
@@ -1808,6 +1919,12 @@ impl<'a> Checker<'a> {
         }
         if (is_rows || is_chart) && given.iter().any(|(g, _, _)| g == "rows") {
             self.row_scope(spec, &given, &all, path, ctx);
+        }
+        if name == "Stat" {
+            self.trend(&given, path, at, ctx);
+        }
+        if given.iter().any(|(g, _, _)| g == "actions") {
+            self.title_for_actions(name, &given, path, at);
         }
         if is_chart {
             let y = given.iter().find(|(g, _, _)| g == "y").map(|(_, v, _)| *v);
@@ -1840,6 +1957,85 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// `trend` and `trendBy` of a `Stat`: a list and its number field, both or neither (AL-R240).
+    fn trend(
+        &mut self,
+        given: &[(String, &Expr, (u32, u32))],
+        path: &str,
+        at: (u32, u32),
+        ctx: &Ctx,
+    ) {
+        let get = |k: &str| given.iter().find(|(g, _, _)| g == k).map(|(_, v, _)| *v);
+        let (rows, by) = match (get("trend"), get("trendBy")) {
+            (None, None) => return,
+            (Some(rows), Some(by)) => (rows, by),
+            (rows, _) => {
+                let (has, lacks) = if rows.is_some() {
+                    ("trend", "trendBy")
+                } else {
+                    ("trendBy", "trend")
+                };
+                self.err(
+                    Code::MissingProp,
+                    path,
+                    at,
+                    format!("Stat has '{has}' and needs '{lacks}' too"),
+                    "write trend: data.rows, trendBy: \"field\"",
+                );
+                return;
+            }
+        };
+        let rows_path = format!("{path}/trend");
+        if ctx.item.is_some() {
+            self.err(
+                Code::NestedRows,
+                &rows_path,
+                (rows.line, rows.col),
+                "a trend inside a row is not in blocks/1",
+                "leave trend and trendBy out of the row template",
+            );
+            return;
+        }
+        self.check_expr(rows, &PropType::Source, &rows_path, ctx);
+        let rctx = self.rows_ctx(Some(rows), &rows_path, ctx);
+        self.check_expr(by, &PropType::FieldNum, &format!("{path}/trendBy"), &rctx);
+    }
+
+    /// `actions` stand beside a title that is there and that does not open a folded part
+    /// (AL-R246). A `Page` and a `Section` always have a title.
+    fn title_for_actions(
+        &mut self,
+        name: &str,
+        given: &[(String, &Expr, (u32, u32))],
+        path: &str,
+        at: (u32, u32),
+    ) {
+        let get = |k: &str| given.iter().find(|(g, _, _)| g == k);
+        if name == "Card" && get("title").is_none() {
+            self.err(
+                Code::MissingProp,
+                path,
+                at,
+                "Card has 'actions' and needs a 'title' for them to stand beside",
+                "add title: \"...\"",
+            );
+        }
+        let folds = name == "Section"
+            && get("collapsed")
+                .and_then(|(_, v, _)| self.deref_quiet(v))
+                .is_some_and(|v| matches!(v.kind, ExprKind::Bool(true)));
+        if folds {
+            let loc = get("actions").map_or(at, |(_, _, loc)| *loc);
+            self.err(
+                Code::NotAllowedHere,
+                &format!("{path}/actions"),
+                loc,
+                "a collapsed Section has no actions: its title opens it",
+                "remove collapsed, or put the buttons in its children",
+            );
+        }
+    }
+
     fn placement(&mut self, spec: &Component, e: &Expr, path: &str, ctx: &Ctx) {
         let at = (e.line, e.col);
         let name = spec.name.as_str();
@@ -1860,6 +2056,33 @@ impl<'a> Checker<'a> {
                     at,
                     "Tab is only allowed inside Tabs([...])",
                     "write Tabs([Tab(\"Label\", [...])])",
+                );
+            }
+            Some(Placement::Menu) if self.kind == Kind::Card => {
+                self.err(
+                    Code::NotAllowedHere,
+                    path,
+                    at,
+                    "Nav is only allowed in an app: a card has no menu",
+                    "use Tabs, or publish it as an app",
+                );
+            }
+            Some(Placement::Menu) if ctx.parent != "Page" => {
+                self.err(
+                    Code::NotAllowedHere,
+                    path,
+                    at,
+                    "Nav is only allowed as the only child of Page",
+                    "write root = Page(\"Title\", [Nav([...])]), or use Tabs here",
+                );
+            }
+            Some(Placement::Screens) if ctx.parent != "Nav" => {
+                self.err(
+                    Code::NotAllowedHere,
+                    path,
+                    at,
+                    "Screen is only allowed inside Nav([...])",
+                    "write Nav([Screen(\"Name\", [...]), Screen(\"Name\", [...])])",
                 );
             }
             Some(Placement::Columns) if ctx.parent != "Table.columns" => {
@@ -1903,6 +2126,44 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// The scope of a row of `src`: what `item` is in it.
+    fn rows_ctx(&mut self, src: Option<&Expr>, path: &str, ctx: &Ctx) -> Ctx {
+        let src2 = src.and_then(|s| self.deref_quiet(s));
+        let mut item_schema = Value::Object(Default::default());
+        if let Some(s2) = src2 {
+            if let ExprKind::Path {
+                root: PathRoot::Data,
+                parts,
+            } = &s2.kind
+            {
+                let src_name = ptxt(PathRoot::Data, parts);
+                if self.schema.is_some() {
+                    let t = self.resolve(PathRoot::Data, parts, s2, path, ctx);
+                    if let Some(t) = t {
+                        if stype(&t).as_deref() == Some("array") {
+                            item_schema = t.get("items").cloned().unwrap_or(Value::Null);
+                            let empty = item_schema.as_object().is_none_or(|o| o.is_empty());
+                            if empty {
+                                item_schema = Value::Object(Default::default());
+                                self.warn(
+                                    Code::Unchecked,
+                                    path,
+                                    (s2.line, s2.col),
+                                    format!("{src_name} has no item schema (empty list in the sample?); item.* not checked"),
+                                    "",
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ctx {
+            item: Some(Rc::new(item_schema)),
+            ..ctx.clone()
+        }
+    }
+
     fn row_scope(
         &mut self,
         spec: &Component,
@@ -1916,43 +2177,7 @@ impl<'a> Checker<'a> {
             .iter()
             .find(|(g, _, _)| g == "rows")
             .map(|(_, v, _)| *v);
-        let src2 = src.and_then(|s| self.deref_quiet(s));
-        let mut item_schema = Value::Object(Default::default());
-        let mut src_name = "rows".to_string();
-        if let Some(s2) = src2 {
-            if let ExprKind::Path {
-                root: PathRoot::Data,
-                parts,
-            } = &s2.kind
-            {
-                src_name = ptxt(PathRoot::Data, parts);
-                if self.schema.is_some() {
-                    let t = self.resolve(PathRoot::Data, parts, s2, &format!("{path}/rows"), ctx);
-                    if let Some(t) = t {
-                        if stype(&t).as_deref() == Some("array") {
-                            item_schema = t.get("items").cloned().unwrap_or(Value::Null);
-                            let empty = item_schema.as_object().is_none_or(|o| o.is_empty());
-                            if empty {
-                                item_schema = Value::Object(Default::default());
-                                self.warn(
-                                    Code::Unchecked,
-                                    &format!("{path}/rows"),
-                                    (s2.line, s2.col),
-                                    format!("{src_name} has no item schema (empty list in the sample?); item.* not checked"),
-                                    "",
-                                );
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        let rctx = Ctx {
-            item: Some(Rc::new(item_schema)),
-            item_src: src_name,
-            ..ctx.clone()
-        };
-        let _ = &rctx.item_src;
+        let rctx = self.rows_ctx(src, &format!("{path}/rows"), ctx);
         for (pn, v, _) in given {
             let p = format!("{path}/{pn}");
             match pn.as_str() {

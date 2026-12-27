@@ -1,8 +1,8 @@
 //! Only the style a page uses (AL-R100 to R104).
 
-use super::render::{go_with, ok, theme, Files};
+use super::render::{go_with, theme, Files};
 use super::*;
-use crate::blocks::style::{classes, flat, SHARED};
+use crate::blocks::style::{classes, flat, option_classes, SHARED};
 use crate::blocks::{catalog, HOST_CSS};
 use std::collections::HashSet;
 use vam_page::CleanPage;
@@ -11,15 +11,15 @@ use vam_page::CleanPage;
 const PIECES: &[(&str, &str)] = &[
     (
         "Page",
-        r#"root = Page("T", [Text("a")], subtitle: "s", updated: data.due)"#,
+        r#"root = Page("T", [Text("a")], subtitle: "s", updated: data.due, actions: [Link("a", "https://example.com/")])"#,
     ),
     (
         "Section",
-        r#"root = Page("T", [Section("A", [Text("a")], subtitle: "s"), Section("B", [Text("a")], collapsed: true)])"#,
+        r#"root = Page("T", [Section("A", [Text("a")], subtitle: "s", actions: [Link("a", "https://example.com/")]), Section("B", [Text("a")], collapsed: true)])"#,
     ),
     (
         "Row",
-        r#"root = Page("T", [Row([Badge("a")], gap: "small", align: "between"), Row([Text("a")], gap: "large", align: "end"), Row([Text("b")], align: "center")])"#,
+        r#"root = Page("T", [Row([Badge("a")], gap: "small", align: "between"), Row([Text("a")], gap: "large", align: "end"), Row([Text("b"), Icon("home")], align: "center")])"#,
     ),
     (
         "Column",
@@ -27,11 +27,11 @@ const PIECES: &[(&str, &str)] = &[
     ),
     (
         "Grid",
-        r#"root = Page("T", [Grid([Stat("a", 1), Stat("b", 2, span: 2)], cols: 3), Grid([Text("a", span: 4)], cols: 4, gap: "large"), Grid([Text("a")], cols: 1)])"#,
+        r#"root = Page("T", [Grid([Stat("a", 1), Stat("b", 2, span: 2)], cols: 3), Grid([Text("a", span: 4), Stat("b", 2)], cols: 4, gap: "large"), Grid([Text("a")], cols: 1)])"#,
     ),
     (
         "Tabs",
-        r#"root = Page("T", [Tabs([Tab("a", [Text("a")]), Tab("b", [Text("a")]), Tab("c", [Text("a")]), Tab("d", [Text("a")]), Tab("e", [Text("a")]), Tab("f", [Text("a")]), Tab("g", [Text("a")]), Tab("h", [Text("a")])])])"#,
+        r#"root = Page("T", [Tabs([Tab("a", [Text("a")], count: 4), Tab("b", [Text("a")]), Tab("c", [Text("a")]), Tab("d", [Text("a")]), Tab("e", [Text("a")]), Tab("f", [Text("a")]), Tab("g", [Text("a")]), Tab("h", [Text("a")])])])"#,
     ),
     (
         "Heading",
@@ -43,7 +43,7 @@ const PIECES: &[(&str, &str)] = &[
     ),
     (
         "Stat",
-        r#"root = Page("T", [Stat("a", 1, delta: "+2%", hint: "h", tone: "success")])"#,
+        r#"root = Page("T", [Stat("a", 1, delta: "+2%", hint: "h", tone: "success", trend: data.rows, trendBy: "amount")])"#,
     ),
     (
         "Badge",
@@ -68,7 +68,7 @@ const PIECES: &[(&str, &str)] = &[
     ),
     (
         "List",
-        r#"root = Page("T", [List(data.rows, Text(item.note), limit: 1)])"#,
+        r#"root = Page("T", [List(data.rows, Text(item.note), limit: 1), List(data.rows, Text(item.note), cols: 3)])"#,
     ),
     (
         "BarChart",
@@ -88,11 +88,31 @@ const PIECES: &[(&str, &str)] = &[
     ),
     (
         "Button",
-        r#"root = Page("T", [Button("Go", "go"), Button("Drop", "go", tone: "danger", confirm: "Sure?")])"#,
+        r#"root = Page("T", [Button("Go", "go"), Button("Drop", "go", tone: "danger", confirm: "Sure?"), Button("No", "go", quiet: true, icon: "send")])"#,
     ),
     (
         "Html",
         r#"root = Page("T", [Html("""<p class="own">x</p>""")])"#,
+    ),
+    (
+        "Card",
+        r#"root = Page("T", [Card([Card([Text("a")])], title: "a", subtitle: "b", icon: "home", actions: [Button("Go", "go")])])"#,
+    ),
+    (
+        "Icon",
+        r#"root = Page("T", [Icon("home", tone: "danger", size: "small"), Icon("home", size: "large")])"#,
+    ),
+    (
+        "Avatar",
+        r#"root = Page("T", [Avatar("Asha Rao", label: "Asha"), Avatar("")])"#,
+    ),
+    (
+        "Banner",
+        r#"root = Page("T", [Banner("a", title: "b", tone: "warning")])"#,
+    ),
+    (
+        "Nav",
+        r#"root = Page("T", [Nav([Screen("a", [Text("a")], icon: "home", actions: [Button("Go", "go")]), Screen("b", [Text("a")], count: 4), Screen("c", [Text("a")]), Screen("d", [Text("a")]), Screen("e", [Text("a")]), Screen("f", [Text("a")])])], subtitle: "s", updated: data.due)"#,
     ),
 ];
 
@@ -161,7 +181,7 @@ fn the_style_follows_the_pieces_of_the_program() {
     // A piece that is hidden, in a closed tab or section, or without data counts.
     for hidden in [
         r#"root = Page("T", [Badge("x", when: data.nothere)])"#,
-        r#"root = Page("T", [Tabs([Tab("a", [Text("a")]), Tab("b", [b])])]) b = Badge("x")"#,
+        r#"root = Page("T", [Tabs([Tab("a", [Text("a")], count: 4), Tab("b", [b])])]) b = Badge("x")"#,
         r#"root = Page("T", [Section("a", [Badge("x")], collapsed: true)])"#,
         r#"root = Page("T", [List(data.rows, Badge(item.note))])"#,
     ] {
@@ -193,11 +213,19 @@ fn the_style_is_the_same_for_any_data() {
 }
 
 /// AL-R102: every rule whose classes are all on the page is in the page's style, in the same order.
-fn assert_nothing_left_out(name: &str, page: &CleanPage) {
+/// Only a helper that nothing on the page reads may be missing, and the launch on a card (AL-R204).
+fn assert_nothing_left_out(name: &str, page: &CleanPage, kind: Kind) {
     let on_page = body_classes(&page.body);
     let sent = flat(&page.css);
     let mut at = 0;
-    for rule in flat(&whole()) {
+    for mut rule in flat(&whole()) {
+        rule.body.retain(|(prop, _)| {
+            !prop.starts_with("--b-") || page.css.contains(&format!("var({prop})"))
+        });
+        let launch = kind == Kind::Card && rule.selector.contains("data-vam-launch");
+        if rule.body.is_empty() || launch {
+            continue;
+        }
         if rule.classes.iter().all(|c| on_page.contains(c)) {
             let found = sent[at..].iter().position(|r| *r == rule);
             at += found.unwrap_or_else(|| panic!("{name}: {rule:?} is missing")) + 1;
@@ -210,7 +238,7 @@ fn assert_nothing_left_out(name: &str, page: &CleanPage) {
 fn no_matching_rule_is_left_out() {
     for (name, src) in PIECES {
         for data in [rows(3), json!({})] {
-            assert_nothing_left_out(name, &drawn(src, &data));
+            assert_nothing_left_out(name, &drawn(src, &data), Kind::App);
         }
     }
     let golden = blocks_dir().join("golden");
@@ -220,7 +248,12 @@ fn no_matching_rule_is_left_out() {
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
         if name.ends_with(".page.json") {
             let page = std::fs::read_to_string(&path).unwrap();
-            assert_nothing_left_out(&name, &serde_json::from_str(&page).unwrap());
+            let kind = if name.starts_with("card") {
+                Kind::Card
+            } else {
+                Kind::App
+            };
+            assert_nothing_left_out(&name, &serde_json::from_str(&page).unwrap(), kind);
             n += 1;
         }
     }
@@ -232,8 +265,11 @@ fn no_matching_rule_is_left_out() {
 #[test]
 fn the_table_knows_every_piece_and_every_class() {
     let mut known: HashSet<&str> = SHARED.iter().copied().collect();
-    known.extend(["span-1", "span-2", "span-3", "span-4"]);
-    for c in &catalog().unwrap().components {
+    let cat = catalog().unwrap();
+    for c in &cat.components {
+        for option in cat.common.iter().chain(&c.props) {
+            known.extend(option_classes(&c.name, &option.name));
+        }
         let own = classes(&c.name).unwrap_or_else(|| panic!("{} is not in the table", c.name));
         known.extend(own.into_iter().flatten());
     }
@@ -247,6 +283,7 @@ fn the_table_knows_every_piece_and_every_class() {
         let field = ["Input", "Number", "Date", "Select", "Toggle"].contains(&c.name.as_str());
         assert!(field || tried.contains(c.name.as_str()), "{}", c.name);
     }
+    assert!(tried.contains("Nav"));
 }
 
 /// AL-R103
@@ -256,7 +293,7 @@ fn an_html_block_that_borrows_a_look_gets_the_whole_style() {
     assert!(whole.contains(".vam-b-stat") && whole.contains(".vam-b-tablist"));
     let css = |html: &str| {
         let src = format!("root = Page(\"T\", [h])\nh = Html(\"\"\"{html}\"\"\")\n");
-        ok(&src, &json!({})).css
+        drawn(&src, &json!({})).css
     };
     assert_eq!(css(r#"<b data-tone="danger">x</b>"#), whole);
     assert_eq!(css(r#"<p CLASS="VAM-B-badge">x</p>"#), whole);
@@ -286,14 +323,17 @@ fn the_style_stays_small() {
     // Every piece on one page.
     let all: Vec<String> = PIECES
         .iter()
-        .filter(|(name, _)| *name != "Page")
+        .filter(|(name, _)| !["Page", "Nav"].contains(name))
         .map(|(_, src)| {
             let body = src.strip_prefix(r#"root = Page("T", ["#).unwrap();
             body.strip_suffix("])").unwrap().to_string()
         })
         .collect();
     let css = drawn(
-        &format!("root = Page(\"T\", [{}])\n", all.join(", ")),
+        &format!(
+            "root = Page(\"T\", [Nav([Screen(\"a\", [{}], count: 4, actions: [Button(\"Go\", \"go\")]), Screen(\"b\", [Text(\"a\")])])])\n",
+            all.join(", ")
+        ),
         &rows(3),
     )
     .css;

@@ -73,6 +73,7 @@ pub(crate) fn clean_page(
     let mut cx = Cx {
         files,
         limits,
+        tight_css: opts.drawn,
         root: dir_of(&entry_path),
         issues: Vec::new(),
         warnings: Vec::new(),
