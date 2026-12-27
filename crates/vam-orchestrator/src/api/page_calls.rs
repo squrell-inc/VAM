@@ -22,7 +22,10 @@ use crate::page_calls::Reply;
 const SCOPE: &str = "sessions:write";
 
 pub fn routes() -> Router<AppState> {
-    Router::new().route("/v1/pages/{id}/calls", post(post_call))
+    Router::new().route(
+        "/v1/pages/{id}/calls",
+        post(post_call).layer(super::pages::packed()),
+    )
 }
 
 pub(super) fn reply_response(reply: Reply) -> Response {
