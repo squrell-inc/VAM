@@ -139,13 +139,13 @@ Proves: units (run) `pin_app_schema_and_description`, (cli) `a_pin_event_prints_
 | Out of one place, still in the other | "Removed Sales from the sidebar", or "from Finance" |
 | Out of its last place | "Unpinned Sales" |
 
-Proves: `a-pin-from-the-chat-shows-a-line-with-undo` (live, and again after a reload); units (app) `each change has its words`, `a malformed pin event shows nothing`. Status: pending
+Proves: `a-pin-from-the-chat-shows-a-line-with-undo` (live, and again after a reload); units (app) `each change has its words`, `a malformed pin event shows nothing`. Status: met
 
 **CH-R521** WHEN a pin event arrives live THE SYSTEM SHALL read the pins again at once, so the sidebar, an open dashboard and the Pin buttons show it, through the same listeners as a change in the window (`onPinsChanged`, `services/pins.ts`). Events read from a finished run SHALL not do that.
-Proves: `a-pin-from-the-chat-shows-a-line-with-undo` (the app is in the sidebar without a reload); unit (app) `an old pin event reads nothing`. Status: pending
+Proves: `a-pin-from-the-chat-shows-a-line-with-undo` (the app is in the sidebar without a reload); unit (app) `an old pin event reads nothing`. Status: met
 
 **CH-R522** WHILE an app stands as its line says THE SYSTEM SHALL offer "Undo" on the newest line for that app in the chat, with no time limit. It compares the dashboard and the sidebar with `after`, not the order. An older line for the same app, or one whose app has moved since, SHALL have no Undo. Before the pins are read there is none.
-Proves: `undo-is-only-offered-while-nothing-changed-since`; unit (app) `only the newest line of an app has undo`. Status: pending
+Proves: `undo-is-only-offered-while-nothing-changed-since`; unit (app) `only the newest line of an app has undo`. Status: met
 
 **CH-R523** WHEN "Undo" is pressed THE SYSTEM SHALL read the pins first. If the app no longer stands as in `after`, it SHALL change nothing and say "This was changed since, so nothing was undone." Else it SHALL put the app back as in `before`, with the routes of AH4 and no new one:
 
@@ -158,13 +158,13 @@ Proves: `undo-is-only-offered-while-nothing-changed-since`; unit (app) `only the
 `PATCH` takes no place number, and the numbers have gaps. So for the order the app reads the pins after the `PATCH`, takes all of them (for the sidebar, all in the sidebar, with `list: "sidebar"`), and puts this one before the first whose number is at least the old one, or last.
 
 Then the line says "Undone" in place of the button until the chat is closed. No second message with an Undo of its own appears. If only the order fails, the app stays at the end, with no error (AH-R421).
-Proves: `a-pin-from-the-chat-shows-a-line-with-undo`; `undoing-an-unpin-puts-the-app-back-where-it-was`; `undoing-a-move-puts-the-app-back-in-its-order`; unit (app) `a change since then is not undone`. Status: pending
+Proves: `a-pin-from-the-chat-shows-a-line-with-undo`; `undoing-an-unpin-puts-the-app-back-where-it-was`; `undoing-a-move-puts-the-app-back-in-its-order`; unit (app) `a change since then is not undone`. Status: met
 
 **CH-R524** WHEN Undo is refused THE SYSTEM SHALL say why under the line: for 404 "This can't be put back, because it or its dashboard is gone.", and else "This couldn't be put back:" and the reason, and then the button stays. A second press while one is under way SHALL do nothing.
-Proves: `undoing-an-unpin-puts-the-app-back-where-it-was` (also with the dashboard deleted); unit (app) `one press is one undo`. Status: pending
+Proves: `undoing-an-unpin-puts-the-app-back-where-it-was` (also with the dashboard deleted); unit (app) `one press is one undo`. Status: met
 
 **CH-R525** WHILE the line is shown THE SYSTEM SHALL let Undo be used with the keyboard and by touch, name the app in its label ("Undo: Pinned Sales to the sidebar"), read a new line and "Undone" out, and never cut the line on a narrow screen. It works the same in the desktop app, which already lets these routes through (AH-R423).
-Proves: `a-pin-from-the-chat-shows-a-line-with-undo` (keyboard, phone width, the label and the `status` role); the desktop app by hand. Status: pending
+Proves: `a-pin-from-the-chat-shows-a-line-with-undo` (keyboard, phone width, the label and the `status` role); the desktop app by hand. Status: met
 
 ### Squrell PA
 

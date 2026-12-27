@@ -379,7 +379,7 @@ fn does(change: &Value, request: &Request) -> bool {
         }
         Some(name) => pin["dashboardName"]
             .as_str()
-            .is_some_and(|on| dashboards::same_name(on, name)),
+            .is_some_and(|on| dashboards::same_name(on, &shown(name))),
     };
     in_place(&change["before"]) != request.pin && in_place(&change["after"]) == request.pin
 }

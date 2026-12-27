@@ -256,7 +256,7 @@ instruction of 2026-12-26
 - [x] `CH-5.1` App home comes into the lane (VAM #575, Squrell-App #158)
 - [x] `CH-5.2` `pin_app.rs`: who may call, the app, the place, one transaction with its event (CH-R500 to R506)
 - [x] `CH-5.3` the receipt, `vam run`, the tool's words and the docs (CH-R507, R508)
-- [ ] `CH-5.4` the line in the chat and its Undo (CH-R520 to R525)
+- [x] `CH-5.4` the line in the chat and its Undo (CH-R520 to R525)
 - [ ] `CH-5.5` Squrell PA's rule and sentence, version 1.10.0, after CH3 (CH-R530)
 
 **Waves**
@@ -264,7 +264,7 @@ instruction of 2026-12-26
 | Wave | Items | Repo | Status | PR |
 |---|---|---|---|---|
 | 1 | CH-5.2, CH-5.3 and the scenarios | VAM | [x] | |
-| 2 | CH-5.4 | Squrell-App | [ ] | |
+| 2 | CH-5.4 | Squrell-App | [x] | Squrell-App #162 |
 | 3 | CH-5.5 | vam-marketplace | held | |
 
 CI: none on lanes; the thread runs the tests.
@@ -280,7 +280,8 @@ CI: none on lanes; the thread runs the tests.
   (2) Undo of several apps, one after the other: saving an order numbers the list anew, so an app that is put back later
   can stand a place or two off (the method of CH-R523). (3) A pin made while no chat is on the screen shows in the
   sidebar and on a dashboard with their own look every 30 seconds, not at once. (4) No test has a company's rule that
-  denies `builtin:pin_app`.
+  denies `builtin:pin_app`. (5) `supports typing and keyboard enter submission` in Squrell-App's `chat-steer-stop.spec.ts`
+  fails, also on the lane before App home came in.
 - From CH2. (1) `open-on-a-dashboard-app-shows-the-app-view` in Squrell-App's `app-home.spec.ts` fails on the lane, also
   without CH2: a widget's row of buttons lies over its own Open button. It is App home's to look at. (2) For up to about
   two seconds after a task goes on, its answer can stand above the finished card. (3) The fix card, as before, takes a

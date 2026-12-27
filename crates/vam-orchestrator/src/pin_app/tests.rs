@@ -498,6 +498,16 @@ fn a_repeated_call_changes_nothing() {
         first
     );
 
+    // The name of a place counts as it did the first time, spaces aside.
+    let (fx, id) = with_sales();
+    fx.store.create_dashboard("ada", "Q3 plans").unwrap();
+    let args = || sales("pin", Some(" q3   plans"));
+    let first = call(&fx.store, "call_1", args()).unwrap();
+    let pin = &fx.store.list_pins("ada").unwrap()[0];
+    fx.store.delete_pin("ada", &pin.pin_id).unwrap();
+    assert_eq!(call(&fx.store, "call_1", args()).unwrap(), first);
+    assert_eq!(at(&fx.store, &id), None);
+
     // Some models give the calls of each answer the same ids again.
     let (fx, id) = with_sales();
     let work = space(&fx, "ada", "Home");
@@ -533,7 +543,7 @@ fn a_repeated_call_changes_nothing() {
 #[test]
 fn the_eleventh_change_is_refused() {
     let (fx, id) = with_sales();
-    let turn = |n: usize| sales(if n % 2 == 0 { "pin" } else { "unpin" }, None);
+    let turn = |n: usize| sales(if n.is_multiple_of(2) { "pin" } else { "unpin" }, None);
     for n in 0..9 {
         done(&fx, turn(n));
     }
