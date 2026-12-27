@@ -134,7 +134,7 @@ fn files_with(state: &Path, text: &str) -> Vec<PathBuf> {
 }
 
 impl Engine {
-    fn state_of_node(&self, want: &str) -> Result<PathBuf, Fail> {
+    pub(super) fn state_of_node(&self, want: &str) -> Result<PathBuf, Fail> {
         self.vamd
             .state_dir()
             .ok_or_else(|| Fail::new(Class::Env, want, "this node has no state folder of its own"))

@@ -101,25 +101,25 @@ All six land as `status: pending`. S2 is active today, so its old check is off u
 
 **Additions to the runner** (`crates/vam-e2e/src/`):
 
-- [ ] `connector-connect` takes `storedScopes: [..]` (`connectors.rs:420` `ConnectorConnect`, `connect_rest` :3410). After the
+- [x] `connector-connect` takes `storedScopes: [..]` (`connectors.rs:420` `ConnectorConnect`, `connect_rest` :3410). After the
   accepted `PUT` it writes `scopes_json` of that connection in the node's `vamd.db`. Pattern: `cleanup.rs:55` (`add_days`,
   busy timeout) and `state_of_node` (`cleanup.rs:137`, private today). No stop of vamd: it reads the row at each call.
   Exactly one row must change, else class `env`. Refused in `check.rs` for any id but `microsoft-365`.
-- [ ] `graph` (`connectors.rs:1043`): `/v1.0/chats`, `/v1.0/chats/{id}/messages` (GET and POST),
+- [x] `graph` (`connectors.rs:1043`): `/v1.0/chats`, `/v1.0/chats/{id}/messages` (GET and POST),
   `/v1.0/teams/{id}/channels/{id}/messages` and `…/messages/{id}/replies` (POST). `/v1.0/chats/{id}/members` is accepted
   too, so a refusal comes from the envelope and not from a missing route.
-- [ ] `mock-provider: { piece, refuseTeams: true }` (`MockProviderStep` :518, `State` :594, `mock_provider` :2642): the Teams
+- [x] `mock-provider: { piece, refuseTeams: true }` (`MockProviderStep` :518, `State` :594, `mock_provider` :2642): the Teams
   addresses answer 403 with a body like Graph's, mail answers as before. Graph pieces only, alone in its step, as `mailbox`.
   The state is reset by the piece (`start_mock_provider_piece` :2456).
-- [ ] Unit tests for the three, and the lines in `e2e/README.md` ("Graph mock", `connector-connect`).
+- [x] Unit tests for the three, and the lines in `e2e/README.md` ("Graph mock", `connector-connect`).
 
 **Pieces** (`e2e/world/`; no plan numbers in names; a skill that today's node refuses is `deferred: true`, and so is its agent):
 
-- [ ] `skill-m365-teams-probe`, `agent-with-m365-teams-probe`: the fixture `m365-probe/probe.py` as it is. Three tools: a mail
+- [x] `skill-m365-teams-probe`, `agent-with-m365-teams-probe`: the fixture `m365-probe/probe.py` as it is. Three tools: a mail
   read, `GET /v1.0/chats/{id}/messages`, and a POST tool with the three slot addresses of the design.
-- [ ] `skill-that-brings-outside-words` (a small Python script that prints a fixed harmless text, `bringsOutsideWords: true`, no
+- [x] `skill-that-brings-outside-words` (a small Python script that prints a fixed harmless text, `bringsOutsideWords: true`, no
   connector) and `agent-that-reads-outside-words-and-asks-before-writing` (`write_file` ask, the skill and `load_skill` allow).
-- [ ] `agent-that-delegates-and-asks-before-writing` (`delegate_run` allow, `write_file` ask), released.
+- [x] `agent-that-delegates-and-asks-before-writing` (`delegate_run` allow, `write_file` ask), released.
 
 S3 also expects connector state `connected`, a run that succeeds, and one mail read with `bearer=current`. S4: Graph saw exactly
 one POST (`path: "*"`). S6: the report run **itself** writes with no card, then the next message does too, while the child's own

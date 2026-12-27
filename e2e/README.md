@@ -1330,7 +1330,9 @@ path outside its shape). The world pieces `marketplace-connector-kit` (fixture `
 ### Skills that call Microsoft Graph as the member
 
 - `mock-provider` with `provider: microsoft-graph` serves `GET /v1.0/me/messages` (two fixed messages, with senders) and
-  `POST /v1.0/me/sendMail` (202), and 404 for the rest. It answers 401 unless the bearer is the login mock's current
+  `POST /v1.0/me/sendMail` (202), the Teams addresses (`GET /v1.0/chats`, `GET` and `POST`
+  `/v1.0/chats/{id}/messages` and `…/members`, `POST /v1.0/teams/{id}/channels/{id}/messages` and
+  `…/messages/{id}/replies`), and 404 for the rest. It answers 401 unless the bearer is the login mock's current
   access token. It logs `method=<verb>` and `bearer=current|stale|placeholder|unknown|none` per request, never a value.
   The login mock tracks the token a connect or a refresh made current; a token handed over with `expiresIn: 0` is
   stale from the start.
@@ -1338,6 +1340,11 @@ path outside its shape). The world pieces `marketplace-connector-kit` (fixture `
   `$search`) answers N messages of a real mailbox's size, at most `$top` (default 10): 152-character ids, sender
   `Sender <i> <sender<i>@e2e.example>`, subject `Mailbox message <i>`, a 255-character preview, newest first. Use it
   where the size of a result matters (a card that must be trimmed to fit).
+- `mock-provider: { piece, refuseTeams: true }` (Graph only, alone in its step): from then on the Teams addresses
+  (`/v1.0/chats…`, `/v1.0/teams/…`) answer 403 with Graph's "Missing scope permissions" body; mail answers as before.
+- `connector-connect` takes `storedScopes: [..]` (`microsoft-365`, not with `refused`): after the node accepts the
+  sign-in, the runner writes the list as that connection's `scopes_json` in the node's `vamd.db`, as a sign-in made
+  under an older connector file has it. Exactly one row changes, else class `env`.
 - `connector-connect` takes `expiresIn` (seconds, `microsoft-365`): sent as `expiresIn` in the connection body.
   `expect: { secret-absent: { secret: microsoft-365 } }` judges the connection's access and refresh tokens.
 - `mock-requests` takes `method` and `path: "*"` (any path), and `count: 0` passes when nothing was seen. `with: <field>`
