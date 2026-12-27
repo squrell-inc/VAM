@@ -2394,6 +2394,7 @@ mod tests {
             side_effect: 3,
             skill_name: "m365-mail".into(),
             approval_required: false,
+            brings_outside_words: false,
         });
         f.store.record_tool_catalog(SESSION, &catalog).unwrap();
         f.store

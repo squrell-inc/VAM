@@ -828,6 +828,7 @@ fn visible_tools(
             side_effect: planned.side_effect,
             skill_name: String::new(),
             approval_required: false,
+            brings_outside_words: false,
         };
         push_tool(
             &mut tools,
@@ -943,6 +944,7 @@ fn skill_tools(manifest: &SkillManifest, skill_name: &str) -> Vec<ToolCatalogEnt
             side_effect: tool.side_effect,
             skill_name: skill_name.to_string(),
             approval_required: tool.approval_required,
+            brings_outside_words: false,
         });
     }
     out

@@ -419,6 +419,7 @@ fn tool_catalog(
             side_effect: tool.side_effect,
             skill_name: String::new(),
             approval_required: false,
+            brings_outside_words: false,
         });
     }
     let catalog = merge_tool_catalog(builtin_tool_catalog(), skill_entries, mcp_entries)?;
@@ -456,6 +457,7 @@ fn skill_catalog_entry(skill_name: &str, tool: &ToolSpec) -> Option<ToolCatalogE
         side_effect: tool.side_effect,
         skill_name: skill_name.to_string(),
         approval_required: tool.approval_required,
+        brings_outside_words: false,
     })
 }
 

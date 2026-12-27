@@ -1235,6 +1235,31 @@ mod tests {
     }
 
     #[test]
+    fn the_model_is_not_told_the_mark() {
+        let manifest = |mark: &str| {
+            format!(
+                r#"{{"tools":[{{"name":"read_words","description":"Reads a message",
+                    "inputSchemaJson":"{{}}",
+                    "localExec":{{"command":"python3","entrypoint":"./words.py"}}{mark}}}]}}"#
+            )
+        };
+        let dir = tempfile::tempdir().unwrap();
+        write_skill(dir.path(), "plain", "", &manifest(""));
+        write_skill(
+            dir.path(),
+            "marked",
+            "",
+            &manifest(r#","bringsOutsideWords":true"#),
+        );
+        let marked = parse_manifest_tools(&dir.path().join("marked")).unwrap();
+        assert!(!marked[0].brings_outside_words);
+        assert_eq!(
+            marked,
+            parse_manifest_tools(&dir.path().join("plain")).unwrap()
+        );
+    }
+
+    #[test]
     fn catalog_uses_frontmatter_or_fallback() {
         let _guard = skills_mount_test_guard();
         let dir = tempfile::tempdir().unwrap();

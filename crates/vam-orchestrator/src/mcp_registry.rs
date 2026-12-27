@@ -5201,6 +5201,7 @@ mod tests {
             side_effect: 3,
             skill_name: String::new(),
             approval_required: false,
+            brings_outside_words: false,
         };
         let err = store
             .record_tool_catalog(
@@ -5467,6 +5468,7 @@ mod tests {
             side_effect: MCP_SEEDED_SIDE_EFFECT,
             skill_name: String::new(),
             approval_required: false,
+            brings_outside_words: false,
         });
         store.record_tool_catalog(session_id, &catalog).unwrap();
 

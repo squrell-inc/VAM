@@ -2829,6 +2829,7 @@ impl Validate for ToolSpec {
 
         crate::skill_egress::validate_tool_egress(self, &mut errors);
         validate_tool_ui(self, &mut errors);
+        validate_outside_words(self, &mut errors);
 
         for (index, requirement) in self.required_secrets.iter().enumerate() {
             if requirement.name.trim().is_empty() {
@@ -2865,6 +2866,30 @@ impl Validate for ToolSpec {
         } else {
             Err(errors)
         }
+    }
+}
+
+/// `bringsOutsideWords` is for a tool the skill runs itself or a host tool, never for a tool of an
+/// MCP server or a broker.
+fn validate_outside_words(tool: &ToolSpec, errors: &mut ValidationError) {
+    use crate::v1::tool_spec::ExecutionProvider;
+    if !tool.brings_outside_words {
+        return;
+    }
+    let takes_it = match &tool.execution_provider {
+        Some(ExecutionProvider::LocalExec(_)) => true,
+        Some(ExecutionProvider::HostExec(host)) => {
+            !host.adapter_id.starts_with("mcp:") && !host.adapter_id.starts_with("hosted:")
+        }
+        Some(ExecutionProvider::McpServer(_) | ExecutionProvider::Builtin(_)) | None => false,
+    };
+    if !takes_it {
+        errors.push(
+            "brings_outside_words",
+            "bringsOutsideWords is only for a tool with localExec or with a hostExec that is not \
+             a tool of an MCP server or a broker",
+            "outside_words_provider",
+        );
     }
 }
 
@@ -4121,6 +4146,87 @@ fn model_role_problem(role: &str, model: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn brings_outside_words_reads_and_defaults_to_no() {
+        let read = |extra: &str| -> crate::v1::ToolSpec {
+            crate::encoding::json_to_proto(
+                "vam.v1.ToolSpec",
+                &format!(
+                    r#"{{"name":"t","description":"d","inputSchemaJson":"{{}}",
+                        "localExec":{{"command":"python3","entrypoint":"./a.py"}}{extra}}}"#
+                ),
+            )
+            .unwrap()
+        };
+        let unmarked = read("");
+        assert!(!unmarked.brings_outside_words);
+        assert!(!read(r#","bringsOutsideWords":false"#).brings_outside_words);
+        for marked in [
+            read(r#","bringsOutsideWords":true"#),
+            read(r#","brings_outside_words":true"#),
+        ] {
+            assert!(marked.brings_outside_words);
+            marked.validate().unwrap();
+            let json = crate::encoding::proto_to_json("vam.v1.ToolSpec", &marked).unwrap();
+            assert!(json.contains("\"bringsOutsideWords\":true"), "{json}");
+        }
+        // A manifest without the mark is written as before.
+        let json = crate::encoding::proto_to_json("vam.v1.ToolSpec", &unmarked).unwrap();
+        assert!(!json.contains("utside"), "{json}");
+
+        // A host tool of the node's own takes it too.
+        let mut host = unmarked;
+        host.brings_outside_words = true;
+        host.execution_provider = Some(crate::v1::tool_spec::ExecutionProvider::HostExec(
+            crate::v1::HostExecSpec {
+                adapter_id: "notifications_list".into(),
+                ..Default::default()
+            },
+        ));
+        host.validate().unwrap();
+    }
+
+    #[test]
+    fn a_bad_mark_is_refused() {
+        use crate::v1::tool_spec::ExecutionProvider;
+        for value in ["\"yes\"", "\"true\"", "1", "{}", "[]"] {
+            let json = format!(r#"{{"name":"t","bringsOutsideWords":{value}}}"#);
+            let read =
+                crate::encoding::json_to_proto::<crate::v1::ToolSpec>("vam.v1.ToolSpec", &json);
+            assert!(read.is_err(), "{value}");
+        }
+        let host = |adapter: &str| {
+            ExecutionProvider::HostExec(crate::v1::HostExecSpec {
+                adapter_id: adapter.into(),
+                ..Default::default()
+            })
+        };
+        for provider in [
+            ExecutionProvider::McpServer(crate::v1::McpServerSpec::default()),
+            ExecutionProvider::Builtin(crate::v1::BuiltinExecSpec::default()),
+            host("mcp:linear:list_issues"),
+            host("hosted:vam.web:web_fetch"),
+        ] {
+            let mut tool = crate::v1::ToolSpec {
+                name: "t".into(),
+                description: "d".into(),
+                input_schema_json: "{}".into(),
+                execution_provider: Some(provider),
+                ..Default::default()
+            };
+            tool.validate().unwrap();
+            tool.brings_outside_words = true;
+            let refused = tool.validate().unwrap_err();
+            assert!(
+                refused.field_violations.iter().any(|v| {
+                    v.field_path == "brings_outside_words"
+                        && v.constraint == "outside_words_provider"
+                }),
+                "{refused:?}"
+            );
+        }
+    }
+
     use super::*;
     use crate::v1::{
         CapabilityManifest, Digest, FileRef, HookParticipation, ManifestSecretBinding,

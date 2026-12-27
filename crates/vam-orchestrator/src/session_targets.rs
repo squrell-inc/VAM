@@ -936,6 +936,7 @@ mod tests {
             side_effect,
             skill_name: skill.to_string(),
             approval_required: ask,
+            brings_outside_words: false,
         }
     }
 

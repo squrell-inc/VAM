@@ -56,6 +56,7 @@ fn setup_test_host_and_store() -> (Arc<SqliteWorkflowStore>, SessionSecurityCont
             side_effect: 1, // SideEffect::Read
             skill_name: String::new(),
             approval_required: false,
+            brings_outside_words: false,
         },
         vam_orchestrator::ToolCatalogEntry {
             tool_name: "insert_fact".to_string(),
@@ -65,6 +66,7 @@ fn setup_test_host_and_store() -> (Arc<SqliteWorkflowStore>, SessionSecurityCont
             side_effect: 2, // SideEffect::MutableInternal
             skill_name: String::new(),
             approval_required: false,
+            brings_outside_words: false,
         },
         vam_orchestrator::ToolCatalogEntry {
             tool_name: "init_db".to_string(),
@@ -74,6 +76,7 @@ fn setup_test_host_and_store() -> (Arc<SqliteWorkflowStore>, SessionSecurityCont
             side_effect: 2,
             skill_name: String::new(),
             approval_required: false,
+            brings_outside_words: false,
         },
     ];
     store.record_tool_catalog(&session_id, &catalog).unwrap();
@@ -821,6 +824,7 @@ permit (
         side_effect: 2,
         skill_name: String::new(),
         approval_required: false,
+        brings_outside_words: false,
     }];
     store.record_tool_catalog(&session_id, &catalog).unwrap();
 
@@ -908,6 +912,7 @@ permit (
         side_effect: 2,
         skill_name: String::new(),
         approval_required: false,
+        brings_outside_words: false,
     }];
     store.record_tool_catalog(&session_id, &catalog).unwrap();
 
@@ -1055,6 +1060,7 @@ fn test_attack_15_s2_runaway_loop_iteration_metering_denied() {
         side_effect: 1,
         skill_name: String::new(),
         approval_required: false,
+        brings_outside_words: false,
     }];
     store.record_tool_catalog(&session_id, &catalog).unwrap();
 

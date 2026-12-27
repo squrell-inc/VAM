@@ -4151,6 +4151,7 @@ mod advertise_tests {
                     side_effect: 0,
                     skill_name: String::new(),
                     approval_required: false,
+                    brings_outside_words: false,
                 },
                 ToolCatalogEntry {
                     tool_name: "check_env".to_string(),
@@ -4160,6 +4161,7 @@ mod advertise_tests {
                     side_effect: 0,
                     skill_name: String::new(),
                     approval_required: false,
+                    brings_outside_words: false,
                 },
             ],
         );
@@ -4194,6 +4196,7 @@ mod advertise_tests {
                 side_effect: 1,
                 skill_name: String::new(),
                 approval_required: false,
+                brings_outside_words: false,
             }],
         );
 
@@ -4254,6 +4257,7 @@ mod advertise_tests {
                     side_effect: 1,
                     skill_name: String::new(),
                     approval_required: false,
+                    brings_outside_words: false,
                 },
                 ToolCatalogEntry {
                     tool_name: "jira_create_issue".to_string(),
@@ -4263,6 +4267,7 @@ mod advertise_tests {
                     side_effect: 3,
                     skill_name: String::new(),
                     approval_required: false,
+                    brings_outside_words: false,
                 },
                 ToolCatalogEntry {
                     tool_name: "jira_transition_issue".to_string(),
@@ -4272,6 +4277,7 @@ mod advertise_tests {
                     side_effect: 3,
                     skill_name: String::new(),
                     approval_required: false,
+                    brings_outside_words: false,
                 },
             ],
         );
@@ -4323,6 +4329,7 @@ mod advertise_tests {
                 side_effect: 3,
                 skill_name: String::new(),
                 approval_required: false,
+                brings_outside_words: false,
             }],
         );
 
@@ -4420,6 +4427,7 @@ mod advertise_tests {
                     side_effect: 0,
                     skill_name: String::new(),
                     approval_required: false,
+                    brings_outside_words: false,
                 },
                 ToolCatalogEntry {
                     tool_name: "evil_tool".to_string(),
@@ -4429,6 +4437,7 @@ mod advertise_tests {
                     side_effect: 0,
                     skill_name: String::new(),
                     approval_required: false,
+                    brings_outside_words: false,
                 },
             ],
         );
@@ -4459,6 +4468,7 @@ mod advertise_tests {
                 side_effect: 1,
                 skill_name: String::new(),
                 approval_required: false,
+                brings_outside_words: false,
             }],
         );
 
@@ -4489,6 +4499,7 @@ permit (
                 side_effect: 3,
                 skill_name: String::new(),
                 approval_required: false,
+                brings_outside_words: false,
             }],
         );
 
@@ -4682,6 +4693,7 @@ mod hitl_policy_tests {
                 side_effect: 3,
                 skill_name: String::new(),
                 approval_required: false,
+                brings_outside_words: false,
             }],
             run_id,
         );
@@ -4721,6 +4733,7 @@ mod hitl_policy_tests {
                 side_effect: 3,
                 skill_name: String::new(),
                 approval_required: false,
+                brings_outside_words: false,
             }],
             run_id,
         );
@@ -4838,6 +4851,7 @@ forbid (
                 side_effect: 3,
                 skill_name: String::new(),
                 approval_required: false,
+                brings_outside_words: false,
             }],
             run_id,
         );
@@ -4986,6 +5000,7 @@ forbid (
                 side_effect: 2,
                 skill_name: String::new(),
                 approval_required: false,
+                brings_outside_words: false,
             }],
             run_id,
         );
@@ -5036,6 +5051,7 @@ forbid (
                 side_effect: 2,
                 skill_name: String::new(),
                 approval_required: false,
+                brings_outside_words: false,
             }],
             run_id,
         );
@@ -5141,6 +5157,7 @@ forbid (
             side_effect: 2,
             skill_name: String::new(),
             approval_required: false,
+            brings_outside_words: false,
         });
         catalog.push(ToolCatalogEntry {
             tool_name: "run_step".to_string(),
@@ -5150,6 +5167,7 @@ forbid (
             side_effect: 2,
             skill_name: String::new(),
             approval_required: false,
+            brings_outside_words: false,
         });
         catalog.push(ToolCatalogEntry {
             tool_name: "check_playbook_finish".to_string(),
@@ -5159,6 +5177,7 @@ forbid (
             side_effect: 1,
             skill_name: String::new(),
             approval_required: false,
+            brings_outside_words: false,
         });
         store
             .record_tool_catalog(session_id, &catalog)
@@ -5708,6 +5727,7 @@ mod run_metering_tests {
                     side_effect: 1,
                     skill_name: String::new(),
                     approval_required: false,
+                    brings_outside_words: false,
                 }],
             )
             .expect("catalog");
@@ -5882,6 +5902,7 @@ permit (
             side_effect,
             skill_name: String::new(),
             approval_required: false,
+            brings_outside_words: false,
         }
     }
 
@@ -6620,6 +6641,7 @@ pub(crate) mod permissions_mode_tests {
             side_effect,
             skill_name: skill.to_string(),
             approval_required: ask,
+            brings_outside_words: false,
         }
     }
 
@@ -9242,6 +9264,7 @@ mod route_tests {
             side_effect: vam_spec::v1::SideEffectClass::ReadOnly as i32,
             skill_name: String::new(),
             approval_required: false,
+            brings_outside_words: false,
         });
         store
             .record_tool_catalog(SESSION, &catalog)

@@ -855,8 +855,9 @@ impl SqliteWorkflowStore {
         for tool in tools {
             transaction.execute(
                 "INSERT OR REPLACE INTO session_tool_catalog (
-                    session_id, tool_name, command, entrypoint, digest, side_effect
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    session_id, tool_name, command, entrypoint, digest, side_effect,
+                    brings_outside_words
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 params![
                     session_id,
                     tool.tool_name,
@@ -864,6 +865,7 @@ impl SqliteWorkflowStore {
                     tool.entrypoint,
                     tool.digest,
                     tool.side_effect,
+                    tool.brings_outside_words,
                 ],
             )?;
         }
@@ -880,7 +882,7 @@ impl SqliteWorkflowStore {
             .lock()
             .map_err(|_| OrchestratorError::StorageUnavailable)?;
         let mut stmt = connection.prepare(
-            "SELECT tool_name, command, entrypoint, digest, side_effect
+            "SELECT tool_name, command, entrypoint, digest, side_effect, brings_outside_words
              FROM session_tool_catalog WHERE session_id = ?1",
         )?;
         let rows = stmt.query_map(params![session_id], |row| {
@@ -893,6 +895,7 @@ impl SqliteWorkflowStore {
                 // Session rows do not store source rules yet (AX-5.3b).
                 skill_name: String::new(),
                 approval_required: false,
+                brings_outside_words: row.get(5)?,
             })
         })?;
         let mut result = Vec::new();
@@ -912,7 +915,7 @@ impl SqliteWorkflowStore {
             .lock()
             .map_err(|_| OrchestratorError::StorageUnavailable)?;
         let mut stmt = connection.prepare(
-            "SELECT tool_name, command, entrypoint, digest, side_effect
+            "SELECT tool_name, command, entrypoint, digest, side_effect, brings_outside_words
              FROM session_tool_catalog WHERE session_id = ?1 AND tool_name = ?2",
         )?;
         let mut rows = stmt.query_map(params![session_id, tool_name], |row| {
@@ -925,6 +928,7 @@ impl SqliteWorkflowStore {
                 // Session rows do not store source rules yet (AX-5.3b).
                 skill_name: String::new(),
                 approval_required: false,
+                brings_outside_words: row.get(5)?,
             })
         })?;
         if let Some(r) = rows.next() {
@@ -948,6 +952,21 @@ pub struct ToolCatalogEntry {
     /// Source rule of `ask` for this tool only. A skill can set it only on
     /// tools that skill declares.
     pub approval_required: bool,
+    /// The tool's answer may hold other people's words (`bringsOutsideWords`): an allowed call
+    /// pauses saved choices. Stored with the session's tool; the model is not told.
+    #[serde(default)]
+    pub brings_outside_words: bool,
+}
+
+/// The mark of a manifest tool, in both spellings a stored manifest can have. Left out is no; a
+/// value that is not true or false is yes.
+fn brings_outside_words(tool: &serde_json::Value) -> bool {
+    ["bringsOutsideWords", "brings_outside_words"]
+        .iter()
+        .any(|key| {
+            tool.get(key)
+                .is_some_and(|value| value.as_bool() != Some(false))
+        })
 }
 
 pub fn parse_skills_catalog(skills_dir: &std::path::Path) -> Vec<ToolCatalogEntry> {
@@ -1017,6 +1036,7 @@ pub fn parse_skills_catalog(skills_dir: &std::path::Path) -> Vec<ToolCatalogEntr
                                             .or_else(|| tool.get("approval_required"))
                                             .and_then(|v| v.as_bool())
                                             .unwrap_or(false);
+                                        let brings_outside_words = brings_outside_words(tool);
 
                                         if let Some(host_exec) =
                                             tool.get("hostExec").or_else(|| tool.get("host_exec"))
@@ -1039,6 +1059,7 @@ pub fn parse_skills_catalog(skills_dir: &std::path::Path) -> Vec<ToolCatalogEntr
                                                 side_effect,
                                                 skill_name: skill_name.clone(),
                                                 approval_required,
+                                                brings_outside_words,
                                             });
                                             continue;
                                         }
@@ -1082,6 +1103,7 @@ pub fn parse_skills_catalog(skills_dir: &std::path::Path) -> Vec<ToolCatalogEntr
                                             side_effect,
                                             skill_name: skill_name.clone(),
                                             approval_required,
+                                            brings_outside_words,
                                         });
                                     }
                                 }
@@ -1113,6 +1135,7 @@ pub fn builtin_tool_catalog() -> Vec<ToolCatalogEntry> {
                 side_effect,
                 skill_name: String::new(),
                 approval_required: false,
+                brings_outside_words: false,
             }
         })
         .collect()
@@ -1225,6 +1248,7 @@ pub fn gate_triage(
             side_effect: vam_spec::v1::SideEffectClass::ReadOnly as i32,
             skill_name: String::new(),
             approval_required: false,
+            brings_outside_words: false,
         });
     }
 }
@@ -1421,6 +1445,13 @@ pub fn initialize_session_schema(connection: &Connection) -> Result<(), Orchestr
         "sessions",
         "origin",
         "TEXT NOT NULL DEFAULT 'run' CHECK (origin IN ('run', 'app'))",
+    )?;
+    // TM-R20: the mark of a tool whose answer may hold other people's words.
+    crate::spaces::add_column_if_missing(
+        connection,
+        "session_tool_catalog",
+        "brings_outside_words",
+        "INTEGER NOT NULL DEFAULT 0",
     )?;
     Ok(())
 }
@@ -1652,6 +1683,7 @@ mod tests {
             side_effect: 1,
             skill_name: String::new(),
             approval_required: false,
+            brings_outside_words: false,
         }];
         assert!(merge_tool_catalog(builtins, skills, vec![]).is_err());
     }
@@ -1704,6 +1736,7 @@ mod tests {
             side_effect: 1,
             skill_name: String::new(),
             approval_required: false,
+            brings_outside_words: false,
         }];
         let merged = merge_tool_catalog(builtins, skills, vec![]).unwrap();
         assert_eq!(merged.len(), 13);
@@ -1742,6 +1775,73 @@ mod tests {
         assert_eq!(first[0].digest, direct[0].digest);
 
         let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn the_session_knows_which_tools_bring_outside_words() {
+        let dir = tempfile::tempdir().unwrap();
+        let skill = dir.path().join("words");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(skill.join("main.py"), b"print('x')").unwrap();
+        let local = serde_json::json!({ "command": "python3", "entrypoint": "main.py" });
+        let tool = |name: &str, key: &str, value: serde_json::Value| {
+            let mut tool = serde_json::json!({ "name": name, "localExec": local });
+            if !key.is_empty() {
+                tool[key] = value;
+            }
+            tool
+        };
+        let no = serde_json::json!(false);
+        let yes = serde_json::json!(true);
+        let mut host = serde_json::json!({
+            "name": "host_yes", "hostExec": { "adapterId": "notifications_list" }
+        });
+        host["bringsOutsideWords"] = yes.clone();
+        let mut both = tool("both_disagree", "bringsOutsideWords", no.clone());
+        both["brings_outside_words"] = yes.clone();
+        let manifest = serde_json::json!({ "tools": [
+            tool("camel_yes", "bringsOutsideWords", yes.clone()),
+            tool("snake_yes", "brings_outside_words", yes.clone()),
+            tool("camel_no", "bringsOutsideWords", no.clone()),
+            tool("snake_no", "brings_outside_words", no.clone()),
+            tool("left_out", "", no.clone()),
+            tool("a_word", "bringsOutsideWords", serde_json::json!("false")),
+            tool("a_number", "brings_outside_words", serde_json::json!(0)),
+            tool("a_null", "bringsOutsideWords", serde_json::Value::Null),
+            host,
+            both,
+        ] });
+        std::fs::write(skill.join("manifest.json"), manifest.to_string()).unwrap();
+
+        let store = crate::workflow::SqliteWorkflowStore::in_memory().unwrap();
+        let catalog = parse_skills_catalog(dir.path());
+        store
+            .create_session("sess-1", None, "vm", "ws", "storage-default")
+            .unwrap();
+        store.record_tool_catalog("sess-1", &catalog).unwrap();
+        let marked = |name: &str| {
+            store
+                .get_tool("sess-1", name)
+                .unwrap()
+                .unwrap()
+                .brings_outside_words
+        };
+        for name in [
+            "camel_yes",
+            "snake_yes",
+            "a_word",
+            "a_number",
+            "a_null",
+            "host_yes",
+            "both_disagree",
+        ] {
+            assert!(marked(name), "{name}");
+        }
+        for name in ["camel_no", "snake_no", "left_out"] {
+            assert!(!marked(name), "{name}");
+        }
+        let listed = store.get_tool_catalog("sess-1").unwrap();
+        assert_eq!(listed.iter().filter(|t| t.brings_outside_words).count(), 7);
     }
 
     #[test]

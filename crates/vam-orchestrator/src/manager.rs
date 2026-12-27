@@ -2617,6 +2617,7 @@ async fn handle_create_session(
                         side_effect: vam_spec::v1::SideEffectClass::MutableLocal as i32,
                         skill_name: String::new(),
                         approval_required: false,
+                        brings_outside_words: false,
                     });
                 }
                 if bound || offers {
@@ -2634,6 +2635,7 @@ async fn handle_create_session(
                             side_effect,
                             skill_name: String::new(),
                             approval_required: false,
+                            brings_outside_words: false,
                         });
                     }
                 }

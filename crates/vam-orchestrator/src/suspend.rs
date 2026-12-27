@@ -3628,6 +3628,7 @@ mod tests {
             side_effect: 1,
             skill_name: "sorter".into(),
             approval_required: false,
+            brings_outside_words: false,
         };
         store.record_tool_catalog("s-same", &[more]).unwrap();
         assert_eq!(check("s-same"), Err(Refusal::DifferentSkills));

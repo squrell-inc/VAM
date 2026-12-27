@@ -2691,6 +2691,7 @@ mod guest_tool_cards {
             side_effect: vam_spec::v1::SideEffectClass::ReadOnly as i32,
             skill_name: String::new(),
             approval_required: false,
+            brings_outside_words: false,
         }
     }
 

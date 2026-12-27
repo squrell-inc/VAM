@@ -5218,6 +5218,7 @@ permit (
             side_effect: 1,
             skill_name: String::new(),
             approval_required: false,
+            brings_outside_words: false,
         });
         store
             .record_tool_catalog(session_id, &catalog)
@@ -7390,6 +7391,7 @@ permit (
                 side_effect: 1,
                 skill_name: String::new(),
                 approval_required: false,
+                brings_outside_words: false,
             });
         }
         store
@@ -9747,6 +9749,7 @@ mod effect_journal_tests {
             side_effect: 3,
             skill_name: String::new(),
             approval_required: false,
+            brings_outside_words: false,
         });
         store
             .record_tool_catalog(SESSION, &catalog)
@@ -11282,6 +11285,7 @@ when { context has hitl_approved && context.hitl_approved == true };
             side_effect: 3,
             skill_name: String::new(),
             approval_required: false,
+            brings_outside_words: false,
         });
         store.record_tool_catalog(SESSION, &catalog).unwrap();
         store
@@ -11444,6 +11448,7 @@ mod effect_reconcile_tests {
             side_effect: 3,
             skill_name: String::new(),
             approval_required: false,
+            brings_outside_words: false,
         });
         store.record_tool_catalog(SESSION, &catalog).unwrap();
         store
@@ -11888,6 +11893,7 @@ mod reauth_park_tests {
             side_effect: 3,
             skill_name: String::new(),
             approval_required: false,
+            brings_outside_words: false,
         });
         store.record_tool_catalog(SESSION, &catalog).unwrap();
         store
@@ -12472,6 +12478,7 @@ mod connection_write_tests {
                 side_effect: *side_effect,
                 skill_name: "m365-mail".to_string(),
                 approval_required: false,
+                brings_outside_words: false,
             });
         }
         store
