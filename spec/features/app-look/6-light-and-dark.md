@@ -4,7 +4,7 @@ code: AL (AL6 uses AL-R600 to AL-R699)
 lane: feat/app-look
 phase: AL6 (size M)
 title: Light and dark
-status: approved
+status: verified
 approved_by: Roshan
 approved_at: 2026-12-28 01:53 IST
 design: design/app-look-themes.md (approved by Roshan, 2026-12-27 18:22 IST, with yes to its three questions); https://claude.ai/artifact/5ffB3Up9gDJaiFNPcjhX9U
@@ -56,7 +56,7 @@ Apps, cards and widgets follow light and dark like the rest of the Squrell App, 
 ### The colours
 
 **AL-R600** WHEN the app builds a Blocks page THE SYSTEM SHALL work out four sets of values from the saved theme (light and dark, each in normal and high contrast), and put all four in the document, so that a switch needs no new document. They set the `--vam-*` colours of today and these names of AL-R201: `--vam-link`, `--vam-raised`, `--vam-chart-1` to `--vam-chart-6`, and `--vam-shadow` in dark. One file holds the rules (`pageColours.ts`), with no request to VAM. Any other page gets the saved theme only, as today.
-Scenario: `an-app-turns-dark-and-keeps-what-you-typed`; unit `pageColours.test.ts`, `frameDocument.test.ts`. Status: pending
+Scenario: `an-app-turns-dark-and-keeps-what-you-typed`; unit `pageColours.test.ts`, `frameDocument.test.ts`. Status: met
 
 **AL-R601** THE SYSTEM SHALL take the backgrounds, text and lines of a set from this table. Boxes, pop-ups and fields (`--vam-surface`, `--vam-raised`) are the first colour, and the page behind them (`--vam-surface-alt`) the second.
 
@@ -68,7 +68,7 @@ Scenario: `an-app-turns-dark-and-keeps-what-you-typed`; unit `pageColours.test.t
 | Dark, high contrast | `#1c1c1c` | `#000000` | `#ffffff` | `#dcdcdc` | `#a0a0a0` |
 
 So a company's own backgrounds show in light, normal contrast. The other sets are those of the look Clean. WHEN the saved backgrounds are not light (black on one of them is under 7 to 1), or the saved text isn't readable on both, the light set SHALL take all five from VAM's default theme. VAM only checks the text on the first background, so such a theme can be saved today.
-Scenario: `an-app-turns-dark-and-keeps-what-you-typed`; unit `pageColours.test.ts` (also random saved themes). Status: pending
+Scenario: `an-app-turns-dark-and-keeps-what-you-typed`; unit `pageColours.test.ts` (also random saved themes). Status: met
 
 **AL-R602** THE SYSTEM SHALL make these colours readable on both backgrounds of the set and on a table row under the pointer (the box with 4% of the text colour), as text and as a badge (80% of the colour with 20% of the text colour, on a 12% tint of it): quiet text, links, and good, careful, bad and info. It starts from the colour named here and shifts it in steps of 2% towards black in light, or white in dark, until it passes.
 
@@ -76,10 +76,10 @@ Scenario: `an-app-turns-dark-and-keeps-what-you-typed`; unit `pageColours.test.t
 - Good, careful, bad and info start from the saved colours in light, normal contrast. In the other sets they start from `#1a7f37`, `#9a6700`, `#cf222e`, `#0969da` in light, and `#3fb950`, `#d29922`, `#ff7b72`, `#58a6ff` in dark.
 
 With VAM's default theme only links change in light, from `#1f6feb` to `#1e6be2`. This ends the exception for links in AL-R202.
-Scenario: `text-is-easy-to-read-in-every-look`; unit `pageColours.test.ts` (4,096 company colours in all four sets). Status: pending
+Scenario: `text-is-easy-to-read-in-every-look`; unit `pageColours.test.ts` (4,096 company colours in all four sets). Status: met
 
 **AL-R603** THE SYSTEM SHALL draw the main button in the saved company colour and its saved text colour in light, normal contrast. In dark, the button is the company colour, made lighter until it stands out from a box at 3 to 1. In high contrast it is the link colour. In these three sets its text is white or `#10151d`, white first, and the button shifts until its text is readable. WHILE the company colour is locked, the lock SHALL hold the set's own shade, and the link shade for links and `.vam-accent`. The link colour also draws accent words, counts, trend lines, meters, the focus ring, the open tab and the open menu item. In `blocks.css` this is one line: `--b-brand`, which AL2 uses for just these, reads `--vam-link` first. The main button gets its colour from `base.css`. In a page that isn't a Blocks page, the lock stays as today.
-Scenario: `text-is-easy-to-read-in-every-look`; `delete-is-red-and-cancel-is-grey-with-a-locked-company-colour` and `a-page-shows-in-the-locked-frame-with-the-org-theme` (the second does not change); `a-locked-company-colour-stays-readable-in-dark` (yellow and navy, locked, dark in both contrasts, also a button in an `Html` block). Status: pending
+Scenario: `text-is-easy-to-read-in-every-look`; `delete-is-red-and-cancel-is-grey-with-a-locked-company-colour` and `a-page-shows-in-the-locked-frame-with-the-org-theme` (the second does not change); `a-locked-company-colour-stays-readable-in-dark` (yellow and navy, locked, dark in both contrasts, also a button in an `Html` block). Status: met
 
 **AL-R604** THE SYSTEM SHALL fill the six chart colours in every set, also in light, where the second series is amber today:
 
@@ -88,60 +88,60 @@ Scenario: `text-is-easy-to-read-in-every-look`; `delete-is-red-and-cancel-is-gre
 6. The quiet text colour.
 
 Colours 1 to 5 are shifted as in R602 until they stand out from both backgrounds at 3 to 1, or 4.5 to 1 in high contrast. In normal contrast, two neighbours among them SHALL differ by at least 10 (OKLab distance times 100), also with the two common kinds of colour blindness (Machado 2009, protan and deutan). This difference also decides the order. "Nearest" is by the same distance with normal sight, in the mode where it is smaller.
-Scenario: `text-is-easy-to-read-in-every-look`; unit `pageColours.test.ts` (4,096 company colours). Status: pending
+Scenario: `text-is-easy-to-read-in-every-look`; unit `pageColours.test.ts` (4,096 company colours). Status: met
 
 ### Switching
 
 **AL-R610** WHEN the app builds a Blocks page THE SYSTEM SHALL mark its `<html>` with your choice (`data-vam-mode`, `data-vam-contrast`, `data-vam-spacing`), and set `color-scheme` with it, so that it is drawn right from the first moment and its scroll bars and fields match. `PageFrame` reads the choice itself, so every place that shows a page follows: the app view, chat, dashboard, History, old data and pages shared with you. A shared page follows the reader's choice, not the owner's.
-Scenario: `widgets-and-cards-turn-dark` (dashboard and chat), `a-shared-app-follows-the-reader`; unit `frameDocument.test.ts`, `PageFrame.test.tsx`. Status: pending
+Scenario: `widgets-and-cards-turn-dark` (dashboard and chat), `a-shared-app-follows-the-reader`; unit `frameDocument.test.ts`, `PageFrame.test.tsx`. Status: met
 
 **AL-R611** WHEN your choice changes while a Blocks page with the script is open THE SYSTEM SHALL send it one message, `look`, with `mode` (`light`, `dark`), `contrast` (`normal`, `high`) and `spacing` (`normal`, `compact`), all three required and no other field (`x-rate` 5, as `render`). The script sets the three marks and nothing else. The page is not built again: typed text, focus, the open tab, screen and pop-up, and a press that waits all stay, and so does your place, except that compact spacing moves what is above it.
-Scenario: `an-app-turns-dark-and-keeps-what-you-typed` (also a pinned app that runs); unit in `runtime.test.ts`, `bridge.test.ts`, `PageFrame.test.tsx`. Contract: `bridge.schema.json`, `look`. Status: pending
+Scenario: `an-app-turns-dark-and-keeps-what-you-typed` (also a pinned app that runs); unit in `runtime.test.ts`, `bridge.test.ts`, `PageFrame.test.tsx`. Contract: `bridge.schema.json`, `look`. Status: met
 
 **AL-R612** WHEN the script gets a `look` with a missing or unknown word THE SYSTEM SHALL ignore the whole message. It SHALL accept it only from the app, like every other message.
-Scenario: unit in `runtime.test.ts`. Status: pending
+Scenario: unit in `runtime.test.ts`. Status: met
 
 **AL-R613** WHEN your choice changes while a page is being built or loads THE SYSTEM SHALL send `look` right after `init`, if the document has an older choice. The app sends none to a page in state `Static` or `Stopped`, and doesn't build it again by itself, so it keeps its look until you press Reload.
-Scenario: unit in `PageFrame.test.tsx`. Status: pending
+Scenario: unit in `PageFrame.test.tsx`. Status: met
 
 **AL-R614** WHEN your choice changes while a widget without the script (`tile`) shows THE SYSTEM SHALL build it again with the new choice and send it no message.
-Scenario: `widgets-and-cards-turn-dark`; unit in `PageFrame.test.tsx`. Status: pending
+Scenario: `widgets-and-cards-turn-dark`; unit in `PageFrame.test.tsx`. Status: met
 
 **AL-R615** WHILE your mode is `system` THE SYSTEM SHALL follow the device when it turns dark or light, in the same way as R611 and R614.
-Scenario: `an-app-follows-the-device`. Status: pending
+Scenario: `an-app-follows-the-device`. Status: met
 
 ### What stays light
 
 **AL-R620** WHILE the Squrell App is dark THE SYSTEM SHALL draw every page that isn't a Blocks page as today: documents, slides, and cards and apps written as plain HTML. They get no marks and no message, and a change of your choice doesn't build them again.
-Scenario: `a-document-stays-light-in-a-dark-app`; unit in `PageFrame.test.tsx`. Status: pending
+Scenario: `a-document-stays-light-in-a-dark-app`; unit in `PageFrame.test.tsx`. Status: met
 
 **AL-R621** WHILE a Blocks page is dark THE SYSTEM SHALL draw each `Html` block (`.vam-b-html`) with the light set of the same contrast, on a light panel that is 8 px larger on each side and moves nothing. A piece of the Blocks look inside it, such as a badge, uses the light set too, and so does the lock. For this the app sets the light values and the locked shade on the panel and all in it, and `blocks.css` works out its colour helpers again there.
-Scenario: `agent-html-sits-on-a-light-panel` (a badge, a link and a button, with a locked colour). Status: pending
+Scenario: `agent-html-sits-on-a-light-panel` (a badge, a link and a button, with a locked colour). Status: met
 
 **AL-R622** WHILE the Squrell App is dark THE SYSTEM SHALL show the company logo above a page (the label strip) on a small light panel.
-Scenario: `a-document-stays-light-in-a-dark-app` (a document shared by someone else); unit in `PageFrame.render.test.tsx`. Status: pending
+Scenario: `a-document-stays-light-in-a-dark-app` (a document shared by someone else); unit in `PageFrame.render.test.tsx`. Status: met
 
 **AL-R623** WHEN a page is printed THE SYSTEM SHALL print it light, with normal contrast and normal spacing, whatever your choice is, on every platform. So the other sets, and their locked shades, stand in `@media not print`, and the print form for the Mac app has no marks.
-Scenario: `a-dark-app-prints-light` (a PDF in Chromium equals the one from light); unit `printDocument.test.ts`. Status: pending
+Scenario: `a-dark-app-prints-light` (a PDF in Chromium equals the one from light); unit `printDocument.test.ts`. Status: met
 
 ### Contrast and spacing
 
 **AL-R630** WHEN you open the light and dark menu in the dashboard header THE SYSTEM SHALL show two switches under the three modes, with the heading "Cards and apps": **High contrast** and **Compact spacing**. They are off at first, work with the keyboard, say to a screen reader if they are on, and leave the menu open. The menus on the sign-in and legal pages stay as they are.
-Scenario: `high-contrast-and-compact-are-kept-on-the-device`; unit `theme.test.tsx`. Status: pending
+Scenario: `high-contrast-and-compact-are-kept-on-the-device`; unit `theme.test.tsx`. Status: met
 
 **AL-R631** WHEN you change contrast or spacing THE SYSTEM SHALL keep both on this device, as it keeps the mode today, and use them at the next start. WHEN a kept value can't be read or isn't one of the words, the app SHALL use `normal`. WHEN it can't be kept, it SHALL hold until the app is loaded again.
-Scenario: `high-contrast-and-compact-are-kept-on-the-device`; unit `theme.test.tsx`. Status: pending
+Scenario: `high-contrast-and-compact-are-kept-on-the-device`; unit `theme.test.tsx`. Status: met
 
 **AL-R632** WHILE spacing is `compact` THE SYSTEM SHALL use 5/8 of the saved `spaceS`, `spaceM` and `spaceL`, in the unit they are saved in (8, 16 and 32 px become 5, 10 and 20). For this, `blocks.css` takes the margin of a page, the space inside boxes, table cells and list items, and the gaps of pages, screens, cards and forms from these three values, where AL2 has fixed numbers. With the default theme and normal spacing nothing moves by a pixel. A company that saved other spacings sees its boxes follow them. Text, buttons and fields keep their size, so they stay easy to press. The small look under 300 px doesn't change.
-Scenario: `high-contrast-and-compact-are-kept-on-the-device` (a table row gets lower, a button doesn't); unit `the_space_follows_the_theme` (VAM). Status: pending
+Scenario: `high-contrast-and-compact-are-kept-on-the-device` (a table row gets lower, a button doesn't); unit `the_space_follows_the_theme` (VAM). Status: met
 
 **AL-R633** WHILE contrast is `high` THE SYSTEM SHALL keep text at 7 to 1 or more against what is behind it, also on tints, buttons, counts and in the initials of an `Avatar`. In normal contrast the limit is 4.5 to 1. Switched-off controls don't count. The initials use 45% of their colour with 55% of the text colour. AL2's 80% is enough in light (5.16 to 1), but not for high contrast.
-Scenario: `text-is-easy-to-read-in-every-look` (default, yellow, navy and red company colours, all four sets, with a pop-up open). It takes the place of `text-in-the-new-look-is-easy-to-read`. Status: pending
+Scenario: `text-is-easy-to-read-in-every-look` (default, yellow, navy and red company colours, all four sets, with a pop-up open). It takes the place of `text-in-the-new-look-is-easy-to-read`. Status: met
 
 ### The shared files
 
 **AL-R640** WHEN `base.css`, `runtime.js` or `bridge.schema.json` changes THE SYSTEM SHALL keep both copies the same, byte for byte, with new digests and the new script hash in `nginx.conf` and `tauri.conf.json` (AL-R141). In `base.css` only the colour of links and `.vam-accent` changes, both in the normal and in the locked rules: `--vam-link`, else the company colour. The style of a Blocks page stays within the limits of AL-R104.
-Scenario: unit `specDigest.test.ts`, `cspHash.test.ts`; VAM unit `the_style_stays_small`. Status: pending
+Scenario: unit `specDigest.test.ts`, `cspHash.test.ts`; VAM unit `the_style_stays_small`. Status: met
 
 ## Measured for this spec
 
@@ -205,3 +205,8 @@ Approved by Roshan with this spec, 2026-12-28 01:53 IST, all as recommended. No 
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
+| 2026-12-28 | R633 | A | build | this wave | Under the pointer AL2 makes a button darker with a filter, which also takes contrast from its text. In high contrast the button's text gets a line under it instead. |
+| 2026-12-28 | R603 | A | build | this wave | The empty part of a meter is 12% of the text colour, not the line colour. In high contrast the lines are strong, and the full part could hardly be told from the rest. In light it is the same grey to the eye. |
+| 2026-12-28 | R603, R620 | A | build | this wave | `base.css` reads `--vam-link` first, so in a page that isn't a Blocks page the lock sets that name too, to the saved company colour. Else such a page could take the lock off its links. |
+| 2026-12-28 | R611, R630 | A | build | this wave | A chat, and an app in its view beside one, have no header, as before. There only the device changes the look while the app is open; the menu does it for the running apps on the dashboard. `an-app-turns-dark-and-keeps-what-you-typed` tests both. |
+| 2026-12-28 | R621 | A | build | this wave | A new golden page, `app-html`, has a part written as plain HTML. |

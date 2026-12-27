@@ -153,8 +153,8 @@ summary.vam-b-section-title { cursor: pointer; }
 .vam-b-progress { display: flex; flex-direction: column; gap: 4px; }
 .vam-b-plabel { display: flex; justify-content: space-between; }
 .vam-b-plabel > :first-child { min-width: 0; }
-.vam-b-meter { appearance: none; width: 100%; height: 6px; border: 0; border-radius: var(--b-pill); background: var(--b-edge); color: var(--b-tone); overflow: hidden; }
-.vam-b-meter::-webkit-progress-bar { background: var(--b-edge); }
+.vam-b-meter { appearance: none; width: 100%; height: 6px; border: 0; border-radius: var(--b-pill); background: color-mix(in srgb, var(--b-ink) 12%, transparent); color: var(--b-tone); overflow: hidden; }
+.vam-b-meter::-webkit-progress-bar { background: none; }
 .vam-b-meter::-webkit-progress-value { background: var(--b-tone); border-radius: var(--b-pill); }
 .vam-b-meter::-moz-progress-bar { background: var(--b-tone); }
 .vam-b-kv { display: flex; gap: var(--b-sp); justify-content: space-between; border-bottom: 1px solid var(--b-edge); padding: 4px 0; }
