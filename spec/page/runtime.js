@@ -52,6 +52,7 @@
   const attributes = get(Element.prototype, 'attributes');
   const attrName = get(W.Attr.prototype, 'name');
   const focusEl = uncurry(HTMLElement.prototype.focus);
+  const hidePopover = HTMLElement.prototype.hidePopover ? uncurry(HTMLElement.prototype.hidePopover) : () => {};
   const parser = new DOMParser();
   const parseHtml = uncurry(DOMParser.prototype.parseFromString);
   const dQsa = uncurry(Document.prototype.querySelectorAll);
@@ -97,9 +98,10 @@
   const SCROLLED_INTERVAL = 250;
   const OPEN_DEDUPE = 400; // a double click on the same url sends one open
   const ACTION_TIMEOUT = 30000;
+  const LAUNCH_TIME = 1000;
   const HASH = /^[0-9a-f]{64}$/;
 
-  const view = { mode: 'fixed', readOnly: false, screen: null, inited: false };
+  const view = { mode: 'fixed', readOnly: false, screen: null, inited: false, menu: false };
   const pending = new Map();
   const sorts = new WeakMap();
   const filtered = new WeakMap();
@@ -121,8 +123,33 @@
     if (!all.some((s) => attr(s, 'data-vam-screen') === name)) return false;
     all.forEach((s) => (attr(s, 'data-vam-screen') === name ? show(s) : hide(s)));
     view.screen = name;
+    if (view.menu && fixed()) {
+      list(dQsa(D, '[data-vam-go]')).forEach((el) => {
+        if (attr(el, 'data-vam-go') === name) setAttr(el, 'aria-current', 'page');
+        else if (attr(el, 'aria-current') === 'page') rmAttr(el, 'aria-current');
+      });
+    }
     return true;
   }
+  /* A page that marks one of its `data-vam-go` items has a menu, and the script keeps the mark right (AL-R212).
+     Only in an app, which is shown in fixed mode: documents and decks stay as they are. */
+  const fixed = () => view.inited && view.mode === 'fixed';
+  const readMenu = () => { view.menu = !!dQs(D, '[data-vam-go][aria-current="page"]'); };
+  /* The person chooses a screen: with a menu it starts at its top, and the list it was chosen in closes */
+  function goTo(el) {
+    const was = view.screen;
+    if (!showScreen(attr(el, 'data-vam-go'))) return;
+    endLaunch();
+    if (!fixed()) return;
+    const popup = view.menu ? closest(el, '[popover]') : null;
+    if (popup) { try { hidePopover(popup); } catch (e) { /* it is closed already */ } }
+    if (view.screen === was) return;
+    if (view.menu) scrollWindow(0, 0);
+    sendScroll(view.menu ? 0 : scrollY(), SCROLLED_INTERVAL);
+  }
+
+  /* The app marks the first document of an app, and its style plays the launch while the mark is there (AL-R250) */
+  const endLaunch = () => rmAttr(root, 'data-vam-launch');
 
   /* Toggle (PP-R13) */
   function syncToggle(button) {
@@ -209,10 +236,14 @@
   let lastScroll = 0;
   let scrollTimer = 0;
   let scrollNext = 0;
+  let toldScreen = null; // the screen the app knows
   function flushScroll() {
     scrollTimer = 0;
     lastScroll = Date.now();
-    send('scroll', { y: scrollNext });
+    const place = { y: scrollNext };
+    // The app needs the screen to build an app again at the same place (AL-R213)
+    if (fixed() && (view.screen !== null || toldScreen !== null)) place.screen = toldScreen = view.screen;
+    send('scroll', place);
   }
   function sendScroll(y, interval = SCROLL_INTERVAL) {
     scrollNext = y;
@@ -434,6 +465,7 @@
     const y = scrollY();
     const focus = focusKey();
     const reopen = openParts();
+    endLaunch();
     try {
       swapBody(parseBody(m.body));
     } catch (e) {
@@ -443,6 +475,7 @@
     const p = freePress(m.clickId);
     // Each step after the swap stands alone: one failing must not skip the rest.
     const step = (fn) => { try { fn(); } catch (e) { /* keep going */ } };
+    step(readMenu);
     step(() => {
       if (!(screen !== null && showScreen(screen))) {
         const all = screens();
@@ -453,6 +486,7 @@
     reopen.forEach(step);
     step(setUp);
     step(() => scrollWindow(0, y));
+    step(() => { if (fixed() && view.screen !== screen) sendScroll(scrollY(), SCROLLED_INTERVAL); });
     step(() => refocus(focus));
     if (typeof m.message === 'string') {
       step(() => {
@@ -506,8 +540,10 @@
     view.readOnly = m.readOnly;
     const r = m.restore;
     if (obj(r)) {
-      if (typeof r.screen === 'string') showScreen(r.screen);
-      if (typeof r.scrollY === 'number' && r.scrollY >= 0) W.scrollTo(0, r.scrollY);
+      if (typeof r.screen === 'string') toldScreen = r.screen;
+      // The screen is gone from this version: the app stays at the top of the first one, and says so (AL-R213)
+      if (typeof r.screen === 'string' && !showScreen(r.screen) && fixed()) sendScroll(0, SCROLLED_INTERVAL);
+      else if (typeof r.scrollY === 'number' && r.scrollY >= 0) W.scrollTo(0, r.scrollY);
     }
     if (view.mode === 'auto') watchSize();
     else listen(W, 'scroll', onScroll, false);
@@ -535,7 +571,7 @@
     if (!isEl(t)) return;
     const el = closest(t, '[data-vam-go],[data-vam-toggle],button[data-vam-action],[data-vam-href],a[href],th');
     if (!el) return;
-    if (hasAttr(el, 'data-vam-go')) { preventDefault(e); showScreen(attr(el, 'data-vam-go')); }
+    if (hasAttr(el, 'data-vam-go')) { preventDefault(e); goTo(el); }
     else if (hasAttr(el, 'data-vam-toggle')) { preventDefault(e); toggle(el); }
     else if (hasAttr(el, 'data-vam-action')) { preventDefault(e); if (!hasAttr(el, 'disabled')) startAction(el, null); }
     else if (hasAttr(el, 'data-vam-href')) {
@@ -602,7 +638,9 @@
   listen(D, 'input', onInput, true);
   listen(D, 'keydown', onKey, true);
   const all = screens();
+  readMenu();
   if (all.length > 0) showScreen(attr(all[0], 'data-vam-screen'));
   setUp();
+  if (hasAttr(root, 'data-vam-launch')) setTimer(endLaunch, LAUNCH_TIME);
   ownHash().then((runtime) => { if (typeof runtime === 'string' && HASH.test(runtime)) send('ready', { runtime }); }, () => {});
 })();
