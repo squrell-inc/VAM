@@ -22,8 +22,8 @@ use removal::{remove_in_tx, Going};
 mod episode;
 pub use episode::{EPISODE_CAP, SNIPPET_CHARS};
 mod removal;
-pub use removal::Asker;
 pub(crate) use removal::{finish, owes_work, rewrite_all};
+pub use removal::{Asker, Correction};
 mod vectors;
 pub use vectors::{PendingText, VectorIndex, VectorRow};
 
@@ -344,10 +344,38 @@ impl Store {
         idem_key: Option<&str>,
     ) -> Result<Fact, MemoryError> {
         let now = self.clock.now();
+        let fact_id = self.with_conn(tenant, |conn| {
+            let tx = conn.transaction()?;
+            let (fact_id, event_id) = self.add_in_tx(&tx, tenant, new, now)?;
+            if let Some(key) = idem_key {
+                record_idem(
+                    &tx,
+                    &new.scope.key(),
+                    key,
+                    &format!("Remembered {fact_id} ({})", new.scope.kind()),
+                    &event_id,
+                    &fmt_ts(now),
+                )?;
+            }
+            tx.commit()?;
+            Ok(fact_id)
+        })?;
+        tracing::info!(tenant, fact_id = %fact_id, "memory event appended: added");
+        self.get(tenant, &fact_id)?
+            .ok_or_else(|| MemoryError::Internal("saved fact is missing".into()))
+    }
+
+    /// The rows and events of a new fact. Returns its id and the id of its `added` event.
+    fn add_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        tenant: &str,
+        new: &NewFact,
+        now: DateTime<Utc>,
+    ) -> Result<(String, String), MemoryError> {
         let ts = fmt_ts(now);
         let fact_id = format!("f_{}", self.next_ulid(now)?);
         let added_id = self.next_ulid(now)?;
-        let pinned_id = self.next_ulid(now)?;
         let scope_key = new.scope.key();
         let (user_id, agent_urn, space_id) = match &new.scope {
             Scope::Personal { user_id, agent_urn } => {
@@ -367,85 +395,60 @@ impl Store {
             "thread_id": new.thread_id,
         })
         .to_string();
-        let sha = sha256_hex(&new.text);
-        self.with_conn(tenant, |conn| {
-            let tx = conn.transaction()?;
+        let event = EventRow {
+            id: &added_id,
+            tenant,
+            scope_key: &scope_key,
+            kind: "added",
+            fact_id: &fact_id,
+            text_sha256: Some(&sha256_hex(&new.text)),
+            why: None,
+            detail: Some(&detail),
+            valid_from: &ts,
+            recorded: &ts,
+        };
+        insert_event(tx, &event)?;
+        #[cfg(test)]
+        if self
+            .fail_after_event
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(MemoryError::Internal("injected failure".into()));
+        }
+        insert_fact_rows(
+            tx,
+            &FactRows {
+                tenant,
+                fact_id: &fact_id,
+                scope_key: &scope_key,
+                scope_kind: new.scope.kind(),
+                user_id,
+                agent_urn,
+                space_id,
+                text: &new.text,
+                category: &new.category,
+                lobe: &new.lobe,
+                pinned: new.pin,
+                source: SOURCE_SAID,
+                run_id: new.run_id.as_deref(),
+                thread_id: new.thread_id.as_deref(),
+                valid_from: &ts,
+                recorded: &ts,
+            },
+        )?;
+        if new.pin {
             insert_event(
-                &tx,
+                tx,
                 &EventRow {
-                    id: &added_id,
-                    tenant,
-                    scope_key: &scope_key,
-                    kind: "added",
-                    fact_id: &fact_id,
-                    text_sha256: Some(&sha),
-                    why: None,
-                    detail: Some(&detail),
-                    valid_from: &ts,
-                    recorded: &ts,
+                    id: &self.next_ulid(now)?,
+                    kind: "pinned",
+                    text_sha256: None,
+                    detail: None,
+                    ..event
                 },
             )?;
-            #[cfg(test)]
-            if self
-                .fail_after_event
-                .load(std::sync::atomic::Ordering::SeqCst)
-            {
-                return Err(MemoryError::Internal("injected failure".into()));
-            }
-            insert_fact_rows(
-                &tx,
-                &FactRows {
-                    tenant,
-                    fact_id: &fact_id,
-                    scope_key: &scope_key,
-                    scope_kind: new.scope.kind(),
-                    user_id,
-                    agent_urn,
-                    space_id,
-                    text: &new.text,
-                    category: &new.category,
-                    lobe: &new.lobe,
-                    pinned: new.pin,
-                    source: SOURCE_SAID,
-                    run_id: new.run_id.as_deref(),
-                    thread_id: new.thread_id.as_deref(),
-                    valid_from: &ts,
-                    recorded: &ts,
-                },
-            )?;
-            if new.pin {
-                insert_event(
-                    &tx,
-                    &EventRow {
-                        id: &pinned_id,
-                        tenant,
-                        scope_key: &scope_key,
-                        kind: "pinned",
-                        fact_id: &fact_id,
-                        text_sha256: None,
-                        why: None,
-                        detail: None,
-                        valid_from: &ts,
-                        recorded: &ts,
-                    },
-                )?;
-            }
-            if let Some(key) = idem_key {
-                record_idem(
-                    &tx,
-                    &scope_key,
-                    key,
-                    &format!("Remembered {fact_id} ({})", new.scope.kind()),
-                    &added_id,
-                    &ts,
-                )?;
-            }
-            tx.commit()?;
-            Ok(())
-        })?;
-        tracing::info!(tenant, fact_id = %fact_id, "memory event appended: added");
-        self.get(tenant, &fact_id)?
-            .ok_or_else(|| MemoryError::Internal("saved fact is missing".into()))
+        }
+        Ok((fact_id, added_id))
     }
 
     /// Bench builds only (MBM-R2): append one imported turn as an episode (the same rows as
@@ -507,38 +510,10 @@ impl Store {
         let event_id = self.next_ulid(now)?;
         let outcome = self.with_conn(tenant, |conn| {
             let tx = conn.transaction()?;
-            let row: Option<(String, i64)> = tx
-                .query_row(
-                    "SELECT scope_key, pinned FROM facts WHERE id = ?1 AND retired_at IS NULL",
-                    [fact_id],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .optional()?;
-            let Some((key, was)) = row else {
-                return Ok(PinOutcome::NotFound);
-            };
-            if (was != 0) == pinned {
-                return Ok(PinOutcome::Unchanged);
+            let (outcome, key) = pin_in_tx(&tx, tenant, fact_id, pinned, &event_id, &ts)?;
+            if outcome != PinOutcome::Changed {
+                return Ok(outcome);
             }
-            insert_event(
-                &tx,
-                &EventRow {
-                    id: &event_id,
-                    tenant,
-                    scope_key: &key,
-                    kind: if pinned { "pinned" } else { "unpinned" },
-                    fact_id,
-                    text_sha256: None,
-                    why: None,
-                    detail: None,
-                    valid_from: &ts,
-                    recorded: &ts,
-                },
-            )?;
-            tx.execute(
-                "UPDATE facts SET pinned = ?1 WHERE id = ?2",
-                params![i64::from(pinned), fact_id],
-            )?;
             if let Some(i) = &idem {
                 record_idem(&tx, &key, i.key, i.result, &event_id, &ts)?;
             }
@@ -1128,6 +1103,50 @@ fn set_mode(_path: &Path, _mode: u32) -> Result<(), MemoryError> {
 
 #[cfg(test)]
 pub(crate) mod removal_tests;
+
+/// Pin or unpin a live fact, with its event. Returns what happened and the fact's scope key.
+fn pin_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    tenant: &str,
+    fact_id: &str,
+    pinned: bool,
+    event_id: &str,
+    ts: &str,
+) -> Result<(PinOutcome, String), MemoryError> {
+    let row: Option<(String, i64)> = tx
+        .query_row(
+            "SELECT scope_key, pinned FROM facts WHERE id = ?1 AND retired_at IS NULL",
+            [fact_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((key, was)) = row else {
+        return Ok((PinOutcome::NotFound, String::new()));
+    };
+    if (was != 0) == pinned {
+        return Ok((PinOutcome::Unchanged, key));
+    }
+    insert_event(
+        tx,
+        &EventRow {
+            id: event_id,
+            tenant,
+            scope_key: &key,
+            kind: if pinned { "pinned" } else { "unpinned" },
+            fact_id,
+            text_sha256: None,
+            why: None,
+            detail: None,
+            valid_from: ts,
+            recorded: ts,
+        },
+    )?;
+    tx.execute(
+        "UPDATE facts SET pinned = ?1 WHERE id = ?2",
+        params![i64::from(pinned), fact_id],
+    )?;
+    Ok((PinOutcome::Changed, key))
+}
 
 #[cfg(test)]
 pub(crate) mod tests_support {

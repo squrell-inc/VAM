@@ -95,37 +95,43 @@ mod tests {
         for name in ["memory-broker", "memory-broker-shared-app-memory"] {
             assert_eq!(piece(name)["body"]["manifest"], manifest(), "{name}");
         }
-        // The embedding piece: the manifest of the mock config, started with the same four flags.
-        let mock = EmbeddingConfig::from_flags(
-            Some("mock-embed"),
-            Some("mock-embed"),
-            Some("mock"),
-            Some(64),
-        )
-        .unwrap()
-        .unwrap();
-        let p = piece("memory-broker-embedding");
-        let printed: serde_json::Value = serde_json::from_str(&manifest_json(Some(&mock))).unwrap();
-        assert_eq!(p["body"]["manifest"], printed);
-        let args: Vec<&str> = p["args"]
-            .as_array()
+        // The embedding pieces: the manifest of the mock config, started with the same four flags.
+        for (name, record) in [
+            ("memory-broker-embedding", "mock-embed"),
+            ("memory-broker-embedding-similar", "mock-embed-similar"),
+        ] {
+            let mock = EmbeddingConfig::from_flags(
+                Some(record),
+                Some("mock-embed"),
+                Some("mock"),
+                Some(64),
+            )
             .unwrap()
-            .iter()
-            .map(|a| a.as_str().unwrap())
-            .collect();
-        assert_eq!(
-            &args[4..],
-            [
-                "--embedding-model-id",
-                "mock-embed",
-                "--embedding-model",
-                "mock-embed",
-                "--embedding-provider",
-                "mock",
-                "--embedding-dims",
-                "64"
-            ]
-        );
+            .unwrap();
+            let p = piece(name);
+            let printed: serde_json::Value =
+                serde_json::from_str(&manifest_json(Some(&mock))).unwrap();
+            assert_eq!(p["body"]["manifest"], printed, "{name}");
+            let args: Vec<&str> = p["args"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|a| a.as_str().unwrap())
+                .collect();
+            assert_eq!(
+                &args[4..],
+                [
+                    "--embedding-model-id",
+                    record,
+                    "--embedding-model",
+                    "mock-embed",
+                    "--embedding-provider",
+                    "mock",
+                    "--embedding-dims",
+                    "64"
+                ]
+            );
+        }
     }
 
     #[test]

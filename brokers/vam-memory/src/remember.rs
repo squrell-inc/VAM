@@ -2,7 +2,9 @@
 //!
 //! Order of every call: the locked gate (MB-R6), the argument checks (MB-R12), the scope the
 //! action reaches, `retire_unused` on that scope key (MB-R16), then for a save the secret check
-//! (MB-R7) and the rules gate (MB-R8), then the idempotency replay (MB-R13), then the action.
+//! (MB-R7) and the rules gate (MB-R8), then the idempotency replay (MB-R13), then the action. A save
+//! with `replaces` corrects a fact; one with neither it nor `keep_both` stops when the scope holds
+//! similar facts (ME-R100 to ME-R106).
 //! The caller serialises calls (one at a time), so a check and the write after it cannot
 //! interleave with another call.
 
@@ -12,7 +14,10 @@ use crate::embed::{self, Embedding};
 use crate::error::{MemoryError, ToolError};
 use crate::gate::{self, Caller, ScopeKind};
 use crate::rules::Rules;
-use crate::store::{valid_tenant, Asker, Fact, Idem, NewFact, PinOutcome, Scope, Store, EPISODE};
+use crate::similar;
+use crate::store::{
+    valid_tenant, Asker, Correction, Fact, Idem, NewFact, PinOutcome, Scope, Store, EPISODE,
+};
 
 /// One `remember` Invoke: the host-stamped caller, the model's arguments, the request's run id
 /// and idempotency key (empty when none).
@@ -28,11 +33,21 @@ enum Action {
         text: String,
         category: String,
         scope: ScopeKind,
-        pin: bool,
+        /// `None` when the call does not say.
+        pin: Option<bool>,
+        over: Over,
     },
     Forget(String),
     Pin(String),
     Unpin(String),
+}
+
+/// What a save does about facts that are there already (ME-R100).
+enum Over {
+    /// Look for similar ones and stop when there are any.
+    Ask,
+    KeepBoth,
+    Replace(String),
 }
 
 /// A string argument: absent or null is `None`, any other type is a bad request.
@@ -54,7 +69,8 @@ fn id_arg(key: &str, id: String) -> Result<String, ToolError> {
 }
 
 /// MB-R12. `pin` is a boolean next to `text` (pin the new fact) and a string alone (the id to
-/// pin); exactly one of `text`, `forget`, `pin` (a string) and `unpin` must be given.
+/// pin); exactly one of `text`, `forget`, `pin` (a string) and `unpin` must be given. `replaces` and
+/// `keep_both` go with `text` only, one of them at most; `keep_both: false` is the same as none.
 fn parse(args: &Value) -> Result<Action, ToolError> {
     if !args.is_object() {
         return Err(ToolError::bad_request("the arguments must be an object"));
@@ -88,6 +104,27 @@ fn parse(args: &Value) -> Result<Action, ToolError> {
             "give exactly one of `text`, `forget`, `pin` or `unpin`",
         ));
     }
+    let replaces = string_arg(args, "replaces")?;
+    let keep_both = match args.get("keep_both") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err(ToolError::bad_request("`keep_both` must be true or false")),
+    };
+    if text.is_none() && (replaces.is_some() || keep_both) {
+        return Err(ToolError::bad_request(
+            "`replaces` and `keep_both` need the `text` of the new fact",
+        ));
+    }
+    let over = match replaces {
+        Some(_) if keep_both => {
+            return Err(ToolError::bad_request(
+                "give `replaces` or `keep_both`, not both",
+            ))
+        }
+        Some(id) => Over::Replace(id_arg("replaces", id)?),
+        None if keep_both => Over::KeepBoth,
+        None => Over::Ask,
+    };
     if let Some(id) = forget {
         return Ok(Action::Forget(id_arg("forget", id)?));
     }
@@ -112,7 +149,8 @@ fn parse(args: &Value) -> Result<Action, ToolError> {
         text,
         category,
         scope,
-        pin: pin_flag.unwrap_or(false),
+        pin: pin_flag,
+        over,
     })
 }
 
@@ -172,24 +210,66 @@ fn run_action(
             category,
             scope,
             pin,
-        } => save(
-            store, rules, call, &text, &category, scope, pin, key, embedding,
-        ),
+            over,
+        } => {
+            let new = Saving {
+                text: &text,
+                category: &category,
+                kind: scope,
+                pin,
+            };
+            match over {
+                Over::Replace(old) => {
+                    replace(store, rules, call, &new, &old, key, embedding, finished)
+                }
+                over => save(store, rules, call, &new, &over, key, embedding),
+            }
+        }
         Action::Forget(id) => by_id(store, rules, call, key, &id, Op::Forget, finished),
         Action::Pin(id) => by_id(store, rules, call, key, &id, Op::Pin, finished),
         Action::Unpin(id) => by_id(store, rules, call, key, &id, Op::Unpin, finished),
     }
 }
 
-/// `memory_full:` when one more pinned fact would pass the pinned cap.
+/// The fact a call wants saved.
+struct Saving<'a> {
+    text: &'a str,
+    category: &'a str,
+    kind: ScopeKind,
+    pin: Option<bool>,
+}
+
+impl Saving<'_> {
+    fn fact(&self, call: &RememberCall<'_>, scope: Scope, pin: bool) -> NewFact {
+        let lobe = match self.category {
+            "correction" => "correction",
+            "current_work" => "current_work",
+            _ => "profile",
+        };
+        let thread = &call.caller.thread;
+        NewFact {
+            scope,
+            text: self.text.to_string(),
+            category: self.category.to_string(),
+            lobe: lobe.to_string(),
+            run_id: (!call.run_id.is_empty()).then(|| call.run_id.to_string()),
+            thread_id: (!thread.is_empty()).then(|| thread.clone()),
+            pin,
+        }
+    }
+}
+
+/// `memory_full:` when one more pinned fact would pass the pinned cap. `freed` pinned facts go in
+/// the same step.
 fn check_pinned_cap(
     store: &Store,
     rules: &Rules,
     tenant: &str,
     scope: &Scope,
+    freed: u32,
 ) -> Result<(), ToolError> {
     let (_, pinned) = store.count_live(tenant, scope)?;
-    if pinned >= rules.max_facts.pinned {
+    if pinned.saturating_sub(freed) >= rules.max_facts.pinned {
         return Err(ToolError::full(&format!(
             "max_facts.pinned is {} and all are used",
             rules.max_facts.pinned
@@ -198,44 +278,15 @@ fn check_pinned_cap(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-fn save(
+/// `memory_full:` when the scope has no room for one more fact.
+fn check_cap(
     store: &Store,
     rules: &Rules,
-    call: &RememberCall<'_>,
-    text: &str,
-    category: &str,
+    tenant: &str,
+    scope: &Scope,
     kind: ScopeKind,
-    pin: bool,
-    key: Option<&str>,
-    embedding: Option<&Embedding<'_>>,
-) -> Result<String, ToolError> {
-    let caller = call.caller;
-    let tenant = caller.tenant.as_str();
-    let scope = gate::scope_for(caller, kind)?;
-    store.retire_unused(tenant, &scope)?;
-    gate::refuse_secret(text)?;
-    rules.check_save(text, category, kind)?;
-    if let Some(k) = key {
-        if let Some(done) = store.idempotent_result(tenant, &scope.key(), k)? {
-            return Ok(done);
-        }
-    }
-    // MB-R9: an exact duplicate answers its own id; `pin: true` pins an unpinned one.
-    if let Some(live) = store.find_live_by_text(tenant, &scope, text)? {
-        let answer = format!("Remembered {} ({}, already saved)", live.id, scope.kind());
-        if pin && !live.pinned {
-            check_pinned_cap(store, rules, tenant, &scope)?;
-            let idem = key.map(|k| Idem {
-                key: k,
-                result: &answer,
-            });
-            store.set_pinned_keyed(tenant, &live.id, true, idem)?;
-        }
-        return Ok(answer);
-    }
-    // MB-R10: the caps, after the duplicate rule.
-    let (live, _) = store.count_live(tenant, &scope)?;
+) -> Result<(), ToolError> {
+    let (live, _) = store.count_live(tenant, scope)?;
     let (cap, name) = match kind {
         ScopeKind::Personal => (rules.max_facts.personal, "max_facts.personal"),
         ScopeKind::Space => (rules.max_facts.space, "max_facts.space"),
@@ -245,29 +296,214 @@ fn save(
             "{name} is {cap} and all are used"
         )));
     }
-    if pin {
-        check_pinned_cap(store, rules, tenant, &scope)?;
+    Ok(())
+}
+
+fn save(
+    store: &Store,
+    rules: &Rules,
+    call: &RememberCall<'_>,
+    new: &Saving<'_>,
+    over: &Over,
+    key: Option<&str>,
+    embedding: Option<&Embedding<'_>>,
+) -> Result<String, ToolError> {
+    let tenant = call.caller.tenant.as_str();
+    let scope = gate::scope_for(call.caller, new.kind)?;
+    let pin = new.pin.unwrap_or(false);
+    store.retire_unused(tenant, &scope)?;
+    gate::refuse_secret(new.text)?;
+    rules.check_save(new.text, new.category, new.kind)?;
+    if let Some(k) = key {
+        if let Some(done) = store.idempotent_result(tenant, &scope.key(), k)? {
+            return Ok(done);
+        }
     }
-    let lobe = match category {
-        "correction" => "correction",
-        "current_work" => "current_work",
-        _ => "profile",
-    };
-    let new = NewFact {
-        scope,
-        text: text.to_string(),
-        category: category.to_string(),
-        lobe: lobe.to_string(),
-        run_id: (!call.run_id.is_empty()).then(|| call.run_id.to_string()),
-        thread_id: (!caller.thread.is_empty()).then(|| caller.thread.clone()),
-        pin,
-    };
-    let fact = store.save_fact_keyed(tenant, &new, key)?;
-    // MEB-R8: committed exactly as before; the embedding comes after and changes nothing saved.
-    if let Some(e) = embedding {
-        embed::embed_saved(store, tenant, &new.scope, e, &fact.id, text);
+    // MB-R9: an exact duplicate answers its own id; `pin: true` pins an unpinned one.
+    if let Some(live) = store.find_live_by_text(tenant, &scope, new.text)? {
+        let answer = format!("Remembered {} ({}, already saved)", live.id, scope.kind());
+        if pin && !live.pinned {
+            check_pinned_cap(store, rules, tenant, &scope, 0)?;
+            let idem = key.map(|k| Idem {
+                key: k,
+                result: &answer,
+            });
+            store.set_pinned_keyed(tenant, &live.id, true, idem)?;
+        }
+        return Ok(answer);
+    }
+    // ME-R101: before the caps, so a full list still says which fact to replace.
+    let mut vector = None;
+    if matches!(over, Over::Ask) {
+        vector = embedding.and_then(|e| embed::embed_new(store, tenant, &scope, e, new.text));
+        if let Some(answer) = similar_facts(store, tenant, &scope, new, embedding, &vector)? {
+            return Ok(answer);
+        }
+    }
+    // MB-R10: the caps, after the duplicate rule.
+    check_cap(store, rules, tenant, &scope, new.kind)?;
+    if pin {
+        check_pinned_cap(store, rules, tenant, &scope, 0)?;
+    }
+    let new_fact = new.fact(call, scope, pin);
+    let fact = store.save_fact_keyed(tenant, &new_fact, key)?;
+    // MEB-R8: the vector is stored after the commit and changes nothing saved.
+    match (embedding, vector, over) {
+        (Some(e), Some(v), _) => {
+            embed::store_saved(store, tenant, &new_fact.scope, e, &fact.id, new.text, v)
+        }
+        // One request a call: when it failed above, the text stays pending.
+        (Some(e), None, Over::KeepBoth) => {
+            embed::embed_saved(store, tenant, &new_fact.scope, e, &fact.id, new.text)
+        }
+        _ => {}
     }
     Ok(format!("Remembered {} ({})", fact.id, fact.scope))
+}
+
+/// ME-R101 to ME-R103: the answer when the scope holds facts like the new one. A normal answer, not
+/// an error; it names no key, so the next call is a new one.
+fn similar_facts(
+    store: &Store,
+    tenant: &str,
+    scope: &Scope,
+    new: &Saving<'_>,
+    embedding: Option<&Embedding<'_>>,
+    vector: &Option<Vec<f32>>,
+) -> Result<Option<String>, ToolError> {
+    let model = embedding
+        .map(Embedding::config)
+        .map(|c| (c.record_id.as_str(), c.dims));
+    let facts = store.facts_to_compare(tenant, scope, model)?;
+    let close = similar::closest(new.text, vector.as_deref(), facts);
+    if close.is_empty() {
+        return Ok(None);
+    }
+    tracing::info!(
+        tenant,
+        count = close.len(),
+        "memory save stopped: similar facts"
+    );
+    let mut answer = format!(
+        "memory_similar: not saved yet, because {} memory already holds:\n",
+        scope.kind()
+    );
+    for (id, text) in &close {
+        // Quoted as JSON, so a text with line breaks stays one line.
+        answer.push_str(&format!("- {id} {}\n", Value::from(text.as_str())));
+    }
+    answer.push_str(
+        "If the new fact corrects one of these, call remember again with the same arguments and \
+         `replaces` set to its id. If both are true, call again with `keep_both: true`.",
+    );
+    Ok(Some(answer))
+}
+
+/// ME-R104 to ME-R106: save the new fact and make `old` gone, in one step.
+#[allow(clippy::too_many_arguments)]
+fn replace(
+    store: &Store,
+    rules: &Rules,
+    call: &RememberCall<'_>,
+    new: &Saving<'_>,
+    old: &str,
+    key: Option<&str>,
+    embedding: Option<&Embedding<'_>>,
+    mut finished: bool,
+) -> Result<String, ToolError> {
+    let caller = call.caller;
+    let tenant = caller.tenant.as_str();
+    let scope = gate::scope_for(caller, new.kind)?;
+    // As a forget: it goes on while words of an earlier removal are on the disk, and says so.
+    finished &= store.retire_unused(tenant, &scope).is_ok();
+    gate::refuse_secret(new.text)?;
+    rules.check_save(new.text, new.category, new.kind)?;
+    if let Some(k) = key.filter(|_| finished) {
+        if let Some(done) = store.idempotent_result(tenant, &scope.key(), k)? {
+            return Ok(done);
+        }
+    }
+    let was = store.live_in_scope(tenant, &scope, old)?;
+    match &was {
+        Some(f) if f.lobe == EPISODE => {
+            return Err(ToolError::bad_request(
+                "`replaces` names a message, not a fact: forget it and save the fact",
+            ))
+        }
+        Some(_) => {}
+        None if !finished => return Err(MemoryError::Unfinished.into()),
+        None if store.is_unconfirmed(tenant, &scope, old)? => {}
+        None => return Err(not_replaceable(store, caller, new.kind, old)?),
+    }
+    let asker = Asker {
+        user: &caller.user,
+        run: "",
+    };
+    let was_pinned = was.as_ref().is_some_and(|f| f.pinned);
+    // ME-R106: the new text is there already, so that fact stays, pinned only if the call says so.
+    if let Some(kept) = store.find_live_by_text(tenant, &scope, new.text)? {
+        if kept.id == old {
+            return Ok(format!(
+                "Remembered {} ({}, already saved)",
+                kept.id,
+                scope.kind()
+            ));
+        }
+        let pin = new.pin == Some(true) && !kept.pinned;
+        if pin {
+            check_pinned_cap(store, rules, tenant, &scope, u32::from(was_pinned))?;
+        }
+        let correction = Correction::Kept {
+            id: &kept.id,
+            scope: &scope,
+            pin,
+        };
+        return match store.replace(tenant, old, correction, asker, key)? {
+            Some((_, answer)) => Ok(answer),
+            None => Err(ToolError::not_found()),
+        };
+    }
+    if was.is_none() {
+        // An earlier call removed it already, so there is one more fact now.
+        check_cap(store, rules, tenant, &scope, new.kind)?;
+    }
+    let pin = new.pin.unwrap_or(was_pinned);
+    if pin {
+        check_pinned_cap(store, rules, tenant, &scope, u32::from(was_pinned))?;
+    }
+    let fact = new.fact(call, scope, pin);
+    let done = store.replace(tenant, old, Correction::New(&fact), asker, key)?;
+    let Some((id, answer)) = done else {
+        return Err(ToolError::not_found());
+    };
+    if let Some(e) = embedding {
+        embed::embed_saved(store, tenant, &fact.scope, e, &id, new.text);
+    }
+    Ok(answer)
+}
+
+/// ME-R105: why `replaces` names nothing that this call can replace. A fact out of the caller's
+/// reach answers like one that never was.
+fn not_replaceable(
+    store: &Store,
+    caller: &Caller,
+    kind: ScopeKind,
+    id: &str,
+) -> Result<ToolError, ToolError> {
+    let c = gate::candidates(caller)?;
+    let other = match kind {
+        ScopeKind::Personal => c.space,
+        ScopeKind::Space => c.personal.filter(|_| caller.app_id.is_empty()),
+    };
+    if let Some(other) = other {
+        if store.live_in_scope(&caller.tenant, &other, id)?.is_some() {
+            return Ok(ToolError::bad_request(&format!(
+                "`replaces` names something in {} memory: a fact is replaced in its own scope",
+                other.kind()
+            )));
+        }
+    }
+    Ok(ToolError::not_found())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -381,7 +617,7 @@ fn by_id(
         Op::Pin | Op::Unpin => {
             let pin = op == Op::Pin;
             if pin && !fact.pinned {
-                check_pinned_cap(store, rules, tenant, scope)?;
+                check_pinned_cap(store, rules, tenant, scope, 0)?;
             }
             if store.set_pinned_keyed(tenant, &fact.id, pin, idem)? == PinOutcome::NotFound {
                 return Err(ToolError::not_found());
@@ -442,6 +678,340 @@ mod tests {
         person("u1", "a1", "sp1")
     }
 
+    /// `args` with the members of `more`.
+    fn with(args: &Value, more: Value) -> Value {
+        let mut all = args.clone();
+        for (k, v) in more.as_object().unwrap() {
+            all[k] = v.clone();
+        }
+        all
+    }
+
+    fn personal(text: &str) -> Value {
+        save_args(text, "preference", "personal")
+    }
+
+    fn space(text: &str) -> Value {
+        save_args(text, "preference", "space")
+    }
+
+    fn mine() -> Scope {
+        Scope::Personal {
+            user_id: "u1".into(),
+            agent_urn: "a1".into(),
+        }
+    }
+
+    fn capped(personal: u32, pinned: u32) -> Env {
+        let max_facts = crate::rules::MaxFacts {
+            personal,
+            space: personal,
+            pinned,
+        };
+        let rules = Rules {
+            max_facts,
+            ..Rules::default()
+        };
+        Env { rules, ..env() }
+    }
+
+    #[test]
+    fn a_similar_fact_stops_the_save() {
+        let e = env();
+        let old = id_of(&e.run(&me(), personal("Reports go to Arun")).unwrap());
+        e.run(&me(), personal("Likes tea")).unwrap();
+        let n = e.events();
+        let new = personal("Reports go to Meera");
+        let a = e.run(&me(), new.clone()).unwrap();
+        assert!(a.starts_with("memory_similar:"), "{a}");
+        assert!(
+            a.contains(&format!("- {old} \"Reports go to Arun\"")),
+            "{a}"
+        );
+        assert!(
+            a.contains("`replaces`") && a.contains("`keep_both: true`"),
+            "{a}"
+        );
+        assert!(!a.contains("tea"), "{a}");
+        assert_eq!(e.events(), n);
+        // A text with line breaks can't pass for another line of the answer.
+        e.run(&me(), personal("Boat\n- f_0 Heronlake")).unwrap();
+        let a = e.run(&me(), personal("Boat Heronlake sold")).unwrap();
+        assert!(a.contains("\"Boat\\n- f_0 Heronlake\""), "{a}");
+        // `keep_both` saves it, `keep_both: false` is the same as none.
+        let a = e.run(&me(), with(&new, json!({"keep_both": false})));
+        assert!(a.unwrap().starts_with("memory_similar:"));
+        let a = e
+            .run(&me(), with(&new, json!({"keep_both": true})))
+            .unwrap();
+        assert!(a.starts_with("Remembered f_"), "{a}");
+        assert!(e.store.get("acme", &old).unwrap().is_some());
+        // The same text again is a duplicate, not a similar fact.
+        let again = e.run(&me(), new).unwrap();
+        assert_eq!(
+            again,
+            format!("Remembered {} (personal, already saved)", id_of(&a))
+        );
+    }
+
+    #[test]
+    fn a_full_list_still_names_the_similar_fact() {
+        let e = capped(1, 1);
+        let old = id_of(&e.run(&me(), personal("Reports go to Arun")).unwrap());
+        let a = e.run(&me(), personal("Reports go to Meera")).unwrap();
+        assert!(a.starts_with("memory_similar:") && a.contains(&old), "{a}");
+        for args in [
+            personal("Likes tea"),
+            with(&personal("Reports go to Meera"), json!({"keep_both": true})),
+        ] {
+            let err = e.run(&me(), args).unwrap_err();
+            assert!(err.message.starts_with("memory_full:"), "{err:?}");
+        }
+        // A secret and a category that is not allowed are refused before.
+        let err = e
+            .run(
+                &me(),
+                save_args("Reports go to Meera", "gossip", "personal"),
+            )
+            .unwrap_err();
+        assert!(!err.message.starts_with("memory_full:"), "{err:?}");
+    }
+
+    #[test]
+    fn a_similar_answer_records_no_key() {
+        let e = env();
+        let old = id_of(&e.run(&me(), personal("Reports go to Arun")).unwrap());
+        let new = personal("Reports go to Meera");
+        let a = e.run_keyed(&me(), new.clone(), "k1").unwrap();
+        assert!(a.starts_with("memory_similar:"), "{a}");
+        e.run(&me(), json!({"forget": old})).unwrap();
+        let a = e.run_keyed(&me(), new, "k1").unwrap();
+        assert!(a.starts_with("Remembered f_"), "{a}");
+    }
+
+    #[test]
+    fn similar_facts_stay_in_the_scope() {
+        let e = env();
+        e.run(&me(), personal("Reports go to Arun")).unwrap();
+        e.run(&person("u2", "a1", "sp2"), space("Reports go to Birgit"))
+            .unwrap();
+        for (who, args) in [
+            (me(), space("Reports go to Meera")),
+            (person("u2", "a1", "sp1"), personal("Reports go to Meera")),
+            (person("u1", "a2", "sp1"), personal("Reports go to Meera")),
+        ] {
+            let a = e.run(&who, args).unwrap();
+            assert!(a.starts_with("Remembered f_"), "{a}");
+        }
+        // A pinned fact counts, one that is gone doesn't.
+        let pinned = with(&personal("Desk at Ibisfloor"), json!({"pin": true}));
+        let id = id_of(&e.run(&me(), pinned).unwrap());
+        let a = e.run(&me(), personal("Desk at Otterriver")).unwrap();
+        assert!(a.contains(&id), "{a}");
+        e.run(&me(), json!({"forget": id})).unwrap();
+        let a = e.run(&me(), personal("Desk at Otterriver")).unwrap();
+        assert!(a.starts_with("Remembered f_"), "{a}");
+    }
+
+    fn say(e: &Env, text: &str, run: &str) -> String {
+        let args = json!({"text": text, "said_at": "2025-12-31T23:00:00Z"});
+        let call = crate::ingest::IngestCall {
+            caller: &me(),
+            args: &args,
+            run_id: run,
+            idempotency_key: "",
+        };
+        let answer = crate::ingest::ingest(&e.store, &e.rules, &call).unwrap();
+        answer.replace("Ingested ", "")
+    }
+
+    #[test]
+    fn a_message_is_never_a_similar_fact() {
+        let e = env();
+        say(&e, "Please send the reports to Arun", "r0");
+        let a = e.run(&me(), personal("Send reports to Arun")).unwrap();
+        assert!(a.starts_with("Remembered f_"), "{a}");
+    }
+
+    #[test]
+    fn a_replace_saves_the_new_fact_and_removes_the_old() {
+        let e = env();
+        let old = id_of(&e.run(&me(), personal("Reports go to Arun")).unwrap());
+        let first = say(&e, "Send my reports to Arun", "run1");
+        let second = say(&e, "Not Arun, Meera gets them now", "run2");
+        let args = with(&personal("Reports go to Meera"), json!({"replaces": old}));
+        let a = remember(&e.store, &e.rules, &call(&me(), &args, "run2", "")).unwrap();
+        let new = id_of(&a);
+        assert_eq!(
+            a,
+            format!("Remembered {new} (personal), replaced {old} (personal)")
+        );
+        assert_eq!(
+            gone_why(&e.store, "acme", &old).as_deref(),
+            Some("replaced")
+        );
+        assert!(e.store.get("acme", &old).unwrap().is_none());
+        // The message it was first said in goes too, the correction stays.
+        assert!(e.store.get("acme", &first).unwrap().is_none());
+        assert!(e.store.get("acme", &second).unwrap().is_some());
+        let f = e.store.get("acme", &new).unwrap().unwrap();
+        assert_eq!((f.text.as_str(), f.pinned), ("Reports go to Meera", false));
+    }
+
+    #[test]
+    fn a_replace_keeps_the_pin() {
+        let e = capped(9, 1);
+        let pinned = |e: &Env, a: &str| e.store.get("acme", &id_of(a)).unwrap().unwrap().pinned;
+        let first = with(&personal("Reports go to Arun"), json!({"pin": true}));
+        let a = e.run(&me(), first).unwrap();
+        let swap = |text: &str, old: &str, more: Value| {
+            let args = with(&personal(text), json!({"replaces": id_of(old)}));
+            e.run(&me(), with(&args, more)).unwrap()
+        };
+        // The pinned cap is 1 and used by the fact that goes.
+        let b = swap("Reports go to Meera", &a, json!({}));
+        assert!(pinned(&e, &b));
+        let c = swap("Reports go to Birgit", &b, json!({"pin": true}));
+        assert!(pinned(&e, &c));
+        let d = swap("Reports go to Jonas", &c, json!({"pin": false}));
+        assert!(!pinned(&e, &d));
+        // An unpinned fact is replaced by an unpinned one, or a pinned one if there is room.
+        let f = swap("Reports go to Kim", &d, json!({}));
+        assert!(!pinned(&e, &f));
+        let other = with(&personal("Likes tea"), json!({"pin": true}));
+        e.run(&me(), other).unwrap();
+        let args = with(
+            &personal("Reports go to Lee"),
+            json!({"replaces": id_of(&f), "pin": true}),
+        );
+        let err = e.run(&me(), args).unwrap_err();
+        assert!(err.message.starts_with("memory_full:"), "{err:?}");
+        assert!(e.store.get("acme", &id_of(&f)).unwrap().is_some());
+    }
+
+    #[test]
+    fn a_replace_works_at_the_cap() {
+        let e = capped(2, 1);
+        let old = id_of(&e.run(&me(), personal("Reports go to Arun")).unwrap());
+        e.run(&me(), personal("Likes tea")).unwrap();
+        let args = with(&personal("Reports go to Meera"), json!({"replaces": old}));
+        let a = e.run(&me(), args).unwrap();
+        assert!(a.contains(", replaced f_"), "{a}");
+        assert_eq!(e.store.count_live("acme", &mine()).unwrap().0, 2);
+    }
+
+    #[test]
+    fn anyone_in_the_space_may_replace_a_space_fact() {
+        let e = env();
+        let old = id_of(&e.run(&me(), space("Standup at nine")).unwrap());
+        let args = with(&space("Standup at ten"), json!({"replaces": old}));
+        let a = e.run(&person("u2", "a9", "sp1"), args).unwrap();
+        assert!(
+            a.ends_with(&format!("(space), replaced {old} (space)")),
+            "{a}"
+        );
+    }
+
+    /// The call is refused with `code` and nothing changed.
+    fn refused(e: &Env, who: &Caller, args: Value, code: &str) -> String {
+        let n = e.events();
+        let err = e.run(who, args.clone()).unwrap_err();
+        assert!(err.message.starts_with(code), "{args}: {err:?}");
+        assert_eq!(e.events(), n);
+        err.message
+    }
+
+    #[test]
+    fn replacing_a_foreign_or_missing_id_is_not_found() {
+        let e = env();
+        let theirs = id_of(
+            &e.run(&person("u2", "a1", "sp2"), personal("Desk 4"))
+                .unwrap(),
+        );
+        let far = id_of(&e.run(&person("u2", "a1", "sp2"), space("Desk 5")).unwrap());
+        let gone = id_of(&e.run(&me(), personal("Desk 6")).unwrap());
+        e.run(&me(), json!({"forget": gone})).unwrap();
+        let answers: Vec<String> = ["f_nope", &theirs, &far, &gone]
+            .iter()
+            .map(|id| {
+                let args = with(&personal("Lunch at noon"), json!({"replaces": id}));
+                refused(&e, &me(), args, "memory_not_found:")
+            })
+            .collect();
+        assert!(answers.iter().all(|a| *a == answers[0]), "{answers:?}");
+        // In a shared App a person's own fact is out of reach.
+        let own = id_of(&e.run(&me(), personal("Desk 7")).unwrap());
+        let app = Caller {
+            app_id: "app_1".into(),
+            ..me()
+        };
+        let rules = Rules {
+            shared_app_memory: true,
+            ..Rules::default()
+        };
+        let e = Env { rules, ..e };
+        let args = with(&space("Lunch at noon"), json!({"replaces": own}));
+        assert_eq!(refused(&e, &app, args, "memory_not_found:"), answers[0]);
+        assert!(e.store.get("acme", &own).unwrap().is_some());
+    }
+
+    #[test]
+    fn replacing_a_message_or_across_scopes_is_refused() {
+        let e = env();
+        let own = id_of(&e.run(&me(), personal("Desk 7")).unwrap());
+        let shared = id_of(&e.run(&me(), space("Desk 8")).unwrap());
+        let message = say(&e, "My desk is by the window", "r0");
+        for (args, id) in [
+            (personal("Lunch at noon"), &shared),
+            (space("Lunch at noon"), &own),
+            (personal("Lunch at noon"), &message),
+        ] {
+            let args = with(&args, json!({"replaces": id}));
+            refused(&e, &me(), args, "memory_bad_request:");
+            assert!(e.store.get("acme", id).unwrap().is_some());
+        }
+        // The other checks of a save hold too.
+        let args = save_args("Lunch at noon", "gossip", "personal");
+        refused(&e, &me(), with(&args, json!({"replaces": own})), "memory_");
+    }
+
+    #[test]
+    fn a_replace_with_an_existing_text_keeps_one_fact() {
+        let e = capped(9, 1);
+        let old = id_of(&e.run(&me(), personal("Reports go to Arun")).unwrap());
+        let new = personal("Reports go to Meera");
+        let kept = id_of(
+            &e.run(&me(), with(&new, json!({"keep_both": true})))
+                .unwrap(),
+        );
+        // Naming the fact that has the text changes nothing.
+        let n = e.events();
+        let a = e.run(&me(), with(&new, json!({"replaces": kept}))).unwrap();
+        assert_eq!(a, format!("Remembered {kept} (personal, already saved)"));
+        assert_eq!(e.events(), n);
+        let args = with(&new, json!({"replaces": old, "pin": true}));
+        let a = e.run_keyed(&me(), args.clone(), "k1").unwrap();
+        assert_eq!(
+            a,
+            format!("Remembered {kept} (personal, already saved), replaced {old} (personal)")
+        );
+        assert_eq!(e.store.count_live("acme", &mine()).unwrap(), (1, 1));
+        assert_eq!(e.run_keyed(&me(), args, "k1").unwrap(), a);
+    }
+
+    #[test]
+    fn a_retried_replace_answers_the_same() {
+        let e = env();
+        let old = id_of(&e.run(&me(), personal("Reports go to Arun")).unwrap());
+        let args = with(&personal("Reports go to Meera"), json!({"replaces": old}));
+        let a = e.run_keyed(&me(), args.clone(), "k1").unwrap();
+        let n = e.events();
+        assert_eq!(e.run_keyed(&me(), args.clone(), "k1").unwrap(), a);
+        assert_eq!(e.events(), n);
+        // Under another key the fact is gone.
+        refused(&e, &me(), args, "memory_not_found:");
+    }
+
     #[test]
     fn lobe_comes_from_the_category() {
         let e = env();
@@ -457,12 +1027,7 @@ mod tests {
             ("correction", "correction"),
             ("current_work", "current_work"),
         ] {
-            let a = e
-                .run(
-                    &me(),
-                    save_args(&format!("fact about {cat}"), cat, "personal"),
-                )
-                .unwrap();
+            let a = e.run(&me(), save_args(cat, cat, "personal")).unwrap();
             assert!(a.starts_with("Remembered f_"), "{a}");
             let f = e.store.get("acme", &id_of(&a)).unwrap().unwrap();
             assert_eq!(f.lobe, lobe);
@@ -993,6 +1558,23 @@ mod tests {
         bad(json!({"forget": "  "}));
         bad(json!({"unpin": {"id": "f_1"}}));
         bad(json!({"pin": ["f_1"]}));
+        // `replaces` and `keep_both`: only with a text, one of them, of the right type.
+        bad(json!({"replaces": "f_1"}));
+        bad(json!({"keep_both": true}));
+        bad(json!({"forget": "f_1", "replaces": "f_2"}));
+        bad(json!({"pin": "f_1", "keep_both": true}));
+        for (k, v) in [
+            ("replaces", json!(7)),
+            ("replaces", json!(" ")),
+            ("replaces", json!(["f_1"])),
+            ("keep_both", json!("yes")),
+            ("keep_both", json!(1)),
+        ] {
+            let mut args = ok.clone();
+            args[k] = v;
+            bad(args);
+        }
+        bad(with(&ok, json!({"replaces": "f_1", "keep_both": true})));
         // Not an object.
         let n = e.events();
         let err = e.run(&me(), json!("text")).unwrap_err();
@@ -1196,6 +1778,23 @@ mod tests {
         )
         .unwrap();
         assert_eq!(fake.request_count(), 1);
+        // Nor does a second request go out for a text that is compared and then saved, kept
+        // beside a similar one, or put in its place.
+        let save = |args: &Value| {
+            let who = me();
+            let c = call(&who, args, "run1", "");
+            remember_with(&e.store, &e.rules, &c, Some(&emb)).unwrap()
+        };
+        let kept = save(&with(
+            &personal("I ride a red bike to work"),
+            json!({"keep_both": true}),
+        ));
+        assert_eq!(fake.request_count(), 2);
+        let args = json!({"replaces": id_of(&kept)});
+        let new = save(&with(&personal("I ride a blue bike to work"), args));
+        assert_eq!(fake.request_count(), 3);
+        assert_eq!(e.store.vector_count("acme", &id_of(&kept)), 0);
+        assert_eq!(e.store.vector_count("acme", &id_of(&new)), 1);
         // Forgetting sends nothing and drops the vector.
         let forget = json!({"forget": id});
         remember_with(
@@ -1205,7 +1804,7 @@ mod tests {
             Some(&emb),
         )
         .unwrap();
-        assert_eq!(fake.request_count(), 1);
+        assert_eq!(fake.request_count(), 3);
         assert_eq!(e.store.vector_count("acme", &id), 0);
     }
 
@@ -1232,11 +1831,7 @@ mod tests {
         ] {
             fake.set(mode);
             let emb = Embedding::new(&cfg, &fake, Some("k"));
-            let args = save_args(
-                &format!("text under {}", mode as u8),
-                "preference",
-                "personal",
-            );
+            let args = save_args(&format!("mode{}", mode as u8), "preference", "personal");
             let a = remember_with(
                 &e.store,
                 &e.rules,

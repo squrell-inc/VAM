@@ -48,7 +48,7 @@ its facts with it. A fact that the person's schedules or report turns read count
 and describe both in the tool's description and input schema. Either one without `text`, both together, or a wrong type
 answers `memory_bad_request:`. (Amends MB-R12, MB-R14.)
 Proves: Unit: vam-memory::remember::bad_arguments_are_refused, vam-memory::tools::the_description_names_replaces_and_keep_both
-Status: pending
+Status: met
 
 **ME-R101** WHEN a save without `replaces` or `keep_both` is no exact duplicate and its scope holds similar facts THE
 SYSTEM SHALL save nothing and answer `memory_similar:` with up to three of them, closest first, each with id and text,
@@ -60,7 +60,7 @@ Status: pending
 **ME-R102** WHEN the service looks for similar facts THE SYSTEM SHALL read only live facts of the scope the save goes
 to, pinned ones included, and never a message. A fact outside that scope never changes the answer.
 Proves: the-similar-check-never-shows-another-members-fact; Unit: vam-memory::remember::{similar_facts_stay_in_the_scope, a_message_is_never_a_similar_fact}
-Status: pending
+Status: met
 
 **ME-R103** WHEN the call has an embedding model and key THE SYSTEM SHALL judge by meaning (cosine 0.60 or more).
 Without them, for a fact with no vector, or when the model fails, it SHALL judge by words: the two texts share at least
@@ -79,14 +79,14 @@ Status: pending
 gone or out of the caller's reach answers the one `memory_not_found:` text. A message, or a fact in the caller's other
 scope, answers `memory_bad_request:` with the reason.
 Proves: Unit: vam-memory::remember::{replacing_a_foreign_or_missing_id_is_not_found, replacing_a_message_or_across_scopes_is_refused}
-Status: pending
+Status: met
 
 **ME-R106** WHEN the new text already exists as a live fact in that scope THE SYSTEM SHALL keep that fact with its id and
 make only the named one gone, in one transaction with the call's key, and answer `Remembered f_<kept> (<scope>, already
 saved), replaced f_<old> (<scope>)`; naming that same fact changes nothing. WHEN the same call comes again with its key
 THE SYSTEM SHALL answer what it answered first (MB-R13), also when the named fact is gone by then.
 Proves: Unit: vam-memory::remember::{a_replace_with_an_existing_text_keeps_one_fact, a_retried_replace_answers_the_same}
-Status: pending
+Status: met
 
 ### Deleting deletes
 
@@ -156,7 +156,7 @@ Status: pending
 with `report:`, THE SYSTEM SHALL set their `last_used` to now, as for a person's run. Every other source changes nothing:
 webhooks and other triggers, hand-offs, background jobs, card refreshes and a colleague's request. (Amends MB-R24.)
 Proves: Unit: vam-memory::recall::{a_schedule_and_a_report_turn_count_as_use, no_other_source_counts_as_use, a_fact_a_schedule_reads_does_not_expire}
-Status: pending
+Status: met
 
 **ME-R117** WHEN either process logs or records an event about a similar, replaced, removed or erased fact THE SYSTEM SHALL
 write ids, counts and causes only, never its words (extends MB-R21, MEI-R18).

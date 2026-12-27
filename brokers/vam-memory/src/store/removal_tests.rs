@@ -43,7 +43,7 @@ fn mine() -> Scope {
 }
 
 fn save(s: &Store, who: &Caller, text: &str, scope: &str, run: &str) -> String {
-    let args = json!({"text": text, "category": "preference", "scope": scope});
+    let args = json!({"text": text, "category": "preference", "scope": scope, "keep_both": true});
     let answer = remember(s, &Rules::default(), &call(who, &args, run, "")).unwrap();
     answer.split_whitespace().nth(1).unwrap().to_string()
 }
@@ -122,6 +122,94 @@ fn no_file_holds_the_words_after_a_forget() {
     assert_eq!(s.vector_count("acme", &all[2].0), 1);
     let live = all.iter().filter(|(id, _)| is_live(&s, id)).count();
     assert_eq!(live, all.len() - 6);
+}
+
+fn swap(s: &Store, text: &str, old: &str, run: &str) -> Result<String, ToolError> {
+    let args =
+        json!({"text": text, "category": "preference", "scope": "personal", "replaces": old});
+    remember(s, &Rules::default(), &call(&me(), &args, run, ""))
+}
+
+#[test]
+fn no_file_holds_the_words_after_a_replace() {
+    let d = tempfile::tempdir().unwrap();
+    let (s, _) = store(d.path());
+    fill(&s, 60);
+    say(&s, &me(), "My boat is the Heronlake", "run1").unwrap();
+    let old = save(&s, &me(), "Berth at Otterriver", "personal", "run1");
+    with_vector(&s, &old);
+    let a = swap(&s, "Berth at Ibisfloor", &old, "run2").unwrap();
+    assert!(a.contains(", replaced f_"), "{a}");
+    for gone in ["Otterriver", "otterriver", "Heronlake", "heronlake"] {
+        assert!(files_with(d.path(), gone).is_empty(), "{gone}");
+    }
+    assert_eq!(s.search("acme", &mine(), "Ibisfloor", 5).unwrap().len(), 1);
+}
+
+#[test]
+fn replace_is_one_transaction() {
+    let d = tempfile::tempdir().unwrap();
+    let (s, _) = store(d.path());
+    let old = save(&s, &me(), "Berth at Otterriver", "personal", "run1");
+    let a = swap(&s, "Berth at Ibisfloor", &old, "run2").unwrap();
+    let new = a.split_whitespace().nth(1).unwrap();
+    // The old fact's end and the new fact's start are neighbours, with one time.
+    let events = s.events("acme").unwrap();
+    let [.., end, start] = events.as_slice() else {
+        panic!("{events:?}")
+    };
+    assert_eq!(
+        (end.kind.as_str(), end.fact_id.as_str()),
+        ("retired", old.as_str())
+    );
+    assert_eq!(
+        (start.kind.as_str(), start.fact_id.as_str()),
+        ("added", new)
+    );
+    assert_eq!(end.recorded, start.recorded);
+}
+
+#[test]
+fn a_failure_mid_replace_keeps_the_old_fact() {
+    let d = tempfile::tempdir().unwrap();
+    let (s, _) = store(d.path());
+    let message = say(&s, &me(), "My boat is the Heronlake", "run1").unwrap();
+    let old = save(&s, &me(), "Berth at Otterriver", "personal", "run1");
+    let n = s.events("acme").unwrap().len();
+    s.fail_after_event.store(true, Ordering::SeqCst);
+    swap(&s, "Berth at Ibisfloor", &old, "run2").unwrap_err();
+    s.fail_after_event.store(false, Ordering::SeqCst);
+    assert!(is_live(&s, &old) && is_live(&s, &message));
+    assert_eq!(s.events("acme").unwrap().len(), n);
+    assert!(files_with(d.path(), "Otterriver").len() == 1);
+    assert!(s
+        .search("acme", &mine(), "Ibisfloor", 5)
+        .unwrap()
+        .is_empty());
+    // Nothing was removed, so there is nothing to finish.
+    assert!(s.finish_removals("acme").unwrap());
+}
+
+#[test]
+fn an_unfinished_replace_is_answered_when_it_is_asked_again() {
+    let d = tempfile::tempdir().unwrap();
+    let (s, _) = store(d.path());
+    let old = save(&s, &me(), "Berth at Otterriver", "personal", "run1");
+    s.fail_rewrite.store(true, Ordering::SeqCst);
+    for _ in 0..2 {
+        let err = swap(&s, "Berth at Ibisfloor", &old, "run2").unwrap_err();
+        assert!(err.message.starts_with("memory_unavailable:"), "{err:?}");
+        assert!(!is_live(&s, &old));
+    }
+    s.fail_rewrite.store(false, Ordering::SeqCst);
+    // The first call saved the new text, so there is still one of it.
+    let a = swap(&s, "Berth at Ibisfloor", &old, "run2").unwrap();
+    let end = format!("(personal, already saved), replaced {old} (personal)");
+    assert!(a.ends_with(&end), "{a}");
+    assert_eq!(s.count_live("acme", &mine()).unwrap().0, 1);
+    assert!(files_with(d.path(), "Otterriver").is_empty());
+    let err = swap(&s, "Berth at Ibisfloor", &old, "run3").unwrap_err();
+    assert!(err.message.starts_with("memory_not_found:"), "{err:?}");
 }
 
 #[test]

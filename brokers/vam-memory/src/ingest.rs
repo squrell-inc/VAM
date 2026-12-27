@@ -606,8 +606,7 @@ mod tests {
             ..env()
         };
         let save = |text: &str, pin: bool| {
-            let a =
-                json!({"text": text, "category": "preference", "scope": "personal", "pin": pin});
+            let a = json!({"text": text, "category": "preference", "scope": "personal", "pin": pin, "keep_both": true});
             remember(
                 &e.store,
                 &e.rules,

@@ -48,5 +48,4 @@ mock:
         args: { text: "The reports go to Arun", category: preference, scope: personal }
   - when: { step: other }
     reply: { text: Done. }
-status: pending
-expectFail: { step: when.5, class: product }
+status: active
