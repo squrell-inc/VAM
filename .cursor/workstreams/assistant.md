@@ -371,9 +371,9 @@ If the builder finds a gap, it reports it and doesn't add a step on its own.
 
 **Pieces** (`e2e/world/`; no plan numbers in names, files or mock labels):
 
-- [ ] `agent-that-opens-threads`: default deny; `builtin:open_thread` allow; `schedule_create`, `schedule_run_now`, `delegate_run`
+- [x] `agent-that-opens-threads`: default deny; `builtin:open_thread` allow; `schedule_create`, `schedule_run_now`, `delegate_run`
   ask; the schedule reads allow, and `requires: [schedule-broker]`, both as in `agent-that-schedules-and-delegates`.
-- [ ] `agent-that-answers-colleagues-and-opens-threads`: `agent-that-answers-colleagues-and-asks-before-writing` plus
+- [x] `agent-that-answers-colleagues-and-opens-threads`: `agent-that-answers-colleagues-and-asks-before-writing` plus
   `builtin:open_thread` allow. The spec names one piece. S6 needs a tool with "Always allow" and `request_reply`, so it needs its own.
 
 **Details that decide right or wrong**
@@ -483,7 +483,7 @@ agent" (:360): who gets it, the three fields, the answer, the limit, the refusal
 
 | Wave | Items | Turns green | Repo | Model | Budget | Depends on | CI | Status | PR |
 |---|---|---|---|---|---|---|---|---|---|
-| 0 | scenarios, two pieces | none (S1 to S6 red, right reason) | vam | Sonnet low | 60 min | none | `CI: scenarios=S1..S6` (ids above) | [ ] | |
+| 0 | scenarios, two pieces | none (S1 to S6 red, right reason) | vam | Sonnet low | 60 min | none | `CI: scenarios=S1..S6` (ids above) | [x] | |
 | 1 | TM-5.1, then 5.2, 5.3, 5.4, 5.5 | S1, S3, S4, S5, S6 | vam | Sonnet high: who may use the tool, and a pause that must not get lost. Reviewer Sonnet high | 150 min | 0 | S1, S3 to S6, `only-the-chosen-assistant-with-the-rule-may-pin`, `a-colleagues-request-asks-despite-a-saved-choice`, `a-report-leaves-the-outside-words-pause-behind`, `a-scheduled-assistant-hands-work-off-and-reports-back` | [ ] | |
 | 2 | TM-5.6, then 5.7, 5.8, 5.9 | S2 | vam | Sonnet high: the start of every run, and what goes to memory. Reviewer Sonnet medium | 120 min | 1 | S2, S1, `a-continued-thread-keeps-its-origin`, `the-assistant-asks-a-tagged-colleague-and-she-gets-a-request-thread`, `queued-message-runs-after-the-task` | [ ] | |
 

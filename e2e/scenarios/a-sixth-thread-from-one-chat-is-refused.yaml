@@ -1,0 +1,50 @@
+# Proves: TM-R503, TM-R504
+id: a-sixth-thread-from-one-chat-is-refused
+title: A sixth thread from one chat in 12 hours is refused
+description: >
+  One chat opens five threads with five keys. A sixth key is refused with the limit and no thread is made. A call with an old key still gives its thread.
+tags: [chat]
+needs: process
+given:
+  - { piece: org-member, as: member }
+  - schedule-broker
+  - { piece: agent-that-opens-threads, as: boss }
+when:
+  - chat: { text: "e2e-step:five Ask me five things", agent: boss, as: member }
+  - expect: { run: succeeded }
+then:
+  - expect: { thread-records: { kind: message, role: tool, contains: '"opened":true', and: '"threadId":"th_', min: 5, max: 5, fields: { message.role: tool } } }
+  - identity-request: { as: member, credential: key, path: "/v1/spaces?agentUrn={{urn:boss}}", status: 200, remember: { field: spaces.0.spaceId, as: sp } }
+  - identity-request: { as: member, credential: key, path: "/v1/spaces/{{sp}}", status: 200, remember: { field: "threads.name=Job 1.threadId", as: first } }
+  - chat: { text: "e2e-step:six Ask me one more thing", agent: boss, as: member, thread: continue }
+  - expect: { run: succeeded }
+  - expect: { thread-records: { kind: message, role: tool, contains: "open_thread_limit: this chat opened 5 threads in 12 hours. Ask the rest here", min: 1, max: 1, fields: { message.role: tool } } }
+  - expect: { thread-records: { kind: message, role: tool, contains: '"opened":false', and: "{{first}}", min: 1, max: 1, fields: { message.role: tool } } }
+  - expect: { thread-records: { kind: message, role: tool, contains: '"opened":true', min: 5, max: 5, fields: { message.role: tool } } }
+  - identity-request: { as: member, credential: key, path: "/v1/spaces/{{sp}}", status: 200, fields: { "threads.name=Job 1.origin.kind": prepared, "threads.name=Job 5.origin.kind": prepared, "threads.name=Job 6.threadId": { absent: true }, threads.5: { present: true }, threads.6: { absent: true } } }
+  - expect: { runs: { count: 2 } }
+guards:
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+  - vam:crates/vam-orchestrator/src/session.rs
+  - vam:crates/vam-orchestrator/src/spaces.rs
+mock:
+  - when: { step: five, stepStart: true }
+    reply:
+      toolCall: { name: open_thread, args: { title: Job 1, message: "Question 1.", key: job-1 } }
+      alsoToolCalls:
+        - { name: open_thread, args: { title: Job 2, message: "Question 2.", key: job-2 } }
+        - { name: open_thread, args: { title: Job 3, message: "Question 3.", key: job-3 } }
+        - { name: open_thread, args: { title: Job 4, message: "Question 4.", key: job-4 } }
+        - { name: open_thread, args: { title: Job 5, message: "Question 5.", key: job-5 } }
+  - when: { step: five }
+    reply: { text: Asked five things. }
+  - when: { step: six, stepStart: true }
+    reply:
+      toolCall: { name: open_thread, args: { title: Job 6, message: "Question 6.", key: job-6 } }
+  - when: { step: six, toolName: open_thread, contains: "open_thread_limit" }
+    reply:
+      toolCall: { name: open_thread, args: { title: Job 1 again, message: "Question 1 again.", key: job-1 } }
+  - when: { step: six }
+    reply: { text: Asked. }
+status: pending
+expectFail: { step: when.1, class: product }

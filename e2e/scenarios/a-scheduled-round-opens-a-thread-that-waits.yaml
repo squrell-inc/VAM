@@ -1,0 +1,75 @@
+# Proves: TM-R502, TM-R503, TM-R507
+id: a-scheduled-round-opens-a-thread-that-waits
+title: A scheduled round opens a thread with its question, and the thread waits
+description: >
+  A schedule's run calls open_thread twice with one key. There is one new thread, no card and no other run. The second call gives the same thread and leaves its question alone. Both reads show the thread as prepared, with its question and without its key.
+tags: [chat, schedule, triggers]
+needs: process
+given:
+  - { piece: org-member, as: member }
+  - schedule-broker
+  - { piece: agent-that-opens-threads, as: boss }
+when:
+  - chat: { text: "e2e-step:plan Every morning check the March order", agent: boss, as: member }
+  - expect: { approval: pending, tool: schedule_create }
+  - approve: { as: member }
+  - expect: { approval: pending, tool: schedule_run_now }
+  - approve: { as: member }
+  - expect: { run: succeeded }
+  - wait-scheduled-run: { within: 40s, label: fire }
+  - expect: { run: succeeded }
+then:
+  - identity-request: { as: member, credential: key, path: "/v1/spaces?agentUrn={{urn:boss}}", status: 200, remember: { field: spaces.0.spaceId, as: sp } }
+  - identity-request: { as: member, credential: key, path: "/v1/spaces/{{sp}}", status: 200, lacks: "march-order@thread.v2", fields: { "threads.name=Units for the March order.origin.kind": prepared, "threads.name=Another title.threadId": { absent: true }, threads.2: { present: true }, threads.3: { absent: true } } }
+  - identity-request: { as: member, credential: key, path: "/v1/spaces/{{sp}}", status: 200, remember: { field: "threads.name=Units for the March order.threadId", as: opened } }
+  - identity-request: { as: member, credential: key, path: "/v1/spaces/{{sp}}", status: 200, remember: { field: "threads.name=daily-brief.threadId", as: routine } }
+  - identity-request: { as: member, credential: key, path: "/v1/workspaces/{{sp}}/threads/{{opened}}", status: 200, lacks: "march-order@thread.v2", fields: { name: Units for the March order, origin.kind: prepared, origin.fromThreadId: { absent: true }, prepared.message: "They ask how many units, and by when.", prepared.createdAt: { present: true }, prepared.fromThreadId: "{{routine}}", prepared.key: { absent: true } } }
+  - expect: { thread-records: { kind: message, role: tool, contains: '"opened":true', and: "{{opened}}", min: 1, max: 1, fields: { message.role: tool } } }
+  - expect: { thread-records: { kind: message, role: tool, contains: '"opened":false', and: "{{opened}}", min: 1, max: 1, fields: { message.role: tool } } }
+  - expect: { thread-records: { kind: message, role: tool, contains: '"threadId":"th_', min: 2, max: 2, fields: { message.role: tool } } }
+  - expect: { runs: { count: 2 } }
+  - expect: { scheduled-runs: { count: 1 } }
+  - identity-request: { as: member, credential: key, path: /v1/notifications, status: 200, lacks: "{{opened}}" }
+guards:
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+  - vam:crates/vam-orchestrator/src/session.rs
+  - vam:crates/vam-orchestrator/src/spaces.rs
+  - vam:crates/vam-orchestrator/src/api/threads.rs
+  - vam:crates/vam-orchestrator/src/api/spaces.rs
+mock:
+  - when: { step: plan, afterTool: schedule_run_now }
+    reply: { text: Scheduled. }
+  - when: { step: plan, afterTool: schedule_create }
+    reply: { toolCall: { name: schedule_run_now, args: { scheduleId: "{{last:sch_}}" } } }
+  - when: { step: plan, stepStart: true }
+    reply:
+      toolCall:
+        name: schedule_create
+        args:
+          title: Daily brief
+          when: { cron: { expression: "0 7 * * *", timezone: UTC } }
+          run:
+            message: "e2e-step:fire Check the March order mock-script:a-scheduled-round-opens-a-thread-that-waits"
+            workspace: { mode: SAME }
+            thread: { mode: NEW, name: daily-brief }
+            onBusy: QUEUE
+  - when: { step: fire, toolName: open_thread, contains: '"opened":true' }
+    reply:
+      toolCall:
+        name: open_thread
+        args:
+          title: Another title
+          message: "Another question."
+          key: "19:march-order@thread.v2"
+  - when: { step: fire, toolName: open_thread }
+    reply: { text: I asked and will wait. }
+  - when: { step: fire, stepStart: true }
+    reply:
+      toolCall:
+        name: open_thread
+        args:
+          title: Units for the March order
+          message: "They ask how many units, and by when."
+          key: "19:march-order@thread.v2"
+status: pending
+expectFail: { step: when.7, class: product }
