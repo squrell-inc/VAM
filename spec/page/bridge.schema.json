@@ -53,7 +53,8 @@
         "vam": { "const": "bridge" },
         "v": { "const": 1 },
         "type": { "const": "scroll" },
-        "y": { "type": "integer", "minimum": 0, "description": "px from the frame top" }
+        "y": { "type": "integer", "minimum": 0, "description": "px from the frame top" },
+        "screen": { "type": ["string", "null"], "description": "Name of the shown screen, null when the page has none any more. Without it the app keeps the screen it knew" }
       }
     },
     "open": {
