@@ -1497,7 +1497,35 @@ mod golden {
     }
 
     fn check_golden(name: &str) -> CleanPage {
-        let page = render_golden(name);
+        compare(name, render_golden(name))
+    }
+
+    /// A recipe of the agents' guide, drawn from the text of `recipes.md` itself, so the guide and
+    /// this page can't drift apart (AL-R263).
+    fn check_recipe(name: &str) -> CleanPage {
+        let guide =
+            blocks_dir().join("../../../crates/vam-orchestrator/skills/vam-pages/recipes.md");
+        let guide = fs::read_to_string(guide).unwrap();
+        let heading = format!("\n## {name}\n");
+        let recipe = guide.split_once(&heading).unwrap().1;
+        let recipe = recipe.split("\n## ").next().unwrap();
+        let mut parts =
+            (recipe.split("```").skip(1).step_by(2)).map(|fence| fence.split_once('\n').unwrap().1);
+        let program = parts.next().unwrap();
+        let mut json = || serde_json::from_str::<Value>(parts.next().unwrap()).unwrap();
+        let manifest = json!({ "format": "blocks/1", "actions": json() });
+        let page = go_with(
+            program,
+            &json(),
+            &theme(),
+            &Files::default(),
+            Kind::App,
+            Some(&manifest),
+        );
+        compare(&format!("recipe-{name}"), page.unwrap())
+    }
+
+    fn compare(name: &str, page: CleanPage) -> CleanPage {
         let path = blocks_dir()
             .join("golden")
             .join(format!("{name}.page.json"));
@@ -1579,6 +1607,24 @@ mod golden {
         assert_eq!(count(&p.body, "vam-b-allstat"), 1);
         assert!(count(&p.body, "vam-b-fix") > 4);
         assert!(p.warnings.is_empty(), "{:?}", p.warnings);
+    }
+
+    /// AL-R263: numbers in a row, a wide part, and the rest beside it.
+    #[test]
+    fn the_recipes_have_a_wide_part_with_a_side_column() {
+        for (name, block, numbers) in [
+            ("numbers", "LineChart", 4),
+            ("records", "Table", 3),
+            ("form", "Form", 1),
+        ] {
+            let p = check_recipe(name);
+            assert_eq!(count(&p.body, "vam-b-span-2"), 1, "{name}");
+            assert_eq!(count(&p.body, "vam-b-wide"), 1, "{name}");
+            let wide = &p.body[p.body.find("vam-b-span-2").unwrap()..];
+            assert!(wide.contains(&format!("data-block=\"{block}\"")), "{name}");
+            assert_eq!(count(&p.body, "data-block=\"Stat\""), numbers, "{name}");
+            assert!(p.warnings.is_empty(), "{name}: {:?}", p.warnings);
+        }
     }
 
     #[test]

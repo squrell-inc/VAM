@@ -70,7 +70,8 @@ update without `size` keeps the old one, and the person's own choice always stay
 2. Write `cards/<name>/snapshot.json`: one JSON object with every value the card shows, totals
    and counts already worked out (Blocks has no arithmetic). Lists are arrays of flat objects.
 3. Write `cards/<name>/page.blocks` with the Blocks guide below. Read values only as
-   `data.<field>` from the snapshot, and `item.<field>` inside a list.
+   `data.<field>` from the snapshot, and `item.<field>` inside a list. For boxes, icons, people, a
+   message strip or a small line under a number, first read `/mnt/drive9/skills/vam-pages/pieces.md`.
 4. In your next step call `page_publish` with `path: "cards/<name>/page.blocks"`, `kind: "card"`,
    a short `title`, its `size` (see Sizes) and a `refresh` note: where the data came from and how
    to fetch it again.
@@ -93,5 +94,11 @@ next step call `page_publish` with that path, `kind: "document"` or `kind: "deck
 
 An app is one folder with `page.json`, `page.blocks`, a handler and a data folder. Offer it first.
 Once the person says yes, read `/mnt/drive9/skills/vam-pages/apps.md` with `read_file` before you
-write any of it, and follow it.
+write any of it, and follow it. Then, also before you write:
+
+1. Read `/mnt/drive9/skills/vam-pages/recipes.md`, choose the closest of its apps and change it to fit.
+2. Read `/mnt/drive9/skills/vam-pages/pieces.md`: a menu, boxes, icons, people and buttons beside the title.
+
+If `warnings` in the answer says that boxes stand under one another, or that a form stands before a
+list, change the layout and publish once more. If the warning stays, leave it and do not publish again.
 
