@@ -144,7 +144,7 @@ pub fn remember_with(
 }
 
 /// The person and the run of a call that names something to forget.
-fn asks_to_forget<'a>(call: &RememberCall<'a>) -> Option<Asker<'a>> {
+pub(crate) fn asks_to_forget<'a>(call: &RememberCall<'a>) -> Option<Asker<'a>> {
     let asks = call.args.get("forget").is_some_and(|id| !id.is_null());
     let c = call.caller;
     let person = c.run_source.is_empty() && !c.user.is_empty() && valid_tenant(&c.tenant);
@@ -163,11 +163,8 @@ fn run_action(
     let caller = call.caller;
     gate::locked_gate(caller, rules, true)?;
     let action = parse(call.args)?;
-    // ME-R108: what an earlier call left is finished first; as long as that fails, no removal may
-    // say that the words are gone.
-    if !store.finish_removals(&caller.tenant)? && matches!(action, Action::Forget(_)) {
-        return Err(ToolError::from(MemoryError::Unfinished));
-    }
+    // ME-R108: what an earlier call left is finished first.
+    let finished = store.finish_removals(&caller.tenant)?;
     let key = (!call.idempotency_key.is_empty()).then_some(call.idempotency_key);
     match action {
         Action::Save {
@@ -178,9 +175,9 @@ fn run_action(
         } => save(
             store, rules, call, &text, &category, scope, pin, key, embedding,
         ),
-        Action::Forget(id) => by_id(store, rules, call, key, &id, Op::Forget),
-        Action::Pin(id) => by_id(store, rules, call, key, &id, Op::Pin),
-        Action::Unpin(id) => by_id(store, rules, call, key, &id, Op::Unpin),
+        Action::Forget(id) => by_id(store, rules, call, key, &id, Op::Forget, finished),
+        Action::Pin(id) => by_id(store, rules, call, key, &id, Op::Pin, finished),
+        Action::Unpin(id) => by_id(store, rules, call, key, &id, Op::Unpin, finished),
     }
 }
 
@@ -292,6 +289,9 @@ impl Op {
 
 /// MB-R11: forget, pin or unpin acts only on a live fact in the caller's scope key. Any other id
 /// (unknown, retired, another person's, agent's or Space's) answers the same `memory_not_found:`.
+///
+/// While words of an earlier removal are still on the disk (`finished` is false) a forget still
+/// makes its fact gone, but it does not say so before the disk is clean (ME-R108).
 fn by_id(
     store: &Store,
     rules: &Rules,
@@ -299,6 +299,7 @@ fn by_id(
     key: Option<&str>,
     id: &str,
     op: Op,
+    mut finished: bool,
 ) -> Result<String, ToolError> {
     let caller = call.caller;
     let tenant = caller.tenant.as_str();
@@ -310,9 +311,14 @@ fn by_id(
         .flatten()
         .collect();
     for scope in &reachable {
-        store.retire_unused(tenant, scope)?;
+        match store.retire_unused(tenant, scope) {
+            Err(e) if op != Op::Forget => return Err(e.into()),
+            Err(_) => finished = false,
+            Ok(_) => {}
+        }
     }
-    if let Some(k) = key {
+    let unfinished = op == Op::Forget && !finished;
+    if let Some(k) = key.filter(|_| !unfinished) {
         for scope in &reachable {
             if let Some(done) = store.idempotent_result(tenant, &scope.key(), k)? {
                 return Ok(done);
@@ -337,6 +343,9 @@ fn by_id(
     }
     let answer = |id: &str, scope: &Scope| format!("{} {id} ({})", op.word(), scope.kind());
     let Some((fact, scope)) = found else {
+        if unfinished {
+            return Err(MemoryError::Unfinished.into());
+        }
         // ME-R108: an earlier forget removed it and could not say so.
         for scope in reachable.iter().filter(|_| op == Op::Forget) {
             let answer = answer(id, scope);

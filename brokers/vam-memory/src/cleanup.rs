@@ -278,7 +278,6 @@ mod tests {
             .message
             .starts_with("memory_unavailable:"));
         assert_clean(d.path());
-        assert!(log.contains("messages=1"), "{log}");
         assert!(!log.contains("f_boat") && !log.contains("Heron"), "{log}");
         // The message of the forgotten fact went along, and one that arrives late is refused.
         let s = b.store();
@@ -291,6 +290,74 @@ mod tests {
         }
         // Once: the next start finds nothing to do.
         assert!(find(&b).unwrap().is_empty());
+    }
+
+    fn invoke(b: &MemoryBroker, tool: &str, args: serde_json::Value, run: &str) -> String {
+        let fields = args.as_object().unwrap().iter().map(|(k, v)| {
+            let text = v.as_str().unwrap().to_string();
+            let kind = Some(prost_types::value::Kind::StringValue(text));
+            (k.clone(), prost_types::Value { kind })
+        });
+        let req = vam_spec::v1::InvokeRequest {
+            tool_name: tool.into(),
+            run_id: run.into(),
+            args: Some(prost_types::Struct {
+                fields: fields.collect(),
+            }),
+            caller_context: Some(vam_spec::v1::CallerContext {
+                tenant_id: "acme".into(),
+                user_id: "u1".into(),
+                agent_urn: "a1".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        match b.run(&req) {
+            Ok(v) => v.to_string(),
+            Err(e) => e.message,
+        }
+    }
+
+    #[test]
+    fn a_forget_that_comes_too_early_still_marks_its_run() {
+        let d = tempfile::tempdir().unwrap();
+        earlier_file(d.path(), "acme");
+        let b = broker(d.path());
+        let owing = find(&b).unwrap();
+        let answer = invoke(
+            &b,
+            "remember",
+            serde_json::json!({"forget": "f_other"}),
+            "run8",
+        );
+        assert!(answer.starts_with("memory_unavailable:"), "{answer}");
+        clean(&b, &owing);
+        for (run, start) in [
+            ("run8", "memory_refused:"),
+            ("run9", r#"{"result":"Ingested"#),
+        ] {
+            let message = serde_json::json!({"text": "hello", "said_at": "2025-12-31T23:00:00Z"});
+            let answer = invoke(&b, "ingest", message, run);
+            assert!(answer.starts_with(start), "{run}: {answer}");
+        }
+    }
+
+    #[test]
+    fn the_start_cleans_and_removes_expired_facts_on_its_own() {
+        let d = tempfile::tempdir().unwrap();
+        earlier_file(d.path(), "acme");
+        let (s, clock) = store(d.path());
+        clock.set(t0() + chrono::Duration::days(400));
+        let b = MemoryBroker::new(s, Rules::default());
+        start(&b).unwrap();
+        let until = std::time::Instant::now() + Duration::from_secs(20);
+        while !files_with(d.path(), "Egretcorner").is_empty() {
+            assert!(std::time::Instant::now() < until, "nothing was removed");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_clean(d.path());
+        let why = gone_why(b.store(), "acme", "f_other");
+        assert_eq!(why.as_deref(), Some("unused"));
     }
 
     #[test]

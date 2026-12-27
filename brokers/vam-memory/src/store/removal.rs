@@ -109,6 +109,12 @@ pub(super) fn remove_in_tx(
     if !going.is_empty() {
         add_task(tx, REWRITE)?;
     }
+    for g in going {
+        tx.execute(
+            "INSERT OR REPLACE INTO unconfirmed (fact_id, scope_key) VALUES (?1, ?2)",
+            params![g.fact_id, g.scope_key],
+        )?;
+    }
     Ok(first)
 }
 
@@ -369,7 +375,6 @@ impl Store {
                 return Ok(vec![]);
             };
             let event = remove_in_tx(&tx, &self.writer(tenant, now), &going, "forgotten")?;
-            remember_unconfirmed(&tx, &going)?;
             if let (Some(i), Some(event)) = (&idem, &event) {
                 record_idem(&tx, &going[0].scope_key, i.key, i.result, event, &ts)?;
             }
@@ -433,17 +438,4 @@ impl Store {
             Ok(found == 1)
         })
     }
-}
-
-pub(super) fn remember_unconfirmed(
-    tx: &Transaction<'_>,
-    going: &[Going],
-) -> Result<(), MemoryError> {
-    for g in going {
-        tx.execute(
-            "INSERT OR REPLACE INTO unconfirmed (fact_id, scope_key) VALUES (?1, ?2)",
-            params![g.fact_id, g.scope_key],
-        )?;
-    }
-    Ok(())
 }

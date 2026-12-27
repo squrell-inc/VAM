@@ -310,6 +310,53 @@ fn a_second_forget_finishes_the_first() {
     assert!(err.message.starts_with("memory_not_found:"), "{err:?}");
 }
 
+#[test]
+fn a_forget_still_removes_its_fact_while_another_removal_is_unfinished() {
+    let d = tempfile::tempdir().unwrap();
+    let (s, clock) = store(d.path());
+    let expired = save(&s, &me(), "Desk at Ibisfloor", "personal", "run0");
+    clock.advance(Duration::days(91));
+    let a = save(&s, &me(), "Berth at Otterriver", "space", "run1");
+    let b = save(&s, &me(), "Lunch at Egretcorner", "space", "run1");
+    // `save` looks at the Space only, so the first forget meets the expired fact.
+    assert!(is_live(&s, &expired));
+    s.fail_rewrite.store(true, Ordering::SeqCst);
+    for id in [&a, &b] {
+        let err = forget(&s, &me(), id, "run2").unwrap_err();
+        assert!(err.message.starts_with("memory_unavailable:"), "{err:?}");
+        assert!(!is_live(&s, id));
+    }
+    assert!(!is_live(&s, &expired));
+    s.fail_rewrite.store(false, Ordering::SeqCst);
+    for id in [&a, &b] {
+        let answer = forget(&s, &me(), id, "run3").unwrap();
+        assert_eq!(answer, format!("Forgot {id} (space)"));
+    }
+    for word in ["Otterriver", "Egretcorner", "Ibisfloor"] {
+        assert!(files_with(d.path(), word).is_empty(), "{word}");
+    }
+}
+
+#[test]
+fn a_retried_forget_answers_only_when_the_words_are_gone() {
+    let d = tempfile::tempdir().unwrap();
+    let (s, _) = store(d.path());
+    let id = save(&s, &me(), "Berth at Otterriver", "personal", "run1");
+    let args = json!({ "forget": id });
+    let again = |key: &str| remember(&s, &Rules::default(), &call(&me(), &args, "run2", key));
+    s.fail_rewrite.store(true, Ordering::SeqCst);
+    for _ in 0..2 {
+        let err = again("k1").unwrap_err();
+        assert!(err.message.starts_with("memory_unavailable:"), "{err:?}");
+    }
+    s.fail_rewrite.store(false, Ordering::SeqCst);
+    // Another key, then both keys again: each gets the answer.
+    for key in ["k2", "k2", "k1"] {
+        assert_eq!(again(key).unwrap(), format!("Forgot {id} (personal)"));
+    }
+    assert!(files_with(d.path(), "Otterriver").is_empty());
+}
+
 // ---- the messages of a run (ME-R109) ----
 
 #[test]

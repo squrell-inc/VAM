@@ -21,7 +21,7 @@ use crate::ingest::{self, IngestCall};
 use crate::recall::{self, RecallCall};
 use crate::remember::{self, RememberCall};
 use crate::rules::Rules;
-use crate::store::Store;
+use crate::store::{Asker, Store};
 use crate::tools;
 use crate::usage;
 
@@ -32,6 +32,9 @@ struct Inner {
     embedding: Option<(EmbeddingConfig, Arc<dyn Embedder>)>,
     /// Tenants whose file is being cleaned (ME-R112): their calls are turned away meanwhile.
     at_work: Mutex<HashSet<String>>,
+    /// Runs in which a person asked to forget something while the tenant's file could not be
+    /// written (ME-R110): tenant, person, run. The next call that can marks them.
+    asked: Mutex<Vec<(String, String, String)>>,
     /// One call at a time: a check (duplicate, cap, idempotency key) and the write after it must
     /// not interleave with another call. Each call is a few SQLite statements.
     serial: Mutex<()>,
@@ -59,6 +62,7 @@ impl MemoryBroker {
                 rules,
                 embedding,
                 at_work: Mutex::new(HashSet::new()),
+                asked: Mutex::new(Vec::new()),
                 serial: Mutex::new(()),
             }),
         }
@@ -82,8 +86,50 @@ impl MemoryBroker {
         self.inner.serial.lock().unwrap_or_else(|p| p.into_inner())
     }
 
+    /// Mark the runs of the tenant whose forget could not be written down when it came.
+    fn mark_asked(&self, tenant: &str) -> Result<(), ToolError> {
+        let mut asked = self.inner.asked.lock().unwrap_or_else(|p| p.into_inner());
+        while let Some(i) = asked.iter().position(|(t, _, _)| t == tenant) {
+            let (_, user, run) = &asked[i];
+            self.inner
+                .store
+                .keep_no_message_of(tenant, Asker { user, run })?;
+            asked.swap_remove(i);
+        }
+        Ok(())
+    }
+
     /// Run one Invoke to its answer JSON. Blocking (SQLite): call from a blocking thread.
     pub fn run(&self, req: &InvokeRequest) -> Result<Value, ToolError> {
+        let out = self.run_once(req);
+        if matches!(&out, Err(e) if e.code == VamErrorCode::Unavailable)
+            && req.tool_name == tools::REMEMBER
+        {
+            self.note_asked(req);
+        }
+        out
+    }
+
+    /// ME-R110 holds whatever the call answered, so also when its mark may not be on the disk.
+    fn note_asked(&self, req: &InvokeRequest) {
+        let caller = Caller::from_context(req.caller_context.as_ref());
+        let args = req.args.as_ref().map(struct_to_json).unwrap_or_default();
+        let call = RememberCall {
+            caller: &caller,
+            args: &args,
+            run_id: &req.run_id,
+            idempotency_key: "",
+        };
+        if let Some(Asker { user, run }) = remember::asks_to_forget(&call) {
+            let asked = (caller.tenant.clone(), user.to_string(), run.to_string());
+            let mut list = self.inner.asked.lock().unwrap_or_else(|p| p.into_inner());
+            if !list.contains(&asked) {
+                list.push(asked);
+            }
+        }
+    }
+
+    fn run_once(&self, req: &InvokeRequest) -> Result<Value, ToolError> {
         let inner = &self.inner;
         let caller = Caller::from_context(req.caller_context.as_ref());
         let args = req
@@ -95,6 +141,7 @@ impl MemoryBroker {
             return Err(ToolError::at_work());
         }
         let _one_at_a_time = self.one_at_a_time();
+        self.mark_asked(&caller.tenant)?;
         // The call's key (MEB-R6): borrowed from the request for this call only, held by nothing
         // that outlives this frame, never logged, stored or returned.
         let key = req
