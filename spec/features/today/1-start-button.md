@@ -4,7 +4,7 @@ code: TD (this phase uses TD-R50 to TD-R69)
 lane: feat/app-look in VAM and Squrell-App (holds App home); feat/assistant in vam-marketplace, after OA1
 phase: Start button, taken out of T2 (size S to M)
 title: A button in an app that opens a chat
-status: approved
+status: verified
 approved_by: Roshan
 approved_at: 2026-12-27 19:06 IST
 owner_page: https://claude.ai/artifact/YNJ23r3Tus9iQPkgh7eXWe
@@ -116,9 +116,9 @@ Not tested before the release: a real model, the Mac app, a phone.
 | 2026-12-27 | TD-R55 | A | | this wave | The narrow screen is proven in the same scenario, in Chromium |
 | 2026-12-27 | TD-R56 | A | | this wave | It asks for any chat on screen that the new one replaces, and for files too. It does not ask when the box already holds the same text |
 | 2026-12-27 | TD-R57 | A | | this wave | The name goes to the chat that the button opened and to no other: leaving that chat forgets it, coming back brings it again |
-| 2026-12-27 | TD-R63 | B | open: asked Roshan | this wave | `requiresNode` ignores the `-rc` part of a version, so a node on rc.10 is still offered the listing. The README and the skill name rc.11; an older node refuses the page, and the old app goes on. The listing is released only after the nodes run rc.11 |
+| 2026-12-27 | TD-R63 | B | Roshan 2026-12-28 (decision card) | this wave | `requiresNode` ignores the `-rc` part of a version, so a node on rc.10 is still offered the listing. The README and the skill name rc.11; an older node refuses the page, and the old app goes on. Only the team runs nodes, so older ones need no care |
 
 ## Built
 
-2026-12-27: R50 to R53 in VAM, R53 to R59 in Squrell-App, R60 to R63 in vam-marketplace. All are met except R63, which waits for Roshan (table above).
+2026-12-27: R50 to R53 in VAM, R53 to R59 in Squrell-App, R60 to R63 in vam-marketplace. All are met, R63 as in the table above.
 To check by hand before the release: a real model with "start 3" and "continue 3", the Mac app, Safari, a phone.
