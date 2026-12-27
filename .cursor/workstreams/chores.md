@@ -47,7 +47,7 @@ As in the design and each spec.
 | CH5 | Pin and unpin an app from the chat, with Undo. `feat/app-home` is merged in before its build | CH1, AH4 of App home | verified 2026-12-27, but the listing (CH-R530), after CH3 |
 | CH4 | A website or a tool for the person's own agents. Released together with CH2 | CH2 | verified 2026-12-27 |
 | CH3 | Squrell PA does chores (vam-marketplace) | CH2, CH4 | verified 2026-12-27, listing 1.9.0 not tagged |
-| KT4 | See `design/chores.md`, section 8 | | |
+| KT4 | Key types in connector files, and a company key | KT2, KT3 | spec approved 2026-12-27 |
 
 ### Phase KT1: Simple key types
 

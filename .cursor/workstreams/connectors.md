@@ -94,6 +94,9 @@ decision record (D1–D22), agreed with the owner 2026-11-07.
 16. First proofs (owner, 2026-11-18, D32): Box for Phase 5, Zendesk for
     Phase 6. The Box listing lives on a `vam-marketplace` branch until Phase 5
     is released; the team builds and tests it.
+17. A company can hold a connection too, only for client id and secret, Google service account
+    and AWS (owner, 2026-12-26, D33). Marketplace connectors may use the new key types after
+    the same admin approval (D26 as amended). Built in `feat/chores`, phase KT4.
 
 ## Status legend
 
