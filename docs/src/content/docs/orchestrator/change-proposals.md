@@ -13,6 +13,10 @@ proves:
   - a-secret-card-waits-for-the-right-secret
   - a-company-secret-goes-to-an-admin-who-saves-it-first
   - an-assistant-gets-any-account-connected-in-the-same-chat
+  - a-website-allowed-for-an-agent-works-after-its-release
+  - a-tool-allowed-for-an-agent-is-saved-in-its-draft
+  - an-assistant-changes-only-the-persons-own-agents
+  - a-rule-the-person-wrote-is-not-undone-from-the-chat
   - only-the-chosen-assistant-with-the-rule-may-pin
   - the-assistant-pins-an-app-without-asking
   - the-assistant-moves-and-unpins-an-app
@@ -27,7 +31,7 @@ An agent that needs a host, a tool, a secret or a connector can only fail unless
 
 The tool is off. An owner turns it on for a run with the harness switch `human.proposeChange` (`harness: { human: { proposeChange: true } }`). With the switch off, and without the rule for [chores](#chores-a-persons-own-assistant), the tool is not in the model's catalog, and a call is refused.
 
-This part of the page is about a run with the switch. A person's own assistant asks for secrets and accounts in another way, described under [Chores](#chores-a-persons-own-assistant).
+This part of the page is about a run with the switch. A person's own assistant asks for secrets, accounts, and websites or tools of the person's other agents in another way, described under [Chores](#chores-a-persons-own-assistant).
 
 ## The call
 
@@ -77,6 +81,8 @@ Cedar still gates the next call; a change that was applied is a normal write.
 
 You ask your assistant to add a secret or to connect an account. It fills in the form, VAM checks it and writes the card, and you type the value or sign in outside the agent. The same chat then goes on with it. The agent never sees the value.
 
+You can also ask it to let another of your agents reach a website or use a tool. You approve the card, and VAM writes one rule in that agent's draft. It works after that agent is released.
+
 ### Who may ask
 
 The tool opens for chores, also with the switch off, when all of these hold. VAM checks them when the run starts and again at each call.
@@ -85,7 +91,7 @@ The tool opens for chores, also with the switch off, when all of these hold. VAM
 - The person started the run themselves: not a schedule, a trigger, another agent, an App or an App's key.
 - The agent is the person's chosen assistant: their own pick, or else the company's default.
 
-The rule alone opens `SET_SECRET`, `CONNECT_CONNECTOR` and `ALLOW_HOST`. A website is then always for this task only, and an org admin decides. The other changes still need the switch.
+The rule alone opens `SET_SECRET`, `CONNECT_CONNECTOR` and `ALLOW_HOST`, and also `ALLOW_TOOL` with the input `agent`. `ALLOW_HOST` without `agent` is for this task only, and an org admin decides. `ENABLE_CONNECTOR` still needs the switch.
 
 ### Asking for a secret
 
@@ -107,16 +113,41 @@ The rule alone opens `SET_SECRET`, `CONNECT_CONNECTOR` and `ALLOW_HOST`. A websi
 
 `CONNECT_CONNECTOR` takes any connector that is switched on for the company and that the person isn't connected to, or must sign in to again. No skill needs to declare it.
 
+### Asking for a website or a tool for another agent
+
+`ALLOW_HOST` and `ALLOW_TOOL` take one more input, `agent`: the id of one of the person's own agents, or its name. An own agent is one whose draft belongs to the person. An agent from the marketplace is not.
+
+```json
+{ "change": "ALLOW_HOST", "agent": "Invoices", "target": "api.bank.com", "reason": "It reads your statements there" }
+```
+
+| Change | Target |
+|---|---|
+| `ALLOW_HOST` | Exactly one public website. No skill needs to declare it. |
+| `ALLOW_TOOL` | One tool that the agent's page lists, by its short or full name (`create_issue`, `mcp:mcp.linear.app/create_issue`). Not a pattern, and not a tool of VAM that a rule switches on. |
+
+VAM compares what the draft decides now with what it would decide with the new rule. The change must allow more than now, and only the general rule may give way: the agent's default, `tools:*` or `internet:*`. A narrower rule that someone wrote, such as `*.bank.com` or `skill:invoices/*`, is never undone from the chat. Neither is the person's own "Always deny" for that tool. For an agent with a hand-written policy (`permissions.advanced`) no tool can be asked for, because the policy may still refuse it.
+
 ### What is refused
 
 Nothing is stored for a refused call, and no card is made. Each text begins with `propose_change:`.
 
 | Case | Text |
 |---|---|
-| No person started the run | "A person must be in the chat." |
+| No person started the run | "A person must be in the chat." With `agent`: "Only the person's own assistant can ask for this." |
 | A new input in a run that may not do chores, or an agent with the rule that isn't the person's assistant, with the switch off | "Only the person's own assistant can ask for this." |
-| A new input with another change than `SET_SECRET` | "website, forWhom, auth are only for SET_SECRET." |
-| `ALLOW_TOOL` or `ENABLE_CONNECTOR` with the switch off | "this run may ask only for SET_SECRET, CONNECT_CONNECTOR, ALLOW_HOST." |
+| An input of a secret with another change | "website, forWhom, auth are only for SET_SECRET." |
+| `agent` with another change | "agent is only for ALLOW_HOST and ALLOW_TOOL." |
+| `ALLOW_TOOL` without `agent`, with the switch off | "Say which of the person's agents, in `agent`." |
+| `ENABLE_CONNECTOR` with the switch off | "this run may ask only for SET_SECRET, CONNECT_CONNECTOR, ALLOW_HOST, ALLOW_TOOL." |
+| No such agent, or one that the person can't see. A name counts only for the person's own agents | "Agent not found." |
+| The id of an agent that isn't the person's own | "The person can't change this agent. Ask its owner, or look at its page." |
+| A name that more than one own agent has | "More than one agent has this name. Give the id:", and at most five ids |
+| The assistant itself | "You can't change your own rules. For a website, ask without `agent`: it is then for this task only." |
+| An agent with the older kind of rules | "This agent has the older kind of rules. The person must convert them on its page first." |
+| A tool that the agent doesn't have | "This agent has no such tool.", and at most ten names that share a word with it |
+| The draft allows it already | "Nothing to ask. The agent's draft allows this already. If it doesn't work yet, the agent must be released." |
+| A narrower rule decides, or the change would have no effect | "Another rule decides this. The person can look at it on the agent's page." |
 | No website, or not one exact public name | "Give one website, like api.bank.com." |
 | The person or the company has a secret with this name, or with its stand-in | "Choose another name. Changing a secret is done in Settings." |
 | The person has a card or a request open for the name | "This name is already waiting for a person." |
@@ -127,18 +158,20 @@ Nothing is stored for a refused call, and no card is made. Each text begins with
 | The account is connected already | "Nothing to ask." |
 | The connector is off, or waits for an admin's consent | "An admin must switch it on first, on this page: #/org-settings/connectors" |
 
-The [limits](#limits) are the same.
+The [limits](#limits) are the same. For another agent, the 24 hours after a refusal count for that agent and target.
 
 ### The card's extra fields
 
 | Field | Value |
 |---|---|
-| `form` | `secret`, `connect`, or `none` when an admin must finish it |
+| `form` | `secret`, `connect`, or `none`. For a secret `none` means that an admin must finish it. For a website or a tool of an agent there is nothing to fill in: the person approves or refuses |
 | `website`, `forWhom`, `auth` | For a secret, from the checked call |
 | `agentName` | The name of the agent that asks |
 | `wordsNote` | VAM's line when the words in the chat may not be the person's |
 
 A card made the older way has none of them.
+
+For another agent, `title` names it, `target` is the website or the tool's full name, and `effect` says what the draft decides now and after the change. The risk is `high` for a website and `medium` for a tool.
 
 ### Confirming
 
@@ -151,10 +184,19 @@ First save the secret (`PUT /v1/secrets`) or connect the account, then approve t
 | It is another kind of secret, or has no key type | "Save it again with a key type." |
 | The account isn't connected | "Connect the account first." |
 | The agent isn't the person's assistant any more | The reason. A saved secret stays. |
+| The agent to change isn't the person's own any more | "You can't change this agent any more. Nothing was changed." |
+| The person's sign-in may not write drafts | "This sign-in may not change agents. Nothing was changed." |
+| Its draft changed, so that the card isn't true any more | "This agent has changed. Refuse this card and ask again." |
 
 The key type that was saved counts, also when it is another one than on the card. A chore can't be decided from a notification, nor with "Always allow" or "Allow for this run".
 
 The agent then gets `outcome`, `website`, `standIn` (`vamsec_bank_api`) and `header`, the line to write (`X-Api-Token: vamsec_bank_api`). It never gets the user name or the text before the key. The secret works from the next request, in every open chat it belongs to. It opens no website: `note` says when the agent can't reach this one yet, and how to ask for it. After an account with an MCP server, the run goes on in a fresh machine, because tools are listed only when a machine starts.
+
+### After a yes for another agent
+
+VAM writes one `allow` rule for exactly this website or tool in the agent's draft, with the person's rights. No other rule, no released version and no open chat changes. The draft is checked once more in one step with the write, so a rule that was saved in between stays; the outcome is then `failed`. If the draft allows it by then, nothing is written. The request never goes to an admin or another owner.
+
+The assistant is told that the rule is in the draft, or that the draft allows it already, that nothing works before a release, and that only a person can release. A workspace of that agent keeps the version it began with, so after the release it works in a new workspace, or once the old one is [moved to the new version](/orchestrator/space-upgrade/). A website's rule also lets the agent use keys that are saved for that website.
 
 ### A secret for everyone
 
@@ -206,7 +248,7 @@ The host sends the proposal to the people who can (the agent's owner, or org adm
 
 ## Routes and commands
 
-Each row of a list has `website`, `forWhom` and `proposedBy` (the agent that asked). They are empty for a proposal that isn't a chore.
+Each row of a list has `website`, `forWhom` and `proposedBy` (the agent that asked). They are empty for a proposal that isn't a chore, and for another agent only `proposedBy` is set: `agentUrn` is then the agent that changes. Only the person sees that row, with `scope=mine`.
 
 | Route | Use |
 |---|---|

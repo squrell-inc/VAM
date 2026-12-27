@@ -1991,7 +1991,7 @@ fn the_run_cap_and_the_refusal_cooldown_are_enforced_from_stored_rows() {
     for (i, host) in ["a.example", "b.example", "c.example"].iter().enumerate() {
         assert!(fx
             .store
-            .check_proposal_limits("run-x", &facts, "ALLOW_HOST", host, now)
+            .check_proposal_limits("run-x", &facts, "ALLOW_HOST", host, "", now)
             .is_ok());
         fx.store
             .insert_change_proposal(
@@ -2006,7 +2006,7 @@ fn the_run_cap_and_the_refusal_cooldown_are_enforced_from_stored_rows() {
     }
     let err = fx
         .store
-        .check_proposal_limits("run-x", &facts, "ALLOW_HOST", "d.example", now)
+        .check_proposal_limits("run-x", &facts, "ALLOW_HOST", "d.example", "", now)
         .unwrap_err();
     assert!(err.contains("rate limited"), "{err}");
     // Another run of the same thread: a refused target waits 24 hours, others do not.
@@ -2021,16 +2021,23 @@ fn the_run_cap_and_the_refusal_cooldown_are_enforced_from_stored_rows() {
         .unwrap();
     let cool = fx
         .store
-        .check_proposal_limits("run-y", &facts, "ALLOW_HOST", "a.example", now + 60)
+        .check_proposal_limits("run-y", &facts, "ALLOW_HOST", "a.example", "", now + 60)
         .unwrap_err();
     assert!(cool.contains("refused"), "{cool}");
     assert!(fx
         .store
-        .check_proposal_limits("run-y", &facts, "ALLOW_HOST", "a.example", now + 25 * 3600)
+        .check_proposal_limits(
+            "run-y",
+            &facts,
+            "ALLOW_HOST",
+            "a.example",
+            "",
+            now + 25 * 3600
+        )
         .is_ok());
     assert!(fx
         .store
-        .check_proposal_limits("run-y", &facts, "ALLOW_HOST", "z.example", now + 60)
+        .check_proposal_limits("run-y", &facts, "ALLOW_HOST", "z.example", "", now + 60)
         .is_ok());
     let other_thread = RunFacts {
         requester: "u1".into(),
@@ -2038,7 +2045,14 @@ fn the_run_cap_and_the_refusal_cooldown_are_enforced_from_stored_rows() {
     };
     assert!(fx
         .store
-        .check_proposal_limits("run-y", &other_thread, "ALLOW_HOST", "a.example", now + 60)
+        .check_proposal_limits(
+            "run-y",
+            &other_thread,
+            "ALLOW_HOST",
+            "a.example",
+            "",
+            now + 60
+        )
         .is_ok());
 }
 

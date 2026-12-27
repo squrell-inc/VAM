@@ -235,7 +235,8 @@ pub async fn decide_as(
 }
 
 /// Before anything is recorded: a chore takes no standing choice (CH-R124), and a yes counts only
-/// once the secret or the account is there (CH-R120, CH-R121). A caller who may not decide this
+/// once the secret or the account is there (CH-R120, CH-R121), or while the card about another
+/// agent is still true (CH-R430). A caller who may not decide this
 /// card, and a card that is closed, get today's answers from the store and learn nothing here.
 fn check_chore(
     state: &AppState,
@@ -273,8 +274,14 @@ fn check_chore(
         ));
     }
     if crate::change_proposal::is_approval(input.decision, input.response_json.as_deref()) {
-        crate::chores::check_confirm(&state.store, &row, caller.users_admin)
-            .map_err(OrchestratorError::Conflict)?;
+        crate::chores::check_yes(
+            &state.store,
+            &row,
+            caller.users_admin,
+            caller.can_write_drafts,
+            &pending.requested_args_json,
+        )
+        .map_err(OrchestratorError::Conflict)?;
     }
     Ok(())
 }

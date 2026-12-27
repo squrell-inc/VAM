@@ -44,7 +44,7 @@ As in the design and each spec.
 | KT3 | AWS signing | KT1 | verified 2026-12-26 |
 | CH2 | The card in Squrell App | CH1 | verified 2026-12-27 |
 | CH5 | Pin and unpin an app from the chat, with Undo. `feat/app-home` is merged in before its build | CH1, AH4 of App home | verified 2026-12-27, but the listing (CH-R530), after CH3 |
-| CH4 | A website or a tool for the person's own agents. Released together with CH2 | CH2 | spec approved |
+| CH4 | A website or a tool for the person's own agents. Released together with CH2 | CH2 | verified 2026-12-27 |
 | KT4, CH3 | See `design/chores.md`, section 8 | | |
 
 ### Phase KT1: Simple key types
@@ -278,8 +278,49 @@ set, the other integration tests, microVMs, a real node with a real model, the M
 `pin_app.rs` asks about it, so a check would go in `pin_app::answer`), and the event's `source` (`SOURCE` in
 `pin_app.rs`, `utils/pinLine.ts` in the app).
 
+### Phase CH4: A website or a tool for the person's own agents
+
+**Plan:** inside the approved spec `5-a-website-or-tool-for-your-agents.md`; the coordinator approves wave plans under
+Roshan's instruction of 2026-12-26
+**Exit:** CH-R400 to CH-R450 `met`, the four scenarios here and the two browser scenarios in Squrell-App green.
+
+| Scenario | Why |
+|---|---|
+| `a-website-allowed-for-an-agent-works-after-its-release` | CH-R420, R431, R433 |
+| `a-tool-allowed-for-an-agent-is-saved-in-its-draft` | CH-R431, R432 |
+| `an-assistant-changes-only-the-persons-own-agents` | CH-R400, R401, R402, R411 |
+| `a-rule-the-person-wrote-is-not-undone-from-the-chat` | CH-R412, R430 |
+
+**Items**
+
+- [x] `CH-4.1` who may ask, and for which agent (CH-R400 to R402)
+- [x] `CH-4.2` the checks, the card and the row (CH-R410 to R421)
+- [x] `CH-4.3` confirming, one rule in one step, and the receipt (CH-R430 to R433)
+- [x] `CH-4.4` the pages on proposals and receipts, and the API file (CH-R450)
+- [x] `CH-4.5` the card, its result and the agent's address (CH-R440 to R443)
+
+**Waves**
+
+| Wave | Items | Repo | Status | PR |
+|---|---|---|---|---|
+| 1 | CH-4.1 to CH-4.4 and the scenarios | VAM | [x] | #576 |
+| 2 | CH-4.5 | Squrell-App | [x] | #163 |
+
+CI: none on lanes; the thread runs the tests.
+
 ## Follow-ups
 
+- From CH4. A workspace keeps the version of the agent it began with, so a rule works there only after the release **and**
+  after the workspace is moved to the new version. The card says only "after the agent is released" (approved text).
+- From the try of CH4 with the app and a real node: the app has no way to move a workspace to a newer version of its agent.
+  `AgentUpdateBanner` ("Agent updated, use 1.1.0?") is only in `VAMDashboard`, which nothing opens. VAM already gives
+  `updateAvailable`, so the chat screen needs only to show the banner. Best done before the chores release.
+- From the review of CH4. (1) An `allow` for a tool that asked before also ends other people's "Always deny" in their own
+  workspaces, because a saved choice counts only while the agent's rule asks. The agent's settings page has always done
+  this; the chat refuses it only for the person's own choice. (2) `PUT /v1/agents/{urn}/permissions` reads and saves the
+  draft without one lock, so it can lose a rule that is saved in the same moment. (3) An agent with a hand-written policy
+  gets no tool from the chat, also when the policy has nothing against it. (4) Two names that differ only in some rare
+  invisible letters look the same on a card, without the id.
 - From CH5. (1) A model whose provider gives the calls of each answer the same ids again: when the person undoes a pin
   and asks for the same one once more while the same task runs, the second call is taken for a repeat and does nothing.
   (2) Undo of several apps, one after the other: saving an order numbers the list anew, so an app that is put back later

@@ -211,8 +211,10 @@ pub(crate) async fn post_decide(
         .as_ref()
         .is_some_and(|r| r.scope == crate::change_proposal::SCOPE_TASK);
     // Approving writes the owner's draft permissions: it needs the draft-write gate. A task-only
-    // row and a chore write no draft, so only `may_decide` (org admin) gates them.
-    let is_chore = existing.as_ref().is_some_and(ChangeRow::is_chore);
+    // row, a secret and an account write no draft, so only `may_decide` (org admin) gates them.
+    let is_chore = existing
+        .as_ref()
+        .is_some_and(|r| r.is_chore() && !r.is_allow_chore());
     if !is_task && !is_chore {
         require_agent_draft_write(&auth)?;
     }

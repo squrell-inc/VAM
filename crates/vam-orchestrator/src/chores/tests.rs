@@ -13,9 +13,10 @@ use crate::secrets::{NewSecret, SecretsVault};
 use crate::users::UserRole;
 use crate::whose_words::{Clear, NotCounted, Unchecked};
 
-const RULE: (&str, PermissionDecision) = ("builtin:propose_change", PermissionDecision::Allow);
+pub(super) const RULE: (&str, PermissionDecision) =
+    ("builtin:propose_change", PermissionDecision::Allow);
 const BANK: &str = "api.bank.example";
-const ON: &str = r#"{"human":{"proposeChange":true}}"#;
+pub(super) const ON: &str = r#"{"human":{"proposeChange":true}}"#;
 
 pub(crate) fn caller(user: &str, role: UserRole) -> RunCaller {
     RunCaller {
@@ -66,7 +67,7 @@ pub(crate) fn started_by(fx: &Fx, caller: &RunCaller) {
     fx.store.record_run_request_for(&fx.run, caller).unwrap();
 }
 
-fn assistant() -> Fx {
+pub(super) fn assistant() -> Fx {
     run_of("ada", vec![RULE], "{}")
 }
 
@@ -75,17 +76,17 @@ pub(crate) fn sql(fx: &Fx, statement: &str) {
     conn.execute(statement, []).unwrap();
 }
 
-fn ask(fx: &Fx, args: Value) -> Result<Checked, String> {
+pub(super) fn ask(fx: &Fx, args: Value) -> Result<Checked, String> {
     ask_at(fx, args, 1_000)
 }
 
-fn ask_at(fx: &Fx, args: Value, now: i64) -> Result<Checked, String> {
+pub(super) fn ask_at(fx: &Fx, args: Value, now: i64) -> Result<Checked, String> {
     let args = vam_spec::harness::json_to_struct(&args).unwrap();
     crate::change_proposal::plan(&fx.store, SESSION, &fx.run, &args, now, true)
         .map_err(|e| e.to_string())
 }
 
-fn refusal(fx: &Fx, args: Value) -> String {
+pub(super) fn refusal(fx: &Fx, args: Value) -> String {
     match ask(fx, args.clone()) {
         Ok(_) => panic!("not refused: {args}"),
         Err(text) => text,
@@ -96,13 +97,13 @@ fn secret(name: &str) -> Value {
     json!({"change": "SET_SECRET", "target": name, "reason": "to read the balance", "website": BANK})
 }
 
-fn with(mut args: Value, field: &str, value: Value) -> Value {
+pub(super) fn with(mut args: Value, field: &str, value: Value) -> Value {
     args[field] = value;
     args
 }
 
 /// Parks the card as a real call does, and gives its id.
-fn park(fx: &Fx, args: Value) -> String {
+pub(super) fn park(fx: &Fx, args: Value) -> String {
     let resp = intent(
         fx,
         "propose_change",
@@ -114,7 +115,7 @@ fn park(fx: &Fx, args: Value) -> String {
     id
 }
 
-fn row(fx: &Fx, id: &str) -> ChangeRow {
+pub(super) fn row(fx: &Fx, id: &str) -> ChangeRow {
     fx.store.get_change_row(id).unwrap().expect("row")
 }
 
@@ -318,10 +319,11 @@ fn the_rule_and_the_switch_open_different_things() {
             assert!(planned.chore.is_some());
         }
     }
-    for change in ["ALLOW_TOOL", "ENABLE_CONNECTOR"] {
-        let text = refusal(&rule_only, of(change, "read_file"));
-        assert!(text.contains("may ask only for SET_SECRET"), "{text}");
-    }
+    // A tool needs `agent` (CH-R400, `allow_tests.rs`).
+    let text = refusal(&rule_only, of("ALLOW_TOOL", "read_file"));
+    assert_eq!(text, WHICH_AGENT);
+    let text = refusal(&rule_only, of("ENABLE_CONNECTOR", "read_file"));
+    assert!(text.contains("may ask only for SET_SECRET"), "{text}");
     let tool = ask(&both, of("ALLOW_TOOL", "read_file"))
         .map_err(|e| panic!("{e}"))
         .unwrap();
@@ -793,7 +795,7 @@ fn chores_keep_the_run_limit_and_the_pause() {
 }
 
 /// The stored proposal alone, for a run with more than one.
-fn park_only(fx: &Fx, args: Value) -> String {
+pub(super) fn park_only(fx: &Fx, args: Value) -> String {
     let checked = ask(fx, args).map_err(|e| panic!("{e}")).unwrap();
     let id = format!("p-{}", checked.planned.target);
     fx.store
@@ -1050,7 +1052,7 @@ fn confirm_checks_the_saved_secret() {
     }
 }
 
-fn decide(
+pub(super) fn decide(
     fx: &Fx,
     id: &str,
     user: &str,
@@ -1071,7 +1073,7 @@ fn decide(
         .expect_err("not decided")
 }
 
-fn still_open(fx: &Fx, id: &str) {
+pub(super) fn still_open(fx: &Fx, id: &str) {
     assert!(fx.store.get_approval(id).unwrap().decision.is_none());
     assert_eq!(row(fx, id).state, "pending");
 }

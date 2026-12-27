@@ -1,0 +1,64 @@
+id: an-assistant-changes-only-the-persons-own-agents
+title: An assistant asks only for the person's own agents, and only with the rule
+description: >
+  The assistant asks to change an agent that someone else published, an agent that another member keeps as a draft, itself, and a tool that the agent doesn't have. Each is refused with its reason, and no card is made. An assistant without the rule isn't offered the tool.
+tags: [chat, approval, members, permissions]
+needs: process
+given:
+  - { piece: org-publisher, as: owner }
+  - { piece: org-publisher, as: colleague }
+  - agent-with-key-sender
+  - agent-inline-probe
+  - assistant-that-does-chores
+  - agent-of-its-person
+when:
+  - identity-request: { as: owner, credential: key, method: put, path: /v1/me/primary-agent, status: 200, body: { agentUrn: "{{urn:assistant-that-does-chores}}" } }
+  - put-draft: { piece: agent-of-its-person, as: owner, status: 200 }
+  - put-draft: { piece: agent-inline-probe, as: colleague, status: 200 }
+  - chat: { text: "e2e-step:theirs Set up {{name:agent-with-key-sender}}", agent: assistant-that-does-chores, as: owner }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:hidden Set up Invoices", agent: assistant-that-does-chores, as: owner }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:itself Set up Invoices", agent: assistant-that-does-chores, as: owner }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:tool Set up Invoices", agent: assistant-that-does-chores, as: owner }
+  - expect: { run: succeeded }
+  - identity-request: { as: owner, credential: key, method: put, path: /v1/me/primary-agent, status: 200, body: { agentUrn: "{{urn:agent-with-key-sender}}" } }
+  - chat: { text: "e2e-step:look Which tools do you have", agent: agent-with-key-sender, as: owner }
+  - expect: { run: succeeded }
+then:
+  - expect: { of: 0, thread: { role: tool, contains: "The person can't change this agent." } }
+  - expect: { of: 1, thread: { role: tool, contains: "Agent not found." } }
+  - expect: { of: 2, thread: { role: tool, contains: "You can't change your own rules." } }
+  - expect: { of: 3, thread: { role: tool, contains: "This agent has no such tool. Did you mean" } }
+  - expect: { of: 4, thread: { role: assistant, contains: The tool is missing } }
+  - identity-request: { as: owner, credential: key, path: /v1/approvals, status: 200, lacks: propose_change }
+  - identity-request: { as: owner, credential: key, path: "/v1/change-requests?scope=mine&state=all", status: 200, lacks: ALLOW_ }
+guards:
+  - vam:crates/vam-orchestrator/src/chores.rs
+  - vam:crates/vam-orchestrator/src/chores/allow.rs
+  - vam:crates/vam-orchestrator/src/change_proposal.rs
+  - vam:crates/vam-orchestrator/src/permissions_view.rs
+  - vam:crates/vam-runtime/src/outbox.rs
+mock:
+  - when: { step: theirs, toolName: propose_change }
+    reply: { text: Understood. }
+  - when: { step: theirs, stepStart: true }
+    reply: { toolCall: { name: propose_change, args: { change: ALLOW_HOST, agent: "urn:vam:agent:local.vam.dev/e2e/{{last:agent-with-key-sender-}}", target: api.keybank.example } } }
+  - when: { step: hidden, toolName: propose_change }
+    reply: { text: Understood. }
+  - when: { step: hidden, stepStart: true }
+    reply: { toolCall: { name: propose_change, args: { change: ALLOW_HOST, agent: Plain chat agent, target: api.keybank.example } } }
+  - when: { step: itself, toolName: propose_change }
+    reply: { text: Understood. }
+  - when: { step: itself, stepStart: true }
+    reply: { toolCall: { name: propose_change, args: { change: ALLOW_HOST, agent: Assistant that does chores, target: api.keybank.example } } }
+  - when: { step: tool, toolName: propose_change }
+    reply: { text: Understood. }
+  - when: { step: tool, stepStart: true }
+    reply: { toolCall: { name: propose_change, args: { change: ALLOW_TOOL, agent: Invoices, target: read_mail } } }
+  - when: { step: look, stepStart: true, offersTool: propose_change }
+    reply: { text: The tool is here. }
+  - when: { step: look, stepStart: true }
+    reply: { text: The tool is missing. }
+status: active
