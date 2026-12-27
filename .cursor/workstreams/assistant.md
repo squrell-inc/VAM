@@ -240,7 +240,7 @@ and the renewal in `runtime/tools.md` (question 7).
 | Wave | Items | Turns green | Repo | Model | Budget | Depends on | CI | Status | PR |
 |---|---|---|---|---|---|---|---|---|---|
 | 0 | scenarios | none (S1 to S6 red, right reason) | vam | Sonnet low | 60 min | none | `CI: scenarios=S1..S6` (ids above) | [x] | #587 |
-| 1 | TM-1.1 to TM-1.4 | S1, S2, S3, S4 | vam | Sonnet high: which addresses get a person's token, and what a renewal asks for | 90 min | 0 | S1 to S4, `tool-declared-as-a-read-cannot-send-mail`, `revoked-microsoft-connection-parks-the-call-and-tells-the-member` | [x] | wave 1 PR |
+| 1 | TM-1.1 to TM-1.4 | S1, S2, S3, S4 | vam | Sonnet high: which addresses get a person's token, and what a renewal asks for | 90 min | 0 | S1 to S4, `tool-declared-as-a-read-cannot-send-mail`, `revoked-microsoft-connection-parks-the-call-and-tells-the-member` | [x] | #589 |
 | 2 | TM-1.5, then 1.6, 1.7, 1.8 | S5, S6 | vam | Sonnet high: the policy check and the rule for saved choices, where a wrong "clear" runs a tool | 150 min | 1 | S5, S6, `a-saved-choice-pauses-after-the-chat-reads-flagged-text`, `a-delegated-agent-asks-the-member-in-its-own-thread` | [ ] | |
 | 3 | TM-1.9 | none | vam | Sonnet low | 30 min | 2 | none | [ ] | |
 
