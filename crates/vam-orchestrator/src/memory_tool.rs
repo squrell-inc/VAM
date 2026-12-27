@@ -275,18 +275,27 @@ pub fn memory_facts(records: &[Record], run_id: &str) -> crate::receipt::MemoryF
     facts
 }
 
-/// The saves and forgets in one `remember` result (MS-R13): each exact
-/// `(Remembered|Forgot) f_<ULID> (personal|space)`, in the order they appear. The broker's result
+/// The saves, forgets and replaced facts in one `remember` result (MS-R13, ME-R113): each exact
+/// `(Remembered|Forgot) f_<ULID> (personal|space)` or `), replaced f_<ULID> (personal|space)`, in
+/// the order they appear. An answer that names similar facts wrote nothing, whatever they say. The broker's result
 /// is fenced and JSON-wrapped, so the answer is found inside the text; a pin, an unpin, a refusal
 /// and `..., already saved)` do not match. Never the fact's text.
 fn written(text: &str) -> Vec<crate::receipt::MemoryWrite> {
     let mut found = Vec::new();
+    if text.contains("memory_similar:") {
+        return found;
+    }
     for (at, _) in text.match_indices("f_") {
         let head = &text[..at];
         let (action, before) = if let Some(b) = head.strip_suffix("Remembered ") {
             ("saved", b)
         } else if let Some(b) = head.strip_suffix("Forgot ") {
             ("forgotten", b)
+        } else if let Some(b) = head
+            .strip_suffix(", replaced ")
+            .filter(|b| b.ends_with(')'))
+        {
+            ("replaced", b)
         } else {
             continue;
         };
@@ -320,25 +329,49 @@ fn written(text: &str) -> Vec<crate::receipt::MemoryWrite> {
     found
 }
 
-/// SU-R11: a `remember` call answered a forget for `person`. A saved machine holds what the guest
+/// SU-R11, ME-R113: a `remember` call answered a forget or a replace for `person`. A saved machine holds what the guest
 /// had in memory, the forgotten fact included, so every snapshot of that person's suspended runs
 /// goes (their runs then resume on a fresh machine). Returns how many went; `0` for an answer that
-/// forgot nothing.
+/// removed nothing.
 pub fn forget_answered(store: &crate::SqliteWorkflowStore, person: &str, answer: &str) -> usize {
-    if !written(answer).iter().any(|w| w.action == "forgotten") {
+    let removed = |action: &str| matches!(action, "forgotten" | "replaced");
+    if !written(answer).iter().any(|w| removed(&w.action)) {
         return 0;
     }
+    drop_snapshots(store, person)
+}
+
+/// ME-R108: the service took the fact out of its answers but could not finish removing its words.
+/// The saved machines go now: the call that finishes it may never come. Returns how many went.
+pub fn forget_unfinished(
+    store: &crate::SqliteWorkflowStore,
+    person: &str,
+    args: &prost_types::Struct,
+    error: &str,
+) -> usize {
+    let removes = ["forget", "replaces"]
+        .iter()
+        .any(|name| args.fields.contains_key(*name));
+    if !removes || !error.starts_with("memory_unavailable:") {
+        return 0;
+    }
+    drop_snapshots(store, person)
+}
+
+fn drop_snapshots(store: &crate::SqliteWorkflowStore, person: &str) -> usize {
     match crate::suspend::drop_for_person(store, person) {
         Ok(dropped) => {
             if dropped > 0 {
                 tracing::info!(
-                    "[suspend] a memory forget was answered: dropped {dropped} snapshot(s) of the person's runs"
+                    "[suspend] a memory was removed: dropped {dropped} snapshot(s) of the person's runs"
                 );
             }
             dropped
         }
         Err(e) => {
-            tracing::warn!("[suspend] could not drop the snapshots after a memory forget: {e}");
+            tracing::warn!(
+                "[suspend] could not drop the snapshots after a memory was removed: {e}"
+            );
             0
         }
     }
@@ -2809,6 +2842,56 @@ mod tests {
 
     const ID1: &str = "f_01HZZZZZZZZZZZZZZZZZZZZZZZ";
     const ID2: &str = "f_01J0000000000000000000000A";
+
+    /// The receipt's writes of one `remember` answer, as (id, action, scope).
+    fn writes_of(answer: &str) -> Vec<(String, String, String)> {
+        let records = thread("r1", &[("c1", "remember", "{}", &fenced(answer))]);
+        let writes = memory_facts(&records, "r1").writes;
+        writes
+            .into_iter()
+            .map(|w| (w.id, w.action, w.scope))
+            .collect()
+    }
+
+    #[test]
+    fn a_replace_lists_both_ids() {
+        let write = |id: &str, action: &str, scope: &str| {
+            (id.to_string(), action.to_string(), scope.to_string())
+        };
+        assert_eq!(
+            writes_of(&format!(
+                "Remembered {ID1} (personal), replaced {ID2} (personal)"
+            )),
+            [
+                write(ID1, "saved", "personal"),
+                write(ID2, "replaced", "personal")
+            ]
+        );
+        // The fact that holds the text was there before.
+        assert_eq!(
+            writes_of(&format!(
+                "Remembered {ID1} (space, already saved), replaced {ID2} (space)"
+            )),
+            [write(ID2, "replaced", "space")]
+        );
+        for other in [
+            format!("replaced {ID2} (space)"),
+            format!("It was, replaced {ID2} (space)"),
+            format!("Remembered {ID1}, replaced {ID2}"),
+        ] {
+            assert!(writes_of(&other).is_empty(), "{other}");
+        }
+    }
+
+    #[test]
+    fn a_similar_answer_is_never_a_write() {
+        let answer = format!(
+            "memory_similar: not saved yet, because personal memory already holds:\n\
+             - {ID1} \"Forgot {ID2} (personal)\"\n\
+             - {ID2} \"Remembered {ID1} (space), replaced {ID2} (space)\""
+        );
+        assert!(writes_of(&answer).is_empty());
+    }
 
     #[test]
     fn writes_list_saved_and_forgotten_ids_with_scope() {

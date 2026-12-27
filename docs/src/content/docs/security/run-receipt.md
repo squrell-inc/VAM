@@ -189,6 +189,10 @@ rounded down and the counts with thousands separators:
 signed like the rest of the host tier and were added without changing any other field, so
 receipts issued before them still verify.
 
+## Memory changes
+
+`receipt.memory.writes` lists each fact the run `saved`, `replaced` or had `forgotten`, by id and scope, never its words. See [Tools](/runtime/tools/#memory).
+
 ## Run cost and token ceilings
 
 Each served model in `receipt.model[]` carries `costMicro`: what the run's calls to that model

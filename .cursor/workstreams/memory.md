@@ -46,8 +46,8 @@ search indexes, embeddings. No change to Ask a colleague.
 | M8 | Episodic ingest | M7 | `spec/features/memory/8-episodic-ingest.md` | [x] |
 | M9 | Embeddings from model records + sqlite-vec, hybrid search | M8, model records | tbd | [x] |
 | M10 | Strength score, tiers, daily sweep | M9 | tbd | [ ] |
-| M11 | Similar-fact check, `replaces` | M9 | tbd | [ ] |
-| M12 | Erase hook (also the prompt store and per-run hook context rows), re-embed, rebuild | M9 | tbd | [ ] |
+| M11 | Similar-fact check, `replaces` | M9 | ME1, `feat/assistant` | [x] built as ME1 (`assistant.md`, `spec/features/memory/10-repairs.md`) |
+| M12 | Erase hook (also the prompt store and per-run hook context rows), re-embed, rebuild | M9 | part in ME1 | [ ] ME1 built the removal of words and the erase of a deleted Space. Left: re-embed, erase of one person, stored prompts, and a faster removal: a delete rewrites the tenant's file under the one-call lock (1.3 s at 180 MB), so it grows with the file |
 | M13 | Qdrant, then Pinecone, as vector storage | M12 | tbd | [ ] |
 | M14 | Nightly review run | M10 | tbd | [ ] |
 | M15, M16 | Reranker and entity links if needed; crypto-shredding, multi-node | later | tbd | [ ] |

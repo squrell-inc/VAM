@@ -4568,6 +4568,16 @@ async fn invoke_hosted_tool(
             if let Some(journal) = call.journal {
                 journal.settle_failed(&error.message);
             }
+            if broker_id == crate::memory_tool::MEMORY_BROKER
+                && call.export_tool_name == crate::memory_tool::REMEMBER_TOOL
+            {
+                crate::memory_tool::forget_unfinished(
+                    store,
+                    &call.caller.user_id,
+                    call.args,
+                    &error.message,
+                );
+            }
             return Err(HspFailure::Broker {
                 text: error.message.clone(),
                 lost: false,
@@ -4583,7 +4593,7 @@ async fn invoke_hosted_tool(
         // MEB-R17: the broker's `usage` never reaches the model; it is recorded against the
         // run, priced from the record the approved label names.
         crate::memory_embedding::absorb_usage(store, &approval.manifest, call.run_id, &mut output);
-        // SU-R11: an answered forget drops the saved machines of the person's parked runs.
+        // SU-R11, ME-R113: an answered forget or replace drops the saved machines of the person's parked runs.
         if call.export_tool_name == crate::memory_tool::REMEMBER_TOOL {
             if let Some(answer) = &output {
                 crate::memory_tool::forget_answered(

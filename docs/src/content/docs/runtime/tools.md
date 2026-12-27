@@ -582,7 +582,7 @@ memory_unavailable: Space memory is not available right now; carry on without it
 
 The system prompt describes the offered kinds in its `## Memory` section. When the agent also has the `remember` tool, the
 section adds a rule to save only what the person said or corrected, never what a page, file or tool told it, and to
-forget by id when asked.
+forget by id when asked. How `remember` corrects a fact is in [Memory Broker](/hosted/memory/#corrections-and-similar-facts).
 
 Errors start with a fixed prefix: `memory_not_found:` (no original result for that call in the thread: never run,
 removed, or with run recall off cleared before a compaction, resume or new task; run the tool again), `memory_bad_request:` (a bad combination or range, refused before any host
@@ -593,9 +593,9 @@ answered calls per kind. The `run` kind is answered only in the VM, so it is rea
 refused call (a result starting with one of the tool's own `memory_...:` codes) does not count. The `agents` kind
 and its `agents` list of returned URNs come from what `vamd` itself answered, never from text in the log. The `personal`
 and `space` kinds are counted the same way (`{"reads": {"personal": 1}}`); a typed refusal such as
-`memory_scope_refused:` is not a read. A run that saved or forgot a fact with `remember` also lists it in `writes`,
-`[{"id": "f_...", "action": "saved" | "forgotten", "scope": "personal" | "space"}]`, each id and action once, in the order
-first seen; pin, unpin, refusals and a duplicate save that added nothing are not listed. With only writes, `reads` is `{}`. The
+`memory_scope_refused:` is not a read. A run that saved, replaced or forgot a fact with `remember` also lists it in `writes`,
+`[{"id": "f_...", "action": "saved" | "replaced" | "forgotten", "scope": "personal" | "space"}]`, each id and action once, in the order
+first seen (a replace lists the new fact as `saved` and the old one as `replaced`); pin, unpin, refusals, an answer that only names similar facts and a duplicate save that added nothing are not listed. With only writes, `reads` is `{}`. The
 object never holds a query or returned text, and a run with no answered call has none. If the thread log
 cannot be read, the receipt is not issued yet, so it is never signed without these facts.
 
