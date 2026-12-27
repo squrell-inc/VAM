@@ -37,6 +37,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_rustls::TlsAcceptor;
 use vam_spec::v1::{EgressRequest, EgressResponse};
 
+use crate::answer_cleaning::AskedAnswer;
 use crate::error::VamNetworkError;
 use crate::gate::{EgressGate, GateDecision, GateError, REFUSED_OVERSIZE_WITH_SECRET};
 use crate::tls_ca::SessionCa;
@@ -241,6 +242,7 @@ async fn handle_request(ctx: Ctx, request: Request<Incoming>) -> Response<GuestB
     let secret_bound = prepared_egress.secret_bound;
     let mut ticket = prepared_egress.ticket;
     let token = prepared_egress.token;
+    let asked = prepared_egress.asked;
     let prepared = prepared_egress.request;
     if prepared.body.len() > ctx.limits.max_request_body {
         return text_response(
@@ -298,7 +300,7 @@ async fn handle_request(ctx: Ctx, request: Request<Incoming>) -> Response<GuestB
         token.answered(response.status().as_u16());
     }
 
-    match read_upstream(&ctx, response, head, secret_bound).await {
+    match read_upstream(&ctx, response, head, secret_bound, &asked).await {
         Ok(response) => response,
         Err(fail) => read_fail(fail),
     }
@@ -375,7 +377,10 @@ async fn read_upstream(
     response: hyper::Response<Incoming>,
     head: bool,
     secret_bound: bool,
+    asked: &AskedAnswer,
 ) -> Result<Response<GuestBody>, ReadFail> {
+    // What VAM asked for beyond the agent's part doesn't count against the agent.
+    let scrub_buffer = ctx.limits.scrub_buffer.saturating_add(asked.margin());
     let status_code = response.status().as_u16();
     let lines = header_lines(response.headers());
     // A response with no body (HEAD, 204, 304) can declare a length it never sends.
@@ -384,7 +389,7 @@ async fn read_upstream(
         if len > ctx.limits.max_response_body {
             return Err(ReadFail::ResponseTooLarge);
         }
-        if len > ctx.limits.scrub_buffer && !(secret_bound && bodyless) {
+        if len > scrub_buffer && !(secret_bound && bodyless) {
             if secret_bound {
                 return Err(refuse_oversize(ctx, len));
             }
@@ -408,7 +413,7 @@ async fn read_upstream(
             Err(_) => return Err(ReadFail::Timeout),
         };
         let Some(next) = next else {
-            return finish_buffered(ctx, status_code, lines, buffered, head).await;
+            return finish_buffered(ctx, status_code, lines, buffered, head, asked).await;
         };
         let frame = next.map_err(|err| {
             tracing::debug!(error = %err, "upstream response body failed");
@@ -427,7 +432,7 @@ async fn read_upstream(
         ctx.gate
             .record_bytes(data.len() as u64)
             .map_err(ReadFail::Gate)?;
-        if next_len > ctx.limits.scrub_buffer {
+        if next_len > scrub_buffer {
             if secret_bound {
                 // Nothing has been sent to the guest yet: the head is built only after
                 // the body is read or streaming is chosen. Dropping `incoming` ends the
@@ -455,15 +460,19 @@ async fn finish_buffered(
     lines: Vec<(String, String)>,
     buffered: Vec<u8>,
     head: bool,
+    asked: &AskedAnswer,
 ) -> Result<Response<GuestBody>, ReadFail> {
     let finished = ctx
         .gate
-        .finish(EgressResponse {
-            status_code: u32::from(status_code),
-            headers: every_header_value(&lines),
-            body: buffered,
-            error: None,
-        })
+        .finish_asked(
+            EgressResponse {
+                status_code: u32::from(status_code),
+                headers: every_header_value(&lines),
+                body: buffered,
+                error: None,
+            },
+            asked,
+        )
         .await
         .map_err(ReadFail::Gate)?;
     let status = u16::try_from(finished.status_code).unwrap_or(StatusCode::BAD_GATEWAY.as_u16());

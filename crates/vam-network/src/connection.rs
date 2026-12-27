@@ -96,14 +96,7 @@ pub fn scrub_secret(response: &mut EgressResponse, secret: &str, placeholder: &s
         &[secret.as_bytes()],
         placeholder,
     );
-    for val in response.headers.values_mut() {
-        if let std::borrow::Cow::Owned(scrubbed) = redactor.redact_str(val) {
-            *val = scrubbed;
-        }
-    }
-    if let std::borrow::Cow::Owned(scrubbed) = redactor.redact_bytes(&response.body) {
-        response.body = scrubbed;
-    }
+    crate::secrets::redact_answer(response, &redactor);
 }
 
 #[cfg(test)]

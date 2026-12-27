@@ -121,6 +121,10 @@ impl TypedAuth {
     }
 }
 
+fn hides(secret: &str) -> SecretRedactor {
+    SecretRedactor::new(&[secret])
+}
+
 /// The outcome of a call without what `redactor` knows.
 fn redacted(
     outcome: Result<HostToolOutput, String>,
@@ -136,7 +140,23 @@ fn redacted(
     }
 }
 
-/// Core HTTP client invocation executed inside a dedicated OS thread.
+/// What an answer to a call that sends a secret is cleaned with before the agent's part is cut out
+/// of it (KT-R346). Everything else is cleaned later, in the text of the outcome.
+struct AnswerCleaner {
+    asked: vam_network::AskedAnswer,
+    redactors: Vec<SecretRedactor>,
+}
+
+impl AnswerCleaner {
+    fn clean(&self, answer: vam_spec::v1::EgressResponse) -> vam_spec::v1::EgressResponse {
+        self.asked.clean(answer, |answer| {
+            for redactor in &self.redactors {
+                vam_network::redact_answer(answer, redactor);
+            }
+        })
+    }
+}
+
 fn known_method(method: &str) -> Result<reqwest::Method, String> {
     use reqwest::Method;
     match method.to_uppercase().as_str() {
@@ -150,6 +170,7 @@ fn known_method(method: &str) -> Result<reqwest::Method, String> {
     }
 }
 
+/// Core HTTP client invocation executed inside a dedicated OS thread.
 #[allow(clippy::too_many_arguments)] // flat parameter list is the established call shape; a params struct would change callers
 fn execute_http_request(
     method: &str,
@@ -160,6 +181,7 @@ fn execute_http_request(
     allowlist: Vec<String>,
     auth_header_val: Option<String>,
     timeout_ms: u64,
+    cleaner: Option<AnswerCleaner>,
 ) -> Result<HostToolOutput, String> {
     // 1. SSRF validate and pin URL
     let pinned = PinnedUrl::validate_and_pin(target_url, &allowlist)?;
@@ -203,10 +225,45 @@ fn execute_http_request(
         .send()
         .map_err(|e| format!("HTTP request failed: {}", e))?;
 
-    let status = response.status();
-    let text = response
-        .text()
-        .map_err(|e| format!("Failed to read HTTP response body: {}", e))?;
+    outcome_of(response, cleaner)
+}
+
+/// What the agent gets of an answer.
+fn outcome_of(
+    response: reqwest::blocking::Response,
+    cleaner: Option<AnswerCleaner>,
+) -> Result<HostToolOutput, String> {
+    let mut status = response.status();
+    let unread = |e: reqwest::Error| format!("Failed to read HTTP response body: {e}");
+    let text = match cleaner {
+        None => response.text().map_err(unread)?,
+        Some(cleaner) => {
+            let headers = response
+                .headers()
+                .iter()
+                .filter_map(|(name, value)| Some((name.to_string(), value.to_str().ok()?.into())))
+                .collect::<HashMap<String, String>>();
+            let answer = cleaner.clean(vam_spec::v1::EgressResponse {
+                status_code: u32::from(status.as_u16()),
+                headers,
+                body: response.bytes().map_err(unread)?.to_vec(),
+                error: None,
+            });
+            let mut cleaned = axum::http::Response::builder()
+                .status(u16::try_from(answer.status_code).unwrap_or(502));
+            if let Some(kind) = answer.headers.get("content-type") {
+                cleaned = cleaned.header("content-type", kind);
+            }
+            let cleaned = cleaned
+                .body(answer.body)
+                .map_err(|e| format!("Failed to read HTTP response body: {e}"))?;
+            status = cleaned.status();
+            // Reads the text in the charset that the service named, as above.
+            reqwest::blocking::Response::from(cleaned)
+                .text()
+                .map_err(unread)?
+        }
+    };
 
     // Format final response info
     let output_text = format!(
@@ -232,6 +289,7 @@ type SendRequest = fn(
     Vec<String>,
     Option<String>,
     u64,
+    Option<AnswerCleaner>,
 ) -> Result<HostToolOutput, String>;
 
 /// Helper to execute the thread-bounded request with a timeout backstop.
@@ -425,6 +483,17 @@ fn invoke_with(
 
     let mut json_val = json_body(ctx.args);
 
+    // A tool's result is text, so a packed answer would be unreadable.
+    let sends_secret = typed_auth.is_some()
+        || token.is_some()
+        || auth_header_val.is_some()
+        || base_url_val.is_some() && raw_url.starts_with('/');
+    let asked = sends_secret.then(|| {
+        let asked = vam_network::AskedAnswer::prepare(&method_to_use, &mut headers, &[]);
+        put_header(&mut headers, "Accept-Encoding".into(), "identity".into());
+        asked
+    });
+
     // Last, because a signature covers the finished request.
     let mut redactor = None;
     if let (Some(typed), Some(vault)) = (&typed_auth, ctx.vault) {
@@ -438,6 +507,26 @@ fn invoke_with(
         )?;
         redactor = typed.redactor(vault.signatures());
     }
+
+    let cleaner = asked.map(|asked| {
+        let older = [&auth_header_val, &base_url_val];
+        let mut redactors: Vec<_> = older.into_iter().flatten().map(|v| hides(v)).collect();
+        redactors.extend(typed_auth.iter().map(|t| hides(t.value.expose_secret())));
+        if let (Some(typed), Some(vault)) = (&typed_auth, ctx.vault) {
+            redactors.extend(typed.redactor(vault.signatures()));
+        }
+        if let Some(vault) = ctx.vault {
+            redactors.extend(vault.sent_tokens().redactors(|_| "***".to_string()));
+        }
+        // The service may repeat another secret of this tool. Of a part, only this look sees it whole.
+        let others = crate::host_tools::collect_secret_values(
+            ctx.vault,
+            ctx.caller_user_id,
+            ctx.required_secrets,
+        );
+        redactors.push(SecretRedactor::new(&others));
+        AnswerCleaner { asked, redactors }
+    });
 
     let timeout_ms = get_int_field(ctx.args, "timeout_ms")
         .map(|v| v as u64)
@@ -457,6 +546,7 @@ fn invoke_with(
             allowlist,
             auth_header_val,
             timeout_ms,
+            cleaner,
         );
         let _ = tx.send(res);
     });
@@ -827,15 +917,21 @@ mod tests {
         // The whole call: the service sees one header in the type's form, repeats what it got in an
         // answer and in an error, and the agent reads neither the key nor the pair.
         let pair = vam_security::secret_forms::basic_pair("ada", "https://api.bank.example");
-        let echo: SendRequest = |_, _, headers, _, _, _, older, _| {
+        let echo: SendRequest = |_, _, mut headers, _, _, _, older, _, _| {
+            assert_eq!(
+                headers.remove("Accept-Encoding").as_deref(),
+                Some("identity")
+            );
             assert_eq!((headers.len(), older), (1, None));
             Ok(HostToolOutput {
                 text: format!("got {headers:?}"),
                 artifact: None,
             })
         };
-        let echo_error: SendRequest =
-            |_, _, headers, _, _, _, _, _| Err(format!("got {headers:?}"));
+        let echo_error: SendRequest = |_, _, mut headers, _, _, _, _, _, _| {
+            headers.remove("Accept-Encoding");
+            Err(format!("got {headers:?}"))
+        };
         let url = "https://api.bank.example/x";
         let answer = get_through(&v, url, auth_header, echo).unwrap().text;
         let error = get_through(&v, url, auth_header, echo_error).unwrap_err();
@@ -888,7 +984,7 @@ mod tests {
             })
             .unwrap();
         }
-        let never: SendRequest = |_, _, _, _, _, _, _, _| panic!("nothing may be sent");
+        let never: SendRequest = |_, _, _, _, _, _, _, _, _| panic!("nothing may be sent");
         let url = "https://api.bank.example/x";
 
         // Every check comes before the token request.
@@ -901,15 +997,18 @@ mod tests {
         assert!(server.asked().is_empty());
 
         // The service sees one header, and repeats the token and the secret behind it.
-        let echo: SendRequest = |_, _, headers, _, _, _, older, _| {
-            let expected = HashMap::from([("Authorization".into(), format!("Bearer {TOKEN}"))]);
+        let echo: SendRequest = |_, _, headers, _, _, _, older, _, _| {
+            let expected = HashMap::from([
+                ("Authorization".into(), format!("Bearer {TOKEN}")),
+                ("Accept-Encoding".into(), "identity".into()),
+            ]);
             assert_eq!((headers, older), (expected, None));
             Ok(HostToolOutput {
                 text: format!("HTTP/1.1 401 Unauthorized\n{TOKEN} {SECRET}"),
                 artifact: None,
             })
         };
-        let echo_error: SendRequest = |_, _, _, _, _, _, _, _| Err(format!("{TOKEN} {SECRET}"));
+        let echo_error: SendRequest = |_, _, _, _, _, _, _, _, _| Err(format!("{TOKEN} {SECRET}"));
         let clean = "*** ***";
         for secret in ["bank/auth-header", "google/auth-header"] {
             let answer = get_through(&v, url, &[secret], echo).unwrap().text;
@@ -929,7 +1028,7 @@ mod tests {
         // A later answer repeats a token of before: to a call without a secret, and after the secret
         // was deleted.
         v.delete_secret("bank/auth-header").unwrap();
-        let repeat: SendRequest = |_, _, _, _, _, _, _, _| {
+        let repeat: SendRequest = |_, _, _, _, _, _, _, _, _| {
             Ok(HostToolOutput {
                 text: format!("{TOKEN} {SECRET}"),
                 artifact: None,
@@ -979,6 +1078,92 @@ mod tests {
         assert!(HttpGetAdapter.failure_is_definite(&error));
     }
 
+    /// KT-R346.
+    #[test]
+    fn the_host_http_tool_reads_plain_answers_and_whole_keys() {
+        const KEY: &str = "sk-live-9f8e7d6c5b4a39281706";
+        // A service with a file that holds the key at 9,000. It says how it was asked.
+        let serve: SendRequest = |_, _, headers, _, _, _, _, _, cleaner| {
+            let asked = |name: &str| {
+                let line = headers.iter().find(|(n, _)| n.eq_ignore_ascii_case(name));
+                line.map(|(_, value)| value.as_str())
+            };
+            let file = format!("{}{KEY}{}", "a".repeat(9_000), "b".repeat(9_000));
+            let answer = axum::http::Response::builder();
+            let answer = match asked("range").and_then(|r| r.strip_prefix("bytes=")) {
+                Some(range) => {
+                    let (first, last) = range.split_once('-').unwrap();
+                    let (first, last): (usize, usize) =
+                        (first.parse().unwrap(), last.parse().unwrap());
+                    let came = format!("bytes {first}-{last}/{}", file.len());
+                    answer
+                        .status(206)
+                        .header("content-range", came)
+                        .body(file[first..=last].to_string())
+                }
+                None => answer
+                    .header("content-type", "text/plain; charset=iso-8859-1")
+                    .body(format!("{:?} {KEY}", asked("accept-encoding"))),
+            };
+            outcome_of(answer.unwrap().into(), cleaner)
+        };
+        let v = vault();
+        let bearer = Some(&SecretAuth::Bearer);
+        for (name, auth, value) in [
+            ("typed/auth-header", bearer, KEY),
+            ("older/auth-header", None, KEY),
+            // The service repeats another secret of the same tool than the one that is sent.
+            ("mine/auth-header", bearer, "a-key-that-is-not-repeated"),
+            ("other/api-key", None, KEY),
+        ] {
+            v.put(crate::secrets::NewSecret {
+                binding_id: name,
+                value,
+                kind: Some(SecretKind::Egress),
+                auth,
+                allowed_destinations: &["shop.example".to_string()],
+                idempotency_key: None,
+                scope: crate::secrets::SecretScope::Org,
+                owner_user_id: crate::secrets::ORG_OWNER_USER_ID,
+            })
+            .unwrap();
+        }
+        for names in [
+            &["typed/auth-header"][..],
+            &["older/auth-header"],
+            &["mine/auth-header", "other/api-key"],
+        ] {
+            let url = "https://shop.example/me";
+            let packed =
+                serde_json::json!({ "url": url, "headers": { "accept-encoding": "gzip" } });
+            let answer = call(&v, packed.clone(), names, serve).unwrap().text;
+            assert!(
+                answer.starts_with("HTTP/1.1 200 OK\n\nSome(\"identity\") "),
+                "{answer}"
+            );
+            assert!(!answer.contains(KEY), "{answer}");
+            // Without a secret in the call nothing is changed.
+            let answer = call(&v, packed, &[], serve).unwrap().text;
+            assert!(answer.contains("Some(\"gzip\")"), "{answer}");
+
+            let mut read = String::new();
+            for first in (8_992..9_040).step_by(8) {
+                let range = format!("bytes={first}-{}", first + 7);
+                let args = serde_json::json!({ "url": url, "headers": { "Range": range } });
+                let answer = call(&v, args, names, serve).unwrap().text;
+                let part = answer.strip_prefix("HTTP/1.1 206 Partial Content\n\n");
+                read.push_str(part.expect(&answer));
+            }
+            let covered = format!(
+                "{}{}{}",
+                "a".repeat(8),
+                "*".repeat(KEY.len()),
+                "b".repeat(12)
+            );
+            assert_eq!(read, covered);
+        }
+    }
+
     /// KT-R319: a text and a JSON body are signed as they leave, an answer or an error that repeats
     /// the signature is cleaned, and the key is never an address.
     #[test]
@@ -1005,7 +1190,7 @@ mod tests {
             .unwrap();
         }
         // Says what left, as text that a test can sign again.
-        let echo: SendRequest = |method, url, headers, body, json, _, older, _| {
+        let echo: SendRequest = |method, url, headers, body, json, _, older, _, _| {
             assert!(json.is_none() && older.is_none(), "{json:?} {older:?}");
             Ok(HostToolOutput {
                 text: serde_json::json!([method, url, headers, body]).to_string(),
@@ -1013,7 +1198,7 @@ mod tests {
             })
         };
         let echo_error: SendRequest =
-            |_, _, headers, _, _, _, _, _| Err(format!("got {headers:?}"));
+            |_, _, headers, _, _, _, _, _, _| Err(format!("got {headers:?}"));
         let url = format!("https://{host}/a b?z=1&b=x y");
         let names: &[&str] = &["orders/auth-header"];
         for (arg, body, content_type) in [
@@ -1078,7 +1263,7 @@ mod tests {
         let args = serde_json::json!({
             "url": url, "headers": { "x-amz-content-sha256": "STREAMING-AWS4-HMAC-SHA256-PAYLOAD" }
         });
-        let never: SendRequest = |_, _, _, _, _, _, _, _| panic!("nothing may be sent");
+        let never: SendRequest = |_, _, _, _, _, _, _, _, _| panic!("nothing may be sent");
         let error = call(&v, args, names, never).unwrap_err();
         assert!(error.contains("secret_not_signed"), "{error}");
         assert!(http_failure_is_definite(&error), "{error}");

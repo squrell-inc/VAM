@@ -754,7 +754,8 @@ without a `username` a refused create is class `harness`. `world/org-member-emai
   body writes it as `{{value:<alias>}}` (another save of the same secret).
 - `mock-provider` with `provider: key-service` (`mock-key-service`) stands in for `api.keybank.example`: it takes a key
   in any header, logs only the header and the form it saw (`authorization=bearer:<alias>`), never a value, and
-  repeats the request's headers in its answer.
+  repeats the request's headers in its answer, compressed for `Accept-Encoding: deflate` and in part for
+  `Range: bytes=a-b`. The tool `keybank_call` unpacks an answer, and joins the parts with `parts: 8`.
 - `mock-provider` with `provider: aws-service` (`mock-aws-service`) stands in for AWS at `shelf.objects.example`: it works
   each signature out again with its own code (`src/aws_service.rs`), logs `signed-by=<alias>` or `signed-by=nobody`, and
   answers a wrong one with a 403 that repeats it. `secret-absent` with the piece's name looks for every signature it got.

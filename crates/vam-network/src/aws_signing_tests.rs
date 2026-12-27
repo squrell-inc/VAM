@@ -10,7 +10,7 @@ pub(crate) const STAND_IN: &str = "vamsec_aws";
 
 /// Signed by Amazon's own library: `testdata/make_aws_signatures.py`.
 const KNOWN: &str = include_str!("../testdata/aws_signatures.json");
-const SECRET: &str = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY";
+pub(crate) const SECRET: &str = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY";
 
 fn aws(service: &str) -> SecretAuth {
     SecretAuth::Aws {

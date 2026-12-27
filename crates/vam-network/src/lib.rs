@@ -1,4 +1,5 @@
 pub mod adapter;
+mod answer_cleaning;
 mod aws_signing;
 pub mod broker;
 pub mod capability;
@@ -17,6 +18,7 @@ mod typed_secrets;
 pub mod upstream;
 
 pub use adapter::{KernelNetAdapter, LinuxKernelNetAdapter, MockKernelAdapter};
+pub use answer_cleaning::AskedAnswer;
 pub use aws_signing::{sign_aws, SignatureInUse, SignatureMemory};
 pub use broker::{
     make_envelope, make_error_envelope, BrokerGate, EgressBrokerClient, EgressBrokerServer,
@@ -45,7 +47,8 @@ pub use policy::{
 pub use pool::{NetResourcePool, TapLeaseOutcome};
 pub use secrets::{
     destination_holds_secret, generate_placeholder, inject_secrets, normalize_effective_url,
-    phase1_substitute_url_secrets, phase2_inject_secrets, scrub_response, InMemorySecretProvider,
-    SecretInjectionPlan, SecretProvider, SecretRow, SecretToken, SentTokens, TokenWait,
+    phase1_substitute_url_secrets, phase2_inject_secrets, redact_answer, scrub_response,
+    InMemorySecretProvider, SecretInjectionPlan, SecretProvider, SecretRow, SecretToken,
+    SentTokens, TokenWait,
 };
 pub use typed_secrets::auth_header;

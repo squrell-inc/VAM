@@ -203,6 +203,17 @@ Proved by the two `mitm_tests.rs` tests in the front matter.
 
 ## What is scrubbed on the way back
 
+* **Compressed answers and answers in parts** (`crates/vam-network/src/answer_cleaning.rs`), from a
+  host that holds a secret or a connection of the session. VAM asks only for packings it can read
+  (`gzip`, `deflate`, or none), unpacks a copy and looks there. Without a secret the answer goes on as
+  it came, with one the agent gets the cleaned plain text. An answer that unpacks to more than 64 MiB
+  is refused with a `502`. For a part (`Range: bytes=…`, or Azure's `x-ms-range`) VAM asks for 8 KiB
+  more on each side, looks at all of it, and gives the agent exactly the part it asked for, with stars
+  over a secret. Several parts in one request bring the whole file. What a request writes is never
+  changed.
+  * Not covered: a packing that nobody asked for (a file stored as `br` or `zstd`), a file that is
+    packed itself (`.zip`, `.tar.gz`), a middle part of a file that is stored packed, a service's own way to cut text (`?offset=5&limit=8`), and a
+    secret whose written form is longer than 8 KiB, when it is read in parts.
 * **Proxy responses.** `scrub_response` (`secrets.rs`) replaces the real value in a response's
   headers and body with the placeholder. For a `basic` secret it also replaces the base64 text of
   user name and password, however short the password is. Only a fully buffered response is scrubbed, so a
